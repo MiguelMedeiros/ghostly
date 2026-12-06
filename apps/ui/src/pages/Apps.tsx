@@ -146,10 +146,11 @@ const BuiltInRow = memo(function BuiltInRow({ app, busy, onOpen, onRemove }: { a
         </div>
       )}
       {asking && (
-        <div role="group" aria-labelledby={questionId} data-testid="built-in-app-remove-question" className="basis-full space-y-2"
+        // Its line is its description: entered at Cancel, a screen reader read only the title, never that it is for good.
+        <div role="group" aria-labelledby={questionId} aria-describedby={`${questionId}-body`} data-testid="built-in-app-remove-question" className="basis-full space-y-2"
           onKeyDown={(e) => { if (e.key === "Escape" && !busy) { e.stopPropagation(); setAsking(false); } }}>
           <p id={questionId} dir="auto" className="text-sm text-text-primary [overflow-wrap:anywhere]">{withName(t("apps.builtIn.removeTitle", { title: NAME }), app.title)}</p>
-          <p className="text-xs text-text-secondary">{t("apps.builtIn.removeText")}</p>
+          <p id={`${questionId}-body`} className="text-xs text-text-secondary">{t("apps.builtIn.removeText")}</p>
           <div className="flex flex-wrap justify-end gap-2">
             <Button ref={keep} disabled={busy} onClick={() => setAsking(false)}>{t("common.cancel")}</Button>
             <Button variant="danger" data-testid="built-in-app-remove-confirm" loading={busy} onClick={() => onRemove(app)}>{t("apps.builtIn.remove")}</Button>
@@ -391,16 +392,19 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
           </div>
         )}
         {asking && (
+          // The lines it shows are its description: entered at Cancel, a screen reader read only the title, never which
+          // takedown ends or which apps lose their updates.
           <div role="group" aria-labelledby={questionId} data-testid="app-store-remove-question" className="basis-full space-y-2"
+            aria-describedby={[takenDown.length > 0 && `${questionId}-taken-down`, (vouched.length > 0 || !takenDown.length) && `${questionId}-listed`].filter(Boolean).join(" ")}
             onKeyDown={(e) => { if (e.key === "Escape" && !busy) { e.stopPropagation(); setAsking(false); } }}>
             <p id={questionId} dir="auto" className="text-sm text-text-primary [overflow-wrap:anywhere]">{withName(t("apps.store.removeTitle", { name: NAME }), storeName)}</p>
             {takenDown.length > 0 && (
-              <p data-testid="app-store-remove-taken-down" className="text-xs text-danger-ink">
+              <p id={`${questionId}-taken-down`} data-testid="app-store-remove-taken-down" className="text-xs text-danger-ink">
                 {withTitles(t(takenDown.length === 1 ? "apps.store.removeTakenDownOne" : "apps.store.removeTakenDown", { titles: NAME }), takenDown.map((a) => a.title), t)}
               </p>
             )}
             {(vouched.length > 0 || !takenDown.length) && (
-              <p data-testid="app-store-remove-listed" className="text-xs text-text-secondary">
+              <p id={`${questionId}-listed`} data-testid="app-store-remove-listed" className="text-xs text-text-secondary">
                 {vouched.length ? withTitles(t(vouched.length === 1 ? "apps.store.removeAppsOne" : "apps.store.removeApps", { titles: NAME }), vouched, t) : t("apps.store.removeNone")}
               </p>
             )}

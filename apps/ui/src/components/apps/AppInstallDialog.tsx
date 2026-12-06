@@ -573,10 +573,11 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
   const stopLine = <p role="status" aria-live="polite" className="sr-only" data-testid="app-stop-said">{toldStop && appStopped(app) ? stoppedSaid(app.title, app.run, t) : ""}</p>;
   if (removing) {
     return (
-      <Shell titleId={titleId} onClose={keepIt} testId="app-uninstall">
+      // Its line is its description: entered at Cancel, a screen reader read only the title, never that the data goes.
+      <Shell titleId={titleId} describedBy={`${titleId}-body`} onClose={keepIt} testId="app-uninstall">
         {stopLine}
         <h2 id={titleId} className="text-lg font-medium text-text-primary [overflow-wrap:anywhere]">{withName(t("apps.app.uninstallTitle", { title: NAME }), app.title)}</h2>
-        <p className="text-sm text-text-secondary">{t("apps.app.uninstallText")}</p>
+        <p id={`${titleId}-body`} className="text-sm text-text-secondary">{t("apps.app.uninstallText")}</p>
         {/* There from the start, so the line is read out when it comes; out of the layout while it says nothing. */}
         <p role="status" data-testid="app-export-none" className={keptNone ? "text-xs text-text-secondary [overflow-wrap:anywhere]" : "sr-only"}>
           {keptNone && withName(t("apps.app.exportNone", { title: NAME }), app.title)}
