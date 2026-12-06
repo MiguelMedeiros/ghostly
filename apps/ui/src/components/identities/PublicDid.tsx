@@ -9,6 +9,7 @@ import { useCopyKey } from "../../hooks/useCopyKey";
 import { idCard } from "./idCard";
 import { ProviderMark, StatusPill } from "./ProviderMark";
 import { problemLine, problemText } from "../../lib/problemText";
+import { textDirection } from "../../lib/documentLanguage";
 import { InfoLine } from "../devices/DeviceDialog";
 
 /**
@@ -66,11 +67,11 @@ export function PublicDid({ state }: { state: Pick<EngineState, "did" | "identit
               <div key={p.id} data-testid="did-identity" data-proof-id={p.id} className="flex items-center gap-3">
                 <ProviderMark provider={p.provider} subject={card.bound} />
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm text-text-primary break-words">{card.label} <span className="text-text-muted">{card.short}</span></p>
-                  <p className="text-xs text-text-muted break-all">{current ? p.publicUri : t("identities.did.expired")}</p>
+                  <p className="text-sm text-text-primary break-words">{card.label} <bdi dir="ltr" className="text-text-muted">{card.short}</bdi></p>
+                  <p className="text-xs text-text-muted break-all">{current ? <bdi dir="ltr">{p.publicUri}</bdi> : t("identities.did.expired")}</p>
                 </div>
                 <Switch testId="did-list" checked={listed} disabled={(!!busy && busy !== p.id) || (!listed && !current)} busy={busy === p.id}
-                  label={t("identities.did.listOne", { identity: `${card.label} ${card.short}` })} onChange={next => list(p.id, next)} />
+                  label={t("identities.did.listOne", { identity: textDirection(t.language ?? "en") === "rtl" ? `${card.label} \u2066${card.short}\u2069` : `${card.label} ${card.short}` })} onChange={next => list(p.id, next)} />
               </div>
             );
           })}
