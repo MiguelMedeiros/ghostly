@@ -1,5 +1,7 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { versionedJson } from "../bump-version.mjs";
 // covers: headless.package
@@ -120,5 +122,54 @@ describe("npm-publish.yml's tokens", () => {
     // The checks that install from npm run where no token is.
     expect(all["check-sdk"]).toContain('npm install --no-audit --no-fund --prefer-online "@ghostlytools/sdk@$VERSION"');
     expect(all["check-cli"]).toContain('npm install --no-audit --no-fund --prefer-online "@ghostlytools/cli@$VERSION"');
+  });
+});
+
+describe("npm-publish.yml's install checks", () => {
+  const all = jobs();
+
+  /**
+   * A check's wait for npm, its step's own script up to the end of the install loop, run with a fake `sleep` that only
+   * adds up the seconds asked for and a fake `npm` whose install finds the version once `servedAfter` of them passed.
+   */
+  const wait = (id: string, servedAfter: number) => {
+    const script = all[id]!.match(/^ {8}run: \|\n((?: {10}.*\n)+)/m)![1].replace(/^ {10}/gm, "");
+    const loop = script.slice(0, script.indexOf("\ndone\n") + 6);
+    const bin = mkdtempSync(join(tmpdir(), "npm-check-"));
+    writeFileSync(join(bin, "sleep"), `#!/bin/sh\necho "$1" >> "${bin}/slept"\n`, { mode: 0o755 });
+    writeFileSync(
+      join(bin, "npm"),
+      [
+        "#!/bin/sh",
+        '[ "$1" = install ] || exit 0',
+        `slept=$(awk '{ s += $1 } END { print s + 0 }' "${bin}/slept" 2>/dev/null || echo 0)`,
+        `[ "$slept" -ge ${servedAfter} ] && exit 0`,
+        'echo "npm error notarget No matching version found for $5." >&2',
+        "exit 1",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const run = spawnSync("bash", ["-e", "-c", loop], { env: { PATH: `${bin}:${process.env.PATH}`, VERSION: "1.17.2" }, encoding: "utf8" });
+    const slept = readFileSync(join(bin, "slept"), "utf8").trim().split("\n").reduce((s, n) => s + Number(n), 0);
+    rmSync(bin, { recursive: true });
+    return { status: run.status, out: run.stdout, slept };
+  };
+  const minutes = (id: string) => Number(/^ {4}timeout-minutes: (\d+)$/m.exec(all[id]!)?.[1] ?? 360);
+
+  // npm processes a new version before it serves it: from the publish job's end to the version's time on npm, the CLI
+  // took 308-793 s over v1.11.1-v1.17.3 (793 s on v1.17.2), the SDK 155-386 s. With ~4 minutes the CLI check was red on
+  // every one of those releases until someone re-ran it.
+  it.each(["check-cli", "check-sdk"])("%s waits as long as npm took to serve a release", (id) => {
+    const { status } = wait(id, 800);
+    expect(status).toBe(0);
+  });
+
+  it.each(["check-cli", "check-sdk"])("%s fails, named, when npm never serves it, well inside the job's time", (id) => {
+    const { status, out, slept } = wait(id, 1e9);
+    expect(status).not.toBe(0);
+    expect(out).toContain(`::error::@ghostlytools/${id === "check-cli" ? "cli" : "sdk"}@1.17.2 does not install from npm`);
+    expect(slept).toBeGreaterThanOrEqual(1000);
+    expect(slept + 5 * 60).toBeLessThanOrEqual(minutes(id) * 60);
   });
 });
