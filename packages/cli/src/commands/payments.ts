@@ -36,6 +36,18 @@ function requestAmount(value: string | undefined, method: unknown): number | str
   return value!;
 }
 
+/**
+ * `pay --amount` and `--max-fee`: whole sats from `min` up, a usage error before the profile opens. Before, the API
+ * refused them once it had opened ("amount must be a number from 1 to 9007199254740991", exit 1), with an invoice only
+ * after its mint had quoted it, and a --max-fee of -1 as "more than the -1 allowed".
+ */
+function satsFlag(options: Record<string, unknown>, flag: string, min: number): number | undefined {
+  const value = options[flag];
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min) throw new CliError("usage", `--${flag} takes a whole number of sats from ${min} up, not ${shownValue(value)}`);
+  return value;
+}
+
 /** Wallets and payments: one entry per command, in alphabetical order (test/commands.test.ts checks). */
 export const commands: Record<string, Command> = {
   "chat accept": {
@@ -56,7 +68,7 @@ export const commands: Record<string, Command> = {
   "chat pay-request": {
     method: "chat.payRequest", usage: "chat pay-request <chat> <payment> [--via lightning] [--max-fee sats] [--card <id>] [--confirm-real]", summary: "Pay a contact's request",
     args: ["chat", "payment"], options: { via: { type: "string", choices: ["lightning"], description: "lightning: pay its invoice instead of ecash" }, "max-fee": { type: "number", description: "Refuse a fee above this" }, card, "confirm-real": confirmReal },
-    params: ({ options }, a) => ({ chat: a.chat, payment: a.payment, via: options.via, maxFee: options["max-fee"], card: options.card, confirmReal: options["confirm-real"] === true }),
+    params: ({ options }, a) => ({ chat: a.chat, payment: a.payment, via: options.via, maxFee: satsFlag(options, "max-fee", 0), card: options.card, confirmReal: options["confirm-real"] === true }),
   },
   "chat request": {
     method: "chat.request", usage: "chat request <chat> <sats> [--memo t] [--method m] [--rail cashu|lightning] [--network testnet] [--card <id>] [--force]", summary: "Ask a contact to pay (with --method usdt the amount is in USDT: 5 is 5 USDT)",
@@ -68,7 +80,7 @@ export const commands: Record<string, Command> = {
   "pay": {
     method: "pay", usage: "pay <invoice|lightning-address|lnurl> [--amount sats] [--network n] [--max-fee sats] [--card <id>] [--comment t] [--chat <chat>] [--confirm-real] [--force]", summary: "Pay over Lightning from Testnet, or --network mainnet with --confirm-real. paid false: not settled yet (pending at the mint or the card's source, or its answer lost); it settles by itself, is never paid twice, and its note says what is set aside and where to look",
     args: ["target"], options: { amount: { type: "number", description: "Sats, for an address or LNURL; with an invoice, refuse it unless it asks exactly this" }, network: net, "max-fee": { type: "number", description: "Refuse a fee above this" }, card, comment: { type: "string", description: "For the address's owner" }, chat: { type: "string", description: "The chat the invoice came from: on Testnet its contact is told it was paid" }, "confirm-real": confirmReal, force },
-    params: ({ options }, { target }) => ({ target, amount: options.amount, network: options.network, maxFee: options["max-fee"], card: options.card, comment: options.comment, chat: options.chat, confirmReal: options["confirm-real"] === true, force: options.force === true }),
+    params: ({ options }, { target }) => ({ target, amount: satsFlag(options, "amount", 1), network: options.network, maxFee: satsFlag(options, "max-fee", 0), card: options.card, comment: options.comment, chat: options.chat, confirmReal: options["confirm-real"] === true, force: options.force === true }),
   },
   "payment check": { method: "payment.check", usage: "payment check <chat> <payment>", summary: "Paid from another wallet: the contact's app looks now", args: ["chat", "payment"], params: (_, a) => ({ chat: a.chat, payment: a.payment }) },
   "payment list": {
