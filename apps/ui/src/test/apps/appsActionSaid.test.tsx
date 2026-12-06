@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppPreview, AppStoreSummary, BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
 import { Apps } from "../../pages/Apps";
@@ -121,5 +121,64 @@ describe("the Apps page says what an action did", () => {
     await user.click(await screen.findByTestId("app-install-confirm"));
     await waitFor(() => expect(within(screen.getByTestId("installed-app")).getByTestId("installed-app-open")).toHaveFocus());
     expect(screen.getByTestId("toast-text").textContent).toBe(`${isolate("Chess")} installed.`);
+  });
+
+  it("Update says the new version only once the screen has the focus, not while the list is still being read again", async () => {
+    let apps = [installed({ pending: { sequence: 8, version: "1.3.0", added: [] } })];
+    let release = () => {};
+    let gate: Promise<void> | null = null;
+    fakeEngine.on("appList", async () => { if (gate) await gate; return apps; }).on("appStoreList", () => [])
+      .on("appUpdateAccept", () => { apps = [installed({ version: "1.3.0", sequence: 8 })]; gate = new Promise((r) => { release = r; }); return apps[0]!; });
+    const { user } = renderApp(<Apps />, { route: "/apps" });
+    await user.click(within(await screen.findByTestId("installed-app")).getByRole("button", { name: /details$/ }));
+    (await screen.findByTestId("app-update-accept")).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(gate).not.toBeNull());
+    await act(async () => {});
+    expect(screen.getByTestId("app-update")).toBeInTheDocument();
+    expect(screen.getByTestId("app-update-said").textContent).toBe("");
+    act(() => release());
+    await waitFor(() => expect(screen.queryByTestId("app-update")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("app-details")).toHaveFocus());
+    await waitFor(() => expect(screen.getByTestId("app-update-said").textContent).toMatch(/updated to/));
+  });
+});
+
+describe("the Apps page says no success when nothing of its own worked", () => {
+  it("an app uninstalled in another tab while its screen is open here: the screen goes, and no 'uninstalled' is said", async () => {
+    let apps = [installed()];
+    fakeEngine.on("appList", () => apps).on("appStoreList", () => []);
+    const { user } = renderApp(<Apps />, { route: "/apps" });
+    await user.click(within(await screen.findByTestId("installed-app")).getByRole("button", { name: /details$/ }));
+    apps = [];
+    act(() => fakeEngine.emit({ kind: "apps-checked" }));
+    await waitFor(() => expect(screen.queryByTestId("app-details")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("apps-add")).toHaveFocus());
+    await act(async () => {});
+    expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
+  });
+
+  it("Remove on a store another tab removed meanwhile: why it failed is said, never 'removed'", async () => {
+    let stores = [store({ name: "Hunt" })];
+    fakeEngine.on("appList", () => []).on("appStoreList", () => stores)
+      .on("appStoreRemove", () => { stores = []; throw new Error("no-store: No such store"); });
+    const { user } = renderApp(<Apps />, { route: "/apps" });
+    await user.click(await screen.findByTestId("app-store-remove"));
+    await user.click(screen.getByTestId("app-store-remove-confirm"));
+    await waitFor(() => expect(screen.queryByTestId("app-store")).not.toBeInTheDocument());
+    await act(async () => {});
+    expect(screen.getByTestId("toast")).toHaveAttribute("data-tone", "error");
+    expect(screen.getByTestId("toast-text").textContent).not.toMatch(/removed/);
+  });
+
+  it("an Update that fails says no update: the screen's line stays empty", async () => {
+    const apps = [installed({ pending: { sequence: 8, version: "1.3.0", added: [] } })];
+    fakeEngine.on("appList", () => apps).on("appStoreList", () => [])
+      .on("appUpdateAccept", () => { throw new Error("offline: You are offline"); });
+    const { user } = renderApp(<Apps />, { route: "/apps" });
+    await user.click(within(await screen.findByTestId("installed-app")).getByRole("button", { name: /details$/ }));
+    await user.click(await screen.findByTestId("app-update-accept"));
+    await waitFor(() => expect(screen.getByTestId("app-update-accept")).not.toBeDisabled());
+    expect(screen.getByTestId("app-update-said").textContent).toBe("");
   });
 });
