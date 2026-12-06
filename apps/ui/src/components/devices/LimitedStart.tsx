@@ -90,10 +90,30 @@ export function LimitedStart() {
 /** How long limited mode must last before the line shows: going online checks the turn for a moment every time. */
 const BANNER_AFTER_MS = 2_000;
 
-/** Above the chat list while limited mode is on: nothing goes out until Ghostly can check which device is active. */
+/**
+ * Above the chat list while limited mode is on: nothing goes out until Ghostly can check which device is active. The
+ * restored copy's line is said by a live region mounted before it shows, empty until then: one added with its text
+ * already in it is often not read.
+ */
 export function LimitedBanner() {
   const restore = useSyncExternalStore(subscribe, () => (engine.state?.limited ? engine.state.restoreCheck ?? null : null));
-  return restore ? <RestoreBanner check={restore} /> : <TurnBanner />;
+  return (
+    <>
+      <p role="status" data-testid="restore-limited-said" className="sr-only">{restore && <RestoreLine check={restore} />}</p>
+      {restore ? <RestoreBanner check={restore} /> : <TurnBanner />}
+    </>
+  );
+}
+
+/** The restored copy's title and hint. */
+function RestoreLine({ check }: { check: "checking" | "removed" }) {
+  const { t } = useI18n();
+  return (
+    <>
+      <span className="font-semibold text-text-primary">{t("devices.limited.restoreBanner")}</span>
+      <span className="text-text-muted"> · {check === "removed" ? t("devices.restore.tombstone") : t("devices.limited.restoreBannerHint")}</span>
+    </>
+  );
 }
 
 /**
@@ -114,16 +134,14 @@ function RestoreBanner({ check }: { check: "checking" | "removed" }) {
     setBusy(true); setError(null);
     void engine.call("deviceRestoreStartOwn").catch((cause: unknown) => setError(problemText(cause, t))).finally(() => setBusy(false));
   };
-  // Only the title and hint are live: the field, the button, the ⓘ text and the refusal's own alert sit beside them, so
-  // a refusal is read once and opening the ⓘ is not news.
+  // Only the title and hint are said, by LimitedBanner's region: the field, the button, the ⓘ text and the refusal's own
+  // alert sit outside it, so a refusal is read once and opening the ⓘ is not news. The title and hint on screen are hidden
+  // from screen readers, which find the same words in that region.
   return (
     <div data-testid="restore-limited-banner" data-check={check} className="shrink-0 border-b border-border bg-surface px-4 py-2 space-y-2">
       <div className="flex items-start gap-2.5">
         <span aria-hidden="true" className="mt-1 h-2 w-2 shrink-0 rounded-full bg-yellow-500" />
-        <p role="status" className="m-0 min-w-0 flex-1 text-xs text-text-secondary">
-          <span className="font-semibold text-text-primary">{t("devices.limited.restoreBanner")}</span>
-          <span className="text-text-muted"> · {check === "removed" ? t("devices.restore.tombstone") : t("devices.limited.restoreBannerHint")}</span>
-        </p>
+        <p aria-hidden="true" data-testid="restore-limited-title" className="m-0 min-w-0 flex-1 text-xs text-text-secondary"><RestoreLine check={check} /></p>
         <InfoButton open={open} onToggle={() => setOpen(!open)} controls={`${id}-info`} testId="restore-limited-info" />
       </div>
       {open && <p id={`${id}-info`} data-testid="restore-limited-text" className="m-0 rounded-lg bg-surface-hover px-3 py-2 text-xs leading-5 text-text-secondary">{t("devices.limited.restoreInfo")}</p>}
