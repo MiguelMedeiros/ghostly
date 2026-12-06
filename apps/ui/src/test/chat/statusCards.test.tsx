@@ -345,6 +345,16 @@ describe("a routine card in the chat", () => {
     expect(screen.getByTestId("status-card-details")).toHaveTextContent("Scheduleevery day 01:00");
   });
 
+  it("wraps an opened card's unbroken cron line inside the card, with its text unchanged", async () => {
+    const cron = "0,5,10,15,20,25,30,35,40,45,50,55,1,2,3,4,6,7,8,9,11,12,13,14,16";
+    expect(cron).toHaveLength(64);
+    const { user } = renderApp(<MessageBubble message={message(routine({ cron }))} peerPubKey="peer" />);
+    await user.click(screen.getByTestId("status-card-toggle"));
+    const line = screen.getByTestId("status-card-cron");
+    expect(line.className).toContain("[overflow-wrap:anywhere]");
+    expect(line.textContent).toBe(cron);
+  });
+
   it("says so when it has not run yet", () => {
     renderApp(<MessageBubble message={message(routine())} peerPubKey="peer" />);
     expect(screen.getByTestId("status-card-last")).toHaveTextContent("No runs yet");
