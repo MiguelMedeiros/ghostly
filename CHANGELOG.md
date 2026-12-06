@@ -4,6 +4,108 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.17.4
+
+### Fixed
+
+**Apps**
+
+- Installing a newer version of an app by its link no longer quietly ends a store's hold on its updates when, at the same moment, the app is installed again from that store in another tab: the install screen is shown again, saying it ends that hold.
+- Apps: the Uninstall question, a built-in app's Remove question and a store's Remove question are read by a screen reader with the lines that say what they do (the app's data deleted in every chat, the app not offered again, the takedown that ends or the apps that lose their updates). Before, entering at Cancel read only the title.
+- An app you install again from a store stays tied to that store when, at the same moment, the same version is installed again by its link (bringing its files back) or another build under its version number is refused, instead of going back to taking updates from its publisher's own links.
+- An app you install again from a store stays tied to that store when one of your stores' lists is read at the same moment, instead of going back to taking updates from its publisher's own links.
+
+**Wallets**
+
+- The Bitcoin wallet lists only the payments with something left to do, not one button for every payment ever made: a sent payment is in its history.
+- A BOLT 12 offer for an amount in millisats says "1 millisat" for one, not "1 millisats", and groups the digits of a
+  larger amount as every other amount does ("1,001 millisats", "1.001 millisats" in Portuguese), in every language.
+- A Protected Payment card's Copy of its deposit address (on the card and in Fund) and of an evidence file's SHA-256
+  says Not copied when the copy is refused, and a screen reader hears Copied or Not copied. Before, a refused copy
+  changed nothing on the button, so the address could be pasted from whatever the clipboard held before.
+- In a Fedimint wallet, Done and Take back under the notes made move the keyboard focus to Create notes (or the amount), and Leave moves it to the invite code under Join, which now says you left the federation, instead of letting it fall to the top of the page.
+- A Lightning card on your own LND or Core Lightning node reads its balance with one request every 15 seconds, not
+  two: each read also asked the node for its info (network and alias, already checked when the card connects), 480
+  requests an hour per card where 240 do.
+- With many open on-chain Bitcoin requests, checking whether they were paid no longer reads every payment again for each request.
+- A contact's payment of 1 sat this app refused reads "Could not receive 1 sat", not "1 sats", in the chat and the chat list, and so do four wallet errors (not enough in the browser wallet or a federation, a gateway's fee, an LNURL's exact amount), in every language. In Arabic, a USDT payment's review says it is confirmed after two blocks with the dual form, not the form for three to ten.
+- After you remove a Cashu wallet's only mint (which removes the wallet), the focus moves to the wallet card shown next (or the network's New when none is left), as the wallet's own Remove does, instead of falling back to the top of the page.
+
+**Calls**
+
+- A call whose only microphone or camera was unplugged, ended before the app found no other to use: your next call,
+  started within 10 seconds, no longer opens with "… disconnected. Connect another to go on." about the last one.
+- A call in its small window while another chat is open, ended from that window by keyboard (End call, or Leave call
+  in a group's call): the focus goes back to the message field you came from. It fell to the page, and the next Tab
+  started from the top of it.
+
+**CLI**
+
+- One-shot `ghostly identity add` and `ghostly identity complete` no longer start every saved chat and group on the relays: with four chats and a group saved, each spent 22 relay requests even to refuse an app-only or unknown signer, a missing or malformed bunker link, a bad subject, a two-step proof, or a draft only the daemon keeps.
+- CLI: with a Cashu wallet, a read run without a daemon (`ghostly status`, `chat list`, `settings get`, `profile show`, `wallet list`, `payment list` and the other reads that open the profile offline) no longer asks the mint for its info, keysets and keys as it starts, three requests a read whose answers it never used. A bot polling `chat list` every 5 s sent the mint over 2,000 requests an hour from this machine's address. Nor does such a run look for payments, or open a Lightning or Bitcoin source. What the wallets store is read as before.
+- One-shot `ghostly wallet receive`, `wallet faucet`, `wallet redeem`, `wallet add-mint`, `wallet create` and `pay` without `--chat` no longer start every saved chat first: with 10 chats saved each made 32 relay requests and took 0.2-0.3 s more, even to say there was no wallet. None of them tells a chat anything; `pay --chat` still starts the chat it names.
+
+**Identities**
+
+- On a phone, the composer's Identity and Payment sheets give their primary action and Manage identities / Stop sharing buttons at least a 44 px touch target.
+- In Arabic, ID card faces on the deck, shared-chat and refused-by contact names, the Ghostly row's profile name, Public DID short keys and URLs, the composer's Identity picker hints, Show-as nicknames, and Nostr own-key headers now isolate mixed-direction labels, names, short keys and URLs so punctuation and word order stay intact.
+
+**Chat**
+
+- The × on a link's preview above the message field gives the keyboard focus back to the field, where it fell to the page: the next keys type on in the message, as after closing a reply or an edit.
+- Show all in a chat's Connection history moves the keyboard focus to the first entry it shows, where it fell to the page: Escape closes the connection panel again, and the next Tab goes on from the list instead of the top.
+- "Not found in this chat" and "The original is not in this chat" under a reply's quote in your own message read clearly in the dark Classic and Cyan themes, where they were drawn at about 2.6:1 on the green and teal bubble.
+- With Ghostly's own network switch off (Services), a screen reader no longer says a text of yours is waiting for your contact to be online: it waits for you, as its mark already says.
+
+**Everywhere**
+
+- A screen reader now says Copied after Copy on the public DID, a chat's keys, a Ghostly card's key, money in a
+  message (invoices, addresses, offers, tokens), a message's details and a notice's details, and says Not copied where
+  only the button showed it. Before, only the button's label changed, which a screen reader does not read out, and a
+  chat's key kept its name; in an error notice the copy read the whole error again.
+- A screen reader now hears Copied (or Not copied when the clipboard refused) after Copy on a chat's Tech Info keys, a wallet's address or a payment to pay from another wallet, a group's link (and Shared after Share), Companion sync's command and pairing code, and a message's code block or long key. A Tech Info key no longer says Copied when nothing was copied, and the check after "I've paid" is said too.
+- A screen reader now says why Accept, Pause, Cancel, Save or Try again did not work in a file, audio, voice message
+  or video in a chat (no room, no connection). Before, only the ⓘ beside the line turned red. A video's progress ring
+  is now read by the video's name and as on its way, sending, paused or waiting, as the line under it says; before,
+  it said "Arriving" even for a video you send.
+
+**Devices**
+
+- Devices: in Data and storage, while a kept copy ("Only on this device") is being discarded, the other copies' Discard waits. Before, pressing another copy's Discard meanwhile showed a failed discard's error on that other copy, or closed the question just asked there when the first one finished.
+- Devices: a backup restored on standby, on the same kind of browser as a device of the set (two "Chrome on Mac"), now joins under a name of its own ("Chrome on Mac 2"), as a device added the usual way does. Before, the device list showed two rows with the same name, and the standby screen could ask to type a name that was also this device's own.
+- Devices: when a device set is made or a device is added, the new device key is now checked as the browser reads it back from its storage, not as it was before saving. On a browser that does not keep that kind of key whole, the device now uses a stored key that works instead of one that stops working after the page reloads.
+
+**Files**
+
+- Files: a large file deleted while its bubble still says Preparing (its copy into this device not finished) no longer goes to the contact once the copy ends, as the Delete question says, and its copy is removed from this device. Before, the bubble went from your chat, but the contact was still offered the file a moment later (a file of up to 25 MiB was taken without asking), whether the chat was live or the contact away, and the copy (300 MB in a probe) stayed on the device until the chat was deleted.
+- A file, video, audio file or voice note on its way with one minute or one hour left says it in the singular in Spanish, French, Italian and Portuguese ("queda 1 min", "1 min restante", "1 min rimanente"), not "quedan 1 min" or "1 min restantes".
+
+**Groups**
+
+- A failed Retry now in a group's connection panel no longer stays there once that member is back by themselves: opened again, the panel says who is reachable without the old error.
+
+**Relays**
+
+- A self-hosted Pkarr relay with `GHOSTLY_RELAY_PROXIES` set no longer logs "requests carry CF-Connecting-IP but GHOSTLY_RELAY_CLOUDFLARE is not set: every client counts as the proxy" when a request carries that header. Behind nginx or Caddy each client already counts by `X-Forwarded-For`, and the header is one a client wrote; doing what the line said would have let every client choose the address it counts as. The HyperDHT relay already stayed quiet there.
+- A self-hosted Pkarr relay with `GHOSTLY_RELAY_CLOUDFLARE=1` now logs once "requests arrive without CF-Connecting-IP though GHOSTLY_RELAY_CLOUDFLARE is set: each counts as the proxy, so have the proxy write it or leave the setting out" when a request comes without that header (a tunnel or proxy that does not write it, or the relay reached directly). Before, every such client shared one address's limits and the log showed only `refused` lines. The HyperDHT relay already said this.
+- In a browser with a push relay set, a wake-up to a contact whose push service a page may not post to (Chrome's, Safari's) goes straight to the relay after the first one, instead of first trying the push service and waiting for the browser to refuse it every time: one round trip to the push service less before each wake-up (and its connection's handshake when it is cold), and no CORS errors in the page's console.
+
+**Web**
+
+- On a phone with the browser's text size made larger, the active profile's dot on the Settings tab stays at the icon's corner. Before, it moved away from the icon as the text grew, and at twice the size it was cut by the screen's edge.
+
+**Tasks**
+
+- On the Tasks board, a column's last Show more moves the keyboard focus to the first card it shows, where it fell to the page and the next Tab started from the top.
+
+**Website**
+
+- On ghostly.tools, an app's page no longer offers "add it by its link" with a link too long for Ghostly's Apps, Add. A store link with non-English letters in its path is longer once the browser encodes it, and Add refused it; the page now leaves that link out, as it does for other links Add would refuse. Install from the store still works.
+- On ghostly.tools, an app's page no longer shows its repository twice, under "Source" and again under "Website", when the publisher's homepage is the same page written another way (a trailing slash, capital letters in the host, or `:443`).
+- On ghostly.tools, the store's name under the Apps list, and an app's title in its page's title and share card, keep
+  their own writing direction. Before, a right-to-left name or title ending in punctuation, such as "متجر!", could
+  show its punctuation out of order inside the site's English text.
+
 ## 1.17.3
 
 ### Fixed
