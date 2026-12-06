@@ -133,6 +133,10 @@ export class FileOps {
     // Delete said sending stops. Its row would be refused (`deletedIds`), but it was offered, held or queued all the
     // same, and its copy stayed here. Nothing goes, and the copy goes too.
     if (live?.stored.deletedIds?.includes(`me_${timestamp}`)) { await removeStored(file.id).catch(() => {}); return; }
+    // The whole chat deleted meanwhile (`removedChats`; one not restored yet at a start is not): its files went with it,
+    // but this copy and its record were written after, under its id, and nothing would name or remove them again. They
+    // go, and the send is refused as before, with no transfer kept for a chat that is not here.
+    if (!live && this.node.removedChats.has(linkId)) { await removeStored(file.id).catch(() => {}); throw new Error("You are offline"); }
     const fail = (error: string) => {
       const transfer = { state: "failed" as const, transferred: 0, size: file.size, error };
       this.transfers.set(file.id, transfer);

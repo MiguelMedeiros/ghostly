@@ -759,6 +759,40 @@ for (const live of [true, false]) {
   }, 60_000);
 }
 
+/**
+ * The twin of the above for the whole chat: deleted while a large file is still being copied in, the chat's files went
+ * with it, but the copy went on and its record was written after, under the chat's id. The send was then refused ("You
+ * are offline") and the record and its bytes stayed here for good, a deleted chat's file nothing names or removes.
+ */
+it("a file whose chat was deleted while it was still being prepared leaves no record or bytes here", async () => {
+  const t = await setup();
+  t.node().removeLink({ linkId: t.id });
+  await vi.waitFor(async () => expect((await db.getLinks()).some((link) => link.id === t.id)).toBe(false));
+  const wireId = "prep-gone-1", size = 2 * 1024 * 1024 + 9, timestamp = Date.now();
+  const file = { id: `${t.id}-out-${wireId}`, name: `${wireId}.bin`, size, mime: "application/octet-stream" };
+  // As the composer's copy in ends (services.ts `sendFile`): the bytes, then the record, then the engine is told.
+  const bytes = await fileBytes();
+  const digest = await bytes.stage(file.id, new Blob([pattern(0, size) as BlobPart]));
+  await fileStore.put({ id: file.id, linkId: t.id, bytes: bytes.kind, digest, createdAt: timestamp, direction: "out", wireId,
+    metadata: { name: file.name, size, mime: file.mime, timestamp } });
+  await expect(t.node().sendFile({ linkId: t.id, file, timestamp })).rejects.toThrow("You are offline");
+  expect(await fileStore.get(file.id), "its record is not kept").toBeUndefined();
+  expect(await bytes.size(file.id), "nor its bytes").toBeNull();
+  expect(t.node().getState().transfers[file.id], "nor a transfer of a chat not here").toBeUndefined();
+  expect(t.arrivals).toEqual([]);
+
+  // A chat this run has not (yet) loaded, never deleted here, keeps its file as before: refused, and kept to send again.
+  const other = { ...file, id: `files3-unloaded-out-${wireId}` };
+  await bytes.stage(other.id, new Blob([pattern(0, size) as BlobPart]));
+  await fileStore.put({ id: other.id, linkId: "files3-unloaded", bytes: bytes.kind, digest, createdAt: timestamp, direction: "out", wireId,
+    metadata: { name: file.name, size, mime: file.mime, timestamp } });
+  await expect(t.node().sendFile({ linkId: "files3-unloaded", file: other, timestamp })).rejects.toThrow("You are offline");
+  expect(await fileStore.get(other.id)).toBeDefined();
+  expect(await bytes.size(other.id)).toBe(size);
+  await fileStore.delete(other.id);
+  await bytes.remove(other.id);
+}, 60_000);
+
 it("a received file is placed where its offer came: a text that comes right after it goes below it", async () => {
   const t = await setup();
   t.offer("placed-001", 20_000);
