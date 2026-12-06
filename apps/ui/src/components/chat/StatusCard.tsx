@@ -91,7 +91,7 @@ function TaskView({ card, time, marks, end }: { card: TaskCard; time?: ReactNode
       </button>
       {open && (
         <div id={detailsId} data-testid="status-card-details" className="mx-3.5 mt-1 flex flex-col gap-2 border-t border-text-primary/10 pb-1 pt-2 chat-text-card-small leading-snug text-text-primary/85">
-          {card.step && !isFinished(card.status) && <p className="m-0"><span className="font-semibold">{t("cards.task.now")}</span> <bdi data-testid="status-card-step">{card.step}</bdi></p>}
+          {card.step && !isFinished(card.status) && <p className="m-0 min-w-0 [overflow-wrap:anywhere]"><span className="font-semibold">{t("cards.task.now")}</span> <bdi data-testid="status-card-step">{card.step}</bdi></p>}
           {card.items && (
             <ol className="m-0 list-none space-y-1 p-0" data-testid="status-card-items">
               {card.items.map((item, i) => (
@@ -103,13 +103,13 @@ function TaskView({ card, time, marks, end }: { card: TaskCard; time?: ReactNode
               ))}
             </ol>
           )}
-          {card.branch && <p className="m-0"><span className="font-semibold">{t("cards.task.branch")}</span> <bdi className="font-mono">{card.branch}</bdi></p>}
+          {card.branch && <p className="m-0 min-w-0 [overflow-wrap:anywhere]"><span className="font-semibold">{t("cards.task.branch")}</span> <bdi className="font-mono">{card.branch}</bdi></p>}
           {/* When it started; when it was last updated is the card's foot. */}
           {card.startedAt && <p data-testid="status-card-started" className="m-0 text-text-primary/65">{t("cards.task.started", { ago: ago(card.startedAt / 1000) })}</p>}
           {links.length > 0 && (
             <ul className="m-0 list-none space-y-1 p-0">
               {links.map((link, i) => (
-                <li key={i}>
+                <li key={i} className="min-w-0 [overflow-wrap:anywhere]">
                   <a data-testid="status-card-link" {...externalLinkProps(link.url)} className="text-link underline decoration-dotted" dir="ltr">
                     <bdi>{link.label ?? cardLinkHost(link.url)}</bdi>
                   </a>
