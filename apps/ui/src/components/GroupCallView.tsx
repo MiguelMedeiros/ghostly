@@ -6,6 +6,7 @@ import type { CallDevices } from "../hooks/useCallDevices";
 import type { GroupCallError } from "../hooks/useGroupCall";
 import { applySpeaker } from "../lib/mediaDevices";
 import { useI18n, type Translate, type TranslationKey } from "../contexts/I18nContext";
+import { useIsLocked } from "../contexts/LockScreenContext";
 import { listText } from "../lib/listText";
 import { useBackCloses, useTabTrap } from "../hooks/useDismiss";
 import { useFocusCameFrom } from "../hooks/useFocusCameFrom";
@@ -146,17 +147,27 @@ function useCallNews(participants: GroupCallParticipant[], connected: boolean, t
   return news;
 }
 
-/** A track drawn in a <video>, muted: the sound plays from the participant's own <audio>. */
+/**
+ * A track drawn in a <video>, muted: the sound plays from the participant's own <audio>. Under the lock screen nobody
+ * sees it: the video lets go of its stream and has it back at the unlock, as the 1:1 call window's (CallOverlay).
+ */
 function TrackVideo({ track, fit, mirror }: { track: MediaStreamTrack; fit: "cover" | "contain"; mirror?: boolean }) {
   const ref = useRef<HTMLVideoElement>(null);
+  const locked = useIsLocked();
   useEffect(() => {
-    if (!ref.current || typeof MediaStream !== "function") return;
+    const video = ref.current;
+    if (!video) return;
+    if (locked) {
+      if (video.srcObject) video.srcObject = null;
+      return;
+    }
+    if (typeof MediaStream !== "function") return;
     try {
-      ref.current.srcObject = new MediaStream([track]);
+      video.srcObject = new MediaStream([track]);
     } catch {
       // a track this browser cannot draw: the tile keeps its black
     }
-  }, [track]);
+  }, [track, locked]);
   return <video ref={ref} autoPlay playsInline muted className={`absolute inset-0 w-full h-full bg-black ${fit === "contain" ? "object-contain" : "object-cover"}`} style={mirror ? { transform: "scaleX(-1)" } : undefined} />;
 }
 
