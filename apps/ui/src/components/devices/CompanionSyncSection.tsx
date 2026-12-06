@@ -59,16 +59,26 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
 
   const needsPassword = Boolean(passwordHash && unlockedForHash !== passwordHash);
 
-  const loadStatus = useCallback(async (includeSecret = false) => {
+  // The error a 5 s background refresh put up: the next one that works takes it away. An error an action put up
+  // (pair, sync, toggle, ...) is another object and stays until the person does something else.
+  const refreshError = useRef<Problem | null>(null);
+  const loadStatus = useCallback(async (includeSecret = false, background = false) => {
     try {
       const next = await engine.call("companionStatus", includeSecret ? { showSecret: true } : {});
       setStatus(next);
+      if (background && refreshError.current) {
+        const was = refreshError.current;
+        refreshError.current = null;
+        setError((shown) => (shown === was ? null : shown));
+      }
       if (includeSecret) {
         setRevealedCode(next.pairingCode);
       }
       return next;
     } catch (cause) {
-      setError(problemText(cause, t));
+      const problem = problemText(cause, t);
+      if (background) refreshError.current = problem;
+      setError(problem);
       return null;
     }
   }, [t]);
@@ -92,7 +102,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
     if (!status?.enabled) return;
     // Never refetch secrets on background status polls; keep `revealedCode` in component state until hidden or rotated.
     const timer = setInterval(() => {
-      void loadStatus(false);
+      void loadStatus(false, true);
     }, REFRESH_MS);
     return () => clearInterval(timer);
   }, [status?.enabled, loadStatus]);
