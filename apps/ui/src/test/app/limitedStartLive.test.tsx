@@ -29,6 +29,7 @@ describe("the restored copy's line", () => {
     expect(before).toContain(said);
     // The line on screen is not a second region saying it again.
     expect(liveRegionsIn(screen.getByTestId("restore-limited-banner"))).toEqual([]);
+    expect(screen.getByTestId("restore-limited-title")).toHaveAttribute("aria-hidden", "true");
     // A tombstone: the same region says the new hint.
     act(() => fakeEngine.setState({ limited: true, restoreCheck: "removed" }));
     expect(said?.textContent).toBe("Restored copy, offline for now · This backup is from before a device was removed. Starting it makes a second copy of your profile.");

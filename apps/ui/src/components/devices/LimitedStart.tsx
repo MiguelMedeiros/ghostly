@@ -141,7 +141,7 @@ function RestoreBanner({ check }: { check: "checking" | "removed" }) {
     <div data-testid="restore-limited-banner" data-check={check} className="shrink-0 border-b border-border bg-surface px-4 py-2 space-y-2">
       <div className="flex items-start gap-2.5">
         <span aria-hidden="true" className="mt-1 h-2 w-2 shrink-0 rounded-full bg-yellow-500" />
-        <p aria-hidden="true" className="m-0 min-w-0 flex-1 text-xs text-text-secondary"><RestoreLine check={check} /></p>
+        <p aria-hidden="true" data-testid="restore-limited-title" className="m-0 min-w-0 flex-1 text-xs text-text-secondary"><RestoreLine check={check} /></p>
         <InfoButton open={open} onToggle={() => setOpen(!open)} controls={`${id}-info`} testId="restore-limited-info" />
       </div>
       {open && <p id={`${id}-info`} data-testid="restore-limited-text" className="m-0 rounded-lg bg-surface-hover px-3 py-2 text-xs leading-5 text-text-secondary">{t("devices.limited.restoreInfo")}</p>}
