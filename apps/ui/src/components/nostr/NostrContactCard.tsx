@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { NostrContactView, NostrDraftRequest, NostrNoteView } from "@ghostly/browser/nostr/types";
 import { useEngineValue } from "../../lib/engineState";
@@ -12,6 +12,7 @@ import { initial } from "../../lib/initial";
 import { shownUrl } from "../../lib/parse";
 import { namesText } from "../../lib/listText";
 import { isolate } from "../../lib/ownStatus";
+import { focusLost } from "../../lib/focus";
 
 
 /**
@@ -33,10 +34,22 @@ export function NostrContactCard({ linkId, view, name, compact = false, turning 
   const [publish, setPublish] = useState<NostrDraftRequest | null>(null);
   const busy = view.loading;
   const wait = !!busy || turning;
-  const load = (what: "profile" | "follows" | "notes", more = false) => { setError(""); void engine.call("nostrLoadContact", { linkId, subject: view.subject, what, more }).catch(e => setError(problemLine(e, t))); };
-  const loadOwn = (subject: string) => { setError(""); void engine.call("nostrLoadOwn", { subject }).catch(e => setError(problemLine(e, t))); };
   const p = view.profile, f = view.follows, n = view.notes;
   const notes = useShownNotes(linkId, view, own.map(o => o.mute?.fetchedAt ?? 0).join(" "));
+  // The last Older notes removes itself: the focus goes to the first note it brought in (its index here), not to the page.
+  const list = useRef<HTMLUListElement>(null), older = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const at = older.current;
+    if (at === undefined || !notes.list || notes.list.length <= at) return;
+    older.current = undefined;
+    if (focusLost()) list.current?.querySelectorAll<HTMLElement>("[data-testid=nostr-note]")[at]?.focus();
+  }, [notes.list]);
+  const load = (what: "profile" | "follows" | "notes", more = false) => {
+    setError("");
+    older.current = more ? notes.list?.length : undefined;
+    void engine.call("nostrLoadContact", { linkId, subject: view.subject, what, more }).catch(e => { older.current = undefined; setError(problemLine(e, t)); });
+  };
+  const loadOwn = (subject: string) => { setError(""); void engine.call("nostrLoadOwn", { subject }).catch(e => setError(problemLine(e, t))); };
   const profile = p?.profile;
   const myKey = f?.hints?.myKey ?? own[0]?.subject;
   const relays = settings?.relays ?? [];
@@ -102,9 +115,9 @@ export function NostrContactCard({ linkId, view, name, compact = false, turning 
           {n.authorMuted ? <Notice testId="nostr-notes-muted">{t("identities.nostr.muted")}</Notice> : n.count === 0 ? <p data-testid="nostr-notes-none">{t("identities.nostr.notesNone")}</p>
             : notes.error ? <Notice tone="error" testId="nostr-notes-error">{problemLine(notes.error, t)}</Notice>
             : !notes.list ? <p data-testid="nostr-notes-loading">{t("identities.activity.loading")}</p> : (
-            <ul className="space-y-2" data-testid="nostr-notes">
+            <ul ref={list} className="space-y-2" data-testid="nostr-notes">
               {notes.list.map(note => (
-                <li key={note.id} data-testid="nostr-note" className="rounded-lg border border-border p-2 space-y-0.5">
+                <li key={note.id} tabIndex={-1} data-testid="nostr-note" className="rounded-lg border border-border p-2 space-y-0.5">
                   <p dir="auto" className="text-text-primary whitespace-pre-wrap break-words">{note.content}</p>
                   <p className="text-[11px]">{ago(note.createdAt)}{note.reply ? ` · ${t("identities.nostr.aReply")}` : ""}</p>
                 </li>
