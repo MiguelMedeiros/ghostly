@@ -283,9 +283,31 @@ describe("every route lands on the one screen", () => {
     const { user } = renderApp(<DevicesSection />);
     const row = await screen.findByTestId("device-add-full");
     expect(row).toHaveTextContent("This profile has 4 devices, the most it can have.");
-    expect(within(row).getByTestId("device-add-open")).toBeDisabled();
+    expect(within(row).getByTestId("device-add-open")).toHaveAttribute("aria-disabled", "true");
     await user.click(within(row).getByRole("button", { name: "More info" }));
     expect(row).toHaveTextContent("To add another, remove one first: open its menu below and choose Remove.");
+  });
+
+  it("the dialog that added the fourth device gives the keyboard back to Add a device, off now, not to the page", async () => {
+    const devices = (names: string[]) => set(names.map((name, slot) => ({ key: String(slot).repeat(43), name, slot, self: slot === 0, active: slot === 0, status: "live" })) as DeviceSetView["devices"]);
+    let names = ["MacBook", "iPhone", "iPad"];
+    fakeEngine.on("deviceSet", () => devices(names));
+    fakeEngine.on("deviceEnrollView", () => ({ role: "inviter", step: "waiting", code: "ghostly1zexample", expires: Math.floor(Date.now() / 1000) + 600 }));
+    const { user } = renderApp(<DevicesSection />);
+    const open = await screen.findByTestId("device-add-open");
+    await waitFor(() => expect(open).toBeEnabled());
+    open.focus();
+    await user.keyboard("{Enter}");
+    await screen.findByTestId("device-add");
+    // The fourth device joins while the dialog is open: the next read of the set has it.
+    names = [...names, "Linux"];
+    await screen.findByTestId("device-add-full", {}, { timeout: 5_000 });
+    await user.click(within(screen.getByTestId("device-add")).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByTestId("device-add")).toBeNull());
+    expect(open).toHaveFocus();
+    expect(open).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("device-add")).toBeNull();
   });
 
   it("is not offered where an app has one profile only", async () => {

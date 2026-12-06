@@ -67,7 +67,8 @@ export function DevicesSection() {
   // Add a device and a new device secret, which the engine refuses while a move runs: off then, after the password was
   // typed is too late to say so. `aria-disabled`, not disabled, which would drop a keyboard's focus to the page when the
   // other device starts the move; the move's steps right below say what is going on.
-  const notDuringMove = running ? { "aria-disabled": true, className: "aria-disabled:opacity-40 aria-disabled:cursor-not-allowed" } as const : {};
+  const off = { "aria-disabled": true, className: "aria-disabled:opacity-40 aria-disabled:cursor-not-allowed" } as const;
+  const notDuringMove = running ? off : {};
   // Cancel pressed in those steps: once they go, the keyboard focus goes to that device's row, not to the page.
   const [refocus, setRefocus] = useState<string | null>(null);
   const cancelRunning = async (key: string) => { await engine.call("deviceHandoffCancel"); setRefocus(key); };
@@ -129,11 +130,12 @@ export function DevicesSection() {
       {/* A new secret, said: its notice has no role. Mounted before it, first in the card (a last child would draw a line
           under the one before it). */}
       <p role="status" className="sr-only" data-testid="device-secret-said">{secret.done ? t("devices.secret.done") : ""}</p>
-      {/* Four devices, the most a profile has (WISP 06): the button stays, off, and the line says why. */}
+      {/* Four devices, the most a profile has (WISP 06): the button stays, off, and the line says why. `aria-disabled` too:
+          the dialog that added the fourth gives the keyboard focus back to it as it closes. */}
       <Row testId={full ? "device-add-full" : undefined} label={t("devices.section.lead")} hint={full ? t("devices.section.full") : t("devices.section.leadHint")}
         info={full ? t("devices.section.fullInfo") : t("devices.section.info")}>
-        <Button ref={addButton} data-testid="device-add-open" onClick={() => { if (!running) setAdding(true); }} disabled={!view || full}
-          {...notDuringMove}>{t("devices.add.button")}</Button>
+        <Button ref={addButton} data-testid="device-add-open" onClick={() => { if (!running && !full) setAdding(true); }} disabled={!view}
+          {...(running || full ? off : {})}>{t("devices.add.button")}</Button>
       </Row>
       {/* The other way round: this device, with a profile from another device. Offered while this profile has no other device. */}
       {canSwitch && view && devices.length <= 1 && !view.foreignSet && (
