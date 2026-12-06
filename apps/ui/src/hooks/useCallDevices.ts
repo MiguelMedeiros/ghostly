@@ -117,6 +117,8 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
   const [recheck, setRecheck] = useState(0);
   /** What was told this call (`<kind>:<id>` a device offered back, `<kind>:missing` a loss), so each is told once. */
   const offered = useRef(new Set<string>());
+  /** Counts the calls that ended: a fall back that fails once its call is over has no call left to tell. */
+  const callsEnded = useRef(0);
 
   const run = useCallback(async (work: () => Promise<void>) => {
     busy.current = true;
@@ -170,15 +172,15 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
     for (const fall of [...falls].reverse()) lost(fall.kind, fall.name);
     if (falls.length) {
       let failed = false;
+      const thisCall = callsEnded.current;
       await run(async () => {
         for (const fall of falls) {
           try {
             await fall.to();
           } catch {
             // Refused after the call ended (the Linux Desktop opens the default slowly): no call left to tell, and the
-            // notice would come up in the next one.
-            const now = state.current.webrtc.callState;
-            if (!failed && now !== "idle" && now !== "incoming") setNotice({ kind: fall.kind, type: "gone", name: fall.name });
+            // notice would come up in the next one, even one placed or answered meanwhile.
+            if (!failed && callsEnded.current === thisCall) setNotice({ kind: fall.kind, type: "gone", name: fall.name });
             failed = true;
           }
         }
@@ -242,6 +244,7 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
   // The speaker the profile chose, from the start of each call; the offers are made again in the next call.
   useEffect(() => {
     if (!active) {
+      callsEnded.current++;
       setSpeaker(undefined);
       setNotice(null);
       offered.current.clear();
