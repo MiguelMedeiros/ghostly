@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createIdentity, createLink, createRelayPayload, parseRelayPayload, HoldKeys, HOLD_LIMITS, RatchetBox, emptyRatchetState, fromBase64Url, identityFromSeedB64, type PaymentRequest, type PkarrTransport, type SignedPacket, type ImageMeta, type VideoMeta, type VoiceMeta } from "@ghostly/core";
+import { PublishFailedError, createIdentity, createLink, createRelayPayload, parseRelayPayload, HoldKeys, HOLD_LIMITS, RatchetBox, emptyRatchetState, fromBase64Url, identityFromSeedB64, type PaymentRequest, type PkarrTransport, type SignedPacket, type ImageMeta, type VideoMeta, type VoiceMeta } from "@ghostly/core";
 import { HoldEngine, emptyHoldState, holdFetchTimeoutMs, type HoldHost } from "../src/engine/hold";
 import { presignS3 } from "../src/backup/s3";
 import type { HoldStore, StoredBackup } from "../src/backup/storage";
@@ -697,6 +697,211 @@ describe("store-and-forward engine", () => {
     a.stored = { ...a.stored, hold: { ...a.stored.hold!, outbox: [{ ...a.stored.hold!.outbox[0], bytes: HOLD_LIMITS.maxMailboxBytes - 10 }] } };
     await expect(a.engine.hold("link-a", { kind: "text", id: "wire-fat", messageId: "fat", bytes: 100, timestamp: 4 })).rejects.toThrow(/would exceed/);
     expect(a.delivery.get("fat")?.state).toBe("failed");
+  });
+
+  it("an item that failed while every relay was down, retried after a later item was picked up, reaches the contact", async () => {
+    const { a, b, buckets, transport } = setup();
+    engines.push(a.engine, b.engine);
+    const publish = transport.publish;
+    transport.publish = async () => { throw new PublishFailedError("every relay is out of reach", false); };
+    a.messages.set("m1", { text: "first, while the relays were down", timestamp: 1 });
+    await expect(a.engine.hold("link-a", { kind: "text", id: "wire-m1-item", messageId: "m1", bytes: 33, timestamp: 1 })).rejects.toThrow(/could not tell the contact/);
+    expect(a.delivery.get("m1")?.state).toBe("failed");
+    transport.publish = publish;
+    a.messages.set("m2", { text: "second, the relays back", timestamp: 2 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m2-item", messageId: "m2", bytes: 23, timestamp: 2 });
+    b.engine.start();
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-m2-item"]));
+    a.engine.start();
+    await vi.waitFor(() => expect(a.delivery.get("m2")?.state).toBe("delivered"));
+
+    // Retry on the first: Bob took everything up to 2, so it goes under 3, not under the 1 he reads past.
+    expect(await a.engine.retry("link-a", "m1")).toBe(true);
+    expect(a.delivery.get("m1")?.state).toBe("held");
+    expect(a.stored.hold!.outbox).toMatchObject([{ messageId: "m1", state: "held" }]);
+    b.engine.wake("link-b");
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-m2-item", "wire-m1-item"]));
+    expect(b.received[1].text).toBe("first, while the relays were down");
+    a.engine.wake("link-a");
+    await vi.waitFor(() => expect(a.delivery.get("m1")?.state).toBe("delivered"));
+    await vi.waitFor(() => expect(buckets.alice.store.objects.size).toBe(0));
+  });
+
+  it("a held file whose pointer publish failed but may have landed, picked up there, is delivered on retry and not refused", async () => {
+    const { a, b, transport } = setup();
+    engines.push(a.engine, b.engine);
+    // The contact's app as it is: a file it has is refused as a duplicate, unless the pickup sees it stored already.
+    const seen = new Set<string>();
+    const receiveFile = b.host.receiveFile;
+    b.host.receiveFile = async (linkId, file, bytes, digest, held) => {
+      if (seen.has(file.wireId)) return "duplicate file id";
+      seen.add(file.wireId);
+      return receiveFile(linkId, file, bytes, digest, held);
+    };
+    const publish = transport.publish;
+    // A relay that did not answer in time, after it stored the pointer.
+    transport.publish = async function (identity, records) { await publish.call(this, identity, records); throw new PublishFailedError("did not answer in time", true); };
+    a.files.set("link-a-out-f1", { bytes: new Uint8Array(500).fill(3), name: "ghost.png", size: 500, mime: "image/png" });
+    a.messages.set("f1", { file: { name: "ghost.png", size: 500, mime: "image/png" }, timestamp: 1 });
+    await expect(a.engine.hold("link-a", { kind: "file", id: "wire-f1-item", messageId: "f1", ref: "link-a-out-f1", bytes: 500, timestamp: 1 })).rejects.toThrow(/could not tell the contact/);
+    transport.publish = publish;
+    b.engine.start();
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item"]));
+    a.messages.set("m2", { text: "second", timestamp: 2 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m2-item", messageId: "m2", bytes: 6, timestamp: 2 });
+    b.engine.wake("link-b");
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item", "wire-m2-item"]));
+    a.engine.start();
+    await vi.waitFor(() => expect(a.delivery.get("m2")?.state).toBe("delivered"));
+
+    // Retry: under its first sequence, which the contact has, so it is delivered.
+    expect(await a.engine.retry("link-a", "f1")).toBe(true);
+    a.engine.wake("link-a");
+    await vi.waitFor(() => expect(a.delivery.get("f1")?.state).toBe("delivered"));
+    expect(b.received).toHaveLength(2);
+    expect(b.stored.hold!.refusedSeqs ?? []).toEqual([]);
+  });
+
+  it("a held file whose pointer reached no relay, picked up through an earlier pointer, is delivered on retry and not refused", async () => {
+    const { a, b, transport } = setup();
+    engines.push(a.engine, b.engine);
+    // The contact's app as it is: a file it has is refused as a duplicate.
+    const seen = new Set<string>();
+    const receiveFile = b.host.receiveFile;
+    b.host.receiveFile = async (linkId, file, bytes, digest, held) => {
+      if (seen.has(file.wireId)) return "duplicate file id";
+      seen.add(file.wireId);
+      return receiveFile(linkId, file, bytes, digest, held);
+    };
+    a.messages.set("m0", { text: "first", timestamp: 1 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m0-item", messageId: "m0", bytes: 5, timestamp: 1 });
+    // The manifest is rewritten with the file, then every relay is out of reach: the pointer out says top 1.
+    const publish = transport.publish;
+    transport.publish = async () => { throw new PublishFailedError("every relay is out of reach", false); };
+    a.files.set("link-a-out-f1", { bytes: new Uint8Array(500).fill(3), name: "ghost.png", size: 500, mime: "image/png" });
+    a.messages.set("f1", { file: { name: "ghost.png", size: 500, mime: "image/png" }, timestamp: 1 });
+    await expect(a.engine.hold("link-a", { kind: "file", id: "wire-f1-item", messageId: "f1", ref: "link-a-out-f1", bytes: 500, timestamp: 1 })).rejects.toThrow(/could not tell the contact/);
+    transport.publish = publish;
+    // Bob reads that manifest through the pointer out and takes the file too.
+    b.engine.start();
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-m0-item", "wire-f1-item"]));
+    a.messages.set("m3", { text: "third", timestamp: 3 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m3-item", messageId: "m3", bytes: 5, timestamp: 3 });
+    b.engine.wake("link-b");
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-m0-item", "wire-f1-item", "wire-m3-item"]));
+    a.engine.start();
+    await vi.waitFor(() => expect(a.delivery.get("m3")?.state).toBe("delivered"));
+
+    // Retry: under the sequence the contact has it, so it is delivered.
+    expect(await a.engine.retry("link-a", "f1")).toBe(true);
+    b.engine.wake("link-b");
+    a.engine.wake("link-a");
+    await vi.waitFor(() => expect(a.delivery.get("f1")?.state).toBe("delivered"));
+    expect(b.received).toHaveLength(3);
+    expect(b.stored.hold!.refusedSeqs ?? []).toEqual([]);
+  });
+
+  it("a held file whose pointer reached no relay, picked up through the pointer of an item that expired, is delivered on retry", async () => {
+    let now = Date.parse("2026-09-23T00:00:00Z");
+    const { a, b, transport } = setup({ now: () => now });
+    engines.push(a.engine, b.engine);
+    a.host.ttlMs = () => 60 * 60_000;
+    const seen = new Set<string>();
+    const receiveFile = b.host.receiveFile;
+    b.host.receiveFile = async (linkId, file, bytes, digest, held) => {
+      if (seen.has(file.wireId)) return "duplicate file id";
+      seen.add(file.wireId);
+      return receiveFile(linkId, file, bytes, digest, held);
+    };
+    a.messages.set("m0", { text: "first", timestamp: now });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m0-item", messageId: "m0", bytes: 5, timestamp: now });
+    // Every relay out of reach: m0 expires here, and the pointer with top 1 stays out.
+    const publish = transport.publish;
+    transport.publish = async () => { throw new PublishFailedError("every relay is out of reach", false); };
+    vi.useFakeTimers({ now });
+    a.engine.start();
+    now += 2 * 60 * 60_000;
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(a.delivery.get("m0")?.state).toBe("failed");
+    expect(a.stored.hold!.outbox).toEqual([]);
+    await a.engine.stop();
+    vi.useRealTimers();
+    a.files.set("link-a-out-f1", { bytes: new Uint8Array(500).fill(3), name: "ghost.png", size: 500, mime: "image/png" });
+    a.messages.set("f1", { file: { name: "ghost.png", size: 500, mime: "image/png" }, timestamp: now });
+    await expect(a.engine.hold("link-a", { kind: "file", id: "wire-f1-item", messageId: "f1", ref: "link-a-out-f1", bytes: 500, timestamp: now })).rejects.toThrow(/could not tell the contact/);
+    transport.publish = publish;
+    // Bob reads the rewritten manifest through the pointer with top 1 and takes the file.
+    b.engine.start();
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item"]));
+    a.messages.set("m3", { text: "third", timestamp: now });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m3-item", messageId: "m3", bytes: 5, timestamp: now });
+    b.engine.wake("link-b");
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item", "wire-m3-item"]));
+    now += 60_000;
+    a.engine.start();
+    await vi.waitFor(() => expect(a.delivery.get("m3")?.state).toBe("delivered"));
+
+    // Retry: under the sequence the contact has it, so it is delivered.
+    expect(await a.engine.retry("link-a", "f1")).toBe(true);
+    b.engine.wake("link-b");
+    a.engine.wake("link-a");
+    await vi.waitFor(() => expect(a.delivery.get("f1")?.state).toBe("delivered"));
+    expect(b.received).toHaveLength(2);
+    expect(b.stored.hold!.refusedSeqs ?? []).toEqual([]);
+  });
+
+  it("a held file whose sealing again for another session failed, picked up already, is delivered on retry and not refused", async () => {
+    const { a, b, buckets } = setup({ ratchet: { alice: true, bob: true } });
+    engines.push(a.engine, b.engine);
+    const seen = new Set<string>();
+    const receiveFile = b.host.receiveFile;
+    b.host.receiveFile = async (linkId, file, bytes, digest, held) => {
+      if (seen.has(file.wireId)) return "duplicate file id";
+      seen.add(file.wireId);
+      return receiveFile(linkId, file, bytes, digest, held);
+    };
+    a.files.set("link-a-out-f1", { bytes: new Uint8Array(500).fill(3), name: "ghost.png", size: 500, mime: "image/png" });
+    a.messages.set("f1", { file: { name: "ghost.png", size: 500, mime: "image/png" }, timestamp: 1 });
+    await a.engine.hold("link-a", { kind: "file", id: "wire-f1-item", messageId: "f1", ref: "link-a-out-f1", bytes: 500, timestamp: 1 });
+    b.engine.start();
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item"]));
+    // The chat's ratchet seals in another session now, and sealing f1 again there fails once: f1 fails.
+    const hold = a.stored.hold!;
+    a.stored = { ...a.stored, hold: { ...hold, outbox: hold.outbox.map((e) => ({ ...e, sid: "an-older-session" })) } };
+    const put = buckets.alice.store.put;
+    buckets.alice.store.put = async () => { buckets.alice.store.put = put; throw new Error("S3 refused (503 SlowDown)"); };
+    a.messages.set("m2", { text: "second", timestamp: 2 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m2-item", messageId: "m2", bytes: 6, timestamp: 2 });
+    expect(a.delivery.get("f1")?.state).toBe("failed");
+    b.engine.wake("link-b");
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item", "wire-m2-item"]));
+    a.engine.start();
+    await vi.waitFor(() => expect(a.delivery.get("m2")?.state).toBe("delivered"));
+
+    // Retry: under the sequence the contact has it, so it is delivered.
+    expect(await a.engine.retry("link-a", "f1")).toBe(true);
+    b.engine.wake("link-b");
+    a.engine.wake("link-a");
+    await vi.waitFor(() => expect(a.delivery.get("f1")?.state).toBe("delivered"));
+    expect(b.received).toHaveLength(2);
+    expect(b.stored.hold!.refusedSeqs ?? []).toEqual([]);
+  });
+
+  it("a held item stored here already is taken as picked up, not refused, under whatever sequence it comes again", async () => {
+    const { a, b } = setup();
+    engines.push(a.engine, b.engine);
+    b.host.taken = async (_id, id) => b.received.some((r) => r.id === id);
+    b.host.receiveFile = async () => "duplicate file id";
+    a.files.set("link-a-out-f1", { bytes: new Uint8Array(500).fill(3), name: "ghost.png", size: 500, mime: "image/png" });
+    a.messages.set("f1", { file: { name: "ghost.png", size: 500, mime: "image/png" }, timestamp: 1 });
+    b.received.push({ kind: "file", id: "wire-f1-item", timestamp: 1 });
+    await a.engine.hold("link-a", { kind: "file", id: "wire-f1-item", messageId: "f1", ref: "link-a-out-f1", bytes: 500, timestamp: 1 });
+    b.engine.start();
+    await vi.waitFor(() => expect(b.stored.hold!.inSeq).toBe(1));
+    expect(b.stored.hold!.refusedSeqs ?? []).toEqual([]);
+    expect(b.engine.view("link-b")).toMatchObject({ refused: 0 });
+    a.engine.start();
+    await vi.waitFor(() => expect(a.delivery.get("f1")?.state).toBe("delivered"));
   });
 
   it("drops an item nobody picked up after seven days, and the contact never sees it", async () => {
