@@ -1,4 +1,4 @@
-// covers: wallet.test-coins, backup.profile.file, backup.progress, devices.remove, devices.companion.app, wallet.fedimint.notes
+// covers: wallet.test-coins, backup.profile.file, backup.progress, devices.remove, devices.companion.app, wallet.fedimint.notes, wallet.lightning.sources, wallet.onchain.sources, wallet.instances.remove
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
@@ -9,11 +9,15 @@ import { ProfileBackups } from "../../components/ProfileBackups";
 import { DevicesSection } from "../../components/devices/DevicesSection";
 import { CompanionSyncSection } from "../../components/devices/CompanionSyncSection";
 import { FedimintWalletPanel } from "../../components/FedimintWalletPanel";
+import { SourcePicker } from "../../components/wallet/providers/SourcePicker";
 import { backUpToFile } from "../../lib/backupFile";
 import type { WalletPlatform, WalletState } from "../../lib/platform";
+import { Wallet } from "../../pages/Wallet";
 import { fakeEngine, walletView } from "../fakeEngine";
-import { mint, TEST_MINT } from "../payments/fixtures";
+import { mint, REAL_MINT, TEST_MINT } from "../payments/fixtures";
 import { renderApp } from "../render";
+import { choose } from "../select";
+import { offered, sourceView } from "../wallet/descriptors";
 
 // A success line said to a screen reader: through a status region that is on the page BEFORE the action (a region
 // mounted with its text is not read out), whose text becomes the line shown. Never an alert: nothing went wrong.
@@ -126,6 +130,58 @@ describe("a success line is said through a status region that was there before",
       const saidRedeemed = before.filter(({ was }) => was.trim() === redeemed.trim());
       expect(saidRedeemed).toHaveLength(1);
       expect(saidRedeemed[0].el.textContent).toBe(saidRedeemed[0].was);
+    });
+  });
+
+  describe("a wallet's Source", () => {
+    it("a provider's save: the focus goes to the source select, whose name does not change", async () => {
+      const { user } = renderApp(<SourcePicker kind="lightning" view={sourceView({ offered: offered("lightning", "mainnet") })} onSet={async () => {}} />);
+      await choose(user, screen.getByRole("combobox", { name: "Lightning source" }), "nwc");
+      await user.type(screen.getByLabelText("Connection URI"), "nostr+walletconnect://wallet");
+      const before = regions();
+      screen.getByTestId("provider-save").focus();
+      await user.keyboard("{Enter}");
+      const saved = await screen.findByTestId("lightning-source-saved");
+      expect(saved).toHaveTextContent("Nostr Wallet Connect is now your Lightning source.");
+      await saidThrough(before, () => saved.textContent ?? "");
+    });
+
+    it("a changed server: the focus goes back to Change server", async () => {
+      const view = sourceView({ mode: "testnet", offered: offered("onchain", "testnet"), providerId: "bdk", label: "BDK wallet", status: "error", failures: 4, problem: "unreachable",
+        config: { network: "signet", script: "bip84", esplora: "https://mempool.space/signet/api" }, error: "Could not connect to BDK wallet: no answer" });
+      const { user } = renderApp(<SourcePicker kind="onchain" view={view} onRetry={async () => {}} onReconfigure={async () => {}} />);
+      await user.click(screen.getByTestId("onchain-source-change-server"));
+      const before = regions();
+      screen.getByTestId("onchain-source-server-save").focus();
+      await user.keyboard("{Enter}");
+      const saved = await screen.findByTestId("onchain-source-saved");
+      expect(saved).toHaveTextContent("BDK wallet now uses that server.");
+      await saidThrough(before, () => saved.textContent ?? "");
+    });
+  });
+
+  describe("Remove wallet's Copy ecash: the focus stays on it, its name unchanged", () => {
+    async function openRemove(tokens: { mint: string; token: string; amount: number }[]) {
+      const app = renderApp(<Wallet />);
+      app.engine.update({ wallet: walletView({ mints: [mint(REAL_MINT, 21_000)], balance: 21_000 }) });
+      await app.user.click(await screen.findByTestId("wallet-card-cashu-mainnet"));
+      await app.user.click(await screen.findByTestId("wallet-remove"));
+      app.engine.on("walletExport", () => tokens);
+      return app;
+    }
+
+    it.each([
+      ["the ecash copied", [{ mint: REAL_MINT, token: "cashuBfixture", amount: 21_000 }], "Ecash copied"],
+      ["no ecash to copy", [], "There is no ecash to copy."],
+    ])("%s", async (_, tokens, line) => {
+      const { user } = await openRemove(tokens);
+      const before = regions();
+      const copy = screen.getByTestId("wallet-remove-copy-tokens");
+      copy.focus();
+      await user.keyboard("{Enter}");
+      const notice = await screen.findByTestId("wallet-remove-notice");
+      expect(notice).toHaveTextContent(line);
+      await saidThrough(before, () => notice.textContent ?? "");
     });
   });
 });
