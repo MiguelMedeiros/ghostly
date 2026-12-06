@@ -111,4 +111,27 @@ describe("a call's device unplugged mid-call", () => {
     expect(webrtc.switchMicrophone).toHaveBeenCalledWith(null);
     expect(result.current?.notice).toMatchObject({ kind: "audioinput", type: "gone", name: "Mic m1" });
   });
+
+  it("says nothing in the next call when the fall back failed after the call ended", async () => {
+    const { webrtc, camera } = call(false);
+    camera.readyState = "ended";
+    // The Linux Desktop opens the default camera natively, slowly: the call ends before it says it can't.
+    let refuse = () => {};
+    webrtc.switchCamera = vi.fn(() => new Promise<void>((_, reject) => { refuse = () => reject(Object.assign(new Error("Requested device not found"), { name: "NotFoundError" })); }));
+    const { result, rerender } = await unplug(webrtc, devices(["c1"], ["m1"]), devices([], ["m1"]));
+    expect(webrtc.switchCamera).toHaveBeenCalledWith(null);
+
+    webrtc.callState = "idle";
+    webrtc.localStream = null as unknown as MediaStream;
+    rerender();
+    await act(async () => refuse());
+
+    // The next call, within the notice's 10 s.
+    webrtc.callState = "connected";
+    webrtc.localStream = { getAudioTracks: () => [track("m1", "Mic m1")], getVideoTracks: () => [] } as unknown as MediaStream;
+    webrtc.isVideoOff = true;
+    rerender();
+    await act(async () => {});
+    expect(result.current?.notice).toBeNull();
+  });
 });

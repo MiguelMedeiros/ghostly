@@ -49,16 +49,17 @@ export const DONE_MS = 1200;
 /**
  * What the contact sees, as a sentence: "Alice sees your OpenPGP key …9F04 4120, your own key, valid until …". One
  * sentence per case, so each language orders it its own way; the category and validity are the card's own words.
+ * Every place is filled in one pass: a contact named "{{short}}", filled first, had the key put in its name.
  */
 const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
 function seesLine(card: IdCardContent, contact: string, on: boolean, t: Translate): ReactNode {
-  const params = { contact: isolate(contact), label: card.label, category: lower(card.category), validity: lower(card.validity) };
   const text = card.attested
-    ? (on ? t("identities.picker.seesAccount", params) : t("identities.picker.willSeeAccount", params))
+    ? (on ? t("identities.picker.seesAccount") : t("identities.picker.willSeeAccount"))
     : card.provider === "domain"
-      ? (on ? t("identities.picker.seesDomain", params) : t("identities.picker.willSeeDomain", params))
-      : (on ? t("identities.picker.sees", params) : t("identities.picker.willSee", params));
+      ? (on ? t("identities.picker.seesDomain") : t("identities.picker.willSeeDomain"))
+      : (on ? t("identities.picker.sees") : t("identities.picker.willSee"));
   return fillNodes(text, {
+    contact: isolate(contact), label: card.label, category: lower(card.category), validity: lower(card.validity),
     short: <bdi dir="ltr">{card.short}</bdi>,
   });
 }
@@ -256,7 +257,8 @@ export function IdentityPicker({ peerKey, contact, initial, onManage, onAdding, 
         </> : <>
           <p className="composer-sheet-hint" data-testid="composer-identity-hint" data-blocked={blocked ? true : undefined}>
             {blocked ?? (entry.ghostly
-              ? fillNodes(t("identities.ghostly.hintSees", { contact: named }), {
+              ? fillNodes(t("identities.ghostly.hintSees"), {
+                contact: named,
                 name: <bdi>{entry.card.name ?? ""}</bdi>,
                 key: <bdi dir="ltr">{entry.card.short}</bdi>,
               })
