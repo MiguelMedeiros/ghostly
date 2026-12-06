@@ -27,8 +27,10 @@
     "uninstall": "卸载",
     "uninstallText": "它的文件以及在所有聊天中的数据都会被删除。如需保留，请先导出数据。",
     "uninstallTitle": "卸载 {{title}}？",
+    "uninstalled": "已卸载 {{title}}。",
     "updateAsks": "有更新等你确认",
     "updateWaits": "版本 {{version}} 已就绪。",
+    "updated": "已将 {{title}} 更新到版本 {{version}}。",
     "version": "版本 {{version}}"
   },
   "builtIn": {
@@ -41,7 +43,8 @@
     "remove": "移除",
     "removeNamed": "移除 {{title}}",
     "removeText": "它将不再出现。要找回它，请从商店安装。",
-    "removeTitle": "移除 {{title}}？"
+    "removeTitle": "移除 {{title}}？",
+    "removed": "已移除 {{title}}。"
   },
   "card": {
     "ask": "向 {{name}} 要一个链接",
@@ -127,6 +130,7 @@
     "install": "安装",
     "installNamed": "安装 {{title}}",
     "installOpen": "安装并打开",
+    "installed": "已安装 {{title}}。",
     "ipInfo": "Ghostly 从 {{host}} 下载应用，该主机会知道你的 IP 地址和下载时间。",
     "ipInfoOffline": "该应用无法访问互联网，但其发布者仍可能知道你的 IP 地址以及你何时打开它。",
     "ipLine": "从 {{host}} 下载，该主机会看到你的 IP 地址。",
@@ -180,6 +184,7 @@
     "title": "在聊天中打开 {{title}}"
   },
   "store": {
+    "added": "已添加商店 {{name}}。",
     "clockLate": "该商店列表的日期晚于此设备的时钟。请检查此设备的日期和时间。",
     "count": "{{count}} 个应用",
     "count_one": "{{count}} 个应用",
@@ -206,10 +211,12 @@
     "removeTakenDown": "它下架了你安装的应用：{{titles}}。移除此商店后，该下架即失效。",
     "removeTakenDownOne": "它下架了你安装的一个应用：{{titles}}。移除此商店后，该下架即失效。",
     "removeTitle": "移除 {{name}}？",
+    "removed": "已移除商店 {{name}}。",
     "rollback": "该商店的链接现在提供的列表比你的更旧。Ghostly 保留了你的那份。",
     "showMore": "显示更多 ({{count}})",
     "stale": "自 {{date}} 起已过期",
-    "tooLarge": "该商店的列表太大，Ghostly 无法读取。"
+    "tooLarge": "该商店的列表太大，Ghostly 无法读取。",
+    "updated": "已更新商店 {{name}}。"
   },
   "title": "应用",
   "view": {

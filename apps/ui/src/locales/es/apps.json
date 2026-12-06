@@ -27,8 +27,10 @@
     "uninstall": "Desinstalar",
     "uninstallText": "Se borran sus archivos y sus datos en todos los chats. Exporta los datos antes para conservarlos.",
     "uninstallTitle": "¿Desinstalar {{title}}?",
+    "uninstalled": "Se desinstaló {{title}}.",
     "updateAsks": "Una actualización te espera",
     "updateWaits": "La versión {{version}} está lista.",
+    "updated": "{{title}} se actualizó a la versión {{version}}.",
     "version": "Versión {{version}}"
   },
   "builtIn": {
@@ -41,7 +43,8 @@
     "remove": "Quitar",
     "removeNamed": "Quitar {{title}}",
     "removeText": "No se te ofrecerá de nuevo. Para recuperarla, instálala desde una tienda.",
-    "removeTitle": "¿Quitar {{title}}?"
+    "removeTitle": "¿Quitar {{title}}?",
+    "removed": "Se quitó {{title}}."
   },
   "card": {
     "ask": "Pide a {{name}} un enlace",
@@ -127,6 +130,7 @@
     "install": "Instalar",
     "installNamed": "Instalar {{title}}",
     "installOpen": "Instalar y abrir",
+    "installed": "Se instaló {{title}}.",
     "ipInfo": "Ghostly descarga la app de {{host}}, que conoce tu dirección IP y cuándo.",
     "ipInfoOffline": "La app no tiene acceso a internet, pero su editor aún puede conocer tu dirección IP y cuándo la abres.",
     "ipLine": "Se descarga de {{host}}, que ve tu dirección IP.",
@@ -180,6 +184,7 @@
     "title": "Abrir {{title}} en un chat"
   },
   "store": {
+    "added": "Se añadió la tienda {{name}}.",
     "clockLate": "La lista de esta tienda tiene una fecha posterior al reloj de este dispositivo. Revisa la fecha y la hora de este dispositivo.",
     "count": "{{count}} apps",
     "count_one": "{{count}} app",
@@ -206,10 +211,12 @@
     "removeTakenDown": "Retiró apps que instalaste: {{titles}}. Quitar la tienda pone fin a esa retirada.",
     "removeTakenDownOne": "Retiró una app que instalaste: {{titles}}. Quitar la tienda pone fin a esa retirada.",
     "removeTitle": "¿Quitar {{name}}?",
+    "removed": "Se quitó la tienda {{name}}.",
     "rollback": "El enlace de esta tienda ahora tiene una lista más antigua que la tuya. Ghostly conservó la tuya.",
     "showMore": "Mostrar más ({{count}})",
     "stale": "Desactualizada desde el {{date}}",
-    "tooLarge": "La lista de esta tienda es demasiado grande para que Ghostly la lea."
+    "tooLarge": "La lista de esta tienda es demasiado grande para que Ghostly la lea.",
+    "updated": "Se actualizó la tienda {{name}}."
   },
   "title": "Apps",
   "view": {

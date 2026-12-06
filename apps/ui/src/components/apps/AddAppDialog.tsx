@@ -29,7 +29,11 @@ function hostOf(url: string): string {
   try { return new URL(url).host; } catch { return url; }
 }
 
-export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: () => void; onStoreAdded: () => void; onInstalled?: (app: InstalledAppView) => void }) {
+/**
+ * `onStoreAdded`: the stores changed, read them again. With the store when Add store added it (the page says so as the
+ * focus goes back to Add); without, a preview only marked one held.
+ */
+export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: () => void; onStoreAdded: (added?: AppStorePreview) => void; onInstalled?: (app: InstalledAppView) => void }) {
   const [app, setApp] = useState<{ url: string; preview: AppPreview } | null>(null);
   // An app found: its install screen takes Add's place, and Add goes, its Back and Escape with it. Left open under the
   // install screen, unseen, a second Back went to Add and closed the install screen while it installed.
@@ -37,7 +41,7 @@ export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: 
   return <AddLink onClose={onClose} onStoreAdded={onStoreAdded} onApp={setApp} />;
 }
 
-function AddLink({ onClose, onStoreAdded, onApp: setApp }: { onClose: () => void; onStoreAdded: () => void; onApp: (app: { url: string; preview: AppPreview }) => void }) {
+function AddLink({ onClose, onStoreAdded, onApp: setApp }: { onClose: () => void; onStoreAdded: (added?: AppStorePreview) => void; onApp: (app: { url: string; preview: AppPreview }) => void }) {
   const { t } = useI18n();
   const titleId = useId();
   const fieldId = useId();
@@ -110,7 +114,7 @@ function AddLink({ onClose, onStoreAdded, onApp: setApp }: { onClose: () => void
     if (!store) return;
     focusBack();
     setBusy(true); setError(null);
-    try { await engine.call("appStoreAdd", { url: store.url, key: store.key }); onStoreAdded(); onClose(); }
+    try { await engine.call("appStoreAdd", { url: store.url, key: store.key }); onStoreAdded(store); onClose(); }
     catch (e) { setError(appStoreErrorView(e, t)); } finally { setBusy(false); }
   };
 

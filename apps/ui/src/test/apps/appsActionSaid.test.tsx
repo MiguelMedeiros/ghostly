@@ -1,0 +1,125 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AppPreview, AppStoreSummary, BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
+import { Apps } from "../../pages/Apps";
+import { setAppOpener } from "../../lib/apps/open";
+import { forgetAppsAvailable } from "../../lib/apps/flag";
+import { forgetInstalledApps } from "../../lib/apps/installed";
+import { isolate } from "../../lib/ownStatus";
+import { fakeEngine } from "../fakeEngine";
+import { renderApp } from "../render";
+
+// covers: apps.page
+
+// Uninstall, Remove (a built-in app or a store), Add store, Update and Install took away the control that had the focus
+// and said nothing: the person heard only where the focus landed. Each now says what it did, once, while the focus goes
+// where it went before.
+
+vi.mock("../../lib/apps/runnerCheck", () => ({ runnerAvailable: vi.fn(async () => true), runnerPolicy: vi.fn(async () => true), forgetRunnerCheck: () => {}, isRunnerPolicy: () => true }));
+
+const KEY = "yz7moxucbd4u8aqtk5ir8khn4emft7zskr7qo7x876ntwxfiegoo";
+const REF = `${KEY}/chess`;
+const DIGEST = "ExPDNDfgZ_QT1mf4KwxD-xeFAYukL50YWZ1YuFsKkp4";
+const URL_ = "https://raw.githubusercontent.com/ana/chess/HEAD/app.ghostlyapp";
+const STORE_URL = "https://raw.githubusercontent.com/g/s/HEAD/ghostly-store.json";
+
+const installed = (patch: Partial<InstalledAppView> = {}): InstalledAppView => ({
+  ref: REF, name: "chess", publisher: KEY, fingerprint: "yz7m oxuc bd4u 8aqt", title: "Chess", tagline: "Play chess with a contact",
+  version: "1.2.0", sequence: 7, digest: DIGEST, permissions: ["chat"], view: "chat", from: URL_, icon: false, installedAt: 1, updatedAt: 1,
+  run: { status: "ok" }, listedBy: [], unknownPublisher: true, ...patch,
+});
+const store = (patch: Partial<AppStoreSummary> = {}): AppStoreSummary => ({ key: "s", fingerprint: "abcd efgh ijkl mnop", url: STORE_URL, preloaded: false,
+  name: "Ghostly", kind: "curated", sequence: 1, expires: 2_000_000_000, expired: false, fetchedAt: 1, apps: [], removed: [], ...patch });
+
+beforeEach(() => {
+  forgetAppsAvailable();
+  forgetInstalledApps();
+  vi.stubEnv("VITE_APPS_TEST", "1");
+  fakeEngine.appRunner = "/app-frame.html";
+  setAppOpener(vi.fn(async () => {}));
+  fakeEngine.on("appBuiltIns", () => []).on("appCheckUpdates", () => []);
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  setAppOpener(null);
+});
+
+describe("the Apps page says what an action did", () => {
+  it("Uninstall on an app's screen: the focus goes to Add, and the page says which app went", async () => {
+    let apps = [installed()];
+    fakeEngine.on("appList", () => apps).on("appStoreList", () => []).on("appUninstall", () => { apps = []; return undefined; });
+    const { user } = renderApp(<Apps />, { route: "/apps" });
+    await user.click(within(await screen.findByTestId("installed-app")).getByRole("button", { name: /details$/ }));
+    await user.click(screen.getByTestId("app-uninstall-open"));
+    await user.click(screen.getByTestId("app-uninstall-confirm"));
+    await waitFor(() => expect(screen.getByTestId("apps-add")).toHaveFocus());
+    expect(screen.getByTestId("toast-text").textContent).toBe(`${isolate("Chess")} uninstalled.`);
+  });
+
+  it("Remove on a built-in app's row, confirmed: said, by name", async () => {
+    let offers: BuiltInAppOffer[] = [{ ref: `${KEY}/blocks`, publisher: KEY, name: "blocks", fingerprint: "yz7m oxuc bd4u 8aqt", digest: DIGEST, url: URL_, title: "Boo Blocks", tagline: "Stack them." }];
+    fakeEngine.on("appList", () => []).on("appStoreList", () => []).on("appBuiltIns", () => offers).on("appUninstall", () => { offers = []; return undefined; });
+    const { user } = renderApp(<Apps />, { route: "/apps" });
+    await user.click(await screen.findByTestId("built-in-app-remove"));
+    await user.click(screen.getByTestId("built-in-app-remove-confirm"));
+    await waitFor(() => expect(screen.queryByTestId("built-in-app")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("toast-text").textContent).toBe(`${isolate("Boo Blocks")} removed.`));
+  });
+
+  it("Remove on a store's block, confirmed: said, by the store's name, in Arabic too", async () => {
+    let stores = [store({ name: "Hunt!" })];
+    fakeEngine.on("appList", () => []).on("appStoreList", () => stores).on("appStoreRemove", () => { stores = []; return undefined; });
+    const { user } = renderApp(<Apps />, { route: "/apps", language: "ar" });
+    await user.click(await screen.findByTestId("app-store-remove"));
+    await user.click(screen.getByTestId("app-store-remove-confirm"));
+    await waitFor(() => expect(screen.queryByTestId("app-store")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("apps-add")).toHaveFocus());
+    expect(screen.getByTestId("toast-text").textContent).toBe(`تمت إزالة المتجر ${isolate("Hunt!")}.`);
+  });
+
+  it("Add store, confirmed: the dialog gives the focus back to Add, and the page says which store came", async () => {
+    let stores: AppStoreSummary[] = [];
+    fakeEngine.on("appList", () => []).on("appStoreList", () => stores)
+      .on("appStorePreview", () => ({ key: "s", fingerprint: "abcd efgh ijkl mnop", url: STORE_URL, name: "Ghostly", kind: "curated" as const, sequence: 1, expires: 2_000_000_000, expired: false, apps: 3 }))
+      .on("appStoreAdd", () => { stores = [store()]; return stores[0]!; });
+    const { user } = renderApp(<Apps />, { route: "/apps" });
+    await user.click(await screen.findByTestId("apps-add"));
+    await user.type(screen.getByTestId("apps-add-url"), STORE_URL);
+    await user.click(screen.getByTestId("apps-add-check"));
+    await user.click(await screen.findByTestId("apps-add-store-confirm"));
+    await waitFor(() => expect(screen.queryByTestId("apps-add-dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("toast-text").textContent).toBe(`Store ${isolate("Ghostly")} added.`));
+    expect(await screen.findByTestId("app-store")).toBeInTheDocument();
+  });
+
+  it("Update on a waiting update: the screen keeps the focus, and says the new version", async () => {
+    let apps = [installed({ pending: { sequence: 8, version: "1.3.0", added: [] } })];
+    fakeEngine.on("appList", () => apps).on("appStoreList", () => [])
+      .on("appUpdateAccept", () => { apps = [installed({ version: "1.3.0", sequence: 8 })]; return apps[0]!; });
+    const { user } = renderApp(<Apps />, { route: "/apps" });
+    await user.click(within(await screen.findByTestId("installed-app")).getByRole("button", { name: /details$/ }));
+    (await screen.findByTestId("app-update-accept")).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByTestId("app-update")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("app-details")).toHaveFocus());
+    // Said in the screen, which is modal: a line outside it may not be read while it is open.
+    expect(within(screen.getByTestId("app-details")).getByTestId("app-update-said").textContent).toBe(`${isolate("Chess")} updated to \u20661.3.0\u2069.`);
+  });
+
+  it("Install from a store's listing: the focus goes to the app's Open, and the page says it was installed", async () => {
+    let apps: InstalledAppView[] = [];
+    const preview: AppPreview = { digest: DIGEST, ref: REF, publisher: KEY, fingerprint: "yz7m oxuc bd4u 8aqt", from: URL_, icon: null, install: "new", asks: ["chat"],
+      run: { status: "ok" }, listedBy: [], unknownPublisher: false, stage: `${DIGEST}\nscreen`,
+      manifest: { ghostlyApp: 1, publisher: KEY, name: "chess", version: "1.2.0", sequence: 7, kind: "mini-app", title: "Chess", tagline: "Play chess",
+        entry: "index.html", permissions: ["chat"], runtime: { host: ">=1.2", clients: ["web", "desktop"] }, license: "MIT", files: [] } };
+    fakeEngine.on("appList", () => apps)
+      .on("appStoreList", () => [store({ apps: [{ ref: REF, sequence: 7, digest: DIGEST, urls: [URL_], title: "Chess", tagline: "Play chess" }] })])
+      .on("appPreview", () => preview).on("appInstall", () => { apps = [installed()]; return apps[0]!; });
+    const { user } = renderApp(<Apps />, { route: "/apps" });
+    await user.click(within(await screen.findByTestId("app-store")).getByTestId("app-listing-install"));
+    await user.click(await screen.findByTestId("app-install-confirm"));
+    await waitFor(() => expect(within(screen.getByTestId("installed-app")).getByTestId("installed-app-open")).toHaveFocus());
+    expect(screen.getByTestId("toast-text").textContent).toBe(`${isolate("Chess")} installed.`);
+  });
+});
