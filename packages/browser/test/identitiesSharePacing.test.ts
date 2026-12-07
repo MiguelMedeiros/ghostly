@@ -34,7 +34,7 @@ const otherKey = { ...fakeKey, id: "fake-other" };
 function pair({ bVerifies = [fakeKey] as (typeof fakeKey)[] } = {}) {
   const keys = { a: createIdentity().pubKeyZ32, b: createIdentity().pubKeyZ32 };
   const ledgers: Record<Me, IdentityLedger> = { a: emptyIdentityLedger(), b: emptyIdentityLedger() };
-  const state = { connected: true, lose: (_from: Me, _frame: Record<string, unknown>) => false };
+  const state = { connected: true, session: "s".repeat(64), lose: (_from: Me, _frame: Record<string, unknown>) => false };
   // What each side reads from the other, as its GhostLink does.
   const reads = { a: new RateWindow(IDENTITY_FRAME_LIMIT, IDENTITY_FRAME_WINDOW_MS, () => Date.now()), b: new RateWindow(IDENTITY_FRAME_LIMIT, IDENTITY_FRAME_WINDOW_MS, () => Date.now()) };
   const dropped = { a: 0, b: 0 };
@@ -59,7 +59,7 @@ function pair({ bVerifies = [fakeKey] as (typeof fakeKey)[] } = {}) {
       ledger: linkId => linkId === "chat" ? ledgers[me] : undefined,
       updateLedger: async (_id, change) => (ledgers[me] = change(structuredClone(ledgers[me]))),
       channel: linkId => linkId === "chat" && state.connected ? {
-        scope: () => ({ subject: keys[me], audience: keys[them], context: "c".repeat(64), session: "s".repeat(64) }),
+        scope: () => ({ subject: keys[me], audience: keys[them], context: "c".repeat(64), session: state.session }),
         send: frame => { const f = frame as Record<string, unknown>; sent[me].push(f); wire.push(f); sentAt.set(f, Date.now()); deliver(me, f); },
       } : undefined,
       keys: () => ({ mine: keys[me], theirs: keys[them] }),
@@ -182,6 +182,28 @@ describe("sharing and stopping many identities at once", () => {
     expect(p.ledgers.b.received[0]?.status).toBe("verified");
     expect(took).toBeGreaterThanOrEqual(IDENTITY_RESEND_MS);
     expect(took).toBeLessThan(IDENTITY_RESEND_MS + 5_000);
+    p.disconnect();
+  });
+
+  it("the contact's app reloaded and its new session took the dead one's place, never seen closed: a share made meanwhile goes on the new session at once", async () => {
+    const p = pair();
+    const [id] = await proofs(p.engines.a, 1);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    p.connect();
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The contact's page reloads: this side still reads its old session as open, and what goes on it is lost.
+    p.state.lose = () => true;
+    p.engines.b.closed("chat");
+    await p.engines.a.share({ linkId: "chat", id });
+    expect(p.sent.a.filter(f => f.t === "idp-request")).toHaveLength(1);
+    // Its new session replaces the old one here: only "ready" is said (GhostLink's `replaced`), no close before it.
+    p.state.lose = () => false;
+    p.state.session = "t".repeat(64);
+    p.engines.b.ready("chat");
+    p.engines.a.ready("chat");
+    const took = await until(() => p.ledgers.a.shared[0]?.status === "accepted", 2 * IDENTITY_RESEND_MS);
+    expect(p.ledgers.b.received[0]?.status).toBe("verified");
+    expect(took, "not left for the dead session's resend a minute later").toBeLessThan(5_000);
     p.disconnect();
   });
 
