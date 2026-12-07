@@ -107,6 +107,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Listener released for another chat. Open this chat to restore it; your messages and transport identity are saved.", "packages/browser/src/engine/transportOps.ts"],
   ["Native adapter could not start. Reopen this chat to retry.", "packages/browser/src/engine/transportOps.ts"],
   ["Transport unavailable", "packages/browser/src/engine/transportOps.ts", "throw new Error(\"Transport unavailable\")"],
+  ["Transport unavailable in this runtime", `${CORE}/ghostlink.ts`, "throw new Error(\"Transport unavailable in this runtime\")"],
   ["At most 64 items can wait for this contact. Wait until some are picked up.", `${BROWSER}/engine/hold.ts`, " items can wait for this contact. Wait until some are picked up."],
   ["Items waiting for this contact would exceed 64 MB. Wait until some are picked up.", `${BROWSER}/engine/hold.ts`, "Items waiting for this contact would exceed ${"],
   ["Message exceeds 16384 UTF-8 bytes.", "packages/browser/src/engine/chatOps.ts", "Message exceeds ${LIMITS.maxChatMessageBytes} UTF-8 bytes."],
@@ -1070,8 +1071,16 @@ describe("errors in the app's language", () => {
     expect(knownErrorParts(refused, english)).toEqual({ title: "This transport isn't available right now", next: "Choose another transport, or use Automatic." });
     expect(knownErrorParts(refused, translators.pt)).toEqual({ title: "Este transporte não está disponível agora", next: "Escolha outro transporte ou use o Automático." });
     expect(knownErrorParts(refused, translators.ar)?.title).toBe("وسيلة النقل هذه غير متاحة الآن");
-    // Only that exact refusal: the core's longer one is another message.
-    expect(knownErrorParts(new Error("Transport unavailable in this runtime"), english)).toBeNull();
+    // The chat's link refuses one in longer words, as the Fallback switch on a chat whose pick out of DHT only still
+    // waited for its listener did: the same refusal, not English in every language. Only those two.
+    const linkRefused = new Error("Transport unavailable in this runtime");
+    expect(knownErrorParts(linkRefused, english)).toEqual(knownErrorParts(refused, english));
+    const said = "Este transporte não está disponível agora. Escolha outro transporte ou use o Automático.";
+    expect(knownErrorText(linkRefused, translators.pt)).toBe(said);
+    expect(knownErrorText(refused, translators.pt)).toBe(said);
+    for (const other of ["Transport unavailable in this runtime: iroh/1", "Transport unavailable for now", "Transport unavailables"]) {
+      expect(knownErrorParts(new Error(other), english), other).toBeNull();
+    }
   });
 
   it("a part of Ghostly that did not load is said in the language, not in the browser's English", () => {

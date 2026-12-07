@@ -243,7 +243,8 @@ const RULES: readonly Rule[] = [
   exact("Native adapter could not start. Reopen this chat to retry.", "errors.transport.adapterFailed"),
   // A chat's or group's transport choice the engine refuses (packages/browser/src/engine/transportOps.ts): one this app
   // does not run, or one whose listener is not up (Iroh's relay out of reach). It showed in English in every language.
-  exact("Transport unavailable", "errors.transport.unavailable", "errors.transport.unavailableNext"),
+  // The chat's link refuses one in longer words (packages/core ghostlink.ts `setTransportPreference`): the same refusal.
+  { match: /^Transport unavailable(?: in this runtime)?$/, key: "errors.transport.unavailable", next: "errors.transport.unavailableNext" },
   // A chat's dial (packages/core ghostlink.ts), the connection panel's line: no transport in common, or none that
   // connected, or a contact whose app cannot switch. The engine's sentence stays behind the ⓘ.
   { match: /^No transport both apps allow is available yet$/, key: "errors.transport.noneInCommon", next: "errors.transport.allowAnotherNext", detail: true },
