@@ -23,7 +23,15 @@ const LONG = "W".repeat(30);
 
 /** One line, cut with an ellipsis, and allowed to shrink below its word inside a flex row (beside the admin mark). */
 function cutToItsBox(nick: HTMLElement, whole: string) {
-  expect(nick).toHaveClass("min-w-0", "truncate");
+  expect(nick).toHaveClass("min-w-0");
+  // A name that opens who they are is cut inside its button: on a phone the button's tap area reaches past the line,
+  // which a cutting box around it would clip.
+  const open = within(nick).queryByTestId("message-nick-open");
+  if (open) {
+    expect(nick).not.toHaveClass("truncate");
+    expect(open).not.toHaveClass("truncate");
+    expect(open.firstElementChild).toHaveClass("block", "truncate");
+  } else expect(nick).toHaveClass("truncate");
   expect(nick).toHaveAttribute("title", whole);
   expect(nick).toHaveTextContent(whole);
   // The name stays one isolated run (a right-to-left chat drew a Latin name "Carol~" without it).
@@ -71,9 +79,9 @@ describe("a group: a member's own long one-word name over their run", () => {
     const nick = within(rowOf("hello")).getByTestId("message-nick");
     cutToItsBox(nick, `~${LONG}`);
     expect(nick.closest("[data-message-bubble]")).toHaveClass("max-w-full");
-    // The tap target that opens who they are: a block no wider than the line, cut the same way, named in full.
+    // The tap target that opens who they are: a block no wider than the line, its name cut inside it, named in full.
     const open = within(nick).getByTestId("message-nick-open");
-    expect(open).toHaveClass("block", "max-w-full", "truncate");
+    expect(open).toHaveClass("block", "max-w-full");
     expect(open).toHaveAccessibleName(`~${LONG}`);
   });
 

@@ -113,7 +113,8 @@ export function DeliveryStatus({ delivery, acked = false, onPicture = false, onR
     // The engine's own state, exactly; a message from before delivery states says only whether it was acknowledged.
     "data-delivery": delivery ?? (acked ? "acked" : "unacked"),
     "aria-describedby": tip ? tipId : undefined,
-    className: `relative inline-flex items-center ${ink} ${failed ? "cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current before:absolute before:-inset-2 before:content-['']" : ""}`,
+    // A failed message's mark sends it again: a tap lands 29px around its 13px glyph, 45px on a phone (as the ⓘ, RoundRetry).
+    className: `relative inline-flex items-center ${ink} ${failed ? "cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current before:absolute before:-inset-2 max-md:before:-inset-4 before:content-['']" : ""}`,
   };
 
   return (
