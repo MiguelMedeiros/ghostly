@@ -18,7 +18,7 @@ import { STORES, newestWalletTx, openDb, store, transact, wrap, committed } from
 import { openRow, openRows, proofKey, RowSeals, sealRow, sealedStore } from "./sealedRows";
 import { hasDataKey } from "./dataKey";
 import { LIMITS, PaymentPreflightError, decodeBolt11, ecashUnitError, engineError, engineText, stripHidden, type PaymentReview, type WalletNetwork } from "@ghostly/core";
-import { CASHU_REQUEST_TIMEOUT_MS, MELT_REQUEST_TIMEOUT_MS, SWAP_SETTLED_MS, keysetRefused, mintFailed, mintRefused, mintRefusedPlainly } from "./paymentAdapters/cashu";
+import { CASHU_REQUEST_TIMEOUT_MS, MELT_REQUEST_TIMEOUT_MS, SWAP_SETTLED_MS, keysetRefused, mintFailed, mintRefused, mintRefusedPlainly, outputsRefused } from "./paymentAdapters/cashu";
 // Types only: the swap engine and core's codecs load with the first withdrawal or a stored one (./cashuOnchainLazy).
 import type {
   CashuOnchainOptions,
@@ -962,8 +962,10 @@ export class CashuWallet {
       proofs = await wallet.completeMint(preview);
     } catch (error) {
       // Outputs the mint refuses while the quote is still only paid (on a keyset it retired since) would be refused
-      // every round: the next one makes new ones. Nothing was issued for these.
-      if (mintRefused(error) &&(await wallet.checkMintQuoteBolt11(quote.quote).catch(() => null))?.state === "PAID") {
+      // every round: the next one makes new ones. Nothing was issued for these. Any other refusal ("quote is pending"
+      // while a request with no answer is still worked on, a page from what stands in front of the mint) keeps them:
+      // that request may still be signed, and its ecash is then asked for with these.
+      if (outputsRefused(error) &&(await wallet.checkMintQuoteBolt11(quote.quote).catch(() => null))?.state === "PAID") {
         const { outputs: _refused, ...fresh } = written;
         await this.putQuote(fresh satisfies StoredQuote);
       }
