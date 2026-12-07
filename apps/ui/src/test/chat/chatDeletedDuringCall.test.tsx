@@ -52,4 +52,25 @@ describe("Chat deleted during a call", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(hook.hangUp).not.toHaveBeenCalled();
   });
+
+  it("a call goes on when the peer starts again under it and its first state has not the chat yet", async () => {
+    hook.callState = "connected";
+    saveSession({ id: "a", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: KEY, encKeyB64: "a2V5", label: "Ana", messages: [], createdAt: 1_700_000_000_000 });
+    const { engine } = renderApp(<UpdateProvider><Chat sessionId="a" visible onCallChange={() => {}} callLayer={null} /></UpdateProvider>);
+    engine.on("ensureLink", () => ({ linkId: "link-a" })).on("setActiveLink", () => undefined);
+    engine.update({ links: [linkView({ id: "link-a", peerPubKeyZ32: KEY, label: "Ana" })] });
+    await screen.findByTestId("chat-options");
+    // The extension's peer replaced: the page connects again, and the new peer's first state has not restored the chat.
+    const connections = engine.connectedSince.length;
+    engine.drop();
+    engine.update({ links: [] });
+    await waitFor(() => expect(engine.connectedSince).toHaveLength(connections + 1), { timeout: 3000 });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    engine.update({ links: [linkView({ id: "link-a", peerPubKeyZ32: KEY, label: "Ana" })] });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(hook.hangUp).not.toHaveBeenCalled();
+    // Then deleted on that peer: the call ends.
+    engine.update({ links: [] });
+    await waitFor(() => expect(hook.hangUp).toHaveBeenCalledTimes(1));
+  });
 });
