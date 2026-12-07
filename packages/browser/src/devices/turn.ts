@@ -42,10 +42,19 @@ export class TurnStaleReadError extends Error {
 /** The device state store, as the keeper uses it (tests give their own). */
 export interface TurnStore {
   read(profile: string): Promise<DeviceRecord | null>;
-  amend(profile: string, patch: DevicePatch): Promise<DeviceRecord>;
+  /** `ifSecret`: written only if the record still holds that device-set secret when the write runs (else `TurnSecretMovedError`). */
+  amend(profile: string, patch: DevicePatch, ifSecret?: string): Promise<DeviceRecord>;
   move(profile: string, to: StoredDeviceState, patch?: DevicePatch): Promise<DeviceRecord>;
 }
-const realStore: TurnStore = { read: readDeviceRecord, amend: amendDevice, move: moveDevice };
+const realStore: TurnStore = {
+  read: readDeviceRecord,
+  // Checked inside the write: a new secret whose write is still in flight when the caller read is not written over.
+  amend: (profile, patch, ifSecret) => amendDevice(profile, ifSecret === undefined ? patch : (current) => {
+    if (current.d !== ifSecret) throw new TurnSecretMovedError();
+    return patch;
+  }),
+  move: moveDevice,
+};
 
 export interface TurnKeeperOptions {
   /** The profile's peer database name. */
@@ -417,11 +426,12 @@ export class TurnKeeper {
     const fields: TurnFields = { turn: place.turn, rev: place.rev, author: ownSlot, active: ownSlot, slots, instance: this.options.instance?.() ?? instanceFor(record, !!options.release), ...(release ? { release } : {}) };
     const payload = await signTurnPacket(keys, fields, this.options.signer);
     // A new device secret taken while its read was out (`remove.ts`, which does not wait for this keeper): the record
-    // is of the old address and the old set, and amended onto the new one it would leave no valid packet there.
+    // is of the old address and the old set, and amended onto the new one it would leave no valid packet there. The
+    // read is a cheap early exit; the check that counts is made inside the write, behind a move still being written.
     const fresh = await this.store.read(this.options.profile);
     if (fresh && fresh.d !== record.d) throw new TurnSecretMovedError();
     // Stored before it is put: what this device finds on the network after a crash is never newer than what it holds.
-    held.record =await this.store.amend(this.options.profile, { ...options.patch, turn: place.turn, rev: place.rev, turnPacket: toBase64Url(payload), activeSlot: ownSlot, ...(options.slots ? { deviceSet: options.slots } : {}) });
+    held.record = await this.store.amend(this.options.profile, { ...options.patch, turn: place.turn, rev: place.rev, turnPacket: toBase64Url(payload), activeSlot: ownSlot, ...(options.slots ? { deviceSet: options.slots } : {}) }, record.d);
     held.stored = payload;
     const read = readTurnPacket(keys, payload);
     held.storedRecord = read.kind === "valid" ? read.record : null;
