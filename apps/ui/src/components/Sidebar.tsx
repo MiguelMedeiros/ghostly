@@ -138,11 +138,12 @@ const listExtras = (sessions: ChatSession[], groups: GroupView[]): string => [
  * The list's rows, as `rows` draws them. A phone's list is hidden while a chat or a page is open over it (App.tsx), and
  * stays mounted: once drawn with the chats read, it draws no row again until it shows. Opening a chat from a list of
  * 300 drew every row behind it again (the open row's highlight, its unread count), ~0.4 ms a row on a mid phone, at
- * every tap.
+ * every tap. A row that comes, goes or moves is drawn even so (`order`): Leave and Delete find the row after theirs in
+ * it (LeaveGroupDialog), and a group made from the list opens over it before its row comes.
  */
-const ListRows = memo(function ListRows({ rows }: { hidden: boolean; ready: boolean; rows: () => ReactNode }) {
+const ListRows = memo(function ListRows({ rows }: { hidden: boolean; ready: boolean; order: string; rows: () => ReactNode }) {
   return rows();
-}, (was, now) => now.hidden && was.ready && now.ready);
+}, (was, now) => now.hidden && was.ready && now.ready && was.order === now.order);
 
 export function Sidebar() {
   const nav = useAppNavigation();
@@ -373,6 +374,9 @@ export function Sidebar() {
   const looseRows = byFolders ? partRows(looseGroups, loose, undefined) : [];
   const folderRows = new Map(shownFolders.map(folder => [folder.id, partRows(shownGroups.filter(g => folderOfGroup(g) === folder.id), filtered.filter(s => folderOf(s.id) === folder.id), folder.id)]));
   const parts: string[][] = byFolders ? [looseRows.map(r => r.key), ...[...folderRows.values()].map(rows => rows.map(r => r.key))] : search ? [] : [pinnedRows(loose)];
+  // Which rows the list draws, in their order: a hidden list draws them again only when this changes (`ListRows`).
+  const rowOrder = JSON.stringify([looseFolded, shownFolders.map(f => [f.id, f.folded]), [...folderRows.values()].map(rows => rows.map(r => r.key)),
+    looseRows.map(r => r.key), shownGroups.map(g => [g.id, !!invitationRow(g)]), filtered.map(s => s.id)]);
   const besideRow = (id: string) => parts.find(part => part.includes(id)) ?? [];
   const partOf = (chat: string) => (filed(chat) ? folderOf(chat) : undefined);
   const movable = byFolders ? parts.flat() : [];
@@ -604,7 +608,7 @@ export function Sidebar() {
 
       {/* Chat List */}
       <div ref={rowsRef} className="flex-1 overflow-y-auto" data-testid="chat-list" data-drag-scroll="" aria-busy={!listReady || undefined}>
-        <ListRows hidden={listHidden} ready={listReady} rows={() => listReady && <>
+        <ListRows hidden={listHidden} ready={listReady} order={rowOrder} rows={() => listReady && <>
         {shownFolders.map((folder, index) => {
           const itsGroups = shownGroups.filter(g => folderOfGroup(g) === folder.id);
           const itsChats = filtered.filter(s => folderOf(s.id) === folder.id);
