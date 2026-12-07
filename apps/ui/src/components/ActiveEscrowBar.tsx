@@ -591,7 +591,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
       <div
         dir={dir}
         data-testid="active-escrow-minimized-row"
-        className="w-full min-w-0 shrink-0 border-b border-border bg-panel-header/95 px-3 py-1 max-md:px-2 flex items-center justify-end"
+        className="escrow-bar w-full min-w-0 shrink-0 border-b border-border bg-panel-header/95 px-3 py-1 max-md:px-2 flex items-center justify-end"
       >
         <button
           ref={restorePillRef}
@@ -637,7 +637,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
       data-network={effectiveNetwork}
       data-blocked={security.blocked ? "true" : undefined}
       data-expanded={expanded ? "true" : "false"}
-      className={`relative z-20 w-full min-w-0 shrink-0 border-b ${
+      className={`escrow-bar relative z-20 w-full min-w-0 shrink-0 border-b ${
         security.blocked
           ? "border-danger/50 bg-danger/10"
           : effectiveState === "settled"
