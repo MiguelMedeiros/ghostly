@@ -36,17 +36,20 @@ export function NostrContactCard({ linkId, view, name, compact = false, turning 
   const wait = !!busy || turning;
   const p = view.profile, f = view.follows, n = view.notes;
   const notes = useShownNotes(linkId, view, own.map(o => o.mute?.fetchedAt ?? 0).join(" "));
-  // The last Older notes removes itself: the focus goes to the first note it brought in (its index here), not to the page.
-  const list = useRef<HTMLUListElement>(null), older = useRef<number | undefined>(undefined);
+  // The last Older notes removes itself: the focus goes to the first note it brought in (`at`, its index here), not to
+  // the page; to the last note when the relays had none older (`waited`: the load was seen running, so this list is its).
+  const list = useRef<HTMLUListElement>(null), older = useRef<{ at: number; waited: boolean } | undefined>(undefined);
+  useEffect(() => { if (busy && older.current) older.current.waited = true; }, [busy]);
   useEffect(() => {
-    const at = older.current;
-    if (at === undefined || !notes.list || notes.list.length <= at) return;
+    const hand = older.current;
+    if (!hand || !notes.list || (notes.list.length <= hand.at && !hand.waited)) return;
     older.current = undefined;
-    if (focusLost()) list.current?.querySelectorAll<HTMLElement>("[data-testid=nostr-note]")[at]?.focus();
+    const shown = list.current?.querySelectorAll<HTMLElement>("[data-testid=nostr-note]");
+    if (focusLost()) (shown?.[hand.at] ?? shown?.[shown.length - 1])?.focus();
   }, [notes.list]);
   const load = (what: "profile" | "follows" | "notes", more = false) => {
     setError("");
-    older.current = more ? notes.list?.length : undefined;
+    older.current = more && notes.list ? { at: notes.list.length, waited: false } : undefined;
     void engine.call("nostrLoadContact", { linkId, subject: view.subject, what, more }).catch(e => { older.current = undefined; setError(problemLine(e, t)); });
   };
   const loadOwn = (subject: string) => { setError(""); void engine.call("nostrLoadOwn", { subject }).catch(e => setError(problemLine(e, t))); };

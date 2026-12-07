@@ -74,6 +74,21 @@ describe("a contact's Nostr posts", () => {
     expect(screen.getAllByTestId("nostr-note")[2]).toHaveFocus();
   });
 
+  // The relays had nothing older (the page before was a full one): the button went with no new note to take the focus.
+  it("the last Older notes that brings none hands the focus to the last note", async () => {
+    fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again")]);
+    const { engine, user } = await openCard(notesView({ more: true }));
+    const older = await screen.findByTestId("nostr-notes-more");
+    fakeEngine.on("nostrLoadContact", () => undefined);
+    older.focus();
+    await user.keyboard("{Enter}");
+    await act(async () => engine.update(chat({ ...notesView({ more: true }), loading: "notes" })));
+    await act(async () => engine.update(chat(notesView({ more: false, fetchedAt: fetchedAt + 30 }))));
+    expect(screen.queryByTestId("nostr-notes-more")).toBeNull();
+    await waitFor(() => expect(engine.callsTo("nostrContactNotes")).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByTestId("nostr-note")[1]).toHaveFocus());
+  });
+
   it("asks nothing when none are shown, and says why the posts could not be read", async () => {
     fakeEngine.on("nostrContactNotes", () => { throw new Error("Peer is offline"); });
     const { engine } = await openCard(notesView({ count: 0 }));
