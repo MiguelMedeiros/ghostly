@@ -243,7 +243,7 @@
     "contactOnSession": "Contatto: mostrato quando la sessione è attiva",
     "heldMany": "{{count}} elementi trattenuti per {{name}} · {{used}} MB di {{max}} MB",
     "heldOne": "1 elemento trattenuto per {{name}} · {{used}} MB di {{max}} MB",
-    "intro": "Mentre {{name}} non c'è, ciò che invii attende nella tua memoria, sigillato perché solo quella persona possa aprirlo, fino a {{days}} giorni. Testi, immagini e richieste di pagamento; mai ecash. Deve consentirlo anche lei.",
+    "intro": "Mentre {{name}} non c'è, ciò che invii attende nella tua memoria, sigillato perché solo quella persona possa aprirlo, fino a {{days}} giorni. Testi, file e messaggi vocali fino a {{size}}, e richieste di pagamento; mai ecash. Deve consentirlo anche lei.",
     "noStorage": "Archiviazione: non configurata. Configura un S3 in Profilo → Backup per trattenere i messaggi; per ritirare i suoi non serve.",
     "nothing": "Trattenuti: niente",
     "off": "Disattivato in questa chat",
