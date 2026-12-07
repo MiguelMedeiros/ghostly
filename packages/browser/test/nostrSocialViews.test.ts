@@ -1,7 +1,9 @@
 import "fake-indexeddb/auto";
 import { beforeEach, expect, it, vi } from "vitest";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { STORES, transact } from "../src/shared/idb";
 import { NostrSocial } from "../src/engine/nostrSocial";
+import type { NostrEvent } from "../src/nostr/relay";
 import type { NostrContactCache, NostrOwnCache } from "../src/nostr/types";
 // covers: nostr.social.follows, nostr.social.notes
 
@@ -72,4 +74,18 @@ it("keeps the shown posts between states, until a list behind them changes", asy
   contacts[THEM] = { ...contacts[THEM], notes: { ...fetched, exhausted: true, notes: [note(4, "new")] } } as NostrContactCache;
   expect(social.linkView("chat")![0].notes!.count).toBe(1);
   expect(shown()).toEqual(["new"]);
+});
+
+it("parses the person's cached mute list again at load, so a list parsed by an older version takes this version's rules", async () => {
+  const mine = generateSecretKey(), them = getPublicKey(generateSecretKey()), me = getPublicKey(mine);
+  const event = finalizeEvent({ kind: 10000, tags: [["p", them.toUpperCase()]], content: "", created_at: fetched.fetchedAt }, mine) as NostrEvent;
+  // As an older version stored it: the upper-case key dropped.
+  await putOwn({ [me]: { subject: me, mute: { ...fetched, event, list: { pubkeys: [], eventIds: [], words: [], eventId: event.id, eventAt: event.created_at, hasPrivate: false } } } });
+  const social = new NostrSocial({
+    settings: () => undefined, online: () => true, emit: () => {}, ownSubjects: () => [me], contactSubjects: () => [], linkIds: () => [],
+    readContacts: () => ({}), writeContacts: async () => {}, setDisplay: async () => {},
+  });
+  await social.load();
+  expect(social.hides({ id: hex(7), text: "hi", mentions: [] }, them)).toBe(true);
+  expect(social.state().own[0].mute).toMatchObject({ pubkeys: 1 });
 });
