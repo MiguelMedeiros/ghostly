@@ -191,7 +191,7 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
     if (focusLost() || document.activeElement === dialog.current) list.current?.focus();
   }, [linkOn]);
   return createPortal(<dialog ref={dialog} {...backdrop} onCancel={e => { e.preventDefault(); onClose(); }} aria-labelledby={`${id}-title`} data-testid="group-members-dialog"
-    className="m-auto w-[calc(100%_-_2rem)] max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
+    className="m-auto w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))] max-w-md max-h-[min(90dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
     <div className="flex items-start justify-between gap-3">
       <div className="flex min-w-0 items-center gap-3">
         <AvatarOpener src={live.picture} name={title} testId="group-members-avatar-open" className="shrink-0 rounded-full">
@@ -202,15 +202,15 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
               wide as the name, the title stays beside the picture whichever way the name runs. A long name wraps rather
               than ends in "…": on a phone this panel is the group's only info screen, and a member has no Rename field. */}
           {naming === null ? <h2 id={`${id}-title`} dir="auto" data-testid="group-members-name" className="w-fit max-w-full break-words text-base font-semibold">{title}</h2>
-            : <form className="flex items-center gap-2 max-md:gap-3" onSubmit={e => { e.preventDefault(); void rename(); }}>
+            : <form className="flex items-center gap-2 touch:gap-3" onSubmit={e => { e.preventDefault(); void rename(); }}>
               <h2 id={`${id}-title`} className="sr-only">{title}</h2>
               {/* While the engine renames, the field is read-only and Save does nothing: disabled, they would drop the focus to the page. */}
               <input autoFocus data-testid="group-rename-input" aria-label={t("group.rename.label")} aria-describedby={`${id}-rename-hint`} ref={namingField.ref} value={naming} dir={namingField.dir} readOnly={busy !== null}
                 onChange={namingField.onChange} onCompositionStart={namingField.onCompositionStart} onCompositionEnd={e => { namingField.onCompositionEnd(e); namingKeys.inputProps.onCompositionEnd(e); }} onKeyDown={e => { if (namingKeys.composing(e)) return; if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); endNaming(); } }}
-                className="min-w-0 flex-1 rounded-md border border-field-border bg-surface-alt px-2 py-1 text-sm focus:border-accent focus:outline-none focus:ring-2 focus:ring-focus-ring read-only:opacity-60 max-md:min-h-11" />
+                className="min-w-0 flex-1 rounded-md border border-field-border bg-surface-alt px-2 py-1 text-sm focus:border-accent focus:outline-none focus:ring-2 focus:ring-focus-ring read-only:opacity-60 touch:min-h-11" />
               <button type="submit" data-testid="group-rename-save" disabled={!groupName(naming)} aria-disabled={busy !== null || undefined}
-                className="rounded bg-accent px-2.5 py-1 text-xs font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] disabled:opacity-40 aria-disabled:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.rename.save")}</button>
-              <button type="button" data-testid="group-rename-cancel" onClick={endNaming} className="rounded text-xs text-text-muted hover:text-text-primary max-md:min-h-11 max-md:px-3">{t("group.rename.cancel")}</button>
+                className="rounded bg-accent px-2.5 py-1 text-xs font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] disabled:opacity-40 aria-disabled:opacity-40 touch:min-h-11 touch:px-3">{t("group.rename.save")}</button>
+              <button type="button" data-testid="group-rename-cancel" onClick={endNaming} className="rounded text-xs text-text-muted hover:text-text-primary touch:min-h-11 touch:px-3">{t("group.rename.cancel")}</button>
             </form>}
           {/* Who sees the new name, in words while the field is open: it was a tooltip on Rename, which a phone never shows. */}
           {naming !== null && <p id={`${id}-rename-hint`} data-testid="group-rename-hint" className="mt-1 text-xs text-text-muted">{t("group.rename.hint")}</p>}
@@ -219,18 +219,18 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
               A line of small text on a desktop, they are a thumb's height on a phone, as the rest of the dialog is. */}
           {live.isAdmin && live.status === "active" && <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
             {naming === null && <button ref={renameButton} type="button" data-testid="group-rename" aria-disabled={busy !== null || undefined} onClick={() => { if (busy === null) setNaming(live.name); }}
-              className="text-xs font-medium text-accent hover:underline aria-disabled:opacity-40 max-md:min-h-11">{t("group.rename.action")}</button>}
-            <label data-testid="group-picture-pick" className={`inline-flex cursor-pointer items-center rounded text-xs font-medium text-accent hover:underline has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent max-md:min-h-11 ${busy !== null ? "pointer-events-none opacity-40" : ""}`}>
+              className="text-xs font-medium text-accent hover:underline aria-disabled:opacity-40 touch:min-h-11">{t("group.rename.action")}</button>}
+            <label data-testid="group-picture-pick" className={`inline-flex cursor-pointer items-center rounded text-xs font-medium text-accent hover:underline has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent touch:min-h-11 ${busy !== null ? "pointer-events-none opacity-40" : ""}`}>
               {live.picture ? t("group.members.changePicture") : t("group.members.addPicture")}
               <input ref={pictureInput} data-testid="group-picture-input" type="file" accept="image/*" className="sr-only" disabled={busy !== null && busy !== "picture"}
                 onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file && busy === null) pickPicture(file); }} />
             </label>
             {live.picture && <button type="button" data-testid="group-picture-remove" aria-disabled={busy !== null || undefined} onClick={removePicture}
-              className="text-xs text-text-muted hover:text-danger aria-disabled:opacity-40 max-md:min-h-11">{t("group.members.removePicture")}</button>}
+              className="text-xs text-text-muted hover:text-danger aria-disabled:opacity-40 touch:min-h-11">{t("group.members.removePicture")}</button>}
           </div>}
         </div>
       </div>
-      <button onClick={onClose} aria-label={t("common.close")} className="grid shrink-0 place-items-center rounded-full p-1.5 text-text-muted max-md:h-[44px] max-md:w-[44px] hover:bg-surface-hover hover:text-text-primary">
+      <button onClick={onClose} aria-label={t("common.close")} className="grid shrink-0 place-items-center rounded-full p-1.5 text-text-muted touch:h-[44px] touch:w-[44px] hover:bg-surface-hover hover:text-text-primary">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
       </button>
     </div>
@@ -350,13 +350,13 @@ const MemberRow = memo(function MemberRow({ member: m, focused, out, viaHub, pho
     </span>
     {m.role === "admin" && <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">{t("group.members.admin")}</span>}
     {m.hub && <span data-testid="group-member-hub" className="rounded-full bg-surface-alt px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-text-secondary">{t("group.hubs.badge")}</span>}
-    {tools && <span data-testid="group-member-actions" className="ms-auto flex shrink-0 items-center gap-1 max-md:gap-2">
+    {tools && <span data-testid="group-member-actions" className="ms-auto flex shrink-0 items-center gap-1 touch:gap-2">
       {tools === "hubs" && <Select size="sm" fit aria-label={t("group.hubs.choiceFor", { name: whose })} data-testid="group-member-hub-role" busy={busy}
         value={m.hubRole ?? "auto"} options={HUB_ROLES.map(value => ({ value, label: hubLabels[value] }))} onChange={role => onHub(m.key, role)} />}
       <button disabled={busy} onClick={() => onPromote(m)} data-testid="group-make-admin" aria-label={t("group.members.makeAdminLabel", { name: whose })}
-        className="rounded px-2 py-1 text-xs text-text-secondary hover:bg-surface-alt hover:text-text-primary disabled:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.members.makeAdmin")}</button>
+        className="rounded px-2 py-1 text-xs text-text-secondary hover:bg-surface-alt hover:text-text-primary disabled:opacity-40 touch:min-h-11 touch:px-3">{t("group.members.makeAdmin")}</button>
       <button disabled={busy} onClick={() => onRemove(m)} data-testid="group-remove-member" aria-label={t("group.members.removeLabel", { name: whose })}
-        className="rounded px-2 py-1 text-xs text-danger-ink hover:bg-danger/10 disabled:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.members.remove")}</button>
+        className="rounded px-2 py-1 text-xs text-danger-ink hover:bg-danger/10 disabled:opacity-40 touch:min-h-11 touch:px-3">{t("group.members.remove")}</button>
     </span>}
   </li>;
 }, sameRow);
@@ -391,7 +391,7 @@ const InviteRow = memo(function InviteRow({ linkId, name, pending, groups, open,
       : !groups ? <span className="text-xs text-text-muted">{open ? t("group.members.needsUpdate") : t("group.members.notConnected")}</span>
       : <button disabled={!can} aria-disabled={busy || undefined} onClick={() => onInvite(linkId)} data-testid="group-invite"
         aria-label={t("group.members.inviteLabel", { name: isolate(othersName(name, t)) })}
-        className="rounded bg-accent px-2.5 py-1 text-xs font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] disabled:opacity-40 aria-disabled:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.members.inviteAction")}</button>}
+        className="rounded bg-accent px-2.5 py-1 text-xs font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] disabled:opacity-40 aria-disabled:opacity-40 touch:min-h-11 touch:px-3">{t("group.members.inviteAction")}</button>}
   </li>;
 });
 

@@ -1102,10 +1102,11 @@ html[data-standalone="true"] {
     background: var(--color-border, rgb(255 255 255 / 0.25));
   }
 
+  /* Above the home bar at rest (on a phone on its side a full one ended on it), on the keyboard while it is up. */
   dialog:modal:not([data-testid="avatar-viewer"]) {
     top: env(safe-area-inset-top);
-    bottom: calc(100% - var(--app-height, 100%));
-    max-height: calc(var(--app-height, 100dvh) - env(safe-area-inset-top) - 2rem);
+    bottom: max(env(safe-area-inset-bottom), calc(100% - var(--app-height, 100%)));
+    max-height: min(calc(var(--app-height, 100dvh) - env(safe-area-inset-top) - 2rem), calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 2rem));
   }
 
   /* Across the whole screen, on a phone on its side its words and buttons keep clear of the notch at either end. */
