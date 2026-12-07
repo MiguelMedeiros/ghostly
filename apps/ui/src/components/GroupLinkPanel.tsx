@@ -103,7 +103,7 @@ function LinkPanel({ group, large }: { group: GroupView; large: boolean }) {
     {!large && <h3 className="text-xs font-bold uppercase tracking-wider text-accent">{t("group.link.title")}</h3>}
     <p className="mt-1 text-sm text-text-muted">{group.isAdmin ? t("group.link.off") : t("group.link.offMember")}</p>
     {group.isAdmin && <button ref={enableButton} disabled={full} aria-disabled={busy || undefined} onClick={() => { if (!busy) void run(() => engine.call("enableGroupLink", { groupId: group.id }), true); }} data-testid="group-link-enable"
-      className="mt-2 min-h-9 rounded-lg bg-accent px-3 py-1.5 max-md:min-h-11 text-sm font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] disabled:opacity-40 aria-disabled:opacity-40">{full ? t("group.link.fullShort") : t("group.link.enable")}</button>}
+      className="mt-2 min-h-9 rounded-lg bg-accent px-3 py-1.5 touch:min-h-11 text-sm font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] disabled:opacity-40 aria-disabled:opacity-40">{full ? t("group.link.fullShort") : t("group.link.enable")}</button>}
     {error && <Notice problem={error} className="mt-2 text-xs" />}
   </div>;
 
@@ -113,24 +113,24 @@ function LinkPanel({ group, large }: { group: GroupView; large: boolean }) {
   // Large, they share a row from their own width up (flex-auto), so at a larger text size the second goes under the
   // first rather than past the dialog's edge.
   const copyButton = <button onClick={() => void copy()} data-testid="group-link-copy"
-    className={`inline-flex items-center justify-center gap-1.5 rounded-lg font-semibold forced-colors:border forced-colors:border-[color:ButtonText] ${large ? "min-h-11 flex-auto bg-surface-alt px-4 text-sm text-text-primary hover:bg-surface-hover" : "shrink-0 bg-surface-alt px-2.5 py-1.5 text-xs text-text-primary hover:bg-surface-hover max-md:min-h-11 max-md:px-3"}`}>
+    className={`inline-flex items-center justify-center gap-1.5 rounded-lg font-semibold forced-colors:border forced-colors:border-[color:ButtonText] ${large ? "min-h-11 flex-auto bg-surface-alt px-4 text-sm text-text-primary hover:bg-surface-hover" : "shrink-0 bg-surface-alt px-2.5 py-1.5 text-xs text-text-primary hover:bg-surface-hover touch:min-h-11 touch:px-3"}`}>
     <CopyIcon /><span>{said === "copied" ? t("group.link.copied") : t("common.copy")}</span>
   </button>;
   const shareButtonEl = <button ref={shareButton} onClick={() => void share()} data-testid="group-link-share"
-    className={`inline-flex items-center justify-center gap-1.5 rounded-lg bg-accent font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] ${large ? "min-h-11 flex-auto px-4 text-sm" : "shrink-0 px-2.5 py-1.5 text-xs max-md:min-h-11 max-md:px-3"}`}>
+    className={`inline-flex items-center justify-center gap-1.5 rounded-lg bg-accent font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] ${large ? "min-h-11 flex-auto px-4 text-sm" : "shrink-0 px-2.5 py-1.5 text-xs touch:min-h-11 touch:px-3"}`}>
     <ShareIcon /><span>{said === "shared" ? t("group.link.shared") : t("group.link.share")}</span>
   </button>;
   // For every member who sees the panel, not the admin alone: a community group's member hands its link out too.
   // On a phone the panel's everyday buttons (Share, Copy, this one) are a thumb's height, as the two that end the link.
-  const qrToggle = <button onClick={() => setShowQr(v => !v)} aria-expanded={showQr} data-testid="group-link-qr-toggle" className="rounded px-2 py-1 text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary max-md:min-h-11 max-md:px-3">{showQr ? t("group.link.hideQr") : t("group.link.showQr")}</button>;
+  const qrToggle = <button onClick={() => setShowQr(v => !v)} aria-expanded={showQr} data-testid="group-link-qr-toggle" className="rounded px-2 py-1 text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary touch:min-h-11 touch:px-3">{showQr ? t("group.link.hideQr") : t("group.link.showQr")}</button>;
   // On a phone the two that end the shared link are a thumb's height, on a row of their own: not one mis-tap from Show QR.
   // While the engine works they are aria-disabled, not disabled: the ask dialog gives the focus back to the one pressed,
   // and a disabled button drops it to the page (New link stays, as do both on a refusal).
-  const adminControls = group.isAdmin && <div className={`flex flex-wrap gap-1 max-md:basis-full max-md:gap-2 ${large ? "justify-center" : ""}`}>
+  const adminControls = group.isAdmin && <div className={`flex flex-wrap gap-1 max-md:basis-full touch:gap-2 ${large ? "justify-center" : ""}`}>
     <button aria-disabled={busy || undefined} onClick={() => { if (!busy) setAsking("reset"); }} data-testid="group-link-reset"
-      title={t("group.link.resetHint")} className="rounded px-2 py-1 text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary aria-disabled:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.link.reset")}</button>
+      title={t("group.link.resetHint")} className="rounded px-2 py-1 text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary aria-disabled:opacity-40 touch:min-h-11 touch:px-3">{t("group.link.reset")}</button>
     <button aria-disabled={busy || undefined} onClick={() => { if (!busy) setAsking("disable"); }} data-testid="group-link-disable"
-      title={t("group.link.disableHint")} className="rounded px-2 py-1 text-xs text-danger hover:bg-danger/10 aria-disabled:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.link.disable")}</button>
+      title={t("group.link.disableHint")} className="rounded px-2 py-1 text-xs text-danger hover:bg-danger/10 aria-disabled:opacity-40 touch:min-h-11 touch:px-3">{t("group.link.disable")}</button>
     {asking && <GroupLinkAskDialog kind={asking} onClose={() => setAsking(null)}
       onConfirm={() => { const reset = asking === "reset"; setAsking(null); void run(() => reset ? engine.call("enableGroupLink", { groupId: group.id, reset: true }) : engine.call("disableGroupLink", { groupId: group.id }), !reset); }} />}
   </div>;
@@ -195,7 +195,7 @@ export function GroupShareDialog({ group, created = false, onClose, returnFocus 
     if (!active || active === document.body || active === dialog.current) done.current?.focus();
   }, [linkOn]);
   return createPortal(<dialog ref={dialog} {...backdrop} onCancel={e => { e.preventDefault(); onClose(); }} aria-labelledby={`${id}-title`} data-testid="group-share-dialog"
-    className="m-auto w-[calc(100%_-_2rem)] max-w-sm max-h-[92dvh] overflow-y-auto scroll-pb-20 rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
+    className="m-auto w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))] max-w-sm max-h-[min(92dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))] overflow-y-auto scroll-pb-20 rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
     <div className="mb-4 text-center">
       <GroupAvatar picture={group.picture} size={64} testId="group-share-avatar" className="mx-auto mb-3 bg-accent/15" />
       <h2 id={`${id}-title`} className="break-words text-lg font-semibold">{created ? (group.name ? withName(t("group.share.ready", { name: NAME }), group.name) : t("group.share.readyUnnamed")) : (group.name ? withName(t("group.share.title", { name: NAME }), group.name) : t("group.share.titleUnnamed"))}</h2>

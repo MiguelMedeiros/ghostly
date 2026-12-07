@@ -184,7 +184,7 @@ describe("renaming a group in the app", () => {
     fakeEngine.update({ groups: [group] });
     renderApp(<GroupMembersDialog group={group} onClose={() => {}} />);
     for (const id of ["group-rename", "group-picture-pick", "group-picture-remove"]) {
-      expect(screen.getByTestId(id).className.split(/\s+/)).toContain("max-md:min-h-11");
+      expect(screen.getByTestId(id).className.split(/\s+/)).toContain("touch:min-h-11");
     }
     // The label is an inline box until it is a flex one: a min-height would not hold on it.
     expect(screen.getByTestId("group-picture-pick").className.split(/\s+/)).toEqual(expect.arrayContaining(["inline-flex", "items-center"]));
@@ -197,10 +197,10 @@ describe("renaming a group in the app", () => {
     const { user } = renderApp(<GroupMembersDialog group={group} onClose={() => {}} />);
     await user.click(screen.getByTestId("group-rename"));
     for (const id of ["group-rename-input", "group-rename-save", "group-rename-cancel"]) {
-      expect(screen.getByTestId(id).className.split(/\s+/), id).toContain("max-md:min-h-11");
+      expect(screen.getByTestId(id).className.split(/\s+/), id).toContain("touch:min-h-11");
     }
-    for (const id of ["group-rename-save", "group-rename-cancel"]) expect(screen.getByTestId(id).className.split(/\s+/), id).toContain("max-md:px-3");
-    expect(screen.getByTestId("group-rename-input").closest("form")!.className.split(/\s+/)).toContain("max-md:gap-3");
+    for (const id of ["group-rename-save", "group-rename-cancel"]) expect(screen.getByTestId(id).className.split(/\s+/), id).toContain("touch:px-3");
+    expect(screen.getByTestId("group-rename-input").closest("form")!.className.split(/\s+/)).toContain("touch:gap-3");
   });
 
   it("a member cannot rename it", () => {
