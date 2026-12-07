@@ -14,7 +14,7 @@ import type { GroupView } from "@ghostly/browser/shared/types";
 import { formatListTime } from "../lib/chatList";
 import { foldText, searchText } from "../lib/chatSearch";
 import type { Translate } from "../locales/translate";
-import { useState, useEffect, useCallback, useLayoutEffect, useRef } from "react";
+import { useState, useEffect, useCallback, useDeferredValue, useLayoutEffect, useRef } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import { NewGroupDialog } from "./NewGroupDialog";
 import { authorRoster, groupPath, groupReadAt, groupRouteId, invitationRow } from "../lib/groups";
@@ -154,7 +154,12 @@ export function Sidebar() {
   const collapsed = !isMobile && chatListCollapsed;
   // The rail has no search: it shows every chat. A phone turned on its side into a folded list keeps what was typed in
   // its search for the way back.
-  const search = collapsed ? "" : typed;
+  const field = collapsed ? "" : typed;
+  // The rows follow what is typed a draw later, in one React can stop for the next key: the search emptied at 300 chats
+  // put every row back in the page in the key's own draw, ~0.4 s before the field showed it on a mid phone. Folding is
+  // not typing: the rail shows every chat from its first draw, and a list unfolded with a search shows only what it finds.
+  const typedLater = useDeferredValue(typed);
+  const search = collapsed ? "" : typedLater;
   const sidebarRef = useRef<HTMLElement>(null), toggleRef = useRef<HTMLButtonElement>(null);
   // The button that folded or unfolded the list goes with it: the focus goes to the one that takes its place (in the
   // header, or at the top of the rail). A shortcut pressed elsewhere (the message field) leaves the focus where it is.
@@ -563,12 +568,12 @@ export function Sidebar() {
               the search inside a chat closes on it; with nothing to clear, Escape goes on to whatever else takes it. */}
           <input
             type="search"
-            value={search}
-            dir={draftDirection(search)}
+            value={field}
+            dir={draftDirection(field)}
             onChange={(e) => setSearch(e.target.value)}
             {...composition.inputProps}
             onKeyDown={(e) => {
-              if (e.key !== "Escape" || composition.composing(e) || !search) return;
+              if (e.key !== "Escape" || composition.composing(e) || !field) return;
               e.preventDefault();
               e.stopPropagation();
               setSearch("");
