@@ -57,7 +57,12 @@ export class AppOps {
 
   appPreview(params: AppSource): Promise<AppPreview> { return this.appStore.preview(params); }
 
-  appInstall(params: { stage?: string; digest: string; grant: string[]; asks?: string[] }): Promise<InstalledAppView> { return this.appStore.install(params); }
+  /** Installs an app; the pages are told, so another tab's Apps page, built-in row and cards show it installed. */
+  async appInstall(params: { stage?: string; digest: string; grant: string[]; asks?: string[] }): Promise<InstalledAppView> {
+    const app = await this.appStore.install(params);
+    this.node.events.onAppsChecked?.();
+    return app;
+  }
 
   /**
    * Installs a waiting update; the pages are told, so another tab's screen drops its Update. Refused too: a refusal may

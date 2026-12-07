@@ -15,7 +15,7 @@ import { NAME, SECOND_NAME, withName, withNames } from "./aroundName";
 import { removedLine } from "./removedLine";
 import { stopReason, stoppedSaid } from "./stoppedSaid";
 import { appErrorCode, appErrorRetryable, appErrorText, appErrorView, appUpdateErrorView, type AppErrorView } from "../../lib/apps/errors";
-import { appStopped, refreshInstalledApps, refreshInstalledAppsAfter } from "../../lib/apps/installed";
+import { appStopped, refreshInstalledAppsAfter } from "../../lib/apps/installed";
 import { useTryAgain } from "../../lib/apps/tryAgain";
 import { saveAppData } from "../../lib/apps/exportData";
 import { webKitAppLeak } from "../../lib/apps/flag";
@@ -382,17 +382,19 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
     focusBack();
     setBusy(true); setError(null);
     try {
-      let app: InstalledAppView;
-      try { app = await grant(preview); } catch (e) {
-        // What this screen fetched is held 10 minutes, and 4 screens' worth (a phone left here, other screens since): read
-        // again, the same version asking the same installs as pressed. Else it showed "check it again" with no way to.
-        if (appErrorCode(e) !== "expired") throw e;
-        rereadFor.current = "expired";
-        const again = await recheck();
-        if (!again) return;
-        app = await grant(again);
-      }
-      await refreshInstalledApps();
+      // The engine tells every page of an install (another tab's shows it installed), this one too: that read is the one
+      // awaited, not a second whole list.
+      const app = await refreshInstalledAppsAfter(async (): Promise<InstalledAppView | null> => {
+        try { return await grant(preview); } catch (e) {
+          // What this screen fetched is held 10 minutes, and 4 screens' worth (a phone left here, other screens since): read
+          // again, the same version asking the same installs as pressed. Else it showed "check it again" with no way to.
+          if (appErrorCode(e) !== "expired") throw e;
+          rereadFor.current = "expired";
+          const again = await recheck();
+          return again && grant(again);
+        }
+      });
+      if (!app) return;
       onInstalled?.(app);
       onClose();
     } catch (e) {
