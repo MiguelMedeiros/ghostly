@@ -107,6 +107,14 @@ export class TurnClosedError extends Error {
   }
 }
 
+/** A new device secret was taken while the record was made (`remove.ts`): it was of the old address, and is not stored. */
+class TurnSecretMovedError extends Error {
+  constructor() {
+    super("The device set moved to a new secret: read again");
+    this.name = "TurnSecretMovedError";
+  }
+}
+
 /** A forced takeover's mark in the device record, with the state the device had before: where it goes back to when it loses. */
 const TAKEOVER = "takeover:";
 
@@ -408,8 +416,12 @@ export class TurnKeeper {
     if (place.raised) release = await signTurnRelease(keys.address, place.turn, ownSlot, ownSlot, ownKey, new Uint8Array(32), this.options.signer);
     const fields: TurnFields = { turn: place.turn, rev: place.rev, author: ownSlot, active: ownSlot, slots, instance: this.options.instance?.() ?? instanceFor(record, !!options.release), ...(release ? { release } : {}) };
     const payload = await signTurnPacket(keys, fields, this.options.signer);
+    // A new device secret taken while its read was out (`remove.ts`, which does not wait for this keeper): the record
+    // is of the old address and the old set, and amended onto the new one it would leave no valid packet there.
+    const fresh = await this.store.read(this.options.profile);
+    if (fresh && fresh.d !== record.d) throw new TurnSecretMovedError();
     // Stored before it is put: what this device finds on the network after a crash is never newer than what it holds.
-    held.record = await this.store.amend(this.options.profile, { ...options.patch, turn: place.turn, rev: place.rev, turnPacket: toBase64Url(payload), activeSlot: ownSlot, ...(options.slots ? { deviceSet: options.slots } : {}) });
+    held.record =await this.store.amend(this.options.profile, { ...options.patch, turn: place.turn, rev: place.rev, turnPacket: toBase64Url(payload), activeSlot: ownSlot, ...(options.slots ? { deviceSet: options.slots } : {}) });
     held.stored = payload;
     const read = readTurnPacket(keys, payload);
     held.storedRecord = read.kind === "valid" ? read.record : null;
@@ -437,7 +449,7 @@ export class TurnKeeper {
       const read = await this.readWith(held);
       if (!read.good || (read.result !== "mine" && read.result !== "none")) return false;
       try { await this.writeWith(held, conditionsAfter(read, read.result === "none" ? "none" : "seen")); } catch (error) {
-        if (error instanceof TurnClosedError) return false;
+        if (error instanceof TurnClosedError || error instanceof TurnSecretMovedError) return false;
         throw error;
       }
       return true;
@@ -584,6 +596,8 @@ export class TurnKeeper {
       try { outcome = await this.carryOut(held, row, turnAction(row, facts, behind), read); } catch (error) {
         // No record can be written above what this device saw: it does what it does when it cannot read the turn.
         if (error instanceof TurnClosedError) return this.exhausted(held, row, read);
+        // A new device secret taken while this read was out: as `become`, the read says nothing about the set now.
+        if (error instanceof TurnSecretMovedError) return { kind: "wait", read };
         // A taking device's put would be sent more than P after the start of its read: it starts over with a read.
         if (!(error instanceof TurnStaleReadError)) throw error;
         outcome = null;

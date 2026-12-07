@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  RELAY_POLL_INTERVALS, newDeviceSetSecret, readTurnPacket, seedSigner, signTurnPacket, toBase64Url, turnKeys,
+  RELAY_POLL_INTERVALS, fromBase64Url, newDeviceSetSecret, readTurnPacket, seedSigner, signTurnPacket, toBase64Url, turnKeys,
   type PkarrTransport, type Signer, type TurnConditions, type TurnNetwork, type TurnSourceAnswer, type TurnSourcePut,
 } from "@ghostly/core";
 import { replaceDeviceGate, resetDeviceGates } from "../src/devices/gate";
@@ -205,5 +205,50 @@ describe("a turn read out while the active device removes a device", () => {
     expect(record.seenSequence ?? 0).toBeLessThan(2 ** 52 - 1);
     expect((await keeper().check(true)).kind).not.toBe("gated");
     expect(record.state).toBe("active");
+  });
+
+  it("does not state a new lock password in the old set's packet: the new set's record stays valid", async () => {
+    const label = (n: number) => new Uint8Array(32).fill(n);
+    const signers: Signer[] = [1, 2, 3].map((n) => seedSigner(label(70 + n)));
+    const names = ["Desktop", "Phone", "Tablet"];
+    const slot = (i: number): DeviceSlot => ({ key: toBase64Url(signers[i].publicKey), name: names[i] });
+    const oldD = label(0xd2), oldKeys = turnKeys(oldD);
+    const network = new SlowNetwork();
+    // The read answers with what the old address held before the removal, and comes back after it.
+    network.turnRead = async (z32) => {
+      const answers = await network.of(z32).turnRead(z32);
+      if (network.gate && network.gate.z32 === z32) { const { wait } = network.gate; network.gate = null; await wait; }
+      return answers;
+    };
+    // The stored packet states no verifier; the record holds one (the lock password was just changed).
+    const packet = await signTurnPacket(oldKeys, { turn: 4243, rev: 2, author: 0, active: 0, slots: [0, 1, 2, 3].map((i) => (i < 3 ? { key: signers[i].publicKey, name: names[i] } : null)), instance: label(9).slice(0, 8) }, (b) => signers[0].sign(b));
+    network.of(oldKeys.identity.pubKeyZ32).seed(packet);
+    const seen = Number((readTurnPacket(oldKeys, packet) as { sequence: bigint }).sequence);
+    let record: DeviceRecord = { ...firstRecord("ghostly", "standby", { turn: 4243, rev: 2, d: toBase64Url(oldD), deviceSet: [0, 1, 2].map(slot), ownSlot: 0, activeSlot: 0, turnPacket: toBase64Url(packet), seenSequence: seen }), state: "active", saved: 1, verifier: { v: 1, setup: "setup", record: "record" } };
+    const store: TurnStore = {
+      read: async () => record,
+      amend: async (_p, patch: DevicePatch) => (record = { ...amend(record, patch), saved: record.saved + 1 }),
+      move: async (p, to: StoredDeviceState, patch: DevicePatch = {}) => (record = { ...transition(record, p, to, patch), saved: record.saved + 1 }),
+    };
+    const keeper = () => new TurnKeeper({ profile: "ghostly", network, store, signer: (b) => signers[0].sign(b), now: () => 1_000_000, sleep: async () => {} });
+
+    let open!: () => void;
+    network.gate = { z32: oldKeys.identity.pubKeyZ32, wait: new Promise<void>((resolve) => { open = resolve; }) };
+    const stating = keeper().stateVerifier();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // Meanwhile the person removes the tablet: a new secret, and the new set's record stored.
+    const ports: SetMovePorts = { read: async () => record, amend: (patch) => store.amend("ghostly", patch), signer: signers[0], network };
+    await moveSet(ports, { remove: slot(2).key });
+    const moved = record.d!;
+    expect(moved).not.toBe(toBase64Url(oldD));
+    open();
+    const stated = await stating;
+    // The stored packet is still a record of the new address, listing the two devices left.
+    expect(readTurnPacket(turnKeys(fromBase64Url(moved)), fromBase64Url(record.turnPacket!)).kind).toBe("valid");
+    expect(record.deviceSet.filter(Boolean)).toHaveLength(2);
+    expect(stated).toBe(false);
+    // And the keeper goes on: the next statement is made at the new address.
+    expect(await keeper().read()).not.toBeNull();
+    expect(await keeper().stateVerifier()).not.toBeNull();
   });
 });
