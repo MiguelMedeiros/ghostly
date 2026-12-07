@@ -283,9 +283,19 @@ const NO_HISTORY_WRITES: ReadonlySet<string> = new Set([
  * Calls that name their thing by an id of no chat (a proof, a service, a payment, a call) and need the chats once it is
  * found (a proof is withdrawn from each; a call may ring in any): a one-shot for one leaves every saved chat and group
  * unstarted, looks the id up, and starts them only when it names something (api.ts `startOnceFound`). Each started every
- * saved chat first, then said not_found for a typo: with 20 chats, 20 relay requests and 0.4-0.7 s more.
+ * saved chat first, then said not_found for a typo: with 20 chats, 20 relay requests and 0.4-0.7 s more. So do the
+ * escrow actions that name an escrow (its contract is found in the store's escrow blocks, an unstarted chat's too): an
+ * unknown id took 1.5 s and 31 relay requests with 500 chats, 0.4 s and 27 with 10.
  */
-const LOOKED_UP_FIRST: ReadonlySet<string> = new Set(["identity.remove", "service.enable", "service.remove", "payment.reclaim", "call.hangup"]);
+const LOOKED_UP_FIRST: ReadonlySet<string> = new Set([
+  "identity.remove", "service.enable", "service.remove", "payment.reclaim", "call.hangup",
+  "escrow.fund", "escrow.release", "escrow.refund", "escrow.dispute", "escrow.arbitrate", "escrow.cancel", "escrow.sweep",
+]);
+
+/** Whether a one-shot for this call looks the id it names up before any saved chat or group starts (`LOOKED_UP_FIRST`). */
+export function looksUpFirst(method: string): boolean {
+  return LOOKED_UP_FIRST.has(method);
+}
 
 /** Whether a one-shot for this call leaves every saved chat unstarted, its history unread (`NO_HISTORY_READS`, `NO_HISTORY_WRITES`). */
 export function readsNoHistory(method: string, params: Record<string, unknown> = {}): boolean {
