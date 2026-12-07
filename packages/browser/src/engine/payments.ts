@@ -897,6 +897,12 @@ export class PaymentDesk {
       const current = this.current(payment);
       if (current.state === "pending") await this.save({ ...current, state: "settled", token: undefined });
       else if (current.state === "failed" && current.token) await this.save({ ...current, state: "settled", token: undefined, error: undefined });
+      else return undefined;
+      // It paid the request, closed by the contact while this ecash was on its way included, as the payee's copy reads it.
+      const request = current.requestId ? this.payments.get(current.requestId) : undefined;
+      if (request?.kind === "request" && request.direction === "in" && request.linkId === current.linkId && (request.state === "pending" || (request.state === "failed" && request.closed))) {
+        await this.save({ ...request, state: "settled", error: undefined });
+      }
       return undefined;
     }
   }
@@ -1212,19 +1218,21 @@ export class PaymentDesk {
     const mint = record.mint!;
     await this.save(record);
     // It settles our request only in full and in ecash from a mint the request named. Anything less is
-    // received, and the request stays open.
+    // received, and the request stays open (or closed).
     const request = record.requestId ? this.payments.get(record.requestId) : undefined;
     if (
       request?.kind === "request" &&
       request.direction === "out" &&
       this.owns(request, linkId) &&
-      request.state === "pending" &&
+      // Open, or closed (`close`) while this ecash was on its way: paid after all, as the payer's copy reads it, so it
+      // is paid here too and its replays say so, not closed. Failed otherwise (`withdraw`: never sent) stays failed.
+      (request.state === "pending" || (request.state === "failed" && request.closed)) &&
       amount >= request.amount &&
       (request.mints ?? []).includes(mint) &&
       (!isWorthlessMint(mint) || (request.mints ?? []).every(isWorthlessMint))
     ) {
-      if (request.group) await this.settleRequest(request, { mint });
-      else await this.save({ ...request, state: "settled", mint });
+      if (request.group) await this.settleRequest(request, { mint, error: undefined });
+      else await this.save({ ...request, state: "settled", mint, error: undefined });
     }
     await this.host.storeMessage({
       linkId,
@@ -1296,9 +1304,10 @@ export class PaymentDesk {
     // Only the payee can declare a request paid, and only about a request it sent us. It says so once its own wallet
     // saw the money (its source, its chain, its Ark server), however the request was paid. Heard even when our copy
     // is paid already (our own payment confirmed first): our receipts for it are then not said again (`receiptOwed`).
+    // Closed here first, and paid after all (ecash on its way when the payee closed it, `creditCashu`): paid, not closed.
     if (result.ok && payment?.kind === "request" && payment.direction === "in" && payment.linkId === linkId) {
-      const settles = payment.state === "pending";
-      if (settles || !payment.payeeConfirmed) await this.save({ ...payment, ...(settles && { state: "settled" as const, lightningPending: undefined, closed: undefined }), payeeConfirmed: true });
+      const settles = payment.state === "pending" || (payment.state === "failed" && !!payment.closed);
+      if (settles || !payment.payeeConfirmed) await this.save({ ...payment, ...(settles && { state: "settled" as const, lightningPending: undefined, closed: undefined, error: undefined }), payeeConfirmed: true });
       return;
     }
     if (!payment || payment.linkId !== linkId || payment.state !== "pending") return;
@@ -1318,7 +1327,8 @@ export class PaymentDesk {
     if (result.ok) {
       await this.save({ ...payment, state: "settled", token: undefined });
       const request = payment.requestId ? this.payments.get(payment.requestId) : undefined;
-      if (request?.state === "pending") await this.save({ ...request, state: "settled" });
+      // Closed by the contact while this ecash was on its way, and redeemed anyway: it paid the request, as the payee's copy reads it.
+      if (request?.state === "pending" || (request?.state === "failed" && request.closed)) await this.save({ ...request, state: "settled", error: undefined });
       return;
     }
     // Refused (a mint they do not use, for instance): the ecash comes straight back.

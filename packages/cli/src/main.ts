@@ -232,6 +232,18 @@ export function oneChatOnly(method: string, params: Record<string, unknown>): bo
 const GROUP_EDGES_ONLY: ReadonlySet<string> = new Set(["group.send", "group.edit", "group.react", "group.typing", "group.rename", "group.picture", "group.call", "group.hub", "group.rotate"]);
 
 /**
+ * A command that makes a new group or joins one by its link: a one-shot for it leaves the saved 1:1 chats and the saved
+ * groups' edges unstarted (`deferChats`). The groups' ticks still run (not `deferGroups`): a join knocks at the link's
+ * entry on them. Started, each saved chat put its records and its leave packet on the relays, and each group's edges
+ * theirs: with 12 invites and seven groups saved, a `group join` asked the relay about 41 keys (6 to 9 alone) and its
+ * knock, behind them, never got in, and `group create` 34 keys (none alone); with 500 chats and 50,000 messages
+ * `group create` took 1.8 to 3.5 s and 280 MB instead of 0.4 to 0.6 s and 190 MB.
+ */
+export function newGroupOnly(method: string): boolean {
+  return method === "group.create" || method === "group.join";
+}
+
+/**
  * A command about one group that goes over its edges only (`GROUP_EDGES_ONLY`): a one-shot for it leaves the saved 1:1
  * chats and the other groups' edges unstarted (`deferChats`), and starts the group's own (`startNamedChats`). Started,
  * each saved chat put its records and its leave packet on the relays: with 12 invites saved, one `group send` asked the
@@ -254,12 +266,14 @@ export function oneGroupOnly(method: string): boolean {
  * with 50,000. `saved list` reads each saved row by its key, a quoted original by its id and the contact's name from
  * the chat's record: 1.2 s instead of 0.7 s with 30,000 messages, nothing saved. The escrow reads (`escrow list`,
  * `escrow market list`, `escrow status` with no `--refresh`) read the escrow blocks from the store themselves, every
- * chat an unstarted one too: each chat's history was read whole at start and again for its blocks.
+ * chat an unstarted one too: each chat's history was read whole at start and again for its blocks. `events` reads the
+ * event journal only (`EventHub.replay`): 0.6 to 1.1 s and 213 MB instead of 0.42 s and 180 MB with 500 chats and
+ * 50,000 messages.
  */
 const NO_HISTORY_READS: ReadonlySet<string> = new Set([
   "status", "profile.get", "settings.get", "status.get", "companion.status", "chat.list", "group.list", "group.get", "group.history",
   "call.list", "service.list", "identity.list", "x401.credential.list", "app.served", "wallet.list", "wallet.history",
-  "payment.list", "identity.providers", "saved.list", "escrow.list", "escrow.market.list",
+  "payment.list", "identity.providers", "saved.list", "escrow.list", "escrow.market.list", "events.replay",
 ]);
 
 /**
@@ -291,6 +305,9 @@ const LOOKED_UP_FIRST: ReadonlySet<string> = new Set(["identity.remove", "servic
 export function readsNoHistory(method: string, params: Record<string, unknown> = {}): boolean {
   if (method === "call.auto" || method === "group.auto") return params.on === undefined;
   if (method === "escrow.status") return params.refresh !== true;
+  // A setting of this device only (`LOCAL_SETTINGS`): no chat hears of it. Each read every 1:1 chat whole first: with
+  // 30,000 messages in the profile, 0.54 s and 193 MB instead of 0.35 s and 145 MB.
+  if (method === "settings.set") return Object.keys(params).every((key) => key === "force" || LOCAL_SETTINGS.has(key));
   return NO_HISTORY_READS.has(method) || NO_HISTORY_WRITES.has(method);
 }
 
@@ -1794,7 +1811,8 @@ async function settingsCommand(sub: string | undefined, argv: string[]): Promise
     if (kind === "string" && typeof parsedValue !== "string") parsedValue = value;
     if (kind) checkSettingValue(key, kind, parsedValue, value, api && Object.hasOwn(api.SETTING_MAX, key) ? api.SETTING_MAX[key] : undefined);
     const force = parsed.options.force === true ? { force: true } : {};
-    printAnswer(await withSession(g, (s) => s.call("settings.set", { [key]: parsedValue, ...force }), { offline: LOCAL_SETTINGS.has(key) }) as Record<string, unknown>);
+    const params = { [key]: parsedValue, ...force };
+    printAnswer(await withSession(g, (s) => s.call("settings.set", params), { offline: LOCAL_SETTINGS.has(key), deferChats: readsNoHistory("settings.set", params) }) as Record<string, unknown>);
     return;
   }
   throw unknownCommand("settings", sub);
@@ -1996,7 +2014,7 @@ async function tableCommand(name: string, argv: string[]): Promise<void> {
       return joined.answer;
     }
     return result;
-  }, { deferGroups: chatOnly(command.method, params) || newChatOnly(command.method), deferChats: oneChatOnly(command.method, params) || oneGroupOnly(command.method) || readsNoHistory(command.method, params), offline: offlineCall(command.method, params) }, { method: command.method, params });
+  }, { deferGroups: chatOnly(command.method, params) || newChatOnly(command.method), deferChats: oneChatOnly(command.method, params) || oneGroupOnly(command.method) || newGroupOnly(command.method) || readsNoHistory(command.method, params), offline: offlineCall(command.method, params) }, { method: command.method, params });
   if (translator) {
     try { printAnswer(await (await import("./translate")).translateAnswer(result, translator)); } finally { translator.close(); }
     return;

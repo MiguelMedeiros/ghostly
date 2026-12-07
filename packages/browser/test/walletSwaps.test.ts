@@ -322,6 +322,33 @@ describe("redeeming a token", () => {
     expect(await all(STORES.payments)).toEqual([]);
   });
 
+  it("a token the mint refuses in plain text, with no code, is refused at once: not kept as a mint that has not answered", async () => {
+    // cdk-mintd answers a malformed coin with a 422 in plain text: cashu-ts's HttpResponseError, no code. Before, it read
+    // as "has not answered yet" and the token was kept, sent again every 30 s, for minutes.
+    mintApi.completeSwap.mockRejectedValue(new HttpResponseError("bad response", 422));
+    mintApi.checkProofsStates.mockResolvedValue([{ state: "UNSPENT" }]);
+    const { wallet, events } = setup();
+    const thrown = await wallet.receiveToken(TOKEN, "ecash-in", undefined, { payment: incoming }).catch((e: Error) => e);
+    expect(thrown).not.toBeInstanceOf(SwapUnsettledError);
+    expect((thrown as Error).message, "the wallet's words, not cashu-ts's").toBe("The mint did not confirm the ecash");
+    expect(await swaps()).toEqual([]);
+    await pass(SETTLED_MS);
+    expect(mintApi.completeSwap, "never sent again").toHaveBeenCalledOnce();
+    expect(events.onSwapSettled).not.toHaveBeenCalled();
+    expect(await balance()).toBe(72);
+    expect(await all(STORES.payments)).toEqual([]);
+  });
+
+  it("a mint that times out or limits requests (408, 429) has not refused: the redeem stays written down", async () => {
+    for (const status of [408, 429]) {
+      await transact([STORES.swaps], (s) => s[STORES.swaps].clear());
+      mintApi.completeSwap.mockRejectedValue(new HttpResponseError("bad response", status));
+      mintApi.checkProofsStates.mockResolvedValue([{ state: "UNSPENT" }]);
+      await expect(setup().wallet.receiveToken(TOKEN), String(status)).rejects.toBeInstanceOf(SwapUnsettledError);
+      expect(await swaps()).toHaveLength(1);
+    }
+  });
+
   it("a mint that holds the token pending is asked again", async () => {
     mintApi.completeSwap.mockRejectedValue(lost());
     mintApi.checkProofsStates.mockResolvedValue([{ state: "PENDING" }]);
@@ -1002,6 +1029,27 @@ describe("the ecash of a paid invoice", () => {
     expect(sent[2]).not.toEqual(sent[0]);
     expect(await balance()).toBe(72 + 40);
   });
+
+  for (const [name, refusal] of [
+    ["the mint's 'quote is pending'", () => new MintOperationError(20005, "Quote is pending")],
+    ["a plain 4xx from what stands in front of the mint", () => new HttpResponseError("bad response", 403)],
+  ] as const) {
+    it(`${name} while a request with no answer is still worked on: the outputs stay, and its ecash comes in`, async () => {
+      mintApi.completeMint.mockRejectedValueOnce(lost());
+      mintApi.completeMint.mockRejectedValueOnce(refusal());
+      const { wallet } = setup();
+      await wallet.checkQuotes([MINT]);
+      const [first] = await quotes();
+      await wallet.checkQuotes([MINT]);
+      expect((await quotes())[0].outputs, "the outputs the first request named are kept").toEqual(first.outputs);
+      // The first request lands: the mint issued the quote for its outputs, and gives their signatures back (NUT-09).
+      mintApi.checkMintQuoteBolt11.mockResolvedValue({ quote: "q1", state: "ISSUED" });
+      mintApi.restore.mockResolvedValue(issuedFor(first));
+      await wallet.checkQuotes([MINT]);
+      expect(await quotes()).toEqual([]);
+      expect(await balance()).toBe(72 + 40);
+    });
+  }
 
   it("issued, and the mint has no signatures to give back: the quote is kept as the trace of it, as before", async () => {
     mintApi.completeMint.mockRejectedValue(lost());

@@ -5,6 +5,15 @@ export function cut(text: string, index: number, length: number): string {
   return (text.slice(0, index) + text.slice(index + length)).trim();
 }
 
+/**
+ * The text above the card for a bare address found in it: among other words the address stays where it was written
+ * ("send to bc1q… please" reads whole), and a message that is only the address shows the card alone. A link or an
+ * invoice is still cut out (`cut`): its card says all it holds, and the text would only repeat it at length.
+ */
+export function aroundAddress(text: string, index: number, length: number): string {
+  return cut(text, index, length) ? text.trim() : "";
+}
+
 /** Characters of a payment link worth reading: longer is no link anyone shares, and is left as text. */
 export const URI_MAX_CHARS = 4 * 1024;
 
