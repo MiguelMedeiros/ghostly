@@ -1,5 +1,7 @@
+import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
+import { iosKeyboard, keyboard } from "../support/keyboard";
 import { pair } from "../support/paired";
 
 const LANDSCAPE_INSETS = { top: 24, bottom: 21, left: 47, right: 62 };
@@ -97,3 +99,115 @@ test(
     }
   },
 );
+
+for (const language of ["en", "ar"] as const) {
+  test(
+    `on a two-pane landscape phone (${language}) with the keyboard up, ChatConnection and GroupConnection stay above the keyboard with 44px touch controls`,
+    { tag: ["@feature:app.mobile-layout", "@feature:app.responsive", "@feature:transport.indicator", "@feature:groups.connection"] },
+    async ({ peer }) => {
+      const shots = process.env.PR_SCREENSHOT_DIR;
+      const tag = process.env.PR_SCREENSHOT_TAG ?? "shot";
+      const [ana, bob] = await Promise.all([
+        peer(`conn-wide-ana-${language}`, { mobile: true, viewport: { width: 390, height: 844 }, offlineMainnet: true }),
+        peer(`conn-wide-bob-${language}`, { offlineMainnet: true }),
+      ]);
+      await pair(ana, bob);
+      const page = ana.page;
+      const chatUrl = page.url();
+
+      await page.goto("/#/");
+      await page.getByTestId("sidebar-new-more").click();
+      await page.getByTestId("new-group").click();
+      await page.getByTestId("new-group-name").fill("Wide landscape crew");
+      await page.getByTestId("new-group-create").click();
+      await page.getByTestId("group-share-dialog").getByTestId("group-share-done").click();
+      await expect(page.getByTestId("group-name")).toHaveText("Wide landscape crew");
+      const groupUrl = page.url();
+
+      if (language !== "en") {
+        await page.evaluate((lang) => {
+          const settings = JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}");
+          localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...settings, language: lang }));
+        }, language);
+      }
+      await iosKeyboard(page);
+      await page.setViewportSize({ width: 844, height: 390 });
+      await page.goto(chatUrl);
+      await page.reload();
+      await setSafeArea(page, LANDSCAPE_INSETS);
+      await expect(page.locator("html")).toHaveAttribute("dir", language === "ar" ? "rtl" : "ltr");
+
+      // 1. ChatConnection on 844×390 with 200px keyboard up (190px visible).
+      const composer = page.locator(".composer-textarea");
+      await composer.focus();
+      await keyboard(page, 200);
+      await page.getByTestId("connection-options").click();
+      const chatPanel = page.locator("[data-testid=connection-menu] > [role=dialog]");
+      await expect(chatPanel).toBeVisible();
+      await page.waitForTimeout(100);
+
+      if (shots) {
+        await page.screenshot({ path: join(shots, `${tag}-chat-conn-${language}.png`), animations: "disabled" });
+      }
+
+      if (shots && tag === "before") {
+        await keyboard(page, 0);
+        await page.goto(groupUrl);
+        await page.locator(".composer-textarea").focus();
+        await keyboard(page, 200);
+        await page.getByTestId("group-connection-options").click();
+        await expect(page.locator("[data-testid=group-connection] > [role=dialog]")).toBeVisible();
+        await page.waitForTimeout(100);
+        await page.screenshot({ path: join(shots, `${tag}-group-conn-${language}.png`), animations: "disabled" });
+        await page.goto(chatUrl);
+        await page.locator(".composer-textarea").focus();
+        await keyboard(page, 200);
+        await page.getByTestId("connection-options").click();
+        await expect(chatPanel).toBeVisible();
+      }
+
+      await expect.poll(async () => {
+        const b = (await chatPanel.boundingBox())!;
+        return b.y >= LANDSCAPE_INSETS.top - 0.5 && b.y + b.height <= 190.5;
+      }).toBe(true);
+
+      const detailsSummary = chatPanel.getByTestId("connection-details-summary");
+      await detailsSummary.scrollIntoViewIfNeeded();
+      const detailsBox = (await detailsSummary.boundingBox())!;
+      expect(detailsBox.width).toBeGreaterThanOrEqual(43.5);
+      expect(detailsBox.height).toBeGreaterThanOrEqual(43.5);
+      await detailsSummary.click();
+      const keyYou = chatPanel.getByTestId("connection-key-you");
+      await keyYou.scrollIntoViewIfNeeded();
+      const keyBox = (await keyYou.boundingBox())!;
+      expect(keyBox.height).toBeGreaterThanOrEqual(43.5);
+
+      await keyboard(page, 0);
+      await page.keyboard.press("Escape");
+
+      // 2. GroupConnection on 844×390 with 200px keyboard up (190px visible) and 44×44 trigger target.
+      await page.goto(groupUrl);
+      const groupTrigger = page.getByTestId("group-connection-options");
+      await expect(groupTrigger).toBeVisible();
+      const groupTriggerBox = (await groupTrigger.boundingBox())!;
+      expect(groupTriggerBox.width).toBeGreaterThanOrEqual(43.5);
+      expect(groupTriggerBox.height).toBeGreaterThanOrEqual(43.5);
+
+      await page.locator(".composer-textarea").focus();
+      await keyboard(page, 200);
+      await groupTrigger.click();
+      const groupPanel = page.locator("[data-testid=group-connection] > [role=dialog]");
+      await expect(groupPanel).toBeVisible();
+      await page.waitForTimeout(100);
+
+      if (shots && tag !== "before") {
+        await page.screenshot({ path: join(shots, `${tag}-group-conn-${language}.png`), animations: "disabled" });
+      }
+
+      await expect.poll(async () => {
+        const b = (await groupPanel.boundingBox())!;
+        return b.y >= LANDSCAPE_INSETS.top - 0.5 && b.y + b.height <= 190.5;
+      }).toBe(true);
+    },
+  );
+}
