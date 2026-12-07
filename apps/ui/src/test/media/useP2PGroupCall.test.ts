@@ -1231,6 +1231,33 @@ describe("useP2PGroupCall", () => {
       expect(devices.liveTracks()).toEqual([]);
     });
 
+    it("keeps the camera picked last on when the unplugged one's earlier switch fails", async () => {
+      const group = new Group();
+      const a = group.join("aaa");
+      await grantAll();
+      await act(() => { void a.result.current.toggleCamera(); });
+      await grantAll();
+      videos()[0].stop();
+      let first!: Promise<void>;
+      let second!: Promise<void>;
+      await act(async () => {
+        first = a.result.current.switchCamera(null);
+        first.catch(() => {});
+        second = a.result.current.switchCamera("cam2");
+      });
+      const [toDefault, toCam2] = devices.userMedia.splice(0);
+      await act(async () => {
+        toDefault.deny(new DOMException("no camera", "NotFoundError"));
+        await expect(first).rejects.toMatchObject({ name: "NotFoundError" });
+      });
+      await act(async () => {
+        toCam2.grant();
+        await second;
+      });
+      expect(a.result.current.local.camera).toBe(true);
+      expect(videos().map((t) => t.deviceId)).toEqual(["cam2"]);
+    });
+
     it("uses the microphone picked last of two quick picks, whichever opens first, and leaves none open", async () => {
       for (const order of [[0, 1], [1, 0]]) {
         const group = new Group();
