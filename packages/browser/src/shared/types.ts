@@ -1963,6 +1963,8 @@ export interface ReceivedIdentityView {
   /** A public name/picture looked up on request. */
   display?: IdentityDisplay;
   status: IdentityStatus;
+  /** When its owner made the proof (the binding's own time): its last days count from it, as on the owner's card. */
+  issuedAt?: number;
   verifiedAt: number;
   checkedAt: number;
   expiresAt: number;
