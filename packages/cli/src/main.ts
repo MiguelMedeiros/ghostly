@@ -232,6 +232,18 @@ export function oneChatOnly(method: string, params: Record<string, unknown>): bo
 const GROUP_EDGES_ONLY: ReadonlySet<string> = new Set(["group.send", "group.edit", "group.react", "group.typing", "group.rename", "group.picture", "group.call", "group.hub", "group.rotate"]);
 
 /**
+ * A command that makes a new group or joins one by its link: a one-shot for it leaves the saved 1:1 chats and the saved
+ * groups' edges unstarted (`deferChats`). The groups' ticks still run (not `deferGroups`): a join knocks at the link's
+ * entry on them. Started, each saved chat put its records and its leave packet on the relays, and each group's edges
+ * theirs: with 12 invites and seven groups saved, a `group join` asked the relay about 41 keys (6 to 9 alone) and its
+ * knock, behind them, never got in, and `group create` 34 keys (none alone); with 500 chats and 50,000 messages
+ * `group create` took 1.8 to 3.5 s and 280 MB instead of 0.4 to 0.6 s and 190 MB.
+ */
+export function newGroupOnly(method: string): boolean {
+  return method === "group.create" || method === "group.join";
+}
+
+/**
  * A command about one group that goes over its edges only (`GROUP_EDGES_ONLY`): a one-shot for it leaves the saved 1:1
  * chats and the other groups' edges unstarted (`deferChats`), and starts the group's own (`startNamedChats`). Started,
  * each saved chat put its records and its leave packet on the relays: with 12 invites saved, one `group send` asked the
@@ -2000,7 +2012,7 @@ async function tableCommand(name: string, argv: string[]): Promise<void> {
       return joined.answer;
     }
     return result;
-  }, { deferGroups: chatOnly(command.method, params) || newChatOnly(command.method), deferChats: oneChatOnly(command.method, params) || oneGroupOnly(command.method) || readsNoHistory(command.method, params), offline: offlineCall(command.method, params) }, { method: command.method, params });
+  }, { deferGroups: chatOnly(command.method, params) || newChatOnly(command.method), deferChats: oneChatOnly(command.method, params) || oneGroupOnly(command.method) || newGroupOnly(command.method) || readsNoHistory(command.method, params), offline: offlineCall(command.method, params) }, { method: command.method, params });
   if (translator) {
     try { printAnswer(await (await import("./translate")).translateAnswer(result, translator)); } finally { translator.close(); }
     return;
