@@ -906,6 +906,28 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   const byNumber = new Map(queued.map((p) => [p.number, p]));
   const line = () => order(queued.filter((p) => !gone.has(p.number)));
   say(`${base}: ${queued.length} in line, ${batches.length} batch(es) open.`);
+  // A person who takes `queue` (and `queue:priority`) off one waiting in line takes it out of what the train reads, so
+  // nothing rewrote its position comment: it said for good that it was in line and kept its place. The repository's
+  // newest events (one page) name the ones a label that puts one in line just came off. Of those still open into this
+  // base, out of the line and aboard no open batch (closing that batch deletes their comments, `retire`), the train's
+  // position comment goes; queued again, it gets a new one. Only those are read, never every open pull request: a run
+  // costs one request more, plus one per pull request a person took out. One the train took off itself went with its
+  // comment (`leave`).
+  const aboardBatch = new Set(batches.flatMap((b) => readState(b.body).prs.map((s) => s.number)));
+  const outOfLine = new Set(open.filter((p) => !isBatch(p, base, login) && !queued.includes(p) && !aboardBatch.has(p.number)).map((p) => p.number));
+  let takenOut = [];
+  try {
+    takenOut = (await gh.recentEvents()).filter((e) => e.event === "unlabeled" && inLine([e.label]) && e.actor !== login && outOfLine.has(e.number)).map((e) => e.number);
+  } catch (e) {
+    if (e instanceof BudgetLow) throw e;
+    say(`::warning::Could not read which pull requests were taken out of the line: ${e.message}`);
+  }
+  for (const n of new Set(takenOut)) {
+    const sticky = (await gh.comments(n)).find((c) => isPosition(c, login));
+    if (!sticky) continue;
+    say(`LEFT #${n}: it was taken out of the line while it waited, so its position comment goes`);
+    await w.deleteComment(sticky.id);
+  }
   /**
    * A pull request read again right before it lands, at the head `sha` the run read: its labels, draft and head, and a
    * review that started on that head since (its comments, read again too). `out`: closed, pushed to, moved to another
@@ -1926,6 +1948,12 @@ export function restLayer(token, repo, { budget = 100, wait = (ms) => new Promis
     /** Every `epic/*` branch: the bases a Mac serves besides `dev`. */
     epicBranches: async () => (await must("GET", "/git/matching-refs/heads/epic/")).map((r) => r.ref.replace("refs/heads/", "")),
     events: (n) => all(`/issues/${n}/events`),
+    /**
+     * The repository's newest issue and pull request events, newest first (one page of 100: a day or so of this
+     * repository's), as { number, event, label, actor, created_at }: where a run finds the ones a label just came off.
+     */
+    recentEvents: async () =>
+      (await must("GET", "/issues/events?per_page=100")).map((e) => ({ number: e.issue?.number, event: e.event, label: e.label?.name, actor: e.actor?.login, created_at: e.created_at })),
     /** Every pull request from this repository's branch `branch`, open or closed, into any base. */
     headPulls: async (branch) => {
       const list = await all(`/pulls?state=all&head=${encodeURIComponent(`${repo.split("/")[0]}:${branch}`)}`);

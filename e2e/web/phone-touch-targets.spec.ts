@@ -117,6 +117,26 @@ const speak = async ({ page }: Peer, language: string, dir: "ltr" | "rtl") => {
 };
 
 /**
+ * A phone on its side (874 × 402) is 768 px wide or more, as a tablet is: two panes, and the chat list's header is the
+ * desktop's. Its logo, New, New's arrow, Join and the fold toggle took taps on 40 px there (the arrow 24 px wide), the
+ * phone's 44 px rules being for a screen under 768 px only. In English and in Arabic (New's arrow then on the left).
+ */
+test("on a phone on its side the chat list's logo, New, its arrow, Join and fold toggle are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:app.i18n"] }, async ({ peer }, testInfo) => {
+  const alice = await peer("side-list-header", { mobile: true, viewport: { width: 874, height: 402 } });
+  const { page } = alice;
+  const small: string[] = [];
+  for (const [language, dir] of [["en", "ltr"], ["ar", "rtl"]] as const) {
+    if (language !== "en") await speak(alice, language, dir);
+    await expect(page.getByTestId("chat-list-toggle")).toBeVisible();
+    const header = page.locator(".sidebar-header");
+    for (const target of await smallTargets(page, 44, ".sidebar-header a[href], .sidebar-header button")) small.push(`${language}: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+    expect(await header.evaluate((el) => el.scrollWidth - el.clientWidth), `${language}: the header's controls fit in it`).toBeLessThanOrEqual(0);
+    await page.screenshot({ path: testInfo.outputPath(`list-header-874-${language}.png`) });
+  }
+  expect(small, "the chat list header's controls under 44 × 44 px on a phone on its side").toEqual([]);
+});
+
+/**
  * The narrowest phone (320 × 568): the composer's + and smiley were 36 px wide, to leave the message more room, and the
  * chat's Back 36 px, to leave the name more. They are 44 px targets as everywhere else, and the message field is still
  * wide enough to write in, in English and in Arabic.

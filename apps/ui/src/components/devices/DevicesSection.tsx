@@ -114,12 +114,13 @@ export function DevicesSection() {
   useEffect(() => {
     const ended = wasRunning.current && !isRunning;
     wasRunning.current = isRunning;
-    if (isRunning) { setHaltSaid(false); return; }
+    // Try again opens the Move dialog, which says how that try goes: once it is open, a stop said here is not said again.
+    if (isRunning || moving) { setHaltSaid(false); return; }
     if (!ended || !halted) return;
     setHaltSaid(true);
     const at = document.activeElement;
     if (!at || at === document.body || !at.isConnected) stoppedBox.current?.focus({ preventScroll: true });
-  }, [isRunning, halted]);
+  }, [isRunning, halted, moving]);
   // The device a Remove here just took out of the set: its row goes in the render that adds its Removed row, not at the
   // next read of the set seconds later, so the list never offers Move to a device it also says is removed. Forgotten
   // once a read of the set no longer has it.

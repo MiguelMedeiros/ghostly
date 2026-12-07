@@ -18,10 +18,11 @@ import {
   num,
   str,
   type ApiContext,
+  type Lookup,
   type Method,
   type Params,
 } from "./apiKit";
-import { takesOnly } from "./moneyKeys";
+import { takesOnly, type MoneyMethod } from "./moneyKeys";
 
 const MARKET_TYPES: readonly PlsMarketListingType[] = ["arbitrator", "offer", "request"];
 
@@ -472,3 +473,25 @@ export const ESCROW_METHODS: Record<string, Method> = {
     }
   },
 };
+
+/**
+ * The escrow an action names, in the escrow blocks the store keeps of every chat, an unstarted one too, as `escrow
+ * status` reads it; the keys a method takes first, as its handler checks them.
+ */
+function escrowToAct(method: MoneyMethod | "escrow.dispute"): Lookup {
+  return async (ctx, params) => {
+    if (method !== "escrow.dispute") takesOnly(params, method);
+    const id = str(params, "escrow", true);
+    const linkId = optionalScopeLinkId(ctx, params);
+    try {
+      await node(ctx).escrowStatus({ id, linkId });
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  };
+}
+
+/** What a one-shot looks up before any chat starts (api.ts `startOnceFound`): an id that names nothing started every saved chat and group to be refused. */
+export const ESCROW_LOOKUPS: Record<string, Lookup> = Object.fromEntries(
+  (["escrow.fund", "escrow.release", "escrow.refund", "escrow.dispute", "escrow.arbitrate", "escrow.cancel", "escrow.sweep"] as const).map((method) => [method, escrowToAct(method)]),
+);

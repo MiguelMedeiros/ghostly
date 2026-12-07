@@ -12,10 +12,11 @@ import { fileURLToPath } from "node:url";
  * `npm shrinkwrap` does not work inside a workspace (it writes the root's lockfile), and re-resolving in a scratch
  * folder would pick new versions; so this walks the lockfile itself with Node's own lookup (a package's
  * `node_modules`, then each folder above it), keeps each package where the root's tree has it when it can, nests it
- * where the CLI's own copy of a name takes the top, and checks that the moved tree resolves every dependency to the
- * very package the lockfile resolves it to. What it cannot ship (a workspace link, a local or git package, a package
- * with no place left) stops it with the reason: the publish fails rather than ship a tree nobody tested. It needs no
- * dependency (npm's Arborist is not one of the repository's).
+ * where the CLI's own copy of a name takes the top or where that lets it drop its own nested copies, and checks that
+ * the moved tree resolves every dependency to the very package the lockfile resolves it to (or to another copy of the
+ * same tarball, whose own dependencies resolve the same way). What it cannot ship (a workspace link, a local or git
+ * package, a package with no place left) stops it with the reason: the publish fails rather than ship a tree nobody
+ * tested. It needs no dependency (npm's Arborist is not one of the repository's).
  *
  * The publish workflow (.github/workflows/npm-publish.yml, build-cli) runs `node tools/scripts/cli-shrinkwrap.mjs`
  * after `npm ci` and before `npm pack`; the file is in the CLI's `files` and ignored by git.
@@ -42,6 +43,12 @@ function lookups(from, name) {
 
 const resolveIn = (paths, from, name) => lookups(from, name).find((path) => paths.has(path)) ?? null;
 
+/** The package name a lockfile path installs (`node_modules/a/node_modules/@s/b` -> `@s/b`). */
+const nameAt = (path) => path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length);
+
+/** The package folders a path sits in, outermost first (`node_modules/a/node_modules/b` -> `node_modules/a`, itself). */
+const owners = (path) => path.split("/node_modules/").map((_, n, parts) => parts.slice(0, n + 1).join("/node_modules/"));
+
 /** Each dependency of a lockfile entry, and whether its absence is allowed (optional, or an optional peer). */
 function edges(entry) {
   const out = [];
@@ -57,16 +64,17 @@ function edges(entry) {
 /**
  * The folder for `name` (the lockfile's package `want`) needed by the package at `at` in `tree` (new path -> lockfile
  * path; `paths` are the lockfile's): the lockfile's own folder, or as high up as Node's lookup from `at` reaches, below
- * any other package of that name, and never where it would change what a package already placed resolves `name` to.
+ * any other package of that name, and never where it would change what a package already placed resolves `name` to
+ * (`same` tells two lockfile paths that install the same package apart from two that do not).
  */
-function slotFor(tree, all, paths, at, name, want) {
+function slotFor(tree, all, paths, at, name, want, same) {
   let best = null;
   for (const slot of lookups(at, name)) {
     if (tree.has(slot)) break;
     const shadows = [...tree].some(([q, lockPath]) => {
       if (!edges(all[lockPath]).some((edge) => edge.name === name)) return false;
       const now = resolveIn(tree, q, name);
-      if (!now || tree.get(now) !== resolveIn(paths, lockPath, name)) return false;
+      if (!now || !same(tree.get(now), resolveIn(paths, lockPath, name))) return false;
       const order = lookups(q, name);
       const index = order.indexOf(slot);
       return index >= 0 && index < order.indexOf(now);
@@ -122,37 +130,102 @@ export function cliShrinkwrap(lock, workspace = WORKSPACE) {
     if (!entry.integrity) throw new Error(`${from}: no integrity hash in package-lock.json`);
   }
 
+  // Two lockfile paths install the same package when they hold the same tarball and each of its dependencies resolves,
+  // from both, to the same package again (a cycle counts as the same until shown otherwise).
+  const known = new Map();
+  const sameFrom = (a, b, assumed) => {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    const key = `${a}\n${b}`;
+    if (known.has(key)) return known.get(key);
+    if (assumed.has(key)) return true;
+    const [x, y] = [all[a], all[b]];
+    if (nameAt(a) !== nameAt(b) || x.version !== y.version || x.resolved !== y.resolved || x.integrity !== y.integrity) return false;
+    assumed.add(key);
+    const names = new Set([...edges(x), ...edges(y)].map((edge) => edge.name));
+    return [...names].every((name) => sameFrom(resolveIn(paths, a, name), resolveIn(paths, b, name), assumed));
+  };
+  const same = (a, b) => {
+    if (a === b) return true;
+    const key = `${a}\n${b}`;
+    if (!known.has(key)) known.set(key, sameFrom(a, b, new Set()));
+    return known.get(key);
+  };
+
+  // Place what the packages at `queue` (and what that places in turn) need and `tree` does not resolve for them yet.
+  const fill = (tree, queue) => {
+    while (queue.length) {
+      const at = queue.shift();
+      const from = tree.get(at);
+      for (const edge of edges(all[from])) {
+        const want = resolveIn(paths, from, edge.name);
+        if (!want) continue;
+        const got = resolveIn(tree, at, edge.name);
+        if (got && same(tree.get(got), want)) continue;
+        const slot = slotFor(tree, all, paths, at, edge.name, want, same);
+        tree.set(slot, want);
+        queue.push(slot);
+      }
+    }
+    return tree;
+  };
+
+  // The first dependency `tree` resolves to another package than the lockfile does, or null.
+  const misplaced = (tree) => {
+    for (const [at, from] of tree) {
+      for (const edge of edges(all[from])) {
+        const want = resolveIn(paths, from, edge.name);
+        if (!want) continue;
+        const got = resolveIn(tree, at, edge.name);
+        if (!got || !same(tree.get(got), want)) return `${from} -> ${edge.name}: ${want} in package-lock.json, ${got ? tree.get(got) : "nothing"} under the CLI`;
+      }
+    }
+    return null;
+  };
+
   // Lay them out under the CLI, then place what is still missing the way npm hoists: each as high up as it can go,
   // shallow ones first. A package the root hoists at another version than the CLI's own copy of it ends up nested
   // under the packages that use it.
-  const tree = new Map([["", workspace]]);
+  let tree = new Map([["", workspace]]);
   // First where the root's tree has them: the CLI's own copies, then the root's hoisted ones that nothing shadows.
   for (const from of reached) if (from.startsWith(`${workspace}/node_modules/`) && !from.includes("/node_modules/", workspace.length + 14)) tree.set(from.slice(workspace.length + 1), from);
   for (const from of reached) if (!from.includes("/node_modules/") && !tree.has(from)) tree.set(from, from);
-  const queue = [...tree.keys()];
-  while (queue.length) {
-    const at = queue.shift();
-    const from = tree.get(at);
-    for (const edge of edges(all[from])) {
-      const want = resolveIn(paths, from, edge.name);
-      if (!want) continue;
-      const got = resolveIn(tree, at, edge.name);
-      if (got && tree.get(got) === want) continue;
-      const slot = slotFor(tree, all, paths, at, edge.name, want);
-      tree.set(slot, want);
-      queue.push(slot);
+  fill(tree, [...tree.keys()]);
+
+  // A package with copies of its own nested under it, used only from inside one other package, goes under that one
+  // when the copies it needs are there already: the root hoists a package only one other uses (noise-handshake 3, for
+  // @hyperswarm/dht-relay) to the top, where it cannot see its user's nested dependencies (sodium-universal 4 and its
+  // 14 MB sodium-native), so it carries a second copy of each. Kept only when the tree gets smaller.
+  for (let moved = true; moved; ) {
+    moved = false;
+    for (const at of [...tree.keys()].sort()) {
+      if (!at || ![...tree.keys()].some((q) => q.startsWith(`${at}/node_modules/`))) continue;
+      const name = nameAt(at);
+      const users = [...tree].filter(([q, from]) => edges(all[from]).some((edge) => edge.name === name) && resolveIn(tree, q, name) === at).map(([q]) => q);
+      if (!users.length || users.includes("")) continue;
+      const shared = users.map(owners).reduce((common, chain) => common.filter((owner, n) => chain[n] === owner));
+      const user = shared.at(-1);
+      if (!user || user === at || user.startsWith(`${at}/`)) continue;
+      const slot = `${user}/node_modules/${name}`;
+      if (tree.has(slot)) continue;
+      const moving = new Map([...tree].filter(([q]) => q !== at && !q.startsWith(`${at}/node_modules/`)));
+      moving.set(slot, tree.get(at));
+      try {
+        fill(moving, [slot]);
+      } catch {
+        continue;
+      }
+      if (moving.size < tree.size && !misplaced(moving)) {
+        tree = moving;
+        moved = true;
+        break;
+      }
     }
   }
 
   // The moved tree must resolve every edge to the package the lockfile resolved it to.
-  for (const [at, from] of tree) {
-    for (const edge of edges(all[from])) {
-      const want = resolveIn(paths, from, edge.name);
-      if (!want) continue;
-      const got = resolveIn(tree, at, edge.name);
-      if (!got || tree.get(got) !== want) throw new Error(`${from} -> ${edge.name}: ${want} in package-lock.json, ${got ? tree.get(got) : "nothing"} under the CLI`);
-    }
-  }
+  const wrong = misplaced(tree);
+  if (wrong) throw new Error(wrong);
 
   const packages = {};
   for (const [at, from] of tree) {
