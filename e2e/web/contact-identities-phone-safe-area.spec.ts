@@ -5,6 +5,8 @@ import { smallTargets } from "../support/touchTargets";
 
 const UPRIGHT_INSETS = { top: 59, bottom: 34, left: 0, right: 0 };
 const LANDSCAPE_INSETS = { top: 24, bottom: 21, left: 47, right: 62 };
+// An iPhone on its side: no status bar, the home indicator below. From 768 px wide no header pads a top inset.
+const WIDE_LANDSCAPE_INSETS = { top: 0, bottom: 21, left: 47, right: 62 };
 
 async function setSafeArea(page: Page, insets: { top: number; bottom: number; left: number; right: number }) {
   const cdp = await page.context().newCDPSession(page);
@@ -44,6 +46,8 @@ test(
         { width: 320, height: 568, insets: UPRIGHT_INSETS },
         { width: 568, height: 320, insets: LANDSCAPE_INSETS },
         { width: 667, height: 375, insets: LANDSCAPE_INSETS },
+        // On its side a phone can be 768 px wide or more: two panes, the panel beside or over the chat, still touch.
+        { width: 874, height: 402, insets: WIDE_LANDSCAPE_INSETS },
       ]) {
         const at = `${language} ${vp.width}x${vp.height}`;
         await page.setViewportSize({ width: vp.width, height: vp.height });
@@ -70,6 +74,14 @@ test(
           const rootBox = root.getBoundingClientRect();
           const out: string[] = [];
           if (rootBox.top < ins.top - 0.5) out.push(`root.top=${rootBox.top.toFixed(1)} < ${ins.top}`);
+          // Scrolled to its end, the body's last card stays above the home indicator.
+          const body = root.querySelector<HTMLElement>(".contact-panel-body");
+          if (body) {
+            body.scrollTop = body.scrollHeight;
+            const end = body.lastElementChild?.getBoundingClientRect().bottom ?? 0;
+            if (end > window.innerHeight - ins.bottom + 0.5) out.push(`body end=${end.toFixed(1)} > ${window.innerHeight - ins.bottom}`);
+            body.scrollTop = 0;
+          }
           for (const el of root.querySelectorAll<HTMLElement>("h2, h3, p, button")) {
             const box = el.getBoundingClientRect();
             if (box.width <= 1 || box.height <= 1 || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
