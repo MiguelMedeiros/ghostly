@@ -169,14 +169,7 @@ export function emojiCategories(): EmojiCategory[] {
 export const withSkin = (emoji: Emoji, skin: number) => emoji.skins[skin] ?? emoji.skins[0];
 
 /** Whether `char` is part of a word (a letter, digit or mark of any script) rather than a space, comma or the like. */
-const inWord = (char: string | undefined) => {
-  if (char === undefined) return false;
-  // Most of what search reads is folded ASCII: told apart without the Unicode classes, each letter typed.
-  const code = char.charCodeAt(0);
-  if (code < 0x80) return (code >= 0x61 && code <= 0x7a) || (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a);
-  return WORD_CHAR.test(char);
-};
-const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
+const inWord = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}\p{M}]/u.test(char);
 
 interface Match { tier: number; score: number }
 
