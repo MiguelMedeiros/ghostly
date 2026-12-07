@@ -9,6 +9,7 @@ import { useI18n } from "../contexts/I18nContext";
 import { edgeDot, memberName, othersName, sameNamed } from "../lib/groups";
 import { reachDot } from "../lib/connection";
 import { useEngineValue } from "../lib/engineState";
+import { useSheetRoom } from "../hooks/useSheetRoom";
 import { PaymentComposer } from "./PaymentComposer";
 import type { ChatRail } from "./WalletCards";
 import { problemText } from "../lib/problemText";
@@ -38,6 +39,7 @@ export function GroupPaymentComposer({ group, onClose }: { group: GroupView; onC
   useOutsideDismiss(ref, to === null, onClose);
   // On a phone the list of members is a sheet over a backdrop, as the payment sheet after it: Tab stays in it.
   useTabTrap(ref, useIsMobile() && to === null);
+  useSheetRoom(ref, to === null);
   const others = group.members.filter(m => !m.me);
   const same = sameNamed(group.members);
   const community = group.profile === "community";
@@ -105,7 +107,7 @@ export function GroupPaymentComposer({ group, onClose }: { group: GroupView; onC
   return <>
     <div className="sheet-backdrop" />
     <div ref={ref} data-testid="group-pay-recipients"
-      className="sheet sheet-padded absolute bottom-full start-0 mb-2 z-50 animate-fade-in w-[360px] max-w-[min(100%,calc(100vw-1.5rem))] max-md:max-w-none bg-panel-header border border-border rounded-2xl shadow-2xl p-3">
+      className="sheet sheet-padded absolute bottom-full start-0 mb-2 z-50 animate-fade-in w-[360px] max-w-[min(100%,calc(100vw-1.5rem))] max-md:max-w-none md:max-h-[var(--sheet-room,calc(100dvh-9rem))] md:overflow-y-auto bg-panel-header border border-border rounded-2xl shadow-2xl p-3">
       <p className="m-0 px-1 text-sm font-semibold text-text-primary">{t("payments.mode.pay")}</p>
       <p className="m-0 px-1 text-xs text-text-muted">{community
         ? t("payments.group.hint.community")
