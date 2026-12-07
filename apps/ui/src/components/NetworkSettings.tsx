@@ -143,13 +143,16 @@ export function NetworkSettings() {
     const relayList = relays.split(/\s+/).filter(Boolean);
     const badRelayLine = relayList.some(normalizeRelayUrl) ? relays.split("\n").find((line) => !line.trim().split(/\s+/).filter(Boolean).every(normalizeRelayUrl)) : undefined;
     const refused: Problems = {};
-    // No more than the device record's copy of the settings holds, counted as the engine keeps them (each once).
-    const tooManyRelays = new Set(relayList.map(normalizeRelayUrl).filter((url) => url !== null)).size > MAX_PKARR_RELAYS;
+    // No more than the device record's copy of the settings holds, counted as the engine keeps them (each once). The
+    // relays saved now (over it before), in any order, are not new: another field's Save sends them again.
+    const keptRelays = new Set(relayList.map(normalizeRelayUrl).filter((url) => url !== null));
+    const savedRelays = new Set(network.relays.map(normalizeRelayUrl).filter((url) => url !== null));
+    const tooManyRelays = keptRelays.size > MAX_PKARR_RELAYS && (keptRelays.size !== savedRelays.size || [...keptRelays].some((url) => !savedRelays.has(url)));
     const relaysProblem = badRelayLine !== undefined ? relayUrlProblem(badRelayLine) : tooManyRelays ? `Use at most ${MAX_PKARR_RELAYS} Pkarr relays` : null;
     if (relaysProblem) refused.relays = errorText(relaysProblem, t);
     const relayProblem = relay ? hyperdhtRelayProblem(relay) : null;
     if (relayProblem) refused.hyperdht = errorText(relayProblem, t);
-    const pushProblem = push ? pushRelayProblem(push) : null;
+    const pushProblem = push ? pushRelayProblem(push, network.pushRelay) : null;
     if (pushProblem) refused.push = errorText(pushProblem, t);
     const serverProblem = server ? iceServerProblem(server) : null;
     if (server && serverProblem) refused[turnField(serverProblem, server)] = errorText(serverProblem, t);

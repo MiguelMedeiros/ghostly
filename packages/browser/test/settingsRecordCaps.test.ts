@@ -75,6 +75,31 @@ describe("the network settings the device record's copy holds", () => {
     expect(engine.getSettings()).toMatchObject(saved);
   });
 
+  it("values saved over them before, sent again as kept (in any order), are taken: Read relays and Hide my IP switch on such a profile", async () => {
+    const over = { relays: relays(MAX_PKARR_RELAYS + 1), iceServers: iceServers(MAX_ICE_SERVERS + 1), pushRelay: pushRelay(MAX_PUSH_RELAY_LENGTH + 1) };
+    const engine = await started(over);
+    // Settings, Network's switches send the relay list as saved, nothing else of it.
+    const saved = engine.getSettings().relays;
+    await engine.updateSettings({ settings: { relays: saved, readRelays: true } });
+    expect(engine.getSettings().readRelays).toBe(true);
+    await engine.updateSettings({ settings: { relays: [...saved].reverse(), relayOnly: true } });
+    expect(engine.getSettings().relayOnly).toBe(true);
+    await engine.updateSettings({ settings: { relays: saved, relayOnly: false } });
+    expect(engine.getSettings().relayOnly).toBeUndefined();
+    // The ICE servers and the push relay as saved, too (a client that sends the whole network back).
+    await engine.updateSettings({ settings: { iceServers: [...over.iceServers].reverse(), pushRelay: over.pushRelay } });
+    expect((await db.getSettings())?.relays).toHaveLength(MAX_PKARR_RELAYS + 1);
+    // A list over the cap that differs from the one kept (one relay changed, one added, one server changed) is new.
+    const kept = engine.getSettings();
+    const changed = [{ relays: [...saved.slice(1), "https://other.example.org"] }, { relays: [...saved, "https://other.example.org"] }];
+    for (const settings of changed) await expect(engine.updateSettings({ settings })).rejects.toThrow(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`);
+    await expect(engine.updateSettings({ settings: { iceServers: [...over.iceServers.slice(1), iceServers(MAX_ICE_SERVERS + 2)[MAX_ICE_SERVERS + 1]] } })).rejects.toThrow(`Use at most ${MAX_ICE_SERVERS} ICE servers`);
+    const longer = pushRelay(MAX_PUSH_RELAY_LENGTH + 2);
+    await expect(engine.updateSettings({ settings: { pushRelay: longer } })).rejects.toThrow(`Use a shorter relay address: ${longer}`);
+    expect(engine.getSettings()).toEqual(kept);
+    expect(pushRelayProblem(over.pushRelay, over.pushRelay)).toBeNull();
+  });
+
   it("the copy holds each of them at its cap, and is refused one past it", async () => {
     await enrollDevice("ghostly", "active", await firstDeviceSet("ghostly", newDeviceSetSecret(), "MacBook"));
     const network = { relays: relays(MAX_PKARR_RELAYS), iceServers: iceServers(MAX_ICE_SERVERS), pushRelay: pushRelay(MAX_PUSH_RELAY_LENGTH) };

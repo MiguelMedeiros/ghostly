@@ -136,6 +136,37 @@ describe("Settings, Network: Pkarr relays", () => {
     await user.click(screen.getByTestId("network-save"));
     expect(screen.getByTestId("network-relays")).toHaveAccessibleDescription(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`);
   });
+
+  it("relays saved over the cap before still go with the switches and another field's Save; a changed list over it is refused", async () => {
+    const list = (n: number) => Array.from({ length: n }, (_, i) => `https://r${i}.example.org/`);
+    const saved = list(MAX_PKARR_RELAYS + 1);
+    const push = "https://push.example.org/" + "a".repeat(MAX_PUSH_RELAY_LENGTH);
+    const TURN = { urls: "turn:turn.example.org:3478", username: "ghost", credential: "c" };
+    // The page as such a profile opens it: the fields hold what is saved.
+    fakeEngine.update({ transport: { protocol: "Mainline DHT (BEP44) — Direct UDP", relays: [], direct: true }, settings: { relays: saved, iceServers: [TURN], pushRelay: push } });
+    const { engine, user } = renderApp(<NetworkSettings />);
+    engine.on("updateSettings", () => undefined);
+    await user.click(screen.getByTestId("network-read-relays"));
+    expect(engine.callsTo("updateSettings").slice(-1)[0]).toEqual({ settings: { relays: saved, readRelays: true } });
+    await user.click(screen.getByTestId("network-relay-only"));
+    expect(engine.callsTo("updateSettings").slice(-1)[0]).toEqual({ settings: { relays: saved, relayOnly: true } });
+    expect(screen.queryByTestId("network-error")).toBeNull();
+    // Save after another field's edit: the relays and the push relay as saved go along, not refused.
+    await user.clear(screen.getByLabelText("TURN username"));
+    await user.type(screen.getByLabelText("TURN username"), "ghost2");
+    await user.click(screen.getByTestId("network-save"));
+    expect(engine.callsTo("updateSettings").slice(-1)[0]).toMatchObject({ settings: { relays: saved, pushRelay: push } });
+    expect(screen.queryByTestId("network-error")).toBeNull();
+    // One relay changed, still over the cap: refused under the list, nothing sent.
+    const calls = engine.callsTo("updateSettings").length;
+    const field = screen.getByTestId("network-relays");
+    await user.clear(field);
+    await user.click(field);
+    await user.paste([...saved.slice(1), "https://other.example.org/"].join("\n"));
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`);
+    expect(engine.callsTo("updateSettings")).toHaveLength(calls);
+  });
 });
 
 describe("Settings, Network: the transport line", () => {
