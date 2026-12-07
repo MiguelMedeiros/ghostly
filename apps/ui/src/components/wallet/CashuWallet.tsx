@@ -379,6 +379,20 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, onRe
     (removed ? mintField.current : removeButtons.current.get(url))?.focus();
     setRemovingMint(null);
   };
+  // Make primary is shown only on a mint that is not first: once the engine moves that mint to the top (before or
+  // after it answers), the keys that fell to the page with it go to that mint's Remove. Refused, it stays, and keeps them.
+  const madePrimary = useRef<string | null>(null);
+  const primaryMint = state.mints[0]?.url;
+  useEffect(() => {
+    const url = madePrimary.current;
+    if (!url || primaryMint !== url) return;
+    madePrimary.current = null;
+    if (!document.activeElement || document.activeElement === document.body) removeButtons.current.get(url)?.focus();
+  }, [primaryMint]);
+  const makePrimary = (url: string) => void run(async () => {
+    madePrimary.current = url;
+    try { await wallet.setPrimaryMint(url); } catch (e) { madePrimary.current = null; throw e; }
+  }, "primary");
 
   // The paid line takes the invoice's place in turn: the focus that was in the invoice goes to Done (Done, then, to the amount).
   const doneButton = useRef<HTMLButtonElement>(null);
@@ -659,7 +673,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, onRe
               <Row testId="mint-row" label={<><bdi>{mint.name}</bdi>{index === 0 && <span className="text-accent ms-2 text-[10px] uppercase tracking-wider">{t("wallet.cashu.primary")}</span>}</>}
                 hint={<><span data-testid="mint-fees">{mint.info ? shortFee(t, mint.info.inputFeePpk, mintNetwork(mint.url) === "testnet") : t("wallet.cashu.unreachable")}</span><Truncate className="font-mono" title={mint.url}>{mint.url.replace(/^https?:\/\//, "")}</Truncate></>}
                 value={sats(mint.balance)}>
-                {index !== 0 && <Button onClick={() => void run(() => wallet.setPrimaryMint(mint.url), "primary")}>{t("wallet.cashu.makePrimary")}</Button>}
+                {index !== 0 && <Button onClick={() => makePrimary(mint.url)}>{t("wallet.cashu.makePrimary")}</Button>}
                 <Button ref={(button) => { if (button) removeButtons.current.set(mint.url, button); else removeButtons.current.delete(mint.url); }} variant="danger" data-testid="mint-remove" aria-expanded={state.mints.length > 1 ? removingMint === mint.url : undefined} aria-haspopup={state.mints.length === 1 ? "dialog" : undefined}
                   onClick={() => setRemovingMint(mint.url)} aria-label={t("wallet.cashu.removeMint", { name: mint.name })}>{t("wallet.cashu.remove")}</Button>
               </Row>
