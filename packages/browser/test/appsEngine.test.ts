@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPS_CAPABILITY, canonicalJsonBytes, fromBase64Url } from "@ghostly/core";
 import { APPS_ENABLED } from "../src/shared/features";
 import { appsChat } from "./helpers/appsChat";
-import { BUNDLE_URL, FakeNet, PUBLISHER, bundle, keyOf, revocation } from "./appsSupport";
+import { BUNDLE_URL, FakeNet, PUBLISHER, STORE_KEY, STORE_URL, bundle, keyOf, revocation, storeFiles } from "./appsSupport";
 // covers: apps.chat.wire
 
 /**
@@ -206,6 +206,24 @@ describe("apps in the engine (apps/1)", () => {
     await expect(call("appUpdateAccept", { ref, sequence: 2, added: ["name"] })).rejects.toThrow(/^revoked/);
     expect((await call("appList", undefined)).find((a) => a.ref === ref)!.pending).toBeUndefined();
     expect(told).toContain("apps-checked");
+  });
+
+  it("on: a store added, read again or removed is told to the pages, so another tab's Apps page reads its stores again", async () => {
+    const net = new FakeNet();
+    await net.putStore(await storeFiles());
+    const { call, server } = await setup({ apps: true, appFetch: net.fetch });
+    const told: string[] = [];
+    server.attach({ post: message => { if (message.kind !== "response") told.push(message.kind); } });
+    const key = keyOf(STORE_KEY);
+    await call("appStoreAdd", { url: STORE_URL });
+    expect(told.filter((kind) => kind === "apps-checked")).toHaveLength(1);
+    await call("appStoreRefresh", { key });
+    expect(told.filter((kind) => kind === "apps-checked")).toHaveLength(2);
+    await call("appStoreRemove", { key });
+    expect(told.filter((kind) => kind === "apps-checked")).toHaveLength(3);
+    // A refused Add changed nothing, and tells nothing.
+    await expect(call("appStoreAdd", { url: "https://raw.githubusercontent.com/nobody/none/HEAD/ghostly-store.json" })).rejects.toThrow();
+    expect(told.filter((kind) => kind === "apps-checked")).toHaveLength(3);
   });
 
   it("on: an app opened while the chat is offline says open once the session is live", async () => {
