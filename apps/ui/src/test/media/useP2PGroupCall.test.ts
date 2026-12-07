@@ -1099,4 +1099,75 @@ describe("useP2PGroupCall", () => {
       expect(last(answers())?.toSessionId).toBe(`aa0-session-${n}`);
     });
   });
+
+  describe("a microphone or camera switch that something else overtakes", () => {
+    const device = (kind: MediaDeviceKind, deviceId: string) => ({ kind, deviceId, label: deviceId, groupId: "", toJSON: () => ({}) }) as MediaDeviceInfo;
+    const videos = () => devices.liveTracks().filter((t) => t.kind === "video");
+    const mics = () => devices.liveTracks().filter((t) => t.kind === "audio");
+
+    beforeEach(() => {
+      devices.devices = [device("videoinput", "cam2"), device("audioinput", "m1"), device("audioinput", "m2")];
+    });
+
+    it("keeps the camera off when it is turned off while another camera opens", async () => {
+      const group = new Group();
+      const a = group.join("aaa");
+      await grantAll();
+      await act(() => { void a.result.current.toggleCamera(); });
+      await grantAll();
+      let switched!: Promise<void>;
+      await act(async () => { switched = a.result.current.switchCamera("cam2"); });
+      await act(() => a.result.current.toggleCamera());
+      await grantAll();
+      await act(() => switched);
+      expect(a.result.current.local.camera).toBe(false);
+      expect(videos()).toEqual([]);
+    });
+
+    it("keeps the camera turned off and on again, and stops the one the switch opened", async () => {
+      const group = new Group();
+      const a = group.join("aaa");
+      await grantAll();
+      await act(() => { void a.result.current.toggleCamera(); });
+      await grantAll();
+      let switched!: Promise<void>;
+      await act(async () => { switched = a.result.current.switchCamera("cam2"); });
+      const [toCam2] = devices.userMedia.splice(0);
+      await act(() => a.result.current.toggleCamera());
+      await act(async () => { void a.result.current.toggleCamera(); });
+      await grantAll();
+      await act(async () => {
+        toCam2.grant();
+        await switched;
+      });
+      expect(a.result.current.local.camera).toBe(true);
+      expect(videos()).toHaveLength(1);
+      expect(videos()[0].deviceId).toBe("default");
+      await act(() => a.result.current.leave());
+      expect(devices.liveTracks()).toEqual([]);
+    });
+
+    it("uses the microphone picked last of two quick picks, whichever opens first, and leaves none open", async () => {
+      for (const order of [[0, 1], [1, 0]]) {
+        const group = new Group();
+        const a = group.join("aaa");
+        await grantAll();
+        let first!: Promise<void>;
+        let second!: Promise<void>;
+        await act(async () => {
+          first = a.result.current.switchMicrophone("m1");
+          second = a.result.current.switchMicrophone("m2");
+        });
+        const asked = devices.userMedia.splice(0);
+        await act(async () => {
+          for (const i of order) asked[i].grant();
+          await Promise.all([first, second]);
+        });
+        expect(mics().map((t) => t.deviceId)).toEqual(["m2"]);
+        expect(a.result.current.micTrack).toBe(mics()[0]);
+        await act(() => a.result.current.leave());
+        expect(devices.liveTracks()).toEqual([]);
+      }
+    });
+  });
 });
