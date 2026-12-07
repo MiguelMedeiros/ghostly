@@ -852,6 +852,7 @@
     "noneAnswered": "لم تستجب المرحّلات",
     "noneAnsweredNext": "تحقّق من اتصالك، ثم أعد المحاولة.",
     "notAddress": "ليس عنوان مرحّل: \u2066{{address}}\u2069",
+    "pkarrAtMost": "الحد الأقصى لمرحّلات Pkarr هو {{max}}",
     "useHttps": "استخدم \u2066https://\u2069 في عنوان المرحّل: \u2066{{address}}\u2069",
     "useShorter": "استخدم عنوان مرحّل أقصر: \u2066{{address}}\u2069",
     "useWss": "استخدم \u2066wss://\u2069 في عنوان المرحّل"

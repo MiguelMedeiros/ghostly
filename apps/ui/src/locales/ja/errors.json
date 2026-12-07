@@ -840,6 +840,7 @@
     "noneAnswered": "リレーが応答しませんでした",
     "noneAnsweredNext": "接続を確認して、もう一度お試しください。",
     "notAddress": "リレーのアドレスではありません：{{address}}",
+    "pkarrAtMost": "Pkarrリレーは最大{{max}}個までにしてください",
     "useHttps": "https:// のリレーアドレスを使ってください：{{address}}",
     "useShorter": "もっと短いリレーアドレスを使ってください：{{address}}",
     "useWss": "wss:// のリレーアドレスを使ってください"

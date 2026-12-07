@@ -1,0 +1,88 @@
+// covers: settings.network.relays, settings.network.turn, push.wake.send, devices.gate
+import "fake-indexeddb/auto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MAX_ICE_SERVERS, MAX_PKARR_RELAYS, MAX_PUSH_RELAY_LENGTH, newDeviceSetSecret } from "@ghostly/core";
+import { GhostlyNode } from "../src/engine/node";
+import { db } from "../src/engine/db";
+import { saveDeviceNetwork } from "../src/devices/network";
+import { firstDeviceSet } from "../src/devices/setup";
+import { DEVICE_KEYS_DB, closeDeviceKeysDb } from "../src/devices/signingKey";
+import { closeDevicesDb, enrollDevice, readDeviceRecord } from "../src/devices/store";
+import { pushRelayProblem } from "../src/shared/pushRelay";
+import type { Settings } from "../src/shared/types";
+import { dropDevicesDatabase } from "./helpers/deviceRecord";
+
+/*
+ * Settings takes no more Pkarr relays, ICE servers or push relay characters than the device record's copy of the
+ * network settings holds (`MAX_PKARR_RELAYS`, `MAX_ICE_SERVERS`, `MAX_PUSH_RELAY_LENGTH`): past them, adding a device
+ * failed and the copy stopped following the settings. Values saved over them before load as saved.
+ */
+
+const relays = (n: number) => Array.from({ length: n }, (_, i) => `https://r${i}.example.org`);
+const iceServers = (n: number) => Array.from({ length: n }, (_, i) => ({ urls: `turn:t${i}.example.org:3478`, username: "u", credential: "c" }));
+const PUSH = "https://push.example.org/";
+const pushRelay = (length: number) => PUSH + "a".repeat(length - PUSH.length);
+const SAVED = { online: false, nick: "", relays: relays(1), iceServers: [], mints: [], mintsInitialized: true } as Settings;
+
+const dropKeys = () => new Promise<void>((resolve) => { const r = indexedDB.deleteDatabase(DEVICE_KEYS_DB); r.onsuccess = r.onerror = r.onblocked = () => resolve(); });
+
+describe("the network settings the device record's copy holds", () => {
+  // A transport the engine tells the relays (`configure`), as the Desktop's: relays are kept as they read, each once.
+  const transport = { publish: async () => {}, resolve: async () => null, describe: () => ({ protocol: "fixture", relays: [] }), configure: vi.fn() };
+  let node: GhostlyNode | undefined;
+  beforeEach(async () => { await closeDevicesDb(); await closeDeviceKeysDb(); await dropDevicesDatabase(); await dropKeys(); });
+  afterEach(async () => { await node?.shutdown(); node = undefined; vi.unstubAllGlobals(); });
+  async function started(saved: Partial<Settings> = {}) {
+    await db.putSettings({ ...SAVED, ...saved });
+    vi.stubGlobal("RTCPeerConnection", undefined);
+    node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport: transport as never, automaticWallets: false, nativeTransports: {} });
+    await node.start();
+    return node;
+  }
+
+  it("Settings takes as many Pkarr relays as the copy holds, each counted once, and refuses one more", async () => {
+    const engine = await started();
+    await engine.updateSettings({ settings: { relays: relays(MAX_PKARR_RELAYS) } });
+    expect(engine.getSettings().relays).toEqual(relays(MAX_PKARR_RELAYS));
+    // A relay given twice is one relay, as it is kept.
+    await engine.updateSettings({ settings: { relays: [...relays(MAX_PKARR_RELAYS), relays(1)[0]] } });
+    await expect(engine.updateSettings({ settings: { relays: relays(MAX_PKARR_RELAYS + 1) } })).rejects.toThrow(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`);
+    expect(engine.getSettings().relays).toEqual(relays(MAX_PKARR_RELAYS));
+    expect((await db.getSettings())?.relays).toEqual(relays(MAX_PKARR_RELAYS));
+  });
+
+  it("Settings takes as many ICE servers as the copy holds, and refuses one more", async () => {
+    const engine = await started();
+    await engine.updateSettings({ settings: { iceServers: iceServers(MAX_ICE_SERVERS) } });
+    expect(engine.getSettings().iceServers).toEqual(iceServers(MAX_ICE_SERVERS));
+    await expect(engine.updateSettings({ settings: { iceServers: iceServers(MAX_ICE_SERVERS + 1) } })).rejects.toThrow(`Use at most ${MAX_ICE_SERVERS} ICE servers`);
+    expect(engine.getSettings().iceServers).toEqual(iceServers(MAX_ICE_SERVERS));
+  });
+
+  it("Settings takes a push relay address as long as the copy holds, and asks for a shorter one past it", async () => {
+    expect(pushRelayProblem(pushRelay(MAX_PUSH_RELAY_LENGTH))).toBeNull();
+    const long = pushRelay(MAX_PUSH_RELAY_LENGTH + 1);
+    expect(pushRelayProblem(long)).toBe(`Use a shorter relay address: ${long}`);
+    const engine = await started();
+    await engine.updateSettings({ settings: { pushRelay: pushRelay(MAX_PUSH_RELAY_LENGTH) } });
+    await expect(engine.updateSettings({ settings: { pushRelay: long } })).rejects.toThrow(`Use a shorter relay address: ${long}`);
+    expect(engine.getSettings().pushRelay).toBe(pushRelay(MAX_PUSH_RELAY_LENGTH));
+  });
+
+  it("loads values saved over them before as saved: none dropped", async () => {
+    const saved = { relays: relays(MAX_PKARR_RELAYS + 1), iceServers: iceServers(MAX_ICE_SERVERS + 1), pushRelay: pushRelay(MAX_PUSH_RELAY_LENGTH + 1) };
+    const engine = await started(saved);
+    expect(engine.getSettings()).toMatchObject(saved);
+  });
+
+  it("the copy holds each of them at its cap, and is refused one past it", async () => {
+    await enrollDevice("ghostly", "active", await firstDeviceSet("ghostly", newDeviceSetSecret(), "MacBook"));
+    const network = { relays: relays(MAX_PKARR_RELAYS), iceServers: iceServers(MAX_ICE_SERVERS), pushRelay: pushRelay(MAX_PUSH_RELAY_LENGTH) };
+    expect((await saveDeviceNetwork("ghostly", { online: true, ...network }))!.network).toEqual(network);
+    expect((await readDeviceRecord("ghostly"))!.network).toEqual(network);
+    for (const over of [{ relays: relays(MAX_PKARR_RELAYS + 1) }, { iceServers: iceServers(MAX_ICE_SERVERS + 1) }, { pushRelay: pushRelay(MAX_PUSH_RELAY_LENGTH + 1) }]) {
+      await expect(saveDeviceNetwork("ghostly", { online: true, ...network, ...over })).rejects.toThrow();
+    }
+    expect((await readDeviceRecord("ghostly"))!.network).toEqual(network);
+  });
+});

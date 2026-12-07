@@ -1,5 +1,6 @@
 import { act, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { MAX_PKARR_RELAYS, MAX_PUSH_RELAY_LENGTH } from "@ghostly/core";
 import { irohRelayProblem } from "@ghostly/browser/platform/irohWeb";
 import { NetworkSettings } from "../../components/NetworkSettings";
 import { renderApp } from "../render";
@@ -103,6 +104,37 @@ describe("Settings, Network: Pkarr relays", () => {
     expect(screen.queryByTestId("network-error")).toBeNull();
     expect(field).not.toHaveAttribute("aria-invalid");
     expect(field).not.toHaveAttribute("aria-describedby");
+  });
+
+  // The device record's copy of the settings holds 16: past it, adding a device failed and the copy stopped following.
+  it("takes as many relays as the device record holds, each counted once, and refuses one more under the list, in the app's language", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: RELAYS }, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", () => undefined);
+    const list = (n: number) => Array.from({ length: n }, (_, i) => `https://r${i}.example.org`);
+    const field = screen.getByTestId("network-relays");
+    await user.clear(field);
+    await user.click(field);
+    await user.paste(list(MAX_PKARR_RELAYS + 1).join("\n"));
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe(`Use no máximo ${MAX_PKARR_RELAYS} relays Pkarr`);
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveFocus();
+    expect(engine.callsTo("updateSettings")).toEqual([]);
+    // One given twice is one relay.
+    await user.clear(field);
+    await user.paste([...list(MAX_PKARR_RELAYS), "https://r0.example.org/"].join("\n"));
+    await user.click(screen.getByTestId("network-save"));
+    expect(engine.callsTo("updateSettings").slice(-1)[0]).toMatchObject({ settings: { relays: [...list(MAX_PKARR_RELAYS), "https://r0.example.org/"] } });
+    expect(screen.getByTestId("network-saved")).toBeInTheDocument();
+  });
+
+  it("an engine refusal of too many relays marks the relay list", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />);
+    act(() => engine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: RELAYS }, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", () => { throw new Error(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`); });
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-relays")).toHaveAccessibleDescription(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`);
   });
 });
 
@@ -260,6 +292,25 @@ describe("Settings, Network: push relay", () => {
     await user.click(screen.getByTestId("network-save"));
     expect(screen.getByTestId("network-error").textContent).toBe("Use https:// no endereço do relay: http://push.example.org/");
     expect(engine.callsTo("updateSettings")).toEqual([]);
+  });
+
+  it("takes a push relay address as long as the device record holds, and asks for a shorter one past it", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", () => undefined);
+    const base = "https://push.example.org/";
+    const address = (length: number) => base + "a".repeat(length - base.length);
+    const field = screen.getByTestId("network-push-relay");
+    await user.click(field);
+    await user.paste(address(MAX_PUSH_RELAY_LENGTH + 1));
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe(`Use um endereço de relay mais curto: ${address(MAX_PUSH_RELAY_LENGTH + 1)}`);
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(engine.callsTo("updateSettings")).toEqual([]);
+    await user.clear(field);
+    await user.paste(address(MAX_PUSH_RELAY_LENGTH));
+    await user.click(screen.getByTestId("network-save"));
+    expect(engine.callsTo("updateSettings").slice(-1)[0]).toMatchObject({ settings: { pushRelay: address(MAX_PUSH_RELAY_LENGTH) } });
   });
 
   const RELAY = "https://push-relay.example/";

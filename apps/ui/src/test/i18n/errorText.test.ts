@@ -686,6 +686,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Enter a relay address (https://…)", `${BROWSER}/shared/pushRelay.ts`],
   ["Leave the user and password out of the address", `${BROWSER}/shared/pushRelay.ts`],
   ["Use at most five Iroh relays", `${BROWSER}/engine/node.ts`],
+  ["Use at most 16 Pkarr relays", `${BROWSER}/engine/node.ts`, "Use at most ${MAX_PKARR_RELAYS} Pkarr relays"],
   ["Enter the TURN server address", `${BROWSER}/shared/ice.ts`],
   ["“https://turn.example.org” is not a TURN or STUN address (turn:host:port)", `${BROWSER}/shared/ice.ts`, "” is not a TURN or STUN address (turn:host:port)"],
   ["A TURN server needs its username and credential", `${BROWSER}/shared/ice.ts`],

@@ -21,7 +21,7 @@ import { type GroupCallModerationAct, type GroupCallSource } from "@ghostly/core
 import { type WakeKind, type WakeTarget } from "@ghostly/core";
 import { type WirePin } from "@ghostly/core";
 import { type DhtFileAnnouncement, type DhtPacketFacts, type CapsRecord } from "@ghostly/core";
-import { type WireReply, type LinkPreview, normalizeRelayUrl, sanitizeAvatar, type ProofChallenge, type ProofEvidence, type ProofAdapter, type PaymentMethodName } from "@ghostly/core";
+import { type WireReply, type LinkPreview, MAX_ICE_SERVERS, MAX_PKARR_RELAYS, normalizeRelayUrl, sanitizeAvatar, type ProofChallenge, type ProofEvidence, type ProofAdapter, type PaymentMethodName } from "@ghostly/core";
 import { currentRelays, GhostLink, type DeliveryMode, RELAY_POLL_INTERVALS, type DeviceKind, RelayTransport, webLocalFetch, type ClientRequest, type ClientResponse, type FileSink, type HostedHttpService, type LinkParams, type LocalFetch, type PkarrTransport, type PollIntervals, type ServiceAd, type NativeEndpoint, type NativeTransport, type PairedTransport, type GroupEntryLink } from "@ghostly/core";
 import type { AttentionCue, AttentionEvent, EngineImplementation } from "../shared/rpc";
 import { clearProfileStores } from "../shared/idb";
@@ -550,6 +550,8 @@ export class GhostlyNode implements EngineImplementation {
     // Checked before anything changes: a relay list with no relay, or a TURN server a browser rejects,
     // would leave this peer unreachable or without WebRTC.
     if (Array.isArray(settings.iceServers)) settings.iceServers = settings.iceServers.map(iceServerSetting);
+    // No more than the device record's copy of the settings holds (and a grant): past it, adding a device failed.
+    if (settings.iceServers && settings.iceServers.length > MAX_ICE_SERVERS) throw new Error(`Use at most ${MAX_ICE_SERVERS} ICE servers`);
     for (const server of settings.iceServers ?? []) { const problem = iceServerProblem(server); if (problem) throw new Error(problem); }
     // "Hide my IP from contacts" needs the TURN server every connection to a contact then goes through: it is not
     // turned on without one, and the one it has is not taken away while it is on.
@@ -560,6 +562,11 @@ export class GhostlyNode implements EngineImplementation {
     }
     if (settings.avatar !== undefined && settings.avatar !== "" && typeof sanitizeAvatar(settings.avatar) !== "string") throw new Error("Use a small JPEG picture");
     if (settings.relays && (this.relays || this.transport.configure) && !settings.relays.some((relay) => normalizeRelayUrl(relay))) throw new Error("Enter at least one relay address (https://…)");
+    // No more Pkarr relays than the device record's copy holds (and a grant), counted as kept below: each once.
+    if (settings.relays) {
+      const kept = this.relays || this.transport.configure ? new Set(settings.relays.map(normalizeRelayUrl).filter((relay) => relay !== null)).size : settings.relays.length;
+      if (kept > MAX_PKARR_RELAYS) throw new Error(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`);
+    }
     if (settings.readRelays !== undefined && typeof settings.readRelays !== "boolean") throw new Error("readRelays is on or off");
     if (settings.irohRelays) {
       if (settings.irohRelays.length > MAX_IROH_RELAYS) throw new Error("Use at most five Iroh relays");
