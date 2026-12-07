@@ -922,6 +922,15 @@ describe("a run of the train", () => {
     expect(positionText("dev", pr({ misplanned: true }), 2, null)).toMatch(/close and reopen it for a new run \(re-running that run plans it the same way again\)\. It keeps its place\.$/);
   });
 
+  it("tells a fork's pull request that the train never lands it, and what does, not that it keeps its place", () => {
+    const fork = { number: 1, ci: "success", draft: false, fork: true, sha: "h1" };
+    const lands = "it comes from a fork, which the train never lands: a maintainer lands it by hand (take `queue` off first), or it is opened again from a branch of this repository";
+    expect(waiting(fork)).toBe(lands);
+    const said = positionText("dev", fork, 2, null);
+    expect(said).toMatch(/in line for `dev`: \*\*2nd\*\*\. Waiting: it comes from a fork, which the train never lands: .*a branch of this repository\.$/);
+    expect(said).not.toMatch(/It keeps its place/);
+  });
+
   it("rebuilds a batch on the new tip when the base moved under it", async () => {
     const repo = fakeRepo();
     repo.add(11);
