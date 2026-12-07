@@ -132,7 +132,9 @@ test("a list of 300 chats on a phone answers the search's keys quickly", { tag: 
     const w = window as unknown as { __keys: Map<number, number> };
     w.__keys = new Map();
     new PerformanceObserver(entries => {
-      for (const e of entries.getEntries() as PerformanceEventTiming[]) if (e.interactionId) w.__keys.set(e.interactionId, Math.max(w.__keys.get(e.interactionId) ?? 0, e.duration));
+      // One key is several events (keydown, input, keyup) of one interaction: its longest. TypeScript's DOM types have no
+      // `interactionId` yet.
+      for (const e of entries.getEntries() as (PerformanceEntry & { interactionId?: number })[]) if (e.interactionId) w.__keys.set(e.interactionId, Math.max(w.__keys.get(e.interactionId) ?? 0, e.duration));
     }).observe({ type: "event", durationThreshold: 16 } as PerformanceObserverInit);
   });
   const worst: number[] = [];
