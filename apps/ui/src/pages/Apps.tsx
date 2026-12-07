@@ -617,9 +617,20 @@ export function Apps() {
 
   // A store that reads as before stays the object held, and the list held when all do: the update check and each
   // Refresh read every store again, and a store's block draws its listings again only when its own list changed.
-  const reloadStores = useCallback(() => engine.call("appStoreList").then(
-    (list) => { setStores((held) => kept(held, list, storeKey, withoutReadTime)); setStoresFailure(null); },
-    (e: unknown) => { setStores((s) => s ?? []); setStoresFailure(e); }), []);
+  // Of two reads on their way at once, the one asked last is what shows.
+  const storeReads = useRef(0);
+  const reloadStores = useCallback(() => {
+    const mine = ++storeReads.current;
+    return engine.call("appStoreList").then(
+      (list) => {
+        if (mine !== storeReads.current) return;
+        // A store removed elsewhere (another tab) whose block has the focus: it goes as after a Remove here, to Add.
+        const focused = document.activeElement?.closest<HTMLElement>("[data-testid=app-store]")?.dataset.key;
+        if (focused && !list.some((s) => s.key === focused)) setGone({ store: focused });
+        setStores((held) => kept(held, list, storeKey, withoutReadTime)); setStoresFailure(null);
+      },
+      (e: unknown) => { if (mine !== storeReads.current) return; setStores((s) => s ?? []); setStoresFailure(e); });
+  }, []);
   // A store read again or removed can stop an installed app (a removal) or change who lists it, as one added: both lists
   // again. Not when the engine told every page of it meanwhile (`before`, `appsTold`): both are read for that already.
   const storeChanged = useCallback((before?: number) => {
