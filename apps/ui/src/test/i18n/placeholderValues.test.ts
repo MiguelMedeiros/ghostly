@@ -12,7 +12,7 @@ describe("a value that holds another value's place", () => {
 
   it("is said as it is, in the app's translator", () => {
     const t = translateWith(LOCALES.en, "en");
-    expect(t("chat.hold.intro", { name, days: 7 })).toBe(`While ${name} is away, what you send waits in your own storage, sealed so only they can open it, for up to 7 days. Text, pictures and payment requests; never ecash. They need to allow it too.`);
+    expect(t("chat.hold.intro", { name, days: 7, size: "8 MB" })).toBe(`While ${name} is away, what you send waits in your own storage, sealed so only they can open it, for up to 7 days. Text, files and voice messages up to 8 MB, and payment requests; never ecash. They need to allow it too.`);
     expect(t("chat.announce.message", { name, text: "hello" })).toBe(`${name}: hello`);
   });
 
