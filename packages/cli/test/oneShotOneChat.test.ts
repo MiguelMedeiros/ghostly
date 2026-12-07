@@ -301,6 +301,17 @@ describe("a one-shot about one group", { timeout: 300_000 }, () => {
     for (const [name, keys] of [["group send", send.keys], ["group react", react.keys]] as const) expect(keys, name).toBeLessThan(6);
   });
 
+  it("group forget starts the group it forgets only", async () => {
+    const { groups } = ok(await ghostly(["--home", dave, "group", "list"], { env: daveEnv })) as { groups: { id: string; name: string }[] };
+    const forgotten = groups.find((g) => g.name === "Six")!.id;
+    const forget = await counted(["group", "forget", forgotten, "--yes"]);
+    expect(ok(forget.result)).toMatchObject({ forgotten });
+    const after = ok(await ghostly(["--home", dave, "group", "list"], { env: daveEnv })) as { groups: { id: string }[] };
+    expect(after.groups.map((g) => g.id)).not.toContain(forgotten);
+    // 13 chats and seven groups' edges started asked the relay about 33 keys; the group alone about 2.
+    expect(forget.keys).toBeLessThan(6);
+  });
+
   it("group join and group create start no saved chat or group, and the new group's link opens", async () => {
     // Joined by its link: the knock goes on the link's entry, not on a saved chat or another group's edges.
     const made = ok(await ghostly(["--home", erin, "group", "create", "Seven", "--mesh"], { env: erinEnv })).group as string;
@@ -329,6 +340,8 @@ describe("a one-shot about one group", { timeout: 300_000 }, () => {
     for (const method of ["group.send", "group.edit", "group.react", "group.typing"]) expect(oneGroupOnly(method), method).toBe(true);
     // The admin's name, picture, hubs and fresh secret go over the edges too (a commit or the group's metadata).
     for (const method of ["group.rename", "group.picture", "group.call", "group.hub", "group.rotate"]) expect(oneGroupOnly(method), method).toBe(true);
+    // A group forgotten: its leave goes over its edges, and what a 1:1 chat carries for it is said on that chat's next session.
+    expect(oneGroupOnly("group.forget")).toBe(true);
     // An invitation goes over the contact's 1:1 chat, and an answer to one over the chat it came by. A removal tells the
     // one removed over the chat that invited them, and a new admin takes back the invitations still out, over theirs.
     for (const method of ["group.invite", "group.accept", "group.decline", "group.join", "group.remove", "group.admin", "chat.send"]) expect(oneGroupOnly(method), method).toBe(false);

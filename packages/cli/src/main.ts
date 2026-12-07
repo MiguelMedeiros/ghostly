@@ -249,9 +249,14 @@ export function newGroupOnly(method: string): boolean {
  * each saved chat put its records and its leave packet on the relays: with 12 invites saved, one `group send` asked the
  * relay 32 times (3 with none), its whole minute, and a text to an away contact, or the next one-shot, waited behind
  * them. Each other group's edges did the same: with six more groups shared with one member, 31 to 47 times.
+ *
+ * So does `group forget`: its leave goes over the group's edges (a community's admin nobody is connected to is refused
+ * either way), and what a 1:1 chat carries for it waits for that chat's next session (the leave to the admin's contact
+ * chat, beside the tombstone that says it again; a decline its inviter's chat was down for, `StoredGroup.declined`).
+ * It started every saved chat and group first: with 500 chats and 50,000 messages, 1.43-3.31 s and 266-282 MB.
  */
 export function oneGroupOnly(method: string): boolean {
-  return GROUP_EDGES_ONLY.has(method);
+  return GROUP_EDGES_ONLY.has(method) || method === "group.forget";
 }
 
 /**
