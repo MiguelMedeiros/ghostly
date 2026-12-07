@@ -71,10 +71,19 @@ describe("GroupMembersDialog", () => {
   it("Hand over admin, Remove and the close button are a thumb's height on a phone, as the link panel's buttons are", () => {
     members_(groupView({ status: "active", isAdmin: true, members }));
     for (const id of ["group-make-admin", "group-remove-member"]) {
-      expect(within(row(BOB)).getByTestId(id)).toHaveClass("max-md:min-h-11", "max-md:px-3");
+      expect(within(row(BOB)).getByTestId(id)).toHaveClass("touch:min-h-11", "touch:px-3");
     }
-    expect(within(row(BOB)).getByTestId("group-member-actions")).toHaveClass("max-md:gap-2");
-    expect(within(screen.getByTestId("group-members-dialog")).getByRole("button", { name: "Close" })).toHaveClass("max-md:h-[44px]", "max-md:w-[44px]", "place-items-center");
+    expect(within(row(BOB)).getByTestId("group-member-actions")).toHaveClass("touch:gap-2");
+    expect(within(screen.getByTestId("group-members-dialog")).getByRole("button", { name: "Close" })).toHaveClass("touch:h-[44px]", "touch:w-[44px]", "place-items-center");
+  });
+
+  // On a phone on its side it reached under the camera cutout and onto the home bar.
+  it("keeps the dialog inside the screen's safe area", () => {
+    members_(groupView({ status: "active", isAdmin: true, members }));
+    expect(screen.getByTestId("group-members-dialog")).toHaveClass(
+      "w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))]",
+      "max-h-[min(90dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))]",
+    );
   });
 
   it("lets the admin promote or remove anyone but themselves", async () => {
@@ -393,7 +402,7 @@ describe("GroupMembersDialog", () => {
   // It was 24 px tall on a phone, under the members' 44 px Hand over admin and Remove.
   it("Invite is a thumb's height on a phone, as a member's Remove is", () => {
     members_(groupView({ status: "active", isAdmin: true, members }), [paired({ id: "link-carol", label: "Carol" })]);
-    expect(screen.getByTestId("group-invite")).toHaveClass("max-md:min-h-11", "max-md:px-3");
+    expect(screen.getByTestId("group-invite")).toHaveClass("touch:min-h-11", "touch:px-3");
   });
 
   it("names each contact to invite by the name its chat was given on this device, as the chat list does", () => {
