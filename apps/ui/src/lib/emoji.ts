@@ -169,7 +169,14 @@ export function emojiCategories(): EmojiCategory[] {
 export const withSkin = (emoji: Emoji, skin: number) => emoji.skins[skin] ?? emoji.skins[0];
 
 /** Whether `char` is part of a word (a letter, digit or mark of any script) rather than a space, comma or the like. */
-const inWord = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}\p{M}]/u.test(char);
+const inWord = (char: string | undefined) => {
+  if (char === undefined) return false;
+  // Most of what search reads is folded ASCII: told apart without the Unicode classes, each letter typed.
+  const code = char.charCodeAt(0);
+  if (code < 0x80) return (code >= 0x61 && code <= 0x7a) || (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a);
+  return WORD_CHAR.test(char);
+};
+const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
 
 interface Match { tier: number; score: number }
 
@@ -211,8 +218,19 @@ const nameTier = (label: string, typed: string, tier: number, english = false) =
  * finds 🥳 first and "flag" 🎏 with the countries' flags. Not any word that starts with them: "carrot" and "large"
  * must not come before a whole word of the app's language ("car", a coach in French, or "lar", home in Portuguese).
  */
-const englishTier = (emoji: Emoji, typed: string, tier: number) =>
-  Math.min(nameTier(fold(emoji.name), typed, tier, true), nameTier(fold(emoji.id.replace(/[-_]/g, " ")), typed, tier, true));
+const englishTier = (emoji: Emoji, typed: string, tier: number) => {
+  const [name, id] = englishLabels(emoji);
+  return Math.min(nameTier(name, typed, tier, true), nameTier(id, typed, tier, true));
+};
+
+const labelsById = new Map<string, [name: string, id: string]>();
+
+/** An emoji's English name and id in search's form, folded once: a search letter matches most emoji, each key typed. */
+function englishLabels(emoji: Emoji): [name: string, id: string] {
+  let labels = labelsById.get(emoji.id);
+  if (!labels) labelsById.set(emoji.id, labels = [fold(emoji.name), fold(emoji.id.replace(/[-_]/g, " "))]);
+  return labels;
+}
 
 /**
  * Emoji whose name, keywords or emoticons contain every word typed, in `language` (once its names are loaded,
