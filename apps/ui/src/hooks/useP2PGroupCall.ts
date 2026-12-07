@@ -3,7 +3,9 @@ import { callRtcConfig, isP2PCallOfferer, MAX_P2P_CALL_CANDIDATES } from "@ghost
 import { captureScreen, screenShareErrorMessage } from "@ghostly/react";
 import { preferredDevice } from "../lib/mediaDevices";
 import type { GroupCallParticipant, GroupCallState } from "../components/GroupCallView";
+import { useIsLocked } from "../contexts/LockScreenContext";
 import { NO_RELAY, type GroupCall, type GroupCallError, type GroupCallStatus } from "./useGroupCall";
+import { usePageShown } from "./usePageShown";
 import { analysed, SPEAKING } from "./useVoiceRing";
 
 /*
@@ -680,6 +682,17 @@ function listen(s: Session): void {
   s.refresh();
 }
 
+/** Stops measuring: every analyser closed, and nobody marked as speaking until `listen` hears them again. */
+function deaf(s: Session): void {
+  for (const meter of s.meters.values()) meter?.stop();
+  s.meters.clear();
+  s.heardAt.clear();
+  if (!s.speaking.size && !s.activeSpeaker) return;
+  s.speaking = new Set();
+  s.activeSpeaker = null;
+  s.refresh();
+}
+
 function meterOf(track: MediaStreamTrack): Meter {
   try {
     return analysed(new MediaStream([track]));
@@ -765,6 +778,9 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
   const relayOnly = port?.relayOnly === true;
   // Who is in the call and what they send: a new presence connects, drops or redraws.
   const roster = port ? JSON.stringify(port.peers) : "";
+  const shown = usePageShown();
+  const locked = useIsLocked();
+  const inSight = shown && !locked;
 
   useEffect(() => {
     if (!joined) return;
@@ -794,7 +810,6 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     reconcile(s);
     s.refresh();
     const beat = setInterval(() => announce(s), HEARTBEAT_MS);
-    const ears = setInterval(() => listen(s), LISTEN_MS);
     // A reload or a closed tab runs no cleanup: without a leave, a shared engine (the extension's) would hold this
     // session's place, and the others would see it, until it times out.
     const gone = () => {
@@ -821,11 +836,23 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
       window.removeEventListener("pagehide", gone);
       stop();
       clearInterval(beat);
-      clearInterval(ears);
       endSession(s);
       if (session.current === s) session.current = null;
     };
   }, [joined, myKey, relayOnly]);
+
+  // Who speaks is measured only while someone can see it: with the page hidden (the app minimised, a tab in the
+  // background, whose timers a call's sound keeps running) or the lock screen over the call, each voice kept its own
+  // audio context read 5 times a second, and each change of who speaks drew the window again, for the whole call.
+  useEffect(() => {
+    const s = session.current;
+    if (!inSight || !s || s.ended) return;
+    const ears = setInterval(() => listen(s), LISTEN_MS);
+    return () => {
+      clearInterval(ears);
+      deaf(s);
+    };
+  }, [joined, myKey, relayOnly, inSight]);
 
   useEffect(() => {
     const s = session.current;
