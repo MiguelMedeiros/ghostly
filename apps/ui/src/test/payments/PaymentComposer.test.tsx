@@ -1293,12 +1293,12 @@ describe("the payment sheet's network tabs", () => {
 
     it("gives a finger 44 px on a phone: Pay or request | Accept, the deck's arrows and Back to the cards", async () => {
       const { user } = open();
-      for (const m of ["pay", "accept"]) expect(screen.getByTestId(`payment-mode-${m}`)).toHaveClass("max-md:min-h-11");
+      for (const m of ["pay", "accept"]) expect(screen.getByTestId(`payment-mode-${m}`)).toHaveClass("touch:min-h-11");
       const arrows = [...screen.getAllByRole("button", { name: "Previous card" }), ...screen.getAllByRole("button", { name: "Next card" })];
       expect(arrows).toHaveLength(2);
-      for (const arrow of arrows) expect(arrow).toHaveClass("max-md:min-h-[44px]", "max-md:min-w-[44px]");
+      for (const arrow of arrows) expect(arrow).toHaveClass("touch:min-h-[44px]", "touch:min-w-[44px]");
       await user.click(screen.getByTestId("payment-card-lightning-mainnet"));
-      expect(screen.getByRole("button", { name: "Cards" })).toHaveClass("max-md:min-h-[44px]");
+      expect(screen.getByRole("button", { name: "Cards" })).toHaveClass("touch:min-h-[44px]");
     });
 
     it("pays a card of the tab on its own network, and goes back to that tab from the card", async () => {
