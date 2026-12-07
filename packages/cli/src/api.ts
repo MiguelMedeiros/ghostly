@@ -21,7 +21,7 @@ import { STATUS_CARD_METHODS, secretIn, textsIn } from "./statusCards";
 import { BUTTON_METHODS, buttonsCard, pressable } from "./buttons";
 import { chooseTransport, forgetHold, HOLD_MAX_MINUTES, holdChat, holdEnds, holdOf, releaseHold } from "./holds";
 import { endTyping, keepOneShot, keepTyping, ONE_SHOT_LIVE_GRACE_MS, sayTyping, typingStatus } from "./typing";
-import { GROUP_ADMIN_METHODS, moreThanOneMember, noMember, withUrl } from "./groupAdmin";
+import { GROUP_ADMIN_METHODS, GROUP_LOOKUPS, moreThanOneMember, noMember, withUrl } from "./groupAdmin";
 import { withStoredIds } from "./turnRefs";
 import { IDENTITY_LOOKUPS, IDENTITY_METHODS } from "./identities";
 import { X401_METHODS } from "./x401";
@@ -1326,10 +1326,7 @@ const METHODS: Record<string, Method> = {
     return { forgotten: group.id };
   },
   async "group.accept"(ctx, params) {
-    const group = groupOf(ctx, params);
-    // Nothing to accept, said with why: before, a community this profile is in or was removed from answered done, exit
-    // 0 (the engine's knock again does nothing there), and a private group "No invitation to accept".
-    if (!group.invitation) throw new CliError("refused", `${outOf(group) ?? `You are in ${group.name} already`}: there is no invitation to accept`);
+    const group = toAccept(ctx, params);
     await node(ctx).acceptGroupInvitation({ groupId: group.id });
     return { group: group.id };
   },
@@ -1943,15 +1940,33 @@ export async function refuseBeforeStart(method: string, params: Params): Promise
   if (Object.hasOwn(SHAPES, method)) await SHAPES[method](params);
 }
 
+/**
+ * The invitation `group accept` names. Nothing to accept, said with why: before, a community this profile is in or was
+ * removed from answered done, exit 0 (the engine's knock again does nothing there), and a private group "No invitation
+ * to accept".
+ */
+function toAccept(ctx: ApiContext, params: Params): GroupView {
+  const group = groupOf(ctx, params);
+  if (!group.invitation) throw new CliError("refused", `${outOf(group) ?? `You are in ${group.name} already`}: there is no invitation to accept`);
+  return group;
+}
+
+/** What a one-shot looks up before any chat starts (`startOnceFound`): the group an accept or a decline names. */
+const INVITATION_LOOKUPS: Record<string, Lookup> = {
+  "group.accept": (ctx, params) => { toAccept(ctx, params); },
+  "group.decline": (ctx, params) => { groupOf(ctx, params); },
+};
+
 /** Each method's lookup of the id it names, the one its handler makes first (main.ts `LOOKED_UP_FIRST`). */
-const LOOKUPS: Record<string, Lookup> = { ...IDENTITY_LOOKUPS, ...SERVICE_LOOKUPS, ...PAYMENT_LOOKUPS, ...CALL_LOOKUPS, ...ESCROW_LOOKUPS };
+const LOOKUPS: Record<string, Lookup> = { ...IDENTITY_LOOKUPS, ...SERVICE_LOOKUPS, ...PAYMENT_LOOKUPS, ...CALL_LOOKUPS, ...ESCROW_LOOKUPS, ...INVITATION_LOOKUPS, ...GROUP_LOOKUPS };
 
 /**
  * Throws what `method` answers an id that names nothing, with no chat started; else starts every chat and group the
- * run left unstarted (main.ts `LOOKED_UP_FIRST`), as a run that left none would have.
+ * run left unstarted (main.ts `LOOKED_UP_FIRST`), as a run that left none would have. A lookup that answers `false`
+ * found a call the engine refuses whatever starts (`GROUP_LOOKUPS`): nothing starts for it.
  */
 export async function startOnceFound(ctx: ApiContext, method: string, params: Params): Promise<void> {
-  if (Object.hasOwn(LOOKUPS, method)) await LOOKUPS[method](ctx, params);
+  if (Object.hasOwn(LOOKUPS, method) && await LOOKUPS[method](ctx, params) === false) return;
   await node(ctx).startDeferredChats();
 }
 

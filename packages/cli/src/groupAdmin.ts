@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { MAX_AVATAR_LENGTH, MAX_AVATAR_SIDE, MAX_GROUP_CALL_SFU, NO_PICTURE_METADATA, groupCallSfu, sanitizeAvatar, stripPictureMetadata } from "@ghostly/core";
 import type { GroupView } from "@ghostly/browser/shared/types";
-import { bool, contactKeyOf, groupById, groupNameOf, groupOf, node, nobodyJoined, notInYet, ownChatOf, settingsOf, str, type ApiContext, type Method, type Params } from "./apiKit";
+import { bool, contactKeyOf, groupById, groupNameOf, groupOf, node, nobodyJoined, notInYet, ownChatOf, settingsOf, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { CliError, localFileError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import { guardText } from "./secretGuard";
@@ -156,6 +156,17 @@ export const GROUP_LINK_ORIGIN = "https://app.ghostly.tools";
 export const withUrl = (group: string, link: string | null) => ({ group, link, ...(link && { url: `${GROUP_LINK_ORIGIN}/#/join/${link}` }) });
 
 const view = (ctx: ApiContext, id: string, params: Params) => groupJson(groupOf(ctx, { group: id }), bool(params, "showSecret"));
+
+/**
+ * What a one-shot looks up before any chat starts (api.ts `startOnceFound`): the group, and the chat or member each
+ * names, as its handler does first. An invitation over a chat nobody joined yet starts nothing (`false`): there is no
+ * contact to send it to, and the engine refuses it whatever starts.
+ */
+export const GROUP_LOOKUPS: Record<string, Lookup> = {
+  "group.invite": (ctx, params) => { joined(ctx, params); return !nobodyJoined(ownChatOf(ctx, params)); },
+  "group.remove": (ctx, params) => { member(ctx, joined(ctx, params), params); },
+  "group.admin": (ctx, params) => { member(ctx, joined(ctx, params), params, true); },
+};
 
 export const GROUP_ADMIN_METHODS: Record<string, Method> = {
   async "group.invite"(ctx, params) {
