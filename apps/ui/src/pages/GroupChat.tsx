@@ -823,9 +823,9 @@ export function GroupChat() {
   const nameOf = replyNames(group, t("chat.reply.you"), t);
   const quoteOf = (m: StoredMessage): QuoteView | undefined => m.replyTo && quoteFor(m.replyTo, quoteIndex, nameOf, t);
   const canPin = group.canSend && !!group.myKey && mayPin(group.profile, group.myKey, group.members.find(m => m.role === "admin")?.key);
-  // A private group knows my lines by the member key I wrote them under: removed and invited back, I hold a new one,
-  // and the group refuses an edit or a deletion of what I wrote before.
-  const underMyKey = (m: StoredMessage) => group.profile !== "mesh" || !group.myKey || m.id.startsWith(`${group.myKey}:`);
+  // A group knows my lines by the member key I wrote them under: removed and invited back (or let back into a community
+  // by a replaced link), I hold a new one, and the group refuses an edit or a deletion of what I wrote before.
+  const underMyKey = (m: StoredMessage) => !group.myKey || m.id.startsWith(`${group.myKey}:`);
   // So does a reaction of mine from before (it stays under the old key): one row with it takes no other of mine.
   let rejoinedAt = 0;
   if (group.profile === "mesh") for (const m of messages) if (m.event === "joined" && !m.member) rejoinedAt = Math.max(rejoinedAt, m.timestamp);
