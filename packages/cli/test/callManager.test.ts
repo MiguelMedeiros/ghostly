@@ -1594,6 +1594,25 @@ describe("two call managers", { timeout: 60_000 }, () => {
     await b.calls.stopAll();
   });
 
+  // The contact blocked while call start loaded the media stack: endBlocked ran before the call was there to end, and
+  // the call rang at the blocked contact's side until it went unanswered.
+  it("a contact blocked while call start loads the media stack is not called", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const { a, b } = pairOfManagers({ a: async () => { await gate; return loadCallStack(); } });
+    const started = a.calls.start("chat-ab", {});
+    a.link.blocked = true;
+    a.link.callsUnavailable = "You blocked this contact. Unblock them to call";
+    await a.calls.endBlocked();
+    release();
+    await expect(started).rejects.toMatchObject({ code: "unavailable", message: "You blocked this contact. Unblock them to call" });
+    expect(a.calls.list()).toEqual([]);
+    expect(a.signals).toEqual([]);
+    expect(a.events).toEqual([]);
+    await a.calls.stopAll();
+    await b.calls.stopAll();
+  });
+
   /** Both sides call each other at once; the side whose offer lost is the one that ends its call as `crossed`. */
   async function glare(a: Side, b: Side) {
     await Promise.allSettled([a.calls.start("chat-ab", {}), b.calls.start("chat-ba", {})]);

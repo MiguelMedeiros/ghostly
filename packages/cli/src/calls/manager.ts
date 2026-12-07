@@ -534,7 +534,9 @@ export class CallManager {
     // The default rate, as documented: auto-answer's rate is for the calls it answers, not the ones placed here.
     const rate = rateOf(options.rate, DEFAULT_RATE);
     const stack = await this.stack();
-    // The contact's call may have come in while the stack loaded.
+    // The contact may have been blocked (endBlocked had no call to end yet), or the chat gone, while the stack loaded;
+    // their call may have come in.
+    this.callable(link.id);
     this.refuseBusy(link.id);
     const call = this.add(link.id, "out", rate);
     try {
