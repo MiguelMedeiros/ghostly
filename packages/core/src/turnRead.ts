@@ -97,6 +97,11 @@ export interface TurnReader {
   /** A `taking` device: the turn it takes. It yields to any other valid record at that turn, whatever the sequences. */
   taking?: number;
   /**
+   * The `taking` device forces its turn (no release). Once a source shows its own put, it yields only to a higher
+   * sequence, as two forcing devices settle: were it to yield as a taker, two that each see the other would both stop.
+   */
+  forcing?: boolean;
+  /**
    * The mark: the highest sequence this device ever saw at the address in a packet that verified under the turn key.
    * A record below it is no news (`behind`): a newer record that expired does not make an older one current again.
    */
@@ -232,8 +237,10 @@ export function classifyTurnRead(reader: TurnReader, answers: TurnSourceAnswer[]
   const clone = (f: Found, extra: Partial<TurnRead>): TurnRead => ({ result: "clone", record: f.read.record, payload: f.payload, ...extra, ...base });
 
   // A taking device yields to any other valid record at its turn, whatever the sequences: a third device that forced
-  // the same turn is not overridden by a taker in a higher slot.
-  if (reader.taking !== undefined) {
+  // the same turn is not overridden by a taker in a higher slot. A forcing device whose put a source shows does not:
+  // the higher sequence settles it below. One whose put no source shows yields, as its put was refused.
+  const putShown = !!reader.stored && found.some((f) => bytesEqual(f.payload, reader.stored!));
+  if (reader.taking !== undefined && !(reader.forcing && putShown)) {
     const rival = found.find((f) => f.read.record.turn === reader.taking && !(reader.stored && bytesEqual(f.payload, reader.stored)) && !fromOwnSlot(f.read.record));
     if (rival) return other(rival);
   }
