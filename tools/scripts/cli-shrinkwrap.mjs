@@ -13,9 +13,10 @@ import { fileURLToPath } from "node:url";
  * folder would pick new versions; so this walks the lockfile itself with Node's own lookup (a package's
  * `node_modules`, then each folder above it), keeps each package where the root's tree has it when it can, nests it
  * where the CLI's own copy of a name takes the top, and checks that the moved tree resolves every dependency to the
- * very package the lockfile resolves it to. What it cannot ship (a workspace link, a local or git package, a package
- * with no place left) stops it with the reason: the publish fails rather than ship a tree nobody tested. It needs no
- * dependency (npm's Arborist is not one of the repository's).
+ * very package the lockfile resolves it to. A package that only an optional peer names stays out, as a fresh npm
+ * install leaves it out (TypeScript, a root devDependency that nostr-tools names for its types). What it cannot ship (a
+ * workspace link, a local or git package, a package with no place left) stops it with the reason: the publish fails
+ * rather than ship a tree nobody tested. It needs no dependency (npm's Arborist is not one of the repository's).
  *
  * The publish workflow (.github/workflows/npm-publish.yml, build-cli) runs `node tools/scripts/cli-shrinkwrap.mjs`
  * after `npm ci` and before `npm pack`; the file is in the CLI's `files` and ignored by git.
@@ -42,14 +43,19 @@ function lookups(from, name) {
 
 const resolveIn = (paths, from, name) => lookups(from, name).find((path) => paths.has(path)) ?? null;
 
-/** Each dependency of a lockfile entry, and whether its absence is allowed (optional, or an optional peer). */
+/**
+ * Each dependency of a lockfile entry, whether its absence is allowed (optional, or an optional peer), and whether it
+ * is an optional peer: a package only an optional peer names is never installed by npm on its own (the root has it
+ * as a devDependency, say), so it does not go under the CLI for that edge.
+ */
 function edges(entry) {
   const out = [];
-  for (const name of Object.keys(entry.dependencies ?? {})) out.push({ name, optional: false });
-  for (const name of Object.keys(entry.optionalDependencies ?? {})) out.push({ name, optional: true });
+  for (const name of Object.keys(entry.dependencies ?? {})) out.push({ name, optional: false, optionalPeer: false });
+  for (const name of Object.keys(entry.optionalDependencies ?? {})) out.push({ name, optional: true, optionalPeer: false });
   for (const name of Object.keys(entry.peerDependencies ?? {})) {
     if (entry.dependencies?.[name] || entry.optionalDependencies?.[name]) continue;
-    out.push({ name, optional: Boolean(entry.peerDependenciesMeta?.[name]?.optional) });
+    const optional = Boolean(entry.peerDependenciesMeta?.[name]?.optional);
+    out.push({ name, optional, optionalPeer: optional });
   }
   return out;
 }
@@ -91,14 +97,15 @@ export function cliShrinkwrap(lock, workspace = WORKSPACE) {
   if (!self) throw new Error(`package-lock.json has no ${workspace}`);
   const paths = new Set(Object.keys(all));
 
-  // The packages reached without an optional step on the way (each must resolve), then every package reached.
+  // The packages reached without an optional step on the way (each must resolve), then every package reached. An
+  // optional peer reaches nothing: what it names is in the tree only when another edge brings it.
   const walk = (withOptional) => {
     const seen = new Set();
     const queue = [workspace];
     while (queue.length) {
       const from = queue.shift();
       for (const edge of edges(all[from])) {
-        if (edge.optional && !withOptional) continue;
+        if (edge.optionalPeer || (edge.optional && !withOptional)) continue;
         const to = resolveIn(paths, from, edge.name);
         if (!to) {
           if (edge.optional || withOptional) continue;
@@ -136,6 +143,7 @@ export function cliShrinkwrap(lock, workspace = WORKSPACE) {
     for (const edge of edges(all[from])) {
       const want = resolveIn(paths, from, edge.name);
       if (!want) continue;
+      if (edge.optionalPeer && !reached.has(want)) continue;
       const got = resolveIn(tree, at, edge.name);
       if (got && tree.get(got) === want) continue;
       const slot = slotFor(tree, all, paths, at, edge.name, want);
@@ -144,12 +152,14 @@ export function cliShrinkwrap(lock, workspace = WORKSPACE) {
     }
   }
 
-  // The moved tree must resolve every edge to the package the lockfile resolved it to.
+  // The moved tree must resolve every edge to the package the lockfile resolved it to; an optional peer left out may
+  // resolve to nothing, never to another copy.
   for (const [at, from] of tree) {
     for (const edge of edges(all[from])) {
       const want = resolveIn(paths, from, edge.name);
       if (!want) continue;
       const got = resolveIn(tree, at, edge.name);
+      if (!got && edge.optionalPeer && !reached.has(want)) continue;
       if (!got || tree.get(got) !== want) throw new Error(`${from} -> ${edge.name}: ${want} in package-lock.json, ${got ? tree.get(got) : "nothing"} under the CLI`);
     }
   }
