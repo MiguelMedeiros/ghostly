@@ -494,6 +494,64 @@ describe("useP2PGroupCall", () => {
     await waitFor(() => expect(a.result.current.local.camera).toBe(true));
   });
 
+  it("keeps the camera on with the one it had when another camera will not open", async () => {
+    const { group, a } = await threeInCall();
+    await act(() => { void a.result.current.toggleCamera(); });
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.camera).toBe(true));
+    const [cam] = devices.liveTracks().filter((t) => t.kind === "video");
+    const told = group.presences.filter((p) => p.from === "aaa").length;
+    let switched!: Promise<void>;
+    await act(async () => {
+      switched = a.result.current.switchCamera("other");
+      switched.catch(() => {});
+      await waitFor(() => expect(devices.userMedia).toHaveLength(1));
+      devices.userMedia.splice(0)[0].deny(new DOMException("denied", "NotAllowedError"));
+    });
+    await expect(switched).rejects.toMatchObject({ name: "NotAllowedError" });
+    expect(a.result.current.local.camera).toBe(true);
+    expect(cam.readyState).toBe("live");
+    for (const pc of [group.pc("aaa", "bbb"), group.pc("aaa", "ccc")]) expect(pc.sending(1)).toBe(cam);
+    expect(group.presences.filter((p) => p.from === "aaa")).toHaveLength(told);
+  });
+
+  it("turns an unplugged camera off once for two switches that fail, and leaves off one turned off meanwhile", async () => {
+    const { group, a } = await threeInCall();
+    await act(() => { void a.result.current.toggleCamera(); });
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.camera).toBe(true));
+    devices.liveTracks().filter((t) => t.kind === "video")[0].stop();
+    let told = group.presences.filter((p) => p.from === "aaa").length;
+    const switches: Promise<void>[] = [];
+    await act(async () => {
+      switches.push(a.result.current.switchCamera(null), a.result.current.switchCamera(null));
+      for (const s of switches) s.catch(() => {});
+      await waitFor(() => expect(devices.userMedia).toHaveLength(2));
+      for (const req of devices.userMedia.splice(0)) req.deny(new DOMException("no camera", "NotFoundError"));
+    });
+    for (const s of switches) await expect(s).rejects.toMatchObject({ name: "NotFoundError" });
+    expect(a.result.current.local.camera).toBe(false);
+    expect(group.presences.filter((p) => p.from === "aaa").slice(told)).toEqual([expect.objectContaining({ camera: false })]);
+
+    // On again, unplugged, and turned off with its button while the switch waits.
+    await act(() => { void a.result.current.toggleCamera(); });
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.camera).toBe(true));
+    devices.liveTracks().filter((t) => t.kind === "video")[0].stop();
+    told = group.presences.filter((p) => p.from === "aaa").length;
+    let switched!: Promise<void>;
+    await act(async () => {
+      switched = a.result.current.switchCamera(null);
+      switched.catch(() => {});
+      await waitFor(() => expect(devices.userMedia).toHaveLength(1));
+      await a.result.current.toggleCamera();
+      devices.userMedia.splice(0)[0].deny(new DOMException("no camera", "NotFoundError"));
+    });
+    await expect(switched).rejects.toMatchObject({ name: "NotFoundError" });
+    expect(a.result.current.local.camera).toBe(false);
+    expect(group.presences.filter((p) => p.from === "aaa").slice(told)).toEqual([expect.objectContaining({ camera: false })]);
+  });
+
   it("stops its captures when unmounted", async () => {
     const group = new Group();
     const a = group.join("aaa");
