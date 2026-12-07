@@ -373,12 +373,36 @@ describe("what keeps a forced takeover from locking the owner out", () => {
     // Another device already holds a higher turn than the phone will read: the laptop forces N + 1 after the phone's read.
     const laptop = await device(network, 2, "standby");
     network.seed(phone.stored);
-    network.afterRead = () => { network.afterRead = undefined; void laptop.keeper.raise(); };
+    let laptopRaised: Promise<unknown> = Promise.resolve();
+    network.afterRead = () => { network.afterRead = undefined; laptopRaised = laptop.keeper.raise(); };
     clock.onSleep = async () => {};
     const outcome = await forceTakeover(ports(phone.store, phone.keeper), { password: PASSWORD, name: "Desktop" });
+    await laptopRaised;
     expect(outcome.kind).not.toBe("start");
     expect(phone.store.record).toMatchObject({ state: "standby", takeovers: 0, copy: "frozen" });
     expect(phone.store.record.raise).toBeUndefined();
+    // Both forced N + 1: the DHT's compare-and-swap refused the laptop's put after the phone's, the relay took it (a
+    // higher sequence). Each sees the other's record at its turn; the forced takeover in the higher slot goes on.
+    expect(opened(network.source("dht").held)).toMatchObject({ turn: N + 1, author: 1 });
+    expect(opened(network.source("https://relay.test").held)).toMatchObject({ turn: N + 1, author: 2 });
+    expect(laptop.store.record.state).toBe("active");
+  });
+
+  it("two web standbys that force the same turn, the higher slot's put timing out at one relay: the higher slot goes on", async () => {
+    const net = new FakeTurnNetwork([{ name: "https://a.test", kind: "relay" }, { name: "https://b.test", kind: "relay" }]);
+    const phone = await device(net, 1, "standby");
+    const laptop = await device(net, 2, "standby");
+    net.seed(phone.stored);
+    let laptopRaised: Promise<unknown> = Promise.resolve();
+    // The phone's put reaches both relays; the laptop's, after it, times out at the first.
+    net.onPut = (payload) => { if (opened(payload).author === 2) net.source("https://a.test").putFails = true; };
+    net.afterRead = () => { net.afterRead = undefined; laptopRaised = laptop.keeper.raise(); };
+    clock.onSleep = async () => { net.source("https://a.test").putFails = false; };
+    await forceTakeover(ports(phone.store, phone.keeper), { password: PASSWORD, name: "Desktop" });
+    await laptopRaised;
+    expect(opened(net.source("https://a.test").held)).toMatchObject({ turn: N + 1, author: 1 });
+    expect(opened(net.source("https://b.test").held)).toMatchObject({ turn: N + 1, author: 2 });
+    expect([phone.store.record.state, laptop.store.record.state]).toEqual(["standby", "active"]);
   });
 
   it("a superseded device takes the turn back (It wasn't me) above the turn that replaced it", async () => {
