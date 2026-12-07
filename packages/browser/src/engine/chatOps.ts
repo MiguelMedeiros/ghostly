@@ -1473,8 +1473,12 @@ export class ChatOps {
     if (!message.card || message.cardRestore || message.buttonsRestore) return;
     const due = await this.node.storage.patchMessage(linkId, message.id, current => current.sender === "me" && current.card && !current.cardRestore && !current.buttonsRestore ? { cardRestore: "due" } : null);
     if (due) {
-      void this.node.links.get(linkId)?.cardsDue?.then(known => known.add(message.id), () => {});
+      const live = this.node.links.get(linkId);
+      void live?.cardsDue?.then(known => known.add(message.id), () => {});
       void this.notePendingCardDue(linkId, message.id, true).catch(() => {});
+      // The session opened while the floor carried it (sent just before, the floor answers in seconds): its look found
+      // none due, and the next session's is far off. This one takes it.
+      if (live?.link?.supportsEdits) this.restoreCardsSoon(linkId);
     }
   }
 
