@@ -11,7 +11,7 @@ import { useComposition } from "../hooks/useComposition";
 import { useGroupNameField } from "../hooks/useGroupNameField";
 import { useMinuteClock } from "../hooks/useMinuteClock";
 import { useEngineValue } from "../lib/engineState";
-import { contactName as chatName, usePeerChats } from "../lib/identities";
+import { usePeerChats } from "../lib/identities";
 import { agoIn } from "../lib/relativeTime";
 import { GroupLinkPanel } from "./GroupLinkPanel";
 import { RemoveMemberDialog } from "./RemoveMemberDialog";
@@ -20,7 +20,7 @@ import { SecretGuardDialog } from "./SecretGuardDialog";
 import { findSecret, type SecretFinding } from "../lib/parse/secrets";
 import { GroupAvatar } from "./GroupAvatar";
 import { AvatarOpener } from "./AvatarViewer";
-import { useContactFaces } from "./identities/contactFace";
+import { shownContactName, useContactFaces, withContactFaces } from "./identities/contactFace";
 import { avatarFromFile } from "../lib/avatarImage";
 import { ContactMarks } from "./identities/ContactMarks";
 import { Select } from "./ui/Select";
@@ -52,19 +52,31 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
   // worked out every member's row again on every change, up to 20 a second while a file moves, with 256 in a community.
   // The group without who is typing in it or who is in its call, which the panel shows neither of: each start and
   // stop, each mic toggled drew it whole, with every contact to invite.
-  const live = useEngineValue(state => withoutTypingOrCall(state?.groups.find(g => g.id === group.id))) ?? group;
+  const rawLive = useEngineValue(state => withoutTypingOrCall(state?.groups.find(g => g.id === group.id))) ?? group;
   const links = useEngineValue(state => state?.links.map(dialogLink));
   // A contact to invite is named as the chat list names their chat: a name given in the chat's header is kept in the
-  // page's stored chat, not on the engine's link (`usePeerChats`). The link's names stay for a chat only the engine has.
+  // page's stored chat, not on the engine's link (`usePeerChats`), then the identity chosen for them (`shownContactName`),
+  // then their own name. The link's names stay for a chat only the engine has.
   const chats = usePeerChats(!!links?.length, links);
-  const contactName = (link: DialogLink) => chatName(chats.get(link.peerPubKeyZ32)) || link.label || link.peerNick
-    || t("common.unnamedContact", { key: contactTag(link.peerPubKeyZ32) });
+  const faces = useContactFaces();
+  const live = useMemo(
+    () => withContactFaces(rawLive, links, faces, peerKey => chats.get(peerKey)?.label),
+    [rawLive, links, faces, chats],
+  );
+  const contactName = (link: DialogLink) => {
+    const chat = chats.get(link.peerPubKeyZ32);
+    return shownContactName({
+      nickname: chat?.label || link.label,
+      face: faces(link.peerPubKeyZ32),
+      nick: chat?.nick || link.peerNick,
+      fallback: t("common.unnamedContact", { key: contactTag(link.peerPubKeyZ32) }),
+    }).name;
+  };
   const myNick = useEngineValue(state => state?.settings.nick);
   const myAvatar = useEngineValue(state => state?.settings.avatar);
   const dialog = useRef<HTMLDialogElement>(null);
   const backdrop = useBackdropDismiss(onClose);
   useBackCloses(onClose);
-  const faces = useContactFaces();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<Problem | null>(null);
   /** The member whose Remove was pressed, asked about before anything happens. */
