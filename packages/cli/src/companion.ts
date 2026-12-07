@@ -1040,7 +1040,9 @@ export class CompanionManager {
     const byName = [...peerMap.entries()].filter(([, p]) => p.name && p.name.toLowerCase() === trimmed.toLowerCase());
     if (byName.length === 1) return byName[0][0];
     if (byName.length > 1) throw new CliError("bad_request", `More than one enrolled device is named ${shownValue(raw)}: use its deviceId`);
-    return deviceKeyZ32(decodeDevicePublicKey(trimmed, "device"));
+    // Neither a key nor an enrolled device's name (a typo of one, mostly). Before: "device takes a 52-char … key", a flag
+    // nobody has, as bad_request.
+    throw new CliError("not_found", `No enrolled companion device ${shownValue(raw)} (ghostly companion status)`);
   }
 
   private waitUntil(predicate: () => boolean, timeoutMs: number): Promise<void> {
