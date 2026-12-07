@@ -31,11 +31,11 @@ const desktopIroh = /iroh = "=([\d.]+)"/.exec(readFileSync(join(root, 'native/tr
 if (!bindgen || !iroh) throw new Error('Pin wasm-bindgen and iroh with "=" in native/transports/iroh-web/Cargo.toml')
 if (iroh !== desktopIroh) throw new Error(`Browser iroh ${iroh} differs from the Desktop's ${desktopIroh}: bump both together`)
 
-const run = (cmd, args, env = {}) => execFileSync(cmd, args, { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ...env } }).toString().trim()
+const run = (cmd, args, env = {}) => execFileSync(cmd, args, { cwd: root, stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ...env } }).toString().trim()
 const installed = run('wasm-bindgen', ['--version']).split(' ')[1]
 if (installed !== bindgen) throw new Error(`wasm-bindgen ${installed} found, ${bindgen} needed: cargo install wasm-bindgen-cli --version ${bindgen} --locked`)
 // A cargo that rustup does not manage ignores rust-toolchain.toml and builds with whatever Rust it is.
-const channel = /^channel = "([^"]+)"/m.exec(readFileSync(join(root, 'rust-toolchain.toml'), 'utf8'))?.[1]
+const channel = /^channel\s*=\s*"([^"]+)"/m.exec(readFileSync(join(root, 'rust-toolchain.toml'), 'utf8'))?.[1]
 const rustc = run('rustc', ['--version'])
 if (!channel) throw new Error('No channel in rust-toolchain.toml')
 if (!rustc.startsWith(`rustc ${channel} `)) throw new Error(`${rustc} found, rustc ${channel} needed: build with rustup, which reads rust-toolchain.toml (rustup toolchain install ${channel})`)

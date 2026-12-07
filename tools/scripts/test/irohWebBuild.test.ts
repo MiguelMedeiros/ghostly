@@ -23,7 +23,7 @@ it("runs the iroh the Desktop runs, so both speak the same QUIC and TLS", () => 
 });
 
 it("was built with the Rust rust-toolchain.toml pins, as every other build is", () => {
-  const channel = /^channel = "([^"]+)"/m.exec(readFileSync(join(root, "rust-toolchain.toml"), "utf8"))?.[1];
+  const channel = /^channel\s*=\s*"([^"]+)"/m.exec(readFileSync(join(root, "rust-toolchain.toml"), "utf8"))?.[1];
   expect(channel).toBeTruthy();
   expect(build.rustc.split(" ").slice(0, 2).join(" ")).toBe(`rustc ${channel}`);
 });
