@@ -4,7 +4,7 @@ import { parseProofBunker } from "@ghostly/browser/proofs/nostr";
 import { DomainCheckError } from "@ghostly/browser/proofs/domain";
 import { SignerTimeout, type IdentityProofProvider, type IdentitySigner, type SignerField, type SignerInstructions } from "@ghostly/browser/proofs/contract";
 import type { IdentityProofView } from "@ghostly/browser/shared/types";
-import { IDENTITY_DRAFT_TTL_MS, IDENTITY_MAX_DRAFTS } from "@ghostly/browser/engine/identities";
+import { IDENTITY_DRAFT_TTL_MS, IDENTITY_MAX_DRAFTS, IdentityDraftGone } from "@ghostly/browser/engine/identities";
 import { chatOf, node, num, ownChatOf, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { nearest, shownWord } from "./args";
 import { CliError, shownValue } from "./errors";
@@ -28,7 +28,8 @@ import { shellWord } from "./shellWord";
 interface Draft { draftId: string; provider: string; signer: string; binding: IdentityBinding; createdAt: number }
 /**
  * Drafts per daemon: a proof made in two steps needs the same process for both. Kept as long as the engine keeps them,
- * and the oldest dropped when a fifth begins as the engine drops it, so what `identity add` promises still completes.
+ * and the oldest dropped when a fifth begins as the engine drops it (an in-app proof's too: `makeRoom`), so what
+ * `identity add` promises still completes.
  */
 const drafts = new Map<string, Draft>();
 const NO_DRAFT = `No such draft here: it is kept by the daemon that made it, for ${IDENTITY_DRAFT_TTL_MS / 60_000} minutes and while fewer than ${IDENTITY_MAX_DRAFTS} newer ones wait`;
@@ -139,6 +140,15 @@ export function checkIdentityAdd(provider: string, signer: string | undefined, s
 
 function pruneDrafts(now = Date.now()) {
   for (const [id, draft] of drafts) if (now - draft.createdAt > IDENTITY_DRAFT_TTL_MS) drafts.delete(id);
+}
+
+/**
+ * What the engine's `begin` drops, dropped here when a draft began there: the old ones, then the oldest while as many
+ * as it keeps wait. An in-app proof's draft takes one of the engine's places too, though it is never kept here.
+ */
+function makeRoom() {
+  pruneDrafts();
+  while (drafts.size >= IDENTITY_MAX_DRAFTS) drafts.delete(drafts.keys().next().value!);
 }
 
 function canonical(p: IdentityProofProvider, subject: string): string {
@@ -267,9 +277,12 @@ function remakeHint(proof: IdentityProofView): string {
  * The engine's check and keeping of a new proof (`completeIdentityProof`). Its refusals of the person's proof reached a
  * bot as `engine`, a Ghostly failure to retry: a domain that does not publish the proof (a record not up yet) and a
  * profile that holds as many proofs as it can are `refused`. A check that could not run is `unavailable` (errors.ts).
+ * A draft of `identity complete` the engine no longer keeps (it dropped it for an in-app proof's, which this map cannot
+ * always tell) is `not_found` as one this map does not hold, and is forgotten: it failed as `engine` on every retry.
  */
 async function completed(ctx: ApiContext, draft: { draftId: string; evidence: unknown }): Promise<IdentityProofView> {
   try { return await node(ctx).completeIdentityProof(draft); } catch (error) {
+    if (error instanceof IdentityDraftGone && drafts.delete(draft.draftId)) throw new CliError("not_found", NO_DRAFT);
     if (error instanceof DomainCheckError) throw new CliError("refused", error.message);
     if (error instanceof Error && error.message === "Remove an identity first") throw new CliError("refused", `${error.message} (ghostly identity list, then ghostly identity remove <id>)`);
     throw error;
@@ -324,6 +337,7 @@ export const IDENTITY_METHODS: Record<string, Method> = {
           throw new CliError("bad_request", `${signer.label} holds ${shown(subject)}, not ${shown(expected)}: nothing was signed`);
         }
         const { draftId, binding } = await begin(ctx, p, subject, params);
+        makeRoom();
         try {
           const evidence = await session.sign(identityStatement(binding));
           signed = true;
@@ -347,7 +361,7 @@ export const IDENTITY_METHODS: Record<string, Method> = {
       ...(checked.days ? { validityDays: checked.days } : {}),
     });
     const statement = identityStatement(binding);
-    while (drafts.size >= IDENTITY_MAX_DRAFTS) drafts.delete(drafts.keys().next().value!);
+    makeRoom();
     drafts.set(draftId, { draftId, provider: p.id, signer: signer.id, binding, createdAt: Date.now() });
     return { done: false, draft: draftId, provider: p.id, signer: signer.id, statement: statement.text, instructions: instructionsJson(signer, signer.instructions(statement), draftId), expiresInSeconds: IDENTITY_DRAFT_TTL_MS / 1000 };
   },
