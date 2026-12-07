@@ -114,6 +114,71 @@ describe("the CLI's npm-shrinkwrap.json from a lockfile", () => {
   });
 });
 
+/**
+ * The root hoists a package only one other uses (`hs`, for `relay`) to the top, where it cannot see its user's nested
+ * `crypto` and `native`, so the lockfile gives it a second copy of each: a 14 MB native package installed twice.
+ */
+describe("a package only one other uses, carrying its own copies of what that one has nested", () => {
+  function hoisted(): Lock {
+    return {
+      lockfileVersion: 3,
+      packages: {
+        "": { name: "ghostly", workspaces: ["packages/*"] },
+        "packages/cli": { name: "@ghostlytools/cli", version: "1.2.3", dependencies: { relay: "^1.0.0", crypto: "^5.0.0" } },
+        "node_modules/relay": { ...tarball("relay", "1.0.0"), dependencies: { hs: "^3.0.0", crypto: "^4.0.0" } },
+        "node_modules/relay/node_modules/crypto": { ...tarball("crypto", "4.0.1"), dependencies: { native: "^4.0.0" } },
+        "node_modules/relay/node_modules/native": tarball("native", "4.3.3"),
+        "node_modules/hs": { ...tarball("hs", "3.1.0"), dependencies: { crypto: "^4.0.0", util: "^1.0.0" } },
+        "node_modules/hs/node_modules/crypto": { ...tarball("crypto", "4.0.1"), dependencies: { native: "^4.0.0" } },
+        "node_modules/hs/node_modules/native": tarball("native", "4.3.3"),
+        "node_modules/crypto": { ...tarball("crypto", "5.0.1"), dependencies: { native: "^5.0.0" } },
+        "node_modules/native": tarball("native", "5.2.1"),
+        "node_modules/util": tarball("util", "1.0.0"),
+      },
+    };
+  }
+  const placed = (lock: Lock) => Object.keys(cliShrinkwrap(lock).packages).filter(Boolean).sort();
+
+  it("goes under its user, which has the same copies, and each copy is installed once", () => {
+    const lock = hoisted();
+    const out = cliShrinkwrap(lock).packages as Record<string, Entry>;
+    expect(Object.keys(out).filter(Boolean).sort()).toEqual([
+      "node_modules/crypto",
+      "node_modules/native",
+      "node_modules/relay",
+      "node_modules/relay/node_modules/crypto",
+      "node_modules/relay/node_modules/hs",
+      "node_modules/relay/node_modules/native",
+      "node_modules/util",
+    ]);
+    expect(out["node_modules/relay/node_modules/hs"]).toEqual(lock.packages["node_modules/hs"]);
+  });
+
+  it("stays where the root has it when another package uses it too", () => {
+    const lock = hoisted();
+    lock.packages["node_modules/crypto"]!.dependencies = { native: "^5.0.0", hs: "^3.0.0" };
+    expect(placed(lock)).toContain("node_modules/hs/node_modules/native");
+    expect(placed(lock)).toContain("node_modules/hs");
+  });
+
+  it("keeps its own copies when its user's are not the same package all the way down", () => {
+    const lock = hoisted();
+    // Same crypto tarball, but the relay's resolves another native.
+    lock.packages["node_modules/relay/node_modules/native"] = tarball("native", "4.3.2");
+    expect(placed(lock)).toEqual([
+      "node_modules/crypto",
+      "node_modules/hs",
+      "node_modules/hs/node_modules/crypto",
+      "node_modules/hs/node_modules/native",
+      "node_modules/native",
+      "node_modules/relay",
+      "node_modules/relay/node_modules/crypto",
+      "node_modules/relay/node_modules/native",
+      "node_modules/util",
+    ]);
+  });
+});
+
 describe("the CLI's npm-shrinkwrap.json from this repository's package-lock.json", () => {
   const lock = json("package-lock.json") as Lock;
   const out = cliShrinkwrap(lock) as Lock;
@@ -123,6 +188,12 @@ describe("the CLI's npm-shrinkwrap.json from this repository's package-lock.json
   it("resolves zod to the root's override, everywhere", () => {
     const override = json("package.json").overrides.zod;
     expect(named("zod").map(([at, entry]) => `${at} ${entry.version}`)).toEqual([`node_modules/zod ${override}`]);
+  });
+
+  it("installs each version of sodium-native once: it ships 14 MB of prebuilds", () => {
+    const versions = named("sodium-native").map(([, entry]) => entry.version);
+    expect(versions.length).toBeGreaterThan(0);
+    expect(versions).toEqual([...new Set(versions)]);
   });
 
   it("has hyperdht at the version the lockfile and the CLI pin", () => {
