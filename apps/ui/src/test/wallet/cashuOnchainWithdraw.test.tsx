@@ -687,6 +687,59 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
     expect(document.activeElement).toBe(screen.getByTestId("wallet-pay-input"));
   });
 
+  it.each([
+    ["claimed", "Withdrawal broadcast to Bitcoin Layer 1."],
+    ["melting", "Melting ecash at mint…"],
+  ] as const)("says a %s withdrawal once, in a status that was there empty before it, while Done takes the keys", async (swapState, line) => {
+    const quoteSpy = vi.fn(async () => makeNut05Quote("testnet", TESTNET_BECH32, 30_000));
+    const withdrawSpy = vi.fn(
+      async (): Promise<PendingOnchainSwapView> => ({
+        id: `nut05-said-${swapState}`,
+        route: "nut05_onchain",
+        state: swapState,
+        network: "testnet",
+        bitcoinNetwork: "signet",
+        mint: TEST_MINTS[0]!,
+        destinationAddress: TESTNET_BECH32,
+        destinationSource: "explicit",
+        invoiceAmountSats: 30_000,
+        expectedOnchainAmountSats: 30_000,
+        totalCashuSats: 30_310,
+        feeRateSatPerVb: 2,
+        meltQuoteId: `mq-said-${swapState}`,
+        ...(swapState === "claimed" ? { payoutSats: 30_000, txid: SAMPLE_TXID, settledAt: Date.now() } : {}),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }),
+    );
+    const { user } = renderCashuCard("testnet", { quoteCashuToOnchain: quoteSpy, withdrawCashuToOnchain: withdrawSpy });
+    await user.click(screen.getByRole("tab", { name: "Send" }));
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: TESTNET_BECH32 } });
+    await user.type(screen.getByTestId("cashu-onchain-amount"), "30000");
+    await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+    expect(await screen.findByTestId("cashu-onchain-submit")).toBeInTheDocument();
+
+    // On the page, empty, before the withdrawal: a region that appears with its text is often not read.
+    const status = within(screen.getByTestId("cashu-onchain-panel")).getByTestId("cashu-onchain-settled-status");
+    expect(status).toHaveAttribute("role", "status");
+    expect(status).toHaveTextContent(/^$/);
+
+    screen.getByTestId("cashu-onchain-submit").focus();
+    await user.keyboard("{Enter}");
+    const notice = await screen.findByTestId("cashu-onchain-settled-notice");
+    expect(notice).toHaveTextContent(line);
+    expect(document.activeElement).toBe(screen.getByTestId("cashu-onchain-done"));
+
+    // The same node, now holding the line; the drawn Notice is not live, so nothing says it a second time.
+    expect(status.isConnected).toBe(true);
+    expect(status).toHaveTextContent(line);
+    const saying = [...document.querySelectorAll("[role=status], [role=alert], [aria-live]")].filter((el) =>
+      el.textContent?.includes(line),
+    );
+    expect(saying).toEqual([status]);
+    expect(notice.closest("[role=status], [role=alert], [aria-live]")).toBeNull();
+  });
+
   it("renders live pending swap states, picks newer updatedAt across networks, supports Retry / Recover, and renders History txid links", async () => {
     const now = Date.now();
     const recoverSpy = vi.fn(
