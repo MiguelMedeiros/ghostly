@@ -38,6 +38,7 @@ import { TRANSPORT_NAMES } from "./words";
 import { chatState, dhtOnlyNote, heldWords, pinWaitsNote, removalWaitsNote, type DhtOnly } from "./waitNotice";
 import { chatDetailsJson, chatJson, chatMessageJson, connectionError, groupJson, groupMessageJson, groupPayTwins, isLive, messageJson, type MessageJson } from "./views";
 import { checkTextSize } from "./textSize";
+import { linkFirst } from "./linkFirst";
 
 // ---------- settings ----------
 
@@ -1969,5 +1970,6 @@ export async function callApi(ctx: ApiContext, method: string, params: unknown =
   if (!run) throw new CliError("not_found", `No method ${method}`);
   if (params === null || typeof params !== "object" || Array.isArray(params)) throw new CliError("bad_request", "params must be an object");
   const named = await withStoredIds(ctx, params as Params);
-  return inCall(call, () => run(ctx, named, call));
+  // A one-shot's `group accept` and `group invite` wait for the 1:1 chat they go over (`linkFirst`).
+  return inCall(call, () => linkFirst(ctx, method, named, () => run(ctx, named, call)));
 }
