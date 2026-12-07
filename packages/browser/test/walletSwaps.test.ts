@@ -1030,6 +1030,27 @@ describe("the ecash of a paid invoice", () => {
     expect(await balance()).toBe(72 + 40);
   });
 
+  for (const [name, refusal] of [
+    ["the mint's 'quote is pending'", () => new MintOperationError(20005, "Quote is pending")],
+    ["a plain 4xx from what stands in front of the mint", () => new HttpResponseError("bad response", 403)],
+  ] as const) {
+    it(`${name} while a request with no answer is still worked on: the outputs stay, and its ecash comes in`, async () => {
+      mintApi.completeMint.mockRejectedValueOnce(lost());
+      mintApi.completeMint.mockRejectedValueOnce(refusal());
+      const { wallet } = setup();
+      await wallet.checkQuotes([MINT]);
+      const [first] = await quotes();
+      await wallet.checkQuotes([MINT]);
+      expect((await quotes())[0].outputs, "the outputs the first request named are kept").toEqual(first.outputs);
+      // The first request lands: the mint issued the quote for its outputs, and gives their signatures back (NUT-09).
+      mintApi.checkMintQuoteBolt11.mockResolvedValue({ quote: "q1", state: "ISSUED" });
+      mintApi.restore.mockResolvedValue(issuedFor(first));
+      await wallet.checkQuotes([MINT]);
+      expect(await quotes()).toEqual([]);
+      expect(await balance()).toBe(72 + 40);
+    });
+  }
+
   it("issued, and the mint has no signatures to give back: the quote is kept as the trace of it, as before", async () => {
     mintApi.completeMint.mockRejectedValue(lost());
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
