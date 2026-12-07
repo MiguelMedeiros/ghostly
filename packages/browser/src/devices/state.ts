@@ -6,7 +6,7 @@
  * A profile that never enrolled a device has no record: it is `single` and runs exactly as before this WISP.
  */
 
-import { turnName } from "@ghostly/core";
+import { MAX_IROH_RELAYS, turnName } from "@ghostly/core";
 
 /** WISP 06 § States of a device. */
 export const DEVICE_STATES = ["single", "active", "standby", "releasing", "taking", "superseded", "moving", "removed"] as const;
@@ -499,7 +499,8 @@ function isNetwork(value: unknown): value is DeviceNetwork {
   if (n.pushRelay !== undefined && (typeof n.pushRelay !== "string" || n.pushRelay.length > 2048)) return false;
   if (n.hyperdhtRelay !== undefined && (typeof n.hyperdhtRelay !== "string" || n.hyperdhtRelay.length > 2048)) return false;
   if (n.relays !== undefined && !texts(n.relays, 16)) return false;
-  if (n.irohRelays !== undefined && !texts(n.irohRelays, 4)) return false;
+  // As many as Settings takes: one fewer, and a person's own list of five was never copied here.
+  if (n.irohRelays !== undefined && !texts(n.irohRelays, MAX_IROH_RELAYS)) return false;
   if (n.iceServers !== undefined) {
     if (!Array.isArray(n.iceServers) || n.iceServers.length > 8) return false;
     for (const server of n.iceServers as Record<string, unknown>[]) {
