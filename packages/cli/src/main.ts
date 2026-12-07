@@ -432,7 +432,9 @@ async function session(g: Globals, options: RuntimeOptions, again = true, first?
   if (client) return throughDaemon(client, anew);
   const [, { callApi, refuseBeforeStart, startNamedChats, startOnceFound }] = await Promise.all([engineHost(), engineApi()]);
   if (first) await refuseBeforeStart(first.method, first.params);
-  const lookup = first && LOOKED_UP_FIRST.has(first.method) ? first.method : undefined;
+  // A call that already starts only the chat it names (`escrow cancel <escrow> --chat Sam`, `oneChatOnly`) is looked up
+  // by its handler: found first, it started every saved chat.
+  const lookup = first && !options.deferChats && LOOKED_UP_FIRST.has(first.method) ? first.method : undefined;
   const host = await openOneShot(g, lookup ? { ...options, deferChats: true } : options);
   if (host instanceof DaemonClient) return throughDaemon(host, anew);
   let looked = false;
