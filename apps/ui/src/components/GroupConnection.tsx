@@ -14,6 +14,7 @@ import { useOnline } from "../hooks/useOnline";
 import { useEngineReconnecting, useEngineValue } from "../lib/engineState";
 import { useMinuteClock } from "../hooks/useMinuteClock";
 import { useNoLinksHint } from "../hooks/useNoLinksHint";
+import { usePanelRoom } from "../hooks/usePanelRoom";
 import { useSaidSettled } from "../hooks/useSaidSettled";
 import { focusLost, working } from "../lib/focus";
 
@@ -38,7 +39,8 @@ export function GroupConnection({ group }: { group: GroupView }) {
   // through a hub) or gone from the list, as a chat's failed Reconnect is once the chat is live again. Kept until the
   // next Retry, the popover said "2 of 2 reachable" over the old red alert, read again at each open.
   const [error, setError] = useState(""), [errorFor, setErrorFor] = useState("");
-  const root = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null);
+  const root = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null);
+  usePanelRoom(panel, menuOpen);
   const id = useId();
   const others = group.members.filter(m => !m.me);
   // A community runs on hubs: my app holds an edge to a hub or two (as a hub, to its members and the other hubs), and
@@ -113,9 +115,9 @@ export function GroupConnection({ group }: { group: GroupView }) {
         <span className={`flex ${pulsing ? "motion-safe:animate-pulse" : ""}`} data-testid="group-connection-icon">
           <ConnectionIcon kind={iconKind} transport={carried?.transport} size={18} weight={2} />
         </span>
-        {dot && <span aria-hidden="true" data-testid="group-connection-dot" className={`pointer-events-none absolute end-1 top-1 h-2 w-2 rounded-full ring-2 ring-panel-header forced-colors:ring-[color:Canvas] max-md:end-2 max-md:top-2 ${reachDot(dot)} ${kind === "waiting" && (connecting || peerLost) || pulsing ? "motion-safe:animate-pulse" : ""}`} />}
+        {dot && <span aria-hidden="true" data-testid="group-connection-dot" className={`pointer-events-none absolute end-1 top-1 h-2 w-2 rounded-full ring-2 ring-panel-header forced-colors:ring-[color:Canvas] touch:end-2 touch:top-2 ${reachDot(dot)} ${kind === "waiting" && (connecting || peerLost) || pulsing ? "motion-safe:animate-pulse" : ""}`} />}
       </button>
-      {menuOpen && <div role="dialog" id={`${id}-popover`} aria-label={t("group.connection.label")} className="absolute end-0 top-full max-md:fixed max-md:left-[max(0.5rem,env(safe-area-inset-left))] max-md:right-[max(0.5rem,env(safe-area-inset-right))] max-md:top-[calc(3.5rem_+_env(safe-area-inset-top))] max-md:w-auto z-40 mt-2 w-[min(21rem,calc(100vw-1rem))] max-h-[min(70dvh,calc(100dvh_-_4.5rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom)))] overflow-y-auto rounded-xl border border-border bg-panel-header p-4 text-xs leading-5 text-text-muted shadow-xl">
+      {menuOpen && <div ref={panel} role="dialog" id={`${id}-popover`} aria-label={t("group.connection.label")} className="absolute end-0 top-full max-md:fixed max-md:left-[max(0.5rem,env(safe-area-inset-left))] max-md:right-[max(0.5rem,env(safe-area-inset-right))] max-md:top-[calc(3.5rem_+_env(safe-area-inset-top))] max-md:w-auto z-40 mt-2 w-[min(21rem,calc(100vw-1rem))] max-h-[min(70dvh,var(--panel-room,calc(100dvh_-_4.5rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))))] overflow-y-auto rounded-xl border border-border bg-panel-header p-4 text-xs leading-5 text-text-muted shadow-xl">
         <div className="flex items-center gap-2 font-medium text-text-primary" data-testid="group-connection-state">
           <ConnectionIcon kind={iconKind} transport={carried?.transport} size={16} weight={1.7} />
           <span>{label}</span>
@@ -138,7 +140,7 @@ export function GroupConnection({ group }: { group: GroupView }) {
                 </span>
                 {/* The app reconnects by itself: this only skips the wait, so it stays a quiet secondary action. */}
                 {down && online && !noLinks && <button {...working(busy === m.edge!.linkId)} aria-disabled={busy !== "" || undefined} onClick={() => void reconnect(m.edge!.linkId, m.key)} data-testid="group-connection-reconnect"
-                  className={`min-h-8 shrink-0 rounded-md px-2 text-text-secondary max-md:min-h-11 hover:bg-surface-alt hover:text-accent aria-disabled:opacity-40 ${focus}`}>{busy === m.edge!.linkId ? t("group.connection.trying") : t("group.connection.retryNow")}</button>}
+                  className={`min-h-8 shrink-0 rounded-md px-2 text-text-secondary touch:min-h-11 hover:bg-surface-alt hover:text-accent aria-disabled:opacity-40 ${focus}`}>{busy === m.edge!.linkId ? t("group.connection.trying") : t("group.connection.retryNow")}</button>}
               </div>
               {/* Why, in a few words of the app's language; the engine's own English (relay addresses, codes) stays out of the list. */}
               {/* Why, in a few words of the app's language; the engine's own English (relay addresses, codes) only behind the ⓘ. */}

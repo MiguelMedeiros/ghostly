@@ -19,6 +19,13 @@ const DOWN: Readonly<Record<string, string>> = {
   "group.invite": "This contact is not connected right now. Invite them when they are online.",
 };
 
+/**
+ * The engine's refusal of an invite over a chat that is open but whose contact has not said it takes part in groups:
+ * an old app, or the contact's groups hello still on the way right after the chat connected. Tried again while the
+ * chat stays open, within the same wait; the engine's own refusal when the hello never came.
+ */
+const NO_GROUPS = "Their app does not take part in groups: they need an updated Ghostly first.";
+
 /** The chat a refused accept or invite goes over: the invitation's, or the one named. */
 function chatOfCall(ctx: ApiContext, method: string, params: Params): LinkView | undefined {
   const linkId = method === "group.accept" ? groupOf(ctx, params).invitation?.linkId : ownChatOf(ctx, params).id;
@@ -38,7 +45,8 @@ function notConnected(method: string, params: Params, link: LinkView, ms: number
 
 /**
  * Runs `run` (a call's handler); in a one-shot, a `group accept` or `group invite` the engine refused because its 1:1
- * chat is down is tried again once the chat is open, for up to `ONE_SHOT_LINK_MS`. Nothing went out on a refusal, so
+ * chat is down (or, for an invite, open without its contact's groups hello yet: `NO_GROUPS`) is tried again once the
+ * chat is open, for up to `ONE_SHOT_LINK_MS`. Nothing went out on a refusal, so
  * a try again sends it once. Any other refusal comes as before, at once. A chat on DHT only never opens: refused as
  * before. A daemon's chats are up already, and its answer is the engine's.
  */
@@ -49,11 +57,13 @@ export async function linkFirst<T>(ctx: ApiContext, method: string, params: Para
     try {
       return await run();
     } catch (error) {
-      if (!(error instanceof Error) || error.message !== DOWN[method]) throw error;
+      if (!(error instanceof Error)) throw error;
+      const noGroups = method === "group.invite" && error.message === NO_GROUPS;
+      if (error.message !== DOWN[method] && !noGroups) throw error;
       const link = chatOfCall(ctx, method, params);
       if (!link || link.deliveryMode === "dht" || link.dhtDelivery?.peerMode === "dht") throw error;
       const left = until - Date.now();
-      if (left <= 0) throw notConnected(method, params, link, ONE_SHOT_LINK_MS);
+      if (left <= 0) throw noGroups ? error : notConnected(method, params, link, ONE_SHOT_LINK_MS);
       if (link.dataLink === "open") await new Promise((resolve) => setTimeout(resolve, Math.min(AGAIN_MS, left)));
       else await waitForChat(ctx, link.id, (now) => now?.dataLink === "open" || undefined, left, `chat ${link.id} to connect`).catch(() => undefined);
     }
