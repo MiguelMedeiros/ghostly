@@ -140,6 +140,22 @@ describe("a forced takeover through the turn keeper", () => {
     expect(phone.store.record.takeovers).toBe(0);
     expect(phone.store.record.copy).toBe("frozen");
     expect(opened(network.source("dht").held).author).toBe(2);
+    // The one that lost keeps the winner's record as the one it accepted: it names the laptop, and a retry asks for its name.
+    const won = network.source("dht").held!;
+    expect(phone.store.record).toMatchObject({ turn: opened(won).turn, rev: opened(won).rev, activeSlot: 2, turnPacket: toBase64Url(won) });
+    expect(takeoverTarget(phone.store.record)).toBe("Laptop");
+  });
+
+  it("a standby that lost to a record that does not list it goes back to the record it held before", async () => {
+    const phone = await device(network, 1, "standby");
+    network.seed(phone.stored);
+    // A third device forced the same turn with a set that leaves the phone out.
+    const rival = await signTurnPacket(keys, { turn: N + 1, rev: 0, author: 2, active: 2, slots: slots().map((slot, i) => (i === 1 ? null : slot)), instance: new Uint8Array(8).fill(3) }, (bytes) => sign(bytes, devices[2].seed));
+    clock.onSleep = async () => { network.seed(rival); };
+    expect((await phone.keeper.raise())?.kind).not.toBe("start");
+    expect(phone.store.record).toMatchObject({ state: "standby", turn: N, rev: 0, activeSlot: 0, turnPacket: toBase64Url(phone.stored) });
+    expect(phone.store.record.handoff).toBeUndefined();
+    expect(takeoverTarget(phone.store.record)).toBe("Desktop");
   });
 
   it("the old active device coming back while the taker settles reads the higher turn and stops, keeping its copy", async () => {

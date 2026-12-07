@@ -992,6 +992,21 @@ describe("per chat", () => {
     expect(engines.a.views()[0].sharedWith).toBe(0);
   });
 
+  it("a proof shared late in its life says when its owner made it, not only when this side checked it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-09-01T12:00:00Z") });
+    const p = pair();
+    await clearStorage();
+    await p.engines.a.load(); await p.engines.b.load();
+    const { id, binding } = await prove(p.engines.a, 90);
+    // Shared in this chat 85 days in: the contact's mark counts its last week from when it was made (contactBadges.ts).
+    vi.setSystemTime(new Date("2026-11-25T12:00:00Z"));
+    await p.engines.a.share({ linkId: "chat", id });
+    await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === id)?.status).toBe("verified"));
+    const view = p.engines.b.linkView("chat", true)!.received[0];
+    expect({ issuedAt: view.issuedAt, verifiedAt: view.verifiedAt }).toEqual({ issuedAt: binding.issuedAt, verifiedAt: binding.issuedAt + 85 * 86_400 });
+    p.engines.a.stop(); p.engines.b.stop();
+  });
+
   it("two proofs of the same identity shared in one chat: the profile counts only the one the contact keeps, and removing it leaves both sides with none", async () => {
     const { engines, ledgers, id: older } = await shared();
     const { id: newer } = await prove(engines.a);

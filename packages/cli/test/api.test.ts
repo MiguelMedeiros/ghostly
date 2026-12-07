@@ -1830,6 +1830,28 @@ describe("chat transport", () => {
     await expect(callApi(none.ctx, "chat.transport", { chat: "Alice", transport: "iroh" })).rejects.toMatchObject({ code: "refused", message: "This app has no Iroh running: choose auto" });
   });
 
+  it("takes one this app runs whose listener has not started yet, and refuses it once the engine could not start it", async () => {
+    // A one-shot has just opened the chat: its HyperDHT listener comes up 1 to 6 s later, and the engine waits for it
+    // (`setChatTransport`). It was refused as "This app has no HyperDHT running", every time.
+    const fields: Partial<LinkView> = { availableTransports: ["webrtc/1"], runnableTransports: ["webrtc/1", "hyperdht/1", "iroh/1"], peerTransports: ["webrtc/1", "hyperdht/1", "iroh/1"] };
+    const { ctx, node } = withChat(fields);
+    node.getState = () => ({ links: [link("chat-one", { label: "Alice", ...fields })], groups: [], settings: {} }) as unknown as EngineState;
+    await callApi(ctx, "chat.transport", { chat: "Alice", transport: "hyperdht" });
+    expect(node.setChatTransport).toHaveBeenCalledWith({ linkId: "chat-one", transport: "hyperdht/1" });
+    // Its listener failed to start (Iroh's relay out of reach): refused in the words of one this app lacks, with why.
+    node.setChatTransport = vi.fn(async () => { fields.transportErrors = { "iroh/1": "Iroh relay unreachable" }; throw new Error("Transport unavailable"); });
+    vi.stubEnv("GHOSTLY_IROH_RELAYS", "");
+    try {
+      await expect(callApi(ctx, "chat.transport", { chat: "Alice", transport: "iroh" })).rejects.toMatchObject({
+        code: "refused", message: "This app has no Iroh running (Iroh relay unreachable): check its relays (irohRelays in ghostly settings get), or choose another (webrtc), or auto",
+        details: { reason: "app-lacks", transport: "iroh/1" },
+      });
+      // Failed before: refused at once, the engine not asked again.
+      await expect(callApi(ctx, "chat.transport", { chat: "Alice", transport: "iroh" })).rejects.toMatchObject({ details: { reason: "app-lacks" } });
+      expect(node.setChatTransport).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("takes any on DHT only that this app can start, auto and dht always, and any while the contact's are not known", async () => {
     const dhtOnly = withChat({ deliveryMode: "dht", availableTransports: [], runnableTransports: ["webrtc/1", "iroh/1"], peerTransports: ["webrtc/1", "iroh/1"] });
     await callApi(dhtOnly.ctx, "chat.transport", { chat: "Alice", transport: "iroh" });

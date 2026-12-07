@@ -1,0 +1,61 @@
+import type { LinkView } from "@ghostly/browser/shared/types";
+import { groupOf, node, ownChatOf, str, waitForChat, type ApiContext, type Params } from "./apiKit";
+import { CliError } from "./errors";
+import { shellWord } from "./shellWord";
+
+/**
+ * How long a one-shot `group accept` or `group invite` waits for the 1:1 chat it goes over to come up: a fresh one-shot
+ * starts its chats and called the engine at once, before any had connected, so with the contact online both were
+ * refused every time ("not connected"), and a retry hit the same race. As long as a one-shot `send` waits by default.
+ */
+export const ONE_SHOT_LINK_MS = Number(process.env.GHOSTLY_TEST_ONE_SHOT_LINK_MS) || 30_000;
+
+/** Between two tries on a chat that is open but not ready for groups yet (its contact's groups hello still on the way). */
+const AGAIN_MS = 500;
+
+/** The engine's refusal, for each command that goes over a 1:1 chat, when that chat is down. */
+const DOWN: Readonly<Record<string, string>> = {
+  "group.accept": "The contact who invited you is not connected. Try again when they are.",
+  "group.invite": "This contact is not connected right now. Invite them when they are online.",
+};
+
+/** The chat a refused accept or invite goes over: the invitation's, or the one named. */
+function chatOfCall(ctx: ApiContext, method: string, params: Params): LinkView | undefined {
+  const linkId = method === "group.accept" ? groupOf(ctx, params).invitation?.linkId : ownChatOf(ctx, params).id;
+  return linkId ? node(ctx).chatView(linkId) : undefined;
+}
+
+/** What a one-shot answers when the chat did not come up in time: what was not done, and what brings the chat up. */
+function notConnected(method: string, params: Params, link: LinkView, ms: number): Error {
+  const ref = method === "group.invite" ? shellWord(str(params, "chat", true), link.id) : link.id;
+  const s = Math.round(ms / 1000);
+  const words = method === "group.invite"
+    ? `Chat ${ref} did not connect within ${s} s, so no invitation went out: ghostly chat wait ${ref} --until live waits for it, then invite again, or keep this profile online (ghostly daemon --detach)`
+    : `Chat ${ref}, which the invitation came over, did not connect within ${s} s, so it was not accepted: ghostly chat wait ${ref} --until live waits for it, then accept again, or keep this profile online (ghostly daemon --detach)`;
+  // The code each answered before: `unavailable` for an invite, the engine's own for an accept.
+  return method === "group.invite" ? new CliError("unavailable", words) : new Error(words);
+}
+
+/**
+ * Runs `run` (a call's handler); in a one-shot, a `group accept` or `group invite` the engine refused because its 1:1
+ * chat is down is tried again once the chat is open, for up to `ONE_SHOT_LINK_MS`. Nothing went out on a refusal, so
+ * a try again sends it once. Any other refusal comes as before, at once. A chat on DHT only never opens: refused as
+ * before. A daemon's chats are up already, and its answer is the engine's.
+ */
+export async function linkFirst<T>(ctx: ApiContext, method: string, params: Params, run: () => Promise<T>): Promise<T> {
+  if (ctx.mode !== "one-shot" || !Object.hasOwn(DOWN, method)) return run();
+  const until = Date.now() + ONE_SHOT_LINK_MS;
+  for (;;) {
+    try {
+      return await run();
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== DOWN[method]) throw error;
+      const link = chatOfCall(ctx, method, params);
+      if (!link || link.deliveryMode === "dht" || link.dhtDelivery?.peerMode === "dht") throw error;
+      const left = until - Date.now();
+      if (left <= 0) throw notConnected(method, params, link, ONE_SHOT_LINK_MS);
+      if (link.dataLink === "open") await new Promise((resolve) => setTimeout(resolve, Math.min(AGAIN_MS, left)));
+      else await waitForChat(ctx, link.id, (now) => now?.dataLink === "open" || undefined, left, `chat ${link.id} to connect`).catch(() => undefined);
+    }
+  }
+}

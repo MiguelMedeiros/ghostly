@@ -179,6 +179,8 @@ interface Session {
   cameraAsking: boolean;
   /** The microphone capture being asked for: the join and the button share one prompt and one track. */
   micAsking: Promise<MediaStreamTrack> | null;
+  /** Counts each kind's device switches: only the last one asked for takes the track it opened. */
+  switches: { audio: number; video: number };
   port: () => P2PGroupCallPort;
   refresh: () => void;
 }
@@ -789,7 +791,7 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     const s: Session = {
       id: sessionId(), config: callRtcConfig(first.iceServers ?? [], { relayOnly: first.relayOnly === true }), ended: false,
       local: [null, null, null, null], micTrack: null, links: new Map(), offers: new Map(), earlyCandidates: new Map(), opened: new Map(), reopen: null, lost: new Map(), meters: new Map(), heardAt: new Map(),
-      speaking: new Set(), activeSpeaker: null, screenEnded: null, screenAsking: false, cameraAsking: false, micAsking: null, port: () => latest.current!, refresh: () => {},
+      speaking: new Set(), activeSpeaker: null, screenEnded: null, screenAsking: false, cameraAsking: false, micAsking: null, switches: { audio: 0, video: 0 }, port: () => latest.current!, refresh: () => {},
     };
     setError(null);
     // Nothing to relay through: any connection would hand the others this device's address.
@@ -963,20 +965,30 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     const was = kind === "audio" ? s.micTrack : s.local[CAMERA];
     // Never on in this call: turned on, it opens the device chosen then (`preferredDevice`).
     if (!was) return;
+    const request = ++s.switches[kind];
     // Opened before the one it had stops: a device that will not open leaves the call with the old one.
     let track: MediaStreamTrack;
     try {
       track = await capture(kind, deviceId ? { exact: deviceId } : DEFAULT_DEVICE);
     } catch (cause) {
       // The old camera is gone too (the only one, unplugged): off, as in a 1:1 call, not shown on as a dead picture.
-      if (kind === "video" && was.readyState === "ended" && s.local[CAMERA] === was && !s.ended) {
+      // A device picked since or the camera turned off meanwhile is left to what came since.
+      if (
+        kind === "video" &&
+        was.readyState === "ended" &&
+        s.switches[kind] === request &&
+        s.local[CAMERA] === was &&
+        !s.ended
+      ) {
         await setSlot(s, CAMERA, null);
         announce(s);
         s.refresh();
       }
       throw cause;
     }
-    if (s.ended) return track.stop();
+    // Ended, another device picked since, or the camera turned off (or off and on) meanwhile: what came since stays.
+    const now = kind === "audio" ? s.micTrack : s.local[CAMERA];
+    if (s.ended || s.switches[kind] !== request || now !== was) return track.stop();
     if (kind === "audio") {
       track.enabled = was.enabled;
       s.micTrack = track;

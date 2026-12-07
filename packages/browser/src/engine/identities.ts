@@ -125,6 +125,10 @@ const AUTO_RECHECK_BACKOFF_MS = 2 * 60 * 60_000;
 /** A proof begun and not completed is dropped this long after, or when a fifth one begins (the CLI says the same). */
 export const IDENTITY_DRAFT_TTL_MS = 30 * 60_000;
 export const IDENTITY_MAX_DRAFTS = 4;
+/** `complete` of a draft not kept any more (too old, cancelled, or dropped for a newer one): the CLI reads it by its class. */
+export class IdentityDraftGone extends Error {
+  constructor() { super("This proof was started too long ago. Start again."); }
+}
 const MAX_PROOFS = 32;
 const now = () => Math.floor(Date.now() / 1000);
 /** A stored proof's id (its statement's hash), worked out once per binding: `own` runs at every emit, once per identity the DID lists. */
@@ -192,8 +196,11 @@ export class IdentityProofs {
   /** Each proof's share or removal under way, by proof id: `inTurn`. */
   private turns = new Map<string, Promise<void>>();
   private errors = new Map<string, string>();
-  /** Chats whose current connection already got the hello: "ready" is reported more than once per connection. */
-  private greeted = new Set<string>();
+  /**
+   * Chats whose current connection already got the hello, by its session: "ready" is reported more than once per
+   * connection, and a contact's new session can take the place of one never seen closed (its app reloaded).
+   */
+  private greeted = new Map<string, string>();
   /** Automatic re-checks that could not reach the server, by chat and proof: how many in a row, and when to try again (ms). */
   private recheckBackoff = new Map<string, { failures: number; until: number }>();
   /** When the automatic re-check asked each provider with a `recheck.perHour` (ms), this last hour, by provider id. */
@@ -405,11 +412,11 @@ export class IdentityProofs {
   /** Step 2: the evidence. Verified here, exactly as a contact will, before anything is saved. */
   async complete({ draftId, evidence }: { draftId: string; evidence: unknown }): Promise<IdentityProofView> {
     const draft = this.drafts.get(draftId);
-    if (!draft) throw new Error("This proof was started too long ago. Start again.");
+    if (!draft) throw new IdentityDraftGone();
     const statement = identityStatement(draft.binding);
     const verified = await this.verify(statement, JSON.parse(JSON.stringify(evidence ?? null)));
     // Cancelled (or dropped) while it was checked: nothing to save, and its seed is zeroed.
-    if (this.drafts.get(draftId) !== draft) throw new Error("This proof was started too long ago. Start again.");
+    if (this.drafts.get(draftId) !== draft) throw new IdentityDraftGone();
     if (this.proofs.length >= MAX_PROOFS) throw new Error("Remove an identity first");
     this.drafts.delete(draftId);
     const stored: StoredIdentityProof = { binding: draft.binding, evidence, seed: await sealSecret(toBase64Url(draft.seed), proofKeyAt(statement.id)), verified, createdAt: Date.now() };
@@ -827,8 +834,17 @@ export class IdentityProofs {
     else await handled;
   }
   ready(linkId: string): void {
-    if (this.greeted.has(linkId) || !this.host.channel(linkId)) return;
-    try { this.exchange(linkId)?.ready(); this.greeted.add(linkId); } catch { /* the channel closed again */ }
+    const channel = this.host.channel(linkId);
+    if (!channel) return;
+    try {
+      const { session } = channel.scope();
+      if (this.greeted.get(linkId) === session) return;
+      // A new session with no close before it: what went on the old one is gone, as after a close. A share made
+      // meanwhile waited there for a resend a minute later, and one its dead channel refused for the next connection.
+      if (this.greeted.has(linkId)) this.exchanges.get(linkId)?.stop();
+      this.exchange(linkId)?.ready();
+      this.greeted.set(linkId, session);
+    } catch { /* the channel closed again */ }
   }
   closed(linkId: string): void {
     this.greeted.delete(linkId);
@@ -878,7 +894,7 @@ export class IdentityProofs {
         const publicProfile = status === "verified" ? this.host.publicProfile?.(r.binding.provider, r.verified.subject) : undefined;
         // A check stored while this device's clock ran ahead reads as done now, not at that future date.
         return { id: r.id, provider: r.binding.provider, subject: r.verified.subject, verified: r.verified, display: r.display,
-          status, verifiedAt: Math.min(r.verifiedAt, t), checkedAt: Math.min(r.checkedAt, t),
+          status, issuedAt: r.binding.issuedAt, verifiedAt: Math.min(r.verifiedAt, t), checkedAt: Math.min(r.checkedAt, t),
           expiresAt: Math.min(r.binding.expiresAt, r.verified.expiresAt ?? Infinity), error: r.error,
           recheckDue: !!provider?.recheck && (r.checkedAt > t || t - r.checkedAt >= provider.recheck.afterSeconds),
           ...(publicProfile ? { publicProfile } : {}) };

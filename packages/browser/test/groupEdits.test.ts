@@ -149,6 +149,27 @@ describe("GroupEdits on its own", () => {
     edits.stop();
   });
 
+  it("a community: refuses to edit or delete for everyone a text of mine under the member key I had before I was let back in by a new link", async () => {
+    vi.useFakeTimers();
+    // Let back in by a link the admin replaced, I knock with a new member key: every member drops an edit of a line
+    // under the old one (its id names another author than the frame's signer). Taken here, it was "deleted" on my side alone.
+    const before = createIdentity().pubKeyZ32;
+    const old = (n: number, text = `old ${n}`): StoredMessage => ({ linkId: chat, id: `${before}:1:00000000000000aa:${n}`, text, sender: "me", member: before, timestamp: n + 1, via: "datalink" });
+    const now = (n: number): StoredMessage => ({ ...mine(n), id: `${me}:2:00000000000000bb:${n}` });
+    const removed: string[] = [];
+    const { edits, sent, messages, tick } = setup([old(0, "c1"), old(1, "c2"), now(2)], [me, bob, carol], removed, true);
+    expect(await edits.edit("g1", old(0).id, "c1 edited")).toEqual({ refused: true, missing: false, error: "This message is from before you were removed and invited back, and can't be edited now" });
+    expect(await edits.removeMine("g1", old(1).id)).toEqual({ refused: true, error: "This message is from before you were removed and invited back, and can't be deleted for everyone now" });
+    tick(60_000); await vi.advanceTimersByTimeAsync(60_000);
+    expect(messages.map(m => m.text)).toEqual(["c1", "c2", "text 2"]);
+    expect(removed).toEqual([]);
+    expect(sent).toEqual([]);
+    // A line under the key I hold now is mine to edit and delete.
+    expect(await edits.edit("g1", now(2).id, "text 2, edited")).toEqual({ error: null, messageId: now(2).id });
+    expect(await edits.removeMine("g1", now(2).id)).toMatchObject({ error: null });
+    edits.stop();
+  });
+
   it("says at most EDIT_SEND_LIMIT a window; the rest go when it has room, each at its latest text", async () => {
     vi.useFakeTimers();
     const messages = Array.from({ length: EDIT_SEND_LIMIT + 2 }, (_, n) => mine(n));
