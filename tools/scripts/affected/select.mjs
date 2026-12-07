@@ -132,7 +132,7 @@ export const UNIT_PROJECTS = [
       "apps/desktop/src/{translate,translate_models}.rs": ["translationRuntimes"],
       "e2e/playwright.config.ts": ["e2eWorkflow"],
       ".github/security-allowlist.json": ["securityScanAllowlist"],
-      "rust-toolchain.toml": ["rustToolchain"],
+      "rust-toolchain.toml": ["rustToolchain", "irohWebBuild"],
       ".github/actions/node-npm/action.yml": ["npmCacheWorkflow"],
       "Cargo.toml": ["androidNativeWorkflow"],
       "{apps/desktop/tauri.e2e.conf.json,tsconfig.json}": ["desktopMacBuild"],
