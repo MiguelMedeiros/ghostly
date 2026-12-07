@@ -42,10 +42,18 @@ export class TurnStaleReadError extends Error {
 /** The device state store, as the keeper uses it (tests give their own). */
 export interface TurnStore {
   read(profile: string): Promise<DeviceRecord | null>;
-  amend(profile: string, patch: DevicePatch): Promise<DeviceRecord>;
+  /**
+   * `ifSecret`: the patch is written only when the record still holds that device-set secret as the write runs;
+   * otherwise it is dropped, and the record comes back as it is.
+   */
+  amend(profile: string, patch: DevicePatch, ifSecret?: string): Promise<DeviceRecord>;
   move(profile: string, to: StoredDeviceState, patch?: DevicePatch): Promise<DeviceRecord>;
 }
-const realStore: TurnStore = { read: readDeviceRecord, amend: amendDevice, move: moveDevice };
+const realStore: TurnStore = {
+  read: readDeviceRecord,
+  amend: (profile, patch, ifSecret) => amendDevice(profile, ifSecret === undefined ? patch : (current) => (current.d === ifSecret ? patch : null)),
+  move: moveDevice,
+};
 
 export interface TurnKeeperOptions {
   /** The profile's peer database name. */
@@ -690,7 +698,11 @@ export class TurnKeeper {
         // slot out of its record, and with it its key and its links.
         const listed = read.record?.slots[held.ownSlot];
         if (read.result === "other" && !read.known && read.record && read.payload && !!listed && toBase64Url(listed.key) === toBase64Url(held.ownKey)) {
-          held.record = await this.store.amend(this.options.profile, { turn: read.record.turn, rev: read.record.rev, turnPacket: toBase64Url(read.payload), activeSlot: read.record.active, deviceSet: adoptedSet(held.record.deviceSet, held.storedRecord, read.record, held.record.activeSlot) });
+          // A new device secret taken while this read was out (a `set-update`, `setUpdate.ts`): the read was of the old
+          // address, and its packet is no record at the new one. Checked in the same write, so none can land between.
+          const secret = held.record.d;
+          held.record = await this.store.amend(this.options.profile, { turn: read.record.turn, rev: read.record.rev, turnPacket: toBase64Url(read.payload), activeSlot: read.record.active, deviceSet: adoptedSet(held.record.deviceSet, held.storedRecord, read.record, held.record.activeSlot) }, secret);
+          if (held.record.d !== secret) return { kind: "wait", read };
         }
         const active = held.record.activeSlot === undefined ? undefined : held.record.deviceSet[held.record.activeSlot]?.name;
         // The device this one released the turn to: its own release names it (the taker's record is not out yet).
