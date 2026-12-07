@@ -3928,8 +3928,23 @@ describe("a pull request with a review running (Review: in progress)", () => {
       "a review is running on its head since 19:45 UTC (until 21:15 UTC at the latest): it boards on the train's next pass after the review's verdict is posted (up to about 30 minutes later), or after that time",
     );
     expect(waiting({ review: { since: start, until: null } })).toBe(
-      "a reviewer asked for changes on its head at 19:45 UTC: it waits for a later `Review: approved` on this head or a new head, and boards on the train's next pass after that (up to about 30 minutes later)",
+      "a reviewer asked for changes on its head at 19:45 UTC. A later `Review: approved` on this head keeps its place, and it boards on the train's next pass after that (up to about 30 minutes later); after a pushed fix it leaves the line and joins it again at the back once it is reviewed and queued",
     );
+  });
+
+  it("tells one with changes needed that a pushed fix takes it out of the line, as the next run does", async () => {
+    const repo = fakeRepo();
+    repo.add(11);
+    review(repo, 11, "Review: changes needed (head h11)");
+    await repo.run({ now: start + 60_000 });
+    expect(said(repo, 11)).toMatch(/after a pushed fix it leaves the line and joins it again at the back once it is reviewed and queued\.$/);
+    expect(said(repo, 11)).not.toMatch(/It keeps its place\.|or a new head/);
+    repo.pulls.get(11)!.sha = "h11b";
+    repo.runs.set("h11b", green);
+    const r = await repo.run({ now: start + 2 * 60_000 });
+    expect(r.dropped).toEqual([11]);
+    expect(repo.pulls.get(11)!.labels).toEqual([]);
+    expect(said(repo, 11)).toMatch(/new commits after it was queued/);
   });
 
   it("never lands one with changes needed on its head, past REVIEW_HOLD; it lands after a later approved", async () => {
