@@ -254,12 +254,14 @@ export function oneGroupOnly(method: string): boolean {
  * with 50,000. `saved list` reads each saved row by its key, a quoted original by its id and the contact's name from
  * the chat's record: 1.2 s instead of 0.7 s with 30,000 messages, nothing saved. The escrow reads (`escrow list`,
  * `escrow market list`, `escrow status` with no `--refresh`) read the escrow blocks from the store themselves, every
- * chat an unstarted one too: each chat's history was read whole at start and again for its blocks.
+ * chat an unstarted one too: each chat's history was read whole at start and again for its blocks. `events` reads the
+ * event journal only (`EventHub.replay`): 0.6 to 1.1 s and 213 MB instead of 0.42 s and 180 MB with 500 chats and
+ * 50,000 messages.
  */
 const NO_HISTORY_READS: ReadonlySet<string> = new Set([
   "status", "profile.get", "settings.get", "status.get", "companion.status", "chat.list", "group.list", "group.get", "group.history",
   "call.list", "service.list", "identity.list", "x401.credential.list", "app.served", "wallet.list", "wallet.history",
-  "payment.list", "identity.providers", "saved.list", "escrow.list", "escrow.market.list",
+  "payment.list", "identity.providers", "saved.list", "escrow.list", "escrow.market.list", "events.replay",
 ]);
 
 /**
