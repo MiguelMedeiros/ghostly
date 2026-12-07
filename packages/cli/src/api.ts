@@ -36,7 +36,7 @@ import { mintUrlShape, PAYMENT_LOOKUPS, payShape, tokenShape, WALLET_METHODS } f
 import { checkOwnStatus, statusJson } from "./ownStatus";
 import { TRANSPORT_NAMES } from "./words";
 import { chatState, dhtOnlyNote, heldWords, pinWaitsNote, removalWaitsNote, type DhtOnly } from "./waitNotice";
-import { chatDetailsJson, chatJson, chatMessageJson, groupJson, groupMessageJson, groupPayTwins, isLive, messageJson, type MessageJson } from "./views";
+import { chatDetailsJson, chatJson, chatMessageJson, connectionError, groupJson, groupMessageJson, groupPayTwins, isLive, messageJson, type MessageJson } from "./views";
 import { checkTextSize } from "./textSize";
 
 // ---------- settings ----------
@@ -1793,10 +1793,22 @@ const RESUMING_MS = 5 * 60_000;
  */
 function notLiveYet(ctx: ApiContext, link: LinkView): string {
   const now = node(ctx).chatView(link.id) ?? link;
+  const relays = noRelay(now);
+  if (relays) return relays;
   if (ctx.mode !== "daemon" || now.liveAttempt) return "the contact did not answer";
   const readOffline = !now.peerOnline && now.peerLastSeenAt > 0;
   if (process.uptime() * 1000 < RESUMING_MS && !readOffline && !ctx.hub.wasLive(link.id)) return "the chat is still resuming after the daemon's start, and no attempt to reach the contact has ended yet";
   return now.peerOnline ? "your contact's app reads online, and no attempt to reach it has ended yet" : "the contact did not answer";
+}
+
+/**
+ * The chat's connection details that no Pkarr relay took (`connectionError`'s "no relay answered", "no relay took it"),
+ * said as why it is not live: nothing reaches the contact until a relay answers again. With every relay down, a timeout
+ * said "the chat is still resuming" or "the contact did not answer", and never pointed at the relays.
+ */
+function noRelay(link: LinkView): string | undefined {
+  const said = /\b[Nn]o relay (answered|took it)( \([^)]*\))?/.exec(connectionError(link) ?? "");
+  return said ? `no Pkarr relay ${said[1]}${said[2] ?? ""}, so this chat's connection details could not go out (ghostly status shows each relay under discovery.health)` : undefined;
 }
 
 /** What happens after a `chat connect` the contact did not answer: the daemon dials again by itself, a one-shot does not. */
