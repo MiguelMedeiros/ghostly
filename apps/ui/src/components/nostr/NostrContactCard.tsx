@@ -36,17 +36,26 @@ export function NostrContactCard({ linkId, view, name, compact = false, turning 
   const wait = !!busy || turning;
   const p = view.profile, f = view.follows, n = view.notes;
   const notes = useShownNotes(linkId, view, own.map(o => o.mute?.fetchedAt ?? 0).join(" "));
-  // The last Older notes removes itself: the focus goes to the first note it brought in (its index here), not to the page.
-  const list = useRef<HTMLUListElement>(null), older = useRef<number | undefined>(undefined);
+  // The last Older notes removes itself: the focus goes to the first note it brought in (`at`, its index here), to the
+  // last note when none came, or to Refresh notes when none is shown, not to the page. `from`: the load time before the
+  // press; `seen`: the load was seen running. The load's end is the signal, not its time (whole seconds: a load in the
+  // same second keeps it); a load that failed (its error) drops the hand.
+  const list = useRef<HTMLUListElement>(null), row = useRef<HTMLDivElement>(null);
+  const older = useRef<{ at: number; from: number; seen: boolean } | undefined>(undefined);
   useEffect(() => {
-    const at = older.current;
-    if (at === undefined || !notes.list || notes.list.length <= at) return;
+    const hand = older.current;
+    if (!hand || !n) return;
+    if (busy) { hand.seen = true; return; }
+    if (!hand.seen && n.fetchedAt === hand.from) return;
+    if (view.error) { older.current = undefined; return; }
+    if (n.count > 0 && !notes.fresh) return;
     older.current = undefined;
-    if (focusLost()) list.current?.querySelectorAll<HTMLElement>("[data-testid=nostr-note]")[at]?.focus();
-  }, [notes.list]);
+    const shown = list.current?.querySelectorAll<HTMLElement>("[data-testid=nostr-note]");
+    if (focusLost()) (shown?.[hand.at] ?? shown?.[shown.length - 1] ?? row.current?.querySelector<HTMLElement>("[data-testid=nostr-load-notes]"))?.focus();
+  }, [notes, busy, n, view.error]);
   const load = (what: "profile" | "follows" | "notes", more = false) => {
     setError("");
-    older.current = more ? notes.list?.length : undefined;
+    older.current = more && n ? { at: notes.list?.length ?? 0, from: n.fetchedAt, seen: false } : undefined;
     void engine.call("nostrLoadContact", { linkId, subject: view.subject, what, more }).catch(e => { older.current = undefined; setError(problemLine(e, t)); });
   };
   const loadOwn = (subject: string) => { setError(""); void engine.call("nostrLoadOwn", { subject }).catch(e => setError(problemLine(e, t))); };
@@ -127,7 +136,7 @@ export function NostrContactCard({ linkId, view, name, compact = false, turning 
           {n.hidden > 0 && <p className="text-[11px]" data-testid="nostr-notes-hidden">{n.hidden === 1 ? t("identities.nostr.hiddenOne") : t("identities.nostr.hidden", { count: n.hidden })}</p>}
           <p className="text-[11px]">{t("identities.nostr.notesSource", { when: when(n) })}</p>
         </>}
-        <div className="flex flex-wrap gap-2">
+        <div ref={row} className="flex flex-wrap gap-2">
           <Button data-testid="nostr-load-notes" disabled={wait} onClick={() => load("notes")}>{busy === "notes" ? t("identities.activity.loading") : n ? t("identities.nostr.refreshNotes") : t("identities.nostr.loadNotes")}</Button>
           {n?.more && !n.authorMuted && <Button data-testid="nostr-notes-more" disabled={wait} onClick={() => load("notes", true)}>{t("identities.nostr.olderNotes")}</Button>}
         </div>
@@ -144,7 +153,7 @@ export function NostrContactCard({ linkId, view, name, compact = false, turning 
  * The posts the card shows, asked once per load: again when the posts are loaded anew (their time or counts change) or
  * the person's mute lists are (`mutes`), never at each engine state. The last list stays up while the next comes.
  */
-function useShownNotes(linkId: string, view: NostrContactView, mutes: string): { list?: NostrNoteView[]; error?: unknown } {
+function useShownNotes(linkId: string, view: NostrContactView, mutes: string): { list?: NostrNoteView[]; error?: unknown; fresh?: boolean } {
   const n = view.notes;
   const who = `${linkId}\n${view.subject}`;
   const ask = n && !n.authorMuted && n.count > 0 ? `${who}\n${n.fetchedAt}\n${n.count}\n${n.hidden}\n${mutes}` : "";
@@ -158,5 +167,5 @@ function useShownNotes(linkId: string, view: NostrContactView, mutes: string): {
   }, [ask, who, linkId, view.subject]);
   if (!ask || got?.who !== who) return {};
   if (got.ask !== ask) return got.list ? { list: got.list } : {};
-  return got.error !== undefined ? { error: got.error } : { list: got.list };
+  return got.error !== undefined ? { error: got.error, fresh: true } : { list: got.list, fresh: true };
 }
