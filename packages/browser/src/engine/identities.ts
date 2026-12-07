@@ -196,8 +196,11 @@ export class IdentityProofs {
   /** Each proof's share or removal under way, by proof id: `inTurn`. */
   private turns = new Map<string, Promise<void>>();
   private errors = new Map<string, string>();
-  /** Chats whose current connection already got the hello: "ready" is reported more than once per connection. */
-  private greeted = new Set<string>();
+  /**
+   * Chats whose current connection already got the hello, by its session: "ready" is reported more than once per
+   * connection, and a contact's new session can take the place of one never seen closed (its app reloaded).
+   */
+  private greeted = new Map<string, string>();
   /** Automatic re-checks that could not reach the server, by chat and proof: how many in a row, and when to try again (ms). */
   private recheckBackoff = new Map<string, { failures: number; until: number }>();
   /** When the automatic re-check asked each provider with a `recheck.perHour` (ms), this last hour, by provider id. */
@@ -831,8 +834,17 @@ export class IdentityProofs {
     else await handled;
   }
   ready(linkId: string): void {
-    if (this.greeted.has(linkId) || !this.host.channel(linkId)) return;
-    try { this.exchange(linkId)?.ready(); this.greeted.add(linkId); } catch { /* the channel closed again */ }
+    const channel = this.host.channel(linkId);
+    if (!channel) return;
+    try {
+      const { session } = channel.scope();
+      if (this.greeted.get(linkId) === session) return;
+      // A new session with no close before it: what went on the old one is gone, as after a close. A share made
+      // meanwhile waited there for a resend a minute later, and one its dead channel refused for the next connection.
+      if (this.greeted.has(linkId)) this.exchanges.get(linkId)?.stop();
+      this.exchange(linkId)?.ready();
+      this.greeted.set(linkId, session);
+    } catch { /* the channel closed again */ }
   }
   closed(linkId: string): void {
     this.greeted.delete(linkId);
