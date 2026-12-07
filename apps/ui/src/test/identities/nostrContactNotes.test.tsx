@@ -89,6 +89,34 @@ describe("a contact's Nostr posts", () => {
     await waitFor(() => expect(screen.getAllByTestId("nostr-note")[1]).toHaveFocus());
   });
 
+  // The load time is in whole seconds: an Older notes that ends in the same second as the last load keeps the hand.
+  it("an Older notes load in the same second still hands the focus to the first note it brought in", async () => {
+    fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again")]);
+    const { engine, user } = await openCard(notesView({ more: true }));
+    const older = await screen.findByTestId("nostr-notes-more");
+    fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again"), note("n3", "older"), note("n4", "oldest")]);
+    fakeEngine.on("nostrLoadContact", () => undefined);
+    older.focus();
+    await user.keyboard("{Enter}");
+    await act(async () => engine.update(chat({ ...notesView({ more: true }), loading: "notes" })));
+    await act(async () => engine.update(chat(notesView({ count: 4, more: false }))));
+    await waitFor(() => expect(screen.getAllByTestId("nostr-note")).toHaveLength(4));
+    await waitFor(() => expect(screen.getAllByTestId("nostr-note")[2]).toHaveFocus());
+  });
+
+  it("an Older notes load in the same second that brings none hands the focus to the last note", async () => {
+    fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again")]);
+    const { engine, user } = await openCard(notesView({ more: true }));
+    const older = await screen.findByTestId("nostr-notes-more");
+    fakeEngine.on("nostrLoadContact", () => undefined);
+    older.focus();
+    await user.keyboard("{Enter}");
+    await act(async () => engine.update(chat({ ...notesView({ more: true }), loading: "notes" })));
+    await act(async () => engine.update(chat(notesView({ more: false }))));
+    expect(screen.queryByTestId("nostr-notes-more")).toBeNull();
+    await waitFor(() => expect(screen.getAllByTestId("nostr-note")[1]).toHaveFocus());
+  });
+
   // Every note of the first page is muted: no note is shown, so the button beside it takes the focus.
   it("the last Older notes that brings none, with no note shown, hands the focus to Refresh notes", async () => {
     fakeEngine.on("nostrContactNotes", () => []);

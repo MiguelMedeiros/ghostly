@@ -38,19 +38,21 @@ export function NostrContactCard({ linkId, view, name, compact = false, turning 
   const notes = useShownNotes(linkId, view, own.map(o => o.mute?.fetchedAt ?? 0).join(" "));
   // The last Older notes removes itself: the focus goes to the first note it brought in (`at`, its index here), to the
   // last note when none came, or to Refresh notes when none is shown, not to the page. `from`: the load time before the
-  // press; `seen`: the load was seen running. A load that ends with the same load time brought nothing: the hand goes.
+  // press; `seen`: the load was seen running. The load's end is the signal, not its time (whole seconds: a load in the
+  // same second keeps it); a load that failed (its error) drops the hand.
   const list = useRef<HTMLUListElement>(null), row = useRef<HTMLDivElement>(null);
   const older = useRef<{ at: number; from: number; seen: boolean } | undefined>(undefined);
   useEffect(() => {
     const hand = older.current;
     if (!hand || !n) return;
     if (busy) { hand.seen = true; return; }
-    if (n.fetchedAt === hand.from) { if (hand.seen) older.current = undefined; return; }
+    if (!hand.seen && n.fetchedAt === hand.from) return;
+    if (view.error) { older.current = undefined; return; }
     if (n.count > 0 && !notes.fresh) return;
     older.current = undefined;
     const shown = list.current?.querySelectorAll<HTMLElement>("[data-testid=nostr-note]");
     if (focusLost()) (shown?.[hand.at] ?? shown?.[shown.length - 1] ?? row.current?.querySelector<HTMLElement>("[data-testid=nostr-load-notes]"))?.focus();
-  }, [notes, busy, n]);
+  }, [notes, busy, n, view.error]);
   const load = (what: "profile" | "follows" | "notes", more = false) => {
     setError("");
     older.current = more && n ? { at: notes.list?.length ?? 0, from: n.fetchedAt, seen: false } : undefined;
