@@ -262,8 +262,9 @@ export function NewWalletDialog({ wallet, offers, setupFailed = [], initialNetwo
         )}
 
         {phase && phase.state !== "error" && <Progress phase={phase} network={network} />}
+        {/* The notice is the failure's alert: Try again sits beside it, not read out as part of it, and the words are said once. */}
         {error && (
-          <div className="space-y-2" role="alert">
+          <div className="space-y-2">
             <Notice problem={error.problem} testId="new-wallet-error" />
             {!offer(error.type)?.needs && <Button onClick={() => void create(error.type)} data-testid="new-wallet-retry">{t("wallet.new.tryAgain")}</Button>}
           </div>
