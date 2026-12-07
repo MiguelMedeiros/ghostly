@@ -12,6 +12,15 @@
    the Tasks board 31px. 500px at the default 16px. */
 @custom-variant short (@media (max-height: 31.25em));
 
+/* Under a thumb: a phone, and a touch screen of any width (a phone on its side is 768px wide or more, as is a tablet).
+   For a thumb's 44px where `max-md` alone left those at the mouse's 40. A block: the one-line form takes the comma
+   as a list of two variants, and wrote `(pointer: coarse)` into the selector. */
+@custom-variant touch {
+  @media (max-width: 767px), (pointer: coarse) {
+    @slot;
+  }
+}
+
 @theme {
   /* Tailwind's breakpoints in px, as the app's own media queries and its JS layout queries are (`MOBILE_QUERY` is
      767px, hooks/useIsMobile.ts). In rem they followed the browser's font size: at Very large (24px) a 1024px window was
@@ -1899,6 +1908,8 @@ button[data-held] { opacity: 0.4; }
    between them there; wherever the row has room, it spreads them further apart. */
 .sidebar-desktop .sidebar-header { container: chat-sidebar / inline-size; gap: 8px; }
 .sidebar-desktop .sidebar-home { min-width: 40px; min-height: 40px; flex-shrink: 0; }
+/* On a touch screen (a phone on its side, a tablet) the logo takes a thumb's 44px, as the buttons beside it (`touch:`). */
+@media (pointer: coarse) { .sidebar-desktop .sidebar-home { min-height: 44px; } }
 /* Connection controls keep native checkbox behavior with an explicit WebKit-safe visual. */
 .connection-switch-row { cursor: pointer; }
 .connection-switch-row:has(input:disabled) { cursor: not-allowed; }
