@@ -348,7 +348,9 @@ function connection(ctx: ApiContext, socket: Socket, secret: Buffer, answering: 
     if (request.method === HELLO) {
       const nonce = (request.params as { nonce?: unknown } | undefined)?.nonce;
       if (typeof nonce !== "string" || !NONCE.test(nonce)) { write({ id, error: new CliError("bad_request", "daemon.hello takes a nonce: 16 to 64 bytes as lowercase hex").toJSON() }); return; }
-      write({ id, result: { proof: proof(secret, "daemon", nonce) } });
+      // Its release too: a command's version check reads it here (main.ts `warnVersion`). It asked `status` ahead of
+      // every command, which built every chat's and group's view: ~11 ms of this thread per command at 500 chats.
+      write({ id, result: { proof: proof(secret, "daemon", nonce), version: ctx.version } });
       return;
     }
     if (request.method === "events.subscribe") {

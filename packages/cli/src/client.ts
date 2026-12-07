@@ -118,6 +118,8 @@ export class DaemonClient {
   private held: GhostlyEvent[] | null = null;
   private greeted = false;
   private verified = false;
+  /** The release the daemon's hello answer named; none from a daemon before it did. */
+  private daemonVersion: unknown;
   private refusal: CliError | null = null;
   private readonly ready: Promise<void>;
   private settle!: { resolve: () => void; reject: (error: CliError) => void };
@@ -153,7 +155,12 @@ export class DaemonClient {
         if (message?.id !== HELLO_ID) return;
         // The secret is read once a listener answered: the daemon wrote it before it listened.
         const secret = readDaemonSecret(this.address.dir);
-        if (!message.error && secret && provesDaemon(secret, nonce, message.result)) { this.verified = true; this.settle.resolve(); return; }
+        if (!message.error && secret && provesDaemon(secret, nonce, message.result)) {
+          this.daemonVersion = (message.result as { version?: unknown }).version;
+          this.verified = true;
+          this.settle.resolve();
+          return;
+        }
         this.refuse(!secret);
         return;
       }
@@ -223,6 +230,15 @@ export class DaemonClient {
         (error: CliError) => { if (this.pending.delete(id)) settle.reject(error); },
       );
     });
+  }
+
+  /**
+   * The release the daemon runs, as its hello's answer says, once it proved itself (a refusal rejects, as a call is);
+   * `undefined` from a daemon whose answer did not say it, one of a release before it did.
+   */
+  async version(): Promise<unknown> {
+    await this.ready;
+    return this.daemonVersion;
   }
 
   /** Events after `since` (replayed from the journal), then every new one, until the connection closes. */

@@ -149,10 +149,16 @@ export function restartWarning(before: unknown, version: string): string | null 
  * at the command's deadline, which closes the connection and ends this check with it. A deadline here ended every
  * command on a wedged daemon at 15 s with `unavailable` ("The daemon went away"), whatever its own `--timeout` said.
  * A command with no deadline of its own waits for this check instead (15 s, session()), before it is sent.
+ *
+ * The version comes with the hello's answer. Only a daemon whose answer does not say it (a release before it did) is
+ * asked `status`, which builds every chat's and group's view on its thread: ahead of every command, that was ~11 ms of
+ * it at 500 chats and ~38 ms at 2,000, and a send waited for it.
  */
 async function warnVersion(client: DaemonClient): Promise<void> {
-  const status = await client.call("status").catch(() => null) as { version?: unknown } | null;
-  const warning = versionWarning(status?.version, VERSION);
+  let version: unknown;
+  try { version = await client.version(); } catch { return; }
+  if (version === undefined) version = (await client.call("status").catch(() => null) as { version?: unknown } | null)?.version;
+  const warning = versionWarning(version, VERSION);
   if (warning) process.stderr.write(warning + "\n");
 }
 
@@ -452,7 +458,7 @@ function throughDaemon(client: DaemonClient, again?: () => Promise<Session>): Se
   const first = async (m: string, p?: unknown): Promise<unknown> => {
     const timeoutMs = answerWithin(m, (p ?? {}) as Record<string, unknown>);
     // A call with no deadline of its own (a send, a rename, an invite) goes only once the check is answered: a daemon
-    // that has not answered `status` in 15 s does not answer, and the call, never written, cannot happen when it
+    // that has not answered the hello (or `status`) in 15 s does not answer, and the call, never written, cannot happen when it
     // wakes (a daemon stopped with Ctrl+Z reads its socket again on SIGCONT). It used to wait for ever with no word.
     if (timeoutMs === undefined && !await settlesWithin(warned, ANSWER_MS)) {
       client.destroy();

@@ -509,8 +509,8 @@ machine may open): the greeting's `proof` is HMAC-SHA256 over `ghostly-greeting:
 (hex) in `daemon.secret` in the profile's folder, which the daemon writes anew, 0600, at every start; `at` (ms) is
 recent and `pid` is the one in `daemon.lock`. Then send
 `{"id":"hello","method":"daemon.hello","params":{"nonce":"<16 random bytes, hex>"}}`; the answer's `proof` is
-HMAC-SHA256 over `ghostly-daemon:<nonce>` with the same key. The CLI writes nothing until the greeting checks out,
-and nothing but the hello until its proof matches.
+HMAC-SHA256 over `ghostly-daemon:<nonce>` with the same key, and its `version` the daemon's release. The CLI writes
+nothing until the greeting checks out, and nothing but the hello until its proof matches.
 
 ## Calls
 
