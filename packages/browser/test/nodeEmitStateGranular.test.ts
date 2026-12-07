@@ -69,6 +69,7 @@ vi.mock("@ghostly/core", async (importOriginal) => {
     relayedTransports: string[] = [];
     start = vi.fn();
     stop = vi.fn(async () => {});
+    endCall = vi.fn(() => false);
     wake = vi.fn();
     expectPeer = vi.fn();
     depart = vi.fn();

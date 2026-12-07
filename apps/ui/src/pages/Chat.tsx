@@ -865,6 +865,13 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   // So also when the block comes from elsewhere: another tab of the extension (one engine), an engine client.
   const blockedOnCall = !!chatLink?.blocked && onCall;
   useEffect(() => { if (blockedOnCall) endCallOfBlocked(); }, [blockedOnCall, endCallOfBlocked]);
+  // And when the chat is deleted elsewhere during the call (another tab of the extension, whose check cannot see this
+  // page's call): its link goes, the engine hangs the call up on its way out (`removeLink`), and the call ends here too
+  // rather than talking on in a chat that is gone. A link not there yet (the chat still opening) is not one gone.
+  const hadLink = useRef(false);
+  if (chatLinkId) hadLink.current = true;
+  const linkGoneOnCall = hadLink.current && !chatLinkId && onCall;
+  useEffect(() => { if (linkGoneOnCall) endCallOfBlocked(); }, [linkGoneOnCall, endCallOfBlocked]);
 
   // What the contact last said on the session wins over a name read out of an older message.
   const contactNick = profileNick !== undefined ? profileNick : peerNick;

@@ -18,7 +18,7 @@ function stubLink(overrides: Record<string, unknown> = {}) {
     isDataLinkOpen: true, supportsWake: true, sendWake: vi.fn(() => true), textDelivery: "unavailable", availableTransports: ["webrtc/1"],
     allowsPayment: vi.fn(() => true), paymentEnabled: vi.fn(() => true), setHoldSupport: vi.fn(), refreshServices: vi.fn(async () => {}),
     request: vi.fn(async () => ({ status: 200 })), sendMessage: vi.fn(async () => null), validateText: vi.fn(() => null),
-    setNick: vi.fn(), setAvatar: vi.fn(), stop: vi.fn(async () => {}), depart: vi.fn(async () => {}), wake: vi.fn(), setTyping: vi.fn(), session,
+    setNick: vi.fn(), setAvatar: vi.fn(), stop: vi.fn(async () => {}), depart: vi.fn(async () => {}), endCall: vi.fn(() => false), wake: vi.fn(), setTyping: vi.fn(), session,
     ...overrides,
   };
 }
