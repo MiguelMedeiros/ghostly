@@ -221,7 +221,7 @@ export class CallManager {
 
   /** A signal the contact's app sent in a chat (the engine's `call-signal`). */
   onSignal(chat: string, json: string): void {
-    // A stopping daemon takes no call, and its own have been hung up (`stopAll`): nothing here is heard any more.
+    // A stopping daemon takes no call, and its own have ended (`stopAll`): nothing here is heard any more.
     if (this.stopping) return;
     const signal = parseCallSignal(json, this.now);
     if (!signal) return;
@@ -678,10 +678,13 @@ export class CallManager {
     renameSync(tmp, this.configPath);
   }
 
-  /** Before the engine stops: every call is hung up (the contact's app is told), its program gets EOF. */
+  /**
+   * Before the engine stops: every call is hung up (the contact's app is told), its program gets EOF. One that only rings
+   * here stops with nothing sent and rings out on their side, as `endBlocked`: a hang-up would read as declined.
+   */
   async stopAll(): Promise<void> {
     this.stopping = true;
-    await Promise.all([...this.calls.values()].map((call) => this.end(call, "stopped", true)));
+    await Promise.all([...this.calls.values()].map((call) => this.end(call, "stopped", !(call.direction === "in" && call.state === "ringing"))));
     for (const timer of this.clearing.values()) clearTimeout(timer);
     this.clearing.clear();
   }
