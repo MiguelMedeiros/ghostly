@@ -297,7 +297,7 @@ export class TurnKeeper {
     this.readStartedAt = startedAt;
     const read = classifyTurnRead({
       keys: held.keys, ownKey: held.ownKey, stored: held.stored, ownSlot: held.ownSlot, seen: BigInt(held.record.seenSequence ?? 0),
-      ...(held.record.state === "taking" ? { taking: held.record.turn } : {}),
+      ...(held.record.state === "taking" ? { taking: held.record.turn, ...(held.record.handoff?.step.startsWith(TAKEOVER) ? { forcing: true } : {}) } : {}),
     }, answers);
     if (read.good) this.lastGoodAt = this.now();
     const mark = read.seen > BigInt(TURN_LAST_SEQUENCE) ? TURN_LAST_SEQUENCE : Number(read.seen);
