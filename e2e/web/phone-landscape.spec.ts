@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { serveStore } from "../support/appStore";
 import { composerRow } from "../support/composer";
 import { chat, createWallet, expect, say, test, useFakeProviders } from "../support/fixtures";
+import { HeadlessBot } from "../support/headless";
 import { iosKeyboard, keyboard } from "../support/keyboard";
 import { pair } from "../support/paired";
 import { optionsOf } from "../support/select";
@@ -484,3 +485,73 @@ for (const language of ["en", "ar"] as const) {
     }
   });
 }
+
+test("a phone on its side with the keyboard up: a group's Protected Payment bar waits behind the keyboard so a reply keeps the message field in view", { tag: ["@feature:app.mobile-layout", "@feature:payments.escrow.card", "@feature:chat.replies"] }, async ({ peer, relay }) => {
+  test.setTimeout(5 * 60_000);
+  const relayUrl = await relay.listen();
+  const bot = new HeadlessBot();
+  try {
+    await bot.start(relayUrl, "GroupBot");
+    // Three members: a Protected Payment needs a buyer, a seller and an arbitrator.
+    const [alice, bob] = await Promise.all([
+      peer("side-escrow-a", { mobile: true, viewport: { width: 390, height: 844 }, offlineMainnet: true }),
+      peer("side-escrow-b", { offlineMainnet: true }),
+    ]);
+    const page = alice.page;
+    const created = await bot.run("group", "create", "Side Escrow Room", "--mesh");
+    const { link } = await bot.run("group", "link", created.group as string) as { link: string };
+    const code = link.includes("#/join/") ? link.slice(link.indexOf("#/join/") + "#/join/".length) : link;
+    await page.goto(`/#/join/${code}`);
+    await bob.page.goto(`/#/join/${code}`);
+    await expect(page.getByTestId("group-chat")).toHaveAttribute("data-status", "active", { timeout: 120_000 });
+    await expect(page.getByTestId("group-members")).toContainText("2 of 2 reachable", { timeout: 120_000 });
+    await iosKeyboard(page);
+
+    await say(alice, "From alice 0");
+    await page.getByTestId("composer-more").click();
+    await page.getByTestId("composer-escrow").click();
+    const modal = page.getByTestId("create-escrow-modal");
+    await modal.getByTestId("create-escrow-amount").fill("21000");
+    await modal.getByTestId("create-escrow-terms").fill("Logo milestone");
+    await modal.getByTestId("create-escrow-submit").click();
+    await expect(modal).toHaveCount(0);
+    const bar = page.getByTestId("active-escrow-bar");
+    await expect(bar).toBeVisible({ timeout: 60_000 });
+
+    const row = page.locator(".chat-wallpaper [data-message-row]").filter({ hasText: "From alice 0" }).last();
+    await row.hover();
+    await row.getByTestId("message-options").click({ force: true });
+    await page.getByTestId("message-reply").click();
+
+    // The bar, then minimized to its Restore pill: both are a line under the header.
+    for (const shown of ["active-escrow-bar", "active-escrow-minimized-row"]) {
+      if (shown === "active-escrow-minimized-row") {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await bar.getByTestId("active-escrow-minimize").click();
+      }
+      const line = page.getByTestId(shown);
+      await expect(line).toBeVisible();
+      for (const screen of [{ width: 667, height: 375, keyboard: 200 }, { ...LANDSCAPE, keyboard: 240 }]) {
+        const visible = screen.height - screen.keyboard;
+        await page.setViewportSize({ width: screen.width, height: screen.height });
+        const input = page.locator("[data-composer] textarea");
+        await input.focus();
+        await keyboard(page, screen.keyboard);
+        await expect(page.locator("html")).toHaveAttribute("data-keyboard", "true");
+
+        await expect(line, `${shown} ${screen.width}x${screen.height}`).toBeHidden();
+        await expect.poll(async () => {
+          const box = (await page.locator("[data-composer]").boundingBox())!;
+          return Math.round(box.y + box.height - visible);
+        }, { message: `field bottom past the keyboard's top, ${shown} ${screen.width}x${screen.height}` }).toBeLessThanOrEqual(1);
+        expect((await page.locator(".chat-wallpaper").boundingBox())!.height).toBeGreaterThan(0);
+
+        await keyboard(page, 0);
+        await input.blur();
+        await expect(line).toBeVisible();
+      }
+    }
+  } finally {
+    await bot.stop();
+  }
+});
