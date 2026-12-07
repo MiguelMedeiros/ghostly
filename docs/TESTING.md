@@ -147,7 +147,7 @@ Other workflows:
 | Security (`security.yml`) | known advisories in the lock files (OSV, `tools/scripts/security-scan.mjs`) | pull requests, pushes, every morning |
 | E2E (`e2e.yml`) | web and extension e2e, the Desktop specs on Linux, compatibility with older releases | before every release (`release.yml` calls it) and by hand |
 | E2E (full) (`e2e-full.yml`) | `npm run e2e:full` (gated suites included) and the combination matrix | nightly on `dev` and by hand |
-| CLI on Linux ARM64 (nightly) (`cli-arm64-nightly.yml`) | `npm run test -w @ghostlytools/cli` on an arm64 runner, voice calls included; a red night opens an issue, or comments on the one still open | nightly on `dev` and by hand |
+| CLI on Linux ARM64 (nightly) (`cli-arm64-nightly.yml`) | `npm run test -w @ghostlytools/cli` on an arm64 runner, voice calls included, with ffmpeg installed so the voice note tests that need it run (the x64 shards skip them); a red night opens an issue, or comments on the one still open | nightly on `dev` and by hand |
 | E2E (perf) (`e2e-perf.yml`) | the `@perf` web tests on one worker; each time budget's value in the run's summary and its `perf.json` artifact | nightly on `dev` and by hand |
 | E2E (compatibility) (`e2e-compat.yml`) | the current web app against a real v0.4.0, v1.1.4, v1.1.5 and the newest release | nightly, before every release, by hand |
 | Desktop on macOS (`desktop-macos.yml`) | as in CI | also nightly, and by hand with `repeat` |
