@@ -1080,8 +1080,13 @@ const METHODS: Record<string, Method> = {
       await declineRingingIn(ctx, link.id);
     } else if (transport !== "auto") transportOffered(link, transport);
     // A choice made during a hold (`chat disconnect --hold`) ends it: its time running out takes nothing back. Refused
-    // once the chat had left DHT only, it ends it too (`chooseTransport`).
-    await chooseTransport(ctx, link.id, () => node(ctx).setChatTransport({ linkId: link.id, transport }));
+    // once the chat had left DHT only, it ends it too (`chooseTransport`). One whose listener the engine started for it
+    // and that failed to (Iroh's relay out of reach) is refused as one this app lacks, with why: the engine said
+    // "Transport unavailable".
+    await chooseTransport(ctx, link.id, () => node(ctx).setChatTransport({ linkId: link.id, transport })).catch((error: unknown) => {
+      if (transport !== "auto" && transport !== "dht") transportOffered(chatNow(ctx, link.id), transport);
+      throw error;
+    });
     return chatDetailsJson(chatNow(ctx, link.id));
   },
   /** Reconnects now; a chat held off its direct link (`chat disconnect --hold`) leaves the hold first. */
