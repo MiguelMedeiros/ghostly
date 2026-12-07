@@ -54,14 +54,16 @@ export function PaymentReview({review:initial,wallet,onClose,onSent,to}:{review:
  useEffect(()=>{if(focusLost())focusInPlace(title.current);},[review.state]);
  // Close takes it away with its focus. A holder that puts the focus somewhere itself (a chat's bubble) has done so once
  // `onClose` is drawn; else it goes back to this payment's own button in a wallet's list (`data-review-of`, shown again),
- // or to the last button before the review (a Send form's Review payment), not to the page.
+ // or to the nearest button before the review (a Send form's, or the card's own when the payment left the list), not to
+ // the page.
  const root=useRef<HTMLElement>(null);
  const close=()=>{
-  const place=root.current?.parentElement,before=root.current?.previousElementSibling;
+  const place=root.current?.parentElement,before:Element[]=[];
+  for(let e=root.current?.previousElementSibling;e;e=e.previousElementSibling)before.push(e);
   flushSync(onClose);
   if(!place||!focusLost())return;
   const opener=Array.from(place.querySelectorAll<HTMLElement>('[data-review-of]')).find(b=>b.dataset.reviewOf===review.id);
-  const last=before?.matches('button')?before as HTMLElement:Array.from(before?.querySelectorAll<HTMLElement>('button')??[]).filter(b=>!(b as HTMLButtonElement).disabled).pop();
+  const last=before.map(e=>(e.matches('button')?[e as HTMLElement]:Array.from(e.querySelectorAll<HTMLElement>('button'))).filter(b=>!(b as HTMLButtonElement).disabled&&canTakeFocus(b)).pop()).find(Boolean);
   const next=[opener,last].find(canTakeFocus);
   if(next)focusInPlace(next);
  };

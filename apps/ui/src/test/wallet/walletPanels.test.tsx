@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { SPARK_PROVIDER, type PaymentReview as Review } from "@ghostly/core";
 import type { FederationInfo } from "@ghostly/browser/engine/paymentAdapters/fedimintSdk";
@@ -1048,6 +1049,29 @@ describe("closing a listed payment's review", () => {
     await user.keyboard("{Enter}");
     await waitFor(() => expect(screen.queryByTestId("payment-review")).not.toBeInTheDocument());
     expect(screen.getByRole("button", { name: / · failed$/ })).toHaveFocus();
+  });
+
+  it("Cashu: a listed payment cancelled, so gone from the list, then closed: the focus goes to the card, not the page", async () => {
+    const pending = failed({ state: "pending" });
+    let show: (intents: Review[]) => void = () => {};
+    function Card() {
+      const [intents, setIntents] = useState([pending]);
+      show = setIntents;
+      return <CashuWallet wallet={wallet} state={onTestnet({ mints: [mint(TEST_MINT, 0)], intents })} rail="cashu" onOpenCashu={() => {}} />;
+    }
+    const { user, engine } = renderApp(<Card />);
+    engine.on("cancelPayment", () => ({ ...pending, state: "cancelled" }) as never);
+    screen.getByRole("button", { name: / · pending$/ }).focus();
+    await user.keyboard("{Enter}");
+    const review = await screen.findByTestId("payment-review");
+    await user.click(within(review).getByRole("button", { name: "Cancel" }));
+    act(() => show([{ ...pending, state: "cancelled" }]));
+    within(review).getByRole("button", { name: "Close" }).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByTestId("payment-review")).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: / · (pending|cancelled)$/ })).not.toBeInTheDocument();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.tagName).toBe("BUTTON");
   });
 
   it("a review from Send, cancelled then closed, gives the focus back to Review payment", async () => {
