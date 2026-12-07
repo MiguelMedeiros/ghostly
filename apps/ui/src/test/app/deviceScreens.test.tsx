@@ -246,6 +246,29 @@ describe("Profile, Devices", () => {
     await waitFor(() => expect(move).toHaveFocus());
   });
 
+  it("the move's steps in the section stop on their own: the stop is said, and the keyboard focus on Cancel goes to its row, not to the page", async () => {
+    const { engine } = renderApp(<DevicesSection />);
+    engine.on("deviceSet", () => set());
+    let handoff: HandoffView = { role: "giver", device: "iPhone", key: PHONE, step: "copying", bytes: 1, total: 2 };
+    engine.on("deviceHandoffView", () => handoff);
+    const running = await screen.findByTestId("handoff-running");
+    within(running).getByTestId("handoff-cancel").focus();
+    handoff = { role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "dropped" };
+    const row = await screen.findByTestId("handoff-stopped", {}, { timeout: 3_000 });
+    expect(screen.queryByTestId("handoff-running")).toBeNull();
+    await waitFor(() => expect(row).toHaveFocus());
+    expect(screen.getByTestId("handoff-stopped-said")).toHaveTextContent("The connection dropped. Nothing changed.");
+  });
+
+  it("a stopped move shown when the section opens is not said again, and takes no focus", async () => {
+    const { engine } = renderApp(<DevicesSection />);
+    engine.on("deviceSet", () => set());
+    engine.on("deviceHandoffView", () => ({ role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "dropped" }) satisfies HandoffView);
+    const row = await screen.findByTestId("handoff-stopped");
+    expect(row).not.toHaveFocus();
+    expect(screen.getByTestId("handoff-stopped-said")).toBeEmptyDOMElement();
+  });
+
   it("the move's dialog closed while it runs: the keyboard focus goes to the move's steps in the section, not to the page", async () => {
     const { user, engine } = renderApp(<DevicesSection />);
     engine.on("deviceSet", () => set());
