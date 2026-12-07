@@ -1411,13 +1411,16 @@ export class ChatOps {
     // The contact deleted its message for everyone (WISP 400 § Delete for everyone): forgotten as a delete here is, a
     // file and its transfer included, and at once when it is not here yet, so it is taken as gone when it comes.
     if (edit.rm) {
-      const message = await this.node.storage.getMessage(linkId, id);
+      // A file that came over files/2 goes by its sender's time (`peer_<time>`, or `peer_<time>_<wire id>`), and its
+      // removal names it by its wire id: found by that, or it stayed here with its removal confirmed.
+      const message = await this.node.storage.getMessage(linkId, id)
+        ?? (await this.node.storage.findByWireId(linkId, edit.id)).find(m => m.sender === "peer" && m.file);
       // Under an id a payment, request or refusal line takes (`payments.ts`: the frame's time, `_refused` after it,
       // `spent_` and a token's digest): never forgotten, here or not yet, or a contact could hide the line of a payment
       // or request it sends next, or the line that says I refused one, which carries no `paymentId` for `canRemove` to
       // read. A removal never takes those. No text or file has such an id.
       if (PAYMENT_LINE_ID.test(edit.id)) return true;
-      if (!message || canRemove(message)) await this.node.forgetMessage(linkId, id, ref && (message ?? true));
+      if (!message || canRemove(message)) await this.node.forgetMessage(linkId, message?.id ?? id, ref && (message ?? true));
       return true;
     }
     const message = await this.node.storage.getMessage(linkId, id);
