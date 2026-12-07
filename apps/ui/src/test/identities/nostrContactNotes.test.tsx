@@ -150,8 +150,24 @@ describe("a contact's Nostr posts", () => {
     await waitFor(() => expect(screen.getAllByTestId("nostr-note")[2]).toHaveFocus());
   });
 
-  // The load failed (same load time, no new list): a later mute-list refresh moves no focus.
-  it("a load that brings no new list leaves no hand for a later list change", async () => {
+  // Another state (the profile view changing) comes before the load is seen running: it is not the load's end.
+  it("a state before the load is seen running keeps the hand", async () => {
+    fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again")]);
+    const { engine, user } = await openCard(notesView({ more: true }));
+    const older = await screen.findByTestId("nostr-notes-more");
+    fakeEngine.on("nostrLoadContact", () => undefined);
+    older.focus();
+    await user.keyboard("{Enter}");
+    await act(async () => engine.update(chat({ ...notesView({ more: true }), profile: { fetchedAt, relays, stale: false, found: false } })));
+    await act(async () => engine.update(chat({ ...notesView({ more: true }), loading: "notes" })));
+    await act(async () => engine.update(chat(notesView({ more: false, fetchedAt: fetchedAt + 30 }))));
+    expect(screen.queryByTestId("nostr-notes-more")).toBeNull();
+    await waitFor(() => expect(screen.getAllByTestId("nostr-note")[1]).toHaveFocus());
+  });
+
+  // The load failed (same load time, no new list), the focus having fallen to the page while the button was disabled:
+  // neither the failure nor a later mute-list refresh moves it.
+  it("a load that brings no new list moves no focus, then or at a later list change", async () => {
     fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again")]);
     const { engine, user } = await openCard(notesView({ more: true }));
     const older = await screen.findByTestId("nostr-notes-more");
@@ -159,8 +175,10 @@ describe("a contact's Nostr posts", () => {
     older.focus();
     await user.keyboard("{Enter}");
     await act(async () => engine.update(chat({ ...notesView({ more: true }), loading: "notes" })));
-    await act(async () => engine.update(chat({ ...notesView({ more: true }), error: "Relays did not answer" })));
     (document.activeElement as HTMLElement).blur();
+    await act(async () => engine.update(chat({ ...notesView({ more: true }), error: "Relays did not answer" })));
+    await act(async () => {});
+    expect(document.body).toHaveFocus();
     await act(async () => engine.update(chat({ ...notesView({ more: true, hidden: 1 }), error: "Relays did not answer" })));
     await waitFor(() => expect(engine.callsTo("nostrContactNotes")).toHaveLength(2));
     await act(async () => {});
