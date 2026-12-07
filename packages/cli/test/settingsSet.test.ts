@@ -100,6 +100,23 @@ describe("settings set", () => {
     expect(ok(await ghostly(["--home", dir, "settings", "set", "hyperdhtRelay", "wss://relay.example"])).hyperdhtRelay).toBe("wss://relay.example");
   });
 
+  it("refuses two Iroh or HyperDHT relays pasted as one address, or a host no DNS name has, and keeps none", { timeout: 60_000 }, async () => {
+    // `new URL` keeps a comma and `!$&'()*+;=` in a host: it was taken with exit 0, as one relay that never resolves.
+    const dir = home("settings-relay-host");
+    for (const bad of ["https://a.example,https://b.example", "https://relay,example.org", "https://relay*x.example.org"]) {
+      expect(error(await ghostly(["--home", dir, "settings", "set", "irohRelays", JSON.stringify([bad])]), "bad_request", 1).message).toBe(`irohRelays: not a relay address: ${bad}`);
+    }
+    for (const bad of ["wss://a.example,wss://b.example", "wss://relay!x.example.org"]) {
+      expect(error(await ghostly(["--home", dir, "settings", "set", "hyperdhtRelay", bad]), "bad_request", 1).message).toBe(`hyperdhtRelay: not a relay address: ${bad}`);
+    }
+    const kept = ok(await ghostly(["--home", dir, "settings", "get"]));
+    expect(kept.hyperdhtRelay).toBe("");
+    expect(kept.irohRelays).not.toContain("https://a.example,https://b.example");
+    // Each on its own, they are taken.
+    const both = ["https://a.example/", "https://b.example/"];
+    expect(ok(await ghostly(["--home", dir, "settings", "set", "irohRelays", JSON.stringify(both)])).irohRelays).toEqual(both);
+  });
+
   it("says on stderr that the CLI's own HyperDHT does not dial through the HyperDHT relay it keeps", { timeout: 60_000 }, async () => {
     // It answered ok and showed the relay as in effect, while the CLI kept dialling HyperDHT from its own address.
     const dir = home("settings-hyperdht-relay-unused");
