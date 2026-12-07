@@ -30,7 +30,7 @@ const greenTested = [
 /** A fake repository: pull requests, labels, label events, comments, CI per commit, and the base's tip. */
 function fakeRepo() {
   const pulls = new Map<number | string, Pr>();
-  const events = new Map<number, { event: string; label?: { name: string }; created_at: string }[]>();
+  const events = new Map<number, { event: string; label?: { name: string }; created_at: string; actor?: string }[]>();
   /** `editor`: who last wrote the comment, when not its author (an edit by another login). */
   const comments = new Map<number | string, { id: number; node_id?: string; body: string; user?: { login: string }; editor?: string; created_at?: string; author_association?: string }[]>();
   const runs = new Map<string, object[]>();
@@ -78,6 +78,9 @@ function fakeRepo() {
   /** What `GET /pulls/<n>` answers as mergeable_state, one per read and the last kept (unset: clean), and each such read. */
   const mergeStates = new Map<number, string[]>();
   const pullReads: number[] = [];
+  /** Each pull request whose comments were listed, and how many times the repository's newest events were read. */
+  const commentReads: number[] = [];
+  const reads = { recent: 0 };
   /** A lone pull request merges only at its head, and only while that head sits on the base's tip. */
   const mergeAlone = (p: Pr, sha: string) => {
     if (p.sha !== sha || sitsOn.get(sha) !== tips[p.base]) return { ok: false, message: "HTTP 405 not up to date" };
@@ -118,7 +121,13 @@ function fakeRepo() {
       const moved = moves.get(`${branch} ${sha}`);
       return first && moved && moved > first ? moved : first;
     },
-    comments: async (n: number) => read(comments.get(n) ?? []),
+    comments: async (n: number) => (commentReads.push(n), read(comments.get(n) ?? [])),
+    /** The repository's newest events, every pull request's together (one page of 100, newest first). */
+    recentEvents: async () => {
+      reads.recent++;
+      const all = [...events].flatMap(([number, list]) => list.map((e) => ({ number, event: e.event, label: e.label?.name, actor: e.actor, created_at: e.created_at })));
+      return all.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)).slice(0, 100);
+    },
     /** Who last wrote each comment, or each pull request's body (`editor`, when not its author). */
     lastEditors: async (ids: string[]) => {
       const all = [...[...comments.values()].flat().map((c) => ({ id: c.node_id, who: c.editor ?? c.user?.login })), ...[...pulls.values()].map((p) => ({ id: p.nodeId, who: p.editor ?? p.author }))];
@@ -281,7 +290,12 @@ function fakeRepo() {
   const flight = () => (batch() ? members() : [...pulls.values()].filter((p) => p.open && alone(p.number)?.sha === p.sha).map((p) => p.number));
   let stamp = 0;
   const run = (opts = {}) => tick({ gh, git, base: "dev", login: "train", stamp: String(stamp++), pause: async () => {}, ...opts });
-  return { gh, git, pulls, events, comments, runs, earlier, kinds, meta, files, drafts, going, cancelled, cancelAccess, pushed, moves, tips, landed, conflicts, clashes, unrebasable, missing, moved, pushes, sitsOn, merges, squashes, commits, unsigned, trees, made, rules, skewed, mergeStates, pullReads, add, settle, batch, members, alone, flight, run };
+  /** A person (`actor`) takes `labels` off a pull request at `at`: GitHub logs an `unlabeled` event for each. */
+  const takeOff = (n: number, labels: string[], at: string, actor = "reviewer") => {
+    pulls.get(n)!.labels = pulls.get(n)!.labels.filter((l) => !labels.includes(l));
+    events.set(n, [...(events.get(n) ?? []), ...labels.map((name) => ({ event: "unlabeled", label: { name }, created_at: at, actor }))]);
+  };
+  return { gh, git, pulls, events, comments, runs, earlier, kinds, meta, files, drafts, going, cancelled, cancelAccess, pushed, moves, tips, landed, conflicts, clashes, unrebasable, missing, moved, pushes, sitsOn, merges, squashes, commits, unsigned, trees, made, rules, skewed, mergeStates, pullReads, commentReads, reads, add, takeOff, settle, batch, members, alone, flight, run };
 }
 
 describe("the line", () => {
@@ -1487,7 +1501,7 @@ describe("a run of the train", () => {
     repo.add(11, { ci: red }); // waits in line, so its position comment records h11
     await repo.run();
     repo.comments.get(11)![0] = { ...repo.comments.get(11)![0], updated_at: "2026-10-08T00:00:30Z" } as never;
-    repo.pulls.get(11)!.labels = []; // queue taken off: the train no longer reads it, and its comment stays
+    repo.pulls.get(11)!.labels = []; // queue taken off with no event the train reads (past the repository's newest page): its comment stays
     expect((await repo.run()).dropped).toEqual([]);
     repo.pulls.get(11)!.sha = "h11b"; // a fix pushed, reviewed, and queue added again
     repo.runs.set("h11b", green);
@@ -1911,6 +1925,148 @@ describe("a batch that waits for company", () => {
     const r = await repo.run({ now: at(1) });
     expect(r.merged).toEqual([11, 12]);
     expect(repo.members()).toEqual([13, 14]);
+  });
+});
+
+describe("a pull request a person takes out of the line", () => {
+  const now0 = Date.parse("2026-11-17T20:00:00Z");
+  const iso = (ms: number) => new Date(ms).toISOString();
+  type Repo = ReturnType<typeof fakeRepo>;
+  /** The train's position comments on a pull request. */
+  const positions = (repo: Repo, n: number) => (repo.comments.get(n) ?? []).filter((c) => c.user?.login === "train" && c.body.startsWith("<!-- merge-train:position -->")).map((c) => c.body);
+  const say = (repo: Repo, n: number, body: string, at: number) =>
+    repo.comments.set(n, [...(repo.comments.get(n) ?? []), { id: 60_000 + n * 10 + (repo.comments.get(n)?.length ?? 0), node_id: `R_${n}_${at}`, body, user: { login: "MiguelMedeiros" }, created_at: iso(at), author_association: "OWNER" }]);
+  /** #11 #12 #13 board; #14 waits in line for the review running on it, #15 for its red CI. */
+  const line = async () => {
+    const repo = fakeRepo();
+    for (const n of [11, 12, 13, 14]) repo.add(n, { behind: true });
+    say(repo, 14, "Review: in progress (head h14)", now0 - 60_000);
+    repo.add(15, { ci: red, behind: true });
+    await repo.run({ now: now0 });
+    expect(repo.members()).toEqual([11, 12, 13]);
+    expect(positions(repo, 14)).toEqual([expect.stringMatching(/in line for `dev`: \*\*1st\*\*\. Waiting: a review is running/)]);
+    expect(positions(repo, 15)).toEqual([expect.stringMatching(/in line for `dev`: \*\*2nd\*\*\. Waiting: .*red/)]);
+    return repo;
+  };
+
+  it("deletes the position comment of one waiting in line once queue comes off, at the next run", async () => {
+    const repo = await line();
+    // The reviewer asks for changes and takes `queue` off #14; someone takes it off #15 too.
+    say(repo, 14, "Review: changes needed (head h14)", now0 + 60_000);
+    repo.takeOff(14, [LABEL.queue], iso(now0 + 61_000));
+    repo.takeOff(15, [LABEL.queue], iso(now0 + 62_000));
+    const r = await repo.run({ now: now0 + 5 * 60_000 });
+    expect(positions(repo, 14)).toEqual([]);
+    expect(positions(repo, 15)).toEqual([]);
+    expect(r.log).toEqual(expect.arrayContaining([expect.stringMatching(/^LEFT #14: /), expect.stringMatching(/^LEFT #15: /)]));
+    // Nothing else is written on them, the reviewer's comments stay, and the batch in flight goes on as it was.
+    expect(repo.comments.get(14)!.map((c) => c.body)).toEqual(["Review: in progress (head h14)", "Review: changes needed (head h14)"]);
+    expect(repo.comments.get(15)).toEqual([]);
+    expect(repo.members()).toEqual([11, 12, 13]);
+    for (const n of [11, 12, 13]) expect(positions(repo, n)).toEqual([expect.stringMatching(/in batch #\d+ into `dev`/)]);
+    // Later runs write nothing more on them.
+    for (const t of [60, 24 * 60]) await repo.run({ now: now0 + t * 60_000 });
+    expect(repo.comments.get(14)).toHaveLength(2);
+    expect(repo.comments.get(15)).toEqual([]);
+  });
+
+  it("deletes it when queue:priority alone put it in line, and not while queue keeps it there", async () => {
+    const repo = fakeRepo();
+    repo.add(11, { ci: red, priorityOnly: true });
+    repo.add(12, { ci: red, priority: true });
+    await repo.run({ now: now0 });
+    const kept = repo.comments.get(12)!.map((c) => c.id);
+    repo.takeOff(11, [LABEL.priority], iso(now0 + 60_000));
+    repo.takeOff(12, [LABEL.priority], iso(now0 + 60_000));
+    await repo.run({ now: now0 + 120_000 });
+    expect(positions(repo, 11)).toEqual([]);
+    expect(positions(repo, 12)).toEqual([expect.stringMatching(/in line for `dev`: \*\*1st\*\*/)]);
+    expect(repo.comments.get(12)!.map((c) => c.id)).toEqual(kept); // the same comment, never deleted and written again
+  });
+
+  it("in a batch waiting for company: the one that left loses its comment, the other's count drops", async () => {
+    const repo = fakeRepo();
+    repo.add(11);
+    repo.add(12, { behind: true });
+    for (const n of [11, 12]) repo.events.set(n, [{ event: "labeled", label: { name: LABEL.queue }, created_at: iso(now0 - 60_000) }]);
+    repo.runs.set("h11", running);
+    repo.drafts.set("h11", fastGreen);
+    const r = await repo.run({ now: now0 });
+    expect(r.leavesAt).not.toBeNull();
+    expect(positions(repo, 11)).toEqual([expect.stringContaining("**1st**. Waiting for company: a batch leaves once 3 can board (2 now)")]);
+    expect(positions(repo, 12)).toEqual([expect.stringContaining("**2nd**. Waiting for company: a batch leaves once 3 can board (2 now)")]);
+    repo.takeOff(12, [LABEL.queue], iso(now0 + 30_000));
+    await repo.run({ now: now0 + 60_000 });
+    expect(positions(repo, 11)).toEqual([expect.stringContaining("**1st**. Waiting for company: a batch leaves once 3 can board (1 now)")]);
+    expect(positions(repo, 12)).toEqual([]);
+  });
+
+  it("still deletes the comment of one taken off while aboard, as the batch closes, and reads it once", async () => {
+    const repo = fakeRepo();
+    for (const n of [21, 22, 23]) repo.add(n, { behind: true });
+    await repo.run({ now: now0 });
+    const first = repo.batch()!.number;
+    repo.runs.set(repo.batch()!.sha, running);
+    repo.takeOff(22, [LABEL.queue], iso(now0 + 30_000));
+    repo.commentReads.length = 0;
+    const r = await repo.run({ now: now0 + 60_000 });
+    expect(r.closed).toEqual([first]);
+    expect(positions(repo, 22)).toEqual([]);
+    // Closing the batch deletes it (as before); the pull requests taken out of the line are left to that.
+    expect(repo.commentReads.filter((n) => n === 22)).toHaveLength(1);
+    expect(r.log.filter((l) => l.startsWith("LEFT #22"))).toEqual([]);
+  });
+
+  it("gives one queued again later a new position comment", async () => {
+    const repo = await line();
+    repo.takeOff(15, [LABEL.queue], iso(now0 + 60_000));
+    await repo.run({ now: now0 + 120_000 });
+    expect(positions(repo, 15)).toEqual([]);
+    repo.pulls.get(15)!.labels = [LABEL.queue];
+    repo.events.get(15)!.push({ event: "labeled", label: { name: LABEL.queue }, created_at: iso(now0 + 180_000), actor: "reviewer" });
+    const r = await repo.run({ now: now0 + 240_000 });
+    expect(r.dropped).toEqual([]);
+    expect(positions(repo, 15)).toEqual([expect.stringMatching(/merge-train:head h15 [\s\S]*in line for `dev`: \*\*2nd\*\*/)]);
+    expect(repo.comments.get(15)).toHaveLength(1);
+  });
+
+  it("reads only the repository's newest events and the comments of the ones a person took out, never every open pull request's", async () => {
+    const repo = await line();
+    // Thirty open pull requests never in line, some with labels coming and going, and one the train dropped itself
+    // (its `queue` taken off by the train, with its comment, as `leave` does).
+    for (let n = 100; n < 130; n++) {
+      repo.pulls.set(n, { number: n, title: `wip ${n}`, body: "", draft: n % 2 === 0, sha: `h${n}`, branch: `wip-${n}`, fork: false, labels: [], createdAt: "2026-10-01T00:00:00Z", open: true, base: "dev" });
+      repo.events.set(n, [{ event: "labeled", label: { name: "bug" }, created_at: iso(now0 - n * 1000), actor: "someone" }, { event: "unlabeled", label: { name: "bug" }, created_at: iso(now0 - n * 500), actor: "someone" }]);
+    }
+    repo.events.get(129)!.push({ event: "unlabeled", label: { name: LABEL.queue }, created_at: iso(now0 - 1000), actor: "train" });
+    // One taken out of the line on another base: that base's train deletes its comment.
+    repo.pulls.set(140, { number: 140, title: "epic fix", body: "", draft: false, sha: "h140", branch: "epic-fix", fork: false, labels: [], createdAt: "2026-10-01T00:00:00Z", open: true, base: "epic/x" });
+    repo.events.set(140, [{ event: "unlabeled", label: { name: LABEL.queue }, created_at: iso(now0 - 2000), actor: "reviewer" }]);
+    repo.commentReads.length = 0;
+    repo.reads.recent = 0;
+    await repo.run({ now: now0 + 60_000 });
+    expect(repo.reads.recent).toBe(1);
+    expect(repo.commentReads.filter((n) => n >= 100)).toEqual([]);
+    // With #15 taken out: one more read, its own.
+    repo.takeOff(15, [LABEL.queue], iso(now0 + 90_000));
+    repo.commentReads.length = 0;
+    await repo.run({ now: now0 + 120_000 });
+    expect(repo.reads.recent).toBe(2);
+    expect(repo.commentReads.filter((n) => n >= 15)).toEqual([15]);
+    expect(positions(repo, 15)).toEqual([]);
+  });
+
+  it("goes on without the cleanup when the repository's events cannot be read", async () => {
+    const repo = await line();
+    repo.takeOff(15, [LABEL.queue], iso(now0 + 60_000));
+    repo.gh.recentEvents = async () => {
+      throw new Error("GET /issues/events: HTTP 403 Resource not accessible by integration");
+    };
+    repo.settle();
+    const r = await repo.run({ now: now0 + 120_000 });
+    expect(r.log).toContain("::warning::Could not read which pull requests were taken out of the line: GET /issues/events: HTTP 403 Resource not accessible by integration");
+    expect(r.merged).toEqual([11, 12, 13]);
+    expect(positions(repo, 15)).toHaveLength(1);
   });
 });
 
@@ -5130,6 +5286,21 @@ describe("GitHub over REST", () => {
   it("keeps the status of an HTML error page readable once retries run out", async () => {
     const gh = restLayer("t", "o/r", { fetchImpl: async () => reply(502, "<html>bad gateway</html>"), wait: async () => {} });
     await expect(gh.branchSha("dev")).rejects.toThrow(/HTTP 502 <html>bad gateway/);
+  });
+
+  it("reads the repository's newest events in one request: each one's pull request, label and who did it", async () => {
+    const urls: string[] = [];
+    const listed = [
+      { event: "unlabeled", label: { name: "queue" }, actor: { login: "reviewer" }, issue: { number: 7, pull_request: {} }, created_at: "2026-12-06T04:10:51Z" },
+      { event: "closed", actor: { login: "queue-app[bot]" }, issue: { number: 8 }, created_at: "2026-12-06T04:00:00Z" },
+    ];
+    const fetchImpl = async (url: string) => (urls.push(url), reply(200, listed));
+    const gh = restLayer("t", "o/r", { fetchImpl, wait: async () => {} });
+    expect(await gh.recentEvents()).toEqual([
+      { number: 7, event: "unlabeled", label: "queue", actor: "reviewer", created_at: "2026-12-06T04:10:51Z" },
+      { number: 8, event: "closed", label: undefined, actor: "queue-app[bot]", created_at: "2026-12-06T04:00:00Z" },
+    ]);
+    expect(urls).toEqual(["https://api.github.com/repos/o/r/issues/events?per_page=100"]);
   });
 
   it("keeps a pull request's mergeable state as GitHub answers it for one pull request", async () => {
