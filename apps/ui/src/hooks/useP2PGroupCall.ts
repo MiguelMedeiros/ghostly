@@ -964,7 +964,18 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     // Never on in this call: turned on, it opens the device chosen then (`preferredDevice`).
     if (!was) return;
     // Opened before the one it had stops: a device that will not open leaves the call with the old one.
-    const track = await capture(kind, deviceId ? { exact: deviceId } : DEFAULT_DEVICE);
+    let track: MediaStreamTrack;
+    try {
+      track = await capture(kind, deviceId ? { exact: deviceId } : DEFAULT_DEVICE);
+    } catch (cause) {
+      // The old camera is gone too (the only one, unplugged): off, as in a 1:1 call, not shown on as a dead picture.
+      if (kind === "video" && was.readyState === "ended" && s.local[CAMERA] === was && !s.ended) {
+        await setSlot(s, CAMERA, null);
+        announce(s);
+        s.refresh();
+      }
+      throw cause;
+    }
     if (s.ended) return track.stop();
     if (kind === "audio") {
       track.enabled = was.enabled;

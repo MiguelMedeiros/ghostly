@@ -468,6 +468,32 @@ describe("useP2PGroupCall", () => {
     expect(devices.liveTracks()).toEqual([]);
   });
 
+  it("turns the camera off when the only camera is unplugged and none opens in its place, as a 1:1 call does", async () => {
+    const { group, a } = await threeInCall();
+    await act(() => { void a.result.current.toggleCamera(); });
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.camera).toBe(true));
+    const [cam] = devices.liveTracks().filter((t) => t.kind === "video");
+    cam.stop();
+    let switched!: Promise<void>;
+    await act(async () => {
+      switched = a.result.current.switchCamera(null);
+      switched.catch(() => {});
+      await waitFor(() => expect(devices.userMedia).toHaveLength(1));
+      devices.userMedia.splice(0)[0].deny(new DOMException("no camera", "NotFoundError"));
+    });
+    // Still told to the caller: the device checks say the camera is gone.
+    await expect(switched).rejects.toMatchObject({ name: "NotFoundError" });
+    expect(a.result.current.local.camera).toBe(false);
+    expect(last(group.presences.filter((p) => p.from === "aaa"))).toMatchObject({ camera: false });
+    for (const pc of [group.pc("aaa", "bbb"), group.pc("aaa", "ccc")]) expect(pc.sending(1)).toBeNull();
+    // One press turns it on again.
+    await act(() => { void a.result.current.toggleCamera(); });
+    expect(devices.userMedia).toHaveLength(1);
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.camera).toBe(true));
+  });
+
   it("stops its captures when unmounted", async () => {
     const group = new Group();
     const a = group.join("aaa");
