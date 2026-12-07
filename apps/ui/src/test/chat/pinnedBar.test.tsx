@@ -71,9 +71,10 @@ describe("the pinned message's bar, Unpin and a phone", () => {
   });
 
   describe("the pinned message's bar on a phone", () => {
-    it("has a 44 px ⓘ and ✕, and the desktop keeps its 32 px", () => {
+    it("has a 44 px row, ⓘ and ✕ on any touch screen (including >= 768 px phones on their side), and the desktop keeps its 32 px", () => {
       renderApp(<Chat />);
-      for (const id of ["pinned-info", "pinned-unpin"]) expect(screen.getByTestId(id)).toHaveClass("w-8", "h-8", "max-md:w-[44px]", "max-md:h-[44px]");
+      expect(screen.getByTestId("pinned-open")).toHaveClass("touch:min-h-11");
+      for (const id of ["pinned-info", "pinned-unpin"]) expect(screen.getByTestId(id)).toHaveClass("w-8", "h-8", "touch:w-[44px]", "touch:h-[44px]");
     });
   });
 });

@@ -445,10 +445,10 @@ describe("GroupChat: joining through a link", () => {
     expect(card).not.toHaveTextContent("web app");
   });
 
-  it("Cancel joining is a thumb's height on a phone", () => {
+  it("Cancel joining is a thumb's height on a phone (including >= 768 px phones on their side)", () => {
     // It was 24 px tall, the only way off the joining card.
     openGroup({ ...groupView({ canSend: false, invitation: { linkId: "", contact: "", admin: "", members: 0, accepted: true, viaLink: true, stage: "knocked" } }), profile: "community" });
-    expect(screen.getByTestId("group-joining-cancel")).toHaveClass("max-md:min-h-11", "max-md:px-3");
+    expect(screen.getByTestId("group-joining-cancel")).toHaveClass("touch:min-h-11", "touch:px-3");
   });
 
   it("says when the admin's app answered", () => {
@@ -1253,6 +1253,7 @@ describe("GroupChat: the options menu", () => {
     const { user, engine } = openGroup(active({ profile: "community", isAdmin: true, entryLink, community: { hub: true, hubs: 1, connected: 0, unansweredKnocks: 16 } }));
     engine.on("enableGroupLink", () => ({ link: entryLink }));
     expect(screen.getByTestId("group-knocks-unanswered")).toHaveTextContent("People opening the link may not be getting in");
+    expect(screen.getByTestId("group-knocks-reset")).toHaveClass("touch:min-h-11", "touch:px-3");
     await user.click(screen.getByTestId("group-knocks-reset"));
     expect(screen.getByTestId("group-link-ask-dialog")).toHaveAttribute("data-kind", "reset");
     expect(engine.callsTo("enableGroupLink")).toEqual([]);

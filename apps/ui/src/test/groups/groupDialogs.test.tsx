@@ -3,8 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import { MAX_GROUP_NAME_LENGTH, createIdentity, encodeCommunityLink, encodeGroupEntryLink } from "@ghostly/core";
 import type { GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
 import { GroupLinkPanel, GroupShareDialog } from "../../components/GroupLinkPanel";
+import { GroupLinkAskDialog } from "../../components/GroupLinkAskDialog";
 import { GroupMembersDialog } from "../../components/GroupMembersDialog";
+import { LeaveGroupDialog } from "../../components/LeaveGroupDialog";
+import { MakeAdminDialog } from "../../components/MakeAdminDialog";
 import { NewGroupDialog } from "../../components/NewGroupDialog";
+import { RemoveMemberDialog } from "../../components/RemoveMemberDialog";
 import { fakeEngine, groupView, linkView } from "../fakeEngine";
 import { renderApp } from "../render";
 import { compose } from "../ime";
@@ -972,5 +976,33 @@ describe("NewGroupDialog", () => {
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(engine.callsTo("createGroup")).toEqual([]);
+  });
+
+  it("keeps NewGroupDialog, LeaveGroupDialog, RemoveMemberDialog, MakeAdminDialog and GroupLinkAskDialog inside safe areas and gives new-group-name a 44 px touch height", () => {
+    const safeClasses = [
+      "w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))]",
+      "max-h-[min(90dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))]",
+      "overflow-y-auto",
+    ];
+    const first = open();
+    expect(screen.getByTestId("new-group-dialog")).toHaveClass(...safeClasses);
+    expect(screen.getByTestId("new-group-name")).toHaveClass("touch:min-h-11");
+    first.unmount();
+
+    const leave = renderApp(<LeaveGroupDialog group={groupView({ status: "active", isAdmin: true, members })} onClose={() => {}} onConfirm={async () => {}} />);
+    expect(screen.getByTestId("group-leave-dialog")).toHaveClass(...safeClasses);
+    leave.unmount();
+
+    const remove = renderApp(<RemoveMemberDialog name="Bob" onClose={() => {}} onConfirm={() => {}} />);
+    expect(screen.getByTestId("group-remove-dialog")).toHaveClass(...safeClasses);
+    remove.unmount();
+
+    const makeAdmin = renderApp(<MakeAdminDialog name="Bob" onClose={() => {}} onConfirm={() => {}} />);
+    expect(screen.getByTestId("group-make-admin-dialog")).toHaveClass(...safeClasses);
+    makeAdmin.unmount();
+
+    const ask = renderApp(<GroupLinkAskDialog kind="reset" onClose={() => {}} onConfirm={() => {}} />);
+    expect(screen.getByTestId("group-link-ask-dialog")).toHaveClass(...safeClasses);
+    ask.unmount();
   });
 });
