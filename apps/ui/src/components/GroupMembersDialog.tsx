@@ -350,7 +350,9 @@ const MemberRow = memo(function MemberRow({ member: m, focused, out, viaHub, pho
     </span>
     {m.role === "admin" && <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">{t("group.members.admin")}</span>}
     {m.hub && <span data-testid="group-member-hub" className="rounded-full bg-surface-alt px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-text-secondary">{t("group.hubs.badge")}</span>}
-    {tools && <span data-testid="group-member-actions" className="ms-auto flex shrink-0 items-center gap-1 touch:gap-2">
+    {/* As wide as the row at most, and wrapping: side by side, Hand over admin and Remove were wider than a phone's row at
+        a large text size, and the list cut Remove at its edge (past the screen at 200 %). */}
+    {tools && <span data-testid="group-member-actions" className="ms-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1 touch:gap-2">
       {tools === "hubs" && <Select size="sm" fit aria-label={t("group.hubs.choiceFor", { name: whose })} data-testid="group-member-hub-role" busy={busy}
         value={m.hubRole ?? "auto"} options={HUB_ROLES.map(value => ({ value, label: hubLabels[value] }))} onChange={role => onHub(m.key, role)} />}
       <button disabled={busy} onClick={() => onPromote(m)} data-testid="group-make-admin" aria-label={t("group.members.makeAdminLabel", { name: whose })}
