@@ -71,7 +71,9 @@ describe("PLS Escrow Studio's counted strings, said for 1", () => {
 });
 
 /** The places a Studio string's only number is handed in: translate.ts `pluralForm` says the string for that number. */
-const COUNTED_PLACES = ["{{count}}", "{{sats}}", "{{blocks}}"];
+// 1.17.x: the Inspector's CSV recovery line hands `blocks` in as text, not as a count (its forms for 1 came with #9901,
+// dev only), so `{{blocks}}` is not a counted place here.
+const COUNTED_PLACES = ["{{count}}", "{{sats}}"];
 /**
  * Languages whose words change at 1 (Arabic's too: "مسار واحد"), where a key said for any count needs its `_one` form.
  * Italian and Arabic write the Studio's unit alike for every amount; their `_one` says so, and the Studio's own key check
