@@ -103,6 +103,66 @@ it("a hidden app's list asks nothing about kept picks the browser asks about aga
   await vi.waitFor(() => expect(document.querySelector("[data-testid=app-files-again]")).not.toBeNull());
 });
 
+it("an app beside the chat asks for no pick under the client's dialog (+ → Apps), whose field keeps the focus; closed, it asks", async () => {
+  const frame = document.body.appendChild(document.createElement("div")).appendChild(document.createElement("iframe"));
+  // As the chat's Apps, Forward or a payment's review draw it: a modal panel on the body, the chat (and the app) under it.
+  const dialog = document.body.appendChild(document.createElement("div"));
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-modal", "true");
+  const field = dialog.appendChild(document.createElement("input"));
+  field.focus();
+
+  let picked = 0;
+  const host = { ...memoryHost(), linkedFiles: webLinkedFiles({ text: () => text, picker: async () => { picked++; return null; } }) };
+  const posted: Record<string, unknown>[] = [];
+  const broker = createBroker({
+    host,
+    launch: { ref: "pubkeyalpha/cinema", digest: "d", version: "1.0.0", title: "Cinema", permissions: ["files"], entry: "<p>app</p>", chat: { linkId: "link-a" } },
+    view: { theme: () => "dark", locale: () => "en" },
+    post: (message) => posted.push(message as Record<string, unknown>),
+    stopped: () => {},
+    shown: () => onScreen(frame),
+  });
+  broker.load();
+  broker.message({ id: 0, type: "writing", args: [] });
+  broker.load();
+  const ask = async (id: number) => {
+    broker.message({ id, type: "files.pick", args: [{ folder: true }] });
+    await vi.waitFor(() => expect(posted.some((p) => p.id === id)).toBe(true));
+    return posted.find((p) => p.id === id)!;
+  };
+
+  expect(onScreen(frame)).toBe(false);
+  expect(await ask(1)).toMatchObject({ ok: false, error: "too-fast" });
+  expect(document.querySelector("[data-testid=app-files-sheet]")).toBeNull();
+  expect(document.activeElement).toBe(field);
+  expect(picked).toBe(0);
+
+  // A native modal <dialog> covers it as well (Delete chat, the translation download's question).
+  dialog.remove();
+  const native = document.body.appendChild(document.createElement("dialog"));
+  native.setAttribute("open", "");
+  expect(onScreen(frame)).toBe(false);
+
+  // Closed: the app shows, and its pick asks the person.
+  native.remove();
+  expect(onScreen(frame)).toBe(true);
+  void ask(2);
+  await vi.waitFor(() => expect(document.querySelector("[data-testid=app-files-sheet]")).not.toBeNull());
+});
+
+it("an app's own layer (open alone, its panel) does not cover it, nor a dialog kept hidden", () => {
+  const layer = document.body.appendChild(document.createElement("div"));
+  layer.setAttribute("role", "dialog");
+  layer.setAttribute("aria-modal", "true");
+  const frame = layer.appendChild(document.createElement("iframe"));
+  expect(onScreen(frame)).toBe(true);
+  const hidden = document.body.appendChild(document.createElement("div"));
+  hidden.setAttribute("aria-modal", "true");
+  hidden.style.display = "none";
+  expect(onScreen(frame)).toBe(true);
+});
+
 it("a frame is not on screen out of the page, or in a tab that does not show", () => {
   const frame = document.createElement("iframe");
   expect(onScreen(frame)).toBe(false);
