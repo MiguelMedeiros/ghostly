@@ -402,6 +402,12 @@ export const IDENTITY_METHODS: Record<string, Method> = {
       const at = new Date(proof.expiresAt * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
       throw new CliError("refused", `This proof expired at ${at}, so it is not shown to a contact: ${remakeHint(proof)}`);
     }
+    // The contact's app said which kinds it verifies: another one it would refuse, so it is refused here, as the app's picker does.
+    const verifies = link.identities?.contactProviders;
+    if (verifies && !verifies.includes(proof.provider)) {
+      const kind = IDENTITY_PROVIDERS.find((p) => p.id === proof.provider)?.label ?? proof.provider;
+      throw new CliError("refused", `Your contact's app cannot verify ${kind} yet, so this proof is not shown to them: share another kind (ghostly identity list)`);
+    }
     await node(ctx).shareIdentityProof({ linkId: link.id, id });
     return { chat: link.id, shared: id };
   },
