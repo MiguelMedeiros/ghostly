@@ -2,6 +2,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { concatBytes, fromBase64Url, toBase64Url, utf8Encode } from "./bytes";
 import { verify } from "./identity";
 import type { DeviceFrame } from "./deviceLink";
+import { MAX_IROH_RELAYS } from "./pairedTransports";
 import type { Signer } from "./signer";
 import { TURN_MAX, TURN_REV_LIMIT, TURN_SLOTS, turnName } from "./turnRecord";
 
@@ -129,7 +130,6 @@ export interface EnrollNetwork {
 }
 
 const texts = (value: unknown, max: number): value is string[] => Array.isArray(value) && value.length <= max && value.every((v) => typeof v === "string" && v.length <= 2048);
-
 /** A grant's network settings, checked as the device record checks them; null when they are not well formed. */
 function readEnrollNetwork(value: unknown): EnrollNetwork | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -137,7 +137,7 @@ function readEnrollNetwork(value: unknown): EnrollNetwork | null {
   if (n.off !== undefined && typeof n.off !== "boolean") return null;
   if (n.readRelays !== undefined && typeof n.readRelays !== "boolean") return null;
   if (n.relays !== undefined && !texts(n.relays, 16)) return null;
-  if (n.irohRelays !== undefined && !texts(n.irohRelays, 4)) return null;
+  if (n.irohRelays !== undefined && !texts(n.irohRelays, MAX_IROH_RELAYS)) return null;
   if (n.hyperdhtRelay !== undefined && (typeof n.hyperdhtRelay !== "string" || n.hyperdhtRelay.length > 2048)) return null;
   if (n.iceServers !== undefined) {
     if (!Array.isArray(n.iceServers) || n.iceServers.length > 8) return null;

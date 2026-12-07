@@ -242,7 +242,10 @@ describe("enroll/1", () => {
     expect(readEnrollGrant(frame, inviter.publicKey, joiner.publicKey)?.network).toEqual(network);
     // Without one, none; a malformed one refuses the grant.
     expect(readEnrollGrant({ ...frame, net: undefined }, inviter.publicKey, joiner.publicKey)?.network).toBeUndefined();
-    for (const net of [{ relays: "x" }, { relays: Array(17).fill("x") }, { off: "yes" }, { hyperdhtRelay: 7 }, { iceServers: [{ urls: 3 }] }, [1]]) {
+    // As many Iroh relays as Settings takes (five: n0's four and Ghostly's own), not one more.
+    const five = { irohRelays: Array.from({ length: 5 }, (_, i) => `https://i${i}.example`) };
+    expect(readEnrollGrant({ ...frame, net: five }, inviter.publicKey, joiner.publicKey)?.network).toEqual(five);
+    for (const net of [{ relays: "x" }, { relays: Array(17).fill("x") }, { irohRelays: Array(6).fill("x") },{ off: "yes" }, { hyperdhtRelay: 7 }, { iceServers: [{ urls: 3 }] }, [1]]) {
       expect(readEnrollGrant({ ...frame, net }, inviter.publicKey, joiner.publicKey)).toBeNull();
     }
   });

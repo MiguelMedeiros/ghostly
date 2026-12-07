@@ -6,6 +6,7 @@ import { DeviceLinkOnlyServer } from "../src/devices/linkOnly";
 import { deviceNetworkOf, saveDeviceNetwork, standbyNetwork } from "../src/devices/network";
 import { createPeerServer, standbyEngine } from "../src/devices/peer";
 import { NATIVE_RETRY_MAX_MS, NATIVE_RETRY_MS } from "../src/devices/links";
+import { MAX_IROH_RELAYS } from "../src/platform/irohWeb";
 import { DEVICE_KEYS_DB, closeDeviceKeysDb, createDeviceSigningKey } from "../src/devices/signingKey";
 import type { DeviceNetwork } from "../src/devices/state";
 import { DEVICES_DB, closeDevicesDb, enrollDevice, readDeviceRecord, setDeviceMirror } from "../src/devices/store";
@@ -84,6 +85,13 @@ describe("the copy of the network settings", () => {
     const again = (await saveDeviceNetwork("ghostly", { online: false, ...NETWORK } as never))!;
     expect(again.saved).toBe(written.saved);
     expect((await saveDeviceNetwork("ghostly", { online: true, relays: [], iceServers: [] }))!.network).toEqual({});
+  });
+
+  it("holds as many Iroh relays as Settings takes", async () => {
+    await enrollDevice("ghostly", "active", await firstDeviceSet("ghostly", newDeviceSetSecret(), "MacBook"));
+    const irohRelays = Array.from({ length: MAX_IROH_RELAYS }, (_, i) => `https://iroh${i}.person.test`);
+    expect((await saveDeviceNetwork("ghostly", { online: true, relays: [], iceServers: [], irohRelays }))!.network).toEqual({ irohRelays });
+    expect((await readDeviceRecord("ghostly"))!.network).toEqual({ irohRelays });
   });
 
   it("is refused in a record when it is not one", async () => {
