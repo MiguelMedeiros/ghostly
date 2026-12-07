@@ -3,6 +3,7 @@ import { linkOfPeer } from "@ghostly/browser/platform/engine";
 import { providerIcon } from "./ProviderIcons";
 import { currentStatus, daysLeft, expiringSoon, providerLabel, shortSubject, useEngineValue } from "../../lib/identities";
 import { english } from "../../lib/english";
+import { receivedWindow } from "../../lib/proofWindow";
 import { useProofClock } from "./proofClock";
 import type { Translate } from "../../contexts/I18nContext";
 
@@ -38,7 +39,7 @@ export type BadgeState = "verified" | "expiring" | "revoked" | "failed" | "expir
 
 export function badgeState(r: ReceivedIdentityView, now = Date.now() / 1000): BadgeState | undefined {
   const status = currentStatus(r, now);
-  if (status === "verified") return expiringSoon({ issuedAt: r.verifiedAt, expiresAt: r.expiresAt }, now) ? "expiring" : "verified";
+  if (status === "verified") return expiringSoon(receivedWindow(r), now) ? "expiring" : "verified";
   if (status === "unconfirmed") return "failed";
   if (status === "revoked" || status === "expired") return status;
   return undefined;

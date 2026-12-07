@@ -125,6 +125,10 @@ const AUTO_RECHECK_BACKOFF_MS = 2 * 60 * 60_000;
 /** A proof begun and not completed is dropped this long after, or when a fifth one begins (the CLI says the same). */
 export const IDENTITY_DRAFT_TTL_MS = 30 * 60_000;
 export const IDENTITY_MAX_DRAFTS = 4;
+/** `complete` of a draft not kept any more (too old, cancelled, or dropped for a newer one): the CLI reads it by its class. */
+export class IdentityDraftGone extends Error {
+  constructor() { super("This proof was started too long ago. Start again."); }
+}
 const MAX_PROOFS = 32;
 const now = () => Math.floor(Date.now() / 1000);
 /** A stored proof's id (its statement's hash), worked out once per binding: `own` runs at every emit, once per identity the DID lists. */
@@ -405,11 +409,11 @@ export class IdentityProofs {
   /** Step 2: the evidence. Verified here, exactly as a contact will, before anything is saved. */
   async complete({ draftId, evidence }: { draftId: string; evidence: unknown }): Promise<IdentityProofView> {
     const draft = this.drafts.get(draftId);
-    if (!draft) throw new Error("This proof was started too long ago. Start again.");
+    if (!draft) throw new IdentityDraftGone();
     const statement = identityStatement(draft.binding);
     const verified = await this.verify(statement, JSON.parse(JSON.stringify(evidence ?? null)));
     // Cancelled (or dropped) while it was checked: nothing to save, and its seed is zeroed.
-    if (this.drafts.get(draftId) !== draft) throw new Error("This proof was started too long ago. Start again.");
+    if (this.drafts.get(draftId) !== draft) throw new IdentityDraftGone();
     if (this.proofs.length >= MAX_PROOFS) throw new Error("Remove an identity first");
     this.drafts.delete(draftId);
     const stored: StoredIdentityProof = { binding: draft.binding, evidence, seed: await sealSecret(toBase64Url(draft.seed), proofKeyAt(statement.id)), verified, createdAt: Date.now() };
@@ -878,7 +882,7 @@ export class IdentityProofs {
         const publicProfile = status === "verified" ? this.host.publicProfile?.(r.binding.provider, r.verified.subject) : undefined;
         // A check stored while this device's clock ran ahead reads as done now, not at that future date.
         return { id: r.id, provider: r.binding.provider, subject: r.verified.subject, verified: r.verified, display: r.display,
-          status, verifiedAt: Math.min(r.verifiedAt, t), checkedAt: Math.min(r.checkedAt, t),
+          status, issuedAt: r.binding.issuedAt, verifiedAt: Math.min(r.verifiedAt, t), checkedAt: Math.min(r.checkedAt, t),
           expiresAt: Math.min(r.binding.expiresAt, r.verified.expiresAt ?? Infinity), error: r.error,
           recheckDue: !!provider?.recheck && (r.checkedAt > t || t - r.checkedAt >= provider.recheck.afterSeconds),
           ...(publicProfile ? { publicProfile } : {}) };
