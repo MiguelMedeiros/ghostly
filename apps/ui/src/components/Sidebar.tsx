@@ -14,7 +14,7 @@ import type { GroupView } from "@ghostly/browser/shared/types";
 import { formatListTime } from "../lib/chatList";
 import { foldText, searchText } from "../lib/chatSearch";
 import type { Translate } from "../locales/translate";
-import { useState, useEffect, useCallback, useDeferredValue, useLayoutEffect, useRef } from "react";
+import { memo, useState, useEffect, useCallback, useDeferredValue, useLayoutEffect, useRef, type ReactNode } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import { NewGroupDialog } from "./NewGroupDialog";
 import { authorRoster, groupPath, groupReadAt, groupRouteId, invitationRow } from "../lib/groups";
@@ -134,6 +134,16 @@ const listExtras = (sessions: ChatSession[], groups: GroupView[]): string => [
   ...groups.map(g => [formatListTime(g.lastMessageAt), groupReadAt(g.id), mutedUntil(groupChat(g.id)), mentionsNotify(groupChat(g.id))].join()),
 ].join("\n");
 
+/**
+ * The list's rows, as `rows` draws them. A phone's list is hidden while a chat or a page is open over it (App.tsx), and
+ * stays mounted: once drawn with the chats read, it draws no row again until it shows. Opening a chat from a list of
+ * 300 drew every row behind it again (the open row's highlight, its unread count), ~0.4 ms a row on a mid phone, at
+ * every tap.
+ */
+const ListRows = memo(function ListRows({ rows }: { hidden: boolean; ready: boolean; rows: () => ReactNode }) {
+  return rows();
+}, (was, now) => now.hidden && was.ready && now.ready);
+
 export function Sidebar() {
   const nav = useAppNavigation();
   const navigate = useNavigate();
@@ -200,6 +210,8 @@ export function Sidebar() {
   // ...and for its rows to be read after that: the chats read before their histories came said "No messages" until the
   // sync's `session-updated`, 50 ms later (read again below, before the list is painted).
   const listReady = hydrated && readHydrated;
+  // A phone shows the list alone, at "/": anywhere else it is hidden under the open chat or page (App.tsx).
+  const listHidden = isMobile && location.pathname !== "/";
   const activeGroupId = groupRouteId(location.pathname);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   // A chat a call is on or rings in is not deleted under it: the dialog says to end the call first.
@@ -485,7 +497,8 @@ export function Sidebar() {
   const rowsRef = useRef<HTMLDivElement>(null);
   // On a phone Back from a chat finds the list where it was, not at its top (hooks/useKeptScroll.ts).
   useKeptScroll(rowsRef);
-  useOpenRowInView(rowsRef, { chat: activeSessionId, group: activeGroupId }, listReady);
+  // Not in a hidden list: there it read every row and laid out the page at each chat opened, with nothing to bring into view.
+  useOpenRowInView(rowsRef, { chat: activeSessionId, group: activeGroupId }, listReady && !listHidden);
 
   // The whole list, folded or not, is the landmark "Chats": its New and Join, its search and its rows, which a screen
   // reader's landmark keys reach as they reach the account bar and the open page.
@@ -591,7 +604,7 @@ export function Sidebar() {
 
       {/* Chat List */}
       <div ref={rowsRef} className="flex-1 overflow-y-auto" data-testid="chat-list" data-drag-scroll="" aria-busy={!listReady || undefined}>
-        {listReady && <>
+        <ListRows hidden={listHidden} ready={listReady} rows={() => listReady && <>
         {shownFolders.map((folder, index) => {
           const itsGroups = shownGroups.filter(g => folderOfGroup(g) === folder.id);
           const itsChats = filtered.filter(s => folderOf(s.id) === folder.id);
@@ -648,7 +661,7 @@ export function Sidebar() {
           </div>
         )}
 
-        </>}
+        </>} />
         {/* What the search found, read out as it changes: a screen reader hears nothing of the rows coming and going.
             Nothing matches it, neither a chat nor a group: that shows too. */}
         <div role="status" aria-live="polite" data-testid="chat-list-search-status">
