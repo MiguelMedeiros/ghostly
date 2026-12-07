@@ -157,8 +157,10 @@ export function Sidebar() {
   // its search for the way back.
   const field = collapsed ? "" : typed;
   // The rows follow what is typed a draw later, in one React can stop for the next key: the search emptied at 300 chats
-  // put every row back in the page in the key's own draw, ~0.4 s before the field showed it on a mid phone.
-  const search = useDeferredValue(field);
+  // put every row back in the page in the key's own draw, ~0.4 s before the field showed it on a mid phone. Folding is
+  // not typing: the rail shows every chat from its first draw, and a list unfolded with a search shows only what it finds.
+  const typedLater = useDeferredValue(typed);
+  const search = collapsed ? "" : typedLater;
   const sidebarRef = useRef<HTMLElement>(null), toggleRef = useRef<HTMLButtonElement>(null);
   // The button that folded or unfolded the list goes with it: the focus goes to the one that takes its place (in the
   // header, or at the top of the rail). A shortcut pressed elsewhere (the message field) leaves the focus where it is.
