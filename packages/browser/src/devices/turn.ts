@@ -42,17 +42,16 @@ export class TurnStaleReadError extends Error {
 /** The device state store, as the keeper uses it (tests give their own). */
 export interface TurnStore {
   read(profile: string): Promise<DeviceRecord | null>;
-  /** `ifSecret`: written only if the record still holds that device-set secret when the write runs (else `TurnSecretMovedError`). */
+  /**
+   * `ifSecret`: the patch is written only when the record still holds that device-set secret as the write runs;
+   * otherwise it is dropped, and the record comes back as it is.
+   */
   amend(profile: string, patch: DevicePatch, ifSecret?: string): Promise<DeviceRecord>;
   move(profile: string, to: StoredDeviceState, patch?: DevicePatch): Promise<DeviceRecord>;
 }
 const realStore: TurnStore = {
   read: readDeviceRecord,
-  // Checked inside the write: a new secret whose write is still in flight when the caller read is not written over.
-  amend: (profile, patch, ifSecret) => amendDevice(profile, ifSecret === undefined ? patch : (current) => {
-    if (current.d !== ifSecret) throw new TurnSecretMovedError();
-    return patch;
-  }),
+  amend: (profile, patch, ifSecret) => amendDevice(profile, ifSecret === undefined ? patch : (current) => (current.d === ifSecret ? patch : null)),
   move: moveDevice,
 };
 
@@ -431,7 +430,9 @@ export class TurnKeeper {
     const fresh = await this.store.read(this.options.profile);
     if (fresh && fresh.d !== record.d) throw new TurnSecretMovedError();
     // Stored before it is put: what this device finds on the network after a crash is never newer than what it holds.
-    held.record = await this.store.amend(this.options.profile, { ...options.patch, turn: place.turn, rev: place.rev, turnPacket: toBase64Url(payload), activeSlot: ownSlot, ...(options.slots ? { deviceSet: options.slots } : {}) }, record.d);
+    const written = await this.store.amend(this.options.profile, { ...options.patch, turn: place.turn, rev: place.rev, turnPacket: toBase64Url(payload), activeSlot: ownSlot, ...(options.slots ? { deviceSet: options.slots } : {}) }, record.d);
+    if (written.d !== record.d) throw new TurnSecretMovedError();
+    held.record = written;
     held.stored = payload;
     const read = readTurnPacket(keys, payload);
     held.storedRecord = read.kind === "valid" ? read.record : null;
@@ -488,7 +489,10 @@ export class TurnKeeper {
       // The device that stops: the one the stored record names active. Kept with the takeover, so a takeover that
       // settles can offer a new device secret against it by name.
       const stopping = held.record.activeSlot !== undefined && held.record.activeSlot !== held.ownSlot ? held.record.deviceSet[held.record.activeSlot]?.key : undefined;
-      held.record = await this.store.move(this.options.profile, "taking", { handoff: { role: "taking", step: `${TAKEOVER}${prior}`, ...(stopping ? { peer: stopping } : {}) } });
+      // The record it holds now, put back if it loses: its own record names itself active.
+      const { turn: heldTurn, rev, turnPacket, activeSlot } = held.record;
+      const back = { turn: heldTurn, rev, ...(turnPacket ? { turnPacket } : {}), ...(activeSlot !== undefined ? { activeSlot } : {}) };
+      held.record = await this.store.move(this.options.profile, "taking", { handoff: { role: "taking", step: `${TAKEOVER}${prior}`, ...(stopping ? { peer: stopping } : {}), back } });
       // The set of the newest record it knows, not only the one it stored: a device added since its last read stays listed.
       const slots = options.slots ?? newestSlots(held, read);
       try { await this.writeWith(held, read.conditions, { turn, ...(slots ? { slots } : {}) }, true); } catch (error) {
@@ -676,6 +680,15 @@ export class TurnKeeper {
         const listed = read.record?.slots[held.ownSlot];
         const replacedBy = state === "superseded" && read.result === "other" && read.record && !!listed && toBase64Url(listed.key) === toBase64Url(held.ownKey)
           ? { activeSlot: read.record.active, deviceSet: adoptedSet(held.record.deviceSet, held.storedRecord, read.record, held.record.activeSlot) } : {};
+        // A forced takeover that lost: its own record, which names itself active, is not what it keeps. A standby keeps
+        // the winner's record as `show` does, when it lists this device in its own slot; otherwise the record it held
+        // before the takeover comes back.
+        // The winner's set is checked against the record held before, whose active device may have released to it.
+        const back = takeover && !won ? held.record.handoff?.back : undefined;
+        const before = back?.turnPacket ? readTurnPacket(held.keys, fromBase64Url(back.turnPacket)) : null;
+        const lost = !back ? {} : state === "standby" && read.result === "other" && read.record && read.payload && !!listed && toBase64Url(listed.key) === toBase64Url(held.ownKey)
+          ? { turn: read.record.turn, rev: read.record.rev, turnPacket: toBase64Url(read.payload), activeSlot: read.record.active, deviceSet: adoptedSet(held.record.deviceSet, before?.kind === "valid" ? before.record : null, read.record, back.activeSlot) }
+          : { turn: back.turn, rev: back.rev, turnPacket: back.turnPacket, activeSlot: back.activeSlot };
         // Closed by a tombstone: `moving`, with the tombstone kept. When the device its stored record names active is not
         // listed there (or is this device), no `set-update` can ever be accepted: it is enrolled anew; unless it ran the
         // profile and another slot closed its address, when it starts a set of its own instead. So is one that holds no
@@ -686,7 +699,7 @@ export class TurnKeeper {
         // Kept by its key: names change, and two devices may have the same one.
         const stopped = won && held.record.handoff?.peer ? held.record.deviceSet.find((slot) => slot?.key === held.record.handoff!.peer) : undefined;
         held.record = await this.store.move(this.options.profile, state, {
-          ...(takeover ? { handoff: undefined } : {}), ...(held.record.settle ? { settle: undefined } : {}), ...copy, ...replacedBy, ...tombstoned,
+          ...(takeover ? { handoff: undefined } : {}), ...(held.record.settle ? { settle: undefined } : {}), ...copy, ...lost, ...replacedBy, ...tombstoned,
           ...(won ? { takeovers, raise: pendingRaise("takeover", takeovers, this.now()), secretOffer: { why: "takeover" as const, at: this.now(), ...(stopped ? { key: stopped.key, device: stopped.name } : {}) } } : {}),
         });
         if (!action.then) return { kind: "gated", state, reload: action.reload, ...(action.notice ? { notice: action.notice } : {}), read };
@@ -702,7 +715,11 @@ export class TurnKeeper {
         // slot out of its record, and with it its key and its links.
         const listed = read.record?.slots[held.ownSlot];
         if (read.result === "other" && !read.known && read.record && read.payload && !!listed && toBase64Url(listed.key) === toBase64Url(held.ownKey)) {
-          held.record = await this.store.amend(this.options.profile, { turn: read.record.turn, rev: read.record.rev, turnPacket: toBase64Url(read.payload), activeSlot: read.record.active, deviceSet: adoptedSet(held.record.deviceSet, held.storedRecord, read.record, held.record.activeSlot) });
+          // A new device secret taken while this read was out (a `set-update`, `setUpdate.ts`): the read was of the old
+          // address, and its packet is no record at the new one. Checked in the same write, so none can land between.
+          const secret = held.record.d;
+          held.record = await this.store.amend(this.options.profile, { turn: read.record.turn, rev: read.record.rev, turnPacket: toBase64Url(read.payload), activeSlot: read.record.active, deviceSet: adoptedSet(held.record.deviceSet, held.storedRecord, read.record, held.record.activeSlot) }, secret);
+          if (held.record.d !== secret) return { kind: "wait", read };
         }
         const active = held.record.activeSlot === undefined ? undefined : held.record.deviceSet[held.record.activeSlot]?.name;
         // The device this one released the turn to: its own release names it (the taker's record is not out yet).
