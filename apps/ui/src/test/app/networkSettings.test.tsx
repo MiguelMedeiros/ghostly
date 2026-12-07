@@ -222,6 +222,32 @@ describe("Settings, Network: Iroh relays", () => {
     await user.click(screen.getByTestId("network-save"));
     expect(hyperdht).toHaveAccessibleDescription(`Use um endereço de relay mais curto: ${longWss}`);
   });
+
+  // Two relays pasted on one line with a comma: `new URL` takes one host with a comma, a relay that never resolves.
+  it("refuses two relays pasted with a comma in the Iroh list, the push relay or the HyperDHT relay, under that field", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", ({ settings }) => {
+      const problem = (settings as { irohRelays?: string[] }).irohRelays?.map(irohRelayProblem).find(Boolean);
+      if (problem) throw new Error(problem);
+    });
+    const push = screen.getByTestId("network-push-relay");
+    await user.type(push, "https://relay,example.org");
+    const hyperdht = screen.getByTestId("network-hyperdht-relay");
+    await user.type(hyperdht, "wss://a.example,wss://b.example");
+    await user.click(screen.getByTestId("network-save"));
+    expect(push).toHaveAccessibleDescription("Não é um endereço de relay: https://relay,example.org");
+    expect(hyperdht).toHaveAccessibleDescription("Não é um endereço de relay: wss://a.example,wss://b.example");
+    expect(engine.callsTo("updateSettings")).toEqual([]);
+    await user.clear(push);
+    await user.clear(hyperdht);
+    const field = screen.getByTestId("network-iroh-relays");
+    await user.clear(field);
+    await user.type(field, "https://a.example,https://b.example");
+    await user.click(screen.getByTestId("network-save"));
+    expect(field).toHaveAccessibleDescription("Não é um endereço de relay: https://a.example,https://b.example");
+    expect(field).toHaveFocus();
+  });
 });
 
 describe("Settings, Network: push relay", () => {
