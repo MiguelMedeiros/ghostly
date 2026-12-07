@@ -34,6 +34,11 @@ if (iroh !== desktopIroh) throw new Error(`Browser iroh ${iroh} differs from the
 const run = (cmd, args, env = {}) => execFileSync(cmd, args, { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ...env } }).toString().trim()
 const installed = run('wasm-bindgen', ['--version']).split(' ')[1]
 if (installed !== bindgen) throw new Error(`wasm-bindgen ${installed} found, ${bindgen} needed: cargo install wasm-bindgen-cli --version ${bindgen} --locked`)
+// A cargo that rustup does not manage ignores rust-toolchain.toml and builds with whatever Rust it is.
+const channel = /^channel = "([^"]+)"/m.exec(readFileSync(join(root, 'rust-toolchain.toml'), 'utf8'))?.[1]
+const rustc = run('rustc', ['--version'])
+if (!channel) throw new Error('No channel in rust-toolchain.toml')
+if (!rustc.startsWith(`rustc ${channel} `)) throw new Error(`${rustc} found, rustc ${channel} needed: build with rustup, which reads rust-toolchain.toml (rustup toolchain install ${channel})`)
 
 const clang = process.env.CC_wasm32_unknown_unknown
   ?? ['/opt/homebrew/opt/llvm/bin/clang', '/usr/local/opt/llvm/bin/clang'].find(existsSync)
@@ -56,7 +61,7 @@ const wasm = readFileSync(join(pkg, 'ghostly_iroh_web_bg.wasm'))
 const build = {
   iroh,
   wasmBindgen: bindgen,
-  rustc: run('rustc', ['--version']),
+  rustc,
   source: irohWebSourceHash(root),
   sha256: createHash('sha256').update(wasm).digest('hex'),
   bytes: wasm.length,

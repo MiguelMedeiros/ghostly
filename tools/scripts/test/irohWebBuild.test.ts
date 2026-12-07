@@ -22,6 +22,12 @@ it("runs the iroh the Desktop runs, so both speak the same QUIC and TLS", () => 
   expect(build.iroh).toBe(desktop);
 });
 
+it("was built with the Rust rust-toolchain.toml pins, as every other build is", () => {
+  const channel = /^channel = "([^"]+)"/m.exec(readFileSync(join(root, "rust-toolchain.toml"), "utf8"))?.[1];
+  expect(channel).toBeTruthy();
+  expect(build.rustc.split(" ").slice(0, 2).join(" ")).toBe(`rustc ${channel}`);
+});
+
 it("ships the wasm that build produced", () => {
   const wasm = readFileSync(join(root, "packages/iroh-web/pkg/ghostly_iroh_web_bg.wasm"));
   expect(createHash("sha256").update(wasm).digest("hex")).toBe(build.sha256);
