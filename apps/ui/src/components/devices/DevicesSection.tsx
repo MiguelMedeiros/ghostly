@@ -117,6 +117,9 @@ export function DevicesSection() {
   // The device a takeover stopped, while it is still in the set: what "Remove <device>" after the offer removes. Found by
   // its key: two devices may have the same name.
   const stopped = view?.secretOffer?.key ? devices.find((device) => !device.self && device.key === view.secretOffer!.key) : undefined;
+  // A Remove here moved the set to a new secret, which answers the takeover's offer: it goes with the removed row, not at
+  // the next read, so "New device secret" never starts a second move.
+  const offer = gone ? undefined : view?.secretOffer;
   const waiting = listNamesFor(view?.waiting?.map((w) => w.name) ?? [], language);
   // Not now or a new secret on the takeover's offer: its row goes at the next read, with the button that had the keyboard
   // focus. Once it is gone, the focus goes to the stopped device's row (Move to, else its ⋮), else to Add a device.
@@ -174,16 +177,16 @@ export function DevicesSection() {
       )}
       {view?.waiting?.length ? <Row testId="device-waiting" label={fillNames(t("devices.section.waiting", { devices: waiting[0] }), waiting[1])} /> : null}
       {view?.foreignSet && <Row testId="device-foreign-set" label={t("devices.section.foreign")} />}
-      {thisActive && view?.secretOffer && (
+      {thisActive && offer && (
         <Row testId="device-secret-offer" label={stopped ? fillNames(t("devices.secret.offer"), { device: stopped.name }) : t("devices.secret.offerUnnamed")} info={t("devices.secret.info")}>
-          {view.secretOffer.lost && <Button data-testid="device-secret-offer-lost" onClick={() => setLost(true)}>{t("devices.remove.lost")}</Button>}
+          {offer.lost &&<Button data-testid="device-secret-offer-lost" onClick={() => setLost(true)}>{t("devices.remove.lost")}</Button>}
           {stopped
             ? <Button variant="primary" data-testid="device-secret-offer-remove" onClick={() => setRemoving({ key: stopped.key, name: stopped.name })}>{fillNames(t("devices.secret.removeOffer"), { device: stopped.name })}</Button>
             : <Button variant="primary" data-testid="device-secret-offer-new" disabled={secret.busy} onClick={() => void newSecret(true)}>{t("devices.secret.button")}</Button>}
           <Button data-testid="device-secret-offer-dismiss" onClick={() => ask("dismiss", engine.call("deviceSecretOfferDismiss").then(() => setAnswered({ key: stopped?.key })))}>{t("devices.secret.notNow")}</Button>
         </Row>
       )}
-      {thisActive && view?.secretOffer && refused.dismiss && <div className="px-4 py-3"><Notice problem={refused.dismiss} testId="device-secret-offer-error" /></div>}
+      {thisActive && offer && refused.dismiss && <div className="px-4 py-3"><Notice problem={refused.dismiss} testId="device-secret-offer-error" /></div>}
       {/* On a Desktop with a standby device (WISP 06 § User experience): this device's own switch, never the profile's. Not on Android, where it would hold nothing. */}
       {keepAwakeForDevices() && hasStandby(view) && (
         <Row label={t("devices.section.keepAwake")} info={t("devices.section.keepAwakeHint")} testId="device-keep-awake">
