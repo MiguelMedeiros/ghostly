@@ -235,21 +235,18 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
   // An unplugged microphone or camera may end its track before the device list says anything.
   useEffect(() => {
     if (!active) return;
-    let live = true;
     const tracks = [audioTrack, videoTrack].filter((t): t is NonNullable<typeof t> => !!t);
     // A list that comes after the call ended (unplugged as it hung up) is not checked: it would tell the next call.
     const ended = () => {
+      const thisCall = callsEnded.current;
       void listDevices().then((next) => {
-        if (!live) return;
+        if (callsEnded.current !== thisCall) return;
         setList(next);
         void check(next);
       });
     };
     tracks.forEach((t) => t.addEventListener?.("ended", ended));
-    return () => {
-      live = false;
-      tracks.forEach((t) => t.removeEventListener?.("ended", ended));
-    };
+    return () => tracks.forEach((t) => t.removeEventListener?.("ended", ended));
   }, [active, audioTrack, videoTrack, check]);
 
   // The speaker the profile chose, from the start of each call; the offers are made again in the next call.

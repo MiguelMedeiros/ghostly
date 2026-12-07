@@ -192,6 +192,32 @@ describe("a call's device unplugged mid-call", () => {
       localStorage.clear();
     }
   });
+
+  it("says the default took over when a track ended and the camera was turned on before its devices came", async () => {
+    const { webrtc, mic, camera } = call(false);
+    webrtc.isVideoOff = true;
+    webrtc.localStream = { getAudioTracks: () => [mic], getVideoTracks: () => [] } as unknown as MediaStream;
+    vi.mocked(watchDevices).mockImplementation(() => () => {});
+    vi.mocked(listDevices).mockResolvedValue(devices(["c1"], ["m1", "m2"]));
+    const { result, rerender } = renderHook(() => useCallDevices(webrtc));
+    await act(async () => {});
+    const ended = vi.mocked(mic.addEventListener).mock.calls.find(([type]) => type === "ended")?.[1] as () => void;
+
+    // The microphone's track ends with no devicechange after it, and the camera goes on before its list comes.
+    mic.readyState = "ended";
+    let listed = (_: DeviceList) => {};
+    vi.mocked(listDevices).mockReturnValue(new Promise((resolve) => { listed = resolve; }));
+    act(() => ended());
+    webrtc.isVideoOff = false;
+    webrtc.localStream = { getAudioTracks: () => [mic], getVideoTracks: () => [camera] } as unknown as MediaStream;
+    rerender();
+    await act(async () => {});
+    await act(async () => listed(devices(["c1"], ["m2"])));
+    await act(async () => {});
+
+    expect(webrtc.switchMicrophone).toHaveBeenCalledWith(null);
+    expect(result.current?.notice).toMatchObject({ kind: "audioinput", type: "lost", name: "Mic m1" });
+  });
 });
 
 describe("a device chosen in the call's menu", () => {
