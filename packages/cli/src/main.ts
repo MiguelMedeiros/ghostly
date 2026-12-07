@@ -232,6 +232,18 @@ export function oneChatOnly(method: string, params: Record<string, unknown>): bo
 const GROUP_EDGES_ONLY: ReadonlySet<string> = new Set(["group.send", "group.edit", "group.react", "group.typing", "group.rename", "group.picture", "group.call", "group.hub", "group.rotate"]);
 
 /**
+ * A command that makes a new group or joins one by its link: a one-shot for it leaves the saved 1:1 chats and the saved
+ * groups' edges unstarted (`deferChats`). The groups' ticks still run (not `deferGroups`): a join knocks at the link's
+ * entry on them. Started, each saved chat put its records and its leave packet on the relays, and each group's edges
+ * theirs: with 12 invites and seven groups saved, a `group join` asked the relay about 41 keys (6 to 9 alone) and its
+ * knock, behind them, never got in, and `group create` 34 keys (none alone); with 500 chats and 50,000 messages
+ * `group create` took 1.8 to 3.5 s and 280 MB instead of 0.4 to 0.6 s and 190 MB.
+ */
+export function newGroupOnly(method: string): boolean {
+  return method === "group.create" || method === "group.join";
+}
+
+/**
  * A command about one group that goes over its edges only (`GROUP_EDGES_ONLY`): a one-shot for it leaves the saved 1:1
  * chats and the other groups' edges unstarted (`deferChats`), and starts the group's own (`startNamedChats`). Started,
  * each saved chat put its records and its leave packet on the relays: with 12 invites saved, one `group send` asked the
@@ -254,12 +266,14 @@ export function oneGroupOnly(method: string): boolean {
  * with 50,000. `saved list` reads each saved row by its key, a quoted original by its id and the contact's name from
  * the chat's record: 1.2 s instead of 0.7 s with 30,000 messages, nothing saved. The escrow reads (`escrow list`,
  * `escrow market list`, `escrow status` with no `--refresh`) read the escrow blocks from the store themselves, every
- * chat an unstarted one too: each chat's history was read whole at start and again for its blocks.
+ * chat an unstarted one too: each chat's history was read whole at start and again for its blocks. `events` reads the
+ * event journal only (`EventHub.replay`): 0.6 to 1.1 s and 213 MB instead of 0.42 s and 180 MB with 500 chats and
+ * 50,000 messages.
  */
 const NO_HISTORY_READS: ReadonlySet<string> = new Set([
   "status", "profile.get", "settings.get", "status.get", "companion.status", "chat.list", "group.list", "group.get", "group.history",
   "call.list", "service.list", "identity.list", "x401.credential.list", "app.served", "wallet.list", "wallet.history",
-  "payment.list", "identity.providers", "saved.list", "escrow.list", "escrow.market.list",
+  "payment.list", "identity.providers", "saved.list", "escrow.list", "escrow.market.list", "events.replay",
 ]);
 
 /**
@@ -283,9 +297,19 @@ const NO_HISTORY_WRITES: ReadonlySet<string> = new Set([
  * Calls that name their thing by an id of no chat (a proof, a service, a payment, a call) and need the chats once it is
  * found (a proof is withdrawn from each; a call may ring in any): a one-shot for one leaves every saved chat and group
  * unstarted, looks the id up, and starts them only when it names something (api.ts `startOnceFound`). Each started every
- * saved chat first, then said not_found for a typo: with 20 chats, 20 relay requests and 0.4-0.7 s more.
+ * saved chat first, then said not_found for a typo: with 20 chats, 20 relay requests and 0.4-0.7 s more. So do the
+ * escrow actions that name an escrow (its contract is found in the store's escrow blocks, an unstarted chat's too): an
+ * unknown id took 1.5 s and 31 relay requests with 500 chats, 0.4 s and 27 with 10.
  */
-const LOOKED_UP_FIRST: ReadonlySet<string> = new Set(["identity.remove", "service.enable", "service.remove", "payment.reclaim", "call.hangup"]);
+const LOOKED_UP_FIRST: ReadonlySet<string> = new Set([
+  "identity.remove", "service.enable", "service.remove", "payment.reclaim", "call.hangup",
+  "escrow.fund", "escrow.release", "escrow.refund", "escrow.dispute", "escrow.arbitrate", "escrow.cancel", "escrow.sweep",
+]);
+
+/** Whether a one-shot for this call looks the id it names up before any saved chat or group starts (`LOOKED_UP_FIRST`). */
+export function looksUpFirst(method: string): boolean {
+  return LOOKED_UP_FIRST.has(method);
+}
 
 /** Whether a one-shot for this call leaves every saved chat unstarted, its history unread (`NO_HISTORY_READS`, `NO_HISTORY_WRITES`). */
 export function readsNoHistory(method: string, params: Record<string, unknown> = {}): boolean {
@@ -2000,7 +2024,7 @@ async function tableCommand(name: string, argv: string[]): Promise<void> {
       return joined.answer;
     }
     return result;
-  }, { deferGroups: chatOnly(command.method, params) || newChatOnly(command.method), deferChats: oneChatOnly(command.method, params) || oneGroupOnly(command.method) || readsNoHistory(command.method, params), offline: offlineCall(command.method, params) }, { method: command.method, params });
+  }, { deferGroups: chatOnly(command.method, params) || newChatOnly(command.method), deferChats: oneChatOnly(command.method, params) || oneGroupOnly(command.method) || newGroupOnly(command.method) || readsNoHistory(command.method, params), offline: offlineCall(command.method, params) }, { method: command.method, params });
   if (translator) {
     try { printAnswer(await (await import("./translate")).translateAnswer(result, translator)); } finally { translator.close(); }
     return;

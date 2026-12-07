@@ -27,6 +27,13 @@ vi.mock("@ghostly/core", async (load) => {
   return { ...real, isP2PCallOfferer: (mine: string, theirs: string) => (offererRule.turned ? real.isP2PCallOfferer(theirs, mine) : real.isP2PCallOfferer(mine, theirs)) };
 });
 
+/** Whether the lock screen covers the app: one test locks it over the call. */
+const lock = vi.hoisted(() => ({ on: false }));
+vi.mock("../../contexts/LockScreenContext", async (load) => ({
+  ...(await load<typeof import("../../contexts/LockScreenContext")>()),
+  useIsLocked: () => lock.on,
+}));
+
 /**
  * `useP2PGroupCall` over fake connections: the test DOM has no WebRTC. Each hook gets a port on one in-memory group
  * (`Group`): presences become the others' `peers`, signals reach the one they name. The fake connection keeps what
@@ -196,6 +203,8 @@ const mountedViews: Array<{ unmount: () => void }> = [];
 
 afterEach(() => {
   offererRule.turned = false;
+  lock.on = false;
+  Reflect.deleteProperty(document, "visibilityState");
   for (const view of mountedViews.splice(0)) view.unmount();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -611,20 +620,27 @@ describe("useP2PGroupCall", () => {
     expect(b.result.current.participants).toHaveLength(2);
   });
 
-  it("marks who speaks from an analyser on each voice, and closes the analysers at leave", async () => {
-    const contexts: Array<{ close: ReturnType<typeof vi.fn>; level: number }> = [];
+  /** Every audio context the call opens (one per voice it measures), each giving its own `level`. */
+  function audioContexts() {
+    const contexts: Array<{ close: ReturnType<typeof vi.fn>; level: number; reads: number }> = [];
     class FakeAudioContext {
       state = "running";
       level = 0;
+      reads = 0;
       readonly close = vi.fn(async () => {});
       constructor() { contexts.push(this); }
       createAnalyser() {
-        return { fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(this.level) };
+        return { fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => { this.reads++; samples.fill(this.level); } };
       }
       createMediaStreamSource() { return { connect: () => {} }; }
       async resume() {}
     }
     vi.stubGlobal("AudioContext", FakeAudioContext);
+    return contexts;
+  }
+
+  it("marks who speaks from an analyser on each voice, and closes the analysers at leave", async () => {
+    const contexts = audioContexts();
     const group = new Group();
     const a = group.join("aaa");
     const b = group.join("bbb");
@@ -640,6 +656,49 @@ describe("useP2PGroupCall", () => {
     });
     await act(() => a.result.current.leave());
     expect(contexts.filter((c) => c.close.mock.calls.length)).toHaveLength(2);
+  });
+
+  /** Waits past a few of the meters' reads: nothing measured meanwhile opens or reads a context. */
+  const pastReads = () => act(() => new Promise((done) => setTimeout(done, 700)));
+
+  it.each([
+    ["the page is hidden", (hidden: boolean) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }],
+    ["the app is locked over the call", (locked: boolean) => {
+      lock.on = locked;
+    }],
+  ] as const)("measures nobody's voice while %s, and again once the call is in sight", async (_, hide) => {
+    // Nobody sees the speaking marks then: each voice kept its own audio context read 5 times a second, and every
+    // change of who speaks drew the call's window again, for the whole call.
+    const contexts = audioContexts();
+    const group = new Group();
+    const a = group.join("aaa");
+    const b = group.join("bbb");
+    await grantAll();
+    await waitFor(() => expect(contexts).toHaveLength(4));
+    for (const c of contexts) c.level = 0.5;
+    await waitFor(() => expect(a.result.current.activeSpeaker).not.toBeNull());
+    act(() => hide(true));
+    a.update();
+    b.update();
+    // Every meter closed, and nobody is marked as speaking any more.
+    await waitFor(() => expect(contexts.every((c) => c.close.mock.calls.length === 1)).toBe(true));
+    expect(a.result.current.activeSpeaker).toBeNull();
+    expect(a.result.current.local.speaking).toBe(false);
+    expect(a.result.current.participants[0].speaking).toBe(false);
+    const reads = contexts.map((c) => c.reads);
+    await pastReads();
+    expect(contexts).toHaveLength(4);
+    expect(contexts.map((c) => c.reads)).toEqual(reads);
+    act(() => hide(false));
+    a.update();
+    b.update();
+    // In sight again: each voice is measured anew.
+    await waitFor(() => expect(contexts).toHaveLength(8));
+    for (const c of contexts) c.level = 0.5;
+    await waitFor(() => expect(a.result.current.participants[0].speaking).toBe(true));
   });
 
   it("connects to the first seven others by key at most", () => {
