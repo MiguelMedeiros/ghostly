@@ -573,13 +573,18 @@ function answeredWithin(answer: Promise<boolean>, ms: number): Promise<boolean> 
   return Promise.race([answer, late]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * Whether a parsed URL's `hostname` is one a relay can have: a DNS name (an IDN as `new URL` spells it, in punycode),
+ * an IPv4 address or an IPv6 one in brackets. `new URL` keeps a comma and `!$&'()*+;=` in a host, which no DNS name
+ * has: two relays pasted on one line (`https://a.example,https://b.example`) would be one relay that never resolves.
+ */
+export const relayHostname = (hostname: string): boolean => /^(?:[a-z\d._-]+|\[[\da-f:.]+\])$/.test(hostname);
+
 export function normalizeRelayUrl(input: string): string | null {
   try {
     const url = new URL(input.trim());
     if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-    // `new URL` keeps a comma and `!$&'()*+;=` in a host, which no DNS name has: two relays pasted on one line
-    // (`https://a.example,https://b.example`) would be one relay that never resolves.
-    if (!/^(?:[a-z\d._-]+|\[[\da-f:.]+\])$/.test(url.hostname)) return null;
+    if (!relayHostname(url.hostname)) return null;
     return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
   } catch {
     return null;
