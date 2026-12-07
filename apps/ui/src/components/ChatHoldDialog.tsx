@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { HOLD_LIMITS } from "@ghostly/core";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import type { PeerHoldState, PeerLinkState } from "../lib/platform";
 import { Switch } from "./wallet/ui";
@@ -47,6 +48,8 @@ export function ChatHoldDialog({ peer, name, onSave, onClose }: { peer: PeerLink
   const connected = peer.dataLink === "open";
   const contact = !initial ? t("chat.hold.off") : hold?.peerAllows === undefined ? (connected ? t("chat.hold.contactOnSession") : t("chat.hold.contactOnConnect")) : hold.peerAllows ? t("chat.hold.contactAllows") : t("chat.hold.contactOff");
   const days = Math.round((hold?.ttlMs ?? 0) / 86_400_000);
+  // What the engine holds: any file up to one bundle, and nothing larger (a picture neither). A string, so `days` stays the count.
+  const size = sizeIn(HOLD_LIMITS.maxBundleBytes / 1024 / 1024, "mb", t);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 animate-fade-in" {...backdrop}>
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="chat-hold-title" data-testid="chat-hold" className="focus:outline-none w-full max-w-md max-h-full overflow-y-auto bg-panel-header border border-border rounded-2xl shadow-2xl p-5 space-y-4">
@@ -54,7 +57,7 @@ export function ChatHoldDialog({ peer, name, onSave, onClose }: { peer: PeerLink
             sideways on a phone, and in Arabic the title's start was drawn off the dialog. */}
         <div className="[overflow-wrap:anywhere]">
           <h2 id="chat-hold-title" className="text-lg font-medium text-text-primary">{fillNames(t("chat.hold.title"), { name })}</h2>
-          <p className="text-xs text-text-muted mt-1">{fillNames(t("chat.hold.intro", { days }), { name })}</p>
+          <p className="text-xs text-text-muted mt-1">{fillNames(t("chat.hold.intro", { days, size }), { name })}</p>
         </div>
         <div className="bg-surface rounded-xl divide-y divide-border">
           <div className="flex items-center gap-3 px-4 py-3">

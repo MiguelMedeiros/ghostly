@@ -107,6 +107,18 @@ describe("a chat's hold dialog, Save", () => {
     expect(save).toHaveFocus();
   });
 
+  // The engine holds any file up to one bundle (HOLD_LIMITS.maxBundleBytes), a PDF or a voice message too, and nothing
+  // larger, a picture neither: the dialog said "Text, pictures and payment requests" (1.17.4).
+  it("names what is held as the engine holds it: files and voice messages up to 8 MB, in the app's language", () => {
+    renderApp(<ChatHoldDialog peer={peer} name="Ana" onSave={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId("chat-hold")).toHaveTextContent("Text, files and voice messages up to 8 MB, and payment requests; never ecash.");
+  });
+
+  it("says the size in the app's own unit", () => {
+    renderApp(<ChatHoldDialog peer={peer} name="Ana" onSave={vi.fn()} onClose={vi.fn()} />, { language: "fr" });
+    expect(screen.getByTestId("chat-hold")).toHaveTextContent("jusqu'à 8 Mo");
+  });
+
   it("stays disabled until the switch changes", async () => {
     const { user } = renderApp(<ChatHoldDialog peer={peer} name="Ana" onSave={vi.fn()} onClose={vi.fn()} />);
     expect(screen.getByTestId("chat-hold-save")).toBeDisabled();

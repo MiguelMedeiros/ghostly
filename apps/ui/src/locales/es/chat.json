@@ -242,7 +242,7 @@
     "contactOnSession": "Contacto: se muestra cuando la sesión esté activa",
     "heldMany": "{{count}} elementos guardados para {{name}} · {{used}} MB de {{max}} MB",
     "heldOne": "1 elemento guardado para {{name}} · {{used}} MB de {{max}} MB",
-    "intro": "Mientras {{name}} no esté, lo que envíes espera en tu propio almacenamiento, sellado para que solo esa persona lo abra, hasta {{days}} días. Textos, imágenes y solicitudes de pago; nunca ecash. También tiene que permitirlo.",
+    "intro": "Mientras {{name}} no esté, lo que envíes espera en tu propio almacenamiento, sellado para que solo esa persona lo abra, hasta {{days}} días. Textos, archivos y mensajes de voz de hasta {{size}}, y solicitudes de pago; nunca ecash. También tiene que permitirlo.",
     "noStorage": "Almacenamiento: sin configurar. Configura S3 en Perfil → Copias de seguridad para retener mensajes; recoger los suyos no lo necesita.",
     "nothing": "Retenido: nada",
     "off": "Desactivado en este chat",

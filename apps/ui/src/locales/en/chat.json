@@ -239,7 +239,7 @@
     "contactOnSession": "Contact: shown once the session is up",
     "heldMany": "{{count}} items held for {{name}} · {{used}} MB of {{max}} MB",
     "heldOne": "1 item held for {{name}} · {{used}} MB of {{max}} MB",
-    "intro": "While {{name}} is away, what you send waits in your own storage, sealed so only they can open it, for up to {{days}} days. Text, pictures and payment requests; never ecash. They need to allow it too.",
+    "intro": "While {{name}} is away, what you send waits in your own storage, sealed so only they can open it, for up to {{days}} days. Text, files and voice messages up to {{size}}, and payment requests; never ecash. They need to allow it too.",
     "noStorage": "Storage: not set up. Set up S3 storage under Profile → Backups to hold messages; picking up theirs needs none.",
     "nothing": "Held: nothing",
     "off": "Off in this chat",
