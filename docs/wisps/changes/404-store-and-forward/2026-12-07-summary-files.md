@@ -1,0 +1,1 @@
+The Summary row names what is held as the body and the clients do: text, a file or voice message up to 8 MB (one bundle, `maxBundleBytes`), or a payment request; it said "a picture", and a picture larger than that is not held. Wording only. No wire change.

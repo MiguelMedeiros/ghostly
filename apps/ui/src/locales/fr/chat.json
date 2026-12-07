@@ -243,7 +243,7 @@
     "contactOnSession": "Contact : affiché une fois la session établie",
     "heldMany": "{{count}} éléments gardés pour {{name}} · {{used}} Mo sur {{max}} Mo",
     "heldOne": "1 élément gardé pour {{name}} · {{used}} Mo sur {{max}} Mo",
-    "intro": "Pendant l'absence de {{name}}, ce que vous envoyez attend dans votre propre stockage, scellé pour que seule cette personne puisse l'ouvrir, jusqu'à {{days}} jours. Textes, images et demandes de paiement ; jamais d'ecash. Elle doit aussi l'autoriser.",
+    "intro": "Pendant l'absence de {{name}}, ce que vous envoyez attend dans votre propre stockage, scellé pour que seule cette personne puisse l'ouvrir, jusqu'à {{days}} jours. Textes, fichiers et messages vocaux jusqu'à {{size}}, et demandes de paiement ; jamais d'ecash. Elle doit aussi l'autoriser.",
     "noStorage": "Stockage : non configuré. Configurez un stockage S3 dans Profil → Sauvegardes pour garder des messages ; récupérer les siens n'en demande pas.",
     "nothing": "Gardé : rien",
     "off": "Désactivé dans cette discussion",
