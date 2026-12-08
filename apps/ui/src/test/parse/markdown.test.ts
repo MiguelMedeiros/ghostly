@@ -323,6 +323,24 @@ describe("[text](url) links", () => {
     }
   });
 
+  it("reads a host of many labels in those words to its last one, and a long sentence of them as text", () => {
+    const words = (script: string[], n: number) => Array.from({ length: n }, (_, i) => script[i % script.length]);
+    const ja = ["ログイン", "セキュア", "アカウント", "確認", "サポート", "ヘルプ", "本人", "認証", "ブログ"];
+    const zh = ["登录", "安全", "账户", "验证", "支持", "帮助", "本人", "认证", "详情"];
+    const ar = ["تسجيل", "دخول", "حساب", "تحقق", "دعم", "مساعدة", "خدمة", "امن", "بنك"];
+    const hosts = [[ja, ".", "com"], [ja, "・", "com"], [zh, ".", "com"], [ar, ".", "com"], [ja, ".", "中国"], [zh, "。", "公司"], [ja, ".", "com."]] as const;
+    for (const n of [8, 9, 10, 18, 19, 20]) {
+      for (const [script, dot, tld] of hosts) {
+        const label = [...words(script, n), tld].join(dot);
+        expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+        expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
+      }
+      for (const label of [words(ja, n).join("・"), words(zh, n).join("。"), `${words(ja, n).join("・")}。`, words(ar, n).join(".")]) {
+        expect(labelMisleads(label, "https://example.com/blog"), label).toBe(false);
+      }
+    }
+  });
+
   it("keeps those words as text before a sentence's punctuation, and still checks a word that only looks like a top-level domain", () => {
     for (const label of [
       "東京・大阪。", "ジョン・スミス（著）", "ジョン・スミス♪", "ジョン・スミス※", "北京。上海…", "東京・大阪～", "東京・大阪/名古屋", "詳細。ブログ!",

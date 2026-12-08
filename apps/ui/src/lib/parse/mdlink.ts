@@ -25,6 +25,11 @@ function hostOf(url: string): string | null {
  */
 const ADDRESS =
   /(?:[a-z][a-z\d+.-]{0,20}:\/\/)?[\p{L}\p{N}][\p{L}\p{N}\p{M}-]{0,62}(?:\.\p{M}*[\p{L}\p{N}][\p{L}\p{N}\p{M}-]{0,62}){1,8}/giu;
+/**
+ * The labels right after an `ADDRESS` match that its 9-label cap left out, up to the 127 a host can hold (so a long run
+ * of dots costs no more than that per match).
+ */
+const MORE_LABELS = /^(?:\.\p{M}*[\p{L}\p{N}][\p{L}\p{N}\p{M}-]{0,62}){1,118}/u;
 /** Ends in a top-level domain (letters), or is an IPv4 address. "v1.2", "3.14" and "e.g." are not hosts. */
 const LOOKS_LIKE_HOST = /\.\p{M}*\p{L}[\p{L}\p{N}\p{M}-]{1,62}$|^\d{1,3}(?:\.\d{1,3}){3}$/u;
 /** File extensions no top-level domain uses: "report.pdf", "Node.js" and "package.json" are names, not hosts. */
@@ -232,10 +237,13 @@ function namesAnotherHost(text: string, target: string): boolean {
     if (bare === written) {
       // A sentence's word after one of its own ("ジョン・スミス") or after a host ("paypal.com・ログイン") is no label of
       // a host; after any other word it is that word's top-level domain ("paypal・スミス").
-      const labels = bare.split(".");
+      // `ADDRESS` takes at most 9 labels: the words are read up to the last one the dots join, which ends the host.
+      const rest = text.slice(found.index + written.length);
+      const more = MORE_LABELS.exec(rest)?.[0] ?? "";
+      const labels = (bare + more).split(".");
       // With such a sign after it (`RUNS_ON`) the last word is still checked as a top-level domain; a sentence's own
       // punctuation after it ("東京・大阪。", "ジョン・スミス（著）") keeps it a sentence's word.
-      const runsOn = RUNS_ON.test(text.slice(found.index + written.length));
+      const runsOn = RUNS_ON.test(rest.slice(more.length));
       while (labels.length > 1 && !runsOn && sentenceWord(labels[labels.length - 1])) {
         const before = labels.slice(0, -1);
         if (!SCRIPT_WORD.test(before[before.length - 1]) && !LOOKS_LIKE_HOST.test(before.join("."))) break;
