@@ -1,4 +1,4 @@
-import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Navigate } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { AppStoreSummary, BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
@@ -97,6 +97,24 @@ function handOverTarget(to: HandOver): HTMLElement | null {
     if (target) return target;
   }
   return null;
+}
+
+/**
+ * Where an install screen gives the focus back when the control that opened it went while it was open (the app
+ * installed or allowed in another tab, its listing taken down by the page's update check): the listing's row, which
+ * says why its Install went (it takes the focus then too); the app's row in the installed list, its Open first (as
+ * after an install here); the listing's store; else Add. Never the page.
+ */
+function installScreenBack(ref: string, store?: string): RefObject<HTMLElement | null> {
+  return {
+    get current() {
+      const block = store === undefined ? null : document.querySelector(`[data-testid=app-store][data-key="${CSS.escape(store)}"]`);
+      const listing = block?.querySelector<HTMLElement>(`[data-testid=app-listing][data-ref="${CSS.escape(ref)}"][tabindex]`);
+      const row = document.querySelector(rowOf("installed-app", ref));
+      return listing ?? row?.querySelector<HTMLElement>("[data-testid=installed-app-open]") ?? row?.querySelector<HTMLElement>("button")
+        ?? block?.querySelector<HTMLElement>("button:not(:disabled)") ?? document.querySelector<HTMLElement>("[data-testid=apps-add]");
+    },
+  };
 }
 
 /** Drawn again only when its app changed, not for the page's toast, screens or a store's read (each callback is the page's one). */
@@ -530,6 +548,9 @@ export function Apps() {
   const [installing, setInstalling] = useState<{ store: string; listing: AppListing } | null>(null);
   // A built-in app opened for the first time: its install screen, then it opens.
   const [first, setFirst] = useState<BuiltInAppOffer | null>(null);
+  // The control that opened an install screen can go while it is open: where the focus goes back to then.
+  const installingBack = useMemo(() => installing ? installScreenBack(installing.listing.ref, installing.store) : undefined, [installing]);
+  const firstBack = useMemo(() => first ? installScreenBack(first.ref) : undefined, [first]);
   const [removing, setRemoving] = useState(false);
   const [picking, setPicking] = useState<{ app: InstalledAppView; options?: OpenAppOptions } | null>(null);
   // Installed from a listing or a pasted link: what had the focus is gone, so it goes to the app's row (its Open), not the page.
@@ -677,12 +698,12 @@ export function Apps() {
       {shown && <InstalledAppDialog app={shown} onClose={() => setDetails(null)} onOpen={open} onUninstalled={() => setGone({ app: shown.ref })} />}
       {picking && <AppChatPicker app={picking.app} options={picking.options} onClose={() => setPicking(null)} />}
       {first && (
-        <AppInstallDialog source={{ builtIn: first.ref }} title={first.title} openAfter onClose={() => setFirst(null)}
+        <AppInstallDialog source={{ builtIn: first.ref }} title={first.title} openAfter onClose={() => setFirst(null)} fallback={firstBack}
           onInstalled={(app) => { setJustInstalled(app.ref); open(app); }} />
       )}
       {installing && (
         <AppInstallDialog source={{ store: installing.store, ref: installing.listing.ref }} title={installing.listing.title} onClose={() => setInstalling(null)}
-          onInstalled={(app) => setJustInstalled(app.ref)} />
+          fallback={installingBack} onInstalled={(app) => setJustInstalled(app.ref)} />
       )}
       {studioOpen && (
         <Suspense fallback={<StudioLoading onClose={() => setStudioOpen(false)} />}>
