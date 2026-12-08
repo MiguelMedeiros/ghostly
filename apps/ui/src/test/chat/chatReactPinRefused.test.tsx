@@ -85,4 +85,20 @@ describe("a reaction or a pin the engine refuses in a 1:1 chat", () => {
     await bubble();
     expect(screen.queryByTestId("chat-notice")).not.toBeInTheDocument();
   });
+
+  // The engine answered after the chat was left (a slow storage write): the refusal was kept, and said on the way back.
+  it("a refusal that comes once the chat was left is not said on the way back", async () => {
+    const { user, engine, rerender } = openChat();
+    let answer!: (result: { error: string; refused: true }) => void;
+    engine.on("react", () => new Promise(resolve => { answer = resolve; }));
+    await user.click(within(await bubble()).getByTestId("message-react-action"));
+    await user.click(screen.getAllByTestId("reaction-quick")[0]);
+    await waitFor(() => expect(engine.callsTo("react")).toHaveLength(1));
+    rerender(<Chat sessionId="chat-1" visible={false} onCallChange={() => {}} callLayer={null} />);
+    answer({ error: LIMITED, refused: true });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    rerender(<Chat sessionId="chat-1" visible onCallChange={() => {}} callLayer={null} />);
+    await bubble();
+    expect(screen.queryByTestId("chat-notice")).not.toBeInTheDocument();
+  });
 });
