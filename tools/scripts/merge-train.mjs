@@ -435,6 +435,8 @@ export function order(prs) {
  * so a push takes the pull request out of the line (`newCommitsText`), and the line is ordered by the latest `queue`.
  */
 const AT_BACK = "again at the back once it is reviewed and queued";
+/** The end of `waiting`'s reason for a fork's pull request: no run of the train boards one, so its place leads nowhere. */
+const NEVER = "which the train never lands";
 
 /**
  * Why a green full run of a pull request does not count (`own`, `planned` in `tick`), as what starts one that does, or
@@ -452,15 +454,17 @@ function notCounted(pr) {
 
 /** Why a queued pull request cannot board now, or null. It keeps its place while it waits, unless the reason says otherwise. */
 export function waiting(pr) {
+  // First of all: no run boards a fork's, so a hold, a review, a draft or a conflict it waits for leads nowhere either.
+  if (pr.fork) return `it comes from a fork, ${NEVER}: a maintainer lands it by hand (take \`${LABEL.queue}\` off first), or it is opened again from a branch of this repository`;
   if (onHold(pr)) return `it is on hold (\`${HOLD}\`): it boards once the label comes off`;
   // Nothing starts a train run when a verdict is posted: the next scheduled one sees it.
-  if (pr.review?.until === null) return `a reviewer asked for changes on its head at ${hhmm(pr.review.since)} UTC: it waits for a later \`Review: approved\` on this head or a new head, and boards on the train's next pass after that (up to about 30 minutes later)`;
+  // A pushed fix is a new head, which takes it out of the line (`newCommitsText`): only an approval keeps its place.
+  if (pr.review?.until === null) return `a reviewer asked for changes on its head at ${hhmm(pr.review.since)} UTC. A later \`Review: approved\` on this head keeps its place, and it boards on the train's next pass after that (up to about 30 minutes later); after a pushed fix it leaves the line and joins it ${AT_BACK}`;
   if (pr.review) return `a review is running on its head since ${hhmm(pr.review.since)} UTC (until ${hhmm(pr.review.until)} UTC at the latest): it boards on the train's next pass after the review's verdict is posted (up to about 30 minutes later), or after that time`;
   if (pr.draft) return "it is a draft";
   // First of the rest: GitHub runs no pull_request workflow on a pull request that conflicts with its base, so no CI
   // remedy below can work until the conflict is resolved. `tick` reads it only for one that waits anyway.
   if (pr.conflict) return `it conflicts with \`${pr.base}\`, and GitHub runs no CI on a pull request until its conflict with the base is resolved; merge \`origin/${pr.base}\` into it. It keeps its place until then; after that push it leaves the line and joins it ${AT_BACK}`;
-  if (pr.fork) return "it comes from a fork";
   if (pr.unread === "comments") return `it has more comments than the train reads (${PAGES_READ * 100}), so it cannot find its own record of the reviewed head; it moves on once a maintainer deletes some of them`;
   if (pr.unread) return `it has more events than the train reads (${PAGES_READ * 100}), so it cannot tell when it was queued or whether its base changed; close it and open a new pull request from the same branch, which joins the line ${AT_BACK}`;
   if (pr.ci === "failure") return `CI Success is red on its last commit. A re-run of a failed job keeps its place; after a pushed fix it leaves the line and joins it ${AT_BACK}`;
@@ -634,7 +638,7 @@ export function positionText(base, pr, place, batch, head = pr.sha, alone = null
     ? ` Waiting for company: a batch leaves once ${company.minBatch} can board (${company.count} now), or at the train's first run after ${new Date(company.leavesAt).toISOString().slice(11, 16)} UTC. It keeps its place.`
     : "";
   // A lone one parked in line (`parked`, its mark) keeps the mark, so the run after its hold or draft picks it up again.
-  return `${POSITION}${mark}${parked ? aloneOf(parked) : ""}\nMerge train: in line for \`${base}\`: **${ordinal(place)}**.${why ? ` Waiting: ${why}.${why.includes(AT_BACK) ? "" : " It keeps its place."}` : `${after}${wait}${note}`}${hold}`;
+  return `${POSITION}${mark}${parked ? aloneOf(parked) : ""}\nMerge train: in line for \`${base}\`: **${ordinal(place)}**.${why ? ` Waiting: ${why}.${why.includes(AT_BACK) || why.includes(NEVER) ? "" : " It keeps its place."}` : `${after}${wait}${note}`}${hold}`;
 }
 
 /** The head a pull request had when the train first saw it queued (the reviewed one), from its position comment. */

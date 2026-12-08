@@ -327,10 +327,11 @@ describe("the line", () => {
     expect(pickBatch(line).map((p) => p.number)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
   });
 
-  it("puts a conflict with the base before every reason but a hold or a draft", () => {
+  it("puts a conflict with the base before every reason but a fork, a hold or a draft", () => {
     const pr = (extra = {}) => ({ number: 1, ci: "failure", draft: false, fork: false, base: "epic/x", conflict: true, labels: [LABEL.queue], ...extra });
     expect(waiting(pr())).toBe("it conflicts with `epic/x`, and GitHub runs no CI on a pull request until its conflict with the base is resolved; merge `origin/epic/x` into it. It keeps its place until then; after that push it leaves the line and joins it again at the back once it is reviewed and queued");
-    for (const extra of [{ ci: "pending", fast: "failure" }, { ci: "pending", misplanned: true }, { fork: true }, { unread: "events" }]) expect(waiting(pr(extra))).toMatch(/^it conflicts with `epic\/x`/);
+    for (const extra of [{ ci: "pending", fast: "failure" }, { ci: "pending", misplanned: true }, { unread: "events" }]) expect(waiting(pr(extra))).toMatch(/^it conflicts with `epic\/x`/);
+    expect(waiting(pr({ fork: true }))).toMatch(/^it comes from a fork/);
     expect(waiting(pr({ draft: true }))).toBe("it is a draft");
     expect(waiting(pr({ labels: [LABEL.queue, HOLD] }))).toMatch(/on hold/);
     expect(waiting(pr({ conflict: false }))).toMatch(/^CI Success is red/);
@@ -906,6 +907,31 @@ describe("a run of the train", () => {
     // A wait whose way out needs no push still keeps its place.
     expect(positionText("dev", pr({ draft: true }), 2, null)).toMatch(/Waiting: it is a draft\. It keeps its place\.$/);
     expect(positionText("dev", pr({ misplanned: true }), 2, null)).toMatch(/close and reopen it for a new run \(re-running that run plans it the same way again\)\. It keeps its place\.$/);
+  });
+
+  it("tells a fork's pull request that the train never lands it, and what does, not that it keeps its place", () => {
+    const fork = { number: 1, ci: "success", draft: false, fork: true, sha: "h1" };
+    const lands = "it comes from a fork, which the train never lands: a maintainer lands it by hand (take `queue` off first), or it is opened again from a branch of this repository";
+    expect(waiting(fork)).toBe(lands);
+    const said = positionText("dev", fork, 2, null);
+    expect(said).toMatch(/in line for `dev`: \*\*2nd\*\*\. Waiting: it comes from a fork, which the train never lands: .*a branch of this repository\.$/);
+    expect(said).not.toMatch(/It keeps its place/);
+  });
+
+  it("tells a fork's pull request that the train never lands it whatever else it waits for", () => {
+    const start = Date.parse("2026-12-08T03:00:00Z");
+    const fork = (extra) => ({ number: 1, ci: "success", draft: false, fork: true, sha: "h1", base: "dev", labels: [LABEL.queue], ...extra });
+    const cases = [
+      { labels: [LABEL.queue, HOLD] },
+      { review: { since: start, until: null } },
+      { review: { since: start, until: start + REVIEW_HOLD } },
+      { draft: true },
+      { conflict: true },
+    ];
+    for (const extra of cases) {
+      expect(waiting(fork(extra))).toMatch(/^it comes from a fork, which the train never lands/);
+      expect(positionText("dev", fork(extra), 2, null)).not.toMatch(/It keeps its place|keeps its place|boards once/);
+    }
   });
 
   it("rebuilds a batch on the new tip when the base moved under it", async () => {
@@ -3919,8 +3945,23 @@ describe("a pull request with a review running (Review: in progress)", () => {
       "a review is running on its head since 19:45 UTC (until 21:15 UTC at the latest): it boards on the train's next pass after the review's verdict is posted (up to about 30 minutes later), or after that time",
     );
     expect(waiting({ review: { since: start, until: null } })).toBe(
-      "a reviewer asked for changes on its head at 19:45 UTC: it waits for a later `Review: approved` on this head or a new head, and boards on the train's next pass after that (up to about 30 minutes later)",
+      "a reviewer asked for changes on its head at 19:45 UTC. A later `Review: approved` on this head keeps its place, and it boards on the train's next pass after that (up to about 30 minutes later); after a pushed fix it leaves the line and joins it again at the back once it is reviewed and queued",
     );
+  });
+
+  it("tells one with changes needed that a pushed fix takes it out of the line, as the next run does", async () => {
+    const repo = fakeRepo();
+    repo.add(11);
+    review(repo, 11, "Review: changes needed (head h11)");
+    await repo.run({ now: start + 60_000 });
+    expect(said(repo, 11)).toMatch(/after a pushed fix it leaves the line and joins it again at the back once it is reviewed and queued\.$/);
+    expect(said(repo, 11)).not.toMatch(/It keeps its place\.|or a new head/);
+    repo.pulls.get(11)!.sha = "h11b";
+    repo.runs.set("h11b", green);
+    const r = await repo.run({ now: start + 2 * 60_000 });
+    expect(r.dropped).toEqual([11]);
+    expect(repo.pulls.get(11)!.labels).toEqual([]);
+    expect(said(repo, 11)).toMatch(/new commits after it was queued/);
   });
 
   it("never lands one with changes needed on its head, past REVIEW_HOLD; it lands after a later approved", async () => {

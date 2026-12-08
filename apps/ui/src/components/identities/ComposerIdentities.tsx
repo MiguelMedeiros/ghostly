@@ -94,7 +94,7 @@ export function ComposerIdentityPicker({ peerKey, contact, initial, onClose, onS
   return <IdentityPicker peerKey={peerKey} contact={contact} initial={initial} onManage={() => { onClose(); nav.open("/identities"); }} onAdding={setAdding} onShared={onShared ?? onClose} head focusOnOpen
     frame={({ side, tone }, children) => (
       <ComposerSheet ref={ref} tabIndex={-1} role="dialog" aria-label={t("identities.mine.deckLabel")} data-testid="composer-identities" data-side={side}
-        className={`composer-identities ${tone} focus:outline-none max-h-[70dvh] overflow-y-auto`}>{children}</ComposerSheet>
+        className={`composer-identities ${tone} focus:outline-none`}>{children}</ComposerSheet>
     )} />;
 }
 

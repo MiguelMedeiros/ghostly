@@ -14,7 +14,7 @@ import type { GroupView } from "@ghostly/browser/shared/types";
 import { formatListTime } from "../lib/chatList";
 import { foldText, searchText } from "../lib/chatSearch";
 import type { Translate } from "../locales/translate";
-import { useState, useEffect, useCallback, useLayoutEffect, useRef } from "react";
+import { memo, useState, useEffect, useCallback, useDeferredValue, useLayoutEffect, useRef, type ReactNode } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import { NewGroupDialog } from "./NewGroupDialog";
 import { authorRoster, groupPath, groupReadAt, groupRouteId, invitationRow } from "../lib/groups";
@@ -133,6 +133,17 @@ const listExtras = (sessions: ChatSession[], groups: GroupView[]): string => [
   ...groups.map(g => [formatListTime(g.lastMessageAt), groupReadAt(g.id), mutedUntil(groupChat(g.id)), mentionsNotify(groupChat(g.id))].join()),
 ].join("\n");
 
+/**
+ * The list's rows, as `rows` draws them. A phone's list is hidden while a chat or a page is open over it (App.tsx), and
+ * stays mounted: once drawn with the chats read, it draws no row again until it shows. Opening a chat from a list of
+ * 300 drew every row behind it again (the open row's highlight, its unread count), ~0.4 ms a row on a mid phone, at
+ * every tap. A row that comes, goes or moves is drawn even so (`order`): Leave and Delete find the row after theirs in
+ * it (LeaveGroupDialog), and a group made from the list opens over it before its row comes.
+ */
+const ListRows = memo(function ListRows({ rows }: { hidden: boolean; ready: boolean; order: string; rows: () => ReactNode }) {
+  return rows();
+}, (was, now) => now.hidden && was.ready && now.ready && was.order === now.order);
+
 export function Sidebar() {
   const nav = useAppNavigation();
   const navigate = useNavigate();
@@ -154,7 +165,12 @@ export function Sidebar() {
   const collapsed = !isMobile && chatListCollapsed;
   // The rail has no search: it shows every chat. A phone turned on its side into a folded list keeps what was typed in
   // its search for the way back.
-  const search = collapsed ? "" : typed;
+  const field = collapsed ? "" : typed;
+  // The rows follow what is typed a draw later, in one React can stop for the next key: the search emptied at 300 chats
+  // put every row back in the page in the key's own draw, ~0.4 s before the field showed it on a mid phone. Folding is
+  // not typing: the rail shows every chat from its first draw, and a list unfolded with a search shows only what it finds.
+  const typedLater = useDeferredValue(typed);
+  const search = collapsed ? "" : typedLater;
   const sidebarRef = useRef<HTMLElement>(null), toggleRef = useRef<HTMLButtonElement>(null);
   // The button that folded or unfolded the list goes with it: the focus goes to the one that takes its place (in the
   // header, or at the top of the rail). A shortcut pressed elsewhere (the message field) leaves the focus where it is.
@@ -194,6 +210,8 @@ export function Sidebar() {
   // ...and for its rows to be read after that: the chats read before their histories came said "No messages" until the
   // sync's `session-updated`, 50 ms later (read again below, before the list is painted).
   const listReady = hydrated && readHydrated;
+  // A phone shows the list alone, at "/": anywhere else it is hidden under the open chat or page (App.tsx).
+  const listHidden = isMobile && location.pathname !== "/";
   const activeGroupId = groupRouteId(location.pathname);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   // A chat a call is on or rings in is not deleted under it: the dialog says to end the call first.
@@ -355,6 +373,9 @@ export function Sidebar() {
   const looseRows = byFolders ? partRows(looseGroups, loose, undefined) : [];
   const folderRows = new Map(shownFolders.map(folder => [folder.id, partRows(shownGroups.filter(g => folderOfGroup(g) === folder.id), filtered.filter(s => folderOf(s.id) === folder.id), folder.id)]));
   const parts: string[][] = byFolders ? [looseRows.map(r => r.key), ...[...folderRows.values()].map(rows => rows.map(r => r.key))] : search ? [] : [pinnedRows(loose)];
+  // Which rows the list draws, in their order: a hidden list draws them again only when this changes (`ListRows`).
+  const rowOrder = JSON.stringify([looseFolded, shownFolders.map(f => [f.id, f.folded]), [...folderRows.values()].map(rows => rows.map(r => r.key)),
+    looseRows.map(r => r.key), shownGroups.map(g => [g.id, !!invitationRow(g)]), filtered.map(s => s.id)]);
   const besideRow = (id: string) => parts.find(part => part.includes(id)) ?? [];
   const partOf = (chat: string) => (filed(chat) ? folderOf(chat) : undefined);
   const movable = byFolders ? parts.flat() : [];
@@ -479,7 +500,8 @@ export function Sidebar() {
   const rowsRef = useRef<HTMLDivElement>(null);
   // On a phone Back from a chat finds the list where it was, not at its top (hooks/useKeptScroll.ts).
   useKeptScroll(rowsRef);
-  useOpenRowInView(rowsRef, { chat: activeSessionId, group: activeGroupId }, listReady);
+  // Not in a hidden list: there it read every row and laid out the page at each chat opened, with nothing to bring into view.
+  useOpenRowInView(rowsRef, { chat: activeSessionId, group: activeGroupId }, listReady && !listHidden);
 
   // The whole list, folded or not, is the landmark "Chats": its New and Join, its search and its rows, which a screen
   // reader's landmark keys reach as they reach the account bar and the open page.
@@ -563,12 +585,12 @@ export function Sidebar() {
               the search inside a chat closes on it; with nothing to clear, Escape goes on to whatever else takes it. */}
           <input
             type="search"
-            value={search}
-            dir={draftDirection(search)}
+            value={field}
+            dir={draftDirection(field)}
             onChange={(e) => setSearch(e.target.value)}
             {...composition.inputProps}
             onKeyDown={(e) => {
-              if (e.key !== "Escape" || composition.composing(e) || !search) return;
+              if (e.key !== "Escape" || composition.composing(e) || !field) return;
               e.preventDefault();
               e.stopPropagation();
               setSearch("");
@@ -585,7 +607,7 @@ export function Sidebar() {
 
       {/* Chat List */}
       <div ref={rowsRef} className="flex-1 overflow-y-auto" data-testid="chat-list" data-drag-scroll="" aria-busy={!listReady || undefined}>
-        {listReady && <>
+        <ListRows hidden={listHidden} ready={listReady} order={rowOrder} rows={() => listReady && <>
         {shownFolders.map((folder, index) => {
           const itsGroups = shownGroups.filter(g => folderOfGroup(g) === folder.id);
           const itsChats = filtered.filter(s => folderOf(s.id) === folder.id);
@@ -642,7 +664,7 @@ export function Sidebar() {
           </div>
         )}
 
-        </>}
+        </>} />
         {/* What the search found, read out as it changes: a screen reader hears nothing of the rows coming and going.
             Nothing matches it, neither a chat nor a group: that shows too. */}
         <div role="status" aria-live="polite" data-testid="chat-list-search-status">
