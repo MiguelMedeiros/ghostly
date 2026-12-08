@@ -400,6 +400,52 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
     expect(escrowFund).toHaveBeenCalledTimes(4);
   });
 
+  it("escrow.status --refresh with the explorer down answers the stored state, its refreshError and a warning naming the explorer", async () => {
+    const explorer = "http://127.0.0.1:4912";
+    const stored = { id: "esc_down00001", state: "funded_mempool", confirmations: 0 };
+    const refreshError = {
+      code: "explorer_unreachable",
+      explorer,
+      message: `Esplora endpoint ${explorer} could not be reached (fetch failed: ECONNREFUSED)`,
+      lastRefreshedAt: Date.UTC(2026, 11, 8, 12, 0, 0),
+    };
+    const escrowStatus = vi.fn(async (req: { refresh?: boolean }) => (req.refresh ? { ...stored, refreshError } : stored));
+    const ctx = { runtime: { server: { node: { getState: () => baseEngineState(), escrowStatus } } } } as unknown as ApiContext;
+
+    const refreshed = (await callApi(ctx, "escrow.status", { escrow: "esc_down00001", refresh: true })) as Record<string, unknown>;
+    expect(refreshed).toMatchObject({ ...stored, refreshError });
+    expect(refreshed.warning).toBe(
+      `Could not refresh escrow esc_down00001 from ${explorer} (${refreshError.message}): this is the state stored here, last checked 2026-12-08T12:00:00.000Z`,
+    );
+    // No refresh asked, or one that answered: no warning.
+    expect(await callApi(ctx, "escrow.status", { escrow: "esc_down00001" })).toEqual(stored);
+  });
+
+  it("escrow fund and refund with the explorer down are unavailable, naming it in details.explorer (not engine \"fetch failed\")", async () => {
+    const explorer = "http://127.0.0.1:4912";
+    // The engine's error, as `EscrowExplorerError` is (read by its name).
+    const down = (message: string) =>
+      Object.assign(new Error(message), { name: "EscrowExplorerError", code: "explorer_unreachable", explorer });
+    const fundMessage = `Esplora endpoint ${explorer} could not be reached (fetch failed: ECONNREFUSED)`;
+    const refundMessage = `Escrow esc_down00002 collateral requires >= 1 confirmation(s) before spending, 0 when last seen: could not refresh the confirmation count from ${explorer} (${fundMessage})`;
+    const fakeNode = {
+      getState: () => baseEngineState(),
+      escrowFund: vi.fn(async () => { throw down(fundMessage); }),
+      escrowRefund: vi.fn(async () => { throw down(refundMessage); }),
+    };
+    const ctx = { runtime: { server: { node: fakeNode } } } as unknown as ApiContext;
+
+    for (const [method, message] of [["escrow.fund", fundMessage], ["escrow.refund", refundMessage]] as const) {
+      const failure = await callApi(ctx, method, { escrow: "esc_down00002", confirm: true }).catch((err: unknown) => err);
+      expect(failure, method).toBeInstanceOf(CliError);
+      expect((failure as CliError).toJSON(), method).toEqual({
+        code: "unavailable",
+        message,
+        details: { reason: "explorer_unreachable", explorer },
+      });
+    }
+  });
+
   describe("escrow propose's bounds and networks, as the engine takes them", () => {
     // The help and the CLI said 1 to 65535 timelock blocks and took 0 confirmations; the engine takes 0 to 52560 blocks
     // (1 or more is taproot-csv-v1) and 1 to 144 confirmations, and refused the rest in other words. `Mainnet` and

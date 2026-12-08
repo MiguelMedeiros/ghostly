@@ -5,6 +5,7 @@ import { textDirection } from "../../lib/documentLanguage";
 import { knownErrorParts } from "../../lib/errorText";
 import { sentences } from "../../lib/problemText";
 import { isolate } from "../../lib/ownStatus";
+import { copyText as copyToClipboard } from "../../lib/shareLink";
 import { Notice, chosenInForcedColors } from "../../components/wallet/ui";
 import { AppGlyph } from "../../components/apps/AppIcon";
 import {
@@ -349,13 +350,14 @@ export function PlsEscrowStudio({
     }
   }, [draft, s, chatBuyerPeer]);
 
+  // The app's copy (lib/shareLink.ts), with its older route where a WebView refuses the Clipboard API. Resolves to
+  // whether the text is on the clipboard, for the Copy's own label (CopyButton).
   const copyText = useCallback(
-    async (text: string) => {
+    async (text: string): Promise<boolean> => {
+      let copied = false;
       try {
-        if (!navigator.clipboard?.writeText) {
-          throw new Error("Clipboard API unavailable");
-        }
-        await navigator.clipboard.writeText(text);
+        await copyToClipboard(text);
+        copied = true;
         setCopyErrorDetails(null);
         setSendError(null);
         setStatusMessage(s("copiedBlock"));
@@ -365,6 +367,7 @@ export function PlsEscrowStudio({
         setCopyErrorDetails(err instanceof Error ? err.message : String(err));
       }
       setSaid((n) => n + 1);
+      return copied;
     },
     [s],
   );
@@ -644,14 +647,8 @@ export function PlsEscrowStudio({
               usesSampleKey={usesSampleKey}
               canSendToChat={canSendToChat}
               sendingToChat={sendingToChat}
-              onCopyBlock={(txt) => {
-                if (!outcome.ok || usesSampleKey) return;
-                void copyText(txt);
-              }}
-              onCopyContractJson={(txt) => {
-                if (!outcome.ok || usesSampleKey) return;
-                void copyText(txt);
-              }}
+              onCopyBlock={(txt) => (outcome.ok && !usesSampleKey ? copyText(txt) : Promise.resolve(false))}
+              onCopyContractJson={(txt) => (outcome.ok && !usesSampleKey ? copyText(txt) : Promise.resolve(false))}
               onSendBlockToChat={(txt) => {
                 if (!outcome.ok || usesSampleKey) return;
                 void sendToChat(txt);
@@ -683,7 +680,7 @@ export function PlsEscrowStudio({
               onSelectArbitrator={handleSelectArbitrator}
               canSendToChat={canSendToChat}
               sendingToChat={sendingToChat}
-              onCopyBlock={(txt) => void copyText(txt)}
+              onCopyBlock={copyText}
               onSendBlockToChat={(txt) => void sendToChat(txt)}
               s={s}
               language={language}
@@ -698,7 +695,7 @@ export function PlsEscrowStudio({
           >
             <EvidenceTab
               outcome={outcome}
-              onCopyText={(txt) => void copyText(txt)}
+              onCopyText={copyText}
               s={s}
             />
           </div>
