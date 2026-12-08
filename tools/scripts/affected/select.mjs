@@ -152,7 +152,7 @@ export const UNIT_PROJECTS = [
       "apps/web/public/app-frame.html": ["webAppsTestFlag"],
       "e2e/desktop/compat.spec.ts": ["fetchCompatDesktop"],
       "e2e/infra/docker-compose.yml": ["e2eInfra"],
-      "e2e/infra/sfu-token/package.json": ["sfuToken"],
+      "{e2e/infra/sfu-token,e2e/infra/atproto,infra/services/hyperdht-relay,infra/services/pkarr-relay}/{package.json,package-lock.json,Dockerfile}": ["sfuToken"],
       // Named through a list or a parameter, so the by-name guard can't see them.
       "{infra/docker-compose.yml,apps/website/docker-compose.yml}": ["composePorts"],
       "{packages/browser,packages/cli,native/transports/hyperdht,infra/services/hyperdht-relay}/{package.json,package-lock.json}": ["hyperdhtOneVersion"],
