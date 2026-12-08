@@ -349,7 +349,7 @@ describe("a push to dev whose tree a pull request already tested", () => {
 
   // agents#1830: lint and types ran again on a tree they had passed (2 to 3.5 min), and Tauri Backend built and tested
   // it (3 to 4 min) to save a Cargo cache that was already there on 29 of 33 pushes.
-  it("skips lint and types, and Tauri Backend stops at the cache lookup when dev's Cargo cache for its key is saved", () => {
+  it("skips lint and types but for their daily cache, and Tauri Backend stops at the cache lookup when dev's Cargo cache for its key is saved", () => {
     expect(plan(null, { draft: false }).lint).toBe(true);
     expect(plan(null, { draft: true }).lint).toBe(true);
     expect(plan(["docs/A.md"], { draft: false }).lint).toBe(true);
@@ -357,9 +357,33 @@ describe("a push to dev whose tree a pull request already tested", () => {
     const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
     const job = (id: string) => ci.match(new RegExp(`^  ${id}:\n[\\s\\S]*?(?=^  [\\w-]+:\n|(?![\\s\\S]))`, "m"))?.[0] ?? "";
     expect(job("changes")).toContain("lint: ${{ steps.plan.outputs.lint }}");
-    expect(job("frontend-checks")).toMatch(/^ {4}needs: changes\n {4}if: needs\.changes\.outputs\.lint == 'true'$/m);
+    expect(job("frontend-checks")).toMatch(/^ {4}needs: changes\n {4}if: needs\.changes\.outputs\.lint == 'true' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/dev'\)$/m);
     expect(job("ci-success")).toContain("LINT: ${{ needs.changes.outputs.lint }}");
     expect(job("ci-success")).toContain('check "Frontend lint and types" "$FRONTEND_CHECKS" "$LINT"');
+
+    // A tested push runs Frontend lint and types only to fill dev's lint and types cache, once a day: it stops at the
+    // lookup when that day's is saved, and runs none of the job's other checks.
+    const lintSteps = job("frontend-checks").split(/^(?= {6}- name: )/m).slice(1);
+    const lintStep = (name: string) => lintSteps.findIndex((s) => s.startsWith(`      - name: ${name}\n`));
+    const lintLookup = lintSteps[lintStep("Is the lint and types cache saved already")] ?? "";
+    expect(lintLookup).toContain("if: needs.changes.outputs.tested == 'true'");
+    expect(lintLookup).toContain("lookup-only: true");
+    expect(lintLookup).toContain("key: ${{ steps.lint-key.outputs.key }}");
+    expect(lintLookup).not.toContain("restore-keys");
+    const restore = lintStep("Restore the lint and types cache");
+    const check = lintStep("ESLint and TypeScript check");
+    expect(restore).toBeGreaterThan(lintStep("Is the lint and types cache saved already"));
+    expect(check).toBeGreaterThan(restore);
+    for (const step of lintSteps.slice(restore, check + 1)) expect(step).toMatch(/^ {8}if: steps\.lint-saved\.outputs\.cache-hit != 'true'$/m);
+    expect(lintSteps[check]).toContain('--cache --cache-strategy content --cache-location "$RUNNER_TEMP/lint-types/eslint"');
+    expect(lintSteps[check]).toContain('--build-info "$RUNNER_TEMP/lint-types/tsc"');
+    const save = lintSteps[lintStep("Save the lint and types cache")] ?? "";
+    expect(save).toContain("steps.lint-types.outcome == 'success'");
+    expect(save).toContain("github.event_name == 'push' && github.ref == 'refs/heads/dev'");
+    expect(save).toContain("key: ${{ steps.lint-key.outputs.key }}");
+    for (const step of lintSteps.slice(lintStep("Save the lint and types cache") + 1)) expect(step).toMatch(/^ {8}if: needs\.changes\.outputs\.lint == 'true'$/m);
+    // ESLint's cache does not see the code of our own rules: a change to them is a new key.
+    expect(lintSteps[lintStep("Lint and types cache key")]).toMatch(/hashFiles\('package-lock\.json', 'eslint\.config\.mjs', 'tools\/eslint\/\*\*'/);
 
     const steps = job("tauri").split(/^(?= {6}- name: )/m).slice(1);
     const named = (name: string) => steps.findIndex((s) => s.startsWith(`      - name: ${name}\n`));

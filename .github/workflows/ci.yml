@@ -71,7 +71,8 @@ jobs:
   # accident.
   # A push to dev whose tree a pull request into dev's green CI Success already tested (the merge train's batch head, or
   # a pull request merged at a head that held dev's tip; ci-changes.mjs's testedAs) runs only Tauri Backend, whose run
-  # on dev saves the Cargo cache pull requests restore, and that only builds when the cache for its key is missing.
+  # on dev saves the Cargo cache pull requests restore, and that only builds when the cache for its key is missing
+  # (and Frontend lint and types, the same way, for the day's lint and types cache).
   # (npm-cache, which saves the npm cache, runs on every push to dev without asking this job.) Any doubt runs everything.
   # A merge queue entry plans from everything it would put on dev (its base against its head: every queued pull
   # request up to it) and is never a draft. If that diff cannot be read it runs everything instead of failing, which
@@ -189,10 +190,12 @@ jobs:
   # tests in shards, and the builds. Lint and types run on every pull request, drafts included (not on a push to dev
   # whose tree already passed: see `changes`); the others on every ready one (the app's tests read files from all over
   # the repository, apps/website/ too). A draft runs affected-tests instead.
+  # Every push to dev runs it too, for the lint and types cache below; one whose tree a pull request already tested
+  # (see `changes`) only fills that cache, and stops at the lookup when today's is saved.
   frontend-checks:
     name: Frontend lint and types
     needs: changes
-    if: needs.changes.outputs.lint == 'true'
+    if: needs.changes.outputs.lint == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -201,20 +204,63 @@ jobs:
           # The test map reads what a pull request adds against the merge commit's first parent.
           fetch-depth: 2
 
+      # ESLint's cache (--cache-strategy content: a file whose text is the same keeps its result) and each tsc's
+      # .tsbuildinfo (tools/scripts/typecheck.mjs --build-info), about 6 MB. From nothing the two took 107 s and 78 s
+      # on a 16-core machine, warm 1.4 s and 15 s; a change rechecks its files and, for tsc, what depends on them.
+      # ESLint's cache sees its config object but not the code of our own rules (tools/eslint/), nor a plugin's
+      # version, so those are in the key; tsc's sees its options and TypeScript's version itself. No rule here reads
+      # types (no parserOptions.project), so a file's lint result depends on that file alone. Only a push to dev saves
+      # one, the first of each day (UTC); a pull request restores dev's newest for its key.
+      - name: Lint and types cache key
+        id: lint-key
+        env:
+          PREFIX: lint-types-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.mjs', 'tools/eslint/**', 'tsconfig.json', 'apps/*/tsconfig*.json', 'apps/mini/*/tsconfig*.json', 'packages/*/tsconfig*.json', 'e2e/tsconfig*.json') }}-
+        run: |
+          echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"
+          echo "key=$PREFIX$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: Is the lint and types cache saved already
+        id: lint-saved
+        if: needs.changes.outputs.tested == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lint-types
+          key: ${{ steps.lint-key.outputs.key }}
+          lookup-only: true
+
+      - name: Nothing to save
+        if: steps.lint-saved.outputs.cache-hit == 'true'
+        env:
+          KEY: ${{ steps.lint-key.outputs.key }}
+        run: echo "::notice::This tree already passed CI Success, and dev's lint and types cache $KEY is saved, so nothing is checked"
+
+      - name: Restore the lint and types cache
+        id: lint-cache
+        if: steps.lint-saved.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lint-types
+          key: ${{ steps.lint-key.outputs.key }}
+          restore-keys: ${{ steps.lint-key.outputs.prefix }}
+
       - name: Setup Node.js
+        if: steps.lint-saved.outputs.cache-hit != 'true'
         uses: ./.github/actions/node-npm
 
       - name: Install dependencies
+        if: steps.lint-saved.outputs.cache-hit != 'true'
         run: npm ci
 
       # Side by side on the runner's 4 cores: eslint is one process, and `npm run typecheck` runs its tsc programs three
       # at a time (tools/scripts/typecheck.mjs; one after another they took 144 s, eslint 71). Each one's output is
       # printed whole once both are done, so the annotations still come from it.
       - name: ESLint and TypeScript check
+        id: lint-types
+        if: steps.lint-saved.outputs.cache-hit != 'true'
         run: |
-          npm run lint > "$RUNNER_TEMP/lint.log" 2>&1 &
+          npm run lint -- --cache --cache-strategy content --cache-location "$RUNNER_TEMP/lint-types/eslint" > "$RUNNER_TEMP/lint.log" 2>&1 &
           lint=$!
-          npm run typecheck > "$RUNNER_TEMP/types.log" 2>&1 &
+          npm run typecheck -- --build-info "$RUNNER_TEMP/lint-types/tsc" > "$RUNNER_TEMP/types.log" 2>&1 &
           types=$!
           lint_result=passed
           wait "$lint" || lint_result=failed
@@ -226,26 +272,39 @@ jobs:
           [[ $types_result == passed ]] || echo "::error::The TypeScript check failed (npm run typecheck): see its group above"
           [[ $lint_result == passed && $types_result == passed ]]
 
+      - name: Save the lint and types cache
+        if: ${{ !cancelled() && steps.lint-types.outcome == 'success' && steps.lint-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lint-types
+          key: ${{ steps.lint-key.outputs.key }}
+
+      # The checks below run where `changes` asked for this job's checks, not on a push that only fills the cache.
+
       # Reads apps/ui/src/locales/ alone, in a second: every file's keys in order, Brazilian Portuguese, Arabic standby
       # said one way. Each problem names the file and the key.
       - name: Locale files (npm run locales:sort -- --check)
+        if: needs.changes.outputs.lint == 'true'
         run: npm run locales:sort -- --check
 
       # docs/changelog/unreleased/<slug>.md: one file per changelog entry, put into CHANGELOG.md at release
       # (tools/scripts/changes.mjs).
       - name: Changelog entries are well formed
+        if: needs.changes.outputs.lint == 'true'
         run: node tools/scripts/changes.mjs
 
       # A flaky test leaves the gate (@quarantine, tools/scripts/quarantine.json) for at most 7 days, with its open
       # kind:flake issue (docs/TESTING.md, "Quarantine"). A pull request's build gets no secret: the nightly E2E (full)
       # checks the issues.
       - name: Quarantined tests are in date
+        if: needs.changes.outputs.lint == 'true'
         run: node tools/scripts/quarantine.mjs
 
       # Runs no test: reads e2e/features.json and what every test says it covers (docs/TESTING.md). The map goes to
       # the run's summary page: it is not committed. On a pull request, what it adds (a test file, a feature) is checked
       # against its base, the merge commit's first parent (the checkout's second commit).
       - name: Test map (every feature has a test)
+        if: needs.changes.outputs.lint == 'true'
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: npm run test:map -- --summary ${BASE:+--base=$BASE}
