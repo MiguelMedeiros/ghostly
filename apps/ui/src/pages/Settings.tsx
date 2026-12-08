@@ -41,6 +41,7 @@ import { setLoadPublicProfiles, useLoadPublicProfiles } from "../hooks/usePublic
 import { setSendTyping, useSendTyping } from "../hooks/useTyping";
 import { useSharePresence } from "../hooks/useOwnStatus";
 import { setSharePresence } from "../lib/ownStatus";
+import { ReloadButton } from "../components/ui/ReloadButton";
 import { Select } from "../components/ui/Select";
 import { Toast } from "../components/ui/Toast";
 import { useToast } from "../hooks/useToast";
@@ -150,7 +151,7 @@ export function Settings() {
     updateReduceMotion, updateChatListDensity, updateCheckForUpdates, updateLinkPreviews, updateProfilePeek, randomizeNickname, followStored } =
     useSettings();
   const nickname = useOwnNameField();
-  const { t, languageNotLoaded, retryLanguage } = useI18n();
+  const { t, languageNotLoaded, languageFailedAgain, retryLanguage } = useI18n();
   const { lock } = useLockScreen();
   const update = useUpdate();
   // Check now found a version this install only links to (a Linux .deb or .rpm): Download takes the button's place, and
@@ -770,6 +771,11 @@ export function Settings() {
               <span role="status" data-testid="settings-language-not-loaded">
                 {t("settings.languageNotLoaded", { language: chosenLanguageName })}{" "}
                 <button type="button" onClick={retryLanguage} className="underline text-accent cursor-pointer">{t("settings.languageRetry")}</button>
+                {/* Asked for again in vain: an older Chromium keeps the failed file for the page's life, so only a reload
+                    brings it, and only into a page the server answers for (with no connection, a line under it says so). */}
+                {languageFailedAgain && (
+                  <>{" "}<ReloadButton inline testId="settings-language-reload" className="underline text-accent cursor-pointer aria-disabled:opacity-60 aria-disabled:cursor-not-allowed" noteClassName="block mt-1" /></>
+                )}
               </span>
             )
           ) : undefined}>
