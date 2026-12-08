@@ -339,6 +339,30 @@ describe("redeeming a token", () => {
     expect(await all(STORES.payments)).toEqual([]);
   });
 
+  it("a plain 4xx to a redeem sent again says nothing of the first request: the redeem stays written down, and its ecash comes in once the mint signs that one", async () => {
+    // The first request got no answer and may still reach the mint. Its copy sent again gets a page in plain text from
+    // what stands in front of the mint. Before, that read as the mint's refusal: the redeem was dropped and its contact
+    // told it was refused, and the ecash the first request then got signed was lost.
+    mintApi.completeSwap.mockRejectedValueOnce(lost());
+    mintApi.checkProofsStates.mockResolvedValue([{ state: "UNSPENT" }]);
+    const { wallet, events } = setup();
+    await expect(wallet.receiveToken(TOKEN, "ecash-in", undefined, { payment: incoming })).rejects.toBeInstanceOf(SwapUnsettledError);
+    mintApi.completeSwap.mockRejectedValue(new HttpResponseError("bad response", 403));
+    await pass(30_000);
+    expect(mintApi.completeSwap, "sent again").toHaveBeenCalledTimes(2);
+    expect(events.onSwapSettled, "not told refused").not.toHaveBeenCalled();
+    const [kept] = await swaps();
+    expect(kept, "still written down").toBeDefined();
+
+    // The first request reaches the mint after all, and is signed.
+    mintApi.restore.mockResolvedValue(signed(kept));
+    mintApi.checkProofsStates.mockResolvedValue([{ state: "SPENT" }]);
+    await pass(SETTLED_MS);
+    expect(events.onSwapSettled).toHaveBeenCalledWith(expect.objectContaining({ payment: expect.objectContaining({ id: "p1" }) }), true);
+    expect(await balance()).toBe(72 + 62);
+    expect(await swaps()).toEqual([]);
+  });
+
   it("a mint that times out or limits requests (408, 429) has not refused: the redeem stays written down", async () => {
     for (const status of [408, 429]) {
       await transact([STORES.swaps], (s) => s[STORES.swaps].clear());
