@@ -8,7 +8,7 @@
 | Editors | Ghostly contributors; maintainer review pending |
 | Dependencies | [400](400-chat.md), [401](401-paired-chat.md), [403](403-dht-text.md), [03](03-capabilities.md), [1000](1000-storage.md), [1002](1002-s3-storage.md), [200](200-payments.md) |
 | Implementation | Experimental: `hold/1` in web, extension and desktop clients; exercised against a local S3-compatible server |
-| Summary | Text up to 16 KiB, a file or voice message up to 8 MiB, or a payment request (Cashu and Lightning only) sent while a contact is away waits, sealed, in your S3 bucket until they return. |
+| Summary | Text up to 16 KiB, a file or voice message up to 8 MiB, or a Cashu or Lightning request waits, sealed, in your S3 bucket until an away contact returns. |
 | Availability | Available |
 | Notes | Experimental, in chats with the switch on at both ends; web, desktop and extension. Picked up at most seven days after it was sent, sooner if you stay offline meanwhile; never extended. Ecash is never held. |
 
