@@ -26,7 +26,9 @@ const LINK = "link-1";
 const NOW = Date.now();
 const N = 1_000;
 const OLD = 5;
-const row = (i: number, text = i === OLD ? "Lunch at the café?" : `message ${i}`): StoredMessage =>
+// A second match in the older part, newer than OLD: the one gone to first, as a fresh search does.
+const OLDER = 40;
+const row = (i: number, text = i === OLD ? "Lunch at the café?" : i === OLDER ? "Coffee at the café" : `message ${i}`): StoredMessage =>
   ({ linkId: LINK, id: `peer_${i}`, text, sender: "peer", timestamp: NOW - (N - i) * 1_000, via: "datalink" }) as StoredMessage;
 const history = Array.from({ length: N }, (_, i) => row(i));
 const wait = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -52,17 +54,20 @@ async function searchNewestPage(term: string) {
 const flashed = (id: string) => document.querySelector(`[data-message-id="${id}"]`)?.hasAttribute("data-reply-flash");
 
 describe("a chat's search that found nothing yet", () => {
-  it("goes to a match in the chat's older history once it is read", async () => {
+  it("goes to the newest match in the chat's older history once it is read", async () => {
     const { engine, user } = await searchNewestPage("cafe");
     act(() => engine.messages(LINK, history));
     await tick();
-    await waitFor(() => expect(screen.getByTestId("chat-search-count")).toHaveTextContent("1 of 1"));
+    await waitFor(() => expect(screen.getByTestId("chat-search-count")).toHaveTextContent("1 of 2"));
+    await waitFor(() => expect(flashed(`peer_${OLDER}`)).toBe(true));
+    expect(flashed(`peer_${OLD}`)).toBe(false);
+    expect(screen.getByTestId("chat-search-said")).toHaveTextContent("Coffee at the café");
+
+    // Older: the one before it.
+    await user.click(screen.getByTestId("chat-search-older"));
+    expect(screen.getByTestId("chat-search-count")).toHaveTextContent("2 of 2");
     await waitFor(() => expect(flashed(`peer_${OLD}`)).toBe(true));
     expect(screen.getByTestId("chat-search-said")).toHaveTextContent("Lunch at the café?");
-
-    // Older with one match: still that one, round.
-    await user.click(screen.getByTestId("chat-search-older"));
-    expect(screen.getByTestId("chat-search-count")).toHaveTextContent("1 of 1");
   });
 
   it("goes to a message that comes with the words", async () => {
