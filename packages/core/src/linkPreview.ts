@@ -57,9 +57,28 @@ const LINK_STOP = new RegExp(`[${LINK_STOP_CHARS}]`);
 /**
  * What a link leaves out at its end: a sentence's punctuation ("…", "»", "”" too), never a path's "/". The closing
  * quotes are each language's: "“", "‘", "«" and "‹" close a quote in German, Czech or Danish ("„…“", "»…«"), "›" a
- * Swiss or French one ("‹…›").
+ * Swiss or French one ("‹…›"). The full-width full stop too: it is no `LINK_STOP_CHARS` one, as a host can be
+ * written with it ("a．example" opens a.example).
  */
-export const LINK_TRAILING = /[.,;:!?'"*_>…»’”“‘«‹›]/;
+export const LINK_TRAILING = /[.,;:!?'"*_>…»’”“‘«‹›．]/;
+
+/** Closing quotes a sentence puts after a link, and the opener that makes one the link's own. */
+const QUOTE_OPENERS: Record<string, string> = { "”": "“", "»": "«" };
+
+/**
+ * A link up to the first closing quote it did not open: in "打开“https://x.example/a”后" or "«https://x.example/a»و"
+ * the quote ends the link though a word follows it with no space. A raw "”" or "»" typed in an address is lost.
+ */
+function quoteEnd(url: string): string {
+  const open: Record<string, number> = { "“": 0, "«": 0 };
+  for (let at = 0; at < url.length; at++) {
+    const c = url[at];
+    if (c in open) open[c]++;
+    const opener = QUOTE_OPENERS[c];
+    if (opener && open[opener]-- === 0) return url.slice(0, at);
+  }
+  return url;
+}
 
 /**
  * What a chat puts right after a link with no space and no address ends with: an emoji ("https://x.example/a🔥", with
@@ -113,7 +132,7 @@ export function uriEnd(whole: string): string {
 }
 
 function trimEnd(whole: string, tails: boolean): string {
-  const url = linkStop(whole);
+  const url = quoteEnd(linkStop(whole));
   // Brackets counted once, then taken off as they go: linear in the link, however many ")" a peer puts at its end.
   const count: Record<string, number> = { "(": 0, ")": 0, "[": 0, "]": 0, "{": 0, "}": 0 };
   for (const c of url) if (c in count) count[c]++;
