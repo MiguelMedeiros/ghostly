@@ -12,7 +12,7 @@ describe("CreateEscrowModal defaults contract network to the connected Testnet B
     fakeEngine.reset();
   });
 
-  it("defaults to Mutinynet when the connected Testnet Bitcoin wallet is on mutinynet", async () => {
+  it("defaults to Mutinynet when the connected Testnet Bitcoin wallet is on mutinynet (via networks.testnet or flat wallet.bitcoin)", async () => {
     fakeEngine.setState({
       wallet: walletView({
         mode: "testnet",
@@ -39,6 +39,21 @@ describe("CreateEscrowModal defaults contract network to the connected Testnet B
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(calls[0]?.network).toBe("mutinynet");
     unmount();
+
+    // Also verify flat `WalletView.bitcoin` fallback (`wallet.bitcoin.mode === "testnet"`, `networks.testnet.bitcoin` absent).
+    const emptyNet = { mints: [], balance: 0, history: [], feesPaid: 0 };
+    fakeEngine.setState({
+      wallet: walletView({
+        bitcoin: bitcoinSource({ mode: "testnet", status: "ready", network: "mutinynet" }),
+        networks: { mainnet: emptyNet, testnet: emptyNet },
+      }),
+    });
+    const flatRender = renderApp(
+      <CreateEscrowModal linkId="group:grp_discord" onClose={vi.fn()} />,
+      { language: "en" },
+    );
+    expect(screen.getByTestId("create-escrow-network-badge")).toHaveTextContent(/Mutinynet/i);
+    flatRender.unmount();
   });
 
   it("defaults to Testnet4 when the connected Testnet Bitcoin source is on testnet/testnet4 and still allows manual Advanced override", async () => {

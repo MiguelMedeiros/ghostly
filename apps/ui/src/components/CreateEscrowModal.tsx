@@ -45,7 +45,7 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
   const connectedTestnetBitcoinNetwork = useEngineValue((st) => {
     const btc =
       st?.wallet?.networks?.testnet?.bitcoin ??
-      (st?.wallet?.mode === "testnet" ? st.wallet.bitcoin : undefined);
+      (st?.wallet?.bitcoin?.mode === "testnet" ? st.wallet.bitcoin : undefined);
     return btc && btc.status !== "none" ? btc.network : undefined;
   });
   const [amountInput, setAmountInput] = useState("21000");
