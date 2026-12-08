@@ -54,6 +54,9 @@ export function DeleteProfileDialog({ entry, onClose, returnFocus }: { entry: Pr
   const parts = summary ? [
     summary.chats === 1 ? t("profile.chatOne") : t("profile.chatCount", { count: summary.chats }),
     summary.cashuSats ? t("profile.delete.cashuSats", { amount: formatAmount(summary.cashuSats, language) }) : "",
+    // Sats a withdrawal has taken from Cashu and not yet paid out, and escrows only this profile's keys spend.
+    summary.withdrawalSats ? t("profile.delete.withdrawalSats", { amount: formatAmount(summary.withdrawalSats, language) }) : "",
+    summary.escrows ? t("profile.delete.escrowCount", { count: summary.escrows }) : "",
     ...summary.wallets.map((name) => t("profile.delete.wallet", { name })),
     summary.services ? (summary.services === 1 ? t("profile.delete.serviceOne") : t("profile.delete.serviceCount", { count: summary.services })) : "",
   ].filter(Boolean) : [];

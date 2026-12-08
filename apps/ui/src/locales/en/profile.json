@@ -113,6 +113,8 @@
     "confirmPlaceholder": "Type {{name}}",
     "deleting": "Deleting…",
     "downloaded": "Backup downloaded ✓",
+    "escrowCount": "{{count}} open escrows",
+    "escrowCount_one": "1 open escrow",
     "lockPassword": "Its lock password",
     "lockPasswordLabel": "{{name}}’s lock password",
     "reading": "Reading…",
@@ -120,7 +122,9 @@
     "serviceOne": "1 app",
     "title": "Delete “{{name}}”?",
     "wallet": "{{name}} wallet",
-    "warning": "This can’t be undone. Its wallets go with it."
+    "warning": "This can’t be undone. Its wallets go with it.",
+    "withdrawalSats": "{{amount}} sats being withdrawn to Bitcoin Layer 1",
+    "withdrawalSats_one": "{{amount}} sat being withdrawn to Bitcoin Layer 1"
   },
   "deleteNamed": "Delete {{name}}",
   "inThisProfile": "In this profile",
