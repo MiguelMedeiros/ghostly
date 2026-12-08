@@ -11,6 +11,7 @@ import {
   txHash,
   type EscrowCard,
 } from "@ghostly/core";
+import { DEFAULT_ESCROW_ESPLORA_URLS } from "../../packages/browser/src/engine/escrowEsplora";
 import { chat, expect, openProfilePage, say, test, type Peer } from "../support/fixtures";
 
 interface ChainUtxo {
@@ -42,8 +43,10 @@ class MockSignetChain {
       }
     });
 
+    // Every explorer the app reads a Signet or Mutinynet escrow from, in any order: none of them is reached.
+    const explorers = [...DEFAULT_ESCROW_ESPLORA_URLS.signet, ...DEFAULT_ESCROW_ESPLORA_URLS.mutinynet];
     await context.route(
-      /^https:\/\/(mempool\.space\/signet\/api|mutinynet\.com\/api)\//u,
+      (url) => explorers.some((base) => url.href.startsWith(`${base}/`)),
       async (route) => {
         const req = route.request();
         const url = req.url();
