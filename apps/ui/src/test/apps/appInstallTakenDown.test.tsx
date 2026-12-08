@@ -68,4 +68,33 @@ describe("Install refused because the version was taken down since the screen re
     await user.click(confirm);
     expect(await screen.findByTestId("app-install-error")).toHaveTextContent("revoked this version");
   });
+
+  // The publisher revoked 1.2.0 and pushed 1.3.0 at the same link: the screen kept 1.2.0 and an Install refused the same
+  // way at every press. It shows the version read again, says to look at it first, and the next press installs that one.
+  it("whose read again finds another version shows it, and the next press installs that one", async () => {
+    const NEXT = "Q2xrvVvBn3TqLzW0cN8eYh5kPj7sUaFdGi4oMtXbRwE";
+    const onInstalled = vi.fn();
+    const { user } = renderApp(<AppInstallDialog source={{ url: URL_ }} onClose={() => {}} onInstalled={onInstalled} />);
+    await screen.findByTestId("app-install-confirm");
+    const installed: string[] = [];
+    fakeEngine.on("appInstall", (params) => {
+      const { digest } = params as { digest: string };
+      installed.push(digest);
+      if (digest === DIGEST) throw new Error("revoked: Its publisher revoked this version");
+      return {
+        ref: REF, name: "chess", publisher: KEY, fingerprint: "yz7m oxuc bd4u 8aqt", title: "Chess", tagline: "Play chess with a contact",
+        version: "1.3.0", sequence: 8, digest: NEXT, permissions: ["chat"], view: "chat", from: URL_, icon: false, installedAt: 1, updatedAt: 1,
+        run: { status: "ok" }, listedBy: [], unknownPublisher: true,
+      };
+    });
+    read = () => ({ ...preview(), digest: NEXT, stage: `${NEXT}\nscreen`, manifest: { ...preview().manifest, version: "1.3.0", sequence: 8 } });
+    await user.click(screen.getByTestId("app-install-confirm"));
+    const dialog = screen.getByTestId("app-install");
+    expect(await within(dialog).findByText("1.3.0", { exact: false })).toBeInTheDocument();
+    expect(within(dialog).getByTestId("app-install-error")).toHaveTextContent("Check the app again.");
+    expect(within(dialog).getByTestId("app-install-error")).not.toHaveTextContent("revoked this version");
+    await user.click(within(dialog).getByTestId("app-install-confirm"));
+    await waitFor(() => expect(onInstalled).toHaveBeenCalledOnce());
+    expect(installed).toEqual([DIGEST, NEXT]);
+  });
 });

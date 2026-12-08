@@ -405,10 +405,13 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
       const code = appErrorCode(e);
       if (code === "permissions-changed" || code === "store-changed") { rereadFor.current = code === "store-changed" ? "store" : "asks"; await recheck(); }
       // Taken down since the screen read it (a store removed it, its publisher revoked it): read again, its line names
-      // the store and why, and Install goes. Read again as before, or not read, the refusal stays said.
+      // the store and why, and Install goes. Read again as another version (revoked, and a newer one pushed at the link):
+      // the screen shows that one and says to look at it first, as an expired one would, and the next press installs it.
+      // Read again as before, or not read, the refusal stays said.
       else if (code === "removed" || code === "revoked") {
         const again = await engine.call("appPreview", source).catch(() => null);
         if (again && cannotInstall(again)) { setPreview(again); setError(null); }
+        else if (again && !sameScreen(preview, again)) { setPreview(again); setError({ text: t("apps.errors.expired") }); }
         else setError(appErrorView(e, t));
       }
       else setError(appErrorView(e, t));
