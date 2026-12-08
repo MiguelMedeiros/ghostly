@@ -540,6 +540,11 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
   // says why as its description, as the focus lands there.
   const status = app.run.status, ran = useRef(status);
   const [toldStop, setToldStop] = useState(false);
+  // An error is of the app as it was: once its run status changes (its files came back from another tab or a chat
+  // card's Open, a check stopped it), the screen says what the app is now. A Fetch files that found no copy stayed
+  // beside the Open that took its place.
+  const [errorOf, setErrorOf] = useState(status);
+  if (errorOf !== status) { setErrorOf(status); setError(null); }
   useEffect(() => {
     const was = ran.current;
     ran.current = status;
