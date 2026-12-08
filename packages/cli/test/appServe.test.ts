@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { appRef, type AppManifest } from "@ghostly/core";
+import { appRef, canonicalJsonBytes, seedSigner, signAppRevocation, type AppManifest } from "@ghostly/core";
 import type { EngineClientSink } from "@ghostly/browser/engine/server";
 import type { RpcResponse } from "@ghostly/browser/shared/rpc";
 import { callApi, type ApiContext } from "../src/api";
@@ -25,6 +26,8 @@ const vectors = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../core
 };
 const bytesOf = (segments: Segment[]) => new Uint8Array(Buffer.concat(segments.map((s) => ("hex" in s ? Buffer.from(s.hex, "hex") : Buffer.alloc(s.size, Number.parseInt(s.fill, 16))))));
 const vector = (name: string) => vectors.valid.find((v) => v.name.startsWith(name))!;
+/** The key that signed the vectors (packages/core/test/appBundle.test.ts), which alone revokes their versions. */
+const publisher = seedSigner(new Uint8Array(createHash("sha256").update("ghostly apps vectors: publisher").digest()));
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -133,6 +136,19 @@ describe("app serve", () => {
     expect(await callApi(ctx, "app.unserve", { ref: served.ref.split("/")[1] })).toEqual({ unserved: served.ref, apps: 0, offered: true, restart: true });
     expect(servedApps(dir)).toEqual([]);
     expect(await callApi(ctx, "app.served")).toEqual({ apps: [], offered: true, restart: true });
+  });
+
+  it("marks a served version its publisher revoked since, with the reason, and leaves the others as they were", async () => {
+    const { ctx, file } = profile();
+    const m = full.read.manifest;
+    const bundle = file("full", full.bytes);
+    await callApi(ctx, "app.serve", { bundle, grant: ["chat", "name"] });
+    expect(await callApi(ctx, "app.served")).toMatchObject({ apps: [{ ref: appRef(m.publisher, m.name) }] });
+    expect(((await callApi(ctx, "app.served")) as { apps: Record<string, unknown>[] }).apps[0]).not.toHaveProperty("revoked");
+    // `app revoke --up-to` writes this beside the bundle it was served from.
+    const revocation = await signAppRevocation({ ghostlyRevoke: 1, app: appRef(m.publisher, m.name), upTo: m.sequence, reason: "Leaks the board" }, publisher);
+    writeFileSync(join(dirname(bundle), "ghostly-revoke.json"), canonicalJsonBytes([revocation] as never));
+    expect(await callApi(ctx, "app.served")).toMatchObject({ apps: [{ ref: appRef(m.publisher, m.name), version: m.version, revoked: true, reason: "Leaks the board" }] });
   });
 
   it("asks for no restart while the list and the engine agree", async () => {
