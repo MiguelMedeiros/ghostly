@@ -84,6 +84,7 @@ import type { StoredMessage } from "../shared/types";
 import { openSecret, sealSecret, whenDataKeyDropped, type SealedSecret } from "./dataKey";
 import {
   EscrowEsploraClient,
+  EscrowExplorerError,
   assertAllowedEscrowNetwork,
   escrowExplorerTxUrl,
   normalizeEscrowEsploraUrl,
@@ -216,6 +217,17 @@ export interface EscrowView extends EscrowSummaryView {
   dispute?: EscrowDisputeFrame;
   explorerUrls: string[];
   rejectedFrames: number;
+  /** `escrowStatus({ refresh: true })` only: the refresh reached no explorer, and the state above is the stored one. */
+  refreshError?: EscrowRefreshError;
+}
+
+/** Why a refresh kept the stored state: the explorer asked, what went wrong, and when one last answered. */
+export interface EscrowRefreshError {
+  code: "explorer_unreachable" | "explorer_error";
+  explorer?: string;
+  message: string;
+  /** When an explorer last answered for this escrow on this device (ms since the epoch), if one ever did. */
+  lastRefreshedAt?: number;
 }
 
 export interface EscrowProposeRequest {
@@ -984,6 +996,8 @@ export class EscrowOps {
   private abortController = new AbortController();
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlightPolls = new Map<string, Promise<EscrowView | undefined>>();
+  /** The last poll of each escrow that failed (cleared when one answers): a refresh says it instead of passing off the stored state. */
+  private readonly pollErrors = new Map<string, EscrowRefreshError>();
   /** When each escrow last changed (a frame or a chain change), pacing its Esplora polls by `watchIntervalMs`. */
   private watchChangedAt = new Map<string, number>();
   private lastEmittedTs = 0;
@@ -2808,6 +2822,7 @@ export class EscrowOps {
                 void this.patchDeferredProtocolMessage(patch.linkId, patch.messageId, patch.accepted).catch(() => {});
               }
               if (changed) this.node.metaChanged();
+              this.pollErrors.delete(record.id);
               return this.viewOf(record);
             }
           }
@@ -2867,11 +2882,13 @@ export class EscrowOps {
       }
 
       if (changed) this.watchChangedAt.set(record.id, Date.now());
+      this.pollErrors.delete(record.id);
       record.pollFailures = 0;
       record.lastPolledAt = Date.now();
       record.nextPollAt = Date.now() + this.watchIntervalOf(record);
       if (changed) this.node.metaChanged();
-    } catch {
+    } catch (err) {
+      this.pollErrors.set(record.id, this.refreshErrorOf(err, network, esploraUrl, record.lastPolledAt));
       record.pollFailures++;
       const backoff = Math.min(
         MAX_BACKOFF_MS,
@@ -2880,6 +2897,41 @@ export class EscrowOps {
       record.nextPollAt = Date.now() + Math.max(backoff, this.watchIntervalOf(record));
     }
     return this.viewOf(record);
+  }
+
+  /** A failed poll as a refresh reports it: the explorer named by the error, else the last one the client asks. */
+  private refreshErrorOf(
+    err: unknown,
+    network: EscrowNetwork,
+    esploraUrl: string | undefined,
+    lastRefreshedAt: number | undefined,
+  ): EscrowRefreshError {
+    let explorer = err instanceof EscrowExplorerError ? err.explorer : undefined;
+    if (explorer === undefined) {
+      try {
+        const endpoints = this.esplora.resolveEndpoints(network, esploraUrl);
+        explorer = endpoints[endpoints.length - 1];
+      } catch {
+        // No explorer to name (a regtest escrow without one): the message says why.
+      }
+    }
+    return {
+      code: err instanceof EscrowExplorerError ? err.code : "explorer_error",
+      ...(explorer !== undefined && { explorer }),
+      message: err instanceof Error ? err.message : String(err),
+      ...(lastRefreshedAt !== undefined && { lastRefreshedAt }),
+    };
+  }
+
+  /**
+   * Polls `escrowId` now and returns the failure of that poll, or undefined when it answered or did not run (a settled
+   * escrow is not polled). An earlier failure kept in `pollErrors` is not this poll's.
+   */
+  private async refreshFailure(escrowId: string, esploraUrl?: string): Promise<EscrowRefreshError | undefined> {
+    const before = this.pollErrors.get(escrowId);
+    await this.pollEscrowNow(escrowId, esploraUrl);
+    const after = this.pollErrors.get(escrowId);
+    return after !== before ? after : undefined;
   }
 
   // ---- WISP 406 Human-in-the-Loop Owner Approval Gate ----
@@ -3621,7 +3673,9 @@ export class EscrowOps {
     const rec = await this.requireRecordAsync(params.id, params.linkId);
     if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
     if (params.refresh) {
-      await this.pollEscrowNow(rec.id, params.esploraUrl);
+      // A refresh that reached no explorer keeps the stored state and says so, instead of passing it off as fresh.
+      const refreshError = await this.refreshFailure(rec.id, params.esploraUrl);
+      if (refreshError) return { ...this.viewOf(rec), refreshError };
     }
     return this.viewOf(rec);
   }
@@ -3905,16 +3959,31 @@ export class EscrowOps {
     esploraUrl?: string,
     requireConfirmed = false,
   ): Promise<EscrowUtxo[]> {
+    let refreshError: EscrowRefreshError | undefined;
     if (
       rec.machine.verifiedUtxos.length === 0 ||
       (requireConfirmed && rec.machine.confirmations < rec.machine.minConfirmations)
     ) {
-      await this.pollEscrowNow(rec.id, esploraUrl);
+      refreshError = await this.refreshFailure(rec.id, esploraUrl);
     }
+    // With the explorer not answering, the stored count is only the last one seen: say that, not "currently 0".
+    const notRefreshed = (failure: EscrowRefreshError, what: string) =>
+      new EscrowExplorerError(
+        failure.code,
+        failure.explorer,
+        `Escrow ${rec.id} ${what} from ${failure.explorer ?? "the explorer"} (${failure.message})`,
+      );
     if (rec.machine.verifiedUtxos.length === 0) {
+      if (refreshError) throw notRefreshed(refreshError, "has no verified collateral UTXOs here: could not look its address up");
       throw new PlsEscrowError("invalid_transition", `Escrow ${rec.id} has no verified collateral UTXOs on Esplora`);
     }
     if (requireConfirmed && rec.machine.confirmations < rec.machine.minConfirmations) {
+      if (refreshError) {
+        throw notRefreshed(
+          refreshError,
+          `collateral requires >= ${rec.machine.minConfirmations} confirmation(s) before spending, ${rec.machine.confirmations} when last seen: could not refresh the confirmation count`,
+        );
+      }
       throw new PlsEscrowError(
         "invalid_transition",
         `Escrow ${rec.id} collateral requires >= ${rec.machine.minConfirmations} confirmation(s) before spending (currently ${rec.machine.confirmations})`,
