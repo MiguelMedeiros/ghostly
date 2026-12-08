@@ -128,6 +128,51 @@ describe("a standby's turn read and a set-update", () => {
     expect(packetKind(record)).toBe("valid");
   });
 
+  it("a forced takeover whose read of the old address is out when a set-update is taken: nothing is put, it stays standby", async () => {
+    const s = await setup(0x60);
+    await putDeviceRecord(s.record);
+    const open = holdRead(s);
+    const raising = s.keeper().raise();
+    await new Promise((r) => setTimeout(r, 10));
+    await amendDevice("ghostly", s.update);
+    open();
+    const outcome = await raising;
+    expect(outcome?.kind).toBe("wait");
+    // No takeover record went out at the old address, and the record is as the set-update wrote it.
+    expect(s.network.of(s.oldKeys.identity.pubKeyZ32).puts()).toHaveLength(0);
+    const record = (await readDeviceRecord("ghostly"))!;
+    expect(record.state).toBe("standby");
+    expect(record.handoff).toBeUndefined();
+    expect(record.d).toBe(toBase64Url(s.newD));
+    expect(record.turnPacket).toBeUndefined();
+    // And the next check reads the new address.
+    await expect(s.keeper().check(false)).resolves.toMatchObject({ kind: "show", screen: "active-on", device: "Desktop" });
+    expect(packetKind((await readDeviceRecord("ghostly"))!)).toBe("valid");
+  });
+
+  it("a forced takeover whose write runs behind a set-update: the write checks the secret, and the device is standby", async () => {
+    const s = await setup(0x70);
+    let record = s.record;
+    let pending: DevicePatch | null = s.update;
+    const write = (next: DeviceRecord) => (record = { ...next, saved: record.saved + 1 });
+    const store: TurnStore = {
+      read: async () => record,
+      amend: async (_p, patch, ifSecret) => {
+        if (pending && "turnPacket" in patch) { write(amend(record, pending)); pending = null; }
+        return ifSecret !== undefined && record.d !== ifSecret ? record : write(amend(record, patch));
+      },
+      move: async (p, to: StoredDeviceState, patch: DevicePatch = {}) => write(transition(record, p, to, patch)),
+    };
+    const outcome = await s.keeper(store).raise();
+    expect(pending).toBeNull();
+    expect(outcome?.kind).toBe("wait");
+    expect(s.network.of(s.oldKeys.identity.pubKeyZ32).puts()).toHaveLength(0);
+    expect(record.state).toBe("standby");
+    expect(record.handoff).toBeUndefined();
+    expect(record.d).toBe(toBase64Url(s.newD));
+    expect(record.turnPacket).toBeUndefined();
+  });
+
   it("with no set-update, a standby keeps the record it read, as before", async () => {
     const s = await setup(0x50);
     await putDeviceRecord(s.record);

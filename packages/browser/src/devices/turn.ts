@@ -479,6 +479,8 @@ export class TurnKeeper {
       if (!held) return null;
       const prior = held.record.state;
       if (prior !== "standby" && prior !== "superseded") throw new Error(`A ${prior} device does not force a takeover`);
+      // The secret the read and the write are of: a `set-update` (`links.ts`) does not wait for this keeper.
+      const secret = held.record.d;
       const read = await this.readWith(held, true);
       if (!read.good || read.result === "tombstone") return this.settle(held, read, true);
       // What the caller checks against the last record known before anything is written (`takeover.ts`): it throws to refuse.
@@ -495,11 +497,18 @@ export class TurnKeeper {
       held.record = await this.store.move(this.options.profile, "taking", { handoff: { role: "taking", step: `${TAKEOVER}${prior}`, ...(stopping ? { peer: stopping } : {}), back } });
       // The set of the newest record it knows, not only the one it stored: a device added since its last read stays listed.
       const slots = options.slots ?? newestSlots(held, read);
-      try { await this.writeWith(held, read.conditions, { turn, ...(slots ? { slots } : {}) }, true); } catch (error) {
-        // Nothing was put: the device is what it was.
-        if (!held.wroteNow) held.record = await this.store.move(this.options.profile, prior, { handoff: undefined, settle: undefined });
+      try {
+        // A new device secret taken while the read was out: the read, the keys and the set are of the old address.
+        if (held.record.d !== secret) throw new TurnSecretMovedError();
+        await this.writeWith(held, read.conditions, { turn, ...(slots ? { slots } : {}) }, true);
+      } catch (error) {
+        // Nothing was put: the device is what it was, or the standby a `set-update` makes it.
+        const back = error instanceof TurnSecretMovedError ? "standby" : prior;
+        if (!held.wroteNow) held.record = await this.store.move(this.options.profile, back, { handoff: undefined, settle: undefined });
         // No record can be written above what it saw: it stays what it was, and the host is told.
         if (error instanceof TurnClosedError) return this.exhausted(held, turnRow(prior, true), read);
+        // As `settle`: the read says nothing about the set now, and the next one is of the new address.
+        if (error instanceof TurnSecretMovedError) return { kind: "wait", read };
         throw error;
       }
       return this.settle(held, await this.readWith(held), true);
