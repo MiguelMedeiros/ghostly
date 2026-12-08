@@ -600,8 +600,10 @@ describe("a chat with many queued messages and the contact away", () => {
 
   it("a receipt for each of many messages sent on a link that came back does not read the history again", async () => {
     const n = 60, { rows, read, send, box } = await many(n, true);
-    // The link comes back and every queued message goes on it.
-    await box.flush({ reopened: true });
+    // The link comes back and every queued message goes on it, the event loop running every few of them.
+    const opened = box.flush({ reopened: true });
+    await vi.advanceTimersByTimeAsync(100);
+    await opened;
     expect(send).toHaveBeenCalledTimes(n);
     read.mockClear();
     // Each receipt arrives. Nothing is left to send, so none of them reads the chat's whole history again.
