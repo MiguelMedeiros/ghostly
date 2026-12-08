@@ -1,7 +1,8 @@
 // covers: groups.catch-up, groups.community.catch-up, groups.mentions
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CommunityWorld, type Peer } from "./communityWorld";
-import { MESH_GOSSIP_MS } from "../src/engine/groups";
+import { MESH_GOSSIP_MS, loadMarksFromSummary, resolveSummaryMarks, unmark, type GroupMarks } from "../src/engine/groups";
+import type { StoredGroup, StoredMessage } from "../src/shared/types";
 
 /**
  * A group's unread and "@" when a newer line is deleted for everyone (or an edit takes my mention out of it) while an
@@ -76,6 +77,42 @@ async function newerMention(world: CommunityWorld, carol: Peer, bob: Peer, id: s
   await world.until(() => world.texts(bob, id).includes("@bob newer line") && (world.view(bob, id)!.lastMentionAt ?? 0) > readAt, 60_000);
   await world.run(2_000);
   return messageId!;
+}
+
+/**
+ * Alice cut off from everyone: her "@bob" line, written before Bob looked at the group (`readAt`), reaches him only
+ * after Carol's newer "@bob" line came. `readNewer`: Bob looks again between the two arrivals (`readAgain`).
+ */
+async function lateAfterNewer(readNewer = false) {
+  const { world, peers, id } = await groupOf("mesh", ["alice", "bob", "carol"]);
+  const [alice, bob, carol] = peers;
+  const bobKey = world.view(bob, id)!.myKey!;
+  await carol.groups.send(id, "earlier line");
+  await world.until(() => world.texts(bob, id).includes("earlier line"), MESH_GOSSIP_MS + 10_000);
+  await world.run(2_000);
+  world.cut = (a, b) => a === alice || b === alice;
+  await world.run(3_000);
+  await alice.groups.send(id, "@bob late question", [{ k: bobKey, o: 0, l: 4 }]);
+  await world.run(5_000);
+  const readAt = world.now;
+  await world.run(2_000);
+  const newer = await newerMention(world, carol, bob, id, bobKey, readAt);
+  expect(world.texts(bob, id)).not.toContain("@bob late question");
+  const readAgain = world.now;
+  if (readNewer) await world.run(2_000);
+  world.cut = null;
+  await world.until(() => world.texts(bob, id).includes("@bob late question"), MESH_GOSSIP_MS + 60_000);
+  await world.run(5_000);
+  const late = bob.messages.find(m => m.text === "@bob late question")!;
+  expect(late.timestamp).toBeLessThan(readAt);
+  expect(state(world, bob, id, readNewer ? readAgain : readAt)).toEqual({ unread: true, mention: true });
+  return { world, alice, bob, carol, id, bobKey, readAt, readAgain, newer, late: late.id };
+}
+
+/** Bob's app stops and starts again, once what it keeps is saved. */
+async function restarted(world: CommunityWorld, bob: Peer): Promise<void> {
+  await new Promise(r => setTimeout(r, 1_100));
+  await world.restart(bob);
 }
 
 describe("a group line that reached me late, and a newer one taken back", { timeout: 300_000 }, () => {
@@ -200,5 +237,85 @@ describe("a group line that reached me late, and a newer one taken back", { time
     await new Promise(r => setTimeout(r, 1_100));
     await world.restart(bob);
     expect(state(world, bob, id, readAt).unread).toBe(true);
+  });
+
+  describe("the late line came after the newer one", () => {
+    it("the newer line deleted for everyone after a restart: still unread with its \"@\"", async () => {
+      const { world, bob, id, readAt, newer } = await lateAfterNewer();
+      await restarted(world, bob);
+      expect(state(world, bob, id, readAt)).toEqual({ unread: true, mention: true });
+      await deleteForEveryone(bob, id, newer);
+      expect(state(world, bob, id, readAt)).toEqual({ unread: true, mention: true });
+      await restarted(world, bob);
+      expect(state(world, bob, id, readAt)).toEqual({ unread: true, mention: true });
+    });
+
+    it("an edit takes my mention out of the newer line after a restart: the late line keeps its \"@\"", async () => {
+      const { world, bob, id, readAt, newer } = await lateAfterNewer();
+      await restarted(world, bob);
+      await mentionEditedOut(bob, id, newer, "newer line");
+      expect(state(world, bob, id, readAt)).toEqual({ unread: true, mention: true });
+      await restarted(world, bob);
+      expect(state(world, bob, id, readAt)).toEqual({ unread: true, mention: true });
+    });
+
+    it("a line that names nobody, come between two restarts, leaves the late line's \"@\" where it was", async () => {
+      const { world, alice, bob, id, readAt, newer } = await lateAfterNewer();
+      await restarted(world, bob);
+      await alice.groups.send(id, "plain line");
+      await world.until(() => world.texts(bob, id).includes("plain line"), MESH_GOSSIP_MS + 10_000);
+      await world.run(2_000);
+      await restarted(world, bob);
+      await deleteForEveryone(bob, id, newer);
+      expect(state(world, bob, id, readAt)).toEqual({ unread: true, mention: true });
+    });
+
+    it("the newest line deleted, a restart, then the newer one deleted: still unread with its \"@\"", async () => {
+      const { world, bob, carol, id, bobKey, readAt, newer } = await lateAfterNewer();
+      const { messageId: newest } = await carol.groups.send(id, "@bob newest line", [{ k: bobKey, o: 0, l: 4 }]);
+      await world.until(() => world.texts(bob, id).includes("@bob newest line"), MESH_GOSSIP_MS + 10_000);
+      await world.run(2_000);
+      await deleteForEveryone(bob, id, newest!);
+      expect(state(world, bob, id, readAt)).toEqual({ unread: true, mention: true });
+      await restarted(world, bob);
+      await deleteForEveryone(bob, id, newer);
+      expect(state(world, bob, id, readAt)).toEqual({ unread: true, mention: true });
+    });
+
+    it("read before the late line came: the late line deleted after a restart leaves the group read", async () => {
+      const { world, bob, id, readAgain, late } = await lateAfterNewer(true);
+      await restarted(world, bob);
+      expect(state(world, bob, id, readAgain)).toEqual({ unread: true, mention: true });
+      await deleteForEveryone(bob, id, late);
+      expect(state(world, bob, id, readAgain)).toEqual({ unread: false, mention: false });
+      await restarted(world, bob);
+      expect(state(world, bob, id, readAgain)).toEqual({ unread: false, mention: false });
+    });
+  });
+
+  it.each(["whole", "paged"] as const)("read from the summary at the start (%s): the arrival stays under the late line that raised it", async (read) => {
+    // The desktop's store starts a group (mesh or community) from its summary (`resolveSummaryMarks`), not its rows;
+    // `paged`: the summary stopped short, on a record that never paged its history.
+    const group = "g1", linkId = `group:${group}`;
+    const late: StoredMessage = { linkId, id: "late", text: "@bob late", sender: "peer", timestamp: 10, via: "datalink", mentioned: true };
+    const newer: StoredMessage = { linkId, id: "newer", text: "@bob newer", sender: "peer", timestamp: 20, via: "datalink", mentioned: true };
+    let rows = [late, newer];
+    const store = {
+      getMessage: async (_: string, id: string) => rows.find(m => m.id === id),
+      getMessages: async () => rows,
+      getMessagePage: async () => ({ messages: rows, more: false }),
+      putGroup: async () => {},
+    };
+    // Carol's line came at 25, the late one at 30: the record names the late one.
+    const record = { id: group, came: { peer: 30, mention: 30, lastId: "late", peerId: "late", mentionId: "late", ...(read === "whole" && { scanned: true as const }) } } as StoredGroup;
+    const summary: Parameters<typeof resolveSummaryMarks>[3] = read === "paged" ? { linkId, truncated: true } : { linkId, truncated: false, lastMessage: newer, lastPeerMessage: newer, lastMentionMessage: newer };
+    const marks: GroupMarks = { lastMessageAt: new Map(), lastPeerMessageAt: new Map(), lastMentionAt: new Map(), by: new Map() };
+    loadMarksFromSummary(marks, record, await resolveSummaryMarks(store, linkId, record, summary));
+    expect(record.came).toMatchObject({ peerId: "late", mentionId: "late" });
+    rows = [late];
+    await unmark(marks, record, group, store, newer);
+    expect(marks.lastPeerMessageAt.get(group)).toBe(30);
+    expect(marks.lastMentionAt.get(group)).toBe(30);
+    expect(record.came).toMatchObject({ peer: 30, mention: 30, peerId: "late", mentionId: "late" });
   });
 });
