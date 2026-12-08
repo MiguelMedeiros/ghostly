@@ -161,9 +161,10 @@ export const LINK_MAX_CHARS = 4 * 1024;
  * reads it. A link written right after another one's "。" or "،", with no space, is a run of its own. So is one after
  * a closing quote the link did not open ("“https://a.example/x”和“https://b.example/y”"): the run ends there, so a word
  * of links each ended by "”" is read once, not again from each link to its end. A quote pair the link opens stays in
- * it, one level deep: "?q=“a“b”c”d" ends before the last "”d", where `quoteEnd` would keep it.
+ * it, one level deep: "?q=“a“b”c”d" ends before the last "”d", where `quoteEnd` would keep it. A pair's inside holds
+ * no other kind's closer either ("“»”" ends at "»", as `quoteEnd` cuts it), so no run reads past where its link ends.
  */
-export const LINK_RUN = String.raw`https?:\/\/(?:“[^\s${LINK_STOP_CHARS}“”]*”|«[^\s${LINK_STOP_CHARS}«»]*»|‹[^\s${LINK_STOP_CHARS}‹›]*›|[^\s${LINK_STOP_CHARS}”»›])+`;
+export const LINK_RUN = String.raw`https?:\/\/(?:“[^\s${LINK_STOP_CHARS}“”»›]*”|«[^\s${LINK_STOP_CHARS}«»”›]*»|‹[^\s${LINK_STOP_CHARS}‹›”»]*›|[^\s${LINK_STOP_CHARS}”»›])+`;
 
 /** The http(s) links of a text, in order, each ending as the bubble ends it. */
 export function linksIn(text: string): string[] {

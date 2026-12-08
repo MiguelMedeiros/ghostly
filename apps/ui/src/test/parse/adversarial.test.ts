@@ -209,7 +209,8 @@ describe("links each ended by Chinese or Arabic punctuation, with no space", () 
   });
 
   it("are each read once when each ends at a closing quote it did not open", () => {
-    for (const unit of ["http://a”", "http://a»", "http://a›"]) {
+    // A quote pair's inside holds no other kind's closer: "“»”" ends at "»", not at the pair's own "”".
+    for (const unit of ["http://a”", "http://a»", "http://a›", "http://a“»”", "http://a«”»", "http://a‹”›"]) {
       const count = Math.floor(SIZE / unit.length);
       const accept = vi.spyOn(link, "accept");
       const [block] = parseMessage(unit.repeat(count));
