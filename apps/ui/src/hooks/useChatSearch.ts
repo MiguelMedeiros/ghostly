@@ -125,6 +125,16 @@ export function useChatSearch({ messages, chat, active, t, returnFocus }: { mess
     return () => clearTimeout(timer);
   }, [term]);
 
+  // Words that found nothing yet, and then a match came (the rest of a long chat's history, read once it opened, or a
+  // message): on its newest, as new words are. Before, the count said "1 of 1" with no message shown or marked, and a
+  // screen reader heard the count alone. Not cleared with the pick it sets: that would stop its own jump.
+  const late = pick.term === term && pick.id === null ? (results[0] ?? null) : null;
+  useEffect(() => {
+    if (!late) return;
+    setPick({ term, id: late });
+    setTimeout(() => jump(late), 0);
+  }, [late, term]);
+
   const index = current ? results.indexOf(current) : -1;
   /**
    * The match being read, as the chat has it now: what a screen reader is told with the count. A text as its bubble shows
