@@ -373,12 +373,12 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
   }, [listed, filter]);
   // The installed apps it took down, listed or not: removed, its takedown ends with it (only the person's stores are
   // checked, WISP 1200 § Takedowns), so the question names them. Those it vouches for and did not take down: removed,
-  // it no longer brings their updates or takedowns.
+  // it no longer brings their updates or takedowns. It vouches for the version installed (it lists that digest), or for
+  // the app whose updates are pinned to it, as the engine's `listedBy` says: a listing of another version only is neither.
   const takenDown = useMemo(() => installed.filter((a) => removals.has(`${a.ref} ${a.digest}`)), [installed, removals]);
-  const vouched = useMemo(() => store.apps.flatMap((l) => {
-    const app = have.get(l.ref);
-    return app && !takenDown.includes(app) ? app.title : [];
-  }), [store.apps, have, takenDown]);
+  const vouched = useMemo(() => installed.flatMap((a) => (
+    !takenDown.includes(a) && a.listedBy.some((s) => s.key === store.key) ? a.title : []
+  )), [installed, store.key, takenDown]);
   const read = store.fetchedAt !== undefined || store.apps.length > 0;
   // What its block shows as its name: its link until it is read.
   const storeName = store.name ?? store.url;
