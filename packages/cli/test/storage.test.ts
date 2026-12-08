@@ -289,6 +289,23 @@ describe("persistent IndexedDB", () => {
     } finally { server.close(); }
   }, 120_000);
 
+  it("runs a write queued behind reads that asked for nothing, with no other transaction to come after it", async () => {
+    // A transaction with no request ends inside its own start: it took its store for the pass first, so the write after
+    // it waited, and no end came to start it. A one-shot's engine wrote its stop so: it waited for the next transaction,
+    // and the close that came instead spun 5 s on one core for it (a `chat history` of 0.6 s took 5.8 s).
+    const store = await openPersistentIndexedDb(folder());
+    opened.push(store);
+    const d = await db(store.factory);
+    d.transaction("settings");
+    d.transaction("settings");
+    const write = tx(d, ["settings"], (s) => { s.settings.put({ at: 1 }, "departedAtStop"); });
+    const stuck = new Promise<string>((resolve) => setTimeout(() => resolve("stuck"), 1000));
+    expect(await Promise.race([write.then(() => "written"), stuck])).toBe("written");
+    const started = performance.now();
+    await store.close();
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   it("replays clears and range deletes, and keeps the key generator", async () => {
     const dir = folder();
     const first = await db(await open(dir));
