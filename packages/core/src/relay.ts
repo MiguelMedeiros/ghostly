@@ -2258,6 +2258,8 @@ export class RelayTransport implements PkarrTransport {
     const place = { key, since };
     this.heldPlace.set(key, place);
     order.places.push(place);
+    // Without the places gone once they are most: a key never read may never be held back.
+    if (order.places.length > 2 * this.heldBack.size + 64) this.heldInTurn();
   }
 
   /** `heldOrder`, sorted again after a key was held back before the last one, without the places gone once they are most. */
@@ -2725,6 +2727,8 @@ export class RelayTransport implements PkarrTransport {
     const next = { key, turn, servedAt: turn.servedAt };
     this.keyPlace.set(key, next);
     (turn.servedAt === -Infinity ? order.never : order.read).push(next);
+    // Without the places gone once they are most: a client whose budget holds no background read back never counts a turn.
+    if (order.never.length + order.read.length > 2 * this.keyTurns.size + 64) this.keysInTurn();
   }
 
   /** Drops the turns asked and read over a minute ago, at most once in `TURNS_PRUNE_MS` (or when the clock went back). */

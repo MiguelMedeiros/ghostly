@@ -25,6 +25,10 @@ type Inside = {
   markBatchTurnsServed(active: Map<string, { who: Asker }[]>, now: number): void;
   take(relay: string, who: Asker, key: string, refunds?: (() => void)[]): boolean;
   backgroundTurnIn(key: string, who: Asker, now: number): number;
+  keyOrder: { never: unknown[]; read: unknown[] };
+  keyPlace: Map<string, unknown>;
+  heldOrder: { places: unknown[] };
+  heldPlace: Map<string, unknown>;
 };
 
 const asker = (over: Partial<Asker> = {}): Asker => ({
@@ -137,6 +141,29 @@ describe("relay transport: a held background read's turn", () => {
     }
     // Walked, or sorted again for each turn that came back: ~1,100 turns a read.
     expect(reads.perRead()).toBeLessThan(60);
+  });
+
+  it("keeps the keys' order within its turns for a day of 50 chats read every 30 s, no background read held back", () => {
+    const t = inside(), keys = keysOf(50);
+    let now = NOW;
+    // Each chat's read asks and is read at once (a chat's own read, and a background one the budget has room for); a
+    // chat's read now and then held back and answered. Places were dropped only when a held background read counted.
+    for (let step = 0; step < 2 * 60 * 24; step++) {
+      vi.setSystemTime((now += 30_000));
+      for (const key of keys) {
+        const who = asker({ background: step % 2 === 0 });
+        t.turnAsked(key, who, now);
+        if (!who.background && step % 4 === 1) t.heldBackUntil(key, now + 1_000);
+        t.markBatchTurnsServed(new Map([[key, [{ who }]]]), now);
+        t.answeredRead(key);
+      }
+      // Within twice the turns (or keys held back) when a place was added, and 64.
+      expect(t.keyOrder.never.length + t.keyOrder.read.length, `step ${step}`).toBeLessThanOrEqual(2 * keys.length + 64);
+      expect(t.heldOrder.places.length, `step ${step}`).toBeLessThanOrEqual(2 * keys.length + 64);
+    }
+    // Before: 144,050 places in the keys' order and 36,000 held for 50 keys after a day, growing.
+    expect(t.keyPlace.size).toBeLessThanOrEqual(keys.length);
+    expect(t.heldPlace.size).toBeLessThanOrEqual(keys.length);
   });
 
   it("is the turn the walk of every key counted, as turns are asked, held, read and the clock moves", () => {
