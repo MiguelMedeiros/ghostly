@@ -139,6 +139,29 @@ interface RawEsploraOutspend {
 }
 
 /**
+ * An explorer that could not tell what is on chain: `explorer_unreachable` when it did not answer (connection refused,
+ * no route, a name that does not resolve, or longer than the client's timeout), `explorer_error` when it answered with
+ * an error. `explorer` is the base URL asked, so whoever reads the error knows which explorer to check.
+ */
+export class EscrowExplorerError extends Error {
+  constructor(
+    readonly code: "explorer_unreachable" | "explorer_error",
+    readonly explorer: string | undefined,
+    message: string,
+  ) {
+    super(message);
+    this.name = "EscrowExplorerError";
+  }
+}
+
+/** Why a request got no answer: fetch's own words, with the system's code under them (`fetch failed: ECONNREFUSED`). */
+function unreachableReason(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const code = (err as { cause?: { code?: unknown } } | null)?.cause?.code;
+  return typeof code === "string" && !message.includes(code) ? `${message}: ${code}` : message;
+}
+
+/**
  * Multi-endpoint Esplora client for Signet, Mutinynet, Testnet4, Testnet3, and local Regtest.
  * Enforces bounded concurrency, bounded response sizes, AbortSignal cancellation, and automatic endpoint fallback.
  */
@@ -240,8 +263,11 @@ export class EscrowEsploraClient {
           });
         } catch (err) {
           if (outerSignal?.aborted) throw Object.assign(new Error("Esplora request aborted"), { cause: err });
-          if (timedOut) throw Object.assign(new Error(`Esplora endpoint ${baseUrl} timed out`), { cause: err });
-          throw err instanceof Error ? err : Object.assign(new Error(String(err)), { cause: err });
+          // Either way the explorer is named: a refused connection said only "fetch failed".
+          const message = timedOut
+            ? `Esplora endpoint ${baseUrl} timed out`
+            : `Esplora endpoint ${baseUrl} could not be reached (${unreachableReason(err)})`;
+          throw Object.assign(new EscrowExplorerError("explorer_unreachable", baseUrl, message), { cause: err });
         }
         const reader = response.body?.getReader();
         let body = "";

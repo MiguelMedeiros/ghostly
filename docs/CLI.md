@@ -357,6 +357,14 @@ nothing writes to it, or send a copy. Ctrl-C on a `file send` through a daemon w
 The same goes for one that waits for the contact (`--wait sent`, and a one-shot's own wait): Ctrl-C during the copy
 stops the send, and after it only the waiting. Its line says both, and `ghostly file list <chat>` shows which it was.
 
+An escrow's Esplora explorer that does not answer (connection refused, or nothing within 15 s) or answers an error is
+named. `escrow status <escrow> --refresh` then answers the state stored on this device with a `refreshError`
+(`code` `explorer_unreachable` or `explorer_error`, the `explorer` asked, its `message`, and `lastRefreshedAt` when one
+last answered), says on stderr that it is not refreshed, and exits 0. `escrow fund`, `release`, `refund`, `arbitrate`
+and `sweep` fail with `unavailable` (exit 1, `details.reason: explorer_unreachable` or `explorer_error`,
+`details.explorer`): a refund or release whose confirmation count could not be refreshed says so instead of the last
+count stored here. Try again once the explorer answers, or name another with `--esplora <url>`.
+
 ## Bots
 
 An echo bot in one command ([examples/echo-bot.sh](../packages/cli/examples/echo-bot.sh)):

@@ -60,6 +60,15 @@ function toEscrowCliError(error: unknown): never {
   if (error instanceof Error && /^Escrow .+ not found$/u.test(error.message)) {
     throw new CliError("not_found", `${error.message} (ghostly escrow list)`);
   }
+  // An explorer that did not answer, or answered an error (the engine's `EscrowExplorerError`, read by its name): try
+  // again later, with the explorer named. Before, a refused connection was `engine` "fetch failed".
+  if (error instanceof Error && error.name === "EscrowExplorerError") {
+    const { code, explorer } = error as Error & { code?: unknown; explorer?: unknown };
+    throw new CliError("unavailable", error.message, {
+      reason: code,
+      ...(typeof explorer === "string" && { explorer }),
+    });
+  }
   throw error;
 }
 
@@ -212,12 +221,20 @@ export const ESCROW_METHODS: Record<string, Method> = {
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     try {
-      return await node(ctx).escrowStatus({
+      const view = await node(ctx).escrowStatus({
         id,
         linkId,
         refresh: bool(params, "refresh"),
         esploraUrl: str(params, "esplora"),
       });
+      // A refresh that reached no explorer: the stored state with its `refreshError`, and a line on stderr saying so.
+      const failed = view.refreshError;
+      if (!failed) return view;
+      const at = failed.lastRefreshedAt !== undefined ? `last checked ${new Date(failed.lastRefreshedAt).toISOString()}` : "never checked on chain here";
+      return {
+        ...view,
+        warning: `Could not refresh escrow ${view.id} from ${failed.explorer ?? "the explorer"} (${failed.message}): this is the state stored here, ${at}`,
+      };
     } catch (error) {
       toEscrowCliError(error);
     }
