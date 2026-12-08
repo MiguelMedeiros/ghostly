@@ -39,9 +39,10 @@ export type RuntimeMessage =
   /**
    * The peer heard a message while no tab was open: the worker shows a notification with `body`, which opens `chat`
    * when clicked (apps/extension/src/attentionNotices.ts). `id`: the notification's own (a call's, a random UUID), which
-   * it is taken back by; without one, a chat's next one takes the place of the one before.
+   * it is taken back by; without one, a chat's next one takes the place of the one before. `sound`: it asks for the
+   * system's sound, as no tab plays one for it.
    */
-  | { target: "background"; type: "notify"; body: string; chat?: string; id?: string }
+  | { target: "background"; type: "notify"; body: string; chat?: string; id?: string; sound?: boolean }
   /** The notification the peer showed as `id` (a call's, attentionNotices.ts) is over: it leaves the system's list. */
   | { target: "background"; type: "unnotify"; id: string }
   /**
