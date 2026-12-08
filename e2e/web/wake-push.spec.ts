@@ -1,6 +1,6 @@
 import type { BrowserContext, CDPSession, Page, Request } from "@playwright/test";
 import { p256 } from "@noble/curves/nist.js";
-import { decryptPushPayload, fromBase64Url, readWakePayload, toBase64Url, utf8Decode, utf8Encode } from "@ghostly/core";
+import { decryptPushPayload, fromBase64Url, readWake, readWakePayload, toBase64Url, utf8Decode, utf8Encode } from "@ghostly/core";
 import { chat, connect, expect, link, openProfilePage, say, test, type Peer } from "../support/fixtures";
 import { CHROMIUM_SANDBOX } from "../support/chromiumSandbox";
 
@@ -72,6 +72,14 @@ function readPush(request: Request, keys: { secret: Uint8Array; auth: Uint8Array
   expect(JSON.parse(utf8Decode(fromBase64Url(claims!))).aud).toBe("https://fcm.googleapis.com");
   expect(headers["content-encoding"]).toBe("aes128gcm");
   return utf8Decode(decryptPushPayload(new Uint8Array(request.postDataBuffer()!), keys.secret, keys.auth));
+}
+
+/**
+ * The posts of one kind. Ana's app also posts an online notice (`o`) 30 s after it starts to a contact that asked and is
+ * away then: when Bo's app closes just before that, it lands beside a message's or a call's wake-up, and is not one.
+ */
+function wakesOf(posts: Request[], keys: { secret: Uint8Array; auth: Uint8Array }, kind: "message" | "call"): Request[] {
+  return posts.filter((post) => readWake(readPush(post, keys))?.kind === kind);
 }
 
 /** A page of Bo's origin that is not the app (the app on screen would show nothing): to deliver pushes and look at notifications. */
@@ -180,14 +188,14 @@ test("a message to a closed web app wakes it with a push its contact's app sends
   await bo.page.close();
   await away(ana);
   await say(ana, "wake up");
-  await expect.poll(() => posts.length, { timeout: 60_000 }).toBe(1);
-  const pushed = readPush(posts[0]!, keys);
+  await expect.poll(() => wakesOf(posts, keys, "message").length, { timeout: 60_000 }).toBe(1);
+  const pushed = readPush(wakesOf(posts, keys, "message")[0]!, keys);
   expect(readWakePayload(pushed)).toBe(unmuted!.token);
   expect(pushed).not.toContain("wake up");
   // A burst is one push: a second message right after sends none.
   await say(ana, "hello?");
   await ana.page.waitForTimeout(1500);
-  expect(posts).toHaveLength(1);
+  expect(wakesOf(posts, keys, "message")).toHaveLength(1);
   const worker = await workerConsole(bo.context);
   await worker.deliver(pushed);
   await expect.poll(() => worker.shown()).toEqual([{ body: "New message", tag: expect.stringContaining(row!.path), path: row!.path }]);
@@ -268,8 +276,8 @@ test("a call to a closed web app wakes it with \"Incoming call\", and rings once
   expect(notice.x).toBeGreaterThanOrEqual(15.5);
   expect(notice.x + notice.width).toBeLessThanOrEqual(375 - 15.5);
   await ana.page.setViewportSize(desktop);
-  await expect.poll(() => posts.length, { timeout: 60_000 }).toBe(1);
-  const pushed = readPush(posts[0]!, keys);
+  await expect.poll(() => wakesOf(posts, keys, "call").length, { timeout: 60_000 }).toBe(1);
+  const pushed = readPush(wakesOf(posts, keys, "call")[0]!, keys);
   expect(JSON.parse(pushed)).toEqual({ wake: 1, k: row!.token, c: 1 });
   const worker = await workerConsole(bo.context);
   await worker.deliver(pushed);
