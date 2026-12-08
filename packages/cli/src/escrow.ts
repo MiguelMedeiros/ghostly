@@ -10,6 +10,7 @@ import {
 import { CliError, shownValue } from "./errors";
 import { PROPOSE_LIMITS } from "./escrowLimits";
 import { guardText } from "./secretGuard";
+import { shellWord } from "./shellWord";
 import {
   bool,
   chatOrGroup,
@@ -146,7 +147,18 @@ function checkApprovalOutcome<T extends { status: string; preview?: { feeSats?: 
 export const ESCROW_METHODS: Record<string, Method> = {
   async "escrow.propose"(ctx, params) {
     takesOnly(params, "escrow.propose");
-    const linkId = requiredScopeLinkId(ctx, params);
+    const ref = str(params, "chat", true);
+    const scope = chatOrGroup(ctx, ref);
+    // A 2-of-3 escrow needs its arbitrator in the chat it is proposed in. A 1:1 chat holds its two people only: the
+    // arbitrator's `escrow join` could never find the escrow, and it stayed proposed on both sides for good.
+    if (!scope.group) {
+      throw new CliError(
+        "bad_request",
+        `No arbitrator can join an escrow proposed in a 1:1 chat: create a group with the seller and the arbitrator (ghostly group create <name> --mesh, then ghostly group invite <group> ${shellWord(ref, scope.id)} and the arbitrator's chat) and propose there (ghostly escrow propose group:<group> <sats> --title <text>)`,
+        { chat: scope.id, reason: "needs_group" },
+      );
+    }
+    const linkId = scope.linkId;
     const title = str(params, "title", true);
     const force = bool(params, "force");
     guardText(title, force, "title", "propose it");

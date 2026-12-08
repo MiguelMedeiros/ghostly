@@ -239,7 +239,7 @@ export const commands: Record<string, Command> = {
   "escrow propose": {
     method: "escrow.propose",
     args: ["chat", "amount"],
-    usage: "escrow propose <chat|group> <sats> --title <text> [--id <id>] [--network mutinynet|signet|testnet4|testnet|regtest] [--collateral-type taproot-v0|taproot-csv-v1] [--seller-bond <sats>] [--min-confirmations n] [--timelock-blocks n] [--deadline-at ms] [--terms <text>] [--terms-file <path>] [--terms-hash <hex>] [--terms-file-id <id>] [--stdin] [--role buyer] [--seller <peer>] [--arbitrator <peer>] [--payout-address <addr>] [--allow-shared-address] [--esplora <url>] [--force]",
+    usage: "escrow propose <group> <sats> --title <text> [--id <id>] [--network mutinynet|signet|testnet4|testnet|regtest] [--collateral-type taproot-v0|taproot-csv-v1] [--seller-bond <sats>] [--min-confirmations n] [--timelock-blocks n] [--deadline-at ms] [--terms <text>] [--terms-file <path>] [--terms-hash <hex>] [--terms-file-id <id>] [--stdin] [--role buyer] [--seller <peer>] [--arbitrator <peer>] [--payout-address <addr>] [--allow-shared-address] [--esplora <url>] [--force]",
     summary: "Propose a 3-party 2-of-3 Taproot script-path escrow as buyer (WISP 208, Testnet/Signet only) with a live status card",
     options: {
       title: { type: "string", description: "Contract title (1 to 140 characters)" },
@@ -265,7 +265,7 @@ export const commands: Record<string, Command> = {
     },
     params: ({ options }, a) => {
       const title = nonEmptyFlag(options, "title", "a title");
-      if (!title) throw new CliError("usage", "Missing --title: ghostly escrow propose <chat|group> <sats> --title <text>");
+      if (!title) throw new CliError("usage", "Missing --title: ghostly escrow propose <group> <sats> --title <text>");
       return {
         chat: a.chat,
         amount: sats(a.amount),
