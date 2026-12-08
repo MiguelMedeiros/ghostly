@@ -327,10 +327,11 @@ describe("the line", () => {
     expect(pickBatch(line).map((p) => p.number)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
   });
 
-  it("puts a conflict with the base before every reason but a hold or a draft", () => {
+  it("puts a conflict with the base before every reason but a fork, a hold or a draft", () => {
     const pr = (extra = {}) => ({ number: 1, ci: "failure", draft: false, fork: false, base: "epic/x", conflict: true, labels: [LABEL.queue], ...extra });
     expect(waiting(pr())).toBe("it conflicts with `epic/x`, and GitHub runs no CI on a pull request until its conflict with the base is resolved; merge `origin/epic/x` into it. It keeps its place until then; after that push it leaves the line and joins it again at the back once it is reviewed and queued");
-    for (const extra of [{ ci: "pending", fast: "failure" }, { ci: "pending", misplanned: true }, { fork: true }, { unread: "events" }]) expect(waiting(pr(extra))).toMatch(/^it conflicts with `epic\/x`/);
+    for (const extra of [{ ci: "pending", fast: "failure" }, { ci: "pending", misplanned: true }, { unread: "events" }]) expect(waiting(pr(extra))).toMatch(/^it conflicts with `epic\/x`/);
+    expect(waiting(pr({ fork: true }))).toMatch(/^it comes from a fork/);
     expect(waiting(pr({ draft: true }))).toBe("it is a draft");
     expect(waiting(pr({ labels: [LABEL.queue, HOLD] }))).toMatch(/on hold/);
     expect(waiting(pr({ conflict: false }))).toMatch(/^CI Success is red/);
@@ -915,6 +916,22 @@ describe("a run of the train", () => {
     const said = positionText("dev", fork, 2, null);
     expect(said).toMatch(/in line for `dev`: \*\*2nd\*\*\. Waiting: it comes from a fork, which the train never lands: .*a branch of this repository\.$/);
     expect(said).not.toMatch(/It keeps its place/);
+  });
+
+  it("tells a fork's pull request that the train never lands it whatever else it waits for", () => {
+    const start = Date.parse("2026-12-08T03:00:00Z");
+    const fork = (extra) => ({ number: 1, ci: "success", draft: false, fork: true, sha: "h1", base: "dev", labels: [LABEL.queue], ...extra });
+    const cases = [
+      { labels: [LABEL.queue, HOLD] },
+      { review: { since: start, until: null } },
+      { review: { since: start, until: start + REVIEW_HOLD } },
+      { draft: true },
+      { conflict: true },
+    ];
+    for (const extra of cases) {
+      expect(waiting(fork(extra))).toMatch(/^it comes from a fork, which the train never lands/);
+      expect(positionText("dev", fork(extra), 2, null)).not.toMatch(/It keeps its place|keeps its place|boards once/);
+    }
   });
 
   it("rebuilds a batch on the new tip when the base moved under it", async () => {
