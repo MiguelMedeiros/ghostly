@@ -87,6 +87,7 @@ import {
   EscrowEsploraClient,
   assertAllowedEscrowNetwork,
   escrowExplorerTxUrl,
+  normalizeEscrowEsploraUrl,
 } from "./escrowEsplora";
 import { ESCROW_APPROVALS_KEY, ESCROW_RECORDS_KEY } from "./escrowLazy";
 import type { GhostlyNode } from "./node";
@@ -166,6 +167,8 @@ export interface EscrowSummaryView {
   title: string;
   state: EscrowState;
   network: EscrowNetwork;
+  /** The Esplora explorer this escrow reads (normalized), when it was given its own; its tx links point there. */
+  esploraUrl?: string;
   collateralType: EscrowCollateralType;
   amountSats: number;
   sellerBondSats: number;
@@ -1633,12 +1636,20 @@ export class EscrowOps {
           matchedFallback &&
           roleMayHaveReceivedSettlement(m, myRole, matchedFallback.address),
       );
+    // Only a URL that validates is shown: one set from a call's raw parameter that does not is left out.
+    let esploraUrl: string | undefined;
+    try {
+      esploraUrl = record.esploraUrl ? normalizeEscrowEsploraUrl(record.esploraUrl, m.network) : undefined;
+    } catch {
+      esploraUrl = undefined;
+    }
     return {
       id: m.id,
       linkId: record.linkId,
       title: m.title,
       state: m.state,
       network: m.network,
+      ...(esploraUrl && { esploraUrl }),
       collateralType: m.collateralType,
       amountSats: m.amountSats,
       sellerBondSats: m.sellerBondSats,
