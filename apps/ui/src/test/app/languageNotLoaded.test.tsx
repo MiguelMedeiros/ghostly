@@ -88,8 +88,7 @@ describe("a language whose file does not load", () => {
   it("once Try again has failed, offers Reload beside it, and reloads only into a page the server answers for", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const reload = vi.spyOn(window.location, "reload").mockImplementation(() => {});
-    let reachable = false;
-    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(() => (reachable ? Promise.resolve(new Response(null, { status: 200 })) : Promise.reject(new TypeError("Failed to fetch"))));
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(() => Promise.reject(new TypeError("Failed to fetch")));
     // Older Chromium keeps a failed import for as long as the page lives: asking again fails however good the connection is.
     const { user } = await appWhosePortugueseFails(Infinity);
     await choosePortuguese(user);
@@ -100,14 +99,24 @@ describe("a language whose file does not load", () => {
     const button = await within(notice).findByRole("button", { name: "Reload" });
     expect(within(notice).getByRole("button", { name: "Try again" })).toBeInTheDocument();
 
-    // No connection: a reload would leave the browser's own error page, so the app stays.
+    // No connection: a reload would leave the browser's own error page, so the app stays and says why.
     await user.click(button);
-    await waitFor(() => expect(fetched).toHaveBeenCalledWith(location.pathname, { method: "HEAD", cache: "no-store" }));
+    expect(await within(notice).findByText("Can't reach Ghostly's server. Check your connection, then reload.")).toHaveAttribute("role", "status");
+    expect(fetched).toHaveBeenCalledWith(location.pathname, { method: "HEAD", cache: "no-store" });
     expect(reload).not.toHaveBeenCalled();
+    expect(button).toHaveFocus();
 
-    reachable = true;
+    // A second press while the server is still asked sends no second request.
+    let answer!: (response: Response) => void;
+    fetched.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    fetched.mockClear();
     await user.click(button);
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    await user.click(button);
+    expect(fetched).toHaveBeenCalledOnce();
+    answer(new Response(null, { status: 200 }));
     await waitFor(() => expect(reload).toHaveBeenCalledOnce());
+    expect(within(notice).queryByText("Can't reach Ghostly's server. Check your connection, then reload.")).not.toBeInTheDocument();
   });
 
   it("after a deploy, offers the new version's Reload on the row: this build's file is gone, so Try again never brings it", async () => {

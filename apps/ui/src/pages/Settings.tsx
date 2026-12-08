@@ -42,6 +42,7 @@ import { setLoadPublicProfiles, useLoadPublicProfiles } from "../hooks/usePublic
 import { setSendTyping, useSendTyping } from "../hooks/useTyping";
 import { useSharePresence } from "../hooks/useOwnStatus";
 import { setSharePresence } from "../lib/ownStatus";
+import { ReloadButton } from "../components/ui/ReloadButton";
 import { Select } from "../components/ui/Select";
 import { Toast } from "../components/ui/Toast";
 import { useToast } from "../hooks/useToast";
@@ -80,7 +81,6 @@ import { listText } from "../lib/listText";
 import { hasMediaDevices } from "../lib/mediaDevices";
 import { navOnly, readNav } from "../lib/navigation";
 import { formatAt } from "../lib/time";
-import { reloadIfServed } from "../lib/reloadIfServed";
 import { SECTION_TITLE, SETTINGS_SECTIONS, isOldSection, offersHyperdhtRelay, sectionInView, settingsPath, settingsSection, type SettingEntry, type SettingNeeds, type SettingsSection } from "../lib/settingsSections";
 import { SettingsIndex, SettingsMenu, SettingsSearch } from "../components/settings/SettingsMenu";
 
@@ -774,9 +774,9 @@ export function Settings() {
                 {t("settings.languageNotLoaded", { language: chosenLanguageName })}{" "}
                 <button type="button" onClick={retryLanguage} className="underline text-accent cursor-pointer">{t("settings.languageRetry")}</button>
                 {/* Asked for again in vain: an older Chromium keeps the failed file for the page's life, so only a reload
-                    brings it, and only into a page the server answers for. */}
+                    brings it, and only into a page the server answers for (with no connection, a line under it says so). */}
                 {languageFailedAgain && (
-                  <>{" "}<button type="button" onClick={() => void reloadIfServed()} className="underline text-accent cursor-pointer">{t("boot.reload")}</button></>
+                  <>{" "}<ReloadButton inline testId="settings-language-reload" className="underline text-accent cursor-pointer aria-disabled:opacity-60 aria-disabled:cursor-not-allowed" noteClassName="block mt-1" /></>
                 )}
               </span>
             )
