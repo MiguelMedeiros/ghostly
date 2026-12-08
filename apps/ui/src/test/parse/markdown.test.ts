@@ -294,6 +294,22 @@ describe("[text](url) links", () => {
     }
   });
 
+  it("shows Japanese, Chinese and Arabic words a dot joins as text, not as a host (ジョン・スミス)", () => {
+    for (const label of [
+      "ジョン・スミスのブログ", "利用規約・プライバシー", "詳しくはこちら。ブログ", "点击这里。更多信息", "列夫·托尔斯泰", "مسافة ٢٠كم",
+    ]) expect(labelMisleads(label, "https://example.com/blog"), label).toBe(false);
+    expect(link("[利用規約・プライバシー](https://example.com/terms)")).toMatchObject({ data: { showUrl: false } });
+    // The host before such a word still counts, and so does a top-level domain written in those letters.
+    expect(labelMisleads("ghostly.tools。詳細", "https://ghostly.tools/docs")).toBe(false);
+    for (const label of [
+      "paypal.com・ログイン", "paypal.com。詳細", "ログイン。paypal.com", "ジョン・スミス.com", "paypal・コム", "工商银行。中国",
+      "例え。みんな", "موقع。شبكة", "https://ジョン・スミス", "paypal.com。詳細。ブログ",
+    ]) {
+      expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+      expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
+    }
+  });
+
   it("reads a space narrower than a word's between two letters of a host as no gap", () => {
     const spaces = [..."             "];
     for (const space of spaces) {

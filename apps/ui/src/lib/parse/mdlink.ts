@@ -32,6 +32,22 @@ const NOT_A_TLD = /\.(?:[cm]?js|jsx|tsx?|json|css|html?|txt|log|csv|png|jpe?g|gi
 /** Extensions that are country domains too (Moldova, Paraguay…): a file only as a path's last part ("docs/CHAT.md"). */
 const FILE_IN_PATH = /\.(?:md|py|rs|sh)$/i;
 /**
+ * A word all in Chinese, Japanese or Arabic letters, none of which looks like a Latin one: after a dot ("ジョン・スミス",
+ * "点击这里。更多信息", "٢٠كم") it is a sentence's next word, unless it is one of their top-level domains (`SCRIPT_TLDS`).
+ */
+const SCRIPT_WORD = /^[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Arab}]+$/u;
+/** The top-level domains (ICANN) written in those letters. */
+const SCRIPT_TLDS = new Set(
+  (
+    "ابوظبي ارامكو الاردن البحرين الجزائر السعودية السعوديه السعودیة السعودیۃ العليان المغرب اليمن امارات ايران ایران " +
+    "بارت بازار بيتك بھارت تونس سودان سوريا سورية شبكة عراق عرب عمان فلسطين قطر كاثوليك كوم مصر مليسيا موريتانيا موقع " +
+    "همراه پاكستان پاکستان ڀارت みんな アマゾン クラウド グーグル コム ストア セール ファッション ポイント 世界 中信 中国 中國 " +
+    "中文网 亚马逊 企业 佛山 信息 健康 八卦 公司 公益 台湾 台灣 商城 商店 商标 嘉里 嘉里大酒店 在线 大拿 天主教 娱乐 家電 广东 " +
+    "微博 慈善 我爱你 手机 招聘 政务 政府 新加坡 新闻 时尚 書籍 机构 淡马锡 游戏 澳門 澳门 点看 移动 组织机构 网址 网店 网站 " +
+    "网络 联通 臺灣 谷歌 购物 通販 集团 電訊盈科 飞利浦 食品 餐厅 香格里拉 香港"
+  ).split(" "),
+);
+/**
  * Characters a browser reads as the dot between a host's labels, and ones that only look like it (Unicode's
  * confusables of "." and the middle, raised and word-separator dots fonts draw like it). Read before NFKC ("˙" would
  * become a space and an accent) and after it ("･" becomes "・").
@@ -148,8 +164,13 @@ export function labelMisleads(label: string, url: string): boolean {
 function namesAnotherHost(text: string, target: string): boolean {
   for (const found of text.matchAll(ADDRESS)) {
     const written = found[0];
-    const bare = written.replace(/^[a-z][a-z\d+.-]*:\/\//i, "");
+    let bare = written.replace(/^[a-z][a-z\d+.-]*:\/\//i, "");
     if (bare === written) {
+      // A host's last label is a top-level domain: such words after it are the sentence's ("paypal.com・ログイン").
+      const labels = bare.split(".");
+      const last = () => labels[labels.length - 1];
+      while (labels.length > 1 && SCRIPT_WORD.test(last()) && !SCRIPT_TLDS.has(last())) labels.pop();
+      bare = labels.join(".");
       if (!LOOKS_LIKE_HOST.test(bare) || NOT_A_TLD.test(bare)) continue;
       // "docs/CHAT.md": after a path's slash (not the "//" of an address).
       const at = found.index;
