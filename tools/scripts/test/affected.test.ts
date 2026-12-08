@@ -736,6 +736,11 @@ describe("the rest", () => {
       ["apps/desktop/gen/android/settings.gradle", "dependabotCoverage.test.ts"],
       [".github/actions/playwright-chromium/action.yml", "dependabotCoverage.test.ts"],
       ["infra/services/pkarr-relay/package-lock.json", "securityScanCoverage.test.ts"],
+      ["e2e/infra/sfu-token/package-lock.json", "sfuToken.test.ts"],
+      ["e2e/infra/sfu-token/package.json", "sfuToken.test.ts"],
+      ["e2e/infra/atproto/package-lock.json", "sfuToken.test.ts"],
+      ["infra/services/hyperdht-relay/package-lock.json", "sfuToken.test.ts"],
+      ["infra/services/pkarr-relay/package-lock.json", "sfuToken.test.ts"],
     ];
     for (const [file, test] of cases) {
       const p = scripts(file);
