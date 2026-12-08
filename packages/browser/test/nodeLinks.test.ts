@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { LIMITS, createIdentity, createLink, cutToUtf8Bytes, dhtFileId, sanitizeNick, type FileSink, type GhostLinkOptions } from "@ghostly/core";
+import { HOLD_LIMITS, LIMITS, createIdentity, createLink, cutToUtf8Bytes, dhtFileId, sanitizeNick, type FileSink, type GhostLinkOptions } from "@ghostly/core";
 import { GROUP_ANCHOR_ANSWER_MS, GROUP_IROH_WEB_SLOTS, GROUP_NATIVE_SLOTS, GhostlyNode, NATIVE_HOLD_MS, RESUME_SPENT_MS, type NodeOptions } from "../src/engine/node";
 import { db } from "../src/engine/db";
 import { setJoinTraceSink } from "../src/engine/joinTrace";
@@ -1847,6 +1847,21 @@ describe("an away contact", () => {
     const host = node["hold"]["host"] as { delivery(linkId: string, messageId: string, state: string): Promise<void> };
     await host.delivery(chat.id, "me_2", "held");
     expect(node.getState().transfers[small.id]).toMatchObject({ state: "done", transferred: 3 });
+  });
+
+  it("a video whose poster would carry its bundle past one held item waits for live; the same file without one is held", async () => {
+    // The 4 KiB a bundle keeps for its header covers a name and a reply, not a video's poster (up to 12 KiB, ~16 KiB as
+    // base64url): a video just under the limit was held, sealed past one bundle and failed "at most 8 MB".
+    const { node, chat, hold } = await away();
+    const size = HOLD_LIMITS.maxBundleBytes - 8192;
+    const video = { duration: 1000, width: 320, height: 240, poster: "A".repeat(16_384) };
+    const clip = { id: `${chat.id}-out-v1`, name: "clip.mp4", size, mime: "video/mp4", video };
+    node.sendFile({ linkId: chat.id, file: clip, timestamp: 1 });
+    await vi.waitFor(async () => expect((await db.getMessages(chat.id)).find((m) => m.id === "me_1")).toMatchObject({ delivery: "waiting", file: { id: clip.id } }));
+    expect(hold).not.toHaveBeenCalled();
+    const plain = { id: `${chat.id}-out-v2`, name: "clip.mp4", size, mime: "video/mp4" };
+    node.sendFile({ linkId: chat.id, file: plain, timestamp: 2 });
+    await vi.waitFor(() => expect(hold).toHaveBeenCalledWith(chat.id, expect.objectContaining({ kind: "file", messageId: "me_2", ref: plain.id, bytes: size })));
   });
 
   it.each(["held", "delivered"] as const)("a file %s through storage still reads as sent after the app restarts, not as an interrupted transfer", async (delivery) => {
