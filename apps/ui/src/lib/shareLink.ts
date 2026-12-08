@@ -6,10 +6,13 @@ export type ShareOutcome = "shared" | "copied" | "cancelled";
 
 /** Copies text, with the old textarea route where the Clipboard API is refused. Throws when neither works. */
 export async function copyText(text: string): Promise<void> {
+  // Why the Clipboard API refused (a WebView's permission, a page not focused): the reason given when the older route
+  // fails too, rather than that route's own.
+  let refused: unknown;
   try {
     await navigator.clipboard.writeText(text);
     return;
-  } catch { /* the older route below */ }
+  } catch (error) { refused = error; /* the older route below */ }
   const previous = document.activeElement as HTMLElement | null;
   const textarea = document.createElement("textarea");
   textarea.value = text;
@@ -17,7 +20,7 @@ export async function copyText(text: string): Promise<void> {
   document.body.appendChild(textarea);
   try {
     textarea.select();
-    if (!document.execCommand("copy")) throw new Error("Copy unavailable");
+    if (!document.execCommand?.("copy")) throw refused ?? new Error("Copy unavailable");
   } finally {
     textarea.remove();
     if (previous?.isConnected) previous.focus();
