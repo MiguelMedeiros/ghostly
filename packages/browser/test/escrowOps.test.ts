@@ -579,6 +579,14 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     expect((await peers.buyer.ops.escrowStatus({ id: early.escrow.id })).state).toBe("cancelled");
     expect(peers.buyer.ops["isWatchable"](peers.buyer.ops["records"].get(early.escrow.id)!)).toBe(false);
 
+    // One cancelled with an address but a contract signature missing is not read either: the reducer would refuse it.
+    const joinedRec = peers.buyer.ops["records"].get(escrowId)!;
+    const unsigned = structuredClone(joinedRec);
+    delete unsigned.machine.roles.arbitrator.contractSig;
+    expect(unsigned.machine.recomputedAddress).toBe(lockboxAddr);
+    expect(peers.buyer.ops["isWatchable"](unsigned)).toBe(false);
+    expect(peers.buyer.ops["isWatchable"](joinedRec)).toBe(true);
+
     // 50,000 sat reach the cancelled escrow's address after the cancel.
     const derived = peers.buyer.ops["buildDerivedTree"](peers.buyer.ops["records"].get(escrowId)!.machine)!;
     const { txid: fundTxid } = buildFundingTxHex(derived.scriptPubKeyHex, 50_000, 0x37);
