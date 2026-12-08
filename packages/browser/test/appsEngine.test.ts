@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPS_CAPABILITY, canonicalJsonBytes, fromBase64Url } from "@ghostly/core";
 import { APPS_ENABLED } from "../src/shared/features";
 import { appsChat } from "./helpers/appsChat";
-import { BUNDLE_URL, FakeNet, PUBLISHER, bundle, keyOf, revocation } from "./appsSupport";
+import { BUNDLE_URL, FakeNet, PUBLISHER, STORE_URL, bundle, keyOf, revocation, storeFiles } from "./appsSupport";
 // covers: apps.chat.wire
 
 /**
@@ -218,6 +218,30 @@ describe("apps in the engine (apps/1)", () => {
     server.attach({ post: message => { if (message.kind !== "response") told.push(message.kind); } });
     await expect(call("appUpdateAccept", { ref, sequence: 2, added: ["name"] })).rejects.toThrow(/^revoked/);
     expect((await call("appList", undefined)).find((a) => a.ref === ref)!.pending).toBeUndefined();
+    expect(told).toContain("apps-checked");
+  });
+
+  it("on: a store added or removed is told to the pages, so another tab's Apps page reads what it stops or lists again", async () => {
+    // An app of its own, apart from the ones the tests above left installed.
+    const repo = "https://raw.githubusercontent.com/ana/draughts/HEAD";
+    const net = new FakeNet();
+    const v1 = await bundle({ name: "draughts", sources: [`${repo}/app.ghostlyapp`] });
+    net.put(`${repo}/app.ghostlyapp`, v1.bytes);
+    const { call, ref, server } = await setup({ apps: true, appFetch: net.fetch, ref: `${keyOf(PUBLISHER)}/draughts` });
+    await call("appPreview", { url: `${repo}/app.ghostlyapp` });
+    await call("appInstall", { digest: v1.digest, grant: ["chat"] });
+    // A store that carries its publisher's revocation of the installed version: added here, the app stops.
+    await net.putStore(await storeFiles({ revoked: [await revocation(ref, [v1.digest])], expires: Math.floor(Date.now() / 1000) + 30 * 24 * 3600 }));
+    const told: string[] = [];
+    server.attach({ post: message => { if (message.kind !== "response") told.push(message.kind); } });
+    const { key } = await call("appStoreAdd", { url: STORE_URL });
+    expect((await call("appList", undefined)).find((a) => a.ref === ref)!.run.status).not.toBe("ok");
+    expect(told).toContain("apps-checked");
+    told.length = 0;
+    await call("appStoreRefresh", { key });
+    expect(told).toContain("apps-checked");
+    told.length = 0;
+    await call("appStoreRemove", { key });
     expect(told).toContain("apps-checked");
   });
 

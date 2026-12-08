@@ -49,11 +49,28 @@ export class AppOps {
 
   appStorePreview(params: { url: string }): Promise<AppStorePreview> { return this.appStore.previewStore(params); }
 
-  appStoreAdd(params: { url: string; key?: string }): Promise<AppStoreSummary> { return this.appStore.addStore(params); }
+  /**
+   * Adds a store; the pages are told, as for an install: its index can revoke or list an installed app, and another
+   * tab's Apps page and cards would run on with what they read before.
+   */
+  async appStoreAdd(params: { url: string; key?: string }): Promise<AppStoreSummary> {
+    const store = await this.appStore.addStore(params);
+    this.node.events.onAppsChecked?.();
+    return store;
+  }
 
-  appStoreRemove(params: { key: string }): Promise<void> { return this.appStore.removeStore(params); }
+  /** Removes a store; the pages are told, as for an add: its apps are unpinned, and who lists them changed. */
+  async appStoreRemove(params: { key: string }): Promise<void> {
+    await this.appStore.removeStore(params);
+    this.node.events.onAppsChecked?.();
+  }
 
-  appStoreRefresh(params: { key?: string } = {}): Promise<AppStoreSummary[]> { return this.appStore.refreshStores(params); }
+  /** Reads stores again; the pages are told, as for an add: a newer index can revoke or unlist an installed app. */
+  async appStoreRefresh(params: { key?: string } = {}): Promise<AppStoreSummary[]> {
+    const stores = await this.appStore.refreshStores(params);
+    this.node.events.onAppsChecked?.();
+    return stores;
+  }
 
   appPreview(params: AppSource): Promise<AppPreview> { return this.appStore.preview(params); }
 
