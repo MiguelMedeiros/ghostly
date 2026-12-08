@@ -30,6 +30,7 @@ import {
   chatKeyChanges,
   sessionLinkParams,
   setSessionPeerNick,
+  storedPageRows,
   storedSession,
   updateSessionLabel,
   wasDeleted,
@@ -262,12 +263,13 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
   const whole = engine.whole(linkId);
   let olderAnchored = false;
   if (!whole) {
-    // Only the chat's newest page from the engine (the extension's pages, at attach): when the session holds no
+    // Only the chat's newest page from the engine (every host's pages, at attach): when the session holds no
     // non-call rows yet on this page (`firstHeld(session) === Infinity`), anchor `older` from the stored read mark,
-    // or ask for the whole history when the page does not reach back far enough.
+    // or ask for the whole history when the page does not reach back far enough, or when the chat's stored record
+    // keeps a message from before the page (`storedBefore`): its whole history lets the record go to metadata only.
     if (firstHeld(session) === Infinity && firstHydration) {
       olderAnchored = anchorPartialOlder(session, messages);
-    } else if (!reachesBack(session, messages)) {
+    } else if (!reachesBack(session, messages) || storedBefore(session.id, messages)) {
       engine.askWhole(linkId);
     }
   }
@@ -432,6 +434,17 @@ function reachesBack(session: ChatSession, page: StoredMessage[]): boolean {
   const from = page[0].timestamp;
   if (!session.older) return firstHeld(session) <= from;
   return firstHeld(session) !== Infinity && session.messages.every((m) => m.timestamp >= from || !!m.callEvent);
+}
+
+/**
+ * Whether the chat's `localStorage` record still keeps a message from before the engine's newest page of it (one
+ * mirrored there before the engine kept the chat): whether the engine holds it only its whole history tells, and the
+ * record lets it go once that comes (`setEngineMessages`). A newer one the page would have held; a call's line is the
+ * page's own.
+ */
+function storedBefore(sessionId: string, page: StoredMessage[]): boolean {
+  const from = page[0]?.timestamp;
+  return from !== undefined && storedPageRows(sessionId).some((m) => !m.callEvent && m.timestamp < from);
 }
 
 /** The time of the oldest message a session holds that is not a call's line; none, Infinity. */
