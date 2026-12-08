@@ -380,10 +380,16 @@ export interface MentionsBack { ids: string[]; all: boolean }
 /** The "@"s `MentionsBack` keeps: past them, the history is read again. */
 export const MENTIONS_BACK = 8;
 
+/**
+ * What `MentionsBack` knows of a group no longer holds: the next take-back reads. A fresh list, not none, so that a
+ * take-back reading meanwhile sees it changed (`unmark`) and does not keep what it read.
+ */
+export function forgetMentions(marks: GroupMarks, groupId: string): void { marks.mentions?.set(groupId, { ids: [], all: false }); }
+
 /** The mark moved to `id`, a new "@": the one it held before is the one it goes back to. */
 function mentionCame(marks: GroupMarks, groupId: string, was: string | undefined, id: string): void {
   const known = marks.mentions?.get(groupId);
-  if (!known || known.ids[0] !== was) { marks.mentions?.delete(groupId); return; }
+  if (!known || known.ids[0] !== was) { forgetMentions(marks, groupId); return; }
   if (was === id) return;
   const ids = [id, ...known.ids];
   marks.mentions!.set(groupId, { ids: ids.slice(0, MENTIONS_BACK), all: known.all && ids.length <= MENTIONS_BACK });
@@ -398,7 +404,7 @@ export function markCame(marks: GroupMarks, groupId: string, id: string, came: n
   const move = (map: Map<string, number>) => { if (came < (map.get(groupId) ?? 0)) return false; map.set(groupId, came); return true; };
   if (move(marks.lastMessageAt)) by.last = id;
   // An "@" that does not move the mark is one `MentionsBack` does not know of.
-  if (mentioned) { const was = by.mention; if (move(marks.lastMentionAt)) { by.mention = id; mentionCame(marks, groupId, was, id); } else marks.mentions?.delete(groupId); }
+  if (mentioned) { const was = by.mention; if (move(marks.lastMentionAt)) { by.mention = id; mentionCame(marks, groupId, was, id); } else forgetMentions(marks, groupId); }
   if (peer && move(marks.lastPeerMessageAt)) by.peer = id;
   marks.by.set(groupId, by);
 }
@@ -423,7 +429,7 @@ export async function noteSyncedGroupMessage(
       await unmarkFn(previous, true);
     }
     // A row that names me now as it came, and did not before: an "@" no mark moved to.
-    else if (marksMention(message) && !marksMention(previous)) marks.mentions?.delete(groupId);
+    else if (marksMention(message) && !marksMention(previous)) forgetMentions(marks, groupId);
     return;
   }
   if (isHiddenPlsEscrowProtocolMessage(message)) return;
@@ -442,7 +448,7 @@ export async function noteSyncedGroupMessage(
     mentioned &&
     (by?.mention === by?.last ? moveLast : by?.mention === by?.peer && peer ? movePeer : await newerThanHeld(by?.mention));
   // An "@" older than the mark's: one `MentionsBack` does not know of.
-  if (mentioned && !moveMention) marks.mentions?.delete(groupId);
+  if (mentioned && !moveMention) forgetMentions(marks, groupId);
   if (!moveLast && !movePeer && !moveMention) return;
 
   const came = arrivalNow(now);
@@ -454,7 +460,7 @@ export async function noteSyncedGroupMessage(
   };
   if (moveLast && advance(marks.lastMessageAt)) nextBy.last = message.id;
   if (moveMention && advance(marks.lastMentionAt)) { nextBy.mention = message.id; mentionCame(marks, groupId, by?.mention, message.id); }
-  else if (mentioned) marks.mentions?.delete(groupId);
+  else if (mentioned) forgetMentions(marks, groupId);
   if (movePeer && advance(marks.lastPeerMessageAt)) nextBy.peer = message.id;
   marks.by.set(groupId, nextBy);
 
@@ -671,7 +677,7 @@ export async function unmark(marks: GroupMarks, group: Pick<StoredGroup, "came">
   const read = last || peer || kept === undefined ? await newestMarkedOf(history, MESSAGE_LINK(groupId), removed.id, { last, peer, mention: mention && kept === undefined }) : {};
   const newest = kept === undefined ? read : { ...read, mention: kept ?? undefined };
   // One that came while it was read: what was read may not be the newest, and the next take-back reads again.
-  if (mention && marks.mentions?.get(groupId) !== known) marks.mentions?.delete(groupId);
+  if (mention && marks.mentions?.get(groupId) !== known) forgetMentions(marks, groupId);
   else if (mention && marks.mentions) {
     // What was read is the newest "@" there is, or that there is none (`newestMarkedOf` read to the oldest row).
     marks.mentions.set(groupId, kept !== undefined ? { ids: known!.ids.slice(1), all: known!.all }
@@ -1113,15 +1119,19 @@ export class Groups {
     this.typings = new GroupTypings(host);
     this.meshCalls = new GroupMeshCalls(host, () => this.now());
     this.communities.calls = this.meshCalls;
+    // Rows placed again: the "@"s `MentionsBack` keeps may no longer go newest first.
+    const placedAgain = host.placeAgain && (async (linkId: string, ids: readonly string[]) => {
+      try { await host.placeAgain!(linkId, ids); } finally { forgetMentions(this.marks, linkId.slice(MESSAGE_LINK("").length)); }
+    });
     // A member some of whose messages are still on their way (and not known gone): its rows wait for them.
-    this.lineOrder = new GroupLineOrder(host, linkId => {
+    this.lineOrder = new GroupLineOrder({ placeAgain: placedAgain }, linkId => {
       const groupId = linkId.slice(MESSAGE_LINK("").length), session = this.sessions.get(groupId);
       // Only messages of an epoch before the current one go above a line.
       return !!session && [...session.lacking().keys()].some(sender => this.onTheirWay(groupId, sender, session.epoch));
     });
     // What it places again, the line order follows: the places are taken before anything is awaited.
-    const placeAgain = host.placeAgain && (async (linkId: string, ids: readonly string[]) => {
-      const done = host.placeAgain!(linkId, ids);
+    const placeAgain = placedAgain && (async (linkId: string, ids: readonly string[]) => {
+      const done = placedAgain(linkId, ids);
       this.lineOrder.moved(linkId, ids, this.now());
       await done;
     });
@@ -3989,6 +3999,8 @@ export class Groups {
           markCame(this.marks, state.id, m.id, came, m.sender !== session.myKey, marked);
           noteCame(this.stored.get(state.id), came, m.sender !== session.myKey, marked, this.marks.by.get(state.id));
         }
+        // Placed above a row already here, not at the end: the "@"s `MentionsBack` keeps may no longer go newest first.
+        if (placedAbove !== undefined) forgetMentions(this.marks, state.id);
         // A new row's marks (the list's order, unread) moved after its state was asked for: this group's view, named again.
         if (stored !== false) this.host.emit(undefined, state.id);
         // What the member was typing arrived: it is not typing any more.
