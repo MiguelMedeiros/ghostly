@@ -453,8 +453,8 @@ export class Communities {
   /** The latest message from another member, per group: what makes it unread in the list. */
   private readonly lastPeerMessageAt = new Map<string, number>();
   private readonly lastMentionAt = new Map<string, number>();
-  /** The maps above, and what moved them last (`markCame`, `unmark`). */
-  private readonly marks: GroupMarks = { lastMessageAt: this.lastMessageAt, lastPeerMessageAt: this.lastPeerMessageAt, lastMentionAt: this.lastMentionAt, by: new Map() };
+  /** The maps above, what moved them last (`markCame`, `unmark`), and the "@"s the mark goes back to. */
+  private readonly marks: GroupMarks = { lastMessageAt: this.lastMessageAt, lastPeerMessageAt: this.lastPeerMessageAt, lastMentionAt: this.lastMentionAt, by: new Map(), mentions: new Map() };
   private readonly refused = new Map<string, number>();
   private readonly lastKnock = new Map<string, number>();
   /** Joiners: groups whose knock is out (published), and the knock record it is in. */

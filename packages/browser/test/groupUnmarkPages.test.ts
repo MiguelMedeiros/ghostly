@@ -72,6 +72,73 @@ describe("a group's newest line deleted for everyone", { timeout: 120_000 }, () 
     expect(reads).toEqual({ pages: 4, wholes: 1 });
   });
 
+  describe("an \"@\" named and edited out again and again, the one before it past the last 256 rows", () => {
+    // A member sends "@me" and edits it out, 5 times: each read the whole history (20,000 rows: 121 ms each on the
+    // browser's store). The first one reads it; the next ones go back to what it found, checked by its row alone.
+    const run = async (older: number | undefined) => {
+      const rows: StoredMessage[] = Array.from({ length: 3_000 }, (_, i) => ({ linkId: LINK, id: `m${String(i).padStart(5, "0")}`, text: `line ${i}`, sender: "bob", timestamp: 1_000 + i, via: "datalink", ...(i === older && { mentioned: true }) }));
+      await Promise.all(rows.map(m => db.putMessage(m)));
+      const reads = { pages: 0, wholes: 0, rows: 0 };
+      const counted: Parameters<typeof groups.unmark>[3] = {
+        getMessagePage: async (linkId, page) => { reads.pages++; return db.getMessagePage(linkId, page); },
+        getMessages: async linkId => { reads.wholes++; return db.getMessages(linkId); },
+        getMessage: async (linkId, id) => { reads.rows++; return db.getMessage(linkId, id); },
+      };
+      const marks: GroupMarks = { ...fresh(), mentions: new Map() };
+      groups.loadMarks(marks, { id: GROUP }, rows);
+      for (let n = 0; n < 5; n++) {
+        const named: StoredMessage = { linkId: LINK, id: `at${n}`, text: "@me", sender: "bob", timestamp: 5_000 + n, via: "datalink", mentioned: true };
+        await db.putMessage(named);
+        groups.markCame(marks, GROUP, named.id, named.timestamp, true, true);
+        await db.patchMessage(LINK, named.id, () => ({ text: "hi", mentioned: undefined }));
+        await groups.unmark(marks, undefined, GROUP, counted, named, true);
+        expect(marks.by.get(GROUP)?.mention).toBe(older === undefined ? undefined : rows[older]!.id);
+        expect(marks.lastMentionAt.get(GROUP)).toBe(older === undefined ? undefined : rows[older]!.timestamp);
+      }
+      return reads;
+    };
+
+    it("one 1,000 rows back: read once, not once each time", async () => {
+      const reads = await run(1_999);
+      console.log(`UNMARK 5 "@" edited out, older 1,000 rows back: ${JSON.stringify(reads)}`);
+      expect(reads.wholes).toBe(1);
+      expect(reads.pages).toBe(4);
+    });
+
+    it("none before it: read once, not once each time", async () => {
+      const reads = await run(undefined);
+      console.log(`UNMARK 5 "@" edited out, none older: ${JSON.stringify(reads)}`);
+      expect(reads).toEqual({ pages: 4, wholes: 1, rows: 0 });
+    });
+  });
+
+  it("an \"@\" kept back goes again by the rows: one taken back meanwhile, or one older that came after, reads again", async () => {
+    const rows: StoredMessage[] = Array.from({ length: 600 }, (_, i) => ({ linkId: LINK, id: `m${String(i).padStart(5, "0")}`, text: `line ${i}`, sender: "bob", timestamp: 1_000 + i, via: "datalink", ...((i === 10 || i === 20) && { mentioned: true }) }));
+    await Promise.all(rows.map(m => db.putMessage(m)));
+    const marks: GroupMarks = { ...fresh(), mentions: new Map() };
+    groups.loadMarks(marks, { id: GROUP }, rows);
+    const named = (n: number): StoredMessage => ({ linkId: LINK, id: `at${n}`, text: "@me", sender: "bob", timestamp: 5_000 + n, via: "datalink", mentioned: true });
+    const say = async (m: StoredMessage) => { await db.putMessage(m); groups.markCame(marks, GROUP, m.id, m.timestamp, true, true); };
+    const takeBack = async (m: StoredMessage) => { await db.patchMessage(LINK, m.id, () => ({ mentioned: undefined })); await groups.unmark(marks, undefined, GROUP, db, m, true); };
+    // Read once: the newest "@" is m00020.
+    await say(named(0)); await takeBack(named(0));
+    expect(marks.by.get(GROUP)?.mention).toBe("m00020");
+    // The one it goes back to is edited out meanwhile, as the mark sits on a newer one: read again, m00010.
+    await say(named(1));
+    await db.patchMessage(LINK, "m00020", () => ({ mentioned: undefined }));
+    await takeBack(named(1));
+    expect(marks.by.get(GROUP)?.mention).toBe("m00010");
+    // An older "@" synced from my other device after it: the one before the mark is it, no longer m00010.
+    await say(named(2));
+    const synced: StoredMessage = { linkId: LINK, id: "m00300x", text: "@me", sender: "bob", timestamp: 1_300, via: "datalink", mentioned: true };
+    await db.putMessage(synced);
+    const store = { putGroup: async () => {}, getMessage: (l: string, id: string) => db.getMessage(l, id), getMessages: (l: string) => db.getMessages(l), getMessagePage: db.getMessagePage.bind(db) };
+    await groups.noteSyncedGroupMessage(marks, store, { id: GROUP } as never, GROUP, synced, undefined, 9_000, async () => {});
+    expect(marks.by.get(GROUP)?.mention).toBe(named(2).id);
+    await takeBack(named(2));
+    expect(marks.by.get(GROUP)?.mention).toBe("m00300x");
+  });
+
   it("puts back the marks the whole history says, for any line deleted (seeded fuzz)", async () => {
     const next = random(11);
     const rows: StoredMessage[] = [];
