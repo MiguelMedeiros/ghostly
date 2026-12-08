@@ -89,7 +89,10 @@ export function assertAllowedEscrowNetwork(network: unknown): EscrowNetwork {
   throw new PlsEscrowError("unknown_network", `Unsupported escrow network: ${String(network)}`);
 }
 
-/** Explorer transaction link for display on `kind: "escrow"` status cards. */
+/**
+ * Explorer transaction link for display on `kind: "escrow"` status cards. On the public test networks it is
+ * blockstream.info, the explorer asked first (mempool.space does not open from every network).
+ */
 export function escrowExplorerTxUrl(network: EscrowNetwork, txid: string, customBaseUrl?: string): string | undefined {
   const cleanTxid = txid.trim().toLowerCase();
   if (!HEX64_RE.test(cleanTxid)) return undefined;
@@ -108,11 +111,11 @@ export function escrowExplorerTxUrl(network: EscrowNetwork, txid: string, custom
     case "mutinynet":
       return `https://mutinynet.com/tx/${cleanTxid}`;
     case "signet":
-      return `https://mempool.space/signet/tx/${cleanTxid}`;
+      return `https://blockstream.info/signet/tx/${cleanTxid}`;
     case "testnet4":
-      return `https://mempool.space/testnet4/tx/${cleanTxid}`;
+      return `https://blockstream.info/testnet4/tx/${cleanTxid}`;
     case "testnet":
-      return `https://mempool.space/testnet/tx/${cleanTxid}`;
+      return `https://blockstream.info/testnet/tx/${cleanTxid}`;
     case "regtest":
       return undefined;
   }

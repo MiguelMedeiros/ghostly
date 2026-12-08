@@ -1,6 +1,6 @@
 // covers: payments.escrow.engine
 import { describe, expect, it } from "vitest";
-import { DEFAULT_ESCROW_ESPLORA_URLS, EscrowEsploraClient } from "../src/engine/escrowEsplora";
+import { DEFAULT_ESCROW_ESPLORA_URLS, EscrowEsploraClient, escrowExplorerTxUrl } from "../src/engine/escrowEsplora";
 import { PUBLIC_ESPLORA } from "../src/engine/paymentAdapters/providers/bdkProvider";
 
 // Which chain each public explorer serves. Mutinynet is its own Signet (own genesis), not the public Signet that
@@ -85,5 +85,21 @@ describe("escrow Esplora defaults stay on the escrow's own chain", () => {
 
     expect(hostsOf(calls)).toEqual(["https://mutinynet.com/api"]);
     expect(client.resolveEndpoints("mutinynet")).toEqual(["https://mutinynet.com/api"]);
+  });
+});
+
+describe("escrow explorer links", () => {
+  it("open the transaction on blockstream.info for each public test network, as the first explorer asked", () => {
+    expect(escrowExplorerTxUrl("signet", TXID)).toBe(`https://blockstream.info/signet/tx/${TXID}`);
+    expect(escrowExplorerTxUrl("testnet4", TXID)).toBe(`https://blockstream.info/testnet4/tx/${TXID}`);
+    expect(escrowExplorerTxUrl("testnet", TXID)).toBe(`https://blockstream.info/testnet/tx/${TXID}`);
+    expect(escrowExplorerTxUrl("mutinynet", TXID)).toBe(`https://mutinynet.com/tx/${TXID}`);
+    expect(escrowExplorerTxUrl("regtest", TXID)).toBeUndefined();
+  });
+
+  it("an escrow with its own explorer links there", () => {
+    expect(escrowExplorerTxUrl("signet", TXID, "https://mempool.space/signet/api")).toBe(
+      `https://mempool.space/signet/tx/${TXID}`,
+    );
   });
 });
