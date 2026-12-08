@@ -939,10 +939,14 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const refusal = refused?.sessionId === sessionId ? refused.problem : null;
   // Gone once the chat is left, as a group's: the page stays for each chat opened, and said it again hours later.
   useEffect(() => { if (!visible) setRefused(null); }, [visible]);
+  // So is one the engine answers once the chat was left: nobody saw it asked, and it came back with the chat.
+  const onScreen = useRef(visible);
+  onScreen.current = visible;
   const sayRefusal = (call: Promise<{ error?: string | null }>) => {
     const about = sessionId;
     setRefused(null);
-    void call.then(result => { if (result.error) throw new Error(result.error); }).catch(e => setRefused({ sessionId: about, problem: problemText(e, t) }));
+    void call.then(result => { if (result.error) throw new Error(result.error); })
+      .catch(e => { if (onScreen.current) setRefused({ sessionId: about, problem: problemText(e, t) }); });
   };
   // Reactions (WISP 400 § Reactions): the engine keeps them and tells the contact; a failure leaves the chips as they were.
   const react = useHandler((messageId: string, emoji: string) => {
