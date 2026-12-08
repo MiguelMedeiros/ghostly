@@ -323,8 +323,13 @@ export class TurnKeeper {
     if (kept > (held.record.seenSequence ?? 0)) {
       // A new device secret taken while this read was out (a removal, `remove.ts`): the read was of the old address,
       // and its mark (that set's own tombstone, often) belongs to no record any more. Kept, it would close the new one.
+      // The read is a cheap early exit; the check that counts is made inside the write, behind a move still being
+      // written. The record held stays the old one then, so nothing this check goes on to store lands on the new one.
       const fresh = await this.store.read(this.options.profile);
-      if (!fresh || fresh.d === held.record.d) held.record = await this.store.amend(this.options.profile, { seenSequence: kept });
+      if (!fresh || fresh.d === held.record.d) {
+        const written = await this.store.amend(this.options.profile, { seenSequence: kept }, held.record.d);
+        if (written.d === held.record.d) held.record = written;
+      }
     }
     return read;
   }
