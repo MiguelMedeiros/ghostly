@@ -27,7 +27,8 @@ describe("GroupChat: who is typing", () => {
     expect(screen.queryByTestId("group-typing")).not.toBeInTheDocument();
     act(() => fakeEngine.update({ groups: [active([{ key: ANA }])] }));
     expect(line()).toHaveTextContent("Ana is typing…");
-    expect(screen.getByTestId("group-members")).not.toHaveTextContent("4 members");
+    // The count stays the button's name, out of sight under the typing line.
+    expect(screen.getByTestId("group-members").firstElementChild).toHaveClass("invisible");
     act(() => fakeEngine.update({ groups: [active([{ key: ANA }, { key: BO }])] }));
     expect(line()).toHaveTextContent("Ana and Bo are typing…");
     act(() => fakeEngine.update({ groups: [active([{ key: ANA }, { key: BO }, { key: CY }])] }));
@@ -35,13 +36,15 @@ describe("GroupChat: who is typing", () => {
     act(() => fakeEngine.update({ groups: [active()] }));
     expect(screen.queryByTestId("group-typing")).not.toBeInTheDocument();
     expect(screen.getByTestId("group-members")).toHaveTextContent("4 members");
+    expect(screen.getByTestId("group-members").firstElementChild).not.toHaveClass("invisible");
   });
 
   it("a screen reader is told who is typing, never the member count again each time they stop", async () => {
     openGroup(active());
     const button = await screen.findByTestId("group-members");
     // The count is there the whole time: outside the line's live region, which is empty while nobody types.
-    const live = button.querySelector("[aria-live]")!;
+    const live = button.parentElement!.querySelector("[aria-live]")!;
+    expect(button).not.toContainElement(live as HTMLElement);
     expect(live).toHaveAttribute("role", "status");
     expect(live).toHaveTextContent("");
     expect(button).toHaveTextContent("4 members");
@@ -50,6 +53,17 @@ describe("GroupChat: who is typing", () => {
     act(() => fakeEngine.update({ groups: [active()] }));
     expect(live).toHaveTextContent("");
     expect(button).toHaveTextContent("4 members");
+  });
+
+  it("the members button keeps its name while someone types, and the live region is beside it, not inside it", async () => {
+    openGroup(active());
+    const button = await screen.findByRole("button", { name: "4 members · 3 of 3 reachable" });
+    act(() => fakeEngine.update({ groups: [active([{ key: ANA }])] }));
+    // A button's children are presentational: a live region in it may never be spoken, and its name was the typing line.
+    expect(screen.getByRole("button", { name: "4 members · 3 of 3 reachable" })).toBe(button);
+    const live = line().closest("[aria-live]");
+    expect(live).toHaveAttribute("role", "status");
+    expect(button).not.toContainElement(live as HTMLElement);
   });
 
   it("says recording and thinking the same way, plain typing when they differ, and a bot's status after its name", async () => {
