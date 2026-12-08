@@ -2,6 +2,7 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { EscrowSummaryView } from "@ghostly/browser/engine/escrowOps";
+import { escrowExplorerTxUrl } from "@ghostly/browser/engine/escrowEsplora";
 import { ActiveEscrowBar } from "../../components/ActiveEscrowBar";
 import { summaryToEscrowCard } from "../../components/escrowCard/activeBarModel";
 import { renderApp } from "../render";
@@ -52,10 +53,13 @@ describe("active Protected Payment bar explorer links", () => {
 
   it("links to the network's default explorer when the escrow has none", () => {
     const card = summaryToEscrowCard(summary());
-    expect(card.links?.map((l) => l.url)).toEqual([
-      `https://mempool.space/signet/tx/${FUNDING_TXID}`,
-      `https://mempool.space/signet/tx/${SETTLEMENT_TXID}`,
+    // The default explorer per network belongs to escrowEsplora (it moves with its explorer order), not this test.
+    const urls = card.links?.map((l) => l.url);
+    expect(urls).toEqual([
+      escrowExplorerTxUrl("signet", FUNDING_TXID),
+      escrowExplorerTxUrl("signet", SETTLEMENT_TXID),
     ]);
+    expect(urls?.every((u) => u?.startsWith("https://") && !u.startsWith("https://explorer.example/"))).toBe(true);
   });
 
   it("never links to an explorer address that is not https", () => {
