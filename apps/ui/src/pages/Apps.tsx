@@ -266,6 +266,11 @@ const ListingRow = memo(function ListingRow({ listing, app, removed, storeName, 
   onInstall: (listing: AppListing) => void;
 }) {
   const { t } = useI18n();
+  // Installed under its ref is not this version installed: a store may list a newer one than the one installed (from
+  // another store, whose hold keeps it from this one, or a link). That one is offered here, the install screen saying
+  // whose hold it ends; an older version or another bundle under the installed number is not (Install refuses both).
+  const newer = app !== undefined && listing.sequence > app.sequence;
+  const installedHere = app !== undefined && !newer;
   // Install goes when the store takes that version down or the app is installed in another tab: its focus would drop
   // to the page. The ref's cleanup runs while the button is still there; the row, which now says why, takes the focus,
   // never taken from where the person went meanwhile.
@@ -279,7 +284,7 @@ const ListingRow = memo(function ListingRow({ listing, app, removed, storeName, 
     if (!active || active === document.body) row.current?.focus({ preventScroll: true });
   });
   return (
-    <li ref={row} tabIndex={focusable || app || removed ? -1 : undefined} data-testid="app-listing" data-ref={listing.ref}
+    <li ref={row} tabIndex={focusable || installedHere || removed ? -1 : undefined} data-testid="app-listing" data-ref={listing.ref}
       className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
       {/* Install (or Installed) goes under the name when both don't fit, rather than leaving it a letter. */}
       <span className="flex items-center gap-3 min-w-0 flex-[1_1_12rem]">
@@ -294,7 +299,11 @@ const ListingRow = memo(function ListingRow({ listing, app, removed, storeName, 
             : <span dir="auto" className="text-match-parent block text-xs text-text-muted truncate">{listing.tagline}</span>}
         </span>
       </span>
-      {app ? <span className="ms-auto text-xs text-text-muted">{t("apps.store.installed")}</span>
+      {installedHere ? <span className="ms-auto text-xs text-text-muted">{t("apps.store.installed")}</span>
+        : app ? !removed && <>
+          <span data-testid="app-listing-have" className="ms-auto text-xs text-text-muted">{t("apps.store.installedVersion", { version: isolate(app.version) })}</span>
+          <Button ref={installRef} data-testid="app-listing-update" aria-label={t("apps.install.updateNamed", { title: isolate(listing.title) })} onClick={() => onInstall(listing)}>{t("apps.install.update")}</Button>
+        </>
         : !removed && <Button ref={installRef} data-testid="app-listing-install" className="ms-auto" aria-label={t("apps.install.installNamed", { title: isolate(listing.title) })} onClick={() => onInstall(listing)}>{t("apps.install.install")}</Button>}
     </li>
   );
