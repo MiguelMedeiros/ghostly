@@ -47,7 +47,8 @@ export interface TurnStore {
    * otherwise it is dropped, and the record comes back as it is.
    */
   amend(profile: string, patch: DevicePatch, ifSecret?: string): Promise<DeviceRecord>;
-  move(profile: string, to: StoredDeviceState, patch?: DevicePatch): Promise<DeviceRecord>;
+  /** `ifSecret`: as `amend`'s, the state is kept too. */
+  move(profile: string, to: StoredDeviceState, patch?: DevicePatch, ifSecret?: string): Promise<DeviceRecord>;
 }
 const realStore: TurnStore = {
   read: readDeviceRecord,
@@ -667,10 +668,17 @@ export class TurnKeeper {
       }
       case "become": {
         // A new device secret taken while this read was out (`links.ts`): the read was of the old address, and says
-        // nothing about the set this device is in now.
-        const fresh = await this.store.read(this.options.profile);
-        if (fresh && fresh.d !== held.record.d) return { kind: "wait", read };
+        // nothing about the set this device is in now. A forced takeover it was making is over, as in `raise`: the
+        // standby a `set-update` makes it, with nothing of the old address put back. The read is a cheap early exit;
+        // the check that counts is made inside the move.
         const takeover = held.record.state === "taking" && held.record.handoff?.step.startsWith(TAKEOVER) ? held.record.handoff.step.slice(TAKEOVER.length) as StoredDeviceState : null;
+        const secret = held.record.d;
+        const moved = async (): Promise<TurnOutcome> => {
+          if (takeover) held.record = await this.store.move(this.options.profile, "standby", { handoff: undefined, settle: undefined });
+          return { kind: "wait", read };
+        };
+        const fresh = await this.store.read(this.options.profile);
+        if (fresh && fresh.d !== secret) return moved();
         // A device that was forcing a takeover has no staged state, and goes back to the state it had.
         const state = takeover && action.undo === "staging" ? takeover : action.state;
         if (action.undo === "staging" && !takeover) {
@@ -715,7 +723,8 @@ export class TurnKeeper {
         held.record = await this.store.move(this.options.profile, state, {
           ...(takeover ? { handoff: undefined } : {}), ...(held.record.settle ? { settle: undefined } : {}), ...copy, ...lost, ...replacedBy, ...tombstoned,
           ...(won ? { takeovers, raise: pendingRaise("takeover", takeovers, this.now()), secretOffer: { why: "takeover" as const, at: this.now(), ...(stopped ? { key: stopped.key, device: stopped.name } : {}) } } : {}),
-        });
+        }, secret);
+        if (held.record.d !== secret) return moved();
         if (!action.then) return { kind: "gated", state, reload: action.reload, ...(action.notice ? { notice: action.notice } : {}), read };
         return this.carryOut(held, turnRow(state as DeviceState, true), action.then, read);
       }
