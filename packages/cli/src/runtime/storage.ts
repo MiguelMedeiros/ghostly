@@ -1367,10 +1367,13 @@ function startRunnable(db: SchedulingDatabase, state: Scheduling) {
     if (transaction._started || transaction._state === "finished") continue;
     const free = !holds(transaction._scope, blocked) && !holds(transaction._scope, writing) && (transaction.mode === "readonly" || !holds(transaction._scope, reading));
     if (!free) { for (const store of transaction._scope) blocked.add(store); state.blocked++; continue; }
-    take(transaction);
     transaction.addEventListener("complete", db.processTransactions);
     transaction.addEventListener("abort", db.processTransactions);
     transaction._start();
+    // One with no request ends inside its start, its `complete` gone while nothing was blocked yet: its stores are free
+    // for the ones after it. Taken, a write after it waited for an end that had come (a one-shot's last write, the
+    // engine's stop, waited for its close's 5 s).
+    if (transaction._state !== "finished") take(transaction);
   }
 }
 
