@@ -605,11 +605,21 @@ describe("what it lets through", () => {
 });
 
 describe("how long it takes", () => {
+  /**
+   * The thread's time one read takes, in ms: the CPU time, not the wall clock (a loaded host took the core away for
+   * most of a read's 50 ms, and the mean of 5 went past 50 with no change in the code), and the best of 5 runs, so a
+   * collection or a page fault in one of them is not counted.
+   */
   const time = (text: string) => {
     findSecret(text);
-    const start = performance.now();
-    for (let i = 0; i < 5; i++) findSecret(text);
-    return (performance.now() - start) / 5;
+    let best = Infinity;
+    for (let i = 0; i < 5; i++) {
+      const before = process.cpuUsage();
+      findSecret(text);
+      const used = process.cpuUsage(before);
+      best = Math.min(best, (used.user + used.system) / 1000);
+    }
+    return best;
   };
   const MAX = 16_384;
   it.each([
