@@ -438,6 +438,45 @@ test("on a narrow phone New wallet's money badges stay inside their cards, in ev
   expect(past).toEqual([]);
 });
 
+test("on a narrow phone the Lightning card's status reads whole, beside its mark and above its name, in every language", { tag: ["@feature:wallet.deck", "@feature:app.mobile-layout", "@feature:app.i18n"] }, async ({ peer }) => {
+  // "Testnet Shared balance" was cut with "…" at 320px (Portuguese's "Saldo compartilhado" at 375px too): the status
+  // kept to one line in 62% of the card.
+  const alice = await peer("alice", { mobile: true, viewport: { width: 320, height: 700 } });
+  const page = alice.page;
+  // A phone has no Wallets button in a bar: the page is opened by its route.
+  await page.goto("/#/wallet");
+  await createWallet(alice, "cashu", "testnet");
+  const cut: string[] = [];
+  for (const language of ["en", "pt", "es", "fr", "it", "ar", "ja", "zh"]) {
+    await page.evaluate((language) => {
+      const settings = JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}");
+      localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...settings, language }));
+    }, language);
+    for (const width of [320, 375]) {
+      await page.setViewportSize({ width, height: 700 });
+      await page.goto("/#/wallet");
+      await page.reload();
+      await expect(page.locator("html")).toHaveAttribute("lang", new RegExp(`^${language}`));
+      const face = card(page, "lightning-testnet").locator(".wallet-deck-face");
+      await expect(face.getByTestId("wallet-card-network")).toBeVisible();
+      const wrong = await face.evaluate((face) => {
+        const status = face.querySelector<HTMLElement>(".wallet-deck-card-status")!;
+        const box = (selector: string) => face.querySelector(selector)!.getBoundingClientRect();
+        const s = status.getBoundingClientRect(), f = face.getBoundingClientRect(), glyph = box(".wallet-deck-card-glyph"), name = box(".wallet-deck-card-name");
+        const apart = (a: DOMRect, b: DOMRect) => a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
+        return [
+          status.scrollWidth > status.clientWidth || status.scrollHeight > status.clientHeight ? `cut ${status.scrollWidth}/${status.clientWidth}` : "",
+          s.left < f.left || s.right > f.right ? "off the card" : "",
+          apart(s, glyph) ? "" : "over the mark",
+          apart(s, name) ? "" : "over the name",
+        ].filter(Boolean).map((what) => `${status.textContent}: ${what}`);
+      });
+      cut.push(...wrong.map((what) => `${language} ${width}px ${what}`));
+    }
+  }
+  expect(cut).toEqual([]);
+});
+
 test("on a phone on its side New wallet's kind actions stay inside their cards, in every language", { tag: ["@feature:app.mobile-layout", "@feature:app.i18n"] }, async ({ peer }) => {
   // In French Fedimint's "Rejoindre avec une invitation…" ran to 403px in a 263px card ending at 402px, its end cut.
   const { page } = await peer("alice", { mobile: true, viewport: { width: 812, height: 375 } });
