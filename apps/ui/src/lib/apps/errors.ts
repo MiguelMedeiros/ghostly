@@ -72,6 +72,11 @@ const UPDATE_KEYS: Record<string, TranslationKey> = {
   "needs-files": "apps.errors.updateFilesGone",
   // Installed or dropped meanwhile (another tab, a check): nothing was refused, the screen shows what is installed now.
   "no-update": "apps.errors.updateGone",
+  // The update's own version revoked or taken down since the check found it (a revocation or a store's takedown by its
+  // digest): said of the update. "This version" and "this app" under the installed version's header said that one
+  // stopped, which runs; one stopped too says so in its own line.
+  revoked: "apps.errors.updateRevoked",
+  removed: "apps.errors.updateRemoved",
 };
 
 /** The longer story behind an ⓘ beside an error's line, for the errors that have one. */
