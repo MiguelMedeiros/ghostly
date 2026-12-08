@@ -1869,6 +1869,29 @@ describe("two call managers", { timeout: 60_000 }, () => {
       });
     });
 
+    // The contact's call held back while call start loaded the media stack: checked only before the load, ours was
+    // placed over theirs, which wins on their side, and neither call was ever answered.
+    it("a contact's call held back while call start loads the media stack rings here, and ours is not placed", async () => {
+      const at = Date.now();
+      const { caller, offer, hangUp } = await offered();
+      let gated = false, release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const callee = lone("chat-ba", { now: () => at, stack: async () => { if (gated) await gate; return loadCallStack(); } });
+      // A call that barely rang: the next one that comes right after it is held back.
+      callee.side.calls.onSignal("chat-ba", offer());
+      callee.side.calls.onSignal("chat-ba", hangUp());
+      await settled();
+      gated = true;
+      const started = callee.side.calls.start("chat-ba", {});
+      callee.side.calls.onSignal("chat-ba", offer());
+      release();
+      await expect(started).rejects.toMatchObject({ code: "busy", message: "The contact is calling: their call rings here (ghostly call answer chat-ba)" });
+      expect(callee.side.calls.list()).toMatchObject([{ direction: "in", state: "ringing" }]);
+      expect(signalsOf(callee.side, "o")).toEqual([]);
+      await caller.side.calls.stopAll();
+      await callee.side.calls.stopAll();
+    });
+
     // The daemon's log (daemon.log) only grows: a line per call a contact's loop places would fill the disk at its pace.
     it("a contact ringing and hanging up over and over writes one line to the daemon's log for the burst, not one per call", async () => {
       const at = Date.now();
