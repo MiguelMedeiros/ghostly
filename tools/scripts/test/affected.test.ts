@@ -236,6 +236,32 @@ describe("tests that import across workspaces", () => {
       .toEqual(["tools/scripts/test/tarGz.test.ts", "tools/scripts/test/translationRuntime.test.ts"]);
   });
 
+  it("a file under tools/scripts its tests read from disk runs them, named or read through a script they import", () => {
+    // vitest related follows imports only: a changed test-durations.json, quarantine.json or fixture ran no test.
+    const files: Record<string, string> = {
+      "tools/scripts/test-shards.mjs": `export const list = () => readFileSync(join(root, "tools/scripts/integration-tests.json"), "utf8");`,
+      "tools/scripts/test/test-shards.test.ts": `import { list } from "../test-shards.mjs";\nconst seconds = readFileSync(join(repo, "tools/scripts/test-durations.json"), "utf8");`,
+      "tools/scripts/test/quarantine.test.ts": `import { list } from "../test-shards.mjs";`,
+      "tools/scripts/test/storeKeys.test.ts": `const script = join(root, "tools/scripts/store-keys.sh");`,
+      "tools/scripts/test/smoke.test.ts": `spawnSync(process.execPath, ["--import", resolve(import.meta.dirname, "fixtures/device.mjs")]);`,
+      // A whole folder named (every script, every test) is not a read of each file in it.
+      "tools/scripts/test/scriptArguments.test.ts": "spawnSync(process.execPath, [`tools/scripts/${script}`]);\nreaddirSync(join(root, \"tools/scripts/test\"));",
+      "tools/scripts/test/other.test.ts": `import { x } from "../other.mjs";`,
+    };
+    const scripts = (file: string) => byName(plan({ changed: changed(file), inventory, e2eFiles, codeFiles: files }).unit).scripts;
+    expect(scripts("tools/scripts/test-durations.json").files).toEqual(["tools/scripts/test-durations.json", "tools/scripts/test/test-shards.test.ts"]);
+    expect(scripts("tools/scripts/integration-tests.json").files).toEqual(["tools/scripts/integration-tests.json", "tools/scripts/test/quarantine.test.ts", "tools/scripts/test/test-shards.test.ts"]);
+    expect(scripts("tools/scripts/store-keys.sh").files).toEqual(["tools/scripts/store-keys.sh", "tools/scripts/test/storeKeys.test.ts"]);
+    expect(scripts("tools/scripts/test/fixtures/device.mjs").files).toEqual(["tools/scripts/test/fixtures/device.mjs", "tools/scripts/test/smoke.test.ts"]);
+    // A deleted one too, and a .txt fixture (no code: nothing for vitest related).
+    expect(scripts("-tools/scripts/store-keys.sh").files).toEqual(["tools/scripts/test/storeKeys.test.ts"]);
+    files["tools/scripts/test/gradle.test.ts"] = `const file = "tools/scripts/test/fixtures/build.gradle.kts.txt";`;
+    expect(scripts("tools/scripts/test/fixtures/build.gradle.kts.txt")).toMatchObject({ mode: "related", files: ["tools/scripts/test/gradle.test.ts"] });
+    // Code still goes to vitest related by itself; a file nothing names adds no test.
+    expect(scripts("tools/scripts/other.mjs").files).toEqual(["tools/scripts/other.mjs"]);
+    expect(scripts("tools/scripts/test/fixtures/unread.json").files).toEqual(["tools/scripts/test/fixtures/unread.json"]);
+  });
+
   it("keeps to the test files the project runs", () => {
     expect(testsReaching(["packages/browser/test/helpers/fake.ts"], codeFiles, ["packages/browser/test/**"])).toEqual([]);
     expect(testsReaching(["apps/ui/src/components/ChatConnection.tsx"], codeFiles, ["e2e/matrix/*"])).toEqual([]);
@@ -503,6 +529,30 @@ describe("the real repository's import graph", () => {
     expect(realPlan("apps/ui/src/locales/ja/home.json").ui.files).not.toContain("apps/ui/src/lib/fileAnnounce.ts");
   });
 
+  it("a data file under tools/scripts runs the scripts tests that read it", { timeout: 30_000 }, () => {
+    // Each of these ran no test in the draft tier (vitest related: "No affected test files found"): a re-recorded
+    // test-durations.json that broke the integration runners' time cap went red first in the train's batch.
+    const cases: [string, string[]][] = [
+      ["tools/scripts/test-durations.json", ["affected", "test-shards"]],
+      ["tools/scripts/integration-tests.json", ["test-shards", "quarantine"]],
+      ["tools/scripts/quarantine.json", ["test-shards", "quarantine"]],
+      ["tools/scripts/store-keys.sh", ["storeKeys"]],
+      ["tools/scripts/appimage-drop-wayland-libs.sh", ["verifyUpdaterSignatures"]],
+      ["tools/scripts/test/fixtures/alias-lock.json", ["securityScanPackages"]],
+      ["tools/scripts/test/fixtures/android-smoke-device.mjs", ["androidSmokeTimeout"]],
+      ["tools/scripts/test/fixtures/build.gradle.kts.txt", ["securityScanPackages"]],
+      ["tools/scripts/test/fixtures/build-unread.gradle.kts.txt", ["securityScanCoverage"]],
+    ];
+    for (const [file, tests] of cases) {
+      const scripts = realPlan(file).scripts;
+      expect(scripts.mode, file).toBe("related");
+      expect(scripts.files, file).toEqual(expect.arrayContaining(tests.map((t) => `tools/scripts/test/${t}.test.ts`)));
+    }
+    // A script still goes to vitest related itself (its importers), and a whole folder named is no read of each file.
+    expect(realPlan("tools/scripts/tar-gz.mjs").scripts.files).toContain("tools/scripts/tar-gz.mjs");
+    expect(realPlan("tools/scripts/store-keys.sh").scripts.files).not.toContain("tools/scripts/test/scriptArguments.test.ts");
+  });
+
   // A tsc program runs only when a changed file matches its `sources`, so they have to name every file it reaches from
   // its tsconfig's `include`: the browser one compiles 71 apps/ui/src files and was skipped when one of them changed.
   it("each type check's sources hold every file its tsc program reaches", { timeout: 60_000 }, () => {
@@ -697,16 +747,23 @@ describe("the rest", () => {
     expect(scripts("infra/services/push-relay/README.md").mode).toBe("skip");
   });
 
-  it("every repository file a scripts test reads by name runs that test", () => {
-    // `read("x")`, `json("x")`, `readFileSync(join(root, "x"))` and the like, for an existing file outside
-    // tools/scripts (vitest related sees those): a new read must come with an entry in the scripts project's `reads`.
-    // So must a path from the test's own folder (`new URL("../../../x", import.meta.url)`, `resolve(__dirname,
-    // "../../../x")`), and a script a test runs with node in a folder it names: `spawn(process.execPath, ["server.mjs"],
-    // { cwd: resolve(SERVICES, service) })`, with SERVICES and each service a literal of the file.
+  it("every repository file a scripts test reads by name runs that test", { timeout: 60_000 }, () => {
+    // `read("x")`, `json("x")`, `readFileSync(join(root, "x"))` and the like, for an existing file: outside
+    // tools/scripts a new read must come with an entry in the scripts project's `reads`, and inside it (a JSON list, a
+    // fixture, a shell script a test runs: vitest related sees only imports) the plan finds the test by the name it
+    // writes. So must a path from the test's own folder (`new URL("../../../x", import.meta.url)`, `resolve(__dirname,
+    // "fixtures/x")`), any "tools/scripts/…" literal, and a script a test runs with node in a folder it names:
+    // `spawn(process.execPath, ["server.mjs"], { cwd: resolve(SERVICES, service) })`, with SERVICES and each service a
+    // literal of the file.
     const root = join(import.meta.dirname, "..", "..", "..");
     const dir = join(root, "tools/scripts/test");
     const read = /\b(?:read|json|readFileSync|copyFileSync|cpSync)\(\s*(?:(?:join|resolve)\(\s*root\s*,\s*)?["'`]([^"'`$]+)["'`]/g;
-    const near = /(?:\bnew URL\(|\b(?:join|resolve)\(\s*(?:import\.meta\.dirname|__dirname)\s*,)\s*["'`](\.\.?\/[^"'`$]+)["'`]/g;
+    const near = /(?:\bnew URL\(|\b(?:join|resolve)\(\s*(?:import\.meta\.dirname|__dirname)\s*,)\s*["'`]((?:\.\.?\/)?[^"'`$]+)["'`]/g;
+    const own = /["'`](tools\/scripts\/[\w./-]+)["'`]/g;
+    // What test-affected.mjs gives the plan: every file's text, for the reads it finds under tools/scripts.
+    const known = knownFiles(root);
+    const codeFiles = repoCode(root, known);
+    const packages = workspacePackages(root, known);
     const runs = /\bprocess\.execPath\s*,\s*\[?\s*["'`]([^"'`$]+)["'`]/g;
     const literal = /["'`]([\w./-]+)["'`]/g;
     const is = (path: string, kind: "isFile" | "isDirectory") => !/^(?:\.\.|\/)/.test(path) && existsSync(join(root, path)) && statSync(join(root, path))[kind]();
@@ -715,6 +772,7 @@ describe("the rest", () => {
       const text = readFileSync(join(dir, name), "utf8");
       const files = [...text.matchAll(read)].map((m) => m[1]);
       for (const [, path] of text.matchAll(near)) files.push(relative(root, resolve(dir, path)));
+      for (const [, path] of text.matchAll(own)) files.push(path);
       const scripts = [...text.matchAll(runs)].map((m) => m[1]);
       if (scripts.length) {
         const names = [...new Set([...text.matchAll(literal)].map((m) => m[1]))];
@@ -723,8 +781,9 @@ describe("the rest", () => {
         for (const folder of folders) for (const sub of subs) for (const script of scripts) files.push(join(folder, sub, script));
       }
       for (const file of new Set(files)) {
-        if (file.startsWith("tools/scripts/") || !is(file, "isFile")) continue;
-        const p = byName(plan({ changed: changed(file), inventory, e2eFiles }).unit).scripts;
+        if (!is(file, "isFile")) continue;
+        const inside = file.startsWith("tools/scripts/");
+        const p = byName(plan({ changed: changed(file), inventory, e2eFiles, ...(inside ? { codeFiles, packages } : {}) }).unit).scripts;
         if (p.mode !== "whole" && !p.files?.includes(`tools/scripts/test/${name}`)) missed.add(`${name} reads ${file}`);
       }
     }
