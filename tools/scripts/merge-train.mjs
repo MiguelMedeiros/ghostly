@@ -454,6 +454,8 @@ function notCounted(pr) {
 
 /** Why a queued pull request cannot board now, or null. It keeps its place while it waits, unless the reason says otherwise. */
 export function waiting(pr) {
+  // First of all: no run boards a fork's, so a hold, a review, a draft or a conflict it waits for leads nowhere either.
+  if (pr.fork) return `it comes from a fork, ${NEVER}: a maintainer lands it by hand (take \`${LABEL.queue}\` off first), or it is opened again from a branch of this repository`;
   if (onHold(pr)) return `it is on hold (\`${HOLD}\`): it boards once the label comes off`;
   // Nothing starts a train run when a verdict is posted: the next scheduled one sees it.
   // A pushed fix is a new head, which takes it out of the line (`newCommitsText`): only an approval keeps its place.
@@ -463,7 +465,6 @@ export function waiting(pr) {
   // First of the rest: GitHub runs no pull_request workflow on a pull request that conflicts with its base, so no CI
   // remedy below can work until the conflict is resolved. `tick` reads it only for one that waits anyway.
   if (pr.conflict) return `it conflicts with \`${pr.base}\`, and GitHub runs no CI on a pull request until its conflict with the base is resolved; merge \`origin/${pr.base}\` into it. It keeps its place until then; after that push it leaves the line and joins it ${AT_BACK}`;
-  if (pr.fork) return `it comes from a fork, ${NEVER}: a maintainer lands it by hand (take \`${LABEL.queue}\` off first), or it is opened again from a branch of this repository`;
   if (pr.unread === "comments") return `it has more comments than the train reads (${PAGES_READ * 100}), so it cannot find its own record of the reviewed head; it moves on once a maintainer deletes some of them`;
   if (pr.unread) return `it has more events than the train reads (${PAGES_READ * 100}), so it cannot tell when it was queued or whether its base changed; close it and open a new pull request from the same branch, which joins the line ${AT_BACK}`;
   if (pr.ci === "failure") return `CI Success is red on its last commit. A re-run of a failed job keeps its place; after a pushed fix it leaves the line and joins it ${AT_BACK}`;
