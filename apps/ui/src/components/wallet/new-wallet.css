@@ -45,7 +45,10 @@
 .new-wallet-action{flex:none;display:inline-flex;align-items:center;gap:6px;max-width:100%;min-height:26px;padding:4px 10px;border-radius:13px;font-size:12px;font-weight:600;white-space:normal;transition:transform .2s}
 .new-wallet-action[data-kind=create],.new-wallet-action[data-kind=connect],.new-wallet-action[data-kind=join],.new-wallet-action[data-kind=join-another]{background:var(--color-accent);color:var(--color-on-accent)}
 .new-wallet-action[data-kind=connect],.new-wallet-action[data-kind=join],.new-wallet-action[data-kind=join-another]{background:transparent;color:var(--color-accent);box-shadow:inset 0 0 0 1.5px var(--color-accent)}
-.new-wallet-action[data-kind=added],.new-wallet-action[data-kind=done]{color:var(--color-success,#34a853);background:color-mix(in srgb,var(--color-success,#34a853) 12%,transparent)}
+/* Added and Ready: the words in the text colour (the green reads about 2.8:1 as words on a light card), on a green tint
+   and beside a green check, which repeats them. */
+.new-wallet-action[data-kind=added],.new-wallet-action[data-kind=done]{color:var(--color-text-primary);background:color-mix(in srgb,var(--color-success,#34a853) 12%,transparent)}
+.new-wallet-action[data-kind=added] .new-wallet-check,.new-wallet-action[data-kind=done] .new-wallet-check{color:var(--color-success,#34a853)}
 .new-wallet-action[data-kind=off]{color:var(--color-text-muted);background:var(--color-surface-alt)}
 .new-wallet-action[data-kind=busy]{color:var(--color-accent)}
 .new-wallet-action[data-kind=error]{color:var(--color-danger);box-shadow:inset 0 0 0 1.5px var(--color-danger)}
