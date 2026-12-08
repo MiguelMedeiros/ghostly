@@ -357,6 +357,20 @@ describe("[text](url) links", () => {
     }
   });
 
+  it("still checks a top-level domain with a letter drawn as two (グーグノレ, みんナょ)", () => {
+    for (const label of [
+      "例え・グーグノレ", "ジョン・セーノレ", "例え・セ一ノレ", "例え・みんナょ", "例え・ノヽ卦", "銀行.新カロ坡", "موقع.كوٴم", "موقع.ٵمارات",
+      "例え・アマソ゛ン",
+    ]) {
+      expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+      expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
+    }
+    // Words holding such a pair that read as no top-level domain stay text.
+    for (const label of ["東京・モノレール", "詳細・カロリー", "東京・マカロン"]) {
+      expect(labelMisleads(label, "https://example.com/blog"), label).toBe(false);
+    }
+  });
+
   it("reads a space narrower than a word's between two letters of a host as no gap", () => {
     const spaces = [..."             "];
     for (const space of spaces) {

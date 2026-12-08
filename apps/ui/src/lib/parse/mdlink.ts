@@ -77,14 +77,26 @@ const LOOK_AS = new Map(
  */
 const UNREAD = /[^\P{scx=Arab}ابحدرسصطعفكلمهو]|[ㇰ-ㇿ㐀-䶿ゝゞゟヽヾヿヷ-ヺ\u{1b000}-\u{1b16f}\u{20000}-\u{3134f}]/u;
 /**
- * A word as the eye reads it against a top-level domain: no marks or tatweel ("كَـوم", "コム゙"), small kana as big ones
- * ("ッ" as "ツ", then "シ"), look-alikes read, unread letters as "?".
+ * Letters of those top-level domains drawn in two parts side by side, each part a kana or a letter read as one: written
+ * as two letters, the pair reads as the one ("ノレ" as "ル", "ナょ" as "な", "ノヽ" as "ハ" and so "八", "ヽノ" as "ソ",
+ * "カロ" as "加").
+ */
+const HALVES: [RegExp, string][] = [
+  [/[ノ丿][レ乚し]/gu, "ル"], [/[ナ十]よ/gu, "な"], [/[ノ丿][ヽ丶ゝ]/gu, "ハ"], [/[ヽ丶ゝ][ノ丿]/gu, "ソ"], [/[カ力][ロ口囗]/gu, "加"],
+];
+/**
+ * A word as the eye reads it against a top-level domain: no marks, tatweel or high hamza ("كَـوم", "كوٴم", "コム゙"),
+ * small kana as big ones ("ッ" as "ツ", then "シ"), a letter drawn in two parts as one (`HALVES`), look-alikes read,
+ * unread letters as "?".
  */
 function tldSkeleton(word: string): string[] {
-  const bare = word
-    .normalize("NFKD")
-    .replace(/[\p{M}ـ]/gu, "")
-    .replace(/[ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ]/gu, (small) => String.fromCharCode(small.charCodeAt(0) + 1));
+  const bare = HALVES.reduce(
+    (w, [halves, letter]) => w.replace(halves, letter),
+    word
+      .normalize("NFKD")
+      .replace(/[\p{M}ـٴ]/gu, "")
+      .replace(/[ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ]/gu, (small) => String.fromCharCode(small.charCodeAt(0) + 1)),
+  );
   return [...bare].map((letter) => {
     const read = LOOK_AS.get(letter) ?? letter;
     if (UNREAD.test(read)) return "?";
@@ -214,8 +226,10 @@ const CONTROL = /(?!\t)\p{Cc}/u;
  * counts, which errs on the safe side: the bubble shows the address.
  */
 export function labelMisleads(label: string, url: string): boolean {
-  // A letter with a dot below ("ḷ") is drawn as the letter and U+0323, which reads as a dot: split it into both.
-  label = label.normalize("NFD");
+  // A letter with a dot below ("ḷ") is drawn as the letter and U+0323, which reads as a dot: split it into both. The
+  // spacing voiced sound marks draw on the letter before them as the combining ones do ("ソ゛" is "ゾ"), where NFKC
+  // would make them a space and a mark.
+  label = label.normalize("NFD").replace(/゛/gu, "\u3099").replace(/゜/gu, "\u309a");
   const target = hostOf(url);
   if (!target) return true;
   if (CONTROL.test(label) || new RegExp(INVISIBLE.source, "u").test(label.replace(EMOJI, ""))) return true;
