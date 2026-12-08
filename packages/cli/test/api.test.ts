@@ -1735,6 +1735,9 @@ describe("settings", () => {
     expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { irohRelays: ["https://a.example", "https://b.example"] } });
     node.updateSettings.mockRejectedValueOnce(new Error("Use at most five Iroh relays"));
     await expect(callApi(ctx, "settings.set", { irohRelays: ["1", "2", "3", "4", "5", "6"].map((n) => `https://${n}.example`) })).rejects.toMatchObject({ code: "bad_request", message: "irohRelays: use at most five Iroh relays" });
+    // More Pkarr relays than a device record holds: the same, by its key.
+    node.updateSettings.mockRejectedValueOnce(new Error("Use at most 16 relays"));
+    await expect(callApi(ctx, "settings.set", { relays: Array.from({ length: 17 }, (_, i) => `https://${i}.example`) })).rejects.toMatchObject({ code: "bad_request", message: "relays: use at most 16 relays" });
   });
 
   it("take TCP and TLS TURN servers for the apps, and say the CLI does not use them", async () => {

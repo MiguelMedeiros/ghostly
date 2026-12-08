@@ -590,4 +590,15 @@ describe("Settings, Network: a refused field is said in the page's language, und
     expect(screen.getByTestId("network-error")).toHaveAttribute("role", "alert");
     expect(screen.getByTestId("network-save")).toHaveFocus();
   });
+
+  it("an engine refusal of more Pkarr relays than it keeps marks that list", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", () => { throw new Error("Use at most 16 relays"); });
+    await user.click(screen.getByTestId("network-save"));
+    const relays = screen.getByTestId("network-relays");
+    expect(relays).toHaveAccessibleDescription("Use no máximo 16 relays");
+    expect(marked()).toEqual(["network-relays"]);
+    expect(relays).toHaveFocus();
+  });
 });

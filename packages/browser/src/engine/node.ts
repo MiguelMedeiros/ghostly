@@ -21,7 +21,7 @@ import { type GroupCallModerationAct, type GroupCallSource } from "@ghostly/core
 import { type WakeKind, type WakeTarget } from "@ghostly/core";
 import { type WirePin } from "@ghostly/core";
 import { type DhtFileAnnouncement, type DhtPacketFacts, type CapsRecord } from "@ghostly/core";
-import { type WireReply, type LinkPreview, normalizeRelayUrl, sanitizeAvatar, type ProofChallenge, type ProofEvidence, type ProofAdapter, type PaymentMethodName } from "@ghostly/core";
+import { type WireReply, type LinkPreview, MAX_PKARR_RELAYS, normalizeRelayUrl, sanitizeAvatar, type ProofChallenge, type ProofEvidence, type ProofAdapter, type PaymentMethodName } from "@ghostly/core";
 import { currentRelays, GhostLink, type DeliveryMode, RELAY_POLL_INTERVALS, type DeviceKind, RelayTransport, webLocalFetch, type ClientRequest, type ClientResponse, type FileSink, type HostedHttpService, type LinkParams, type LocalFetch, type PkarrTransport, type PollIntervals, type ServiceAd, type NativeEndpoint, type NativeTransport, type PairedTransport, type GroupEntryLink } from "@ghostly/core";
 import type { AttentionCue, AttentionEvent, EngineImplementation } from "../shared/rpc";
 import { clearProfileStores } from "../shared/idb";
@@ -560,6 +560,8 @@ export class GhostlyNode implements EngineImplementation {
     }
     if (settings.avatar !== undefined && settings.avatar !== "" && typeof sanitizeAvatar(settings.avatar) !== "string") throw new Error("Use a small JPEG picture");
     if (settings.relays && (this.relays || this.transport.configure) && !settings.relays.some((relay) => normalizeRelayUrl(relay))) throw new Error("Enter at least one relay address (https://…)");
+    // More than the device record holds would leave a standby's copy unwritten and a new device's grant refused.
+    if (settings.relays && new Set(settings.relays.map(normalizeRelayUrl).filter(Boolean)).size > MAX_PKARR_RELAYS) throw new Error(`Use at most ${MAX_PKARR_RELAYS} relays`);
     if (settings.readRelays !== undefined && typeof settings.readRelays !== "boolean") throw new Error("readRelays is on or off");
     if (settings.irohRelays) {
       if (settings.irohRelays.length > MAX_IROH_RELAYS) throw new Error("Use at most five Iroh relays");
