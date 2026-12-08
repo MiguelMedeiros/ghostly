@@ -36,6 +36,7 @@ import { db } from "../src/engine/db";
 import { newestMarked } from "../src/engine/groups";
 import {
   EscrowEsploraClient,
+  EscrowExplorerError,
   escrowExplorerTxUrl,
   normalizeEscrowEsploraUrl,
   type EsploraOutspend,
@@ -1236,6 +1237,78 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     const done = await peers.buyer.ops.escrowFund({ id: escrowId, confirmedOwner: true });
     expect(done.status).toBe("completed");
     expect(execute.mock.calls[0]![0]).toMatchObject({ amount: 40_000, fee: 240 });
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
+  it("names the explorer a deposit could not reach, and a refund whose confirmations could not be refreshed says so instead of \"currently 0\"", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_390,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Explorer outage",
+      network: "mutinynet",
+      amountSats: 30_000,
+      terms: "An explorer that is down is named",
+    });
+    const escrowId = proposed.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+    });
+    const derived = peers.buyer.ops["buildDerivedTree"](peers.buyer.ops["records"].get(escrowId)!.machine)!;
+    const { txHex, txid } = buildFundingTxHex(derived.scriptPubKeyHex, 30_000, 0x52);
+
+    // The explorer is stopped: every connection to it is refused, as Node's fetch says it ("fetch failed").
+    const down = "http://127.0.0.1:4912";
+    const refused = new EscrowEsploraClient({
+      urlsByNetwork: { mutinynet: [down] },
+      fetch: async () => {
+        throw Object.assign(new TypeError("fetch failed"), {
+          cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:4912"), { code: "ECONNREFUSED" }),
+        });
+      },
+    });
+    const working = peers.buyer.ops.esplora;
+
+    peers.buyer.ops.setEsploraClient(refused);
+    const funding = await peers.buyer.ops.escrowFund({ id: escrowId, txHex, confirmedOwner: true }).catch((err: unknown) => err);
+    expect(funding).toBeInstanceOf(EscrowExplorerError);
+    expect(funding).toMatchObject({ code: "explorer_unreachable", explorer: down });
+    expect((funding as Error).message).toContain(down);
+    expect((funding as Error).message).toContain("ECONNREFUSED");
+
+    // Up again: the deposit goes out and the explorer sees it unconfirmed.
+    peers.buyer.ops.setEsploraClient(working);
+    chain.utxosByAddress.set(derived.address.toLowerCase(), [{ txid, vout: 0, sats: 30_000, confirmations: 0 }]);
+    expect((await peers.buyer.ops.escrowFund({ id: escrowId, txHex })).escrow.state).toBe("funded_mempool");
+
+    // It confirms on chain while the explorer is down again: the refund cannot know it, and says why.
+    chain.utxosByAddress.set(derived.address.toLowerCase(), [{ txid, vout: 0, sats: 30_000, confirmations: 1 }]);
+    peers.buyer.ops.setEsploraClient(refused);
+    const refund = await peers.buyer.ops.escrowRefund({ id: escrowId }).catch((err: unknown) => err);
+    expect(refund).toBeInstanceOf(EscrowExplorerError);
+    expect(refund).toMatchObject({ code: "explorer_unreachable", explorer: down });
+    expect((refund as Error).message).toContain(`could not refresh the confirmation count from ${down}`);
+    expect((refund as Error).message).not.toMatch(/currently 0/);
+
+    const stale = await peers.buyer.ops.escrowStatus({ id: escrowId, refresh: true });
+    expect(stale).toMatchObject({ state: "funded_mempool", confirmations: 0 });
+    expect(stale.refreshError).toMatchObject({ code: "explorer_unreachable", explorer: down, lastRefreshedAt: expect.any(Number) });
+
+    // Back up: the count refreshes, and the status carries no refreshError.
+    peers.buyer.ops.setEsploraClient(working);
+    const fresh = await peers.buyer.ops.escrowStatus({ id: escrowId, refresh: true });
+    expect(fresh).toMatchObject({ state: "funded_confirmed", confirmations: 1 });
+    expect(fresh).not.toHaveProperty("refreshError");
 
     for (const p of Object.values(peers)) p.ops.stop();
   });
