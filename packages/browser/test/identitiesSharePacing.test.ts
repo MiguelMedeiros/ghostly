@@ -230,6 +230,19 @@ describe("sharing and stopping many identities at once", () => {
     p.disconnect();
   });
 
+  it("a move to another transport (a new session, no close) keeps what the contact said it verifies: an app of 1.17.5 or older says it once a chat until a close", async () => {
+    const p = pair({ bVerifies: [fakeKey] });
+    await proofs(p.engines.a, 0);
+    p.connect();
+    await vi.waitFor(() => expect(p.engines.a.linkView("chat", true)!.contactProviders).toEqual(["fake-key"]));
+    // The move's session replaces the old one on both sides; the contact's app greets once per chat, so it says nothing.
+    p.state.session = "t".repeat(64);
+    p.engines.a.ready("chat");
+    await vi.waitFor(() => expect(p.sent.a.filter(f => f.t === "idp-hello")).toHaveLength(2));
+    expect(p.engines.a.linkView("chat", true)!.contactProviders).toEqual(["fake-key"]);
+    p.disconnect();
+  });
+
   it("a link that dropped with 8 challenges on the way: the reconnect asks for all 8 again, and the contact's challenges from the closed link do not hold its 8 places", async () => {
     const p = pair();
     const ids = await proofs(p.engines.a, 8);
