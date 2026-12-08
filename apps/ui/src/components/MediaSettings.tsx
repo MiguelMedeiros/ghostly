@@ -97,7 +97,14 @@ function DeviceRow({ kind, list, choices, info, children, below }: {
   const { t } = useI18n();
   const name = t(NAME_KEY[kind]);
   const { id, missing } = resolveDevice(kind, list, choices);
+  // "Could not open it" is the device it was tried on: another one picked is not tried yet. A refusal is said for
+  // every device of the kind, as the browser or system refuses them all.
   const [failed, setFailed] = useState<Failure>(false);
+  const [triedOn, setTriedOn] = useState(id);
+  if (triedOn !== id) {
+    setTriedOn(id);
+    if (failed === "failed") setFailed(false);
+  }
   const chosen = choices[kind];
   const options: SelectOption[] = [
     { value: "", label: t("settings.media.systemDefault"), description: list.defaults[kind] },
