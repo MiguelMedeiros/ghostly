@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LINK_PREVIEW_LIMITS, canonicalUrl, linksIn, parseLinkPreview, previewImageSize, sanitizePreviewImage, type LinkPreview } from "../src/linkPreview";
+import { LINK_PREVIEW_LIMITS, canonicalUrl, linkEnd, linksIn, parseLinkPreview, previewImageSize, sanitizePreviewImage, uriEnd, type LinkPreview } from "../src/linkPreview";
 import { MAX_PAIRED_MESSAGE_FRAME, pairedMessageFrame } from "../src/ghostlink";
 // covers: chat.link-preview.wire
 
@@ -96,6 +96,17 @@ describe("linksIn", () => {
   it("leaves out the ~~ or || closing a strike or spoiler around a link, as the bubble does", () => {
     expect(linksIn("~~https://news.example/a~~ and ||https://news.example/ending||.")).toEqual(["https://news.example/a", "https://news.example/ending"]);
     expect(linksIn("https://x.example/~user/ https://x.example/a~b")).toEqual(["https://x.example/~user/", "https://x.example/a~b"]);
+  });
+});
+
+describe("linkEnd and uriEnd", () => {
+  // The bubble's run already stops at a closing quote its link did not open; a payment link, a draft's kept link and
+  // a Lightning address are ended here alone.
+  it("end at a closing quote the link did not open, and keep one it opened", () => {
+    for (const close of ["”", "»", "›"]) expect(linkEnd(`https://x.example/a${close}后`), close).toBe("https://x.example/a");
+    expect(linkEnd("https://x.example/?q=“a”b”后")).toBe("https://x.example/?q=“a”b");
+    expect(linkEnd("https://x.example/?q=«a»b»و")).toBe("https://x.example/?q=«a»b");
+    expect(uriEnd("bitcoin:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq?amount=0.1”后")).toBe("bitcoin:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq?amount=0.1");
   });
 });
 
