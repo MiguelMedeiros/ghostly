@@ -1190,11 +1190,13 @@ export class Groups {
    * The pin said over an edge as it opens. One naming a message deleted for everyone goes as what it is shown as, an
    * unpin at its number, signed by me: as it was kept, a member let in after the deletion (or back after a removal)
    * never got the deletion and would show a pin its members do not; said as nothing, a member away since kept an older
-   * pin for good (its number below this one, so the others refuse it when it says it).
+   * pin for good (its number below this one, so the others refuse it when it says it). An unpin by someone no longer in
+   * the roster goes the same way, the one their pin was dropped to as much as their own: kept unsigned, or signed by a
+   * key no member takes now, it reached nobody, and a member away when they replaced the pin kept the older one.
    */
   pinToSay(groupId: string): StoredPin | undefined {
     const kept = this.pinOf(groupId);
-    if (!kept || !this.pinGone(groupId)) return kept;
+    if (!kept || !(this.pinGone(groupId) || this.formerUnpin(groupId))) return kept;
     const frame = this.pinFrame(groupId, { id: "", n: kept.n });
     return frame ? { id: "", n: kept.n, by: kept.by, at: kept.at, k: frame.k, sig: frame.sig } : undefined;
   }
@@ -1265,6 +1267,12 @@ export class Groups {
   private pinGone(groupId: string): boolean {
     const record = this.record(groupId), kept = record?.pin;
     return !!kept?.id && !!record?.removedIds?.some(id => id === kept.id || id === kept.messageId);
+  }
+
+  /** Whether the group's pin is an unpin by someone the roster no longer holds (said as mine: `pinToSay`). */
+  private formerUnpin(groupId: string): boolean {
+    const kept = this.stored.get(groupId)?.pin, session = this.sessions.get(groupId);
+    return !!kept && !kept.id && kept.by !== "me" && !!session && !rosterHas(session.roster, kept.by);
   }
 
   private meshViews(): GroupView[] {
