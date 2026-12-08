@@ -229,6 +229,14 @@ describe("a group's newest line deleted for everyone", { timeout: 120_000 }, () 
           named.add(m.id);
           const store = { putGroup: async () => {}, getMessage: (l: string, id: string) => db.getMessage(l, id), getMessages: (l: string) => db.getMessages(l), getMessagePage: db.getMessagePage.bind(db) };
           await both(marks => groups.noteSyncedGroupMessage(marks, store, { id: GROUP } as never, GROUP, m, undefined, clock++, async () => {}));
+        } else if (r < 0.96) {
+          // A synced copy of a row already here that names me now, and did not before: an "@" no mark moved to.
+          const store = { putGroup: async () => {}, getMessage: (l: string, id: string) => db.getMessage(l, id), getMessages: (l: string) => db.getMessages(l), getMessagePage: db.getMessagePage.bind(db) };
+          const plain = (await db.getMessages(LINK)).filter(m => !m.mentioned);
+          const was = pick(plain), now = { ...was, mentioned: true as const };
+          await db.putMessage(now);
+          named.add(now.id);
+          await both(marks => groups.noteSyncedGroupMessage(marks, store, { id: GROUP } as never, GROUP, now, was, clock++, async () => {}));
         } else {
           // A catch-up's older line placed above a row already here: it comes now, as the engine's message handler has it.
           await add(line(1_000 + next() * (clock - 1_000), true), clock++);
