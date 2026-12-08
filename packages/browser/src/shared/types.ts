@@ -1291,9 +1291,9 @@ export interface ReactionNote {
   /** The message's id here: an edit of it changes `snippet`. */
   message?: string;
   /**
-   * A group's note: what the message is where its text is only an English fallback, so the chat list (which holds no
-   * group's rows) says it in the reader's language: a voice message's or a video's length (milliseconds), an app card's
-   * name. Absent for any other message, on a 1:1 chat's (the list reads its row), and on notes made before it.
+   * What the message is where its text is only an English fallback, so the chat list says it in the reader's language
+   * where it holds no row of it (a group's, a 1:1 chat's older than its newest page): a voice message's or a video's
+   * length (milliseconds), an app card's name. Absent for any other message, and on notes made before it.
    */
   kind?: ReactionNoteKind;
 }

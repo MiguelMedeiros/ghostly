@@ -96,11 +96,10 @@ export const reactionNote = note;
 const noteSnippet = (message: StoredMessage) => replySnippet(withoutAppLink(message.text, message.card));
 
 /**
- * What a note's message is where its text is only an English fallback (`ReactionNote.kind`), for the chat list. A
- * group's only: the list holds a 1:1 chat's rows and reads it there, and a 1:1 chat's note is kept on its saved session.
+ * What a note's message is where its text is only an English fallback (`ReactionNote.kind`), for the chat list: a group's,
+ * whose rows the list never holds, and a 1:1 chat's, whose rows past its newest page it holds only once the chat opens.
  */
 function noteKind(message: StoredMessage): ReactionNoteKind | undefined {
-  if (!isGroup(message.linkId)) return undefined;
   const { card, file } = message;
   if (card?.kind === "app") return { app: { ref: card.ref, title: card.title, ...(card.version && { version: card.version }) } };
   if (file?.voice) return { voice: file.voice.duration };
