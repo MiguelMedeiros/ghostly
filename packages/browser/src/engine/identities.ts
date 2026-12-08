@@ -841,7 +841,8 @@ export class IdentityProofs {
       if (this.greeted.get(linkId) === session) return;
       // A new session with no close before it: what went on the old one is gone, as after a close. A share made
       // meanwhile waited there for a resend a minute later, and one its dead channel refused for the next connection.
-      if (this.greeted.has(linkId)) this.exchanges.get(linkId)?.stop();
+      // Only what the contact said it verifies stays (a contact's reloaded app says it again).
+      if (this.greeted.has(linkId)) this.exchanges.get(linkId)?.stop(true);
       this.exchange(linkId)?.ready();
       this.greeted.set(linkId, session);
     } catch { /* the channel closed again */ }
