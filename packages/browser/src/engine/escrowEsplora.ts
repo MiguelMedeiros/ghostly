@@ -11,12 +11,13 @@ const HEX64_RE = /^[0-9a-fA-F]{64}$/;
 
 /**
  * Public explorers per network, in fallback order. Every one must serve that network's chain: a fallback on another
- * chain (Mutinynet is its own Signet, not the public one) answers "no UTXOs, not spent" for everything.
+ * chain (Mutinynet is its own Signet, not the public one) answers "no UTXOs, not spent" for everything. blockstream.info
+ * comes first: mempool.space does not answer from every network, and each one that hangs costs a full timeout per call.
  */
 export const DEFAULT_ESCROW_ESPLORA_URLS: Readonly<Record<Exclude<EscrowNetwork, "regtest">, readonly string[]>> = {
   mutinynet: ["https://mutinynet.com/api"],
-  signet: ["https://mempool.space/signet/api", "https://blockstream.info/signet/api"],
-  testnet4: ["https://mempool.space/testnet4/api"],
+  signet: ["https://blockstream.info/signet/api", "https://mempool.space/signet/api"],
+  testnet4: ["https://blockstream.info/testnet4/api", "https://mempool.space/testnet4/api"],
   testnet: ["https://blockstream.info/testnet/api", "https://mempool.space/testnet/api"],
 };
 

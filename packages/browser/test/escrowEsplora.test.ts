@@ -4,11 +4,13 @@ import { DEFAULT_ESCROW_ESPLORA_URLS, EscrowEsploraClient } from "../src/engine/
 import { PUBLIC_ESPLORA } from "../src/engine/paymentAdapters/providers/bdkProvider";
 
 // Which chain each public explorer serves. Mutinynet is its own Signet (own genesis), not the public Signet that
-// mempool.space/signet and blockstream.info/signet serve. A default URL missing here fails the guard below.
+// mempool.space/signet and blockstream.info/signet serve; blockstream.info/testnet4 is BIP-94 Testnet4 (genesis
+// 00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043, as mempool.space/testnet4). A default URL missing here fails the guard below.
 const EXPLORER_CHAIN: Readonly<Record<string, string>> = {
   "https://mutinynet.com/api": "mutinynet",
   "https://mempool.space/signet/api": "signet",
   "https://blockstream.info/signet/api": "signet",
+  "https://blockstream.info/testnet4/api": "testnet4",
   "https://mempool.space/testnet4/api": "testnet4",
   "https://blockstream.info/testnet/api": "testnet",
   "https://mempool.space/testnet/api": "testnet",
@@ -55,22 +57,34 @@ describe("escrow Esplora defaults stay on the escrow's own chain", () => {
     expect([...DEFAULT_ESCROW_ESPLORA_URLS.signet].sort()).toEqual([...PUBLIC_ESPLORA.signet].sort());
   });
 
-  it("Signet with mempool.space down falls back to blockstream.info Signet, never to Mutinynet", async () => {
-    const calls: string[] = [];
-    const client = new EscrowEsploraClient({ fetch: fakeFetch("https://mempool.space/signet/api", calls) });
+  it("Signet and Testnet4 ask blockstream.info first, so a mempool.space that hangs costs nothing", async () => {
+    for (const network of ["signet", "testnet4"] as const) {
+      const calls: string[] = [];
+      const client = new EscrowEsploraClient({ fetch: fakeFetch(`https://mempool.space/${network}/api`, calls) });
+      const blockstream = `https://blockstream.info/${network}/api`;
 
-    const utxos = await client.fetchAddressUtxos({ network: "signet", address: ADDR });
-    expect(utxos.baseUrl).toBe("https://blockstream.info/signet/api");
-    expect(utxos.utxos.map((u) => u.txid)).toEqual([FUNDING_TXID]);
+      expect((await client.fetchAddressUtxos({ network, address: ADDR })).baseUrl, network).toBe(blockstream);
+      expect((await client.fetchOutspend({ network, txid: FUNDING_TXID, vout: 0 })).baseUrl, network).toBe(blockstream);
+      expect(await client.broadcastTx({ network, txHex: TX_HEX }), network).toMatchObject({ txid: TXID, baseUrl: blockstream });
+      expect(hostsOf(calls), network).toEqual([blockstream]);
+    }
+  });
 
-    const outspend = await client.fetchOutspend({ network: "signet", txid: FUNDING_TXID, vout: 0 });
-    expect(outspend.baseUrl).toBe("https://blockstream.info/signet/api");
+  it("Signet and Testnet4 with blockstream.info down fall back to mempool.space of that chain, never to Mutinynet", async () => {
+    for (const network of ["signet", "testnet4"] as const) {
+      const calls: string[] = [];
+      const client = new EscrowEsploraClient({ fetch: fakeFetch(`https://blockstream.info/${network}/api`, calls) });
+      const mempool = `https://mempool.space/${network}/api`;
 
-    const sent = await client.broadcastTx({ network: "signet", txHex: TX_HEX });
-    expect(sent).toMatchObject({ txid: TXID, baseUrl: "https://blockstream.info/signet/api" });
+      const utxos = await client.fetchAddressUtxos({ network, address: ADDR });
+      expect(utxos.baseUrl, network).toBe(mempool);
+      expect(utxos.utxos.map((u) => u.txid), network).toEqual([FUNDING_TXID]);
+      expect((await client.fetchOutspend({ network, txid: FUNDING_TXID, vout: 0 })).baseUrl, network).toBe(mempool);
+      expect(await client.broadcastTx({ network, txHex: TX_HEX }), network).toMatchObject({ txid: TXID, baseUrl: mempool });
 
-    expect(hostsOf(calls)).toEqual(["https://mempool.space/signet/api", "https://blockstream.info/signet/api"]);
-    expect(client.resolveEndpoints("signet")).not.toContain("https://mutinynet.com/api");
+      expect(hostsOf(calls), network).toEqual([`https://blockstream.info/${network}/api`, mempool]);
+      expect(client.resolveEndpoints(network), network).not.toContain("https://mutinynet.com/api");
+    }
   });
 
   it("Mutinynet with mutinynet.com down fails instead of answering from the public Signet", async () => {
