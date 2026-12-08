@@ -759,21 +759,23 @@ describe("listen with an allowlist and --turns", () => {
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       let up = false;
-      const peerOf = vi.fn(async () => { if (!up) throw new CliError("timeout", "The daemon did not answer chat.get in 15 s"); return KEY; });
+      const peerOf = vi.fn(async (chat: string) => { if (!up) throw new CliError("timeout", "The daemon did not answer chat.get in 15 s"); return chat === "c1" ? KEY : OTHER_KEY; });
       const handle = eventHandler({ types: [], cursor, print: true, retryMs: 1, write: (line) => lines.push(line), allow: new Allowlist(new Set(["c9"]), new Set([KEY]), new Set(), peerOf) });
       handle({ ...received("c1", "a", "one"), seq: 7 });
       handle({ ...received("c1", "b", "two"), seq: 8 });
       // A chat on --from by its id needs no lookup, and still waits behind the held event.
       handle({ ...received("c9", "c", "three"), seq: 9 });
+      // Another chat's lookup, started as its event comes, fails while the chain holds: asked again in its turn.
+      handle({ ...received("c2", "d", "four"), seq: 10 });
       await vi.waitFor(() => expect(peerOf.mock.calls.length).toBeGreaterThanOrEqual(5));
       expect(lines).toEqual([]);
       expect(existsSync(cursor)).toBe(false);
-      expect(handle.behind()).toBe(3);
+      expect(handle.behind()).toBe(4);
       const said = stderr.mock.calls.map(([text]) => String(text));
       expect(said).toHaveLength(1);
       expect(said[0]).toMatch(/could not look up the contact of chat c1 for --from \(The daemon did not answer.*\): holding event 7 \(message\.received\) until it answers/);
       up = true;
-      await vi.waitFor(() => expect(readFileSync(cursor, "utf8").trim()).toBe("9"), { timeout: 5000 });
+      await vi.waitFor(() => expect(readFileSync(cursor, "utf8").trim()).toBe("10"), { timeout: 5000 });
       expect(lines.map((line) => (JSON.parse(line) as { seq: number }).seq)).toEqual([7, 8, 9]);
       expect(stderr).toHaveBeenCalledTimes(1);
     } finally { stderr.mockRestore(); }
