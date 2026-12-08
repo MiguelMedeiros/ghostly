@@ -754,6 +754,10 @@ export async function publishApp(dirArg: string, keyArg: string, outArg?: string
     throw refused(`${home} is inside ${dir}, which is published: this Ghostly home holds its profiles' seeds; move it out of the app's folder, or publish a folder without it`, { reason: "private-key", detail: path });
   }
   const out = userPath(outArg ?? join(dir, APP_BUNDLE_FILE));
+  // A first publish makes the key there and then wrote the bundle over it: the only key the app's updates take, gone.
+  if (out === keyPath || realPath(out) === realPath(keyPath)) {
+    throw new CliError("usage", `--out and --key both name ${keyPath}: the bundle would be written over the publisher key; name another --out`);
+  }
   const sourcePath = join(dir, APP_SOURCE);
   const { draft, bytes: sourceBytes } = readSource(sourcePath);
 
