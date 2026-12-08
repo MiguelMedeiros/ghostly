@@ -2177,9 +2177,10 @@ export class Communities {
     if (!records.length) return;
     let failed = 0;
     const open = door === s.myKey && this.doorBusy(groupId, live, now);
+    // The door's bell goes before the background looks of every community, someone coming in or not (`KNOCK_BELL_SHARE`).
     const read = await Promise.all(records.map(async n => {
       const record = knockRecord(link, n);
-      return readKnocks(record, (await this.host.resolve(knockIdentity(record).pubKeyZ32, true, open && n === KNOCK_BELL).catch(() => { failed++; return null; })) ?? []);
+      return readKnocks(record, (await this.host.resolve(knockIdentity(record).pubKeyZ32, true, open && n === KNOCK_BELL, false, door === s.myKey && n === KNOCK_BELL).catch(() => { failed++; return null; })) ?? []);
     }));
     traceJoin(groupId, "knock.read", { records: records.length, knocks: read.flat().length, ...(failed ? { failed } : {}) });
     const bell = records.indexOf(KNOCK_BELL);

@@ -110,10 +110,11 @@ export interface GroupsHost {
    * `background`: a periodic look that can wait, spending only part of the relays' budget. `door`: a community hub's
    * own records (the knock bell it reads as the door, its lobby, the beacon; its reads only while someone is coming in)
    * and a member's request in a hub's lobby (`PkarrRequestOptions.door`). `back`: a community member's way back to an
-   * edge while it has none up (`Communities.wayBack`), within its own allowance (`PkarrRequestOptions.back`).
+   * edge while it has none up (`Communities.wayBack`), within its own allowance (`PkarrRequestOptions.back`). `bell`: the
+   * door's read of its knock bell, before the other background looks (`PkarrRequestOptions.bell`).
    */
   publish(identity: Identity, records: GhostRecord[], background?: boolean, door?: boolean, back?: boolean): Promise<void>;
-  resolve(pubKeyZ32: string, background?: boolean, door?: boolean, back?: boolean): Promise<GhostRecord[] | null>;
+  resolve(pubKeyZ32: string, background?: boolean, door?: boolean, back?: boolean, bell?: boolean): Promise<GhostRecord[] | null>;
   /**
    * How long the relays' budget still holds back reads of this key (`PkarrTransport.readHeldBackFor`): then the read
    * that just ended answered the packet already known, which may be old, not a relay's. Absent: reads are not held.
