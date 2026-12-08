@@ -1747,8 +1747,9 @@ export class CashuWallet {
                 if (renewed) { await this.sendRenewed(renewed, later); return; }
                 swap = { ...swap, attemptEndedAt: this.stamp() };
                 await this.putSwap(swap);
-                // Refused: the mint's word on it, asked once more, ends it. Anything else is tried again.
-                const refusal = mintRefused(error) ?await this.swapOutcome(swap, true).catch(() => undefined) : undefined;
+                // Refused: the mint's word on it, asked once more, ends it. Anything else is tried again. A page in plain
+                // text from what stands in front of the mint says nothing of the first request, which may still be signed.
+                const refusal = mintRefused(error) && !mintRefusedPlainly(error) ?await this.swapOutcome(swap, true).catch(() => undefined) : undefined;
                 if (refusal?.state === "done") {
                   if (await this.finishSwap(swap, refusal.keep, refusal.send, true)) {
                     const told = await this.tellSwap(swap, true);
