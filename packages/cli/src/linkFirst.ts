@@ -8,7 +8,7 @@ import { shellWord } from "./shellWord";
  * starts its chats and called the engine at once, before any had connected, so with the contact online both were
  * refused every time ("not connected"), and a retry hit the same race. As long as a one-shot `send` waits by default.
  */
-export const ONE_SHOT_LINK_MS = Number(process.env.GHOSTLY_TEST_ONE_SHOT_LINK_MS) || 30_000;
+const ONE_SHOT_LINK_MS = Number(process.env.GHOSTLY_TEST_ONE_SHOT_LINK_MS) || 30_000;
 
 /** Between two tries on a chat that is open but not ready for groups yet (its contact's groups hello still on the way). */
 const AGAIN_MS = 500;
