@@ -437,6 +437,35 @@ describe("presses in the stream", () => {
     expect(toTurn(events[2]!)!.press).toEqual({ messageId: "gq", button: "go", label: "Go", by: "anakey" });
   });
 
+  it("a group reply that pressed my button and is edited later to mention me is still one agent turn", async () => {
+    const { h, events } = await hub("press-then-mention");
+    h.baseline(state([], [group()]), new Map([["group:g1", []]]));
+    const pressed = row("group:g1", "gr1", { text: "Go", member: "anakey", replyTo: { id: "gq", snippet: "Deploy?", from: "me", button: "go", messageId: "gq" }, press: { messageId: "gq", button: "go", label: "Go" } });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [pressed] });
+    // The member edits the reply to name me: the edit, and no mention after the turn its press made.
+    const edited = { ...pressed, text: "@me Go now", mentioned: true as const, mentions: [{ k: "me", o: 0, l: 3 }], edit: { seq: 1, at: 2, history: [] } };
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [edited] });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [edited] });
+    expect(events.map((e) => e.id)).toEqual(["group.message:g1:gr1", "button.pressed:g1:gr1", "group.message.edited:g1:gr1:1"]);
+    expect(events.map((e) => toTurn(e)?.source ?? null)).toEqual(["group.message", null, null]);
+    // Restarted: the mention stays noted, so nothing is a turn again.
+    const again = await hub("press-then-mention");
+    again.h.baseline(state([], [group()]), new Map([["group:g1", [edited]]]));
+    expect(again.events).toEqual([]);
+  });
+
+  it("a group message that mentioned me and whose press of my button comes late is one agent turn: the mention's", async () => {
+    const { h, events } = await hub("mention-then-press");
+    h.baseline(state([], [group()]), new Map([["group:g1", []]]));
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [row("group:g1", "gr1", { text: "@me Go", member: "anakey", mentioned: true })] });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [row("group:g1", "gr1", { text: "@me Go", member: "anakey", mentioned: true, replyTo: { id: "gq", snippet: "Deploy?", from: "me", button: "go", messageId: "gq" }, press: { messageId: "gq", button: "go", label: "Go" } })] });
+    // The press is said, without the reply, which already made its turn.
+    expect(events.map((e) => e.id)).toEqual(["group.message:g1:gr1", "button.pressed:g1:gr1"]);
+    expect(events[1]).toMatchObject({ messageId: "gq", button: "go", by: "anakey", replyId: "gr1" });
+    expect(events[1]).not.toHaveProperty("message");
+    expect(events.map((e) => toTurn(e)?.source ?? null)).toEqual(["group.message", null]);
+  });
+
   it("an agent turn carries the press beside the untrusted text, and a plain turn none", () => {
     const received = (message: StoredMessage) => ({ seq: 1, id: `message.received:c1:${message.id}`, type: "message.received", at: 1, chat: "c1", message: messageJson(message) });
     const pressed = toTurn(received(row("c1", "r1", { text: "Yes", press: { messageId: "me_1", button: "yes", label: "Yes" } })));

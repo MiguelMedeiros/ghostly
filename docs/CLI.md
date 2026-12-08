@@ -197,7 +197,8 @@ call of the app's engine. `ghostly engine --list` and `ghostly engine <method> '
 Main types: `message.received`, `message.sent`, `message.delivery`, `message.edited`, `chat.pairing`, `chat.connection`, `chat.joined`,
 `typing.started` (with `kind` and `status`) and `typing.stopped` (`group.typing.started` and `group.typing.stopped` in a private group, with `member`; all live only, never replayed), `message.reaction` and `group.reaction`, `group.message.edited`,
 `group.message` and `group.sent` (with `messageId`, `member`, `nick` from the roster, and `mentioned`), `group.mentioned`
-(a mention of this profile learned after its `group.message`, once), `group.members`,
+(a mention of this profile learned after its `group.message`, once, and only while the message was not for this
+profile already: not after a press of its button), `group.members`,
 `file.offered`, `file.done` and `file.failed` (with the file's `messageId`), `payment.created`, `payment.updated`,
 `identity.received`, `call.incoming`, `call.outgoing`, `call.connected`, `call.stalled`, `call.resumed`, `call.ended`. The full list is in the
 [package README](../packages/cli/README.md#events).
@@ -229,10 +230,12 @@ ghostly listen --from alice --from bob --group k3x9q2abcdefghijklmnop --exec ./b
 `--turns` is the event shape for an agent (Claude Code, a bot on a model): each `message.received`, and each
 `group.message` that mentions this profile or presses a button of a question it sent, becomes one `agent.turn` (a
 press on another member's question is not). A mention learned later (the message first
-came through another member without it) is a `group.mentioned`, and its turn then, with `source: "group.mentioned"`. A
-press learned later the same way is a `button.pressed` that carries the reply as `message`, and its turn then, with
-`source: "button.pressed"`. Nothing else is one (my own messages, edits,
-reactions, typing). An `events.gap` still comes through as it is: turns may have been lost there.
+came through another member without it, or its author edited it to name this profile) is a `group.mentioned`, and its
+turn then, with `source: "group.mentioned"`. A press learned later (the message first came through another member
+without its reply box) is a `button.pressed` that carries the reply as `message`, and its turn then, with
+`source: "button.pressed"`. A message is one turn at most: once it was one, a mention or a press learned later starts
+none (a reply that pressed your button and is edited to name you is the press's turn only). Nothing else is one (my own
+messages, other edits, reactions, typing). An `events.gap` still comes through as it is: turns may have been lost there.
 
 ```json
 {"seq":41,"id":"agent.turn:message.received:f3gg…:t_5d0c…","type":"agent.turn","at":1790450767762,

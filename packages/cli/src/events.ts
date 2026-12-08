@@ -1146,11 +1146,13 @@ export class EventHub {
       // handed on without its reply box, which its author's whole copy completes (WISP 902 · Group Mesh § Catch-up).
       // It carries the reply, as `group.message` gives it: its turn (`listen --turns`), which that event did not start,
       // unless a mention learned with it says the reply too.
-      const mentioned = !!group && mentionedIn(state) && !mentionedIn(before) && this.mentionsNoted;
-      if (message.sender === "peer" && message.press && !pressedIn(before)) this.pressed(chat, group, message, json(), !!group && !mentioned);
+      // A message is one turn at most: one already for me (a press of mine or a mention of me noted) starts no other.
+      const turned = pressedIn(before) || mentionedIn(before);
+      const mentioned = !!group && mentionedIn(state) && !turned && this.mentionsNoted;
+      if (message.sender === "peer" && message.press && !pressedIn(before)) this.pressed(chat, group, message, json(), !!group && !mentioned && !turned);
       // A mention of me learned after the message was reported: a group message first held from a copy a member handed
       // on without its author's whole signature, which the whole copy completes (WISP 902 · Group Mesh § Catch-up), or
-      // an edit that names me. Its `group.message` said no mention; this says it, once.
+      // an edit that names me. Its `group.message` said no mention, nor a press of mine; this says it, once.
       if (mentioned) this.emit("group.mentioned", `group.mentioned:${group}:${message.id}`, { group, messageId: message.id, message: json() });
       if (group) {
         // A new text in a group (WISP 902 § Edits): mine as made here, a member's as it came. Once per edit number.
