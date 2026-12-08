@@ -61,9 +61,15 @@ describe("GroupChat: who is typing", () => {
     act(() => fakeEngine.update({ groups: [active([{ key: ANA }])] }));
     // A button's children are presentational: a live region in it may never be spoken, and its name was the typing line.
     expect(screen.getByRole("button", { name: "4 members · 3 of 3 reachable" })).toBe(button);
+    // jsdom has no CSS, so it still counts the hidden count: in a browser only the label names the button now.
+    expect(button).toHaveAttribute("aria-label", "4 members · 3 of 3 reachable");
     const live = line().closest("[aria-live]");
     expect(live).toHaveAttribute("role", "status");
     expect(button).not.toContainElement(live as HTMLElement);
+    // It lies over the button: taps go through it.
+    expect(live).toHaveClass("pointer-events-none");
+    // As wide as its text, not the name above it.
+    expect(button.parentElement).toHaveClass("w-fit");
   });
 
   it("says recording and thinking the same way, plain typing when they differ, and a bot's status after its name", async () => {

@@ -426,8 +426,9 @@ function GroupMembersLine({ group, subtitle, onOpen }: { group: GroupView; subti
   const typingNow = typers.length > 0;
   // The button and who is typing share one cell: the button keeps the count as its name while it is hidden under the
   // typing line (a voice's "click 3 members" still finds it), and the live region is beside it, not in it, where a
-  // button's children are presentational and some screen readers never said it.
-  return <div className="grid grid-cols-1 max-w-full">
+  // button's children are presentational and some screen readers never said it. The cell is as wide as its text (the
+  // count, or the typing line when longer), not the name above it: the button's focus ring and tap area stay its own.
+  return <div className="grid grid-cols-1 w-fit max-w-full">
     {/* On a phone where a tap lands reaches up over the name: the line alone is 24px tall, under a thumb's 44px. The
         cut with … is inside it, so it does not clip that taller area. */}
     <button onClick={onOpen} data-testid="group-members" aria-label={subtitle} className="relative block max-w-full [grid-area:1/1] text-start text-xs text-text-muted hover:text-accent cursor-pointer touch:min-h-[24px] touch:min-w-[44px] touch:before:absolute touch:before:inset-x-0 touch:before:bottom-0 touch:before:-top-[20px] touch:before:content-['']">
