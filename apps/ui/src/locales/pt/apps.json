@@ -85,6 +85,7 @@
     "notStore": "Esse link não tem uma loja válida.",
     "offline": "Você está offline.",
     "otherApp": "O link tem outro app.",
+    "otherCopy": "Este link tem outra cópia da versão que o cartão indicou.",
     "permissionsChanged": "Esta atualização agora adiciona outras permissões. Veja-as de novo antes de atualizar.",
     "privateLink": "Este link tem uma parte depois de ? ou #, onde fica o token de um repositório privado, e ela chegaria aos seus contatos junto com o app. Publique o app em um repositório público e cole esse link.",
     "refused": "O Ghostly não vai instalar",
