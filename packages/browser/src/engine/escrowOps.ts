@@ -1930,6 +1930,8 @@ export class EscrowOps {
           rec &&
           rec.linkId === message.linkId &&
           (rec.machine.state === "joined" ||
+            // Lifted to funded by a deposit after a mutual cancel on the sender's node, not yet read here.
+            rec.machine.state === "cancelled" ||
             (frame.op === "escrow.cosign" && rec.machine.confirmations < rec.machine.minConfirmations))
         ) {
           await this.pollEscrowNow(frame.id).catch(() => {});

@@ -535,7 +535,7 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     for (const p of Object.values(peers)) p.ops.stop();
   });
 
-  it("sees coins sent to a mutually cancelled joined escrow's address on a refresh and in the watcher, so they can be released; one cancelled before joining is not read", async () => {
+  it("sees coins sent to a mutually cancelled joined escrow's address on a refresh and in the watcher, so a dispute reaches the arbitrator and the coins can be moved; one cancelled before joining is not read", async () => {
     const chain: MockChainState = {
       tipHeight: 850_000,
       utxosByAddress: new Map(),
@@ -599,19 +599,24 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     await peers.seller.ops["runWatcherCycle"]();
     expect((await peers.seller.ops.escrowStatus({ id: escrowId })).state).toBe("funded_mempool");
 
-    // Once confirmed, the coins can be moved: buyer and seller release them.
+    // A dispute opened right after the lift reaches the arbitrator, who has not read the address yet: it reads it
+    // before applying the frame, instead of refusing it as terminal.
     chain.utxosByAddress.set(lockboxAddr.toLowerCase(), [
       { txid: fundTxid, vout: 0, sats: 50_000, confirmations: 2 },
     ]);
+    expect((await peers.arbitrator.ops.escrowStatus({ id: escrowId })).state).toBe("cancelled");
     await peers.buyer.ops.pollEscrowNow(escrowId);
-    await peers.seller.ops.pollEscrowNow(escrowId);
-    expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("funded_confirmed");
-    const step1 = await peers.buyer.ops.escrowRelease({ id: escrowId, deliveryDigest: "dd".repeat(32) });
-    expect(step1.status).toBe("proposed");
-    const step2 = await peers.seller.ops.escrowRelease({ id: escrowId });
-    expect(step2.status).toBe("completed");
-    expect(step2.txid).toMatch(/^[0-9a-f]{64}$/);
-    await peers.buyer.ops.pollEscrowNow(escrowId);
+    await peers.buyer.ops.escrowDispute({ id: escrowId, reason: "No logo yet" });
+    await vi.waitFor(async () => {
+      expect((await peers.arbitrator.ops.escrowStatus({ id: escrowId })).state).toBe("disputed");
+    });
+
+    // The coins can be moved: the arbitrator rules for the buyer and the buyer co-signs the refund.
+    const ruling = await peers.arbitrator.ops.escrowArbitrate({ id: escrowId, award: "buyer" });
+    expect(ruling.status).toBe("proposed");
+    const refund = await peers.buyer.ops.escrowRefund({ id: escrowId });
+    expect(refund.status).toBe("completed");
+    expect(refund.txid).toMatch(/^[0-9a-f]{64}$/);
     expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("settled");
 
     for (const p of Object.values(peers)) p.ops.stop();
