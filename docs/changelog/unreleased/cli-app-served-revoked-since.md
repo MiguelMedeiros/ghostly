@@ -1,5 +1,6 @@
 ---
 section: Fixed / CLI
+release: 1.18
 ---
 - `ghostly app served` now marks a served version that its publisher revoked after it was served (`revoked: true`,
   the `ghostly-revoke.json` it was read from in `revokedIn`, and the publisher's `reason`), and `ghostly app open`

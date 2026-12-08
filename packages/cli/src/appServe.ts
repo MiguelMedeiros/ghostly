@@ -41,9 +41,15 @@ export interface ServedApp {
 /** A served app with its publisher's revocation of it since it was served, when there is one. */
 export type ServedAppNow = ServedApp & ({ revoked?: never } | { revoked: true; revokedIn: string; reason?: string });
 
+/**
+ * How long `app served` and `app open` wait for the `ghostly-revoke.json` files together: a host that never answers
+ * holds a listing or a card this long, not `app serve`'s 60 s, and then reads as not revoked, as on serve.
+ */
+export const REVOCATIONS_REREAD_MS = 10_000;
+
 /** Whether the publisher revoked a served version since it was served, read where `app serve` read it. */
 export async function servedNow(app: ServedApp): Promise<ServedAppNow> {
-  const revoked = app.revocations?.length ? await revokedIn(app, app.revocations) : null;
+  const revoked = app.revocations?.length ? await revokedIn(app, app.revocations, REVOCATIONS_REREAD_MS) : null;
   return revoked ? { ...app, revoked: true, revokedIn: revoked.file, ...(revoked.reason !== undefined && { reason: revoked.reason }) } : app;
 }
 
