@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { codeFiles as repoCode, knownFiles, workspacePackages } from "../affected/files.mjs";
-import { braceAlternatives, bundleReaches, checkPaths, featureGrep, globToRegExp, integrationReached, namedPaths, packageImports, parseUnitGroup, plan, specsImporting, testsReaching, throughCoreBarrel, TYPECHECK_WHOLE, TYPECHECKS, UNIT_ALONE, UNIT_HALVED, UNIT_HALVED_FROM, UNIT_PROJECTS, UNIT_START_SECONDS, unitEstimate, unitGroupOf, unitLoads, unitPartsOf, withoutTypeImports, workspaceExports } from "../affected/select.mjs";
+import { braceAlternatives, bundleReaches, checkPaths, featureGrep, globToRegExp, integrationReached, namedPaths, packageImports, parseUnitGroup, plan, specsImporting, testsReaching, testsReading, throughCoreBarrel, TYPECHECK_WHOLE, TYPECHECKS, UNIT_ALONE, UNIT_HALVED, UNIT_HALVED_FROM, UNIT_PROJECTS, UNIT_START_SECONDS, unitEstimate, unitGroupOf, unitLoads, unitPartsOf, withoutTypeImports, workspaceExports } from "../affected/select.mjs";
 import { shardByTime, TimedShards } from "../../vitest.shards.ts";
 
 // A small repository: a few features, a paths map, specs tagged with them, and core modules behind a barrel.
@@ -828,6 +828,19 @@ for (const doc of [...DOCS, "docs/CLI.md"]) readFileSync(resolve(ROOT, doc), "ut
     expect(run("apps/ui/src/lib/sounds.ts").ui).toEqual([]);
     expect(run("docs/TESTING.md")).toEqual({});
     expect(run("apps/web/nginx.conf").ui).toBeUndefined();
+  });
+
+  it("looks up each folder a test names once, however many files the change has", () => {
+    // Each folder a test named was compared with every changed file: 4.2 s of a 6.4 s plan over an 852-file diff.
+    let reads = 0;
+    const list = [...Array.from({ length: 400 }, (_, i) => `apps/ui/src/c${i}/f.ts`), "apps/web/public/icons/icon-512.png"];
+    const changedFiles = new Proxy(list, { get: (t, k, r) => ((typeof k === "string" && /^\d+$/.test(k) && reads++), Reflect.get(t, k, r)) });
+    const files = {
+      "apps/ui/src/test/pwa/icons.test.ts": [...Array.from({ length: 400 }, (_, i) => `read("docs/d${i}");`), `read("apps/web/public");`].join("\n"),
+      "apps/ui/src/test/pwa/other.test.ts": `read("apps/web/private");`,
+    };
+    expect(testsReading(changedFiles, files)).toEqual(["apps/ui/src/test/pwa/icons.test.ts"]);
+    expect(reads).toBeLessThan(list.length * 5);
   });
 
   it("a UI locale file runs the tests of the code that uses its strings, and the tests that read the locales", () => {
