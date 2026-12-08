@@ -47,7 +47,8 @@ export function ChatHoldDialog({ peer, name, onSave, onClose }: { peer: PeerLink
   const { t } = useI18n();
   const connected = peer.dataLink === "open";
   const contact = !initial ? t("chat.hold.off") : hold?.peerAllows === undefined ? (connected ? t("chat.hold.contactOnSession") : t("chat.hold.contactOnConnect")) : hold.peerAllows ? t("chat.hold.contactAllows") : t("chat.hold.contactOff");
-  const days = Math.round((hold?.ttlMs ?? 0) / 86_400_000);
+  // The engine's lifetime, counted from when an item is sent: shown before the chat's hold state has come too.
+  const days = Math.round((hold?.ttlMs ?? HOLD_LIMITS.ttlMs) / 86_400_000);
   // What the engine holds: any file up to one bundle, and nothing larger (a picture neither). A string, so `days` stays the count.
   const size = sizeIn(HOLD_LIMITS.maxBundleBytes / 1024 / 1024, "mb", t);
   return (
