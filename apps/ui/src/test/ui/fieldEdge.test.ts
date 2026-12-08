@@ -8,7 +8,8 @@ import { escapeRegExp } from "../regExp";
 
 /**
  * A text field (the shared one of Profile and the wallets, Settings, Network, the Settings and chat searches, the
- * message composer, Profile's name, an attachment's caption, a group's Rename, a new group's name, a store's app search) has an edge
+ * message composer, Profile's name, an attachment's caption, a group's Rename, a new group's name, a store's app search, the device dialogs' and the name step's, Join's paste
+ * field, the lock screen's password) has an edge
  * at 3:1 or more on what is around it, in every colour theme (WCAG 1.4.11): its fill is the panel's or close to it, so
  * a pale border, or none, left a filled or empty field with no visible boundary.
  */
@@ -89,6 +90,45 @@ const FIELDS: { name: string; edge: (scheme: "dark" | "light") => string | null 
   { name: "a group's Rename field", edge: () => restingEdge(classesWith("components/GroupMembersDialog.tsx", "min-w-0 flex-1 rounded-md")) },
   { name: "a new group's name", edge: () => restingEdge(classesWith("components/NewGroupDialog.tsx", "w-full rounded-lg bg-input-bg")) },
   { name: "a store's app search", edge: () => restingEdge(classesWith("pages/Apps.tsx", "w-full max-md:min-h-11 rounded-lg")) },
+  { name: "the device dialogs' and the name step's field", edge: () => restingEdge(deviceField()) },
+  { name: "Join's paste field", edge: () => restingEdge(joinPaste()) },
+  { name: "the lock screen's password", edge: () => restingEdge(`${lockPassword()} ${lockRestingEdge()}`) },
+];
+
+/** The device dialogs' shared `field` (DeviceDialog.tsx), which the name step uses too. */
+function deviceField(): string {
+  const found = read("components/devices/DeviceDialog.tsx").match(/export const field = "([^"]*)"/)?.[1];
+  expect(found, "DeviceDialog.tsx: field").toBeTruthy();
+  return found!;
+}
+const joinPaste = () => classesWith("components/JoinDialog.tsx", "w-full resize-none rounded-lg bg-input-bg p-3");
+/** The lock screen's password: its classes up to the `${error ? … : …}` that picks the edge colour. */
+function lockPassword(): string {
+  const found = read("components/LockScreen.tsx").match(/`(w-full bg-surface text-text-primary [^`$]*)/)?.[1];
+  expect(found, "LockScreen.tsx: the password's classes").toBeTruthy();
+  return found!;
+}
+/** The lock screen's password edge when no wrong password was typed: the other side of its `error ? … : …`. */
+function lockRestingEdge(): string {
+  const found = read("components/LockScreen.tsx").match(/error\s*\?\s*"[^"]*animate-shake[^"]*"\s*:\s*"([^"]*)"/)?.[1];
+  expect(found, "LockScreen.tsx: the password's resting edge").toBeTruthy();
+  return found!;
+}
+
+/** A field's placeholder colour class (`placeholder-<c>` or `placeholder:text-<c>`); null leaves the preflight's half-strength text. */
+function placeholderInk(classes: string): string | null {
+  for (const cls of classes.split(/\s+/)) {
+    const ink = cls.match(/^placeholder(?:-|:text-)([a-z][\w-]*)$/);
+    if (ink) return ink[1];
+  }
+  return null;
+}
+
+/** Fields whose placeholder is the only hint of what goes in them, on their own fill: read at 4.5:1 or more (WCAG 1.4.3). */
+const PLACEHOLDERS: { name: string; classes: () => string; fill: string }[] = [
+  { name: "the device dialogs' field", classes: deviceField, fill: "input-bg" },
+  { name: "Join's paste field", classes: joinPaste, fill: "input-bg" },
+  { name: "the lock screen's password", classes: lockPassword, fill: "surface" },
 ];
 
 /**
@@ -142,6 +182,17 @@ describe("a text field's edge", () => {
         return ratio < 3 ? `${field.name}, ${name}: focus ${token} ${color} on ${surface} is ${ratio.toFixed(2)}:1` : null;
       });
     })).filter(Boolean);
+    expect(failures).toEqual([]);
+  });
+
+  it("has a placeholder at 4.5:1 or more on the field's own fill, in every colour theme", () => {
+    const failures = PLACEHOLDERS.flatMap(field => list.flatMap(({ name, vars }) => {
+      const token = placeholderInk(field.classes());
+      const color = token ? resolve(token, vars) : null;
+      if (!color) return [`${field.name}, ${name}: no placeholder colour (${token ?? "none"})`];
+      const ratio = contrast(color, vars[`theme-${field.fill}`]);
+      return ratio < 4.5 ? [`${field.name}, ${name}: placeholder ${token} ${color} on ${field.fill} is ${ratio.toFixed(2)}:1`] : [];
+    }));
     expect(failures).toEqual([]);
   });
 });
