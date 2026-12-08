@@ -243,6 +243,8 @@ export function newestSlots(held: Pick<Held, "record" | "ownSlot" | "ownKey" | "
 
 interface Held {
   record: DeviceRecord; keys: TurnKeys; ownSlot: number; ownKey: Uint8Array; stored: Uint8Array | null; storedRecord: TurnRecord | null;
+  /** The device-set secret `keys` were made from: `record` is replaced by every write in the check, and a set-update may land before one. */
+  d: string;
   /** This device wrote the packet it stored. */
   wrote: boolean;
   /** A record was written since this was read from the store (in this check). */
@@ -299,7 +301,7 @@ export class TurnKeeper {
     const storedRecord = read?.record ?? null;
     const author = storedRecord?.slots[storedRecord.author];
     const wrote = !!storedRecord && storedRecord.author === ownSlot && !!author && toBase64Url(author.key) === own.key;
-    return { record, keys, ownSlot, ownKey, stored, storedRecord, wrote };
+    return { record, keys, d: record.d, ownSlot, ownKey, stored, storedRecord, wrote };
   }
 
   /**
@@ -672,7 +674,7 @@ export class TurnKeeper {
         // standby a `set-update` makes it, with nothing of the old address put back. The read is a cheap early exit;
         // the check that counts is made inside the move.
         const takeover = held.record.state === "taking" && held.record.handoff?.step.startsWith(TAKEOVER) ? held.record.handoff.step.slice(TAKEOVER.length) as StoredDeviceState : null;
-        const secret = held.record.d;
+        const secret = held.d;
         const moved = async (): Promise<TurnOutcome> => {
           if (takeover) held.record = await this.store.move(this.options.profile, "standby", { handoff: undefined, settle: undefined });
           return { kind: "wait", read };

@@ -200,6 +200,24 @@ describe("a forced takeover through the turn keeper", () => {
       await expect(phone.keeper.check(false)).resolves.toBeTruthy();
       expect(phone.store.record).toMatchObject({ state: "standby", d: toBase64Url(newD) });
     });
+
+    it("the set-update lands before the keeper's own settle write: the record that write hands back is of the new secret, and the old address's packet is still not kept", async () => {
+      const phone = await device(network, 1, "standby");
+      network.seed(phone.stored);
+      const won = await rival();
+      clock.onSleep = async () => { network.seed(won); };
+      let pending: DevicePatch | null = update;
+      const amendRecord = phone.store.amend;
+      phone.store.amend = async (profile, patch) => {
+        // The set-update's write was queued just ahead of the write that ends the put.
+        if (pending && patch.settle && patch.settle.at !== null) { await amendRecord(profile, pending); pending = null; }
+        return amendRecord(profile, patch);
+      };
+      expect((await phone.keeper.raise())?.kind).toBe("wait");
+      expect(pending).toBeNull();
+      await expectStandbyOfNewSecret(phone);
+      await expect(phone.keeper.check(false)).resolves.toBeTruthy();
+    });
   });
 
   it("the old active device coming back while the taker settles reads the higher turn and stops, keeping its copy", async () => {
