@@ -9,6 +9,7 @@ import { AppInstallDialog } from "./AppInstallDialog";
 import { Fingerprint } from "./AppIcon";
 import { AppDescription } from "./AppDescription";
 import { appErrorView, appNothingThere, appStoreErrorView, type AppErrorView } from "../../lib/apps/errors";
+import { refreshInstalledAppsAfter } from "../../lib/apps/installed";
 import { date } from "../../lib/identities";
 import { isolate } from "../../lib/ownStatus";
 
@@ -110,7 +111,9 @@ function AddLink({ onClose, onStoreAdded, onApp: setApp }: { onClose: () => void
     if (!store) return;
     focusBack();
     setBusy(true); setError(null);
-    try { await engine.call("appStoreAdd", { url: store.url, key: store.key }); onStoreAdded(); onClose(); }
+    // A store added can revoke or list an installed app: the installed apps are read after it (once: the engine tells
+    // every page, and that read is the one awaited), and the Apps page reads its stores.
+    try { await refreshInstalledAppsAfter(() => engine.call("appStoreAdd", { url: store.url, key: store.key })); onStoreAdded(); onClose(); }
     catch (e) { setError(appStoreErrorView(e, t)); } finally { setBusy(false); }
   };
 

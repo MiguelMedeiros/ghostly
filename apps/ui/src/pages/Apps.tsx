@@ -310,6 +310,7 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
   alone: boolean;
   installed: readonly InstalledAppView[];
   onInstall: (store: string, listing: AppListing) => void;
+  /** Read again or removed: the stores are read again (the installed apps are, after the work, here). */
   onChanged: () => void;
   /** Removed: its block, and the Remove that had the focus, are about to go. */
   onRemoved: (store: string) => void;
@@ -344,7 +345,9 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
     setBusy(true); setPending(which);
     // A store removed meanwhile (another tab): said so, and the stores read again, so its block goes rather than staying
     // to say it at each Refresh. The button that had the focus goes with it, as after a Remove here: removed, too.
-    try { await call(); done?.(); onChanged(); } catch (e) {
+    // The engine tells every page of a store read again or removed (`apps-checked`): that read of the installed apps is
+    // the one awaited, not a second whole list.
+    try { await refreshInstalledAppsAfter(call); done?.(); onChanged(); } catch (e) {
       onError(e);
       if (appErrorCode(e) === "no-store") { onRemoved(store.key); onChanged(); }
     } finally { setBusy(false); setPending(null); }
@@ -618,8 +621,9 @@ export function Apps() {
   const reloadStores = useCallback(() => engine.call("appStoreList").then(
     (list) => { setStores((held) => kept(held, list, storeKey, withoutReadTime)); setStoresFailure(null); },
     (e: unknown) => { setStores((s) => s ?? []); setStoresFailure(e); }), []);
-  // A store read again or removed can stop an installed app (a removal) or change who lists it, as one added: both lists again.
-  const storeChanged = useCallback(() => void Promise.all([reloadStores(), refreshInstalledApps()]), [reloadStores]);
+  // A store read again, removed or added can stop an installed app (a removal) or change who lists it: both lists again.
+  // The engine tells every page of that (`apps-checked`), so the installed apps were read after the work: the stores here.
+  const storesChanged = useCallback(() => void reloadStores(), [reloadStores]);
   const storeRemoved = useCallback((key: string) => setGone({ store: key }), []);
   const installFrom = useCallback((key: string, listing: AppListing) => setInstalling({ store: key, listing }), []);
   useEffect(() => {
@@ -670,10 +674,10 @@ export function Apps() {
         {stores === null ? <Block><Notice>{t("apps.page.loading")}</Notice></Block>
           : stores.length === 0 ? storesFailure == null && <Block testId="apps-no-stores"><Notice>{t("apps.page.noStores")}</Notice></Block>
             : stores.map((store) => <StoreBlock key={store.key} store={store} alone={stores.length === 1} installed={installed ?? NO_APPS} onError={fail} onProblem={show} onRead={said} onRemoved={storeRemoved}
-              onChanged={storeChanged} onInstall={installFrom} />)}
+              onChanged={storesChanged} onInstall={installFrom} />)}
       </Section>
       {/* A store added can remove, revoke or list an installed app, as one read again: both lists again (WISP 1200 § Takedowns). */}
-      {adding && <AddAppDialog onClose={() => setAdding(false)} onStoreAdded={storeChanged} onInstalled={(app) => setJustInstalled(app.ref)} />}
+      {adding && <AddAppDialog onClose={() => setAdding(false)} onStoreAdded={storesChanged} onInstalled={(app) => setJustInstalled(app.ref)} />}
       {shown && <InstalledAppDialog app={shown} onClose={() => setDetails(null)} onOpen={open} onUninstalled={() => setGone({ app: shown.ref })} />}
       {picking && <AppChatPicker app={picking.app} options={picking.options} onClose={() => setPicking(null)} />}
       {first && (
