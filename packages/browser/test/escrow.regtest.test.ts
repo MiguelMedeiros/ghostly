@@ -1,7 +1,13 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { checkStatusCard, createIdentity, type EscrowCard } from "@ghostly/core";
+import { generateMnemonic } from "@scure/bip39";
+import { wordlist } from "@scure/bip39/wordlists/english.js";
 import { EscrowEsploraClient } from "../src/engine/escrowEsplora";
+import { BdkOnchain } from "../src/engine/paymentAdapters/providers/bdk";
+import { BitcoinService } from "../src/engine/paymentAdapters/providers/bitcoinService";
+import { fakeOnchain } from "../src/engine/paymentAdapters/providers/testing";
+import { nodeBdk } from "./helpers/bdkNode";
 import { EscrowOps } from "../src/engine/escrowOps";
 import type { GhostlyNode } from "../src/engine/node";
 import type { GroupView, Settings, StoredMessage } from "../src/shared/types";
@@ -265,6 +271,47 @@ if (enabled) {
       expect(tx.vin[0]!.sequence).toBe(10);
       await allReach(g, id, "settled");
       expect((await g.peers.buyer.ops.escrowStatus({ id })).roles.buyer.payoutAddress).toBe(address);
+    });
+
+    it("the buyer's in-app BDK wallet on regtest pays the deposit at the fee its approval showed, refused above that cap", async () => {
+      const g = (open = group());
+      const { id, lockbox } = await joined(g, 40_000);
+      // The real Bitcoin service between the escrow and a BDK wallet (bitcoindevkit, WebAssembly) on this chain.
+      const wallet = await BdkOnchain.open({ config: { network: "regtest", esplora: ESPLORA, script: "bip84" }, secrets: { mnemonic: generateMnemonic(wordlist) } }, { signal: new AbortController().signal }, { bdk: nodeBdk });
+      const service = new BitcoinService("testnet", () => [{ ...fakeOnchain, id: "bdk", networks: ["regtest"], create: async () => wallet }], () => ({ platform: "web", cashu: {} as never }), vi.fn());
+      await service.start();
+      await service.sources.set("bdk", { token: "t" });
+      (g.peers.buyer.ops.node as unknown as { bitcoins: unknown }).bitcoins = { testnet: service };
+      try {
+        await rpc("sendtoaddress", [await wallet.receiveAddress(), "0.001"], minerWallet);
+        await mine(1);
+        await esploraSynced();
+        await vi.waitFor(async () => { await wallet.sync(true); expect((await wallet.balance()).confirmed).toBe(100_000); }, { timeout: 20_000, interval: 500 });
+
+        // Asked with no limit for an owner to approve: the deposit and the fee this wallet would pay for it.
+        const asked = await g.peers.buyer.ops.escrowFund({ id, autoApproveSats: 0 });
+        expect(asked.status).toBe("approval_required");
+        const fee = asked.preview!.feeSats;
+        expect(asked.preview).toMatchObject({ action: "fund", amountSats: 40_000 });
+        expect(fee).toBeGreaterThan(0);
+        expect(fee).toBeLessThan(2_000);
+        // Confirmed with a cap below that fee: asked again, nothing sent.
+        const capped = await g.peers.buyer.ops.escrowFund({ id, autoApproveSats: 0, confirmedOwner: true, maxFeeSats: fee - 1 });
+        expect(capped.status).toBe("approval_required");
+        for (const txid of await rpc<string[]>("getrawmempool")) {
+          expect((await chainTx(txid)).vout.map((o) => o.scriptPubKey.address)).not.toContain(lockbox);
+        }
+        // Confirmed at that fee: the wallet broadcasts the deposit, which pays the lockbox.
+        const paid = await g.peers.buyer.ops.escrowFund({ id, autoApproveSats: 0, confirmedOwner: true, maxFeeSats: fee });
+        expect(paid.status).toBe("completed");
+        await mine(1);
+        const deposit = await chainTx(paid.txid!);
+        expect(deposit.confirmations).toBeGreaterThan(0);
+        expect(deposit.vout).toContainEqual(expect.objectContaining({ value: 0.0004, scriptPubKey: expect.objectContaining({ address: lockbox }) }));
+        await allReach(g, id, "funded_confirmed");
+      } finally {
+        await service.stop();
+      }
     });
   });
 } else it.skip("WISP 208 escrow on regtest: set GHOSTLY_BITCOIND_REGTEST=1 with e2e/infra up", () => {});
