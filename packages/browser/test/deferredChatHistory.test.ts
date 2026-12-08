@@ -93,12 +93,13 @@ it("a run that left the saved chats unstarted starts them all at once when asked
 it("a run that leaves the saved chats unstarted reads each one's newest row once at start", async () => {
   await db.putSettings({ online: false, nick: "", relays: [], iceServers: [], mints: [], mintsInitialized: true });
   // Ids of their own: the store keeps the chats the tests above saved.
-  for (let i = 10; i < 13; i++) {
+  for (let i = 10; i < 14; i++) {
     await db.putLink(chat(i));
     await db.putMessage({ linkId: `chat-${i}`, id: `m-${i}`, text: "hi", sender: "peer", timestamp: 1000 + i, via: "datalink" });
   }
   const ahead = Date.now() + 3_600_000;
   await db.putMessage({ linkId: "chat-12", id: "m-ahead", text: "later", sender: "peer", timestamp: ahead, via: "datalink" });
+  await db.putMessage({ linkId: "chat-13", id: "m-mine", text: "mine", sender: "me", timestamp: ahead, via: "datalink" });
   const newest = new Map<string, number>();
   const paged = db.getMessagePage.bind(db);
   vi.spyOn(db, "getMessagePage").mockImplementation(async (linkId, opts) => {
@@ -111,9 +112,12 @@ it("a run that leaves the saved chats unstarted reads each one's newest row once
   await node.start();
   expect(Object.fromEntries(newest)).toMatchObject({ "chat-10": 1, "chat-11": 1 });
   const links = Object.fromEntries(node.getState().links.map(l => [l.id, l.lastMessageAt]));
-  expect(links).toMatchObject({ "chat-10": 1010, "chat-11": 1011 });
-  expect(links["chat-12"]).toBeGreaterThanOrEqual(before);
-  expect(links["chat-12"]).toBeLessThan(ahead);
+  expect(links).toMatchObject({ "chat-10": 1010, "chat-11": 1011, "chat-13": ahead });
+  const settled = (await paged("chat-12", { limit: 1 })).messages[0];
+  expect(settled).toMatchObject({ id: "m-ahead", sentAt: ahead });
+  expect(settled.timestamp).toBeGreaterThanOrEqual(before);
+  expect(settled.timestamp).toBeLessThan(ahead);
+  expect(links["chat-12"]).toBe(settled.timestamp);
 }, 30000);
 
 it("a run that starts the saved chats hydrates each history window at start without whole-history scans", async () => {
