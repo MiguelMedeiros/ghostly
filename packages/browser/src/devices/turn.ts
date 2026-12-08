@@ -503,8 +503,8 @@ export class TurnKeeper {
         await this.writeWith(held, read.conditions, { turn, ...(slots ? { slots } : {}) }, true);
       } catch (error) {
         // Nothing was put: the device is what it was, or the standby a `set-update` makes it.
-        const back = error instanceof TurnSecretMovedError ? "standby" : prior;
-        if (!held.wroteNow) held.record = await this.store.move(this.options.profile, back, { handoff: undefined, settle: undefined });
+        const to = error instanceof TurnSecretMovedError ? "standby" : prior;
+        if (!held.wroteNow) held.record = await this.store.move(this.options.profile, to, { handoff: undefined, settle: undefined });
         // No record can be written above what it saw: it stays what it was, and the host is told.
         if (error instanceof TurnClosedError) return this.exhausted(held, turnRow(prior, true), read);
         // As `settle`: the read says nothing about the set now, and the next one is of the new address.
