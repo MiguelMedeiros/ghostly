@@ -20,6 +20,7 @@ import { problemText, type Problem } from "../lib/problemText";
 import { Notice } from "./ui/Notice";
 import { focusLost, working } from "../lib/focus";
 import { useFocusKept } from "../hooks/useFocusKept";
+import { revealInChat } from "../hooks/useChatScroll";
 import { FocusSafeButton } from "./ui/FocusSafeButton";
 import { providerLabel } from "./wallet/providers/providerText";
 
@@ -77,6 +78,9 @@ export function PaymentBubble({ paymentId, peerPubKey, fallbackText, mine = fals
   // go back to Review payment when it is there to press again, else to the bubble.
   const rootRef = useRef<HTMLDivElement>(null);
   useFocusKept(rootRef, () => (reviewButton.current?.disabled ? null : reviewButton.current));
+  // The review Review payment asked for comes in above that button: shown from its top, where its title takes the keys.
+  // A chat at its bottom would keep the bubble's end in view and push it up, out of sight.
+  useEffect(() => { if (review) revealInChat(rootRef.current?.querySelector<HTMLElement>("[data-testid=payment-review]")); }, [review]);
 
   // Feedback for what happens while you watch: a payment landing, a request coming in, a confirmation.
   const state = payment?.state;
