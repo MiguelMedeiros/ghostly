@@ -6,17 +6,19 @@ import {
   type EscrowUtxo,
 } from "@ghostly/core";
 const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_STICKY_TTL_MS = 5 * 60_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const HEX64_RE = /^[0-9a-fA-F]{64}$/;
 
 /**
  * Public explorers per network, in fallback order. Every one must serve that network's chain: a fallback on another
  * chain (Mutinynet is its own Signet, not the public one) answers "no UTXOs, not spent" for everything.
+ * `blockstream.info` comes ahead of `mempool.space` because `mempool.space` does not answer from every network.
  */
 export const DEFAULT_ESCROW_ESPLORA_URLS: Readonly<Record<Exclude<EscrowNetwork, "regtest">, readonly string[]>> = {
   mutinynet: ["https://mutinynet.com/api"],
-  signet: ["https://mempool.space/signet/api", "https://blockstream.info/signet/api"],
-  testnet4: ["https://mempool.space/testnet4/api"],
+  signet: ["https://blockstream.info/signet/api", "https://mempool.space/signet/api"],
+  testnet4: ["https://blockstream.info/testnet4/api", "https://mempool.space/testnet4/api"],
   testnet: ["https://blockstream.info/testnet/api", "https://mempool.space/testnet/api"],
 };
 
@@ -31,8 +33,29 @@ export interface EscrowEsploraOptions {
   fetch?: typeof fetch;
   timeoutMs?: number;
   maxConcurrent?: number;
+  /** How long a healthy fallback base URL stays ahead of an unhealthy primary before re-probing (ms). */
+  stickyTtlMs?: number;
+  /** Clock source for deterministic sticky-failover tests. */
+  now?: () => number;
   /** Optional per-network endpoint overrides (for regtest or custom Signet/Testnet explorers). */
   urlsByNetwork?: Partial<Record<EscrowNetwork, readonly string[]>>;
+}
+
+class EsploraHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "EsploraHttpError";
+    this.status = status;
+  }
+}
+
+function isUpstreamUnhealthyError(err: unknown): boolean {
+  if (err instanceof EsploraHttpError) {
+    return err.status === 408 || err.status === 429 || err.status >= 500;
+  }
+  return true;
 }
 
 function isLocalhostHost(hostname: string): boolean {
@@ -108,11 +131,11 @@ export function escrowExplorerTxUrl(network: EscrowNetwork, txid: string, custom
     case "mutinynet":
       return `https://mutinynet.com/tx/${cleanTxid}`;
     case "signet":
-      return `https://mempool.space/signet/tx/${cleanTxid}`;
+      return `https://blockstream.info/signet/tx/${cleanTxid}`;
     case "testnet4":
-      return `https://mempool.space/testnet4/tx/${cleanTxid}`;
+      return `https://blockstream.info/testnet4/tx/${cleanTxid}`;
     case "testnet":
-      return `https://mempool.space/testnet/tx/${cleanTxid}`;
+      return `https://blockstream.info/testnet/tx/${cleanTxid}`;
     case "regtest":
       return undefined;
   }
@@ -146,14 +169,19 @@ export class EscrowEsploraClient {
   private readonly fetcher: typeof fetch;
   private readonly timeoutMs: number;
   private readonly maxConcurrent: number;
+  private readonly stickyTtlMs: number;
+  private readonly now: () => number;
   private activeCount = 0;
   private readonly queue: (() => void)[] = [];
   private urlsByNetwork: Partial<Record<EscrowNetwork, string[]>> = {};
+  private readonly preferredByNetwork = new Map<EscrowNetwork, { baseUrl: string; expiresAt: number }>();
 
   constructor(options: EscrowEsploraOptions = {}) {
     this.fetcher = (options.fetch ?? globalThis.fetch) as typeof fetch;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxConcurrent = Math.max(1, options.maxConcurrent ?? 2);
+    this.stickyTtlMs = Math.max(0, options.stickyTtlMs ?? DEFAULT_STICKY_TTL_MS);
+    this.now = options.now ?? Date.now;
     if (options.urlsByNetwork) {
       this.setUrlsByNetwork(options.urlsByNetwork);
     }
@@ -168,6 +196,7 @@ export class EscrowEsploraClient {
       }
     }
     this.urlsByNetwork = next;
+    this.preferredByNetwork.clear();
   }
 
   resolveEndpoints(networkInput: unknown, overrideUrl?: string): string[] {
@@ -279,15 +308,43 @@ export class EscrowEsploraClient {
     outerSignal: AbortSignal | undefined,
     step: (baseUrl: string) => Promise<T>,
   ): Promise<{ result: T; baseUrl: string }> {
-    const endpoints = this.resolveEndpoints(networkInput, overrideUrl);
+    const network = assertAllowedEscrowNetwork(networkInput);
+    const hasOverride = overrideUrl !== undefined && overrideUrl.trim() !== "";
+    const canonical = this.resolveEndpoints(network, overrideUrl);
+    let ordered = canonical;
+    if (!hasOverride && canonical.length > 1 && this.stickyTtlMs > 0) {
+      const pref = this.preferredByNetwork.get(network);
+      if (pref) {
+        if (this.now() < pref.expiresAt && canonical.includes(pref.baseUrl)) {
+          ordered = [pref.baseUrl, ...canonical.filter((u) => u !== pref.baseUrl)];
+        } else {
+          this.preferredByNetwork.delete(network);
+        }
+      }
+    }
+
     let lastError: unknown;
-    for (const baseUrl of endpoints) {
+    let sawUnhealthyEarlier = false;
+    for (const baseUrl of ordered) {
       if (outerSignal?.aborted) throw new Error("Esplora request aborted");
       try {
         const result = await step(baseUrl);
+        if (!hasOverride && canonical.length > 1 && this.stickyTtlMs > 0) {
+          if (baseUrl === canonical[0]) {
+            this.preferredByNetwork.delete(network);
+          } else if (sawUnhealthyEarlier) {
+            this.preferredByNetwork.set(network, {
+              baseUrl,
+              expiresAt: this.now() + this.stickyTtlMs,
+            });
+          }
+        }
         return { result, baseUrl };
       } catch (err) {
         if (outerSignal?.aborted) throw err;
+        if (isUpstreamUnhealthyError(err)) {
+          sawUnhealthyEarlier = true;
+        }
         lastError = err;
       }
     }
@@ -297,7 +354,7 @@ export class EscrowEsploraClient {
   private async fetchTipHeight(baseUrl: string, signal?: AbortSignal): Promise<number> {
     const res = await this.requestSingle(baseUrl, "/blocks/tip/height", { method: "GET" }, signal);
     if (res.status < 200 || res.status >= 300) {
-      throw new Error(`Esplora ${baseUrl}/blocks/tip/height HTTP ${res.status}`);
+      throw new EsploraHttpError(res.status, `Esplora ${baseUrl}/blocks/tip/height HTTP ${res.status}`);
     }
     const height = Number(res.body.trim());
     if (!Number.isSafeInteger(height) || height < 0) {
@@ -325,7 +382,7 @@ export class EscrowEsploraClient {
           params.signal,
         );
         if (utxoRes.status < 200 || utxoRes.status >= 300) {
-          throw new Error(`Esplora ${endpoint} utxo HTTP ${utxoRes.status}`);
+          throw new EsploraHttpError(utxoRes.status, `Esplora ${endpoint} utxo HTTP ${utxoRes.status}`);
         }
         let rawList: unknown;
         try {
@@ -404,7 +461,7 @@ export class EscrowEsploraClient {
           params.signal,
         );
         if (res.status < 200 || res.status >= 300) {
-          throw new Error(`Esplora ${endpoint} outspend HTTP ${res.status}`);
+          throw new EsploraHttpError(res.status, `Esplora ${endpoint} outspend HTTP ${res.status}`);
         }
         let parsed: RawEsploraOutspend;
         try {
@@ -457,7 +514,7 @@ export class EscrowEsploraClient {
         async (endpoint) => {
           const res = await this.requestSingle(endpoint, `/tx/${cleanTxid}`, { method: "GET" }, params.signal);
           if (res.status < 200 || res.status >= 300) {
-            throw new Error(`Esplora ${endpoint}/tx HTTP ${res.status}`);
+            throw new EsploraHttpError(res.status, `Esplora ${endpoint}/tx HTTP ${res.status}`);
           }
           const parsed = JSON.parse(res.body) as { vout?: { value?: unknown }[] };
           const value = Array.isArray(parsed?.vout) ? parsed.vout[params.vout]?.value : undefined;
@@ -490,7 +547,7 @@ export class EscrowEsploraClient {
         async (endpoint) => {
           const res = await this.requestSingle(endpoint, `/tx/${cleanTxid}`, { method: "GET" }, params.signal);
           if (res.status < 200 || res.status >= 300) {
-            throw new Error(`Esplora ${endpoint}/tx HTTP ${res.status}`);
+            throw new EsploraHttpError(res.status, `Esplora ${endpoint}/tx HTTP ${res.status}`);
           }
           const parsed = JSON.parse(res.body) as { vin?: { txid?: unknown; vout?: unknown }[] };
           if (!Array.isArray(parsed?.vin)) return false;
@@ -535,7 +592,10 @@ export class EscrowEsploraClient {
           params.signal,
         );
         if (res.status < 200 || res.status >= 300) {
-          throw new Error(`Esplora broadcast rejected (HTTP ${res.status}): ${res.body.slice(0, 240).trim()}`);
+          throw new EsploraHttpError(
+            res.status,
+            `Esplora broadcast rejected (HTTP ${res.status}): ${res.body.slice(0, 240).trim()}`,
+          );
         }
         const returned = res.body.trim().toLowerCase();
         if (!HEX64_RE.test(returned)) {
@@ -544,9 +604,15 @@ export class EscrowEsploraClient {
         return returned;
       },
     );
+    const explorerOverride =
+      params.esploraUrl ??
+      (params.network !== "regtest" &&
+      (DEFAULT_ESCROW_ESPLORA_URLS[params.network] as readonly string[]).includes(baseUrl)
+        ? baseUrl
+        : undefined);
     return {
       txid,
-      explorerUrl: escrowExplorerTxUrl(params.network, txid, params.esploraUrl),
+      explorerUrl: escrowExplorerTxUrl(params.network, txid, explorerOverride),
       baseUrl,
     };
   }
