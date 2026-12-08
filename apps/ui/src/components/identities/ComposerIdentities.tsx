@@ -29,11 +29,10 @@ import { deckArrows } from "../deck/arrows";
 import { ownDirection } from "../../lib/ownDirection";
 import { problemLine } from "../../lib/problemText";
 
+import { isOn } from "./sharedIdentityCount";
 export { useSharedIdentityCount } from "./sharedIdentityCount";
 
 type Shared = NonNullable<LinkView["identities"]>["shared"][number];
-/** Shared in this chat, or about to be: what the card shows as shared. */
-const isOn = (s?: Shared) => !!s && s.status !== "withdrawn" && s.status !== "withdrawal-pending";
 
 /** The last card: a blank one that adds an identity. */
 const ADD = "add";
