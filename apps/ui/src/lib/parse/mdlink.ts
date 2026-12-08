@@ -34,62 +34,78 @@ const FILE_IN_PATH = /\.(?:md|py|rs|sh)$/i;
 /**
  * A word all in Chinese, Japanese or Arabic letters: after a dot that follows another such word ("ジョン・スミス",
  * "点击这里。更多信息", "٢٠كم") or a host ("paypal.com・ログイン") it is a sentence's next word, unless it is drawn like
- * one of their top-level domains (`SCRIPT_TLDS`, `tldSkeleton`) or like a Latin one (`LATIN_LOOK`). After a Latin
- * word that is no host ("paypal・コム") it is still a top-level domain.
+ * one of their top-level domains (`SCRIPT_TLDS`, `tldSkeleton`), like a Latin one (`LATIN_LOOK`) or with parts of
+ * letters (`DRAWN_ONLY`). After a Latin word that is no host ("paypal・コム") it is still a top-level domain.
  */
 const SCRIPT_WORD = /^[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Arab}]+$/u;
-/** A word only of letters and digits of those scripts drawn like Latin ones or digits: "丨〇丨" and "ا٥ا" read as "lol". */
-const LATIN_LOOK = /^[〇丨工エ口ロ乂乙丁卜トノ一ー二ニا١٥٧٨ه۱۵۷۸]+$/u;
 /**
- * Letters drawn like one a top-level domain in those scripts uses, and the one they are read as: "コ厶" is "コム",
- * "セ一ル" is "セール", "کوم" is "كوم". Small kana are read as their big ones first ("ッ" as "ツ", then "シ").
+ * Radicals and strokes: parts of a Han letter no sentence writes alone, which draw like kana or Latin letters ("⺊" like
+ * "ト", "亻" like "イ", "匚" like "C"). A word holding one is never a sentence's.
  */
-const TLD_LOOKS: [RegExp, string][] = [
-  [/[一―─]/gu, "ー"],
-  [/厶/gu, "ム"],
-  [/卜/gu, "ト"],
-  [/口/gu, "ロ"],
-  [/二/gu, "ニ"],
-  [/工/gu, "エ"],
-  [/力/gu, "カ"],
-  [/夕/gu, "タ"],
-  [/八/gu, "ハ"],
-  [/ソ/gu, "ン"],
-  [/ツ/gu, "シ"],
-  [/へ/gu, "ヘ"],
-  [/囯/gu, "国"],
-  [/[کڪګڬڭڮػؼ]/gu, "ك"],
-  [/[یىېۍێؠ]/gu, "ي"],
-  [/[ۃەھہة]/gu, "ه"],
-  [/[ۆۇۈۉۋۏ]/gu, "و"],
-  [/[ٱٲٳ]/gu, "ا"],
-];
-/** A word as the eye reads it against a top-level domain: no marks or tatweel ("كَـوم", "コム゙"), look-alikes read. */
-function tldSkeleton(word: string): string {
+const DRAWN_ONLY = /[⺀-⿟㇀-㇯㆐-㆟亻勹匚匸冂冖凵丨丿乚亅亠冫宀氵彐刂讠忄扌犭纟钅饣阝卩廴彳攵爫疒癶罒艹虍覀辶丶]/u;
+/**
+ * A word only of letters and digits of those scripts drawn like Latin ones or digits: "丨〇丨" and "ا٥ا" read as "lol",
+ * "匚口冂" as "COM".
+ */
+const LATIN_LOOK = /^[〇丨工エ口ロ囗乂乙丁丅卜トノ丿一ー二ニ匚冂人入儿凵山十丫了亅己已巳弓几匕乚日曰コヒレリハメユム厶ソンا٠-٩۰-۹ه]+$/u;
+/**
+ * Letters drawn alike, the first of each group being how they are read: kana and the Han letters drawn like them
+ * ("コ厶" is "コム", "セ一ル" is "セール"), the traditional, simplified and Japanese forms of the Han letters top-level
+ * domains use ("娯乐" is "娱乐"), and Arabic letters by their shape without dots ("کوم" and "ڪوم" are "كوم", "موفع" is
+ * "موقع") and the digits drawn like one ("١" like "ا", "٥" like "ه").
+ */
+const LOOK_AS = new Map(
+  [
+    "ー一", "ム厶", "ト卜", "ロ口囗", "ニ二", "エ工", "カ力刀", "ク夕タ勹ケ", "ハ八", "ンソ", "シツ氵", "ヘへ", "イ亻", "ル儿レ",
+    "ウ宀ワ", "ヨ彐", "スヌ又", "ノ丿", "ヒ匕", "チ千テ", "オ才", "アマ了", "フラヲ", "コユ", "ホ木",
+    "国國囯圀", "网網罔", "亚亞亜", "马馬", "逊遜", "业業", "佛仏", "台臺", "湾灣", "商啇", "标標", "里裏裡", "大太", "线線綫",
+    "天夭", "教敎", "娱娛娯", "乐樂楽", "电電", "广廣広", "东東", "博愽", "爱愛", "你妳", "机機", "务務", "闻聞", "时時", "书書",
+    "构構", "锡錫", "游遊", "戏戲戯", "门門", "点點", "动動", "组組", "织織", "络絡", "联聯", "购購", "贩販", "团團団", "讯訊",
+    "飞飛", "厅廳庁", "世丗卋", "酒洒",
+    "اٱٲٳٵ١۱", "بتثنيىیئٮپٹٺٻټٽٿڀںڻڼڽېێۍؠؽؾؿ", "حجخچځڂڃڄڅڇڿ", "دذڈډڊڋڌڍڎڏڐۮ", "رزڑڒړڔڕږڗژڙۯ", "سشښڛڜۺ", "صضڝڞۻ", "طظڟ",
+    "عغڠۼ", "فقڡڢڣڤڥڦڧڨٯ", "كکڪګڬڭڮػؼگڰڱڲڳڴ", "لڵڶڷڸ", "م۾", "هةۃەھہۀۂ٥۵ۿ", "وؤۄۅۆۇۈۉۊۋۏٶٷ",
+  ].flatMap((group) => [...group].map((look) => [look, group[0]] as const)),
+);
+/**
+ * Letters no group reads, which could be drawn like any: other Arabic letters and digits, rare kana and Han letters
+ * outside the common block. Each matches any letter of a top-level domain.
+ */
+const UNREAD = /[^\P{scx=Arab}ابحدرسصطعفكلمهو]|[ㇰ-ㇿ㐀-䶿ゝゞゟヽヾヿヷ-ヺ\u{1b000}-\u{1b16f}\u{20000}-\u{3134f}]/u;
+/**
+ * A word as the eye reads it against a top-level domain: no marks or tatweel ("كَـوم", "コム゙"), small kana as big ones
+ * ("ッ" as "ツ", then "シ"), look-alikes read, unread letters as "?".
+ */
+function tldSkeleton(word: string): string[] {
   const bare = word
     .normalize("NFKD")
     .replace(/[\p{M}ـ]/gu, "")
     .replace(/[ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ]/gu, (small) => String.fromCharCode(small.charCodeAt(0) + 1));
-  // Katakana and Hiragana draw many letters alike ("ミんな" reads as "みんな"), so both are read as Hiragana last.
-  return TLD_LOOKS.reduce((w, [look, as]) => w.replace(look, as), bare).replace(/[ァ-ヶ]/gu, (kana) =>
-    String.fromCharCode(kana.charCodeAt(0) - 0x60),
-  );
+  return [...bare].map((letter) => {
+    const read = LOOK_AS.get(letter) ?? letter;
+    if (UNREAD.test(read)) return "?";
+    // Katakana and Hiragana draw many letters alike ("ミんな" reads as "みんな"), so both are read as Hiragana.
+    return /[ァ-ヶ]/u.test(read) ? String.fromCharCode(read.charCodeAt(0) - 0x60) : read;
+  });
 }
 /** The top-level domains (ICANN) written in those letters. */
-const SCRIPT_TLDS = new Set(
-  (
-    "ابوظبي ارامكو الاردن البحرين الجزائر السعودية السعوديه السعودیة السعودیۃ العليان المغرب اليمن امارات ايران ایران " +
-    "بارت بازار بيتك بھارت تونس سودان سوريا سورية شبكة عراق عرب عمان فلسطين قطر كاثوليك كوم مصر مليسيا موريتانيا موقع " +
-    "همراه پاكستان پاکستان ڀارت みんな アマゾン クラウド グーグル コム ストア セール ファッション ポイント 世界 中信 中国 中國 " +
-    "中文网 亚马逊 企业 佛山 信息 健康 八卦 公司 公益 台湾 台灣 商城 商店 商标 嘉里 嘉里大酒店 在线 大拿 天主教 娱乐 家電 广东 " +
-    "微博 慈善 我爱你 手机 招聘 政务 政府 新加坡 新闻 时尚 書籍 机构 淡马锡 游戏 澳門 澳门 点看 移动 组织机构 网址 网店 网站 " +
-    "网络 联通 臺灣 谷歌 购物 通販 集团 電訊盈科 飞利浦 食品 餐厅 香格里拉 香港"
-  )
-    .split(" ")
-    .map(tldSkeleton),
-);
+const SCRIPT_TLDS = (
+  "ابوظبي ارامكو الاردن البحرين الجزائر السعودية السعوديه السعودیة السعودیۃ العليان المغرب اليمن امارات ايران ایران " +
+  "بارت بازار بيتك بھارت تونس سودان سوريا سورية شبكة عراق عرب عمان فلسطين قطر كاثوليك كوم مصر مليسيا موريتانيا موقع " +
+  "همراه پاكستان پاکستان ڀارت みんな アマゾン クラウド グーグル コム ストア セール ファッション ポイント 世界 中信 中国 中國 " +
+  "中文网 亚马逊 企业 佛山 信息 健康 八卦 公司 公益 台湾 台灣 商城 商店 商标 嘉里 嘉里大酒店 在线 大拿 天主教 娱乐 家電 广东 " +
+  "微博 慈善 我爱你 手机 招聘 政务 政府 新加坡 新闻 时尚 書籍 机构 淡马锡 游戏 澳門 澳门 点看 移动 组织机构 网址 网店 网站 " +
+  "网络 联通 臺灣 谷歌 购物 通販 集团 電訊盈科 飞利浦 食品 餐厅 香格里拉 香港"
+)
+  .split(" ")
+  .map(tldSkeleton);
+/** Whether `word` reads as one of `SCRIPT_TLDS`: as long, and each letter the same or unread. */
+function drawnLikeTld(word: string): boolean {
+  const read = tldSkeleton(word);
+  return SCRIPT_TLDS.some((tld) => tld.length === read.length && tld.every((letter, i) => read[i] === "?" || read[i] === letter));
+}
 /** Whether `word`, after a dot, is a sentence's next word rather than a top-level domain (`SCRIPT_WORD`). */
-const sentenceWord = (word: string) => SCRIPT_WORD.test(word) && !LATIN_LOOK.test(word) && !SCRIPT_TLDS.has(tldSkeleton(word));
+const sentenceWord = (word: string) =>
+  SCRIPT_WORD.test(word) && !DRAWN_ONLY.test(word) && !LATIN_LOOK.test(word) && !drawnLikeTld(word);
 /**
  * Characters a browser reads as the dot between a host's labels, and ones that only look like it (Unicode's
  * confusables of "." and the middle, raised and word-separator dots fonts draw like it). Read before NFKC ("˙" would

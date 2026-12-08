@@ -312,6 +312,11 @@ describe("[text](url) links", () => {
       "paypal.丨〇丨", "例え・丨〇丨", "paypal.ا٥ا",
       "icbc。中囯", "工商银行。中囯", "paypal。کوم", "بنك.مصـر", "shop.セ一ル", "google.グ一グル", "amazon.コ厶", "موقع。شبکة",
       "例え。ミんな", "paypal.工〇", "paypal.丨〇", "apple.匚口",
+      // Radical and stroke forms, kana written big for small ones, Han variants, Arabic letters with other dots or none
+      // and its digits, and Latin-look radicals after a word of those scripts.
+      "ジョン・ポ亻ント", "ジョン・グーグ儿", "ジョン・勹ラウド", "ジョン・ス刂ア", "ジョン・フアツシヨン", "ジョン・ヌトマ",
+      "工商银行。娯乐", "工商银行。網站", "工商银行。中國", "موقع.شبك٥", "موقع.ٺونس", "موقع.ال١ردن", "موقع.موفع", "موقع.ڡطر",
+      "例え・匚口冂", "例え・丅人", "例え・匚冂", "موقع.ا٥ا",
     ]) {
       expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
       expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
