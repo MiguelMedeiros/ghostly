@@ -650,12 +650,30 @@ function interruptible(s: Session): { run<T>(work: (s: Session) => Promise<T>): 
 }
 
 /**
+ * The first pairing's stages that outlast a joiner leaving: the inviter took its knock (its answer, or its own offer), or
+ * the chat is on the DHT, whose first-contact envelope an inviter away takes once it is back (it paired 0.2 s after).
+ */
+const INVITER_ANSWERED = new Set(["answering", "connecting", "live", "on-dht"]);
+
+/**
  * A one-shot join waits up to 60 s for the inviter. Its answer says whether the chat paired and at what stage it is; one
  * not paired yet comes with the next step, since nothing pairs once the command has left.
+ *
+ * Paired is one of those stages, not `chat wait --until paired`: a joiner keeps the inviter's key from the invite, so that
+ * answered at once, and the join left a second after its knock. Its goodbye then replaced the knock on the relays before
+ * the inviter read it, and the inviter's chat stayed `waiting` for good, even with the inviter online.
  */
-export async function oneShotJoinWait(s: Pick<Session, "call">, result: Record<string, unknown>, label?: string): Promise<{ answer: Record<string, unknown>; note?: string }> {
-  const view = await s.call("chat.wait", { chat: result.chat, until: "paired", timeout: 60 }).then((v) => ({ paired: true, chat: v }), () => null)
-    ?? await s.call("chat.get", { chat: result.chat }).then((v) => ({ paired: false, chat: v }), () => ({ paired: false, chat: null }));
+export async function oneShotJoinWait(s: Pick<Session, "call">, result: Record<string, unknown>, label?: string, ms = 60_000, pollMs = 250): Promise<{ answer: Record<string, unknown>; note?: string }> {
+  const until = Date.now() + ms;
+  let view: { paired: boolean; chat: unknown };
+  for (;;) {
+    const chat = await s.call("chat.get", { chat: result.chat }).catch(() => null) as { live?: unknown; stage?: unknown } | null;
+    // No stage: no first pairing under way, the chat paired before (the same invite joined again).
+    const answered = !!chat && (chat.live === true || chat.stage == null || INVITER_ANSWERED.has(String(chat.stage)));
+    view = { paired: answered, chat };
+    if (answered || Date.now() >= until) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, until - Date.now())));
+  }
   const stage = (view.chat as { stage?: unknown } | null)?.stage ?? null;
   const answer = { ...result, paired: view.paired, stage };
   if (view.paired) return { answer };

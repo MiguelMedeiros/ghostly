@@ -68,6 +68,10 @@ describe("a one-shot invite join in a profile with many chats", { timeout: 240_0
     const started = Date.now();
     const joined = ok(await ghostly(["--home", joiner, "invite", "join", link, "--label", "inviter"], { env }));
     expect({ paired: joined.paired, fast: Date.now() - started < 20_000 }).toEqual({ paired: true, fast: true });
+    // The inviter has it paired too. The join answered `paired` as soon as it had the inviter's key, which comes in the
+    // invite, and left: its goodbye replaced its knock on the relays before the inviter read it, so the inviter's chat
+    // stayed `waiting` for good ("Nobody joined this chat yet").
+    ok(await ghostly(["--home", inviter, "chat", "wait", "joiner", "--until", "paired", "--timeout", "15"], { env }));
     // Joined again (the same invite, now a saved chat of this profile): that chat starts, and the answer is the same chat.
     const again = ok(await ghostly(["--home", joiner, "invite", "join", link], { env }));
     expect(again).toMatchObject({ chat: joined.chat, paired: true });
