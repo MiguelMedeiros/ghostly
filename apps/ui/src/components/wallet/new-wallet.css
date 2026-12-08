@@ -48,7 +48,7 @@
 .new-wallet-action[data-kind=added],.new-wallet-action[data-kind=done]{color:var(--color-success,#34a853);background:color-mix(in srgb,var(--color-success,#34a853) 12%,transparent)}
 .new-wallet-action[data-kind=off]{color:var(--color-text-muted);background:var(--color-surface-alt)}
 .new-wallet-action[data-kind=busy]{color:var(--color-accent)}
-.new-wallet-action[data-kind=error]{color:var(--color-danger);box-shadow:inset 0 0 0 1.5px var(--color-danger)}
+.new-wallet-action[data-kind=error]{color:var(--color-danger-ink);box-shadow:inset 0 0 0 1.5px var(--color-danger)}
 
 /* Under way: a light that runs along the card's bottom edge, and a spinner by the words. */
 .new-wallet-shimmer{position:absolute;left:0;right:0;bottom:0;height:3px;overflow:hidden;background:color-mix(in srgb,var(--color-accent) 18%,transparent)}

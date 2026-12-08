@@ -948,7 +948,7 @@ export function Settings() {
               <p role="status" className="text-sm text-text-secondary" data-testid="clear-all-data-status">
                 {clearState === "clearing" ? t("settings.clearingData") : clearState === "cleared" ? t("settings.dataCleared") : ""}
               </p>
-              {clearState === "failed" && <p role="alert" className="text-sm text-danger" data-testid="clear-all-data-error">{t("settings.clearAllDataFailed")}</p>}
+              {clearState === "failed" && <p role="alert" className="text-sm text-danger-ink" data-testid="clear-all-data-error">{t("settings.clearAllDataFailed")}</p>}
               <ButtonGroup>
                 <Button ref={dataButtons.clearCancel} disabled={clearing} onClick={() => confirmData("clear", false)}>{t("common.cancel")}</Button>
                 <Button variant="danger" data-testid="clear-all-data-confirm" loading={clearing} onClick={() => void clearData()}>{t("settings.clearAllData")}</Button>
