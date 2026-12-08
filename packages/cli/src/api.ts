@@ -328,6 +328,19 @@ const NO_ROOM: Record<string, string> = {
 const JOIN_STOPS = new Set(["replaced", ...Object.keys(NO_ROOM)]);
 /** How long a one-shot `group join` waits to be let in: as long as a one-shot `invite join` waits to pair. */
 const ONE_SHOT_JOIN_S = 60;
+/**
+ * The first pairing's stages that outlast a joiner leaving: the inviter took its knock (its answer, or its own offer), or
+ * the chat is on the DHT, whose first-contact envelope an inviter away takes once it is back (it paired 0.2 s after).
+ */
+const INVITER_ANSWERED = new Set(["answering", "connecting", "live", "on-dht"]);
+/**
+ * Whether a joiner may leave: the inviter answered its knock, or no first pairing is under way (the chat paired before:
+ * the same invite joined again). Not `chat wait --until paired`: a joiner keeps the inviter's key from the invite, so a
+ * one-shot that waited on it left a second after its knock, its goodbye replaced the knock on the relays before the
+ * inviter read it, and the inviter's chat stayed `waiting` for good, even with the inviter online.
+ */
+export const inviterAnswered = (link: LinkView): boolean =>
+  isLive(link) || !link.pairingProgress || INVITER_ANSWERED.has(link.pairingProgress.stage);
 /** A replaced link never lets it in: the next step is a new link, not a daemon. */
 const REPLACED = "This link was replaced or turned off: ask someone in the group for the current link, then ghostly group join <link>";
 
@@ -640,7 +653,12 @@ const METHODS: Record<string, Method> = {
     }
     if (label) await node(ctx).renameLink({ linkId, label });
     showUntilPaired(ctx, linkId);
-    return { chat: linkId };
+    if (ctx.mode !== "one-shot") return { chat: linkId };
+    // A one-shot's knock goes only while it runs, so it waits for the inviter, as a one-shot `group join` waits to be let in.
+    const link = await waitForChat(ctx, linkId, (now) => (now && inviterAnswered(now) ? now : undefined), ONE_SHOT_JOIN_S * 1000, `the inviter's app to answer chat ${linkId}`)
+      .catch((error: unknown) => { if (error instanceof CliError && error.code === "timeout") return undefined; throw error; });
+    const now = link ?? state(ctx).links.find((l) => l.id === linkId);
+    return { chat: linkId, paired: !!link, stage: now?.pairingProgress?.stage ?? null };
   },
 
   async "chat.list"(ctx, params) {
