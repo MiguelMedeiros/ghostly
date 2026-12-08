@@ -522,22 +522,16 @@ export class CallManager {
   async start(chat: string, options: { rate?: unknown }): Promise<Record<string, unknown>> {
     const link = this.callable(chat);
     this.refuseBusy(link.id);
-    // The contact's call held back here (QUICK_REDIAL_MS) may still ring there: ours would cross it, and theirs, the
-    // earlier offer, would win on their side while this side has already spent it. It rings here instead, as the apps do.
-    const held = this.held.get(link.id);
-    if (held && this.within(held.at, RING_MS)) {
-      this.incoming(link.id, held.offer);
-      this.refuseBusy(link.id);
-      throw new CliError("busy", "The contact is calling: their call rings here");
-    }
+    this.ringHeld(link.id);
     this.paced(link.id);
     // The default rate, as documented: auto-answer's rate is for the calls it answers, not the ones placed here.
     const rate = rateOf(options.rate, DEFAULT_RATE);
     const stack = await this.stack();
     // The contact may have been blocked (endBlocked had no call to end yet), or the chat gone, while the stack loaded;
-    // their call may have come in.
+    // their call may have come in, or been held back.
     this.callable(link.id);
     this.refuseBusy(link.id);
+    this.ringHeld(link.id);
     const call = this.add(link.id, "out", rate);
     try {
       await this.attach(call, (media) => CallMedia.offer(stack, media));
@@ -944,6 +938,19 @@ export class CallManager {
       throw new CliError("busy", `The contact is calling: their call rings here (ghostly call answer ${chat})`, { call: on.id });
     }
     throw new CliError("busy", "A call is already on in this chat");
+  }
+
+  /**
+   * Refuses a call placed in a chat whose contact's call is held back here (QUICK_REDIAL_MS) and may still ring there:
+   * ours would cross it, and theirs, the earlier offer, would win on their side while this side has already spent it.
+   * It rings here instead, as the apps do.
+   */
+  private ringHeld(chat: string): void {
+    const held = this.held.get(chat);
+    if (!held || !this.within(held.at, RING_MS)) return;
+    this.incoming(chat, held.offer);
+    this.refuseBusy(chat);
+    throw new CliError("busy", "The contact is calling: their call rings here");
   }
 
   private byChat(chat: string): Call | undefined {
