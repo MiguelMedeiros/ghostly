@@ -258,6 +258,7 @@ export function EscrowCard({
   onRequestedActionConsumed,
 }: EscrowCardProps) {
   const { e, language, dir } = useEscrowCardI18n();
+  const appT = useT();
   const modalTitleId = useId();
   const summary = useEngineValue((state) =>
     state?.escrows?.find(
@@ -668,7 +669,7 @@ export function EscrowCard({
         await refreshView();
       }
     } catch (err) {
-      setConfirmError(err instanceof Error ? err.message : String(err));
+      setConfirmError(localizeEscrowError(err, e, appT));
     } finally {
       setBusyAction(null);
     }
@@ -721,7 +722,7 @@ export function EscrowCard({
       setConfirmPreview(null);
       await refreshView();
     } catch (err) {
-      setConfirmError(err instanceof Error ? err.message : String(err));
+      setConfirmError(localizeEscrowError(err, e, appT));
     } finally {
       setBusyAction(null);
     }
@@ -784,7 +785,7 @@ export function EscrowCard({
       }
       await refreshView();
     } catch (err) {
-      setActionError(localizeEscrowError(err, e));
+      setActionError(localizeEscrowError(err, e, appT));
     } finally {
       setBusyAction(null);
     }
@@ -854,7 +855,7 @@ export function EscrowCard({
         await refreshView(true);
       }
     } catch (err) {
-      setFundError(localizeEscrowError(err, e));
+      setFundError(localizeEscrowError(err, e, appT));
     } finally {
       setBusyAction(null);
     }
@@ -894,7 +895,7 @@ export function EscrowCard({
         await refreshView();
       }
     } catch (err) {
-      setSweepError(localizeEscrowError(err, e));
+      setSweepError(localizeEscrowError(err, e, appT));
     } finally {
       setBusyAction(null);
     }
@@ -908,8 +909,8 @@ export function EscrowCard({
     if (file.size <= 0 || file.size > MAX_ESCROW_EVIDENCE_BYTES) {
       setDisputeError(
         file.size <= 0
-          ? "Evidence file must not be empty."
-          : "Evidence file exceeds the 100 MiB maximum size.",
+          ? e("dispute.errorEmptyFile")
+          : e("dispute.errorFileTooLarge"),
       );
       return;
     }
@@ -918,8 +919,8 @@ export function EscrowCard({
       if (buf.byteLength <= 0 || buf.byteLength > MAX_ESCROW_EVIDENCE_BYTES) {
         setDisputeError(
           buf.byteLength <= 0
-            ? "Evidence file must not be empty."
-            : "Evidence file exceeds the 100 MiB maximum size.",
+            ? e("dispute.errorEmptyFile")
+            : e("dispute.errorFileTooLarge"),
         );
         return;
       }
@@ -932,8 +933,9 @@ export function EscrowCard({
         sha256: digest,
       };
       setStagedEvidence((prev) => [...prev.slice(0, 7), item]);
-    } catch (err) {
-      setDisputeError(err instanceof Error ? err.message : String(err));
+    } catch {
+      // The browser could not read the file (moved, or a cloud placeholder): said in the card's words, not its own.
+      setDisputeError(e("dispute.errorFileRead"));
     }
   };
 
@@ -942,7 +944,7 @@ export function EscrowCard({
     if (!text) return;
     const bytes = new TextEncoder().encode(text);
     if (bytes.byteLength <= 0 || bytes.byteLength > MAX_ESCROW_EVIDENCE_BYTES) {
-      setDisputeError("Statement byte length is out of bounds.");
+      setDisputeError(e("dispute.errorStatementSize"));
       return;
     }
     const digest = computeBytesSha256Hex(bytes);
@@ -961,12 +963,12 @@ export function EscrowCard({
     setDisputeError(null);
     const hash = manualSha256.trim().toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(hash)) {
-      setDisputeError("SHA-256 digest must be 64 hexadecimal characters.");
+      setDisputeError(e("dispute.errorHashFormat"));
       return;
     }
     const rawId = manualFileId.trim() || `wisp503:${hash.slice(0, 16)}`;
     if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(rawId)) {
-      setDisputeError("Invalid WISP 501/503 fileId token.");
+      setDisputeError(e("dispute.errorFileId"));
       return;
     }
     const name = sanitizeEvidenceFileName(manualFileName || "evidence-ref.bin");
@@ -983,7 +985,7 @@ export function EscrowCard({
     if (security.blocked || !security.verified) return;
     const reason = disputeReason.trim();
     if (!reason) {
-      setDisputeError("Dispute reason is required.");
+      setDisputeError(e("dispute.errorReasonRequired"));
       return;
     }
     setDisputeError(null);
@@ -1001,7 +1003,7 @@ export function EscrowCard({
       setStagedEvidence([]);
       await refreshView();
     } catch (err) {
-      setDisputeError(err instanceof Error ? err.message : String(err));
+      setDisputeError(localizeEscrowError(err, e, appT));
     } finally {
       setBusyAction(null);
     }
@@ -1048,7 +1050,7 @@ export function EscrowCard({
       if (res.escrow) setView(res.escrow);
       await refreshView();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(localizeEscrowError(err, e, appT));
     } finally {
       setBusyAction(null);
     }
