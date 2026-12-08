@@ -68,6 +68,17 @@ describe.skipIf(process.platform === "win32")("--key on a symbolic link to nothi
     expect(existsSync(key)).toBe(false);
   }, 60_000);
 
+  it("app publish refuses an --out through a link to the key's folder not made yet, and leaves no key", async () => {
+    const dir = join(tmp(), "demo");
+    ok(await ghostly(["app", "init", dir]));
+    const key = join(tmp(), "keys", "publisher.key");
+    const linked = join(tmp(), "k");
+    symlinkSync(join(key, ".."), linked);
+    const refusal = error(await ghostly(["app", "publish", dir, "--key", key, "--out", join(linked, "publisher.key")]), "usage", 2);
+    expect(refusal.message).toBe(`--out and --key both name ${key}: the bundle would be written over the publisher key; name another --out`);
+    expect(existsSync(key)).toBe(false);
+  }, 60_000);
+
   it("names a ring of links as a loop", async () => {
     const dir = join(tmp(), "demo");
     ok(await ghostly(["app", "init", dir]));
