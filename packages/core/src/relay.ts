@@ -60,6 +60,8 @@ const askerLabel = (who: Asker): string =>
   [who.write ? "write" : "read", who.background ? "background" : isChat(who) ? "chat" : "group", ...ASKER_FLAGS.filter((flag) => who[flag])].join(" ");
 /** A key's turn neither asked nor read in the last minute: it is dropped, and asking again starts a new one (`TURNS_PRUNE_MS`). */
 const staleTurn = (turn: { servedAt: number; askedAt: number }, now: number): boolean => now - Math.max(turn.askedAt, turn.servedAt) >= 60_000;
+/** A key's turn among the reads in turn (`isTurnRead`). */
+type KeyTurn = { servedAt: number; askedAt: number; waiting: boolean; who: Asker };
 /**
  * The times of `list` (oldest first) within the last `ms`. One dated after now, the device clock gone back since (an NTP
  * step, a clock that ran ahead fixed by hand), counts as of now: as just spent, not for as long as the clock went back.
@@ -715,7 +717,13 @@ export class RelayTransport implements PkarrTransport {
    */
   private readonly readTurns = new Map<string, { servedAt: number; askedAt: number; waiting: boolean; watch: boolean; lane: string; answer?: boolean }>();
   /** Per key read in turn (`isTurnRead`), when a read of it last went out and when it last asked (`READ_TURN_MS`). */
-  private readonly keyTurns = new Map<string, { servedAt: number; askedAt: number; waiting: boolean; who: Asker }>();
+  private readonly keyTurns = new Map<string, KeyTurn>();
+  /**
+   * The keys of `keyTurns` read longest ago first (`servedAt`, then held back longer, then by key), for
+   * `backgroundTurnIn`: sorted again when a key's read time changes or the keys do (`keyTurnsMoved`, the size).
+   */
+  private keyOrder: { keys: string[]; servedAt: number[]; moved: number } | undefined;
+  private keyTurnsMoved = 0;
   /** When `readTurns` and `keyTurns` last dropped their stale turns (`TURNS_PRUNE_MS`). */
   private readonly turnsPrunedAt = new Map<Map<string, unknown>, number>();
   /** Groups' reads (not background ones) on each relay in the last `GROUP_RATION_WINDOW_MS`. */
@@ -1908,7 +1916,7 @@ export class RelayTransport implements PkarrTransport {
             ...(isGroupAnswerRead(who) ? { answer: true } : {}),
           });
         }
-        if (isTurnRead(who)) this.keyTurns.set(key, { servedAt: now, askedAt: now, waiting: false, who });
+        if (isTurnRead(who)) this.setKeyTurn(key, { servedAt: now, askedAt: now, waiting: false, who });
       }
     }
   }
@@ -2397,7 +2405,7 @@ export class RelayTransport implements PkarrTransport {
     const restoreTurns = () => {
       if (!refunds) return;
       if (isGroupRead(who) || isChatWatch(who)) refunds.push(() => { if (prevReadTurn) this.readTurns.set(key, prevReadTurn); else this.readTurns.delete(key); });
-      if (isTurnRead(who)) refunds.push(() => { if (prevKeyTurn) this.keyTurns.set(key, prevKeyTurn); else this.keyTurns.delete(key); });
+      if (isTurnRead(who)) refunds.push(() => { if (prevKeyTurn) this.setKeyTurn(key, prevKeyTurn); else this.keyTurns.delete(key); });
     };
     // A way back that only its allowance let through counts there alone: it takes nothing from anyone else's minute.
     if (isWayBack(who) && this.heldFor(relay, { ...who, back: false }, now, key, false) > 0) {
@@ -2434,7 +2442,7 @@ export class RelayTransport implements PkarrTransport {
     if (isChatWatch(who) && !departedOver) { this.spentChatWatch.get(relay)!.push(now); track(this.spentChatWatch); }
     if (isGroupRead(who)) { this.spentGroupReads.get(relay)!.push(now); track(this.spentGroupReads); }
     if (isGroupRead(who) || isChatWatch(who)) this.readTurns.set(key, { servedAt: now, askedAt: now, waiting: false, watch: isWatch(who) || isChatWatch(who), lane: watchLane(who) });
-    if (isTurnRead(who)) this.keyTurns.set(key, { servedAt: now, askedAt: now, waiting: false, who });
+    if (isTurnRead(who)) this.setKeyTurn(key, { servedAt: now, askedAt: now, waiting: false, who });
     restoreTurns();
     return true;
   }
@@ -2658,7 +2666,14 @@ export class RelayTransport implements PkarrTransport {
   private turnAsked(key: string, who: Asker, now: number): void {
     this.pruneTurns(this.keyTurns, now);
     const turn = this.keyTurns.get(key);
-    this.keyTurns.set(key, { servedAt: turn && !staleTurn(turn, now) ? turn.servedAt : -Infinity, askedAt: now, waiting: true, who });
+    this.setKeyTurn(key, { servedAt: turn && !staleTurn(turn, now) ? turn.servedAt : -Infinity, askedAt: now, waiting: true, who });
+  }
+
+  /** Sets `key`'s turn; one new, or read at another time, moves in the keys' order (`keyOrder`). */
+  private setKeyTurn(key: string, turn: KeyTurn): void {
+    const was = this.keyTurns.get(key);
+    if (!was || was.servedAt !== turn.servedAt) this.keyTurnsMoved++;
+    this.keyTurns.set(key, turn);
   }
 
   /** Drops the turns asked and read over a minute ago, at most once in `TURNS_PRUNE_MS` (or when the clock went back). */
@@ -2670,6 +2685,7 @@ export class RelayTransport implements PkarrTransport {
     // step went last for as long as it, and those read since took every turn: 22 of 50 contacts away were not read in
     // the 15 minutes after an hour back.
     const back = now < prunedAt;
+    if (back && (turns as Map<string, unknown>) === this.keyTurns) this.keyTurnsMoved++;
     for (const [key, turn] of turns) {
       if (back) { turn.servedAt = Math.min(turn.servedAt, now); turn.askedAt = Math.min(turn.askedAt, now); }
       if (staleTurn(turn, now)) turns.delete(key);
@@ -2701,6 +2717,9 @@ export class RelayTransport implements PkarrTransport {
    * share. Told only when the budget frees the next request, every held key asked again then, and lost it to the key
    * whose turn it was: a daemon whose 50 contacts were away asked about 600 times a minute for some 50 reads, and one
    * with 200 three times as often after four hours as after 15 minutes (bug hunts, 2026-11-06 and 2026-11-14).
+   * It looks only at the keys read in the last minute (the end of `keyOrder`) and the ones ahead of it, until the wait
+   * reaches `BACKGROUND_TURN_MAX_MS`: walking every key's turn for each held read was half of an idle daemon's CPU with
+   * 2,000 chats away, ~4,000 held reads a minute (bug hunt, 2026-12-08).
    */
   private backgroundTurnIn(key: string, who: Asker, now: number): number {
     if (!who.background || !isTurnRead(who)) return 0;
@@ -2708,18 +2727,37 @@ export class RelayTransport implements PkarrTransport {
     if (!mine) return 0;
     const since = (k: string) => this.heldBack.get(k)?.since ?? now;
     const mineSince = since(key);
-    let ahead = 0, read = 0;
-    for (const [other, turn] of this.keyTurns) {
-      if (other !== key && turn.who.background && now - turn.servedAt < 60_000) read++;
-      if (other === key || !turn.waiting || !turn.who.background || staleTurn(turn, now)) continue;
+    const { keys, servedAt } = this.keysInTurn(now);
+    // As fast as the relays' background share reads, or as background keys were read in the last minute if faster (a key
+    // held back long reads past the share, `READ_STARVED_MS`). Those read last (or after now: the clock went back).
+    let read = 0;
+    for (let i = keys.length - 1; i >= 0 && now - servedAt[i]! < 60_000; i--) {
+      const other = keys[i]!, turn = this.keyTurns.get(other);
+      if (turn && other !== key && turn.who.background && now - turn.servedAt < 60_000) read++;
+    }
+    const perMinute = this.relays.reduce((sum, relay) => sum + Math.min(this.backgroundPerMinute, Math.ceil(this.limitOf(relay) * 2 / 3)), 0);
+    const pace = Math.max(1, perMinute, read);
+    let ahead = 0;
+    for (let i = 0; i < keys.length && servedAt[i]! <= mine.servedAt && ahead * 60_000 < BACKGROUND_TURN_MAX_MS * pace; i++) {
+      const other = keys[i]!, turn = this.keyTurns.get(other);
+      if (!turn || other === key || !turn.waiting || !turn.who.background || staleTurn(turn, now)) continue;
       // Read longer ago, or as long ago (never, or the clock's same millisecond) and held back longer; then by key.
       if (turn.servedAt < mine.servedAt || (turn.servedAt === mine.servedAt && (since(other) < mineSince || (since(other) === mineSince && other < key)))) ahead++;
     }
     if (ahead === 0) return 0;
-    // As fast as the relays' background share reads, or as background keys were read in the last minute if faster (a key
-    // held back long reads past the share, `READ_STARVED_MS`).
-    const perMinute = this.relays.reduce((sum, relay) => sum + Math.min(this.backgroundPerMinute, Math.ceil(this.limitOf(relay) * 2 / 3)), 0);
-    return Math.min(BACKGROUND_TURN_MAX_MS, Math.ceil(ahead * 60_000 / Math.max(1, perMinute, read)));
+    return Math.min(BACKGROUND_TURN_MAX_MS, Math.ceil(ahead * 60_000 / pace));
+  }
+
+  /** `keyOrder`, sorted again if a key came, went or was read since. */
+  private keysInTurn(now: number): { keys: string[]; servedAt: number[] } {
+    const order = this.keyOrder;
+    if (order && order.moved === this.keyTurnsMoved && order.keys.length === this.keyTurns.size) return order;
+    const since = (k: string) => this.heldBack.get(k)?.since ?? now;
+    const turns = [...this.keyTurns].map(([key, turn]) => ({ key, servedAt: turn.servedAt, since: since(key) }));
+    // Never read (-Infinity) on both sides is a tie, and goes on to who was held back longer.
+    turns.sort((a, b) => (a.servedAt === b.servedAt ? 0 : a.servedAt - b.servedAt) || a.since - b.since || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    this.keyOrder = { keys: turns.map((t) => t.key), servedAt: turns.map((t) => t.servedAt), moved: this.keyTurnsMoved };
+    return this.keyOrder;
   }
 
   /** A 1:1 chat's read of `key` the budget has held back for `READ_STARVED_MS` without a break. */
