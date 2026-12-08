@@ -557,7 +557,7 @@ export function Settings() {
       <div>
         <label className="block text-sm text-text-secondary">
           {label}
-          <input ref={passwordInputs[which]} type="password" value={value} data-testid={`settings-password-${which}`}
+          <input ref={passwordInputs[which]} id={`${passwordId}-${which}`} type="password" value={value} data-testid={`settings-password-${which}`}
             // Not "new-password": that is what makes Safari offer "Use Strong Password?", a generated password nobody
             // remembers for a lock typed by hand on every unlock. The current one may still come from a password manager.
             autoComplete={which === "current" ? "current-password" : "off"}

@@ -44,3 +44,23 @@ it.each([true, false])("a section's field keeps what was typed and the focus whe
   // On the page of every section, the page goes to the field, not to the section's top above it.
   if (phone) expect(scrolled[scrolled.length - 1]).toBe(field);
 });
+
+// The lock password typed on a phone (Privacy & security) is the field the page goes to after the turn too, not the
+// section's top that leaves it under the keyboard.
+it("a new lock password being typed on a phone stays in view when the phone turns", async () => {
+  const turn = turnable(true);
+  const scrolled: Element[] = [];
+  vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) { scrolled.push(this); });
+  const { user } = renderApp(
+    <LockScreenProvider><UpdateProvider>
+      <Routes><Route path="/settings/:section?" element={<Settings />} /></Routes>
+    </UpdateProvider></LockScreenProvider>, { route: "/settings/privacy" });
+  await user.click(await screen.findByTestId("settings-lock"));
+  const field = screen.getByTestId("settings-password-new");
+  await user.type(field, "secret");
+  turn(false);
+  expect(screen.getByTestId("settings-password-new")).toBe(field);
+  expect(field).toHaveValue("secret");
+  expect(field).toHaveFocus();
+  expect(scrolled[scrolled.length - 1]).toBe(field);
+});
