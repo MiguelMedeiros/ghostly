@@ -47,7 +47,7 @@ const DRAWN_ONLY = /[⺀-⿟㇀-㇯㆐-㆟亻勹匚匸冂冖凵丨丿乚亅亠�
  * A word only of letters and digits of those scripts drawn like Latin ones or digits: "丨〇丨" and "ا٥ا" read as "lol",
  * "匚口冂" as "COM".
  */
-const LATIN_LOOK = /^[〇丨工エ口ロ囗乂乙丁丅卜トノ丿一ー二ニ匚冂人入儿凵山十丫了亅己已巳弓几匕乚日曰コヒレリハメユム厶ソンا٠-٩۰-۹ه]+$/u;
+const LATIN_LOOK = /^[〇丨工エ口ロ囗乂乙丁丅卜トノ丿一ー二ニ匚冂人入儿凵山十丫了亅己已巳弓几匕乚日曰冊コヒレリハメユヨム厶ソンاٻ٠-٩۰-۹ه]+$/u;
 /**
  * Letters drawn alike, the first of each group being how they are read: kana and the Han letters drawn like them
  * ("コ厶" is "コム", "セ一ル" is "セール"), the traditional, simplified and Japanese forms of the Han letters top-level
@@ -58,7 +58,7 @@ const LOOK_AS = new Map(
   [
     "ー一", "ム厶", "ト卜", "ロ口囗", "ニ二", "エ工", "カ力刀", "ク夕タ勹ケ", "ハ八", "ンソ", "シツ氵", "ヘへ", "イ亻", "ル儿レ",
     "ウ宀ワ", "ヨ彐", "スヌ又", "ノ丿", "ヒ匕", "チ千テ", "オ才", "アマ了", "フラヲ", "コユ", "ホ木",
-    "国國囯圀", "网網罔", "亚亞亜", "马馬", "逊遜", "业業", "佛仏", "台臺", "湾灣", "商啇", "标標", "里裏裡", "大太", "线線綫",
+    "国國囯圀囻", "网網罔冈", "亚亞亜", "马馬", "逊遜", "业業", "佛仏", "台臺", "湾灣", "商啇", "标標", "里裏裡", "大太", "线線綫",
     "天夭", "教敎", "娱娛娯", "乐樂楽", "电電", "广廣広", "东東", "博愽", "爱愛", "你妳", "机機", "务務", "闻聞", "时時", "书書",
     "构構", "锡錫", "游遊", "戏戲戯", "门門", "点點", "动動", "组組", "织織", "络絡", "联聯", "购購", "贩販", "团團団", "讯訊",
     "飞飛", "厅廳庁", "世丗卋", "酒洒",
@@ -103,6 +103,11 @@ function drawnLikeTld(word: string): boolean {
   const read = tldSkeleton(word);
   return SCRIPT_TLDS.some((tld) => tld.length === read.length && tld.every((letter, i) => read[i] === "?" || read[i] === letter));
 }
+/**
+ * A sign right after a word (or after a dot behind it) that a sentence does not set there: any but a space, an emoji, a
+ * bracket or quote, a sentence's punctuation or a mark a sentence sets after a word ("※", "♪", "〜").
+ */
+const RUNS_ON = /^\.?(?![\s\p{Ps}\p{Pe}\p{Pi}\p{Pf}\p{Extended_Pictographic}.、，,。！!？?：:；;،؛؟…‥・·"'/※♪★☆→〜～~])[^\p{L}\p{N}\p{M}]/u;
 /** Whether `word`, after a dot, is a sentence's next word rather than a top-level domain (`SCRIPT_WORD`). */
 const sentenceWord = (word: string) =>
   SCRIPT_WORD.test(word) && !DRAWN_ONLY.test(word) && !LATIN_LOOK.test(word) && !drawnLikeTld(word);
@@ -228,7 +233,10 @@ function namesAnotherHost(text: string, target: string): boolean {
       // A sentence's word after one of its own ("ジョン・スミス") or after a host ("paypal.com・ログイン") is no label of
       // a host; after any other word it is that word's top-level domain ("paypal・スミス").
       const labels = bare.split(".");
-      while (labels.length > 1 && sentenceWord(labels[labels.length - 1])) {
+      // With such a sign after it (`RUNS_ON`) the last word is still checked as a top-level domain; a sentence's own
+      // punctuation after it ("東京・大阪。", "ジョン・スミス（著）") keeps it a sentence's word.
+      const runsOn = RUNS_ON.test(text.slice(found.index + written.length));
+      while (labels.length > 1 && !runsOn && sentenceWord(labels[labels.length - 1])) {
         const before = labels.slice(0, -1);
         if (!SCRIPT_WORD.test(before[before.length - 1]) && !LOOKS_LIKE_HOST.test(before.join("."))) break;
         labels.pop();

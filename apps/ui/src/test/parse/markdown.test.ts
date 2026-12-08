@@ -323,6 +323,22 @@ describe("[text](url) links", () => {
     }
   });
 
+  it("keeps those words as text before a sentence's punctuation, and still checks a word that only looks like a top-level domain", () => {
+    for (const label of [
+      "東京・大阪。", "ジョン・スミス（著）", "ジョン・スミス♪", "ジョン・スミス※", "北京。上海…", "東京・大阪～", "東京・大阪/名古屋", "詳細。ブログ!",
+      "مسافة ٢٠كم، تقريبا", "مسافة ٢٠كم؟",
+    ]) expect(labelMisleads(label, "https://example.com/blog"), label).toBe(false);
+    for (const label of [
+      // A sign no sentence sets after a word: the word before it is still checked.
+      "例え・セー§", "موقع.موق§",
+      // More Han variants, Latin-look letters, and a letter outside the common blocks in a top-level domain's place.
+      "工商银行。中囻", "工商银行。冈站", "例え・冊ヨ", "موقع.اٻ", "工商银行。中㐀",
+    ]) {
+      expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+      expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
+    }
+  });
+
   it("reads a space narrower than a word's between two letters of a host as no gap", () => {
     const spaces = [..."             "];
     for (const space of spaces) {
