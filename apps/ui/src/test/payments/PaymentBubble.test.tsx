@@ -337,6 +337,24 @@ describe("paying a request with Cashu", () => {
     expect(payButton()).toBeDisabled();
   });
 
+  it("shows the review Review payment asked for from its top, which comes in above that button; not one the chat opens with", async () => {
+    const into = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+    // Made earlier and not approved yet: back with the chat, where the chat opens, with nothing moved to it.
+    const earlier = { ...reviewOf({ target: { method: "cashu", network: "bitcoin", provider: REAL_MINT, asset: "BTC", unit: "sat", address: "pay-1", expiresAt: 0 }, amount: 21, feeCap: 10, payee: "peer", linkId: "link-1", requestId: "pay-1" }), state: "pending" as const };
+    const { unmount } = show(incomingRequest({ mints: [REAL_MINT] }), { wallet: { mints: [mint(REAL_MINT, 900)], intents: [earlier] } });
+    expect(screen.getByRole("region", { name: "Payment review" })).toBeInTheDocument();
+    expect(into).not.toHaveBeenCalled();
+    unmount();
+    const { user, engine } = show(incomingRequest({ mints: [REAL_MINT] }), { wallet: { mints: [mint(REAL_MINT, 900)] } });
+    engine.on("preparePayment", reviewOf);
+    await user.click(payButton());
+    const review = await screen.findByRole("region", { name: "Payment review" });
+    // Not in a chat's list here: the browser brings it into view.
+    expect(into.mock.contexts).toEqual([review]);
+    expect(into).toHaveBeenCalledWith({ block: "nearest" });
+    into.mockRestore();
+  });
+
   it("names each shared mint by its own name, and one without a name by its host, never by its URL", async () => {
     const other = "https://other.example:3338";
     const { user } = show(incomingRequest({ mints: [REAL_MINT, other] }), { wallet: { mints: [{ ...mint(REAL_MINT, 900), name: "Coinos Mint" }, { ...mint(other, 50), name: "" }] } });

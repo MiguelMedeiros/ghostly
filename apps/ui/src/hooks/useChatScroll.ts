@@ -55,6 +55,16 @@ export function leftOn(chat: string): string | undefined {
   const was = left.get(chat);
   return was && !was.atBottom ? was.anchor?.id : undefined;
 }
+/** What `revealInChat` sends from what it shows; the chat's list (`useChatScroll`) takes it. */
+const REVEAL_EVENT = "ghostly:reveal-in-chat";
+/**
+ * Shows `el`, something a person just opened inside a message, from its top in the chat it is in (`useChatScroll`), or
+ * brings it into view as the browser would where no chat's list takes it.
+ */
+export function revealInChat(el: HTMLElement | null | undefined) {
+  if (el?.dispatchEvent(new Event(REVEAL_EVENT, { bubbles: true, cancelable: true }))) el.scrollIntoView?.({ block: "nearest" });
+}
+
 /** Forgets where every chat was left (for tests). */
 export function forgetChatScroll() {
   left.clear();
@@ -436,7 +446,23 @@ export function useChatScroll({ rows, chat, keys = true, window: rowWindow }: { 
       aim.current = jumpGlides(row) && typeof el.scrollTo === "function" ? target : null;
       jumping.current = performance.now() + JUMP_MS;
     };
+    // Something a person opened inside a message, above what they pressed (a request's review over its Review payment):
+    // its top goes under the day's date stuck at the view's top, and the view stays there. At the bottom, the view kept
+    // the message's end in place and the new part went up out of sight; a scroll with no hand on the list went back.
+    const onReveal = (e: Event) => {
+      if (hidden(el)) return;
+      e.preventDefault();
+      // Where the view goes first: the message just grew, and at the bottom the view follows it before the resize says so.
+      settle();
+      const by = (e.target as HTMLElement).getBoundingClientRect().top - el.getBoundingClientRect().top - NEW_ROW_TOP_PX;
+      if (by >= 0) return;
+      el.scrollTop += by;
+      atBottom.current = false;
+      capture(el);
+      settle();
+    };
     el.addEventListener(JUMP_EVENT, onJump);
+    el.addEventListener(REVEAL_EVENT, onReveal);
     el.addEventListener("scroll", onScroll, { passive: true });
     for (const type of ["wheel", "touchstart", "touchmove", "pointerdown"]) el.addEventListener(type, takeOver, { passive: true });
     // A release the page never sees (over another window, a native menu) is let go when the window loses focus.
@@ -448,6 +474,7 @@ export function useChatScroll({ rows, chat, keys = true, window: rowWindow }: { 
     if (columnEl) observer?.observe(columnEl);
     return () => {
       el.removeEventListener(JUMP_EVENT, onJump);
+      el.removeEventListener(REVEAL_EVENT, onReveal);
       el.removeEventListener("scroll", onScroll);
       for (const type of ["wheel", "touchstart", "touchmove", "pointerdown"]) el.removeEventListener(type, takeOver);
       for (const type of ["pointerup", "pointercancel", "blur"]) window.removeEventListener(type, release);
