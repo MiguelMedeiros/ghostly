@@ -2392,7 +2392,11 @@ function hashCosignProposalContents(authorRole: EscrowRole, frame: EscrowCosignF
   });
 }
 
-function hasAllJoinedPrerequisites(current: EscrowMachineState): boolean {
+/**
+ * True when all three roles signed the contract and bound their keys and the buyer and seller payout addresses: the
+ * point where verified collateral may move the escrow to funded, even out of `cancelled`.
+ */
+export function hasAllJoinedPrerequisites(current: EscrowMachineState): boolean {
   return Boolean(
     current.recomputedAddress &&
       current.roles.buyer.xonly &&
