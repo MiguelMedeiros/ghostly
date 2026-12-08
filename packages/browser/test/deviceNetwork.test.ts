@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DHT_POLL_INTERVALS, RELAY_POLL_INTERVALS, newDeviceSetSecret, toBase64Url, type PkarrTransport, type PollIntervals } from "@ghostly/core";
+import { DHT_POLL_INTERVALS, MAX_PKARR_RELAYS, RELAY_POLL_INTERVALS, newDeviceSetSecret, toBase64Url, type PkarrTransport, type PollIntervals } from "@ghostly/core";
 import { openDeviceGate, resetDeviceGates } from "../src/devices/gate";
 import { DeviceLinkOnlyServer } from "../src/devices/linkOnly";
 import { deviceNetworkOf, saveDeviceNetwork, standbyNetwork } from "../src/devices/network";
@@ -316,6 +316,21 @@ describe("the active device's engine", () => {
     // The hook enrollment calls writes what the settings are now.
     await server.node.syncDeviceNetwork();
     expect((await readDeviceRecord("ghostly"))!.network).toMatchObject({ off: true, irohRelays: NETWORK.irohRelays });
+    await server.stop();
+  });
+
+  it("refuses more relays than the device record holds, and keeps the copy of the ones it has", async () => {
+    await enrollDevice("ghostly", "active", await firstDeviceSet("ghostly", newDeviceSetSecret(), "MacBook"));
+    const gate = await openDeviceGate("ghostly");
+    const server = await createPeerServer({ transport: new MemoryPkarr(DESKTOP_NETWORK).transport(), automaticWallets: false }, { gate }) as EngineServer;
+    await server.ready;
+    const relays = Array.from({ length: MAX_PKARR_RELAYS }, (_, i) => `https://relay${i}.person.test`);
+    await server.node.updateSettings({ settings: { relays } });
+    expect((await readDeviceRecord("ghostly"))!.network?.relays).toEqual(relays);
+    // One more: the record (and an enrollment's grant) would refuse the copy, and adding a device would fail.
+    await expect(server.node.updateSettings({ settings: { relays: [...relays, "https://one-more.person.test"] } })).rejects.toThrow(`Use at most ${MAX_PKARR_RELAYS} relays`);
+    expect(server.node.settings.relays).toEqual(relays);
+    expect((await readDeviceRecord("ghostly"))!.network?.relays).toEqual(relays);
     await server.stop();
   });
 });

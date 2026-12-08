@@ -58,7 +58,7 @@ function pushRelayRefusedKey(refused: { http: number; text?: string }): Translat
 }
 
 function refusedField(message: string, irohRelays: readonly string[]): FieldName | undefined {
-  if (/^Enter at least one relay address/.test(message)) return "relays";
+  if (/^(?:Enter at least one relay address|Use at most \d+ relays$)/.test(message)) return "relays";
   if (/Iroh relays$/.test(message)) return "iroh";
   const address = /: (\S+)$/.exec(message)?.[1];
   if (address && irohRelays.includes(address)) return "iroh";

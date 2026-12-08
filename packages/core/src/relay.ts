@@ -580,6 +580,9 @@ function answeredWithin(answer: Promise<boolean>, ms: number): Promise<boolean> 
  */
 export const relayHostname = (hostname: string): boolean => /^(?:[a-z\d._-]+|\[[\da-f:.]+\])$/.test(hostname);
 
+/** The most Pkarr relays a profile keeps: a device record's copy of the network settings and an enrollment's grant hold no more. */
+export const MAX_PKARR_RELAYS = 16;
+
 export function normalizeRelayUrl(input: string): string | null {
   try {
     const url = new URL(input.trim());

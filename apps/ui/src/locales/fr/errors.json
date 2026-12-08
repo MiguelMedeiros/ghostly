@@ -834,6 +834,7 @@
   },
   "relays": {
     "atLeastOne": "Saisissez au moins une adresse de relais",
+    "atMost": "Utilisez au plus 16 relais",
     "enterAddress": "Saisissez une adresse de relais ({{example}}…)",
     "irohAtMost": "Utilisez au plus cinq relais Iroh",
     "noLogin": "Retirez l'identifiant et le mot de passe de l'adresse",

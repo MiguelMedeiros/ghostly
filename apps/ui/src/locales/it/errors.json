@@ -834,6 +834,7 @@
   },
   "relays": {
     "atLeastOne": "Inserisci almeno un indirizzo di relay",
+    "atMost": "Usa al massimo 16 relay",
     "enterAddress": "Inserisci un indirizzo di relay ({{example}}…)",
     "irohAtMost": "Usa al massimo cinque relay Iroh",
     "noLogin": "Togli nome utente e password dall'indirizzo",
