@@ -452,6 +452,8 @@ export function useChatScroll({ rows, chat, keys = true, window: rowWindow }: { 
     const onReveal = (e: Event) => {
       if (hidden(el)) return;
       e.preventDefault();
+      // Where the view goes first: the message just grew, and at the bottom the view follows it before the resize says so.
+      settle();
       const by = (e.target as HTMLElement).getBoundingClientRect().top - el.getBoundingClientRect().top - NEW_ROW_TOP_PX;
       if (by >= 0) return;
       el.scrollTop += by;

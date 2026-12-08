@@ -650,17 +650,18 @@ describe("the chat timeline's scrolling", () => {
   it("at the bottom, what a person opened inside the last message, above what they pressed (a request's review), shows from its top under the day's date, and stays there", () => {
     const { rerender } = renderApp(<Timeline rows={theirs(0, 10)} />);
     expect(list().scrollTop).toBe(200);
-    // The review comes in 80 px down the last row and makes it 600 px tall: at the bottom, the view keeps the row's end.
+    // The review comes in 80 px down the last row and makes it 600 px tall. It is shown before the resize reaches the
+    // list, which still has the view where it was: there the review is in view, until the view follows the bottom.
     heights.set("peer_9", 600);
-    resized();
-    expect(list().scrollTop).toBe(750);
     const row = list().querySelector<HTMLElement>('[data-message-id="peer_9"]')!;
     const review = document.createElement("section");
     Object.defineProperty(review, "getBoundingClientRect", { value: () => new DOMRect(0, row.getBoundingClientRect().top + 80, 400, 400) });
     row.append(review);
-    expect(review.getBoundingClientRect().top).toBe(-220);
+    expect(review.getBoundingClientRect().top).toBe(330);
     // The scroll event comes at the next frame, as a browser sends it: with no hand on the list, it is not a hand's.
     inFrames(() => { act(() => { revealInChat(review); }); });
+    expect(review.getBoundingClientRect().top).toBe(NEW_ROW_TOP_PX);
+    resized();
     expect(review.getBoundingClientRect().top).toBe(NEW_ROW_TOP_PX);
     // It stays there: a picture laying out above it, then the contact's next message, counted and not followed.
     heights.set("peer_2", 120);
