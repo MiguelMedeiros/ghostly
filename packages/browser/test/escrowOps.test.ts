@@ -535,6 +535,88 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     for (const p of Object.values(peers)) p.ops.stop();
   });
 
+  it("sees coins sent to a mutually cancelled joined escrow's address on a refresh and in the watcher, so they can be released; one cancelled before joining is not read", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_000,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Cancelled then paid",
+      network: "mutinynet",
+      amountSats: 50_000,
+      terms: "Deliver one logo.",
+    });
+    const escrowId = proposed.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+    });
+    const lockboxAddr = (await peers.buyer.ops.escrowStatus({ id: escrowId })).recomputedAddress!;
+
+    await peers.buyer.ops.escrowCancel({ id: escrowId, reason: "Changed plans" });
+    await peers.seller.ops.escrowCancel({ id: escrowId, reason: "Agreed" });
+    for (const role of ["buyer", "seller", "arbitrator"] as const) {
+      expect((await peers[role].ops.escrowStatus({ id: escrowId })).state).toBe("cancelled");
+    }
+
+    // An escrow cancelled before anyone joined has no address the reducer would accept funding on: never read.
+    const early = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Cancelled at once",
+      network: "mutinynet",
+      amountSats: 20_000,
+      terms: "Nothing.",
+    });
+    await peers.buyer.ops.escrowCancel({ id: early.escrow.id });
+    expect((await peers.buyer.ops.escrowStatus({ id: early.escrow.id })).state).toBe("cancelled");
+    expect(peers.buyer.ops["isWatchable"](peers.buyer.ops["records"].get(early.escrow.id)!)).toBe(false);
+
+    // 50,000 sat reach the cancelled escrow's address after the cancel.
+    const derived = peers.buyer.ops["buildDerivedTree"](peers.buyer.ops["records"].get(escrowId)!.machine)!;
+    const { txid: fundTxid } = buildFundingTxHex(derived.scriptPubKeyHex, 50_000, 0x37);
+    chain.utxosByAddress.set(lockboxAddr.toLowerCase(), [
+      { txid: fundTxid, vout: 0, sats: 50_000, confirmations: 0 },
+    ]);
+
+    // `ghostly escrow status <id> --refresh` reads the address and lifts the escrow to funded.
+    const refreshed = await peers.buyer.ops.escrowStatus({ id: escrowId, refresh: true });
+    expect(refreshed.state).toBe("funded_mempool");
+    expect(refreshed.verifiedUtxos).toEqual([expect.objectContaining({ txid: fundTxid, vout: 0, sats: 50_000 })]);
+
+    // The background watcher reads it too, at the slow pace of a cancelled escrow.
+    const sellerRec = peers.seller.ops["records"].get(escrowId)!;
+    expect(peers.seller.ops["isWatchable"](sellerRec)).toBe(true);
+    expect(peers.seller.ops["watchIntervalOf"](sellerRec)).toBe(5 * 60_000);
+    sellerRec.nextPollAt = 0;
+    await peers.seller.ops["runWatcherCycle"]();
+    expect((await peers.seller.ops.escrowStatus({ id: escrowId })).state).toBe("funded_mempool");
+
+    // Once confirmed, the coins can be moved: buyer and seller release them.
+    chain.utxosByAddress.set(lockboxAddr.toLowerCase(), [
+      { txid: fundTxid, vout: 0, sats: 50_000, confirmations: 2 },
+    ]);
+    await peers.buyer.ops.pollEscrowNow(escrowId);
+    await peers.seller.ops.pollEscrowNow(escrowId);
+    expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("funded_confirmed");
+    const step1 = await peers.buyer.ops.escrowRelease({ id: escrowId, deliveryDigest: "dd".repeat(32) });
+    expect(step1.status).toBe("proposed");
+    const step2 = await peers.seller.ops.escrowRelease({ id: escrowId });
+    expect(step2.status).toBe("completed");
+    expect(step2.txid).toMatch(/^[0-9a-f]{64}$/);
+    await peers.buyer.ops.pollEscrowNow(escrowId);
+    expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("settled");
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
   it("hides a co-signer's escrow.settled that reaches a member after its own Esplora check settled the escrow, and keeps one naming another txid visible", async () => {
     const chain: MockChainState = {
       tipHeight: 850_050,

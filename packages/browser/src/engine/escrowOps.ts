@@ -25,6 +25,7 @@ import {
   estimateEscrowSpendVsize,
   extractFenceBodies,
   formatPlsMarketBlock,
+  hasAllJoinedPrerequisites,
   isUnpinnedEscrowPeer,
   isZ32Key,
   normalizeEscrowXonlyPubkey,
@@ -107,6 +108,8 @@ const APPROVAL_TTL_MS = 30 * 60_000;
  * the escrow reset the quiet time and poll at once.
  */
 function watchIntervalMs(state: EscrowMachineState["state"], quietMs: number): number {
+  // Nobody is expected to pay a cancelled escrow: read its address only at the slow pace.
+  if (state === "cancelled") return quietMs < 24 * 60 * 60_000 ? 5 * 60_000 : 60 * 60_000;
   if (quietMs < 10 * 60_000) return BASE_POLL_MS;
   if (quietMs < 60 * 60_000) return 60_000;
   if (quietMs < 24 * 60 * 60_000) return 5 * 60_000;
@@ -2254,7 +2257,10 @@ export class EscrowOps {
       s === "funded_mempool" ||
       s === "funded_confirmed" ||
       s === "settling" ||
-      s === "disputed"
+      s === "disputed" ||
+      // A mutually cancelled escrow that had reached `joined` is lifted to funded by coins sent to its address after
+      // the cancel (WISP 208), so they can still be released or refunded.
+      (s === "cancelled" && hasAllJoinedPrerequisites(rec.machine))
     );
   }
 
@@ -2422,7 +2428,8 @@ export class EscrowOps {
           record.machine.state === "funded_mempool" ||
           record.machine.state === "funded_confirmed" ||
           record.machine.state === "settling" ||
-          record.machine.state === "disputed")
+          record.machine.state === "disputed" ||
+          record.machine.state === "cancelled")
       ) {
         const derived = this.buildDerivedTree(record.machine);
         const enriched = utxos.map((u) => ({
