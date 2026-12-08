@@ -1,14 +1,19 @@
 // covers: payments.escrow.engine
 import { describe, expect, it } from "vitest";
-import { DEFAULT_ESCROW_ESPLORA_URLS, EscrowEsploraClient } from "../src/engine/escrowEsplora";
+import {
+  DEFAULT_ESCROW_ESPLORA_URLS,
+  EscrowEsploraClient,
+  escrowExplorerTxUrl,
+} from "../src/engine/escrowEsplora";
 import { PUBLIC_ESPLORA } from "../src/engine/paymentAdapters/providers/bdkProvider";
 
 // Which chain each public explorer serves. Mutinynet is its own Signet (own genesis), not the public Signet that
-// mempool.space/signet and blockstream.info/signet serve. A default URL missing here fails the guard below.
+// blockstream.info/signet and mempool.space/signet serve. A default URL missing here fails the guard below.
 const EXPLORER_CHAIN: Readonly<Record<string, string>> = {
   "https://mutinynet.com/api": "mutinynet",
-  "https://mempool.space/signet/api": "signet",
   "https://blockstream.info/signet/api": "signet",
+  "https://mempool.space/signet/api": "signet",
+  "https://blockstream.info/testnet4/api": "testnet4",
   "https://mempool.space/testnet4/api": "testnet4",
   "https://blockstream.info/testnet/api": "testnet",
   "https://mempool.space/testnet/api": "testnet",
@@ -19,63 +24,212 @@ const TXID = "a".repeat(64);
 const FUNDING_TXID = "b".repeat(64);
 const TX_HEX = "02000000000100000000";
 
-/** Every explorer answers like an Esplora (one UTXO, an unspent outpoint, a broadcast txid) except `down` (503). */
-function fakeFetch(down: string, calls: string[]): typeof fetch {
+/** Every explorer answers like an Esplora (one UTXO, an unspent outpoint, a broadcast txid) except `isDown`. */
+function fakeFetch(
+  isDown: (baseUrl: string) => number | "network_error" | false,
+  calls: string[],
+): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     calls.push(url);
-    if (url.startsWith(down)) return new Response("upstream down", { status: 503 });
+    const base = Object.keys(EXPLORER_CHAIN).find((candidate) => url.startsWith(`${candidate}/`)) ?? url;
+    const failure = isDown(base);
+    if (failure === "network_error") {
+      throw new TypeError(`fetch failed for ${base}`);
+    }
+    if (typeof failure === "number") {
+      return new Response("upstream failure", { status: failure });
+    }
     if (url.endsWith("/utxo")) {
-      return new Response(JSON.stringify([{ txid: FUNDING_TXID, vout: 0, value: 50_000, status: { confirmed: false } }]), {
-        status: 200,
-      });
+      return new Response(
+        JSON.stringify([{ txid: FUNDING_TXID, vout: 0, value: 50_000, status: { confirmed: false } }]),
+        { status: 200 },
+      );
     }
     if (url.includes("/outspend/")) return new Response(JSON.stringify({ spent: false }), { status: 200 });
+    if (url.endsWith(`/tx/${TXID}`) && (!init?.method || init.method === "GET")) {
+      return new Response(
+        JSON.stringify({
+          vin: [{ txid: FUNDING_TXID, vout: 0 }],
+          vout: [{ value: 49_500 }],
+        }),
+        { status: 200 },
+      );
+    }
     if (url.endsWith("/tx") && init?.method === "POST") return new Response(TXID, { status: 200 });
     return new Response("not found", { status: 404 });
   }) as typeof fetch;
 }
 
-function hostsOf(calls: string[]): string[] {
-  return [...new Set(calls.map((url) => Object.keys(EXPLORER_CHAIN).find((base) => url.startsWith(`${base}/`)) ?? url))];
+function baseOf(url: string): string {
+  return Object.keys(EXPLORER_CHAIN).find((base) => url.startsWith(`${base}/`)) ?? url;
 }
 
-describe("escrow Esplora defaults stay on the escrow's own chain", () => {
-  it("lists only explorers of that network for every network", () => {
+function hostsOf(calls: string[]): string[] {
+  return [...new Set(calls.map(baseOf))];
+}
+
+describe("escrow Esplora defaults stay on the escrow's own chain and prioritize reachable upstreams", () => {
+  it("lists only explorers of that network for every network, with blockstream.info before mempool.space", () => {
     for (const [network, urls] of Object.entries(DEFAULT_ESCROW_ESPLORA_URLS)) {
       expect(urls.length, network).toBeGreaterThan(0);
       expect(urls.map((url) => [url, EXPLORER_CHAIN[url] ?? "unknown"]), network).toEqual(
         urls.map((url) => [url, network]),
       );
     }
-  });
 
-  it("uses the same explorers as the BDK wallet for Signet and Mutinynet", () => {
     expect([...DEFAULT_ESCROW_ESPLORA_URLS.mutinynet]).toEqual([...PUBLIC_ESPLORA.mutinynet]);
-    expect([...DEFAULT_ESCROW_ESPLORA_URLS.signet].sort()).toEqual([...PUBLIC_ESPLORA.signet].sort());
+    expect([...DEFAULT_ESCROW_ESPLORA_URLS.signet]).toEqual([...PUBLIC_ESPLORA.signet]);
+    expect([...DEFAULT_ESCROW_ESPLORA_URLS.testnet4]).toEqual([
+      "https://blockstream.info/testnet4/api",
+      "https://mempool.space/testnet4/api",
+    ]);
+    expect([...DEFAULT_ESCROW_ESPLORA_URLS.testnet]).toEqual([
+      "https://blockstream.info/testnet/api",
+      "https://mempool.space/testnet/api",
+    ]);
   });
 
-  it("Signet with mempool.space down falls back to blockstream.info Signet, never to Mutinynet", async () => {
+  it("aligns default explorer tx links with blockstream.info and uses the public fallback explorer on broadcast", async () => {
+    expect(escrowExplorerTxUrl("mutinynet", TXID)).toBe(`https://mutinynet.com/tx/${TXID}`);
+    expect(escrowExplorerTxUrl("signet", TXID)).toBe(`https://blockstream.info/signet/tx/${TXID}`);
+    expect(escrowExplorerTxUrl("testnet4", TXID)).toBe(`https://blockstream.info/testnet4/tx/${TXID}`);
+    expect(escrowExplorerTxUrl("testnet", TXID)).toBe(`https://blockstream.info/testnet/tx/${TXID}`);
+    expect(escrowExplorerTxUrl("regtest", TXID)).toBeUndefined();
+
     const calls: string[] = [];
-    const client = new EscrowEsploraClient({ fetch: fakeFetch("https://mempool.space/signet/api", calls) });
+    const client = new EscrowEsploraClient({
+      fetch: fakeFetch((b) => (b === "https://blockstream.info/testnet4/api" ? 503 : false), calls),
+    });
+    const sent = await client.broadcastTx({ network: "testnet4", txHex: TX_HEX });
+    expect(sent).toEqual({
+      txid: TXID,
+      baseUrl: "https://mempool.space/testnet4/api",
+      explorerUrl: `https://mempool.space/testnet4/tx/${TXID}`,
+    });
+  });
+
+  it("Signet and Testnet4 answer straight from blockstream.info when mempool.space is unreachable", async () => {
+    const calls: string[] = [];
+    const client = new EscrowEsploraClient({
+      fetch: fakeFetch((b) => (b.includes("mempool.space") ? "network_error" : false), calls),
+    });
+
+    const signetUtxos = await client.fetchAddressUtxos({ network: "signet", address: ADDR });
+    expect(signetUtxos.baseUrl).toBe("https://blockstream.info/signet/api");
+
+    const t4Utxos = await client.fetchAddressUtxos({ network: "testnet4", address: ADDR });
+    expect(t4Utxos.baseUrl).toBe("https://blockstream.info/testnet4/api");
+
+    expect(calls.map(baseOf)).toEqual([
+      "https://blockstream.info/signet/api",
+      "https://blockstream.info/testnet4/api",
+    ]);
+  });
+
+  it("Signet with blockstream.info down falls back to mempool.space Signet and sticks to it for the TTL window", async () => {
+    let clock = 1_000_000;
+    let blockstreamDown: number | "network_error" | false = 503;
+    const calls: string[] = [];
+    const client = new EscrowEsploraClient({
+      stickyTtlMs: 60_000,
+      now: () => clock,
+      fetch: fakeFetch((b) => (b === "https://blockstream.info/signet/api" ? blockstreamDown : false), calls),
+    });
 
     const utxos = await client.fetchAddressUtxos({ network: "signet", address: ADDR });
-    expect(utxos.baseUrl).toBe("https://blockstream.info/signet/api");
+    expect(utxos.baseUrl).toBe("https://mempool.space/signet/api");
     expect(utxos.utxos.map((u) => u.txid)).toEqual([FUNDING_TXID]);
+    expect(calls.map(baseOf)).toEqual([
+      "https://blockstream.info/signet/api",
+      "https://mempool.space/signet/api",
+    ]);
 
+    // Consecutive calls within the sticky TTL skip the broken primary (zero repeated timeout/503 retries).
+    calls.length = 0;
+    clock += 15_000;
     const outspend = await client.fetchOutspend({ network: "signet", txid: FUNDING_TXID, vout: 0 });
-    expect(outspend.baseUrl).toBe("https://blockstream.info/signet/api");
+    expect(outspend.baseUrl).toBe("https://mempool.space/signet/api");
 
+    clock += 15_000;
     const sent = await client.broadcastTx({ network: "signet", txHex: TX_HEX });
-    expect(sent).toMatchObject({ txid: TXID, baseUrl: "https://blockstream.info/signet/api" });
+    expect(sent).toMatchObject({ txid: TXID, baseUrl: "https://mempool.space/signet/api" });
+    expect(calls.map(baseOf)).toEqual([
+      "https://mempool.space/signet/api",
+      "https://mempool.space/signet/api",
+    ]);
 
-    expect(hostsOf(calls)).toEqual(["https://mempool.space/signet/api", "https://blockstream.info/signet/api"]);
+    // After the original sticky TTL expires, the primary is re-probed even though polling continued.
+    calls.length = 0;
+    blockstreamDown = false;
+    clock = 1_000_000 + 60_001;
+    const recovered = await client.fetchAddressUtxos({ network: "signet", address: ADDR });
+    expect(recovered.baseUrl).toBe("https://blockstream.info/signet/api");
+    expect(calls.map(baseOf)).toEqual(["https://blockstream.info/signet/api"]);
     expect(client.resolveEndpoints("signet")).not.toContain("https://mutinynet.com/api");
+  });
+
+  it("sticks after HTTP 429 or timeout, fails back immediately if the sticky host itself goes down, and does not stick on 404", async () => {
+    let clock = 5_000;
+    let mode: "primary_429" | "fallback_down" | "primary_404" = "primary_429";
+    const calls: string[] = [];
+    const client = new EscrowEsploraClient({
+      stickyTtlMs: 120_000,
+      now: () => clock,
+      fetch: fakeFetch((b) => {
+        if (mode === "primary_429" && b === "https://blockstream.info/testnet4/api") return 429;
+        if (mode === "fallback_down" && b === "https://mempool.space/testnet4/api") return "network_error";
+        if (mode === "primary_404" && b === "https://blockstream.info/testnet4/api") return 404;
+        return false;
+      }, calls),
+    });
+
+    // 1. Primary 429 promotes fallback to sticky.
+    const first = await client.fetchAddressUtxos({ network: "testnet4", address: ADDR });
+    expect(first.baseUrl).toBe("https://mempool.space/testnet4/api");
+    calls.length = 0;
+    const second = await client.fetchAddressUtxos({ network: "testnet4", address: ADDR });
+    expect(second.baseUrl).toBe("https://mempool.space/testnet4/api");
+    expect(calls.map(baseOf)).toEqual(["https://mempool.space/testnet4/api"]);
+
+    // 2. If the sticky fallback itself fails while primary is healthy again, it fails back to primary and clears sticky.
+    calls.length = 0;
+    mode = "fallback_down";
+    clock += 1_000;
+    const failedBack = await client.fetchAddressUtxos({ network: "testnet4", address: ADDR });
+    expect(failedBack.baseUrl).toBe("https://blockstream.info/testnet4/api");
+    expect(calls.map(baseOf)).toEqual([
+      "https://mempool.space/testnet4/api",
+      "https://blockstream.info/testnet4/api",
+    ]);
+
+    // 3. A 404 on /tx/:txid (mempool gossip lag) falls back for that tx lookup without demoting the healthy primary.
+    calls.length = 0;
+    mode = "primary_404";
+    const spent = await client.verifyTxSpendsOutpoint({
+      network: "testnet4",
+      txid: TXID,
+      prevTxid: FUNDING_TXID,
+      prevVout: 0,
+    });
+    expect(spent).toBe(true);
+    expect(calls.map(baseOf)).toEqual([
+      "https://blockstream.info/testnet4/api",
+      "https://mempool.space/testnet4/api",
+    ]);
+
+    calls.length = 0;
+    mode = "fallback_down";
+    const nextPoll = await client.fetchAddressUtxos({ network: "testnet4", address: ADDR });
+    expect(nextPoll.baseUrl).toBe("https://blockstream.info/testnet4/api");
+    expect(calls.map(baseOf)).toEqual(["https://blockstream.info/testnet4/api"]);
   });
 
   it("Mutinynet with mutinynet.com down fails instead of answering from the public Signet", async () => {
     const calls: string[] = [];
-    const client = new EscrowEsploraClient({ fetch: fakeFetch("https://mutinynet.com/api", calls) });
+    const client = new EscrowEsploraClient({
+      fetch: fakeFetch((b) => (b === "https://mutinynet.com/api" ? 503 : false), calls),
+    });
 
     await expect(client.fetchAddressUtxos({ network: "mutinynet", address: ADDR })).rejects.toThrow(/HTTP 503/);
     await expect(client.fetchOutspend({ network: "mutinynet", txid: FUNDING_TXID, vout: 0 })).rejects.toThrow(
