@@ -668,10 +668,12 @@ export function filesNaming(changed, files, keep, folders = true) {
   const exact = new Set(changed);
   // A file is read only when it holds the name of a changed file or of a folder one is in.
   const words = [...new Set(changed.flatMap((p) => (folders ? p.split("/") : [p.split("/").pop()])))];
+  // The folders a changed file is in, at every depth: one lookup per folder named, not one pass over `changed`.
+  const above = new Set(folders ? changed.flatMap((p) => p.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))) : []);
   const out = [];
   for (const [path, text] of Object.entries(files)) {
     if (!keep(path) || !words.some((w) => text.includes(w))) continue;
-    if (namedPaths(path, text).some((n) => exact.has(n.path) || (folders && n.dir && changed.some((c) => c.startsWith(`${n.path}/`))))) out.push(path);
+    if (namedPaths(path, text).some((n) => exact.has(n.path) || (n.dir && above.has(n.path)))) out.push(path);
   }
   return out.sort();
 }
