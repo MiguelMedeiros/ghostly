@@ -363,21 +363,49 @@ export interface GroupMarks {
   lastMessageAt: Map<string, number>; lastPeerMessageAt: Map<string, number>; lastMentionAt: Map<string, number>;
   /** Per group, the message each mark was last moved by (`markedBy`): only a removal of one of them reads the history. */
   by: Map<string, MarkedBy>;
+  /**
+   * Per group, when its latest messages came (`noteArrival`), by message id, the oldest dropped past `ARRIVALS_KEPT`:
+   * what `unmark` takes the unread and "@" back to. A line handed to me late keeps its own (written) time in the history.
+   */
+  came?: Map<string, Map<string, Arrival>>;
 }
 /** The messages a group's marks were last moved by. */
 export interface MarkedBy { last?: string; peer?: string; mention?: string }
+/** When a message came, for the marks it counts in: another member's (`peer`), one that names me (`mention`). */
+export interface Arrival { peer?: number; mention?: number }
+/** Messages a group keeps the arrival of (`GroupMarks.came`): `unmark` goes back past the newest few only. */
+export const ARRIVALS_KEPT = 64;
+
+/** A new message came at `came`: kept (`GroupMarks.came`) for the marks it counts in, if any. */
+function noteArrival(marks: GroupMarks, groupId: string, id: string, came: number, peer: boolean, mentioned: boolean): void {
+  if (!peer && !mentioned) return;
+  const all = marks.came ??= new Map();
+  let arrived = all.get(groupId);
+  if (!arrived) all.set(groupId, (arrived = new Map()));
+  const was = arrived.get(id);
+  arrived.delete(id);
+  arrived.set(id, { ...was, ...(peer && { peer: Math.max(came, was?.peer ?? 0) }), ...(mentioned && { mention: Math.max(came, was?.mention ?? 0) }) });
+  if (arrived.size > ARRIVALS_KEPT) arrived.delete(arrived.keys().next().value!);
+}
+
+/** Whether `unmark` has something to do for this message: it moved one of the group's marks last, or its arrival is kept. */
+export const marksMoved = (marks: GroupMarks, groupId: string, id: string): boolean => {
+  const by = marks.by.get(groupId) ?? {};
+  return by.last === id || by.peer === id || by.mention === id || !!marks.came?.get(groupId)?.has(id);
+};
 
 /**
  * A message came at `came`: the marks move to it (never back), and it is noted as the one that moved them (`unmark`
- * reads the history again only for one of those).
+ * reads the history again only for one of those). `arrived`: a new row (not a copy I had), whose arrival is kept.
  */
-export function markCame(marks: GroupMarks, groupId: string, id: string, came: number, peer: boolean, mentioned: boolean): void {
+export function markCame(marks: GroupMarks, groupId: string, id: string, came: number, peer: boolean, mentioned: boolean, arrived = false): void {
   const by = { ...marks.by.get(groupId) };
   const move = (map: Map<string, number>) => { if (came < (map.get(groupId) ?? 0)) return false; map.set(groupId, came); return true; };
   if (move(marks.lastMessageAt)) by.last = id;
   if (mentioned && move(marks.lastMentionAt)) by.mention = id;
   if (peer && move(marks.lastPeerMessageAt)) by.peer = id;
   marks.by.set(groupId, by);
+  if (arrived) noteArrival(marks, groupId, id, came, peer, mentioned);
 }
 
 /**
@@ -429,6 +457,7 @@ export async function noteSyncedGroupMessage(
   if (moveMention && advance(marks.lastMentionAt)) nextBy.mention = message.id;
   if (movePeer && advance(marks.lastPeerMessageAt)) nextBy.peer = message.id;
   marks.by.set(groupId, nextBy);
+  noteArrival(marks, groupId, message.id, came, movePeer, moveMention);
 
   const before = group.came;
   noteCame(group, came, movePeer, moveMention, nextBy);
@@ -438,6 +467,16 @@ export async function noteSyncedGroupMessage(
 /** Bounded window sizes for group boot hydration (`getMessagePage` and `getMessageSummary`). */
 export const GROUP_BOOT_WINDOW = 256;
 export const GROUP_SUMMARY_SCAN = 1024;
+
+/**
+ * `load`'s marks: a newest line that counts from when it came (`came`, later than its own time) is kept as come then
+ * (`GroupMarks.came`), so a newer line taken back later goes back to it, as before the restart.
+ */
+function cameAgain(marks: GroupMarks, groupId: string, peer: StoredMessage | undefined, peerAt: number | undefined, mention: StoredMessage | undefined, mentionAt: number | undefined): void {
+  marks.came?.delete(groupId);
+  if (peer && peerAt! > peer.timestamp) noteArrival(marks, groupId, peer.id, peerAt!, true, false);
+  if (mention && mentionAt! > mention.timestamp) noteArrival(marks, groupId, mention.id, mentionAt!, false, true);
+}
 
 /** What `load` reads a group's marks from: the newest rows (`newestMarked`), and when its latest came if later (`came`). */
 export function loadMarks(marks: GroupMarks, group: Pick<StoredGroup, "id" | "came">, history: StoredMessage[]): void {
@@ -449,6 +488,7 @@ export function loadMarks(marks: GroupMarks, group: Pick<StoredGroup, "id" | "ca
   const mentionAt = cameOrWritten(mention?.timestamp, mention ? group.came?.mention : undefined);
   if (mentionAt) marks.lastMentionAt.set(group.id, mentionAt);
   marks.by.set(group.id, { last: last?.id, peer: peer?.id, mention: mention?.id });
+  cameAgain(marks, group.id, peer, peerAt, mention, mentionAt);
 }
 
 /** Populates `marks` directly from a `ChatMessageSummary` without loading full group history. */
@@ -460,6 +500,7 @@ export function loadMarksFromSummary(marks: GroupMarks, group: Pick<StoredGroup,
   const mentionAt = cameOrWritten(mention?.timestamp, mention ? group.came?.mention : undefined);
   if (mentionAt) marks.lastMentionAt.set(group.id, mentionAt);
   marks.by.set(group.id, { last: last?.id, peer: peer?.id, mention: mention?.id });
+  cameAgain(marks, group.id, peer, peerAt, mention, mentionAt);
 }
 
 /**
@@ -564,7 +605,7 @@ export async function loadNewest(marks: GroupMarks, store: Pick<GroupStore, "get
 
 /** A group gone from this engine: its marks too. */
 export function dropMarks(marks: GroupMarks, groupId: string): void {
-  marks.lastMessageAt.delete(groupId); marks.lastPeerMessageAt.delete(groupId); marks.lastMentionAt.delete(groupId); marks.by.delete(groupId);
+  marks.lastMessageAt.delete(groupId); marks.lastPeerMessageAt.delete(groupId); marks.lastMentionAt.delete(groupId); marks.by.delete(groupId); marks.came?.delete(groupId);
 }
 
 const countsInGroupMarks = (m: StoredMessage): boolean =>
@@ -615,26 +656,42 @@ export async function newestMarkedOf(store: Pick<GroupStore, "getMessages" | "ge
 /**
  * A message deleted for everyone (WISP 400 § Delete for everyone: a tombstone does not count as unread or move the
  * chat): the marks it moved go back to the newest line still kept, as `load` reads them, and the record's `came` it
- * raised goes too. A mark a newer line moved stays, and the history is read only when the message moved one
+ * raised goes back with them (to when a line still kept came, `GroupMarks.came`). A mark a newer line moved stays, and the history is read only when the message moved one
  * (`markedBy`): removals go at the pace of edits. `history`: where the group's rows are, read from the newest back
  * until each mark to move is found (`newestMarkedOf`). True when `came` changed (the record is to be saved).
  * `mentionOnly`: an edit took my mention out of it: the message is still there, so only the "@" goes back.
  */
 export async function unmark(marks: GroupMarks, group: Pick<StoredGroup, "came"> | undefined, groupId: string, history: Pick<GroupStore, "getMessages" | "getMessagePage">, removed: StoredMessage, mentionOnly = false): Promise<boolean> {
+  // Its arrival goes too (its "@" alone when it stays), whether it moved a mark or not.
+  const arrived = marks.came?.get(groupId), gone = arrived?.get(removed.id);
+  if (gone && mentionOnly) delete gone.mention;
+  else if (gone) arrived!.delete(removed.id);
   const by = marks.by.get(groupId);
   const last = !mentionOnly && by?.last === removed.id, peer = !mentionOnly && by?.peer === removed.id, mention = by?.mention === removed.id;
   if (!by || !(last || peer || mention)) return false;
   const newest = await newestMarkedOf(history, MESSAGE_LINK(groupId), removed.id, { last, peer, mention });
   const back = (map: Map<string, number>, row: StoredMessage | undefined) => { if (row) map.set(groupId, row.timestamp); else map.delete(groupId); };
+  // The unread and the "@" go back to when the newest line kept came, never below a later arrival still kept: a line
+  // handed to me late has its own (written) time in the history, before I last looked. The record keeps that moment
+  // (`came`), as `load` reads it, or none where the line's own time says as much.
+  const backCame = (map: Map<string, number>, row: StoredMessage | undefined, kind: keyof Arrival): number | undefined => {
+    back(map, row);
+    if (!row) return undefined;
+    let at = row.timestamp;
+    for (const a of arrived?.values() ?? []) at = Math.max(at, a[kind] ?? 0);
+    if (at === row.timestamp) return undefined;
+    map.set(groupId, at);
+    return at;
+  };
   let came = false;
   if (last) back(marks.lastMessageAt, newest.last);
   if (peer) {
-    back(marks.lastPeerMessageAt, newest.peer);
-    if (group?.came?.peer !== undefined) { group.came = { ...group.came, peer: undefined }; came = true; }
+    const at = backCame(marks.lastPeerMessageAt, newest.peer, "peer");
+    if (group && group.came?.peer !== at) { group.came = { ...group.came, peer: at }; came = true; }
   }
   if (mention) {
-    back(marks.lastMentionAt, newest.mention);
-    if (group?.came?.mention !== undefined) { group.came = { ...group.came, mention: undefined }; came = true; }
+    const at = backCame(marks.lastMentionAt, newest.mention, "mention");
+    if (group && group.came?.mention !== at) { group.came = { ...group.came, mention: at }; came = true; }
   }
   const nextBy = { last: last ? newest.last?.id : by.last, peer: peer ? newest.peer?.id : by.peer, mention: mention ? newest.mention?.id : by.mention };
   marks.by.set(groupId, nextBy);
@@ -2000,10 +2057,9 @@ export class Groups {
    * A message deleted for everyone left this device (`removed`, the row as it was): the group's unread, "@" and place
    * in the list go back to what they were without it (`unmark`), after a restart too.
    */
-  /** Whether this message moved one of the group's marks last (`unmark` has something to do for it). */
+  /** Whether `unmark` has something to do for this message: it moved one of the group's marks last, or its arrival is kept. */
   movedMarks(groupId: string, messageId: string): boolean {
-    const by = (this.isCommunity(groupId) ? this.communities.markedBy(groupId) : this.marks.by.get(groupId)) ?? {};
-    return by.last === messageId || by.peer === messageId || by.mention === messageId;
+    return this.isCommunity(groupId) ? this.communities.movedMarks(groupId, messageId) : marksMoved(this.marks, groupId, messageId);
   }
 
   /** `mentionOnly`: an edit took my mention out of the message, which stays: its "@" alone goes back. */
@@ -3934,7 +3990,7 @@ export class Groups {
           Boolean(this.host.isEscrowProtocol?.(MESSAGE_LINK(state.id), m.id)) ||
           isHiddenPlsEscrowProtocolMessage(message);
         if (!quietProtocol) {
-          markCame(this.marks, state.id, m.id, came, m.sender !== session.myKey, marked);
+          markCame(this.marks, state.id, m.id, came, m.sender !== session.myKey, marked, stored !== false);
           noteCame(this.stored.get(state.id), came, m.sender !== session.myKey, marked, this.marks.by.get(state.id));
         }
         // A new row's marks (the list's order, unread) moved after its state was asked for: this group's view, named again.
