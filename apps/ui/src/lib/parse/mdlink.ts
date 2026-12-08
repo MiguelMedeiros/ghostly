@@ -26,11 +26,9 @@ function hostOf(url: string): string | null {
 const ADDRESS =
   /(?:[a-z][a-z\d+.-]{0,20}:\/\/)?[\p{L}\p{N}][\p{L}\p{N}\p{M}-]{0,62}(?:\.\p{M}*[\p{L}\p{N}][\p{L}\p{N}\p{M}-]{0,62}){1,8}/giu;
 /** Ends in a top-level domain (letters), or is an IPv4 address. "v1.2", "3.14" and "e.g." are not hosts. */
-const LOOKS_LIKE_HOST =
-  /\.\p{M}*\p{L}[\p{L}\p{N}\p{M}-]{1,62}$|^\d{1,3}(?:\.\d{1,3}){3}$/u;
+const LOOKS_LIKE_HOST = /\.\p{M}*\p{L}[\p{L}\p{N}\p{M}-]{1,62}$|^\d{1,3}(?:\.\d{1,3}){3}$/u;
 /** File extensions no top-level domain uses: "report.pdf", "Node.js" and "package.json" are names, not hosts. */
-const NOT_A_TLD =
-  /\.(?:[cm]?js|jsx|tsx?|json|css|html?|txt|log|csv|png|jpe?g|gif|svg|webp|toml|ya?ml|lock|wasm|pdf|rb|go)$/i;
+const NOT_A_TLD = /\.(?:[cm]?js|jsx|tsx?|json|css|html?|txt|log|csv|png|jpe?g|gif|svg|webp|toml|ya?ml|lock|wasm|pdf|rb|go)$/i;
 /** Extensions that are country domains too (Moldova, Paraguay…): a file only as a path's last part ("docs/CHAT.md"). */
 const FILE_IN_PATH = /\.(?:md|py|rs|sh)$/i;
 /**
@@ -71,13 +69,10 @@ function tldSkeleton(word: string): string {
   const bare = word
     .normalize("NFKD")
     .replace(/[\p{M}ـ]/gu, "")
-    .replace(/[ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ]/gu, (small) =>
-      String.fromCharCode(small.charCodeAt(0) + 1),
-    );
+    .replace(/[ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ]/gu, (small) => String.fromCharCode(small.charCodeAt(0) + 1));
   // Katakana and Hiragana draw many letters alike ("ミんな" reads as "みんな"), so both are read as Hiragana last.
-  return TLD_LOOKS.reduce((w, [look, as]) => w.replace(look, as), bare).replace(
-    /[ァ-ヶ]/gu,
-    (kana) => String.fromCharCode(kana.charCodeAt(0) - 0x60),
+  return TLD_LOOKS.reduce((w, [look, as]) => w.replace(look, as), bare).replace(/[ァ-ヶ]/gu, (kana) =>
+    String.fromCharCode(kana.charCodeAt(0) - 0x60),
   );
 }
 /** The top-level domains (ICANN) written in those letters. */
@@ -94,10 +89,7 @@ const SCRIPT_TLDS = new Set(
     .map(tldSkeleton),
 );
 /** Whether `word`, after a dot, is a sentence's next word rather than a top-level domain (`SCRIPT_WORD`). */
-const sentenceWord = (word: string) =>
-  SCRIPT_WORD.test(word) &&
-  !LATIN_LOOK.test(word) &&
-  !SCRIPT_TLDS.has(tldSkeleton(word));
+const sentenceWord = (word: string) => SCRIPT_WORD.test(word) && !LATIN_LOOK.test(word) && !SCRIPT_TLDS.has(tldSkeleton(word));
 /**
  * Characters a browser reads as the dot between a host's labels, and ones that only look like it (Unicode's
  * confusables of "." and the middle, raised and word-separator dots fonts draw like it). Read before NFKC ("˙" would
@@ -110,8 +102,7 @@ const DOTS =
  * letter included: they draw in one place, so they are one dot, and none beside a written one ("paypaḷ.com"). Only
  * other marks between two of them, so the run has one reading.
  */
-const MARK_DOTS =
-  /(\.\p{M}*)?[̣̥\u{1d16d}](?:[^\P{M}̣̥\u{1d16d}]*[̣̥\u{1d16d}])*(\p{M}*\.)?/gu;
+const MARK_DOTS = /(\.\p{M}*)?[̣̥\u{1d16d}](?:[^\P{M}̣̥\u{1d16d}]*[̣̥\u{1d16d}])*(\p{M}*\.)?/gu;
 /**
  * A word: letters with their marks, and digits, across the narrow spaces that read as no gap (as `SPACE_BY_DOT` has
  * them), so a space of a pixel or two cannot set a stroke letter and its mark off as a word of their own script.
@@ -121,37 +112,23 @@ const WORD = /[\p{L}\p{M}\p{N}\u2000-\u200a\u202f\u205f]+/gu;
 const scriptDot = (script: string, marks: string) => ({
   marks: new RegExp(`[${marks}]`, "gu"),
   own: new RegExp(`(?=\\p{L})\\p{sc=${script}}`, "u"),
-  other: new RegExp(
-    `(?=\\p{L})[^\\p{sc=${script}}\\p{sc=Common}\\p{sc=Inherited}]`,
-    "u",
-  ),
+  other: new RegExp(`(?=\\p{L})[^\\p{sc=${script}}\\p{sc=Common}\\p{sc=Inherited}]`, "u"),
 });
 /**
  * Thai and Lao phinthu, the Hebrew hiriq and lower dot and the Arabic dot below and tone dot below draw on an "l" like
  * U+0323. "ภิกฺขุ" and "שִׁיר" keep theirs; on a letter of the script that looks like an "l", in a Latin word, it is a
  * dot ("paypaๅฺcom").
  */
-const SCRIPT_DOTS = [
-  scriptDot("Thai", "ฺ"),
-  scriptDot("Lao", "຺"),
-  scriptDot("Hebrew", "ִׅ"),
-  scriptDot("Arabic", "ٜ࣭"),
-];
+const SCRIPT_DOTS = [scriptDot("Thai", "ฺ"), scriptDot("Lao", "຺"), scriptDot("Hebrew", "ִׅ"), scriptDot("Arabic", "ٜ࣭")];
 
 /** The label with each thing that reads as the dot between a host's labels written as one ".". */
 function readDots(text: string): string {
   text = text.replace(WORD, (word) =>
-    SCRIPT_DOTS.reduce(
-      (w, s) =>
-        s.own.test(w) && !s.other.test(w) ? w : w.replace(s.marks, "̣"),
-      word,
-    ),
+    SCRIPT_DOTS.reduce((w, s) => (s.own.test(w) && !s.other.test(w) ? w : w.replace(s.marks, "̣")), word),
   );
   return text
     .replace(DOTS, ".")
-    .replace(MARK_DOTS, (_, before?: string, after?: string) =>
-      before || after ? (before ?? "") + (after ?? "") : ".",
-    );
+    .replace(MARK_DOTS, (_, before?: string, after?: string) => (before || after ? (before ?? "") + (after ?? "") : "."));
 }
 
 /**
@@ -159,8 +136,7 @@ function readDots(text: string): string {
  * a gap of a pixel or two that reads as none ("paypal .com"). Read before NFKC, which makes them a word's space; a
  * word's space, a no-break one and an ideographic one show their gap and are left alone.
  */
-const SPACE_BY_DOT =
-  /[\u2000-\u200a\u202f\u205f]+(?=\.)|(?<=\.)[\u2000-\u200a\u202f\u205f]+/gu;
+const SPACE_BY_DOT = /[\u2000-\u200a\u202f\u205f]+(?=\.)|(?<=\.)[\u2000-\u200a\u202f\u205f]+/gu;
 /**
  * Bars a font can draw as an "l" ("paypa\u2223.com"): the vertical line, divides, Hebrew paseq, the vertical line extension,
  * the broken-circle bar, box drawing light vertical, the light vertical bar and the danda. Read after NFKC, which makes
@@ -182,22 +158,12 @@ const TYPO_SPACE = /[\u2000-\u200a\u202f\u205f]/gu;
  * four-per-em, three-per-em, en and figure, em): a reading takes out those up to one width and keeps the wider ones as
  * gaps, as the eye does when one text holds an em space and a hair space ("secure paypal.c om").
  */
-const BY_WIDTH = [
-  "\u200a",
-  "\u2006",
-  "\u2009\u202f",
-  "\u2008\u205f",
-  "\u2005",
-  "\u2004",
-  "\u2000\u2002\u2007",
-  "\u2001\u2003",
-].map((_, i, all) => {
-  const set = all.slice(0, i + 1).join("");
-  return new RegExp(
-    `[${set}]+(?=\\.)|(?<=\\.)[${set}]+|(?<=[\\p{L}\\p{N}\\p{M}])[${set}]+(?=[\\p{L}\\p{N}\\p{M}])`,
-    "gu",
-  );
-});
+const BY_WIDTH = ["\u200a", "\u2006", "\u2009\u202f", "\u2008\u205f", "\u2005", "\u2004", "\u2000\u2002\u2007", "\u2001\u2003"].map(
+  (_, i, all) => {
+    const set = all.slice(0, i + 1).join("");
+    return new RegExp(`[${set}]+(?=\\.)|(?<=\\.)[${set}]+|(?<=[\\p{L}\\p{N}\\p{M}])[${set}]+(?=[\\p{L}\\p{N}\\p{M}])`, "gu");
+  },
+);
 
 /**
  * A whole emoji: a keycap ("1️⃣"), a flag drawn from tags (🏴 and its tag letters), or pictographs joined by zero-width
@@ -226,25 +192,14 @@ export function labelMisleads(label: string, url: string): boolean {
   label = label.normalize("NFD");
   const target = hostOf(url);
   if (!target) return true;
-  if (
-    CONTROL.test(label) ||
-    new RegExp(INVISIBLE.source, "u").test(label.replace(EMOJI, ""))
-  )
-    return true;
-  const read = (spaces: RegExp) =>
-    readDots(readDots(label).replace(spaces, "").normalize("NFKC"));
+  if (CONTROL.test(label) || new RegExp(INVISIBLE.source, "u").test(label.replace(EMOJI, ""))) return true;
+  const read = (spaces: RegExp) => readDots(readDots(label).replace(spaces, "").normalize("NFKC"));
   // Two kinds of those spaces in one text can be one gap the eye sees and one it does not: read it at each width too.
   // Only then, so a text with one kind costs two readings.
   const kinds = new Set(label.match(TYPO_SPACE));
-  const readings = new Set([
-    read(SPACE_BY_DOT),
-    read(NARROW_SPACE),
-    ...(kinds.size > 1 ? BY_WIDTH.map(read) : []),
-  ]);
+  const readings = new Set([read(SPACE_BY_DOT), read(NARROW_SPACE), ...(kinds.size > 1 ? BY_WIDTH.map(read) : [])]);
   // A bar reads as an "l" in some fonts and as a bar in others: either reading naming another host counts.
-  for (const text of readings)
-    for (const t of new Set([text, text.replace(BARS, "l")]))
-      if (namesAnotherHost(t, target)) return true;
+  for (const text of readings) for (const t of new Set([text, text.replace(BARS, "l")])) if (namesAnotherHost(t, target)) return true;
   return false;
 }
 
@@ -259,24 +214,14 @@ function namesAnotherHost(text: string, target: string): boolean {
       const labels = bare.split(".");
       while (labels.length > 1 && sentenceWord(labels[labels.length - 1])) {
         const before = labels.slice(0, -1);
-        if (
-          !SCRIPT_WORD.test(before[before.length - 1]) &&
-          !LOOKS_LIKE_HOST.test(before.join("."))
-        )
-          break;
+        if (!SCRIPT_WORD.test(before[before.length - 1]) && !LOOKS_LIKE_HOST.test(before.join("."))) break;
         labels.pop();
       }
       bare = labels.join(".");
       if (!LOOKS_LIKE_HOST.test(bare) || NOT_A_TLD.test(bare)) continue;
       // "docs/CHAT.md": after a path's slash (not the "//" of an address).
       const at = found.index;
-      if (
-        FILE_IN_PATH.test(bare) &&
-        text[at - 1] === "/" &&
-        at > 1 &&
-        !/[/:]/.test(text[at - 2])
-      )
-        continue;
+      if (FILE_IN_PATH.test(bare) && text[at - 1] === "/" && at > 1 && !/[/:]/.test(text[at - 2])) continue;
     }
     // A host in other letters than ASCII: even the link's own is drawn as written ("раураl.com"), while a bare link
     // of it shows its punycode.
@@ -291,13 +236,7 @@ function namesAnotherHost(text: string, target: string): boolean {
 /** A label's words without its markers, for the chat list; `revealed` reads a spoiler's words as a tap shows them. */
 function labelText(label: Segment[], revealed = false): string {
   return label
-    .map((s) =>
-      s.type === "span"
-        ? s.style === "spoiler" && !revealed
-          ? SPOILER_PLAIN
-          : labelText(s.children, revealed)
-        : s.text,
-    )
+    .map((s) => (s.type === "span" ? (s.style === "spoiler" && !revealed ? SPOILER_PLAIN : labelText(s.children, revealed)) : s.text))
     .join("");
 }
 
@@ -307,20 +246,16 @@ function labelText(label: Segment[], revealed = false): string {
  */
 export const mdLink: Detector<"md-link", MdLinkData> = {
   kind: "md-link",
-  pattern:
-    /\[([^[\]\n]{1,200})\]\((https?:\/\/[^\s()<>]{1,4096}(?:\([^\s()<>]{0,256}\)[^\s()<>]{0,1024})?)\)/gi,
+  pattern: /\[([^[\]\n]{1,200})\]\((https?:\/\/[^\s()<>]{1,4096}(?:\([^\s()<>]{0,256}\)[^\s()<>]{0,1024})?)\)/gi,
   accept(match) {
     const [, text, url] = match;
     if (!text.trim() || !hostOf(url)) return null;
     const label = tokenizeInline(text, []);
     // The written text, and the words the bubble draws: markers can split a host ("paypal.**com**") it shows whole.
-    const showUrl =
-      labelMisleads(text, url) || labelMisleads(labelText(label, true), url);
+    const showUrl = labelMisleads(text, url) || labelMisleads(labelText(label, true), url);
     return { data: { url, label, showUrl } };
   },
   plain(atom: Atom<"md-link", MdLinkData>) {
-    return atom.data.showUrl
-      ? shownUrl(atom.data.url)
-      : labelText(atom.data.label);
+    return atom.data.showUrl ? shownUrl(atom.data.url) : labelText(atom.data.label);
   },
 };
