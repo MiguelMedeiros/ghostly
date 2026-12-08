@@ -61,8 +61,10 @@ export function ChatHoldDialog({ peer, name, onSave, onClose }: { peer: PeerLink
           <p className="text-xs text-text-muted mt-1">{fillNames(t("chat.hold.intro", { days, size }), { name })}</p>
         </div>
         <div className="bg-surface rounded-xl divide-y divide-border">
-          <div className="flex items-center gap-3 px-4 py-3">
-            <div className="min-w-0 flex-1">
+          {/* As a Settings row (layout/Section.tsx): the words keep 12rem and the switch goes under them when both do not
+              fit. Beside it on a phone at 200% text size, they had ~45 px and "l'absence" ran under the switch. */}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+            <div className="min-w-0 flex-[1_1_12rem]">
               <p className="text-sm text-text-primary">{t("chat.hold.switch")}</p>
               <p className="text-[11px] text-text-secondary" data-testid="chat-hold-contact">{contact}</p>
             </div>
