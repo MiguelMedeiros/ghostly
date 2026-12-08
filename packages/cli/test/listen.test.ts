@@ -746,7 +746,8 @@ describe("listen with an allowlist and --turns", () => {
       handle({ ...received("c1", "b", "two"), seq: 8 });
       await vi.waitFor(() => expect(readFileSync(cursor, "utf8").trim()).toBe("8"));
       expect(lines.map((line) => (JSON.parse(line) as { seq: number }).seq)).toEqual([7, 8]);
-      const said = stderr.mock.calls.map(([text]) => String(text));
+      // Its own lines: a hook an earlier test started may still write to this process's stderr.
+      const said = stderr.mock.calls.map(([text]) => String(text)).filter((text) => text.startsWith("ghostly:"));
       expect(said).toHaveLength(1);
       expect(said[0]).toMatch(/contact of chat c1 .*connection refused.*holding event 7 \(message\.received\)/);
     } finally { stderr.mockRestore(); }
@@ -771,13 +772,13 @@ describe("listen with an allowlist and --turns", () => {
       expect(lines).toEqual([]);
       expect(existsSync(cursor)).toBe(false);
       expect(handle.behind()).toBe(4);
-      const said = stderr.mock.calls.map(([text]) => String(text));
-      expect(said).toHaveLength(1);
-      expect(said[0]).toMatch(/could not look up the contact of chat c1 for --from \(The daemon did not answer.*\): holding event 7 \(message\.received\) until it answers/);
+      const said = () => stderr.mock.calls.map(([text]) => String(text)).filter((text) => text.startsWith("ghostly:"));
+      expect(said()).toHaveLength(1);
+      expect(said()[0]).toMatch(/could not look up the contact of chat c1 for --from \(The daemon did not answer.*\): holding event 7 \(message\.received\) until it answers/);
       up = true;
       await vi.waitFor(() => expect(readFileSync(cursor, "utf8").trim()).toBe("10"), { timeout: 5000 });
       expect(lines.map((line) => (JSON.parse(line) as { seq: number }).seq)).toEqual([7, 8, 9]);
-      expect(stderr).toHaveBeenCalledTimes(1);
+      expect(said()).toHaveLength(1);
     } finally { stderr.mockRestore(); }
   });
 
@@ -793,7 +794,7 @@ describe("listen with an allowlist and --turns", () => {
       dropping({ ...received("c2", "b", "two"), seq: 8 });
       await vi.waitFor(() => expect(readFileSync(none, "utf8").trim()).toBe("8"));
       expect(lines).toEqual([]);
-      expect(stderr).not.toHaveBeenCalled();
+      expect(stderr.mock.calls.map(([text]) => String(text)).filter((text) => text.startsWith("ghostly:"))).toEqual([]);
 
       const held = join(dir, "held");
       const peerOf = vi.fn(async (): Promise<string | null> => { throw new Error("connection refused"); });
