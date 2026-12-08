@@ -3,7 +3,7 @@ import { act } from "@testing-library/react";
 import { engine, MESSAGE_CHANGES_TICK_MS } from "@ghostly/browser/platform/engine";
 import type { StoredMessage } from "@ghostly/browser/shared/types";
 import { getUnreadCount, loadSession } from "../../lib/storage";
-import type { ChatSession } from "../../lib/types";
+import type { ChatMessage, ChatSession } from "../../lib/types";
 import { fakeEngine, linkView } from "../fakeEngine";
 
 // covers: chat.paired.storage
@@ -126,5 +126,49 @@ describe("a chat's newest page from the engine", () => {
     fakeEngine.newestPage(linkId, history(N).slice(-PAGE));
     await tick();
     expect(fakeEngine.historyAsks).toEqual([linkId]);
+  });
+
+  /**
+   * A chat whose record kept these rows from before the engine kept it, read up to its newest message, its N messages in
+   * the engine now: the page gets their newest page at its start.
+   */
+  async function keptBefore(id: string, rows: (row: (i: number) => StoredMessage) => ChatMessage[]) {
+    const peer = id.repeat(52);
+    const linkId = `link-${id}`;
+    const row = (i: number): StoredMessage => ({ linkId, id: `peer_${i}`, text: `message ${i}`, sender: "peer", timestamp: NOW - (N - i) * 1_000, via: "datalink" });
+    const stored: ChatSession = {
+      id, profile: "paired-chat/1", mySeedB64: `seed-${id}`, peerPubKeyB64: peer, encKeyB64: "enc", createdAt: NOW - N * 2_000, messages: rows(row),
+    };
+    localStorage.setItem(`ghostly_${id}`, JSON.stringify(stored));
+    localStorage.setItem(`ghostly_read_${id}`, String(N));
+    localStorage.setItem(`ghostly_read_id_${id}`, `peer_${N - 1}`);
+    fakeEngine.update({ links: [linkView({ id: linkId, peerPubKeyZ32: peer, profile: "paired-chat/1" })] });
+    const { startSessionSync } = await import("@ghostly/browser/platform/sync");
+    startSessionSync();
+    const history = Array.from({ length: N }, (_, i) => row(i));
+    fakeEngine.newestPage(linkId, history.slice(-PAGE));
+    await tick();
+    return { linkId, history };
+  }
+  const mirrored = (m: StoredMessage): ChatMessage => ({ id: m.id, text: m.text, sender: "peer", timestamp: m.timestamp });
+
+  it("lets go a message its record kept from before the page: asks for the whole history once, and stores metadata only", async () => {
+    const { linkId, history } = await keptBefore("e", (row) => [mirrored(row(0))]);
+    // The engine answers what the page asked for.
+    for (const asked of [...fakeEngine.historyAsks]) fakeEngine.messages(asked, history);
+    await tick();
+    expect(storedCopy("e").messages).toEqual([]);
+    expect(localStorage.getItem("ghostly_e")!.length).toBeLessThan(1_000);
+    expect(fakeEngine.historyAsks).toEqual([linkId]);
+    expect(loadSession("e")!.messages).toHaveLength(N);
+  });
+
+  it("asks for no whole history for a call's line its record keeps from before the page: the engine never holds one", async () => {
+    const call: ChatMessage = { id: "call_1", text: "", sender: "system", timestamp: NOW - N * 1_500, callEvent: { type: "call_missed" } };
+    const { linkId } = await keptBefore("f", (row) => [call, mirrored(row(N - PAGE))]);
+    await tick();
+    expect(engine.whole(linkId)).toBe(false);
+    expect(fakeEngine.historyAsks).toEqual([]);
+    expect(storedCopy("f").messages.map((m) => m.id)).toEqual(["call_1"]);
   });
 });
