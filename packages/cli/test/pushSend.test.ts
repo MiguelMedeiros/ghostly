@@ -11,7 +11,7 @@ vi.mock("@ghostly/core", async (importOriginal) => {
   return { ...core, checkPushEndpoint: (endpoint: string) => local.on ? new URL(endpoint) : core.checkPushEndpoint(endpoint) };
 });
 
-const push =(url: string) => ({ url, headers: { Authorization: "vapid t=a.b.c, k=K", TTL: "60" }, body: new Uint8Array(4) });
+const push = (url: string) => ({ url, headers: { Authorization: "vapid t=a.b.c, k=K", TTL: "60" }, body: new Uint8Array(4) });
 
 describe("the CLI's wake-up push (WISP 401 § Wake-up push)", () => {
   it("reads addresses as bytes", () => {
