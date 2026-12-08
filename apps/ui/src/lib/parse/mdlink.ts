@@ -32,10 +32,46 @@ const NOT_A_TLD = /\.(?:[cm]?js|jsx|tsx?|json|css|html?|txt|log|csv|png|jpe?g|gi
 /** Extensions that are country domains too (Moldova, Paraguay…): a file only as a path's last part ("docs/CHAT.md"). */
 const FILE_IN_PATH = /\.(?:md|py|rs|sh)$/i;
 /**
- * A word all in Chinese, Japanese or Arabic letters, none of which looks like a Latin one: after a dot ("ジョン・スミス",
- * "点击这里。更多信息", "٢٠كم") it is a sentence's next word, unless it is one of their top-level domains (`SCRIPT_TLDS`).
+ * A word all in Chinese, Japanese or Arabic letters: after a dot that follows another such word ("ジョン・スミス",
+ * "点击这里。更多信息", "٢٠كم") or a host ("paypal.com・ログイン") it is a sentence's next word, unless it is drawn like
+ * one of their top-level domains (`SCRIPT_TLDS`, `tldSkeleton`) or like a Latin one (`LATIN_LOOK`). After a Latin
+ * word that is no host ("paypal・コム") it is still a top-level domain.
  */
 const SCRIPT_WORD = /^[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Arab}]+$/u;
+/** A word only of letters and digits of those scripts drawn like Latin ones or digits: "丨〇丨" and "ا٥ا" read as "lol". */
+const LATIN_LOOK = /^[〇丨工エ口ロ乂乙丁卜トノ一ー二ニا١٥٧٨ه۱۵۷۸]+$/u;
+/**
+ * Letters drawn like one a top-level domain in those scripts uses, and the one they are read as: "コ厶" is "コム",
+ * "セ一ル" is "セール", "کوم" is "كوم". Small kana are read as their big ones first ("ッ" as "ツ", then "シ").
+ */
+const TLD_LOOKS: [RegExp, string][] = [
+  [/[一―─]/gu, "ー"],
+  [/厶/gu, "ム"],
+  [/卜/gu, "ト"],
+  [/口/gu, "ロ"],
+  [/二/gu, "ニ"],
+  [/工/gu, "エ"],
+  [/力/gu, "カ"],
+  [/夕/gu, "タ"],
+  [/八/gu, "ハ"],
+  [/ソ/gu, "ン"],
+  [/ツ/gu, "シ"],
+  [/へ/gu, "ヘ"],
+  [/囯/gu, "国"],
+  [/[کڪګڬڭڮػؼ]/gu, "ك"],
+  [/[یىېۍێؠ]/gu, "ي"],
+  [/[ۃەھہة]/gu, "ه"],
+  [/[ۆۇۈۉۋۏ]/gu, "و"],
+  [/[ٱٲٳ]/gu, "ا"],
+];
+/** A word as the eye reads it against a top-level domain: no marks or tatweel ("كَـوم", "コム゙"), look-alikes read. */
+function tldSkeleton(word: string): string {
+  const bare = word
+    .normalize("NFKD")
+    .replace(/[\p{M}ـ]/gu, "")
+    .replace(/[ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ]/gu, (small) => String.fromCharCode(small.charCodeAt(0) + 1));
+  return TLD_LOOKS.reduce((w, [look, as]) => w.replace(look, as), bare);
+}
 /** The top-level domains (ICANN) written in those letters. */
 const SCRIPT_TLDS = new Set(
   (
@@ -45,8 +81,12 @@ const SCRIPT_TLDS = new Set(
     "中文网 亚马逊 企业 佛山 信息 健康 八卦 公司 公益 台湾 台灣 商城 商店 商标 嘉里 嘉里大酒店 在线 大拿 天主教 娱乐 家電 广东 " +
     "微博 慈善 我爱你 手机 招聘 政务 政府 新加坡 新闻 时尚 書籍 机构 淡马锡 游戏 澳門 澳门 点看 移动 组织机构 网址 网店 网站 " +
     "网络 联通 臺灣 谷歌 购物 通販 集团 電訊盈科 飞利浦 食品 餐厅 香格里拉 香港"
-  ).split(" "),
+  )
+    .split(" ")
+    .map(tldSkeleton),
 );
+/** Whether `word`, after a dot, is a sentence's next word rather than a top-level domain (`SCRIPT_WORD`). */
+const sentenceWord = (word: string) => SCRIPT_WORD.test(word) && !LATIN_LOOK.test(word) && !SCRIPT_TLDS.has(tldSkeleton(word));
 /**
  * Characters a browser reads as the dot between a host's labels, and ones that only look like it (Unicode's
  * confusables of "." and the middle, raised and word-separator dots fonts draw like it). Read before NFKC ("˙" would
@@ -166,10 +206,14 @@ function namesAnotherHost(text: string, target: string): boolean {
     const written = found[0];
     let bare = written.replace(/^[a-z][a-z\d+.-]*:\/\//i, "");
     if (bare === written) {
-      // A host's last label is a top-level domain: such words after it are the sentence's ("paypal.com・ログイン").
+      // A sentence's word after one of its own ("ジョン・スミス") or after a host ("paypal.com・ログイン") is no label of
+      // a host; after any other word it is that word's top-level domain ("paypal・スミス").
       const labels = bare.split(".");
-      const last = () => labels[labels.length - 1];
-      while (labels.length > 1 && SCRIPT_WORD.test(last()) && !SCRIPT_TLDS.has(last())) labels.pop();
+      while (labels.length > 1 && sentenceWord(labels[labels.length - 1])) {
+        const before = labels.slice(0, -1);
+        if (!SCRIPT_WORD.test(before[before.length - 1]) && !LOOKS_LIKE_HOST.test(before.join("."))) break;
+        labels.pop();
+      }
       bare = labels.join(".");
       if (!LOOKS_LIKE_HOST.test(bare) || NOT_A_TLD.test(bare)) continue;
       // "docs/CHAT.md": after a path's slash (not the "//" of an address).
