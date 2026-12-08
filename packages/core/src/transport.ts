@@ -45,6 +45,11 @@ export type DiscoveryChange = "tripped" | "recovered";
 export interface PkarrRequestOptions {
   background?: boolean; urgent?: boolean; group?: boolean; door?: boolean; signal?: boolean;
   /**
+   * A community door's read of its knock bell, whether someone is coming in or not (`Communities.answerKnocks`): it goes
+   * before the other background requests, within a share of each relay's minute (`KNOCK_BELL_SHARE` in relay.ts).
+   */
+  bell?: boolean;
+  /**
    * A read for a contact that went away from a live session and has not shown itself back (`LinkSession.watchPeer`), or
    * a write while a link watches for one: what that contact, back, reads first.
    */
