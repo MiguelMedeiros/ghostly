@@ -208,6 +208,19 @@ describe("links each ended by Chinese or Arabic punctuation, with no space", () 
     }
   });
 
+  it("are each read once when each ends at a closing quote it did not open", () => {
+    for (const unit of ["http://a”", "http://a»", "http://a›"]) {
+      const count = Math.floor(SIZE / unit.length);
+      const accept = vi.spyOn(link, "accept");
+      const [block] = parseMessage(unit.repeat(count));
+      const read = accept.mock.calls.reduce((sum, [match]) => sum + match[0].length, 0);
+      accept.mockRestore();
+      const atoms = block.type === "paragraph" ? block.segments.filter((segment) => segment.type === "atom") : [];
+      expect(atoms.map((atom) => atom.type === "atom" && atom.data)).toEqual(Array(count).fill({ url: "http://a" }));
+      expect(read).toBeLessThan(SIZE);
+    }
+  });
+
   it("leave a link after a bare scheme a link of its own", () => {
     const [block] = parseMessage("https://。https://a.example/x");
     const urls = block.type === "paragraph" ? block.segments.flatMap((segment) => (segment.type === "atom" ? [segment.data] : [])) : [];

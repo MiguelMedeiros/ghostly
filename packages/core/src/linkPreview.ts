@@ -158,11 +158,12 @@ export const LINK_MAX_CHARS = 4 * 1024;
 
 /**
  * An http(s) link's run in a text, as a `RegExp` source: up to a space or a `LINK_STOP_CHARS` character, as the bubble
- * reads it. A link written right after another one's "。" or "،", with no space, is a run of its own. A run reads on
- * past a closing quote the link did not open ("“https://a.example/x”和“https://b.example/y”"): a scanner reads again
- * right after the link `linkEnd` leaves, as the bubble does.
+ * reads it. A link written right after another one's "。" or "،", with no space, is a run of its own. So is one after
+ * a closing quote the link did not open ("“https://a.example/x”和“https://b.example/y”"): the run ends there, so a word
+ * of links each ended by "”" is read once, not again from each link to its end. A quote pair the link opens stays in
+ * it, one level deep: "?q=“a“b”c”d" ends before the last "”d", where `quoteEnd` would keep it.
  */
-export const LINK_RUN = String.raw`https?:\/\/[^\s${LINK_STOP_CHARS}]+`;
+export const LINK_RUN = String.raw`https?:\/\/(?:“[^\s${LINK_STOP_CHARS}“”]*”|«[^\s${LINK_STOP_CHARS}«»]*»|‹[^\s${LINK_STOP_CHARS}‹›]*›|[^\s${LINK_STOP_CHARS}”»›])+`;
 
 /** The http(s) links of a text, in order, each ending as the bubble ends it. */
 export function linksIn(text: string): string[] {
