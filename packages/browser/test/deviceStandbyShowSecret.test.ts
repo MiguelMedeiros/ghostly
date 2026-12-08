@@ -7,7 +7,7 @@ import {
 } from "@ghostly/core";
 import { resetDeviceGates } from "../src/devices/gate";
 import { amend, firstRecord, transition, type DevicePatch, type DeviceRecord, type DeviceSlot, type StoredDeviceState } from "../src/devices/state";
-import { amendDevice, closeDevicesDb, readDeviceRecord, setDeviceMirror } from "../src/devices/store";
+import { amendDevice, closeDevicesDb, moveDevice, readDeviceRecord, setDeviceMirror } from "../src/devices/store";
 import { TurnKeeper, type TurnStore } from "../src/devices/turn";
 import { FakeTurnNetwork } from "./helpers/turnNetwork";
 import { dropDevicesDatabase, putDeviceRecord } from "./helpers/deviceRecord";
@@ -126,6 +126,90 @@ describe("a standby's turn read and a set-update", () => {
     expect(record.turnPacket).toBeUndefined();
     await expect(s.keeper(store).check(false)).resolves.toMatchObject({ kind: "show", screen: "active-on", device: "Desktop" });
     expect(packetKind(record)).toBe("valid");
+  });
+
+  it("a forced takeover whose read of the old address is out when a set-update is taken: nothing is put, it stays standby", async () => {
+    const s = await setup(0x60);
+    await putDeviceRecord(s.record);
+    const open = holdRead(s);
+    const raising = s.keeper().raise();
+    await new Promise((r) => setTimeout(r, 10));
+    await amendDevice("ghostly", s.update);
+    open();
+    const outcome = await raising;
+    expect(outcome?.kind).toBe("wait");
+    // No takeover record went out at the old address, and the record is as the set-update wrote it.
+    expect(s.network.of(s.oldKeys.identity.pubKeyZ32).puts()).toHaveLength(0);
+    const record = (await readDeviceRecord("ghostly"))!;
+    expect(record.state).toBe("standby");
+    expect(record.handoff).toBeUndefined();
+    expect(record.d).toBe(toBase64Url(s.newD));
+    expect(record.turnPacket).toBeUndefined();
+    // And the next check reads the new address.
+    await expect(s.keeper().check(false)).resolves.toMatchObject({ kind: "show", screen: "active-on", device: "Desktop" });
+    expect(packetKind((await readDeviceRecord("ghostly"))!)).toBe("valid");
+  });
+
+  it("a forced takeover whose write runs behind a set-update: the write checks the secret, and the device is standby", async () => {
+    const s = await setup(0x70);
+    let record = s.record;
+    let pending: DevicePatch | null = s.update;
+    const write = (next: DeviceRecord) => (record = { ...next, saved: record.saved + 1 });
+    const store: TurnStore = {
+      read: async () => record,
+      amend: async (_p, patch, ifSecret) => {
+        if (pending && "turnPacket" in patch) { write(amend(record, pending)); pending = null; }
+        return ifSecret !== undefined && record.d !== ifSecret ? record : write(amend(record, patch));
+      },
+      move: async (p, to: StoredDeviceState, patch: DevicePatch = {}) => write(transition(record, p, to, patch)),
+    };
+    const outcome = await s.keeper(store).raise();
+    expect(pending).toBeNull();
+    expect(outcome?.kind).toBe("wait");
+    expect(s.network.of(s.oldKeys.identity.pubKeyZ32).puts()).toHaveLength(0);
+    expect(record.state).toBe("standby");
+    expect(record.handoff).toBeUndefined();
+    expect(record.d).toBe(toBase64Url(s.newD));
+    expect(record.turnPacket).toBeUndefined();
+  });
+
+  it("a forced takeover whose move to taking lands behind a set-update: the secret is checked on the record that move wrote", async () => {
+    const s = await setup(0x90);
+    let record = s.record;
+    let pending: DevicePatch | null = s.update;
+    const write = (next: DeviceRecord) => (record = { ...next, saved: record.saved + 1 });
+    const store: TurnStore = {
+      read: async () => record,
+      amend: async (_p, patch, ifSecret) => (ifSecret !== undefined && record.d !== ifSecret ? record : write(amend(record, patch))),
+      move: async (p, to: StoredDeviceState, patch: DevicePatch = {}) => {
+        // The set-update's write was queued ahead of the move, after any read the keeper made.
+        if (pending && to === "taking") { write(amend(record, pending)); pending = null; }
+        return write(transition(record, p, to, patch));
+      },
+    };
+    expect((await s.keeper(store).raise())?.kind).toBe("wait");
+    expect(s.network.of(s.oldKeys.identity.pubKeyZ32).puts()).toHaveLength(0);
+    expect(record.state).toBe("standby");
+    expect(record.d).toBe(toBase64Url(s.newD));
+    expect(record.turnPacket).toBeUndefined();
+  });
+
+  it("a replaced device's forced takeover whose read is out when a set-update is taken: it is standby in the new set, not superseded", async () => {
+    const s = await setup(0x80);
+    await putDeviceRecord({ ...s.record, state: "superseded" });
+    const open = holdRead(s);
+    const raising = s.keeper().raise();
+    await new Promise((r) => setTimeout(r, 10));
+    // As `links.ts` takes it on a replaced device: `moving` first, then `standby` with the new secret.
+    await moveDevice("ghostly", "moving", {});
+    await moveDevice("ghostly", "standby", s.update);
+    open();
+    expect((await raising)?.kind).toBe("wait");
+    const record = (await readDeviceRecord("ghostly"))!;
+    expect(record.state).toBe("standby");
+    expect(record.handoff).toBeUndefined();
+    expect(record.d).toBe(toBase64Url(s.newD));
+    expect(s.network.of(s.oldKeys.identity.pubKeyZ32).puts()).toHaveLength(0);
   });
 
   it("with no set-update, a standby keeps the record it read, as before", async () => {
