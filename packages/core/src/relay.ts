@@ -62,6 +62,12 @@ const askerLabel = (who: Asker): string =>
 const staleTurn = (turn: { servedAt: number; askedAt: number }, now: number): boolean => now - Math.max(turn.askedAt, turn.servedAt) >= 60_000;
 /** A key's turn among the reads in turn (`isTurnRead`). */
 type KeyTurn = { servedAt: number; askedAt: number; waiting: boolean; who: Asker };
+/** A key's place in the keys' order (`keyOrder`): gone once `keyTurns` holds another turn for it, or none. */
+type TurnPlace = { key: string; turn: KeyTurn; servedAt: number };
+type KeyOrder = { never: TurnPlace[]; read: TurnPlace[]; neverFrom: number; readFrom: number; sorted: boolean };
+/** A key's place in the keys held back (`heldOrder`): gone once it is not held back since `since`. */
+type HeldPlace = { key: string; since: number };
+type HeldOrder = { places: HeldPlace[]; from: number; sorted: boolean };
 /**
  * The times of `list` (oldest first) within the last `ms`. One dated after now, the device clock gone back since (an NTP
  * step, a clock that ran ahead fixed by hand), counts as of now: as just spent, not for as long as the clock went back.
@@ -719,11 +725,20 @@ export class RelayTransport implements PkarrTransport {
   /** Per key read in turn (`isTurnRead`), when a read of it last went out and when it last asked (`READ_TURN_MS`). */
   private readonly keyTurns = new Map<string, KeyTurn>();
   /**
-   * The keys of `keyTurns` read longest ago first (`servedAt`, then held back longer, then by key), for
-   * `backgroundTurnIn`: sorted again when a key's read time changes or the keys do (`keyTurnsMoved`, the size).
+   * The keys of `keyTurns` read longest ago first, for `backgroundTurnIn`: the ones never read (`never`, as they came),
+   * then the ones read (`read`, by `servedAt`). Kept in order as turns change (`setKeyTurn`): a key read now goes last,
+   * a new one with the never read. A place whose key has another turn since, or none, is skipped (`from`: the first
+   * places that are) and dropped once they outnumber the keys. Sorted again only when a turn goes back to an older read
+   * (a refund, the clock set back: `sorted` false).
    */
-  private keyOrder: { keys: string[]; servedAt: number[]; moved: number } | undefined;
-  private keyTurnsMoved = 0;
+  private keyOrder: KeyOrder = { never: [], read: [], neverFrom: 0, readFrom: 0, sorted: true };
+  private readonly keyPlace = new Map<string, TurnPlace>();
+  /**
+   * The keys of `heldBack` held back longest first (`since`), for `backgroundTurnIn` among the keys never read: kept as
+   * `keyOrder` is (`placeHeld`), sorted again only when one is held back before the last one (the clock went back).
+   */
+  private heldOrder: HeldOrder = { places: [], from: 0, sorted: true };
+  private readonly heldPlace = new Map<string, HeldPlace>();
   /** When `readTurns` and `keyTurns` last dropped their stale turns (`TURNS_PRUNE_MS`). */
   private readonly turnsPrunedAt = new Map<Map<string, unknown>, number>();
   /** Groups' reads (not background ones) on each relay in the last `GROUP_RATION_WINDOW_MS`. */
@@ -2230,7 +2245,35 @@ export class RelayTransport implements PkarrTransport {
     const held = this.heldBack.get(pubKeyZ32), times = (held?.times ?? 0) + 1;
     this.heldBack.delete(pubKeyZ32);
     this.heldBack.set(pubKeyZ32, { until, times, since: held?.since ?? Date.now() });
+    if (!held) this.placeHeld(pubKeyZ32, this.heldBack.get(pubKeyZ32)!.since);
     if (this.heldBack.size > READ_TURNS_KEPT) this.heldBack.delete(this.heldBack.keys().next().value!);
+  }
+
+  /** Puts a key held back from now on last in `heldOrder`, or has it sorted again if one was held back later (the clock went back). */
+  private placeHeld(key: string, since: number): void {
+    const order = this.heldOrder;
+    if (!order.sorted) return;
+    const last = order.places[order.places.length - 1];
+    if (last && since < last.since) { order.sorted = false; return; }
+    const place = { key, since };
+    this.heldPlace.set(key, place);
+    order.places.push(place);
+  }
+
+  /** `heldOrder`, sorted again after a key was held back before the last one, without the places gone once they are most. */
+  private heldInTurn(): HeldOrder {
+    const order = this.heldOrder;
+    if (order.sorted && order.places.length <= 2 * this.heldBack.size + 64) {
+      while (order.from < order.places.length && !this.heldPlaced(order.places[order.from]!)) order.from++;
+      return order;
+    }
+    const kept = order.sorted
+      ? order.places.filter((place) => this.heldPlaced(place))
+      : [...this.heldBack].map(([key, { since }]) => ({ key, since })).sort((a, b) => a.since - b.since);
+    this.heldPlace.clear();
+    for (const place of kept) this.heldPlace.set(place.key, place);
+    this.heldOrder = { places: kept, from: 0, sorted: true };
+    return this.heldOrder;
   }
 
   /** The relays answered a read of this key now; answers older than `freshReadMs` are dropped as the list grows. */
@@ -2669,11 +2712,19 @@ export class RelayTransport implements PkarrTransport {
     this.setKeyTurn(key, { servedAt: turn && !staleTurn(turn, now) ? turn.servedAt : -Infinity, askedAt: now, waiting: true, who });
   }
 
-  /** Sets `key`'s turn; one new, or read at another time, moves in the keys' order (`keyOrder`). */
+  /** Sets `key`'s turn, and its place in the keys' order (`keyOrder`): the same if read at the same time. */
   private setKeyTurn(key: string, turn: KeyTurn): void {
-    const was = this.keyTurns.get(key);
-    if (!was || was.servedAt !== turn.servedAt) this.keyTurnsMoved++;
+    const was = this.keyTurns.get(key), order = this.keyOrder;
     this.keyTurns.set(key, turn);
+    if (!order.sorted) return;
+    const place = this.keyPlace.get(key);
+    if (was && place?.turn === was && was.servedAt === turn.servedAt) { place.turn = turn; return; }
+    const last = order.read[order.read.length - 1];
+    // Read before the last one read: a refund back to an older read, or the clock went back.
+    if (turn.servedAt !== -Infinity && last && turn.servedAt < last.servedAt) { order.sorted = false; return; }
+    const next = { key, turn, servedAt: turn.servedAt };
+    this.keyPlace.set(key, next);
+    (turn.servedAt === -Infinity ? order.never : order.read).push(next);
   }
 
   /** Drops the turns asked and read over a minute ago, at most once in `TURNS_PRUNE_MS` (or when the clock went back). */
@@ -2685,7 +2736,7 @@ export class RelayTransport implements PkarrTransport {
     // step went last for as long as it, and those read since took every turn: 22 of 50 contacts away were not read in
     // the 15 minutes after an hour back.
     const back = now < prunedAt;
-    if (back && (turns as Map<string, unknown>) === this.keyTurns) this.keyTurnsMoved++;
+    if (back && (turns as Map<string, unknown>) === this.keyTurns) this.keyOrder.sorted = false;
     for (const [key, turn] of turns) {
       if (back) { turn.servedAt = Math.min(turn.servedAt, now); turn.askedAt = Math.min(turn.askedAt, now); }
       if (staleTurn(turn, now)) turns.delete(key);
@@ -2717,9 +2768,11 @@ export class RelayTransport implements PkarrTransport {
    * share. Told only when the budget frees the next request, every held key asked again then, and lost it to the key
    * whose turn it was: a daemon whose 50 contacts were away asked about 600 times a minute for some 50 reads, and one
    * with 200 three times as often after four hours as after 15 minutes (bug hunts, 2026-11-06 and 2026-11-14).
-   * It looks only at the keys read in the last minute (the end of `keyOrder`) and the ones ahead of it, until the wait
-   * reaches `BACKGROUND_TURN_MAX_MS`: walking every key's turn for each held read was half of an idle daemon's CPU with
-   * 2,000 chats away, ~4,000 held reads a minute (bug hunt, 2026-12-08).
+   * It looks only at the keys read in the last minute (the end of `keyOrder`) and the ones ahead of it (`keyOrder`, or
+   * `heldOrder` for a key never read), until the wait reaches `BACKGROUND_TURN_MAX_MS`: walking every key's turn for
+   * each held read was half of an idle daemon's CPU with 2,000 chats away, ~4,000 held reads a minute (bug hunt,
+   * 2026-12-08); sorting them again for each key that came or was read kept a start, and turns read a minute apart or
+   * more, as costly.
    */
   private backgroundTurnIn(key: string, who: Asker, now: number): number {
     if (!who.background || !isTurnRead(who)) return 0;
@@ -2727,37 +2780,68 @@ export class RelayTransport implements PkarrTransport {
     if (!mine) return 0;
     const since = (k: string) => this.heldBack.get(k)?.since ?? now;
     const mineSince = since(key);
-    const { keys, servedAt } = this.keysInTurn(now);
+    const { never, read: served, neverFrom, readFrom } = this.keysInTurn();
     // As fast as the relays' background share reads, or as background keys were read in the last minute if faster (a key
     // held back long reads past the share, `READ_STARVED_MS`). Those read last (or after now: the clock went back).
     let read = 0;
-    for (let i = keys.length - 1; i >= 0 && now - servedAt[i]! < 60_000; i--) {
-      const other = keys[i]!, turn = this.keyTurns.get(other);
-      if (turn && other !== key && turn.who.background && now - turn.servedAt < 60_000) read++;
+    for (let i = served.length - 1; i >= readFrom && now - served[i]!.servedAt < 60_000; i--) {
+      const place = served[i]!, turn = place.turn;
+      if (this.turnPlaced(place) && place.key !== key && turn.who.background && now - turn.servedAt < 60_000) read++;
     }
     const perMinute = this.relays.reduce((sum, relay) => sum + Math.min(this.backgroundPerMinute, Math.ceil(this.limitOf(relay) * 2 / 3)), 0);
     const pace = Math.max(1, perMinute, read);
     let ahead = 0;
-    for (let i = 0; i < keys.length && servedAt[i]! <= mine.servedAt && ahead * 60_000 < BACKGROUND_TURN_MAX_MS * pace; i++) {
-      const other = keys[i]!, turn = this.keyTurns.get(other);
-      if (!turn || other === key || !turn.waiting || !turn.who.background || staleTurn(turn, now)) continue;
+    const room = () => ahead * 60_000 < BACKGROUND_TURN_MAX_MS * pace;
+    const count = (other: string, turn: KeyTurn | undefined) => {
+      if (!turn || other === key || !turn.waiting || !turn.who.background || staleTurn(turn, now)) return;
       // Read longer ago, or as long ago (never, or the clock's same millisecond) and held back longer; then by key.
       if (turn.servedAt < mine.servedAt || (turn.servedAt === mine.servedAt && (since(other) < mineSince || (since(other) === mineSince && other < key)))) ahead++;
+    };
+    const countPlace = (place: TurnPlace) => { if (this.turnPlaced(place)) count(place.key, place.turn); };
+    // No further once the wait is at its most.
+    if (mine.servedAt === -Infinity) {
+      // Never read: only the others never read and held back longer go first, the ones held back up to as long as this
+      // key, then those not held back (as of now) if it is not either.
+      const held = this.heldInTurn();
+      for (let i = held.from; i < held.places.length && held.places[i]!.since <= mineSince && room(); i++) {
+        const place = held.places[i]!;
+        if (this.heldPlaced(place)) count(place.key, this.keyTurns.get(place.key));
+      }
+      if (now <= mineSince) for (let i = neverFrom; i < never.length && room(); i++) if (!this.heldBack.has(never[i]!.key)) countPlace(never[i]!);
+    } else {
+      // The never read, then the ones read up to as long ago as this key.
+      for (let i = neverFrom; i < never.length && room(); i++) countPlace(never[i]!);
+      for (let i = readFrom; i < served.length && served[i]!.servedAt <= mine.servedAt && room(); i++) countPlace(served[i]!);
     }
     if (ahead === 0) return 0;
     return Math.min(BACKGROUND_TURN_MAX_MS, Math.ceil(ahead * 60_000 / pace));
   }
 
-  /** `keyOrder`, sorted again if a key came, went or was read since. */
-  private keysInTurn(now: number): { keys: string[]; servedAt: number[] } {
-    const order = this.keyOrder;
-    if (order && order.moved === this.keyTurnsMoved && order.keys.length === this.keyTurns.size) return order;
-    const since = (k: string) => this.heldBack.get(k)?.since ?? now;
-    const turns = [...this.keyTurns].map(([key, turn]) => ({ key, servedAt: turn.servedAt, since: since(key) }));
-    // Never read (-Infinity) on both sides is a tie, and goes on to who was held back longer.
-    turns.sort((a, b) => (a.servedAt === b.servedAt ? 0 : a.servedAt - b.servedAt) || a.since - b.since || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-    this.keyOrder = { keys: turns.map((t) => t.key), servedAt: turns.map((t) => t.servedAt), moved: this.keyTurnsMoved };
+  /** `keyOrder`, sorted again after a turn went back to an older read, without the places gone once they are most. */
+  private keysInTurn(): KeyOrder {
+    const order = this.keyOrder, places = order.never.length + order.read.length;
+    if (order.sorted && places <= 2 * this.keyTurns.size + 64) {
+      while (order.neverFrom < order.never.length && !this.turnPlaced(order.never[order.neverFrom]!)) order.neverFrom++;
+      while (order.readFrom < order.read.length && !this.turnPlaced(order.read[order.readFrom]!)) order.readFrom++;
+      return order;
+    }
+    const kept = order.sorted
+      ? [...order.never, ...order.read].filter((place) => this.turnPlaced(place))
+      : [...this.keyTurns].map(([key, turn]) => ({ key, turn, servedAt: turn.servedAt })).sort((a, b) => (a.servedAt === b.servedAt ? 0 : a.servedAt - b.servedAt));
+    this.keyPlace.clear();
+    for (const place of kept) this.keyPlace.set(place.key, place);
+    this.keyOrder = { never: kept.filter((place) => place.servedAt === -Infinity), read: kept.filter((place) => place.servedAt !== -Infinity), neverFrom: 0, readFrom: 0, sorted: true };
     return this.keyOrder;
+  }
+
+  /** Whether `place` is still its key's place in `keyOrder`: the key has no other turn since, and one. */
+  private turnPlaced(place: TurnPlace): boolean {
+    return this.keyPlace.get(place.key) === place && this.keyTurns.get(place.key) === place.turn;
+  }
+
+  /** Whether `place` is still its key's place in `heldOrder`: held back since then, without a break. */
+  private heldPlaced(place: HeldPlace): boolean {
+    return this.heldPlace.get(place.key) === place && this.heldBack.get(place.key)?.since === place.since;
   }
 
   /** A 1:1 chat's read of `key` the budget has held back for `READ_STARVED_MS` without a break. */
