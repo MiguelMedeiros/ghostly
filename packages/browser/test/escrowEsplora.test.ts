@@ -1,6 +1,10 @@
 // covers: payments.escrow.engine
-import { describe, expect, it } from "vitest";
-import { DEFAULT_ESCROW_ESPLORA_URLS, EscrowEsploraClient } from "../src/engine/escrowEsplora";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  DEFAULT_ESCROW_ESPLORA_URLS,
+  ESCROW_ESPLORA_COOLDOWN_MS,
+  EscrowEsploraClient,
+} from "../src/engine/escrowEsplora";
 import { PUBLIC_ESPLORA } from "../src/engine/paymentAdapters/providers/bdkProvider";
 
 // Which chain each public explorer serves. Mutinynet is its own Signet (own genesis), not the public Signet that
@@ -85,5 +89,102 @@ describe("escrow Esplora defaults stay on the escrow's own chain", () => {
 
     expect(hostsOf(calls)).toEqual(["https://mutinynet.com/api"]);
     expect(client.resolveEndpoints("mutinynet")).toEqual(["https://mutinynet.com/api"]);
+  });
+});
+
+describe("an escrow explorer that failed is asked last for a while", () => {
+  const FIRST = "https://first.example/signet/api";
+  const SECOND = "https://second.example/signet/api";
+  const urlsByNetwork = { signet: [FIRST, SECOND] };
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** SECOND answers like an Esplora; FIRST does what `first` says (hang until aborted, a status, or a network error). */
+  function twoExplorers(first: "hang" | "network" | number, calls: string[]): typeof fetch {
+    const answers = fakeFetch("https://nobody.example", []);
+    return (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(url.startsWith(FIRST) ? "first" : "second");
+      if (url.startsWith(FIRST)) {
+        if (first === "hang") {
+          return new Promise<Response>((_, reject) =>
+            init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
+          );
+        }
+        if (first === "network") throw new TypeError("fetch failed");
+        if (first !== 200) return new Response("no", { status: first });
+      }
+      return answers(url.replace(FIRST, SECOND), init);
+    }) as typeof fetch;
+  }
+
+  async function refresh(client: EscrowEsploraClient): Promise<string[]> {
+    return [
+      (await client.fetchAddressUtxos({ network: "signet", address: ADDR })).baseUrl,
+      (await client.fetchOutspend({ network: "signet", txid: FUNDING_TXID, vout: 0 })).baseUrl,
+      (await client.broadcastTx({ network: "signet", txHex: TX_HEX })).baseUrl,
+    ];
+  }
+
+  it.each(["hang", "network", 429, 502, 503] as const)(
+    "after %s, the next calls of a refresh go straight to the explorer that answered",
+    async (first) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const calls: string[] = [];
+      const client = new EscrowEsploraClient({ fetch: twoExplorers(first, calls), timeoutMs: 20, urlsByNetwork });
+
+      expect(await refresh(client)).toEqual([SECOND, SECOND, SECOND]);
+      expect(calls).toEqual(["first", "second", "second", "second"]);
+    },
+  );
+
+  it("asks the failed explorer first again once its cooldown is over, and keeps it first when it answers", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let first: "network" | 200 = "network";
+    const calls: string[] = [];
+    const client = new EscrowEsploraClient({
+      fetch: ((input: RequestInfo | URL, init?: RequestInit) => twoExplorers(first, calls)(input, init)) as typeof fetch,
+      urlsByNetwork,
+    });
+
+    await client.fetchAddressUtxos({ network: "signet", address: ADDR });
+    vi.advanceTimersByTime(ESCROW_ESPLORA_COOLDOWN_MS - 1);
+    await client.fetchAddressUtxos({ network: "signet", address: ADDR });
+    expect(calls).toEqual(["first", "second", "second"]);
+
+    first = 200;
+    calls.length = 0;
+    vi.advanceTimersByTime(1);
+    expect((await client.fetchAddressUtxos({ network: "signet", address: ADDR })).baseUrl).toBe(FIRST);
+    expect((await client.fetchAddressUtxos({ network: "signet", address: ADDR })).baseUrl).toBe(FIRST);
+    expect(calls).toEqual(["first", "first"]);
+  });
+
+  it("an explorer that answers 404 or 400 is not put last: that is an answer about the request", async () => {
+    for (const status of [400, 404]) {
+      const calls: string[] = [];
+      const client = new EscrowEsploraClient({ fetch: twoExplorers(status, calls), urlsByNetwork });
+
+      await client.fetchAddressUtxos({ network: "signet", address: ADDR });
+      await client.fetchAddressUtxos({ network: "signet", address: ADDR });
+      expect(calls, String(status)).toEqual(["first", "second", "first", "second"]);
+    }
+  });
+
+  it("still asks an explorer that is cooling down when no other answers", async () => {
+    const calls: string[] = [];
+    const client = new EscrowEsploraClient({
+      fetch: (async (input: RequestInfo | URL) => {
+        calls.push(String(input).startsWith(FIRST) ? "first" : "second");
+        return new Response("down", { status: 503 });
+      }) as typeof fetch,
+      urlsByNetwork,
+    });
+
+    await expect(client.fetchAddressUtxos({ network: "signet", address: ADDR })).rejects.toThrow(/HTTP 503/);
+    await expect(client.fetchAddressUtxos({ network: "signet", address: ADDR })).rejects.toThrow(/HTTP 503/);
+    expect(calls).toEqual(["first", "second", "first", "second"]);
   });
 });

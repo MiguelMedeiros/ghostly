@@ -6,6 +6,11 @@ import {
   type EscrowUtxo,
 } from "@ghostly/core";
 const DEFAULT_TIMEOUT_MS = 15_000;
+/**
+ * How long an explorer that timed out, could not be reached, rate-limited (429) or failed (5xx) is asked after the
+ * others. One escrow refresh makes several calls in a row: each would wait out the same dead explorer again.
+ */
+export const ESCROW_ESPLORA_COOLDOWN_MS = 2 * 60_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const HEX64_RE = /^[0-9a-fA-F]{64}$/;
 
@@ -149,6 +154,8 @@ export class EscrowEsploraClient {
   private activeCount = 0;
   private readonly queue: (() => void)[] = [];
   private urlsByNetwork: Partial<Record<EscrowNetwork, string[]>> = {};
+  /** Explorer base URL -> until when it is asked last (see `ESCROW_ESPLORA_COOLDOWN_MS`). */
+  private readonly coolingUntil = new Map<string, number>();
 
   constructor(options: EscrowEsploraOptions = {}) {
     this.fetcher = (options.fetch ?? globalThis.fetch) as typeof fetch;
@@ -240,8 +247,14 @@ export class EscrowEsploraClient {
           });
         } catch (err) {
           if (outerSignal?.aborted) throw Object.assign(new Error("Esplora request aborted"), { cause: err });
+          this.coolingUntil.set(baseUrl, Date.now() + ESCROW_ESPLORA_COOLDOWN_MS);
           if (timedOut) throw Object.assign(new Error(`Esplora endpoint ${baseUrl} timed out`), { cause: err });
           throw err instanceof Error ? err : Object.assign(new Error(String(err)), { cause: err });
+        }
+        if (response.status === 429 || response.status >= 500) {
+          this.coolingUntil.set(baseUrl, Date.now() + ESCROW_ESPLORA_COOLDOWN_MS);
+        } else {
+          this.coolingUntil.delete(baseUrl);
         }
         const reader = response.body?.getReader();
         let body = "";
@@ -279,7 +292,7 @@ export class EscrowEsploraClient {
     outerSignal: AbortSignal | undefined,
     step: (baseUrl: string) => Promise<T>,
   ): Promise<{ result: T; baseUrl: string }> {
-    const endpoints = this.resolveEndpoints(networkInput, overrideUrl);
+    const endpoints = this.orderByHealth(this.resolveEndpoints(networkInput, overrideUrl));
     let lastError: unknown;
     for (const baseUrl of endpoints) {
       if (outerSignal?.aborted) throw new Error("Esplora request aborted");
@@ -292,6 +305,13 @@ export class EscrowEsploraClient {
       }
     }
     throw lastError instanceof Error ? lastError : new Error("All Esplora endpoints failed");
+  }
+
+  /** `endpoints` with the ones cooling down moved last, in their order: they are still tried when nothing else answers. */
+  private orderByHealth(endpoints: string[]): string[] {
+    const now = Date.now();
+    const cooling = (url: string) => (this.coolingUntil.get(url) ?? 0) > now;
+    return [...endpoints.filter((url) => !cooling(url)), ...endpoints.filter(cooling)];
   }
 
   private async fetchTipHeight(baseUrl: string, signal?: AbortSignal): Promise<number> {
