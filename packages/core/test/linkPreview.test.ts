@@ -61,6 +61,15 @@ describe("linksIn", () => {
     expect(linksIn("انظر «https://x.example/a»وشاهد")).toEqual(["https://x.example/a"]);
     // A quote the link opens is its own.
     expect(linksIn("https://x.example/?q=“a”b https://x.example/«a»b")).toEqual(["https://x.example/?q=“a”b", "https://x.example/«a»b"]);
+    // Its own quote closed, the one around it still ends it.
+    expect(linksIn("“https://x.example/?q=“a”b”后")).toEqual(["https://x.example/?q=“a”b"]);
+    expect(linksIn("‹https://x.example/a›و")).toEqual(["https://x.example/a"]);
+  });
+
+  // The bubble drew both links; the second was never read, so it could get no preview.
+  it("finds a link written right after a closing quote the first one did not open, as the bubble does", () => {
+    expect(linksIn("看“https://a.example/x”和“https://b.example/y”")).toEqual(["https://a.example/x", "https://b.example/y"]);
+    expect(linksIn("https://a.example/x»https://b.example/y")).toEqual(["https://a.example/x", "https://b.example/y"]);
   });
 
   it("leaves out a full-width full stop at a link's end", () => {

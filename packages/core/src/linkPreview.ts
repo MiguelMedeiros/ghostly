@@ -63,14 +63,16 @@ const LINK_STOP = new RegExp(`[${LINK_STOP_CHARS}]`);
 export const LINK_TRAILING = /[.,;:!?'"*_>…»’”“‘«‹›．]/;
 
 /** Closing quotes a sentence puts after a link, and the opener that makes one the link's own. */
-const QUOTE_OPENERS: Record<string, string> = { "”": "“", "»": "«" };
+const QUOTE_OPENERS: Record<string, string> = { "”": "“", "»": "«", "›": "‹" };
 
 /**
  * A link up to the first closing quote it did not open: in "打开“https://x.example/a”后" or "«https://x.example/a»و"
- * the quote ends the link though a word follows it with no space. A raw "”" or "»" typed in an address is lost.
+ * the quote ends the link though a word follows it with no space. A raw "”", "»" or "›" typed in an address is lost,
+ * and so is the rest of a payment link after one in its label ("…?label=Joe”s&amount=1" asks no amount): a label
+ * carries it percent-encoded.
  */
 function quoteEnd(url: string): string {
-  const open: Record<string, number> = { "“": 0, "«": 0 };
+  const open: Record<string, number> = { "“": 0, "«": 0, "‹": 0 };
   for (let at = 0; at < url.length; at++) {
     const c = url[at];
     if (c in open) open[c]++;
@@ -156,13 +158,24 @@ export const LINK_MAX_CHARS = 4 * 1024;
 
 /**
  * An http(s) link's run in a text, as a `RegExp` source: up to a space or a `LINK_STOP_CHARS` character, as the bubble
- * reads it. A link written right after another one's "。" or "،", with no space, is a run of its own.
+ * reads it. A link written right after another one's "。" or "،", with no space, is a run of its own. A run reads on
+ * past a closing quote the link did not open ("“https://a.example/x”和“https://b.example/y”"): a scanner reads again
+ * right after the link `linkEnd` leaves, as the bubble does.
  */
 export const LINK_RUN = String.raw`https?:\/\/[^\s${LINK_STOP_CHARS}]+`;
 
 /** The http(s) links of a text, in order, each ending as the bubble ends it. */
 export function linksIn(text: string): string[] {
-  return [...text.matchAll(new RegExp(LINK_RUN, "gi"))].filter(match => match[0].length <= LINK_MAX_CHARS).map(match => linkEnd(match[0])).filter(url => url.length > 8);
+  const links: string[] = [];
+  const run = new RegExp(LINK_RUN, "gi");
+  for (let match = run.exec(text); match; match = run.exec(text)) {
+    if (match[0].length > LINK_MAX_CHARS) continue;
+    const url = linkEnd(match[0]);
+    if (url.length <= 8) continue;
+    links.push(url);
+    run.lastIndex = match.index + url.length;
+  }
+  return links;
 }
 
 /**
