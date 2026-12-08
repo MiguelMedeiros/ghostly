@@ -327,7 +327,7 @@ function run(command, args, env) {
 }
 
 /** The gated provider contracts of @ghostly/browser, against the same services (before the browsers: they share nodes). */
-const VITEST_FILES = ["bitcoind.regtest", "bdk.regtest", "arkade.regtest", "usdt.integration", "lndProvider", "weblnProvider.regtest", "coreLightning.regtest", "nwc.regtest"];
+const VITEST_FILES = ["bitcoind.regtest", "bdk.regtest", "escrow.regtest", "arkade.regtest", "usdt.integration", "lndProvider", "weblnProvider.regtest", "coreLightning.regtest", "nwc.regtest"];
 
 async function full(args) {
   const keep = args.includes("--keep");
