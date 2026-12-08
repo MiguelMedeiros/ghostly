@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { codeFiles as repoCode, knownFiles, workspacePackages } from "../affected/files.mjs";
-import { braceAlternatives, bundleReaches, checkPaths, featureGrep, globToRegExp, integrationReached, namedPaths, packageImports, parseUnitGroup, plan, specsImporting, testsReaching, throughCoreBarrel, TYPECHECK_WHOLE, TYPECHECKS, UNIT_ALONE, UNIT_HALVED, UNIT_HALVED_FROM, UNIT_PROJECTS, UNIT_START_SECONDS, unitGroupOf, unitLoads, unitPartsOf, workspaceExports } from "../affected/select.mjs";
+import { braceAlternatives, bundleReaches, checkPaths, featureGrep, globToRegExp, integrationReached, namedPaths, packageImports, parseUnitGroup, plan, specsImporting, testsReaching, throughCoreBarrel, TYPECHECK_WHOLE, TYPECHECKS, UNIT_ALONE, UNIT_HALVED, UNIT_HALVED_FROM, UNIT_PROJECTS, UNIT_START_SECONDS, unitEstimate, unitGroupOf, unitLoads, unitPartsOf, withoutTypeImports, workspaceExports } from "../affected/select.mjs";
 import { shardByTime, TimedShards } from "../../vitest.shards.ts";
 
 // A small repository: a few features, a paths map, specs tagged with them, and core modules behind a barrel.
@@ -1088,6 +1088,27 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
     // The cli's halves stay on groups 3 and 4.
     expect(out[2].stdout).toMatch(/\n {2}related cli {7}half 1\/2 \(vitest --shard; group 4 runs 2\/2\): /);
   }, 120_000);
+
+  it("estimates a run by the imports left at run time: a test reached only through `import type` is not counted", () => {
+    // esbuild drops type-only imports, so `vitest related` never follows them. Counted, a change to
+    // packages/browser/src/devices/turn.ts put 806 UI files (838 s) in the estimate and cut the UI in halves; the two
+    // halves ran 6 and 8 files.
+    const files: Record<string, string> = {
+      "packages/browser/src/turn.ts": "export type Turn = { at: number };\nexport const turn = () => 1;",
+      "packages/browser/src/types.ts": `import type { Turn } from "./turn";\nexport type Shared = { turn: Turn };`,
+      "packages/browser/src/names.ts": `import { type Turn } from "./turn";\nexport type { Turn } from "./turn";\nexport const name = (t: Turn) => String(t.at);`,
+      "packages/browser/src/run.ts": `import { type Turn, turn } from "./turn";\nexport const run = (): Turn => ({ at: turn() });`,
+      "packages/browser/test/types.test.ts": `import type { Shared } from "../src/types";\nimport { name } from "../src/names";`,
+      "packages/browser/test/run.test.ts": `import { run } from "../src/run";`,
+      "packages/browser/test/turn.test.ts": `import { turn } from "../src/turn";`,
+    };
+    const seconds = { "packages/browser/test/types.test.ts": 600, "packages/browser/test/run.test.ts": 10, "packages/browser/test/turn.test.ts": 5 };
+    const unit = { mode: "related", tests: ["packages/browser/test/**"], files: ["packages/browser/src/turn.ts"] };
+    expect(unitEstimate(unit, files, seconds)).toEqual({ tests: 2, seconds: 15 });
+    // What the plan hands vitest itself (a test outside a project's sources) still follows every import.
+    expect(testsReaching(["packages/browser/src/turn.ts"], files, ["packages/browser/test/**"])).toEqual(["packages/browser/test/run.test.ts", "packages/browser/test/turn.test.ts", "packages/browser/test/types.test.ts"]);
+    expect(withoutTypeImports(`import type * as T from "./a";\nexport type * from "./b";\nimport x, { type Y } from "./c";\nimport { type Z } from "./d";`)).toBe(`;\n;\nimport x, { type Y } from "./c";\n;`);
+  });
 
   it("is what ci.yml's draft tier runs: one runner per group, each project of UNIT_ALONE on its own", () => {
     const ci = readFileSync(join(import.meta.dirname, "..", "..", "..", ".github", "workflows", "ci.yml"), "utf8");
