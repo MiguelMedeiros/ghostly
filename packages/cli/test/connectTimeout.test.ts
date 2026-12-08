@@ -115,9 +115,10 @@ describe("chat connect", () => {
       message: "Timed out after 5 s: no Pkarr relay answered (127.0.0.1:4611, 127.0.0.1:4612), so this chat's connection details could not go out (ghostly status shows each relay under discovery.health). It reconnects by itself while this profile is online; ghostly chat wait bia --until live waits for it",
     });
     expect(await tried).toMatchObject({ code: "timeout", message: expect.stringMatching(/^Timed out after 5 s: no Pkarr relay answered \(127\.0\.0\.1:4611, 127\.0\.0\.1:4612\), so /) });
+    // A one-shot's `ghostly status` asks no relay and has no discovery.health: it pointed there all the same.
     expect(await oneShot).toMatchObject({
       code: "timeout",
-      message: "Timed out after 5 s: no Pkarr relay took it (127.0.0.1:4611), so this chat's connection details could not go out (ghostly status shows each relay under discovery.health). Try again later, or keep this profile online with `ghostly daemon --detach`: it reconnects by itself",
+      message: "Timed out after 5 s: no Pkarr relay took it (127.0.0.1:4611), so this chat's connection details could not go out (with the daemon running, ghostly status shows each relay under discovery.health). Try again later, or keep this profile online with `ghostly daemon --detach`: it reconnects by itself",
     });
     expect(await other).toMatchObject({ code: "timeout", message: expect.stringMatching(/^Timed out after 5 s: the chat is still resuming after the daemon's start/) });
   });

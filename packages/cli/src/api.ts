@@ -1799,7 +1799,7 @@ const RESUMING_MS = 5 * 60_000;
  */
 function notLiveYet(ctx: ApiContext, link: LinkView): string {
   const now = node(ctx).chatView(link.id) ?? link;
-  const relays = noRelay(now);
+  const relays = noRelay(ctx, now);
   if (relays) return relays;
   if (ctx.mode !== "daemon" || now.liveAttempt) return "the contact did not answer";
   const readOffline = !now.peerOnline && now.peerLastSeenAt > 0;
@@ -1810,11 +1810,13 @@ function notLiveYet(ctx: ApiContext, link: LinkView): string {
 /**
  * The chat's connection details that no Pkarr relay took (`connectionError`'s "no relay answered", "no relay took it"),
  * said as why it is not live: nothing reaches the contact until a relay answers again. With every relay down, a timeout
- * said "the chat is still resuming" or "the contact did not answer", and never pointed at the relays.
+ * said "the chat is still resuming" or "the contact did not answer", and never pointed at the relays. Only a daemon's
+ * `status` has discovery.health (a one-shot's asks no relay): a one-shot's words pointed there all the same.
  */
-function noRelay(link: LinkView): string | undefined {
+function noRelay(ctx: ApiContext, link: LinkView): string | undefined {
   const said = /\b[Nn]o relay (answered|took it)( \([^)]*\))?/.exec(connectionError(link) ?? "");
-  return said ? `no Pkarr relay ${said[1]}${said[2] ?? ""}, so this chat's connection details could not go out (ghostly status shows each relay under discovery.health)` : undefined;
+  const health = `${ctx.mode === "daemon" ? "" : "with the daemon running, "}ghostly status shows each relay under discovery.health`;
+  return said ? `no Pkarr relay ${said[1]}${said[2] ?? ""}, so this chat's connection details could not go out (${health})` : undefined;
 }
 
 /** What happens after a `chat connect` the contact did not answer: the daemon dials again by itself, a one-shot does not. */
