@@ -102,6 +102,8 @@
     "unlistedVersion": "Il link contiene una versione che questo store non elenca ancora.",
     "updateFilesGone": "I file dell'aggiornamento non ci sono più. Ghostly li scarica di nuovo al prossimo controllo.",
     "updateGone": "Questo aggiornamento non è più in attesa. La versione installata è quella mostrata sopra.",
+    "updateRemoved": "Uno store che hai aggiunto ha rimosso questo aggiornamento. La versione installata è quella mostrata sopra.",
+    "updateRevoked": "Il suo editore ha revocato questo aggiornamento. La versione installata è quella mostrata sopra.",
     "updateUnlisted": "Questo store non elenca più questo aggiornamento. Ghostly guarda cosa elenca al prossimo controllo."
   },
   "files": {
