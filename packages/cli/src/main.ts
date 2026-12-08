@@ -649,14 +649,17 @@ function interruptible(s: Session): { run<T>(work: (s: Session) => Promise<T>): 
   };
 }
 
-/** The first pairing's stages a joiner reaches only once the inviter took its knock: its answer, its own offer, the DHT. */
+/**
+ * The first pairing's stages that outlast a joiner leaving: the inviter took its knock (its answer, or its own offer), or
+ * the chat is on the DHT, whose first-contact envelope an inviter away takes once it is back (it paired 0.2 s after).
+ */
 const INVITER_ANSWERED = new Set(["answering", "connecting", "live", "on-dht"]);
 
 /**
  * A one-shot join waits up to 60 s for the inviter. Its answer says whether the chat paired and at what stage it is; one
  * not paired yet comes with the next step, since nothing pairs once the command has left.
  *
- * Paired is the inviter's answer, not `chat wait --until paired`: a joiner keeps the inviter's key from the invite, so that
+ * Paired is one of those stages, not `chat wait --until paired`: a joiner keeps the inviter's key from the invite, so that
  * answered at once, and the join left a second after its knock. Its goodbye then replaced the knock on the relays before
  * the inviter read it, and the inviter's chat stayed `waiting` for good, even with the inviter online.
  */
