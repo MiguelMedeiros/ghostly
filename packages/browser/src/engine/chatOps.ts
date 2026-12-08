@@ -2788,12 +2788,12 @@ export class ChatOps {
   /**
    * At the start, before anything reads a history: received rows an earlier version stored under a time that has not
    * come yet take a place before now (`settleAhead`). One row is read when nothing is ahead, which is every start but
-   * the first after the update.
+   * the first after the update. Answers the newest row's time once settled (0: none), for a chat left unstarted.
    */
-  async settleHistory(linkId: string): Promise<void> {
+  async settleHistory(linkId: string): Promise<number> {
     const now = Date.now();
     const newest = (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0];
-    if (!newest || newest.timestamp <= now) return;
+    if (!newest || newest.timestamp <= now) return newest?.timestamp ?? 0;
     const tail: StoredMessage[] = [];
     for (let before: { timestamp: number; id: string } | undefined; ;) {
       const page = await this.node.storage.getMessagePage(linkId, { limit: CHAT_BOOT_WINDOW, before });
@@ -2803,6 +2803,7 @@ export class ChatOps {
       before = { timestamp: oldest.timestamp, id: oldest.id };
     }
     for (const row of settleAhead(tail, now)) await this.node.storage.putMessage(row);
+    return (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0]?.timestamp ?? 0;
   }
 
 
