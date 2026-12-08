@@ -4,6 +4,93 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.17.6
+
+### Fixed
+
+**Apps**
+
+- An app open beside a chat can no longer bring up its file question over one of Ghostly's own windows (the chat's Apps, Forward, a payment's review) and take the keyboard from it: while such a window is open, the app counts as covered, as it already did under an app open full screen, and its file pick is refused until the window closes.
+- Apps: an app installed in one tab now shows as installed in the other open tabs: their Apps page, its store listings and built-in rows, and the app's cards in chats. Before, another tab kept offering Install (or Join on a card) until it read the list again, as it already did after an uninstall or an update.
+
+**Calls**
+
+- With Ghostly open in two browser extension tabs, a call declined in one tab and rung right back by the contact now
+  stops ringing in that tab when the other tab answers it, even more than five seconds later. Before, it rang on, then
+  marked the call that was on as missed.
+
+**Wallets**
+
+- Ecash a contact sent you is no longer lost when the mint's first answer to its redeem got lost and the retry gets a
+  plain error page (from a proxy in front of the mint, for instance): the redeem stays written down, so the ecash comes
+  in once the mint signs the first request, instead of the payment being called refused.
+- Wallets: Close on a payment's review (Cashu, Ark, Bark, Spark, Bitcoin, USDT) now puts the keyboard focus back on that payment in the wallet's list, or on the Send form after a Send, instead of losing it to the top of the page.
+
+**Chat**
+
+- A chat's Hold messages dialog now says how long a held item waits: up to 7 days after you send it, less if you
+  stay offline. It said an item could be picked up until seven days after you were last online, but an item's time
+  runs from when it is sent and is never extended.
+- A chat's Hold messages dialog now says what waits for an away contact: text, files and voice messages up to 8 MB,
+  and payment requests. It said "text, pictures and payment requests", though any file up to 8 MB is held and a
+  picture larger than that waits for the chat to be live.
+- Chat list search: with many chats, erasing a search back to one every chat matches no longer freezes the search field while the rows come back. On a phone with 300 chats that key took about a third of a second to show; now the field answers at once and the rows follow.
+- Hold messages on a phone at a larger text size: the switch goes under its words when both do not fit, instead of squeezing them to a narrow column where a word ("l'absence" in French) ran under the switch.
+- On a phone held on its side or a tablet with the keyboard up, the payment, identity and group-payment sheets stay clear of the top cutout and scroll within the visible screen with 44px touch controls instead of clipping the focused amount field off the top.
+- On a phone held on its side or a tablet with the keyboard up, the chat and group connection panels stay above the keyboard and scroll in place with 44px touch controls.
+- When a first connection to a contact fails, a screen reader says the reason once. Try again now sits beside that message instead of inside it, so pressing it no longer reads the failure out again; "Trying again…" is said once on its own, and a refused retry is said by itself.
+- On a phone, opening a chat from a long chat list is quicker: the list, hidden behind the open chat, is no longer drawn again row by row on every open, so the time no longer grows with the number of chats.
+- A voice message's status line reads whole on a phone: it wraps under its time instead of being cut with "…", which
+  hid how far the message was and its size ("Paused by your contact · 0% o…"), as an audio file's already did.
+
+**CLI**
+
+- `call start` no longer calls a contact you block while it gets the call ready (the first call loads the audio and
+  connection code, which takes a moment). It answers `unavailable` with "You blocked this contact. Unblock them to
+  call" and sends nothing. Before, the call rang on their side for a minute and ended as unanswered.
+- `call start` no longer places a call over the contact's own call, when theirs comes right after one they hung up
+  as it rang and arrives while the first call gets ready (it loads the audio and connection code). Their call now
+  rings here and `call start` answers `busy` with how to answer it. Before, the two calls crossed and both rang out
+  unanswered.
+- Stopping or restarting the daemon (`ghostly daemon stop`, `daemon restart`), or a one-shot command exiting, while a contact's call still rings in no longer declines it: the call rings out on their side, as it does when the app closes.
+- One-shot `ghostly group forget <group> --yes` no longer starts every saved chat and every other group's members first, only the group it forgets: with 500 chats and 50,000 messages it took 1.43-3.31 s and 266-282 MB, and with 12 chats and seven groups it now asks the relays about 2 addresses instead of 33. What a chat says for the group (a decline, the leave to the admin's chat) still goes on that chat's next connection.
+
+**Devices**
+
+- A device that takes a new device secret when it opens again (after another device was removed, or a new secret was
+  made) no longer offers Check connection on its old link, which is about to close and answers "No answer". The button
+  comes back once the link under the new secret is open.
+- Changing the lock password while removing a device or making a new device secret no longer breaks the active device's
+  device set. A device it already broke is not repaired by this update: checking which device is active, renaming and
+  adding a device still fail there.
+- Devices: a device whose Take over lost to another device taking over at the same moment now names the device that
+  took the profile, and taking over again asks for that device's name, instead of naming no active device until its
+  next check.
+- Removing a device or making a new device secret while another device was checking which device is active no longer
+  breaks that device's device set: it reads the new set's record instead of keeping the old one, and checking which
+  device is active keeps working there.
+- Taking over on a device while the active device removed a device or made a new device secret no longer breaks that
+  device's device set: the takeover writes nothing, the device stays on standby in the new set, and Take over can be
+  tried again.
+
+**Groups**
+
+- In a private group, a member who was away while someone replaced or removed the pin and then left the group (or was removed) no longer keeps showing the older pinned message once back: like everyone else, they see nothing pinned.
+
+**Identities**
+
+- Identities: a contact's identity shared late in its life (in a new chat, or shared again after a stop) shows its clock and "Expires in N days" in its last week, as its owner's card does. Before, its last days were counted from when your app checked it, so it said Verified until about its last day.
+- An identity shared right after your contact's app reloaded no longer stays on "Shared when you next connect" while the chat is connected again. When the contact's new connection took the place of one your app had not seen close, the share waited for the next reconnect, or a minute at best, and your app did not tell the contact's new session which kinds of identity it verifies.
+- A Nostr mute list from another client that writes a key or a note id in upper-case hex now hides that contact's notes, and notes that mention them, on their Nostr card and public activity, as the follow list already took that spelling.
+
+**Everywhere**
+
+- On a phone or tablet turned while typing, moving from one field to another keeps the keyboard and hardware-keyboard shortcut bar room in place instead of dropping the bottom bars over the focused field.
+
+**Settings**
+
+- Settings → Audio & video: once a microphone, camera or speaker that would not open is changed for another one, its "Could not open it" goes until the new one is tried. Before, it stayed under the row as if the new device had failed too.
+
 ## 1.17.5
 
 ### Fixed
