@@ -3042,6 +3042,70 @@ describe("one pull request alone", () => {
     expect(r.log.join("\n")).toMatch(/Not cancelling #11's own CI: (its branch `fix-11` heads more pull requests than the train reads|the train could not read which pull requests its branch `fix-11` heads \(HTTP 502 Bad Gateway\))/);
   });
 
+  it("tells a pull request on a head another open pull request shares that its own CI run goes on, aboard or waiting behind", async () => {
+    // Its comment said the train cancels that run, while the run went on (and could go red on its page).
+    const repo = fakeRepo();
+    for (const n of [11, 13]) {
+      repo.add(n, { ci: running });
+      repo.drafts.set(`h${n}`, fastGreen);
+      repo.going.set(`h${n}`, [100 + n]);
+    }
+    twin(repo);
+    await repo.run();
+    expect(repo.members()).toEqual([11, 13]);
+    const said = (r: typeof repo, n: number) => r.comments.get(n)!.at(-1)!.body;
+    expect(said(repo, 11)).toContain(
+      "Its own full CI is not needed: the batch's CI is its gate. The train leaves that run going, as its branch also heads #12, and that run may be that one's; its result does not hold this pull request back, and a push would take it out of the line.",
+    );
+    expect(said(repo, 11)).not.toMatch(/cancel/i);
+    // Its own branch only: unchanged.
+    expect(said(repo, 13)).toMatch(/the batch's CI is its gate, so the train cancels that run if it is still going\. Cancelled checks here are not failures/);
+    // Waiting in line behind the base on a green fast tier: its full run goes on, and a red one would hold it.
+    const next = fakeRepo();
+    for (const n of [15, 16]) next.add(n);
+    await next.run();
+    for (const n of [11, 17]) {
+      next.add(n, { ci: running, behind: true });
+      next.drafts.set(`h${n}`, fastGreen);
+      next.going.set(`h${n}`, [100 + n]);
+    }
+    twin(next);
+    await next.run();
+    expect(next.cancelled).toEqual([117]);
+    expect(said(next, 11)).toContain(
+      "1st**. It can board on its fast tier (CI Success (draft)). The train leaves its own full CI run going, as its branch also heads #12, and that run may be that one's; should that run go red before it boards, it waits until the failed jobs pass on a re-run, and a push would take it out of the line.",
+    );
+    expect(said(next, 11)).not.toMatch(/cancel/i);
+    expect(said(next, 17)).toMatch(/2nd\*\*\. It can board on its fast tier \(CI Success \(draft\)\): while its head is behind `dev`, the train cancels its own full CI run, which it would not land on\. Cancelled checks here are not failures/);
+  });
+
+  it.each(["cut", "unread"])("tells a pull request whose branch's list of pull requests is %s that its own CI run goes on, aboard or waiting behind", async (how) => {
+    const lost = (r: ReturnType<typeof fakeRepo>) => {
+      r.gh.headPulls = how === "cut" ? async () => Object.assign([], { truncated: true }) : async () => Promise.reject(new Error("HTTP 502 Bad Gateway"));
+    };
+    const repo = fakeRepo();
+    repo.add(11, { ci: running });
+    repo.drafts.set("h11", fastGreen);
+    repo.going.set("h11", [111]);
+    lost(repo);
+    await repo.run();
+    expect(repo.members()).toEqual([11]);
+    const said = (r: typeof repo, n: number) => r.comments.get(n)!.at(-1)!.body;
+    expect(said(repo, 11)).toContain("The train leaves that run going, as it could not read every pull request its branch heads, and that run may be another one's; its result does not hold this pull request back");
+    expect(said(repo, 11)).not.toMatch(/cancel/i);
+    const next = fakeRepo();
+    for (const n of [15, 16]) next.add(n);
+    await next.run();
+    next.add(11, { ci: running, behind: true });
+    next.drafts.set("h11", fastGreen);
+    next.going.set("h11", [111]);
+    lost(next);
+    await next.run();
+    expect(next.cancelled).toEqual([]);
+    expect(said(next, 11)).toContain("The train leaves its own full CI run going, as it could not read every pull request its branch heads, and that run may be another one's; should that run go red");
+    expect(said(next, 11)).not.toMatch(/cancel/i);
+  });
+
   it("still goes alone when the only other pull request from its branch is closed", async () => {
     const repo = fakeRepo();
     repo.add(11, { behind: true });
