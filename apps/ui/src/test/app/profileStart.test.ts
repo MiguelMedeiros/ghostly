@@ -61,13 +61,21 @@ describe("opening the chosen profile", () => {
     writeRegistry([{ id: "", name: "Personal", createdAt: 0 }]);
     localStorage.setItem("ghostly_app_settings", JSON.stringify({ colorScheme: "light", colorTheme: "purple" }));
     localStorage.setItem(`ghostly_${STAGED}_app_settings`, JSON.stringify({ colorScheme: "dark", colorTheme: "monochrome" }));
+    // The web page's bar colour (Desktop's and the extension's pages have no such meta).
+    document.head.innerHTML = '<meta name="theme-color" content="#202c33">'
+      + '<style>[data-theme="dark"] { --theme-panel-header: #0c1929; } [data-theme="light"] { --theme-panel-header: #ecfeff; }</style>';
+    const themeColor = () => document.head.querySelector('meta[name="theme-color"]')!.getAttribute("content");
     let recovered!: () => void;
-    const opened = openProfile(() => new Promise<void>((done) => { recovered = done; }));
-    expect([html.dataset.theme, html.dataset.colorTheme, html.style.colorScheme]).toEqual(["light", "purple", "light"]);
-    pointProfile("ghostly", `ghostly_${STAGED}`);
-    recovered();
-    await opened;
-    expect([html.dataset.theme, html.dataset.colorTheme, html.style.colorScheme]).toEqual(["dark", "monochrome", "dark"]);
+    try {
+      const opened = openProfile(() => new Promise<void>((done) => { recovered = done; }));
+      expect([html.dataset.theme, html.dataset.colorTheme, html.style.colorScheme]).toEqual(["light", "purple", "light"]);
+      expect(themeColor()).toBe("#ecfeff");
+      pointProfile("ghostly", `ghostly_${STAGED}`);
+      recovered();
+      await opened;
+      expect([html.dataset.theme, html.dataset.colorTheme, html.style.colorScheme]).toEqual(["dark", "monochrome", "dark"]);
+      expect(themeColor()).toBe("#0c1929");
+    } finally { document.head.innerHTML = ""; }
   });
 
   it("puts System's scheme as the system's", () => {
@@ -134,5 +142,14 @@ describe("a tab across its own reloads", () => {
     localStorage.setItem(registryKey(), JSON.stringify({ version: 1, active: "", profiles: [{ id: "", name: "Personal", createdAt: 0 }] }));
     const page = await reloadedPage();
     expect(await page.openProfile(async () => {})).toBe("");
+  });
+
+  it("paints the switched-to profile's theme before it waits", async () => {
+    twoProfiles(WORK);
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ colorScheme: "dark", colorTheme: "classic" }));
+    localStorage.setItem(`ghostly_${WORK}_app_settings`, JSON.stringify({ colorScheme: "light", colorTheme: "purple" }));
+    const page = await reloadedPage();
+    void page.openProfile(() => new Promise(() => {}));
+    expect([html.dataset.theme, html.dataset.colorTheme]).toEqual(["light", "purple"]);
   });
 });
