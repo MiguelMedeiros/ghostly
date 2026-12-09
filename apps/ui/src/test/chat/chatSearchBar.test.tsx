@@ -116,12 +116,14 @@ describe("search inside a chat", () => {
     for (const id of ["chat-search-info", "chat-search-older", "chat-search-newer", "chat-search-close"]) expect(screen.getByTestId(id), id).toHaveClass("touch:w-[44px]", "touch:h-[44px]");
     // There the line takes the bar's padding, so the bar is no taller above a phone's keyboard on its side.
     expect(screen.getByRole("search")).toHaveClass("md:pointer-coarse:-my-1.5");
-    // And the gaps go to the words, as on a phone; under 20rem (an iPad on its side with the identities docked, a 244 px
-    // column) the field kept 0 px and ✕ ran out of the bar: the magnifier gives its room and the count takes its line.
+    // And the gaps go to the words, as on a phone. Under 22rem the count takes its line: a 768 px tablet upright (a
+    // 324 px column) left "Nenhum resultado" a 20 px field. Under 20rem (an iPad on its side with the identities docked,
+    // a 244 px column, where the field kept 0 px and ✕ ran out of the bar) the magnifier gives its room too.
     const line = field().parentElement!;
-    expect(line).toHaveClass("md:pointer-coarse:gap-0", "md:pointer-coarse:@max-[20rem]:flex-wrap");
+    expect(line).toHaveClass("md:pointer-coarse:gap-0", "md:pointer-coarse:@max-[22rem]:flex-wrap");
+    expect(line).not.toHaveClass("md:pointer-coarse:@max-[20rem]:flex-wrap");
     expect(line.querySelector("svg")).toHaveClass("md:pointer-coarse:@max-[20rem]:hidden");
-    expect(screen.getByTestId("chat-search-count")).toHaveClass("md:pointer-coarse:@max-[20rem]:order-last", "md:pointer-coarse:@max-[20rem]:basis-full", "md:pointer-coarse:@max-[20rem]:ps-1.5");
+    expect(screen.getByTestId("chat-search-count")).toHaveClass("md:pointer-coarse:@max-[22rem]:order-last", "md:pointer-coarse:@max-[22rem]:basis-full", "md:pointer-coarse:@max-[22rem]:ps-5.5", "md:pointer-coarse:@max-[20rem]:ps-1.5");
   });
 
   it("on a phone held upright puts the count on a line of its own under the field, and keeps it beside the field when wider", async () => {
