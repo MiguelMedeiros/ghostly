@@ -560,14 +560,13 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
   // An error is of the app as it was: once its run status changes (its files came back from another tab or a chat
   // card's Open, a check stopped it), the screen says what the app is now. A Fetch files that found no copy stayed
   // beside the Open that took its place.
-  // The same once a check finds an update waiting where there was none or another: an Update refused because its files
-  // were gone or its store no longer listed it drops the waiting update, and its line stayed beside the Update offered
-  // again. Only when one shows: the refusal's own read of the list finds none, and the line is said then.
-  const update = app.pending ? `${app.pending.sequence} ${app.pending.version}` : "";
-  const [errorOf, setErrorOf] = useState({ status, update });
-  if (errorOf.status !== status || errorOf.update !== update) {
-    setErrorOf({ status, update });
-    if (errorOf.status !== status || update) setError(null);
+  // The same once a check finds an update waiting where none did: an Update refused because its files were gone or its
+  // store no longer listed it drops the waiting update, and its line stayed beside the Update offered again. Not when one
+  // waiting update takes another's place: Update refused for that says why, beside the one waiting now.
+  const [errorOf, setErrorOf] = useState({ status, waits });
+  if (errorOf.status !== status || errorOf.waits !== waits) {
+    setErrorOf({ status, waits });
+    if (errorOf.status !== status || waits) setError(null);
   }
   useEffect(() => {
     const was = ran.current;
