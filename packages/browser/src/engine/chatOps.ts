@@ -2895,10 +2895,11 @@ export class ChatOps {
   /**
    * A chat stored before `peerSpoke` was kept, as the engine starts: the contact's oldest row left there in the joined
    * line's words is that line (as it was drawn before), and no later row of theirs is. Done once: the chat is marked.
-   * When `more` is true (older history precedes `messages`), walks oldest-first via `getMessagePageAfter`.
+   * When `more` is true (older history precedes `messages`), walks oldest-first via `getMessagePageAfter`: once, a walk
+   * that found none marks the chat (`joinLooked`).
    */
   async settleJoinLine(stored: StoredLink, messages: StoredMessage[], more = false): Promise<StoredLink> {
-    if (stored.peerSpoke || stored.group) return stored;
+    if (stored.peerSpoke || stored.group || (more && stored.joinLooked)) return stored;
     let first: StoredMessage | undefined;
     if (!more) {
       const at = messages.findIndex(contactJoinRow);
@@ -2912,7 +2913,13 @@ export class ChatOps {
         after = { timestamp: last.timestamp, id: last.id };
       }
     }
-    if (!first) return stored;
+    if (!first) {
+      if (!more) return stored;
+      // Their line coming later is taken as it is stored (`firstContactRow`), one synced from my other device at the next
+      // start (`contactRowSynced`).
+      await this.node.storage.patchLink(stored.id, { joinLooked: 1 }, true);
+      return { ...stored, joinLooked: 1 };
+    }
     if (!first.joinLine) {
       await this.node.storage.patchMessage(stored.id, first.id, () => ({ joinLine: true }));
       const inWindow = messages.findIndex(m => m.id === first!.id);
@@ -2920,6 +2927,18 @@ export class ChatOps {
     }
     await this.node.storage.patchLink(stored.id, { peerSpoke: true });
     return { ...stored, peerSpoke: true };
+  }
+
+
+  /**
+   * A row of a 1:1 chat stored from my other device, not through `storeNewMessage`: the contact's in the joined line's
+   * words, in a chat looked through already (`settleJoinLine`), has it looked through again at the next start.
+   */
+  async contactRowSynced(linkId: string, message: StoredMessage): Promise<void> {
+    const live = this.node.links.get(linkId);
+    if (!live?.stored.joinLooked || live.stored.peerSpoke || !contactJoinRow(message)) return;
+    live.stored = { ...live.stored, joinLooked: undefined };
+    await this.node.storage.patchLink(linkId, { joinLooked: undefined });
   }
 
 
