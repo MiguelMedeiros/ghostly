@@ -51,9 +51,16 @@ class EsploraHttpError extends Error {
   }
 }
 
+/** A try left for later because its explorer failed while this read waited for a slot: it costs no request. */
+class EsploraPassedOverError extends Error {}
+
+function isUnhealthyStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
 function isUpstreamUnhealthyError(err: unknown): boolean {
   if (err instanceof EsploraHttpError) {
-    return err.status === 408 || err.status === 429 || err.status >= 500;
+    return isUnhealthyStatus(err.status);
   }
   return true;
 }
@@ -198,6 +205,8 @@ export class EscrowEsploraClient {
   private readonly queue: (() => void)[] = [];
   private urlsByNetwork: Partial<Record<EscrowNetwork, string[]>> = {};
   private readonly preferredByNetwork = new Map<EscrowNetwork, { baseUrl: string; expiresAt: number }>();
+  /** Base URLs that last timed out, did not connect or answered 408/429/5xx, until when (cleared by a 2xx). */
+  private readonly unhealthyUntil = new Map<string, number>();
 
   constructor(options: EscrowEsploraOptions = {}) {
     this.fetcher = (options.fetch ?? globalThis.fetch) as typeof fetch;
@@ -220,6 +229,7 @@ export class EscrowEsploraClient {
     }
     this.urlsByNetwork = next;
     this.preferredByNetwork.clear();
+    this.unhealthyUntil.clear();
   }
 
   resolveEndpoints(networkInput: unknown, overrideUrl?: string): string[] {
@@ -270,8 +280,12 @@ export class EscrowEsploraClient {
     path: string,
     init: RequestInit,
     outerSignal?: AbortSignal,
+    canPassOver = false,
   ): Promise<{ status: number; body: string }> {
     return this.withSlot(outerSignal, async () => {
+      // Checked once the slot is ours: a read that waited behind ones that just found this explorer down tries the
+      // next one first instead of spending its own timeout here.
+      if (canPassOver && (this.unhealthyUntil.get(baseUrl) ?? 0) > this.now()) throw new EsploraPassedOverError();
       let timedOut = false;
       const controller = new AbortController();
       const abort = () => controller.abort();
@@ -292,12 +306,15 @@ export class EscrowEsploraClient {
           });
         } catch (err) {
           if (outerSignal?.aborted) throw Object.assign(new Error("Esplora request aborted"), { cause: err });
+          this.noteHealth(baseUrl, false);
           // Either way the explorer is named: a refused connection said only "fetch failed".
           const message = timedOut
             ? `Esplora endpoint ${baseUrl} timed out`
             : `Esplora endpoint ${baseUrl} could not be reached (${unreachableReason(err)})`;
           throw Object.assign(new EscrowExplorerError("explorer_unreachable", baseUrl, message), { cause: err });
         }
+        if (isUnhealthyStatus(response.status)) this.noteHealth(baseUrl, false);
+        else if (response.status >= 200 && response.status < 300) this.noteHealth(baseUrl, true);
         const reader = response.body?.getReader();
         let body = "";
         if (reader) {
@@ -328,11 +345,16 @@ export class EscrowEsploraClient {
     });
   }
 
+  private noteHealth(baseUrl: string, healthy: boolean): void {
+    if (healthy) this.unhealthyUntil.delete(baseUrl);
+    else if (this.stickyTtlMs > 0) this.unhealthyUntil.set(baseUrl, this.now() + this.stickyTtlMs);
+  }
+
   private async requestWithFallback<T>(
     networkInput: unknown,
     overrideUrl: string | undefined,
     outerSignal: AbortSignal | undefined,
-    step: (baseUrl: string) => Promise<T>,
+    step: (baseUrl: string, canPassOver: boolean) => Promise<T>,
   ): Promise<{ result: T; baseUrl: string }> {
     const network = assertAllowedEscrowNetwork(networkInput);
     const hasOverride = overrideUrl !== undefined && overrideUrl.trim() !== "";
@@ -351,10 +373,14 @@ export class EscrowEsploraClient {
 
     let lastError: unknown;
     let sawUnhealthyEarlier = false;
-    for (const baseUrl of ordered) {
+    const pending = [...ordered];
+    const passedOver = new Set<string>();
+    for (let baseUrl = pending.shift(); baseUrl !== undefined; baseUrl = pending.shift()) {
       if (outerSignal?.aborted) throw new Error("Esplora request aborted");
+      // Only with another explorer left to try, and once: one passed over still gets its turn after the others.
+      const canPassOver = !hasOverride && pending.length > 0 && !passedOver.has(baseUrl);
       try {
-        const result = await step(baseUrl);
+        const result = await step(baseUrl, canPassOver);
         if (!hasOverride && canonical.length > 1 && this.stickyTtlMs > 0) {
           if (baseUrl === canonical[0]) {
             this.preferredByNetwork.delete(network);
@@ -368,6 +394,11 @@ export class EscrowEsploraClient {
         return { result, baseUrl };
       } catch (err) {
         if (outerSignal?.aborted) throw err;
+        if (err instanceof EsploraPassedOverError) {
+          passedOver.add(baseUrl);
+          pending.push(baseUrl);
+          continue;
+        }
         if (isUpstreamUnhealthyError(err)) {
           sawUnhealthyEarlier = true;
         }
@@ -400,12 +431,13 @@ export class EscrowEsploraClient {
       params.network,
       params.esploraUrl,
       params.signal,
-      async (endpoint) => {
+      async (endpoint, canPassOver) => {
         const utxoRes = await this.requestSingle(
           endpoint,
           `/address/${encodeURIComponent(params.address)}/utxo`,
           { method: "GET" },
           params.signal,
+          canPassOver,
         );
         if (utxoRes.status < 200 || utxoRes.status >= 300) {
           throw new EsploraHttpError(utxoRes.status, `Esplora ${endpoint} utxo HTTP ${utxoRes.status}`);
@@ -479,12 +511,13 @@ export class EscrowEsploraClient {
       params.network,
       params.esploraUrl,
       params.signal,
-      async (endpoint) => {
+      async (endpoint, canPassOver) => {
         const res = await this.requestSingle(
           endpoint,
           `/tx/${cleanTxid}/outspend/${params.vout}`,
           { method: "GET" },
           params.signal,
+          canPassOver,
         );
         if (res.status < 200 || res.status >= 300) {
           throw new EsploraHttpError(res.status, `Esplora ${endpoint} outspend HTTP ${res.status}`);
@@ -537,8 +570,14 @@ export class EscrowEsploraClient {
         params.network,
         params.esploraUrl,
         params.signal,
-        async (endpoint) => {
-          const res = await this.requestSingle(endpoint, `/tx/${cleanTxid}`, { method: "GET" }, params.signal);
+        async (endpoint, canPassOver) => {
+          const res = await this.requestSingle(
+            endpoint,
+            `/tx/${cleanTxid}`,
+            { method: "GET" },
+            params.signal,
+            canPassOver,
+          );
           if (res.status < 200 || res.status >= 300) {
             throw new EsploraHttpError(res.status, `Esplora ${endpoint}/tx HTTP ${res.status}`);
           }
@@ -570,8 +609,14 @@ export class EscrowEsploraClient {
         params.network,
         params.esploraUrl,
         params.signal,
-        async (endpoint) => {
-          const res = await this.requestSingle(endpoint, `/tx/${cleanTxid}`, { method: "GET" }, params.signal);
+        async (endpoint, canPassOver) => {
+          const res = await this.requestSingle(
+            endpoint,
+            `/tx/${cleanTxid}`,
+            { method: "GET" },
+            params.signal,
+            canPassOver,
+          );
           if (res.status < 200 || res.status >= 300) {
             throw new EsploraHttpError(res.status, `Esplora ${endpoint}/tx HTTP ${res.status}`);
           }
@@ -606,7 +651,7 @@ export class EscrowEsploraClient {
       params.network,
       params.esploraUrl,
       params.signal,
-      async (endpoint) => {
+      async (endpoint, canPassOver) => {
         const res = await this.requestSingle(
           endpoint,
           "/tx",
@@ -616,6 +661,7 @@ export class EscrowEsploraClient {
             body: cleanHex,
           },
           params.signal,
+          canPassOver,
         );
         if (res.status < 200 || res.status >= 300) {
           throw new EsploraHttpError(
