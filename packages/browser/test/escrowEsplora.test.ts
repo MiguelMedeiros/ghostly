@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_ESCROW_ESPLORA_URLS,
   EscrowEsploraClient,
+  assertAllowedEscrowNetwork,
   escrowExplorerTxUrl,
 } from "../src/engine/escrowEsplora";
 import { PUBLIC_ESPLORA } from "../src/engine/paymentAdapters/providers/bdkProvider";
@@ -10,6 +11,8 @@ import { PUBLIC_ESPLORA } from "../src/engine/paymentAdapters/providers/bdkProvi
 // Which chain each public explorer serves. Mutinynet is its own Signet (own genesis), not the public Signet that
 // blockstream.info/signet and mempool.space/signet serve. A default URL missing here fails the guard below.
 const EXPLORER_CHAIN: Readonly<Record<string, string>> = {
+  "https://blockstream.info/api": "bitcoin",
+  "https://mempool.space/api": "bitcoin",
   "https://mutinynet.com/api": "mutinynet",
   "https://blockstream.info/signet/api": "signet",
   "https://mempool.space/signet/api": "signet",
@@ -56,6 +59,9 @@ function fakeFetch(
         { status: 200 },
       );
     }
+    if (url.endsWith("/fee-estimates")) {
+      return new Response(JSON.stringify({ "1": 14.5, "3": 10.2, "6": 7.0, invalid: "x" }), { status: 200 });
+    }
     if (url.endsWith("/tx") && init?.method === "POST") return new Response(TXID, { status: 200 });
     return new Response("not found", { status: 404 });
   }) as typeof fetch;
@@ -78,6 +84,10 @@ describe("escrow Esplora defaults stay on the escrow's own chain and prioritize 
       );
     }
 
+    expect([...DEFAULT_ESCROW_ESPLORA_URLS.bitcoin]).toEqual([
+      "https://blockstream.info/api",
+      "https://mempool.space/api",
+    ]);
     expect([...DEFAULT_ESCROW_ESPLORA_URLS.mutinynet]).toEqual([...PUBLIC_ESPLORA.mutinynet]);
     expect([...DEFAULT_ESCROW_ESPLORA_URLS.signet]).toEqual([...PUBLIC_ESPLORA.signet]);
     expect([...DEFAULT_ESCROW_ESPLORA_URLS.testnet4]).toEqual([
@@ -91,6 +101,7 @@ describe("escrow Esplora defaults stay on the escrow's own chain and prioritize 
   });
 
   it("aligns default explorer tx links with blockstream.info and uses the public fallback explorer on broadcast", async () => {
+    expect(escrowExplorerTxUrl("bitcoin", TXID)).toBe(`https://mempool.space/tx/${TXID}`);
     expect(escrowExplorerTxUrl("mutinynet", TXID)).toBe(`https://mutinynet.com/tx/${TXID}`);
     expect(escrowExplorerTxUrl("signet", TXID)).toBe(`https://blockstream.info/signet/tx/${TXID}`);
     expect(escrowExplorerTxUrl("testnet4", TXID)).toBe(`https://blockstream.info/testnet4/tx/${TXID}`);
@@ -284,5 +295,45 @@ describe("escrow Esplora defaults stay on the escrow's own chain and prioritize 
 
     expect(hostsOf(calls)).toEqual(["https://mutinynet.com/api"]);
     expect(client.resolveEndpoints("mutinynet")).toEqual(["https://mutinynet.com/api"]);
+  });
+
+  it("refuses Mainnet by default and supports opt-in bitcoin Esplora failover and fee-estimates when allowMainnet is true", async () => {
+    expect(() => assertAllowedEscrowNetwork("bitcoin")).toThrow(/mainnet_disabled|Mainnet escrow is disabled/);
+    expect(() => assertAllowedEscrowNetwork("mainnet")).toThrow(/mainnet_disabled|Mainnet escrow is disabled/);
+    expect(assertAllowedEscrowNetwork("bitcoin", { allowMainnet: true })).toBe("bitcoin");
+    expect(assertAllowedEscrowNetwork("mainnet", { allowMainnet: true })).toBe("bitcoin");
+
+    const calls: string[] = [];
+    const btcAddress = "bc1p0nhum0qksu4ryzq7z03vgvf3hth0j4r8yhtgpcmma8ms704f97wqavynqy";
+    const client = new EscrowEsploraClient({
+      fetch: fakeFetch((b) => (b === "https://blockstream.info/api" ? 503 : false), calls),
+    });
+
+    await expect(client.fetchAddressUtxos({ network: "bitcoin", address: btcAddress })).rejects.toThrow(
+      /mainnet_disabled|Mainnet escrow is disabled/,
+    );
+    expect(calls).toHaveLength(0);
+
+    client.setAllowMainnet(true);
+    const utxosRes = await client.fetchAddressUtxos({ network: "bitcoin", address: btcAddress });
+    expect(utxosRes.baseUrl).toBe("https://mempool.space/api");
+    expect(utxosRes.utxos).toHaveLength(1);
+
+    const feesRes = await client.fetchFeeEstimates({ network: "bitcoin" });
+    expect(feesRes.baseUrl).toBe("https://mempool.space/api");
+    expect(feesRes.feeEstimates).toEqual({ "1": 14.5, "3": 10.2, "6": 7.0 });
+
+    // Even if profile toggle is turned off later, per-call allowMainnet lets already-funded Mainnet contracts settle
+    client.setAllowMainnet(false);
+    await expect(client.fetchOutspend({ network: "bitcoin", txid: FUNDING_TXID, vout: 0 })).rejects.toThrow(
+      /mainnet_disabled|Mainnet escrow is disabled/,
+    );
+    const recoveryOutspend = await client.fetchOutspend({
+      network: "bitcoin",
+      txid: FUNDING_TXID,
+      vout: 0,
+      allowMainnet: true,
+    });
+    expect(recoveryOutspend.outspend.spent).toBe(false);
   });
 });
