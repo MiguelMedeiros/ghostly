@@ -409,6 +409,26 @@ test("a full-screen app opens alone from the Apps page: modal, Close has the foc
   await expect(open).toBeFocused();
 });
 
+test("a full-screen app open alone closes for a call that rings, which can be seen and answered", { tag: ["@feature:apps.view", "@feature:calls.paired"] }, async ({ peer }) => {
+  // The app's layer made the whole app inert, the ringing card with it, and covered it: Accept could not be pressed.
+  const [ana, bob] = await setUp(peer, { view: "full", title: "Browser", tagline: "Look up Pkarr records" });
+  await ana.page.setViewportSize({ width: 1280, height: 800 });
+  await ana.page.getByTestId("account-apps").click();
+  await ana.page.getByTestId("installed-app").getByTestId("installed-app-open").click();
+  const app = ana.page.getByTestId("mini-app");
+  await expect(app).toHaveAttribute("data-place", "alone");
+
+  await bob.page.getByTestId("call-audio").click();
+  const card = ana.page.getByTestId("incoming-call");
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  await expect(app).toHaveCount(0);
+  expect(await card.evaluate((el) => !!el.closest("[inert]")), "the ringing card is live").toBe(false);
+  await expect(card).toBeFocused();
+  await card.getByRole("button", { name: "Decline" }).click();
+  await expect(card).toHaveCount(0);
+  await expect(chat(bob).getByText("Audio call declined")).toBeVisible();
+});
+
 /*
  * On an iPhone, iOS keeps the page's height under the keyboard (support/keyboard.ts). An app full screen, alone or in a
  * chat, stayed the whole screen tall, so the app's own field at its bottom, the one the person typed in, was under it.
