@@ -2895,10 +2895,11 @@ export class ChatOps {
   /**
    * A chat stored before `peerSpoke` was kept, as the engine starts: the contact's oldest row left there in the joined
    * line's words is that line (as it was drawn before), and no later row of theirs is. Done once: the chat is marked.
-   * When `more` is true (older history precedes `messages`), walks oldest-first via `getMessagePageAfter`.
+   * When `more` is true (older history precedes `messages`), walks oldest-first via `getMessagePageAfter`. A chat with
+   * no such row is marked too (`peerSpokeNone`), so its history is not walked again at every start.
    */
   async settleJoinLine(stored: StoredLink, messages: StoredMessage[], more = false): Promise<StoredLink> {
-    if (stored.peerSpoke || stored.group) return stored;
+    if (stored.peerSpoke || stored.peerSpokeNone || stored.group) return stored;
     let first: StoredMessage | undefined;
     if (!more) {
       const at = messages.findIndex(contactJoinRow);
@@ -2912,7 +2913,10 @@ export class ChatOps {
         after = { timestamp: last.timestamp, id: last.id };
       }
     }
-    if (!first) return stored;
+    if (!first) {
+      await this.node.storage.patchLink(stored.id, { peerSpokeNone: true });
+      return { ...stored, peerSpokeNone: true };
+    }
     if (!first.joinLine) {
       await this.node.storage.patchMessage(stored.id, first.id, () => ({ joinLine: true }));
       const inWindow = messages.findIndex(m => m.id === first!.id);

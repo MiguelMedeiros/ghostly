@@ -132,6 +132,11 @@ export interface StoredLink {
    * as the engine starts.
    */
   peerSpoke?: true;
+  /**
+   * 1:1 chats not `peerSpoke`: the start's look for such a row (`settleJoinLine`) found none, so no later start looks
+   * again; one that comes later is taken as it is stored (`firstContactRow`).
+   */
+  peerSpokeNone?: true;
   /** My messages I deleted for everyone, their removal on its way to the contact (`engine/removals.ts`). */
   removals?: Removal[];
   /** Set once `restoreChat` has backfilled pending state across history older than the boot window. */

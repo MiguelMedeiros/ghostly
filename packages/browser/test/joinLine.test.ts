@@ -177,4 +177,22 @@ describe("a 1:1 chat's joined line", () => {
     expect(await joinLine("peer_j")).toBe(true);
     expect(await joinLine("peer_again")).toBeUndefined();
   });
+
+  it("a long chat with no row of the contact's in those words is walked at one start only, and a later one is still it", async () => {
+    await chat();
+    // Longer than the start's window, as an older build stored it, and no contact row in those words (a bot, say).
+    for (let i = 0; i < 300; i++) await db.putMessage(i % 2 ? mine(`m${i}`, `note ${i}`) : theirs(`t${i}`, `reply ${i}`));
+    const walked = vi.spyOn(db, "getMessagePageAfter");
+    const first = await started();
+    expect(walked.mock.calls.filter(([linkId]) => linkId === CHAT).length).toBeGreaterThan(1);
+    await first.server.node.shutdown();
+
+    walked.mockClear();
+    const second = await started();
+    expect(walked.mock.calls.filter(([linkId]) => linkId === CHAT)).toEqual([]);
+    await second.store(theirs("j", "👋 Alice joined"));
+    await second.store(theirs("again", "👋 Alice joined"));
+    expect(await joinLine("peer_j")).toBe(true);
+    expect(await joinLine("peer_again")).toBeUndefined();
+  });
 });
