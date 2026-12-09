@@ -660,4 +660,70 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
     });
     expect(toEscrowTurn(disputedTurn)?.escrowId).toBe("esc_turns0001");
   });
+
+  it(
+    "gates escrow propose --network bitcoin on settings set escrowMainnetBeta true|false",
+    { timeout: 60_000 },
+    async () => {
+      const dir = home("escrow-cli-mainnet-beta");
+      ok(await ghostly(["--home", dir, "settings", "set", "online", "false"]));
+      const daemon = new Running(["--home", dir, "daemon"]);
+      try {
+        await daemon.waitFor((line) => line.daemon === "ready");
+        const createdGroup = ok(
+          await ghostly(["--home", dir, "group", "create", "MainnetBetaDesk", "--mesh"]),
+        ) as { group: string };
+        const groupRef = `group:${createdGroup.group}`;
+
+        expect(
+          ok(await ghostly(["--home", dir, "settings", "set", "escrowMainnetBeta", "true"]))
+            .escrowMainnetBeta,
+        ).toBe(true);
+        const mainnetProposed = ok(
+          await ghostly([
+            "--home",
+            dir,
+            "escrow",
+            "propose",
+            groupRef,
+            "50000",
+            "--title",
+            "Mainnet Beta Milestone",
+            "--network",
+            "bitcoin",
+            "--terms",
+            "Unit-tested offline Mainnet Beta proposal",
+          ]),
+        ) as { escrow: { id: string; network: string } };
+        expect(mainnetProposed.escrow.network).toBe("bitcoin");
+
+        expect(
+          ok(await ghostly(["--home", dir, "settings", "set", "escrowMainnetBeta", "false"]))
+            .escrowMainnetBeta,
+        ).toBe(false);
+        expect(
+          error(
+            await ghostly([
+              "--home",
+              dir,
+              "escrow",
+              "propose",
+              groupRef,
+              "50000",
+              "--title",
+              "Mainnet attempt after disable",
+              "--network",
+              "bitcoin",
+              "--terms",
+              "Should be blocked again",
+            ]),
+            "refused",
+            1,
+          ).message,
+        ).toMatch(/Mainnet escrow is disabled/i);
+      } finally {
+        await daemon.stop();
+      }
+    },
+  );
 });

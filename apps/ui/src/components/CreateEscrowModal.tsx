@@ -11,8 +11,10 @@ import { fitText } from "../lib/fitText";
 
 const Z32_KEY_RE = /^[ybndrfg8ejkmcpqxot1uwisza345h769]{52}$/;
 import { engine } from "@ghostly/browser/platform/engine";
+import { useAppNavigation } from "../hooks/useAppNavigation";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { useEngineValue } from "../lib/engineState";
+import { settingsPath } from "../lib/settingsSections";
 import { Button, chosenInForcedColors, input as fieldInput } from "./wallet/ui";
 import {
   localizeEscrowError,
@@ -37,11 +39,16 @@ export interface CreateEscrowModalProps {
 
 export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
   const { e, language, dir } = useEscrowCardI18n();
+  const nav = useAppNavigation();
   const titleId = useId();
+  const mainnetConfirmId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const backdrop = useBackdropDismiss(onClose);
   useDialogFocus(panelRef, onClose);
 
+  const mainnetBetaEnabled = useEngineValue(
+    (st) => st?.settings.escrowMainnetBeta === true,
+  );
   const connectedTestnetBitcoinNetwork = useEngineValue((st) => {
     const btc =
       st?.wallet?.networks?.testnet?.bitcoin ??
@@ -51,8 +58,15 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
   const [amountInput, setAmountInput] = useState("21000");
   const [termsInput, setTermsInput] = useState("");
   const [pickedNetwork, setPickedNetwork] = useState<EscrowNetwork | null>(null);
+  const effectivePickedNetwork =
+    pickedNetwork === "bitcoin" && !mainnetBetaEnabled ? null : pickedNetwork;
   const network: EscrowNetwork =
-    pickedNetwork ?? defaultCreateEscrowNetwork(connectedTestnetBitcoinNetwork);
+    effectivePickedNetwork ?? defaultCreateEscrowNetwork(connectedTestnetBitcoinNetwork);
+  const isMainnet = network === "bitcoin";
+  const availableNetworks: readonly EscrowNetwork[] = mainnetBetaEnabled
+    ? [...TESTNET_CHAINS, "bitcoin"]
+    : TESTNET_CHAINS;
+  const [mainnetConfirmed, setMainnetConfirmed] = useState(false);
   const [collateralType, setCollateralType] = useState<EscrowCollateralType>("taproot-v0");
   const [csvBlocksInput, setCsvBlocksInput] = useState("144");
   const [payoutAddress, setPayoutAddress] = useState("");
@@ -81,13 +95,18 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
       amountSats < ESCROW_LIMITS.dustSats ||
       amountSats > ESCROW_LIMITS.maxSats
     ) {
-      setError(e("create.errorAmount"));
+      setError(e(isMainnet ? "create.errorAmountMainnet" : "create.errorAmount"));
       return;
     }
 
     const trimmedTerms = termsInput.trim();
     if (trimmedTerms.length < 1 || trimmedTerms.length > 500) {
       setError(e("create.errorTerms"));
+      return;
+    }
+
+    if (isMainnet && !mainnetConfirmed) {
+      setError(e("create.errorMainnetConfirm"));
       return;
     }
 
@@ -115,7 +134,9 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
 
     const trimmedPayout = payoutAddress.trim();
     if (trimmedPayout) {
-      const payoutCheck = validateEscrowPayoutAddress(trimmedPayout, network);
+      const payoutCheck = validateEscrowPayoutAddress(trimmedPayout, network, {
+        allowMainnet: isMainnet,
+      });
       if (!payoutCheck.ok) {
         setAdvancedOpen(true);
         setError(localizeEscrowError(payoutCheck, e));
@@ -164,7 +185,7 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
         data-testid="create-escrow-modal"
         className="w-full max-w-md max-h-[min(90dvh,100%)] overflow-y-auto overflow-x-hidden rounded-2xl border border-border bg-sidebar-bg p-4 sm:p-5 text-text-primary shadow-2xl focus:outline-none"
       >
-        {/* Header + Locked Testnet Badge */}
+        {/* Header + Network / Mainnet Beta Badge */}
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           <h2 id={titleId} className="m-0 flex min-w-0 items-center gap-1.5 text-base font-semibold">
             <span aria-hidden="true">🔒</span>
@@ -172,9 +193,15 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
           </h2>
           <span
             data-testid="create-escrow-network-badge"
-            className="shrink-0 rounded-md border border-accent/35 bg-accent/10 px-2 py-0.5 text-[11px] font-semibold text-accent"
+            className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+              isMainnet
+                ? "border-amber-500/45 bg-amber-500/15 font-bold tracking-wide text-warn-ink"
+                : "border-accent/35 bg-accent/10 text-accent"
+            }`}
           >
-            {e("create.networkBadge", { network: networkLabel })}
+            {isMainnet
+              ? e("create.mainnetBadge")
+              : e("create.networkBadge", { network: networkLabel })}
           </span>
         </div>
 
@@ -184,7 +211,7 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
             htmlFor={`${titleId}-amount`}
             className="block text-xs font-medium text-text-secondary"
           >
-            {e("create.amountLabel")}
+            {e(isMainnet ? "create.amountLabelMainnet" : "create.amountLabel")}
           </label>
           <input
             id={`${titleId}-amount`}
@@ -314,11 +341,12 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
             >
               <div className="space-y-1 min-w-0">
                 <span className="block text-[11px] font-medium text-text-secondary">
-                  {e("create.networkLabel")}
+                  {e(mainnetBetaEnabled ? "create.networkLabelAny" : "create.networkLabel")}
                 </span>
                 <div className="flex flex-wrap gap-1.5 max-md:gap-x-3 max-md:gap-y-3 max-md:pt-1">
-                  {TESTNET_CHAINS.map((net) => {
+                  {availableNetworks.map((net) => {
                     const active = network === net;
+                    const isBitcoinChip = net === "bitcoin";
                     return (
                       <button
                         key={net}
@@ -327,12 +355,17 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
                         aria-pressed={active}
                         onClick={() => {
                           setError(null);
+                          if (net !== "bitcoin") setMainnetConfirmed(false);
                           setPickedNetwork(net);
                         }}
                         className={`tap-target inline-flex min-h-8 items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
                           active
-                            ? `border-accent bg-accent/15 text-accent ${chosenInForcedColors}`
-                            : "border-border bg-sidebar-bg text-text-secondary hover:bg-surface-hover"
+                            ? isBitcoinChip
+                              ? `border-amber-500 bg-amber-500/15 text-warn-ink ${chosenInForcedColors}`
+                              : `border-accent bg-accent/15 text-accent ${chosenInForcedColors}`
+                            : isBitcoinChip
+                              ? "border-amber-500/35 bg-sidebar-bg text-warn-ink hover:bg-amber-500/10"
+                              : "border-border bg-sidebar-bg text-text-secondary hover:bg-surface-hover"
                         }`}
                       >
                         {e(`network.${net}` as EscrowCardKey)}
@@ -412,7 +445,9 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
                     setError(null);
                     setPayoutAddress(ev.target.value);
                   }}
-                  placeholder={e("join.payoutPlaceholder")}
+                  placeholder={e(
+                    isMainnet ? "join.payoutPlaceholderMainnet" : "join.payoutPlaceholder",
+                  )}
                   className={`${fieldInput} font-mono text-xs`}
                 />
                 <p className="m-0 text-[11px] text-text-muted">
@@ -422,6 +457,63 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
             </div>
           )}
         </div>
+
+        {!mainnetBetaEnabled && (
+          <div
+            data-testid="create-escrow-enable-mainnet-hint"
+            className="mt-2.5 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface-alt/50 px-3 py-2 text-[11px] text-text-secondary"
+          >
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+              {e("create.enableMainnetHint")}
+            </span>
+            <button
+              type="button"
+              data-testid="create-escrow-open-settings"
+              onClick={() => {
+                onClose();
+                nav.open(settingsPath("privacy"), {
+                  field: "settings-escrow-mainnet-beta",
+                });
+              }}
+              className="tap-target inline-flex min-h-7 shrink-0 items-center font-semibold text-accent underline decoration-dotted hover:text-accent-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+            >
+              {e("actions.enableMainnetInSettings")}
+            </button>
+          </div>
+        )}
+
+        {isMainnet && (
+          <div
+            data-testid="create-escrow-mainnet-warning"
+            className="mt-3 space-y-2.5 rounded-xl border border-amber-500/45 bg-amber-500/10 p-3 text-xs"
+          >
+            <div className="font-bold tracking-wide text-warn-ink">
+              {e("create.mainnetWarningTitle")}
+            </div>
+            <p className="m-0 leading-relaxed text-text-primary [overflow-wrap:anywhere]">
+              {e("create.mainnetWarningBody")}
+            </p>
+            <label
+              htmlFor={mainnetConfirmId}
+              className="flex min-h-10 items-start gap-2 rounded-lg border border-amber-500/35 bg-sidebar-bg/80 p-2.5 text-xs text-text-primary cursor-pointer"
+            >
+              <input
+                id={mainnetConfirmId}
+                type="checkbox"
+                data-testid="create-escrow-mainnet-confirm"
+                checked={mainnetConfirmed}
+                onChange={(ev) => {
+                  setError(null);
+                  setMainnetConfirmed(ev.target.checked);
+                }}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-accent cursor-pointer"
+              />
+              <span className="leading-snug [overflow-wrap:anywhere]">
+                {e("create.mainnetConfirmCheck")}
+              </span>
+            </label>
+          </div>
+        )}
 
         {error && (
           <p
