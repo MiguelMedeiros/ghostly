@@ -11,7 +11,7 @@ import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PA
 import { asCliError, CliError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import {
-  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, state, str, transportOffered, waitForChat, waitForState,
+  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
   type ApiContext, type CallScope, type Lookup, type Method, type Params, type RefPlace,
 } from "./apiKit";
 import { FILE_METHODS, fileKept, waitForFile } from "./files";
@@ -1958,7 +1958,19 @@ export async function startOnceFound(ctx: ApiContext, method: string, params: Pa
   await node(ctx).startDeferredChats();
 }
 
-export { findChat, findGroup, startNamedChats } from "./apiKit";
+/**
+ * `startNamedChats` (apiKit.ts) on the params as the call takes them, which it returns: a turn's id (`t_…`, turnRefs.ts)
+ * as the id its message is stored under. No row is kept under a turn's own id, so a one-shot `react` or `pin` that named
+ * its message by it only read the chat, left it unstarted and waited out its timeout for a confirmation that could not
+ * come (exit 4), where a daemon confirmed it in a second.
+ */
+export async function startNamedChats(ctx: ApiContext, method: string, params: Params, read = false): Promise<Params> {
+  const named = await withStoredIds(ctx, params);
+  await startChats(ctx, method, named, read);
+  return named;
+}
+
+export { findChat, findGroup } from "./apiKit";
 export { checkOneShotIdentityAdd, identityProvider } from "./identities";
 export type { ApiContext } from "./apiKit";
 export const API_METHODS: readonly string[] = Object.keys(METHODS);
