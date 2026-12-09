@@ -202,7 +202,8 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
     wasOn.current = linkOn;
     if (focusLost() || document.activeElement === dialog.current) list.current?.focus();
   }, [linkOn]);
-  return createPortal(<dialog ref={dialog} {...backdrop} onCancel={e => { e.preventDefault(); onClose(); }} aria-labelledby={`${id}-title`} data-testid="group-members-dialog"
+  // Only the dialog's own cancel (Escape): the picture's picker closed with nothing picked sends one too, and it bubbles.
+  return createPortal(<dialog ref={dialog} {...backdrop} onCancel={e => { e.preventDefault(); if (e.target === e.currentTarget) onClose(); }} aria-labelledby={`${id}-title`} data-testid="group-members-dialog"
     className="m-auto w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))] max-w-md max-h-[min(90dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
     <div className="flex items-start justify-between gap-3">
       <div className="flex min-w-0 items-center gap-3">

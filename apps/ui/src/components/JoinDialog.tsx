@@ -252,7 +252,8 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
     else if (file) setError({ tone: "error", title: t("join.imageFailed") });
   };
   const button = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 disabled:cursor-not-allowed";
-  return <dialog ref={dialog} {...backdrop} onCancel={event => { event.preventDefault(); close(); }}
+  // Only the dialog's own cancel (Escape): Open image's picker closed with nothing picked sends one too, and it bubbles.
+  return <dialog ref={dialog} {...backdrop} onCancel={event => { event.preventDefault(); if (event.target === event.currentTarget) close(); }}
     onPaste={pastedImage} onDragOver={draggedOver} onDrop={droppedImage}
     onKeyDown={event => {
       if (event.key !== "Tab") return;
