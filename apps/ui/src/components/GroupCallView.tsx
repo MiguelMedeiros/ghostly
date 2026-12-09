@@ -532,8 +532,9 @@ export function GroupCallView({ call, groupName, onToggleMic, onToggleCamera, on
 
       {!mini && <ModerationProblem moderation={moderation} />}
 
-      {/* A headset unplugged, the chosen microphone back: said over the controls, in the whole window (the small one has no room). */}
-      {!mini && devices?.notice && <DeviceNoticeBar devices={devices} />}
+      {/* A headset unplugged, the chosen microphone back: said over the controls, in the whole window (the small one has no room).
+          It waits while the error line is shown, which sits at its place, as in the 1:1 call: drawn together, neither could be read. */}
+      {!mini && devices?.notice && !errorShown && <DeviceNoticeBar devices={devices} />}
 
       <div className="call-controls absolute bottom-12 max-md:bottom-[calc(2rem+env(safe-area-inset-bottom))] left-0 right-0 flex items-center justify-center gap-6 max-md:gap-8 z-10">
         <button onClick={held?.mic ? undefined : onToggleMic} {...(held?.mic && { "aria-disabled": true })} data-testid="group-call-mic"

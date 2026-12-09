@@ -564,4 +564,27 @@ describe("the group call's device notice", () => {
     view(state(1), { devices: devicesWith({ kind: "audioinput", type: "lost", name: "Headset" }), pinned: true });
     expect(screen.queryByTestId("call-device-notice")).toBeNull();
   });
+
+  // Both sit over the controls at the same place: drawn together, each covered the other's words (the only camera
+  // unplugged, then turned on again within the notice's 10 s). As in the 1:1 call, the notice waits for the error.
+  it("waits while the window's error line is shown, and comes back once it goes", () => {
+    vi.useFakeTimers();
+    try {
+      const devices = devicesWith({ kind: "videoinput", type: "gone", name: "USB Webcam" });
+      const handlers = { onToggleMic: vi.fn(), onToggleCamera: vi.fn(), onToggleScreen: vi.fn(), onLeave: vi.fn() };
+      const draw = (error: GroupCallError | null) => <GroupCallView call={state(1)} groupName="Community" {...handlers} devices={devices} error={error} />;
+      const { rerender } = renderApp(draw(null));
+      expect(screen.getByTestId("call-device-notice")).toHaveTextContent("USB Webcam");
+
+      rerender(draw({ action: "camera", message: "Requested device not found", cause: Object.assign(new Error("Requested device not found"), { name: "NotFoundError" }) }));
+      expect(screen.getByTestId("group-call-error")).toHaveTextContent("No camera found, so video is off");
+      expect(screen.queryByTestId("call-device-notice")).toBeNull();
+
+      act(() => { vi.advanceTimersByTime(8100); });
+      expect(screen.queryByTestId("group-call-error")).toBeNull();
+      expect(screen.getByTestId("call-device-notice")).toHaveTextContent("USB Webcam");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
