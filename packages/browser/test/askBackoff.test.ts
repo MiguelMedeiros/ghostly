@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AskBackoff } from "../src/engine/askBackoff";
-// covers: wallet.cashu.melt, app.idle
+// covers: wallet.cashu.pay-invoice, wallet.lightning.sources
 
 /*
  * A wallet's growing wait between asks (a pending melt or swap, restored ecash, a Lightning card's payment). The time
