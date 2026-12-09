@@ -136,7 +136,10 @@ function OpenReactionBar({ open, onClose, anchorRef, current, onReact, align, on
   const roving = (i: number) => ({ tabIndex: i === stop ? 0 : -1, "data-menu-item": i === stop ? "" : undefined, onFocus: () => setStop(i) });
   return <>
     <Menu open={open && !more} onClose={onClose} anchorRef={anchorRef} testId="reaction-bar" align={align} prefer="up" portal within="[data-message-list]" focusFirst label={t("chat.reactions.react")}>
-      <div role="toolbar" aria-label={t("chat.reactions.react")} className="flex items-center gap-0.5 px-1"
+      {/* A thumb's 44 px on every touch screen (`touch:`, not `max-md:`: a phone on its side and a tablet are 768 px or
+          wider, and got 36). There the row is a popover at most 20rem wide: seven 44 px buttons fit it only with no gap
+          between them (a phone under 768 px opens it as a full-width sheet and keeps its gap). */}
+      <div role="toolbar" aria-label={t("chat.reactions.react")} className="flex items-center gap-0.5 md:pointer-coarse:gap-0 px-1"
         onKeyDown={e => {
           if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
           const all = [...e.currentTarget.querySelectorAll<HTMLElement>("button")];
@@ -148,12 +151,12 @@ function OpenReactionBar({ open, onClose, anchorRef, current, onReact, align, on
         {QUICK_REACTIONS.map((emoji, i) => (
           <button key={emoji} type="button" data-testid="reaction-quick" data-emoji={emoji} aria-pressed={current === emoji} aria-label={emoji} title={emoji}
             {...roving(i)} onClick={() => choose(emoji)}
-            className={`w-9 h-9 max-md:w-[44px] max-md:h-[44px] rounded-full text-[22px] leading-none flex items-center justify-center transition-transform hover:scale-125 hover:bg-surface-hover cursor-pointer ${current === emoji ? "bg-accent/25 forced-colors:forced-color-adjust-none forced-colors:bg-[color:Highlight] forced-colors:hover:bg-[color:Highlight] forced-colors:text-[color:HighlightText] forced-colors:focus-visible:outline-offset-2" : ""}`}>
+            className={`w-9 h-9 touch:w-[44px] touch:h-[44px] rounded-full text-[22px] leading-none flex items-center justify-center transition-transform hover:scale-125 hover:bg-surface-hover cursor-pointer ${current === emoji ? "bg-accent/25 forced-colors:forced-color-adjust-none forced-colors:bg-[color:Highlight] forced-colors:hover:bg-[color:Highlight] forced-colors:text-[color:HighlightText] forced-colors:focus-visible:outline-offset-2" : ""}`}>
             {emoji}
           </button>
         ))}
         <button type="button" data-testid="reaction-more" aria-label={t("chat.reactions.more")} title={t("chat.reactions.more")} {...roving(QUICK_REACTIONS.length)} onClick={() => setMore(true)}
-          className="w-9 h-9 max-md:w-[44px] max-md:h-[44px] rounded-full flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-surface-hover cursor-pointer">
+          className="w-9 h-9 touch:w-[44px] touch:h-[44px] rounded-full flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-surface-hover cursor-pointer">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
         </button>
       </div>
