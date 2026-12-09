@@ -4,7 +4,7 @@ import { databaseName, setDatabaseName } from "@ghostly/browser/shared/idb";
 import { openProfile } from "../../lib/profileStart";
 import { activeProfileId, pointProfile, registryKey, setProfileBase, setRunningProfile, switchProfile } from "../../lib/profiles";
 import { setStorageProfile } from "../../lib/storage";
-// covers: app.i18n, profiles.switch
+// covers: app.i18n, profiles.switch, app.theme
 
 /*
  * The entry points open the chosen profile before anything renders (apps/web and apps/ui main.tsx). The web entry is a
@@ -31,6 +31,9 @@ afterEach(() => {
   setDatabaseName("ghostly");
   html.lang = "";
   html.dir = "";
+  html.removeAttribute("data-theme");
+  html.removeAttribute("data-color-theme");
+  html.style.colorScheme = "";
 });
 
 describe("opening the chosen profile", () => {
@@ -50,6 +53,31 @@ describe("opening the chosen profile", () => {
     expect(activeProfileId()).toBe("");
     expect(databaseName()).toBe(`ghostly_${STAGED}`);
     expect([html.lang, html.dir]).toEqual(["pt-BR", "ltr"]);
+  });
+
+  // Desktop has no boot guard (apps/web's paints the theme): index.css's bare :root, Classic dark, drew every start and
+  // every profile switch (a reload) until React mounted, behind the waits of main.tsx's boot().
+  it("puts its theme on <html> before it waits, and the recovered state's after", async () => {
+    writeRegistry([{ id: "", name: "Personal", createdAt: 0 }]);
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ colorScheme: "light", colorTheme: "purple" }));
+    localStorage.setItem(`ghostly_${STAGED}_app_settings`, JSON.stringify({ colorScheme: "dark", colorTheme: "monochrome" }));
+    let recovered!: () => void;
+    const opened = openProfile(() => new Promise<void>((done) => { recovered = done; }));
+    expect([html.dataset.theme, html.dataset.colorTheme, html.style.colorScheme]).toEqual(["light", "purple", "light"]);
+    pointProfile("ghostly", `ghostly_${STAGED}`);
+    recovered();
+    await opened;
+    expect([html.dataset.theme, html.dataset.colorTheme, html.style.colorScheme]).toEqual(["dark", "monochrome", "dark"]);
+  });
+
+  it("puts System's scheme as the system's", () => {
+    writeRegistry([{ id: "", name: "Personal", createdAt: 0 }]);
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ colorScheme: "system", colorTheme: "classic" }));
+    vi.spyOn(window, "matchMedia").mockReturnValue({ matches: false } as MediaQueryList);
+    try {
+      void openProfile(() => new Promise(() => {}));
+    } finally { vi.restoreAllMocks(); }
+    expect([html.dataset.theme, html.dataset.colorTheme]).toEqual(["light", "classic"]);
   });
 });
 

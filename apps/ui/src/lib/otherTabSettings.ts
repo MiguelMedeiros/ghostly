@@ -1,4 +1,4 @@
-import { switchTheme, syncThemeColor } from "../contexts/ThemeContext";
+import { paintSavedTheme } from "../contexts/ThemeContext";
 import { loadLocale } from "../locales";
 import { applyDocumentLanguage } from "./documentLanguage";
 import { isSettingsStorageEvent, loadSettings } from "./settings";
@@ -13,10 +13,8 @@ export function followSettingsWhileWaiting(redraw: () => void): () => void {
   let stopped = false;
   const stored = (event: StorageEvent) => {
     if (!isSettingsStorageEvent(event)) return;
-    const { language, colorScheme, colorTheme } = loadSettings();
-    const scheme = colorScheme === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : colorScheme;
-    switchTheme(scheme, colorTheme);
-    syncThemeColor();
+    const { language } = loadSettings();
+    paintSavedTheme();
     void loadLocale(language).then(() => {
       // A later change (or the lock) came while its words loaded: that one draws.
       if (stopped || loadSettings().language !== language) return;
