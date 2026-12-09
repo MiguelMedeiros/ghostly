@@ -674,7 +674,7 @@ export class Communities {
       community: { hub: live.hub, hubs: hubs.length, connected: [...edges.keys()].filter(key => ready(key) && !this.gone(live, key)).length, ...(s.isAdmin && live.unansweredTold && { unansweredKnocks: live.unanswered!.size }) },
       members: roster.map(([key, role]) => ({ key, role, me: key === s.myKey,
         nick: key === s.myKey ? undefined : (edges.get(key) && this.host.edgeNick(edges.get(key)!)) || s.state.nicks[key],
-        online: key === s.myKey || ready(key), missing: s.missing(key) })) }];
+        online: key === s.myKey || (ready(key) && !this.gone(live, key)), missing: s.missing(key) })) }];
   }
 
   messages(groupId: string): Promise<StoredMessage[]> { return this.store.getMessages(MESSAGE_LINK(groupId)); }
@@ -909,18 +909,19 @@ export class Communities {
     const live = this.live.get(groupId);
     if (!live) { await this.forget(groupId); return; }
     const s = live.session;
-    if (s.status !== "active" || s.others.length === 0) { await this.forget(groupId); return; }
+    const staying = s.others.filter(key => !this.gone(live, key));
+    if (s.status !== "active" || staying.length === 0) { await this.forget(groupId); return; }
     // Only an edge to someone still in the group carries the leave, and an admin's role on to its heir: the edge to a
     // member just removed (kept open for its farewell) or one leaving reaches nobody who stays. Counted, an admin who
     // removed the other member and left at once handed the role to a member it had no way to, which never got the
     // commit nor the removal's secret: it could not write, and nobody opening the link got in (agents#1664).
-    const others = new Set(s.others);
+    const others = new Set(staying);
     const edges = [...this.host.edges(groupId).entries()].filter(([key, id]) => others.has(key) && this.host.linkReady(id, 2));
     if (!edges.length) throw new Error("Nobody in the group is connected right now to take your leave. Try again in a moment.");
     let next: string | undefined;
     if (s.isAdmin) {
       const connected = new Set(edges.map(([key]) => key));
-      next = s.others.find(key => connected.has(key)) ?? s.others[0];
+      next = staying.find(key => connected.has(key)) ?? staying[0];
       await s.transferAdmin(next);
     }
     // The group goes from here, but its session and edges follow the chain a while: a hand-over said at the same moment
@@ -1039,17 +1040,18 @@ export class Communities {
   async deleteHere(groupId: string): Promise<void> {
     try { await this.leave(groupId); }
     catch (error) {
-      const s = this.live.get(groupId)?.session;
-      if (!s || (s.isAdmin && s.others.length)) throw error;
+      const live = this.live.get(groupId), s = live?.session;
+      if (!live || !s || (s.isAdmin && s.others.some(key => !this.gone(live, key)))) throw error;
       await this.forget(groupId);
     }
   }
 
   successor(groupId: string): string | undefined {
-    const s = this.live.get(groupId)?.session;
-    if (!s) return undefined;
+    const live = this.live.get(groupId), s = live?.session;
+    if (!live || !s) return undefined;
+    const staying = s.others.filter(key => !this.gone(live, key));
     const edges = this.host.edges(groupId);
-    return s.others.find(key => { const id = edges.get(key); return !!id && this.host.linkReady(id, 2); }) ?? s.others[0];
+    return staying.find(key => { const id = edges.get(key); return !!id && this.host.linkReady(id, 2); }) ?? staying[0];
   }
 
   async remove(groupId: string, key: string): Promise<void> { await this.require(groupId).remove(key); }
