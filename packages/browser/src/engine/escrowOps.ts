@@ -977,9 +977,14 @@ export class EscrowOps {
     string,
     { messageId: string; senderPeer: string; frame: EscrowWireFrame; queuedAt: number }[]
   >();
+  /**
+   * Messages with held frames, by message key. `applied`: one of its frames has already changed a record, so a replay
+   * of the message would refuse that frame as a replay; until then the message is not stored as processed (`persist`),
+   * since its held frames live only here and a restart's `replayHistory` must hold them again.
+   */
   private readonly pendingProtocolMessages = new Map<
     string,
-    { linkId: string; messageId: string; remaining: number; failed: boolean; pureEnvelope: boolean }
+    { linkId: string; messageId: string; remaining: number; failed: boolean; pureEnvelope: boolean; applied: boolean }
   >();
   private readonly pendingOwnProtocolCardIds = new Set<string>();
   private readonly inFlightAutoContractSigs = new Set<string>();
@@ -1118,6 +1123,8 @@ export class EscrowOps {
     this.fallbackPayoutAddresses.clear();
     this.fallbackPayoutSeedHex = null;
     this.marketSeedHex = null;
+    // Held frames are dropped here: their messages are read again (and held again) by the next start's replay.
+    for (const key of this.unappliedHeldMessageKeys()) this.processedMessageKeys.delete(key);
     this.pendingFramesByEscrow.clear();
     this.pendingProtocolMessages.clear();
     this.inFlightAutoContractSigs.clear();
@@ -1142,7 +1149,8 @@ export class EscrowOps {
       const recordsArr = [...this.records.values()];
       const usedObj = Object.fromEntries(this.usedAddresses.entries());
       const approvalsArr = [...this.approvals.values()].slice(-256);
-      const processedArr = [...this.processedMessageKeys].slice(-4096);
+      const unapplied = new Set(this.unappliedHeldMessageKeys());
+      const processedArr = [...this.processedMessageKeys].filter((k) => !unapplied.has(k)).slice(-4096);
       await transact([STORES.settings], (s) => {
         s[STORES.settings].put(recordsArr, ESCROW_RECORDS_KEY);
         s[STORES.settings].put(usedObj, ESCROW_USED_ADDRESSES_KEY);
@@ -1981,6 +1989,11 @@ export class EscrowOps {
     bucket.push({ messageId, senderPeer, frame, queuedAt: Date.now() });
   }
 
+  /** Keys of the messages whose held frames have changed nothing yet: kept out of the stored processed set. */
+  private unappliedHeldMessageKeys(): string[] {
+    return [...this.pendingProtocolMessages].filter(([, t]) => !t.applied).map(([key]) => key);
+  }
+
   private failDeferredTracker(
     linkId: string,
     messageId: string,
@@ -2004,6 +2017,7 @@ export class EscrowOps {
     const key = `${linkId}\n${messageId}`;
     const tracker = this.pendingProtocolMessages.get(key);
     if (!tracker) return;
+    tracker.applied = true;
     tracker.remaining = Math.max(0, tracker.remaining - 1);
     if (tracker.remaining === 0) {
       this.pendingProtocolMessages.delete(key);
@@ -2311,6 +2325,7 @@ export class EscrowOps {
           remaining: deferredForMsg.length,
           failed: false,
           pureEnvelope,
+          applied: touchedEscrowIds.size > 0,
         });
         for (const df of deferredForMsg) {
           this.enqueueDeferredFrame(message.linkId, message.id, senderPeer, df, deferredProtocolPatches);
