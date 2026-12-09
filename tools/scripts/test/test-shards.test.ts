@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { quarantined } from "../../vitest.shared.ts";
-import { ALONE, WORKERS, appSuites, integrationFiles, integrationLeft, packages, reportTimes, slowWarnings, split, staleWarning, unlistedAlone } from "../test-shards.mjs";
+import { ALONE, WORKERS, appSuites, integrationFiles, integrationLeft, packages, reportName, reportTimes, slowWarnings, split, staleWarning, unlistedAlone } from "../test-shards.mjs";
 
 const unit = (id: string, files: string[], alone = false) => ({ id, dir: id, files, alone });
 
@@ -139,6 +139,18 @@ describe("the packages shards", () => {
     // One slow runner (40 s) does not set the record; with two runs it is their mean.
     const runs = [report("a.json", [[file, 10], [other, 4]]), report("b.json", [[file, 40], [other, 6]]), report("c.json", [[file, 12]])];
     expect(reportTimes(runs)).toEqual({ [file]: 12, [other]: 5 });
+  });
+
+  // `--record <artifact>/*.json`, as the warnings say it, reads only the reports right in each artifact: the CLI's and
+  // the SDK's (`@ghostlytools/`) went one folder down, `@ghostlytools/cli.json`, and their times were never recorded.
+  it("write each unit's report right in --report-dir, one name per unit", () => {
+    const units = [...packages().map((p) => unit(p.name, [])), ...appSuites().map((s) => unit(s.name, [])), ...ALONE.map((f) => unit(f, [f], true))];
+    const names = units.map(reportName);
+    expect(names.filter((name) => !/^[\w.-]+\.json$/.test(name))).toEqual([]);
+    expect(new Set(names).size).toBe(units.length);
+    expect(reportName(unit("@ghostlytools/cli", []))).toBe("cli.json");
+    expect(reportName(unit("test:ui", []))).toBe("ui.json");
+    expect(reportName(unit("packages/cli/test/twoPeers.test.ts", [], true))).toBe("twoPeers.json");
   });
 });
 

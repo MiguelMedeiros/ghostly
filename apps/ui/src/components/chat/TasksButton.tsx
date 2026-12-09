@@ -350,7 +350,7 @@ export function TasksButton({ rows, nameOf, faceOf, open: openGiven, onOpenChang
   return (
     <div className="relative" ref={ref}>
       {!returnFocus && <button ref={button} type="button" data-testid="chat-tasks" onClick={() => (open ? close() : setOpen(true))} aria-haspopup="dialog" aria-expanded={open} aria-label={label} title={label}
-        className="relative inline-flex items-center justify-center p-2 max-md:w-[44px] max-md:h-[44px] text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer">
+        className="relative inline-flex items-center justify-center p-2 touch:h-[44px] touch:w-[44px] touch:p-0 text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer">
         <svg {...icon}><path d="M9 6h11M9 12h11M9 18h11" /><path d="m3.5 6 1.2 1.2L7 5M3.5 12l1.2 1.2L7 11M3.5 18l1.2 1.2L7 17" /></svg>
         {active > 0 && (
           <span data-testid="chat-tasks-count" aria-hidden="true"
