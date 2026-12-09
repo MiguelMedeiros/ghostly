@@ -1,3 +1,4 @@
+// guards: #10663
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -361,20 +362,21 @@ describe.skipIf(!hasCc || process.platform === "win32")("appimage-freetype-colr-
     const sharedFlags = process.platform === "darwin"
       ? ["-dynamiclib"]
       : ["-shared", "-fPIC"];
-    const rpathFlags = process.platform === "darwin"
-      ? [`-Wl,-rpath,${dir}`]
-      : [`-Wl,-rpath,${dir}`, "-Wl,--no-as-needed"];
+    const beforeLibs = process.platform === "darwin"
+      ? []
+      : ["-Wl,--no-as-needed"];
+    const rpathFlags = [`-Wl,-rpath,${dir}`];
 
     cc(["-O2", ...sharedFlags, "-DFAKE_FT_MINOR=14", join(dir, "fake_ft.c"), "-o", join(dir, `libfakeft214.${ext}`)]);
     cc(["-O2", ...sharedFlags, "-DFAKE_FT_MINOR=11", join(dir, "fake_ft.c"), "-o", join(dir, `libfakeft211.${ext}`)]);
-    cc(["-O2", ...sharedFlags, "-Wall", "-Wextra", "-Werror", compatSource, join(dir, `libfakeft214.${ext}`), ...rpathFlags, "-o", join(dir, `libcompat214.${ext}`), "-ldl", "-lpthread"]);
-    cc(["-O2", ...sharedFlags, "-Wall", "-Wextra", "-Werror", compatSource, join(dir, `libfakeft211.${ext}`), ...rpathFlags, "-o", join(dir, `libcompat211.${ext}`), "-ldl", "-lpthread"]);
+    cc(["-O2", ...sharedFlags, "-Wall", "-Wextra", "-Werror", compatSource, ...beforeLibs, join(dir, `libfakeft214.${ext}`), ...rpathFlags, "-o", join(dir, `libcompat214.${ext}`), "-ldl", "-lpthread"]);
+    cc(["-O2", ...sharedFlags, "-Wall", "-Wextra", "-Werror", compatSource, ...beforeLibs, join(dir, `libfakeft211.${ext}`), ...rpathFlags, "-o", join(dir, `libcompat211.${ext}`), "-ldl", "-lpthread"]);
 
     /* Unpatched: WebKitGTK 2.11 consumer linked directly against FreeType 2.14 */
-    cc(["-O2", join(dir, "consumer.c"), join(dir, `libfakeft214.${ext}`), ...rpathFlags, "-o", join(dir, "consumer_unpatched_214")]);
+    cc(["-O2", join(dir, "consumer.c"), ...beforeLibs, join(dir, `libfakeft214.${ext}`), ...rpathFlags, "-o", join(dir, "consumer_unpatched_214")]);
     /* Patched: libcompat placed ahead of FreeType in load order, as patchelf --add-needed does */
-    cc(["-O2", join(dir, "consumer.c"), join(dir, `libcompat214.${ext}`), join(dir, `libfakeft214.${ext}`), ...rpathFlags, "-o", join(dir, "consumer_patched_214")]);
-    cc(["-O2", join(dir, "consumer.c"), join(dir, `libcompat211.${ext}`), join(dir, `libfakeft211.${ext}`), ...rpathFlags, "-o", join(dir, "consumer_patched_211")]);
+    cc(["-O2", join(dir, "consumer.c"), ...beforeLibs, join(dir, `libcompat214.${ext}`), join(dir, `libfakeft214.${ext}`), ...rpathFlags, "-o", join(dir, `consumer_patched_214`)]);
+    cc(["-O2", join(dir, "consumer.c"), ...beforeLibs, join(dir, `libcompat211.${ext}`), join(dir, `libfakeft211.${ext}`), ...rpathFlags, "-o", join(dir, `consumer_patched_211`)]);
   });
 
   afterAll(() => {
