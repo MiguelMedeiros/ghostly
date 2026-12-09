@@ -2112,10 +2112,11 @@ export class CommunitySession {
     if (this.state.status === "lost" && rosterHas(this.roster, this.myKey)) { this.state.status = "active"; delete this.state.statusReason; }
     this.followEntry();
     this.pruneSide();
-    // A held request goes once the branch I follow takes its member out (its leave or a removal), as committing it drops
-    // it on a hub: a member who never commits kept up to 64 for members long gone, and handed them on in every sync answer.
+    // A held request goes once the branch I follow takes its member out (its leave or a removal), or lets that key back
+    // in under a newer admission (`leaveStands`), as committing it drops it on a hub: a member who never commits kept up
+    // to 64 for members long gone, and handed them on in every sync answer.
     // One a lost fork drops is held again from the dropped commit (`holdDroppedLeaves`).
-    this.state.pendingLeaves = this.state.pendingLeaves.filter(r => rosterHas(this.roster, r.s));
+    this.state.pendingLeaves = this.state.pendingLeaves.filter(r => rosterHas(this.roster, r.s) && leaveStands({ g: this.id, ...r }, this.ancestry(this.topHash), this.state.checkpoint));
     // Saved at once only when my place in the group changed (removed, left, lost, back in); otherwise within a second, as
     // messages are. Each commit of a catch-up saved the whole state: 1,000 commits were 1,051 whole-record writes, 241 MB
     // of journal on the CLI store (agents#1767). A save lost to a crash is asked again at the next sync: the commits are on
