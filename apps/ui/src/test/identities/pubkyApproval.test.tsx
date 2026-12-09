@@ -151,7 +151,8 @@ describe("Pubky approval in the UI", () => {
     await screen.findByTestId("approval");
     await act(async () => { sdk.approve!(session(), "cookie"); });
     await vi.waitFor(() => expect(engine.callsTo("completeIdentityProof")).toHaveLength(1), { timeout: 5_000 });
-    expect(screen.getByTestId("add-identity-progress")).toHaveTextContent("Checking it the way your contacts will…");
+    // The notice is set in the same tick as the call, so it can be drawn a render after the call is seen.
+    expect(await screen.findByTestId("add-identity-progress")).toHaveTextContent("Checking it the way your contacts will…");
 
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(engine.callsTo("cancelIdentityProof")).toEqual([{ draftId: "draft-1" }]);
