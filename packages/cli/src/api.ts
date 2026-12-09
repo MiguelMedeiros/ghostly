@@ -1331,7 +1331,16 @@ const METHODS: Record<string, Method> = {
     // Nothing to accept, said with why: before, a community this profile is in or was removed from answered done, exit
     // 0 (the engine's knock again does nothing there), and a private group "No invitation to accept".
     if (!group.invitation) throw new CliError("refused", `${outOf(group) ?? `You are in ${group.name} already`}: there is no invitation to accept`);
+    if (group.invitation.takenBack) {
+      const id = shellWord(str(params, "group", true), group.id);
+      throw new CliError("refused", `Its invitation to ${groupCalled(group)} was taken back: ghostly group decline ${id} drops it`);
+    }
+    if (group.invitation.viaLink && group.invitation.stage === "replaced") {
+      const id = shellWord(str(params, "group", true), group.id);
+      throw new CliError("refused", `${REPLACED}, or ghostly group decline ${id} ${group.status ? "stops it" : "drops it"}`);
+    }
     await node(ctx).acceptGroupInvitation({ groupId: group.id });
+    if (ctx.mode === "one-shot" && group.invitation.viaLink) return letIn(ctx, group.id, "", undefined);
     return { group: group.id };
   },
   async "group.decline"(ctx, params) {

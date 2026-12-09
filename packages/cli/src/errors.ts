@@ -81,7 +81,7 @@ export function asCliError(error: unknown): CliError {
   if (/other network|cross-network|network does not match/i.test(message)) return new CliError("refused", message);
   // A member asking for a group's admin-only change, one removed from the group (or gone) asking for any, an invitation
   // already answered: not allowed, not the engine failing.
-  if (/^Only the admin |^You are no longer in this group$|^No invitation to (accept|decline)$/.test(message)) return new CliError("refused", message);
+  if (/^Only the admin |^You are no longer in this group$|^No invitation to (accept|decline)$|^This invitation was taken back$/.test(message)) return new CliError("refused", message);
   // `group invite` to a contact whose app is closed: try again once they are online.
   if (message === "This contact is not connected right now. Invite them when they are online.") return new CliError("unavailable", message);
   // `group invite` the group or the contact's app cannot take: one already in, a full group, an app too old for it.
