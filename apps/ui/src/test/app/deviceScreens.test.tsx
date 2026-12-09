@@ -197,7 +197,7 @@ describe("Profile, Devices", () => {
     await screen.findByTestId("handoff-running");
     handoff = { role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "failed" };
     await screen.findByTestId("handoff-stopped", {}, { timeout: 3_000 });
-    expect(screen.getByTestId("handoff-stopped-said")).toHaveTextContent("Something went wrong. Nothing changed.");
+    await waitFor(() => expect(screen.getByTestId("handoff-stopped-said")).toHaveTextContent("Something went wrong. Nothing changed."));
   });
 
   it("a wrong password's row says the device's name after it was renamed", async () => {
