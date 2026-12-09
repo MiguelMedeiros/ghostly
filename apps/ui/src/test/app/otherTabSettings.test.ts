@@ -48,6 +48,30 @@ describe("the screen of a tab that waits behind the open one", () => {
     }
   });
 
+  it("turns light or dark with the device while its theme is System", () => {
+    let dark = true;
+    const turned = new Set<(event: { matches: boolean }) => void>();
+    vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+      get matches() { return query === "(prefers-color-scheme: dark)" && dark; },
+      media: query,
+      addEventListener: (_type: string, listener: (event: { matches: boolean }) => void) => turned.add(listener),
+      removeEventListener: (_type: string, listener: (event: { matches: boolean }) => void) => turned.delete(listener),
+    }) as unknown as MediaQueryList);
+    localStorage.setItem(KEY, JSON.stringify({ ...loadSettings(), colorScheme: "system", colorTheme: "cyan" }));
+    const turn = (toDark: boolean) => { dark = toDark; for (const listener of [...turned]) listener({ matches: toDark }); };
+    const stop = followSettingsWhileWaiting(vi.fn());
+    try {
+      turn(false);
+      expect(html.getAttribute("data-theme")).toBe("light");
+      turn(true);
+      expect(html.getAttribute("data-theme")).toBe("dark");
+    } finally {
+      stop();
+      vi.restoreAllMocks();
+    }
+    expect(turned.size).toBe(0);
+  });
+
   it("follows nothing once the tab took the lock", async () => {
     const redraw = vi.fn();
     followSettingsWhileWaiting(redraw)();
