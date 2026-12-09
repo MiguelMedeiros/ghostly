@@ -87,6 +87,7 @@ export function PaymentBubble({ paymentId, peerPubKey, fallbackText, mine = fals
   const incomingMoney = payment ? (payment.kind === "payment" ? payment.direction === "in" : payment.direction === "out") : false;
   // Just arrived: its message's row was placed on this device a moment ago. A contact's payment is dated by its clock,
   // which runs ahead or behind; the row's place is this device's own time (as the bubble's slide-in reads it).
+  // The skew bound guards only the `createdAt` fallback (no row time given): a row's place is never minutes ahead.
   const [fresh] = useState(() => payment !== null && Date.now() - (arrivedAt ?? payment.createdAt) < 8000 && (arrivedAt ?? payment.createdAt) - Date.now() < MESSAGE_CLOCK_SKEW_MS);
   const [celebrate, setCelebrate] = useState(false);
   const previous = useRef<string | undefined>(undefined);
