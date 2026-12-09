@@ -54,6 +54,11 @@ export function ReplyQuote({ quote }: { quote: QuoteView }) {
   );
 }
 
+// The bars' ✕: on a touch screen a thumb's 44 px wide, in px as the chat header's. `touch:`, not `max-md:`: a phone on its
+// side and a tablet are 768 px or wider, and got 36 px. Only its width: it takes the bar's height (`items-stretch`), so
+// the bar is as tall as before and leaves the message field above the keyboard.
+const cancel = "shrink-0 w-9 touch:w-[44px] flex items-center justify-center text-text-muted hover:text-text-primary cursor-pointer bg-transparent border-0 text-lg leading-none";
+
 /** The message being edited (WISP 400 § Edits), above the composer's field, with ✕ to leave it as it is (Escape does it too). */
 export function EditBar({ snippet, onCancel }: { snippet: string; onCancel: () => void }) {
   const { t } = useI18n();
@@ -62,7 +67,7 @@ export function EditBar({ snippet, onCancel }: { snippet: string; onCancel: () =
       className="composer-quote mb-2 flex items-stretch gap-1 overflow-hidden rounded-lg bg-surface-alt animate-fade-in">
       <span className="min-w-0 flex-1"><QuoteBody name={t("chat.edit.editing")} snippet={snippet} mine /></span>
       <button type="button" data-testid="composer-edit-cancel" onClick={onCancel} aria-label={t("chat.edit.cancel")} title={t("chat.edit.cancel")}
-        className="shrink-0 w-9 max-md:w-[44px] flex items-center justify-center text-text-muted hover:text-text-primary cursor-pointer bg-transparent border-0 text-lg leading-none">
+        className={cancel}>
         &times;
       </button>
     </div>
@@ -77,7 +82,7 @@ export function ReplyBar({ name, snippet, mine, member, onCancel }: { name?: str
       className="composer-quote mb-2 flex items-stretch gap-1 overflow-hidden rounded-lg bg-surface-alt animate-fade-in">
       <span className="min-w-0 flex-1"><QuoteBody name={name} snippet={snippet} mine={mine} member={member} /></span>
       <button type="button" data-testid="composer-reply-cancel" onClick={onCancel} aria-label={t("chat.reply.cancel")} title={t("chat.reply.cancel")}
-        className="shrink-0 w-9 max-md:w-[44px] flex items-center justify-center text-text-muted hover:text-text-primary cursor-pointer bg-transparent border-0 text-lg leading-none">
+        className={cancel}>
         &times;
       </button>
     </div>
