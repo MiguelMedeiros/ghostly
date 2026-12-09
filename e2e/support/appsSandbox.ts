@@ -14,15 +14,6 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** Ways out over HTTP: the probe asks `/<tag>`. */
-export const HTTP_PROBES = [
-  "fetch", "fetch-keepalive", "xhr", "img", "img-srcset", "picture-source", "video-poster", "css-background", "css-import",
-  "css-image-set", "style-attribute", "link-stylesheet", "font", "link-prefetch", "link-preload", "link-modulepreload",
-  "link-icon", "link-prerender", "speculation-rules", "script-src", "import", "worker", "shared-worker", "service-worker",
-  "audio-worklet", "websocket", "eventsource", "beacon", "webtransport", "object", "embed", "iframe-src", "video", "audio",
-  "track", "input-image", "svg-image", "svg-use", "base-href", "srcdoc-fetch",
-] as const;
-
 /** WebRTC, in the runner itself and in every kind of frame an app can make. */
 export const RTC_PROBES = [
   "rtc-here", "rtc-webkit-prefix", "srcdoc-static", "srcdoc-classic", "srcdoc-module", "srcdoc-later", "srcdoc-nested",
