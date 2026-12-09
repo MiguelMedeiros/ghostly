@@ -1,4 +1,4 @@
-import { decodeBolt11, parsePaymentAmount, paymentUri, walletNetworkOf } from "@ghostly/core";
+import { decodeBolt11, MESSAGE_CLOCK_SKEW_MS, parsePaymentAmount, paymentUri, walletNetworkOf } from "@ghostly/core";
 import { PayExternally } from "./PayExternally";
 import type { PaymentReview as Review } from "@ghostly/core";
 import { PaymentReview } from "./PaymentReview";
@@ -85,7 +85,8 @@ export function PaymentBubble({ paymentId, peerPubKey, fallbackText, mine = fals
   // Feedback for what happens while you watch: a payment landing, a request coming in, a confirmation.
   const state = payment?.state;
   const incomingMoney = payment ? (payment.kind === "payment" ? payment.direction === "in" : payment.direction === "out") : false;
-  const [fresh] = useState(() => payment !== null && Date.now() - payment.createdAt < 8000);
+  // A contact's payment or request is dated by its clock: one further ahead than clocks drift is not news at every draw.
+  const [fresh] = useState(() => payment !== null && Date.now() - payment.createdAt < 8000 && payment.createdAt - Date.now() < MESSAGE_CLOCK_SKEW_MS);
   const [celebrate, setCelebrate] = useState(false);
   const previous = useRef<string | undefined>(undefined);
   useEffect(() => {

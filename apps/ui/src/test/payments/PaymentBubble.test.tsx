@@ -210,6 +210,28 @@ describe("what the bubble says", () => {
   });
 });
 
+// A payment or request from the contact is dated by the contact's clock: one that runs ahead (or a date picked on
+// purpose) is not news each time its bubble is drawn again, as the chat opens or the row comes back into the page.
+describe("a payment dated ahead by the contact's clock", () => {
+  const bubble = () => screen.getByTestId("payment-bubble");
+
+  it.each([
+    ["a payment", { kind: "payment", direction: "in", state: "settled" }, "animate-sats-shine"],
+    ["a request", incomingRequest({ state: "pending" }), "animate-nudge"],
+  ] as const)("%s that just came is marked as new", (_, patch, mark) => {
+    show({ ...patch, createdAt: Date.now() - 1_000 });
+    expect(bubble()).toHaveClass(mark);
+  });
+
+  it.each([
+    ["a payment", { kind: "payment", direction: "in", state: "settled" }, "animate-sats-shine"],
+    ["a request", incomingRequest({ state: "pending" }), "animate-nudge"],
+  ] as const)("%s dated an hour ahead is not marked as new", (_, patch, mark) => {
+    show({ ...patch, createdAt: Date.now() + 3_600_000 });
+    expect(bubble()).not.toHaveClass(mark);
+  });
+});
+
 describe("test sats", () => {
   // The unit beside the amount: a contact must not pass test sats off as money.
   const unit = () => screen.getByText(/^(test )?sats$/);
