@@ -1134,6 +1134,9 @@ export class GhostLink {
   /** Set while a dial waits for its WebRTC offer to be made: ends that wait, the contact's offer being answered instead. */
   private offerReplaced?: () => void;
   private lastAutoConnectAt = 0;
+  /** The latest wall-clock reading the waits between automatic dials saw, and the monotonic one with it (`dialClock`). */
+  private dialClockAt = -Infinity;
+  private dialClockMono = 0;
   private autoConnectFailures = 0;
   /** The wait (dial and count of failures) whose `dial-backoff` line is written: the looks during it write none. */
   private backoffTraced = "";
@@ -2217,8 +2220,9 @@ export class GhostLink {
    * dial, Rust work on a Desktop (a Linux Desktop's idle CPU, 2026-10-01). The failures keep counting.
    */
   private dialOnNews(): void {
-    if (Date.now() - this.lastNewsDialAt < this.dialWait()) return;
-    this.lastNewsDialAt = Date.now();
+    const now = this.dialClock();
+    if (now - this.lastNewsDialAt < this.dialWait()) return;
+    this.lastNewsDialAt = now;
     this.lastAutoConnectAt = 0;
   }
 
@@ -3508,13 +3512,13 @@ export class GhostLink {
       }
       return;
     }
-    const wait = this.dialWait();
-    if (Date.now() - this.lastAutoConnectAt < wait) {
+    const wait = this.dialWait(), now = this.dialClock();
+    if (now - this.lastAutoConnectAt < wait) {
       // Once per wait: the Desktop writes each line to its log, and a look every few seconds only changed `left`.
       const backoff = `${this.lastAutoConnectAt}:${this.autoConnectFailures}`;
       if (backoff !== this.backoffTraced) {
         this.backoffTraced = backoff;
-        traceLink(this.myPubKeyZ32, "dial-backoff", { failures: this.autoConnectFailures, left: wait - (Date.now() - this.lastAutoConnectAt) });
+        traceLink(this.myPubKeyZ32, "dial-backoff", { failures: this.autoConnectFailures, left: wait - (now - this.lastAutoConnectAt) });
       }
       // The contact waits for this side's dial (the higher key, not lost from a live session, where it may come back and
       // offer): a read before the wait is over can only end here again. The look at its end is armed (`lookAtRetry`),
@@ -3629,6 +3633,24 @@ export class GhostLink {
     if (progress.stage !== "on-dht") return true;
     if (progress.retryable === false || Date.now() - progress.startedAt > FIRST_PAIRING_PACE_MS) return false;
     return !!(this.attempt ?? this.lastAttempt)?.failed.some(f => f.transport !== "webrtc/1");
+  }
+
+  /**
+   * Now, for the waits between automatic dials. A device clock set back (an NTP step, automatic date and time turned on
+   * after the panel's clock hint) moves the last dials back with it: a wait is a span of time, and a 1 h step held the
+   * next dial for the hour, the chat on the DHT all along. The step is read against the monotonic clock: the looks that
+   * read it are up to minutes apart, and the time between them is no step. Under a second is the two clocks' drift.
+   */
+  private dialClock(): number {
+    const now = Date.now(), mono = performance.now();
+    const step = this.dialClockAt + (mono - this.dialClockMono) - now;
+    if (step >= 1_000) {
+      if (this.lastAutoConnectAt) this.lastAutoConnectAt = Math.min(this.lastAutoConnectAt - step, now);
+      this.lastNewsDialAt = Math.min(this.lastNewsDialAt - step, now);
+    }
+    this.dialClockAt = now;
+    this.dialClockMono = mono;
+    return now;
   }
 
   /** How long after the last automatic dial the next one may go. A first pairing tries again sooner: the contact just read the invite and is waiting. */
