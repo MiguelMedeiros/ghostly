@@ -343,6 +343,57 @@ describe("GroupConnection: the popover lists every member's edge", () => {
     await open(active([me, alice({ state: "waiting" })]), { settings: { online: false } });
     expect(screen.queryByTestId("group-connection-reconnect")).not.toBeInTheDocument();
   });
+
+  it("resets an open popover and a shared member's Retry now error when switching to another group", async () => {
+    const first = groupView({ id: "group-1", status: "active", epoch: 1, members: [me, alice(), bob({ linkId: "edge-g1-b", state: "waiting" })] });
+    const second = groupView({ id: "group-2", status: "active", epoch: 1, members: [me, alice(), bob({ linkId: "edge-g2-b", state: "waiting" })] });
+    const { user, engine, rerender } = await open(first);
+    engine.on("connect", () => { throw new Error("You are offline. Go online before reconnecting."); });
+    await user.click(screen.getByTestId("group-connection-reconnect"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Go online before reconnecting");
+
+    // Navigating to a second group closes the first group's open popover and clears the first group's Retry now error,
+    // even when the same member (Bob) is also offline in the second group.
+    rerender(<GroupConnection group={second} />);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("group-connection-options"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("group-connection-error")).not.toBeInTheDocument();
+  });
+
+  it("clears an in-flight Retry now from the previous group so the new group can retry and ignores the stale rejection", async () => {
+    const first = groupView({ id: "group-1", status: "active", epoch: 1, members: [me, alice(), bob({ linkId: "edge-g1-b", state: "waiting" })] });
+    const second = groupView({ id: "group-2", status: "active", epoch: 1, members: [me, bob(), member({ key: CAROL, nick: "Carol", edge: edge({ linkId: "edge-g2-c", state: "waiting", transport: undefined }) })] });
+    const { user, engine, rerender } = await open(first);
+    let rejectFirst!: (reason: Error) => void;
+    let resolveSecond!: () => void;
+    engine.on("connect", (params) => new Promise<void>((resolve, reject) => {
+      if ((params as { linkId: string }).linkId === "edge-g1-b") rejectFirst = reject;
+      else resolveSecond = resolve;
+    }));
+
+    await user.click(screen.getByTestId("group-connection-reconnect"));
+    expect(engine.callsTo("connect")).toEqual([{ linkId: "edge-g1-b" }]);
+
+    // Switch to group-2 while group-1's connect is still pending.
+    rerender(<GroupConnection group={second} />);
+    await user.click(screen.getByTestId("group-connection-options"));
+    const retryCarol = screen.getByTestId("group-connection-reconnect");
+    expect(retryCarol).toHaveTextContent("Retry now");
+    expect(retryCarol).not.toHaveAttribute("aria-disabled");
+
+    await user.click(retryCarol);
+    expect(engine.callsTo("connect")).toEqual([{ linkId: "edge-g1-b" }, { linkId: "edge-g2-c" }]);
+    expect(retryCarol).toHaveTextContent("Trying…");
+
+    // Group-1's stale connect rejects: group-2 shows no error and keeps Carol's retry busy until Carol's own call settles.
+    await act(async () => rejectFirst(new Error("You are offline. Go online before reconnecting.")));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(retryCarol).toHaveTextContent("Trying…");
+
+    await act(async () => resolveSecond());
+    expect(retryCarol).toHaveTextContent("Retry now");
+  });
 });
 
 describe("GroupConnection: a community is connected through its hubs", () => {
