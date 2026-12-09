@@ -74,8 +74,8 @@ describe("an Update error on an installed app's screen", () => {
   it("a refusal that keeps the same update waiting (it now adds other permissions) is still said", async () => {
     let list: InstalledAppView[] = [{ ...app, pending }];
     fakeEngine.on("appList", () => list).on("appUpdateAccept", () => {
-      list = [{ ...app, pending: { ...pending, added: ["name", "contacts"] } }];
-      throw new Error("permissions-changed: This update now adds name, contacts; look at it again");
+      list = [{ ...app, pending: { ...pending, added: ["name", "files"] } }];
+      throw new Error("permissions-changed: This update now adds name, files; look at it again");
     });
     const { user } = renderApp(<Shown />);
     await user.click(await screen.findByTestId("app-update-accept"));
