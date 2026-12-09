@@ -66,6 +66,7 @@
     "title": "Apps con {{name}}"
   },
   "errors": {
+    "callOn": "Hay una llamada en curso. Termínala para abrir la app.",
     "damaged": "Sus archivos en este dispositivo están dañados. Descarga sus archivos de nuevo.",
     "equivocation": "Este enlace tiene otra copia de una versión que ya tienes. Ghostly conservó la tuya.",
     "expired": "Tardó demasiado. Vuelve a comprobar la app.",
