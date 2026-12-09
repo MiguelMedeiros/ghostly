@@ -437,6 +437,7 @@ export function networkFaucetUrl(network: EscrowNetwork): string | undefined {
       return "https://mempool.space/testnet4/faucet";
     case "testnet":
       return "https://coinfaucet.eu/en/btc-testnet/";
+    case "bitcoin":
     case "regtest":
       return undefined;
   }
