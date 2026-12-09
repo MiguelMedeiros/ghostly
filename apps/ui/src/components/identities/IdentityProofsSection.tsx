@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { IdentityProofView, LinkView } from "@ghostly/browser/shared/types";
 import type { ApprovalRequest } from "@ghostly/browser/proofs/contract";
@@ -101,6 +101,9 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: (returnTo?: RefObject
   // the chosen card, the new proof's; after, Renew has it back and hands it on to that card as it leaves (`handOff`).
   // Read as the flow closes, not after a render here: the new proof's turn to be chosen can come in the same commit.
   const chosenCard = useMemo<RefObject<HTMLElement | null>>(() => ({ get current() { return section.current?.querySelector<HTMLElement>(CHOSEN) ?? null; } }), []);
+  // Each "Shared in" row's Open chat and Stop sharing are described by that row's contact name, so a screen reader's
+  // list of buttons says which chat each one acts on; their names stay the visible words.
+  const sharedId = useId();
 
   if (!state) return null;
   // Not cut to the second: the proof clock ticks a millisecond past a proof's line, and the card must be past it too.
@@ -213,11 +216,11 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: (returnTo?: RefObject
             <Block testId="identity-panel-sharing">
               <p className="text-xs font-medium text-text-secondary">{card.shared}</p>
               {sharedIn.length === 0 ? <p className="text-xs text-text-muted">{t("identities.mine.shareHint")}</p>
-                : sharedIn.map(({ link, status, chat }) => (
+                : sharedIn.map(({ link, status, chat }, i) => (
                   <div key={link.id} data-testid="identity-shared-chat" className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                    <p className="flex-[1_1_10rem] min-w-0 text-sm text-text-primary"><bdi>{nameOf(link)}</bdi> <span className="text-xs text-text-muted">· {sharedStatus(status, t)}</span></p>
-                    {chat && <Button onClick={() => nav.conversation(chatPath(chat.id))}>{t("identities.openChat")}</Button>}
-                    {status !== "withdrawal-pending" && <Button data-testid="identity-shared-stop" loading={busy === link.id} disabled={!!busy} onClick={e => {
+                    <p className="flex-[1_1_10rem] min-w-0 text-sm text-text-primary"><bdi id={`${sharedId}-${i}`}>{nameOf(link)}</bdi> <span className="text-xs text-text-muted">· {sharedStatus(status, t)}</span></p>
+                    {chat && <Button aria-describedby={`${sharedId}-${i}`} onClick={() => nav.conversation(chatPath(chat.id))}>{t("identities.openChat")}</Button>}
+                    {status !== "withdrawal-pending" && <Button data-testid="identity-shared-stop" aria-describedby={`${sharedId}-${i}`} loading={busy === link.id} disabled={!!busy} onClick={e => {
                       handOff.current = { from: e.currentTarget, to: ['[data-testid="identity-shared-stop"]', REMOVE] };
                       act(link.id, () => engine.call("withdrawIdentityProof", { linkId: link.id, id: p.id }));
                     }}>{t("identities.stopSharing")}</Button>}
