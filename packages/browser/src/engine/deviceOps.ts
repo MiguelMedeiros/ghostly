@@ -1178,13 +1178,14 @@ export class DeviceOps {
    */
   wakeMentioned(groupId: string, text: string, mentions: readonly GroupMention[]): void {
     if (!mentions.length || !this.node.networkOn || this.node.groups.isCommunityGroup(groupId)) return;
-    const edges = this.node.groupOps.memberEdges(groupId);
+    const edges = this.node.groupOps.memberEdges(groupId), takenAt = Date.now();
     const wakes = groupWakes({
-      group: groupId, mentions, text, limiter: this.groupWakeLimiter,
+      group: groupId, mentions, text, limiter: this.groupWakeLimiter, now: takenAt,
       target: member => { const id = edges.get(member); return id ? this.node.links.get(id)?.stored.peerWake && id : undefined; },
       reachable: member => this.node.groups.reachable(groupId, member),
     });
-    for (const { target: linkId } of wakes) this.postWake(linkId, this.node.links.get(linkId)!.stored.peerWake!, "message");
+    // One that did not reach the push service is not the member's wake-up, as a contact's (`wakePeer`).
+    for (const { member, target: linkId } of wakes) this.postWake(linkId, this.node.links.get(linkId)!.stored.peerWake!, "message", () => this.groupWakeLimiter.missed(member, takenAt));
   }
 
 
