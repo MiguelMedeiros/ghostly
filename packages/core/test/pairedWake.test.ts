@@ -174,4 +174,28 @@ describe("at most one wake-up per contact per interval", () => {
     calls.missed("ana", t, WAKE_RETRY_MS, t);
     expect(calls.take("ana", t + 10_000)).toBe(true);
   });
+
+  it("a clock stepped back neither holds wake-ups for the step nor lets backward jitter bypass the interval", () => {
+    const limiter = new WakeLimiter();
+    let now = 1_800_003_600_000;
+    expect(limiter.take("ana", now)).toBe(true);
+    now += 120_000;
+    expect(limiter.take("bo", now)).toBe(true);
+
+    // Clock steps back by an hour: neither contact waits an hour, and neither bypasses the remaining interval.
+    now -= 60 * 60_000;
+    expect(limiter.take("ana", now)).toBe(false);
+    expect(limiter.take("bo", now)).toBe(false);
+    expect(limiter.take("ana", now + (WAKE_INTERVAL_MS - 120_000) - 1)).toBe(false);
+    expect(limiter.take("ana", now + (WAKE_INTERVAL_MS - 120_000))).toBe(true);
+
+    // An in-flight push taken before the clock step that later fails still shortens its wait to retryMs.
+    const calls = new WakeLimiter(30_000);
+    const takenAt = 1_800_003_600_000;
+    expect(calls.take("ana", takenAt)).toBe(true);
+    const stepped = takenAt - 60 * 60_000;
+    calls.missed("ana", takenAt, 10_000, stepped);
+    expect(calls.take("ana", stepped + 9_999)).toBe(false);
+    expect(calls.take("ana", stepped + 10_000)).toBe(true);
+  });
 });
