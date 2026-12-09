@@ -26,27 +26,27 @@
     "@noble/hashes": "2.4.0",
     "github-slugger": "^2.0.0",
     "motion": "^14.10.1",
-    "next": "16.4.5",
+    "next": "16.5.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "sharp": "0.35.5"
+    "sharp": "0.35.6"
   },
   "devDependencies": {
-    "@axe-core/playwright": "^4.14.0",
-    "@playwright/test": "^1.65.0",
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.2",
     "@tailwindcss/postcss": "^4",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.4.5",
+    "eslint-config-next": "16.5.0",
     "tailwindcss": "^4",
     "typescript": "^5"
   },
   "overrides": {
-    "sharp": "0.35.5",
+    "sharp": "0.35.6",
     "postcss": "8.5.24",
     "@typescript-eslint/typescript-estree": {
       "minimatch": "11.0.10"
