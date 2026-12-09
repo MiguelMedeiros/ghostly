@@ -2136,7 +2136,16 @@ function helpAsked(argv: readonly string[]): string[] | null {
   const end = argv.indexOf("--");
   const head = end === -1 ? argv : argv.slice(0, end);
   const words = (list: readonly string[]) => { const out: string[] = []; for (const word of list) { if (word.startsWith("-")) break; out.push(word); } return out; };
-  if (head[0] === "help") return words(head.slice(1));
+  if (head[0] === "help") {
+    // A global option (and its value) between help and its words ends none of them: `help -p bot chat` is chat's help.
+    const rest: string[] = [];
+    for (let i = 1; i < head.length; i++) {
+      const option = globalOption(head[i]);
+      if (!option) rest.push(head[i]);
+      else if (option.type !== "boolean" && !head[i].includes("=")) i++;
+    }
+    return words(rest);
+  }
   const options = optionsOf(words(head));
   for (let i = 0; i < head.length; i++) {
     const word = head[i];
