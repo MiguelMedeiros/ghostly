@@ -3003,6 +3003,45 @@ describe("one pull request alone", () => {
     expect(repo.pulls.get(12)!.merged).toBeFalsy();
   });
 
+  it("cancels no CI run on a head another open pull request into another base shares, boarding or waiting behind", async () => {
+    // The runs on a commit do not tell whose they are: #12's full run on that head was cancelled with #11's, and nothing
+    // started it again.
+    const repo = fakeRepo();
+    for (const n of [11, 13, 14]) {
+      repo.add(n, { ci: running });
+      repo.drafts.set(`h${n}`, fastGreen);
+      repo.going.set(`h${n}`, [100 + n]);
+    }
+    twin(repo);
+    const r = await repo.run();
+    expect(repo.members()).toEqual([11, 13, 14]);
+    expect(repo.cancelled).toEqual([113, 114]);
+    expect(r.log).toContain("Not cancelling #11's own CI: its branch `fix-11` is also the head of #12 into `epic/x`, and a run on its head may be that one's.");
+    // Waiting in line behind the base on a green fast tier: the same.
+    const next = fakeRepo();
+    for (const n of [15, 16]) next.add(n);
+    await next.run();
+    next.add(11, { ci: running, behind: true });
+    next.drafts.set("h11", fastGreen);
+    next.going.set("h11", [111]);
+    twin(next);
+    const waiting = await next.run();
+    expect(next.cancelled).toEqual([]);
+    expect(waiting.log).toContain("Not cancelling #11's own CI: its branch `fix-11` is also the head of #12 into `epic/x`, and a run on its head may be that one's.");
+  });
+
+  it.each(["cut", "unread"])("cancels no CI run on a boarding pull request's head when the list of its branch's pull requests is %s", async (how) => {
+    const repo = fakeRepo();
+    repo.add(11, { ci: running });
+    repo.drafts.set("h11", fastGreen);
+    repo.going.set("h11", [111]);
+    repo.gh.headPulls = how === "cut" ? async () => Object.assign([], { truncated: true }) : async () => Promise.reject(new Error("HTTP 502 Bad Gateway"));
+    const r = await repo.run();
+    expect(repo.members()).toEqual([11]);
+    expect(repo.cancelled).toEqual([]);
+    expect(r.log.join("\n")).toMatch(/Not cancelling #11's own CI: (its branch `fix-11` heads more pull requests than the train reads|the train could not read which pull requests its branch `fix-11` heads \(HTTP 502 Bad Gateway\))/);
+  });
+
   it("still goes alone when the only other pull request from its branch is closed", async () => {
     const repo = fakeRepo();
     repo.add(11, { behind: true });
