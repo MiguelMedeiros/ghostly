@@ -30,6 +30,8 @@ const PANEL = { id: "identity-panel", tabId: (id: string) => `identity-tab-${id}
 const REMOVE = '[data-testid="identity-proof-remove"]';
 /** The deck's chosen card. */
 const CHOSEN = '[role="tab"][aria-selected="true"]';
+/** Why a removal was stopped when the person kept the proof. */
+const KEPT = "kept";
 
 /**
  * What the section reads of the engine's state: the profile's proofs, its DID and Ghostly card, and each chat's link as
@@ -71,6 +73,8 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: (returnTo?: RefObject
   /** What taking the proof down on its server is doing (an AT Protocol record), and whether it failed. */
   const [removal, setRemoval] = useState<{ progress?: string; failed?: string }>({});
   const removeAbort = useRef<AbortController | null>(null);
+  /** Keep, or another card chosen: the removal stopped by the person (a cancelled approval is a take-down that failed). */
+  const keep = () => removeAbort.current?.abort(KEPT);
   /** The proof whose published part is being taken down (not revoking yet), and the approval it waits for (Pubky). */
   const [takingDown, setTakingDown] = useState<string | null>(null);
   const [approval, setApproval] = useState<ApprovalRequest | null>(null);
@@ -115,7 +119,7 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: (returnTo?: RefObject
     ...proofs.map((proof): Entry => ({ id: proof.id, proof, card: idCard(proof, { now, refusedBy: refusedBy(proof.id), revoking: revoking === proof.id, t }) })),
   ];
   const entry = entries.find(e => e.id === chosen) ?? entries[0];
-  const select = (id: string) => { removeAbort.current?.abort(); setChosen(id); setRemoving(null); setError(""); setRemoval({}); };
+  const select = (id: string) => { keep(); setChosen(id); setRemoving(null); setError(""); setRemoval({}); };
   /** The proof's provider in the app's language: its removal steps and their lines too. */
   const localOf = (id: string) => { const provider = providerOf(id); return provider && localProvider(provider, t); };
   const act = (key: string, work: () => Promise<unknown>) => { setBusy(key); setError(""); void work().catch(e => setError(problemLine(e, t))).finally(() => setBusy("")); };  /**
@@ -133,10 +137,15 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: (returnTo?: RefObject
       ? unpublish.run({ id: p.id, subject: p.subject, key: p.key, evidence: p.evidence }, {
         values: {}, signal: controller.signal, onAuthUrl: () => {}, onProgress: progress => setRemoval({ progress }),
         onApproval: request => { if (!controller.signal.aborted) setApproval(request); },
-      }).catch((e: unknown) => { setRemoval({ failed: p.id }); throw e; })
+      }).catch((e: unknown) => { if (controller.signal.reason !== KEPT) setRemoval({ failed: p.id }); throw e; })
       : Promise.resolve();
-    void takenDown.then(() => { setTakingDown(null); setApproval(null); setRevoking(p.id); return engine.call("removeIdentityProof", { id: p.id }); })
-      .then(() => setRemoving(null), e => { if (!controller.signal.aborted) setError(problemLine(e, t)); })
+    // Stopped meanwhile: a take-down past its approval does not stop on the signal, and ends; the proof is not revoked.
+    void takenDown.then(() => {
+      if (controller.signal.aborted) return;
+      setTakingDown(null); setApproval(null); setRevoking(p.id);
+      return engine.call("removeIdentityProof", { id: p.id }).then(() => setRemoving(null));
+    })
+      .catch(e => { if (!controller.signal.aborted) setError(problemLine(e, t)); })
       .finally(() => { setRevoking(null); setTakingDown(null); setApproval(null); setRemoval(r => ({ failed: r.failed })); });
   };
   const tone = (e: Entry) => idCardTone({ provider: e.card.provider, subject: e.card.bound, attested: e.card.attested });
@@ -219,7 +228,7 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: (returnTo?: RefObject
               {removing === p.id ? <>
                 <Button variant="danger" data-testid="identity-proof-remove-confirm" loading={busyHere} onClick={e => { handOff.current = { from: e.currentTarget, to: [CHOSEN] }; remove(p); }}>{revoking === p.id ? t("identities.card.revoking") : takingDown === p.id ? t("identities.waiting") : t("identities.mine.removeConfirm")}</Button>
                 {removal.failed === p.id && !busyHere && <Button data-testid="identity-proof-remove-anyway" onClick={e => { handOff.current = { from: e.currentTarget, to: ['[data-testid="identity-proof-remove-confirm"]'] }; remove(p, false); }}>{t("identities.mine.removeAnyway")}</Button>}
-                <Button disabled={revoking === p.id} onClick={e => { handOff.current = { from: e.currentTarget, to: [REMOVE] }; removeAbort.current?.abort(); setRemoving(null); setRemoval({}); }}>{t("identities.mine.keep")}</Button>
+                <Button disabled={revoking === p.id} onClick={e => { handOff.current = { from: e.currentTarget, to: [REMOVE] }; keep(); setRemoving(null); setRemoval({}); }}>{t("identities.mine.keep")}</Button>
               </> : <Button data-testid="identity-proof-remove" onClick={() => setRemoving(p.id)}>{t("identities.mine.remove")}</Button>}
             </Row>
             {removing === p.id && <Block testId="identity-proof-remove-notes">
