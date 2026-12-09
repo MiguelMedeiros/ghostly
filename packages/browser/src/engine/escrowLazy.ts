@@ -217,4 +217,5 @@ export class LazyEscrowOps {
   async escrowMarketPost(params: EscrowMarketPostRequest): Promise<EscrowMarketPostResult> { return (await this.engine()).escrowMarketPost(params); }
   async escrowMarketList(params?: { linkId?: string; listingType?: PlsMarketListingType; search?: string }): Promise<PlsMarketListingFrame[]> { return (await this.engine()).escrowMarketList(params); }
   async escrowMarketClose(params: { linkId: string; id: string }): Promise<EscrowMarketPostResult> { return (await this.engine()).escrowMarketClose(params); }
+  async escrowCheckOwnerChat(rawOwner: string): Promise<void> { (await this.engine()).checkOwnerChat(rawOwner); }
 }
