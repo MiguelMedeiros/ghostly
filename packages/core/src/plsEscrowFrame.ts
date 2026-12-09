@@ -18,12 +18,13 @@ import { hasVisible, sanitizeDisplayText } from "./text";
 
 export const PLS_ESCROW_PAYMENT_METHOD = "payments.escrow.taproot/1" as const;
 
-/** Hard policy guardrail: Mainnet (`bitcoin` / `mainnet`) is disabled for escrow contracts. */
+/** Default policy guardrail: Mainnet (`bitcoin`) is off unless a caller explicitly opts in via `options.allowMainnet`. */
 export const ESCROW_MAINNET_ENABLED = false as const;
 
-export const ESCROW_NETWORKS = ["signet", "mutinynet", "testnet", "testnet4", "regtest"] as const;
+export const ESCROW_TEST_NETWORKS = ["signet", "mutinynet", "testnet", "testnet4", "regtest"] as const;
+export const ESCROW_NETWORKS = [...ESCROW_TEST_NETWORKS, "bitcoin"] as const;
 export type EscrowNetwork = (typeof ESCROW_NETWORKS)[number];
-export type EscrowNetworkInput = EscrowNetwork | "bitcoin" | "mainnet";
+export type EscrowNetworkInput = EscrowNetwork | "mainnet";
 
 export const ESCROW_COLLATERAL_TYPES = ["taproot-v0", "taproot-csv-v1"] as const;
 export type EscrowCollateralType = (typeof ESCROW_COLLATERAL_TYPES)[number];
@@ -121,8 +122,12 @@ export class PlsEscrowError extends Error {
 }
 
 export interface EscrowPolicyOptions {
-  /** Reserved policy options bag; Mainnet remains unconditionally disabled while `ESCROW_MAINNET_ENABLED` is `false`. */
-  readonly _reserved?: never;
+  /** Explicit per-profile opt-in for Mainnet (`bitcoin`) Protected Payments (`false` when omitted). */
+  readonly allowMainnet?: boolean;
+}
+
+export function isEscrowMainnetAllowed(options?: EscrowPolicyOptions): boolean {
+  return options?.allowMainnet === true || ESCROW_MAINNET_ENABLED;
 }
 
 // The exported `*_RE` patterns and the helpers below without a doc comment are shared with plsEscrow.ts only: it passes
@@ -387,25 +392,72 @@ export interface EscrowOutput {
 
 export function decodeAllowedEscrowAddress(
   address: unknown,
-  expectedNetwork?: EscrowNetwork | "bitcoin",
-  _options?: EscrowPolicyOptions,
+  expectedNetwork?: EscrowNetwork,
+  options?: EscrowPolicyOptions,
 ): { ok: true; info: BitcoinAddressInfo } | { ok: false; code: EscrowErrorCode; reason: string } {
   if (typeof address !== "string" || address.length < 14 || address.length > 90) {
     return { ok: false, code: "invalid_address", reason: "Invalid Bitcoin address" };
   }
-  const allowMainnet = expectedNetwork === "bitcoin" && ESCROW_MAINNET_ENABLED;
-  if (!allowMainnet && !ESCROW_MAINNET_ENABLED) {
-    try {
-      decodeBitcoinAddress(address, "mainnet");
+  const mainnetAllowed = isEscrowMainnetAllowed(options);
+  if (expectedNetwork === "bitcoin" && !mainnetAllowed) {
+    return { ok: false, code: "mainnet_disabled", reason: "Mainnet Bitcoin address is disabled by policy" };
+  }
+
+  let mainnetInfo: BitcoinAddressInfo | undefined;
+  try {
+    mainnetInfo = decodeBitcoinAddress(address, "mainnet");
+  } catch {
+    mainnetInfo = undefined;
+  }
+
+  if (mainnetInfo !== undefined) {
+    if (!mainnetAllowed) {
       return { ok: false, code: "mainnet_disabled", reason: "Mainnet Bitcoin address is disabled by policy" };
-    } catch {
-      // Not a mainnet address; continue to testnet decode.
+    }
+    if (expectedNetwork !== undefined && expectedNetwork !== "bitcoin") {
+      return {
+        ok: false,
+        code: "network_mismatch",
+        reason: `Mainnet address ${address} cannot be used on ${expectedNetwork}`,
+      };
+    }
+    if (mainnetInfo.type === "witness-unknown") {
+      return {
+        ok: false,
+        code: "invalid_address",
+        reason: "Unsupported SegWit witness version or program length (witness-unknown refused)",
+      };
+    }
+    if (mainnetInfo.witnessVersion !== undefined && !address.toLowerCase().startsWith("bc1")) {
+      return {
+        ok: false,
+        code: "network_mismatch",
+        reason: `Address ${address} does not match bitcoin HRP "bc"`,
+      };
+    }
+    return { ok: true, info: mainnetInfo };
+  }
+
+  if (expectedNetwork === "bitcoin") {
+    try {
+      decodeBitcoinAddress(address, "testnet");
+      return {
+        ok: false,
+        code: "network_mismatch",
+        reason: `Testnet or Regtest address ${address} cannot be used on bitcoin`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        code: "invalid_address",
+        reason: err instanceof Error ? err.message : "Invalid Bitcoin address",
+      };
     }
   }
-  const proofNetwork = expectedNetwork === "bitcoin" ? "mainnet" : "testnet";
+
   let info: BitcoinAddressInfo;
   try {
-    info = decodeBitcoinAddress(address, proofNetwork);
+    info = decodeBitcoinAddress(address, "testnet");
   } catch (err) {
     return {
       ok: false,
@@ -422,7 +474,7 @@ export function decodeAllowedEscrowAddress(
     };
   }
   if (expectedNetwork !== undefined && info.witnessVersion !== undefined) {
-    const expectedHrp = expectedNetwork === "bitcoin" ? "bc" : expectedNetwork === "regtest" ? "bcrt" : "tb";
+    const expectedHrp = expectedNetwork === "regtest" ? "bcrt" : "tb";
     if (!address.toLowerCase().startsWith(`${expectedHrp}1`)) {
       return {
         ok: false,
@@ -627,6 +679,7 @@ function parseRoleSlot(
   raw: unknown,
   role: EscrowRole,
   network: EscrowNetwork,
+  options?: EscrowPolicyOptions,
 ): { ok: true; slot: EscrowRoleSlotWire } | { ok: false; code: EscrowErrorCode; reason: string } {
   if (!isPlainObject(raw) || hasForbiddenKey(raw)) {
     return { ok: false, code: "invalid_frame", reason: "Invalid buyer, seller, or arbitrator role slot" };
@@ -663,7 +716,7 @@ function parseRoleSlot(
     if (unpinned) {
       return { ok: false, code: "invalid_frame", reason: "Unpinned open role slot cannot pre-bind payoutAddress" };
     }
-    const addrCheck = validateEscrowPayoutAddress(raw.payoutAddress, network);
+    const addrCheck = validateEscrowPayoutAddress(raw.payoutAddress, network, options);
     if (!addrCheck.ok) return addrCheck;
     out.payoutAddress = addrCheck.address;
   }
@@ -708,10 +761,11 @@ export function encodeEscrowFrame(frame: EscrowWireFrame): string {
   return json;
 }
 
-/** Strict wire parser for `escrow.*` frames; rejects oversized, malformed, prototype-polluted, or Mainnet payloads. */
+/** Strict wire parser for `escrow.*` frames; rejects oversized, malformed, prototype-polluted, or unauthorized Mainnet payloads. */
 export function parseEscrowFrame(
   input: unknown,
   now = Date.now(),
+  options?: EscrowPolicyOptions,
 ): { ok: true; frame: EscrowWireFrame } | { ok: false; code: EscrowErrorCode; reason: string } {
   if (typeof now !== "number" || !Number.isFinite(now)) {
     return { ok: false, code: "invalid_frame", reason: "Invalid reference timestamp" };
@@ -762,7 +816,12 @@ export function parseEscrowFrame(
 
   if (raw.op === "escrow.propose") {
     if (raw.network === "bitcoin" || raw.network === "mainnet") {
-      return { ok: false, code: "mainnet_disabled", reason: "Mainnet escrow proposals are disabled by policy" };
+      if (!isEscrowMainnetAllowed(options)) {
+        return { ok: false, code: "mainnet_disabled", reason: "Mainnet escrow proposals are disabled by policy" };
+      }
+      if (raw.network !== "bitcoin") {
+        return { ok: false, code: "unknown_network", reason: "Use canonical network \"bitcoin\" for Mainnet escrow proposals" };
+      }
     }
     if (typeof raw.network !== "string" || !(ESCROW_NETWORKS as readonly string[]).includes(raw.network)) {
       return { ok: false, code: "unknown_network", reason: "Unknown escrow network" };
@@ -801,11 +860,11 @@ export function parseEscrowFrame(
       return { ok: false, code: "invalid_frame", reason: "Missing roles map" };
     }
     const network = raw.network as EscrowNetwork;
-    const buyerRes = parseRoleSlot(raw.roles.buyer, "buyer", network);
+    const buyerRes = parseRoleSlot(raw.roles.buyer, "buyer", network, options);
     if (!buyerRes.ok) return buyerRes;
-    const sellerRes = parseRoleSlot(raw.roles.seller, "seller", network);
+    const sellerRes = parseRoleSlot(raw.roles.seller, "seller", network, options);
     if (!sellerRes.ok) return sellerRes;
-    const arbitratorRes = parseRoleSlot(raw.roles.arbitrator, "arbitrator", network);
+    const arbitratorRes = parseRoleSlot(raw.roles.arbitrator, "arbitrator", network, options);
     if (!arbitratorRes.ok) return arbitratorRes;
     const buyer = buyerRes.slot;
     const seller = sellerRes.slot;
@@ -927,7 +986,7 @@ export function parseEscrowFrame(
       return { ok: false, code: "invalid_signature", reason: "Missing or invalid 64-byte roleBindSig" };
     }
     if (raw.payoutAddress !== undefined) {
-      const payoutCheck = validateEscrowPayoutAddress(raw.payoutAddress);
+      const payoutCheck = validateEscrowPayoutAddress(raw.payoutAddress, undefined, options);
       if (!payoutCheck.ok) return payoutCheck;
     }
     if (raw.payoutBindSig !== undefined) {
@@ -936,9 +995,9 @@ export function parseEscrowFrame(
       }
     }
     if (raw.recomputedAddress !== undefined) {
-      const recomputedCheck = validateEscrowPayoutAddress(raw.recomputedAddress);
+      const recomputedCheck = decodeAllowedEscrowAddress(raw.recomputedAddress, undefined, options);
       if (!recomputedCheck.ok) return recomputedCheck;
-      if (decodeBitcoinAddress(recomputedCheck.address, "testnet").type !== "p2tr") {
+      if (recomputedCheck.info.type !== "p2tr") {
         return { ok: false, code: "invalid_address", reason: "recomputedAddress must be a Taproot P2TR address" };
       }
     }
@@ -1008,6 +1067,7 @@ export function parseEscrowFrame(
       return { ok: false, code: "invalid_frame", reason: "Invalid outputs in escrow.cosign" };
     }
     const outputs: EscrowOutput[] = [];
+    let firstOutputProofNetwork: "mainnet" | "testnet" | undefined;
     for (let i = 0; i < raw.outputs.length; i++) {
       if (!(i in raw.outputs)) {
         return { ok: false, code: "invalid_frame", reason: "Sparse outputs in escrow.cosign" };
@@ -1016,8 +1076,13 @@ export function parseEscrowFrame(
       if (!isPlainObject(o)) {
         return { ok: false, code: "invalid_address", reason: "Invalid output entry" };
       }
-      const outAddrCheck = decodeAllowedEscrowAddress(o.address);
+      const outAddrCheck = decodeAllowedEscrowAddress(o.address, undefined, options);
       if (!outAddrCheck.ok) return outAddrCheck;
+      if (firstOutputProofNetwork === undefined) {
+        firstOutputProofNetwork = outAddrCheck.info.network;
+      } else if (outAddrCheck.info.network !== firstOutputProofNetwork) {
+        return { ok: false, code: "network_mismatch", reason: "Mixed Mainnet and Testnet outputs in escrow.cosign" };
+      }
       const minOutSats = outAddrCheck.info.type === "p2tr" ? ESCROW_LIMITS.p2trOutputDustSats : ESCROW_LIMITS.dustSats;
       if (typeof o.sats !== "number" || !Number.isSafeInteger(o.sats) || o.sats < minOutSats || o.sats > ESCROW_LIMITS.maxSats) {
         return { ok: false, code: "dust_amount", reason: "Output sats below dust floor" };
