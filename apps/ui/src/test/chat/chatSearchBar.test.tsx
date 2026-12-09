@@ -112,7 +112,10 @@ describe("search inside a chat", () => {
     ctrlF();
     // 40 × 40 px before; in px, not rem, so a larger text size leaves the field its room. The measure is a browser's
     // (e2e/web/phone-touch-targets.spec.ts, e2e/web/chat-search.spec.ts).
-    for (const id of ["chat-search-info", "chat-search-older", "chat-search-newer", "chat-search-close"]) expect(screen.getByTestId(id), id).toHaveClass("max-md:w-[44px]", "max-md:h-[44px]");
+    // On any touch screen: a phone on its side and a tablet left them 32 × 32 px.
+    for (const id of ["chat-search-info", "chat-search-older", "chat-search-newer", "chat-search-close"]) expect(screen.getByTestId(id), id).toHaveClass("touch:w-[44px]", "touch:h-[44px]");
+    // There the line takes the bar's padding, so the bar is no taller above a phone's keyboard on its side.
+    expect(screen.getByRole("search")).toHaveClass("md:pointer-coarse:-my-1.5");
   });
 
   it("on a phone held upright puts the count on a line of its own under the field, and keeps it beside the field when wider", async () => {
