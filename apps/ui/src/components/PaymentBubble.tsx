@@ -41,7 +41,7 @@ function FeeCapInput({ label, value, onChange, decimals }: { label: string; valu
 }
 
 /** A payment or a payment request in the chat. The amounts are live: they follow what the wallet knows. */
-export function PaymentBubble({ paymentId, peerPubKey, fallbackText, mine = false, contact }: { paymentId: string; peerPubKey: string; fallbackText: string; mine?: boolean; contact?: string }) {
+export function PaymentBubble({ paymentId, peerPubKey, fallbackText, mine = false, contact, arrivedAt }: { paymentId: string; peerPubKey: string; fallbackText: string; mine?: boolean; contact?: string; arrivedAt?: number }) {
   const { t } = useI18n();
   // Drawn again when the wallets, this payment or the chat's ways of paying change, not on every engine state.
   const wallet = useWalletPlatform();
@@ -85,8 +85,9 @@ export function PaymentBubble({ paymentId, peerPubKey, fallbackText, mine = fals
   // Feedback for what happens while you watch: a payment landing, a request coming in, a confirmation.
   const state = payment?.state;
   const incomingMoney = payment ? (payment.kind === "payment" ? payment.direction === "in" : payment.direction === "out") : false;
-  // A contact's payment or request is dated by its clock: one further ahead than clocks drift is not news at every draw.
-  const [fresh] = useState(() => payment !== null && Date.now() - payment.createdAt < 8000 && payment.createdAt - Date.now() < MESSAGE_CLOCK_SKEW_MS);
+  // Just arrived: its message's row was placed on this device a moment ago. A contact's payment is dated by its clock,
+  // which runs ahead or behind; the row's place is this device's own time (as the bubble's slide-in reads it).
+  const [fresh] = useState(() => payment !== null && Date.now() - (arrivedAt ?? payment.createdAt) < 8000 && (arrivedAt ?? payment.createdAt) - Date.now() < MESSAGE_CLOCK_SKEW_MS);
   const [celebrate, setCelebrate] = useState(false);
   const previous = useRef<string | undefined>(undefined);
   useEffect(() => {

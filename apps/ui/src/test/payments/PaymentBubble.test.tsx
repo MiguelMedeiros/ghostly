@@ -22,10 +22,10 @@ const LIVE_MAINNET = liveMainnetInvoice(2_100), LIVE_REGTEST = liveRegtestInvoic
 const ALL_ON = { cashu: true, lightning: true, arkade: true, bark: true, spark: true, bitcoin: true, usdt: true, fedimint: true };
 
 /** The bubble of payment "pay-1" in the chat with "peer". */
-function show(payment: Partial<PaymentView>, { wallet, link }: { wallet?: Partial<WalletView>; link?: Partial<LinkView> } = {}) {
+function show(payment: Partial<PaymentView>, { wallet, link, arrivedAt }: { wallet?: Partial<WalletView>; link?: Partial<LinkView>; arrivedAt?: number } = {}) {
   // Unless a test says otherwise, the profile has a Cashu wallet on each network: a request of either can be paid.
   fakeEngine.setState({ links: [linkView(link)], wallet: wallet ?? { mints: [mint(REAL_MINT, 0), mint(TEST_MINT, 0)] }, payments: { "pay-1": paymentView(payment) } });
-  return renderApp(<PaymentBubble paymentId="pay-1" peerPubKey="peer" fallbackText="[a payment]" />);
+  return renderApp(<PaymentBubble paymentId="pay-1" peerPubKey="peer" fallbackText="[a payment]" arrivedAt={arrivedAt} />);
 }
 /** A request from the contact, still to be paid. */
 const incomingRequest = (patch: Partial<PaymentView> = {}) => ({ kind: "request" as const, direction: "in" as const, ...patch });
@@ -210,25 +210,41 @@ describe("what the bubble says", () => {
   });
 });
 
-// A payment or request from the contact is dated by the contact's clock: one that runs ahead (or a date picked on
-// purpose) is not news each time its bubble is drawn again, as the chat opens or the row comes back into the page.
-describe("a payment dated ahead by the contact's clock", () => {
+// A payment or request from the contact is dated by the contact's clock, ahead or behind: it is news when its message
+// reached this device, not when the contact says it was made, so it is marked once, and not again each time its bubble
+// is drawn as the chat opens or the row comes back into the page.
+describe("a payment dated by the contact's clock", () => {
   const bubble = () => screen.getByTestId("payment-bubble");
-
-  it.each([
+  const kinds = [
     ["a payment", { kind: "payment", direction: "in", state: "settled" }, "animate-sats-shine"],
     ["a request", incomingRequest({ state: "pending" }), "animate-nudge"],
-  ] as const)("%s that just came is marked as new", (_, patch, mark) => {
-    show({ ...patch, createdAt: Date.now() - 1_000 });
-    expect(bubble()).toHaveClass(mark);
+  ] as const;
+  const dates = [["an hour ahead", 3_600_000], ["6 minutes ahead", 360_000], ["2 minutes ahead", 120_000], ["on time", 0], ["30 seconds behind", -30_000], ["an hour behind", -3_600_000]] as const;
+
+  it.each(kinds.flatMap(([kind, patch, mark]) => dates.map(([when, by]) => [kind, when, patch, mark, by] as const)))(
+    "%s dated %s that just arrived is marked as new",
+    (_, _when, patch, mark, by) => {
+      show({ ...patch, createdAt: Date.now() + by }, { arrivedAt: Date.now() });
+      expect(bubble()).toHaveClass(mark);
+    },
+  );
+
+  it.each(kinds.flatMap(([kind, patch, mark]) => dates.map(([when, by]) => [kind, when, patch, mark, by] as const)))(
+    "%s dated %s that arrived a minute ago is not marked as new",
+    (_, _when, patch, mark, by) => {
+      show({ ...patch, createdAt: Date.now() + by }, { arrivedAt: Date.now() - 60_000 });
+      expect(bubble()).not.toHaveClass(mark);
+    },
+  );
+
+  it.each(kinds)("%s that arrived just past 8 seconds ago is not marked as new", (_, patch, mark) => {
+    show({ ...patch, createdAt: Date.now() }, { arrivedAt: Date.now() - 8_001 });
+    expect(bubble()).not.toHaveClass(mark);
   });
 
-  it.each([
-    ["a payment", { kind: "payment", direction: "in", state: "settled" }, "animate-sats-shine"],
-    ["a request", incomingRequest({ state: "pending" }), "animate-nudge"],
-  ] as const)("%s dated an hour ahead is not marked as new", (_, patch, mark) => {
-    show({ ...patch, createdAt: Date.now() + 3_600_000 });
-    expect(bubble()).not.toHaveClass(mark);
+  it.each(kinds)("%s that arrived 7 seconds ago is still marked as new", (_, patch, mark) => {
+    show({ ...patch, createdAt: Date.now() - 60_000 }, { arrivedAt: Date.now() - 7_000 });
+    expect(bubble()).toHaveClass(mark);
   });
 });
 
