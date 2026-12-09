@@ -55,6 +55,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   localStorage.clear();
   sessionStorage.clear();
   clean();
@@ -112,6 +113,27 @@ describe("the saved theme before the first frame (Desktop)", () => {
       personalAndWork(WORK, { space: STAGED });
       settings(`ghostly_${WORK}_app_settings`, { colorScheme: "dark", colorTheme: "classic" });
       settings(`ghostly_${STAGED}_app_settings`, { colorScheme: "light", colorTheme: "purple" });
+    }],
+    ["a tab on the default profile that the registry leaves out", () => {
+      registry(WORK, [{ id: WORK, name: "Work", createdAt: 1 }]);
+      sessionStorage.setItem("ghostly_profiles_tab", "");
+      settings("ghostly_app_settings", { colorScheme: "light", colorTheme: "classic" });
+      settings(`ghostly_${WORK}_app_settings`, { colorScheme: "dark", colorTheme: "purple" });
+    }],
+    ["a chosen profile whose entry has no name", () => {
+      registry(WORK, [{ id: "", name: "Personal", createdAt: 0 }, { id: WORK, createdAt: 1 }]);
+      settings("ghostly_app_settings", { colorScheme: "light", colorTheme: "cyan" });
+      settings(`ghostly_${WORK}_app_settings`, { colorScheme: "dark", colorTheme: "purple" });
+    }],
+    ["a chosen profile whose id is not one the app makes", () => {
+      registry("Work", [{ id: "", name: "Personal", createdAt: 0 }, { id: "Work", name: "Work", createdAt: 1 }]);
+      settings("ghostly_app_settings", { colorScheme: "light", colorTheme: "monochrome" });
+      settings("ghostly_Work_app_settings", { colorScheme: "dark", colorTheme: "purple" });
+    }],
+    ["System where the page has no matchMedia", () => {
+      vi.restoreAllMocks();
+      vi.stubGlobal("matchMedia", undefined);
+      settings("ghostly_app_settings", { colorScheme: "system", colorTheme: "purple" });
     }],
     ["a registry that does not parse", () => {
       localStorage.setItem("ghostly_profiles", "[");

@@ -9,8 +9,11 @@
   var scheme = "dark";
   var theme = "cyan";
 
+  /** Whether the registry has this profile, as profiles.ts reads it: the default always, others with a valid id and name. */
   function listed(profiles, id) {
-    for (var i = 0; i < profiles.length; i++) if (profiles[i] && profiles[i].id === id) return true;
+    if (id === "") return true;
+    if (!/^[a-z0-9]{10}$/.test(id)) return false;
+    for (var i = 0; i < profiles.length; i++) if (profiles[i] && profiles[i].id === id && typeof profiles[i].name === "string") return true;
     return false;
   }
 
@@ -37,7 +40,7 @@
     var saved = JSON.parse(localStorage.getItem(settingsKey()) || "null");
     var chosen = saved && (saved.colorScheme || saved.theme);
     if (chosen === "light" || chosen === "dark") scheme = chosen;
-    else if (chosen === "system") scheme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    else if (chosen === "system") scheme = typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
     if (saved && typeof saved.colorTheme === "string" && saved.colorTheme) theme = saved.colorTheme;
   } catch (e) { /* the app's defaults */ }
   var root = document.documentElement;
