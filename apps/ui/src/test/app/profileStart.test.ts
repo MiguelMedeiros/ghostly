@@ -78,13 +78,24 @@ describe("opening the chosen profile", () => {
     } finally { document.head.innerHTML = ""; }
   });
 
-  it("puts System's scheme as the system's", () => {
+  it("puts System's scheme as the system's, or light where matchMedia is missing", () => {
     writeRegistry([{ id: "", name: "Personal", createdAt: 0 }]);
     localStorage.setItem("ghostly_app_settings", JSON.stringify({ colorScheme: "system", colorTheme: "classic" }));
     vi.spyOn(window, "matchMedia").mockReturnValue({ matches: false } as MediaQueryList);
     try {
       void openProfile(() => new Promise(() => {}));
     } finally { vi.restoreAllMocks(); }
+    expect([html.dataset.theme, html.dataset.colorTheme]).toEqual(["light", "classic"]);
+
+    html.setAttribute("data-theme", "dark");
+    const descriptor = Object.getOwnPropertyDescriptor(window, "matchMedia");
+    Object.defineProperty(window, "matchMedia", { value: undefined, configurable: true, writable: true });
+    try {
+      void openProfile(() => new Promise(() => {}));
+    } finally {
+      if (descriptor) Object.defineProperty(window, "matchMedia", descriptor);
+      else Reflect.deleteProperty(window, "matchMedia");
+    }
     expect([html.dataset.theme, html.dataset.colorTheme]).toEqual(["light", "classic"]);
   });
 });
