@@ -202,10 +202,12 @@ describe("release.yml", () => {
     return index;
   };
 
-  it("signs the AppImage again after the libwayland repack, with the release version", () => {
+  it("signs the AppImage again after the libwayland and FreeType COLRv1 repacks, with the release version", () => {
     const repack = at("tools/scripts/appimage-drop-wayland-libs.sh");
+    const colrRepack = at("tools/scripts/appimage-fix-freetype-colr.sh");
     const resign = at("tauri signer sign");
-    expect(resign).toBeGreaterThan(repack);
+    expect(colrRepack).toBeGreaterThan(repack);
+    expect(resign).toBeGreaterThan(colrRepack);
     expect(workflow.slice(resign, resign + 300)).toContain("--app-version");
     expect(resign).toBeLessThan(at("- name: Upload artifacts"));
   });
