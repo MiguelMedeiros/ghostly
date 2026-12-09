@@ -814,6 +814,23 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
     }
     return sharing.get(p.number);
   };
+  /**
+   * Why the train may not push to a pull request's branch, or cancel the runs on its head, for another open pull
+   * request it heads, or null: the other ones, or a list of the branch's pull requests that is cut or that GitHub did
+   * not give.
+   */
+  const sharedHead = async (p) => {
+    let others;
+    try {
+      others = await siblings(p);
+    } catch (e) {
+      if (e instanceof BudgetLow) throw e;
+      return `the train could not read which pull requests its branch \`${p.branch}\` heads (${e.message})`;
+    }
+    if (others.truncated) return `its branch \`${p.branch}\` heads more pull requests than the train reads`;
+    const open = others.filter((o) => o.open !== false);
+    return open.length ? `its branch \`${p.branch}\` is also the head of ${open.map((o) => `#${o.number} into \`${o.base}\``).join(", ")}` : null;
+  };
   // Open when the run was made, or not known to be closed well before: a time that does not read counts as open.
   const openAt = (o, made) => !(Date.parse(o.createdAt) > made) && (o.open !== false || !(Date.parse(o.closedAt) + CLOSED_GRACE_MS < made));
   const own = async (p, jobs, run) => {
@@ -1007,11 +1024,18 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   /**
    * Cancels a pull request's own full CI runs still going on its head once it is aboard: the batch's CI is its gate now,
    * and the runners go to the batch. Also while it waits in line with a head behind the base (see `cancelBehind`). A
-   * token that may not cancel runs is said once, and nothing is tried after it.
+   * token that may not cancel runs is said once, and nothing is tried after it. Nothing tells which pull request a run
+   * on a commit is for (its `pull_requests` lists every one from the branch), so on a head another open pull request
+   * shares, or whose branch's list is cut or unread, nothing is cancelled: that one's run would be cancelled too.
    */
   let mayCancel = true;
   const cancelOwnCi = async (p, why = "the batch's CI is its gate") => {
     if (!mayCancel || p.ci === "success") return;
+    const shared = await sharedHead(p);
+    if (shared) {
+      say(`Not cancelling #${p.number}'s own CI: ${shared}, and a run on its head may be that one's.`);
+      return;
+    }
     try {
       const r = await w.cancelCi(p.sha, p.author);
       if (r.denied) {
@@ -1489,23 +1513,6 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
     done.dropped.push(p.number);
     await leave(p, LABEL.conflict, pastConflictText(base));
     return null;
-  };
-
-  /**
-   * Why the train may not push to a pull request's branch for another open pull request it heads, or null: the other
-   * ones, or a list of the branch's pull requests that is cut or that GitHub did not give.
-   */
-  const sharedHead = async (p) => {
-    let others;
-    try {
-      others = await siblings(p);
-    } catch (e) {
-      if (e instanceof BudgetLow) throw e;
-      return `the train could not read which pull requests its branch \`${p.branch}\` heads (${e.message})`;
-    }
-    if (others.truncated) return `its branch \`${p.branch}\` heads more pull requests than the train reads`;
-    const open = others.filter((o) => o.open !== false);
-    return open.length ? `its branch \`${p.branch}\` is also the head of ${open.map((o) => `#${o.number} into \`${o.base}\``).join(", ")}` : null;
   };
 
   /**
