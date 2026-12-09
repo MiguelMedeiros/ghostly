@@ -114,6 +114,8 @@ describe("a community member removed while its app was closed", { timeout: 120_0
     expect(world.view(dave, id)?.invitation).toMatchObject({ viaLink: true });
     await world.until(() => world.member(dave, id), 5 * 60_000);
     expect(world.view(dave, id)?.myKey).toBe(daveKey);
+    // Under the same key: what he reacted before is still his to change.
+    expect(world.view(dave, id)?.myKeySince).toBeUndefined();
     expect(world.view(admin, id)?.members.map(m => m.key)).toContain(daveKey);
     await world.run(20_000);
     expect((await dave.groups.send(id, "dave is back")).error).toBeNull();
@@ -391,6 +393,25 @@ describe("a member that opens the link of a community it is in", { timeout: 120_
     expect((await carol.store.getGroups())[0].joining).toBeUndefined();
     expect(session(carol, id)).toBe(before);
     expect(world.view(carol, id)).toMatchObject({ status: "active", canSend: true });
+  });
+
+  it("let back in by a replaced link under a fresh key, keeps since when it holds that key, past a restart", async () => {
+    // The group keeps a reaction of his from before under the old key: no longer his to change (`Reactions.mine`).
+    const { world, admin, dave, id, daveKey } = await removedWhileAway();
+    const next = await admin.groups.enableLink(id, true);
+    await world.restart(dave);
+    await world.until(() => world.view(dave, id)?.status === "removed", 90_000);
+    expect(world.view(dave, id)?.myKeySince).toBeUndefined();
+    await dave.groups.joinByLink(next);
+    await world.until(() => world.member(dave, id), 5 * 60_000);
+    const since = world.view(dave, id)!.myKeySince!;
+    expect(world.view(dave, id)?.myKey).not.toBe(daveKey);
+    expect(since).toBeGreaterThan(0);
+    expect(since).toBeLessThanOrEqual(world.now);
+    expect(dave.messages.filter(m => m.event === "joined" && !m.member).at(-1)?.timestamp).toBe(since);
+    await world.run(20_000);
+    await world.restart(dave);
+    expect(world.view(dave, id)?.myKeySince).toBe(since);
   });
 
   it("removed, with another entry key in it, knocks with a fresh key, never the one it was a member with", async () => {

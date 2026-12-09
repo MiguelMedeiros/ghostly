@@ -417,6 +417,10 @@ export class ChatOps {
       const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
       return groupId && !this.node.groups.isCommunityGroup(groupId) ? this.node.membership(groupId)?.me : undefined;
     },
+    keySince: chat => {
+      const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
+      return groupId && this.node.groups.isCommunityGroup(groupId) ? this.node.groups.record(groupId)?.myKeySince : undefined;
+    },
     // A 1:1 chat keeps it on its record, written with `reactionsOut` (`react`); a group keeps none, and is read.
     lastMine: chat => chat.startsWith("group:") ? undefined : this.node.links.get(chat)?.stored.reactionsLast,
   });
