@@ -105,6 +105,11 @@ describe("whom a message wakes", () => {
     limiter.reset(a);
     limiter.missed(a, t, WAKE_RETRY_MS, t);
     expect(limiter.take("g", a, t + 1)).toBe(true);
+    // A limit shorter than the pause is never made longer.
+    const short = new GroupWakeLimiter(10_000);
+    expect(short.take("g", a, t)).toBe(true);
+    short.missed(a, t, WAKE_RETRY_MS, t);
+    expect(short.take("g", a, t + 10_000)).toBe(true);
     // The group's minute still counts it: a push relay that refuses is not asked for every member named.
     const storm = new GroupWakeLimiter();
     const members = Array.from({ length: GROUP_WAKE_GROUP_LIMIT + 1 }, key);
