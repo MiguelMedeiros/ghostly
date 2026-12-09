@@ -1746,6 +1746,8 @@ export interface Settings {
   escrowAutoApproveSats?: number;
   /** Private owner chat (`linkId`, contact key/name, or `group:<id>`) where WISP 406 approval prompts are posted for PLS escrow actions above `escrowAutoApproveSats`. */
   escrowOwnerChat?: string;
+  /** Per-profile opt-in for Protected Payments on Bitcoin Mainnet (Beta). Absent or false restricts Protected Payments to test networks. */
+  escrowMainnetBeta?: boolean;
 }
 
 /** A browser push subscription and the VAPID key pair it was made with. */
