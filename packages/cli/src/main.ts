@@ -1694,7 +1694,8 @@ async function listenCommand(argv: string[]): Promise<void> {
     // The subscription takes the connection: a chat's contact key is asked on a connection of its own.
     const handle = await start((m, p) => client.call(m, p), async (chat) => {
       const c = await connectDaemon(g.paths, 1000);
-      if (!c) return null;
+      // No daemon answering (one restarting) is a lookup that failed, not a chat with no contact: its event is held.
+      if (!c) throw new CliError("unavailable", "the daemon did not answer");
       try { return ((await c.call("chat.get", { chat }, { timeoutMs: ANSWER_MS })) as { peer?: string }).peer || null; } finally { c.close(); }
     }).catch((error) => { client.close(); throw error; });
     // Followed until stopped, past a daemon restart and past a feed that fell behind (`followDaemon`); a daemon gone

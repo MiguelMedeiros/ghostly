@@ -1,33 +1,6 @@
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { error, ghostly, home, ok } from "./support/cli";
+import { error, ghostly, home, localRelay, ok, type LocalRelay } from "./support/cli";
 // covers: headless.one-shot
-
-/** A Pkarr relay on loopback that counts each request. */
-async function countingRelay() {
-  const packets = new Map<string, Buffer>();
-  const relay = { url: "", requests: [] as string[], close: () => {} };
-  const server = createServer((request, response) => {
-    const chunks: Buffer[] = [];
-    request.on("data", (c: Buffer) => chunks.push(c));
-    request.on("end", () => {
-      relay.requests.push(request.method ?? "?");
-      const key = new URL(request.url ?? "/", "http://relay").pathname.slice(1);
-      if (request.method === "PUT") {
-        packets.set(key, Buffer.concat(chunks));
-        response.writeHead(204).end();
-        return;
-      }
-      const packet = packets.get(key);
-      response.writeHead(packet ? 200 : 404).end(packet);
-    });
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  relay.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  relay.close = () => { server.closeAllConnections(); server.close(); };
-  return relay;
-}
 
 /**
  * A one-shot that names a proof, a service, a payment or a call by an id that names nothing (a typo, one removed) says
@@ -35,12 +8,12 @@ async function countingRelay() {
  * chats saved, 20 relay requests and 0.4-0.7 s more per typo. An id that names something still starts them.
  */
 describe("a one-shot on an id that names nothing", { timeout: 120_000 }, () => {
-  let relay: Awaited<ReturnType<typeof countingRelay>>;
+  let relay: LocalRelay;
   const dir = home("one-shot-unknown-id");
   let env: NodeJS.ProcessEnv;
 
   beforeAll(async () => {
-    relay = await countingRelay();
+    relay = await localRelay();
     env = { GHOSTLY_PKARR_RELAYS: relay.url };
     for (const label of ["bob", "carol", "dave"]) ok(await ghostly(["--home", dir, "invite", "create", "--label", label], { env }));
   });

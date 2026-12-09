@@ -41,6 +41,7 @@ import { setLoadPublicProfiles, useLoadPublicProfiles } from "../hooks/usePublic
 import { setSendTyping, useSendTyping } from "../hooks/useTyping";
 import { useSharePresence } from "../hooks/useOwnStatus";
 import { setSharePresence } from "../lib/ownStatus";
+import { ReloadButton } from "../components/ui/ReloadButton";
 import { Select } from "../components/ui/Select";
 import { Toast } from "../components/ui/Toast";
 import { useToast } from "../hooks/useToast";
@@ -150,7 +151,7 @@ export function Settings() {
     updateReduceMotion, updateChatListDensity, updateCheckForUpdates, updateLinkPreviews, updateProfilePeek, randomizeNickname, followStored } =
     useSettings();
   const nickname = useOwnNameField();
-  const { t, languageNotLoaded, retryLanguage } = useI18n();
+  const { t, languageNotLoaded, languageFailedAgain, retryLanguage } = useI18n();
   const { lock } = useLockScreen();
   const update = useUpdate();
   // Check now found a version this install only links to (a Linux .deb or .rpm): Download takes the button's place, and
@@ -241,7 +242,12 @@ export function Settings() {
   const wantedOption = useRef<string | null>(null);
   useEffect(() => {
     if (!section) return;
-    wantedField.current = linkedField;
+    // A phone turned on its side with one of the section's fields being typed in: the page of every section goes to
+    // that field, not to the section's top, where the keyboard left the field out of sight.
+    const typing = document.activeElement;
+    const kept = !isMobile && typing instanceof HTMLElement && typing.id && typing.matches("input, textarea, select")
+      && document.getElementById(`settings-section-${section}`)?.contains(typing) ? typing.id : null;
+    wantedField.current = linkedField ?? kept;
     if (isMobile) {
       if (linkedField) document.getElementById(linkedField)?.scrollIntoView({ block: "start" });
       if (linkedField || !linkedOption) return;
@@ -259,7 +265,7 @@ export function Settings() {
     if (picked.current === section) { picked.current = null; return; } // picked in the index: already on its way there
     glide.current = "auto";
     wantedOption.current = linkedOption && t(linkedOption);
-    scrollToSection(section, linkedField, "auto", wantedOption.current);
+    scrollToSection(section, wantedField.current, "auto", wantedOption.current);
     setInView(section);
   }, [section, isMobile, linkedField, linkedOption]); // eslint-disable-line react-hooks/exhaustive-deps -- not again for a new language
   useEffect(() => {
@@ -551,7 +557,7 @@ export function Settings() {
       <div>
         <label className="block text-sm text-text-secondary">
           {label}
-          <input ref={passwordInputs[which]} type="password" value={value} data-testid={`settings-password-${which}`}
+          <input ref={passwordInputs[which]} id={`${passwordId}-${which}`} type="password" value={value} data-testid={`settings-password-${which}`}
             // Not "new-password": that is what makes Safari offer "Use Strong Password?", a generated password nobody
             // remembers for a lock typed by hand on every unlock. The current one may still come from a password manager.
             autoComplete={which === "current" ? "current-password" : "off"}
@@ -765,6 +771,11 @@ export function Settings() {
               <span role="status" data-testid="settings-language-not-loaded">
                 {t("settings.languageNotLoaded", { language: chosenLanguageName })}{" "}
                 <button type="button" onClick={retryLanguage} className="underline text-accent cursor-pointer">{t("settings.languageRetry")}</button>
+                {/* Asked for again in vain: an older Chromium keeps the failed file for the page's life, so only a reload
+                    brings it, and only into a page the server answers for (with no connection, a line under it says so). */}
+                {languageFailedAgain && (
+                  <>{" "}<ReloadButton inline testId="settings-language-reload" className="underline text-accent cursor-pointer aria-disabled:opacity-60 aria-disabled:cursor-not-allowed" noteClassName="block mt-1" /></>
+                )}
               </span>
             )
           ) : undefined}>
@@ -1014,29 +1025,27 @@ export function Settings() {
       </SettingsGroup>
   </>);
 
-  // A phone: one section on a screen of its own; its header's Back goes up to the menu.
-  if (isMobile && section) {
-    return (
-      <Page title={t(SECTION_TITLE[section])} width="md" testId={`settings-${section}-page`} overlay={overlay}>
-        {groups}
-      </Page>
-    );
-  }
-
-  // A wider screen: every section on one page, and the index beside it once the column has room for both (its search
-  // above the page until then).
+  // A phone: one section on a screen of its own; its header's Back goes up to the menu. A wider screen: every section on
+  // one page, and the index beside it once the column has room for both (its search above the page until then).
+  // One tree for both, the sections at the same place in it: a phone turned on its side (or back) across 768px keeps
+  // the field being typed in, with its text, its focus and the keyboard.
+  const own = isMobile && section;
   return (
-    <Page title={t("settings.title")} width="xl" testId="settings-page" overlay={overlay}>
-      <div className="@3xl/page:grid @3xl/page:grid-cols-[12rem_minmax(0,42rem)] @3xl/page:justify-center @3xl/page:gap-8">
-        <aside className="hidden @3xl/page:block sticky top-0 self-start">
-          <SettingsIndex active={inView} shown={shown} has={has} onFound={found} onPick={pick} />
-        </aside>
-        <div ref={content} className="max-w-2xl mx-auto w-full min-w-0 space-y-6">
+    <Page title={t(own ? SECTION_TITLE[own] : "settings.title")} width={own ? "md" : "xl"} testId={own ? `settings-${own}-page` : "settings-page"} overlay={overlay}>
+      <div className={own ? "contents" : "@3xl/page:grid @3xl/page:grid-cols-[12rem_minmax(0,42rem)] @3xl/page:justify-center @3xl/page:gap-8"}>
+        {!own && (
+          <aside className="hidden @3xl/page:block sticky top-0 self-start">
+            <SettingsIndex active={inView} shown={shown} has={has} onFound={found} onPick={pick} />
+          </aside>
+        )}
+        <div ref={content} className={own ? "contents" : "max-w-2xl mx-auto w-full min-w-0 space-y-6"}>
           {/* Too narrow for the index: its search, above the page. */}
-          <div className="@3xl/page:hidden">
-            <SettingsSearch has={has} onFound={found} onPick={pick} />
-          </div>
-          {installApp}
+          {!own && (
+            <div className="@3xl/page:hidden">
+              <SettingsSearch has={has} onFound={found} onPick={pick} />
+            </div>
+          )}
+          {!own && installApp}
           {groups}
         </div>
       </div>

@@ -272,6 +272,13 @@ export function slowWarnings(reportFiles, seconds, suite = "packages", of) {
     .map(([file, took]) => `::warning file=${file}::${file} took ${took} s, but tools/scripts/test-durations.json ${file in seconds ? `has ${seconds[file]} s for it` : "has no time for it (it counts as a typical file)"}, so ${effect}: ${slow}.`);
 }
 
+/**
+ * The file a unit's Vitest report gets in --report-dir: right in it, as `--record <dir>/*.json` reads them, so without
+ * the package's scope, whichever it is (`@ghostlytools/cli` wrote `@ghostlytools/cli.json`, one folder down, and its
+ * times were left out of every record made that way). An artifact's paths take no ":", so test:ui's report is ui.json.
+ */
+export const reportName = (unit) => `${unit.alone ? unit.id.split("/").pop().replace(/\.test\.tsx?$/, "") : unit.id.replace(/^@[^/]+\//, "").replace(/^test:/, "")}.json`;
+
 const describe = (shards) => shards.map((s, i) => `  ${i + 1}: about ${Math.round(s.load)} s of test time: ${s.units.map((u) => (u.alone ? u.id : `${u.id} (${u.files.length} file${u.files.length === 1 ? "" : "s"})`)).join(", ") || "nothing"}`).join("\n");
 
 function main(args) {
@@ -338,9 +345,7 @@ function main(args) {
         continue;
       }
     }
-    // An artifact's paths take no ":", so test:ui's report is ui.json.
-    const tag = unit.alone ? unit.id.split("/").pop().replace(/\.test\.tsx?$/, "") : unit.id.replace(/^@ghostly\//, "").replace(/^test:/, "");
-    const report = reportDir && join(reportDir, `${tag}.json`);
+    const report = reportDir && join(reportDir, reportName(unit));
     const reports = report ? ["--reporter=default", "--reporter=json", `--outputFile.json=${report}`] : [];
     console.log(`\n=== ${unit.id} in ${unit.config ?? unit.dir}${unit.whole ? "" : ` (${unit.files.length} files)`}`);
     const started = Date.now();

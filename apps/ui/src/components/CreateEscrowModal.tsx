@@ -12,6 +12,7 @@ import { fitText } from "../lib/fitText";
 const Z32_KEY_RE = /^[ybndrfg8ejkmcpqxot1uwisza345h769]{52}$/;
 import { engine } from "@ghostly/browser/platform/engine";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
+import { useEngineValue } from "../lib/engineState";
 import { Button, chosenInForcedColors, input as fieldInput } from "./wallet/ui";
 import {
   localizeEscrowError,
@@ -22,6 +23,12 @@ import { formatEscrowSats } from "./escrowCard/verify";
 
 const QUICK_AMOUNTS = [5_000, 21_000, 100_000] as const;
 const TESTNET_CHAINS: readonly EscrowNetwork[] = ["signet", "mutinynet", "testnet4"];
+
+function defaultCreateEscrowNetwork(walletNetwork: string | undefined): EscrowNetwork {
+  if (walletNetwork === "mutinynet") return "mutinynet";
+  if (walletNetwork === "testnet" || walletNetwork === "testnet4") return "testnet4";
+  return "signet";
+}
 
 export interface CreateEscrowModalProps {
   linkId: string;
@@ -35,9 +42,17 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
   const backdrop = useBackdropDismiss(onClose);
   useDialogFocus(panelRef, onClose);
 
+  const connectedTestnetBitcoinNetwork = useEngineValue((st) => {
+    const btc =
+      st?.wallet?.networks?.testnet?.bitcoin ??
+      (st?.wallet?.bitcoin?.mode === "testnet" ? st.wallet.bitcoin : undefined);
+    return btc && btc.status !== "none" ? btc.network : undefined;
+  });
   const [amountInput, setAmountInput] = useState("21000");
   const [termsInput, setTermsInput] = useState("");
-  const [network, setNetwork] = useState<EscrowNetwork>("signet");
+  const [pickedNetwork, setPickedNetwork] = useState<EscrowNetwork | null>(null);
+  const network: EscrowNetwork =
+    pickedNetwork ?? defaultCreateEscrowNetwork(connectedTestnetBitcoinNetwork);
   const [collateralType, setCollateralType] = useState<EscrowCollateralType>("taproot-v0");
   const [csvBlocksInput, setCsvBlocksInput] = useState("144");
   const [payoutAddress, setPayoutAddress] = useState("");
@@ -312,7 +327,7 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
                         aria-pressed={active}
                         onClick={() => {
                           setError(null);
-                          setNetwork(net);
+                          setPickedNetwork(net);
                         }}
                         className={`tap-target inline-flex min-h-8 items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
                           active

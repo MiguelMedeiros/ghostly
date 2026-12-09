@@ -1,6 +1,7 @@
 import { act, screen, within } from "@testing-library/react";
 import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { readStatusCard } from "@ghostly/core";
 import type { GroupJoinStage, GroupMemberView, GroupView, StoredMessage } from "@ghostly/browser/shared/types";
 import { Sidebar } from "../../components/Sidebar";
 import { UpdateProvider } from "../../contexts/UpdateContext";
@@ -56,6 +57,13 @@ describe("GroupChat: what the header says", () => {
     openGroup(active());
     expect(screen.getByTestId("group-options")).toHaveClass("max-md:h-[44px]", "max-md:w-[44px]", "max-md:p-0");
     expect(screen.getByTestId("group-connection-options")).toHaveClass("touch:h-[44px]", "touch:w-[44px]", "touch:p-0");
+  });
+
+  it("makes the Tasks button 44 px on a touch screen too, as ⋮ and the connection button beside it", async () => {
+    // It grew only below 768 px (`max-md:`): on a phone on its side or a tablet it stayed 34 px between two 44 px ones.
+    const card = readStatusCard({ kind: "task", id: "relay", title: "Fix relay rotation", status: "running" })!;
+    openGroup(active(), [stored({ text: "Working on it", member: ALICE, card })]);
+    expect(await screen.findByTestId("chat-tasks")).toHaveClass("touch:h-[44px]", "touch:w-[44px]", "touch:p-0");
   });
 
   it("names a group that has no name", () => {

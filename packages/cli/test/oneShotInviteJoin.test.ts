@@ -1,34 +1,6 @@
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ghostly, home, hyperdhtTestnet, ok, Running } from "./support/cli";
+import { ghostly, home, hyperdhtTestnet, localRelay, ok, Running, type LocalRelay } from "./support/cli";
 // covers: headless.cli
-
-/** A Pkarr relay on loopback that counts each request. */
-async function countingRelay() {
-  const packets = new Map<string, Buffer>();
-  const relay = { url: "", requests: [] as string[], close: () => {} };
-  const server = createServer((request, response) => {
-    const chunks: Buffer[] = [];
-    request.on("data", (c: Buffer) => chunks.push(c));
-    request.on("end", () => {
-      relay.requests.push(request.method ?? "?");
-      const key = new URL(request.url ?? "/", "http://relay").pathname.slice(1);
-      if (request.method === "PUT") {
-        const body = Buffer.concat(chunks), known = packets.get(key);
-        if (body.length >= 72 && (!known || body.readBigUInt64BE(64) >= known.readBigUInt64BE(64))) packets.set(key, body);
-        response.writeHead(204).end();
-        return;
-      }
-      const packet = packets.get(key);
-      response.writeHead(packet ? 200 : 404).end(packet);
-    });
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  relay.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  relay.close = () => { server.closeAllConnections(); server.close(); };
-  return relay;
-}
 
 /**
  * A one-shot `invite join` (no daemon) starts the joined chat only. It started every saved chat too, each of which put
@@ -36,14 +8,14 @@ async function countingRelay() {
  * join's own publishes and reads waited behind them, and the one-shot waited its whole 60 s and left unpaired.
  */
 describe("a one-shot invite join in a profile with many chats", { timeout: 240_000 }, () => {
-  let relay: Awaited<ReturnType<typeof countingRelay>>;
+  let relay: LocalRelay;
   let dht: Awaited<ReturnType<typeof hyperdhtTestnet>>;
   const inviter = home("one-shot-join-inviter"), joiner = home("one-shot-join-joiner");
   const running: Running[] = [];
   let env: NodeJS.ProcessEnv;
 
   beforeAll(async () => {
-    relay = await countingRelay();
+    relay = await localRelay();
     dht = await hyperdhtTestnet();
     env = { GHOSTLY_PKARR_RELAYS: relay.url, GHOSTLY_HYPERDHT_BOOTSTRAP: dht.bootstrap };
     // Twelve saved chats on the joiner's side (invites nobody used yet), made through a daemon, then stopped.

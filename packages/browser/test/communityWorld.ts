@@ -173,7 +173,7 @@ export class CommunityWorld {
   now = Date.now();
   pkarrOps = 0;
   /** Sees every Pkarr request an app makes (tests counting what a door reads), and whether it is a hub's own (`door`). */
-  onPkarr: ((peer: Peer, op: "resolve" | "publish", key: string, background: boolean, door: boolean) => void) | null = null;
+  onPkarr: ((peer: Peer, op: "resolve" | "publish", key: string, background: boolean, door: boolean, bell?: boolean) => void) | null = null;
   /** Cuts the network in parts: links (and Pkarr reads) only work within one part. */
   part: ((peer: Peer) => number) | null = null;
   /** Cuts two peers apart (their link and their reads of each other), whatever `part` says. */
@@ -323,9 +323,9 @@ export class CommunityWorld {
         if (peer.online) this.pkarr.set(identity.pubKeyZ32, structuredClone(records));
         if (this.heldReads) peer.known.set(identity.pubKeyZ32, structuredClone(records));
       },
-      resolve: async (key, background, door) => {
+      resolve: async (key, background, door, _back, bell) => {
         this.pkarrOps++;
-        this.onPkarr?.(peer, "resolve", key, !!background, !!door);
+        this.onPkarr?.(peer, "resolve", key, !!background, !!door, !!bell);
         if (this.failRead?.(peer, key)) throw new Error("No Pkarr relay reachable");
         if (background && this.holdBackground?.(peer)) throw new DiscoveryBudgetError(1_000);
         if ((this.heldReads && background && this.holdRead?.(peer, key)) || !this.spend(peer, 1, background, false, `resolve${background ? " bg" : ""}`)) {
