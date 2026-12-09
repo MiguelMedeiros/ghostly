@@ -973,8 +973,9 @@ const METHODS: Record<string, Method> = {
     if (bool(params, "everyone")) {
       const target = chatOrGroup(ctx, str(params, "chat", true));
       // A one-shot leaves once its command is done, and the removal with it: by default it stays until the contact has it,
-      // or in a group (no receipts) until a member's edge took it.
-      const wait = oneOf(params, "wait", ["none", "confirmed", "sent"] as const, ctx.mode !== "one-shot" ? "none" : target.group ? "sent" : "confirmed");
+      // or in a group (no receipts) until a member's edge took it. Not on a chat nobody joined yet (`oneShotWaits`): it sat
+      // its whole 30 s there, then failed `timeout`, though the removal is kept and goes once they join.
+      const wait = oneOf(params, "wait", ["none", "confirmed", "sent"] as const, ctx.mode !== "one-shot" ? "none" : target.group ? "sent" : oneShotWaits(ctx, target.linkId) ? "confirmed" : "none");
       if (target.group && wait === "confirmed") throw new CliError("bad_request", "A group has no receipts: --wait confirmed is for a chat (--wait sent waits until a member's edge took it)");
       if (!target.group && wait === "sent") throw new CliError("bad_request", "--wait sent is for a group: a chat's removal waits with --wait confirmed");
       const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
@@ -1015,7 +1016,8 @@ const METHODS: Record<string, Method> = {
         return { group: target.id, messageId: message.id, deleted: message.id, everyone: true, sent: edges > 0, edges, ...purged };
       }
       if (wait === "confirmed") await goneHere(() => waitForRemoval(ctx, target.linkId, message.id, ms, () => removalWaitsLive(ctx, target.linkId, str(params, "chat", true))));
-      return { chat: target.id, messageId: message.id, deleted: message.id, everyone: true, confirmed: !node(ctx).removalPending({ linkId: target.linkId, messageId: message.id }), ...purged };
+      const confirmed = !node(ctx).removalPending({ linkId: target.linkId, messageId: message.id });
+      return { chat: target.id, messageId: message.id, deleted: message.id, everyone: true, confirmed, ...purged, ...(!confirmed && keptForJoin(ctx, target.linkId, "the removal")) };
     }
     // A group's message is deleted for everyone only (the apps forget none on one device): a group named without the
     // flag says so, with the command that takes it, not "No chat".
