@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { ANSWER_REFUSED_REDIALS, DataLink, GATHER_ATTEMPTS, GATHER_STALL_MS, REANSWERS, STALLED_EVIDENCE_MS, type DataLinkOptions, type DataLinkState } from "../src/datalink";
+import { ANSWER_DTLS_STALL_MS, ANSWER_REFUSED_REDIALS, DataLink, GATHER_ATTEMPTS, GATHER_STALL_MS, REANSWERS, STALLED_EVIDENCE_MS, type DataLinkOptions, type DataLinkState } from "../src/datalink";
 import { DATA_CHANNEL_ID, DATA_CHANNEL_LABEL, RTC_SIGNAL_FUTURE_MS, RTC_SIGNAL_MAX_AGE_MS, offerIsFresh, parseRtcSignal, type RtcSignal, type SignalSight } from "../src/signal";
 import { LIMITS, type FrameChannel } from "../src/frames";
 
@@ -52,6 +52,7 @@ class FakePeerConnection extends EventTarget {
   localDescription: RTCSessionDescriptionInit | null = null;
   remoteDescription: RTCSessionDescriptionInit | null = null;
   iceGatheringState: RTCIceGatheringState = "complete";
+  iceConnectionState: RTCIceConnectionState = "new";
   connectionState: RTCPeerConnectionState = "new";
   closed = false;
   channel!: FakeDataChannel;
@@ -86,6 +87,10 @@ class FakePeerConnection extends EventTarget {
   setConnectionState(state: RTCPeerConnectionState) {
     this.connectionState = state;
     this.dispatchEvent(new Event("connectionstatechange"));
+  }
+  setIceConnectionState(state: RTCIceConnectionState) {
+    this.iceConnectionState = state;
+    this.dispatchEvent(new Event("iceconnectionstatechange"));
   }
 }
 
@@ -1020,6 +1025,48 @@ describe("DataLink says what each attempt showed about direct connections (direc
     expect(a.dl.state).toBe("idle");
     expect(onDirect).not.toHaveBeenCalled();
     expect(onAnswerReplaced).toHaveBeenCalledOnce();
+  });
+
+  // Chromium's pre-answer DTLS race: an answerer answers this side's offer and sends its early `ClientHello`, then
+  // reloads before this side reads that answer and answers the standing offer again. ICE connects at once, while the
+  // DTLS server stays stuck on the first `ClientHello` for a minute without failing the connection.
+  it("an answered offer whose ICE is connected while DTLS never opens offers again at once without blaming the network", async () => {
+    const onDirect = vi.fn(), onAnswerReplaced = vi.fn();
+    const a = link("aaaa", "bbbb", () => {}, { onDirect, onAnswerReplaced });
+
+    // ICE already connected before the second answer goes in (the first answerer's STUN checks), or right after it.
+    await a.dl.connect();
+    a.pc().setIceConnectionState("connected");
+    await a.dl.handleSignal(answerTo(parseRtcSignal(a.lastSignal())!));
+    expect(a.dl.state).toBe("connecting");
+    vi.advanceTimersByTime(ANSWER_DTLS_STALL_MS - 1);
+    expect(a.dl.state).toBe("connecting");
+    vi.advanceTimersByTime(1);
+    expect(a.dl.state).toBe("idle");
+    expect(a.pcs[0].closed).toBe(true);
+    expect(onDirect).not.toHaveBeenCalled();
+    expect(onAnswerReplaced).toHaveBeenCalledOnce();
+
+    // ICE connecting after the answer is applied, then dropping out before the stall window ends, cancels the timer.
+    await a.dl.connect();
+    const second = parseRtcSignal(a.lastSignal())!;
+    await a.dl.handleSignal(JSON.stringify({ ...offerFrom({ t: "a", ts: Date.now() + 1_000, s: "active" }), o: second.ts }));
+    expect(a.dl.state).toBe("connecting");
+    a.pc().setIceConnectionState("connected");
+    vi.advanceTimersByTime(ANSWER_DTLS_STALL_MS - 1);
+    a.pc().setIceConnectionState("disconnected");
+    vi.advanceTimersByTime(10_000);
+    expect(a.dl.state).toBe("connecting");
+    expect(onAnswerReplaced).toHaveBeenCalledOnce();
+
+    // Reconnecting ICE and opening the channel in time keeps the connection open.
+    a.pc().setIceConnectionState("completed");
+    vi.advanceTimersByTime(ANSWER_DTLS_STALL_MS - 1);
+    a.pc().channel.open();
+    vi.advanceTimersByTime(ANSWER_DTLS_STALL_MS * 2);
+    expect(a.dl.state).toBe("open");
+    expect(onAnswerReplaced).toHaveBeenCalledOnce();
+    expect(onDirect.mock.calls).toEqual([["open"]]);
   });
 
   it("an answer to an offer the offerer gave up meanwhile says nothing of the network when its connection fails", async () => {
