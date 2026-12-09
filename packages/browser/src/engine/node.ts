@@ -687,6 +687,10 @@ export class GhostlyNode implements EngineImplementation {
       if (!this.settings.escrowOwnerChat) delete this.settings.escrowOwnerChat;
       await this.storage.putSettings(this.settings);
     }
+    if (settings.escrowMainnetBeta !== undefined) {
+      if (settings.escrowMainnetBeta !== true) delete this.settings.escrowMainnetBeta;
+      await this.storage.putSettings(this.settings);
+    }
     if (settings.holdStorage !== undefined) {
       if (!this.settings.holdStorage) delete this.settings.holdStorage;
       await this.storage.putSettings(this.settings);
