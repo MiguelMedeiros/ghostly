@@ -1292,6 +1292,19 @@ describe("errors in the app's language", () => {
     expect(errorText(42, translators.fr)).toBe("42");
   });
 
+  // What an action pressed in an extension tab whose peer does not start was answered with, under the Reconnecting
+  // banner that says the tab keeps trying: "Reopen the extension to retry", which the tab already does by itself.
+  it("an extension peer that did not start says, as the Reconnecting banner does, that the tab keeps trying, not to reopen the extension", () => {
+    const notStarted = new Error("Error: The Ghostly peer did not start. Reopen the extension to retry.");
+    const unavailable = new Error("The Ghostly peer is unavailable. Reopen the extension to retry.");
+    expect(errorText(notStarted, translators.en)).toBe("Ghostly didn't start in this browser. This tab keeps trying. Try again once it's back.");
+    expect(errorText(unavailable, translators.en)).toBe("Ghostly isn't running in this browser. This tab keeps trying. Try again once it's back.");
+    expect(errorText(notStarted, translators.pt)).toBe("O Ghostly não iniciou neste navegador. Esta aba continua tentando. Tente de novo quando ele voltar.");
+    for (const language of LANGUAGES) {
+      for (const error of [notStarted, unavailable]) expect(errorText(error, translators[language])).not.toMatch(/extension|extensão|extensión|estensione|拡張機能|扩展|الإضافة/i);
+    }
+  });
+
   // The Share form showed these as "Something went wrong." and the engine's English, in every language.
   it("the Share form's address and name refusals read in the language, with what to type", () => {
     const pt = translators.pt;
