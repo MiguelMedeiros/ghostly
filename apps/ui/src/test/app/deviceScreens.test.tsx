@@ -177,6 +177,29 @@ describe("Profile, Devices", () => {
     await waitFor(() => expect(engine.callsTo("deviceHandoffPush")).toEqual([{ key: PHONE }]));
   });
 
+  it("a move that failed to read its state: says so on the row after reload and when a running move stops, and Try again moves the profile", async () => {
+    const first = renderApp(<DevicesSection />);
+    first.engine.on("deviceSet", () => set());
+    first.engine.on("deviceHandoffView", () => ({ role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "failed" }) satisfies HandoffView);
+    first.engine.on("deviceHandoffPush", () => null);
+    const row = await screen.findByTestId("handoff-stopped");
+    expect(row).toHaveTextContent("Something went wrong. Nothing changed.");
+    expect(screen.getByTestId("handoff-stopped-said")).toBeEmptyDOMElement();
+    await first.user.click(within(row).getByTestId("handoff-try-again"));
+    expect(await screen.findByTestId("handoff-move-dialog")).toBeInTheDocument();
+    await waitFor(() => expect(first.engine.callsTo("deviceHandoffPush")).toEqual([{ key: PHONE }]));
+    first.unmount();
+
+    const second = renderApp(<DevicesSection />);
+    second.engine.on("deviceSet", () => set());
+    let handoff: HandoffView = { role: "giver", device: "iPhone", key: PHONE, step: "copying", bytes: 1, total: 2 };
+    second.engine.on("deviceHandoffView", () => handoff);
+    await screen.findByTestId("handoff-running");
+    handoff = { role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "failed" };
+    await screen.findByTestId("handoff-stopped", {}, { timeout: 3_000 });
+    expect(screen.getByTestId("handoff-stopped-said")).toHaveTextContent("Something went wrong. Nothing changed.");
+  });
+
   it("a wrong password's row says the device's name after it was renamed", async () => {
     const { engine } = renderApp(<DevicesSection />);
     // The handoff view keeps the name the device had when the move failed; the set has its new one.
