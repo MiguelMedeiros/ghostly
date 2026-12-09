@@ -93,12 +93,13 @@ const BUTTON = {
  * focus leaves (FocusSafeButton).
  * Its words stay on one line while they fit, and it never shrinks for its neighbours (it was `whitespace-nowrap`): one
  * wider than its box (a long label, a phone at a larger text size) wraps them, and stays on the screen.
+ * 44 px tall on any touch screen (`touch:`), a phone on its side or a tablet (768 px wide or more) as well.
  */
 export function Button({ variant = "secondary", className = "", loading = false, disabled, onClick, children, ...props }: React.ComponentPropsWithRef<"button"> & { variant?: keyof typeof BUTTON; loading?: boolean }) {
   return (
     <FocusSafeButton type="button" {...props} disabled={disabled && !loading} aria-disabled={loading || props["aria-disabled"] || undefined} aria-busy={loading || undefined} data-loading={loading || undefined}
       onClick={(e) => { if (loading) e.preventDefault(); else onClick?.(e); }}
-      className={`px-4 py-2 min-h-10 max-md:min-h-11 shrink-0 max-w-full break-words rounded-lg text-sm transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed data-[loading]:opacity-80 data-[loading]:cursor-progress ${BUTTON[variant]} ${className}`}>
+      className={`px-4 py-2 min-h-10 touch:min-h-11 shrink-0 max-w-full break-words rounded-lg text-sm transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed data-[loading]:opacity-80 data-[loading]:cursor-progress ${BUTTON[variant]} ${className}`}>
       {loading ? <span className="inline-flex items-center gap-2"><Spinner />{children}</span> : children}
     </FocusSafeButton>
   );
