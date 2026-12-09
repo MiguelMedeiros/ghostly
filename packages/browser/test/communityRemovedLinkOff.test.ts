@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createIdentity, decodeCommunityLink, encodeCommunityLink, knockIdentity } from "@ghostly/core";
 import { CommunityWorld, sameRun, seededRandom, type Peer } from "./communityWorld";
-// covers: groups.community.remove, groups.community.join, groups.community.link
+// covers: groups.community.remove, groups.community.join
 
 const session = (peer: Peer, id: string) => peer.groups.communities.session(id)!;
 
