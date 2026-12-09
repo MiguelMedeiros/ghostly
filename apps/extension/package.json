@@ -1,7 +1,7 @@
 {
   "name": "@ghostly/extension",
   "private": true,
-  "version": "1.17.6",
+  "version": "1.17.7",
   "type": "module",
   "description": "Ghostly Browser: an ephemeral Ghostly peer as a Chromium extension",
   "scripts": {
