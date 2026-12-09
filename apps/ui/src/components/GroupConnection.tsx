@@ -32,6 +32,7 @@ export function GroupConnection({ group }: { group: GroupView }) {
   // Offline either way: Ghostly's own switch, or a device with no network.
   const deviceOnline = useOnline(), online = ghostlyOnline && deviceOnline;
   const noLinksHint = useNoLinksHint();
+  const [shownGroupId, setShownGroupId] = useState(group.id);
   const [menuOpen, setMenuOpen] = useState(false);
   const [tip, setTip] = useState(false);
   const [busy, setBusy] = useState("");
@@ -39,6 +40,14 @@ export function GroupConnection({ group }: { group: GroupView }) {
   // through a hub) or gone from the list, as a chat's failed Reconnect is once the chat is live again. Kept until the
   // next Retry, the popover said "2 of 2 reachable" over the old red alert, read again at each open.
   const [error, setError] = useState(""), [errorFor, setErrorFor] = useState("");
+  if (shownGroupId !== group.id) {
+    setShownGroupId(group.id);
+    setMenuOpen(false);
+    setTip(false);
+    setBusy("");
+    setError("");
+    setErrorFor("");
+  }
   const root = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null);
   usePanelRoom(panel, menuOpen);
   const id = useId();
@@ -85,12 +94,29 @@ export function GroupConnection({ group }: { group: GroupView }) {
   const close = () => { setMenuOpen(false); trigger.current?.focus(); };
   useOutsideDismiss(root, menuOpen, () => setMenuOpen(false));
   // The member whose Retry now was pressed: once they are back it goes, and their row takes the focus it had.
-  const list = useRef<HTMLUListElement>(null), retried = useRef("");
+  const list = useRef<HTMLUListElement>(null), retried = useRef(""), dial = useRef(0), currentGroupId = useRef(group.id);
+  useLayoutEffect(() => {
+    if (currentGroupId.current !== group.id) {
+      currentGroupId.current = group.id;
+      dial.current += 1;
+      retried.current = "";
+    }
+  }, [group.id]);
   const reconnect = async (linkId: string, key: string) => {
     if (busy) return;
+    const forGroup = group.id;
+    const round = ++dial.current;
     retried.current = key;
     setBusy(linkId); setError(""); setErrorFor(key);
-    try { await engine.call("connect", { linkId }); } catch (e) { setError(e instanceof Error ? rawError(e) || t("group.connection.reconnectFailed") : t("group.connection.reconnectFailed")); } finally { setBusy(""); }
+    try {
+      await engine.call("connect", { linkId });
+    } catch (e) {
+      if (dial.current === round && currentGroupId.current === forGroup) {
+        setError(e instanceof Error ? rawError(e) || t("group.connection.reconnectFailed") : t("group.connection.reconnectFailed"));
+      }
+    } finally {
+      if (dial.current === round && currentGroupId.current === forGroup) setBusy("");
+    }
   };
   useLayoutEffect(() => {
     if (!retried.current) return;
