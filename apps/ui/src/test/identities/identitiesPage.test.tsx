@@ -130,6 +130,21 @@ describe("the Identities page", () => {
     expect(screen.getByTestId("where")).toHaveTextContent("/chat/chat-alice");
   });
 
+  it("says whose chat each contact's Open chat opens, keeping Open chat as its name", async () => {
+    const { user } = renderApp(withWhere(<Identities />));
+    saveSession({ id: "chat-bruno", mySeedB64: "seed", peerPubKeyB64: "bruno-key", encKeyB64: "key", messages: [], createdAt: 0, label: "Bruno" } as ChatSession);
+    act(() => fakeEngine.update({ links: [
+      alice({ identities: identitiesView({ received: [receivedView({ id: "ok" })] }) }),
+      linkView({ id: "link-bruno", peerPubKeyZ32: "bruno-key", identities: identitiesView({ received: [receivedView({ id: "ok" })] }) }),
+    ] }));
+    const section = screen.getByTestId("identities-received");
+    const opens = within(section).getAllByRole("button", { name: "Open chat" });
+    expect(opens).toHaveLength(2);
+    expect(within(section).getByRole("button", { name: "Open chat", description: "Alice" })).toBeInTheDocument();
+    await user.click(within(section).getByRole("button", { name: "Open chat", description: "Bruno" }));
+    expect(screen.getByTestId("where")).toHaveTextContent("/chat/chat-bruno");
+  });
+
   it("has no contacts' section when nobody shared anything, and shows Nostr once there is a Nostr key", () => {
     renderApp(<Identities />);
     act(() => fakeEngine.update({ links: [alice()] }));
