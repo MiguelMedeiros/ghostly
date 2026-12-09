@@ -146,6 +146,7 @@ it("retains funded and un-swept settled escrows with scrubbed labels while wipin
     s[STORES.settings].put({ ct: "sealed-market" }, ESCROW_MARKET_SEED_KEY);
     s[STORES.settings].put([{ approvalId: "ap_2" }], "escrowApprovals");
     s[STORES.settings].put(["group:g1\nmsg_2"], "escrowProcessedMsgs");
+    s[STORES.settings].put([{ linkId: "group:g1", messageId: "msg_3", heldAt: 1 }], "escrowHeldMsgs");
     s[STORES.settings].put(
       { tb1pfunded: "esc_fund0001", tb1pcancelled: "esc_canc0002" },
       "escrowUsedAddresses",
@@ -222,6 +223,7 @@ it("retains funded and un-swept settled escrows with scrubbed labels while wipin
   expect(await wrap(settings.get(ESCROW_MARKET_SEED_KEY))).toBeUndefined();
   expect(await wrap(settings.get("escrowApprovals"))).toBeUndefined();
   expect(await wrap(settings.get("escrowProcessedMsgs"))).toBeUndefined();
+  expect(await wrap(settings.get("escrowHeldMsgs"))).toBeUndefined();
   expect(await wrap(settings.get("escrowUsedAddresses"))).toEqual({ tb1pfunded: "esc_fund0001" });
 
   const retained = (await wrap(settings.get("escrowRecords"))) as Array<{

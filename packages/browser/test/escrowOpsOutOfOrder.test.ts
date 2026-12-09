@@ -12,8 +12,10 @@ import {
   type EscrowUtxo,
 } from "@ghostly/core";
 import { EscrowEsploraClient, type EsploraOutspend } from "../src/engine/escrowEsplora";
+import { LazyEscrowOps } from "../src/engine/escrowLazy";
 import { EscrowOps, formatPlsEscrowBlock } from "../src/engine/escrowOps";
 import type { GhostlyNode } from "../src/engine/node";
+import { STORES, store, transact, wrap } from "../src/shared/idb";
 import { isHiddenPlsEscrowProtocolMessage, isPurePlsEscrowEnvelope } from "../src/shared/plsEscrowFilter";
 import type { GroupView, Settings, StoredMessage } from "../src/shared/types";
 
@@ -294,14 +296,17 @@ function createMeshHarness(chain: MockChain) {
     setHoldRule: (fn: (from: RoleName, to: RoleName, row: StoredMessage) => boolean) => {
       shouldHold = fn;
     },
-    /** An app restart of `role`: its engine stops, and a fresh one starts from what was stored and reads history again. */
+    /**
+     * An app restart of `role`, as the node does it: its engine stops, and a fresh `LazyEscrowOps` starts from what was
+     * stored (no history replay: nothing is owed).
+     */
     restart: async (role: RoleName) => {
       peers[role].ops.stop();
-      const fresh = new EscrowOps(nodes[role]);
+      const lazy = new LazyEscrowOps(nodes[role]);
+      await lazy.start();
+      const fresh = await lazy.engine();
       fresh.setEsploraClient(createEsplora(chain));
       peers[role].ops = fresh;
-      await fresh.start();
-      await fresh.replayHistory();
     },
     stopAll: () => {
       for (const p of Object.values(peers)) p.ops.stop();
@@ -550,9 +555,19 @@ describe("EscrowOps out-of-order P2P and offline store-and-forward convergence",
       } as StoredMessage;
       await peers.buyer.deliverRow(orphanRow);
 
-      await persistNow(peers.buyer.ops);
+      // Both holds are stored as they happen; the app stores nothing more at stop.
+      const signedJoinId = (peers.buyer.messages.get(groupLinkId) ?? []).find(
+        (m) => m.member === peers.seller.key && m.text.includes('"contractSig"'),
+      )!.id;
+      expect(heldKeys(peers.buyer.ops)).toEqual([`${groupLinkId}\n${signedJoinId}`, `${groupLinkId}\norphan_held_1`]);
+      expect((await storedHeld()).map((h) => h.messageId)).toEqual([signedJoinId, "orphan_held_1"]);
+      const firstHeldAt = heldQueuedAt(peers.buyer.ops);
+
       await restart("buyer");
       expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("proposed");
+      // Held again by the start itself, from the first hold's time (the hold's TTL ignores the restart).
+      expect(heldKeys(peers.buyer.ops)).toEqual([`${groupLinkId}\n${signedJoinId}`, `${groupLinkId}\norphan_held_1`]);
+      expect(heldQueuedAt(peers.buyer.ops)).toEqual(firstHeldAt);
 
       setHoldRule(() => false);
       while (heldQueue.length > 0) {
@@ -568,19 +583,23 @@ describe("EscrowOps out-of-order P2P and offline store-and-forward convergence",
         expect(b.rejectedFrames).toBe(0);
       });
       expect(heldKeys(peers.buyer.ops)).toEqual([`${groupLinkId}\norphan_held_1`]);
+      expect((await storedHeld()).map((h) => h.messageId)).toEqual(["orphan_held_1"]);
       for (const row of peers.buyer.messages.get(groupLinkId) ?? []) {
         if (row.text.includes("```pls-escrow") && row.id !== orphanRow.id) {
           expect(row.escrowProtocol).toBe(true);
         }
       }
 
-      // Restarted again: what was applied is not applied a second time, and the orphan frame is held again.
-      await persistNow(peers.buyer.ops);
+      // Restarted again, this time with a history replay owed too (the engine's code once failed to load): what was
+      // applied is not applied a second time, and the orphan frame is held again, once.
+      await transact([STORES.settings], (s) => s[STORES.settings].put(true, "escrowReplayOwed"));
       await restart("buyer");
+      expect(await wrap((await store(STORES.settings, "readonly")).get("escrowReplayOwed"))).toBeUndefined();
       const again = await peers.buyer.ops.escrowStatus({ id: escrowId });
       expect(again.state).toBe("joined");
       expect(again.rejectedFrames).toBe(0);
       expect(heldKeys(peers.buyer.ops)).toEqual([`${groupLinkId}\norphan_held_1`]);
+      expect(heldQueuedAt(peers.buyer.ops)).toHaveLength(1);
     } finally {
       stopAll();
     }
@@ -630,27 +649,64 @@ describe("EscrowOps out-of-order P2P and offline store-and-forward convergence",
       expect(heldKeys(peers.observer.ops)).toEqual([`${groupLinkId}\nseller_two_frames_1`]);
       const before = await peers.observer.ops.escrowStatus({ id: escrowId });
       expect(before.rejectedFrames).toBe(0);
+      // One of its frames applied: it is stored as processed, not as held.
+      expect(await storedHeld()).toEqual([]);
 
-      await persistNow(peers.observer.ops);
       await restart("observer");
       const after = await peers.observer.ops.escrowStatus({ id: escrowId });
       expect(after.state).toBe("proposed");
       expect(after.rejectedFrames).toBe(0);
+      expect(heldKeys(peers.observer.ops)).toEqual([]);
+    } finally {
+      stopAll();
+    }
+  });
+
+  it("reads again at start at most the newest 512 held messages, skipping rows no longer stored", async () => {
+    const chain: MockChain = { tipHeight: 900_500, utxosByAddress: new Map(), outspends: new Map() };
+    const { groupLinkId, peers, restart, stopAll } = createMeshHarness(chain);
+    onlyPersists(peers, "observer");
+    try {
+      const refs = Array.from({ length: 600 }, (_, i) => ({ linkId: groupLinkId, messageId: `gone_${i}`, heldAt: 1 }));
+      await transact([STORES.settings], (s) => {
+        s[STORES.settings].put([], "escrowRecords");
+        s[STORES.settings].put([], "escrowProcessedMsgs");
+        s[STORES.settings].put(refs, "escrowHeldMsgs");
+      });
+      const storage = (peers.observer.ops.node as unknown as { storage: { getMessage: (l: string, id: string) => unknown } })
+        .storage;
+      const read = vi.spyOn(storage, "getMessage");
+      // The engine loads (no contract is stored) on the first escrow need, and its start reads the held rows.
+      await restart("observer");
+      expect(read.mock.calls.map(([, id]) => id)).toEqual(refs.slice(-512).map((r) => r.messageId));
+      expect(heldKeys(peers.observer.ops)).toEqual([]);
     } finally {
       stopAll();
     }
   });
 });
 
+/** The held messages the engine stored (`escrowHeldMsgs`). */
+async function storedHeld(): Promise<{ linkId: string; messageId: string; heldAt: number }[]> {
+  const rows = await wrap<{ linkId: string; messageId: string; heldAt: number }[] | undefined>(
+    (await store(STORES.settings, "readonly")).get("escrowHeldMsgs"),
+  );
+  return rows ?? [];
+}
+
+/** When each held frame was first held, by message id. */
+function heldQueuedAt(ops: EscrowOps): [string, number][] {
+  return [...ops["pendingFramesByEscrow"].values()]
+    .flat()
+    .map((e): [string, number] => [e.messageId, e.queuedAt])
+    .sort(([a], [b]) => a.localeCompare(b));
+}
+
 /** The harness's peers share one IndexedDB: only `role` writes its escrow state, so a restart reads that peer's. */
 function onlyPersists(peers: Record<RoleName, { ops: EscrowOps }>, role: RoleName): void {
   for (const r of ALL_ROLES) {
     if (r !== role) (peers[r].ops as unknown as { persist: () => Promise<void> }).persist = async () => {};
   }
-}
-
-async function persistNow(ops: EscrowOps): Promise<void> {
-  await ops["serial"](() => ops["persist"]());
 }
 
 function heldKeys(ops: EscrowOps): string[] {
