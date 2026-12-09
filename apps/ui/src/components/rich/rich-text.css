@@ -23,9 +23,10 @@
   white-space: normal;
 }
 :root[data-theme="light"] .rich-codeblock { background: rgb(0 0 0 / 0.05); }
-/* On a phone its Copy's 44px hit area (.tap-target, index.css) grows past the block: nothing inside draws a background
-   of its own to clip at the corners, and a phone's scrollbars float over the code. */
-@media (width < 768px) {
+/* On a touch screen its Copy's 44px hit area (.tap-target, index.css) grows past the block: nothing inside draws a
+   background of its own to clip at the corners, and a touch screen's scrollbars float over the code. A coarse pointer
+   too, as .tap-target: a phone on its side and a tablet are 768px or wider. */
+@media (width < 768px), (pointer: coarse) {
   .rich-codeblock { overflow: visible; }
   /* A text line's controls sit at a fraction of a pixel (the text size's line heights): 44px there took 43 whole ones. */
   .rich-action.tap-target::after { min-width: 46px; min-height: 46px; }
