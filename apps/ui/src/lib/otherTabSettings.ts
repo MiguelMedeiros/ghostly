@@ -1,4 +1,4 @@
-import { switchTheme, syncThemeColor } from "../contexts/ThemeContext";
+import { paintSavedTheme } from "../contexts/ThemeContext";
 import { loadLocale } from "../locales";
 import { applyDocumentLanguage } from "./documentLanguage";
 import { isSettingsStorageEvent, loadSettings } from "./settings";
@@ -13,15 +13,10 @@ import { isSettingsStorageEvent, loadSettings } from "./settings";
 export function followSettingsWhileWaiting(redraw: () => void): () => void {
   let stopped = false;
   const deviceDark = matchMedia("(prefers-color-scheme: dark)");
-  const paint = () => {
-    const { colorScheme, colorTheme } = loadSettings();
-    switchTheme(colorScheme === "system" ? (deviceDark.matches ? "dark" : "light") : colorScheme, colorTheme);
-    syncThemeColor();
-  };
   const stored = (event: StorageEvent) => {
     if (!isSettingsStorageEvent(event)) return;
     const { language } = loadSettings();
-    paint();
+    paintSavedTheme();
     void loadLocale(language).then(() => {
       // A later change (or the lock) came while its words loaded: that one draws.
       if (stopped || loadSettings().language !== language) return;
@@ -30,10 +25,10 @@ export function followSettingsWhileWaiting(redraw: () => void): () => void {
     });
   };
   addEventListener("storage", stored);
-  deviceDark.addEventListener("change", paint);
+  deviceDark.addEventListener("change", paintSavedTheme);
   return () => {
     stopped = true;
     removeEventListener("storage", stored);
-    deviceDark.removeEventListener("change", paint);
+    deviceDark.removeEventListener("change", paintSavedTheme);
   };
 }
