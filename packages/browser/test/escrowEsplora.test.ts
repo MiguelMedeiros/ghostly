@@ -225,6 +225,51 @@ describe("escrow Esplora defaults stay on the escrow's own chain and prioritize 
     expect(calls.map(baseOf)).toEqual(["https://blockstream.info/testnet4/api"]);
   });
 
+  it("reads waiting for a slot when blockstream.info times out go straight to the fallback it stuck to", async () => {
+    const primary = "https://blockstream.info/signet/api";
+    const calls: string[] = [];
+    const answering = fakeFetch(() => false, calls);
+    // blockstream.info takes every connection and never answers, as a blackholed host does: each try costs a timeout.
+    const hanging = ((input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).startsWith(`${primary}/`)) return answering(input, init);
+      calls.push(String(input));
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), {
+          once: true,
+        });
+      });
+    }) as typeof fetch;
+    const client = new EscrowEsploraClient({ fetch: hanging, timeoutMs: 50 });
+
+    // The watcher reads every due escrow at once; two go out, the other four wait for a slot.
+    const reads = await Promise.all(
+      Array.from({ length: 6 }, () => client.fetchAddressUtxos({ network: "signet", address: ADDR })),
+    );
+
+    expect(reads.map((r) => r.baseUrl)).toEqual(Array(6).fill("https://mempool.space/signet/api"));
+    // Only the two reads already out wait on blockstream.info; the four behind them no longer each wait a timeout there.
+    expect(calls.filter((url) => baseOf(url) === primary)).toHaveLength(2);
+  });
+
+  it("a read waiting for a slot that passes over blockstream.info still tries it when the fallback fails", async () => {
+    let blockstreamAnswers = 0;
+    const calls: string[] = [];
+    const client = new EscrowEsploraClient({
+      maxConcurrent: 1,
+      fetch: fakeFetch((b) => {
+        // blockstream.info answers 503 once, then is back; mempool.space is unreachable throughout.
+        if (b === "https://blockstream.info/testnet4/api") return blockstreamAnswers++ === 0 ? 503 : false;
+        if (b === "https://mempool.space/testnet4/api") return "network_error";
+        return false;
+      }, calls),
+    });
+
+    const first = client.fetchAddressUtxos({ network: "testnet4", address: ADDR });
+    const queued = client.fetchAddressUtxos({ network: "testnet4", address: ADDR });
+    await expect(first).rejects.toThrow(/could not be reached/);
+    expect((await queued).baseUrl).toBe("https://blockstream.info/testnet4/api");
+  });
+
   it("Mutinynet with mutinynet.com down fails instead of answering from the public Signet", async () => {
     const calls: string[] = [];
     const client = new EscrowEsploraClient({
