@@ -110,6 +110,7 @@
 
 - Answering a contact's check of a shared identity no longer works out every identity of the profile again to find the one asked: with 32 identities, each answer cost up to 0.45 ms more, for every chat on every reconnect.
 - Add an identity and invite QR dialogs now stay clear of status-bar, notch, and home-indicator safe areas on wide landscape phones and keep 44 px touch targets on touch screens.
+- With a contact on Ghostly 1.17.5 or older, the composer again says when the contact's app cannot verify a kind of identity after the chat moves to another transport. In 1.17.6 it stopped saying so until the connection closed.
 
 **Calls**
 
