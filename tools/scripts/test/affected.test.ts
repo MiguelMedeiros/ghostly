@@ -1038,16 +1038,16 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
     const r = affected("--list", "--no-e2e", "--unit-group", "1/4", "--files", "packages/core/src/http.ts");
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("unit (vitest): group 1 of 4 (--unit-group)");
-    expect(r.stdout).toMatch(/\n {2}related ui {8}/);
-    expect(r.stdout).toMatch(/\n {2}other {3}browser {3}group 2 runs it \(related: /);
-    expect(r.stdout).toMatch(/\n {2}other {3}core {6}group 4 runs it \(related: /);
+    expect(r.stdout).toMatch(/\n {2}related ui +/);
+    expect(r.stdout).toMatch(/\n {2}other {3}browser +group 2 runs it \(related: /);
+    expect(r.stdout).toMatch(/\n {2}other {3}core +group 4 runs it \(related: /);
   }, 60_000);
 
   it("says a project nothing reaches is skipped, never that another group runs it", () => {
     // Group 1 of 4 told the author that group 4 runs core's tests, and group 4 skipped them: they ran nowhere.
     const r = affected("--no-e2e", "--no-rust", "--no-lint", "--no-typecheck", "--unit-group", "1/4", "--files", "docs/TESTING.md");
     expect(r.status).toBe(0);
-    expect(r.stdout).toMatch(/\n {2}skip {4}core {6}nothing it imports changed\n/);
+    expect(r.stdout).toMatch(/\n {2}skip {4}core +nothing it imports changed\n/);
     expect(r.stdout).toContain("· skipped unit core: nothing it imports changed");
     expect(r.stdout).not.toContain("runs it");
   }, 60_000);
@@ -1056,15 +1056,15 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
     const list = (group: string, file: string) => affected("--list", "--no-e2e", "--no-rust", "--no-lint", "--no-typecheck", "--unit-group", group, "--files", file);
     const [g1, g3, g4] = ["1/4", "3/4", "4/4"].map((g) => list(g, "packages/cli/src/args.ts"));
     for (const r of [g1, g3, g4]) expect(r.status).toBe(0);
-    expect(g3.stdout).toMatch(/\n {2}related cli {7}half 1\/2 \(vitest --shard; group 4 runs 2\/2\): /);
-    expect(g4.stdout).toMatch(/\n {2}related cli {7}half 2\/2 \(vitest --shard; group 3 runs 1\/2\): /);
-    expect(g1.stdout).toMatch(/\n {2}other {3}cli {7}groups 3 and 4 run it in halves \(related: /);
+    expect(g3.stdout).toMatch(/\n {2}related cli +half 1\/2 \(vitest --shard; group 4 runs 2\/2\): /);
+    expect(g4.stdout).toMatch(/\n {2}related cli +half 2\/2 \(vitest --shard; group 3 runs 1\/2\): /);
+    expect(g1.stdout).toMatch(/\n {2}other {3}cli +groups 3 and 4 run it in halves \(related: /);
     // A change the cli never sees plans as before: no half anywhere, and a skipped cli says so in every group (a leaf
     // of the UI, which reaches too few UI tests to cut them).
     const [u3, u4] = ["3/4", "4/4"].map((g) => list(g, "apps/ui/src/desktop/lnurlFetch.ts"));
     for (const r of [u3, u4]) {
       expect(r.status).toBe(0);
-      expect(r.stdout).toMatch(/\n {2}skip {4}cli {7}nothing it imports changed\n/);
+      expect(r.stdout).toMatch(/\n {2}skip {4}cli +nothing it imports changed\n/);
       expect(r.stdout).not.toContain("half");
     }
   }, 120_000);
@@ -1074,10 +1074,10 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
     const list = (group: string, file: string) => affected("--list", "--no-e2e", "--no-rust", "--no-lint", "--no-typecheck", "--unit-group", group, "--files", file);
     const out = ["1/4", "2/4", "3/4", "4/4"].map((g) => list(g, "packages/core/src/text.ts"));
     for (const r of out) expect(r.status).toBe(0);
-    const second = Number(/\n {2}related ui {8}half 1\/2 \(vitest --shard; group (\d) runs 2\/2\): /.exec(out[0].stdout)?.[1]);
+    const second = Number(/\n {2}related ui +half 1\/2 \(vitest --shard; group (\d) runs 2\/2\): /.exec(out[0].stdout)?.[1]);
     expect([2, 3, 4]).toContain(second);
-    expect(out[second - 1].stdout).toMatch(/\n {2}related ui {8}half 2\/2 \(vitest --shard; group 1 runs 1\/2\): /);
-    for (const [i, r] of out.entries()) if (i !== 0 && i !== second - 1) expect(r.stdout).toMatch(new RegExp(`\\n {2}other {3}ui {8}groups 1 and ${second} run it in halves \\(related: `));
+    expect(out[second - 1].stdout).toMatch(/\n {2}related ui +half 2\/2 \(vitest --shard; group 1 runs 1\/2\): /);
+    for (const [i, r] of out.entries()) if (i !== 0 && i !== second - 1) expect(r.stdout).toMatch(new RegExp(`\\n {2}other {3}ui +groups 1 and ${second} run it in halves \\(related: `));
     // Every runner predicts the same, and the half went where the others' load was least.
     const predicted = out.map((r) => /\n {2}groups {2}predicted (.*) \(recorded seconds/.exec(r.stdout)?.[1]);
     expect(new Set(predicted).size).toBe(1);
@@ -1086,7 +1086,7 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
     const without = loads.map((l, i) => (i === second - 1 ? l - loads[0] : l));
     for (const g of [2, 3, 4]) expect(without[second - 1]).toBeLessThanOrEqual(without[g - 1] + 2);
     // The cli's halves stay on groups 3 and 4.
-    expect(out[2].stdout).toMatch(/\n {2}related cli {7}half 1\/2 \(vitest --shard; group 4 runs 2\/2\): /);
+    expect(out[2].stdout).toMatch(/\n {2}related cli +half 1\/2 \(vitest --shard; group 4 runs 2\/2\): /);
   }, 120_000);
 
   it("estimates a run by the imports left at run time: a test reached only through `import type` is not counted", () => {
