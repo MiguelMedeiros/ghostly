@@ -19,10 +19,19 @@
  *
  * When the host runs FreeType < 2.13 (Ubuntu 22.04, Debian 12), calls forward
  * straight through untouched.
+ *
+ * The shim sits in the process's global symbol scope, so every library there
+ * that calls FT_Get_Paint / FT_Get_Colorline_Stops binds to it, including host
+ * libraries built for the 2.13 layouts (HarfBuzz, a newer cairo). Only calls
+ * returning into the bundled libwebkit2gtk-4.1.so are translated; every other
+ * caller gets the host FreeType untouched.
  */
 #define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
 #include <dlfcn.h>
+#if defined(__linux__)
+#include <link.h>
+#endif
 #include <pthread.h>
 #include <stdint.h>
 #include <string.h>
@@ -199,6 +208,46 @@ static ft_get_paint_fn real_get_paint;
 static ft_get_stops_fn real_get_stops;
 static int host_is_ft213 = 0;
 
+#define WEBKIT_LIB_PREFIX "libwebkit2gtk-4.1.so"
+
+static int is_webkit_path(const char *path) {
+    if (!path) return 0;
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    return strncmp(base, WEBKIT_LIB_PREFIX, sizeof(WEBKIT_LIB_PREFIX) - 1) == 0;
+}
+
+#if defined(__linux__)
+static uintptr_t webkit_start;
+static uintptr_t webkit_end;
+
+static int find_webkit(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    (void)data;
+    if (!is_webkit_path(info->dlpi_name)) return 0;
+    for (ElfW(Half) i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD) continue;
+        uintptr_t start = (uintptr_t)info->dlpi_addr + (uintptr_t)ph->p_vaddr;
+        uintptr_t end = start + (uintptr_t)ph->p_memsz;
+        if (!webkit_start || start < webkit_start) webkit_start = start;
+        if (end > webkit_end) webkit_end = end;
+    }
+    return 1;
+}
+
+static int called_from_webkit(const void *ret) {
+    uintptr_t addr = (uintptr_t)ret;
+    return addr >= webkit_start && addr < webkit_end;
+}
+#else
+/* No dl_iterate_phdr (macOS, where only the tests run): look the caller up each time. */
+static int called_from_webkit(const void *ret) {
+    Dl_info info;
+    return dladdr(ret, &info) && is_webkit_path(info.dli_fname);
+}
+#endif
+
 static void resolve_freetype(void) {
     real_get_paint = (ft_get_paint_fn)dlsym(RTLD_NEXT, "FT_Get_Paint");
     real_get_stops = (ft_get_stops_fn)dlsym(RTLD_NEXT, "FT_Get_Colorline_Stops");
@@ -214,6 +263,10 @@ static void resolve_freetype(void) {
             p_done(lib);
         }
     }
+#if defined(__linux__)
+    /* libwebkit2gtk-4.1.so lists the shim in DT_NEEDED, so it is mapped before any call lands here */
+    if (host_is_ft213) dl_iterate_phdr(find_webkit, NULL);
+#endif
 }
 
 #define TLS_RING_SIZE 64u
@@ -262,9 +315,10 @@ static void convert_colorline(FT_ColorLine_211 *dst, const FT_ColorLine_213 *src
 
 __attribute__((visibility("default")))
 FT_Bool FT_Get_Paint(FT_Face face, FT_OpaquePaint opaque_paint, FT_COLR_Paint_211 *apaint) {
+    const void *caller = __builtin_return_address(0);
     pthread_once(&init_once, resolve_freetype);
     if (!real_get_paint) return 0;
-    if (!host_is_ft213 || !apaint) {
+    if (!host_is_ft213 || !apaint || !called_from_webkit(caller)) {
         return real_get_paint(face, opaque_paint, apaint);
     }
 
@@ -303,9 +357,10 @@ FT_Bool FT_Get_Paint(FT_Face face, FT_OpaquePaint opaque_paint, FT_COLR_Paint_21
 
 __attribute__((visibility("default")))
 FT_Bool FT_Get_Colorline_Stops(FT_Face face, FT_ColorStop_211 *color_stop, FT_ColorStopIterator_211 *iterator) {
+    const void *caller = __builtin_return_address(0);
     pthread_once(&init_once, resolve_freetype);
     if (!real_get_stops) return 0;
-    if (!host_is_ft213 || !iterator || !color_stop) {
+    if (!host_is_ft213 || !iterator || !color_stop || !called_from_webkit(caller)) {
         return real_get_stops(face, color_stop, iterator);
     }
 

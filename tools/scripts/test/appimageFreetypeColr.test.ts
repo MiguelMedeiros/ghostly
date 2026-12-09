@@ -1,6 +1,6 @@
 // guards: #10663
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -255,7 +255,7 @@ static int check_canary(const unsigned char *buf, size_t len, const char *label)
     return 1;
 }
 
-int main(void) {
+int ghostly_consumer_211(void) {
     struct {
         FT_COLR_Paint_211 paint;
         unsigned char canary[32];
@@ -338,6 +338,127 @@ int main(void) {
     if (!check_canary(frame.canary, sizeof(frame.canary), "transform paint")) return 15;
     if (frame.paint.u.transform.affine.dx != 42) return 16;
 
+    return 0;
+}
+`;
+
+/* A second library in the same process built against FreeType >= 2.13 headers, as host HarfBuzz is. */
+const CONSUMER_213_C = `
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef unsigned char FT_Byte;
+typedef unsigned char FT_Bool;
+typedef uint16_t FT_UShort;
+typedef int16_t FT_F2Dot14;
+typedef uint32_t FT_UInt;
+typedef long FT_Fixed;
+typedef long FT_Pos;
+typedef void *FT_Face;
+
+typedef struct { FT_Pos x, y; } FT_Vector;
+typedef struct { FT_Fixed xx, xy, dx, yx, yy, dy; } FT_Affine23;
+typedef struct { FT_UInt num_layers, layer; FT_Byte *p; } FT_LayerIterator;
+typedef struct { FT_UShort palette_index; FT_F2Dot14 alpha; } FT_ColorIndex;
+typedef struct { FT_Byte *p; FT_Bool insert_root_transform; } FT_OpaquePaint;
+
+typedef struct {
+    FT_UInt num_color_stops;
+    FT_UInt current_color_stop;
+    FT_Byte *p;
+    FT_Bool read_variable;
+} FT_ColorStopIterator_213;
+
+typedef struct {
+    FT_Fixed stop_offset;
+    FT_ColorIndex color;
+} FT_ColorStop_213;
+
+typedef struct {
+    int extend;
+    FT_ColorStopIterator_213 color_stop_iterator;
+} FT_ColorLine_213;
+
+typedef struct {
+    int format;
+    union {
+        FT_LayerIterator colr_layers;
+        struct { FT_ColorLine_213 colorline; FT_Vector p0, p1, p2; } linear_gradient;
+        struct { FT_ColorLine_213 colorline; FT_Vector c0; FT_Pos r0; FT_Vector c1; FT_Pos r1; } radial_gradient;
+        struct { FT_OpaquePaint paint; FT_Affine23 affine; } transform;
+    } u;
+} FT_COLR_Paint_213;
+
+extern FT_Bool FT_Get_Paint(FT_Face face, FT_OpaquePaint opaque_paint, FT_COLR_Paint_213 *apaint);
+extern FT_Bool FT_Get_Colorline_Stops(FT_Face face, FT_ColorStop_213 *stop, FT_ColorStopIterator_213 *it);
+
+int ghostly_consumer_213(void) {
+    FT_COLR_Paint_213 paint;
+    FT_ColorStop_213 stop;
+
+    /* 1. Linear gradient: host geometry and 16.16 stop offsets, unchanged */
+    memset(&paint, 0xA5, sizeof(paint));
+    FT_Byte tag_linear = 4;
+    FT_OpaquePaint op = { &tag_linear, 0 };
+    if (!FT_Get_Paint(NULL, op, &paint)) { fprintf(stderr, "2.13 linear FT_Get_Paint failed\\n"); return 21; }
+    if (paint.u.linear_gradient.p0.x != 101 || paint.u.linear_gradient.p2.y != 606 ||
+        paint.u.linear_gradient.colorline.color_stop_iterator.num_color_stops != 3 ||
+        paint.u.linear_gradient.colorline.color_stop_iterator.read_variable != 0) {
+        fprintf(stderr, "2.13 linear paint translated: p0.x=%ld p2.y=%ld stops=%u read_variable=%u\\n",
+                paint.u.linear_gradient.p0.x, paint.u.linear_gradient.p2.y,
+                paint.u.linear_gradient.colorline.color_stop_iterator.num_color_stops,
+                paint.u.linear_gradient.colorline.color_stop_iterator.read_variable);
+        return 22;
+    }
+    static const FT_Fixed want_offsets[3] = { 0x00000L, 0x08000L, 0x10000L };
+    FT_ColorStopIterator_213 it = paint.u.linear_gradient.colorline.color_stop_iterator;
+    FT_UInt count = 0;
+    while (FT_Get_Colorline_Stops(NULL, &stop, &it)) {
+        if (count >= 3 || stop.stop_offset != want_offsets[count]) {
+            fprintf(stderr, "2.13 linear stop %u translated: stop_offset=0x%lx\\n", count, stop.stop_offset);
+            return 23;
+        }
+        count++;
+    }
+    if (count != 3) { fprintf(stderr, "2.13 linear stops: count=%u\\n", count); return 24; }
+
+    /* 2. Radial gradient with variable stops: read_variable reaches the host as set */
+    memset(&paint, 0xA5, sizeof(paint));
+    FT_Byte tag_radial = 6;
+    op.p = &tag_radial;
+    if (!FT_Get_Paint(NULL, op, &paint)) { fprintf(stderr, "2.13 radial FT_Get_Paint failed\\n"); return 25; }
+    if (paint.u.radial_gradient.c0.x != 11 || paint.u.radial_gradient.r1 != 66 ||
+        paint.u.radial_gradient.colorline.color_stop_iterator.read_variable != 1) {
+        fprintf(stderr, "2.13 radial paint translated: c0.x=%ld r1=%ld read_variable=%u\\n",
+                paint.u.radial_gradient.c0.x, paint.u.radial_gradient.r1,
+                paint.u.radial_gradient.colorline.color_stop_iterator.read_variable);
+        return 26;
+    }
+    it = paint.u.radial_gradient.colorline.color_stop_iterator;
+    count = 0;
+    while (FT_Get_Colorline_Stops(NULL, &stop, &it)) count++;
+    if (count != 2) { fprintf(stderr, "2.13 radial stops: count=%u\\n", count); return 27; }
+
+    return 0;
+}
+`;
+
+const MAIN_C = `
+#include <stdio.h>
+
+#ifdef WITH_213
+int ghostly_consumer_213(void);
+#endif
+int ghostly_consumer_211(void);
+
+int main(void) {
+    int r = ghostly_consumer_211();
+    if (r) return r;
+#ifdef WITH_213
+    r = ghostly_consumer_213();
+    if (r) return r;
+#endif
     printf("ALL_OK\\n");
     return 0;
 }
@@ -358,6 +479,8 @@ describe.skipIf(!hasCc || process.platform === "win32")("appimage-freetype-colr-
     dir = mkdtempSync(join(tmpdir(), "ghostly-ft-colr-compat-"));
     writeFileSync(join(dir, "fake_ft.c"), FAKE_FREETYPE_C);
     writeFileSync(join(dir, "consumer.c"), CONSUMER_211_C);
+    writeFileSync(join(dir, "consumer213.c"), CONSUMER_213_C);
+    writeFileSync(join(dir, "main.c"), MAIN_C);
 
     const sharedFlags = process.platform === "darwin"
       ? ["-dynamiclib"]
@@ -365,18 +488,31 @@ describe.skipIf(!hasCc || process.platform === "win32")("appimage-freetype-colr-
     const beforeLibs = process.platform === "darwin"
       ? []
       : ["-Wl,--no-as-needed"];
-    const rpathFlags = [`-Wl,-rpath,${dir}`];
 
     cc(["-O2", ...sharedFlags, "-DFAKE_FT_MINOR=14", join(dir, "fake_ft.c"), "-o", join(dir, `libfakeft214.${ext}`)]);
     cc(["-O2", ...sharedFlags, "-DFAKE_FT_MINOR=11", join(dir, "fake_ft.c"), "-o", join(dir, `libfakeft211.${ext}`)]);
-    cc(["-O2", ...sharedFlags, "-Wall", "-Wextra", "-Werror", compatSource, ...beforeLibs, join(dir, `libfakeft214.${ext}`), ...rpathFlags, "-o", join(dir, `libcompat214.${ext}`), "-ldl", "-lpthread"]);
-    cc(["-O2", ...sharedFlags, "-Wall", "-Wextra", "-Werror", compatSource, ...beforeLibs, join(dir, `libfakeft211.${ext}`), ...rpathFlags, "-o", join(dir, `libcompat211.${ext}`), "-ldl", "-lpthread"]);
+    cc(["-O2", ...sharedFlags, "-Wall", "-Wextra", "-Werror", compatSource, ...beforeLibs, join(dir, `libfakeft214.${ext}`), `-Wl,-rpath,${dir}`, "-o", join(dir, `libcompat214.${ext}`), "-ldl", "-lpthread"]);
+    cc(["-O2", ...sharedFlags, "-Wall", "-Wextra", "-Werror", compatSource, ...beforeLibs, join(dir, `libfakeft211.${ext}`), `-Wl,-rpath,${dir}`, "-o", join(dir, `libcompat211.${ext}`), "-ldl", "-lpthread"]);
+    /* Built for the FreeType 2.13 ABI and linked to FreeType only, as host HarfBuzz is */
+    cc(["-O2", ...sharedFlags, join(dir, "consumer213.c"), ...beforeLibs, join(dir, `libfakeft214.${ext}`), `-Wl,-rpath,${dir}`, "-o", join(dir, `libconsumer213.${ext}`)]);
 
+    /* The 2.11 consumer is a library named like the bundled WebKitGTK, the only caller the shim translates */
+    function buildWebKit(name: string, libs: string[]) {
+      const out = join(dir, name);
+      mkdirSync(out);
+      const webkit = join(out, "libwebkit2gtk-4.1.so.0");
+      const rpath = [`-Wl,-rpath,${out}`, `-Wl,-rpath,${dir}`];
+      cc(["-O2", ...sharedFlags, join(dir, "consumer.c"), ...beforeLibs, ...libs.map((lib) => join(dir, `${lib}.${ext}`)), ...rpath, "-o", webkit]);
+      cc(["-O2", join(dir, "main.c"), ...beforeLibs, webkit, ...rpath, "-o", join(out, "consumer")]);
+      if (name === "patched_214") {
+        cc(["-O2", "-DWITH_213", join(dir, "main.c"), ...beforeLibs, webkit, join(dir, `libconsumer213.${ext}`), ...rpath, "-o", join(out, "consumer_with_213")]);
+      }
+    }
     /* Unpatched: WebKitGTK 2.11 consumer linked directly against FreeType 2.14 */
-    cc(["-O2", join(dir, "consumer.c"), ...beforeLibs, join(dir, `libfakeft214.${ext}`), ...rpathFlags, "-o", join(dir, "consumer_unpatched_214")]);
-    /* Patched: libcompat placed ahead of FreeType in load order, as patchelf --add-needed does */
-    cc(["-O2", join(dir, "consumer.c"), ...beforeLibs, join(dir, `libcompat214.${ext}`), join(dir, `libfakeft214.${ext}`), ...rpathFlags, "-o", join(dir, `consumer_patched_214`)]);
-    cc(["-O2", join(dir, "consumer.c"), ...beforeLibs, join(dir, `libcompat211.${ext}`), join(dir, `libfakeft211.${ext}`), ...rpathFlags, "-o", join(dir, `consumer_patched_211`)]);
+    buildWebKit("unpatched_214", ["libfakeft214"]);
+    /* Patched: libcompat placed ahead of FreeType in WebKitGTK's needed list, as patchelf --add-needed does */
+    buildWebKit("patched_214", ["libcompat214", "libfakeft214"]);
+    buildWebKit("patched_211", ["libcompat211", "libfakeft211"]);
   });
 
   afterAll(() => {
@@ -384,17 +520,23 @@ describe.skipIf(!hasCc || process.platform === "win32")("appimage-freetype-colr-
   });
 
   function runPatched(minor: 211 | 214) {
-    return spawnSync(join(dir, `consumer_patched_${minor}`), [], { encoding: "utf8" });
+    return spawnSync(join(dir, `patched_${minor}`, "consumer"), [], { encoding: "utf8" });
   }
 
   it("reproduces the FreeType >= 2.13 COLRv1 buffer overflow and shifted gradient coordinates without the shim", () => {
-    const run = spawnSync(join(dir, "consumer_unpatched_214"), [], { encoding: "utf8" });
+    const run = spawnSync(join(dir, "unpatched_214", "consumer"), [], { encoding: "utf8" });
     expect(run.status).not.toBe(0);
     expect(run.stderr).toContain("canary overwritten");
   });
 
   it("translates FreeType >= 2.13 COLRv1 paints and stops cleanly into FreeType 2.11 layouts", () => {
     const run = runPatched(214);
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout.trim()).toBe("ALL_OK");
+  });
+
+  it("hands FreeType >= 2.13 values unchanged to another library in the same process", () => {
+    const run = spawnSync(join(dir, "patched_214", "consumer_with_213"), [], { encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout.trim()).toBe("ALL_OK");
   });
