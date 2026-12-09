@@ -1,6 +1,6 @@
 import { createInPageHost } from "@ghostly/browser/inPageHost";
 import { checkVersionFeed } from "@ghostly/browser/updateFeed";
-import { applyUpdate, buildGone, onBuildGone, prepareUpdate } from "./pwa/serviceWorker";
+import { applyUpdate, buildGone, onBuildGone, prepareUpdate, reloadApp } from "./pwa/serviceWorker";
 import { RELEASES_URL } from "../../ui/src/lib/settings";
 import { builtInAppOption } from "../../ui/src/lib/apps/builtIns";
 import { popupWindow } from "@ghostly/browser/proofs/oidc/popup";
@@ -203,6 +203,7 @@ export const webHost = createInPageHost({
       return found;
     },
     install: () => applyUpdate(),
+    reload: () => reloadApp(),
     onBuildGone,
   },
   requestLocalAccess: async () => false,

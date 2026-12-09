@@ -50,6 +50,13 @@ export interface UpdatePlatform {
    * a platform cannot tell.
    */
   onBuildGone?(listener: () => void): () => void;
+  /**
+   * Reloads the app where a part of it did not load. The web app's worker
+   * answers a plain reload with the build it holds: once a file of that build
+   * is gone from the server, the new build takes over first. Left out: a
+   * plain reload.
+   */
+  reload?(): Promise<void>;
 }
 
 /**
