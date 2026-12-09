@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type FocusEvent } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { GroupEdgeView, GroupView } from "@ghostly/browser/shared/types";
 import { useOutsideDismiss } from "../hooks/useDismiss";
@@ -93,6 +93,13 @@ export function GroupConnection({ group }: { group: GroupView }) {
   const iconKind: ConnectionKind = kind === "partial" ? "connected" : kind;
   const close = () => { setMenuOpen(false); trigger.current?.focus(); };
   useOutsideDismiss(root, menuOpen, () => setMenuOpen(false));
+  // Focus gone to a control outside (a Tab past its end): it closes and leaves the focus there, as a chat's panel does.
+  // On a phone the popover covers the messages, and the control would be under it. A press on its text moves the focus
+  // nowhere, or to what holds it (the page's <main tabIndex={-1}>, App.tsx): it stays.
+  const focusLeft = (e: FocusEvent<HTMLDivElement>) => {
+    if (!menuOpen || !(e.relatedTarget instanceof Node) || e.currentTarget.contains(e.relatedTarget) || e.relatedTarget.contains(e.currentTarget)) return;
+    setMenuOpen(false);
+  };
   // The member whose Retry now was pressed: once they are back it goes, and their row takes the focus it had.
   const list = useRef<HTMLUListElement>(null), retried = useRef(""), dial = useRef(0), currentGroupId = useRef(group.id);
   useLayoutEffect(() => {
@@ -128,7 +135,7 @@ export function GroupConnection({ group }: { group: GroupView }) {
   // "last seen 5 min ago" moves on with the clock once a minute, not with the engine's states (it draws on what it shows only).
   useMinuteClock(root);
   const now = Date.now();
-  return <div ref={root} className="relative shrink-0" data-testid="group-connection" data-open={menuOpen || undefined} onKeyDown={e => {
+  return <div ref={root} className="relative shrink-0" data-testid="group-connection" data-open={menuOpen || undefined} onBlur={focusLeft} onKeyDown={e => {
     if (e.key !== "Escape") return;
     if (menuOpen) { e.stopPropagation(); close(); } else if (tip) { e.stopPropagation(); setTip(false); }
   }}>
