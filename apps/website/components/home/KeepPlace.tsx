@@ -155,10 +155,20 @@ const TOUCHED = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
 /** The place this page load takes the reader back to: undefined until read, null once there (or none). */
 let place: Mark[] | null | undefined;
 
+/** What was at the middle of the screen when the page last scrolled, changed size or took a new shape. */
+let noted: Mark[] | null = null;
+
+function note(): Mark[] | null {
+  noted = mark();
+  return noted;
+}
+
 /**
  * On the way out, what is at the middle of the screen, by its part of the chapter (the element does not outlive the
  * page), and the browser told not to restore the offset itself: it would restore it into the server's page, whose
  * chapters have another shape and height (stage.tsx), and the reader would land elsewhere.
+ * The place noted as the page last moved, not measured again here: in pagehide Chromium has the page to lay out anew,
+ * and the first read of a size or an offset does it, a whole page's layout that holds the next page back.
  */
 function save() {
   // Still taking the reader back: the place kept is still theirs.
@@ -168,7 +178,7 @@ function save() {
   // as false on a touch screen.
   const { touch, orient } = document.documentElement.dataset;
   const served = touch === undefined && orient === undefined;
-  const marks = served ? null : mark()?.filter((m) => (m.part && m.home && m.i >= 0) || m.id);
+  const marks = served ? null : noted?.filter((m) => (m.part && m.home && m.i >= 0) || m.id);
   try {
     if (!marks?.length) {
       sessionStorage.removeItem(PLACE_KEY);
@@ -231,6 +241,8 @@ function goBack(): () => void {
   const there = () => {
     place = null;
     stop();
+    // Where the reader was taken: noted while taking them there, it read as no place (`landing`).
+    note();
   };
   const timer = window.setTimeout(there, SETTLE_MS);
   // While the reader is being taken back, nothing else holds a place (mark).
@@ -284,7 +296,7 @@ class Hold extends Component<{ shape: string }> {
   private width = 0;
 
   componentDidMount() {
-    this.last = mark();
+    this.last = note();
     this.width = window.innerWidth;
     window.addEventListener("scroll", this.onScroll, { passive: true });
     window.addEventListener("resize", this.onResize);
@@ -302,7 +314,7 @@ class Hold extends Component<{ shape: string }> {
     if (this.frame) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
-      this.last = mark();
+      this.last = note();
     });
   };
 
@@ -312,7 +324,7 @@ class Hold extends Component<{ shape: string }> {
     this.width = window.innerWidth;
     // On a touch screen the height alone changes as the browser's toolbar slides in and out under a scrolling finger.
     if (this.last && (turned || !("touch" in document.documentElement.dataset))) hold(this.last);
-    this.last = mark();
+    this.last = note();
   };
 
   // The place noted before the window or the layout script's flags changed, not what is at the middle now.
@@ -334,7 +346,7 @@ class Hold extends Component<{ shape: string }> {
     this.held = requestAnimationFrame(() => {
       this.held = 0;
       hold(marks);
-      this.last = mark();
+      this.last = note();
     });
   }
 
