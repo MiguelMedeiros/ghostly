@@ -327,10 +327,12 @@ export class TurnKeeper {
       // and its mark (that set's own tombstone, often) belongs to no record any more. Kept, it would close the new one.
       // The read is a cheap early exit; the check that counts is made inside the write, behind a move still being
       // written. The record held stays the old one then, so nothing this check goes on to store lands on the new one.
+      // Checked against the secret the read's keys are of: the record held may be the new one already (a settle write
+      // made after the set-update landed hands it back).
       const fresh = await this.store.read(this.options.profile);
-      if (!fresh || fresh.d === held.record.d) {
-        const written = await this.store.amend(this.options.profile, { seenSequence: kept }, held.record.d);
-        if (written.d === held.record.d) held.record = written;
+      if (!fresh || fresh.d === held.d) {
+        const written = await this.store.amend(this.options.profile, { seenSequence: kept }, held.d);
+        if (written.d === held.d) held.record = written;
       }
     }
     return read;
