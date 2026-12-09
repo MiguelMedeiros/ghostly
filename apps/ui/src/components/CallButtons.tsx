@@ -34,7 +34,7 @@ export function CallButtons({ blocked, busy, onCall, phone, audioRef }: CallButt
   // The full header (a desktop, a wide column): a thumb's 44 px on any touch screen, a phone on its side or a tablet
   // too, where `max-md` alone left them 34 px.
   const wide = "p-2 touch:p-0 touch:w-[44px] touch:h-[44px] touch:flex touch:items-center touch:justify-center";
-  const offLook ="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:hover:text-text-secondary aria-disabled:hover:bg-transparent";
+  const offLook = "aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:hover:text-text-secondary aria-disabled:hover:bg-transparent";
   return (
     <>
       {/* Audio call button */}

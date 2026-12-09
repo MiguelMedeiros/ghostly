@@ -77,9 +77,11 @@ export function ChatSearchBar({ search, nameOf, appCards = false, noteLine }: {
           field, which keeps the field's width for the words in every language ("Nenhum resultado" left it 12 px at
           320 px); under 20rem the magnifier gives its room too. Two panes keep one line, and the bar's height: a phone
           on its side has 162 px above the keyboard, where a taller bar hid the message found. With a mouse the buttons
-          are 32 px; on a touch screen 44 px, the line taking the bar's padding (`-my-1.5`), so the bar is as tall. */}
-      <div role="search" className="flex items-center gap-1 max-md:gap-0 max-md:@max-[28rem]:flex-wrap md:pointer-coarse:-my-1.5">
-        <SearchIcon className="shrink-0 text-text-muted max-md:@max-[20rem]:hidden" />
+          are 32 px; on a touch screen 44 px, the line taking the bar's padding (`-my-1.5`), so the bar is as tall, and
+          the gaps go to the words as on a phone. In a column under 20rem there (an iPad on its side with the identities
+          docked, 244 px) the field kept 0 px and ✕ ran out of the bar: the magnifier gives its room, the count its line. */}
+      <div role="search" className="flex items-center gap-1 max-md:gap-0 max-md:@max-[28rem]:flex-wrap md:pointer-coarse:-my-1.5 md:pointer-coarse:gap-0 md:pointer-coarse:@max-[20rem]:flex-wrap">
+        <SearchIcon className="shrink-0 text-text-muted max-md:@max-[20rem]:hidden md:pointer-coarse:@max-[20rem]:hidden" />
         <input
           ref={search.inputRef}
           autoFocus
@@ -99,7 +101,7 @@ export function ChatSearchBar({ search, nameOf, appCards = false, noteLine }: {
           className="min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-1 text-sm text-text-primary placeholder:text-text-muted outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring [&::-webkit-search-cancel-button]:hidden"
         />
         {/* The count as it is seen; a screen reader reads the line under it, the same count with the match. */}
-        <span data-testid="chat-search-count" aria-hidden="true" className="shrink-0 px-1 text-xs tabular-nums text-text-muted max-md:@max-[28rem]:order-last max-md:@max-[28rem]:basis-full max-md:@max-[28rem]:ps-5.5 max-md:@max-[20rem]:ps-1.5">
+        <span data-testid="chat-search-count" aria-hidden="true" className="shrink-0 px-1 text-xs tabular-nums text-text-muted max-md:@max-[28rem]:order-last max-md:@max-[28rem]:basis-full max-md:@max-[28rem]:ps-5.5 max-md:@max-[20rem]:ps-1.5 md:pointer-coarse:@max-[20rem]:order-last md:pointer-coarse:@max-[20rem]:basis-full md:pointer-coarse:@max-[20rem]:ps-1.5">
           {count}
         </span>
         <span data-testid="chat-search-said" role="status" aria-live="polite" className="sr-only">{said}</span>

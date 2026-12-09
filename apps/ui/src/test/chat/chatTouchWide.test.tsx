@@ -30,8 +30,11 @@ describe("a 1:1 chat's controls on a wide touch screen", () => {
     const [cancel, remove] = classesWith("components/MessageBubble.tsx", "px-2 py-0.5 rounded border");
     for (const button of [cancel, remove]) {
       expect(button).toContain("touch:min-h-11");
+      expect(button).toContain("touch:px-4");
       expect(button).not.toContain("max-md:min-h-11");
     }
+    // In the 210 px popover the French pair needs 187 of its 186 px: Cancel takes a line of its own, not the box's edge.
+    expect(classesWith("components/MessageBubble.tsx", "items-center justify-end gap-2")).toContain("flex flex-wrap items-center justify-end gap-2");
   });
 
   it("the select bar's Forward and Forward to…'s Cancel and Send are 44 px tall on any touch screen", () => {
@@ -53,11 +56,14 @@ describe("a 1:1 chat's controls on a wide touch screen", () => {
 
   it("the full header's ⋮ and Back are 44 px", () => {
     const [options] = classesWith("pages/Chat.tsx", "p-2 touch:p-0");
-    expect(options).toContain("touch:w-[44px]");
-    expect(options).toContain("touch:h-[44px]");
+    for (const name of ["touch:p-0", "touch:w-[44px]", "touch:h-[44px]", "touch:flex", "touch:items-center", "touch:justify-center"]) expect(options).toContain(name);
     expect(options).not.toMatch(/max-md:p[xy]-/);
     // Back shows under 768 px alone, where `touch:` always holds: a small phone on its side (667 × 375) left it 36 wide.
-    expect(read("pages/Chat.tsx")).not.toContain(`: "w-9 h-11"`);
+    const back = read("pages/Chat.tsx").match(/onClick=\{nav\.up\}\s+className=\{`md:hidden \$\{phoneHeader \? "([^"]*)" : "([^"]*)"\}/);
+    expect(back, "Back's classes").not.toBeNull();
+    expect(back![1]).toContain("w-[44px]");
+    expect(back![1]).toContain("h-[44px]");
+    expect(back![2]).toBe("w-[44px] h-[44px]");
   });
 
   it("a menu's row is 44 px tall in a wide touch screen's popover, and keeps its 48 in a phone's sheet", () => {
@@ -69,5 +75,11 @@ describe("a 1:1 chat's controls on a wide touch screen", () => {
     const css = read("components/composer/composer.css").replace(/\/\*[\s\S]*?\*\//g, "");
     const block = [...css.matchAll(/@media ([^{]+)\{([\s\S]*?)\n\}/g)].find(m => /\.composer-icon-button \{ width: 44px; height: 44px; \}/.test(m[2]!));
     expect(block?.[1]?.trim()).toBe("(max-width: 767px), (pointer: coarse)");
+    // That field is 48 px tall there: the send and mic buttons beside it are 48 too, not 4 px shorter.
+    for (const [file, marker] of [["components/MessageInput.tsx", "composer-send "], ["components/voice/VoiceRecorderButton.tsx", "voice-record-button "]] as const) {
+      const classes = read(file).match(new RegExp(`${marker}[^"\`]*`))?.[0] ?? "";
+      expect(classes, file).toContain("touch:w-12 touch:h-12");
+      expect(classes, file).not.toContain("max-md:w-12");
+    }
   });
 });

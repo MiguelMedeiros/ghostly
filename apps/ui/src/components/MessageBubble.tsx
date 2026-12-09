@@ -821,7 +821,9 @@ function MessageMenu({ onDelete, onDeleteForEveryone, group, peerPubKey, onDetai
         <Menu open={!!confirm} onClose={() => setConfirm(null)} anchorRef={ref} testId="message-delete-menu" align={side} prefer="up" portal within={MESSAGE_LIST} focusFirst label={t(confirm === "everyone" ? "chat.deleteForEveryone" : "chat.deleteMessage")} describedBy={hintId}>
           <div className="px-3 py-2 md:w-[210px]">
             <p id={hintId} className="m-0 mb-2 whitespace-normal text-[11px] leading-snug text-text-muted">{deleteHint}</p>
-            <div className="flex items-center justify-end gap-2">
+            {/* Wraps: in the 210 px popover of a touch screen the two 44 px buttons in French need 187 of its 186 px, and
+                more at a larger text size, where Cancel ran out past the box's start; then Cancel takes a line of its own. */}
+            <div className="flex flex-wrap items-center justify-end gap-2">
               {/* Rows of the menu: Cancel takes the focus as it opens (Enter at once never deletes), the arrow keys move. */}
               <button
                 type="button"
