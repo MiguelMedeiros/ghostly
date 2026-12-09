@@ -98,6 +98,16 @@ test(
         await cardRadio.focus();
         await page.keyboard.press("Enter");
         await expect(panel.getByTestId("chat-identity-back")).toBeVisible();
+        // Measured only once the card is still: mid-turn it stands edge-on, and on a loaded runner Copy key measured 3 px
+        // wide. Its buttons wait for the end of the turn (deck/Flip.tsx), the turn itself may still be running.
+        await expect(panel.getByTestId("chat-identity-copy-key")).toBeEnabled();
+        await panel.locator(".deck-flip").evaluate(async (el) => {
+          for (let i = 0; i < 20; i++) {
+            const running = el.getAnimations({ subtree: true }).filter((a) => a.playState === "running");
+            if (!running.length) return;
+            await Promise.allSettled(running.map((a) => a.finished));
+          }
+        });
         await panel.getByTestId("chat-identity-copy-key").scrollIntoViewIfNeeded();
         expect(await smallTargets(page, 44, "[data-testid=chat-identity-back] button"), `back targets ${at}`).toEqual([]);
 
