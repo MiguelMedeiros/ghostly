@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { engine } from "@ghostly/browser/platform/engine";
 import { useI18n } from "../contexts/I18nContext";
 import { useLockScreen } from "../contexts/LockScreenContext";
-import { clearPendingSwitch, pendingSwitch, type PendingSwitch } from "../lib/profiles";
+import { clearPendingSwitch, pendingSwitch, switchingName, type PendingSwitch } from "../lib/profiles";
 import { fillNames } from "../lib/fillNodes";
 import { initial } from "../lib/initial";
 import { isolate } from "../lib/ownStatus";
@@ -109,11 +109,13 @@ export function ProfileSwitchSplash() {
   }, [up]);
 
   if (!pending) return null;
+  // The name in this page's language: the page before the reload saved it, and may have read in another one.
+  const name = switchingName(pending);
   // The profile's name isolated in a line in the page's direction: "Club!" read "!Club" in Arabic. A page that only
   // follows another tab's switch says who made it.
   const label = pending.elsewhere === true
-    ? fillNames(t("profileSwitcher.switchingFromOtherTab"), { name: pending.name })
-    : t("profileSwitcher.switching", { name: isolate(pending.name) });
+    ? fillNames(t("profileSwitcher.switchingFromOtherTab"), { name })
+    : t("profileSwitcher.switching", { name: isolate(name) });
   // On the body, beside the app rather than in it: everything else there is made inert while it is up.
-  return createPortal(<ProfileSwitchView pending={pending} arrived={arrived} leaving={leaving} label={label} textRef={text} />, document.body);
+  return createPortal(<ProfileSwitchView pending={{ ...pending, name }} arrived={arrived} leaving={leaving} label={label} textRef={text} />, document.body);
 }
