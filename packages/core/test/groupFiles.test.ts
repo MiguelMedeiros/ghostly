@@ -301,5 +301,6 @@ describe("a file in a community", () => {
     expect(alice.couldRead(carol.myKey, `${bob.myKey}:${at}:1`)).toBe(false);
     // Looking the old roster up does not widen whom a frame may come from.
     expect(alice.isRecentMember(carol.myKey)).toBe(false);
-  });
+    // 130 commits, each signed and sealed to the members: 2-3 s alone, past 5 s on a loaded runner.
+  }, 30_000);
 });
