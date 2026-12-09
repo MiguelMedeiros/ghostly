@@ -72,6 +72,24 @@ describe("the screen of a tab that waits behind the open one", () => {
     expect(turned.size).toBe(0);
   });
 
+  it("waits, and takes the open tab's choices, on an engine with no matchMedia (an old Android WebView)", async () => {
+    const own = Object.getOwnPropertyDescriptor(window, "matchMedia");
+    Object.defineProperty(window, "matchMedia", { value: undefined, configurable: true });
+    const redraw = vi.fn();
+    try {
+      const stop = followSettingsWhileWaiting(redraw);
+      otherTabSaves({ language: "fr", colorScheme: "system", colorTheme: "purple" });
+      expect([html.getAttribute("data-theme"), html.getAttribute("data-color-theme")]).toEqual(["light", "purple"]);
+      await vi.waitFor(() => expect(redraw).toHaveBeenCalledOnce());
+      expect(html.lang).toBe("fr");
+      stop();
+    } finally {
+      if (own) Object.defineProperty(window, "matchMedia", own);
+      else delete (window as { matchMedia?: unknown }).matchMedia;
+    }
+    expect(typeof window.matchMedia).toBe("function");
+  });
+
   it("follows nothing once the tab took the lock", async () => {
     const redraw = vi.fn();
     followSettingsWhileWaiting(redraw)();

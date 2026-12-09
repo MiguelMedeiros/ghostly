@@ -53,7 +53,7 @@ export function paintSavedTheme(): void {
 
 function getSystemTheme(): "dark" | "light" {
   if (typeof window === "undefined") return "dark";
-  return window.matchMedia("(prefers-color-scheme: dark)").matches
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches
     ? "dark"
     : "light";
 }
