@@ -421,7 +421,8 @@ test("a full-screen app open alone closes for a call that rings, which can be se
   await bob.page.getByTestId("call-audio").click();
   const card = ana.page.getByTestId("incoming-call");
   await expect(card).toBeVisible({ timeout: 30_000 });
-  await expect(app).toHaveCount(0);
+  // The alone layer is gone (the chat's own app panel stays mounted, hidden).
+  await expect(ana.page.locator("[data-place=alone]")).toHaveCount(0);
   expect(await card.evaluate((el) => !!el.closest("[inert]")), "the ringing card is live").toBe(false);
   await expect(card).toBeFocused();
   await card.getByRole("button", { name: "Decline" }).click();
