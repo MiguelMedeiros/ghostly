@@ -191,8 +191,9 @@ if (enabled) {
   describe("WISP 208 escrow on regtest", { timeout: 180_000 }, () => {
     let open: Group | undefined;
     afterEach(() => { open?.stop(); open = undefined; });
-    // A miner wallet of this run's own, with a mature coinbase to pay the deposits.
-    beforeAll(async () => { await rpc("createwallet", [minerWallet]); await mine(101); });
+    // A miner wallet of this run's own, with a mature coinbase to pay the deposits (describe's timeout is for tests
+    // only, not hooks: createwallet and 101 blocks pass Vitest's 10 s hook limit on a loaded runner).
+    beforeAll(async () => { await rpc("createwallet", [minerWallet]); await mine(101); }, 60_000);
 
     it("a release the buyer proposes and the seller co-signs is accepted by bitcoind, and the seller sweeps the payout", async () => {
       const g = (open = group());
