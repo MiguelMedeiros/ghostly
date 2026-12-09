@@ -50,3 +50,25 @@ test("a phone reader leaving the home mid-page keeps their place without measuri
   expect(kept, "the place kept for a step back").not.toBeNull();
   expect(reads, "sizes and offsets read on the way out").toBe("0");
 });
+
+/**
+ * A phone reader who came by a link to a section and reads without scrolling keeps that place over a reload: where
+ * the link left them is noted once it lets go, not only at their next scroll.
+ */
+test("a phone reader who came by a link to a section keeps it over a reload without scrolling", async ({ page }) => {
+  await page.addInitScript(touchStays);
+  await page.goto("/#wallets", { waitUntil: "load" });
+  await page.waitForFunction(shaped);
+  await page.waitForFunction(() => !document.documentElement.dataset.landing, null, { timeout: 10_000 });
+  await page.waitForTimeout(500);
+  const top = () => page.evaluate(() => Math.round(document.getElementById("wallets")!.getBoundingClientRect().top));
+  const before = await top();
+  await page.evaluate(() => addEventListener("pagehide", () => sessionStorage.setItem("kept-on-hide", sessionStorage.getItem("ghostly.home.place") ?? "")));
+
+  await page.reload({ waitUntil: "load" });
+  await page.waitForFunction(shaped);
+  await page.waitForFunction(() => !document.documentElement.dataset.landing);
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => sessionStorage.getItem("kept-on-hide")), "the place kept on the way out").toBeTruthy();
+  expect(Math.abs((await top()) - before), `#wallets top ${before}`).toBeLessThanOrEqual(2);
+});

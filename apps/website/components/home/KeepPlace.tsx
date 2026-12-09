@@ -241,8 +241,6 @@ function goBack(): () => void {
   const there = () => {
     place = null;
     stop();
-    // Where the reader was taken: noted while taking them there, it read as no place (`landing`).
-    note();
   };
   const timer = window.setTimeout(there, SETTLE_MS);
   // While the reader is being taken back, nothing else holds a place (mark).
@@ -277,10 +275,18 @@ export function KeepPlace() {
     const shown = (e: PageTransitionEvent) => {
       if (e.persisted) history.scrollRestoration = "auto";
     };
+    // A link to a section (LandOnHash) or the way back (goBack) lets go of the page: where it left the reader is their
+    // place. While either was taking them there, every note read as no place (`landing`).
+    const html = document.documentElement;
+    const letGo = new MutationObserver(() => {
+      if (!html.dataset.landing) note();
+    });
+    letGo.observe(html, { attributes: true, attributeFilter: ["data-landing"] });
     window.addEventListener("pagehide", save);
     window.addEventListener("pageshow", shown);
     const stop = goBack();
     return () => {
+      letGo.disconnect();
       window.removeEventListener("pagehide", save);
       window.removeEventListener("pageshow", shown);
       stop();
