@@ -607,8 +607,15 @@ export function positionText(base, pr, place, batch, head = pr.sha, alone = null
   const hold = held ? ` The train is on hold: CI Success on \`${base}\` itself is ${held}, and nobody is blamed until it is green.${help}${pinned}` : "";
   // The train cancels a pull request's own full CI that it does not land on (`cancelOwnCi`), and `gh pr checks` lists
   // each cancelled job as "fail" (the gate under ci.yml's unrendered name): said here, so nobody pushes to "fix" it.
+  // It cancels nothing on a head its branch shares or whose list does not read (`pr.sharing`, `sharedHead`'s answer).
   const own = pr.ci !== "success" && pr.ci !== "failure" && !pr.draft;
   const cancelled = " Cancelled checks here are not failures; a push would take it out of the line.";
+  const others = pr.sharing?.with ?? [];
+  const goes = !pr.sharing
+    ? ""
+    : others.length
+      ? `its branch also heads ${others.map((n) => `#${n}`).join(", ")}, and that run may be ${others.length === 1 ? "that one's" : "one of theirs"}`
+      : "it could not read every pull request its branch heads, and that run may be another one's";
   if (alone) {
     const again = alone.retried ? " (a second run, after a red one)" : "";
     // A push GitHub refused (`refused`, its message): the branch never got that commit, so no CI Success is coming.
@@ -620,13 +627,19 @@ export function positionText(base, pr, place, batch, head = pr.sha, alone = null
     return `${POSITION}${mark}${aloneOf(alone)}\nMerge train: next into \`${base}\`, alone. ${where}${past}${alone.past ? "" : hold}`;
   }
   if (batch) {
-    const note = own ? ` Its own full CI is not needed: the batch's CI is its gate, so the train cancels that run if it is still going.${cancelled}` : "";
+    const note = !own
+      ? ""
+      : goes
+        ? ` Its own full CI is not needed: the batch's CI is its gate. The train leaves that run going, as ${goes}; its result does not hold this pull request back, and a push would take it out of the line.`
+        : ` Its own full CI is not needed: the batch's CI is its gate, so the train cancels that run if it is still going.${cancelled}`;
     return `${POSITION}${mark}\nMerge train: in batch #${batch} into \`${base}\`${held ? "." : ", waiting for its CI."}${note}${hold}`;
   }
   const why = waiting(pr);
   const note =
     !why && own && pr.fast === "success"
-      ? ` It can board on its fast tier (CI Success (draft)): while its head is behind \`${base}\`, the train cancels its own full CI run, which it would not land on.${cancelled}`
+      ? goes
+        ? ` It can board on its fast tier (CI Success (draft)). The train leaves its own full CI run going, as ${goes}; should that run go red before it boards, it waits until the failed jobs pass on a re-run, and a push would take it out of the line.`
+        : ` It can board on its fast tier (CI Success (draft)): while its head is behind \`${base}\`, the train cancels its own full CI run, which it would not land on.${cancelled}`
       : "";
   // Behind one aboard the batch in flight that it conflicts with (`git.build`'s "ahead"). Once that one lands, the base
   // holds it, so this one conflicts with the base and leaves the line as any other: said now, not "it boards next".
@@ -816,8 +829,8 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   };
   /**
    * Why the train may not push to a pull request's branch, or cancel the runs on its head, for another open pull
-   * request it heads, or null: the other ones, or a list of the branch's pull requests that is cut or that GitHub did
-   * not give.
+   * request it heads, or null: `why` names the other ones (`with`, their numbers), or a list of the branch's pull
+   * requests that is cut or that GitHub did not give (`with` empty).
    */
   const sharedHead = async (p) => {
     let others;
@@ -825,11 +838,11 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
       others = await siblings(p);
     } catch (e) {
       if (e instanceof BudgetLow) throw e;
-      return `the train could not read which pull requests its branch \`${p.branch}\` heads (${e.message})`;
+      return { with: [], why: `the train could not read which pull requests its branch \`${p.branch}\` heads (${e.message})` };
     }
-    if (others.truncated) return `its branch \`${p.branch}\` heads more pull requests than the train reads`;
+    if (others.truncated) return { with: [], why: `its branch \`${p.branch}\` heads more pull requests than the train reads` };
     const open = others.filter((o) => o.open !== false);
-    return open.length ? `its branch \`${p.branch}\` is also the head of ${open.map((o) => `#${o.number} into \`${o.base}\``).join(", ")}` : null;
+    return open.length ? { with: open.map((o) => o.number), why: `its branch \`${p.branch}\` is also the head of ${open.map((o) => `#${o.number} into \`${o.base}\``).join(", ")}` } : null;
   };
   // Open when the run was made, or not known to be closed well before: a time that does not read counts as open.
   const openAt = (o, made) => !(Date.parse(o.createdAt) > made) && (o.open !== false || !(Date.parse(o.closedAt) + CLOSED_GRACE_MS < made));
@@ -1033,7 +1046,7 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
     if (!mayCancel || p.ci === "success") return;
     const shared = await sharedHead(p);
     if (shared) {
-      say(`Not cancelling #${p.number}'s own CI: ${shared}, and a run on its head may be that one's.`);
+      say(`Not cancelling #${p.number}'s own CI: ${shared.why}, and a run on its head may be that one's.`);
       return;
     }
     try {
@@ -1538,8 +1551,8 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
     // the branch's pull requests that is cut or does not read: one past what the train reads may be open.
     const shared = await sharedHead(p);
     if (shared) {
-      if (past) return pastBatchWay(p, shared);
-      say(`ALONE #${p.number}: ${shared}, so the train does not push to it; it goes the batch way.`);
+      if (past) return pastBatchWay(p, shared.why);
+      say(`ALONE #${p.number}: ${shared.why}, so the train does not push to it; it goes the batch way.`);
       return board([p], [], retried ? { retried } : {});
     }
     const built = await git.rebase(base, p, { force: rerun || (p.ci === "none" && !refused(p)) });
@@ -1753,6 +1766,9 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   for (const p of line()) {
     const after = behind.get(p.number);
     p.behind = after && inFlight && !inFlight.alone && after.batch === inFlight.number && !aboard.has(p.number) ? after : null;
+    // Where its comment speaks of its own full CI run: whether `cancelOwnCi` leaves that run be (`positionText`).
+    const tells = p.ci !== "success" && p.ci !== "failure" && !p.draft && (aboard.has(p.number) || (!waiting(p) && p.fast === "success"));
+    p.sharing = tells ? await sharedHead(p) : null;
     // Whoever is still in line passed the head checks above: its head is the one `queue` (or the train) vouches for.
     const text =
       past?.number === p.number
