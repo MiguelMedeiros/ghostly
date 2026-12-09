@@ -1239,14 +1239,14 @@ describe("Send files on a phone", () => {
 
   it("Cancel and Send are 44 px tall, with one file or several", async () => {
     const several = await pasteFiles([picture(), notes(1)]);
-    for (const id of ["attachment-cancel", "attachment-send"]) expect(within(several).getByTestId(id), id).toHaveClass("max-md:min-h-11");
+    for (const id of ["attachment-cancel", "attachment-send"]) expect(within(several).getByTestId(id), id).toHaveClass("touch:min-h-11");
     fireEvent.click(within(several).getByTestId("attachment-cancel"));
     expect(screen.queryByTestId("attachment-sheet")).toBeNull();
   });
 
   it("one file alone: Cancel and Send are 44 px tall too", async () => {
     const one = await pasteFiles([notes(1)]);
-    for (const id of ["attachment-cancel", "attachment-send"]) expect(within(one).getByTestId(id), id).toHaveClass("max-md:min-h-11");
+    for (const id of ["attachment-cancel", "attachment-send"]) expect(within(one).getByTestId(id), id).toHaveClass("touch:min-h-11");
   });
 
   it("a .tap-target placed with absolute stays where it is: the phone rule makes only the others relative", () => {
