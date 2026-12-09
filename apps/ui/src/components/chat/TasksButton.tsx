@@ -24,15 +24,15 @@ const icon = { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke
 /** The popover's width, its tallest, and the space kept from the window's edges and from the button. */
 const WIDTH = 352, TALLEST = 560, MARGIN = 8, GAP = 4;
 
-const rowClass = "flex w-full min-w-0 snap-start flex-col gap-1 px-3 py-1.5 text-start transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-none cursor-pointer max-md:min-h-11 max-md:justify-center";
+const rowClass = "flex w-full min-w-0 snap-start flex-col gap-1 px-3 py-1.5 text-start transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-none cursor-pointer touch:min-h-11 touch:justify-center";
 
 /**
  * A bot's name and the open Finished line stay at the top of the list while their rows scroll under them: they are all
  * this high, and the list keeps as much room above a row it scrolls to (and snaps its rows there), so no row stops
  * half under one of them.
  */
-const STICKY = "sticky top-0 z-10 h-8 max-md:min-h-11 max-md:h-auto bg-surface-alt";
-const UNDER_STICKY = "scroll-pt-8 max-md:scroll-pt-11";
+const STICKY = "sticky top-0 z-10 h-8 touch:min-h-11 touch:h-auto bg-surface-alt";
+const UNDER_STICKY = "scroll-pt-8 touch:scroll-pt-11";
 
 /** After a fold opens: as much of it in view as fits, its line kept clear of the name stuck above it. */
 function reveal(toggle: HTMLElement | null) {
