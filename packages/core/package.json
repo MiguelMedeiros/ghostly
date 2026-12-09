@@ -25,13 +25,13 @@
     "@noble/curves": "^2.4.0",
     "@noble/hashes": "2.4.0",
     "@scure/base": "2.4.0",
-    "b4a": "1.9.0",
+    "b4a": "1.9.1",
     "keet-identity-key": "3.2.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
-    "fast-check": "^4.10.2",
+    "@types/node": "^26.6.11",
+    "fast-check": "^4.11.0",
     "typescript": "^5.9.3",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   }
 }
