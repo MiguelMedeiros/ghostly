@@ -599,6 +599,21 @@ describe("A QR screenshot pasted or dropped on Join", () => {
     expect(open).not.toHaveAttribute("aria-disabled");
   });
 
+  // The browser says a picker closed with nothing picked by a `cancel` on the file field, and it bubbles: it reached
+  // the dialog's own cancel (Escape) and closed Join, the code typed in it gone.
+  it("Open image's picker closed with nothing picked leaves Join open, as typed", async () => {
+    const onClose = vi.fn();
+    const { user, engine } = renderApp(<JoinDialog onJoin={() => {}} onClose={onClose} />);
+    engine.readClipboardText = async () => { throw new Error("Not allowed from this window"); };
+    await user.click(screen.getByRole("button", { name: "Paste from clipboard" }));
+    await user.type(await screen.findByRole("textbox", { name: "Invite code" }), "ghostly1");
+    act(() => { screen.getByLabelText("Open image").dispatchEvent(new Event("cancel", { bubbles: true })); });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Invite code" })).toHaveValue("ghostly1");
+    act(() => { dialog().dispatchEvent(new Event("cancel", { cancelable: true })); });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it("a picture with no QR says so", async () => {
     renderApp(<JoinDialog onJoin={() => {}} onClose={() => {}} />);
     fireEvent.paste(dialog(), { clipboardData: transfer({ files: [png()] }) });
