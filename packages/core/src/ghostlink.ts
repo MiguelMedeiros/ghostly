@@ -5313,10 +5313,21 @@ export class GhostLink {
     traceLink(this.myPubKeyZ32, "depart", {});
     // A call still on is hung up first: the goodbye ends the contact's session, so a hang-up after it never arrives,
     // and the contact's call went on until its media gave up (half a minute).
-    const hangUp = this.supportsCalls ? this.pairedCalls.hangUp({ declineRinging: options.quitting === true }) : null;
+    this.endCall({ declineRinging: options.quitting === true });
+    try { this.channel.send(JSON.stringify({ t: "paired-bye" })); } catch { /* closing already: the contact's liveness finds out */ }
+  }
+
+  /**
+   * The call on in this chat is hung up on the live session, as its person would (`PairedCalls.hangUp`); with
+   * `declineRinging`, a contact's call still ringing here is declined too. For a link about to stop (the app goes, the
+   * chat is deleted): a hang-up after its session ends never arrives. Whether a hang-up went.
+   */
+  endCall(options: { declineRinging?: boolean } = {}): boolean {
+    if (!this.channel || this.paired?.state.status !== "ready") return false;
+    const hangUp = this.supportsCalls ? this.pairedCalls.hangUp(options) : null;
     if (hangUp) try { this.channel.send(JSON.stringify(hangUp)); } catch { /* closing already */ }
     this.leaveHangUp();
-    try { this.channel.send(JSON.stringify({ t: "paired-bye" })); } catch { /* closing already: the contact's liveness finds out */ }
+    return hangUp !== null;
   }
 
   /**

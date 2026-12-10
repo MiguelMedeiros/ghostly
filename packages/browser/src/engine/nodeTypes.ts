@@ -228,7 +228,7 @@ export const DHT_EDIT_WAITS = "Too long for the DHT packet as an edit: it goes w
 /** A text within 256 bytes the DHT packet cannot carry, in a chat that goes live (`sendChatText`): it waits for the live session. */
 export const DHT_TEXT_WAITS = "Too long for the DHT packet: it is sent when you are live.";
 
-/** How long a deleted chat's session stays up once the ends of its moving files are said, so they get there (as a yield's goodbye). */
+/** How long a deleted chat's session stays up once the ends of its moving files, or its call's hang-up, are said, so they get there (as a yield's goodbye). */
 export const FILES_END_MS = 300;
 
 /** A link event that only asks something and acts on nothing: a deleted chat's link may still ask it (`whileChat`). */

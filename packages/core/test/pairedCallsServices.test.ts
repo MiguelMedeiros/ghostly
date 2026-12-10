@@ -370,6 +370,35 @@ describe("calls on a paired session (calls/1)", () => {
     a.link.depart({ quitting: true });
     expect(held.at(-1)).toBeNull();
   });
+
+  it("a link about to stop (its chat deleted) hangs up the call on, and declines one ringing, on the live session", async () => {
+    const { a, b } = pair();
+    await live(a, b);
+    await vi.waitFor(() => expect(a.link.supportsCalls && b.link.supportsCalls).toBe(true));
+    // No call: nothing to say.
+    expect(a.link.endCall({ declineRinging: true })).toBe(false);
+
+    const o = offer();
+    await a.link.setCallSignal(o);
+    await vi.waitFor(() => expect(b.calls).toEqual([o]));
+    const r = answer();
+    await b.link.setCallSignal(r);
+    await vi.waitFor(() => expect(a.calls).toHaveLength(1));
+    expect(a.link.endCall({ declineRinging: true })).toBe(true);
+    await vi.waitFor(() => expect(b.calls).toHaveLength(2));
+    expect(JSON.parse(b.calls[1]!)).toMatchObject({ t: "h" });
+    // Over: a second word says nothing.
+    expect(a.link.endCall({ declineRinging: true })).toBe(false);
+
+    // The contact's call ringing here is declined.
+    // Newer than the contact's answer, even within its millisecond (a signal not newer is not heard).
+    const ringing = JSON.stringify({ ...JSON.parse(offer()), ts: Math.max(Date.now(), JSON.parse(r).ts + 1) });
+    await b.link.setCallSignal(ringing);
+    await vi.waitFor(() => expect(a.calls).toHaveLength(2));
+    expect(a.link.endCall({ declineRinging: true })).toBe(true);
+    await vi.waitFor(() => expect(b.calls).toHaveLength(3));
+    expect(JSON.parse(b.calls[2]!)).toMatchObject({ t: "h" });
+  });
 });
 
 describe("a live session giving its native listener to a chat in use", () => {
