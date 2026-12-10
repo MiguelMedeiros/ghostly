@@ -1,0 +1,1 @@
+`call pipe` whose daemon stops (or dies) during the call says so on stderr before it leaves: `the call ended: its daemon stopped (ghostly daemon --detach starts it again)`. A stopping daemon ends its connections before it hangs up its calls, so no `call.ended` reaches the pipe; it left with no word. The exit status is still 0.

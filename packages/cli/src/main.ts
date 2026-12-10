@@ -2054,7 +2054,8 @@ async function callPipeCommand(argv: string[]): Promise<void> {
   let call: { call: string; audio: { socket: string; token: string; rate: number } | null };
   // The connection stays: the call's end comes on it with its reason, so the pipe says why it leaves (the call ended,
   // or another program took its audio). It left with exit 0 and no word for either.
-  let reason: string | null = null, heard: (() => void) | null = null;
+  // The daemon gone (it stopped or died): it ends its connections before its calls, so no reason comes after it.
+  let reason: string | null = null, heard: (() => void) | null = null, daemonGone = false;
   try {
     call = await client.call("call.get", ref ? { call: ref } : {}, { timeoutMs: ANSWER_MS }) as typeof call;
     if (!call.audio) throw new CliError("unavailable", "That call has no audio yet: answer it first");
@@ -2063,7 +2064,7 @@ async function callPipeCommand(argv: string[]): Promise<void> {
       if (event.type !== "call.ended" || event.call !== id) return;
       reason = String(event.reason);
       heard?.();
-    }, () => heard?.());
+    }, () => { daemonGone = true; heard?.(); });
   } catch (error) {
     client.close();
     throw error;
@@ -2118,8 +2119,10 @@ async function callPipeCommand(argv: string[]): Promise<void> {
       // The call leaves the daemon's calls before its socket closes, and call.ended comes once the contact is told.
       const on = await client!.call("call.get", { call: call.call }, { timeoutMs: 5000 }).then(() => true, () => false);
       if (on && reason === null) return "another program took its audio; the call goes on";
-      if (reason === null) await new Promise<void>((resolve) => { heard = resolve; setTimeout(resolve, 3000).unref(); });
+      // Not once the daemon is gone: nothing would come, and the timer alone held nothing open (it left with no word).
+      if (reason === null && !daemonGone) await new Promise<void>((resolve) => { heard = resolve; setTimeout(resolve, 3000).unref(); });
     }
+    if (reason === null && daemonGone) return "the call ended: its daemon stopped (ghostly daemon --detach starts it again)";
     return reason === null ? "the call ended" : `the call ended (${reason})`;
   }
 }

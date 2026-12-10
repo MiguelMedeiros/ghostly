@@ -22,7 +22,7 @@ afterEach(() => {
  * A daemon of this release, in this process, with one call on: `call.get` answers it while `on()`, events go to the
  * subscribed connection, and the call's audio socket is `audio`.
  */
-async function daemonWithCall(on: () => boolean): Promise<{ dir: string; audio: Promise<Socket>; emit(event: Record<string, unknown>): void }> {
+async function daemonWithCall(on: () => boolean): Promise<{ dir: string; audio: Promise<Socket>; emit(event: Record<string, unknown>): void; stop(): void }> {
   const dir = home("call-pipe-end");
   createProfile(dir, "default");
   const { socket, dir: profileDir, lock } = profilePaths(dir, "default");
@@ -33,8 +33,9 @@ async function daemonWithCall(on: () => boolean): Promise<{ dir: string; audio: 
   let program: (socket: Socket) => void = () => {};
   const audio = new Promise<Socket>((resolve) => (program = resolve));
   const audioServer = createServer((connection) => program(connection));
-  const subscribed: Socket[] = [];
+  const subscribed: Socket[] = [], connections: Socket[] = [];
   const server = createServer((connection) => {
+    connections.push(connection);
     connection.write(JSON.stringify(greeting(secret)) + "\n");
     createInterface({ input: connection }).on("line", (line) => {
       const { id, method, params } = JSON.parse(line) as { id: number; method: string; params: { nonce?: string } };
@@ -51,7 +52,12 @@ async function daemonWithCall(on: () => boolean): Promise<{ dir: string; audio: 
     await new Promise<void>((listening, failed) => { s.once("error", failed); s.listen(path, listening); });
   }
   let seq = 0;
-  return { dir, audio, emit: (event) => { for (const c of subscribed) c.write(JSON.stringify({ event: { seq: ++seq, id: `e${seq}`, at: Date.now(), ...event } }) + "\n"); } };
+  return {
+    dir, audio,
+    emit: (event) => { for (const c of subscribed) c.write(JSON.stringify({ event: { seq: ++seq, id: `e${seq}`, at: Date.now(), ...event } }) + "\n"); },
+    // As a stopping daemon: it stops listening and ends every connection first, then hangs up its calls.
+    stop: () => { server.close(); for (const c of connections) c.destroy(); },
+  };
 }
 
 function pipe(dir: string): { said: () => string; exit: Promise<number | null>; interrupt(): void } {
@@ -103,6 +109,20 @@ describe("call pipe's end", { timeout: 30_000 }, () => {
     program.end();
     expect(await run.exit).toBe(0);
     expect(run.said()).toContain(`ghostly: call ${CALL}: the call ended\n`);
+  });
+
+  // The daemon ends its connections before its calls: the pipe asked a daemon that was gone, then waited on a timer that
+  // held nothing open, and left with exit 0 and no word.
+  it("the daemon stopped: says the call ended with it", async () => {
+    const daemon = await daemonWithCall(() => true);
+    const run = pipe(daemon.dir);
+    const program = await daemon.audio;
+    await expect.poll(run.said).toContain("on stdin/stdout");
+    daemon.stop();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    program.end();
+    expect(await run.exit).toBe(0);
+    expect(run.said()).toContain(`ghostly: call ${CALL}: the call ended: its daemon stopped (ghostly daemon --detach starts it again)\n`);
   });
 
   // It died by the signal with no word, and the call went on in silence.
