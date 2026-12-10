@@ -31,7 +31,7 @@ import { CALL_LOOKUPS, CALL_METHODS } from "./calls/api";
 import { COMPANION_METHODS } from "./companion";
 import { APP_SERVE_METHODS } from "./appServe";
 import { APP_CHAT_METHODS } from "./appChat";
-import { ESCROW_LOOKUPS, ESCROW_METHODS } from "./escrow";
+import { checkEngineEscrowConfirm, ESCROW_LOOKUPS, ESCROW_METHODS } from "./escrow";
 import { mintUrlShape, PAYMENT_LOOKUPS, payShape, tokenShape, WALLET_METHODS } from "./wallets";
 import { checkOwnStatus, statusJson } from "./ownStatus";
 import { TRANSPORT_NAMES } from "./words";
@@ -1368,6 +1368,7 @@ const METHODS: Record<string, Method> = {
     if (args && "confirmedReal" in args && !bool(params, "confirmReal")) {
       throw new CliError("confirm", `${method} spends real money: pass --confirm-real (confirmReal: true over the socket) to confirm it`);
     }
+    await checkEngineEscrowConfirm(ctx, method, args, bool(params, "confirmReal"));
     const deletes = DESTRUCTIVE_CALLS.get(method);
     if (deletes && !bool(params, "yes")) throw new CliError("confirm", `${method} ${deletes}; pass --yes (yes: true over the socket) to go on`);
     if (method === "clearProfileData") return clearProfile(ctx, bool(params, "force"));

@@ -1,6 +1,6 @@
 import { CliError } from "../errors";
 import { PROPOSE_LIMITS } from "../escrowLimits";
-import { type Command, force, here, sats } from "./shared";
+import { type Command, confirmReal, force, here, sats } from "./shared";
 import type { OptionSpec } from "../args";
 
 const chatOpt: OptionSpec = { type: "string", description: "Chat or group (id, prefix, name, or group:<id>)" };
@@ -10,6 +10,7 @@ const ownerGateOptions: Record<string, OptionSpec> = {
   "auto-approve-sats": { type: "number", description: "Stricter per-call auto-approve cap in test sats (clamped to <= escrowAutoApproveSats)" },
   "approval-id": { type: "string", description: "Approved WISP 406 approval id to consume" },
   confirm: { type: "boolean", description: "Confirm interactive owner approval when no ownerChat is configured" },
+  "confirm-real": { ...confirmReal, description: "With --confirm, on a Mainnet (real bitcoin) escrow: confirm it spends real money" },
   "wait-approval": { type: "boolean", description: "Wait in-place for the owner's WISP 406 Approve/Reject tap" },
   timeout: { type: "number", description: "Seconds --wait-approval waits (default 60)" },
 };
@@ -25,7 +26,7 @@ export const commands: Record<string, Command> = {
   "escrow arbitrate": {
     method: "escrow.arbitrate",
     args: ["escrow"],
-    usage: "escrow arbitrate <escrow> [--chat <chat|group>] [--award buyer|seller] [--output address:sats]... [--rest-to <address>] [--proposal-id <id>] [--fee-rate n] [--max-fee-percent n] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
+    usage: "escrow arbitrate <escrow> [--chat <chat|group>] [--award buyer|seller] [--output address:sats]... [--rest-to <address>] [--proposal-id <id>] [--fee-rate n] [--max-fee-percent n] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--confirm-real] [--wait-approval] [--timeout s]",
     summary: "Propose a 1-of-2 arbitrator dispute ruling (full award or custom split outputs) on Testnet/Signet",
     options: {
       chat: chatOpt,
@@ -52,6 +53,7 @@ export const commands: Record<string, Command> = {
       autoApproveSats: options["auto-approve-sats"],
       approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
       confirm: options.confirm === true,
+      confirmReal: options["confirm-real"] === true,
       waitApproval: options["wait-approval"] === true,
       timeout: options.timeout,
     }),
@@ -104,7 +106,7 @@ export const commands: Record<string, Command> = {
   "escrow fund": {
     method: "escrow.fund",
     args: ["escrow"],
-    usage: "escrow fund <escrow> [--chat <chat|group>] [--amount <sats>] [--tx-hex <hex>] [--stdin] [--fee-rate n] [--max-fee <sats>] [--allow-shared-address] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
+    usage: "escrow fund <escrow> [--chat <chat|group>] [--amount <sats>] [--tx-hex <hex>] [--stdin] [--fee-rate n] [--max-fee <sats>] [--allow-shared-address] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--confirm-real] [--wait-approval] [--timeout s]",
     summary: "Fund a verified 2-of-3 Taproot escrow on Signet, Mutinynet, Testnet4 or Regtest (gated by WISP 406 owner approval)",
     options: {
       chat: chatOpt,
@@ -131,6 +133,7 @@ export const commands: Record<string, Command> = {
       autoApproveSats: options["auto-approve-sats"],
       approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
       confirm: options.confirm === true,
+      confirmReal: options["confirm-real"] === true,
       waitApproval: options["wait-approval"] === true,
       timeout: options.timeout,
     }),
@@ -296,7 +299,7 @@ export const commands: Record<string, Command> = {
   "escrow refund": {
     method: "escrow.refund",
     args: ["escrow"],
-    usage: "escrow refund <escrow> [--chat <chat|group>] [--proposal-id <id>] [--fee-rate n] [--max-fee-percent n] [--csv-recovery] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
+    usage: "escrow refund <escrow> [--chat <chat|group>] [--proposal-id <id>] [--fee-rate n] [--max-fee-percent n] [--csv-recovery] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--confirm-real] [--wait-approval] [--timeout s]",
     summary: "Propose or co-sign a cooperative 2-of-2 Taproot refund to the buyer (or spend csv_recovery after timelock)",
     options: {
       chat: chatOpt,
@@ -319,6 +322,7 @@ export const commands: Record<string, Command> = {
       autoApproveSats: options["auto-approve-sats"],
       approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
       confirm: options.confirm === true,
+      confirmReal: options["confirm-real"] === true,
       waitApproval: options["wait-approval"] === true,
       timeout: options.timeout,
     }),
@@ -327,7 +331,7 @@ export const commands: Record<string, Command> = {
   "escrow release": {
     method: "escrow.release",
     args: ["escrow"],
-    usage: "escrow release <escrow> [--chat <chat|group>] [--proposal-id <id>] [--delivery-digest <hex>] [--delivery-file-id <id>] [--fee-rate n] [--max-fee-percent n] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
+    usage: "escrow release <escrow> [--chat <chat|group>] [--proposal-id <id>] [--delivery-digest <hex>] [--delivery-file-id <id>] [--fee-rate n] [--max-fee-percent n] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--confirm-real] [--wait-approval] [--timeout s]",
     summary: "Propose or co-sign a 2-of-2 Taproot happy-path release to the seller (gated by WISP 406 owner approval)",
     options: {
       chat: chatOpt,
@@ -352,6 +356,7 @@ export const commands: Record<string, Command> = {
       autoApproveSats: options["auto-approve-sats"],
       approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
       confirm: options.confirm === true,
+      confirmReal: options["confirm-real"] === true,
       waitApproval: options["wait-approval"] === true,
       timeout: options.timeout,
     }),
@@ -378,7 +383,7 @@ export const commands: Record<string, Command> = {
   "escrow sweep": {
     method: "escrow.sweep",
     args: ["escrow", "toAddress"],
-    usage: "escrow sweep <escrow> <to-address> [--chat <chat|group>] [--fee-rate n] [--max-fee-percent n] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
+    usage: "escrow sweep <escrow> <to-address> [--chat <chat|group>] [--fee-rate n] [--max-fee-percent n] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--confirm-real] [--wait-approval] [--timeout s]",
     summary: "Sweep settled fallback auto-payout UTXOs via BIP-341 Taproot key-path Schnorr spend to an external Testnet/Signet address",
     options: {
       chat: chatOpt,
@@ -398,6 +403,7 @@ export const commands: Record<string, Command> = {
       autoApproveSats: options["auto-approve-sats"],
       approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
       confirm: options.confirm === true,
+      confirmReal: options["confirm-real"] === true,
       waitApproval: options["wait-approval"] === true,
       timeout: options.timeout,
     }),

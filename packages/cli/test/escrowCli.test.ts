@@ -374,7 +374,9 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
       }
       return { status: "completed", escrow: { id: "esc_gate00002" }, txid: "cd".repeat(32) };
     });
-    const ctx = { runtime: { server: { node: { getState: () => baseEngineState(), escrowFund } } } } as unknown as ApiContext;
+    // A Testnet escrow: `--confirm` alone confirms it (a Mainnet one also needs --confirm-real: escrowMainnetConfirmReal.test.ts).
+    const escrowStatus = async () => ({ network: "mutinynet" });
+    const ctx = { runtime: { server: { node: { getState: () => baseEngineState(), escrowStatus, escrowFund } } } } as unknown as ApiContext;
     const fund = (params: Record<string, unknown>) =>
       callApi(ctx, "escrow.fund", { escrow: "esc_gate00002", ...params }).catch((err: unknown) => err as CliError);
 
@@ -430,6 +432,7 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
     const refundMessage = `Escrow esc_down00002 collateral requires >= 1 confirmation(s) before spending, 0 when last seen: could not refresh the confirmation count from ${explorer} (${fundMessage})`;
     const fakeNode = {
       getState: () => baseEngineState(),
+      escrowStatus: async () => ({ network: "mutinynet" }),
       escrowFund: vi.fn(async () => { throw down(fundMessage); }),
       escrowRefund: vi.fn(async () => { throw down(refundMessage); }),
     };
