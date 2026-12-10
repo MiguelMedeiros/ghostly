@@ -737,5 +737,8 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
     const skill = readFileSync(resolve(import.meta.dirname, "../SKILL.md"), "utf8");
     expect(skill).not.toMatch(/ESCROW_MAINNET_ENABLED|Testnet\/Signet only/);
     expect(skill).toContain("ghostly settings set escrowMainnetBeta true");
+    expect(skill).toContain("Only the owner turns it on: never run `ghostly settings set escrowMainnetBeta true`");
+    expect(skill).toContain("never pass `--confirm` on a Mainnet escrow");
+    expect(skill).toContain("a Mainnet escrow waits for the owner's approval instead");
   });
 });
