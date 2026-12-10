@@ -338,7 +338,7 @@ describe("group rename", () => {
     expect(COMMANDS["group rename"].params!(parseArgs(["Crew", "Book", "club"], {}), { group: "Crew", name: "Book club" })).toEqual({ group: "Crew", name: "Book club" });
   });
 
-  // Found in a bug hunt: with no daemon it answered the new name at once, exit 0, and left before any edge was open;
+  // Before: with no daemon it answered the new name at once, exit 0, and left before any edge was open;
   // the member online kept the old name until this profile next started the group.
   it("a one-shot waits until a member's edge took the new name, and says so; a daemon answers at once", async () => {
     const { ctx, node } = fake();
