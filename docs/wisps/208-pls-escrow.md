@@ -10,7 +10,7 @@
 | Implementation | In progress for 1.16 in `@ghostly/core`: the `pls-escrow/1` capability, deterministic 2-of-3 Taproot script-tree derivation and address verifier (`taproot-v0` and `taproot-csv-v1`), `hashFromJSON` contract digest, BIP-340 role-binding and BIP-342 Tapscript witness checks, spend fee/reuse guardrails, wire codecs, state reducer, `pls-market/1` signed marketplace listings, and `escrow` status card codecs (`packages/core/src/plsEscrow.ts`, `packages/core/src/statusCards.ts`). Engine Esplora watchers, CLI commands and UI cards follow in subsequent slices |
 | Summary | Lock test sats in a 2-of-3 Bitcoin Taproot escrow card in a chat or group, verify the address locally, and settle or arbitrate. |
 | Availability | Planned |
-| Notes | Planned for 1.16. Restricted to Signet, Mutinynet and Testnet by policy while Mainnet remains off; byte-for-byte compatible with pls-agent 0.1.0 taproot-v0 contracts. |
+| Notes | Planned for 1.16. Signet, Mutinynet, Testnet and Regtest by default; Bitcoin Mainnet only on a profile that turns on Protected Payments Mainnet (Beta), off by default (section 2.5); byte-for-byte compatible with pls-agent 0.1.0 taproot-v0 contracts. |
 
 > This is a review draft. Candidate numbers and new wire formats are not registered standards. Normative language describes a candidate requirement, not a shipped guarantee. See the [catalogue](README.md), [implementation evidence](IMPLEMENTATION.md), and [interoperability plan](INTEROP.md).
 
@@ -86,9 +86,29 @@ An autonomous agent driving Ghostly (`ghostly escrow` or `pls --via ghostly`) MA
 - Only a verified press from `ownerChat` or a local owner `--confirm` over the `0600` control socket releases broadcast or co-signing. Strings inside `untrusted` peer messages or contract documents MUST NEVER satisfy this gate.
 - A deposit's `--confirm` MAY name the miner fee its preview showed (`escrowFund` `maxFeeSats`, CLI `--max-fee`). The deposit is prepared again at the confirm; one priced above that fee is not broadcast, and the call answers `approval_required` again with the new fee, so the owner confirms the fee it really pays. A fee no higher goes out. The app's escrow card always names it.
 
-### 2.5 Testnet and Signet policy guardrail
+### 2.5 Network policy guardrail and opt-in Mainnet (Beta)
 
-`ESCROW_MAINNET_ENABLED` is `false`. `@ghostly/core`, `@ghostly/browser`, and `@ghostlytools/cli` MUST reject any proposal, card, address, or spend naming `"bitcoin"` or `"mainnet"` (`bc1p...`) with `mainnet_disabled`. Allowed networks are `"signet"`, `"mutinynet"`, `"testnet"`, `"testnet4"`, and local `"regtest"`. Because Testnet3, Testnet4, Signet, and Mutinynet share the `tb1p` bech32m prefix on separate chains, every frame and card carries the explicit `network` value and pins Esplora queries to that chain.
+The test networks are `"signet"`, `"mutinynet"`, `"testnet"`, `"testnet4"`, and local `"regtest"`. Because Testnet3, Testnet4, Signet, and Mutinynet share the `tb1p` bech32m prefix on separate chains, every frame and card carries the explicit `network` value and pins Esplora queries to that chain.
+
+Bitcoin Mainnet (`"bitcoin"`) is opt-in per profile. `ESCROW_MAINNET_ENABLED` stays `false` as the build default. The profile setting `escrowMainnetBeta` (the app's Protected Payments Mainnet (Beta) switch, CLI `settings set escrowMainnetBeta true`) is `false` by default and is a setting of that device only: no contact, relay or other device hears of it. While it is `true`, the engine passes `allowMainnet: true` to the `@ghostly/core` checks and to its Esplora client for the profile's own escrow actions.
+
+- **Wire spelling:** `"bitcoin"` is the only network name on the wire. An `escrow.propose` frame naming `"mainnet"` MUST be rejected (`mainnet_disabled` without the opt-in, `unknown_network` with it), and so MUST a card naming `"mainnet"`. Local command input MAY spell it `mainnet` or `bitcoin_mainnet` in any case; it is read as `bitcoin`. `hashFromJSON` names it `"bitcoin"` (§ 3.2).
+- **Refused while the setting is off:** proposing on `bitcoin` (`escrow propose`, including its `--esplora` check), joining a `bitcoin` contract (`escrow join`), and funding one (`escrow fund`) MUST fail with `mainnet_disabled` (CLI exit 1, `refused`). The `contractSig` a client adds by itself once the last key arrives is not added for a `bitcoin` contract, so it stays in `proposed`. The app does not offer Bitcoin when creating an escrow, and shows no QR code, `bitcoin:` URI or **Fund Escrow** button on a `bitcoin` card before it is funded; it asks the person to turn the setting on instead.
+- **Still done while the setting is off:** incoming `bitcoin` frames and cards are parsed, reduced and shown (the timeline hides their fenced frames as for any network), and the escrow address is watched on Esplora. Release, refund and arbitrate of a funded contract (each spending only collateral the engine verified on chain), dispute, cancel, and the sweep of a settled escrow's fallback payout stay available, so turning the setting off never strands coins.
+- **Prefix isolation:** each network's addresses MUST NOT be used on another. A `bitcoin` contract's escrow address MUST be `bc1p...`; a Signet, Mutinynet, Testnet or Testnet4 one MUST be `tb1p...`; a Regtest one MUST be `bcrt1p...`. Every `payoutAddress` and spend output MUST decode under the contract network's rules: a Mainnet address (`bc1...`, `1...`, `3...`) on a test network, a test address on `bitcoin`, or a `tb1` address on `regtest` (or `bcrt1` on another test network) is rejected with `network_mismatch`, and any Mainnet address is rejected with `mainnet_disabled` while Mainnet is not allowed. An `escrow.cosign` whose outputs mix Mainnet and test addresses is rejected (`network_mismatch`).
+- **Settlement fee rate on `bitcoin`:** release, refund, arbitrate and sweep use the per-call `feeRate` when one is given; it MUST be at least 1 sat/vB (`fee_below_relay_floor`) and at most 500 sat/vB (`fee_above_cap`). Without one, the engine reads Esplora `GET /fee-estimates` (the 3-block target, else 6, 2, 1, 12, else the first entry), clamps it to 1 to 500 sat/vB, and uses 2 sat/vB when the call fails or returns no positive rate. Test networks use 1.2 sat/vB when no rate is given. The § 2.3 bounds (relay floor, `maxFeePercent`) and the 546-sat output dust floor (above the 330-sat Taproot consensus dust) apply on every network. The deposit's fee is the one the paying wallet prices and the owner approves (§ 2.4).
+- **No auto-approval on `bitcoin`:** `escrowAutoApproveSats` MUST NOT apply to a `bitcoin` contract. Every deposit, release, refund, arbitration signature and sweep waits for the owner's approval or `--confirm` (§ 2.4), and the [WISP 406](406-message-buttons.md) approval prompt opens with `MAINNET BETA - REAL BITCOIN`. Cards and `statusCardText` say `sats` instead of `test sats` on `bitcoin`.
+
+Default explorers, in fallback order (a profile MAY set its own endpoint with `--esplora`):
+
+| Network | Esplora API | Transaction link |
+|---|---|---|
+| `bitcoin` | `https://blockstream.info/api`, `https://mempool.space/api` | `https://mempool.space/tx/<txid>` |
+| `signet` | `https://blockstream.info/signet/api`, `https://mempool.space/signet/api` | `https://blockstream.info/signet/tx/<txid>` |
+| `mutinynet` | `https://mutinynet.com/api` | `https://mutinynet.com/tx/<txid>` |
+| `testnet4` | `https://blockstream.info/testnet4/api`, `https://mempool.space/testnet4/api` | `https://blockstream.info/testnet4/tx/<txid>` |
+| `testnet` | `https://blockstream.info/testnet/api`, `https://mempool.space/testnet/api` | `https://blockstream.info/testnet/tx/<txid>` |
+| `regtest` | none: a local endpoint MUST be given | none |
 
 ## 3. Cryptographic construction and lifecycle (`pls-agent` 0.1.0 parity)
 
@@ -117,7 +137,7 @@ The Merkle root follows `TaprootBuilder::with_huffman_tree`:
 
 1. Compute `L_i = TaggedHash("TapLeaf", 0xc0 || compactSize(len(script_i)) || script_i)`.
 2. Repeatedly merge the two entries with smallest weight (breaking equal-weight ties by descending `TapNodeHash` byte order, matching `rust-bitcoin`'s max-heap over `(Reverse<u32>, TapNodeHash)`) into `TapBranch(a, b) = TaggedHash("TapBranch", min(a, b) || max(a, b))` with summed weight until one root remains. For weights `(5, 1, 1)`, `L_0` sits at depth 1 (65-byte control block) and `L_1`, `L_2` sit at depth 2 (97-byte control block).
-3. Compute `tweak = TaggedHash("TapTweak", INTERNAL_PUBKEY_XONLY || merkleRoot)` and `Q = lift_x(INTERNAL_PUBKEY_XONLY) + int(tweak) * G`, encoded as witness v1 bech32m (`tb1p...` or `bcrt1p...`).
+3. Compute `tweak = TaggedHash("TapTweak", INTERNAL_PUBKEY_XONLY || merkleRoot)` and `Q = lift_x(INTERNAL_PUBKEY_XONLY) + int(tweak) * G`, encoded as witness v1 bech32m (`tb1p...`, `bcrt1p...`, or `bc1p...` on `bitcoin`, § 2.5).
 
 Time-bounded refunds in `taproot-v0` use transaction `nLockTime` (`nSequence = 0xfffffffd`).
 
@@ -133,7 +153,7 @@ If both Seller and Arbitrator permanently disappear, Buyer can recover locked fu
 
 ### 3.2 Canonical contract digest (`hashFromJSON`) and golden vector
 
-Every party signs `UnsignedContract` (`version: 0`) over `plsHashFromJson`: arrays become `{"0": ..., "1": ...}` objects, canonical uint32 index keys sort numerically first, remaining keys sort by UTF-16 code units, `null` is rejected, and UTF-8 compact JSON is hashed with SHA-256. Ghostly maps `"signet"` and `"mutinynet"` to `"bitcoin_signet"`, `"testnet"` and `"testnet4"` to `"bitcoin_testnet"`, and `"regtest"` to `"bitcoin_regtest"`.
+Every party signs `UnsignedContract` (`version: 0`) over `plsHashFromJson`: arrays become `{"0": ..., "1": ...}` objects, canonical uint32 index keys sort numerically first, remaining keys sort by UTF-16 code units, `null` is rejected, and UTF-8 compact JSON is hashed with SHA-256. Ghostly maps `"signet"` and `"mutinynet"` to `"bitcoin_signet"`, `"testnet"` and `"testnet4"` to `"bitcoin_testnet"`, `"regtest"` to `"bitcoin_regtest"`, and `"bitcoin"` to `"bitcoin"`.
 
 Pinned 2-of-3 Signet/Testnet golden vector (verified against `pls-bitcoin-lib` 0.4.1):
 
@@ -165,7 +185,7 @@ States progress strictly forward: `proposed -> joined -> funded_mempool -> funde
 
 ### 4.2 Escrow protocol operations
 
-- **`escrow.propose`:** Binds `id` (`^esc_[a-z0-9]{8,48}$`), `title`, `network`, `collateralType`, `amountSats`, optional `sellerBondSats`, `minConfirmations`, `timelockBlocks`, optional `deadlineAt`, `termsHash` (64 lowercase hex), optional `termsFileId`, `quorum`, and `roles` (`buyer`, `seller`, `arbitrator` peer keys or `"*"` / `"open:<role>"` open placeholders on non-proposer slots, plus mandatory `xonly` and `roleBindSig` and optional `payoutAddress` + `payoutBindSig` strictly on the proposer's own slot; non-proposer slots MUST NOT supply keys or `payoutAddress`). Every `payoutAddress` and spend output is decoded against test-network P2TR/P2WPKH/P2WSH/P2PKH/P2SH rules (rejecting `witness-unknown` SegWit v2..v16 and non-32-byte v1 programs) and checked against the contract network's SegWit HRP (`tb1` vs `bcrt1`).
+- **`escrow.propose`:** Binds `id` (`^esc_[a-z0-9]{8,48}$`), `title`, `network`, `collateralType`, `amountSats`, optional `sellerBondSats`, `minConfirmations`, `timelockBlocks`, optional `deadlineAt`, `termsHash` (64 lowercase hex), optional `termsFileId`, `quorum`, and `roles` (`buyer`, `seller`, `arbitrator` peer keys or `"*"` / `"open:<role>"` open placeholders on non-proposer slots, plus mandatory `xonly` and `roleBindSig` and optional `payoutAddress` + `payoutBindSig` strictly on the proposer's own slot; non-proposer slots MUST NOT supply keys or `payoutAddress`). Every `payoutAddress` and spend output is decoded against the contract network's P2TR/P2WPKH/P2WSH/P2PKH/P2SH rules (Mainnet rules on `bitcoin`, test-network rules otherwise; rejecting `witness-unknown` SegWit v2..v16 and non-32-byte v1 programs) and checked against the contract network's SegWit HRP (`bc1`, `tb1` or `bcrt1`, § 2.5).
 - **`escrow.join`:** Binds `role`, `xonly`, optional immutable `payoutAddress` (with BIP-340 `payoutBindSig` over `SHA256("ghostly-pls-escrow/1 payout-bind\n" || contractId || "\n" || role || "\n" || payoutAddress || "\n" || termsHash)`, required if `payoutAddress` is added after `xonly` was already bound), `roleBindSig`, and (once all three `xonly` keys are present) `recomputedAddress` and `contractSig` over `unsignedContractDigest`. On open-slot proposals (`"*"` or `"open:<role>"`), the first valid `escrow.join` for that role permanently pins `roles[role].peer` to the authenticated sender. Both `buyer` and `seller` MUST bind `payoutAddress` before entering `joined`.
 - **`escrow.tx_status`:** Advisory `utxos: [{ txid, vout, sats, confirmations }]` prompting immediate local Esplora verification.
 - **`escrow.cosign`:** Requires `confirmations >= minConfirmations` and carries fresh `proposalId`, `intent` (`"release" | "refund" | "dispute_award"`), optional content-addressed `deliveryDigest` and `deliveryFileId`, `maxFeePercent` (clamped against the local policy ceiling, default `10%`), `outputs` (`>= 546` sats, bound strictly by `scriptPubKey` bytes to `seller`/`buyer` `payoutAddress` per `intent`), `feeSats`, and 1-of-2 signed `psbtsMetadata` (`{ psbtHex, pubkeys }[]`, decoded and verified against `verifiedUtxos`, `outputs`, `lockTime`, and the proposer's BIP-342 signature). Once re-disputed (`state === "disputed"`), a client cooperative proposal may supersede an unbroadcast `dispute_award` so buyer and seller can always settle cooperatively.
@@ -202,7 +222,7 @@ States progress strictly forward: `proposed -> joined -> funded_mempool -> funde
 }
 ```
 
-Older clients drop unknown `kind: "escrow"` and render `statusCardText(card)`. Supporting UIs render the chain badge, test-sats amount, verified 3-role pills from local contact/group rosters, QR and 1-tap Testnet/Signet wallet funding gated on `verifyEscrowAddress`, confirmation progress bar, and role-aware [WISP 406](406-message-buttons.md) actions (`Join as Seller`, `Join as Arbitrator`, `Fund Escrow`, `Release Payment`, `Request Refund`, `Open Dispute`, `Arbitrate -> Buyer`, `Arbitrate -> Seller`).
+Older clients drop unknown `kind: "escrow"` and render `statusCardText(card)`. Supporting UIs render the chain badge (a Mainnet (Beta) badge on `bitcoin`), the amount (test sats, or sats on `bitcoin`), verified 3-role pills from local contact/group rosters, QR and 1-tap wallet funding gated on `verifyEscrowAddress` (and on `bitcoin`, on the opt-in of § 2.5), confirmation progress bar, and role-aware [WISP 406](406-message-buttons.md) actions (`Join as Seller`, `Join as Arbitrator`, `Fund Escrow`, `Release Payment`, `Request Refund`, `Open Dispute`, `Arbitrate -> Buyer`, `Arbitrate -> Seller`).
 
 ### 4.4 Signed marketplace listings (`pls-market/1`)
 
@@ -219,6 +239,7 @@ The headless runtime ([1100](1100-headless.md)) ships `ghostly escrow <propose|j
 ## Compatibility and open decisions
 
 - Clients before 1.16 ignore `pls-escrow/1`, `escrow`, and `group-escrow` frames and render `statusCardText` on `kind: "escrow"` messages.
+- Clients built before the Mainnet (Beta) opt-in reject every `bitcoin` frame, card and address with `mainnet_disabled`, as § 2.5 required then; a `bitcoin` contract needs all three parties on a client that has the opt-in and has it turned on to join and fund.
 - Contracts using `collateralType: "taproot-v0"` export into byte-identical `pls-agent` 0.1.0 `contract.json` (`version: 0`, 4-space indent, no trailing newline).
 - Open decisions before Proposed: multi-arbitrator (`quorum > 1`) layouts in compact chat cards versus a dedicated [WISP 1200](1200-marketplace.md) mini-app (`PLS Escrow Studio`), optional Boltz Lightning-to-Taproot funding swaps on Signet, and optional read-only arbitrator reputation badges from [WISP 309](309-nostr-social.md).
 
@@ -227,10 +248,10 @@ The headless runtime ([1100](1100-headless.md)) ships `ghostly escrow <propose|j
 An implementation of WISP 208 MUST:
 
 1. recompute `tb1pszsrfeavu5cauef6sfq0e03mykprtyfrd86p2pecpw4jgvwaf4eqdr7v64` and digest `b5bf4b6cb0e63c8503b9bd6f1eebb97df16e98800d8bc20197f5ff72637bb061` for the 2-of-3 Signet golden vector (§ 3.2) and `tb1pyn4575t7s3x4w0g5xzyrd857ty687sdfzy0rkcg4dwtwm2x2mmesttetsu` for the 2-arbitrator Testnet vector;
-2. fail closed in `verifyEscrowAddress` on any character mismatch, wrong network prefix, off-curve or duplicate party pubkey, `amountSats < 546`, invalid timelock, or `"bitcoin"` / `"mainnet"` (`mainnet_disabled` while `ESCROW_MAINNET_ENABLED = false`);
+2. fail closed in `verifyEscrowAddress` on any character mismatch, wrong network prefix, off-curve or duplicate party pubkey, `amountSats < 546`, invalid timelock, a `bc1` address on a test network or a test address on `bitcoin` (`network_mismatch`), or `"bitcoin"` / `"mainnet"` and any `bc1` address unless the profile opted in to Mainnet (Beta) (`mainnet_disabled`, § 2.5);
 3. verify BIP-340 `roleBindSig` and `contractSig` across all roles before entering `joined`, and advance `funded_mempool`, `funded_confirmed`, and `settled` only on independent chain verification;
 4. reject spends violating the `1 sat/vB` relay floor, exceeding `maxFeePercent` (default `10%`), paying mismatched outputs across candidate leaves, or reusing an already-funded Taproot address;
-5. gate agent-initiated deposits and spend signatures on human owner approval whenever `amountSats > escrowAutoApproveSats` (default `0`).
+5. gate agent-initiated deposits and spend signatures on human owner approval whenever `amountSats > escrowAutoApproveSats` (default `0`), and always on `bitcoin` (§ 2.5).
 
 ## References
 
