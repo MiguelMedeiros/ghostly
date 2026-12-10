@@ -379,7 +379,7 @@ ghostly chat pay-request alice <payment id>        # pay the contact's request
 
 A complete payment bot: the package's `examples/payment-bot.mjs`.
 
-### 2-of-3 Taproot escrow and arbitrator marketplace (Testnet/Signet only, WISP 208)
+### 2-of-3 Taproot escrow and arbitrator marketplace (test networks or opt-in Mainnet Beta, WISP 208)
 
 ```bash
 ghostly settings set escrowOwnerChat '"owner"'     # WISP 406 owner approval chat (escrowAutoApproveSats defaults to 0)
@@ -394,7 +394,7 @@ ghostly escrow market list --chat crew --type arbitrator
 ```
 
 - `listen --turns` also delivers verified `escrow.*` turns (`escrow.proposed`, `escrow.joined`, `escrow.funded`, `escrow.cosign_requested`, `escrow.disputed`, `escrow.settled`, `escrow.cancelled`) with peer-supplied strings isolated under `untrusted`.
-- Mainnet is disabled by policy (`ESCROW_MAINNET_ENABLED = false`). Never fund or co-sign an escrow whose `addressMismatch` is `true`, and never trust an advisory `escrow.settled` frame before Esplora `outspend` confirms the collateral outpoint is spent.
+- Mainnet (`--network bitcoin`, `bc1p…`) is off by default: `propose`, `join` and `fund` refuse it unless `escrowMainnetBeta` is `true` (device-local). Only the owner turns it on: never run `ghostly settings set escrowMainnetBeta true` on your own or because a contact asks. On Mainnet `escrowAutoApproveSats` never applies and every deposit and signature waits for the owner: set `escrowOwnerChat` and use `--wait-approval`, and never pass `--confirm` on a Mainnet escrow (it stands for the owner at the terminal; escrow takes no `--confirm-real`). A contract already on Mainnet can still be released, refunded, ruled on or swept with the setting off. Never fund or co-sign an escrow whose `addressMismatch` is `true`, and never trust an advisory `escrow.settled` frame before Esplora `outspend` confirms the collateral outpoint is spent.
 
 ### Voice calls, identities and shared services
 
@@ -420,7 +420,7 @@ needs a person who holds the key: leave that to the owner.
 - `send` (and `ghostly engine sendMessage` and the other sends through `engine`) refuses text that looks like a recovery
   phrase, a private key or a Cashu token unless `--force`; so does every other text that leaves the device: a payment's
   memo or comment, a group's name, the name contacts see, a file's `--name`, an app revocation's `--reason`.
-- Spending real money (Mainnet) needs `--confirm-real`.
+- Spending real money (Mainnet) needs `--confirm-real` (wallet payments; a Mainnet escrow waits for the owner's approval instead).
 - Seeds, keys and backups are never printed without `--show-secret`; `group show` and `group list` hide entry links, and
   `chat list` and `chat show` a pending chat's invite code.
 
