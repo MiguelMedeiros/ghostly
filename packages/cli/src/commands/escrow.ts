@@ -4,10 +4,10 @@ import { type Command, force, here, sats } from "./shared";
 import type { OptionSpec } from "../args";
 
 const chatOpt: OptionSpec = { type: "string", description: "Chat or group (id, prefix, name, or group:<id>)" };
-const esploraOpt: OptionSpec = { type: "string", description: "Custom Testnet/Signet Esplora base URL (https://..., or http://127.0.0.1 for regtest)" };
+const esploraOpt: OptionSpec = { type: "string", description: "Custom Esplora base URL for the contract's network (https://..., or http://127.0.0.1 for regtest)" };
 const ownerGateOptions: Record<string, OptionSpec> = {
   "owner-chat": { type: "string", description: "Private 1:1 owner chat for WISP 406 Approve/Reject buttons (must match escrowOwnerChat when set)" },
-  "auto-approve-sats": { type: "number", description: "Stricter per-call auto-approve cap in test sats (clamped to <= escrowAutoApproveSats)" },
+  "auto-approve-sats": { type: "number", description: "Stricter per-call auto-approve cap in sats on test networks (clamped to <= escrowAutoApproveSats; Mainnet always asks the owner)" },
   "approval-id": { type: "string", description: "Approved WISP 406 approval id to consume" },
   confirm: { type: "boolean", description: "Confirm interactive owner approval when no ownerChat is configured" },
   "wait-approval": { type: "boolean", description: "Wait in-place for the owner's WISP 406 Approve/Reject tap" },
@@ -26,12 +26,12 @@ export const commands: Record<string, Command> = {
     method: "escrow.arbitrate",
     args: ["escrow"],
     usage: "escrow arbitrate <escrow> [--chat <chat|group>] [--award buyer|seller] [--output address:sats]... [--rest-to <address>] [--proposal-id <id>] [--fee-rate n] [--max-fee-percent n] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
-    summary: "Propose a 1-of-2 arbitrator dispute ruling (full award or custom split outputs) on Testnet/Signet",
+    summary: "Propose a 1-of-2 arbitrator dispute ruling (full award or custom split outputs) on a test network or opt-in Mainnet Beta",
     options: {
       chat: chatOpt,
       award: { type: "string", choices: ["buyer", "seller"], description: "Award full collateral (minus miner fee) to buyer or seller" },
       output: { type: "list", description: "Explicit split payout output as <address>:<sats> (repeatable)" },
-      "rest-to": { type: "string", description: "Send remaining collateral minus miner fee to this Testnet/Signet address" },
+      "rest-to": { type: "string", description: "Send remaining collateral minus miner fee to this address on the contract's network" },
       "proposal-id": { type: "string", description: "Explicit sp_... proposal id" },
       "fee-rate": { type: "number", description: "Miner fee rate in sat/vB (>= 1)" },
       "max-fee-percent": { type: "number", description: "Maximum miner fee cap as percentage of collateral (<= 10)" },
@@ -105,10 +105,10 @@ export const commands: Record<string, Command> = {
     method: "escrow.fund",
     args: ["escrow"],
     usage: "escrow fund <escrow> [--chat <chat|group>] [--amount <sats>] [--tx-hex <hex>] [--stdin] [--fee-rate n] [--max-fee <sats>] [--allow-shared-address] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
-    summary: "Fund a verified 2-of-3 Taproot escrow on Signet, Mutinynet, Testnet4 or Regtest (gated by WISP 406 owner approval)",
+    summary: "Fund a verified 2-of-3 Taproot escrow on Signet, Mutinynet, Testnet4, Regtest or opt-in Mainnet Beta (gated by WISP 406 owner approval)",
     options: {
       chat: chatOpt,
-      amount: { type: "number", description: "Deposit amount in test sats (default: contract collateral)" },
+      amount: { type: "number", description: "Deposit amount in sats (default: contract collateral)" },
       "tx-hex": { type: "string", description: "Pre-signed raw funding transaction hex (or pass via --stdin)" },
       stdin: { type: "boolean", description: "Read raw funding transaction hex from stdin" },
       "fee-rate": { type: "number", description: "Miner fee rate in sat/vB (>= 1)" },
@@ -144,7 +144,7 @@ export const commands: Record<string, Command> = {
     options: {
       chat: chatOpt,
       role: { type: "string", choices: ["buyer", "seller", "arbitrator"], description: "Contract role to claim (buyer, seller or arbitrator)" },
-      "payout-address": { type: "string", description: "Testnet/Signet payout address for settlement" },
+      "payout-address": { type: "string", description: "Payout address on the contract's network for settlement" },
       "allow-shared-address": { type: "boolean", description: "Allow reusing an address with prior UTXOs" },
       esplora: esploraOpt,
     },
@@ -214,7 +214,7 @@ export const commands: Record<string, Command> = {
       summary: { type: "string", description: "Short summary (up to 280 characters)" },
       description: { type: "string", description: "Detailed description (up to 2000 characters, or pass via --stdin)" },
       stdin: { type: "boolean", description: "Read --description from stdin" },
-      "price-sats": { type: "number", description: "Fee or price in test sats (0 or positive integer)" },
+      "price-sats": { type: "number", description: "Fee or price in sats (0 or positive integer)" },
       force,
     },
     params: ({ options }, a) => {
@@ -246,7 +246,7 @@ export const commands: Record<string, Command> = {
       id: { type: "string", description: "Explicit esc_... contract id" },
       network: { type: "string", description: "mutinynet (default), signet, testnet4, testnet, regtest or bitcoin (bitcoin requires settings set escrowMainnetBeta true)" },
       "collateral-type": { type: "string", choices: ["taproot-v0", "taproot-csv-v1"], description: "taproot-v0 or taproot-csv-v1" },
-      "seller-bond": { type: "number", description: "Optional seller bond in test sats (default 0)" },
+      "seller-bond": { type: "number", description: "Optional seller bond in sats (default 0)" },
       "min-confirmations": { type: "number", description: `Confirmations before funded_confirmed (${PROPOSE_LIMITS.minConfirmations.min} to ${PROPOSE_LIMITS.minConfirmations.max}, default 1)` },
       "timelock-blocks": { type: "number", description: `Relative CSV safety timelock in blocks (${PROPOSE_LIMITS.timelockBlocks.min} to ${PROPOSE_LIMITS.timelockBlocks.max}: 0 keeps taproot-v0, 1 or more enables taproot-csv-v1)` },
       "deadline-at": { type: "number", description: "Advisory delivery deadline timestamp in ms" },
@@ -258,7 +258,7 @@ export const commands: Record<string, Command> = {
       role: { type: "string", choices: ["buyer"], description: "Proposer role: buyer (sellers post offers via escrow market post and join via escrow join)" },
       seller: { type: "string", description: "Pinned seller Ghostly peer/member key (or * in groups)" },
       arbitrator: { type: "string", description: "Pinned arbitrator Ghostly peer/member key (default *)" },
-      "payout-address": { type: "string", description: "Testnet/Signet payout address for buyer" },
+      "payout-address": { type: "string", description: "Payout address on --network for buyer" },
       "allow-shared-address": { type: "boolean", description: "Allow reusing an address with prior UTXOs" },
       esplora: esploraOpt,
       force,
@@ -364,7 +364,7 @@ export const commands: Record<string, Command> = {
     summary: "Inspect verified Taproot escrow state, bound pubkeys, UTXOs and active spend proposals",
     options: {
       chat: chatOpt,
-      refresh: { type: "boolean", description: "Poll Signet/Testnet Esplora immediately before returning" },
+      refresh: { type: "boolean", description: "Poll the contract network's Esplora immediately before returning" },
       esplora: esploraOpt,
     },
     params: ({ options }, a) => ({
@@ -379,7 +379,7 @@ export const commands: Record<string, Command> = {
     method: "escrow.sweep",
     args: ["escrow", "toAddress"],
     usage: "escrow sweep <escrow> <to-address> [--chat <chat|group>] [--fee-rate n] [--max-fee-percent n] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
-    summary: "Sweep settled fallback auto-payout UTXOs via BIP-341 Taproot key-path Schnorr spend to an external Testnet/Signet address",
+    summary: "Sweep settled fallback auto-payout UTXOs via BIP-341 Taproot key-path Schnorr spend to an external address on the contract's network",
     options: {
       chat: chatOpt,
       "fee-rate": { type: "number", description: "Miner fee rate in sat/vB (>= 1)" },
