@@ -20,6 +20,13 @@ describe("the argument parser", () => {
     expect(parseArgs([`--label=${HYPHEN_KEY}`], { label: { type: "string", description: "" } }).options.label).toBe(HYPHEN_KEY);
   });
 
+  it("refuses an option named like a member every object has as unknown, not as one the command takes", () => {
+    const list = COMMANDS["chat list"];
+    for (const argv of [["--constructor", "x"], ["--toString"], ["--valueOf"], ["--__proto__", "x"], ["--hasOwnProperty=1"], ["--no-constructor"], ["--no-toString"], ["--no-__proto__"]]) {
+      expect(() => parseArgs(argv, list.options ?? {}, idSlot(list), { command: "chat list" }), argv.join(" ")).toThrow(new RegExp(`^Unknown option ${argv[0].split("=")[0]} for ghostly chat list`));
+    }
+  });
+
   it("refuses a text positional that starts with a dash, unless it comes after --", () => {
     expect(() => parseArgs(["chat", "-oops"], {})).toThrow(/Unknown option -oops/);
     expect(parseArgs(["--profile", "bot", "--", "chat", "-a dash"], {})).toEqual({ positionals: ["chat", "-a dash"], options: { profile: "bot" } });
