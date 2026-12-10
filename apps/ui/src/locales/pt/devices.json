@@ -20,6 +20,35 @@
     "tryAgain": "Tentar de novo",
     "waiting": "Aguardando seu outro dispositivo…"
   },
+  "companion": {
+    "cliHint": "Execute no host do seu companion CLI para registrar este dispositivo",
+    "codeLabel": "Código de pareamento ou chave do companion",
+    "codePlaceholder": "ghostly-companion:v1:... ou chave do dispositivo",
+    "connected": "Conectado",
+    "copyCodeFailed": "Não foi possível copiar. Selecione o código acima e copie.",
+    "hideCode": "Ocultar código",
+    "info": "Sincroniza conversas, grupos, contatos e leitura de ponta a ponta com seu daemon CLI. Chaves de carteira, ecash e gastos Mainnet nunca sincronizam.",
+    "lead": "Peer companion CLI 24/7",
+    "leadHint": "Receba e atualize mensagens pelo seu próprio daemon Ghostly.",
+    "nameLabel": "Nome (opcional)",
+    "namePlaceholder": "Pi de casa",
+    "offline": "Offline",
+    "pairButton": "Parear companion",
+    "pairSubmit": "Salvar companion",
+    "peerStats": "Mudanças a enviar: {{pending}} · Sincronizados: {{scopes}}",
+    "rePairNotice": "Segredo rotacionado. Compartilhe o novo código com: {{devices}}",
+    "revokeButton": "Revogar",
+    "revokeConfirm": "Confirmar revogação",
+    "secretLabel": "Segredo compartilhado (para chave avulsa)",
+    "secretPlaceholder": "Opcional com código de pareamento",
+    "showCode": "Mostrar código",
+    "summary": "Sincronizados (conversas, grupos, contatos): {{scopes}} · Mudanças guardadas: {{buffered}}",
+    "syncDone": "Sincronização com o companion concluída.",
+    "syncNow": "Sincronizar agora",
+    "syncing": "Sincronizando…",
+    "title": "Sincronização companion",
+    "walletSafetyNote": "Seeds de carteira, provas Cashu e gastos Mainnet nunca saem deste dispositivo via companion."
+  },
   "defaultName": {
     "app": "App para {{os}}",
     "browser": "Navegador",
@@ -263,8 +292,7 @@
     "home": {
       "bark": "Uma saída ou um envio ainda em aberto lá não pode ser concluído aqui.",
       "fedimint": "Aqui ela é recuperada da federação; essa recuperação ainda não foi testada.",
-      "line": "{{wallet}} fica em {{device}}. Depois da remoção, ela abre aqui.",
-      "usdt": "O envio fica desativado aqui até você confirmar a última transação dela na blockchain."
+      "line": "{{wallet}} fica em {{device}}. Depois da remoção, ela abre aqui."
     },
     "later": "{{size}} de arquivos grandes ainda estão só em {{device}}.",
     "laterNext": "Eles vêm quando os dois dispositivos estão ligados. Se você remover antes, eles se perdem.",
@@ -368,8 +396,7 @@
       "home": {
         "bark": "Uma saída ou um envio ainda em aberto aqui não pode ser concluído sem isso.",
         "fedimint": "Seus outros dispositivos a recuperam da federação; essa recuperação ainda não foi testada.",
-        "line": "{{wallet}} fica neste dispositivo. O que ela guarda aqui não está nos seus outros dispositivos.",
-        "usdt": "Seus outros dispositivos não podem enviar dela até você confirmar a última transação dela na blockchain."
+        "line": "{{wallet}} fica neste dispositivo. O que ela guarda aqui não está nos seus outros dispositivos."
       },
       "removing": "Removendo…",
       "title": "Remover {{name}} deste dispositivo?"
@@ -395,6 +422,7 @@
   },
   "takeover": {
     "checking": "Verificando qual dispositivo está ativo · cerca de 30 segundos",
+    "closed": "Outra coisa fechou seu conjunto de dispositivos.",
     "confirm": "Digite {{device}} para confirmar",
     "fail": {
       "changed": "A senha de bloqueio mudou depois que este dispositivo teve o perfil",

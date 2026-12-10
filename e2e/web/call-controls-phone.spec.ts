@@ -1,5 +1,6 @@
 import type { BrowserContext, Locator, Page } from "@playwright/test";
 import { connect, expect, link, test, type Peer } from "../support/fixtures";
+import { watchCalls } from "../support/callTrace";
 import { iosKeyboard, keyboard } from "../support/keyboard";
 import { smallTargets } from "../support/touchTargets";
 
@@ -279,6 +280,54 @@ for (const width of [320, 414]) {
   });
 }
 
+/**
+ * Makes the call's connection in this page say its ICE went `disconnected` (paired-calls.spec.ts): the call shows
+ * Reconnecting... and restarts ICE. The page must be watched with `watchCalls` from before the call.
+ */
+const loseIce = (peer: Peer) => peer.page.evaluate(() => {
+  const recorded = (globalThis as unknown as { __callPcs?: { pc: RTCPeerConnection }[] }).__callPcs ?? [];
+  const pc = recorded.map((r) => r.pc).filter((pc) => pc.getTransceivers().length > 0).pop();
+  if (!pc) throw new Error("no call connection");
+  Object.defineProperty(pc, "iceConnectionState", { configurable: true, get: () => "disconnected" });
+  pc.oniceconnectionstatechange?.(new Event("iceconnectionstatechange"));
+});
+
+/** The whole window's state line: its parts that lie under the corner button. */
+const underCorner = (page: Page) => page.getByTestId("call-window").evaluate((win) => {
+  const button = win.querySelector("[data-testid=call-minimize]")!.getBoundingClientRect();
+  return [...win.querySelectorAll("[data-testid=call-status] > span")].flatMap((part) => [...part.getClientRects()]
+    .filter((r) => r.left < button.right && r.right > button.left && r.top < button.bottom && r.bottom > button.top)
+    .map((r) => `${part.textContent} at ${Math.round(r.left)}..${Math.round(r.right)}, ${Math.round(r.top)}..${Math.round(r.bottom)}`));
+});
+
+for (const language of ["es", "pt", "it"]) {
+  test(`a 320 px phone's call says Reconnecting clear of the corner button: ${language}`, { tag: ["@feature:calls.reconnect", "@feature:app.mobile-layout", "@feature:app.i18n"] }, async ({ peer }, testInfo) => {
+    const alice = await peer("alice");
+    const bob: Peer = await peer("bob", { mobile: true, viewport: { width: 320, height: 640 } });
+    await link(alice, bob);
+    await connect(alice, bob);
+    await bob.page.evaluate((language) => {
+      const settings = JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}");
+      localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...settings, language }));
+    }, language);
+    await bob.page.reload();
+    await expect(bob.page.locator("html")).toHaveAttribute("lang", new RegExp(`^${language}`));
+    await watchCalls(bob.page);
+    await expect(bob.page.getByTestId("call-audio")).toBeEnabled({ timeout: 30_000 });
+    await bob.page.getByTestId("call-audio").click();
+    await alice.page.getByTitle("Accept audio call").click();
+    const status = bob.page.getByTestId("call-status");
+    await expect(status).toHaveAttribute("data-state", "connected");
+    await loseIce(bob);
+    await expect(status).toHaveAttribute("data-reconnecting", "true");
+    await bob.page.screenshot({ path: testInfo.outputPath(`reconnecting-320-${language}.png`) });
+    // "Llamada de audio  Reconectando..." was centred over the whole 320 px and started at 49: under the button (16..60).
+    await expect.poll(() => underCorner(bob.page)).toEqual([]);
+    await bob.page.getByTestId("call-hang-up").click();
+    await expect(alice.page.getByTestId("call-status")).toHaveCount(0);
+  });
+}
+
 /** The page stops (or, with null, starts again) listing this device, and hears that the devices changed (media-devices.spec.ts). */
 const unplug = (peer: Peer, deviceId: string | null) => peer.page.evaluate((deviceId) => {
   const media = navigator.mediaDevices as MediaDevices & { real?: MediaDevices["enumerateDevices"]; hidden?: string | null };
@@ -392,6 +441,58 @@ test("on a 320 px phone a call's device and screen-share notices show their whol
   expect(await wholeText(sharing)).toEqual({ cut: 0, inside: true });
   await bob.page.getByTestId("call-hang-up").click();
   await expect(alice.page.getByTestId("call-status")).toHaveCount(0);
+});
+
+/**
+ * Your sharing notice's two parts, the sentence and whether the screen's sound goes ("· Compartilhando o som"), by
+ * their lines of text: where the sound part's first line is against the sentence's last, and which parts are cut.
+ */
+const sharingParts = (page: Page) => page.getByTestId("call-sharing").evaluate((notice) => {
+  const sound = notice.querySelector("[data-testid=call-sharing-sound]")!;
+  const lines = (node: Node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return [...range.getClientRects()].filter((r) => r.width > 0);
+  };
+  // The sentence's own text, whether the sound part is beside it or inside its words.
+  const sentenceLines = lines(notice.querySelector(".call-notice-words")!.firstChild!), soundLines = lines(sound);
+  return {
+    // A line of the sound part above the sentence's last one: the two stand side by side, not one after the other.
+    beside: soundLines[0].top < sentenceLines[sentenceLines.length - 1].top - 1,
+    cut: [...notice.querySelectorAll<HTMLElement>(".call-notice-words, [data-testid=call-sharing-sound]")]
+      .filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent),
+  };
+});
+
+/**
+ * "Você está compartilhando sua tela · Compartilhando o som": the sound part was a column of its own beside the
+ * sentence in a narrow window, its middle dot alone on the first line, and in the small window each part was cut on its
+ * own ("Você está… · C…"). It follows the sentence now, and the small window cuts the one line once.
+ */
+test("in a narrow window your sharing notice reads as one sentence with its sound, cut once in the small window", { tag: ["@feature:calls.screen-share", "@feature:calls.mini-window", "@feature:app.i18n"] }, async ({ peer }) => {
+  const alice = await peer("alice", { viewport: { width: 375, height: 740 } });
+  const bob = await peer("bob");
+  await link(alice, bob);
+  await connect(alice, bob);
+  await alice.page.evaluate(() => {
+    const settings = JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}");
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...settings, language: "pt" }));
+  });
+  await alice.page.reload();
+  await expect(alice.page.locator("html")).toHaveAttribute("lang", /^pt/);
+  await expect(alice.page.getByTestId("call-audio")).toBeEnabled({ timeout: 30_000 });
+  await alice.page.getByTestId("call-audio").click();
+  await bob.page.getByTitle("Accept audio call").click();
+  await expect(alice.page.getByTestId("call-status")).toHaveAttribute("data-state", "connected");
+  await alice.page.getByTestId("share-screen").click();
+  await expect(alice.page.getByTestId("call-sharing-sound")).toBeVisible();
+  expect(await sharingParts(alice.page)).toEqual({ beside: false, cut: [] });
+
+  await alice.page.getByTestId("call-minimize").click();
+  await expect(alice.page.getByTestId("call-window")).toHaveAttribute("data-mini", "true");
+  await expect.poll(async () => (await sharingParts(alice.page)).cut.length).toBe(1);
+  await alice.page.getByTestId("call-hang-up").click();
+  await expect(bob.page.getByTestId("call-status")).toHaveCount(0);
 });
 
 test("on a phone the notice that the contact shares their screen is clear of your own picture",{ tag: ["@feature:calls.video", "@feature:calls.screen-share", "@feature:app.mobile-layout"] }, async ({ peer }) => {

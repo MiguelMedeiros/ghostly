@@ -275,6 +275,22 @@ describe("a session that opens with no card due", () => {
   }, 30_000);
 });
 
+describe("a card whose text reaches the floor once the session is open", () => {
+  it("goes again on that session: the session's look ran while the floor still carried it, and found none due", async () => {
+    cardRestoreTiming.everyMs = 2_000;
+    cleanup.push(async () => { cardRestoreTiming.everyMs = CARD_RESTORE_EVERY_MS; });
+    const t = await setup();
+    await vi.waitFor(() => expect(t.view().sessionOffers?.peer).toContain(APPS_CAPABILITY));
+    await new Promise(resolve => setTimeout(resolve, 500));
+    // Sent while the chat was not live yet: the floor took it, and said so after the session opened.
+    const bare = { ...floored("L", appCard, { cardRestore: undefined, timestamp: Date.now() - 5_000 }), linkId: t.id };
+    await db.putMessage(bare);
+    await (t.node as unknown as { cardWentBare(linkId: string, message: StoredMessage): Promise<void> }).cardWentBare(t.id, bare);
+    await vi.waitFor(() => expect(t.contactEdits.map(e => e.id)).toEqual([WIRE("L")]), { timeout: 10_000, interval: 250 });
+    expect(t.contactEdits[0]).toMatchObject({ e: 1, m: statusCardText(appCard), sc: appCard });
+  }, 30_000);
+});
+
 describe("a contact that says edit/1 again and again", () => {
   it("costs one look through the history, not one per time: the flips coalesce, and a card due since still goes after the gap", async () => {
     // The gap is 30 s, most of this file's run: a shorter one still holds the flips and the 2 s wait below.

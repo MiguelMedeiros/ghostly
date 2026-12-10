@@ -117,6 +117,16 @@ describe("app events", () => {
     ]);
   });
 
+  it("stops reporting messages and close for an unserved app even before any other app opens", async () => {
+    const { frame, seen, serve, profile } = await setup("unserved-mid.jsonl", [CHESS]);
+    frame("c1", { app: "id:c1:chess", o: "open", v: "2.3.0" });
+    serve([]);
+    utimesSync(join(profile, "apps.json"), new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+    frame("c1", { app: "id:c1:chess", d: "after unserve" });
+    frame("c1", { app: "id:c1:chess", o: "close" });
+    expect(seen()).toEqual([{ type: "app.opened", chat: "c1", app: CHESS, version: "2.3.0" }]);
+  });
+
   describe("a contact repeating opens", () => {
     /** Served apps by name, and the engine's stand-in counting the chat app ids it derives (each a hash and an HMAC). */
     const NAMES = ["a", "b", "c", "d", "e"];

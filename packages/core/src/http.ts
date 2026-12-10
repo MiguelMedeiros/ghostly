@@ -334,11 +334,22 @@ export function withViewerPolicy(headers: HeaderList, relayOnly = false): Header
 }
 
 /**
+ * Whether `url` is on the target's origin, or on the same scheme and port under another loopback name: an app that
+ * builds its redirects from its own base URL says `127.0.0.1` while the contact shared `localhost`. The location only
+ * goes back as a path, and the next request still goes to the target, so it reaches nothing else.
+ */
+function onTargetOrigin(url: URL, target: LocalTarget): boolean {
+  if (url.origin === target.origin) return true;
+  const own = new URL(target.origin);
+  return url.protocol === own.protocol && url.port === own.port && LOOPBACK_HOSTS.has(url.hostname);
+}
+
+/**
  * Turns `http://localhost:3400/base/x` into `/x` so the client never learns or
  * follows the local address. Null when the location is not on the target origin
- * and under its base path. A relative one (`edit`, `?page=2`, `../x`) is read
- * against `from`, the local URL of the request it answers, as a browser reads it;
- * without one, against the base path.
+ * (or its port under another loopback name) and under its base path. A relative
+ * one (`edit`, `?page=2`, `../x`) is read against `from`, the local URL of the
+ * request it answers, as a browser reads it; without one, against the base path.
  */
 export function relativizeLocation(location: string, target: LocalTarget, from?: string): string | null {
   let url: URL;
@@ -347,7 +358,7 @@ export function relativizeLocation(location: string, target: LocalTarget, from?:
   } catch {
     return null;
   }
-  if (url.origin !== target.origin || url.username || url.password) return null;
+  if (!onTargetOrigin(url, target) || url.username || url.password) return null;
   let path = url.pathname;
   if (target.basePath) {
     if (path !== target.basePath && !path.startsWith(`${target.basePath}/`)) return null;
@@ -764,6 +775,8 @@ class BodyQueue implements AsyncIterable<Uint8Array> {
   private done = false;
   private error: Error | null = null;
   private wake: (() => void) | null = null;
+  /** Its reader stopped reading before the end. */
+  private left = false;
   /** Bytes received and not yet read. */
   held = 0;
   /** Bytes read so far, all told. */
@@ -775,26 +788,39 @@ class BodyQueue implements AsyncIterable<Uint8Array> {
   /** `all`: what every queue of the same client holds, kept with this one's. */
   constructor(private readonly all: { held: number }) {}
 
+  /**
+   * The one way queued bytes leave unread (an error end, `drop`, a reader that left): they come off the client's total
+   * as `held` goes to 0 with them, so a second end takes nothing more off.
+   */
+  private release(): void {
+    this.chunks = [];
+    this.all.held -= this.held;
+    this.held = 0;
+  }
+
   push(chunk: Uint8Array): void {
+    // Its reader left: nobody takes what still arrives, so it is neither kept nor counted.
+    if (this.left) return;
     this.chunks.push(chunk);
     this.held += chunk.length;
     this.all.held += chunk.length;
     this.wake?.();
   }
 
+  /**
+   * Ends the body. One that ends in an error (let go, reset, timed out, the link closed) is read no further: what it
+   * still holds goes at once, as with `drop`, and the reader gets the error.
+   */
   finish(error?: Error): void {
     if (this.done) return;
+    if (error) return this.drop(error);
     this.done = true;
-    this.error = error ?? null;
-    if (error) this.fail(error);
     this.wake?.();
   }
 
   /** Lets go of what was not read yet, ended or not: the reader gets `error` in its place. */
   drop(error: Error): void {
-    this.chunks = [];
-    this.all.held -= this.held;
-    this.held = 0;
+    this.release();
     this.done = true;
     this.error = error;
     this.fail(error);
@@ -802,18 +828,28 @@ class BodyQueue implements AsyncIterable<Uint8Array> {
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<Uint8Array> {
-    for (;;) {
-      while (this.chunks.length > 0) {
-        const chunk = this.chunks.shift()!;
-        this.held -= chunk.length;
-        this.all.held -= chunk.length;
-        this.taken += chunk.length;
-        yield chunk;
+    try {
+      for (;;) {
+        while (this.chunks.length > 0) {
+          const chunk = this.chunks.shift()!;
+          this.held -= chunk.length;
+          this.all.held -= chunk.length;
+          this.taken += chunk.length;
+          yield chunk;
+        }
+        if (this.error) throw this.error;
+        if (this.done) return;
+        await new Promise<void>((resolve) => (this.wake = resolve));
+        this.wake = null;
       }
-      if (this.error) throw this.error;
-      if (this.done) return;
-      await new Promise<void>((resolve) => (this.wake = resolve));
-      this.wake = null;
+    } finally {
+      // Left before the end (a `for await` broken out of, as the web opener does on "cancel"): what is queued goes, and
+      // a later read gets an error rather than a body with a hole in it.
+      if (!this.done || this.chunks.length > 0) {
+        this.left = true;
+        this.release();
+        this.error ??= new GhostlyHttpError("aborted", "Response body let go");
+      }
     }
   }
 }

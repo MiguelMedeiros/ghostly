@@ -27,16 +27,22 @@ async function profile(): Promise<{ mesh: string; community: string }> {
   return { mesh: mesh.id, community: community.id };
 }
 
-function engine(offline: boolean, deferGroups = false): { node: GhostlyNode; read: string[] } {
+function engine(offline: boolean, deferGroups = false): { node: GhostlyNode; read: string[]; whole: string[] } {
   const read: string[] = [];
-  const whole = db.getMessages.bind(db);
+  const whole: string[] = [];
+  const origWhole = db.getMessages.bind(db);
   vi.spyOn(db, "getMessages").mockImplementation(async (linkId, ...rest) => {
-    if (linkId.startsWith("group:")) read.push(linkId);
-    return whole(linkId, ...rest);
+    if (linkId.startsWith("group:")) whole.push(linkId);
+    return origWhole(linkId, ...rest);
+  });
+  const origPage = db.getMessagePage.bind(db);
+  vi.spyOn(db, "getMessagePage").mockImplementation(async (linkId, opts) => {
+    if (linkId.startsWith("group:") && opts.limit >= 256) read.push(linkId);
+    return origPage(linkId, opts);
   });
   node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() },
     { transport: fixture as never, automaticWallets: false, nativeTransports: {}, singleDevice: true, offline, deferGroups });
-  return { node, read };
+  return { node, read, whole };
 }
 
 /**
@@ -67,10 +73,11 @@ it("a run that leaves the groups unstarted reads each group's newest message at 
   expect(Object.fromEntries(node.getState().groups.map(g => [g.id, g.lastMessageAt]))).toEqual({ [mesh]: 1002, [community]: 2002 });
 }, 30000);
 
-it("a run that may start the groups reads each history whole at start, as before", async () => {
+it("a run that may start the groups hydrates each group's recent window at start without whole-history scans", async () => {
   const { mesh, community } = await profile();
-  const { node, read } = engine(false);
+  const { node, read, whole } = engine(false);
   await node.start();
+  expect(whole).toEqual([]);
   expect(new Set(read)).toEqual(new Set([`group:${mesh}`, `group:${community}`]));
   expect(Object.fromEntries(node.getState().groups.map(g => [g.id, g.lastMessageAt]))).toEqual({ [mesh]: 1002, [community]: 2002 });
 }, 30000);

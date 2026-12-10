@@ -4,12 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { endOtherCalls } from "@ghostly/react";
 import type { GroupView } from "@ghostly/browser/shared/types";
 import { GroupCallButton } from "../../components/GroupCallButton";
+import { LockScreen } from "../../components/LockScreen";
 import { GroupCallView, type GroupCallParticipant, type GroupCallState } from "../../components/GroupCallView";
 import type { LivekitModule } from "../../hooks/useGroupCall";
 import type { GroupCallModeration, GroupCallModerationResult, GroupCallRoomState } from "../../lib/groupCallModeration";
 import { axeViolations } from "../axe";
 import { fakeEngine, groupView } from "../fakeEngine";
 import { renderApp } from "../render";
+import { FakeTrack } from "../../../../../packages/react/test/fakes";
 
 // covers: calls.group
 
@@ -20,6 +22,11 @@ import { renderApp } from "../render";
  * node without the route says so.
  */
 
+const lockedCall = vi.hoisted(() => ({ isLocked: false }));
+vi.mock("../../contexts/LockScreenContext", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../contexts/LockScreenContext")>()),
+  useLockScreen: () => ({ isLocked: lockedCall.isLocked, hasUnlocked: true, retryAt: null, lock: () => {}, unlock: async () => false, resetTimer: () => {}, ringing: [], offerCall: () => () => {}, callEndSaid: "" }),
+}));
 vi.mock("../../lib/sounds", () => ({ playSound: vi.fn(() => () => {}), startRinging: vi.fn(() => () => {}), installAudioGestures: () => () => {}, warmSound: () => {} }));
 vi.mock("@tauri-apps/api/core", async (importOriginal) => ({ ...await importOriginal<object>(), invoke: vi.fn(async () => undefined) }));
 
@@ -38,9 +45,11 @@ function person(identity: string, name: string): GroupCallParticipant {
 const call: GroupCallState = { local: person("me".padEnd(52, "m"), "Me"), participants: [person(ANA, "Ana"), person(BO, "Bo")], activeSpeaker: null };
 const names: Record<string, string> = { [ANA]: "Ana", [BO]: "Bo" };
 
-function adminView({ inGroup = () => true }: { inGroup?: (identity: string) => boolean } = {}) {
+function adminView({ inGroup = () => true, shown = call }: { inGroup?: (identity: string) => boolean; shown?: GroupCallState } = {}) {
   const handlers = { onToggleMic: vi.fn(), onToggleCamera: vi.fn(), onToggleScreen: vi.fn(), onLeave: vi.fn() };
-  return renderApp(<GroupCallView call={call} groupName="Club" {...handlers} nameOf={(id) => names[id] ?? id} moderator={{ groupId: "group-1", inGroup }} />);
+  const draw = (next: GroupCallState) => <GroupCallView call={next} groupName="Club" {...handlers} nameOf={(id) => names[id] ?? id} moderator={{ groupId: "group-1", inGroup }} />;
+  const result = renderApp(draw(shown));
+  return { ...result, rerenderWith: (next: GroupCallState) => result.rerender(draw(next)) };
 }
 const tileOf = (identity: string) => screen.getAllByTestId("group-call-tile").find((tile) => tile.dataset.identity === identity)!;
 const menuButton = (identity: string) => within(tileOf(identity)).getByTestId("group-call-moderate");
@@ -48,6 +57,9 @@ const menuButton = (identity: string) => within(tileOf(identity)).getByTestId("g
 afterEach(() => {
   localStorage.removeItem("ghostly_group_call_mini");
   FakeRoom.others = [];
+  FakeRoom.mine = undefined;
+  FakeRoom.last = undefined;
+  lockedCall.isLocked = false;
   endOtherCalls(Symbol("none"));
 });
 
@@ -133,14 +145,28 @@ describe("the admin's menu on a member's tile", () => {
     await waitFor(() => expect(screen.queryByTestId("group-call-removed")).toBeNull());
   });
 
-  it("keeps the \"Removed\" chip 12 px after the top's ⓘ on a phone, the side the ⓘ's hit area grows by", async () => {
+  it("keeps the \"Removed\" chip 12 px after the top's ⓘ on a touch screen, the side the ⓘ's hit area grows by", async () => {
     answerModerate(({ act }) => ({ ok: true, state: act === "state" ? { muted: {}, banned: [BO] } : EMPTY }));
     adminView();
     const chip = await screen.findByTestId("group-call-removed");
     const row = screen.getByTestId("group-call-info").parentElement!;
     // happy-dom lays nothing out: e2e/web/group-call-targets-phone.spec.ts measures the ⓘ.
     expect(row.contains(chip)).toBe(true);
-    expect(row).toHaveClass("max-md:gap-3");
+    expect(row).toHaveClass("touch:gap-3");
+  });
+
+  // Over a shared screen in the theme's grey it was 2.3:1 on black in the light theme, as the ⓘ beside it was.
+  it("draws the \"Removed\" chip over a shared screen in white, and in the theme's colours over the faces alone", async () => {
+    answerModerate(({ act }) => ({ ok: true, state: act === "state" ? { muted: {}, banned: [BO] } : EMPTY }));
+    const sharing: GroupCallState = { ...call, participants: [{ ...person(ANA, "Ana"), screen: true, tracks: { screen: new FakeTrack("video") as unknown as MediaStreamTrack } }] };
+    const { rerenderWith } = adminView({ shown: sharing });
+    const chip = await screen.findByTestId("group-call-removed");
+    // On its own black chip: white with no backing was 1.0:1 over a white shared screen.
+    expect(chip).toHaveClass("bg-black/70", "text-white", "hover:bg-black/80");
+    expect(chip).not.toHaveClass("text-text-secondary");
+    rerenderWith(call);
+    expect(screen.getByTestId("group-call-removed")).toHaveClass("text-text-secondary", "hover:bg-surface-hover");
+    expect(screen.getByTestId("group-call-removed")).not.toHaveClass("bg-black/70");
   });
 
   it("asks before removing from the group, saying behind the ⓘ that the group gets a new key, and uses the group's remove", async () => {
@@ -233,18 +259,28 @@ describe("the admin's menu on a member's tile", () => {
 /** Joined through Join call on a fake LiveKit: the admin gets the menu, a member does not. */
 class FakeRoom {
   static others: { identity: string; name: string }[] = [];
+  /** What the node lets this device publish (`canPublishSources`), none set = everything. */
+  static mine: { canPublish: boolean; canPublishSources: number[] } | undefined;
+  static last: FakeRoom | undefined;
+  constructor() { FakeRoom.last = this; }
   readonly remoteParticipants = new Map(FakeRoom.others.map((p) => [p.identity, {
     ...p, isMicrophoneEnabled: true, isCameraEnabled: false, isScreenShareEnabled: false, isSpeaking: false, getTrackPublication: () => undefined,
   }]));
   readonly activeSpeakers = [];
   private readonly listeners = new Map<string, () => void>();
-  readonly localParticipant = {
+  readonly localParticipant: { permissions?: typeof FakeRoom.mine; [key: string]: unknown } = {
     identity: ME, name: "Me", isMicrophoneEnabled: false, isCameraEnabled: false, isScreenShareEnabled: false, isSpeaking: false,
     trackPublications: new Map(), getTrackPublication: () => undefined, setMicrophoneEnabled: vi.fn(async () => {}),
+    permissions: FakeRoom.mine,
   };
   readonly connect = vi.fn(async () => {});
   readonly disconnect = vi.fn(async () => this.listeners.get("disconnected")?.());
   on(event: string, listener: () => void) { this.listeners.set(event, listener); return this; }
+  /** The node changing what this device may publish (`ParticipantPermissionsChanged`), as the admin's mute or allow. */
+  permit(permissions: typeof FakeRoom.mine) {
+    this.localParticipant.permissions = permissions;
+    (this.listeners.get("ParticipantPermissionsChanged") as ((before: unknown, who: unknown) => void) | undefined)?.(undefined, this.localParticipant);
+  }
 }
 const ME = "me".padEnd(52, "y");
 const RoomEvent = new Proxy({}, { get: (_, name) => (name === "Disconnected" ? "disconnected" : String(name)) });
@@ -275,5 +311,33 @@ describe("Join call, as the admin or a member", () => {
     expect(screen.queryByTestId("group-call-moderate")).toBeNull();
     await act(async () => {});
     expect(moderateAsks()).toEqual([]);
+  });
+
+  it("my microphone held by the admin, the lock screen's Mute says so and does nothing", async () => {
+    FakeRoom.mine = { canPublish: true, canPublishSources: [1, 3] };
+    await join(false);
+    lockedCall.isLocked = true;
+    const { user } = renderApp(<LockScreen />);
+    const mute = screen.getByTestId("lock-on-call-mute");
+    expect(mute).toHaveAccessibleName("Muted by the admin");
+    expect(mute).toHaveAttribute("aria-disabled", "true");
+    await user.click(mute);
+    expect(screen.getByTestId("group-call-mic")).toHaveAttribute("title", "Muted by the admin");
+  });
+
+  it("the admin muting me and then allowing me mid-call redraws the lock screen's Mute both ways", async () => {
+    await join(false);
+    lockedCall.isLocked = true;
+    const { user } = renderApp(<LockScreen />);
+    const mute = () => screen.getByTestId("lock-on-call-mute");
+    expect(mute()).toHaveAccessibleName("Unmute");
+    await act(async () => FakeRoom.last!.permit({ canPublish: true, canPublishSources: [1, 3] }));
+    await waitFor(() => expect(mute()).toHaveAccessibleName("Muted by the admin"));
+    expect(mute()).toHaveAttribute("aria-disabled", "true");
+    await act(async () => FakeRoom.last!.permit({ canPublish: true, canPublishSources: [] }));
+    await waitFor(() => expect(mute()).toHaveAccessibleName("Unmute"));
+    expect(mute()).not.toHaveAttribute("aria-disabled");
+    await user.click(mute());
+    expect(FakeRoom.last!.localParticipant.setMicrophoneEnabled).toHaveBeenCalledWith(true, expect.anything());
   });
 });

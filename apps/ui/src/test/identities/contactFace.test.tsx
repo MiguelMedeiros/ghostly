@@ -346,4 +346,51 @@ describe("a group", () => {
     await user.type(screen.getByRole("textbox"), "@");
     expect(within(screen.getByTestId("mention-picker")).getAllByRole("option").map(o => o.textContent)).toEqual(["Ghost Bob…" + ALICE.slice(-6), "Bob…" + BOB.slice(-6)]);
   });
+
+  it("names a member and a contact to invite by their chosen identity in the members dialog, while a nickname wins for inviting and leaves the member's group name", async () => {
+    const PEER_INVITE = "q".repeat(52), NOSTR_INVITE = "b".repeat(64);
+    const carolNostr = nostr({ id: "nostr-2", subject: NOSTR_INVITE, verified: { subject: NOSTR_INVITE, source: "Nostr signature" }, publicProfile: profile({ name: "Carol on Nostr", hosts: ["relay.damus.io"] }) });
+    saveSession(chat());
+    saveSession(chat({ id: "invite-chat", peerPubKeyB64: PEER_INVITE, nick: "Nostr Carol" }));
+    choosePubky();
+    setFaceChoice(PEER_INVITE, { provider: "nostr", subject: NOSTR_INVITE });
+    const adminGroup = groupView({
+      profile: "mesh", status: "active", epoch: 1, isAdmin: true, myKey: ME,
+      members: [member({ key: ME, role: "admin", me: true }), member({ key: ALICE, nick: "Ghost Bob" }), member({ key: BOB, nick: "Bob" })],
+      memberLinks: { "link-1": ALICE },
+    });
+    const links = [
+      linkView({ id: "link-1", profile: "paired-chat/1", peerPubKeyZ32: PEER, peerNick: "Ghost Bob", identities: identitiesView({ received: [pubky()] }) }),
+      linkView({ id: "link-2", profile: "paired-chat/1", peerPubKeyZ32: PEER_INVITE, peerNick: "Nostr Carol", groups: true, dataLink: "open", identities: identitiesView({ received: [carolNostr] }) }),
+    ];
+    fakeEngine.on("groupMessages", () => []).on("updateSettings", () => undefined).on("loadPublicProfile", () => undefined);
+    fakeEngine.update({ groups: [adminGroup], links });
+    const { user } = renderApp(<Routes><Route path="/group/:groupId" element={<GroupChat />} /></Routes>, { route: "/group/group-1" });
+
+    await user.click(screen.getByTestId("group-members"));
+    const dialog = screen.getByTestId("group-members-dialog");
+    const aliceRow = within(dialog).getAllByTestId("group-member").find(el => el.getAttribute("data-key") === ALICE)!;
+    expect(within(aliceRow).getByTestId("group-member-name")).toHaveTextContent("Alice Liddell");
+
+    await user.click(within(aliceRow).getByTestId("group-remove-member"));
+    expect(screen.getByTestId("group-remove-dialog")).toHaveTextContent("Alice Liddell");
+    await user.click(within(screen.getByTestId("group-remove-dialog")).getByRole("button", { name: "Cancel" }));
+
+    await user.click(within(aliceRow).getByTestId("group-make-admin"));
+    expect(screen.getByTestId("group-make-admin-dialog")).toHaveTextContent("Alice Liddell");
+    await user.click(within(screen.getByTestId("group-make-admin-dialog")).getByRole("button", { name: "Cancel" }));
+
+    const inviteRow = within(dialog).getByTestId("group-invite-contact");
+    expect(inviteRow).toHaveTextContent("Carol on Nostr");
+    expect(within(inviteRow).getByTestId("group-invite")).toHaveAccessibleName(/Carol on Nostr/);
+
+    // A local nickname wins in the Invite list (as in the chat list), and keeps the public-profile override off the group roster.
+    act(() => {
+      saveSession(chat({ label: "Mom" }));
+      saveSession(chat({ id: "invite-chat", peerPubKeyB64: PEER_INVITE, label: "Aunt", nick: "Nostr Carol" }));
+      window.dispatchEvent(new Event("session-updated"));
+    });
+    expect(within(aliceRow).getByTestId("group-member-name")).toHaveTextContent("Ghost Bob");
+    expect(within(dialog).getByTestId("group-invite-contact")).toHaveTextContent("Aunt");
+  });
 });

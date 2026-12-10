@@ -241,6 +241,64 @@ describe("the Fedimint panel", () => {
     await refused(user, screen.getByRole("button", { name: "Show" }), shown);
   });
 
+  /** Notes of 100 made from the keyboard under Send: their Take back and Done are on screen. */
+  async function madeByKeys(wallet: WalletPlatform) {
+    const view = renderApp(<FedimintWalletPanel wallet={wallet} state={joined()} />);
+    await view.user.click(screen.getByTestId("wallet-send"));
+    await view.user.type(screen.getByTestId("fedimint-send-amount"), "100");
+    await press(view.user, screen.getByTestId("fedimint-spend"));
+    expect(await screen.findByTestId("fedimint-notes-out")).toHaveTextContent("notes-out-1");
+    return view;
+  }
+
+  it("Done under the notes made hands the focus to Create notes, which takes their place", async () => {
+    const { user } = await madeByKeys(wallet({ fedimintSpendNotes: async () => ({ notes: "notes-out-1", operation: "op-1" }) }));
+    await press(user, screen.getByTestId("fedimint-notes-done"));
+    expect(screen.queryByTestId("fedimint-notes-out")).toBeNull();
+    expect(screen.getByTestId("fedimint-spend")).toHaveFocus();
+  });
+
+  it("Take them back, answered, hands the focus to Create notes and says it took them back", async () => {
+    const { user } = await madeByKeys(wallet({ fedimintSpendNotes: async () => ({ notes: "notes-out-1", operation: "op-1" }), fedimintTakeBack: async () => "canceled" as const }));
+    await press(user, screen.getByTestId("fedimint-take-back"));
+    await waitFor(() => expect(screen.queryByTestId("fedimint-notes-out")).toBeNull());
+    expect(screen.getByTestId("fedimint-taken-back-said")).toHaveTextContent("Taken back.");
+    expect(screen.getByTestId("fedimint-spend")).toHaveFocus();
+  });
+
+  it("Take them back hands the focus to the amount when Create notes cannot take it", async () => {
+    const { user } = await madeByKeys(wallet({ fedimintSpendNotes: async () => ({ notes: "notes-out-1", operation: "op-1" }), fedimintTakeBack: async () => "canceled" as const }));
+    await user.clear(screen.getByTestId("fedimint-send-amount"));
+    await press(user, screen.getByTestId("fedimint-take-back"));
+    await waitFor(() => expect(screen.queryByTestId("fedimint-notes-out")).toBeNull());
+    expect(screen.getByTestId("fedimint-send-amount")).toHaveFocus();
+  });
+
+  it("Leave, once the federation is gone, hands the focus to Join and says it left", async () => {
+    const leaving = later<void>();
+    const calls = wallet({ fedimintLeave: () => leaving.promise });
+    const { user, rerender } = renderApp(<FedimintWalletPanel wallet={calls} state={joined([federation(ALPHA, "Alpha", 0)])} />);
+    await press(user, screen.getByTestId("fedimint-leave"));
+    leaving.answer();
+    await done(screen.getByTestId("fedimint-leave"));
+    expect(screen.getByTestId("fedimint-left-said")).toHaveTextContent("You left Alpha.");
+    rerender(<FedimintWalletPanel wallet={calls} state={joined([])} />);
+    expect(screen.queryByTestId("fedimint-leave")).toBeNull();
+    expect(screen.getByLabelText("Federation invite code")).toHaveFocus();
+    expect(screen.getByTestId("fedimint-left")).toHaveTextContent("You left Alpha.");
+  });
+
+  it("Leave hands the focus to Join too when the federation went before the answer", async () => {
+    const leaving = later<void>();
+    const calls = wallet({ fedimintLeave: () => leaving.promise });
+    const { user, rerender } = renderApp(<FedimintWalletPanel wallet={calls} state={joined([federation(ALPHA, "Alpha", 0)])} />);
+    await press(user, screen.getByTestId("fedimint-leave"));
+    rerender(<FedimintWalletPanel wallet={calls} state={joined([])} />);
+    leaving.answer();
+    await waitFor(() => expect(screen.getByLabelText("Federation invite code")).toHaveFocus());
+    expect(screen.getByTestId("fedimint-left-said")).toHaveTextContent("You left Alpha.");
+  });
+
   it("Download (the backup file) is busy where pressed and keeps the keys after a refusal", async () => {
     const exported = later<never>();
     const wallet = { fedimintExportBackup: () => exported.promise } as Partial<WalletPlatform> as WalletPlatform;

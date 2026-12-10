@@ -1,7 +1,7 @@
-/* A chat's identities beside the chat (ContactIdentitiesPanel.tsx). The chat page is the `chat-pane` container: from
-   900px wide (1173px with an app beside the chat) the panel docks at its end and the chat column narrows; narrower, it
-   lies over the chat with a backdrop; on a phone it is a sheet from the bottom, the screen's whole width. */
-.chat-pane{container:chat-pane / inline-size;position:relative;display:flex;min-width:0}
+/* A chat's identities beside the chat (ContactIdentitiesPanel.tsx). The chat page's `chat-pane` container lives in
+   index.css (so it is always present before this lazy panel loads): from 900px wide (1173px with an app beside the
+   chat) the panel docks at its end and the chat column narrows; narrower, it lies over the chat with a backdrop; on
+   a phone it is a sheet from the bottom, the screen's whole width. */
 .contact-panel{position:relative;z-index:30;display:flex;flex-direction:column;flex:none;width:360px;height:100%;min-height:0;
  background:var(--theme-panel-header);border-inline-start:1px solid var(--theme-border);color:var(--theme-text-primary)}
 .contact-panel-backdrop{display:none}
@@ -14,11 +14,6 @@
 @container chat-pane (min-width: 900px) and (max-width: 1172px){
  .chat-pane:has(> .chat-app-panel:not([hidden],[data-wide])) > .contact-panel{position:absolute;inset-block:0;inset-inline-end:0;z-index:45;width:min(380px,100%);box-shadow:-24px 0 48px -24px rgba(0,0,0,.6)}
  .chat-pane:has(> .chat-app-panel:not([hidden],[data-wide])) > .contact-panel-backdrop{display:block;position:absolute;inset:0;z-index:44;background:rgba(0,0,0,.45)}
-}
-@media (max-width: 767px){
- .contact-panel{position:fixed;inset:auto 0 0 0;z-index:60;width:100%;height:auto;max-height:90dvh;border-inline-start:0;border-top:1px solid var(--theme-border);border-radius:18px 18px 0 0;
-  padding-bottom:env(safe-area-inset-bottom);box-shadow:0 -24px 48px -24px rgba(0,0,0,.6)}
- .contact-panel-backdrop{position:fixed;z-index:59}
 }
 
 .contact-panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:14px 12px 10px 16px;border-bottom:1px solid var(--theme-border);flex:none}
@@ -58,3 +53,21 @@
 .contact-face-offer>.badge-mark,.contact-face-offer>.badge-mark>.badge-mark-tile{border-radius:999px}
 .contact-face-offer-title{display:block;font-size:13px;font-weight:600;color:var(--theme-accent)}
 .contact-face-offer-name{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--theme-text-secondary)}
+
+@media (max-width: 767px){
+ .contact-panel{position:fixed;inset:auto 0 0 0;z-index:60;width:100%;height:auto;max-height:min(90dvh,calc(100dvh - env(safe-area-inset-top) - 1rem));border-inline-start:0;border-top:1px solid var(--theme-border);border-radius:18px 18px 0 0;
+  padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right);padding-bottom:env(safe-area-inset-bottom);box-shadow:0 -24px 48px -24px rgba(0,0,0,.6)}
+ .contact-panel-backdrop{position:fixed;z-index:59}
+}
+/* Wider, beside or over the chat, the panel runs to the screen's bottom edge too (a phone on its side, a tablet), and
+   #root pads only the side insets: the scrolled cards end clear of the home indicator. */
+@media (min-width: 768px){
+ .contact-panel-body{padding-bottom:calc(20px + env(safe-area-inset-bottom))}
+}
+/* A thumb's 44 px on a phone, and on a touch screen of any width (a phone on its side, a tablet). */
+@media (max-width: 767px), (pointer: coarse){
+ .contact-panel-close{width:44px;height:44px}
+ .contact-card-action{min-height:44px}
+ .contact-card-nostr button{min-height:44px}
+ .contact-card-back .deck-flip-turn{min-height:44px}
+}

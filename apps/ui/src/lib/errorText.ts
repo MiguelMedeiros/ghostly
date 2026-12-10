@@ -2,7 +2,9 @@ import { parseEngineError, type EngineErrorCode } from "@ghostly/core";
 import type { Translate, TranslationKey } from "../contexts/I18nContext";
 import { formatAmount } from "./amount";
 import { english } from "./english";
+import type { WalletNetwork } from "./platform";
 import { SERVICE_LOCKED } from "./serviceWindows";
+import { satsIn } from "../components/NetworkTag";
 
 /*
  * An error said in the app's language. The engine, the platform layer and the extension throw plain English (they
@@ -16,7 +18,10 @@ interface Rule {
   match: RegExp;
   /** The title: what happened, in a few words. */
   key: TranslationKey;
-  /** What goes into the translation, from the match's named groups (all of them, as they are, by default). */
+  /**
+   * What goes into the translation, from the match's named groups (all of them, as they are, by default). `{{unit}}` is
+   * there too: the sats of the network the error is shown for (NetworkTag `satsIn`), "test sats" on Testnet.
+   */
   params?: (groups: Record<string, string>, t: Translate) => Params;
   /** The next line under the title: what to do, or what is safe ("Nothing was sent"). */
   next?: TranslationKey;
@@ -217,6 +222,8 @@ const RULES: readonly Rule[] = [
   { match: /^Could not read the file: [\s\S]+$/, key: "errors.files.unreadable", next: "errors.files.unreadableNext", detail: true },
   // A large file this device had no room to copy before sending it (platform/services.ts): nothing was kept to send again.
   exact("Not enough space on this device to send it", "errors.files.noRoomToSend", "errors.files.noRoomToSendNext"),
+  // A large file whose page went while it was copied in (platform/services.ts `settleCutCopies`): nothing kept to send again.
+  exact("The app closed before the file was copied", "errors.files.copyCut", "errors.files.copyCutNext"),
   // A file forwarded that is still arriving here, or whose bytes are gone (engine/forwards.ts `copyForForward`).
   exact("The file has not arrived yet", "errors.files.notArrived", "errors.files.notArrivedNext"),
   exact("The file is not on this device any more", "errors.files.notHere", "errors.files.notHereNext"),
@@ -234,6 +241,9 @@ const RULES: readonly Rule[] = [
   exact("Listener given to a chat in use: this one was quiet. Open this chat to take one back; your messages and transport identity are saved.", "errors.transport.listenerGiven"),
   exact("Listener released for another chat. Open this chat to restore it; your messages and transport identity are saved.", "errors.transport.listenerReleased"),
   exact("Native adapter could not start. Reopen this chat to retry.", "errors.transport.adapterFailed"),
+  // A chat's or group's transport choice the engine refuses (packages/browser/src/engine/transportOps.ts): one this app
+  // does not run, or one whose listener is not up (Iroh's relay out of reach). It showed in English in every language.
+  exact("Transport unavailable", "errors.transport.unavailable", "errors.transport.unavailableNext"),
   // A chat's dial (packages/core ghostlink.ts), the connection panel's line: no transport in common, or none that
   // connected, or a contact whose app cannot switch. The engine's sentence stays behind the ⓘ.
   { match: /^No transport both apps allow is available yet$/, key: "errors.transport.noneInCommon", next: "errors.transport.allowAnotherNext", detail: true },
@@ -276,6 +286,8 @@ const RULES: readonly Rule[] = [
   exact("Your contact's app cannot take calls", "calls.contactCannot"),
   exact("Your contact needs an updated Ghostly for calls", "calls.contactOutdated"),
   exact("Calls are not available in this app", "calls.unavailableHere"),
+  // engine/node.ts `viewOf`: a blocked contact's chat (`setContactBlocked`).
+  exact("You blocked this contact. Unblock them to call", "calls.contactBlocked", "calls.contactBlockedNext"),
   // In a call: why a screen share failed (packages/react useWebRTC.ts `screenShareErrorMessage`), the call window's
   // alert, and why the share button is off (`screenShareUnavailable`; apps/ui/src/desktop/nativeCalls.ts on Linux).
   exact("Screen sharing is blocked. Allow screen recording for this app in your system's privacy settings.", "calls.share.blocked", "calls.share.blockedNext"),
@@ -317,6 +329,8 @@ const RULES: readonly Rule[] = [
   exact("No message to forward", "errors.chat.forwardNone", "errors.chat.forwardNoneNext"),
   // A chat made or joined that the storage had no room for (lib/storage.ts ensureSession).
   exact("There is no room left on this device for a new chat", "errors.chat.noRoom", "errors.chat.noRoomNext"),
+  // An invite whose own seed is another contact's chat here (lib/storage.ts ensureSession): no real invite reuses one.
+  exact("This invite's keys belong to another chat on this device", "join.invalid"),
   exact("Someone else joined with this invite first. Ask your contact for a new one.", "pairing.reason.taken"),
   exact("Chat has been burned", "chat.compat.burned"),
 
@@ -324,7 +338,7 @@ const RULES: readonly Rule[] = [
   exact("That is not a valid mint URL", "errors.cashu.badMintUrl"),
   exact("Mints must use https", "errors.cashu.mintHttps"),
   exact("Enter an amount in sats", "errors.cashu.enterAmount"),
-  { match: /^Amounts above (?<max>[\d.,\s\u00a0\u202f]+) sats are not supported$/, key: "errors.cashu.amountTooHigh" },
+  { match: /^Amounts above (?<max>[\d.,\s\u00a0\u202f]+) sats are not supported$/, key: "errors.cashu.amountTooHigh", params: ({ max }, t) => ({ max: sats(max, t) }) },
   { match: new RegExp(`^Could not reach ${HOST}\\. Check the address: it should be a Cashu mint\\.$`), key: "errors.cashu.unreachable", next: "errors.cashu.unreachableNext" },
   { match: new RegExp(`^${HOST} has not paid its test coins yet: they show up here once it does$`), key: "errors.cashu.testCoinsPending", next: "errors.cashu.testCoinsPendingNext" },
   { match: new RegExp(`^Ecash from ${HOST} is not accepted$`), key: "errors.cashu.mintNotAccepted" },
@@ -338,7 +352,7 @@ const RULES: readonly Rule[] = [
   { match: /^Keyset '[^']*' is not a keyset of this mint$/, key: "errors.cashu.unknownKeyset", next: "errors.cashu.unknownKeysetNext" },
   exact("Add a mint in Settings first", "errors.cashu.addMint"),
   exact("Not enough sats in your wallet", "errors.cashu.notEnough"),
-  { match: /^Not enough sats in your wallet: (?<amount>\d[\d.,\s']*?) sats leave room for the fee$/, key: "errors.cashu.notEnoughForFee", params: ({ amount }, t) => ({ amount: sats(amount, t) }) },
+  { match: /^Not enough sats in your wallet: (?<amount>\d[\d.,\s']*?) sats leave room for the fee$/, key: "errors.cashu.notEnoughForFee", params: ({ amount }, t) => ({ room: sats(amount, t) }) },
   exact("None of your mints can pay an invoice with no amount", "errors.cashu.mintsNoAnyAmount", "errors.cashu.mintsNoAnyAmountNext"),
   exact("This invoice is already being paid", "errors.cashu.alreadyPaying"),
   exact("The mint quoted another amount than this invoice's. Nothing was paid.", "errors.cashu.quoteMismatch", "errors.cashu.quoteMismatchNext"),
@@ -632,6 +646,16 @@ const RULES: readonly Rule[] = [
   // Add a device's They match after the enrollment ended, and Remove on a device that finished joining (engine/node.ts, devices/).
   exact("There are no digits to confirm", "errors.devices.digitsEnded", "errors.devices.digitsEndedNext"),
   exact("Only an enrollment that did not finish is removed here", "errors.devices.onlyUnfinished"),
+  // Companion sync's Save companion (engine/companionPeer.ts): the code, key, secret or name pasted. They showed as thrown,
+  // code first, in English in every language; which part was wrong stays behind the ⓘ.
+  { match: /^companion-bad-key: [\s\S]+$/, key: "errors.devices.companionBadKey", next: "errors.devices.companionBadKeyNext", detail: true },
+  { match: /^companion-bad-code: [\s\S]+$/, key: "errors.devices.companionBadCode", next: "errors.devices.companionBadCodeNext", detail: true },
+  { match: /^companion-bad-secret: [\s\S]+$/, key: "errors.devices.companionBadSecret", next: "errors.devices.companionBadSecretNext", detail: true },
+  { match: /^companion-secret-hidden: [\s\S]+$/, key: "errors.devices.companionBadSecret", next: "errors.devices.companionHiddenSecretNext", detail: true },
+  exact("companion-bad-name: Enter a non-empty device name after ':'.", "errors.devices.companionEmptyName", "errors.devices.companionEmptyNameNext"),
+  exact("companion-bad-name: Device name must be 64 characters or fewer.", "errors.devices.companionLongName"),
+  exact("companion-self-key: Cannot pair this device with its own companion key.", "errors.devices.companionSelfKey", "errors.devices.companionBadKeyNext"),
+  { match: /^companion-roster-full: A companion roster holds at most (?<max>\d+) devices\.$/, key: "errors.devices.companionFull", next: "errors.devices.companionFullNext" },
   exact("Give the profile a name", "errors.profile.giveName"),
   exact("That profile already exists", "errors.profile.exists"),
   { match: /^The first profile cannot be (?:removed|deleted)$/, key: "errors.profile.firstStays" },
@@ -646,6 +670,8 @@ const RULES: readonly Rule[] = [
   exact("This is not a Ghostly backup", "errors.profile.notGhostlyBackup"),
   { match: /^This backup(?: is damaged: it was changed or cut short|'s database is malformed)$/, key: "errors.profile.damagedBackup", next: "errors.profile.damagedBackupNext" },
   exact("This backup is too large to restore", "errors.profile.backupTooLarge"),
+  exact("A record of this profile is too large for a backup", "errors.profile.backupRecordTooLarge"),
+  exact("This profile's data is too dense for a backup", "errors.profile.backupTooDense"),
   exact("This backup comes from a newer Ghostly; update to restore it", "errors.profile.newerBackup"),
   { match: /^Unsupported backup (?:encryption|format)$/, key: "errors.profile.unsupportedBackup" },
   exact("Use at least 12 characters for the backup passphrase", "errors.profile.shortPassphrase"),
@@ -727,6 +753,21 @@ const RULES: readonly Rule[] = [
   exact("Your contact keeps a newer proof of this identity from you", "errors.proof.contactNewer"),
   exact("That identity is no longer in your profile", "errors.proof.notInProfile"),
   exact("Your contact could not verify it", "errors.proof.contactRefused"),
+  // The identity engine's own refusals (engine/identities.ts; the offline line also publicActivity.ts, nostrSocial.ts):
+  // Check again or Show profile with the network off, a provider with no public profile, a 33rd identity, a share
+  // racing the proof's expiry, a proof whose draft was dropped (too old, cancelled, a fifth begun).
+  exact("Offline: turn the network on to check again", "errors.proof.offlineRecheck"),
+  exact("Offline: turn the network on first", "errors.proof.offlineFirst"),
+  exact("No public profile for this identity", "errors.proof.noPublicProfile"),
+  exact("No public profile found", "errors.proof.publicProfileNotFound"),
+  exact("Remove an identity first", "errors.proof.profileFull", "errors.proof.profileFullNext"),
+  exact("This identity has expired. Make a new proof in your profile.", "errors.proof.identityExpired", "errors.proof.identityExpiredNext"),
+  exact("This proof was started too long ago. Start again.", "errors.proof.draftGone", "errors.proof.draftGoneNext"),
+  exact("Identities can be shared in paired chats only", "errors.proof.pairedOnly"),
+  exact("Connect to this contact first", "errors.proof.connectFirst"),
+  exact("This profile's data was cleared", "errors.proof.profileCleared"),
+  exact("Unknown kind of identity", "errors.proof.unsupportedKind"),
+  { match: /^Choose between 1 and (?<max>\d+) days$/, key: "errors.proof.validityDays" },
   // A check that could not run (IdentityCheckUnavailable: sshForges.ts, providers/atproto.ts, atproto/resolve.ts, pubky.ts,
   // did.ts, domain.ts, core didDht.ts, engine/identities.ts): a host, resolver or relay down says nothing about the proof,
   // so it reads as that and "try again later", never as the proof fallback's "couldn't be verified" (agents#3781). The
@@ -795,6 +836,67 @@ const RULES: readonly Rule[] = [
   exact("Not an AT Protocol account (did:plc or did:web)", "errors.proof.atprotoNotAccount", "errors.proof.atprotoNotAccountNext"),
   exact("Your server only offers full access to your account. Try again to approve that; Ghostly only deletes this one record.", "errors.proof.atprotoFullAccess", "errors.proof.atprotoFullAccessNext"),
   exact("This provider is not set up in this Ghostly build.", "errors.proof.oidcNotSetUp", "errors.proof.oidcNotSetUpNext"),
+  // What the OpenPGP signers say of what was pasted, the key and its signature (proofs/openpgp.ts): in English in every
+  // language until 2026-12. A date or a keyserver's status stays a value; a parser's own reason or a fingerprint goes
+  // behind the ⓘ. "When it signed" is the key's state at the signature's time, not now.
+  exact("Paste only what gpg printed: one signature and your public key.", "errors.proof.pgpOnlyGpgOutput", "errors.proof.pgpOnlyGpgOutputNext"),
+  { match: /^This is a PRIVATE key\. (?:Never paste it anywhere: )?Ghostly only needs your public key \(gpg --armor --export\)\.$/, key: "errors.proof.pgpPrivateKey", next: "errors.proof.pgpPrivateKeyNext" },
+  exact("Paste an armored public key: it starts with -----BEGIN PGP PUBLIC KEY BLOCK-----.", "errors.proof.pgpPasteArmoredKey", "errors.proof.pgpPasteArmoredKeyNext"),
+  exact("Paste the whole signed text: it starts with -----BEGIN PGP SIGNED MESSAGE----- (or -----BEGIN PGP SIGNATURE----- for a detached signature).", "errors.proof.pgpPasteSignedText", "errors.proof.pgpPasteSignedTextNext"),
+  exact("Paste only one public key.", "errors.proof.pgpOneKey"),
+  exact("Paste only one signature.", "errors.proof.pgpOneSignature"),
+  exact("Paste one public key, not a key ring.", "errors.proof.pgpKeyRing"),
+  exact("This is too large. Paste only what gpg printed.", "errors.proof.pgpTooLarge", "errors.proof.pgpTooLargeNext"),
+  exact("Paste the signed statement too: it starts with -----BEGIN PGP SIGNED MESSAGE-----.", "errors.proof.pgpPasteStatement", "errors.proof.pgpPasteStatementNext"),
+  exact("This key has been revoked. A revoked key proves nothing.", "errors.proof.pgpRevoked", "errors.proof.pgpRevokedNext"),
+  exact("This key has been revoked when it signed. A revoked key proves nothing.", "errors.proof.pgpRevokedSigning", "errors.proof.pgpRevokedNext"),
+  { match: /^This key expired on (?<date>\d{4}-\d{2}-\d{2})\. Extend its expiry \(gpg --quick-set-expire\) and export it again\.$/, key: "errors.proof.pgpExpired", next: "errors.proof.pgpExpiredNext" },
+  { match: /^This key expired on (?<date>\d{4}-\d{2}-\d{2}) when it signed\. Extend its expiry \(gpg --quick-set-expire\) and export it again\.$/, key: "errors.proof.pgpExpiredSigning", next: "errors.proof.pgpExpiredNext" },
+  { match: /^This key is not valid: [\s\S]+$/, key: "errors.proof.pgpInvalid", detail: true },
+  { match: /^This key is not valid when it signed: [\s\S]+$/, key: "errors.proof.pgpInvalidSigning", detail: true },
+  { match: /^The subkey that signed \([0-9A-F]+\) has been revoked\.$/, key: "errors.proof.pgpSubkeyRevoked", detail: true },
+  { match: /^The subkey that signed \([0-9A-F]+\) has been revoked when it signed\.$/, key: "errors.proof.pgpSubkeyRevokedSigning", detail: true },
+  { match: /^The subkey that signed expired on (?<date>\d{4}-\d{2}-\d{2})\.$/, key: "errors.proof.pgpSubkeyExpired" },
+  { match: /^The subkey that signed expired on (?<date>\d{4}-\d{2}-\d{2}) when it signed\.$/, key: "errors.proof.pgpSubkeyExpiredSigning" },
+  exact("The subkey that signed is not a valid signing subkey.", "errors.proof.pgpSubkeyInvalid"),
+  exact("The subkey that signed is not a valid signing subkey when it signed.", "errors.proof.pgpSubkeyInvalidSigning"),
+  exact("The key that signed is not a valid signing key.", "errors.proof.pgpSignerInvalid"),
+  exact("The key that signed is not a valid signing key when it signed.", "errors.proof.pgpSignerInvalidSigning"),
+  { match: /^Could not read this public key: [\s\S]+$/, key: "errors.proof.pgpUnreadableKey", detail: true },
+  { match: /^Could not read this signature: [\s\S]+$/, key: "errors.proof.pgpUnreadableSignature", detail: true },
+  { match: /^Could not read this signed text: [\s\S]+$/, key: "errors.proof.pgpUnreadableSigned", detail: true },
+  exact("Invalid OpenPGP proof", "errors.proof.pgpInvalidProof"),
+  exact("Invalid OpenPGP proof encoding", "errors.proof.pgpInvalidEncoding"),
+  exact("This key is too large to share, even without third-party certifications. Remove old user IDs or use a smaller key.", "errors.proof.pgpKeyTooLargeToShare", "errors.proof.pgpKeyTooLargeToShareNext"),
+  exact("This public key is too large. Export it with --export-options export-minimal.", "errors.proof.pgpPublicKeyTooLarge", "errors.proof.pgpPublicKeyTooLargeNext"),
+  exact("Paste a public key block (gpg --armor --export).", "errors.proof.pgpPasteKeyBlock"),
+  exact("Sign with one key only: this signature has several signers.", "errors.proof.pgpSeveralSigners", "errors.proof.pgpSeveralSignersNext"),
+  exact("This is not a signature over a text or a file.", "errors.proof.pgpNotTextSignature"),
+  exact("This signature uses a weak hash (SHA-1 or older). Sign again with gpg's default (SHA-256 or stronger): --digest-algo SHA256.", "errors.proof.pgpWeakHash", "errors.proof.pgpWeakHashNext"),
+  exact("This signature has no creation time.", "errors.proof.pgpNoCreationTime"),
+  exact("This signature is dated in the future. Check the clock of the machine that signed.", "errors.proof.pgpFuture", "errors.proof.pgpFutureNext"),
+  exact("This key is not the one the statement names.", "errors.proof.pgpOtherSubject"),
+  exact("This signature is older than the statement it should sign.", "errors.proof.pgpOlder"),
+  exact("This signature is not over the Ghostly statement (it signs other text, or it was changed).", "errors.proof.pgpNotStatement", "errors.proof.pgpNotStatementNext"),
+  exact("This signature is too large. Paste only the output of gpg --clearsign.", "errors.proof.pgpSignatureTooLarge", "errors.proof.pgpSignatureTooLargeNext"),
+  exact("This is a signed message (gpg --sign). Use gpg --clearsign, or --detach-sign --armor.", "errors.proof.pgpSignedMessage", "errors.proof.pgpSignedMessageNext"),
+  exact("This is a public key; paste it in the public key field and the signature here.", "errors.proof.pgpKeyInSignature", "errors.proof.pgpKeyInSignatureNext"),
+  exact("This signs different text. Sign exactly the statement shown, without editing it.", "errors.proof.pgpDifferentText", "errors.proof.pgpDifferentTextNext"),
+  exact("Paste the output of gpg --clearsign (or gpg --detach-sign --armor).", "errors.proof.pgpPasteClearsign"),
+  exact("This signature is too large to share.", "errors.proof.pgpSignatureTooLargeToShare"),
+  exact("Enter a full fingerprint (40 hex characters) or an email address.", "errors.proof.pgpEnterFingerprintOrEmail"),
+  exact("keys.openpgp.org has no key for this. Paste your public key instead.", "errors.proof.pgpKeyserverNoKey", "errors.proof.pgpKeyserverNext"),
+  { match: /^keys\.openpgp\.org answered (?<status>\d{3})\. Paste your public key instead\.$/, key: "errors.proof.pgpKeyserverAnswered", next: "errors.proof.pgpKeyserverNext" },
+  exact("The key from keys.openpgp.org is too large.", "errors.proof.pgpKeyserverTooLarge", "errors.proof.pgpKeyserverNext"),
+  exact("keys.openpgp.org returned a different key.", "errors.proof.pgpKeyserverOtherKey"),
+  // An in-app signer nobody answered in time (proofs/nostr.ts, proofs/pubky.ts: SignerTimeout), the AT Protocol server
+  // that refused the record's write or delete (atproto/oauth.ts), a sign-in provider's keys that could not be read
+  // (oidc/jwks.ts: its reason or status behind the ⓘ).
+  exact("Signer timed out. Your Ghostly identity is unchanged.", "errors.proof.signerTimeout", "errors.proof.signerTimeoutNext"),
+  exact("Nobody approved the request in time. Start again for a new one.", "errors.proof.pubkyTimeout", "errors.proof.pubkyTimeoutNext"),
+  exact("Your server did not let Ghostly write its record. Choose \"Your server, full access\" to try again.", "errors.proof.atprotoWrite", "errors.proof.atprotoWriteNext"),
+  exact("Your server did not let Ghostly delete its record.", "errors.proof.atprotoDelete"),
+  { match: /^Provider keys (?:could not be fetched: [\s\S]+|unavailable \(\d{3}\))$/, key: "errors.proof.oidcKeys", next: "errors.proof.laterNext", detail: true },
   { match: /^Enter at least one relay address \((?:https|wss):\/\/…\)$/, key: "errors.relays.atLeastOne" },
   // "Hide my IP from contacts" without the TURN server it needs (packages/browser/src/engine/node.ts, updateSettings).
   { match: /^Add a TURN server first$/, key: "errors.relayOnly.needsTurn", next: "errors.relayOnly.needsTurnNext" },
@@ -943,14 +1045,17 @@ export function rawError(cause: unknown): string {
   return text.replace(/^(?:(?:[A-Z][A-Za-z]*)?Error: )+/, "").trim();
 }
 
-/** `cause` said in `t`'s language when it is a known error, else as it came (see above). */
-export function errorText(cause: unknown, t: Translate = english): string {
-  return knownErrorText(cause, t) ?? rawError(cause);
+/**
+ * `cause` said in `t`'s language when it is a known error, else as it came (see above). `network`: the money's, where
+ * the place showing the error knows it: the sats it names are "test sats" on Testnet (the engine's English says "sats").
+ */
+export function errorText(cause: unknown, t: Translate = english, network?: WalletNetwork): string {
+  return knownErrorText(cause, t, network) ?? rawError(cause);
 }
 
 /** `cause` said in `t`'s language, its title and next line as one, when it is a known error; else null. */
-export function knownErrorText(cause: unknown, t: Translate = english): string | null {
-  const parts = knownErrorParts(cause, t);
+export function knownErrorText(cause: unknown, t: Translate = english, network?: WalletNetwork): string | null {
+  const parts = knownErrorParts(cause, t, network);
   return parts ? sentences(parts.title, parts.next, t) : null;
 }
 
@@ -977,28 +1082,31 @@ export function readable(raw: string): boolean {
 }
 
 /** A nested reason as a line: in the language when known, as it came when readable (first letter up), else none. */
-function reasonLine(reason: string, t: Translate): string | undefined {
-  const line = knownNested(reason, t) ?? (readable(reason) ? reason : undefined);
+function reasonLine(reason: string, t: Translate, network?: WalletNetwork): string | undefined {
+  const line = knownNested(reason, t, network) ?? (readable(reason) ? reason : undefined);
   // Its first letter up, as a line of its own: not a host's ("mint.example did not answer").
   return line && (/^[^\s]*[.:]\S/.test(line) ? line : line.charAt(0).toUpperCase() + line.slice(1));
 }
 
 /** `reason` known, with or without the final period the message around it may have taken (see nestedError). */
-function knownNested(reason: string, t: Translate): string | null {
-  return knownErrorText(reason, t) ?? (reason.endsWith(".") ? null : knownErrorText(`${reason}.`, t));
+function knownNested(reason: string, t: Translate, network?: WalletNetwork): string | null {
+  return knownErrorText(reason, t, network) ?? (reason.endsWith(".") ? null : knownErrorText(`${reason}.`, t, network));
 }
 
-/** `cause` in three parts when it is a known error (see ErrorParts), else null (lib/problemText.ts gives it a generic title). */
-export function knownErrorParts(cause: unknown, t: Translate = english): ErrorParts | null {
+/**
+ * `cause` in three parts when it is a known error (see ErrorParts), else null (lib/problemText.ts gives it a generic
+ * title). `network`: see errorText; Mainnet's plain "sats" when not given.
+ */
+export function knownErrorParts(cause: unknown, t: Translate = english, network?: WalletNetwork): ErrorParts | null {
   const raw = rawError(cause);
   for (const rule of RULES) {
     const found = raw.match(rule.match);
     if (!found) continue;
     const groups = { ...found.groups };
-    const params = rule.params ? rule.params(groups, t) : groups;
+    const params = { unit: satsIn(t, network ?? "mainnet"), ...(rule.params ? rule.params(groups, t) : groups) };
     const fixed = rule.next ? t(rule.next, params) : undefined;
     if (!rule.reason) return { title: t(rule.key, params), ...(fixed && { next: fixed }), ...(rule.detail && { detail: raw }), ...(rule.info && { info: t(rule.info, params) }) };
-    const reason = reasonLine(groups.reason ?? "", t);
+    const reason = reasonLine(groups.reason ?? "", t, network);
     const detail = reason === undefined ? { detail: raw } : {};
     if (rule.reason === "title" && reason) return { title: reason, ...(fixed && { next: fixed }) };
     const said = rule.reason === "next" ? reason : undefined;
@@ -1009,7 +1117,7 @@ export function knownErrorParts(cause: unknown, t: Translate = english): ErrorPa
   const key = known && ENGINE[known.code];
   if (known && key) {
     const amount = (value: string) => { const digits = value.replace(/\D/g, ""); return digits ? formatAmount(Number(digits), t.language ?? "en") : value; };
-    const values = Object.fromEntries(Object.entries(known.values).map(([name, value]) => [name, AMOUNTS.has(name) ? amount(value) : value]));
+    const values = { unit: satsIn(t, network ?? "mainnet"), ...Object.fromEntries(Object.entries(known.values).map(([name, value]) => [name, AMOUNTS.has(name) ? amount(value) : value])) };
     const next = ENGINE_NEXT[known.code];
     return { title: t(key, values), ...(next && { next: t(next, values) }), ...(ENGINE_DETAIL.has(known.code) && { detail: raw }) };
   }

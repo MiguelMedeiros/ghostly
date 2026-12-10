@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FileBubble } from "../../components/FileBubble";
 import { fileStatus, timeLeft } from "../../lib/fileStatus";
 import { servicesPlatform, type FileTransferState } from "../../lib/platform";
+import { loadLocale, translatorFor } from "../../locales";
 import type { ChatFile } from "../../lib/types";
 import { fakeEngine, linkView } from "../fakeEngine";
 import { everythingOnScreen } from "../onScreen";
@@ -68,6 +69,16 @@ describe("what a file's status line says", () => {
     expect(fileStatus(f, t({ stage: "paused", pausedBy: "peer" }), undefined, false)).toBe("Paused by your contact · 62% of 4.2\u00a0GB");
     expect(fileStatus(f, t({ stage: "asking", direction: "out", transferred: 0 }), undefined, false)).toBe("Waiting for your contact to accept · 4.2\u00a0GB");
     expect(fileStatus(f, t({ stage: "queued", direction: "out" }), undefined, false)).toBe("Queued by your contact · 62% done");
+  });
+  it("a speed says its \"per second\" in the app's language: \"/ث\" in Arabic, not an English \"/s\" after an Arabic unit", async () => {
+    await loadLocale("ar");
+    const ar = fileStatus(f, t({ rate: 12 * 1024 ** 2 }), "Ana", false, translatorFor("ar")).replace(/\u00a0/g, " ");
+    expect(ar).toContain(" · 12.0 م.ب/ث · ");
+    expect(ar).not.toMatch(/[a-z]/i);
+    for (const language of ["pt", "fr", "ja"] as const) {
+      await loadLocale(language);
+      expect(fileStatus(f, t({ rate: 12 * 1024 ** 2 }), "Ana", false, translatorFor(language))).toMatch(/12[.,]0\u00a0\S+\/s/);
+    }
   });
   it("time left reads in minutes and hours", () => {
     expect(timeLeft(30)).toBe("less than a minute left");
@@ -177,6 +188,29 @@ describe("FileBubble: files/3", () => {
     fireEvent.click(screen.getByTestId("file-cancel"));
     await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))?.action).toBe("cancel"));
     view.unmount();
+  });
+
+  it("Pause pressed from the keyboard leaves the focus on Resume, and Resume on Pause: Enter again undoes it", async () => {
+    const moving = { state: "transferring", direction: "out", transferred: GB, size: 4.2 * GB } as const;
+    const { user } = show(moving, { id: "chat1-out-xyz" });
+    const pause = screen.getByTestId("file-pause");
+    pause.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))?.action).toBe("pause"));
+    act(() => {
+      fakeEngine.update({ transfers: { "chat1-out-xyz": { ...moving, stage: "paused", pausedBy: "me" } } });
+      // Chromium says the focus left the button as it takes it out, to nothing.
+      if (!pause.isConnected) fireEvent.focusOut(pause);
+    });
+    expect(document.activeElement).toBe(screen.getByTestId("file-resume"));
+    const resume = screen.getByTestId("file-resume");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))?.action).toBe("resume"));
+    act(() => {
+      fakeEngine.update({ transfers: { "chat1-out-xyz": moving } });
+      if (!resume.isConnected) fireEvent.focusOut(resume);
+    });
+    expect(document.activeElement).toBe(screen.getByTestId("file-pause"));
   });
 
   it("a file sent from here that arrived whole has no Cancel: too late, the contact keeps it; one arriving here still has", () => {

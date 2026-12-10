@@ -44,6 +44,18 @@ describe("the group header's Share link", () => {
     expect(screen.queryByTestId("group-share-dialog")).not.toBeInTheDocument();
   });
 
+  // A phone on its side (844 × 390) is 768 px wide: it reached past the status bar and the home bar, and its link
+  // buttons were 24 px tall there, the phone's 44 px being for under 768 px only.
+  it("keeps the dialog inside the screen's safe area, with a thumb's height for its buttons on any touch screen", async () => {
+    const { user } = openGroup(admin({ entryLink: LINK }));
+    await user.click(screen.getByTestId("group-share"));
+    expect(screen.getByTestId("group-share-dialog")).toHaveClass(
+      "w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))]",
+      "max-h-[min(92dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))]",
+    );
+    for (const id of ["group-link-reset", "group-link-disable"]) expect(screen.getByTestId(id)).toHaveClass("touch:min-h-11", "touch:px-3");
+  });
+
   it("turns a link that is off on first", async () => {
     const { user, engine } = openGroup(admin());
     engine.on("enableGroupLink", () => {
@@ -84,32 +96,55 @@ describe("the group header's Share link", () => {
   });
 });
 
-describe("the group header on the narrowest phone", () => {
+describe("the group header on a phone", () => {
   /** How wide the window is, as matchMedia reads it. */
   const viewport = (width: number, height = 640) => (window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width, height });
-  afterEach(() => viewport(1024, 768));
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); viewport(1024, 768); });
 
-  // At 320px the back button, the picture, the connection, Share link and ⋮ left the name about 70px ("Clube d…").
-  it("has Share link as a row of ⋮, which opens the link, and leaves its room to the name", async () => {
-    viewport(320);
+  it.each([320, 375, 390, 480])("at %d px has Share link as a row of ⋮, which opens the link and gives focus back to ⋮", async (width) => {
+    viewport(width);
     const { user } = openGroup(admin({ entryLink: LINK }));
     expect(screen.queryByTestId("group-share")).not.toBeInTheDocument();
     await user.click(screen.getByTestId("group-options"));
     await user.click(within(screen.getByTestId("group-options-menu")).getByTestId("group-share"));
     expect(await screen.findByTestId("group-share-dialog")).toHaveTextContent("Share Friends");
+    act(() => { screen.getByTestId("group-share-dialog").dispatchEvent(new Event("cancel", { cancelable: true })); });
+    expect(screen.queryByTestId("group-share-dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("group-options")).toHaveFocus();
   });
 
-  it("keeps Share link in the header on a wider phone, and not in ⋮", async () => {
-    viewport(390);
+  it("keeps Share link in the header wider than a phone, and not in ⋮", async () => {
+    viewport(481);
     const { user } = openGroup(admin({ entryLink: LINK }));
     expect(screen.getByTestId("group-share")).toBeInTheDocument();
     await user.click(screen.getByTestId("group-options"));
     expect(within(screen.getByTestId("group-options-menu")).queryByTestId("group-share")).not.toBeInTheDocument();
   });
+
+  it("moves Share link into ⋮ in a narrow column on a touch screen, and keeps it in the row with a mouse", () => {
+    const matchMedia = window.matchMedia.bind(window);
+    const pointer = (touch: boolean) => vi.spyOn(window, "matchMedia").mockImplementation((query: string) =>
+      query === "(any-pointer: coarse)" || query === "(any-pointer: fine)"
+        ? ({ ...matchMedia(query), matches: query === "(any-pointer: coarse)" ? touch : !touch } as MediaQueryList)
+        : matchMedia(query));
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === "group-chat" ? 330 : 0;
+    });
+    pointer(true);
+    viewport(844, 390);
+    const { unmount } = openGroup(admin({ entryLink: LINK }));
+    expect(screen.queryByTestId("group-share")).not.toBeInTheDocument();
+    unmount();
+
+    pointer(false);
+    viewport(900, 700);
+    openGroup(admin({ entryLink: LINK }));
+    expect(screen.getByTestId("group-share")).toBeInTheDocument();
+  });
 });
 
-// A phone on its side (844x390 with an iPhone's safe areas) left the group a 330 px pane beside the chat list: Share
-// kept its label by the window's width, and "Clube do livro" was cut to 65 of 92 px. The label follows the header's.
+// In a narrow mouse pane (a Desktop window at 900x700 leaves a 479 px column beside the list), Share stays in the row
+// (`!phoneHeader`) and hides its label by the header's width rather than the window's.
 describe("the group header's Share link in a narrow pane", () => {
   it("hides its label by the header's width, not the window's", () => {
     openGroup(admin({ entryLink: LINK }));
@@ -216,6 +251,22 @@ describe("GroupShareDialog", () => {
     await user.keyboard("{Enter}");
     expect(screen.queryByTestId("group-share-dialog")).not.toBeInTheDocument();
     expect(screen.getByTestId("group-options")).toHaveFocus();
+  });
+
+  it("no longer says that whoever opens the link joins once the link is off, for the admin, a new group or a community member", async () => {
+    const member = admin({ isAdmin: false, profile: "community", entryLink: LINK, members: [{ ...me, role: "member" }] });
+    for (const [group, created] of [[admin({ entryLink: LINK }), false], [admin({ entryLink: LINK }), true], [member, false]] as const) {
+      const { user, unmount } = openGroup(group, created ? { share: "created" } : undefined);
+      if (!created) await user.click(screen.getByTestId("group-share"));
+      const dialog = await screen.findByTestId("group-share-dialog");
+      expect(dialog).toHaveTextContent(created ? "Share its link to bring people in" : "Whoever opens this link joins the group.");
+      act(() => fakeEngine.update({ groups: [{ ...group, entryLink: undefined }] }));
+      expect(within(dialog).getByTestId("group-link")).toHaveAttribute("data-state", "off");
+      expect(dialog).toHaveTextContent(group.isAdmin ? "The link is off" : "turned the link off");
+      expect(dialog).not.toHaveTextContent("Whoever opens this link joins the group.");
+      expect(dialog).not.toHaveTextContent("Share its link to bring people in");
+      unmount();
+    }
   });
 
   it("closes when a community member is removed under it, rather than say the admin turned the link off, and gives the focus to the line that says why", async () => {

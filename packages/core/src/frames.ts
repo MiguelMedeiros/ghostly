@@ -414,8 +414,8 @@ export interface FrameChannel {
    */
   readonly sendBudget?: number;
   /**
-   * It carries binary messages as well as text (WISP 100 § Text and binary messages): a WebRTC data channel does.
-   * Absent: text only, as the Iroh channels are, and nothing binary is offered or sent on it.
+   * It carries binary messages as well as text (WISP 100 § Text and binary messages): a WebRTC data channel does, and
+   * the HyperDHT and Iroh channels. Absent: text only, and nothing binary is offered or sent on it.
    */
   readonly binary?: boolean;
   /**

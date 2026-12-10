@@ -73,7 +73,7 @@ describe("ComposerIdentityPicker", () => {
     expect(screen.getByTestId("composer-identities-empty")).toHaveTextContent("No other identities yet.");
     await user.click(screen.getByTestId("composer-identities-add"));
     // The dialog takes the sheet's place while it is open, and the sheet comes back with the focus on its card.
-    expect(screen.getByRole("dialog", { name: "Add an identity" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Add an identity" })).toBeInTheDocument();
     expect(screen.queryByTestId("composer-identities")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.getByTestId("composer-identities")).toBeInTheDocument();
@@ -187,6 +187,24 @@ describe("ComposerIdentityPicker", () => {
     expect(cards()[0]).toHaveTextContent(`Not shared with ${ALICE}`);
   });
 
+  it("says the done line in a status region the back always has, and keeps the keys on it until the card turns", async () => {
+    const { user, engine } = open({ links: [paired({ identities: identitiesView({ shared: [sharedView({ id: "on" })] }) })], identityProofs: [proofView({ id: "on" })] });
+    engine.on("withdrawIdentityProof", () => undefined);
+    await user.click(use());
+    await turned();
+    // There before anything is done, empty: a screen reader skips a live region inserted along with its text.
+    const live = within(back()).getByRole("status");
+    expect(live).toHaveTextContent(/^$/);
+    await user.click(action());
+    await waitFor(() => expect(live).toHaveTextContent(`${ALICE} no longer sees it`));
+    expect(live).toBeInTheDocument();
+    expect(within(back()).getAllByRole("status")).toEqual([live]);
+    // Stop sharing is gone: the keys stay in the sheet, on the line saying it is done.
+    await waitFor(() => expect(live).toHaveFocus());
+    await deckAgain();
+    await waitFor(() => expect(cards()[0]).toHaveFocus());
+  });
+
   it("turns over with Enter and back to the deck with Cards, doing nothing", async () => {
     const { user, engine } = open({ links: [paired()], identityProofs: [proofView({ id: "a" }), proofView({ id: "b", subject: "example.net" })] });
     act(() => cards()[0].focus());
@@ -261,6 +279,19 @@ describe("ComposerIdentityPicker", () => {
     expect(chosen()).toBe(ghostly());
     expect(hint()).toBe(`${ALICE} sees your Ghostly identity, Ghost, and this chat's key me.`);
     expect(use()).toHaveTextContent("Use Ghostly");
+  });
+
+  it("says a contact's name as it is, one that reads like a place in the line too", async () => {
+    // The contact chose the name: the line's own key, name and handle went where it said "{{key}}", "{{name}}", "{{short}}".
+    const contact = "{{key}} {{name}} {{short}}";
+    const { user, engine } = renderApp(<ComposerIdentityPicker peerKey="peer" contact={contact} onClose={vi.fn()} />);
+    document.documentElement.dataset.reduceMotion = "true";
+    act(() => engine.update({ links: [paired()], identityProofs: [proofView({ id: "a" })] }));
+    expect(hint()).toBe(`⁨${contact}⁩ will see your domain example.com, your own key, valid until ${date(now() + 30 * DAY)}.`);
+    act(() => cards()[0].focus());
+    await user.keyboard("{Home}");
+    expect(chosen()).toBe(ghostly());
+    expect(hint()).toBe(`⁨${contact}⁩ sees your Ghostly identity, Ghost, and this chat's key me.`);
   });
 
   it("does not turn an expired identity over but leads to Manage, and warns on the back about one expiring soon", async () => {
@@ -390,7 +421,7 @@ describe("MessageInput: the + menu's Identity row", () => {
     expect(row).toHaveTextContent("Identity1 shared in this chat");
     await user.click(row);
     expect(screen.queryByTestId("composer-menu")).not.toBeInTheDocument();
-    expect(screen.getByTestId("composer-identities")).toBeInTheDocument();
+    expect(await screen.findByTestId("composer-identities")).toBeInTheDocument();
     // The Ghostly card, first and chosen, has the keys.
     expect(ghostly()).toHaveFocus();
     await user.keyboard("{Escape}");
@@ -518,9 +549,14 @@ describe("MessageInput: the + menu's Identity row", () => {
       await turned();
       expect(status()).toBe(`${ALICE} also sees 2 other identities`);
       expect(action()).toHaveTextContent("Share only this");
+      // The status region is there before the press, empty, and receives the done line with the keys.
+      const live = within(back()).getByTestId("composer-identity-done");
+      expect(live).toHaveAttribute("role", "status");
+      expect(live).toHaveTextContent(/^$/);
       await user.click(action());
       expect(engine.callsTo("withdrawIdentityProof")).toEqual([{ linkId: "link-1", id: "a" }, { linkId: "link-1", id: "b" }]);
       expect(await within(back()).findByTestId("composer-identity-done")).toHaveTextContent("Only your Ghostly identity is shared");
+      await waitFor(() => expect(live).toHaveFocus());
       act(() => engine.update({ links: [withKey({ identities: identitiesView({ shared: [sharedView({ id: "a", status: "withdrawn" }), sharedView({ id: "b", status: "withdrawn" }), sharedView({ id: "c", status: "withdrawn" })] }) })] }));
       await deckAgain();
       expect(chosen()).toBe(ghostly());

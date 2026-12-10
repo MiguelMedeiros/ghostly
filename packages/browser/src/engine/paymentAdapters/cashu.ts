@@ -26,12 +26,22 @@ export function swapSettledAt(review:PaymentReview,prepared:CashuPrepared):numbe
 /**
  * The mint answered, and refused. cashu-ts turns a refusal of a keyset the mint retired or does not know (codes
  * 12xxx) into a `StaleKeysetError` once it has reloaded the mint's keysets: the mint's refusal all the same, with it
- * as its cause. By name, as cashu-ts's own `isMintOperationError`, so it needs no import of the library.
+ * as its cause. A mint that refuses in plain text, with no code (cdk-mintd's 422 for a malformed coin), refused all
+ * the same (`mintRefusedPlainly`). By name, as cashu-ts's own `isMintOperationError`, so it needs no import of the library.
  */
 export function mintRefused(error:unknown):boolean{
  if(!(error instanceof Error))return false;
  if(error.name==='StaleKeysetError')return mintRefused((error as {cause?:unknown}).cause);
- return error.name==='MintOperationError' && 'code' in error;
+ return (error.name==='MintOperationError' && 'code' in error) || mintRefusedPlainly(error);
+}
+/**
+ * The mint answered 4xx with no code: cashu-ts's `HttpResponseError`, its message "bad response" when the body was
+ * not JSON. A timeout (408) or too many requests (429) is not a refusal of the request: it may work later.
+ */
+export function mintRefusedPlainly(error:unknown):boolean{
+ if(!(error instanceof Error) || error.name!=='HttpResponseError')return false;
+ const status=(error as {status?:unknown}).status;
+ return typeof status==='number' && status>=400 && status<500 && status!==408 && status!==429;
 }
 /**
  * The mint refused outputs for their keyset: one it retired, or does not know, since they were made. No request with
@@ -49,6 +59,15 @@ export function mintFailed(error:unknown):boolean{
 }
 export function keysetRefused(error:unknown):boolean{
  return error instanceof Error && error.name==='StaleKeysetError' && mintRefused(error);
+}
+/**
+ * The mint refused outputs for their keyset, as cashu-ts says it (`keysetRefused`) or as the mint's own code (12xxx)
+ * when cashu-ts passes it on. Any other refusal says nothing of the outputs: a request with them may still be signed.
+ */
+export function outputsRefused(error:unknown):boolean{
+ if(keysetRefused(error))return true;
+ const code=error instanceof Error && error.name==='MintOperationError' ? (error as {code?:unknown}).code : undefined;
+ return typeof code==='number' && code>=12000 && code<13000;
 }
 export const NEVER_REACHED_MINT="The payment never reached the mint: nothing was sent, and the sats are back in your wallet. You can pay again.";
 

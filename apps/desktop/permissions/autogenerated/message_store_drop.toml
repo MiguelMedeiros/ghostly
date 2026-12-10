@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-message-store-drop"
+description = "Enables the message_store_drop command without any pre-configured scope."
+commands.allow = ["message_store_drop"]
+
+[[permission]]
+identifier = "deny-message-store-drop"
+description = "Denies the message_store_drop command without any pre-configured scope."
+commands.deny = ["message_store_drop"]

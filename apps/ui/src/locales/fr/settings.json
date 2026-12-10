@@ -1,6 +1,13 @@
 {
   "about": "À propos",
   "appearance": "Apparence",
+  "blocked": {
+    "hint": "Bloquez un contact depuis le menu de sa conversation : rien de ce qu’il envoie ne vous parvient, sur aucun de vos appareils.",
+    "none": "Aucun contact bloqué",
+    "title": "Contacts bloqués",
+    "unblock": "Débloquer",
+    "unblockLabel": "Débloquer {{name}}"
+  },
   "changePassword": "Changer le mot de passe",
   "chatListDensities": {
     "comfortable": "Confortable",
@@ -62,6 +69,15 @@
   "deleteAllChatsConfirm": "Supprimer les {{count}} discussions ?",
   "deleteAllChatsConfirm_one": "Supprimer {{count}} discussion ?",
   "deleteAllChatsHint": "Messages et fichiers partent. Réglages et portefeuilles restent.",
+  "escrowMainnetBeta": "Paiements protégés : Mainnet (Beta)",
+  "escrowMainnetBetaAck": "J'ai vérifié la sauvegarde de ma phrase de récupération et je comprends que les contrats Mainnet (Beta) verrouillent du vrai Bitcoin (bc1p...).",
+  "escrowMainnetBetaBadge": "MAINNET BETA",
+  "escrowMainnetBetaConfirm": "Activer Mainnet (Beta)",
+  "escrowMainnetBetaDialogBody": "Activer Mainnet (Beta) permet à ce profil de créer, rejoindre et financer des contrats de Paiement protégé Taproot 2-sur-3 avec du vrai Bitcoin (bc1p...). Les transactions sur la chaîne sont irréversibles et paient de vrais frais réseau.",
+  "escrowMainnetBetaDialogSeed": "Avant de financer un contrat Mainnet, vérifiez que la sauvegarde de votre profil Ghostly et la phrase de récupération de votre portefeuille Bitcoin sont conservées en lieu sûr.",
+  "escrowMainnetBetaDialogTitle": "Activer les Paiements protégés sur Mainnet (Beta) ?",
+  "escrowMainnetBetaHint": "Autorise les contrats séquestre Taproot 2-sur-3 avec du vrai Bitcoin (bc1p...). Désactivé par défaut.",
+  "escrowSection": "Paiements protégés",
   "groupDownloads": {
     "always": "Toujours",
     "hint": "Messages vocaux et petits fichiers",
@@ -156,12 +172,14 @@
   "searchEmpty": "Aucun paramètre ne correspond",
   "searchWords": {
     "account": "compte",
+    "blocked": "bloquer, bloqué, débloquer, contact, ignorer",
     "camera": "vidéo, webcam",
     "chatList": "compact, confortable, lignes",
     "clearData": "réinitialiser, effacer, vider",
     "colour": "couleur, accent, thème",
     "deleteChats": "effacer, historique",
     "domains": "DNS, DoH",
+    "escrowMainnetBeta": "séquestre, escrow, mainnet, bitcoin, paiements protégés, taproot, multisig, pls",
     "groupDownloads": "automatique, téléchargement automatique, médias, Wi-Fi, données mobiles, messages vocaux, fichiers, groupes",
     "language": "traduction, région",
     "linkPreviews": "liens, URL",

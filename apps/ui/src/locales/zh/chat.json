@@ -29,15 +29,18 @@
     "save": "保存音频",
     "tooLarge": "文件太大，无法在此播放。请下载后收听。"
   },
+  "block": {
+    "blocked": "你已屏蔽此联系人",
+    "body": "对方将无法再给你打电话或发送任何内容，也不会收到任何提示。聊天会保留。可在此菜单或“设置 → 隐私与安全”中取消屏蔽。",
+    "confirm": "屏蔽",
+    "title": "屏蔽 {{name}}？"
+  },
   "compat": {
     "burned": "聊天已销毁",
     "continued": "你已邀请联系人加入新聊天。",
     "hint": "此聊天使用 Ghostly 0.4 的代码创建。文字和通话仍可双向使用；新聊天还支持文件、付款和暂存消息。",
     "label": "兼容聊天 · 旧版 Ghostly",
-    "open": "打开新聊天",
-    "overLimit": "无法发布消息：超出 DHT 负载上限。",
-    "sendFailed": "消息发送失败。请检查网络连接。",
-    "tooLarge": "对 DHT 来说太长（{{bytes}}/{{max}} 字节）。请缩短或发送链接。"
+    "open": "打开新聊天"
   },
   "connecting": "连接中",
   "createdHere": "此聊天由你创建",
@@ -187,6 +190,7 @@
     "preparing": "正在准备… {{progress}}",
     "queuedHere": "排队中 · 已完成 {{done}}",
     "queuedThere": "{{name}} 处排队中 · 已完成 {{done}}",
+    "rate": "{{size}}/s",
     "resendHint": "重新提供。会从联系人已有的部分继续。",
     "restoring": "正在加载… · {{size}}",
     "resume": "继续",
@@ -235,11 +239,11 @@
     "contactOnSession": "联系人：会话建立后显示",
     "heldMany": "为 {{name}} 保留了 {{count}} 项 · {{used}} MB / {{max}} MB",
     "heldOne": "为 {{name}} 保留了 1 项 · {{used}} MB / {{max}} MB",
-    "intro": "{{name}} 不在时，你发送的内容会在你自己的存储中等待，最多 {{days}} 天，并加密封存，只有对方能打开。包括文字、图片和付款请求，从不包括 ecash。对方也需要允许。",
+    "intro": "{{name}} 不在时，你发送的内容会在你自己的存储中等待，自发送起最多 {{days}} 天（你一直离线则更短），并加密封存，只有对方能打开。包括文字、不超过 {{size}} 的文件和语音消息，以及付款请求，从不包括 ecash。对方也需要允许。",
     "noStorage": "存储：未设置。要暂存消息，请在个人资料 → 备份中设置 S3 存储；领取对方暂存的消息则不需要。",
     "nothing": "已暂存：无",
     "off": "此聊天已关闭",
-    "privacy": "你的存储和中继只能看到密封的项目、其大小及移动时间。暂存项在你最后一次在线后的七天内都可领取。",
+    "privacy": "你的存储和中继只能看到密封的项目、其大小及移动时间。",
     "quota": "为 {{name}} 暂存：{{count}}/{{max}} 项 · {{bytes}}/{{maxBytes}}",
     "refusedMany": "来自 {{name}} 的 {{count}} 个暂存项无法验证，已拒绝。",
     "refusedOne": "来自 {{name}} 的 1 个暂存项无法验证，已拒绝。",
@@ -278,6 +282,7 @@
     "wantsToSend": "{{name}} 想发送 · 剩余 {{size}}"
   },
   "menu": {
+    "block": "屏蔽联系人",
     "continueNew": "在新聊天中继续",
     "hold": "暂存消息…",
     "more": "更多…",
@@ -287,6 +292,7 @@
     "pin": "置顶聊天",
     "refresh": "刷新",
     "techInfo": "技术信息",
+    "unblock": "取消屏蔽联系人",
     "unpin": "取消置顶"
   },
   "message": {
@@ -360,6 +366,7 @@
     "arkAddress": "Ark 地址",
     "bitcoinAddress": "₿ 比特币地址",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Taproot 托管",
     "invoice": "⚡ Lightning 发票",
     "lightningAddress": "Lightning 地址",
     "lightningOffer": "⚡ Lightning 报价",
@@ -388,8 +395,12 @@
     "payment": "无法接收一笔付款：{{reason}}",
     "sats": "无法接收 {{amount}} sats：{{reason}}",
     "satsFedimint": "无法通过 Fedimint 接收 {{amount}} sats：{{reason}}",
+    "satsFedimint_one": "无法通过 Fedimint 接收 {{amount}} sat：{{reason}}",
+    "sats_one": "无法接收 {{amount}} sat：{{reason}}",
     "testSats": "无法接收 {{amount}} 测试 sats：{{reason}}",
-    "testSatsFedimint": "无法通过 Fedimint 接收 {{amount}} 测试 sats：{{reason}}"
+    "testSatsFedimint": "无法通过 Fedimint 接收 {{amount}} 测试 sats：{{reason}}",
+    "testSatsFedimint_one": "无法通过 Fedimint 接收 {{amount}} 测试 sat：{{reason}}",
+    "testSats_one": "无法接收 {{amount}} 测试 sat：{{reason}}"
   },
   "reply": {
     "cancel": "取消回复",
@@ -508,13 +519,14 @@
     "label": "未确认"
   },
   "video": {
-    "arriving": "正在接收",
+    "arrivingOf": "正在接收，{{progress}}",
     "cantPlay": "此设备无法播放此视频（{{format}}）。请下载后观看。",
     "exitFullScreen": "退出全屏",
     "fullScreen": "全屏",
     "label": "视频，{{length}}",
     "play": "播放视频",
     "save": "保存视频",
+    "sendingOf": "正在发送，{{progress}}",
     "tooLarge": "文件太大，无法在此播放。请下载后观看。"
   },
   "voice": {

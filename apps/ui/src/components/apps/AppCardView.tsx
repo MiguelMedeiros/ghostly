@@ -1,11 +1,11 @@
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { appFingerprint, appRefPublisher, type AppCard } from "@ghostly/core";
 import { useI18n } from "../../contexts/I18nContext";
 import { usePlatformValue } from "../../hooks/useServicesPlatform";
 import { servicesPlatform } from "../../lib/platform";
 import { Button } from "../wallet/ui";
 import { AppIcon, Fingerprint } from "./AppIcon";
-import { AppInstallDialog } from "./AppInstallDialog";
+import { AppInstallDialog, InstalledAppDialog } from "./AppInstallDialog";
 import { NAME, aroundName, withName } from "./aroundName";
 import { appStopped, refreshInstalledApps, useInstalledApp } from "../../lib/apps/installed";
 import { appsBlock, appsUnavailable } from "../../lib/apps/availability";
@@ -23,7 +23,8 @@ import { ownDirection } from "../../lib/ownDirection";
  * and icon), whatever the card calls it. While the contact is not live it says the app needs
  * you both online, unless the app is stopped with nothing that could run it. A version found revoked or removed says "Stopped" with no Open, as the Apps page and the composer's
  * Apps do (`appStopped`); one a store of the person's removed offers "Run anyway" (WISP 1200 § Takedowns), which a
- * revoked one never gets.
+ * revoked one never gets. The card is the contact's, so its Run anyway runs nothing: it opens the installed app's
+ * details screen, the Apps page's, which says which store removed it and why before its own Run anyway.
  */
 export function AppCardView({ card, mine, contact, linkId, peerKey, time, marks }: {
   card: AppCard;
@@ -41,11 +42,15 @@ export function AppCardView({ card, mine, contact, linkId, peerKey, time, marks 
   // second while a file moves, which the bubble's memo exists to spare a long chat.
   const block = usePlatformValue(() => appsBlock(servicesPlatform?.getPeer(peerKey)));
   const [installing, setInstalling] = useState(false);
+  const [details, setDetails] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Open on its way: an app whose files are missing here (a restored profile) fetches them first, which a slow link
   // makes long. The pressed button turns busy so the press shows, and a second press opens nothing more.
   const [opening, setOpening] = useState<"open" | "anyway" | null>(null);
   const app = useInstalledApp(card.ref);
+  // The details screen goes with the app, uninstalled on it or elsewhere (the Apps page, another card of it): it is no
+  // longer chosen, or it would open again by itself once the app is installed again.
+  if (details && !app) setDetails(false);
   // A refused Open's line is of the app as it was: once the installed app reads otherwise (a store allows it again,
   // its publisher revokes it), the card says what the Apps page says, not the old refusal.
   const [errorOf, setErrorOf] = useState(app);
@@ -58,6 +63,22 @@ export function AppCardView({ card, mine, contact, linkId, peerKey, time, marks 
   const openRef = useCallback((button: HTMLButtonElement) => () => { openHadFocus.current = document.activeElement === button; }, []);
   const runAnywayRef = useRef<HTMLButtonElement>(null);
   const checkRef = useRef<HTMLSpanElement>(null);
+  // The app went while the focus was on the details screen its Run anyway opened (or on that screen's Uninstall
+  // question): uninstalled there, or elsewhere meanwhile. That button went with the app, and the screen gave the focus
+  // back to nothing. The card's Join (or its line saying to ask for a link) has it, not the page; never taken from where
+  // the person went meanwhile (the Apps page's own screen, where its Uninstall gives the focus to its Add). The screen
+  // is drawn over the window, outside the card's element, but its focus events reach the card through React.
+  const detailsHadFocus = useRef(false);
+  const focusIn = (e: FocusEvent<HTMLDivElement>) => { detailsHadFocus.current = details && !e.currentTarget.contains(e.target); };
+  const focusOut = (e: FocusEvent<HTMLDivElement>) => { if (e.relatedTarget) detailsHadFocus.current = false; };
+  const joinRef = useRef<HTMLButtonElement>(null);
+  const askRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (!detailsHadFocus.current || details || app) return;
+    detailsHadFocus.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body) (joinRef.current ?? askRef.current)?.focus({ preventScroll: true });
+  });
   useLayoutEffect(() => {
     if (!openHadFocus.current) return;
     openHadFocus.current = false;
@@ -73,19 +94,26 @@ export function AppCardView({ card, mine, contact, linkId, peerKey, time, marks 
   // A stopped app with no Run anyway runs nowhere: being online would not open it, so no line says it waits for that.
   const runAnyway = app?.run.status === "removed";
   const waiting = stopped && !runAnyway ? null : appsUnavailable(block, title, contact, t);
+  // A blocked contact's card says so, and neither Open, Join nor Run anyway goes: their app frames are dropped, so the
+  // app would wait for them for good. Nothing opens with them either from a screen shown before the block (the details
+  // screen's Run anyway, a Join's install ending): what the chat is now is read at the open, not at that screen's render.
   const open = (runAnyway = false) => {
-    if (opening) return;
+    if (opening || appsBlock(servicesPlatform?.getPeer(peerKey)) === "blocked") return;
     setError(null); setOpening(runAnyway ? "anyway" : "open");
     const lacked = app?.run.status === "needs-files";
     // Refused (removed or revoked since the list was read): the list is read again first, so the card says Stopped,
-    // and offers Run anyway only for a store's removal, as the Apps page then does.
+    // and offers Run anyway only for a store's removal, as the Apps page then does. Refused as the contact was blocked
+    // meanwhile (the chat did not close): the blocked line says why, and nothing is left to say after Unblock.
     void openApp(card.ref, linkId, { runAnyway })
       // Opening is what fetched its files (a restored profile): every screen's list says so, and the icon shows.
-      .then(() => { if (lacked) void refreshInstalledApps(); }, async (e: unknown) => { await refreshInstalledApps(); setError(appErrorText(e, t)); })
+      .then(() => { if (lacked) void refreshInstalledApps(); }, async (e: unknown) => {
+        await refreshInstalledApps();
+        if (appsBlock(servicesPlatform?.getPeer(peerKey)) !== "blocked") setError(appErrorText(e, t));
+      })
       .finally(() => setOpening(null));
   };
   return (
-    <div className="px-3 py-2.5 space-y-2" data-testid="app-card" data-ref={card.ref}>
+    <div className="px-3 py-2.5 space-y-2" data-testid="app-card" data-ref={card.ref} onFocus={focusIn} onBlur={focusOut}>
       <div className="flex items-start gap-3">
         <AppIcon size={40} installed={app} />
         <div className="min-w-0 flex-1">
@@ -106,16 +134,17 @@ export function AppCardView({ card, mine, contact, linkId, peerKey, time, marks 
       {waiting && <p className="chat-text-card-line text-text-secondary" data-testid="app-card-waiting">{waiting}</p>}
       {error && <p role="alert" dir={ownDirection(error)} className="chat-text-card-line text-danger-ink" data-testid="app-card-error">{error}</p>}
       <div className="flex items-center gap-2">
-        {stopped ? null : app ? <Button ref={openRef} variant="primary" data-testid="app-card-open" loading={opening === "open"} onClick={() => open()}>{t("apps.page.open")}</Button>
-          : card.url ? <Button variant="primary" data-testid="app-card-install" onClick={() => setInstalling(true)}>{t("apps.card.join")}</Button>
-            : <span className="chat-text-card-line text-text-muted" data-testid="app-card-ask">{mine ? t("apps.card.noLink") : withName(t("apps.card.ask", { name: NAME }), contact)}</span>}
-        {runAnyway && <Button ref={runAnywayRef} data-testid="app-card-run-anyway" loading={opening === "anyway"} onClick={() => open(true)}>{t("apps.app.runAnyway")}</Button>}
+        {stopped ? null : app ? <Button ref={openRef} variant="primary" data-testid="app-card-open" disabled={block === "blocked"} loading={opening === "open"} onClick={() => open()}>{t("apps.page.open")}</Button>
+          : card.url ? <Button ref={joinRef} variant="primary" data-testid="app-card-install" disabled={block === "blocked"} onClick={() => setInstalling(true)}>{t("apps.card.join")}</Button>
+            : <span ref={askRef} tabIndex={-1} className="chat-text-card-line text-text-muted" data-testid="app-card-ask">{mine ? t("apps.card.noLink") : withName(t("apps.card.ask", { name: NAME }), contact)}</span>}
+        {runAnyway && <Button ref={runAnywayRef} data-testid="app-card-run-anyway" disabled={block === "blocked"} loading={opening === "anyway"} onClick={() => setDetails(true)}>{t("apps.app.runAnyway")}</Button>}
         <span className="ms-auto flex items-center gap-1 text-[11px] text-text-muted">{time}{marks}</span>
       </div>
       {installing && card.url && (
         <AppInstallDialog source={{ card: { ref: card.ref, url: card.url, sequence: card.sequence, digest: card.digest } }} title={card.title}
           sentBy={mine ? undefined : contact} openAfter onClose={() => setInstalling(false)} onInstalled={() => open()} />
       )}
+      {details && app && <InstalledAppDialog app={app} onClose={() => setDetails(false)} onOpen={(_app, options) => open(options?.runAnyway === true)} />}
     </div>
   );
 }

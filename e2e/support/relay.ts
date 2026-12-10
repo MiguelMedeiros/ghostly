@@ -21,6 +21,7 @@ export class LocalRelay {
   private server: Server | null = null;
 
   static readonly pattern = /^https:\/\/(pkarr\.pubky\.(org|app)|relay\.pkarr\.org|pkarr\.miguelmedeiros\.dev)\//;
+  static readonly wsPattern = /^wss:\/\/(pkarr\.pubky\.(org|app)|relay\.pkarr\.org|pkarr\.miguelmedeiros\.dev)\//;
   /** The public relays `pattern` answers for, by name. */
   static readonly hosts = ["pkarr.pubky.org", "pkarr.pubky.app", "relay.pkarr.org", "pkarr.miguelmedeiros.dev"];
 
@@ -31,9 +32,10 @@ export class LocalRelay {
     "access-control-expose-headers": "*",
   };
 
-  /** Answers this context's requests to the public relays. */
+  /** Answers this context's requests to the public relays, and refuses their push WebSockets so nothing leaves the machine. */
   async attach(context: BrowserContext): Promise<void> {
     await context.route(LocalRelay.pattern, (route) => this.fulfill(route));
+    await context.routeWebSocket(LocalRelay.wsPattern, (ws) => ws.close({ code: 1008, reason: "No public relay in the test suite" }));
   }
 
   /** The relay on a real port (`port`, or any free one), for peers whose requests cannot be intercepted. Resolves to its URL. */
@@ -82,6 +84,7 @@ export class LocalRelay {
       if (!known || timestamp(body) >= timestamp(known)) this.packets.set(key, body);
       return { status: 204 };
     }
+    if (method !== "GET" || key === "subscribe") return { status: 404 };
     this.gets++;
     const packet = this.packets.get(key);
     return packet ? { status: 200, body: packet } : { status: 404 };

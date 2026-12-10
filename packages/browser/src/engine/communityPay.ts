@@ -52,7 +52,7 @@ export interface CommunityPayHost {
   onPaymentResult(linkId: string, result: PaymentResult): Promise<void>;
   /** A `group-pay` note from a member, for GroupPayments. */
   onNote(groupId: string, author: string, frame: Record<string, unknown>): Promise<void>;
-  emit(): void;
+  emit(groupId?: string): void;
 }
 
 export class CommunityPay {
@@ -130,7 +130,7 @@ export class CommunityPay {
     if (!group) this.theirs.set(groupId, group = new Map());
     const before = group.get(member)?.methods;
     group.set(member, { methods, at: this.clock() });
-    if (!before || [...before].join() !== [...methods].join()) this.host.emit();
+    if (!before || [...before].join() !== [...methods].join()) this.host.emit(groupId);
   }
 
   /**

@@ -45,3 +45,10 @@ describe("a contact's Nostr relays", () => {
     expect(screen.getByTestId("nostr-profile-source").textContent).toContain(from);
   });
 });
+
+describe("a contact's name in the Nostr card's note", () => {
+  it("is isolated in Arabic, so its brackets stay on their side", () => {
+    renderApp(<NostrContactCard linkId="link-1" view={view("https://alice.example/")} name="Ana (work)" compact />, { language: "ar" });
+    expect(screen.getByTestId("nostr-contact-note").textContent).toContain("هذا ما نشره ⁨Ana (work)⁩ عن نفسه.");
+  });
+});

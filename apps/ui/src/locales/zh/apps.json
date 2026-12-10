@@ -45,6 +45,7 @@
   },
   "card": {
     "ask": "向 {{name}} 要一个链接",
+    "blocked": "你已屏蔽 {{name}}。取消屏蔽后才能一起使用应用",
     "contactCannot": "{{name}} 的应用还不能运行小应用",
     "installed": "已安装",
     "join": "加入",
@@ -84,6 +85,7 @@
     "notStore": "该链接下没有有效的商店。",
     "offline": "你处于离线状态。",
     "otherApp": "这个链接里是另一个应用。",
+    "otherCopy": "这个链接里是卡片所指版本的另一个副本。",
     "permissionsChanged": "此更新现在会添加其他权限。更新前请再查看一遍。",
     "privateLink": "这个链接在 ? 或 # 后面还有内容，私有仓库的令牌就放在那里，它会随应用发给你的联系人。请把应用发布到公开仓库，然后粘贴那个链接。",
     "refused": "Ghostly 不会安装它",
@@ -95,11 +97,14 @@
     "status": "该链接下没有内容。",
     "storage": "此浏览器无法在这里保存应用（无痕浏览？）。请试试普通窗口。",
     "storageInfo": "Ghostly 会把每个应用的文件保存在此设备上。无痕窗口（如 Safari 的无痕浏览）不允许这样做，磁盘已满时也不行。",
+    "storeChanged": "此应用获取更新的来源已变更。安装前请再查看一遍。",
     "storeKey": "该商店由另一把密钥签名。",
     "tooLarge": "太大了。",
     "unlistedVersion": "这个链接里是该商店尚未列出的版本。",
     "updateFilesGone": "这个更新的文件已不在了。Ghostly 会在下次检查时重新获取。",
     "updateGone": "这个更新已不再等待。已安装的版本就是上方显示的那个。",
+    "updateRemoved": "你添加的商店已移除这个更新。已安装的版本就是上方显示的那个。",
+    "updateRevoked": "发布者已撤销这个更新。已安装的版本就是上方显示的那个。",
     "updateUnlisted": "这个商店已不再列出这个更新。Ghostly 会在下次检查时查看它现在列出的版本。"
   },
   "files": {
@@ -224,6 +229,7 @@
     "stoppedRemoved": "{{title}} 已停止：{{store}} 移除了此版本",
     "stoppedRevoked": "{{title}} 已停止：其发布者撤销了此版本",
     "stoppedUnresponsive": "{{title}} 已无响应，已将其关闭，以便你的聊天继续正常使用。请重新打开；如果反复出现，请告知其发布者。",
+    "stoppedUnresponsiveBlocked": "{{title}} 已无响应，已将其关闭，以便你的聊天继续正常使用。你已屏蔽 {{name}}，取消屏蔽后才能重新打开。",
     "with": "与 {{name}} 的 {{title}}",
     "withName": "与 {{name}}",
     "withSharing": "{{title}} · 正在与 {{name}} 共享文件"

@@ -119,6 +119,54 @@ describe('DNS TXT through DNS over HTTPS', () => {
     expect(down).toHaveBeenCalledTimes(6);
   });
 
+  /** A slow resolver: it answers when the test says, or the request ends with its caller's abort. */
+  function slowNetwork() {
+    const net = network({ txt: { '_ghostly.example.com': [domainTxtRecord(mine)] } });
+    let answer!: () => void;
+    const answered = new Promise<void>(resolve => { answer = resolve; });
+    let asked = 0;
+    const fetch: DomainFetch = async (url, options) => {
+      asked += 1;
+      await new Promise<void>((resolve, reject) => {
+        void answered.then(resolve);
+        options?.signal?.addEventListener('abort', () => reject(options.signal!.reason), { once: true });
+      });
+      return net.fetch(url, options);
+    };
+    return { fetch, answer, asked: () => asked };
+  }
+
+  it('a lookup called off by the check that started it leaves a check that joined it its own answer', async () => {
+    const slow = slowNetwork();
+    const first = new AbortController(), second = new AbortController();
+    const firstCheck = assertDomainRecord('example.com', 'dns', mine, { fetch: slow.fetch, signal: first.signal }).catch((e: unknown) => e);
+    const joined = assertDomainRecord('example.com', 'dns', mine, { fetch: slow.fetch, signal: second.signal });
+    await vi.waitFor(() => expect(slow.asked()).toBe(1));
+    // The first check ran out of time (a slow DNS failover): the other still waits for the resolver.
+    first.abort();
+    await firstCheck;
+    slow.answer();
+    await expect(joined).resolves.toMatchObject({ records: [mine], found: true });
+    expect(slow.asked()).toBe(2);
+  });
+
+  it('a check called off itself while joined to a called-off lookup fails, and the next one asks afresh', async () => {
+    const slow = slowNetwork();
+    const first = new AbortController(), second = new AbortController();
+    const firstCheck = lookupDomain('example.com', 'dns', { fetch: slow.fetch, signal: first.signal }).catch((e: unknown) => e);
+    const joined = lookupDomain('example.com', 'dns', { fetch: slow.fetch, signal: second.signal }).catch((e: unknown) => e);
+    await vi.waitFor(() => expect(slow.asked()).toBe(1));
+    second.abort();
+    first.abort();
+    expect(await firstCheck).toBeInstanceOf(Error);
+    expect(await joined).toBeInstanceOf(Error);
+    expect(slow.asked()).toBe(1);
+    // The called-off lookup is not kept: a later check asks the resolver again.
+    slow.answer();
+    await expect(lookupDomain('example.com', 'dns', { fetch: slow.fetch })).resolves.toMatchObject({ records: [mine] });
+    expect(slow.asked()).toBe(2);
+  });
+
   it('asks the next resolver only when the chosen one gives no answer at all, and says who answered', async () => {
     const net = network({ txt: { '_ghostly.example.com': [domainTxtRecord(mine)] } });
     // Quad9 cannot be read from WebKit (its HTTP/3 answers carry no CORS header): the fetch fails there.

@@ -160,9 +160,9 @@ describe("a received reply in a long history", () => {
     expect(await replyFor(node, chat, `peer_${wire(7)}`)).toMatchObject({ id: wire(7), snippet: "line 7", messageId: `peer_${wire(7)}` });
     expect(await replyFor(node, chat, wire(8))).toMatchObject({ id: wire(8), snippet: "line 8", messageId: `peer_${wire(8)}` });
     expect(c.whole()).toBe(0);
-    // A file's wire id is not a row's id: the whole chat, once.
+    // A file's wire id is not a row's id: resolved via byLinkFile, zero whole-chat scans.
     expect(await replyFor(node, chat, "F".repeat(22))).toMatchObject({ id: "F".repeat(22), messageId: "me_9" });
-    expect(c.whole()).toBe(1);
+    expect(c.whole()).toBe(0);
   });
 
   it("in a group, a press on my open buttons still reads who already answered", async () => {
@@ -181,12 +181,12 @@ describe("a received reply in a long history", () => {
     const linkId = `group:${crypto.randomUUID()}`;
     const card = readStatusCard({ kind: "buttons", id: "ask", buttons: [{ id: "yes", label: "Yes", once: true }, { id: "no", label: "No", once: true }] })!;
     const press = (member: string, id: string, text: string, button: string): StoredMessage => ({ linkId, id, text, sender: "peer", member, timestamp: Date.now(), via: "datalink", replyTo: { id: "me:0:1", snippet: "", from: "me", member: "me", button } });
-    // k0 answered before this app started: the history says so.
+    // k0 answered before this app started: the reply index says so.
     const t = await keeper(linkId, [...history(linkId, i => ({ id: `k1:0:${i}`, member: "k1" })), { linkId, id: "me:0:1", text: "Yes or no?", sender: "me", member: "me", timestamp: 1_700_000_001_000, via: "datalink", card },
-      { ...press("k0", "k0:0:1", "Yes", "yes"), timestamp: 1_700_000_002_000, press: { messageId: "me:0:1", button: "yes", label: "Yes" } }]);
+      { ...press("k0", "k0:0:1", "Yes", "yes"), replyTo: { id: "me:0:1", snippet: "", from: "me", member: "me", button: "yes", messageId: "me:0:1" }, timestamp: 1_700_000_002_000, press: { messageId: "me:0:1", button: "yes", label: "Yes" } }]);
     for (let i = 2; i < 22; i++) await t.store(press(`k${i}`, `k${i}:0:1`, "Yes", "yes"));
     for (let i = 2; i < 22; i++) expect((await t.row(`k${i}:0:1`))?.press).toEqual({ messageId: "me:0:1", button: "yes", label: "Yes" });
-    expect(t.whole()).toBe(1);
+    expect(t.whole()).toBe(0);
     // A second answer, from one who answered before the start or since, is only a reply; the same copy again keeps its press.
     await t.store(press("k0", "k0:0:2", "No", "no"));
     await t.store(press("k5", "k5:0:2", "No", "no"));
@@ -199,7 +199,7 @@ describe("a received reply in a long history", () => {
     await db.deleteMessage(linkId, "k7:0:1");
     await t.store(press("k7", "k7:0:2", "No", "no"));
     expect((await t.row("k7:0:2"))?.press).toEqual({ messageId: "me:0:1", button: "no", label: "No" });
-    expect(t.whole()).toBe(1);
+    expect(t.whole()).toBe(0);
   });
 
   it("in a chat, finds a text's original by its row alone", async () => {
@@ -273,13 +273,13 @@ describe("a received reply in a long history", () => {
     cleanup.push(async () => { history.mockRestore(); });
     for (const unknown of ["me_typo", "Z".repeat(22), "Y".repeat(22), "nope"]) expect(await replyFor(unknown)).toMatch(/not in this chat/);
     expect(await replyFor("F".repeat(22))).toMatchObject({ id: "F".repeat(22), messageId: `peer_${at}` });
-    // A file stored after that read is found by its wire id too.
+    // A file stored after that read is found by its wire id too, with zero whole-history scans.
     await (t.node as unknown as { storeMessage(m: StoredMessage): Promise<void> }).storeMessage(photo(`peer_${at + 1}`, "G".repeat(22), at + 1));
     expect(await replyFor("G".repeat(22))).toMatchObject({ id: "G".repeat(22), messageId: `peer_${at + 1}` });
-    expect(whole).toBe(1);
+    expect(whole).toBe(0);
   });
 
-  it("a message named by its wire id (messagesByWireId, the CLI's delete --everyone) is read by rows: the whole chat once in a run", async () => {
+  it("a message named by its wire id (messagesByWireId, the CLI's delete --everyone) is read via byLinkWire with zero whole-chat scans", async () => {
     // Each wire id, id the chat lacks or contact's message the CLI named read the chat whole: 0.7-0.8 s at 100,000 messages.
     const t = await setup();
     const at = 1_700_000_001_000, text = "T".repeat(22);
@@ -294,7 +294,7 @@ describe("a received reply in a long history", () => {
     expect((await byWire(text)).map(m => m.id)).toEqual([`me_${text}`]);
     expect((await byWire("F".repeat(22))).map(m => m.id)).toEqual([`peer_${at}`]);
     for (const unknown of ["me_typo", "Z".repeat(22), "nope"]) expect(await byWire(unknown)).toEqual([]);
-    expect(whole).toBe(1);
+    expect(whole).toBe(0);
     // A group's rows go by their own id.
     expect(await byWire("k:0:1", "group:g1")).toEqual([]);
   });

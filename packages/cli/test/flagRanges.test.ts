@@ -66,6 +66,26 @@ describe("number flags out of range", () => {
     expect(seen).toMatchObject(cases.map(([args, message]) => ({ args, code: 2, json: { error: { code: "usage", message } } })));
   });
 
+  it("pay's --amount and --max-fee and pay-request's --max-fee are usage errors before the profile opens", async () => {
+    // Before: the API's words once the profile had opened ("amount must be a number from 1 to 9007199254740991", exit 1),
+    // with an invoice only after its mint had quoted it, while --max-fee 0.5 was taken as a cap.
+    const dir = home("pay-flags");
+    const cases: [string[], string][] = [
+      [["pay", "bob@example.invalid", "--amount", "0"], "--amount takes a whole number of sats from 1 up, not 0"],
+      [["pay", "bob@example.invalid", "--amount", "-5"], "--amount takes a whole number of sats from 1 up, not -5"],
+      [["pay", "bob@example.invalid", "--amount", "1.5"], "--amount takes a whole number of sats from 1 up, not 1.5"],
+      [["pay", "lnbc10n1pjunk", "--max-fee", "-1"], "--max-fee takes a whole number of sats from 0 up, not -1"],
+      [["chat", "pay-request", "bob", "pay_1", "--max-fee", "-1"], "--max-fee takes a whole number of sats from 0 up, not -1"],
+      [["chat", "pay-request", "bob", "pay_1", "--max-fee", "0.5"], "--max-fee takes a whole number of sats from 0 up, not 0.5"],
+    ];
+    const seen = [];
+    for (const [args] of cases) {
+      const result = await ghostly(["--home", dir, ...args], { input: "" });
+      seen.push({ args, code: result.code, json: result.json });
+    }
+    expect(seen).toMatchObject(cases.map(([args, message]) => ({ args, code: 2, json: { error: { code: "usage", message } } })));
+  });
+
   it("--hold's range is the API's", () => {
     expect(HOLD_MINUTES).toBe(HOLD_MAX_MINUTES);
   });

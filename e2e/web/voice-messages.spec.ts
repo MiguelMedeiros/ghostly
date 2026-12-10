@@ -375,6 +375,44 @@ test("voice messages: on a phone the recorder's hint stays on the screen in a lo
   expect(edges.right).toBeLessThanOrEqual(edges.width);
 });
 
+test("voice messages: on a phone a long status reads whole under the time, not cut with …", { tag: ["@feature:files.voice.play", "@feature:app.mobile-layout", "@feature:app.i18n"] }, async ({ peer }) => {
+  // At 375 px "· Mis en pause par votre contact · 0% sur 44,5 Ko" needed 242 px of the 200 beside the time: cut before its 0%.
+  const [alice, bob] = await Promise.all([peer("voice-status-alice", { mobile: true, viewport: { width: 375, height: 667 } }), peer("voice-status-bob")]);
+  await pair(alice, bob);
+  const page = alice.page;
+  await page.evaluate(() => {
+    const settings = JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}");
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...settings, language: "fr" }));
+  });
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("lang", /^fr/);
+  // The note's bytes (frames over 2 KB) stay in Alice's page, so it stays on its way; its message and the link's own
+  // frames still go.
+  await page.evaluate(() => {
+    const send = RTCDataChannel.prototype.send as (this: RTCDataChannel, data: unknown) => void;
+    RTCDataChannel.prototype.send = function (this: RTCDataChannel, data: unknown) {
+      const bytes = data as { byteLength?: number; size?: number; length?: number };
+      if ((bytes.byteLength ?? bytes.size ?? bytes.length ?? 0) <= 2048) send.call(this, data);
+    } as RTCDataChannel["send"];
+  });
+  await mic(page).click();
+  await expect(page.getByTestId("voice-bar")).toHaveAttribute("data-mode", "locked");
+  await expect(page.getByTestId("voice-timer")).toHaveText("0:06", { timeout: 15_000 });
+  await page.getByTestId("voice-send").click();
+  // Bob pauses it: Alice's says by whom, how far and how large.
+  await voices(bob).last().getByTestId("voice-pause-transfer").click();
+  const status = voices(alice).last().getByTestId("voice-status");
+  await expect(status).toHaveText(/^· Mis en pause par votre contact · \d+% sur [\d,]+\sKo$/, { timeout: 30_000 });
+  const box = await status.evaluate((element) => ({
+    cut: element.scrollWidth > element.clientWidth + 1,
+    right: element.getBoundingClientRect().right,
+    bubble: element.closest("[data-testid=voice-bubble]")!.getBoundingClientRect().right,
+  }));
+  expect(box.cut, "the status is not cut with …").toBe(false);
+  expect(box.right).toBeLessThanOrEqual(box.bubble + 1);
+  expect(await overhang(voices(alice).last())).toBeLessThanOrEqual(1);
+});
+
 // Beside Keep and Discard, the question had what was left of the bar on one line: "¿Descartar …" in Spanish at 375 px.
 // On its side the window is wide but the chat beside the list is not (about 330 px): the question was cut to "¿De…".
 const ASKING_PHONES = [

@@ -201,6 +201,9 @@ describe("the LND provider", () => {
     expect(await service.pay((await service.quote(invoice)).quote)).toBe(false);
     expect((await service.list()).find((op) => op.direction === "out")).toMatchObject({ state: "unknown" });
     await expect(service.quote(invoice).then((q) => service.pay(q.quote))).rejects.toThrow("already being paid");
+    // A pass a timer or a source change can start meanwhile finds it still in flight at the node: left unknown.
+    await service.reconcile(true);
+    expect((await service.list()).find((op) => op.direction === "out")).toMatchObject({ state: "unknown" });
     node.payments.set(hex.encode(hash), { status: "SUCCEEDED", fee_sat: "1" });
     await service.reconcile();
     expect((await service.list()).find((op) => op.direction === "out")).toMatchObject({ state: "paid", fee: 1 });
