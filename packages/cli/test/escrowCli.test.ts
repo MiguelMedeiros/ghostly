@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { EngineState, EscrowSummaryView } from "@ghostly/browser/shared/types";
+import { PlsEscrowError } from "@ghostly/core";
 import { callApi, type ApiContext } from "../src/api";
+import { parseArgs } from "../src/args";
+import { COMMANDS, idSlot } from "../src/commands";
 import { CliError } from "../src/errors";
 import { EventHub, type GhostlyEvent } from "../src/events";
 import { eventHandler, toEscrowTurn } from "../src/listen";
@@ -444,6 +447,81 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
         details: { reason: "explorer_unreachable", explorer },
       });
     }
+  });
+
+  it("a fee rate under the relay floor on release, refund, arbitrate or sweep is refused (fee_below_relay_floor), as the engine's own refusal is", async () => {
+    const floor = () => new PlsEscrowError("fee_below_relay_floor", "feeRate must be >= 1 sat/vB");
+    const fakeNode = {
+      getState: () => baseEngineState(),
+      escrowRelease: vi.fn(async () => { throw floor(); }),
+      escrowRefund: vi.fn(async () => { throw floor(); }),
+      escrowArbitrate: vi.fn(async () => { throw floor(); }),
+      escrowSweepPayout: vi.fn(async () => { throw floor(); }),
+    };
+    const ctx = { runtime: { server: { node: fakeNode } } } as unknown as ApiContext;
+    const spends = [
+      ["escrow.release", {}],
+      ["escrow.refund", {}],
+      ["escrow.arbitrate", { award: "seller" }],
+      ["escrow.sweep", { toAddress: "tb1p0nhum0qksu4ryzq7z03vgvf3hth0j4r8yhtgpcmma8ms704f97wq74qx9k" }],
+    ] as const;
+    const spend = async (method: string, params: Record<string, unknown>): Promise<CliError> => {
+      try {
+        await callApi(ctx, method, { escrow: "esc_fee000001", confirm: true, ...params });
+      } catch (err) {
+        return err as CliError;
+      }
+      throw new Error(`${method} went through`);
+    };
+
+    for (const [method, extra] of spends) {
+      // Under the floor: refused here, with the engine's reason, and the engine is not asked.
+      for (const feeRate of [0.5, 0, -1]) {
+        const refused = await spend(method, { ...extra, feeRate });
+        expect(refused, `${method} ${feeRate}`).toBeInstanceOf(CliError);
+        expect(refused.toJSON(), `${method} ${feeRate}`).toEqual({
+          code: "refused",
+          message: "feeRate must be >= 1 sat/vB",
+          details: { reason: "fee_below_relay_floor" },
+        });
+      }
+      // Not a number: a bad request, as before.
+      expect(await spend(method, { ...extra, feeRate: "fast" }), method).toMatchObject({ code: "bad_request" });
+      // The engine's own refusal of the floor is `refused` too, with its reason.
+      expect((await spend(method, { ...extra, feeRate: 2 })).toJSON(), method).toEqual({
+        code: "refused",
+        message: "feeRate must be >= 1 sat/vB",
+        details: { reason: "fee_below_relay_floor" },
+      });
+    }
+    for (const fn of [fakeNode.escrowRelease, fakeNode.escrowRefund, fakeNode.escrowArbitrate, fakeNode.escrowSweepPayout]) {
+      expect(fn).toHaveBeenCalledTimes(1);
+      expect(fn).toHaveBeenCalledWith(expect.objectContaining({ feeRate: 2 }));
+    }
+  });
+
+  it("escrow fund takes no --fee-rate (the connected wallet prices the deposit): a usage error on the command line, bad_request on the socket", async () => {
+    const command = COMMANDS["escrow fund"]!;
+    expect(command.usage).not.toContain("--fee-rate");
+    expect(command.options).not.toHaveProperty("fee-rate");
+    let usage: unknown;
+    try {
+      parseArgs(["esc_fee000002", "--fee-rate", "2"], command.options ?? {}, idSlot(command), { command: "escrow fund" });
+    } catch (err) {
+      usage = err;
+    }
+    expect(usage).toBeInstanceOf(CliError);
+    expect((usage as CliError).code).toBe("usage");
+    expect((usage as CliError).message).toMatch(/^Unknown option --fee-rate for ghostly escrow fund/);
+
+    const escrowFund = vi.fn();
+    const ctx = { runtime: { server: { node: { getState: () => baseEngineState(), escrowFund } } } } as unknown as ApiContext;
+    const refused = await callApi(ctx, "escrow.fund", { escrow: "esc_fee000002", feeRate: 2 }).then(
+      () => undefined,
+      (err: unknown) => err,
+    );
+    expect(refused).toMatchObject({ code: "bad_request", details: { unknown: ["feeRate"] } });
+    expect(escrowFund).not.toHaveBeenCalled();
   });
 
   describe("escrow propose's bounds and networks, as the engine takes them", () => {
