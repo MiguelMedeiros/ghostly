@@ -166,10 +166,12 @@ describe("a one-shot about one chat", { timeout: 180_000 }, () => {
       "identity.providers", "saved.list"]) expect(readsNoHistory(method), method).toBe(true);
     // `events` reads the event journal: its start read every 1:1 chat whole, 0.6 to 1.1 s instead of 0.42 s at 50,000 messages.
     expect(readsNoHistory("events.replay")).toBe(true);
-    // `call auto` and `group auto` with no on|off say what is kept in the profile.
+    // `call auto` and `group auto` with or without on|off: what is kept in the profile, read or written. `--from` finds
+    // its chats in the chat list, where an unstarted chat is too (autoSettingsOneShot.test.ts).
     for (const method of ["call.auto", "group.auto"]) {
       expect(readsNoHistory(method, {}), method).toBe(true);
-      expect(readsNoHistory(method, { on: true, from: ["carol"] }), method).toBe(false);
+      expect(readsNoHistory(method, { on: true, from: ["carol"] }), method).toBe(true);
+      expect(readsNoHistory(method, { on: false }), method).toBe(true);
     }
     // The escrow engine reads its blocks from the store itself: the start read every 1:1 chat whole before it did. Not
     // `escrow status --refresh`, which goes online.

@@ -290,12 +290,15 @@ const NO_HISTORY_READS: ReadonlySet<string> = new Set([
  * more with 10 chats and 30,000 messages, a refusal too. A removal tells a contact of a request it closes only on a chat
  * that is open; one away hears when their chat opens. So do a wallet made, a mint added, an invoice asked for, test
  * coins, ecash taken and a payment of no chat's (`pay --chat` starts the chat it names): the wallet and its mint only,
- * nothing a chat is told. Each started every chat: with 10 saved, 32 relay requests, a refusal too.
+ * nothing a chat is told. Each started every chat: with 10 saved, 32 relay requests, a refusal too. So do `call auto`
+ * and `group auto` with on|off: each writes calls.json or groups.json only, and `--from` finds its chats in the chat
+ * list, where an unstarted chat is too. Each read every 1:1 chat's history first: with 10 chats and 50,000 messages,
+ * 0.38 s and 185 MB instead of 0.28 s and 156 MB; with 5,000, 0.30 s and 170 MB instead of 0.27 s and 155 MB.
  */
 const NO_HISTORY_WRITES: ReadonlySet<string> = new Set([
   "status.set", "status.clear", "companion.off", "x401.key.new", "x401.credential.add", "x401.credential.remove", "service.add", "identity.complete", "identity.cancel",
   "app.serve", "app.unserve", "call.answer", "call.flush", "wallet.address", "lightning.rename", "lightning.default", "wallet.remove", "wallet.withdrawOnchain",
-  "wallet.create", "wallet.mint.add", "wallet.receive", "wallet.faucet", "wallet.redeem", "pay",
+  "wallet.create", "wallet.mint.add", "wallet.receive", "wallet.faucet", "wallet.redeem", "pay", "call.auto", "group.auto",
 ]);
 
 /**
@@ -318,7 +321,6 @@ export function looksUpFirst(method: string): boolean {
 
 /** Whether a one-shot for this call leaves every saved chat unstarted, its history unread (`NO_HISTORY_READS`, `NO_HISTORY_WRITES`). */
 export function readsNoHistory(method: string, params: Record<string, unknown> = {}): boolean {
-  if (method === "call.auto" || method === "group.auto") return params.on === undefined;
   if (method === "escrow.status") return params.refresh !== true;
   // A setting of this device only (`LOCAL_SETTINGS`): no chat hears of it. Each read every 1:1 chat whole first: with
   // 30,000 messages in the profile, 0.54 s and 193 MB instead of 0.35 s and 145 MB.
