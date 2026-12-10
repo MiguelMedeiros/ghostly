@@ -280,12 +280,12 @@ export function LockScreen() {
           )}
 
           {waitSeconds > 0 ? (
-            <p id={errorId} className="text-danger text-sm text-center animate-fade-in" role="alert">
+            <p id={errorId} className="text-danger-ink text-sm text-center animate-fade-in" role="alert">
               {t("lockScreen.tooManyAttempts", { seconds: waitSeconds })}
             </p>
           ) : (
             error && (
-              <p id={errorId} data-testid="lock-error" className="text-danger text-sm text-center animate-fade-in" role="alert">
+              <p id={errorId} data-testid="lock-error" className="text-danger-ink text-sm text-center animate-fade-in" role="alert">
                 {t("lockScreen.incorrectPassword")}
               </p>
             )

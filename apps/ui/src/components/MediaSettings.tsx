@@ -58,7 +58,7 @@ export function MediaSettings() {
           while its list is on the way and then goes, moving everything under it. */}
       {!source && !list.named && (
         <Row label={t("settings.media.names")} testId="settings-media-names"
-          hint={denied ? <span role="alert" data-testid="settings-media-denied" className="text-danger">{t(deniedText())}</span> : t("settings.media.namesHint")}>
+          hint={denied ? <span role="alert" data-testid="settings-media-denied" className="text-danger-ink">{t(deniedText())}</span> : t("settings.media.namesHint")}>
           <Button data-testid="settings-media-allow" onClick={() => void allowNames()}>{t("settings.media.allow")}</Button>
           {denied && <OpenSettings />}
         </Row>
@@ -122,7 +122,7 @@ function DeviceRow({ kind, list, choices, info, children, below }: {
     <div>
       <Row label={name} info={info} testId={`${TEST_ID[kind]}-row`}
         hint={missing ? <span role="status" data-testid={`${TEST_ID[kind]}-missing`}>{withName(t("settings.media.missing", { name: NAME }), missing)}</span>
-          : failed ? <span role="alert" data-testid={`${TEST_ID[kind]}-failed`} data-failure={failed} className="text-danger">{t(failed === "denied" ? deniedText() : "settings.media.failed")}</span> : undefined}>
+          : failed ? <span role="alert" data-testid={`${TEST_ID[kind]}-failed`} data-failure={failed} className="text-danger-ink">{t(failed === "denied" ? deniedText() : "settings.media.failed")}</span> : undefined}>
         <Select fit aria-label={name} data-testid={TEST_ID[kind]} value={id ?? ""} options={options} onChange={pick} />
         {children(id, setFailed)}
         {failed === "denied" && <OpenSettings />}

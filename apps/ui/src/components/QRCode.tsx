@@ -84,7 +84,7 @@ export function QRCodeDisplay({ value, qr, label, copyLabel, title }: QRCodeDisp
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 16V3m0 0L7 8m5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg>
         {t("tabs.share")}
       </button>}
-      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+      {error && <p role="alert" className="text-xs text-danger-ink">{error}</p>}
       {refused && <textarea readOnly value={value} dir="ltr" rows={3} aria-label={t("chat.entity.link")} data-testid="qr-copy-field" onFocus={(event) => event.currentTarget.select()}
         className="w-full min-w-0 resize-none break-all rounded-lg bg-input-bg px-3 py-2 font-mono text-xs text-text-secondary focus:outline-none focus:ring-1 focus:ring-accent" />}
     </div>
