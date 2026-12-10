@@ -5,7 +5,7 @@ import { DomainCheckError } from "@ghostly/browser/proofs/domain";
 import { SignerTimeout, type IdentityProofProvider, type IdentitySigner, type SignerField, type SignerInstructions } from "@ghostly/browser/proofs/contract";
 import type { IdentityProofView } from "@ghostly/browser/shared/types";
 import { IDENTITY_DRAFT_TTL_MS, IDENTITY_MAX_DRAFTS, IdentityDraftGone } from "@ghostly/browser/engine/identities";
-import { chatOf, node, num, ownChatOf, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
+import { chatOf, given, node, num, ownChatOf, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { nearest, shownWord } from "./args";
 import { CliError, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
@@ -211,14 +211,14 @@ function checkedIdentityAdd(params: Params): CheckedIdentityAdd {
     const most = signer.maxWaitMs ? Math.floor(signer.maxWaitMs / 1000) : 3600;
     if (typeof params.timeout === "number" && params.timeout > most) throw new CliError("bad_request", `timeout must be a number from 5 to ${most}: ${signer.label} waits at most ${most} s for an approval`);
     const seconds = num(params, "timeout", Math.min(300, most), { min: 5, max: most });
-    const days = params.days === undefined ? undefined : num(params, "days", 0, { min: 1, max: p.validity.maxDays, whole: true });
+    const days = !given(params, "days") ? undefined : num(params, "days", 0, { min: 1, max: p.validity.maxDays, whole: true });
     return { kind: "in-app", p, signer, values, expected, seconds, days };
   }
   if (signer.kind === "redirect") throw new CliError("unavailable", `${signer.label} needs a browser window: make this proof in the app`);
   const subject = str(params, "subject");
   if (!subject) throw noSubject(p);
   const normalized = canonical(p, subject);
-  const days = params.days === undefined ? undefined : num(params, "days", 0, { min: 1, max: p.validity.maxDays, whole: true });
+  const days = !given(params, "days") ? undefined : num(params, "days", 0, { min: 1, max: p.validity.maxDays, whole: true });
   return { kind: "two-step", p, signer, subject: normalized, days };
 }
 
@@ -233,7 +233,7 @@ export function checkOneShotIdentityAdd(params: Params): { inApp: boolean } {
 
 async function begin(ctx: ApiContext, p: IdentityProofProvider, subject: string, params: Params) {
   const normalized = canonical(p, subject);
-  const days = params.days === undefined ? undefined : num(params, "days", 0, { min: 1, max: p.validity.maxDays, whole: true });
+  const days = !given(params, "days") ? undefined : num(params, "days", 0, { min: 1, max: p.validity.maxDays, whole: true });
   return node(ctx).beginIdentityProof({ provider: p.id, subject: normalized, ...(days ? { validityDays: days } : {}) });
 }
 
