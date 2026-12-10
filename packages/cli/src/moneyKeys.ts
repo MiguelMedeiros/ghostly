@@ -28,7 +28,7 @@ export const MONEY_METHOD_KEYS = {
     "terms", "termsHash", "termsFileId", "role", "seller", "arbitrator", "payoutAddress", "allowSharedAddress", "esplora", "force",
   ],
   "escrow.join": ["escrow", "chat", "role", "payoutAddress", "allowSharedAddress", "esplora"],
-  "escrow.fund": ["escrow", "chat", "amount", "txHex", "feeRate", "maxFee", "allowSharedAddress", "esplora", ...OWNER_GATE],
+  "escrow.fund": ["escrow", "chat", "amount", "txHex", "maxFee", "allowSharedAddress", "esplora", ...OWNER_GATE],
   "escrow.release": ["escrow", "chat", "proposalId", "deliveryDigest", "deliveryFileId", "feeRate", "maxFeePercent", "esplora", ...OWNER_GATE],
   "escrow.refund": ["escrow", "chat", "proposalId", "feeRate", "maxFeePercent", "csvRecovery", "esplora", ...OWNER_GATE],
   "escrow.arbitrate": ["escrow", "chat", "award", "output", "restTo", "proposalId", "feeRate", "maxFeePercent", "esplora", ...OWNER_GATE],
