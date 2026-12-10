@@ -1,11 +1,12 @@
 // covers: payments.escrow.cli
 import "fake-indexeddb/auto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { EngineState, EscrowSummaryView } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
+import { COMMANDS } from "../src/commands";
 import { CliError } from "../src/errors";
 import { EventHub, type GhostlyEvent } from "../src/events";
 import { eventHandler, toEscrowTurn } from "../src/listen";
@@ -726,4 +727,15 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
       }
     },
   );
+
+  it("describes the escrow commands and SKILL.md for test networks and opt-in Mainnet Beta, not test networks only", () => {
+    for (const [name, command] of Object.entries(COMMANDS).filter(([name]) => name.startsWith("escrow "))) {
+      const texts = [command.summary, ...Object.values(command.options ?? {}).map((o) => o.description ?? "")];
+      for (const text of texts) expect(text, name).not.toMatch(/Testnet\/Signet|Signet\/Testnet|test sats/);
+    }
+    for (const name of ["escrow fund", "escrow arbitrate"]) expect(COMMANDS[name]!.summary).toMatch(/Mainnet Beta/);
+    const skill = readFileSync(resolve(import.meta.dirname, "../SKILL.md"), "utf8");
+    expect(skill).not.toMatch(/ESCROW_MAINNET_ENABLED|Testnet\/Signet only/);
+    expect(skill).toContain("ghostly settings set escrowMainnetBeta true");
+  });
 });
