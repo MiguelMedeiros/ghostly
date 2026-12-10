@@ -161,6 +161,7 @@ export async function ready() {
 }
 
 const uris = {};
+const NWC_INFO = 13194;
 
 /**
  * A NIP-47 pairing URI for `who`'s wallet, relay rewritten to the host's view. Reused within this process unless
@@ -169,23 +170,87 @@ const uris = {};
  */
 export async function nwcUri(who, { fresh = false, name, budgetSat } = {}) {
   side(who);
-  if (uris[who] && !fresh && budgetSat === undefined) return uris[who];
-  await ensureHub(who);
-  const created = await hub(who, "POST", "/api/apps", {
-    name: name ?? `ghostly-e2e-${who}-${Date.now()}`,
-    scopes: SCOPES,
-    maxAmountSat: budgetSat ?? 1_000_000,
-    budgetRenewal: "never",
-    isolated: false,
-  }, await hubToken(who));
-  const uri = new URL(created.pairingUri);
-  const relays = uri.searchParams.getAll("relay").map((r) => (r === INNER_RELAY ? NWC_REGTEST.relay : r));
-  uri.searchParams.delete("relay");
-  const rest = [...uri.searchParams];
-  const params = new URLSearchParams([...relays.map((r) => ["relay", r]), ...rest]);
-  const pairing = `nostr+walletconnect://${uri.host}?${params}`;
-  if (budgetSat === undefined) uris[who] = pairing;
-  return pairing;
+  return pairingUri(who, { fresh, budgetSat }, {
+    create: async () => {
+      await ensureHub(who);
+      const created = await hub(who, "POST", "/api/apps", {
+        name: name ?? `ghostly-e2e-${who}-${Date.now()}`,
+        scopes: SCOPES,
+        maxAmountSat: budgetSat ?? 1_000_000,
+        budgetRenewal: "never",
+        isolated: false,
+      }, await hubToken(who));
+      const uri = new URL(created.pairingUri);
+      const relays = uri.searchParams.getAll("relay").map((r) => (r === INNER_RELAY ? NWC_REGTEST.relay : r));
+      uri.searchParams.delete("relay");
+      const rest = [...uri.searchParams];
+      const params = new URLSearchParams([...relays.map((r) => ["relay", r]), ...rest]);
+      return `nostr+walletconnect://${uri.host}?${params}`;
+    },
+  });
+}
+
+/**
+ * `nwcUri` once the hub is reached through `create`: a URI is handed out only while its wallet's NIP-47 info event
+ * (kind 13194) is on its relay. Alby Hub publishes that event once, when the app is made; a strfry that crashed and
+ * came back with an empty database has lost it, and a client of that URI waits for it in vain. So a cached URI whose
+ * info is gone is replaced by one new app connection, a new one whose info never shows is made once more, and a
+ * timeout names the relay.
+ * @param {string} who
+ * @param {{ fresh?: boolean, budgetSat?: number }} wanted
+ * @param {{ create: () => Promise<string>, cache?: Record<string, string>, ms?: number, WebSocket?: typeof globalThis.WebSocket }} hub
+ */
+export async function pairingUri(who, { fresh = false, budgetSat } = {}, { create, cache = uris, ms = 10_000, WebSocket = globalThis.WebSocket }) {
+  let tries = 2;
+  if (cache[who] && !fresh && budgetSat === undefined) {
+    if (await nwcInfoOn(cache[who], { ms, WebSocket })) return cache[who];
+    delete cache[who];
+    tries = 1;
+  }
+  let pairing;
+  for (let i = 0; i < tries; i++) {
+    pairing = await create();
+    // The hub may publish it a moment after answering: listen past the stored events.
+    if (await nwcInfoOn(pairing, { ms, live: true, WebSocket })) {
+      if (budgetSat === undefined) cache[who] = pairing;
+      return pairing;
+    }
+  }
+  const relay = new URL(pairing).searchParams.get("relay");
+  throw new Error(`${who}'s hub made an app connection, but its NWC info (kind ${NWC_INFO}) never reached ${relay} within ${ms / 1000}s: is that relay up and the hub online on it?`);
+}
+
+/**
+ * Whether the relay of pairing URI `uri` holds its wallet's info event: one REQ, its socket closed on the answer, on
+ * the end of the stored events (unless `live`, which listens on until one arrives), on an error, or after `ms`.
+ */
+export function nwcInfoOn(uri, { ms = 10_000, live = false, WebSocket = globalThis.WebSocket } = {}) {
+  const url = new URL(uri);
+  const wallet = url.host, relay = url.searchParams.get("relay");
+  return new Promise((resolve) => {
+    let socket, done = false;
+    const finish = (found) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { socket?.close(); } catch { /* already closed */ }
+      resolve(found);
+    };
+    const timer = setTimeout(() => finish(false), ms);
+    if (!relay) return finish(false);
+    const sub = `info-${Math.random().toString(36).slice(2, 10)}`;
+    try { socket = new WebSocket(relay); } catch { return finish(false); }
+    socket.onopen = () => socket.send(JSON.stringify(["REQ", sub, { kinds: [NWC_INFO], authors: [wallet], limit: 1 }]));
+    socket.onmessage = ({ data }) => {
+      let message;
+      try { message = JSON.parse(String(data)); } catch { return; }
+      if (!Array.isArray(message) || message[1] !== sub) return;
+      if (message[0] === "EVENT" && message[2]?.kind === NWC_INFO && message[2]?.pubkey === wallet) finish(true);
+      else if ((message[0] === "EOSE" && !live) || message[0] === "CLOSED") finish(false);
+    };
+    socket.onerror = () => finish(false);
+    socket.onclose = () => finish(false);
+  });
 }
 
 /** A BOLT11 invoice straight from `who`'s LND node. */

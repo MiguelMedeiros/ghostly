@@ -1,21 +1,23 @@
 import {
   GroupSession, GROUP_EDIT_FRAME, GROUP_PIN_FRAME, GROUP_REACTION_FRAME, GROUP_REACTED_FRAME, GROUP_TYPING_FRAME, readReaction, MAX_GROUP_CHAIN, parseGroupCommit, GROUP_MEMBER_CAP, LEGACY_GROUP_MEMBERS, GROUP_VERSION_LARGE, GROUP_VERSION_HUBS, GROUP_VERSION_SIGNALS, GROUP_SIGNAL_FRAME, GROUP_READ_NOTE, KNOCK_TTL_MS, MEMBER_KEY, PIN_LIMITS, ReactionWindow, createIdentity, decodeGroupEntryLink, encodeGroupEntryLink, identityFromSeedB64,
   EXPECT_PEER_MS, presenceSeenAt, groupName, knockIdentity, knockRecords, mentionsMember, pinIsNewer, readPin, receivedTimestamp, mergeKnocks, readKnocks, rosterAdmin, rosterHas, verifyCommitSignature, decodeCommunityLink, commitHash,
-  CatchUpAnswers, GROUP_ADMIN_OFF_ERROR, GROUP_LIMITS, frameBytes, meshMessageRef, type GroupMessageFrame,
+  CatchUpAnswers, GROUP_ADMIN_OFF_ERROR, GROUP_CALL_P2P_FRAME, GROUP_LIMITS, frameBytes, meshMessageRef, type GroupMessageFrame,
   GROUP_HAVE_FRAME, GROUP_VERSION_FILES, GROUP_WANT_FRAME, GROUP_WANT_NO_FRAME, type GroupFileMeta,
   type GhostRecord, type PeerPresence, type PollIntervals, type GroupEdit, type GroupIncomingEdit, type GroupMention, type WireReply, type StatusCard, type WireReaction, type WirePin, type GroupPinFrame, type GroupCommit, type GroupEdgeFrame, type GroupEntryLink, type GroupMeta, type GroupMetaChange, type GroupState, type Identity, type Roster, type TypingActivity,
 } from "@ghostly/core";
-import type { GroupEvent, GroupJoinStage, GroupLight, GroupLive, GroupView, MessagePage, OtherGroup, StoredGroup, StoredMessage, StoredPin } from "../shared/types";
+import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupLight, GroupLive, GroupP2PCallPresence, GroupP2PCallSignal, GroupP2PCallSignalIn, GroupView, MessagePage, OtherGroup, StoredGroup, StoredMessage, StoredPin } from "../shared/types";
 import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import type { Removal } from "./removals";
 import { groupReply } from "../shared/replies";
 import { droppedPin, pinOfFormerMember, pinView } from "./pins";
+import type { ReactionOutcome } from "./reactions";
 import { db, type ChatMessageSummary, type MessageSummaryOptions } from "./db";
 import { GroupRows } from "./groupRows";
 import { traceJoin } from "./joinTrace";
 import { COMMUNITY_TIMINGS, Communities, dialedKey, metaLines, type CommunityTimings } from "./community";
 import { MESH_HUB_TIMINGS, MeshHubs, removalEpoch, type MeshHubTimings } from "./meshHubs";
 import { GroupTypings } from "./groupTyping";
+import { GroupMeshCalls, type CallGroup } from "./groupMeshCall";
 import { GroupAuthorOrder } from "./groupAuthorOrder";
 import { GroupLineOrder } from "./groupLineOrder";
 import { MeshSignals } from "./meshSignals";
@@ -68,7 +70,7 @@ export interface GroupsHost {
   /** Whether the link's connection is open, whatever the other app announces on it. Absent: not known. */
   linkOpen?(linkId: string): boolean;
   /** A group's history (or newest window when `partial` is true) as its load read it at start. */
-  loaded?(groupId: string, history: StoredMessage[], partial?: boolean): void;
+  loaded?(groupId: string, history: StoredMessage[], partial?: boolean): void | Promise<void>;
   /** A name for a contact chat, for the invitation. */
   contactName(linkId: string): string | undefined;
   /** Member key → edge link id, for the edges of this group that exist. */
@@ -108,10 +110,11 @@ export interface GroupsHost {
    * `background`: a periodic look that can wait, spending only part of the relays' budget. `door`: a community hub's
    * own records (the knock bell it reads as the door, its lobby, the beacon; its reads only while someone is coming in)
    * and a member's request in a hub's lobby (`PkarrRequestOptions.door`). `back`: a community member's way back to an
-   * edge while it has none up (`Communities.wayBack`), within its own allowance (`PkarrRequestOptions.back`).
+   * edge while it has none up (`Communities.wayBack`), within its own allowance (`PkarrRequestOptions.back`). `bell`: the
+   * door's read of its knock bell, before the other background looks (`PkarrRequestOptions.bell`).
    */
   publish(identity: Identity, records: GhostRecord[], background?: boolean, door?: boolean, back?: boolean): Promise<void>;
-  resolve(pubKeyZ32: string, background?: boolean, door?: boolean, back?: boolean): Promise<GhostRecord[] | null>;
+  resolve(pubKeyZ32: string, background?: boolean, door?: boolean, back?: boolean, bell?: boolean): Promise<GhostRecord[] | null>;
   /**
    * How long the relays' budget still holds back reads of this key (`PkarrTransport.readHeldBackFor`): then the read
    * that just ended answered the packet already known, which may be old, not a relay's. Absent: reads are not held.
@@ -186,8 +189,17 @@ export interface GroupsHost {
   groupEdit?(groupId: string, edit: GroupIncomingEdit): Promise<void> | void;
   /** A private group's edge to `peerKey` came up and both sides said where they are: what is said again on it goes now. */
   edgeUp?(groupId: string, peerKey: string): void;
-  /** A member's reaction in a private group: over its own edge, or signed and passed on by a hub. */
-  groupReaction?(groupId: string, member: string, reaction: WireReaction): Promise<void> | void;
+  /**
+   * A member's reaction in a private group: over its own edge, or signed and passed on by a hub. What became of it: one
+   * `waiting` (for its message, or for room) or `dropped` is not counted as taken (`MeshHubs.tookReaction`).
+   */
+  groupReaction?(groupId: string, member: string, reaction: WireReaction): Promise<ReactionOutcome | void> | ReactionOutcome | void;
+  /** Whether a member's reaction to that message, with that number or a higher one, still waits (for its message, or for room). */
+  groupReactionWaits?(groupId: string, member: string, reaction: WireReaction): boolean;
+  /** A signal for this side's session in a group's call without a call node (WISP 603), from a member in it, its SDP checked. */
+  groupCallSignal?(groupId: string, signal: GroupP2PCallSignalIn): void;
+  /** "Hide my IP from contacts": a group call's signals carry relay candidates alone. Absent: off. */
+  relayOnly?(): boolean;
   /** A pin in a private group, signed by `member` (still in the roster), that came over the edge to `from`. */
   groupPin?(groupId: string, from: string, pin: { member: string; pin: WirePin; frame: GroupPinFrame }): Promise<void> | void;
   /**
@@ -261,6 +273,13 @@ export interface GroupStore {
    */
   getGroupLight?(): Promise<Map<string, GroupLight>>;
   putGroupLight?(groupId: string, light: GroupLight): Promise<void>;
+  /**
+   * A community's counter (`CommunitySeq`), written alone for each fleeting frame it sends (a call's presence and
+   * signals): its number is spent, and nothing else of the state that is kept changed. A store without them writes the
+   * whole record for each, as before.
+   */
+  getCommunitySeqs?(): Promise<Map<string, CommunitySeq>>;
+  putCommunitySeq?(groupId: string, seq: CommunitySeq): Promise<void>;
 }
 
 const MESSAGE_LINK = (groupId: string) => `group:${groupId}`;
@@ -787,6 +806,13 @@ const keptAdminChat = (kept?: StoredGroup): string | undefined => {
   const admin = kept?.state && rosterAdmin(kept.state.chain[kept.state.chain.length - 1].m);
   return admin ? kept.contacts?.[admin] : undefined;
 };
+/**
+ * Removed and invited back, I come in under a new member key: the keys I held in the group I kept (`kept`), each time
+ * I was in it, so the apps still read the lines its history has under them as mine.
+ */
+function myFormerKeys(kept: StoredGroup | undefined): string[] {
+  return kept?.state ? [...new Set([...kept.myFormerKeys ?? [], identityFromSeedB64(kept.state.seedB64).pubKeyZ32])] : [];
+}
 /** What an invitation says of its group, kept as a claim within what a group can be: an epoch from 0, a roster of 1 to the most a group holds. */
 function invitationClaims(frame: Record<string, unknown>): { e: number; n: number } {
   const e = Number.isSafeInteger(frame.e) ? frame.e as number : 0, n = Number.isSafeInteger(frame.n) ? frame.n as number : 1;
@@ -1010,8 +1036,12 @@ export class Groups {
   private readonly removedAt = new Map<string, number>();
   /** Who is typing in each private group, and this side's word there (WISP 902 · Group Mesh § Typing). */
   private readonly typings: GroupTypings;
+  /** Who is in each private group's call without a call node, and this side's part in it (WISP 603). */
+  private readonly meshCalls: GroupMeshCalls;
   /** A member's pins taken per window in a private group (group and member key). */
   private readonly pinPaces = new Map<string, ReactionWindow>();
+  /** Per group and member key, the newest pin frame its window dropped, read once the window has room (`pinsHeldTick`). */
+  private readonly pinsHeld = new Map<string, { pin: WirePin; frame: unknown }>();
   /** Records whose removals changed and wait to be written (`saveSoon`), by group. */
   private readonly unsaved = new Map<string, StoredGroup>();
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1030,6 +1060,8 @@ export class Groups {
     this.communities = new Communities(host, store, communityTimings, random);
     this.hubs = new MeshHubs(host, { stored: id => this.stored.get(id), save: group => { if (this.stored.get(group.id) === group) void this.store.putGroup(group).catch(() => {}); } }, hubTimings);
     this.typings = new GroupTypings(host);
+    this.meshCalls = new GroupMeshCalls(host, () => this.now());
+    this.communities.calls = this.meshCalls;
     // A member some of whose messages are still on their way (and not known gone): its rows wait for them.
     this.lineOrder = new GroupLineOrder(host, linkId => {
       const groupId = linkId.slice(MESSAGE_LINK("").length), session = this.sessions.get(groupId);
@@ -1091,9 +1123,11 @@ export class Groups {
    * `newestOnly`: a run that starts no group (`NodeOptions.offline`, `deferGroups`) reads each history's newest message
    * alone (`loadNewest`): read whole, 50,000 rows in a group cost every `status`, `chat history` or `chat send` 0.4 s
    * and 80 MB.
+   * `read`: every record as the caller just read it from this store (the engine's start), so none is read and opened
+   * twice; this takes them over and changes them.
    */
-  async load(asItIs = false, newestOnly = false): Promise<void> {
-    const all = await this.store.getGroups();
+  async load(asItIs = false, newestOnly = false, read?: StoredGroup[]): Promise<void> {
+    const all = read ?? await this.store.getGroups();
     await this.rows.load(all);
     await this.communities.load(all.filter(g => g.community || g.joining), newestOnly);
     for (const group of all.filter(g => !g.community && !g.joining)) {
@@ -1117,7 +1151,7 @@ export class Groups {
         if (group.invited) this.invited.set(group.id, new Set(Object.keys(group.invited)));
         const resolvedSummary = await resolveSummaryMarks(this.store, link, group, summary);
         loadMarksFromSummary(this.marks, group, resolvedSummary);
-        this.host.loaded?.(group.id, recent.messages, recent.more);
+        await this.host.loaded?.(group.id, recent.messages, recent.more);
         continue;
       }
       // Messages only, as while the app runs: a membership line or a payment's note moves neither the list nor unread.
@@ -1131,7 +1165,7 @@ export class Groups {
       if (!this.sessions.get(group.id)?.rowsRead) this.ownRows(group.id, history);
       if (group.invited) this.invited.set(group.id, new Set(Object.keys(group.invited)));
       loadMarks(this.marks, group, history);
-      this.host.loaded?.(group.id, history);
+      await this.host.loaded?.(group.id, history);
     }
     for (const id of this.sessions.keys()) this.reconcileEdges(id);
     await this.files?.load(all.map(g => g.id));
@@ -1154,10 +1188,19 @@ export class Groups {
   pinOf(groupId: string): StoredPin | undefined { return this.record(groupId)?.pin; }
 
   /**
-   * The pin said over an edge as it opens: none while it names a message deleted for everyone. A member let in after
-   * the deletion (or back after a removal) never got it, and would show a pin its members do not.
+   * The pin said over an edge as it opens. One naming a message deleted for everyone goes as what it is shown as, an
+   * unpin at its number, signed by me: as it was kept, a member let in after the deletion (or back after a removal)
+   * never got the deletion and would show a pin its members do not; said as nothing, a member away since kept an older
+   * pin for good (its number below this one, so the others refuse it when it says it). An unpin by someone no longer in
+   * the roster goes the same way, the one their pin was dropped to as much as their own: kept unsigned, or signed by a
+   * key no member takes now, it reached nobody, and a member away when they replaced the pin kept the older one.
    */
-  pinToSay(groupId: string): StoredPin | undefined { return this.pinGone(groupId) ? undefined : this.pinOf(groupId); }
+  pinToSay(groupId: string): StoredPin | undefined {
+    const kept = this.pinOf(groupId);
+    if (!kept || !(this.pinGone(groupId) || this.formerUnpin(groupId))) return kept;
+    const frame = this.pinFrame(groupId, { id: "", n: kept.n });
+    return frame ? { id: "", n: kept.n, by: kept.by, at: kept.at, k: frame.k, sig: frame.sig } : undefined;
+  }
 
   /**
    * The group's pin as it is shown: one naming a message deleted for everyone is unpinned (no `id`), its number kept.
@@ -1227,6 +1270,12 @@ export class Groups {
     return !!kept?.id && !!record?.removedIds?.some(id => id === kept.id || id === kept.messageId);
   }
 
+  /** Whether the group's pin is an unpin by someone the roster no longer holds (said as mine: `pinToSay`). */
+  private formerUnpin(groupId: string): boolean {
+    const kept = this.stored.get(groupId)?.pin, session = this.sessions.get(groupId);
+    return !!kept && !kept.id && kept.by !== "me" && !!session && !rosterHas(session.roster, kept.by);
+  }
+
   private meshViews(): GroupView[] {
     return [...this.stored.values()].flatMap(group => this.meshView(group) ?? []);
   }
@@ -1237,7 +1286,7 @@ export class Groups {
     const edges = this.host.edges(group.id);
     // A chat stays in `contacts` after its member is removed or leaves (the removal notice goes over it): only a member still in the roster counts.
     const contacts = Object.entries(group.contacts ?? {}).filter(([key]) => !session || rosterHas(session.roster, key));
-    const base = { id: group.id, profile: "mesh" as const, createdAt: group.createdAt, lastMessageAt: this.lastMessageAt.get(group.id) ?? 0, ...peerMessageAt(this.lastPeerMessageAt, group.id), ...mentionAt(this.lastMentionAt, group.id), invited: [...(this.invited.get(group.id) ?? [])],
+    const base = { id: group.id, profile: "mesh" as const, createdAt: group.createdAt, lastMessageAt: this.lastMessageAt.get(group.id) ?? 0, ...peerMessageAt(this.lastPeerMessageAt, group.id), ...mentionAt(this.lastMentionAt, group.id), invited: [...(this.invitedNow(group.id) ?? [])],
       memberLinks: Object.fromEntries(contacts.map(([key, linkId]) => [linkId, key])), ...(group.others?.length ? { others: group.others.map(other => this.otherView(other)) } : {}) };
     if (!session) {
       const invitation = group.invitation!, full = invitation.entry && !invitation.admin ? this.fullSaid(group.id) : undefined;
@@ -1254,13 +1303,13 @@ export class Groups {
     const now = this.now(), onHubs = this.hubs.active(group.id, session, now);
     const hubKeys = new Set(onHubs ? this.hubs.hubs(group.id, session, now) : []), policy = session.hubPolicy;
     if (onHubs && this.hubs.isHub(group.id)) hubKeys.add(session.myKey);
-    const typing = this.typings.view(session);
+    const typing = this.typings.view(session), p2pCall = this.meshCalls.view({ id: session.id, active: session.status === "active" });
     // A name outlives its member's place in the roster: the messages stay, and are still theirs.
     const former = Object.entries(nicks).filter(([key]) => !rosterHas(session.roster, key));
-    return { ...base, name: session.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), status: session.status, statusReason: session.state.statusReason, epoch: session.epoch, myKey: session.myKey, isAdmin: session.isAdmin,
+    return { ...base, name: session.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), ...(group.myFormerKeys?.length ? { myFormerKeys: group.myFormerKeys } : {}), status: session.status, statusReason: session.state.statusReason, epoch: session.epoch, myKey: session.myKey, isAdmin: session.isAdmin,
       ...(entry ? { entryLink: encodeGroupEntryLink(entry.link) } : {}), ...(entry && (this.unansweredEntries.get(group.id)?.length ?? 0) >= JAMMED_ENTRIES ? { entryJammed: true as const } : {}), ...(session.picture ? { picture: session.picture } : {}),
       canSend: session.status === "active" && session.readableEpochs.includes(session.epoch),
-      ...(onHubs ? { hubs: { hub: this.hubs.isHub(group.id) } } : {}), ...(typing ? { typing } : {}),
+      ...(onHubs ? { hubs: { hub: this.hubs.isHub(group.id) } } : {}), ...(typing ? { typing } : {}), ...(p2pCall ? { p2pCall } : {}),
       members: session.roster.map(([key, role]) => {
         const edge = edges.get(key);
         const direct = key === session.myKey || (!!edge && this.host.linkReady(edge)), viaHub = !direct && onHubs && this.hubs.viaHub(group.id, session, key, now);
@@ -1357,13 +1406,13 @@ export class Groups {
     if (this.host.adminWork?.(groupId) === false) throw new Error(GROUP_ADMIN_OFF_ERROR);
     const group = this.stored.get(groupId)!;
     if (Object.entries(group.contacts ?? {}).some(([key, id]) => id === linkId && rosterHas(session.roster, key))) throw new Error("This contact is already a member");
-    if (session.roster.length + (this.invited.get(groupId)?.size ?? 0) >= GROUP_MEMBER_CAP.max) throw new Error(`A group holds ${GROUP_MEMBER_CAP.max} members at most`);
+    if (session.roster.length + (this.invitedNow(groupId)?.size ?? 0) >= GROUP_MEMBER_CAP.max) throw new Error(`A group holds ${GROUP_MEMBER_CAP.max} members at most`);
     // A chat that is down is a contact whose app is closed, most of the time: only one that is up without groups is old.
     if (!this.host.linkReady(linkId)) {
       throw new Error(this.host.linkOpen?.(linkId) === false ? "This contact is not connected right now. Invite them when they are online."
         : "Their app does not take part in groups: they need an updated Ghostly first.");
     }
-    const blocked = this.growthBlocked(group, session, session.roster.length + (this.invited.get(groupId)?.size ?? 0) + 1, linkId);
+    const blocked = this.growthBlocked(group, session, session.roster.length + (this.invitedNow(groupId)?.size ?? 0) + 1, linkId);
     if (blocked) throw new Error(blocked);
     this.host.sendOnLink(linkId, session.inviteFrame());
     let set = this.invited.get(groupId);
@@ -1386,6 +1435,19 @@ export class Groups {
     }
     this.invited.delete(groupId);
     if (group) delete group.invited;
+  }
+
+  /**
+   * Admin side: those still invited to a group, contact chats and entry sessions. An entry session's invitation
+   * (`entryReady`) goes with the session, however it closed unanswered (timed out, refused, its joiner's app gone): it
+   * holds no seat after it, or the next joiner is told the group is full.
+   */
+  private invitedNow(groupId: string): Set<string> | undefined {
+    const set = this.invited.get(groupId);
+    if (!set?.size) return set;
+    const contacts = this.stored.get(groupId)?.invited ?? {}, entries = new Set(this.host.entries(groupId).values());
+    for (const linkId of set) if (!(linkId in contacts) && !entries.has(linkId)) set.delete(linkId);
+    return set;
   }
 
   /** Admin side: a contact chat answered its invitation (accepted or declined); false when it had none. */
@@ -1671,6 +1733,29 @@ export class Groups {
   setTyping(groupId: string, typing: boolean, activity?: TypingActivity): void {
     const session = this.isCommunity(groupId) ? undefined : this.sessions.get(groupId);
     if (session) this.typings.say(session, typing, activity);
+  }
+
+  /**
+   * This side came into the call of a group without a call node, is still in it, or left it (WISP 603). False when a
+   * join finds it full, or the group cannot carry it (not active, a community whose admin named a call node). Nothing
+   * is stored.
+   */
+  sendP2PCallPresence(groupId: string, presence: GroupP2PCallPresence): boolean {
+    const group = this.callGroup(groupId);
+    return !!group && this.meshCalls.presence(group, presence);
+  }
+
+  /** A WebRTC signal for one member in that call, to it alone. False when it did not go. */
+  sendP2PCallSignal(groupId: string, signal: GroupP2PCallSignal): boolean {
+    const group = this.callGroup(groupId);
+    return !!group && this.meshCalls.signal(group, signal);
+  }
+
+  /** The group as its call without a node sees it: a private group's edges, or a community naming no call node. */
+  private callGroup(groupId: string): CallGroup | undefined {
+    if (this.isCommunity(groupId)) return this.communities.callGroup(groupId);
+    const session = this.sessions.get(groupId);
+    return session && this.meshCalls.mesh(session);
   }
 
   /** Every group: a `stop` where a `start` stands (the setting was turned off). */
@@ -2143,7 +2228,9 @@ export class Groups {
     this.gapsGone.delete(groupId);
     this.gapsLooked.delete(groupId);
     this.typings.forget(groupId);
+    this.meshCalls.forget(groupId);
     for (const key of this.pinPaces.keys()) if (key.startsWith(`${groupId}\n`)) this.pinPaces.delete(key);
+    for (const key of this.pinsHeld.keys()) if (key.startsWith(`${groupId}\n`)) this.pinsHeld.delete(key);
     this.downSince.delete(groupId);
     this.hereHeard.delete(groupId);
     this.hereActed.delete(groupId);
@@ -2358,6 +2445,8 @@ export class Groups {
       for (const [key, { at }] of this.entryTimeouts) if (now - at > 60 * 60_000) this.entryTimeouts.delete(key);
       for (const [groupId, kept] of this.lingering) if (now >= kept.until) await this.endLinger(groupId);
       this.meshTick(now);
+      this.meshCalls.tick();
+      if (this.pinsHeld.size) await this.pinsHeldTick();
       await this.communities.tick(now);
       await this.hubsTick(now);
       this.files?.tick();
@@ -2645,7 +2734,7 @@ export class Groups {
    */
   private noRoom(group: StoredGroup, session: GroupSession, except?: string): { n: number; update: boolean } | null {
     const entryIds = new Set(this.host.entries(group.id).values());
-    const contactsInvited = [...this.invited.get(group.id) ?? []].filter(id => !entryIds.has(id)).length;
+    const contactsInvited = [...this.invitedNow(group.id) ?? []].filter(id => !entryIds.has(id)).length;
     const pending = [...this.pendingEntries.get(group.id)?.keys() ?? []].filter(key => key !== except).length;
     const size = session.roster.length + contactsInvited + pending;
     if (size >= GROUP_MEMBER_CAP.max) return { n: session.roster.length, update: false };
@@ -2887,9 +2976,11 @@ export class Groups {
         }
         const viaLink = !!group.invitation.entry;
         this.meet(g, group.invitation.admin);
+        const formerKeys = myFormerKeys(group.previous);
         // An entry session is not a contact chat: once in, the edges carry everything.
         const member: StoredGroup = { id: g, createdAt: group.createdAt, state: joined.state, contacts: viaLink ? {} : { [group.invitation.admin]: linkId },
-          ...(group.owedBye ? { owedBye: group.owedBye } : {}), ...(group.declined ? { declined: group.declined } : {}), ...(group.others ? { others: group.others } : {}) };
+          ...(group.owedBye ? { owedBye: group.owedBye } : {}), ...(group.declined ? { declined: group.declined } : {}), ...(group.others ? { others: group.others } : {}),
+          ...(formerKeys.length ? { myFormerKeys: formerKeys } : {}) };
         // Attached before anything awaits: the list must never see a member row without its session.
         this.stored.set(g, member);
         this.acceptSaid.delete(g);
@@ -3002,13 +3093,12 @@ export class Groups {
     if (t === "group-bye" && session.status === "active" && (frame as { k?: unknown }).k === peerKey && this.hubs.departs(groupId, peerKey)) this.host.emit(undefined, groupId);
     if (t === GROUP_REACTION_FRAME || t === GROUP_REACTED_FRAME) { await this.reaction(groupId, session, peerKey, frame as Record<string, unknown>); return; }
     if (t === GROUP_TYPING_FRAME) { this.typings.heard(session, peerKey, frame); return; }
+    if (t === GROUP_CALL_P2P_FRAME) { this.meshCalls.heardOnEdge(session, peerKey, frame); return; }
     if (t === GROUP_PIN_FRAME) {
-      // Paced per member like its reactions; one no newer than the group's pin changes nothing, so its signature is not checked.
-      const said = this.pinPace(groupId, peerKey).take() ? readPin(frame) : null;
-      const held = this.record(groupId)?.pin;
-      if (!said || (!pinIsNewer(held, said) && !(held?.id === said.id && held.n === said.n && !held.sig))) return;
-      const signed = session.signedPin(frame);
-      if (signed && rosterHas(session.roster, peerKey)) await this.host.groupPin?.(groupId, peerKey, signed);
+      // Paced per member like its reactions; one past the window is held, the newest only, and read once it has room:
+      // dropped, the last pin or unpin of a quick burst was said again only when an edge opened.
+      if (this.pinPace(groupId, peerKey).take()) await this.takePin(groupId, session, peerKey, frame);
+      else this.holdPin(groupId, peerKey, frame);
       return;
     }
     const taken = await session.handle(peerKey, frame);
@@ -3025,6 +3115,9 @@ export class Groups {
     if (taken.length) this.hubs.passOn(groupId, session, peerKey, taken);
   }
 
+  /** Per group, member and message (`${groupId} ${member} ${id}`): the number of the reaction being taken now. */
+  private readonly reactionsTaking = new Map<string, number>();
+
   /**
    * A reaction: from the member whose edge it came on (`group-react`), or signed by a member and passed on by a hub
    * (`group-reacted`). As a hub, a signed one goes on to the other edges (WISP 902 · Group Mesh § Hubs).
@@ -3036,21 +3129,73 @@ export class Groups {
       const direct = readReaction(raw);
       if (!direct || !rosterHas(session.roster, from) || from === session.myKey) return;
       member = from; reaction = direct;
-      const signed = session.signedReaction(raw);
-      if (signed?.member === from) this.hubs.passReaction(groupId, session, from, signed.frame);
+      // The edge is pinned to that member's key, so the reaction is its own without the signature: that is read only
+      // when a hub passes it on (`wantsReaction`). Read in every group, it was thrown away in all but those on hubs.
+      if (this.hubs.wantsReaction(groupId, from, direct)) {
+        const signed = session.signedReaction(raw);
+        if (signed?.member === from) this.hubs.passReaction(groupId, session, from, signed.frame);
+      }
     } else {
+      if (!this.hubs.enabled) return;
+      // Each hub I keep an edge with passes the same reaction on: a copy no newer than what I took of that member and
+      // message, or than one being taken now or still waiting, changes nothing, and is dropped before its signature
+      // costs a check. Any other is checked first.
+      const said = readReaction(raw);
+      if (!said || typeof raw.k !== "string" || !this.hubs.newerReaction(groupId, raw.k, said)) return;
+      if ((this.reactionsTaking.get(`${groupId} ${raw.k} ${said.id}`) ?? -Infinity) >= said.n) return;
+      if (this.host.groupReactionWaits?.(groupId, raw.k, said)) return;
       const signed = session.signedReaction(raw);
-      if (!signed || !this.hubs.enabled) return;
+      if (!signed) return;
       member = signed.member; reaction = signed.reaction;
       this.hubs.passReaction(groupId, session, from, signed.frame);
     }
-    await this.host.groupReaction?.(groupId, member, reaction);
+    // Taken once it is shown, or found as a copy. One that waits for its message, or found no room, may never show: a
+    // hub's later copy of it (said again when an edge opens) is what shows it then, so it is not dropped unchecked.
+    const at = `${groupId} ${member} ${reaction.id}`;
+    if ((this.reactionsTaking.get(at) ?? -Infinity) < reaction.n) this.reactionsTaking.set(at, reaction.n);
+    let outcome: ReactionOutcome | void;
+    try {
+      outcome = await this.host.groupReaction?.(groupId, member, reaction);
+    } finally {
+      if (this.reactionsTaking.get(at) === reaction.n) this.reactionsTaking.delete(at);
+    }
+    if (outcome !== "waiting" && outcome !== "dropped") this.hubs.tookReaction(groupId, member, reaction);
   }
 
   /** My pin in a private group, signed for every edge; null when I am not an active member. */
   pinFrame(groupId: string, pin: WirePin): GroupPinFrame | null {
     const session = this.sessions.get(groupId);
     return session?.status === "active" ? session.pinFrame(pin) : null;
+  }
+
+  /** A pin frame from a member's edge, within its window. One no newer than the group's pin changes nothing, so its signature is not checked. */
+  private async takePin(groupId: string, session: GroupSession, peerKey: string, frame: unknown): Promise<void> {
+    const said = readPin(frame), held = this.record(groupId)?.pin;
+    if (!said || (!pinIsNewer(held, said) && !(held?.id === said.id && held.n === said.n && !held.sig))) return;
+    const signed = session.signedPin(frame);
+    if (signed && rosterHas(session.roster, peerKey)) await this.host.groupPin?.(groupId, peerKey, signed);
+  }
+
+  /**
+   * A pin frame past its edge's window (WISP 902 § Pinned message): kept, unchecked, while it is the newest from that
+   * edge and newer than the group's pin, in place of the one kept before. Only the last pin wins, so the newest of a
+   * burst is all that is owed, and a flood costs one frame a window.
+   */
+  private holdPin(groupId: string, peerKey: string, frame: unknown): void {
+    const said = readPin(frame), key = `${groupId}\n${peerKey}`, kept = this.pinsHeld.get(key);
+    if (!said || !pinIsNewer(this.record(groupId)?.pin, said) || (kept && !pinIsNewer(kept.pin, said))) return;
+    this.pinsHeld.set(key, { pin: said, frame });
+  }
+
+  /** Each pin frame held past its edge's window (`holdPin`), read as it came once that window has room. */
+  private async pinsHeldTick(): Promise<void> {
+    for (const [key, { frame }] of this.pinsHeld) {
+      const [groupId, peerKey] = key.split("\n"), pace = this.pinPace(groupId, peerKey);
+      if (pace.wait() > 0) continue;
+      this.pinsHeld.delete(key);
+      const session = this.sessions.get(groupId);
+      if (session?.status === "active" && !this.stored.get(groupId)?.left && pace.take()) await this.takePin(groupId, session, peerKey, frame).catch(() => {});
+    }
   }
 
   /** My signature on a reaction of mine in a private group, for hubs to pass it on; nothing for a community. */
@@ -3870,6 +4015,9 @@ export class Groups {
       group.pin = droppedPin(group.pin, this.now());
       await this.store.putGroup(group);
     }
+    // Whoever the chain took out is out of the call at once (WISP 603 § The call); out of the group myself, nobody is.
+    if (session.status === "active") this.meshCalls.removed({ id: groupId, active: true }, before.filter(([key]) => !rosterHas(after, key)).map(([key]) => key));
+    else this.meshCalls.forget(groupId);
     this.reconcileEdges(groupId);
     this.host.membersChanged?.(groupId);
     this.host.emit(undefined, groupId);

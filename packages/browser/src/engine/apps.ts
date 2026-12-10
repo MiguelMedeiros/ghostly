@@ -1,5 +1,5 @@
 import {
-  APP_BUNDLE_LIMITS, APP_BUNDLE_MAGIC, APP_ICON_PATH, APP_STORE_LIMITS, appDigest, appViewOf, appFingerprint, appRef, appRefPublisher, appRevocationFor, appStoreDecision,
+  APP_BUNDLE_LIMITS, APP_BUNDLE_MAGIC, APP_ICON_PATH, APP_STORE_LIMITS, appDigest, appViewOf, appFingerprint, appRef, appRefPublisher, appRevocationFor, appsListed, appStoreDecision,
   addedAppPermissions, appUpdateDecision, canonicalJson, canonicalJsonBytes, checkAppBeforeRun, isAppHash, isAppKey, isAppRef, planAppUpdate, readAppBundleAsync, readAppRevocation, readAppRevocationShape,
   appRevocationsFileEntries,
   pacer, readAppStoreSteps, readCanonicalJson, sha256Paced, toBase64Url, utf8Decode, utf8Encode,
@@ -909,6 +909,12 @@ export class Apps {
    */
   private revocationReads: Map<string, { bytes: number; read: Promise<Uint8Array> }> | null = null;
   /**
+   * The SHA-256 of each `ghostly-revoke.json` downloaded, by its bytes: `fetchRevocationsOnce` hands the same bytes to
+   * every app of the folder in an update check, so the file is hashed once in a check, not once per app. Held only as
+   * long as those bytes are (a check's downloads go with it); a hash that failed is not kept.
+   */
+  private readonly revocationIds = new WeakMap<Uint8Array, Promise<string>>();
+  /**
    * What a `ghostly-revoke.json` at a commit (jsDelivr, `isPinnedAppUrl`) answered this engine for an app (`<url> <ref>`):
    * its verified revocations of that app, or null when none is published there. Such a file never changes. An app a
    * store updates leaves one at each version's commit among its earlier places (`formerSources`): the update check takes
@@ -1065,7 +1071,8 @@ export class Apps {
   private async keepOnRecord(first: InstalledApp, revoked: readonly SignedAppRevocation[]): Promise<void> {
     for (let app: InstalledApp | undefined = first; app; app = await this.app(first.ref)) {
       const next = withRevocations(app, stopping(this.versionsOf(app), revoked));
-      if ((next.revocations?.length ?? 0) <= (app.revocations?.length ?? 0) || await this.putAppIfUnchanged(next, app)) break;
+      // The store the record has at the write: a pin made meanwhile (Install from a store's listing) is not undone.
+      if ((next.revocations?.length ?? 0) <= (app.revocations?.length ?? 0) || await this.putAppIfUnchanged(next, app, "kept")) break;
     }
   }
 
@@ -1173,11 +1180,13 @@ export class Apps {
    * the record `keepStoreRevocations` read. A store removed since keeps no index: what it revoked of this app is among
    * the ones this profile kept (`APP_REVOCATIONS_KEY`), judged here too. Every revocation of this app the stores hold
    * is kept there at the write.
-   * `pinned` is for the update check, which does not set the record's store: one changed since `was` (pinned, moved or
-   * unpinned meanwhile) is the one written. "version": the write brings a version found under the store as it was, so
+   * `pinned` is for the update check, the writers that only keep revocations and Install's writes that keep the installed
+   * version (its mark of another bundle, its files brought back), which do not set the record's store: one
+   * changed since `was` (pinned, moved or unpinned meanwhile) is the one written. "version": the write brings a version found under the store as it was, so
    * the record pinned or moved meanwhile is not written at all.
+   * "store": Install's new version, whose store its screen judged against `was`: a store changed since is judged again.
    */
-  private async putAppIfUnchanged(app: InstalledApp, was: InstalledApp | undefined, pinned?: "kept" | "version"): Promise<boolean> {
+  private async putAppIfUnchanged(app: InstalledApp, was: InstalledApp | undefined, pinned?: "kept" | "version" | "store"): Promise<boolean> {
     const stores = await this.records();
     const tx = (await openDb()).transaction([STORES.apps, STORES.settings], "readwrite");
     let put = false;
@@ -1187,7 +1196,7 @@ export class Apps {
       const now = read.result as InstalledApp | undefined;
       if (!sameRecord(now, was)) return;
       if (pinned && now && now.store !== was?.store) {
-        if (pinned === "version" && now.store !== undefined) return;
+        if (pinned === "store" || (pinned === "version" && now.store !== undefined)) return;
         const { store: _s, ...rest } = app;
         app = { ...rest, ...(now.store !== undefined && { store: now.store }) };
       }
@@ -1255,7 +1264,8 @@ export class Apps {
       // A record changed meanwhile (the update check wrote it) is read again: the revocation is not dropped.
       for (let app: InstalledApp | undefined = first; app; app = await reread(first.ref)) {
         const next = withRevocations(app, stopping(this.versionsOf(app), revoked));
-        if ((next.revocations?.length ?? 0) <= (app.revocations?.length ?? 0) || await this.putAppIfUnchanged(next, app)) break;
+        // With the store the record has at the write, as `keepOnRecord`.
+        if ((next.revocations?.length ?? 0) <= (app.revocations?.length ?? 0) || await this.putAppIfUnchanged(next, app, "kept")) break;
       }
     }
   }
@@ -1647,7 +1657,7 @@ export class Apps {
    * read again is only parsed, with no signature checked.
    */
   private async readRevocationsFile(ref: string, bytes: Uint8Array): Promise<SignedAppRevocation[] | null> {
-    const id = toBase64Url(await sha256Paced(bytes));
+    const id = await this.revocationsFileId(bytes);
     const verdict = this.revocationVerdicts.get(id);
     if (verdict === false) return null;
     const key = `${id} ${ref}`;
@@ -1672,6 +1682,17 @@ export class Apps {
       held -= file.bytes;
     }
     return out;
+  }
+
+  /** The SHA-256 of a `ghostly-revoke.json`'s bytes, hashed once for the same bytes (`revocationIds`). */
+  private revocationsFileId(bytes: Uint8Array): Promise<string> {
+    const ids = this.revocationIds;
+    const held = ids.get(bytes);
+    if (held) return held;
+    const id = sha256Paced(bytes).then((digest) => toBase64Url(digest));
+    ids.set(bytes, id);
+    id.catch(() => { if (ids.get(bytes) === id) ids.delete(bytes); });
+    return id;
   }
 
   /** `splitRevocations`, read once per update check for the same bytes (`revocationSplits`). */
@@ -1772,9 +1793,10 @@ export class Apps {
     if (other && held.equivocation?.digest !== digest) await this.putStore(this.withIndex(held, index, digest));
     // A store removed takes back no index older than the last one taken from it (`addStore`): Add is not offered for it.
     const seen = held?.removed && held.seen && appStoreDecision({ key: held.key, ...held.seen }, { key: index.key, sequence: index.sequence, digest });
+    // What Add says the store lists is what the Apps page will show of it (`appsListed`): not a version its index revokes.
     return {
       url: at, key: index.key, fingerprint: appFingerprint(index.key), name: index.name, kind: index.kind, sequence: index.sequence,
-      expires: index.expires, expired: read.store.expired, apps: index.apps.length, ...(index.description !== undefined && { description: index.description }),
+      expires: index.expires, expired: read.store.expired, apps: appsListed(index.apps, index.revoked).length, ...(index.description !== undefined && { description: index.description }),
       ...(held && !held.removed && { held: held.index ? { sequence: held.index.sequence, ...(other && { equivocation: true as const }) } : {} }),
       ...((seen === "rollback" || seen === "equivocation") && { refused: seen }),
     };
@@ -1982,8 +2004,10 @@ export class Apps {
       if (!expect) return;
       if (version.ref !== expect.ref) fail("other-app", "The URL holds another app");
       if (expect.sequence !== undefined && version.sequence < expect.sequence) fail("rollback", "The URL holds an older version than the one named");
-      if (expect.sequence === version.sequence && expect.digest !== undefined && expect.digest !== version.digest) fail("equivocation", "The URL holds another version under the same number");
+      // Another build under the number named: not installed and not kept, so not `equivocation` (Install's clash with an
+      // installed version). A listing's is a version its store does not list; a card's, another copy than it named.
       if (expect.exact && version.digest !== expect.digest) fail("unlisted", "The URL holds a version the store does not list");
+      if (expect.sequence === version.sequence && expect.digest !== undefined && expect.digest !== version.digest) fail("other-copy", "The URL holds another copy of the version named");
     };
     let last: unknown = null;
     for (const url of urls) {
@@ -2121,7 +2145,8 @@ export class Apps {
         const decision = installDecision(installed, version);
         if (decision === "rollback") fail("rollback", "A newer version of this app is installed");
         if (decision === "equivocation") {
-          if (!(await this.putAppIfUnchanged({ ...installed!, equivocation: { sequence: version.sequence, digest, at: this.now() } }, installed))) continue;
+          // The mark keeps the store the record has at the write: a pin made meanwhile is not undone.
+          if (!(await this.putAppIfUnchanged({ ...installed!, equivocation: { sequence: version.sequence, digest, at: this.now() } }, installed, "kept"))) continue;
           fail("equivocation", `Two different versions ${version.sequence} exist. Ghostly kept the one you have.`);
         }
         // It grants only what the screen showed, worked out against the record read now: one opened before the app was
@@ -2139,7 +2164,8 @@ export class Apps {
           const pin = fromStore !== undefined && installed.store !== fromStore;
           if (files || pin) {
             const { pending, ...rest } = installed;
-            if (!(await this.putAppIfUnchanged({ ...(pin ? rest : installed), ...files, ...(pin && { store: fromStore }) }, installed))) continue;
+            // Files only (by URL or card): with the store the record has at the write, as the mark above.
+            if (!(await this.putAppIfUnchanged({ ...(pin ? rest : installed), ...files, ...(pin && { store: fromStore }) }, installed, pin ? undefined : "kept"))) continue;
             // A newer version found under the other rule does not wait any more.
             if (pin && pending) await this.removeBundle(pending.bytes, pending.digest);
           }
@@ -2152,8 +2178,9 @@ export class Apps {
         if (this.runStatus(version, await this.heldViews(), [...(installed?.revocations ?? []), ...known, ...await this.keptRevocationsOf(version.ref)]).status !== "ok") continue;
         // Installed from a store's listing: its updates come from that store from now on; from a URL or a card: from anywhere.
         // It starts with the revocations read for the preview and the ones kept (of other versions: a later one may name one).
+        // A store pinned, moved or unpinned while the files were written: the record is read and judged again, as above.
         const next = withRevocations(this.versionRecord(installed, bundle, files, from, fromStore), known);
-        if (!(await this.putAppIfUnchanged(next, installed))) continue;
+        if (!(await this.putAppIfUnchanged(next, installed, "store"))) continue;
         // The person installed a built-in app they had removed (from a store, a link or a card): it is theirs again.
         if (!installed && this.builtIn(version.ref)) await this.keepBuiltIn(version.ref);
         if (installed && installed.digest !== digest) await this.removeBundle(installed.bytes, installed.digest);

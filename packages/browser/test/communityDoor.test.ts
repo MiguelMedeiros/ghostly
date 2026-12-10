@@ -436,8 +436,8 @@ describe("a hub's own lobby and beacon", { timeout: 120_000 }, () => {
     const lobbyOf = (p: Peer) => lobbyKeys(rv, id, keyOf(p)).identity.pubKeyZ32;
     const hubs = [admin, bob, carol].filter(p => p.groups.communities.isHub(id));
     const member = [admin, bob, carol].find(p => !p.groups.communities.isHub(id))!;
-    const seen: { who: Peer; op: string; key: string; door: boolean }[] = [];
-    world.onPkarr = (who, op, key, _bg, door) => { seen.push({ who, op, key, door }); };
+    const seen: { who: Peer; op: string; key: string; door: boolean; bell: boolean }[] = [];
+    world.onPkarr = (who, op, key, _bg, door, bell) => { seen.push({ who, op, key, door, bell: !!bell }); };
     await world.run(70_000);
     // Nobody coming in: the hubs write their entry as the door, and read their lobby, the beacon and the bell as any look.
     const own = (r: { who: Peer; key: string }) => hubs.includes(r.who) && (r.key === beacon || r.key === lobbyOf(r.who) || r.key === bell);
@@ -447,6 +447,13 @@ describe("a hub's own lobby and beacon", { timeout: 120_000 }, () => {
     expect(quiet.some(r => r.key === beacon && r.op === "publish")).toBe(true);
     expect(quiet.filter(r => r.op === "publish").every(r => r.door), "every beacon write of a hub").toBe(true);
     expect(quiet.filter(r => r.op === "resolve" && r.door), "a hub's reads with nobody coming in").toEqual([]);
+    // All but the door's bell read, which goes before the other looks (`PkarrRequestOptions.bell`): only the door's, of
+    // the bell alone (another hub reading the bell in turn reads it as any record).
+    const rung = seen.filter(r => r.bell);
+    expect(rung.length, "the door's bell reads with nobody coming in").toBeGreaterThan(0);
+    expect(rung.every(r => r.op === "resolve" && r.key === bell && hubs.includes(r.who))).toBe(true);
+    expect(new Set(rung.map(r => r.who)).size, "one door").toBe(1);
+    expect(seen.filter(r => r.who === rung[0].who && r.key === bell && r.op === "resolve").every(r => r.bell), "every read of the bell by the door").toBe(true);
     const ofMember = seen.filter(r => r.who === member && r.key === beacon);
     expect(ofMember.length).toBeGreaterThan(0);
     expect(ofMember.some(r => r.door)).toBe(false);
@@ -459,6 +466,7 @@ describe("a hub's own lobby and beacon", { timeout: 120_000 }, () => {
     await world.run(20_000);
     world.onPkarr = null;
     expect(seen.some(r => own(r) && r.key === bell && r.op === "resolve" && r.door), "the door's bell while it lets someone in").toBe(true);
+    expect(seen.filter(r => r.key === bell && r.op === "resolve" && r.door).every(r => r.bell), "and before the other looks").toBe(true);
     expect(seen.some(r => own(r) && r.key === beacon && r.op === "resolve" && r.door), "the door's look at the beacon then").toBe(true);
   });
 });

@@ -22,6 +22,7 @@ import { builtInNameBefore, currentProfile, hasBuiltInName, listProfiles, namesp
 import { NAME_STEP_SUFFIX } from "./nameStep";
 import { SENT_ORIGINALS_SUFFIX } from "./sentOriginals";
 import { MEDIA_DEVICES_SUFFIX } from "./mediaDevices";
+import { atMost } from "./atMost";
 
 /** What a bundle says about the profile it holds, and the profile's local keys without its prefix. */
 interface ProfileHead {
@@ -198,6 +199,9 @@ interface CollectedFiles {
   leftOutBytes: number;
 }
 
+/** How many files' sizes a backup, or its size estimate, asks file storage for at once. */
+const SIZE_READS = 16;
+
 /**
  * Sorts the profile's file records (with what changed about each read over it) into what travels with its bytes and
  * what travels as a record alone. In a light backup a file over the cut (`keptInLight`) goes as its record, without
@@ -206,10 +210,12 @@ interface CollectedFiles {
 async function collectFiles(records: readonly unknown[], states: readonly unknown[], at: (file: StoredFile) => Promise<FileSource | null>, light: boolean, signal?: AbortSignal): Promise<CollectedFiles> {
   const state = new Map(states.map((value) => [(value as StoredFile).id, value as Partial<StoredFile>]));
   const out: CollectedFiles = { plain: [], carried: [], merged: new Set(), skipped: 0, leftOut: 0, leftOutBytes: 0 };
-  for (const value of records) {
-    const record = value as StoredFile;
-    const file = { ...record, ...state.get(record?.id) } as StoredFile;
-    const source = file?.blob || file?.bytes ? await at(file).catch(() => null) : null;
+  const files = records.map((value) => ({ record: value as StoredFile, file: { ...(value as StoredFile), ...state.get((value as StoredFile)?.id) } as StoredFile }));
+  // Each size is a round trip to file storage (the OPFS worker, Desktop's IPC): one at a time, 1,000 files took about 2 s
+  // in Chromium before the size estimate showed and before a backup began; 16 at a time, 0.35 s (bug hunt, 2026-12-04).
+  const sources = await atMost(SIZE_READS, files, async ({ file }) => !signal?.aborted && (file?.blob || file?.bytes) ? at(file).catch(() => null) : null);
+  for (const [i, { record, file }] of files.entries()) {
+    const source = sources[i];
     if (source && light && !keptInLight(source.size, !!file.metadata?.voice)) {
       const { blob: _blob, bytes: _bytes, ...rest } = file;
       out.plain.push({ ...rest, leftOut: true } as StoredFile);
@@ -364,8 +370,9 @@ export async function writeProfileBackup(sink: BackupSink, { passphrase, id, loc
   }
 
   // Every file with its bytes on this device: its record as it stands (what changed since it was stored read over it).
-  let piecesDb: IDBDatabase | null = null;
-  const pieces = async () => (piecesDb ??= (await databaseExists(space)) ? await wrap(indexedDB.open(space)) : null);
+  // Opened once, by whichever file asks first: the sizes are read several at a time.
+  let piecesDb: Promise<IDBDatabase | null> | null = null;
+  const pieces = () => (piecesDb ??= databaseExists(space).then((here) => here ? wrap(indexedDB.open(space)) : null));
   try {
     // A handoff: every record goes without its bytes, which move as parts of their own (the taker points it at them),
     // and every `fileState` row goes as a row of its own. A light cut never applies to it.
@@ -451,7 +458,7 @@ export async function writeProfileBackup(sink: BackupSink, { passphrase, id, loc
     if (counted > MAX_RECORD_VALUES + MAX_VALUES_PER_BUNDLE_BYTE * writer.written) throw new Error("This profile's data is too dense for a backup");
     return { bytes: await writer.finish(), files, fileBytes, skipped, ...(light && { leftOut, leftOutBytes }) };
   } finally {
-    (piecesDb as IDBDatabase | null)?.close();
+    (await (piecesDb as Promise<IDBDatabase | null> | null)?.catch(() => null))?.close();
   }
 }
 

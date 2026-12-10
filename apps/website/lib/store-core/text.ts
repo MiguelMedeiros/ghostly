@@ -118,10 +118,15 @@ export function trimEndOf(text: string, chars: string): string {
   return end === text.length ? text : text.slice(0, end);
 }
 
-/** What a token is copied with before it: quotes and guillemets (German "„", "‚" and "»" too), brackets, a backtick. */
-const PASTE_OPENERS = "\"'“‘«‹„‚»›<[({`";
-/** What a token is copied with after it: those closed ("“", "‘", "«", "‹" in German), and a sentence's marks. */
-const PASTE_CLOSERS = "\"'”’»›“‘«‹>])}`.,!?;:…";
+/** What a token is copied with before it: quotes and guillemets (German "„", "‚" and "»" too), brackets, a backtick, "¿" and "¡". */
+const PASTE_OPENERS = "\"'“‘«‹„‚»›<[({`¿¡";
+/** What a token is copied with after it: those closed ("“", "‘", "«", "‹" in German), and a sentence's marks (Arabic too). */
+const PASTE_CLOSERS = "\"'”’»›“‘«‹>])}`.,!?;:…،؛؟۔";
+/**
+ * What ends a word with no space: Japanese and Chinese punctuation and full-width marks ("参加：…", "「…」。"), the
+ * ideographic space, and the bidi marks and isolates a right-to-left chat copies with a link. A token holds none.
+ */
+const PASTE_BREAKS = /[\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]+/g;
 const PASTE_SPACES = " \t\n\r\u00a0\u202f";
 
 /**
@@ -133,7 +138,7 @@ const PASTE_SPACES = " \t\n\r\u00a0\u202f";
  * as `inviteRouteCode` drops it from an invite's route; a bare address keeps its own (`https://ghostly.tools/`).
  */
 export function unwrapPasted(text: string): string {
-  const words = trimEndOf(text.trim(), PASTE_CLOSERS + PASTE_SPACES).split(/\s+/);
+  const words = trimEndOf(text.replace(PASTE_BREAKS, " ").trim(), PASTE_CLOSERS + PASTE_SPACES).split(/\s+/);
   const last = words[words.length - 1] ?? "";
   let start = 0;
   while (start < last.length && PASTE_OPENERS.includes(last[start])) start++;

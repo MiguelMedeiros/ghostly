@@ -6,13 +6,14 @@ import { appLinkOrigin, decodePart } from "./url";
 import { setChatFolder } from "./chatFolders";
 import { forgetChatLanguage } from "./chatLanguage";
 import { forgetChatMute, groupChat } from "./chatMute";
-import { clearExtensionNotices } from "./notifications";
+import { forgetChatNotices } from "./chatNotices";
 import { forgetChatTranslate } from "./chatTranslate";
 import { forgetSentOriginals } from "./sentOriginals";
 import { forgetTranslateSend } from "./chatTranslateSend";
 import type { GroupEdgeView, GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
 import { publicKeyLabel } from "./publicKeyLabel";
 import { forgetKeptReply } from "./keptReplies";
+import { forgetKeptEdit } from "./keptEdits";
 import { transportName } from "./connection";
 import { ago } from "./time";
 import { english } from "./english";
@@ -141,6 +142,9 @@ export const authorName = (group: FormerNamesOf & { formerNames?: GroupView["for
   return former ? othersName(formerName(group, key, former), t) : t("group.member.unnamed", { key: key.slice(0, 8) });
 };
 
+/** Every member key a group's history has my lines under (shared with the CLI's `group history`). */
+export { myGroupKeys } from "@ghostly/browser/shared/groupPayNotes";
+
 /**
  * The members `authorName` reads to name `key`: `key`'s, and every other one whose name could be taken for it (its
  * name's or, out of the roster, its former name's). `authorName` over these names `key` as over the whole roster, so
@@ -175,6 +179,18 @@ export function formerName(group: FormerNamesOf, key: string, name: string): str
   if (group.profile !== "community") return name;
   const form = sameNameForm(name);
   return group.members.some(m => !m.me && m.key !== key && m.nick && sameNameForm(m.nick) === form) ? withKeyEnd(name, key) : name;
+}
+
+/**
+ * A group without who is typing in it and who is in its call, for what draws neither: the open group's page and its
+ * members panel. Both change all the time (each start and stop, each mic toggled), and only the header's typing line
+ * (`GroupTypingLine`) and the call's button (`P2PGroupCallHost`) show them. With `useEngineValue`, which compares by
+ * content, what reads the group this way is drawn again only when the rest of it changes.
+ */
+export function withoutTypingOrCall(group: GroupView | undefined): GroupView | undefined {
+  if (!group?.typing && !group?.p2pCall) return group;
+  const { typing: _typing, p2pCall: _p2pCall, ...rest } = group;
+  return rest;
 }
 
 /**
@@ -305,12 +321,12 @@ export function markGroupRead(groupId: string, at = Date.now(), syncCompanion = 
 /**
  * What this device keeps of a group beside the engine goes with it (left, deleted here, a join called off): what was
  * typed and not sent, the read mark, the mute, the translation choice, the language and the folder, as a chat's go with the chat (storage.ts deleteSession).
- * A community keeps its id, so a draft left behind was in the field again after joining it again. Its notifications in
- * the extension go too: Chrome keeps them past the page, and a click on one opened a group that is not there.
+ * A community keeps its id, so a draft left behind was in the field again after joining it again. Its notifications go
+ * too (the extension's, the Android and Linux apps', the web app's wake-up ones): a tap on one opened a group not there.
  */
 export function forgetGroupLocal(groupId: string): void {
   setSessionDraft(`group:${groupId}`, "");
-  void clearExtensionNotices(groupChat(groupId));
+  forgetChatNotices(groupChat(groupId), groupPath(groupId));
   try { localStorage.removeItem(`${getPrefix()}group_read_${groupId}`); } catch { /* storage unavailable */ }
   forgetTranslateSend(groupChat(groupId));
   forgetChatMute(groupChat(groupId));
@@ -318,8 +334,10 @@ export function forgetGroupLocal(groupId: string): void {
   forgetSentOriginals(groupChat(groupId));
   forgetChatLanguage(groupChat(groupId));
   setChatFolder(groupChat(groupId), undefined);
-  // The message its composer answered goes with the draft (lib/keptReplies.ts): never a bar over the group joined again.
+  // The message its composer answered, and the one of mine it edited, go with the draft (lib/keptReplies.ts,
+  // lib/keptEdits.ts): never a bar over the group joined again.
   forgetKeptReply(groupChat(groupId));
+  forgetKeptEdit(groupChat(groupId));
 }
 
 /**

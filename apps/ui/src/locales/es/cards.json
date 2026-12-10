@@ -74,9 +74,11 @@
   },
   "panel": {
     "activeCount": "{{count}} activas",
+    "activeCount_one": "{{count}} activa",
     "allOk": "todo OK",
     "button": "Tareas",
     "buttonCount": "Tareas, {{count}} activas",
+    "buttonCount_one": "Tareas, {{count}} activa",
     "close": "Cerrar",
     "empty": "Ninguna tarea en curso",
     "failedCount": "{{count}} con fallo",

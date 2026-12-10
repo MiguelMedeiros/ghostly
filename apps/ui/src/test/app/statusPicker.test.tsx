@@ -1,13 +1,14 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PersonStatus } from "@ghostly/core";
+import { personStatus, reactionEmoji, type PersonStatus } from "@ghostly/core";
 import type { Settings as EngineSettings } from "@ghostly/browser/shared/types";
 import { AccountBar } from "../../components/AccountBar";
 import { StatusPickerHost } from "../../components/StatusPicker";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { PRESENCE_TELL_EVERY_MS, usePresence } from "../../hooks/useOwnStatus";
+import { loadEmoji, rememberEmoji, setSkinTone } from "../../lib/emoji";
 import { statusEndText } from "../../lib/ownStatus";
 import { Settings } from "../../pages/Settings";
 import { axeViolations } from "../axe";
@@ -49,6 +50,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
 });
 afterEach(() => {
+  setSkinTone(0);
   fakeEngine.features = { ...fakeEngine.features, profiles: false };
   vi.useRealTimers();
 });
@@ -224,6 +226,25 @@ describe("the status picker in the account menu", () => {
     expect(statusEndText(new Date(2026, 10, 9, 23, 0).getTime(), "en", NOW)).toMatch(/^11:00\sPM$/);
   });
 
+  it("ends This week at the next week's midnight when the clocks skip tomorrow's", async () => {
+    // Cairo's clocks go from 00:00 to 01:00 on Friday 2026-04-24; an Arabic week starts on Saturday.
+    const zone = process.env.TZ;
+    // Its own copy of the module: the formatters made here write Cairo's times, and one made once is kept.
+    vi.resetModules();
+    const { statusEnd, statusEndText } = await import("../../lib/ownStatus");
+    process.env.TZ = "Africa/Cairo";
+    try {
+      const now = new Date(2026, 3, 23, 11).getTime();
+      const until = statusEnd("week", "ar", now)!;
+      expect(until).toBe(new Date(2026, 3, 25).getTime());
+      expect(new Date(until).getHours()).toBe(0);
+      expect(statusEndText(until, "ar", now)).toMatch(/^الجمعة 11:59/);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
   it("in Arabic, keeps the day period on the time's line", () => {
     for (const until of [new Date(2026, 10, 9, 21, 5), new Date(2026, 10, 12, 21, 5), new Date(2026, 10, 30, 21, 5)]) {
       const text = statusEndText(until.getTime(), "ar", NOW);
@@ -266,6 +287,27 @@ describe("the status picker in the account menu", () => {
     expect(dialog.contains(document.activeElement)).toBe(true);
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(engine.callsTo("setOwnStatus")[0]?.status.emoji).toBe("🚀");
+  });
+
+  it("with a skin tone chosen, offers a kiss in More emoji in its default form, which Save keeps, and leaves a toned one out of recent", async () => {
+    // A status emoji is one emoji of at most 32 UTF-8 bytes, as a reaction is: a kiss with a tone is 35, and the
+    // engine dropped it on Save without a word.
+    const KISS = "👩‍❤️‍💋‍👨", KISS_TONED = "👩🏻‍❤️‍💋‍👨🏻";
+    await loadEmoji();
+    rememberEmoji(KISS_TONED);
+    setSkinTone(1);
+    answerStatus();
+    const { user, engine } = renderBar();
+    const dialog = await openPicker(user);
+    await user.click(within(dialog).getByRole("button", { name: "More emoji" }));
+    const tab = await within(dialog).findByTestId("emoji-tab");
+    const offered = within(tab).getAllByRole("button").map(b => b.dataset.emoji).filter((e): e is string => !!e);
+    expect(offered.filter(e => reactionEmoji(e) === null)).toEqual([]);
+    expect(offered).not.toContain(KISS_TONED);
+    await user.click(within(tab).getAllByRole("button").find(b => b.dataset.emoji === KISS)!);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(engine.callsTo("setOwnStatus")[0]?.status.emoji).toBe(KISS);
+    expect(personStatus(engine.callsTo("setOwnStatus")[0]?.status)?.emoji).toBe(KISS);
   });
 
   it("is clean for axe when open, and Escape closes it back to the account button", async () => {

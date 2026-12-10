@@ -6,8 +6,10 @@ import { forgetAppsAvailable } from "../../lib/apps/flag";
 import { forgetInstalledApps } from "../../lib/apps/installed";
 import { setAppOpener } from "../../lib/apps/open";
 import { MarketTab } from "../../miniapps/plsEscrowStudio/MarketTab";
+import { PlsEscrowStudio } from "../../miniapps/plsEscrowStudio/PlsEscrowStudio";
 import {
   formatPlsMarketBlock,
+  getSeededDemoMarketListings,
   hexToBytesStrict,
   sha256HexUtf8,
   signPlsMarketListing,
@@ -76,7 +78,7 @@ function marketTab(entries: readonly unknown[]) {
       onSelectArbitrator={() => {}}
       canSendToChat={false}
       sendingToChat={false}
-      onCopyBlock={() => {}}
+      onCopyBlock={async () => true}
       onSendBlockToChat={() => {}}
       s={studioTranslatorFor("en")}
       language="en"
@@ -191,6 +193,7 @@ describe("PLS Escrow Studio Market: each listing's signature is verified once, n
     const r = renderApp(ui());
     fireEvent.click(await screen.findByTestId("chat-studio-pls-escrow-open"));
     await screen.findByTestId("pls-escrow-studio");
+    fireEvent.click(screen.getByTestId("pls-studio-dev-toggle"));
     fireEvent.click(screen.getByTestId("pls-tab-market"));
     await waitFor(() => expect(screen.getAllByTestId("pls-market-card").length).toBeGreaterThanOrEqual(N));
 
@@ -211,5 +214,66 @@ describe("PLS Escrow Studio Market: each listing's signature is verified once, n
       keys.push(verifies());
     }
     expect(keys).toEqual([0, 0, 0, 0]);
+  }, 120_000);
+
+  it("Studio over a group roster: Market and the hidden Protected Payment view reduce the listings once between them, an Import once more", async () => {
+    const N = 40;
+    const me = toZ32(new Uint8Array(32).fill(51));
+    const ana = toZ32(new Uint8Array(32).fill(52));
+    const bob = toZ32(new Uint8Array(32).fill(53));
+    fakeEngine.setState({
+      settings: { nick: "Me" } as never,
+      links: [],
+      groups: [
+        {
+          id: "grp-once",
+          name: "Logo deal",
+          profile: "mesh",
+          status: "active",
+          canSend: true,
+          isAdmin: true,
+          createdAt: 1,
+          lastMessageAt: 1,
+          invited: [],
+          memberLinks: {},
+          members: [
+            { key: me, role: "admin", me: true, nick: "Me", online: true, missing: 0 },
+            { key: ana, role: "member", me: false, nick: "Ana", online: true, missing: 0 },
+            { key: bob, role: "member", me: false, nick: "Bob", online: true, missing: 0 },
+          ],
+        } as never,
+      ],
+    });
+    const ls = Array.from({ length: N }, (_, i) => listing("roster", i, { ghostlyPeer: ana }));
+    fakeEngine.on("messagePage", () => ({
+      messages: ls.map((l, i) => ({
+        id: `m${i}`,
+        linkId: "group:grp-once",
+        via: "datalink",
+        text: formatPlsMarketBlock(l),
+        sender: "peer",
+        member: ana,
+        timestamp: i + 1,
+      })),
+      more: false,
+    }));
+    const seeds = getSeededDemoMarketListings().length;
+
+    // On the Apps page, no chat: Protected Payment picks its people from the group's roster.
+    renderApp(<PlsEscrowStudio onClose={() => {}} />);
+    expect(screen.getByTestId("pls-protected-seller-name")).toHaveTextContent("Ana");
+    fireEvent.click(screen.getByTestId("pls-studio-dev-toggle"));
+    fireEvent.click(screen.getByTestId("pls-tab-market"));
+    await waitFor(() => expect(screen.getAllByTestId("pls-market-card").length).toBeGreaterThanOrEqual(N));
+    // The seeded listings once, then the seeded and scanned ones once.
+    expect(counter.reduced).toBe(seeds + (seeds + N));
+
+    reset();
+    fireEvent.change(screen.getByTestId("pls-market-import-textarea"), {
+      target: { value: formatPlsMarketBlock(listing("roster-import", 1)) },
+    });
+    fireEvent.click(screen.getByTestId("pls-market-import-submit"));
+    await screen.findByTestId("pls-market-import-feedback");
+    expect(counter.reduced).toBe(seeds + N + 1);
   }, 120_000);
 });

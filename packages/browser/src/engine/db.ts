@@ -1,9 +1,9 @@
 import { emptyIdentityLedger, emptyProofLedger, type IdentityLedger, type ProofLedger } from "@ghostly/core";
-import { APP_STORAGE_CHAT_INDEX, CARD_INDEX, ESCROW_BLOCK_STAMP, FILE_INDEX, FRAME_INDEX, GROUP_LIGHT_RANGE, GROUP_LIVE_RANGE, PAYMENT_INDEX, REPLY_INDEX, STORES, WIRE_INDEX, fileStore, groupLightKey, groupLiveKey, store, wrap, committed, openDb } from "../shared/idb";
+import { APP_STORAGE_CHAT_INDEX, CARD_INDEX, COMMUNITY_SEQ_RANGE, ESCROW_BLOCK_STAMP, FILE_INDEX, FRAME_INDEX, GROUP_LIGHT_RANGE, GROUP_LIVE_RANGE, PAYMENT_INDEX, REPLY_INDEX, STORES, WIRE_INDEX, communitySeqKey, fileStore, groupLightKey, groupLiveKey, store, wrap, committed, openDb } from "../shared/idb";
 import { removeFileBytes } from "../shared/fileBytes";
 import { withoutFrame } from "../shared/messageChanges";
 import { carriesEscrowBlock, ESCROW_BLOCK_INDEX_VERSION, isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
-import type { GroupLight, GroupLive, MessagePage, Settings, StoredGroup, StoredLink, StoredMessage, StoredService } from "../shared/types";
+import type { CommunitySeq, GroupLight, GroupLive, MessagePage, Settings, StoredGroup, StoredLink, StoredMessage, StoredService } from "../shared/types";
 import { openRow, openRows, RowSeals, sealRow } from "./sealedRows";
 import {
   messageMatchesSearch,
@@ -375,7 +375,8 @@ export const db: StoragePort = {
     const range = IDBKeyRange.bound([linkId, -Infinity], [linkId, before?.timestamp ?? Infinity], false, !!before && before.id === undefined);
     // Messages of `before`'s time from it on are in the range but not before it: read past them.
     const kept = (m: StoredMessage) => !(before?.id !== undefined && m.timestamp === before.timestamp && m.id >= before.id);
-    for (let want = limit + 1; ;) {
+    // `before` itself is one of them when it is a message: read one more from the start, or each page reads twice.
+    for (let want = limit + (before?.id !== undefined ? 2 : 1); ;) {
       const newest = await newestMessages((await store(STORES.messages, "readonly")).index("byLinkTime"), range, want);
       const page = newest.filter(kept);
       if (page.length > limit || newest.length < want) {
@@ -400,7 +401,8 @@ export const db: StoragePort = {
     // Messages of `after`'s time up to it, and of `before`'s from it on, are in the range but not in the window.
     const kept = (m: StoredMessage) => !(after.id !== undefined && m.timestamp === after.timestamp && m.id <= after.id)
       && !(before?.id !== undefined && m.timestamp === before.timestamp && m.id >= before.id);
-    for (let want = limit + 1; ;) {
+    // `after` itself is one of them when it is a message: read one more from the start, or each page reads twice.
+    for (let want = limit + (after.id !== undefined ? 2 : 1); ;) {
       const oldest = await wrap<StoredMessage[]>((await store(STORES.messages, "readonly")).index("byLinkTime").getAll(range, want));
       const page = oldest.filter(kept);
       if (page.length > limit || oldest.length < want) {
@@ -796,11 +798,21 @@ export const db: StoragePort = {
   async putGroupLight(groupId: string, light: GroupLight): Promise<void> {
     await committed((await store(STORES.settings, "readwrite")).put(light, groupLightKey(groupId)));
   },
+  /** Every community's counter row (`CommunitySeq`), by group id. */
+  async getCommunitySeqs(): Promise<Map<string, CommunitySeq>> {
+    const settings = await store(STORES.settings, "readonly");
+    const [keys, rows] = await Promise.all([wrap(settings.getAllKeys(COMMUNITY_SEQ_RANGE())), wrap(settings.getAll(COMMUNITY_SEQ_RANGE()))]);
+    return new Map(keys.map((key, i) => [String(key).slice(communitySeqKey("").length), rows[i] as CommunitySeq]));
+  },
+  async putCommunitySeq(groupId: string, seq: CommunitySeq): Promise<void> {
+    await committed((await store(STORES.settings, "readwrite")).put(seq, communitySeqKey(groupId)));
+  },
   /** The group and its history. */
   async deleteGroup(groupId: string): Promise<void> {
     const tx = (await openDb()).transaction([STORES.groups, STORES.settings], "readwrite");
     tx.objectStore(STORES.groups).delete(groupId);
     tx.objectStore(STORES.settings).delete(groupLightKey(groupId));
+    tx.objectStore(STORES.settings).delete(communitySeqKey(groupId));
     await committed(tx.objectStore(STORES.settings).delete(groupLiveKey(groupId)));
     // By key range, as a chat's (`deleteLink`): one request, not one per message of a long group.
     await deleteHistory(`group:${groupId}`);

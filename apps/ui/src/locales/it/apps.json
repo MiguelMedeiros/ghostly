@@ -85,6 +85,7 @@
     "notStore": "Quel link non contiene uno store valido.",
     "offline": "Sei offline.",
     "otherApp": "Il link contiene un'altra app.",
+    "otherCopy": "Questo link contiene un'altra copia della versione indicata dalla carta.",
     "permissionsChanged": "Questo aggiornamento ora aggiunge altri permessi. Controllali di nuovo prima di aggiornare.",
     "privateLink": "Questo link ha una parte dopo ? o #, dove si trova il token di un repository privato, e arriverebbe ai tuoi contatti insieme all'app. Pubblica l'app in un repository pubblico e incolla quel link.",
     "refused": "Ghostly non la installerà",
@@ -102,12 +103,15 @@
     "unlistedVersion": "Il link contiene una versione che questo store non elenca ancora.",
     "updateFilesGone": "I file dell'aggiornamento non ci sono più. Ghostly li scarica di nuovo al prossimo controllo.",
     "updateGone": "Questo aggiornamento non è più in attesa. La versione installata è quella mostrata sopra.",
+    "updateRemoved": "Uno store che hai aggiunto ha rimosso questo aggiornamento. La versione installata è quella mostrata sopra.",
+    "updateRevoked": "Il suo editore ha revocato questo aggiornamento. La versione installata è quella mostrata sopra.",
     "updateUnlisted": "Questo store non elenca più questo aggiornamento. Ghostly guarda cosa elenca al prossimo controllo."
   },
   "files": {
     "allow": "Consenti",
     "askAgain": "{{app}} chiede di leggere di nuovo «{{name}}»",
     "askAgainMore": "{{app}} chiede di leggere di nuovo «{{name}}» e altri {{count}}",
+    "askAgainMore_one": "{{app}} chiede di leggere di nuovo «{{name}}» e un altro",
     "askFiles": "{{app}} chiede di leggere dei file",
     "askFolder": "{{app}} chiede di leggere una cartella",
     "chooseFiles": "Scegli i file",

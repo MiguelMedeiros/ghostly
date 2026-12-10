@@ -79,10 +79,11 @@ const said = (m: StoredMessage): GroupEdit => m.removed ? { id: m.id, e: m.edit!
   : { id: m.id, e: m.edit!.seq, ts: m.edit!.at, m: m.text, ...(m.mentions?.length && { k: m.mentions }), ...(m.card && { sc: m.card }) };
 const resendKey = (groupId: string, member: string) => `${groupId}\n${member}`;
 /**
- * A row of mine in a private group written under a member key I no longer hold: removed, then invited back, I came in
- * with a new key, and the group knows my lines from before by the old one. Its session refuses their edits.
+ * A row of mine in a group written under a member key I no longer hold: removed, then invited back (a community: let
+ * back in by a link the admin replaced), I came in with a new key, and the group knows my lines from before by the old
+ * one. Its session refuses their edits, and every member drops them.
  */
-const underOldKey = (message: StoredMessage, membership: { me: string; community: boolean }) => !membership.community && !message.id.startsWith(`${membership.me}:`);
+const underOldKey = (message: StoredMessage, membership: { me: string }) => !message.id.startsWith(`${membership.me}:`);
 
 export class GroupEdits {
   private readonly now: () => number;
@@ -463,11 +464,14 @@ export class GroupEdits {
     for (const key of [...this.keptMine.keys()]) if (of(key)) this.keptMine.delete(key);
   }
 
+  /** A group is gone here: what was kept of it goes, its members' windows too (else kept for the rest of the run). */
   forget(groupId: string): void {
     clearTimeout(this.timers.get(groupId));
     this.timers.delete(groupId);
     this.known.delete(groupId);
     this.learnt.delete(groupId);
+    this.sendPace.delete(groupId);
+    for (const key of this.receivePace.keys()) if (key.startsWith(`${groupId}\n`)) this.receivePace.delete(key);
     this.dropResends(groupId);
     this.dropHeld(groupId);
     this.buffer.forget(chatOf(groupId));

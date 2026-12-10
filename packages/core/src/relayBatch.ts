@@ -44,7 +44,7 @@ export function batchResponseMaxBytes(keyCount: number): number {
 
 /** Whether `status` on `POST <relay>/batch` means the relay only supports single `GET /<key>`. */
 export function isBatchUnsupportedStatus(status: number): boolean {
-  return status === 404 || status === 405 || status === 501;
+  return (BATCH_UNSUPPORTED_STATUSES as readonly number[]).includes(status);
 }
 
 /**

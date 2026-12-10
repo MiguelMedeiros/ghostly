@@ -280,9 +280,11 @@ class GhostlyHostPlugin(private val activity: Activity) : Plugin(activity) {
    * nothing else is still nothing for the turns: its names go with the share it lets go, or alone.
    */
   private fun shared(intent: Intent) {
+    val extras = intent.extras
     @Suppress("DEPRECATION")
-    val text = SharedText.of(intent.extras?.get(Intent.EXTRA_TEXT))
-    val title = intent.getStringExtra(Intent.EXTRA_SUBJECT) ?: intent.getStringExtra(Intent.EXTRA_TITLE) ?: ""
+    val text = SharedText.of(extras?.get(Intent.EXTRA_TEXT))
+    @Suppress("DEPRECATION")
+    val title = SharedText.title(extras?.get(Intent.EXTRA_SUBJECT), extras?.get(Intent.EXTRA_TITLE))
     val authorities = ownAuthorities()
     val all = streamsOf(intent).filter { SharedStream.takes(it.scheme, it.authority, authorities) }
     val streams = all.take(MAX_SHARED_FILES)

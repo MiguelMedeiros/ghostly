@@ -166,6 +166,24 @@ export const WEBSITE_INPUTS = [
 export const NOT_APP = /^(apps\/website|docs)\//;
 
 /**
+ * The rest of what the two Desktop jobs on a Mac cannot read either: they build apps/ui, the crates and the native
+ * runtime (`npm run desktop:macos:build`, a vite build with no type check), run e2e/desktop-macos/ against it with bots
+ * on the headless CLI (packages/cli, built from source, and its test support), and play the voice recordings with
+ * tools/scripts/voice-media/. tools/scripts/test/ci-changes.test.ts holds this to what those specs and scripts import.
+ * - a unit test file (`*.test.ts`, `*.test.tsx`, `*.test.mjs`) outside e2e/ and tools/scripts/voice-media/: no source
+ *   the build or the specs read imports one;
+ * - the other e2e suites (the web, the extension, the Linux Desktop);
+ * - the extension, but for the one file a macOS spec imports and the package.json `npm ci` checks;
+ * - a workflow other than ci.yml and desktop-macos.yml, the two that define these jobs.
+ */
+export const MAC_READS = ["apps/extension/test/atlas.mjs", "apps/extension/package.json", ".github/workflows/ci.yml", ".github/workflows/desktop-macos.yml"];
+export const notMac = (file) =>
+  !covers(MAC_READS, file) &&
+  ((/\.test\.(ts|tsx|mjs)$/.test(file) && !/^(e2e|tools\/scripts\/voice-media)\//.test(file)) ||
+    /^(e2e\/(web|extension|desktop)|apps\/extension)\//.test(file) ||
+    /^\.github\/workflows\/[^/]+$/.test(file));
+
+/**
  * The packages' unit tests (the packages shards) read, of the docs and the site, only what is below: they skip a
  * pull request whose every change is elsewhere in docs/ or apps/website/. tools/scripts/test/ci-changes.test.ts holds this
  * list to the paths the packages' tests and sources name.
@@ -347,23 +365,44 @@ export async function draftGreen({ sha, run, pull, repo, api }) {
 export const LINE_PAGES = 3;
 
 /**
- * The other pull requests into `base` in the merge train's line: labelled `queue`, not `queue:hold`, not drafts, not
- * from a fork (they never board), not the train's own batches. Up to LINE_PAGES pages: one found past a full last page
- * cannot be told from none, and none is the answer that plans everything.
+ * Whether a pull request's head is red in CI: its newest run of ci.yml on that head (a cancelled or skipped one says
+ * nothing, as for the train) ended failed. The train never boards such a one (merge-train.mjs's `waiting`): it waits in
+ * line until a re-run or a push, so it is no company to ride a batch with. A run still going, a re-run too, is not red.
+ * @param {{ sha: string, repo?: string, api: (path: string) => Promise<any> }} head
+ */
+export async function redHead({ sha, repo, api }) {
+  const { workflow_runs: runs } = await api(`actions/workflows/ci.yml/runs?event=pull_request&head_sha=${sha}&per_page=100`);
+  const newest = runs
+    .filter(
+      (r) =>
+        r.head_sha === sha &&
+        r.path === ".github/workflows/ci.yml" &&
+        (repo === undefined || r.head_repository?.full_name === repo) &&
+        !(r.status === "completed" && (r.conclusion === "cancelled" || r.conclusion === "skipped")),
+    )
+    .sort((a, b) => b.id - a.id)[0];
+  return newest?.status === "completed" && (newest.conclusion === "failure" || newest.conclusion === "timed_out");
+}
+
+/**
+ * Another pull request into `base` in the merge train's line that can board with this one, as a one-item list, or an
+ * empty one: labelled `queue`, not `queue:hold`, not a draft, not from a fork (they never board), not the train's own
+ * batch, and not red in CI on its head (`redHead`: it never boards until a re-run or a push, so 2026-11-30's #9580 rode
+ * no batch behind two such ones and waited an hour for its full run). Each is read in turn, up to the first that can
+ * board. Up to LINE_PAGES pages: one found past a full last page cannot be told from none, and none is the answer that
+ * plans everything.
  * @param {{ pull: number, base: string, repo?: string, api: (path: string) => Promise<any> }} pr
  * @returns {Promise<number[]>}
  */
 export async function inLine({ pull, base, repo, api }) {
   for (let page = 1; page <= LINE_PAGES; page++) {
     const open = await api(`pulls?base=${base}&state=open&per_page=100&page=${page}`);
-    const line = open
-      .filter((p) => {
-        const has = (name) => p.labels?.some((l) => l.name === name);
-        const fork = repo !== undefined && p.head?.repo?.full_name !== repo;
-        return p.number !== pull && has(QUEUE) && !has(HOLD) && !p.draft && !fork && !p.head?.ref?.startsWith("batch/");
-      })
-      .map((p) => p.number);
-    if (line.length) return line;
+    const queued = open.filter((p) => {
+      const has = (name) => p.labels?.some((l) => l.name === name);
+      const fork = repo !== undefined && p.head?.repo?.full_name !== repo;
+      return p.number !== pull && has(QUEUE) && !has(HOLD) && !p.draft && !fork && !p.head?.ref?.startsWith("batch/");
+    });
+    for (const p of queued) if (!(await redHead({ sha: p.head?.sha, repo, api }))) return [p.number];
     if (open.length < 100) return [];
   }
   return [];
@@ -492,8 +531,13 @@ export function plan(files, { draft, queued = false, tested = false, superseded 
   // The path gates, as for a pull request that is ready.
   const site = any((f) => covers(WEBSITE_INPUTS, f));
   if (!site) why.push("Nothing the website reads changed: Website skipped");
-  const desktop = any((f) => !NOT_APP.test(f));
-  if (!desktop) why.push("Only apps/website/ and docs/ changed: the Desktop jobs on macOS skipped");
+  const desktop = any((f) => !NOT_APP.test(f) && !notMac(f));
+  if (!desktop)
+    why.push(
+      any((f) => !NOT_APP.test(f))
+        ? "Only unit tests, the other e2e suites, the extension or other workflows changed (and docs/, apps/website/): the Desktop jobs on macOS skipped"
+        : "Only apps/website/ and docs/ changed: the Desktop jobs on macOS skipped",
+    );
   const shards = any((f) => !NOT_APP.test(f) || covers(PACKAGES_READ_FROM_SITE, f));
   if (!shards) why.push("Nothing the packages' tests read changed: the packages shards skipped");
   // No file list runs Tauri Backend unless it is a draft.

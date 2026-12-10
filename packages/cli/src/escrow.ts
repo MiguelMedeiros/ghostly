@@ -10,6 +10,7 @@ import {
 import { CliError, shownValue } from "./errors";
 import { PROPOSE_LIMITS } from "./escrowLimits";
 import { guardText } from "./secretGuard";
+import { shellWord } from "./shellWord";
 import {
   bool,
   chatOrGroup,
@@ -18,9 +19,11 @@ import {
   num,
   str,
   type ApiContext,
+  type Lookup,
   type Method,
   type Params,
 } from "./apiKit";
+import { takesOnly, type MoneyMethod } from "./moneyKeys";
 
 const MARKET_TYPES: readonly PlsMarketListingType[] = ["arbitrator", "offer", "request"];
 
@@ -57,6 +60,15 @@ function toEscrowCliError(error: unknown): never {
   }
   if (error instanceof Error && /^Escrow .+ not found$/u.test(error.message)) {
     throw new CliError("not_found", `${error.message} (ghostly escrow list)`);
+  }
+  // An explorer that did not answer, or answered an error (the engine's `EscrowExplorerError`, read by its name): try
+  // again later, with the explorer named. Before, a refused connection was `engine` "fetch failed".
+  if (error instanceof Error && error.name === "EscrowExplorerError") {
+    const { code, explorer } = error as Error & { code?: unknown; explorer?: unknown };
+    throw new CliError("unavailable", error.message, {
+      reason: code,
+      ...(typeof explorer === "string" && { explorer }),
+    });
   }
   throw error;
 }
@@ -116,11 +128,16 @@ function parseEvidenceSpecs(raw: readonly string[]): EscrowEvidenceWire[] {
   return evidence;
 }
 
-function checkApprovalOutcome<T extends { status: string; preview?: unknown }>(res: T, action: string): T {
+function checkApprovalOutcome<T extends { status: string; preview?: { feeSats?: number } }>(res: T, action: string): T {
   if (res.status === "approval_required") {
+    // A deposit's confirm can name the fee shown, so the wallet never sends it at a higher one (`escrow.fund` `maxFee`).
+    const confirm =
+      action === "fund" && typeof res.preview?.feeSats === "number"
+        ? `--confirm --max-fee ${res.preview.feeSats}`
+        : "--confirm";
     throw new CliError(
       "confirm",
-      `Owner approval required for escrow ${action}: configure escrowOwnerChat (WISP 406) or pass --confirm`,
+      `Owner approval required for escrow ${action}: configure escrowOwnerChat (WISP 406) or pass ${confirm}`,
       res.preview ? { preview: res.preview } : undefined,
     );
   }
@@ -129,7 +146,19 @@ function checkApprovalOutcome<T extends { status: string; preview?: unknown }>(r
 
 export const ESCROW_METHODS: Record<string, Method> = {
   async "escrow.propose"(ctx, params) {
-    const linkId = requiredScopeLinkId(ctx, params);
+    takesOnly(params, "escrow.propose");
+    const ref = str(params, "chat", true);
+    const scope = chatOrGroup(ctx, ref);
+    // A 2-of-3 escrow needs its arbitrator in the chat it is proposed in. A 1:1 chat holds its two people only: the
+    // arbitrator's `escrow join` could never find the escrow, and it stayed proposed on both sides for good.
+    if (!scope.group) {
+      throw new CliError(
+        "bad_request",
+        `No arbitrator can join an escrow proposed in a 1:1 chat: create a group with the seller and the arbitrator (ghostly group create <name> --mesh, then ghostly group invite <group> ${shellWord(ref, scope.id)} and the arbitrator's chat) and propose there (ghostly escrow propose group:<group> <sats> --title <text>)`,
+        { chat: scope.id, reason: "needs_group" },
+      );
+    }
+    const linkId = scope.linkId;
     const title = str(params, "title", true);
     const force = bool(params, "force");
     guardText(title, force, "title", "propose it");
@@ -179,6 +208,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.join"(ctx, params) {
+    takesOnly(params, "escrow.join");
     const linkId = requiredScopeLinkId(ctx, params);
     const id = str(params, "escrow", true);
     const role = str(params, "role", true) as EscrowRole;
@@ -203,12 +233,20 @@ export const ESCROW_METHODS: Record<string, Method> = {
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     try {
-      return await node(ctx).escrowStatus({
+      const view = await node(ctx).escrowStatus({
         id,
         linkId,
         refresh: bool(params, "refresh"),
         esploraUrl: str(params, "esplora"),
       });
+      // A refresh that reached no explorer: the stored state with its `refreshError`, and a line on stderr saying so.
+      const failed = view.refreshError;
+      if (!failed) return view;
+      const at = failed.lastRefreshedAt !== undefined ? `last checked ${new Date(failed.lastRefreshedAt).toISOString()}` : "never checked on chain here";
+      return {
+        ...view,
+        warning: `Could not refresh escrow ${view.id} from ${failed.explorer ?? "the explorer"} (${failed.message}): this is the state stored here, ${at}`,
+      };
     } catch (error) {
       toEscrowCliError(error);
     }
@@ -226,6 +264,8 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.fund"(ctx, params) {
+    // A misspelt `feeRate`, `autoApproveSats` or `waitApproval` is refused, naming it: dropped, the call went on with the default.
+    takesOnly(params, "escrow.fund");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
@@ -242,6 +282,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
         autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
         approvalId: str(params, "approvalId"),
         confirmedOwner: bool(params, "confirm"),
+        maxFeeSats: params.maxFee !== undefined ? num(params, "maxFee", 0, { min: 0, whole: true }) : undefined,
         waitForApproval: bool(params, "waitApproval"),
         approvalTimeoutMs: timeoutSec * 1000,
       });
@@ -252,6 +293,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.release"(ctx, params) {
+    takesOnly(params, "escrow.release");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
@@ -279,6 +321,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.refund"(ctx, params) {
+    takesOnly(params, "escrow.refund");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
@@ -325,6 +368,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.arbitrate"(ctx, params) {
+    takesOnly(params, "escrow.arbitrate");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     const awardRaw = str(params, "award");
@@ -358,6 +402,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.cancel"(ctx, params) {
+    takesOnly(params, "escrow.cancel");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     const reason = str(params, "reason");
@@ -370,6 +415,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.sweep"(ctx, params) {
+    takesOnly(params, "escrow.sweep");
     const id = str(params, "escrow", true);
     const toAddress = str(params, "toAddress", true);
     const linkId = optionalScopeLinkId(ctx, params);
@@ -456,3 +502,25 @@ export const ESCROW_METHODS: Record<string, Method> = {
     }
   },
 };
+
+/**
+ * The escrow an action names, in the escrow blocks the store keeps of every chat, an unstarted one too, as `escrow
+ * status` reads it; the keys a method takes first, as its handler checks them.
+ */
+function escrowToAct(method: MoneyMethod | "escrow.dispute"): Lookup {
+  return async (ctx, params) => {
+    if (method !== "escrow.dispute") takesOnly(params, method);
+    const id = str(params, "escrow", true);
+    const linkId = optionalScopeLinkId(ctx, params);
+    try {
+      await node(ctx).escrowStatus({ id, linkId });
+    } catch (error) {
+      toEscrowCliError(error);
+    }
+  };
+}
+
+/** What a one-shot looks up before any chat starts (api.ts `startOnceFound`): an id that names nothing started every saved chat and group to be refused. */
+export const ESCROW_LOOKUPS: Record<string, Lookup> = Object.fromEntries(
+  (["escrow.fund", "escrow.release", "escrow.refund", "escrow.dispute", "escrow.arbitrate", "escrow.cancel", "escrow.sweep"] as const).map((method) => [method, escrowToAct(method)]),
+);

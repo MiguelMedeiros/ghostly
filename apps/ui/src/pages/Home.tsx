@@ -1,4 +1,4 @@
-import { createPairedChat } from "../lib/pairedChat";
+import { startNewChat } from "../lib/newChat";
 import { useState } from "react";
 import { JoinDialog } from "../components/JoinDialog";
 import { useI18n } from "../contexts/I18nContext";
@@ -23,10 +23,10 @@ export function Home() {
   const handleCreate = async () => {
     if (isCreating) return;
     setIsCreating(true);
+    // Not stored (no room left): `createPairedChat` said so for the whole app. Already being made from the chat list or
+    // the app's menu: that chat opens, once.
     try {
-      nav.conversation(chatPath(await createPairedChat()));
-    } catch {
-      // Not stored (no room left): `createPairedChat` said so for the whole app.
+      await startNewChat((id) => nav.conversation(chatPath(id)));
     } finally { setIsCreating(false); }
   };
 
@@ -99,7 +99,8 @@ export function Home() {
             {t("devices.join.already")}
           </button>
         )}
-        {joining && <JoinDialog onClose={() => setJoining(false)} onJoin={keys => {const id = ensureSession(keys); setJoining(false); nav.conversation(chatPath(id));}}
+        {/* The chat list beside reads the new chat at once (`session-updated`), as after the list's own Join. */}
+        {joining && <JoinDialog onClose={() => setJoining(false)} onJoin={keys => {const id = ensureSession(keys); window.dispatchEvent(new Event("session-updated")); setJoining(false); nav.conversation(chatPath(id));}}
           onOpenChat={id => { setJoining(false); nav.conversation(chatPath(id)); }}
           onJoinGroup={async link => { const { groupId } = await engine.call("joinGroupByLink", { link }); setJoining(false); nav.conversation(groupPath(groupId)); }} />}
       </div>

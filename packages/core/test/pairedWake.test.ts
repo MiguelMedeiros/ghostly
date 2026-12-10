@@ -174,4 +174,70 @@ describe("at most one wake-up per contact per interval", () => {
     calls.missed("ana", t, WAKE_RETRY_MS, t);
     expect(calls.take("ana", t + 10_000)).toBe(true);
   });
+
+  it("a clock stepped back neither holds wake-ups for the step nor lets backward jitter bypass the interval", () => {
+    const limiter = new WakeLimiter();
+    let now = 1_800_003_600_000;
+    expect(limiter.take("ana", now)).toBe(true);
+    now += 120_000;
+    expect(limiter.take("bo", now)).toBe(true);
+
+    // Clock steps back by an hour: neither contact waits an hour, and neither bypasses the remaining interval.
+    now -= 60 * 60_000;
+    expect(limiter.take("ana", now)).toBe(false);
+    expect(limiter.take("bo", now)).toBe(false);
+    expect(limiter.take("ana", now + (WAKE_INTERVAL_MS - 120_000) - 1)).toBe(false);
+    expect(limiter.take("ana", now + (WAKE_INTERVAL_MS - 120_000))).toBe(true);
+
+    // An in-flight push taken before the clock step that later fails still shortens its wait to retryMs.
+    const calls = new WakeLimiter(30_000);
+    const takenAt = 1_800_003_600_000;
+    expect(calls.take("ana", takenAt)).toBe(true);
+    const stepped = takenAt - 60 * 60_000;
+    calls.missed("ana", takenAt, 10_000, stepped);
+    expect(calls.take("ana", stepped + 9_999)).toBe(false);
+    expect(calls.take("ana", stepped + 10_000)).toBe(true);
+  });
+
+  it("a wake-up that fails after the clock stepped back still waits only the short pause when another contact was woken meanwhile", () => {
+    const takenAt = 1_800_003_600_000;
+    const stepped = takenAt - 60 * 60_000 + 1000;
+    const failedAt = stepped + 5000;
+
+    // Another contact's wake-up after the step moves ana's wait with the clock; her miss still counts.
+    const limiter = new WakeLimiter();
+    expect(limiter.take("ana", takenAt)).toBe(true);
+    expect(limiter.take("bo", stepped)).toBe(true);
+    limiter.missed("ana", takenAt, WAKE_RETRY_MS, failedAt);
+    // The same miss told twice does not push the pause further.
+    limiter.missed("ana", takenAt, WAKE_RETRY_MS, failedAt + 20_000);
+    expect(limiter.take("ana", failedAt + WAKE_RETRY_MS - 1)).toBe(false);
+    expect(limiter.take("ana", failedAt + WAKE_RETRY_MS)).toBe(true);
+
+    // Without the other contact's wake-up: the same.
+    const alone = new WakeLimiter();
+    expect(alone.take("ana", takenAt)).toBe(true);
+    alone.missed("ana", takenAt, WAKE_RETRY_MS, failedAt);
+    expect(alone.take("ana", failedAt + WAKE_RETRY_MS - 1)).toBe(false);
+    expect(alone.take("ana", failedAt + WAKE_RETRY_MS)).toBe(true);
+
+    // A miss of an older wake-up, after a newer one was taken past the step, changes nothing.
+    const older = new WakeLimiter();
+    expect(older.take("ana", takenAt)).toBe(true);
+    expect(older.take("bo", stepped)).toBe(true);
+    const newer = stepped + WAKE_INTERVAL_MS;
+    expect(older.take("ana", newer)).toBe(true);
+    older.missed("ana", takenAt, WAKE_RETRY_MS, newer + 1000);
+    expect(older.take("ana", newer + 1000 + WAKE_RETRY_MS)).toBe(false);
+    expect(older.take("ana", newer + WAKE_INTERVAL_MS - 1)).toBe(false);
+    expect(older.take("ana", newer + WAKE_INTERVAL_MS)).toBe(true);
+
+    // A clock that only moves forward: another contact's wake-up in between changes nothing either.
+    const forward = new WakeLimiter();
+    expect(forward.take("ana", takenAt)).toBe(true);
+    expect(forward.take("bo", takenAt + 60_000)).toBe(true);
+    forward.missed("ana", takenAt, WAKE_RETRY_MS, takenAt + 65_000);
+    expect(forward.take("ana", takenAt + 65_000 + WAKE_RETRY_MS - 1)).toBe(false);
+    expect(forward.take("ana", takenAt + 65_000 + WAKE_RETRY_MS)).toBe(true);
+  });
 });

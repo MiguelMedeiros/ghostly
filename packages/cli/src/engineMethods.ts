@@ -171,6 +171,8 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   callOfferHeld: "{ linkId, ts }",
   setTyping: "{ linkId, typing, kind?, status? }",
   setGroupTyping: "{ groupId, typing, kind?, status? }",
+  sendGroupP2PCallPresence: "{ groupId, presence }",
+  sendGroupP2PCallSignal: "{ groupId, signal }",
   setPresence: "{ presence }",
   setOwnStatus: "{ status }",
   clearOwnStatus: "",

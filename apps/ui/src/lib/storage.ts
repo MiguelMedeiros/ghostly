@@ -1,7 +1,9 @@
 import { MAX_NICK_LENGTH, sanitizeDisplayText, type LinkParams } from "@ghostly/core";
 import { isHiddenPlsEscrowProtocolMessage } from "@ghostly/browser/shared/plsEscrowFilter";
 import type { ChatMessage, ChatSession } from "./types";
+import type { ChosenMention } from "./parse/mentions";
 import { forgetKeptReply } from "./keptReplies";
+import { forgetKeptEdit } from "./keptEdits";
 
 /**
  * The name a peer goes by in the sidebar and the chat header. It comes from
@@ -458,6 +460,15 @@ export function setEngineMessages(sessionId: string, ids?: Iterable<string>): Ch
   return heldSession;
 }
 
+/**
+ * The rows an engine-backed chat's `localStorage` record still keeps: those the engine was not seen to hold (call lines,
+ * rows mirrored there before the engine kept the chat). None for a chat the engine does not back.
+ */
+export function storedPageRows(sessionId: string): readonly ChatMessage[] {
+  const key = readableKey(sessionId);
+  return (key && engineBacked.has(key) && engineSessions.get(key)?.storedMessages) || NO_PAGE_MESSAGES;
+}
+
 export function markEngineSession(sessionId: string, ids?: Iterable<string>): ChatSession | null {
   return setEngineMessages(sessionId, ids);
 }
@@ -848,8 +859,10 @@ export function deleteSession(sessionId: string): void {
   revisions.delete(sessionKey);
   // A draft typed in its last moments is not written back after it.
   unsavedDrafts.delete(sessionId);
-  // Nor the message its composer answered (lib/keptReplies.ts), kept beside it while the app runs.
+  // Nor the message its composer answered or the edit open in it (lib/keptReplies.ts, lib/keptEdits.ts), kept beside it
+  // while the app runs.
   forgetKeptReply(sessionId);
+  forgetKeptEdit(sessionId);
   for (const key of [
     // So do the card and network tab the payment sheet last used with them (lib/chatPayments.ts), kept by their key.
     ...(lastOfPeer ? [`${getPrefix()}face_${peer}`, `${getPrefix()}payment_rail_${peer}`, `${getPrefix()}payment_network_${peer}`] : []),
@@ -913,9 +926,24 @@ export function getSessionDraft(id: string): string {
   flushSessionDraft(id);
   try { return localStorage.getItem(`${getPrefix()}draft_${id}`) ?? ""; } catch { return ""; }
 }
-export function setSessionDraft(id: string, text: string): void {
+/**
+ * `mentions`: the members picked with @ in a group's draft, kept beside its words so a chat opened again still names
+ * them (each is checked against the words when sent). Written with the words, so a draft cleared clears them too.
+ */
+export function setSessionDraft(id: string, text: string, mentions: readonly ChosenMention[] = []): void {
   unsavedDrafts.delete(id);
   try { const key=`${getPrefix()}draft_${id}`; if(text) localStorage.setItem(key,text); else localStorage.removeItem(key); } catch { /* Keep the in-memory draft if storage is unavailable. */ }
+  try {
+    const key = `${getPrefix()}draft_mentions_${id}`;
+    if (text && mentions.length) localStorage.setItem(key, JSON.stringify(mentions)); else localStorage.removeItem(key);
+  } catch { /* The words are kept without them. */ }
+}
+export function getSessionDraftMentions(id: string): ChosenMention[] {
+  flushSessionDraft(id);
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(`${getPrefix()}draft_mentions_${id}`) ?? "[]");
+    return Array.isArray(kept) ? kept.filter((m): m is ChosenMention => typeof m?.key === "string" && typeof m.label === "string" && (m.at === undefined || Number.isInteger(m.at))) : [];
+  } catch { return []; }
 }
 
 export function isSessionPinned(sessionId: string): boolean {

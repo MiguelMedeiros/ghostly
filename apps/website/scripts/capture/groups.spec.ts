@@ -66,7 +66,7 @@ test("a private group of four, desktop and phone", async ({ browser, baseURL }) 
   const ask = chat(wendy).getByTestId("payment-bubble").filter({ hasText: "firewood" });
   await ask.getByTestId("payment-pay").click({ timeout: 90_000 });
   await chat(wendy).getByTestId("payment-review").getByRole("button", { name: "Approve payment" }).click();
-  await expect(chat(boo).getByTestId("group-pay-caption").filter({ hasText: "asked the group" })).toContainText("Paid by Wendy", { timeout: 90_000 });
+  await expect(chat(boo).getByTestId("group-pay-caption").filter({ hasText: "asked the group" })).toContainText("Paid by ⁨Wendy⁩", { timeout: 90_000 });
   await converse([[boo, "thanks Wendy! 🔥"]], everyone);
 
   // Casper sends the house's photo to the group, late enough that both shots still show all of it: each member's app fetches it from a member who has it.

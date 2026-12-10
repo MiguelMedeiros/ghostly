@@ -51,18 +51,22 @@ const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCas
 /**
  * The members that fit what was typed, best first: a name starting with it, then a word of the name starting with
  * it, then a key starting with it or a shown piece of key containing it (three characters or more). An empty query
- * lists everyone, in the order given.
+ * lists everyone, in the order given. At most `PICKER_ROWS`; `@everyone` (`MENTION_EVERYONE`), where it fits, is never
+ * cut: past the cap it takes the last row, so a group of 8 members or more still offers it on a bare `@`. Last, not
+ * first: the first row is what Enter picks, and an `@` and Enter must not notify the whole group.
  */
 export function filterCandidates(candidates: readonly MentionCandidate[], query: string): MentionCandidate[] {
   const q = fold(query);
-  if (!q) return candidates.slice(0, PICKER_ROWS);
   const rank = (c: MentionCandidate) => {
     const name = fold(c.name);
     if (name.startsWith(q)) return 0;
     if (name.split(/[\s._-]+/u).some(word => word.startsWith(q))) return 1;
     return q.length >= KEY_QUERY_CHARS && (c.key.toLowerCase().startsWith(q) || fold(c.tag).includes(q)) ? 2 : 3;
   };
-  return candidates.map(c => ({ c, r: rank(c) })).filter(x => x.r < 3).sort((a, b) => a.r - b.r).map(x => x.c).slice(0, PICKER_ROWS);
+  const fit = q ? candidates.map(c => ({ c, r: rank(c) })).filter(x => x.r < 3).sort((a, b) => a.r - b.r).map(x => x.c) : [...candidates];
+  if (fit.length <= PICKER_ROWS || fit.slice(0, PICKER_ROWS).some(c => c.key === MENTION_EVERYONE)) return fit.slice(0, PICKER_ROWS);
+  const everyone = fit.find(c => c.key === MENTION_EVERYONE);
+  return everyone ? [...fit.filter(c => c !== everyone).slice(0, PICKER_ROWS - 1), everyone] : fit.slice(0, PICKER_ROWS);
 }
 
 /** The text with the query replaced by "@label " and the caret after the space. */
@@ -120,9 +124,11 @@ export function composeMentions(text: string, chosen: readonly ChosenMention[]):
   const trimmed = text.trim();
   const lead = text.length - text.trimStart().length;
   const found: { at: number; end: number; key: string }[] = [];
+  // What follows the token is read as a whole character (a code point), as an edit's carry reads it: a letter outside
+  // the BMP (𝒜, 𠀀, Adlam) goes on with the word, like any other letter.
   const whole = (at: number, label: string) => {
-    const end = at + label.length + 1;
-    return at >= 0 && trimmed.startsWith(`@${label}`, at) && !(end < trimmed.length && MENTION_WORD_CHAR.test(trimmed[end]));
+    const next = trimmed.codePointAt(at + label.length + 1);
+    return at >= 0 && trimmed.startsWith(`@${label}`, at) && !(next !== undefined && MENTION_WORD_CHAR.test(String.fromCodePoint(next)));
   };
   const take = (at: number, label: string, key: string) => {
     const end = at + label.length + 1;
@@ -144,6 +150,16 @@ export function composeMentions(text: string, chosen: readonly ChosenMention[]):
   const points = (i: number) => Array.from(trimmed.slice(0, i)).length;
   return found.sort((a, b) => a.at - b.at).slice(0, MENTION_LIMITS.count)
     .map(f => ({ k: f.key, o: points(f.at), l: points(f.end) - points(f.at) }));
+}
+
+/**
+ * `composeMentions` the other way: the mentions a text was to be sent with, as choices placed in that text as the field
+ * has it (UTF-16, before any trim), so the words put back in the field name the same members.
+ */
+export function chosenIn(text: string, named: readonly GroupMention[]): ChosenMention[] {
+  const lead = text.length - text.trimStart().length;
+  const points = Array.from(text.trim());
+  return named.map(({ k, o, l }) => ({ key: k, label: points.slice(o + 1, o + l).join(""), at: lead + points.slice(0, o).join("").length }));
 }
 
 /*

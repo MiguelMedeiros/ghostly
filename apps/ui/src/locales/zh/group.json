@@ -104,7 +104,7 @@
   "hubs": {
     "auto": "常在线时作为中继",
     "badge": "中继",
-    "choice": "中继",
+    "choiceFor": "{{name}}的中继角色",
     "exclude": "从不作为中继",
     "note": "中继将群组消息转发给与其连接的成员。它能看到谁在何时发言，看不到说了什么。",
     "pin": "始终作为中继"
@@ -207,6 +207,8 @@
   },
   "makeAdmin": {
     "body": "你将不再是管理员。之后只有 {{name}} 能重命名群组、更换头像和链接、邀请或移除成员，以及把管理员身份交还给你。",
+    "invitesWithdrawn": "你对 {{names}} 的邀请将被撤回。{{name}} 可以重新邀请。",
+    "invitesWithdrawn_one": "你对 {{names}} 的邀请将被撤回。{{name}} 可以重新邀请。",
     "title": "让 {{name}} 成为管理员？"
   },
   "member": {

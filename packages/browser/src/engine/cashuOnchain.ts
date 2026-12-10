@@ -291,10 +291,13 @@ const DEFAULT_HTTP_TIMEOUT_MS = 20_000;
 const MAX_HTTP_RESPONSE_CHARS = 256 * 1024;
 const MELT_ONCHAIN_HTTP_TIMEOUT_MS = 120_000;
 
+/**
+ * The Boltz a new withdrawal asks when none is given. No public network has one: Boltz turned its swaps off on
+ * 2026-08-03 (its API answers only refunds), so a mint without NUT-05 `onchain` is refused instead of a swap that can
+ * only fail. Regtest keeps the local one the tests run. An explicit `boltzUrl` (a self-hosted Boltz) still works, and
+ * a withdrawal already started keeps the `boltzUrl` it stored for its claim or refund.
+ */
 const DEFAULT_BOLTZ_URLS: Partial<Record<BitcoinNetwork, string>> = {
-  bitcoin: "https://api.boltz.exchange",
-  mutinynet: "https://api.boltz.mutinynet.com",
-  testnet: "https://api.testnet.boltz.exchange",
   regtest: "http://127.0.0.1:9001",
 };
 
@@ -307,6 +310,34 @@ const DEFAULT_ESPLORA_URLS: Record<BitcoinNetwork, readonly string[]> = {
 };
 
 const URGENT_RBF_HEADROOM_BLOCKS = 18;
+
+/**
+ * About how long each chain takes to mine a block. Mutinynet's signet mines one every 30 s; the others aim for 10
+ * minutes. Regtest mines on demand: it is paced like Mutinynet, so a local test chain is asked often.
+ */
+const BLOCK_INTERVAL_MS: Record<BitcoinNetwork, number> = {
+  bitcoin: 10 * 60_000,
+  testnet: 10 * 60_000,
+  signet: 10 * 60_000,
+  mutinynet: 30_000,
+  regtest: 30_000,
+};
+
+/**
+ * The longest wait between two recovery asks about a Boltz withdrawal whose claim waits in the mempool, `blocksLeft`
+ * blocks before its timeout block (`undefined`: the tip could not be read). Its fee bump runs only on an ask within
+ * `URGENT_RBF_HEADROOM_BLOCKS` of that block, so the wait is counted in the chain's blocks: at most a third of that
+ * window while it is ahead (several asks land inside it), no further than its first block, and one block inside it or
+ * past the timeout. On 10-minute blocks that is `RECOVERY_BACKOFF_CAP_MS` throughout; on Mutinynet's 30-second blocks
+ * the 10-minute backoff alone skipped most of the window.
+ */
+function claimInMempoolPaceCapMs(bitcoinNetwork: BitcoinNetwork, blocksLeft: number | undefined): number {
+  const blockMs = BLOCK_INTERVAL_MS[bitcoinNetwork] ?? RECOVERY_BACKOFF_CAP_MS;
+  const third = Math.max(1, Math.floor(URGENT_RBF_HEADROOM_BLOCKS / 3));
+  const blocks =
+    blocksLeft === undefined ? third : Math.max(1, Math.min(third, blocksLeft - URGENT_RBF_HEADROOM_BLOCKS));
+  return Math.min(RECOVERY_BACKOFF_CAP_MS, blocks * blockMs);
+}
 
 const MAINNET_GENESIS = "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f";
 const TESTNET3_GENESIS = "000000000933ea01ad0ee984209779baaec3ced90fa3f408719526f8d77f4943";
@@ -519,6 +550,63 @@ function extractLockupUtxoFromRawTxHex(
   return undefined;
 }
 
+/**
+ * Whether a run over several mints passes a mint without asking it for an on-chain quote: when the amount is what
+ * arrives on-chain, the mint's fees come on top, so a mint holding less than the amount is short whatever it quotes.
+ * A send budget can be quoted below itself (a mint's maximum), so that mint is still asked.
+ */
+function shortBeforeQuote(
+  mintCount: number,
+  amountMode: "receive" | "send",
+  freeBalance: number,
+  amountSats: number,
+): boolean {
+  return mintCount > 1 && amountMode === "receive" && freeBalance < amountSats;
+}
+
+/**
+ * The error a withdrawal's run over several mints ends with, by what it says rather than by which mint was tried last.
+ * A failure at a mint that could have paid (unreachable, a minimum, fees) comes first, then "not enough sats at that
+ * mint", then what a mint that could never pay said ("can't pay out on-chain", or anything at a mint holding less than
+ * the amount). Two or more mints that pay out on-chain short of sats end with one error naming the most one holds.
+ */
+class MintRunErrors {
+  private kept: unknown;
+  private keptRank = -1;
+  private readonly short: { host: string; have: number }[] = [];
+
+  /** A mint that pays out on-chain, holding `have` sats: fewer than this withdrawal needs there (`message`). */
+  shortAt(mint: string, have: number, message: string): void {
+    this.short.push({ host: new URL(mint).host, have });
+    this.keep(1, new CashuOnchainSwapError("insufficient_funds", message));
+  }
+
+  /** `error` at a mint holding `freeBalance` sats (undefined: not read), for a withdrawal of `amountSats`. */
+  failedAt(error: unknown, freeBalance: number | undefined, amountSats: number): void {
+    const code = error instanceof CashuOnchainSwapError ? error.code : undefined;
+    const couldPay = freeBalance === undefined || freeBalance >= amountSats;
+    this.keep(code === "unsupported_onchain_melt" || !couldPay ? 0 : code === "insufficient_funds" ? 1 : 2, error);
+  }
+
+  /** The error to throw, or `fallback` when no mint said anything. */
+  final(fallback: CashuOnchainSwapError): Error {
+    if (this.keptRank === 1 && this.short.length > 1) {
+      const have = Math.max(...this.short.map((s) => s.have));
+      return new CashuOnchainSwapError(
+        "insufficient_funds",
+        `No one Cashu mint that pays out on-chain holds enough for this withdrawal: the fullest has ${have} sats (${this.short.map((s) => `${s.host} ${s.have}`).join(", ")})`,
+      );
+    }
+    return this.kept instanceof Error ? this.kept : fallback;
+  }
+
+  private keep(rank: number, error: unknown): void {
+    if (rank < this.keptRank) return;
+    this.kept = error;
+    this.keptRank = rank;
+  }
+}
+
 const BOLTZ_FAILED_STATUSES = new Set([
   "swap.expired",
   "invoice.expired",
@@ -536,6 +624,11 @@ export class CashuOnchainManager {
   private readonly activeSwaps = new Map<string, Promise<StoredOnchainSwap>>();
   /** Boltz withdrawals whose lockup the last check saw unspent but not yet mined: their claim waits for it. */
   private readonly unconfirmedLockups = new Set<string>();
+  /**
+   * Boltz withdrawals whose claim the last check saw in the mempool, with the blocks left before their timeout block
+   * (`undefined`: the tip could not be read): their recovery is paced in their chain's blocks (`claimInMempoolPaceCapMs`).
+   */
+  private readonly unconfirmedClaims = new Map<string, number | undefined>();
   /**
    * Each stored withdrawal's own recovery pace: asked at the recovery interval, then twice as late after every pass
    * that brought no news about it, up to `RECOVERY_BACKOFF_CAP_MS`. In memory: an app start asks every one at once.
@@ -761,8 +854,8 @@ export class CashuOnchainManager {
   private requireBoltzUrl(boltzUrl: string | undefined, bitcoinNetwork: BitcoinNetwork): string {
     if (boltzUrl) return boltzUrl;
     throw new CashuOnchainSwapError(
-      "invalid_input",
-      `No default Boltz reverse swap endpoint exists for Bitcoin network "${bitcoinNetwork}"; use a NUT-05 onchain mint, pass bitcoinNetwork: "mutinynet", or configure boltzUrl explicitly`,
+      "unsupported_onchain_melt",
+      `This Cashu mint can't pay out to Bitcoin Layer 1 directly (no NUT-05 method=onchain), and no swap service is configured for Bitcoin network "${bitcoinNetwork}": use a mint that pays out on-chain, or send over Lightning`,
     );
   }
 
@@ -899,9 +992,12 @@ export class CashuOnchainManager {
     wallet: Wallet,
     amountSats: number,
     amountMode: "receive" | "send",
-    requestedRoute?: CashuOnchainRoute,
+    requestedRoute: CashuOnchainRoute | undefined,
+    canSwap: boolean,
   ): boolean {
     if (requestedRoute === "boltz_reverse_swap") return false;
+    // An amount outside the mint's on-chain limits says so when no swap service could take it instead.
+    const refuseLimits = requestedRoute === "nut05_onchain" || !canSwap;
     const info = wallet.getMintInfo() as unknown as { cache?: unknown };
     const rawInfo = info?.cache ?? info;
     const support = detectMintOnchainMeltSupport(rawInfo, "sat");
@@ -913,7 +1009,7 @@ export class CashuOnchainManager {
     }
     if (amountMode === "receive") {
       if (support.minAmountSats !== null && amountSats < support.minAmountSats) {
-        if (requestedRoute === "nut05_onchain") {
+        if (refuseLimits) {
           throw new CashuOnchainSwapError(
             "amount_below_minimum",
             `Amount (${amountSats} sats) is below mint on-chain minimum (${support.minAmountSats} sats)`,
@@ -922,7 +1018,7 @@ export class CashuOnchainManager {
         return false;
       }
       if (support.maxAmountSats !== null && amountSats > support.maxAmountSats) {
-        if (requestedRoute === "nut05_onchain") {
+        if (refuseLimits) {
           throw new CashuOnchainSwapError(
             "amount_above_maximum",
             `Amount (${amountSats} sats) exceeds mint on-chain maximum (${support.maxAmountSats} sats)`,
@@ -931,7 +1027,7 @@ export class CashuOnchainManager {
         return false;
       }
     } else if (support.minAmountSats !== null && amountSats < support.minAmountSats) {
-      if (requestedRoute === "nut05_onchain") {
+      if (refuseLimits) {
         throw new CashuOnchainSwapError(
           "amount_below_minimum",
           `Send budget (${amountSats} sats) is below mint on-chain minimum (${support.minAmountSats} sats)`,
@@ -1212,16 +1308,21 @@ export class CashuOnchainManager {
     const mints = this.resolveCandidateMints(network, request.mint);
     const feeRateSatPerVb = await this.estimateFeeRate(request.feeRateSatPerVb, boltzUrl, esploraUrls, bitcoinNetwork);
 
-    let lastError: unknown;
+    const errors = new MintRunErrors();
     let cachedPair: BoltzReversePairInfo | undefined;
 
     for (const mint of mints) {
+      let freeBalance: number | undefined;
       try {
         const wallet = await this.host.loadMintWallet(mint);
         const proofs = await this.host.freeProofsAt(mint);
-        const freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
+        freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
 
-        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route)) {
+        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route, Boolean(boltzUrl))) {
+          if (shortBeforeQuote(mints.length, amountMode, freeBalance, request.amountSats)) {
+            errors.shortAt(mint, freeBalance, `Need more than ${request.amountSats} sats at ${new URL(mint).host}, have ${freeBalance} sats`);
+            continue;
+          }
           const { parsedQuote, feeIndex, withdrawalQuote } = await this.quoteNut05AtMint({
             mint,
             wallet,
@@ -1233,8 +1334,9 @@ export class CashuOnchainManager {
             feeRateSatPerVb,
           });
           if (freeBalance < withdrawalQuote.totalCashuSats && mints.length > 1) {
-            lastError = new CashuOnchainSwapError(
-              "insufficient_funds",
+            errors.shortAt(
+              mint,
+              freeBalance,
               `Need ${withdrawalQuote.totalCashuSats} sats at ${new URL(mint).host}, have ${freeBalance} sats`,
             );
             continue;
@@ -1269,10 +1371,7 @@ export class CashuOnchainManager {
           claimMinerFeeSats,
         });
         if (freeBalance < quote.totalCashuSats && mints.length > 1) {
-          lastError = new CashuOnchainSwapError(
-            "insufficient_funds",
-            `Need ${quote.totalCashuSats} sats at ${new URL(mint).host}, have ${freeBalance} sats`,
-          );
+          errors.shortAt(mint, freeBalance, `Need ${quote.totalCashuSats} sats at ${new URL(mint).host}, have ${freeBalance} sats`);
           continue;
         }
         return {
@@ -1290,13 +1389,11 @@ export class CashuOnchainManager {
           requiresConfirmation: network === "mainnet",
         };
       } catch (error) {
-        lastError = error;
+        errors.failedAt(error, freeBalance, request.amountSats);
       }
     }
 
-    throw lastError instanceof Error
-      ? lastError
-      : new CashuOnchainSwapError("swap_failed", "Unable to quote Cashu to Bitcoin Layer 1 withdrawal");
+    throw errors.final(new CashuOnchainSwapError("swap_failed", "Unable to quote Cashu to Bitcoin Layer 1 withdrawal"));
   }
 
   async withdrawCashuToOnchain(request: CashuOnchainWithdrawRequest): Promise<CashuOnchainSwapView> {
@@ -1332,15 +1429,24 @@ export class CashuOnchainManager {
       | { parsedQuote: ParsedCashuMeltQuoteOnchain; feeIndex: number; withdrawalQuote: CashuL1WithdrawalQuote }
       | undefined;
     let cachedPair: BoltzReversePairInfo | undefined;
-    let lastError: unknown;
+    const errors = new MintRunErrors();
 
     for (const mint of mints) {
+      let freeBalance: number | undefined;
       try {
         const wallet = await this.host.loadMintWallet(mint);
         const proofs = await this.host.freeProofsAt(mint);
-        const freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
+        freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
 
-        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route)) {
+        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route, Boolean(boltzUrl))) {
+          if (shortBeforeQuote(mints.length, amountMode, freeBalance, request.amountSats)) {
+            errors.shortAt(
+              mint,
+              freeBalance,
+              `Not enough spendable Cashu sats at ${new URL(mint).host} (need more than ${request.amountSats} sats, have ${freeBalance} sats)`,
+            );
+            continue;
+          }
           const quotedNut05 = await this.quoteNut05AtMint({
             mint,
             wallet,
@@ -1355,8 +1461,9 @@ export class CashuOnchainManager {
             quotedNut05.parsedQuote.amountSats + quotedNut05.parsedQuote.feeReserveSats;
           const outlay = await this.host.estimateOutlay(mint, wallet, proofs, neededBeforeInputFee);
           if (freeBalance < quotedNut05.withdrawalQuote.totalCashuSats || outlay === undefined) {
-            lastError = new CashuOnchainSwapError(
-              "insufficient_funds",
+            errors.shortAt(
+              mint,
+              freeBalance,
               `Not enough spendable Cashu sats at ${new URL(mint).host} (need ${quotedNut05.withdrawalQuote.totalCashuSats} sats, have ${freeBalance} sats)`,
             );
             continue;
@@ -1385,8 +1492,9 @@ export class CashuOnchainManager {
           boltzQuote.invoiceAmountSats + boltzQuote.cashuMeltFeeReserveSats;
         const outlay = await this.host.estimateOutlay(mint, wallet, proofs, neededInvoicePlusReserve);
         if (freeBalance < boltzQuote.totalCashuSats || outlay === undefined) {
-          lastError = new CashuOnchainSwapError(
-            "insufficient_funds",
+          errors.shortAt(
+            mint,
+            freeBalance,
             `Not enough spendable Cashu sats at ${new URL(mint).host} (need ${boltzQuote.totalCashuSats} sats, have ${freeBalance} sats)`,
           );
           continue;
@@ -1396,14 +1504,12 @@ export class CashuOnchainManager {
         chosenRoute = "boltz_reverse_swap";
         break;
       } catch (error) {
-        lastError = error;
+        errors.failedAt(error, freeBalance, request.amountSats);
       }
     }
 
     if (!chosenMint || !chosenWallet || !chosenRoute) {
-      throw lastError instanceof Error
-        ? lastError
-        : new CashuOnchainSwapError("insufficient_funds", "Not enough spendable Cashu sats for withdrawal");
+      throw errors.final(new CashuOnchainSwapError("insufficient_funds", "Not enough spendable Cashu sats for withdrawal"));
     }
 
     if (chosenRoute === "nut05_onchain") {
@@ -2831,6 +2937,7 @@ export class CashuOnchainManager {
     this.recoveryPace.keepOnly(openIds);
     for (const id of this.recoveryMarks.keys()) if (!openIds.has(id)) this.recoveryMarks.delete(id);
     for (const id of this.unconfirmedLockups) if (!openIds.has(id)) this.unconfirmedLockups.delete(id);
+    for (const id of this.unconfirmedClaims.keys()) if (!openIds.has(id)) this.unconfirmedClaims.delete(id);
     const wantedMints = params?.mints ? new Set(params.mints) : undefined;
     const pending = open.filter(
       (s) => (!params?.network || s.network === params.network) && (!wantedMints || wantedMints.has(s.mint)),
@@ -2865,11 +2972,20 @@ export class CashuOnchainManager {
         return;
       }
       const after = updated ? rowMark(updated) : mark;
-      // A lockup seen but not yet mined: asked at least every minute, so the claim follows its first confirmation.
-      const lockupCap = this.unconfirmedLockups.has(swap.id)
-        ? Math.max(this.recoveryIntervalMs, LOCKUP_CONFIRMATION_PACE_CAP_MS)
-        : undefined;
-      this.recoveryPace.missed(swap.id, Date.now(), after !== mark, lockupCap);
+      // A lockup seen but not yet mined: asked at least every minute, so the claim follows its first confirmation. A
+      // claim waiting in the mempool: asked at a pace counted in its chain's blocks, so its fee bump near the timeout
+      // block runs early in that window and at every block inside it.
+      const lockupCap = this.unconfirmedLockups.has(swap.id) ? LOCKUP_CONFIRMATION_PACE_CAP_MS : Infinity;
+      const claimCap = this.unconfirmedClaims.has(swap.id)
+        ? claimInMempoolPaceCapMs(swap.bitcoinNetwork, this.unconfirmedClaims.get(swap.id))
+        : Infinity;
+      const paceCap = Math.min(lockupCap, claimCap);
+      this.recoveryPace.missed(
+        swap.id,
+        Date.now(),
+        after !== mark,
+        paceCap === Infinity ? undefined : Math.max(this.recoveryIntervalMs, paceCap),
+      );
       this.recoveryMarks.set(swap.id, after);
       nextAt = Math.min(nextAt, this.recoveryPace.at(swap.id, Date.now()));
     };
@@ -2953,6 +3069,7 @@ export class CashuOnchainManager {
   }
 
   private async recoverSingleBoltzSwap(swap: StoredOnchainSwap): Promise<StoredOnchainSwap> {
+    this.unconfirmedClaims.delete(swap.id);
     const esploraUrls = await this.swapEsploras(swap);
 
     const hasTreeMetadata =
@@ -3018,6 +3135,10 @@ export class CashuOnchainManager {
           this.host.notifyChanged();
         }
         const tipHeight = await this.fetchCurrentBlockHeight(esploraUrls);
+        this.unconfirmedClaims.set(
+          swap.id,
+          tipHeight !== undefined && swap.timeoutBlockHeight !== undefined ? swap.timeoutBlockHeight - tipHeight : undefined,
+        );
         if (
           verifiedTree &&
           tipHeight !== undefined &&

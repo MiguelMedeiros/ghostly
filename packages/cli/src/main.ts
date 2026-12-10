@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { connect } from "node:net";
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import packageJson from "../package.json" with { type: "json" };
 import { checkSettingKey, checkSettingValue, GLOBAL_OPTIONS, globalOption, liftGlobals, nearest, parseArgs, shownWord, unknownGlobalOption, type OptionSpec, type Parsed } from "./args";
@@ -232,14 +232,31 @@ export function oneChatOnly(method: string, params: Record<string, unknown>): bo
 const GROUP_EDGES_ONLY: ReadonlySet<string> = new Set(["group.send", "group.edit", "group.react", "group.typing", "group.rename", "group.picture", "group.call", "group.hub", "group.rotate"]);
 
 /**
+ * A command that makes a new group or joins one by its link: a one-shot for it leaves the saved 1:1 chats and the saved
+ * groups' edges unstarted (`deferChats`). The groups' ticks still run (not `deferGroups`): a join knocks at the link's
+ * entry on them. Started, each saved chat put its records and its leave packet on the relays, and each group's edges
+ * theirs: with 12 invites and seven groups saved, a `group join` asked the relay about 41 keys (6 to 9 alone) and its
+ * knock, behind them, never got in, and `group create` 34 keys (none alone); with 500 chats and 50,000 messages
+ * `group create` took 1.8 to 3.5 s and 280 MB instead of 0.4 to 0.6 s and 190 MB.
+ */
+export function newGroupOnly(method: string): boolean {
+  return method === "group.create" || method === "group.join";
+}
+
+/**
  * A command about one group that goes over its edges only (`GROUP_EDGES_ONLY`): a one-shot for it leaves the saved 1:1
  * chats and the other groups' edges unstarted (`deferChats`), and starts the group's own (`startNamedChats`). Started,
  * each saved chat put its records and its leave packet on the relays: with 12 invites saved, one `group send` asked the
  * relay 32 times (3 with none), its whole minute, and a text to an away contact, or the next one-shot, waited behind
  * them. Each other group's edges did the same: with six more groups shared with one member, 31 to 47 times.
+ *
+ * So does `group forget`: its leave goes over the group's edges (a community's admin nobody is connected to is refused
+ * either way), and what a 1:1 chat carries for it waits for that chat's next session (the leave to the admin's contact
+ * chat, beside the tombstone that says it again; a decline its inviter's chat was down for, `StoredGroup.declined`).
+ * It started every saved chat and group first: with 500 chats and 50,000 messages, 1.43-3.31 s and 266-282 MB.
  */
 export function oneGroupOnly(method: string): boolean {
-  return GROUP_EDGES_ONLY.has(method);
+  return GROUP_EDGES_ONLY.has(method) || method === "group.forget";
 }
 
 /**
@@ -254,12 +271,14 @@ export function oneGroupOnly(method: string): boolean {
  * with 50,000. `saved list` reads each saved row by its key, a quoted original by its id and the contact's name from
  * the chat's record: 1.2 s instead of 0.7 s with 30,000 messages, nothing saved. The escrow reads (`escrow list`,
  * `escrow market list`, `escrow status` with no `--refresh`) read the escrow blocks from the store themselves, every
- * chat an unstarted one too: each chat's history was read whole at start and again for its blocks.
+ * chat an unstarted one too: each chat's history was read whole at start and again for its blocks. `events` reads the
+ * event journal only (`EventHub.replay`): 0.6 to 1.1 s and 213 MB instead of 0.42 s and 180 MB with 500 chats and
+ * 50,000 messages.
  */
 const NO_HISTORY_READS: ReadonlySet<string> = new Set([
   "status", "profile.get", "settings.get", "status.get", "companion.status", "chat.list", "group.list", "group.get", "group.history",
   "call.list", "service.list", "identity.list", "x401.credential.list", "app.served", "wallet.list", "wallet.history",
-  "payment.list", "identity.providers", "saved.list", "escrow.list", "escrow.market.list",
+  "payment.list", "identity.providers", "saved.list", "escrow.list", "escrow.market.list", "events.replay",
 ]);
 
 /**
@@ -269,25 +288,41 @@ const NO_HISTORY_READS: ReadonlySet<string> = new Set([
  * 30,000 messages in the profile, about 0.95 s and 200 MB instead of 0.45 s and 140 MB. The wallet's own stores too (an
  * address, a Lightning card's name or default, a wallet removed): each started every chat, 20 relay requests and 0.35 s
  * more with 10 chats and 30,000 messages, a refusal too. A removal tells a contact of a request it closes only on a chat
- * that is open; one away hears when their chat opens.
+ * that is open; one away hears when their chat opens. So do a wallet made, a mint added, an invoice asked for, test
+ * coins, ecash taken and a payment of no chat's (`pay --chat` starts the chat it names): the wallet and its mint only,
+ * nothing a chat is told. Each started every chat: with 10 saved, 32 relay requests, a refusal too.
  */
 const NO_HISTORY_WRITES: ReadonlySet<string> = new Set([
-  "status.set", "status.clear", "companion.off", "x401.key.new", "x401.credential.add", "x401.credential.remove", "service.add", "identity.cancel",
+  "status.set", "status.clear", "companion.off", "x401.key.new", "x401.credential.add", "x401.credential.remove", "service.add", "identity.complete", "identity.cancel",
   "app.serve", "app.unserve", "call.answer", "call.flush", "wallet.address", "lightning.rename", "lightning.default", "wallet.remove", "wallet.withdrawOnchain",
+  "wallet.create", "wallet.mint.add", "wallet.receive", "wallet.faucet", "wallet.redeem", "pay",
 ]);
 
 /**
  * Calls that name their thing by an id of no chat (a proof, a service, a payment, a call) and need the chats once it is
  * found (a proof is withdrawn from each; a call may ring in any): a one-shot for one leaves every saved chat and group
  * unstarted, looks the id up, and starts them only when it names something (api.ts `startOnceFound`). Each started every
- * saved chat first, then said not_found for a typo: with 20 chats, 20 relay requests and 0.4-0.7 s more.
+ * saved chat first, then said not_found for a typo: with 20 chats, 20 relay requests and 0.4-0.7 s more. So do the
+ * escrow actions that name an escrow (its contract is found in the store's escrow blocks, an unstarted chat's too): an
+ * unknown id took 1.5 s and 31 relay requests with 500 chats, 0.4 s and 27 with 10.
  */
-const LOOKED_UP_FIRST: ReadonlySet<string> = new Set(["identity.remove", "service.enable", "service.remove", "payment.reclaim", "call.hangup"]);
+const LOOKED_UP_FIRST: ReadonlySet<string> = new Set([
+  "identity.remove", "service.enable", "service.remove", "payment.reclaim", "call.hangup",
+  "escrow.fund", "escrow.release", "escrow.refund", "escrow.dispute", "escrow.arbitrate", "escrow.cancel", "escrow.sweep",
+]);
+
+/** Whether a one-shot for this call looks the id it names up before any saved chat or group starts (`LOOKED_UP_FIRST`). */
+export function looksUpFirst(method: string): boolean {
+  return LOOKED_UP_FIRST.has(method);
+}
 
 /** Whether a one-shot for this call leaves every saved chat unstarted, its history unread (`NO_HISTORY_READS`, `NO_HISTORY_WRITES`). */
 export function readsNoHistory(method: string, params: Record<string, unknown> = {}): boolean {
   if (method === "call.auto" || method === "group.auto") return params.on === undefined;
   if (method === "escrow.status") return params.refresh !== true;
+  // A setting of this device only (`LOCAL_SETTINGS`): no chat hears of it. Each read every 1:1 chat whole first: with
+  // 30,000 messages in the profile, 0.54 s and 193 MB instead of 0.35 s and 145 MB.
+  if (method === "settings.set") return Object.keys(params).every((key) => key === "force" || LOCAL_SETTINGS.has(key));
   return NO_HISTORY_READS.has(method) || NO_HISTORY_WRITES.has(method);
 }
 
@@ -339,7 +374,7 @@ const LOCAL_WRITES: ReadonlySet<string> = new Set([
  * Settings of this device only: no contact and no relay hears of them (nick, avatar and the relays' do). A one-shot
  * says no presence (`daemonPresence`): only a daemon does, from its start or at once when it is the one that sets it.
  */
-export const LOCAL_SETTINGS: ReadonlySet<string> = new Set(["sendTyping", "autoDownloads", "serveFiles", "daemonPresence", "escrowAutoApproveSats", "escrowOwnerChat"]);
+export const LOCAL_SETTINGS: ReadonlySet<string> = new Set(["sendTyping", "autoDownloads", "serveFiles", "daemonPresence", "escrowAutoApproveSats", "escrowOwnerChat", "escrowMainnetBeta"]);
 
 /**
  * Said on a live session only (WISP 401 § Typing, WISP 902 · Group Mesh § Typing). A one-shot starts the chat or group
@@ -356,7 +391,7 @@ const LIVE_ONLY: ReadonlySet<string> = new Set(["chat.typing", "group.typing"]);
  * no audio to flush and has no service open to close: those said "not found" after 6-12 s online. `call hangup` stays
  * online: a call may ring while a one-shot runs, and be declined.
  */
-const DAEMON_ONLY: ReadonlySet<string> = new Set(["call.start", "call.answer", "call.flush", "service.open", "service.close", "app.open", "app.close", "app.send"]);
+const DAEMON_ONLY: ReadonlySet<string> = new Set(["call.start", "call.answer", "call.flush", "identity.complete", "service.open", "service.close", "app.open", "app.close", "app.send"]);
 
 /** Whether a one-shot for this call opens the profile offline: a read, a change that stays on this device, typing, or what only a daemon does. */
 export function offlineCall(method: string, params: Record<string, unknown>): boolean {
@@ -402,7 +437,9 @@ async function session(g: Globals, options: RuntimeOptions, again = true, first?
   if (client) return throughDaemon(client, anew);
   const [, { callApi, refuseBeforeStart, startNamedChats, startOnceFound }] = await Promise.all([engineHost(), engineApi()]);
   if (first) await refuseBeforeStart(first.method, first.params);
-  const lookup = first && LOOKED_UP_FIRST.has(first.method) ? first.method : undefined;
+  // A call that already starts only the chat it names (`escrow cancel <escrow> --chat Sam`, `oneChatOnly`) is looked up
+  // by its handler: found first, it started every saved chat.
+  const lookup = first && !options.deferChats && LOOKED_UP_FIRST.has(first.method) ? first.method : undefined;
   const host = await openOneShot(g, lookup ? { ...options, deferChats: true } : options);
   if (host instanceof DaemonClient) return throughDaemon(host, anew);
   let looked = false;
@@ -681,14 +718,14 @@ export const SPECIAL: [usage: string, summary: string, options?: Record<string, 
     translate,
   }],
   ["settings get [--show-secret]", "The profile's settings: each key settings set takes with its value in effect (unset: the default)", { "show-secret": o("boolean", "Show credentials too") }],
-  ["settings set <key> <json-value> [--force]", "Change one: relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, autoDownloads, serveFiles, daemonPresence, nick, escrowAutoApproveSats, escrowOwnerChat. daemonPresence true: contacts see this profile online while a daemon runs it (off by default). hyperdhtRelay is kept for the apps: this CLI's own HyperDHT does not dial through it. <json-value> - (or none, piped) reads it from stdin: a TURN password stays out of ps", { force: o("boolean", "Set a nick even if it looks like a seed, a key or ecash") }],
+  ["settings set <key> <json-value> [--force]", "Change one: relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, autoDownloads, serveFiles, daemonPresence, nick, escrowAutoApproveSats, escrowOwnerChat, escrowMainnetBeta. daemonPresence true: contacts see this profile online while a daemon runs it (off by default). hyperdhtRelay is kept for the apps: this CLI's own HyperDHT does not dial through it. <json-value> - (or none, piped) reads it from stdin: a TURN password stays out of ps", { force: o("boolean", "Set a nick even if it looks like a seed, a key or ecash") }],
   ["engine <method> [json-params | -] [--confirm-real] [--show-secret] [--yes] [--force]", "Any call of the app's engine, with its own parameters (engine --list --verbose names them)", { "confirm-real": o("boolean", "Confirm a Mainnet (real money) spend"), "show-secret": o("boolean", "Print a call's secrets"), yes: o("boolean", "Confirm a call that deletes chats or groups"), force: o("boolean", "Send a text that looks like a secret, or remove a chat (or clear the profile) while a delete for everyone has not reached the contact") }],
   ["engine --list [--verbose]", "The engine's calls", { verbose: o("boolean", "With what each call takes: { linkId, label }, ? for an optional one") }],
   ["call pipe [<chat|call>]", "A call's audio on stdin/stdout: raw s16le mono PCM at the call's rate (e.g. with sox or ffmpeg)"],
   ["identity add <provider> [subject] [--signer id] [--field name=value]... [--stdin] [--days n] [--timeout s]", "Make an identity proof (a tool's or a published one finishes with identity complete)", {
     signer: o("string", "Which signer makes the proof (identity providers lists them)"), field: o("list", "A field of the provider's form, name=value"),
     stdin: o("boolean", "Take the fields as name=value lines on stdin (a signer's link: out of ps and the shell's history)"),
-    days: o("number", "How long the proof holds"), timeout: o("number", "Seconds to wait for an approval (default 300, 5 to 3600; Pubky at most 300)"),
+    days: o("number", "Days the proof holds (default 90, 1 to 365; oidc default 7, at most 14)"), timeout: o("number", "Seconds to wait for an approval (default 300, 5 to 3600; Pubky at most 300)"),
   }],
   ["version", "This CLI's version (also ghostly --version)"],
 ];
@@ -1200,7 +1237,7 @@ async function daemonCommand(argv: string[]): Promise<void> {
       print({ running: false, ...(starting === null ? {} : { starting: true, pid: starting }), profile: g.profile, socket: g.paths.socket });
       return;
     }
-    try { print({ running: true, ...(await client.call("status", {}, { timeoutMs: seconds(parsed, 15) * 1000 }) as object), socket: g.paths.socket }); } finally { client.close(); }
+    try { printAnswer({ running: true, ...(await client.call("status", {}, { timeoutMs: seconds(parsed, 15) * 1000 }) as object), socket: g.paths.socket }); } finally { client.close(); }
     return;
   }
   if (sub === "stop") {
@@ -1222,9 +1259,14 @@ async function daemonCommand(argv: string[]): Promise<void> {
     const stopFor = seconds(parsed, 20), startFor = seconds(parsed, 60);
     requireProfile(g);
     ownProfile(g.paths.dir);
-    const unclaim = claimForDaemon(g.paths);
-    try { await restartDaemon(g, stopFor, startFor); } finally { unclaim(); }
-    return;
+    await testGate("restart");
+    const until = performance.now() + (stopFor + startFor) * 1000;
+    for (;;) {
+      const unclaim = claimForDaemon(g.paths);
+      let kept: Kept | null;
+      try { kept = await restartDaemon(g, stopFor, startFor); } finally { unclaim(); }
+      if (kept === null || await startedByKeeper(g, kept, until)) return;
+    }
   }
   if (sub) throw unknownCommand("daemon", sub);
   const startFor = seconds(parsed, 60);
@@ -1232,9 +1274,25 @@ async function daemonCommand(argv: string[]): Promise<void> {
   print(await startDetached(g, startFor));
 }
 
-/** `daemon restart`, while the profile is kept for the daemon it starts. */
-async function restartDaemon(g: Globals, stopFor: number, startFor: number): Promise<void> {
+/** The daemon that held the profile when this restart found it, while another start kept the profile (`daemonClaim`). */
+interface Kept { found: number | null }
+
+/**
+ * `daemon restart`, while the profile is kept for the daemon it starts. Null once it answered; what keeps the profile
+ * when another start does and this one stopped nothing (`startedByKeeper` goes on from there).
+ */
+async function restartDaemon(g: Globals, stopFor: number, startFor: number): Promise<Kept | null> {
   const client = await connectDaemon(g.paths) ?? await startedDaemon(g, stopFor);
+  // Another start keeps the profile (two `daemon restart` at once, the other one's claim stood): the daemon found is
+  // the one that start stops, or the one it started and has not seen answer yet. Stopping it here failed that start:
+  // "went away", or "was stopped: start it again" while this one's daemon came up. Nothing is stopped then.
+  const claim = client ? daemonClaim(g.paths) : null;
+  if (client && claim !== null && claim !== process.pid) {
+    const found = lockOwner(g.paths);
+    client.close();
+    return { found };
+  }
+  if (client) await testGate("stop");
   // The version it ran is asked ahead of the stop, on the same connection, with no deadline of its own: cosmetic,
   // and the stop's deadline ends it (a deadline here, 15 s, closed the connection under a longer stop, which then
   // failed as `unavailable` and never reached the signals).
@@ -1247,6 +1305,16 @@ async function restartDaemon(g: Globals, stopFor: number, startFor: number): Pro
   let started: Awaited<ReturnType<typeof startDetached>>;
   try { started = await startDetached(g, startFor); }
   catch (error) {
+    // Another restart (or a `daemon --detach`) run at the same time brought up this release's daemon: its claim stood,
+    // so this one's child was refused and the start failed busy. That daemon is the answer: "start it again" was wrong
+    // advice, and following it only answered busy again.
+    const meanwhile = error instanceof CliError && error.code === "busy" && error.details?.listen !== true ? await daemonStartedMeanwhile(g, startFor) : null;
+    if (meanwhile !== null) {
+      const older = restartWarning(before, VERSION);
+      if (older) process.stderr.write(older + "\n");
+      print(concurrentAnswer(g, meanwhile, stopped, before, ended?.listen));
+      return null;
+    }
     // A start that failed after the stop leaves the profile with no daemon: the answer says so, and how to start one.
     if (stopped === null || !(error instanceof CliError) || error.code === "timeout") throw error;
     throw new CliError(error.code, `${error.message}. The daemon (process ${stopped}) was stopped: start it again with ghostly daemon --detach`, { ...error.details, stopped });
@@ -1254,6 +1322,56 @@ async function restartDaemon(g: Globals, stopFor: number, startFor: number): Pro
   const older = restartWarning(before, VERSION);
   if (older) process.stderr.write(older + "\n");
   print({ restarted: true, stopped, ...(ended?.listen && { listen: true }), before, version: VERSION, ...started });
+  return null;
+}
+
+/** A restart's answer when the daemon that runs was started by another start at the same time: `concurrent`. */
+function concurrentAnswer(g: Globals, pid: number, stopped: number | null, before: string | null, listen = false) {
+  return { restarted: true, stopped, ...(listen && { listen: true }), before, version: VERSION, daemon: "started", profile: g.profile, pid, socket: g.paths.socket, log: g.paths.log, concurrent: true };
+}
+
+/**
+ * Once the start that kept the profile (`restartDaemon` stopped nothing under it) ends, up to `until`: the daemon of
+ * this release it brought up is this restart's answer, `concurrent`, `stopped` null. False when what runs then is the
+ * daemon this restart found (that start brought none up: a `daemon --detach` that found it running, or a start that
+ * failed), or no daemon of this release runs: this restart then goes on as one alone.
+ */
+async function startedByKeeper(g: Globals, kept: Kept, until: number): Promise<boolean> {
+  await testGate("kept");
+  for (let claim = daemonClaim(g.paths); claim !== null; claim = daemonClaim(g.paths)) {
+    const left = until - performance.now();
+    if (left <= 0) throw new CliError("busy", `Profile ${g.profile} is kept for the daemon that process ${claim} (ghostly daemon) starts, still not up: ghostly daemon status shows when it is up`, { pid: claim });
+    await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
+  }
+  const pid = await daemonStartedMeanwhile(g, Math.max(0, until - performance.now()) / 1000);
+  if (pid === null || pid === kept.found) return false;
+  print(concurrentAnswer(g, pid, null, null));
+  return true;
+}
+
+/**
+ * The pid of this release's daemon that another start brought up while this restart's own start failed busy (two
+ * `daemon restart` at once: the first one's claim stood, `claimForDaemon`, and the second one's child was refused).
+ * Its socket is waited for, up to `seconds`, while another live start keeps the profile or a daemon is starting. Null
+ * when none comes up, or what answers is not a daemon of this release holding the profile (an older release's, a
+ * listen): the start's failure is the answer then.
+ */
+async function daemonStartedMeanwhile(g: Globals, seconds: number): Promise<number | null> {
+  const until = performance.now() + seconds * 1000;
+  for (;;) {
+    // Read before the socket is tried: a daemon whose socket listens in between is found by the try.
+    const claim = daemonClaim(g.paths), waiting = startingDaemon(g.paths) !== null || (claim !== null && claim !== process.pid);
+    const client = await connectDaemon(g.paths);
+    if (client) {
+      const running = await client.call("status", {}, { timeoutMs: 5_000 }).catch(() => null) as { pid?: unknown; version?: unknown; mode?: unknown; listen?: unknown } | null;
+      client.close();
+      const ours = running?.version === VERSION && running.mode === "daemon" && running.listen !== true && typeof running.pid === "number" && lockOwner(g.paths) === running.pid;
+      return ours ? running.pid as number : null;
+    }
+    const left = until - performance.now();
+    if (!waiting || left <= 0) return null;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
+  }
 }
 
 /**
@@ -1263,17 +1381,41 @@ async function restartDaemon(g: Globals, stopFor: number, startFor: number): Pro
  * failed busy and left the old code running.
  */
 async function startedDaemon(g: Globals, seconds: number): Promise<DaemonClient | null> {
-  const until = performance.now() + seconds * 1000;
+  const from = performance.now(), until = from + seconds * 1000;
+  let told = false;
   for (;;) {
     // Read before the socket is tried: a daemon whose socket listens in between is found by the try.
     const pid = startingDaemon(g.paths);
     const client = await connectDaemon(g.paths);
     if (client) return client;
     if (pid === null) return null;
-    const left = until - performance.now();
+    const now = performance.now(), left = until - now;
     if (left <= 0) throw new CliError("timeout", `The daemon (process ${pid}) is still starting after ${seconds} s; ghostly daemon status shows when it is up`, { pid });
+    if (!told && now - from >= WAIT_NOTICE_MS) { told = true; startNotice(pid, "waiting for it to be up to stop it", seconds); }
     await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
   }
+}
+
+/**
+ * On a terminal, what a daemon command waits for while the daemon `pid` starts: its engine takes seconds on a large
+ * profile (12-14 s at 2,000 chats), and `daemon --detach`, `restart` and `stop` said nothing for all of it, where a
+ * one-shot waiting on the same start says so (`openOneShot`). A pipe's stderr stays clean. The daemon is not this
+ * command's to stop: Ctrl-C ends the wait, not the start.
+ */
+function startNotice(pid: number, waiting: string, seconds: number): void {
+  if (process.stderr.isTTY) process.stderr.write(`ghostly: the daemon (process ${pid}) is starting: ${waiting} (up to ${seconds} s; Ctrl-C stops waiting, the daemon goes on starting)\n`);
+}
+
+/**
+ * Tests only, with GHOSTLY_TEST_GATE=<path>: this process stops at the step `name` until the file `<path>.<name>`
+ * exists, having written `<path>.<name>.reached`. Two `daemon restart` at once take their steps in an order a test
+ * picks, rather than in whichever order the machine's load gives them. Nothing without the variable.
+ */
+async function testGate(name: string): Promise<void> {
+  const base = process.env.GHOSTLY_TEST_GATE;
+  if (!base) return;
+  writeFileSync(`${base}.${name}.reached`, String(process.pid));
+  while (!existsSync(`${base}.${name}`)) await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
 /**
@@ -1372,7 +1514,7 @@ async function startDetached(g: Globals, seconds: number) {
     for (;;) {
       await noDaemonAnswers(g);
       if (lockOwner(g.paths) === null) {
-        const started = await spawnDaemon(g, until);
+        const started = await spawnDaemon(g, until, seconds);
         if (started) return started;
       }
       if (performance.now() >= until) { heldBy(g); throw new CliError("engine", `The daemon did not start; see ${g.paths.log}`); }
@@ -1381,8 +1523,12 @@ async function startDetached(g: Globals, seconds: number) {
   } finally { unclaim(); }
 }
 
-/** `startDetached`'s child, or null when another process took the profile ahead of it and there is time to try again. */
-async function spawnDaemon(g: Globals, until: number) {
+/**
+ * `startDetached`'s child, or null when another process took the profile ahead of it and there is time to try again.
+ * `seconds`: the start's whole bound, as a terminal is told of it.
+ */
+async function spawnDaemon(g: Globals, until: number, seconds: number) {
+  await testGate("spawn");
   const log = openSync(g.paths.log, "a", 0o600), logFrom = fstatSync(log).size;
   const passphrase = process.env.GHOSTLY_PROFILE_PASSPHRASE;
   const env: NodeJS.ProcessEnv = {
@@ -1397,7 +1543,10 @@ async function spawnDaemon(g: Globals, until: number) {
   // A spawn that fails outright (EAGAIN, EMFILE) sets `exitCode` to the errno before the "error" event, so the loop below
   // ends on its own; the listener swallows the otherwise uncaught event and keeps the cause for the message.
   child.once("error", (error) => { spawned.error = error; });
+  await testGate("spawned");
   let client: DaemonClient | null = null;
+  const from = performance.now();
+  let told = false;
   // Try at once, then every 200 ms, never past `until`: a small `--timeout` gives up near-immediately instead of always
   // waiting one 200 ms poll first (the first try finds no socket yet and returns at once). A child that exited or was
   // killed (SIGABRT on a V8 out-of-memory, the OOM killer) ends the wait too, instead of polling to the deadline.
@@ -1406,6 +1555,11 @@ async function spawnDaemon(g: Globals, until: number) {
     if (left <= 0) break;
     client = await connectDaemon(g.paths, Math.min(500, left));
     if (client) break;
+    // Said once the child holds the profile (its start mark): one that lost it to another process is no start to wait for.
+    if (!told && child.pid !== undefined && performance.now() - from >= WAIT_NOTICE_MS && startingDaemon(g.paths) === child.pid) {
+      told = true;
+      startNotice(child.pid, "waiting for its socket to answer", seconds);
+    }
     await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(200, until - performance.now()))));
   }
   if (!client) {
@@ -1552,7 +1706,8 @@ async function listenCommand(argv: string[]): Promise<void> {
     // The subscription takes the connection: a chat's contact key is asked on a connection of its own.
     const handle = await start((m, p) => client.call(m, p), async (chat) => {
       const c = await connectDaemon(g.paths, 1000);
-      if (!c) return null;
+      // No daemon answering (one restarting) is a lookup that failed, not a chat with no contact: its event is held.
+      if (!c) throw new CliError("unavailable", "the daemon did not answer");
       try { return ((await c.call("chat.get", { chat }, { timeoutMs: ANSWER_MS })) as { peer?: string }).peer || null; } finally { c.close(); }
     }).catch((error) => { client.close(); throw error; });
     // Followed until stopped, past a daemon restart and past a feed that fell behind (`followDaemon`); a daemon gone
@@ -1674,7 +1829,8 @@ async function settingsCommand(sub: string | undefined, argv: string[]): Promise
     if (kind === "string" && typeof parsedValue !== "string") parsedValue = value;
     if (kind) checkSettingValue(key, kind, parsedValue, value, api && Object.hasOwn(api.SETTING_MAX, key) ? api.SETTING_MAX[key] : undefined);
     const force = parsed.options.force === true ? { force: true } : {};
-    printAnswer(await withSession(g, (s) => s.call("settings.set", { [key]: parsedValue, ...force }), { offline: LOCAL_SETTINGS.has(key) }) as Record<string, unknown>);
+    const params = { [key]: parsedValue, ...force };
+    printAnswer(await withSession(g, (s) => s.call("settings.set", params), { offline: LOCAL_SETTINGS.has(key), deferChats: readsNoHistory("settings.set", params) }) as Record<string, unknown>);
     return;
   }
   throw unknownCommand("settings", sub);
@@ -1745,6 +1901,9 @@ async function identityAddCommand(argv: string[]): Promise<void> {
   // A signer's secret (a bunker:// link) on the command line shows in ps for as long as the approval is waited for.
   const { fields, warning } = await identityFields(items, parsed.options.stdin === true, identitySecretFields(known, parsed.options.signer as string | undefined), readStdin, process.stdin.isTTY === true);
   if (warning) process.stderr.write(`ghostly: ${warning}\n`);
+  // A name the signer does not take (`--field nope=1` to ssh-keygen, a misspelt `bunkr`), or no subject for a proof made
+  // in two steps (`identity add ssh`), refused before the profile opens.
+  if (Object.keys(fields).length || !subject.length) (await import("./identities")).checkIdentityAdd(provider, parsed.options.signer as string | undefined, subject.join(" ") || undefined, fields);
   // This call's own id: the daemon's watcher hears every proof's wait, and prints only this one's.
   const request = randomUUID();
   const params ={ provider, subject: subject.join(" ") || undefined, signer: parsed.options.signer, fields, days: parsed.options.days, timeout: parsed.options.timeout, request };
@@ -1761,19 +1920,21 @@ async function identityAddCommand(argv: string[]): Promise<void> {
   requireProfile(g);
   const client = await connectDaemon(g.paths);
   if (client) { await addThroughDaemon(client); return; }
-  const [, { callApi, identityProvider }] = await Promise.all([engineHost(), engineApi()]);
-  // A provider there is none of, refused before the profile opens: it started every saved chat to be refused.
-  identityProvider(provider);
-  const host = await openOneShot(g);
+  const [, { callApi, checkOneShotIdentityAdd }] = await Promise.all([engineHost(), engineApi()]);
+  // Every refusal `identity.add` gives before a signer runs, checked before the profile opens: an app-only or unknown
+  // signer, a missing or malformed bunker link, a bad subject or Pubky's timeout started every saved chat first. A
+  // two-step proof needs a daemon, so it opens offline only to hand off if one is starting; an in-app proof leaves
+  // every saved chat and group unstarted.
+  const { inApp } = checkOneShotIdentityAdd(params);
+  const host = await openOneShot(g, { deferChats: true, deferGroups: true, ...(!inApp ? { offline: true } : {}) });
   if (host instanceof DaemonClient) { await addThroughDaemon(host); return; }
+  if (!inApp) {
+    await host.close();
+    throw new CliError("unavailable", "A proof made in two steps waits in the daemon between them: start `ghostly daemon --detach`, then run this again");
+  }
   const off = host.ctx.hub.onEvent(tell);
   try {
-    const result = await callApi(host.ctx, "identity.add", params) as { done: boolean; draft?: string };
-    if (!result.done) {
-      await callApi(host.ctx, "identity.cancel", { draft: result.draft }).catch(() => {});
-      throw new CliError("unavailable", "A proof made in two steps waits in the daemon between them: start `ghostly daemon --detach`, then run this again");
-    }
-    print(result);
+    print(await callApi(host.ctx, "identity.add", params));
   } finally { off(); await host.close(); }
 }
 
@@ -1871,7 +2032,7 @@ async function tableCommand(name: string, argv: string[]): Promise<void> {
       return joined.answer;
     }
     return result;
-  }, { deferGroups: chatOnly(command.method, params) || newChatOnly(command.method), deferChats: oneChatOnly(command.method, params) || oneGroupOnly(command.method) || readsNoHistory(command.method, params), offline: offlineCall(command.method, params) }, { method: command.method, params });
+  }, { deferGroups: chatOnly(command.method, params) || newChatOnly(command.method), deferChats: oneChatOnly(command.method, params) || oneGroupOnly(command.method) || newGroupOnly(command.method) || readsNoHistory(command.method, params), offline: offlineCall(command.method, params) }, { method: command.method, params });
   if (translator) {
     try { printAnswer(await (await import("./translate")).translateAnswer(result, translator)); } finally { translator.close(); }
     return;
@@ -2026,13 +2187,16 @@ export async function main(input: string[]): Promise<number> {
   const three = two && third && !third.startsWith("-") ? `${two} ${third}` : "";
   // A command is one its table lists itself: every object has `constructor` and `toString`, which are no commands.
   const text = (name: string) => Object.hasOwn(TEXT_COMMANDS, name), table = (name: string) => Object.hasOwn(COMMANDS, name);
-  if (first === "profile" && !table(two)) { await profileCommand(second, argv.slice(2)); return 0; }
+  // The word after `profile` or `settings` names its command unless it is an option (`ghostly --home x profile`, lifted
+  // after it): that was "Unknown command: profile --home".
+  const sub = two ? second : undefined, after = argv.slice(sub === undefined ? 1 : 2);
+  if (first === "profile" && !table(two)) { await profileCommand(sub, after); return 0; }
   if (first === "daemon") { await daemonCommand(argv.slice(1)); return -1; }
   if (first === "listen") { await listenCommand(argv.slice(1)); return -1; }
   if (first === "engine") { await engineCommand(argv.slice(1)); return 0; }
   // A CLI profile is on this one device only: whatever follows `device`, the answer is why, and what to do instead.
   if (first === "device") throw new CliError("usage", `${SINGLE_DEVICE} (ghostly help device)`);
-  if (first === "settings") { await settingsCommand(second, argv.slice(2)); return 0; }
+  if (first === "settings") { await settingsCommand(sub, after); return 0; }
   if (two === "identity add") { await identityAddCommand(argv.slice(2)); return 0; }
   if (two === "call pipe") { await callPipeCommand(argv.slice(2)); return -1; }
   if (three && table(three)) { await tableCommand(three, argv.slice(3)); return 0; }

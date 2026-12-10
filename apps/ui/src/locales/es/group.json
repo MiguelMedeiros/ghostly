@@ -104,7 +104,7 @@
   "hubs": {
     "auto": "Hub si está siempre activo",
     "badge": "hub",
-    "choice": "Hub",
+    "choiceFor": "Rol de hub de {{name}}",
     "exclude": "Nunca hub",
     "note": "Un hub reenvía los mensajes del grupo a los miembros conectados a él. Ve quién habla y cuándo, no lo que se dice.",
     "pin": "Siempre hub"
@@ -207,6 +207,8 @@
   },
   "makeAdmin": {
     "body": "Dejarás de ser el admin. Solo {{name}} podrá renombrar el grupo, cambiar su foto y su enlace, invitar o eliminar miembros, y devolverte el rol.",
+    "invitesWithdrawn": "Tus invitaciones a {{names}} se retiran. {{name}} puede enviarles otras.",
+    "invitesWithdrawn_one": "Tu invitación a {{names}} se retira. {{name}} puede enviarle otra.",
     "title": "¿Hacer a {{name}} el admin?"
   },
   "member": {

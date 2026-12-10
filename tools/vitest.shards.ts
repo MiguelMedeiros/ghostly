@@ -31,11 +31,11 @@ export function shardByTime(files: string[], seconds: Record<string, number>, in
 /**
  * `vitest --shard <i>/<n>` cut by time. Vitest's own sequencer sorts the files by a hash of their path and gives each
  * shard as many files: the CLI's few slow files (one to three minutes each, among many of a second or two)
- * fell mostly in one half, which took twice the other's time (CI's draft tier runs the CLI in two halves,
- * tools/scripts/affected/select.mjs UNIT_HALVED). The times are the packages shards' record
- * (tools/scripts/test-durations.json): a stale record only unbalances the halves, it never drops a file. Only
- * `--shard` reads this; the order a run takes its files in is Vitest's own. A shard left none of the run's files says
- * so: Vitest's own "No affected test files found" read as if a change's only CLI test ran nowhere.
+ * fell mostly in one half, which took twice the other's time (CI's draft tier runs the CLI, and a long UI run, in two
+ * halves: tools/scripts/affected/select.mjs UNIT_HALVED). The times are the packages and app shards' record
+ * (tools/scripts/test-durations.json, repository paths for both): a stale record only unbalances the halves, it never
+ * drops a file. Only `--shard` reads this; the order a run takes its files in is Vitest's own. A shard left none of the
+ * run's files says so: Vitest's own "No affected test files found" read as if a change's only CLI test ran nowhere.
  */
 export class TimedShards extends BaseSequencer {
   override async shard(specs: TestSpecification[]): Promise<TestSpecification[]> {

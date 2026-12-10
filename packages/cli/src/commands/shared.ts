@@ -24,6 +24,8 @@ export interface Command {
   args?: string[];
   /** The words a positional takes, by its name in `args`: any other is a usage error before the profile opens. */
   words?: Record<string, readonly string[]>;
+  /** What to do instead, said after that usage error for a word another command takes (`wallet faucet bitcoin`). */
+  wordHints?: Record<string, (word: string) => string | undefined>;
   params?: (parsed: Parsed, args: Record<string, string | undefined>) => Record<string, unknown>;
   /**
    * A command that runs here, on files, with no profile or daemon (the publisher tools of WISP 1200): its answer is
@@ -571,7 +573,9 @@ export function cardTime(value: unknown, flag: string, forms = `a time in millis
   const text = String(value).trim();
   const day = ISO_DAY.exec(text);
   const ms = /^\d+$/.test(text) ? milliseconds(text, flag) : Date.parse(day ? `${text}${day[1] ? "" : "-01"}T00:00` : text);
-  if (!Number.isSafeInteger(ms) || ms <= 0) throw new CliError("usage", `--${flag} takes ${forms}, not ${shownValue(value)}`);
+  // Fewer than 10 digits is no card's time: a year alone (`2027`) or a date without its dashes (`20261225`) went out
+  // as a card dated January 1970.
+  if (!Number.isSafeInteger(ms) || ms <= 0 || (/^\d+$/.test(text) && ms < 1e9)) throw new CliError("usage", `--${flag} takes ${forms}, not ${shownValue(value)}`);
   const written = writtenDay(text);
   if (written) {
     const [year, month, date] = written, days = new Date(Date.UTC(year, month, 0)).getUTCDate();

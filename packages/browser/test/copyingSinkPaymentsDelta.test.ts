@@ -80,7 +80,10 @@ describe("a payment change over the extension's port", () => {
       post();
       await desk.save(request);
       post();
-      const [first, ...changes] = posted.map((text) => text.length);
+      // The wallet goes again whenever the engine's object is a new one (the sink's rule for it, not this one): a refresh
+      // the saves scheduled (WALLET_CHANGE_MS) lands between two posts on a slow runner, so a change counts without it.
+      const withoutWallet = (text: string) => { const { state, ...message } = JSON.parse(text); delete state.wallet; return JSON.stringify({ ...message, state }).length; };
+      const [first, ...changes] = [posted[0].length, ...posted.slice(1).map(withoutWallet)];
       const rest = JSON.stringify({ kind: "state", state: { ...node.getState(), payments: {}, wallet: undefined } }).length;
       console.info(`payments ${count}: first state ${first} B, each change ${changes.join(", ")} B (the state without payments ${rest} B)`);
       expect(first).toBeGreaterThan(rest + count * 250);
