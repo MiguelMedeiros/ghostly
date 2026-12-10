@@ -754,6 +754,9 @@ export async function publishApp(dirArg: string, keyArg: string, outArg?: string
     throw refused(`${home} is inside ${dir}, which is published: this Ghostly home holds its profiles' seeds; move it out of the app's folder, or publish a folder without it`, { reason: "private-key", detail: path });
   }
   const out = userPath(outArg ?? join(dir, APP_BUNDLE_FILE));
+  // A first publish makes the key there and then wrote the bundle over it: the only key the app's updates take, gone.
+  const sameFile = () => new CliError("usage", `--out and --key both name ${keyPath}: the bundle would be written over the publisher key; name another --out`);
+  if (out === keyPath || realPath(out) === realPath(keyPath)) throw sameFile();
   const sourcePath = join(dir, APP_SOURCE);
   const { draft, bytes: sourceBytes } = readSource(sourcePath);
 
@@ -834,6 +837,9 @@ export async function publishApp(dirArg: string, keyArg: string, outArg?: string
   }
   saveKeyThen(keyPath, key, () => {
     mkdirSync(dirname(out), { recursive: true });
+    // By the file itself, once both are there: a link to the key's folder not made yet, or another letter case.
+    const made = statSync(keyPath), there = statSync(out, { throwIfNoEntry: false });
+    if (there && there.dev === made.dev && there.ino === made.ino) throw sameFile();
     writeWhole(out, bundle);
   });
   // Clients look for updates and ghostly-revoke.json only at the sources on the hosts they read from (isAppFetchUrl).
