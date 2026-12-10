@@ -388,6 +388,11 @@ const isLater = (file: { size: number }, later: number | undefined): boolean => 
 
 export interface OutPart { name: string; size: number; read(offset: number, length: number): Promise<Uint8Array> }
 
+/** What a part's `read` throws once its file is gone from the profile (deleted while pass 1 ran): the part is not sent. */
+export class PartGone extends Error {
+  constructor() { super("The file is gone from the profile"); }
+}
+
 /**
  * Sends parts in sealed pieces, at most `HANDOFF_WINDOW` unconfirmed. `stop()` ends a run (the link dropped, a new
  * plan came): it returns `stopped`, and a new run starts from what the taker said it holds.
@@ -411,7 +416,9 @@ export class PartSender {
       while (offset < part.size) {
         while (this.outstanding.length >= HANDOFF_WINDOW && run === this.run) await new Promise<void>((resolve) => this.wake.push(resolve));
         if (run !== this.run) return "stopped";
-        const piece = await part.read(offset, Math.min(HANDOFF_PIECE_BYTES, part.size - offset));
+        let piece: Uint8Array;
+        // Gone from the profile: the next part. The other device does not wait for it once a manifest no longer names it.
+        try { piece = await part.read(offset, Math.min(HANDOFF_PIECE_BYTES, part.size - offset)); } catch (error) { if (error instanceof PartGone) break; throw error; }
         if (run !== this.run) return "stopped";
         if (!piece.length) throw new Error("A part is shorter than it says");
         try { out(handoffDataFrame(part.name, offset, sealHandoffPiece(key, part.name, offset, piece))); } catch { this.stop(); return "stopped"; }
@@ -982,8 +989,23 @@ export class HandoffGiver {
     const send = fileParts(files.filter((file) => !held.has(file.sha256) && !isLater(file, later)));
     const byDigest = new Map(files.map((file) => [file.sha256, file]));
     const out: OutPart[] = send.map(([partName, size, digest]) => {
-      const file = byDigest.get(digest)!;
-      return { name: partName, size, read: (offset, length) => this.ports.source.read(file.id, offset, length) };
+      let file = byDigest.get(digest)!;
+      return {
+        name: partName, size,
+        read: async (offset, length) => {
+          try { return await this.ports.source.read(file.id, offset, length); } catch {
+            // Pass 1 runs while the profile is in use: a chat or a message deleted meanwhile (here, or for everyone by a
+            // contact) takes its file. A record of the same bytes still listed is read (this one again, should it still
+            // be there: a read that fails twice fails the move); none left, the part is gone and the move goes on without
+            // it (pass 2's manifest, made from the frozen profile, does not name it). It was "That file is not on this
+            // device", and the whole move failed (bug hunt, 2026-11-28).
+            const other = (await this.ports.source.files()).find((listed) => listed.sha256 === digest && listed.size === size);
+            if (!other) throw new PartGone();
+            file = other;
+            return this.ports.source.read(file.id, offset, length);
+          }
+        },
+      };
     });
     const parts = [...send];
     if (pass === 2) {
@@ -1659,6 +1681,14 @@ export class HandoffTaker {
         if ((digestOfId.get(id) ?? digest) !== digest) { this.out(handoffCancelFrame("damaged")); await this.giveUp("damaged"); return; }
         digestOfId.set(id, digest);
       }
+    }
+    // A part an earlier manifest named that this one does not, and not here whole: its file went from the giver's
+    // profile while pass 1 ran (`PartGone`). Waited for, pass 2 was never verified.
+    const named = new Set(parts.map((part) => part[0]));
+    for (const [partName, part] of [...this.incoming]) {
+      if (part.done || named.has(partName)) continue;
+      this.incoming.delete(partName);
+      if (part.id) await this.staging!.discard(part.id).catch(() => {});
     }
     this.copyStarted = true;
     this.pass = manifest.pass;
