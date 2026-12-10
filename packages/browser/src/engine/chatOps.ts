@@ -35,6 +35,7 @@ import { mayPinIn, myPin, pinnedRow, type PinsHost } from "./pins";
 import { parsePayLink } from "./communityPay";
 import { NotSent, Outbox } from "./outbox";
 import { CLOCK_SAMPLES, writtenAt } from "./attention";
+import { waitLeft } from "./clockWait";
 import { withRemovedRef, withDeletedId, CARD_RESTORE_MOST, CARD_RESTORE_MS, UNRESOLVED_QUOTES_MAX, cardRestoreTiming, REACTION_RESEND_MS, DHT_EDIT_WAITS, DHT_TEXT_WAITS, FILES_END_MS, REACTION_NOTES_KEPT, BUTTON_PRESS_MS, CARD_PRESSES_MAX, type LiveLink, pkarrSeenAt, waitsForLive, cardDue, isOutboxPending, byMessageTimeAndId, contactJoinRow, CHAT_BOOT_WINDOW, CHAT_BOOT_MAX_ROWS, contactJoinRowStored, participationKeyOf, linkFilesFrom, type SpareInvite, SPARE_INVITE_WARM_EVERY_MS, SPARE_INVITE_WARM_AFTER_TAKE_MS, SPARE_INVITE_MIN_AGE_MS, SPARE_INVITE_MAX_AGE_MS, WARM_DATED_BACK_MS, newLiveLink, linkPinShown, LIMITED_MODE_ERROR, PAYMENT_LINE_ID, wireReply, dhtByChoice, cardToSend, removes, cardCapability, outgoingFileId, TIMER_MAX_MS } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
 export interface HistoryReaderSelf {
@@ -1572,7 +1573,7 @@ export class ChatOps {
     let state = this.cardRestores.get(linkId);
     if (!state) this.cardRestores.set(linkId, state = { at: -Infinity, busy: false, again: false });
     if (state.busy) { state.again = true; return; }
-    const wait = state.at + cardRestoreTiming.everyMs - Date.now();
+    const wait = waitLeft(state.at, cardRestoreTiming.everyMs, Date.now());
     if (wait > 0) {
       state.timer ??= setTimeout(() => { state.timer = undefined; if (this.cardRestores.get(linkId) === state) this.restoreCardsSoon(linkId); }, wait);
       void flush();
