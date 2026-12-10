@@ -3220,4 +3220,63 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     peers.arbitrator.ops.stop();
     peers.attacker.ops.stop();
   });
+
+  it("checks every command's Esplora URL as propose does before keeping it, so a bad one never blinds the escrow's watcher", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_000,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    const bad = ["mutiny.example/api", "http://esplora.example/api", "https://user:pw@esplora.example/api", "https://esplora.example/api?k=1"];
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Checked Esplora",
+      network: "mutinynet",
+      amountSats: 85_000,
+      terms: "Deliver the icons.",
+    });
+    const id = proposed.escrow.id;
+
+    for (const esploraUrl of bad) {
+      await expect(peers.seller.ops.escrowJoin({ linkId: groupLinkId, id, role: "seller", esploraUrl })).rejects.toMatchObject({
+        code: "invalid_frame",
+      });
+    }
+    expect(peers.buyer.ops["records"].get(id)!.machine.roles.seller.xonly).toBeUndefined();
+    expect(peers.seller.ops["records"].get(id)!.esploraUrl).toBeUndefined();
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id, role: "arbitrator" });
+    await vi.waitFor(async () => expect((await peers.seller.ops.escrowStatus({ id })).state).toBe("joined"));
+
+    const seller = peers.seller.ops;
+    for (const esploraUrl of bad) {
+      await expect(seller.escrowStatus({ id, esploraUrl })).rejects.toMatchObject({ code: "invalid_frame" });
+      await expect(seller.escrowFund({ id, esploraUrl, confirmedOwner: true })).rejects.toMatchObject({ code: "invalid_frame" });
+      await expect(seller.escrowRelease({ id, esploraUrl, confirmedOwner: true })).rejects.toMatchObject({ code: "invalid_frame" });
+      await expect(seller.escrowRefund({ id, esploraUrl, confirmedOwner: true })).rejects.toMatchObject({ code: "invalid_frame" });
+      await expect(seller.escrowArbitrate({ id, esploraUrl, award: "seller", confirmedOwner: true })).rejects.toMatchObject({
+        code: "invalid_frame",
+      });
+      await expect(
+        seller.escrowSweepPayout({ id, toAddress: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", esploraUrl, confirmedOwner: true }),
+      ).rejects.toMatchObject({ code: "invalid_frame" });
+    }
+    expect(seller["records"].get(id)!.esploraUrl).toBeUndefined();
+
+    // The watcher still reads the network's Esplora: a deposit with 2 confirmations moves the escrow on.
+    const addr = (await seller.escrowStatus({ id })).recomputedAddress!;
+    chain.utxosByAddress.set(addr.toLowerCase(), [{ txid: "ab".repeat(32), vout: 0, sats: 85_000, confirmations: 2 }]);
+    await seller.pollEscrowNow(id);
+    expect((await seller.escrowStatus({ id })).state).toBe("funded_confirmed");
+
+    // A URL the check takes is still kept for the watcher.
+    await seller.escrowStatus({ id, esploraUrl: "https://fallback-esplora.test/api" });
+    expect(seller["records"].get(id)!.esploraUrl).toBe("https://fallback-esplora.test/api");
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
 });
