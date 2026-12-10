@@ -1,7 +1,7 @@
 {
   "name": "ghostly",
   "private": true,
-  "version": "1.13.10",
+  "version": "1.17.8",
   "type": "module",
   "scripts": {
     "predev": "npm run sync:apps",
@@ -9,6 +9,7 @@
     "prebuild": "npm run sync:apps",
     "build": "tsc -b && vite build apps/ui",
     "sync:apps": "node apps/ui/scripts/built-in-apps.mjs",
+    "sync:emoji-names": "node tools/scripts/emoji-names.mjs",
     "preview": "vite preview apps/ui",
     "tauri": "tauri",
     "lint": "eslint apps/ui/src packages apps/extension/src apps/extension/test/*.ts apps/web/src apps/mini e2e",
@@ -123,7 +124,7 @@
     "typescript-eslint": "^8.72.1",
     "vite": "^8.3.6",
     "vitest": "^5.1.0",
-    "ws": "8.22.1"
+    "ws": "8.23.0"
   },
   "workspaces": [
     "packages/*",
@@ -132,10 +133,13 @@
     "apps/web"
   ],
   "overrides": {
+    "ethers": {
+      "ws": "8.23.0"
+    },
     "solc": {
       "tmp": "0.2.7"
     },
-    "minimatch": "11.0.3",
+    "minimatch": "11.0.10",
     "zod": "4.6.7"
   }
 }

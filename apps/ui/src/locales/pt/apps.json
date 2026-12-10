@@ -45,6 +45,7 @@
   },
   "card": {
     "ask": "Peça a {{name}} um link para ele",
+    "blocked": "Você bloqueou {{name}}. Desbloqueie para usar apps juntos",
     "contactCannot": "O app de {{name}} ainda não roda apps",
     "installed": "Instalado",
     "join": "Entrar",
@@ -84,6 +85,7 @@
     "notStore": "Esse link não tem uma loja válida.",
     "offline": "Você está offline.",
     "otherApp": "O link tem outro app.",
+    "otherCopy": "Este link tem outra cópia da versão que o cartão indicou.",
     "permissionsChanged": "Esta atualização agora adiciona outras permissões. Veja-as de novo antes de atualizar.",
     "privateLink": "Este link tem uma parte depois de ? ou #, onde fica o token de um repositório privado, e ela chegaria aos seus contatos junto com o app. Publique o app em um repositório público e cole esse link.",
     "refused": "O Ghostly não vai instalar",
@@ -101,6 +103,8 @@
     "unlistedVersion": "O link tem uma versão que esta loja ainda não lista.",
     "updateFilesGone": "Os arquivos da atualização sumiram. O Ghostly os busca de novo na próxima verificação.",
     "updateGone": "Esta atualização não está mais à espera. A versão instalada é a que aparece acima.",
+    "updateRemoved": "Uma loja que você adicionou removeu esta atualização. A versão instalada é a que aparece acima.",
+    "updateRevoked": "O publicador revogou esta atualização. A versão instalada é a que aparece acima.",
     "updateUnlisted": "Esta loja não lista mais esta atualização. O Ghostly vê o que ela lista na próxima verificação."
   },
   "files": {
@@ -225,6 +229,7 @@
     "stoppedRemoved": "{{title}} foi parado: {{store}} removeu esta versão",
     "stoppedRevoked": "{{title}} foi parado: o publicador revogou esta versão",
     "stoppedUnresponsive": "{{title}} parou de responder e foi fechado, para suas conversas continuarem funcionando. Abra de novo ou, se continuar acontecendo, avise o publicador.",
+    "stoppedUnresponsiveBlocked": "{{title}} parou de responder e foi fechado, para suas conversas continuarem funcionando. Você bloqueou {{name}}: desbloqueie para abrir de novo.",
     "with": "{{title}} com {{name}}",
     "withName": "com {{name}}",
     "withSharing": "{{title}} · compartilhando um arquivo com {{name}}"

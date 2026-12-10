@@ -253,6 +253,57 @@ describe("the sender's timers", () => {
     expect(transport.puts).toBe(puts + 2);
     expect(a.stored.hold!.manifestSignedAt).toBeGreaterThan(signed);
   });
+
+  it("a clock stepped back a day still repeats the pointer an hour on and signs the manifest again within four days", async () => {
+    const { a, transport, clock, look, holdText } = setup();
+    await holdText("m1", "one");
+    const puts = transport.puts;
+    clock.t -= 24 * 3600_000;
+    await look(a, 61 * 60_000);
+    expect(transport.puts).toBe(puts + 1);
+    await look(a, 4 * 24 * 3600_000);
+    expect(transport.puts).toBe(puts + 2);
+    expect(a.stored.hold!.manifestSignedAt).toBe(clock.t);
+  });
+
+  const HOUR = 3600_000, DAY = 24 * HOUR;
+  /**
+   * The sender holds one text, its clock steps by `step` right after, and it looks an hour later and then once a day for
+   * `days` days; the contact then picks up. The storage keeps its own clock, which the step does not move: an address it
+   * signed answers for seven days of that clock, then refuses. Times are on the storage's clock, from the hold.
+   */
+  async function stepped(step: number, days: number) {
+    const { a, b, clock, look, holdText } = setup();
+    let back = 0;
+    const start = clock.t, storageNow = () => clock.t + back - start;
+    const signedAt = new Map<string, number>(), presign = a.bucket.store.presign.bind(a.bucket.store);
+    a.bucket.store.presign = (name, seconds) => { signedAt.set(name, storageNow()); return presign(name, seconds); };
+    b.fetch = (async (input: RequestInfo | URL) => {
+      const name = decodeURIComponent(new URL(String(input)).pathname.replace(/^\/bucket\//, ""));
+      return storageNow() > (signedAt.get(name) ?? -Infinity) + HOLD_LIMITS.ttlMs ? new Response("Request has expired", { status: 403 }) : a.bucket.fetcher(input);
+    }) as typeof fetch;
+    await holdText("m1", "one");
+    const signings = [storageNow()];
+    let signed = a.stored.hold!.manifestSignedAt;
+    clock.t += step; back -= step;
+    for (const wait of [HOUR, ...Array<number>(days).fill(DAY)]) {
+      await look(a, wait);
+      if (a.stored.hold!.manifestSignedAt !== signed) { signed = a.stored.hold!.manifestSignedAt; signings.push(storageNow()); }
+    }
+    await look(b, 0);
+    return { signings, received: b.received.map((r) => r.text) };
+  }
+
+  it("a clock stepped back four days signs the manifest again at once, so the held text is still picked up seven days on", async () => {
+    // No step: signed again four days on; the text is read on the sixth day (it lives seven).
+    expect(await stepped(0, 6)).toEqual({ signings: [0, 4 * DAY + HOUR], received: ["one"] });
+    // Back four days: signed again at the first look and every four days from it. Before, the signing waited for the
+    // clock to pass the first one again plus four days, eight days on, and the item's address lapsed on the seventh:
+    // the contact read nothing.
+    expect(await stepped(-4 * DAY, 7)).toEqual({ signings: [0, HOUR, 4 * DAY + HOUR], received: ["one"] });
+    // Forward four days: signed again at the first look, as before (the text's own lifetime runs on this clock).
+    expect(await stepped(4 * DAY, 2)).toEqual({ signings: [0, HOUR], received: ["one"] });
+  });
 });
 
 describe("picking up: the storage and the pointer misbehave", () => {

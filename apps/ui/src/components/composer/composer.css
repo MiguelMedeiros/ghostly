@@ -109,6 +109,7 @@
    phone's sheet ran past a 375px screen's edge with its rows. */
 .composer-menu {
   --attach-payment: #ffbc38;
+  --attach-escrow: #38bdf8;
   --attach-identity: #21c7b0;
   --attach-services: #6fd36b;
   --attach-apps: #ff8a3d;
@@ -121,6 +122,7 @@
 }
 :root[data-theme="light"] .composer-menu {
   --attach-payment: #a15f00;
+  --attach-escrow: #0369a1;
   --attach-identity: #00786a;
   --attach-services: #2c7a1f;
   --attach-apps: #b04a00;
@@ -141,6 +143,7 @@
 .composer-menu [data-menu-item]:disabled .composer-menu-icon { opacity: 0.4; filter: grayscale(0.5); }
 .composer-menu-icon { display: flex; }
 .composer-menu-icon[data-action="payment"] { color: var(--attach-payment); }
+.composer-menu-icon[data-action="escrow"] { color: var(--attach-escrow); }
 .composer-menu-icon[data-action="identity"] { color: var(--attach-identity); }
 .composer-menu-icon[data-action="services"] { color: var(--attach-services); }
 .composer-menu-icon[data-action="apps"] { color: var(--attach-apps); }

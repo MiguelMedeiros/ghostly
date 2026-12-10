@@ -84,6 +84,11 @@ export const fakesLightning = (url: string) => isTestMint(url) || declaredTestMi
 /** Refused before any mint is asked: see `fakesLightning`. */
 export const BITCOIN_INVOICE_ON_TESTNET = "This is a Bitcoin invoice (real money): test sats pay one only through the public test mint. Nothing was sent.";
 
+/** A Mainnet wallet refuses an invoice on a test chain, whatever pays it. The reverse is `BITCOIN_INVOICE_ON_TESTNET`. */
+export function checkInvoiceNetwork(mode: WalletNetwork, network: string): void {
+  if (mode === "mainnet" && network !== "bitcoin") throw new Error(`That invoice is for ${network}, a test network: pay it from a Testnet wallet`);
+}
+
 /** Real money, or test networks: each wallet has its own (see WalletNetwork in @ghostly/core). */
 export type WalletMode = WalletNetwork;
 /** The network a Cashu mint's ecash belongs to: test mints and mints on this machine are Testnet. */

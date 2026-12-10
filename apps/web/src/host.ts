@@ -50,6 +50,15 @@ function testReactions(): Pick<NodeOptions, "reactions"> {
   return testSwitch("ghostly-test-reactions") === "off" ? { reactions: false } : {};
 }
 
+// Tests only (`testSwitch` folds to `false` in release builds): deterministic WISP 208 E2E harness bridge.
+if ((import.meta.env.DEV || import.meta.env.VITE_APPS_TEST === "1") && testSwitch("ghostly-test-escrow") === "1" && typeof window !== "undefined") {
+  (window as unknown as Record<string, unknown>).__ghostlyTestEscrow = {
+    call: (method: string, params?: unknown) =>
+      (engine.call as (m: string, p?: unknown) => Promise<unknown>)(method, params),
+    state: () => engine.state,
+  };
+}
+
 /**
  * Where a contact's shared web app runs (src/svc/): an origin of its own under the services host this build was given
  * (`VITE_SERVICES_HOST`, `https://*.<domain>`), never the app's. A build without one, or a browser without service

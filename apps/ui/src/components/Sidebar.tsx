@@ -14,7 +14,7 @@ import type { GroupView } from "@ghostly/browser/shared/types";
 import { formatListTime } from "../lib/chatList";
 import { foldText, searchText } from "../lib/chatSearch";
 import type { Translate } from "../locales/translate";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { memo, useState, useEffect, useCallback, useDeferredValue, useLayoutEffect, useRef, type ReactNode } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import { NewGroupDialog } from "./NewGroupDialog";
 import { authorRoster, groupPath, groupReadAt, groupRouteId, invitationRow } from "../lib/groups";
@@ -43,10 +43,10 @@ import {
   getInviteCode,
   listShownSessions,
 } from "../lib/storage";
-import { createPairedChat } from "../lib/pairedChat";
+import { startNewChat } from "../lib/newChat";
 import { chatPath, decodePart } from "../lib/url";
 import { stopPlayingFrom } from "../lib/nowPlaying";
-import { clearExtensionNotices } from "../lib/notifications";
+import { forgetChatNotices } from "../lib/chatNotices";
 import type { ChatSession } from "../lib/types";
 import { useAppNavigation } from "../hooks/useAppNavigation";
 import { useRowReorder } from "../hooks/useRowReorder";
@@ -67,13 +67,15 @@ import { useKeptScroll } from "../hooks/useKeptScroll";
 import { useComposition } from "../hooks/useComposition";
 import { draftDirection } from "../lib/documentLanguage";
 import { useEngineValue } from "../lib/engineState";
+import { areSessionsHydrated } from "../lib/sessionHydration";
 
 const NO_GROUPS: ListedGroup[] = [];
 /**
- * A group as the list reads it (`ListedGroup`): a member typing, coming online or reconnecting draws nothing, nor does a
- * change to a member the row does not name. Only the reaction line shown names one (`SameGroupRow`), after the latest message.
+ * A group as the list reads it (`ListedGroup`): a member typing, coming online or reconnecting draws nothing, nor does
+ * anyone coming into or out of its call, nor a change to a member the row does not name. Only the reaction line shown
+ * names one (`SameGroupRow`), after the latest message.
  */
-const listedGroup = ({ members, typing: _typing, community: _community, ...group }: GroupView): ListedGroup => {
+const listedGroup = ({ members, typing: _typing, community: _community, p2pCall: _p2pCall, ...group }: GroupView): ListedGroup => {
   const by = group.lastReaction && group.lastReaction.at > group.lastMessageAt ? group.lastReaction.by : undefined;
   const reactors = by ? authorRoster(members, by, group.formerNames).map(({ key, me, nick }) => ({ key, me, nick })) : [];
   return { ...group, memberCount: members.length, reactors };
@@ -132,6 +134,17 @@ const listExtras = (sessions: ChatSession[], groups: GroupView[]): string => [
   ...groups.map(g => [formatListTime(g.lastMessageAt), groupReadAt(g.id), mutedUntil(groupChat(g.id)), mentionsNotify(groupChat(g.id))].join()),
 ].join("\n");
 
+/**
+ * The list's rows, as `rows` draws them. A phone's list is hidden while a chat or a page is open over it (App.tsx), and
+ * stays mounted: once drawn with the chats read, it draws no row again until it shows. Opening a chat from a list of
+ * 300 drew every row behind it again (the open row's highlight, its unread count), ~0.4 ms a row on a mid phone, at
+ * every tap. A row that comes, goes or moves is drawn even so (`order`): Leave and Delete find the row after theirs in
+ * it (LeaveGroupDialog), and a group made from the list opens over it before its row comes.
+ */
+const ListRows = memo(function ListRows({ rows }: { hidden: boolean; ready: boolean; order: string; rows: () => ReactNode }) {
+  return rows();
+}, (was, now) => now.hidden && was.ready && now.ready && was.order === now.order);
+
 export function Sidebar() {
   const nav = useAppNavigation();
   const navigate = useNavigate();
@@ -145,13 +158,20 @@ export function Sidebar() {
   const givenUp = useLabelsFit(headerRef, brandRef, actionsRef, language, 8, 3);
   const isMobile = useIsMobile();
   const { settings: { chatListDensity: density, chatListCollapsed }, updateChatListCollapsed } = useSettings();
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [sessions, setSessions] = useState<ChatSession[]>(() => listShownSessions());
+  // Whether `sessions` was read once the chats' histories had come (`areSessionsHydrated`), as they are drawn.
+  const [readHydrated, setReadHydrated] = useState(() => areSessionsHydrated());
   const [typed, setSearch] = useState("");
   // Folded to a rail of pictures, where there is a side list; a phone's list is the whole screen and never folds.
   const collapsed = !isMobile && chatListCollapsed;
   // The rail has no search: it shows every chat. A phone turned on its side into a folded list keeps what was typed in
   // its search for the way back.
-  const search = collapsed ? "" : typed;
+  const field = collapsed ? "" : typed;
+  // The rows follow what is typed a draw later, in one React can stop for the next key: the search emptied at 300 chats
+  // put every row back in the page in the key's own draw, ~0.4 s before the field showed it on a mid phone. Folding is
+  // not typing: the rail shows every chat from its first draw, and a list unfolded with a search shows only what it finds.
+  const typedLater = useDeferredValue(typed);
+  const search = collapsed ? "" : typedLater;
   const sidebarRef = useRef<HTMLElement>(null), toggleRef = useRef<HTMLButtonElement>(null);
   // The button that folded or unfolded the list goes with it: the focus goes to the one that takes its place (in the
   // header, or at the top of the rail). A shortcut pressed elsewhere (the message field) leaves the focus where it is.
@@ -185,10 +205,14 @@ export function Sidebar() {
   // Each contact's running tasks (WISP 405 § Showing a card): the working mark on its row.
   const workingByPeer = useWorkingByPeer();
   const groups = engineState.groups;
-  // The chats are in the page's storage at once, the groups come with the engine's state after every chat's history
-  // is read: drawn alone, the chats were pushed down under the groups a second later, and a click aimed at a chat
-  // opened a group. The list waits for the groups, and draws everything at once.
-  const listReady = engineState.groupsLoaded;
+  // The list waits for both the engine's groups and the initial hydration of engine-backed 1:1 chats, drawing once
+  // every row has its last message, unread count, and sort timestamp.
+  const hydrated = engineState.groupsLoaded && areSessionsHydrated();
+  // ...and for its rows to be read after that: the chats read before their histories came said "No messages" until the
+  // sync's `session-updated`, 50 ms later (read again below, before the list is painted).
+  const listReady = hydrated && readHydrated;
+  // A phone shows the list alone, at "/": anywhere else it is hidden under the open chat or page (App.tsx).
+  const listHidden = isMobile && location.pathname !== "/";
   const activeGroupId = groupRouteId(location.pathname);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   // A chat a call is on or rings in is not deleted under it: the dialog says to end the call first.
@@ -236,21 +260,28 @@ export function Sidebar() {
 
   const { syncingSessions } = useBackgroundPoller(activeSessionId);
 
-  const lastRead = useRef<{ sessions: ChatSession[]; extras: string } | undefined>(undefined);
+  const lastRead = useRef<{ sessions: ChatSession[]; extras: string; hydrated: boolean } | undefined>(undefined);
   const refreshSessions = useCallback((onlyIfChanged = false) => {
     // Read through the page's one cache: a long chat whose stored text changed is parsed once for every reader (`listShownSessions`).
     const updated = listShownSessions();
     const extras = listExtras(updated, engine.state?.groups ?? []);
+    const hydrated = areSessionsHydrated();
     const last = lastRead.current;
-    lastRead.current = { sessions: updated, extras };
+    lastRead.current = { sessions: updated, extras, hydrated };
     // The look every few seconds draws only what it brings: the same chats are the same objects (`listShownSessions`).
     // Anyone else who calls this asks for a draw: a pin changes no chat, and `session-updated` is all it says.
-    if (onlyIfChanged && last?.extras === extras && last.sessions.length === updated.length && updated.every((s, i) => s === last.sessions[i])) return;
+    if (onlyIfChanged && last?.hydrated === hydrated && last.extras === extras && last.sessions.length === updated.length && updated.every((s, i) => s === last.sessions[i])) return;
 
     setSessions(updated);
+    setReadHydrated(hydrated);
     // A chat deleted elsewhere takes its pending "Delete?" with it.
     setConfirmDeleteId((id) => (id && !updated.some((s) => s.id === id) ? null : id));
   }, []);
+
+  // The histories came (or the engine started again): the rows are read as they are now, before this draw is painted.
+  useLayoutEffect(() => {
+    if (hydrated !== readHydrated) refreshSessions();
+  }, [hydrated, readHydrated, refreshSessions]);
 
   useEffect(() => {
     refreshSessions();
@@ -343,6 +374,9 @@ export function Sidebar() {
   const looseRows = byFolders ? partRows(looseGroups, loose, undefined) : [];
   const folderRows = new Map(shownFolders.map(folder => [folder.id, partRows(shownGroups.filter(g => folderOfGroup(g) === folder.id), filtered.filter(s => folderOf(s.id) === folder.id), folder.id)]));
   const parts: string[][] = byFolders ? [looseRows.map(r => r.key), ...[...folderRows.values()].map(rows => rows.map(r => r.key))] : search ? [] : [pinnedRows(loose)];
+  // Which rows the list draws, in their order: a hidden list draws them again only when this changes (`ListRows`).
+  const rowOrder = JSON.stringify([looseFolded, shownFolders.map(f => [f.id, f.folded]), [...folderRows.values()].map(rows => rows.map(r => r.key)),
+    looseRows.map(r => r.key), shownGroups.map(g => [g.id, !!invitationRow(g)]), filtered.map(s => s.id)]);
   const besideRow = (id: string) => parts.find(part => part.includes(id)) ?? [];
   const partOf = (chat: string) => (filed(chat) ? folderOf(chat) : undefined);
   const movable = byFolders ? parts.flat() : [];
@@ -362,7 +396,12 @@ export function Sidebar() {
   /** A part of the list a dragged row would go to is marked while the row is over it. */
   const dropMark = (folder: string | null) => (reorder.over === folder ? " bg-accent/10 outline-2 -outline-offset-2 outline-accent" : "");
 
-  const newChat = () => void createPairedChat().then(id => nav.conversation(chatPath(id)), () => {});
+  // Busy while it makes the chat: a second press meanwhile makes no other (`startNewChat`).
+  const [startingChat, setStartingChat] = useState(false);
+  const newChat = () => {
+    setStartingChat(true);
+    void startNewChat(id => nav.conversation(chatPath(id))).finally(() => setStartingChat(false));
+  };
   // The list's New menu; on the rail only the `#/new` shortcut opens it, from the rail's New.
   const newMenu = (rail = false) => (
     <Menu id="sidebar-new-menu" testId="sidebar-new-menu" open={newMenuOpen} onClose={closeNewMenu} anchorRef={newMenuRef} focusFirst {...(rail && { portal: true, align: "start" as const })}>
@@ -462,7 +501,8 @@ export function Sidebar() {
   const rowsRef = useRef<HTMLDivElement>(null);
   // On a phone Back from a chat finds the list where it was, not at its top (hooks/useKeptScroll.ts).
   useKeptScroll(rowsRef);
-  useOpenRowInView(rowsRef, { chat: activeSessionId, group: activeGroupId }, listReady);
+  // Not in a hidden list: there it read every row and laid out the page at each chat opened, with nothing to bring into view.
+  useOpenRowInView(rowsRef, { chat: activeSessionId, group: activeGroupId }, listReady && !listHidden);
 
   // The whole list, folded or not, is the landmark "Chats": its New and Join, its search and its rows, which a screen
   // reader's landmark keys reach as they reach the account bar and the open page.
@@ -488,7 +528,7 @@ export function Sidebar() {
             New keeps the list's test id: the dialogs that lose their opener give the focus to it (NameStep, DeleteChatDialog). */}
         <div data-testid="chat-rail-actions" className="flex shrink-0 flex-col border-b border-border py-1">
           <div ref={newMenuRef}>
-            <RailAction testId="sidebar-new-chat" label={t("sidebar.startChat")} title={t("sidebar.newChat")} accent onClick={newChat}><ActionIcon d={NEW_CHAT_PATH} size={18} /></RailAction>
+            <RailAction testId="sidebar-new-chat" label={t("sidebar.startChat")} title={t("sidebar.newChat")} accent busy={startingChat} onClick={newChat}><ActionIcon d={NEW_CHAT_PATH} size={18} /></RailAction>
             {newMenu(true)}
           </div>
           <RailAction testId="rail-join" label={t("join.submit")} title={t("sidebar.joinChat")} onClick={() => setShowNewChat(true)}><ActionIcon d={JOIN_PATH} size={18} /></RailAction>
@@ -506,16 +546,17 @@ export function Sidebar() {
         <div className="grid shrink-0 grid-cols-2 items-stretch gap-1 whitespace-nowrap" data-testid="sidebar-chat-actions">
           {/* New: one click is a chat, as always; the arrow beside it also offers a group. */}
           <div ref={newMenuRef} role="group" aria-label={t("sidebar.new")} data-testid="sidebar-new" className="sidebar-new-split relative flex min-w-0">
-            <button onClick={newChat} data-testid="sidebar-new-chat" aria-label={t("sidebar.startChat")} title={t("sidebar.newChat")} className="sidebar-header-action inline-flex min-h-10 min-w-10 max-md:min-h-11 max-md:min-w-11 flex-1 items-center justify-center gap-1 rounded-s-lg bg-accent p-2 text-sm font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-panel-header"><ActionIcon d={NEW_CHAT_PATH} /><span className="sidebar-action-label">{t("sidebar.newChatShort")}</span></button>
-            {/* On a phone 32px wide, and a thumb's 44px where a tap lands: that reaches past its end, over the gap and
-                Join's start, so New keeps all of its own and the words still fit beside the logo on a 375px phone. */}
+            <button onClick={newChat} data-testid="sidebar-new-chat" aria-busy={startingChat || undefined} aria-label={t("sidebar.startChat")} title={t("sidebar.newChat")} className="sidebar-header-action inline-flex min-h-10 min-w-10 touch:min-h-11 touch:min-w-11 flex-1 items-center justify-center gap-1 rounded-s-lg bg-accent p-2 text-sm font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-panel-header"><ActionIcon d={NEW_CHAT_PATH} /><span className="sidebar-action-label">{t("sidebar.newChatShort")}</span></button>
+            {/* On a phone (and any touch screen) 32px wide, and a thumb's 44px where a tap lands: that reaches past its
+                end, over the gap and Join's start, so New keeps all of its own and the words still fit beside the logo on
+                a 375px phone. */}
             <button ref={newMoreRef} onClick={() => setNewMenuOpen(open => !open)} aria-haspopup="true" aria-expanded={newMenuOpen} aria-controls="sidebar-new-menu" aria-label={t("sidebar.newMenu.label")} title={t("sidebar.newMenu.label")} data-testid="sidebar-new-more"
-              className="relative inline-flex min-h-10 w-6 max-md:min-h-11 max-md:w-8 max-md:after:absolute max-md:after:inset-y-0 max-md:after:start-0 max-md:after:-end-3 max-md:after:content-[''] shrink-0 items-center justify-center rounded-e-lg border-s border-panel-header/25 bg-accent text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-panel-header">
+              className="relative inline-flex min-h-10 w-6 touch:min-h-11 touch:w-8 touch:after:absolute touch:after:inset-y-0 touch:after:start-0 touch:after:-end-3 touch:after:content-[''] shrink-0 items-center justify-center rounded-e-lg border-s border-panel-header/25 bg-accent text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-panel-header">
               <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className={`transition-transform ${newMenuOpen ? "rotate-180" : ""}`}><path d="m6 9 6 6 6-6"/></svg>
             </button>
             {newMenu()}
           </div>
-          <button onClick={() => setShowNewChat(true)} aria-label={t("join.submit")} title={t("sidebar.joinChat")} className="sidebar-header-action inline-flex min-h-10 min-w-10 max-md:min-h-11 max-md:min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg p-2 text-sm font-medium text-accent hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"><ActionIcon d={JOIN_PATH} /><span className="sidebar-action-label">{t("sidebar.join")}</span></button>
+          <button onClick={() => setShowNewChat(true)} aria-label={t("join.submit")} title={t("sidebar.joinChat")} className="sidebar-header-action inline-flex min-h-10 min-w-10 touch:min-h-11 touch:min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg p-2 text-sm font-medium text-accent hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"><ActionIcon d={JOIN_PATH} /><span className="sidebar-action-label">{t("sidebar.join")}</span></button>
         </div>
         {/* A wide window folds the list to a rail of pictures, for more room for the open chat. */}
         {!isMobile && <RailToggle ref={toggleRef} collapsed={false} onToggle={toggleCollapsed} />}
@@ -545,12 +586,12 @@ export function Sidebar() {
               the search inside a chat closes on it; with nothing to clear, Escape goes on to whatever else takes it. */}
           <input
             type="search"
-            value={search}
-            dir={draftDirection(search)}
+            value={field}
+            dir={draftDirection(field)}
             onChange={(e) => setSearch(e.target.value)}
             {...composition.inputProps}
             onKeyDown={(e) => {
-              if (e.key !== "Escape" || composition.composing(e) || !search) return;
+              if (e.key !== "Escape" || composition.composing(e) || !field) return;
               e.preventDefault();
               e.stopPropagation();
               setSearch("");
@@ -567,7 +608,7 @@ export function Sidebar() {
 
       {/* Chat List */}
       <div ref={rowsRef} className="flex-1 overflow-y-auto" data-testid="chat-list" data-drag-scroll="" aria-busy={!listReady || undefined}>
-        {listReady && <>
+        <ListRows hidden={listHidden} ready={listReady} order={rowOrder} rows={() => listReady && <>
         {shownFolders.map((folder, index) => {
           const itsGroups = shownGroups.filter(g => folderOfGroup(g) === folder.id);
           const itsChats = filtered.filter(s => folderOf(s.id) === folder.id);
@@ -624,7 +665,7 @@ export function Sidebar() {
           </div>
         )}
 
-        </>}
+        </>} />
         {/* What the search found, read out as it changes: a screen reader hears nothing of the rows coming and going.
             Nothing matches it, neither a chat nor a group: that shows too. */}
         <div role="status" aria-live="polite" data-testid="chat-list-search-status">
@@ -649,7 +690,7 @@ export function Sidebar() {
         name={(() => { const target=sessions.find(s=>s.id===confirmDeleteId); return `${target?.label || target?.nick || t("common.unnamedContact", { key: contactTag(target?.peerPubKeyB64 ?? confirmDeleteId) })} · ${publicKeyLabel(target?.peerPubKeyB64 ?? confirmDeleteId)}`; })()}
         onClose={() => setConfirmDeleteId(null)}
         callOn={deleteOnCall}
-        onConfirm={() => { const id=confirmDeleteId; if (chatOnCall(id)) return; declineRingIn(id); deleteSession(id); setChatFolder(id, undefined); void clearExtensionNotices(id); stopPlayingFrom(chatPath(id), activeSessionId===id); setConfirmDeleteId(null); refreshSessions(); window.dispatchEvent(new Event("session-updated")); if(activeSessionId===id) nav.home(); }} />}
+        onConfirm={() => { const id=confirmDeleteId; if (chatOnCall(id)) return; declineRingIn(id); deleteSession(id); setChatFolder(id, undefined); forgetChatNotices(id, chatPath(id)); stopPlayingFrom(chatPath(id), activeSessionId===id); setConfirmDeleteId(null); refreshSessions(); window.dispatchEvent(new Event("session-updated")); if(activeSessionId===id) nav.home(); }} />}
       {!isMobile && <AccountBar rail={collapsed} />}
 
       {/* Resize Handle */}

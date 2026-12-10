@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { setBrowserHost } from "@ghostly/browser/host";
+import { browserPlatformHost } from "@ghostly/browser/platform/adapter";
 import { startSessionSync } from "@ghostly/browser/platform/sync";
 import { Root } from "../../ui/src/Root";
 import { PeerLockUnavailable, becomeThePeer, untilAskedFor } from "@ghostly/browser/inPageHost";
@@ -21,14 +22,8 @@ import { loadLocale, translatorFor } from "../../ui/src/locales";
 import { countInstallVisit, watchInstallPrompt } from "../../ui/src/lib/installPrompt";
 import { setPushPlatform } from "../../ui/src/lib/wakePush";
 import { APPS_ENABLED } from "@ghostly/browser/shared/features";
-import { servicesPlatform } from "../../ui/src/lib/platform";
-import { setAppOpener, setLinkedFiles, takedownText } from "../../ui/src/lib/apps/open";
-import { appErrorText } from "../../ui/src/lib/apps/errors";
-import { idbPickStore, linkedFilesDatabase, pickSheetText, webLinkedFiles } from "../../ui/src/lib/apps/webFiles";
-import { webOpener } from "../../ui/src/lib/apps/webOpener";
-import { profileDatabase } from "../../ui/src/lib/profileData";
-import { activeProfileId } from "../../ui/src/lib/profiles";
-import { nameInChat } from "../../ui/src/lib/apps/nameInChat";
+import { registerPlatformHost } from "../../ui/src/lib/platformHost";
+import { installLazyWebApps } from "./lazyWebApps";
 import { closeOnlineWakeNotices, closeWakeNotices, currentPush, pushSupported, subscribePush, syncWakeTable, syncWakeText, unsubscribePush } from "./pwa/push";
 import { SHARE_FORWARD_AFTER_MS, askForShare, followNewVersion, handShareOver, listenForShares, listenForTaps, openedForShare, registerServiceWorker } from "./pwa/serviceWorker";
 
@@ -154,6 +149,7 @@ const gate = await openDeviceGate();
 // What a handoff reads and writes of a profile's storage (WISP 06 § The handoff), before the host starts the engine.
 setHandoffProfileHost(handoffProfileHost(webHost.version, "web"));
 setBrowserHost(webHost);
+registerPlatformHost(browserPlatformHost);
 if (gate.full) {
   startSessionSync();
   // Shares for this tab: the one it opened for, and any another tab forwards while this one is the app.
@@ -170,20 +166,7 @@ addEventListener("pagehide", () => webHost.announceDeparture());
 restartWhenRestored();
 // Mini-apps (WISP 1200) open in this server's runner, once the feature is on (or in the e2e suite's build).
 if (gate.full && (APPS_ENABLED || import.meta.env.VITE_APPS_TEST === "1")) {
-  // Files the person picks for an app granted `files`: the client's own sheet; where the browser can keep a picked
-  // folder (Chromium), it is kept in the profile's own database, which goes with it. An uninstalled app's go with it.
-  const linkedFiles = webLinkedFiles({ text: () => pickSheetText(profileTranslator()), store: idbPickStore(() => linkedFilesDatabase(profileDatabase(activeProfileId()))) });
-  setLinkedFiles(linkedFiles);
-  setAppOpener(webOpener({
-    apps: () => servicesPlatform?.apps,
-    nameIn: nameInChat,
-    closeLabel: () => profileTranslator()("common.close"),
-    stoppedLabel: (title, takedown) => takedownText(title, takedown, profileTranslator()),
-    openAgainLabel: () => profileTranslator()("apps.view.openAgain"),
-    errorText: (error) => appErrorText(error, profileTranslator()),
-    // Files the person picks for an app granted `files`: the client's own sheet, links for this page's life.
-    linkedFiles,
-  }));
+  installLazyWebApps(profileTranslator);
 }
 
 root.render(

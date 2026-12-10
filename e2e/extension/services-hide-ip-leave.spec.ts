@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import { createServer as createNetServer, type Server as NetServer } from "node:net";
+import { createServer as createNetServer, type AddressInfo, type Server as NetServer } from "node:net";
 import { connect, linkLegacy } from "../support/fixtures";
 import { expect, test } from "../support/extension";
 
@@ -8,12 +8,13 @@ import { expect, test } from "../support/extension";
  * tab, or a frame, to a server of the contact's, and Chrome connects there before any policy or DevTools refuses the
  * page, which shows that server this device's address. The app says why, and with the setting off it opens as before.
  * The contact's server is a port on this machine that counts who connects, before any TLS.
+ *
+ * Both servers take a free port: a fixed one sat in the ephemeral range, where any outgoing connection on the machine
+ * can hold it (EADDRINUSE), and copies of a test running side by side shared it.
  */
-const APP_PORT = 46075;
-const CONTACT_PORT = 46076;
-
-async function listen(server: Server | NetServer, port: number): Promise<void> {
-  await new Promise<void>((done, failed) => { server.once("error", failed); server.listen(port, "127.0.0.1", () => done()); });
+async function listen(server: Server | NetServer): Promise<number> {
+  await new Promise<void>((done, failed) => { server.once("error", failed); server.listen(0, "127.0.0.1", () => done()); });
+  return (server.address() as AddressInfo).port;
 }
 
 test("a contact's app does not open while Hide my IP from contacts is on, so it never sends this browser to the contact's server", {
@@ -27,11 +28,11 @@ test("a contact's app does not open while Hide my IP from contacts is on, so it 
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     response.end(`<!doctype html><title>Atlas</title><h1>Atlas</h1><script>
       document.body.dataset.ready = "1";
-      setTimeout(() => { location.href = "https://127.0.0.1:${CONTACT_PORT}/away"; }, 1500);
+      setTimeout(() => { location.href = "https://127.0.0.1:${contactPort}/away"; }, 1500);
     </script>`);
   });
-  await listen(contact, CONTACT_PORT);
-  await listen(app, APP_PORT);
+  const contactPort = await listen(contact);
+  const appPort = await listen(app);
   try {
     const [a, b] = await Promise.all([extensionPeer("chrome-a"), extensionPeer("chrome-b")]);
     await linkLegacy(a, b);
@@ -40,7 +41,7 @@ test("a contact's app does not open while Hide my IP from contacts is on, so it 
     await a.page.getByTestId("account-services").click();
     await a.page.getByTestId("add-service").click();
     await a.page.getByTestId("service-name").fill("Atlas");
-    await a.page.getByTestId("service-target").fill(`localhost:${APP_PORT}`);
+    await a.page.getByTestId("service-target").fill(`localhost:${appPort}`);
     await a.page.getByTestId("service-save").click();
     await a.page.getByTestId("service-item").getByTestId("service-people").click();
     await a.page.getByTestId("service-grant").getByRole("switch").click();
@@ -85,8 +86,6 @@ test("a contact's app does not open while Hide my IP from contacts is on, so it 
  * dropped keeps its old copy of the setting while it reconnects, and asks with it off after another tab turned it on.
  * The worker still opens the tab, but the peer serves it only the refusal, so the app never runs to send it away.
  */
-const STALE_APP_PORT = 46077;
-const STALE_CONTACT_PORT = 46078;
 /** A TURN server nobody answers at: the setting needs one, and nothing here may leave the machine. */
 const CLOSED_TURN = "turn:127.0.0.1:46079";
 
@@ -100,11 +99,11 @@ test("a page that still believes Hide my IP from contacts is off gets a tab that
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     response.end(`<!doctype html><title>Atlas</title><h1>Atlas</h1><script>
       document.body.dataset.ready = "1";
-      setTimeout(() => { location.href = "https://127.0.0.1:${STALE_CONTACT_PORT}/away"; }, 1500);
+      setTimeout(() => { location.href = "https://127.0.0.1:${contactPort}/away"; }, 1500);
     </script>`);
   });
-  await listen(contact, STALE_CONTACT_PORT);
-  await listen(app, STALE_APP_PORT);
+  const contactPort = await listen(contact);
+  const appPort = await listen(app);
   try {
     const [a, b] = await Promise.all([extensionPeer("chrome-stale-a"), extensionPeer("chrome-stale-b")]);
     await linkLegacy(a, b);
@@ -113,7 +112,7 @@ test("a page that still believes Hide my IP from contacts is off gets a tab that
     await a.page.getByTestId("account-services").click();
     await a.page.getByTestId("add-service").click();
     await a.page.getByTestId("service-name").fill("Atlas");
-    await a.page.getByTestId("service-target").fill(`localhost:${STALE_APP_PORT}`);
+    await a.page.getByTestId("service-target").fill(`localhost:${appPort}`);
     await a.page.getByTestId("service-save").click();
     await a.page.getByTestId("service-item").getByTestId("service-people").click();
     await a.page.getByTestId("service-grant").getByRole("switch").click();

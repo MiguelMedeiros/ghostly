@@ -1,9 +1,9 @@
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { APPS_CAPABILITY, fromBase64Url } from "@ghostly/core";
+import { APPS_CAPABILITY, canonicalJsonBytes, fromBase64Url } from "@ghostly/core";
 import { APPS_ENABLED } from "../src/shared/features";
 import { appsChat } from "./helpers/appsChat";
-import { BUNDLE_URL, FakeNet, PUBLISHER, bundle, keyOf } from "./appsSupport";
+import { BUNDLE_URL, FakeNet, PUBLISHER, bundle, keyOf, revocation } from "./appsSupport";
 // covers: apps.chat.wire
 
 /**
@@ -122,6 +122,19 @@ describe("apps in the engine (apps/1)", () => {
     await vi.waitFor(() => expect(contactGot).toHaveLength(1));
   });
 
+  it("on: says whether an app is open on this side in a chat, as its opens and closes left it", async () => {
+    const { server, call, id, ref } = await setup({ apps: true });
+    const isOpen = () => server.node.appIsOpen({ linkId: id, ref });
+    expect(isOpen()).toBe(false);
+    await call("appOpen", { linkId: id, ref, version: "1.0.0" });
+    expect(isOpen()).toBe(true);
+    await call("appOpen", { linkId: id, ref, version: "1.0.1" });
+    expect(isOpen()).toBe(true);
+    await call("appClose", { linkId: id, ref });
+    expect(isOpen()).toBe(false);
+    expect(() => server.node.appIsOpen({ linkId: "nope", ref })).toThrow("No such chat");
+  });
+
   it("on: when the last page goes, its apps close and the contact hears it", async () => {
     const { server, page, call, contact, contactGot, id, ref, app } = await setup({ apps: true });
     await vi.waitFor(() => expect(contact.supportsApps).toBe(true));
@@ -159,6 +172,19 @@ describe("apps in the engine (apps/1)", () => {
     expect(contactGot.at(-1)).toEqual({ app, o: "close" });
   });
 
+  it("on: an install is told to the pages, so another tab's Apps page and cards show it installed", async () => {
+    const net = new FakeNet();
+    const v1 = await bundle({ sources: [BUNDLE_URL] });
+    net.put(BUNDLE_URL, v1.bytes);
+    const { call, server } = await setup({ apps: true, appFetch: net.fetch, ref: `${keyOf(PUBLISHER)}/chess` });
+    const told: string[] = [];
+    server.attach({ post: message => { if (message.kind !== "response") told.push(message.kind); } });
+    await call("appPreview", { url: BUNDLE_URL });
+    expect(told).not.toContain("apps-checked");
+    await call("appInstall", { digest: v1.digest, grant: ["chat"] });
+    expect(told).toContain("apps-checked");
+  });
+
   it("on: a waiting update installed is told to the pages, so another tab's screen drops its Update", async () => {
     const net = new FakeNet();
     const v1 = await bundle({ sources: [BUNDLE_URL] });
@@ -171,6 +197,27 @@ describe("apps in the engine (apps/1)", () => {
     const told: string[] = [];
     server.attach({ post: message => { if (message.kind !== "response") told.push(message.kind); } });
     expect(await call("appUpdateAccept", { ref, sequence: 2, added: ["name"] })).toMatchObject({ sequence: 2 });
+    expect(told).toContain("apps-checked");
+  });
+
+  it("on: a waiting update Accept refuses and drops is told to the pages too, so another tab's screen drops its Update", async () => {
+    // An app of its own, apart from the one the test above left installed.
+    const repo = "https://raw.githubusercontent.com/ana/go/HEAD";
+    const net = new FakeNet();
+    const v1 = await bundle({ name: "go", sources: [`${repo}/app.ghostlyapp`] });
+    net.put(`${repo}/app.ghostlyapp`, v1.bytes);
+    const { call, ref, server } = await setup({ apps: true, appFetch: net.fetch, ref: `${keyOf(PUBLISHER)}/go` });
+    await call("appPreview", { url: `${repo}/app.ghostlyapp` });
+    await call("appInstall", { digest: v1.digest, grant: ["chat"] });
+    const v2 = await bundle({ name: "go", sequence: 2, permissions: ["chat", "name"], sources: [`${repo}/app.ghostlyapp`] });
+    net.put(`${repo}/app.ghostlyapp`, v2.bytes);
+    expect((await call("appCheckUpdates", {})).find((r) => r.ref === ref)!.outcome).toBe("ask");
+    // Its publisher revokes it after the check found it: Accept reads that, refuses it, and it waits no more.
+    net.put(`${repo}/ghostly-revoke.json`, canonicalJsonBytes([await revocation(ref, [v2.digest])]));
+    const told: string[] = [];
+    server.attach({ post: message => { if (message.kind !== "response") told.push(message.kind); } });
+    await expect(call("appUpdateAccept", { ref, sequence: 2, added: ["name"] })).rejects.toThrow(/^revoked/);
+    expect((await call("appList", undefined)).find((a) => a.ref === ref)!.pending).toBeUndefined();
     expect(told).toContain("apps-checked");
   });
 

@@ -8,8 +8,21 @@ import { ALLOWED_PREFIX, allowedKey, allowedOrigins, allowLocalOrigin, disallowL
 /**
  * Chrome's optional host permissions for this machine's apps (`http://127.0.0.1/*`). One is granted per host, for
  * every port of it, and every profile of the extension has the same ones: a pattern goes back only once no app any
- * profile shares is at that host, whatever its port.
+ * profile shares is at that host, whatever its port. The three loopback names go as one host (`localAccessPatterns`).
  */
+
+const LOOPBACK = ["localhost", "127.0.0.1", "[::1]"];
+
+/**
+ * What Allow asks Chrome for, and gives back, for `pattern`: a loopback name's comes with the other two's, same scheme.
+ * An app shared at `localhost:3400` may redirect to its own base URL on `127.0.0.1:3400`; the peer follows it, and
+ * without that host's permission CORS fails the hop before its answer is read. The peer still starts a request only at
+ * an address on its profile's list (localAllowList.ts), and keeps a redirect's answer only for the same app.
+ */
+export function localAccessPatterns(pattern: string): string[] {
+  const url = new URL(pattern);
+  return LOOPBACK.includes(url.hostname) ? LOOPBACK.map((name) => `${url.protocol}//${name}/*`) : [pattern];
+}
 
 /** The apps one profile shares, read from its peer database (`services`, kept unsealed) without starting it. */
 async function sharedTargets(dbName: string): Promise<string[]> {
@@ -37,7 +50,9 @@ async function patternsInUse(): Promise<Set<string>> {
   const used = new Set<string>();
   for (const profile of listProfiles()) {
     for (const target of await sharedTargets(databaseFor(namespaceOf(profile.id)))) {
-      try { used.add(localAccessPattern(parseLocalTarget(target).origin)); } catch { /* a target that no longer parses needs nothing */ }
+      try {
+        for (const pattern of localAccessPatterns(localAccessPattern(parseLocalTarget(target).origin))) used.add(pattern);
+      } catch { /* a target that no longer parses needs nothing */ }
     }
   }
   return used;
@@ -57,13 +72,18 @@ async function locked<T>(task: () => Promise<T>): Promise<T> {
   return locks ? await locks.request(LOCK, task) : task();
 }
 
-/** Gives back those of `patterns` no profile needs. A profile that could not be read keeps them all: asking again costs a prompt. */
+/**
+ * Gives back those of `patterns` (with their loopback siblings) that Chrome holds and no profile needs. A profile that
+ * could not be read keeps them all: asking again costs a prompt.
+ */
 function release(patterns: string[]): Promise<void> {
   if (!patterns.length) return Promise.resolve();
   return locked(async () => {
     let used: Set<string>;
     try { used = await patternsInUse(); } catch { return; }
-    const unused = [...new Set(patterns)].filter((pattern) => !used.has(pattern));
+    const { origins = [] } = await chrome.permissions.getAll();
+    const held = new Set(origins);
+    const unused = [...new Set(patterns.flatMap(localAccessPatterns))].filter((pattern) => held.has(pattern) && !used.has(pattern));
     if (unused.length) await chrome.permissions.remove({ origins: unused });
   });
 }
@@ -81,7 +101,7 @@ export function allowLocalAccess(ns: string, origin: string): Promise<void> {
  */
 export function withLocalAccess(pattern: string, origin: string, task: () => Promise<void>): Promise<boolean> {
   return locked(async () => {
-    if (!(await chrome.permissions.contains({ origins: [pattern] }))) return false;
+    if (!(await chrome.permissions.contains({ origins: localAccessPatterns(pattern) }))) return false;
     await allowLocalOrigin(pageNamespace(), origin);
     await task();
     return true;

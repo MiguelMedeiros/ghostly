@@ -1,8 +1,13 @@
-import { flushSessionDraft, getSessionDraft, setSessionDraft, setSessionDraftLater } from "../lib/storage";
+import { flushSessionDraft, getSessionDraft, getSessionDraftMentions, setSessionDraft, setSessionDraftLater } from "../lib/storage";
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, type ClipboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { PaymentComposer } from "./PaymentComposer";
-import { ComposerIdentityPicker, useSharedIdentityCount } from "./identities/ComposerIdentities";
+import { useSharedIdentityCount } from "./identities/sharedIdentityCount";
+import { lazyPart } from "./LazyPart";
+const ComposerIdentityPicker = lazyPart(
+  () => import("./identities/ComposerIdentities").then((m) => m.ComposerIdentityPicker),
+  { dialog: true, closeOf: (p) => p.onClose, fallbackOf: (p) => p.anchorRef },
+);
 import { VoiceRecorderButton } from "./voice/VoiceRecorderButton";
 import { canRecordVoice } from "../lib/voiceRecorder";
 import { sanitizeFileName, type LinkPreview, type TypingKind, type VoiceMeta } from "@ghostly/core";
@@ -17,7 +22,7 @@ import { findSecret, type SecretFinding } from "../lib/parse/secrets";
 import { ExpressionPanel } from "./composer/ExpressionPanel";
 import { CameraCapture, cameraByFileInput, useHasCamera } from "./composer/CameraCapture";
 import { openAppSettings, useCameraRefusal } from "../desktop/androidCameraRefusal";
-import { AppsGlyph, CameraGlyph, DocumentGlyph, IdentityGlyph, MediaGlyph, PaymentGlyph, ServicesGlyph, SmileIcon, TranslateIcon } from "./composer/icons";
+import { AppsGlyph, CameraGlyph, DocumentGlyph, EscrowGlyph, IdentityGlyph, MediaGlyph, PaymentGlyph, ServicesGlyph, SmileIcon, TranslateIcon } from "./composer/icons";
 import type { ComposerServices } from "./composer/servicesRow";
 import { useMentionPicker, type ComposerMentions } from "./composer/MentionPicker";
 import { dhtTextBytes, type GroupMention } from "@ghostly/core";
@@ -27,7 +32,7 @@ import { useLinkPreviewDraft } from "../hooks/useLinkPreviewDraft";
 import { useEngineValue } from "../lib/engineState";
 import { AttachmentSheet } from "./composer/AttachmentSheet";
 import { dragCarriesFiles, droppedFiles, pastedFiles, pasteIsPictureOnly, pasteKeepsFiles, pasteNamesFiles, pasteShowsNothing, PLATFORM_PASTE_FILES, platformDroppedFiles, platformPastedFiles, someNames, type PlatformFiles } from "../lib/pastedFiles";
-import { keepEditWords, keptEditWords } from "../lib/keptEdits";
+import { keepEditWords, keptEditPicks, keptEditWords } from "../lib/keptEdits";
 import { keepShareFor, onShareChange, peekShareFor, shareFiles, shareText, takeShareFor, type IncomingShare } from "../lib/incomingShare";
 import { fitFieldHeight, useFieldFitsView } from "./composer/fieldHeight";
 import { useKeptOnScreen } from "./composer/keptOnScreen";
@@ -43,6 +48,7 @@ import { TranslatePreview } from "./composer/TranslatePreview";
 import { translationStale, useDraftTranslation, type ComposerTranslation, type DraftTranslationFailure } from "../hooks/useDraftTranslation";
 import { draftDirection, languageName } from "../lib/documentLanguage";
 import { carryMentions } from "../lib/translateDraft";
+import { chosenIn, type ChosenMention } from "../lib/parse/mentions";
 import { translateEnabled } from "../lib/translateFlag";
 import { isConvertibleVideo, prepareVideo, type PreparedVideo } from "../lib/videoSend";
 import { cancelConverting, claimFiles, converted, endConverting, endPreparing, releaseFiles, sayInChat, startConverting, startPreparing, useFilesOnTheirWay } from "../lib/filesOnTheirWay";
@@ -105,6 +111,8 @@ interface MessageInputProps {
   services?: ComposerServices;
   /** A 1:1 chat's mini-apps (WISP 1200), from the + menu where Apps shows: one to open with this contact. */
   apps?: { onOpen: () => void; hint?: string };
+  /** A 1:1 chat's or group's WISP 208 Taproot Escrow Contract creator, opened from the + menu. */
+  escrow?: { onOpen: () => void; unavailable?: string };
   /** Who reads what is sent here, for the secret guard's Cashu question (a group's name); the contact otherwise. */
   recipient?: string;
   /** A group's members: "@" opens a picker of them, and a choice names the member by key. */
@@ -145,7 +153,8 @@ interface MessageInputProps {
 export interface SentTranslation { to: string; original: string }
 
 /** A message sent from the field, waiting for the one before it to go. */
-interface Outgoing { words: string; named: GroupMention[]; preview?: LinkPreview; translated?: SentTranslation }
+/** `originalNamed`: with a translation, the mentions of the draft it was made from, which is what comes back if refused. */
+interface Outgoing { words: string; named: GroupMention[]; preview?: LinkPreview; translated?: SentTranslation; originalNamed?: GroupMention[] }
 
 const DEFAULT_MAX = 500;
 const TOAST_DURATION = 5_000;
@@ -177,6 +186,7 @@ export function MessageInput({
   identities,
   services,
   apps,
+  escrow,
   mentions,
   fileUnavailable,
   paymentsUnavailable,
@@ -262,7 +272,18 @@ export function MessageInput({
   const [recording, setRecording] = useState(false);
   const sharedIdentities = useSharedIdentityCount(identities?.peerKey);
   const hasCamera = useHasCamera();
-  const picker = useMentionPicker({ mentions, text, setText, textareaRef, caretRef });
+  // The members picked in the draft and in an edit are each kept apart: an edit opened over the draft replaces the
+  // field's words, which took the draft's picks with them. While the draft is set aside (`draftAside`, below), its
+  // picker reads the words set aside, so they come back named as the edit ends (Escape, Cancel, a save, taken away).
+  // The draft's picks are the ones stored with the draft, and taken back from it when the chat opens again.
+  const draftAside = useRef<string | null>(null);
+  const draftPicker = useMentionPicker({ mentions, text: draftAside.current ?? text, setText, textareaRef, caretRef, kept: () => draftId ? getSessionDraftMentions(draftId) : [] });
+  const editPicker = useMentionPicker({ mentions, text, setText, textareaRef, caretRef });
+  const editPickerRef = useRef(editPicker); editPickerRef.current = editPicker;
+  const editPicks = editPicker.picked;
+  const picker = edit ? editPicker : draftPicker;
+  const pickerRef = useRef(picker); pickerRef.current = picker;
+  const pickedNow = draftPicker.chosen;
   // Translate what I send, this chat's choice on this device (the Translation sheet).
   const translatesSend = useTranslatesWhatISend(draftId);
   // Hide my IP from contacts: reading a link's page tells its site this device's address, and a pasted link may be a
@@ -308,9 +329,9 @@ export function MessageInput({
 
   // Editing: the message's words in the field, the caret at their end; the draft is kept aside until the edit ends.
   // An edit open as this composer went (the chat left for the Share to… picker) comes back with the words typed into it
-  // (lib/keptEdits.ts); the draft set aside is the one in storage, the field's as the composer opens.
+  // and the members picked in them (lib/keptEdits.ts); the draft set aside is the one in storage, the field's as the
+  // composer opens.
   const editKey = edit?.key, editText = edit?.text;
-  const draftAside = useRef<string | null>(null);
   /** The words an edit opened with, until the field shows them: before that, the field still holds the draft. */
   const editOpening = useRef<string | null>(null);
   useEffect(() => {
@@ -319,6 +340,8 @@ export function MessageInput({
     const words = (draftId && keptEditWords(draftId, editKey)) ?? editText;
     editOpening.current = words;
     caretRef.current = words.length;
+    // Placed in these words: another message's edit opened over this one names none of its members.
+    editPickerRef.current.restore(words, draftId ? keptEditPicks(draftId, editKey) : []);
     setText(words);
     textareaRef.current?.focus({ preventScroll: true });
   }, [draftId, editKey, editText]);
@@ -328,8 +351,8 @@ export function MessageInput({
       if (text !== editOpening.current) return;
       editOpening.current = null;
     }
-    keepEditWords(draftId, editKey, text);
-  }, [draftId, editKey, text]);
+    keepEditWords(draftId, editKey, text, editPicks);
+  }, [draftId, editKey, text, editPicks]);
   /** `typed`: what the person wrote while the edit was being saved, which is not the edit: it joins the draft set aside. */
   const endEdit = (typed = "") => {
     const aside = draftAside.current ?? "";
@@ -337,6 +360,7 @@ export function MessageInput({
     draftAside.current = null;
     editOpening.current = null;
     if (draftId) keepEditWords(draftId, null);
+    editPicker.reset();
     setText(draft);
     edit?.onClose();
   };
@@ -347,6 +371,7 @@ export function MessageInput({
     draftAside.current = null;
     editOpening.current = null;
     if (draftId) keepEditWords(draftId, null);
+    editPickerRef.current.reset();
     setText(draft);
   }, [draftId, editKey]);
 
@@ -358,10 +383,10 @@ export function MessageInput({
     // A draft holding a seed or a key is not written to storage; ecash is, since the draft may be its only copy.
     // Not while editing: the draft is the one kept aside.
     if (!draftId) return;
-    if (!editing) setSessionDraftLater(draftId, () => { const found = findSecret(text); setSessionDraft(draftId, found && found.kind !== "cashu" ? "" : text); });
+    if (!editing) setSessionDraftLater(draftId, () => { const found = findSecret(text); setSessionDraft(draftId, found && found.kind !== "cashu" ? "" : text, pickedNow()); });
     const pause = setTimeout(() => flushSessionDraft(draftId), DRAFT_SAVE_PAUSE);
     return () => clearTimeout(pause);
-  }, [draftId,text,editing]);
+  }, [draftId,text,editing,pickedNow]);
   useEffect(() => {
     if (!draftId) return;
     const flush = () => flushSessionDraft(draftId);
@@ -458,13 +483,43 @@ export function MessageInput({
 
   /**
    * What could not go comes back to the field, before what is typed there now: the failed words, then those that waited
-   * behind them. Nothing is dropped. With the chat left meanwhile, it is its draft that gets them.
+   * behind them. Nothing is dropped. With the chat left meanwhile, it is its draft that gets them. With an edit open, the
+   * field holds the edit: they go to the draft set aside (and to storage, as the chat may be left before the edit ends).
+   * The members each named come back with them, in their places, and so do those picked in what is there now.
    */
-  const giveBack = (words: string[]) => {
-    const back = (now: string) => [...words, now].filter((part) => part.trim()).join("\n");
-    if (mounted.current) { setText(back); return; }
+  const giveBack = (failed: { words: string; named: GroupMention[] }[]) => {
+    const back = (now: string, kept: ChosenMention[]) => {
+      const parts = [...failed, { words: now, named: [] }].filter((part) => part.words.trim());
+      const picks: ChosenMention[] = [];
+      let at = 0;
+      for (const part of parts) {
+        picks.push(...chosenIn(part.words, part.named).map((pick) => ({ ...pick, at: pick.at! + at })));
+        at += part.words.length + 1;
+      }
+      // What is there now was not sent: its picks are kept as they are, moved along by the words put before it.
+      const before = at - now.length - 1;
+      if (now.trim()) picks.push(...kept.map((pick) => pick.at === undefined ? pick : { ...pick, at: pick.at + before }));
+      return { text: parts.map((part) => part.words).join("\n"), picks };
+    };
+    const aside = draftAside.current;
+    if (mounted.current && aside !== null) {
+      const { text: draft, picks } = back(aside, draftPicker.chosen());
+      draftAside.current = draft;
+      draftPicker.restore(draft, picks);
+      const id = draftIdRef.current;
+      if (id) setSessionDraftLater(id, () => { const found = findSecret(draft); setSessionDraft(id, found && found.kind !== "cashu" ? "" : draft, picks); });
+      return;
+    }
+    if (mounted.current) {
+      const { text: words, picks } = back(textRef.current, pickerRef.current.chosen());
+      pickerRef.current.restore(words, picks);
+      setText(words);
+      return;
+    }
     const id = draftIdRef.current;
-    if (id) setSessionDraft(id, back(getSessionDraft(id)));
+    if (!id) return;
+    const { text: words, picks } = back(getSessionDraft(id), getSessionDraftMentions(id));
+    setSessionDraft(id, words, picks);
   };
 
   /**
@@ -487,7 +542,7 @@ export function MessageInput({
         }
         if (err) {
           // A translation comes back as the draft it was made from: sent from the field again, it would go as plain text.
-          const failed = outbox.current.splice(0).map((o) => o.translated?.original ?? o.words);
+          const failed = outbox.current.splice(0).map((o) => o.translated ? { words: o.translated.original, named: o.originalNamed ?? [] } : { words: o.words, named: o.named });
           if (mounted.current) showToast(err);
           giveBack(failed);
           return;
@@ -519,7 +574,8 @@ export function MessageInput({
         // what was typed on after the saved words, or in their place, is kept rather than wiped.
         const now = textRef.current;
         const typed = now === text ? "" : (now.startsWith(text) ? now.slice(text.length) : now).trim();
-        if (err) showToast(err); else { picker.reset(); linkPreview.reset(); endEdit(typed); }
+        // The edit's picks go with it (endEdit); the draft's, set aside, come back with its words.
+        if (err) showToast(err); else { linkPreview.reset(); endEdit(typed); }
       } finally {
         saving.current = false;
       }
@@ -543,7 +599,9 @@ export function MessageInput({
     drafting.close();
     picker.reset();
     linkPreview.reset();
+    // Empty at once: a refusal that answers before the field renders again gives back the words, not them twice.
     setText("");
+    textRef.current = "";
     onTyping?.(false);
     if (draftId) setSessionDraft(draftId, "");
     if (textareaRef.current) textareaRef.current.style.height = "auto";
@@ -567,7 +625,8 @@ export function MessageInput({
     const named = carryMentions(text, picker.compose(text), words);
     // Already in that language: it goes as typed, with nothing to keep beside it. A draft holding a seed or a key is
     // not kept either, as it is not kept as a draft: only ecash is.
-    await queue({ words, named, preview: linkPreview.preview ?? undefined, ...(!shown.same && keepsOriginal(shown.source) && { translated: { to: shown.to, original: shown.source } }) });
+    await queue({ words, named, preview: linkPreview.preview ?? undefined, ...(!shown.same && keepsOriginal(shown.source) && {
+      translated: { to: shown.to, original: shown.source }, originalNamed: carryMentions(text, picker.compose(text), shown.source) }) });
   };
 
   /** Whether a draft sent translated keeps its original: not one holding a seed or a key (ecash is kept, as drafts keep it). */
@@ -604,7 +663,7 @@ export function MessageInput({
       const bytes = new TextEncoder().encode(words.trim()).length;
       if ((maxBytes && bytes > maxBytes) || (textBytes && bytes > textBytes)) return false;
       void queue({ words: words.trim(), named: carryMentions(source, named, words.trim()), preview: linkPreview.preview ?? undefined,
-        ...(keepsOriginal(source) && { translated: { to, original: source } }) });
+        ...(keepsOriginal(source) && { translated: { to, original: source }, originalNamed: named }) });
       return true;
     });
     return true;
@@ -1017,6 +1076,9 @@ export function MessageInput({
   const paymentsConfigurable = !paymentComposer && !!payments?.onSaveMethods;
   if (payments || paymentComposer) actions.push({ id: "payment", label: t("composer.payment"), icon: <PaymentGlyph />, testId: "payment-button",
     unavailable: paymentsConfigurable ? undefined : paymentsUnavailable, hint: paymentsConfigurable ? paymentsUnavailable : undefined, onSelect: () => setShowPayment(true) });
+  if (escrow) actions.push({ id: "escrow", label: t("composer.escrow"), icon: <EscrowGlyph />, testId: "composer-escrow",
+    unavailable: escrow.unavailable, oneLine: true,
+    onSelect: () => { plusRef.current?.focus({ preventScroll: true }); escrow.onOpen(); } });
   if (identities) actions.push({ id: "identity", label: t("composer.identity"), icon: <IdentityGlyph />, testId: "composer-identities-button",
     hint: sharedIdentities ? t("composer.identityShared", { count: String(sharedIdentities) }) : undefined, data: { "data-count": sharedIdentities },
     onSelect: () => setShowIdentities(true) });
@@ -1094,7 +1156,7 @@ export function MessageInput({
       </span>
       {toastAction && (
         <button type="button" data-testid="composer-toast-action" onClick={() => { toastAction.run(); hideToast(); }}
-          className="-my-1.5 min-h-8 max-md:min-h-[44px] shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
+          className="-my-1.5 min-h-8 touch:min-h-[44px] shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
           {toastAction.label}
         </button>
       )}
@@ -1138,7 +1200,7 @@ export function MessageInput({
       )}
       {shownConverting && (
         <button ref={cancelRef} type="button" data-testid="video-convert-cancel" onClick={() => cancelConverting(filesId, shown)}
-          className="min-h-6 max-md:min-h-[44px] shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
+          className="min-h-6 touch:min-h-[44px] shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
           {t("common.cancel")}
         </button>
       )}
@@ -1167,7 +1229,7 @@ export function MessageInput({
         onChoose={(code) => guardThen(() => void drafting.translateInto(code, text, picker.compose(text)))} onAgain={translateAgain}
         onSendTranslation={() => void sendTranslation()} onSendOriginal={() => void handleSubmit()}
         onCancel={() => { drafting.close(); textareaRef.current?.focus({ preventScroll: true }); }} />}
-      {linkPreview.draft && <LinkPreviewDraftCard draft={linkPreview.draft} onRemove={linkPreview.remove} />}
+      {linkPreview.draft && <LinkPreviewDraftCard draft={linkPreview.draft} onRemove={() => { linkPreview.remove(); textareaRef.current?.focus({ preventScroll: true }); }} />}
       <div className="composer-row flex items-end gap-2 relative">
         {/* One rounded field: the +, the emoji/GIF panel's smiley and the message. */}
         <div ref={fieldRef} className="composer-field" data-disabled={disabled || undefined}>

@@ -5,13 +5,21 @@ import { failure, startRelay } from "../../../infra/services/push-relay/relay.mj
 
 const body = Buffer.from("encrypted").toString("base64url");
 
+/** The "push service" at https://127.0.0.1/ refuses the connection, as undici reports it, whatever listens on this host's 443. */
+function refusePushService() {
+  const real = globalThis.fetch;
+  vi.stubGlobal("fetch", (input: string, init?: RequestInit) => (String(input).startsWith("https://127.0.0.1/")
+    ? Promise.reject(new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:443"), { code: "ECONNREFUSED" }) }))
+    : real(input, init)));
+}
+
 describe("the push relay's log of a failed forward (infra/services/push-relay)", () => {
   let close: (() => Promise<void>) | undefined;
-  afterEach(async () => { await close?.(); close = undefined; });
+  afterEach(async () => { vi.unstubAllGlobals(); await close?.(); close = undefined; });
 
   it("names why the push service did not answer, never the endpoint", async () => {
     const lines: string[] = [];
-    // The "push service" is 127.0.0.1:443, where nothing listens.
+    refusePushService();
     const relay = await startRelay({ hosts: [/^127\.0\.0\.1$/], log: (...words: unknown[]) => lines.push(words.join(" ")) });
     close = relay.close;
     const answer = await fetch(`http://127.0.0.1:${relay.port}/`, {
@@ -24,7 +32,8 @@ describe("the push relay's log of a failed forward (infra/services/push-relay)",
 
   it("refuses a header value fetch would not send with a 400, as a refusal, not a push service that did not answer", async () => {
     const lines: string[] = [];
-    // Nothing listens at 127.0.0.1:443: a request that reached fetch would be `failed ECONNREFUSED`.
+    // The push service refuses the connection: a request that reached fetch would be `failed ECONNREFUSED`.
+    refusePushService();
     const relay = await startRelay({ hosts: [/^127\.0\.0\.1$/], log: (...words: unknown[]) => lines.push(words.join(" ")) });
     close = relay.close;
     const url = `http://127.0.0.1:${relay.port}/`;

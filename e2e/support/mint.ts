@@ -41,6 +41,43 @@ const requests = /^https:\/\/testnut\.cashu\.space(\/|$)/;
  */
 export const mintEndpoint = (): string => (process.env.E2E_MINT_URL || TEST_MINT).replace(/\/+$/, "");
 
+/** A read of the suite's mint whose answer is the same for the whole run. */
+interface FixedRead { status: number; headers: Record<string, string>; body: Buffer }
+
+/** The mint's description, keysets and keys: its mnemonic is fixed and nothing here rotates a keyset. */
+const FIXED = /^\/v1\/(info|keysets|keys(\/[^/]+)?)$/;
+const fixedReads = new Map<string, Promise<FixedRead | null>>();
+let warmed: Promise<unknown> | undefined;
+
+/**
+ * A fixed read, asked of the mint once per worker and answered from memory after. Under load mintd takes seconds for
+ * any request (2 ms idle, p95 2 s and up to 20 s with two workers of three peers each), and the app gives a mint's
+ * load 12 s (MINT_TIMEOUT_MS) before it says "did not answer": a test failed on the description of a mint that never
+ * changes. Swaps, quotes and proof checks still go to the mint each time. Null when the mint did not answer with 200:
+ * the request then goes to the mint as before, and the next one asks again.
+ */
+function fixedRead(path: string): Promise<FixedRead | null> {
+  let read = fixedReads.get(path);
+  if (read) return read;
+  read = fetch(`${mintEndpoint()}${path}`, { signal: AbortSignal.timeout(60_000) }).then(async (answer) => {
+    if (answer.status !== 200) return null;
+    const headers: Record<string, string> = {};
+    answer.headers.forEach((value, name) => { if (!["content-encoding", "content-length", "transfer-encoding", "connection"].includes(name)) headers[name] = value; });
+    return { status: answer.status, headers, body: Buffer.from(await answer.arrayBuffer()) };
+  }).catch(() => null);
+  fixedReads.set(path, read);
+  const asked = read;
+  void asked.then((answer) => { if (!answer && fixedReads.get(path) === asked) fixedReads.delete(path); });
+  return read;
+}
+
+/** The fixed read a request to the mint asks for, if it is one and the suite's own mint gave it (never the public one). */
+const fixedAnswer = (method: string, pathname: string, search: string): Promise<FixedRead | null> =>
+  mintEndpoint() !== TEST_MINT && method === "GET" && !search && FIXED.test(pathname) ? fixedRead(pathname) : Promise.resolve(null);
+
+/** Reads the fixed answers before the first page asks: once per worker, whether the mint answers or not. */
+const warm = (): Promise<unknown> => mintEndpoint() === TEST_MINT ? Promise.resolve() : (warmed ??= Promise.all(["/v1/info", "/v1/keysets", "/v1/keys"].map(fixedRead)));
+
 /** The mints a Mainnet Cashu wallet starts with (packages/browser/src/shared/mints.ts DEFAULT_MINTS). */
 export const MAINNET_MINTS = ["https://mint.minibits.cash/Bitcoin", "https://21mint.me", "https://mint.mountainlake.io"];
 
@@ -53,8 +90,11 @@ export async function mockMainnetMints(context: BrowserContext): Promise<void> {
   const endpoint = mintEndpoint();
   const [first, ...others] = MAINNET_MINTS;
   const base = new URL(first);
+  await warm();
   await context.route((url) => url.origin === base.origin && url.pathname.startsWith(base.pathname), async (route) => {
     const { pathname, search } = new URL(route.request().url());
+    const fixed = await fixedAnswer(route.request().method(), pathname.slice(base.pathname.length), search);
+    if (fixed) return route.fulfill(fixed).catch(() => {});
     const response = await route.fetch({ url: `${endpoint}${pathname.slice(base.pathname.length)}${search}`, timeout: 60_000 }).catch(() => null);
     if (response) await route.fulfill({ response }).catch(() => {});
     else await route.abort("timedout").catch(() => {});
@@ -66,8 +106,11 @@ export async function mockMainnetMints(context: BrowserContext): Promise<void> {
 export async function attachMint(context: BrowserContext): Promise<void> {
   const endpoint = mintEndpoint();
   if (endpoint === TEST_MINT) return;
+  await warm();
   await context.route(requests, async (route) => {
     const { pathname, search } = new URL(route.request().url());
+    const fixed = await fixedAnswer(route.request().method(), pathname, search);
+    if (fixed) return route.fulfill(fixed).catch(() => {});
     // A mint slow to answer (mintd under load takes seconds for /v1/info now and then) is a slow mint to the
     // app, which retries: not an error of the test that happened to be running while the app polled it.
     const response = await route.fetch({ url: `${endpoint}${pathname}${search}`, timeout: 60_000 }).catch(() => null);
@@ -100,7 +143,11 @@ export async function mintStandIn(): Promise<MintStandIn | undefined> {
   const pem = { key: readFileSync(key), cert: readFileSync(cert) };
   rmSync(work, { recursive: true, force: true });
   const spki = createHash("sha256").update(createPublicKey(pem.cert).export({ type: "spki", format: "der" })).digest("base64");
+  await warm();
   const server = createServer(pem, async (request, response) => {
+    const { pathname, search } = new URL(request.url ?? "/", TEST_MINT);
+    const fixed = await fixedAnswer(request.method ?? "GET", pathname, search);
+    if (fixed) { response.writeHead(fixed.status, fixed.headers).end(fixed.body); return; }
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk as Buffer);
     // No accept-encoding: Chromium accepts zstd, which mintd sends and Node's fetch passes on undecoded.

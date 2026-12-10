@@ -528,7 +528,7 @@ pub fn is_app_label(label: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric())
 }
 
-/// The largest IPC message the webview `label` may post, for `tauri::ipc::set_post_message_limit`: the Ghostly
+/// The largest IPC message the webview `label` may post, for `ipc_limit::guard`: the Ghostly
 /// window's is not bounded, an app window's has room for the broker, and every other window's is tiny.
 pub fn message_limit(label: &str) -> Option<usize> {
     if label == "main" {
@@ -2465,8 +2465,7 @@ mod tests {
             let other = message_limit(label).expect(label);
             assert!(refused <= other && other <= 4 * 1024, "{label}");
         }
-        assert!(include_str!("lib.rs")
-            .contains("tauri::ipc::set_post_message_limit(app_sandbox::message_limit);"));
+        assert!(include_str!("lib.rs").contains(".plugin(ipc_limit::guard())"));
     }
 
     /// WISP 1200: 50 requests a second per app, every call counted, refused ones too; the 51st inside the

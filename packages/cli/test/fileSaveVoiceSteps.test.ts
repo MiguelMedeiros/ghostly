@@ -7,6 +7,7 @@ import { fileStore } from "@ghostly/browser/shared/idb";
 import type { EngineState } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { transfersOf } from "./support/chatView";
 // covers: headless.files
 
 // Every stat the save makes, by path: a voice message stepping to a free name in --dir is one stat a name.
@@ -36,6 +37,7 @@ beforeAll(async () => {
 const rows = [{ id: "peer_v", sender: "peer", timestamp: 1_700_000_005_000, file: { id: "chat-one-in-v" } }];
 const node = {
   getState: () => ({ links: [], groups: [], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState,
+  get transfers() { return transfersOf(this); },
   messagePage: async () => ({ messages: rows, more: false }),
   getMessages: async () => rows,
   fileMessages: async () => rows,

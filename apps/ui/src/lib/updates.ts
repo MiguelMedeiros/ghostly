@@ -53,8 +53,6 @@ export interface UpdatePlatform {
 }
 
 /**
- * Every client that exists swaps this module for the one in `@ghostly/browser`,
- * which asks its host — including Desktop, which builds `/src` the same way and
- * answers with `desktop/updates.ts`. Nothing is left to do here.
+ * Live `UpdatePlatform` binding supplied by the entrypoint via `registerPlatformHost()`.
  */
-export const updatePlatform: UpdatePlatform | null = null;
+export { updatePlatform } from "./platformHost";

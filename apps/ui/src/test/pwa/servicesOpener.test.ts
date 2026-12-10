@@ -473,7 +473,9 @@ describe("opening a contact's app", () => {
       for (let i = 0; i < 10; i++) link.chunk(1, new Uint8Array(1024).fill(i), false);
       await done;
       expect(replies.filter((r) => r.type === "chunk").map((r) => r.type === "chunk" && r.bytes[0])).toEqual([0, 1, 2]);
-      expect(replies.map((r) => r.type)).toEqual(["head", "chunk", "chunk", "chunk", "end"]);
+      // The answer stopped here: what the link still held for it went with it, so the page's port (closed by now) gets
+      // the error in place of the rest.
+      expect(replies.map((r) => r.type)).toEqual(["head", "chunk", "chunk", "chunk", "error"]);
       expect(link.controls()).toContainEqual(expect.objectContaining({ t: "rst", id: 1 }));
       expect(closed()).toBe(true);
     });

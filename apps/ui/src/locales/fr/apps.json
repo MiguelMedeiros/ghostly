@@ -45,6 +45,7 @@
   },
   "card": {
     "ask": "Demandez un lien à {{name}}",
+    "blocked": "Vous avez bloqué {{name}}. Débloquez ce contact pour utiliser des apps ensemble",
     "contactCannot": "L'app de {{name}} ne lance pas encore d'apps",
     "installed": "Installée",
     "join": "Rejoindre",
@@ -84,6 +85,7 @@
     "notStore": "Ce lien ne contient pas de boutique valide.",
     "offline": "Vous êtes hors ligne.",
     "otherApp": "Le lien contient une autre app.",
+    "otherCopy": "Ce lien contient une autre copie de la version indiquée par la carte.",
     "permissionsChanged": "Cette mise à jour ajoute maintenant d'autres autorisations. Revoyez-les avant de mettre à jour.",
     "privateLink": "Ce lien a une partie après ? ou #, là où se trouve le jeton d'un dépôt privé, et elle parviendrait à vos contacts avec l'app. Publiez l'app dans un dépôt public et collez ce lien.",
     "refused": "Ghostly ne l'installera pas",
@@ -101,12 +103,15 @@
     "unlistedVersion": "Le lien contient une version que cette boutique ne propose pas encore.",
     "updateFilesGone": "Les fichiers de la mise à jour ont disparu. Ghostly les récupère à la prochaine vérification.",
     "updateGone": "Cette mise à jour n'attend plus. La version installée est celle affichée ci-dessus.",
+    "updateRemoved": "Une boutique que vous avez ajoutée a retiré cette mise à jour. La version installée est celle affichée ci-dessus.",
+    "updateRevoked": "Son éditeur a révoqué cette mise à jour. La version installée est celle affichée ci-dessus.",
     "updateUnlisted": "Cette boutique ne propose plus cette mise à jour. Ghostly regarde ce qu'elle propose à la prochaine vérification."
   },
   "files": {
     "allow": "Autoriser",
     "askAgain": "{{app}} demande à lire « {{name}} » à nouveau",
     "askAgainMore": "{{app}} demande à lire « {{name}} » et {{count}} autres à nouveau",
+    "askAgainMore_one": "{{app}} demande à lire « {{name}} » et {{count}} autre à nouveau",
     "askFiles": "{{app}} demande à lire des fichiers",
     "askFolder": "{{app}} demande à lire un dossier",
     "chooseFiles": "Choisir des fichiers",
@@ -225,6 +230,7 @@
     "stoppedRemoved": "{{title}} a été arrêtée : {{store}} a retiré cette version",
     "stoppedRevoked": "{{title}} a été arrêtée : son éditeur a révoqué cette version",
     "stoppedUnresponsive": "{{title}} ne répondait plus et a été fermée, pour que vos discussions continuent de fonctionner. Rouvrez-la ou, si cela se reproduit, prévenez son éditeur.",
+    "stoppedUnresponsiveBlocked": "{{title}} ne répondait plus et a été fermée, pour que vos discussions continuent de fonctionner. Vous avez bloqué {{name}} : débloquez ce contact pour la rouvrir.",
     "with": "{{title}} avec {{name}}",
     "withName": "avec {{name}}",
     "withSharing": "{{title}} · partage un fichier avec {{name}}"

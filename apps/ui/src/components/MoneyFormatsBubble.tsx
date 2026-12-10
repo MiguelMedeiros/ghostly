@@ -19,7 +19,7 @@ import { OpenInWallet } from "./OpenInWallet";
 import { MoneyCopyRefused } from "./MoneyCopy";
 import { useMoneyCopy } from "../hooks/useMoneyCopy";
 import { ONCHAIN_FEE_CAP } from "./walletCardData";
-import { formatAmount, formatTokenAmount } from "../lib/amount";
+import { formatAmount, formatDecimal, formatTokenAmount } from "../lib/amount";
 import { useAmountText } from "../hooks/useAmountText";
 import { problemText, type Problem } from "../lib/problemText";
 import { qrFits } from "../lib/qrFits";
@@ -249,7 +249,7 @@ function OnchainCard({ request, mine, off, lightning }: { request: OnchainReques
   const state = wallet?.getState() ?? null;
   const view = networkView(state, request.network), other = networkView(state, request.network === "mainnet" ? "testnet" : "mainnet");
   const bitcoin = view?.bitcoin;
-  const { copied, failed, copy } = useMoneyCopy(request.address);
+  const { copied, failed, copy, status: copyStatus } = useMoneyCopy(request.address);
   const chainName = request.chain === "regtest" ? "regtest" : request.chain === "testnet" ? "testnet / signet" : undefined;
   const payable = !!wallet && !mine && !off && !request.unsupported;
   let status: React.ReactNode = null;
@@ -280,6 +280,7 @@ function OnchainCard({ request, mine, off, lightning }: { request: OnchainReques
         detail={request.address} qr={request.uri ?? `bitcoin:${request.address}`}
       >
         {status}
+        {copyStatus}
         <button className={quiet} onClick={copy}>{copied ? t("payments.invoice.copied") : t("payments.formats.copyAddress")}</button>
         <OpenInWallet className={`${quiet} no-underline text-inherit`} uri={request.uri ?? `bitcoin:${request.address}`} title={t("payments.formats.openBitcoinTitle")} testId="onchain-open-wallet">{t("payments.invoice.openWallet")}</OpenInWallet>
         {failed && <MoneyCopyRefused value={request.address} />}
@@ -296,13 +297,13 @@ function OnchainCard({ request, mine, off, lightning }: { request: OnchainReques
 
 function Bolt12Card({ offer }: { offer: Bolt12Offer }) {
   const { t } = useI18n();
-  const { copied, failed, copy } = useMoneyCopy(offer.offer);
+  const { copied, failed, copy, status: copyStatus } = useMoneyCopy(offer.offer);
   const chain = offer.network === "testnet" && offer.chain !== "other" ? offer.chain : undefined;
   const amount = offer.amountSat !== undefined
     ? <Amount sats={offer.amountSat} network={offer.network} />
     : offer.currency && offer.currencyAmount !== undefined
       ? <span className="text-[15px] font-semibold">{offer.currency} {offer.currencyAmount.toString()} <span className="text-xs font-normal">{t("payments.formats.smallestUnit")}</span></span>
-      : offer.amountMsat !== undefined ? <span className="text-[15px] font-semibold">{t("payments.formats.millisats", { amount: offer.amountMsat.toString() })}</span>
+      : offer.amountMsat !== undefined ? <span className="text-[15px] font-semibold">{t("payments.formats.millisats", { amount: formatDecimal(offer.amountMsat.toString(), t.language) })}</span>
       : <span className="text-[15px] font-semibold">{t("payments.invoice.anyAmount")}</span>;
   return (
     <Shell
@@ -310,6 +311,7 @@ function Bolt12Card({ offer }: { offer: Bolt12Offer }) {
       lines={[offer.description, offer.issuer ? t("payments.formats.from", { issuer: offer.issuer }) : undefined, t("payments.formats.bolt12Hint")]}
       detail={offer.offer} qr={offer.offer.toUpperCase()}
     >
+      {copyStatus}
       <button className={quiet} onClick={copy}>{copied ? t("payments.invoice.copied") : t("payments.formats.copyOffer")}</button>
       <OpenInWallet className={`${quiet} no-underline text-inherit`} uri={`lightning:${offer.offer}`} title={t("payments.invoice.openTitle")} testId="bolt12-open-wallet">{t("payments.invoice.openWallet")}</OpenInWallet>
       {failed && <MoneyCopyRefused value={offer.offer} />}
@@ -324,7 +326,7 @@ function ArkCard({ request, mine, off }: { request: ArkRequest; mine: boolean; o
   const rail = request.kind;
   const view = networkView(state, request.network), other = networkView(state, request.network === "mainnet" ? "testnet" : "mainnet");
   const ark = rail === "arkade" ? view?.ark : view?.bark;
-  const { copied, failed, copy } = useMoneyCopy(request.address);
+  const { copied, failed, copy, status: copyStatus } = useMoneyCopy(request.address);
   const uri = request.uri ?? `bitcoin:?ark=${request.address}`;
   let status: React.ReactNode = null;
   if (wallet && !mine && !off) {
@@ -352,6 +354,7 @@ function ArkCard({ request, mine, off }: { request: ArkRequest; mine: boolean; o
       detail={request.address} qr={uri}
     >
       {status}
+      {copyStatus}
       <button className={quiet} onClick={copy}>{copied ? t("payments.invoice.copied") : t("payments.formats.copyAddress")}</button>
       {failed && <MoneyCopyRefused value={request.address} />}
     </Shell>
@@ -363,7 +366,7 @@ function UsdtCard({ request, mine, off }: { request: UsdtRequest; mine: boolean;
   const wallet = useWalletPlatform();
   const state = wallet?.getState() ?? null;
   const chain = request.chainId !== undefined ? USDT_CHAINS[request.chainId]?.name ?? t("payments.formats.chainId", { id: request.chainId }) : undefined;
-  const { copied, failed, copy } = useMoneyCopy(request.recipient);
+  const { copied, failed, copy, status: copyStatus } = useMoneyCopy(request.recipient);
   const network = request.network;
   const view = network ? networkView(state, network) : undefined, other = network ? networkView(state, network === "mainnet" ? "testnet" : "mainnet") : undefined;
   const usdt = view?.usdt;
@@ -404,6 +407,7 @@ function UsdtCard({ request, mine, off }: { request: UsdtRequest; mine: boolean;
       lines={[]} detail={request.recipient} qr={request.uri ?? request.recipient}
     >
       {status}
+      {copyStatus}
       <button className={quiet} onClick={copy}>{copied ? t("payments.invoice.copied") : t("payments.formats.copyAddress")}</button>
       {failed && <MoneyCopyRefused value={request.recipient} />}
     </Shell>
@@ -416,7 +420,7 @@ function UsdtCard({ request, mine, off }: { request: UsdtRequest; mine: boolean;
  */
 function MoneroCard({ request, mine }: { request: MoneroRequest; mine: boolean }) {
   const { t } = useI18n();
-  const { copied, failed, copy } = useMoneyCopy(request.address);
+  const { copied, failed, copy, status: copyStatus } = useMoneyCopy(request.address);
   const [info, setInfo] = useState(false);
   const infoId = useId();
   const amount = request.amount !== undefined
@@ -428,6 +432,7 @@ function MoneroCard({ request, mine }: { request: MoneroRequest; mine: boolean }
       amount={amount} lines={[request.recipientName, request.description]} detail={request.address} qr={request.uri}
     >
       {!mine && <OpenInWallet className={`${button} no-underline`} uri={request.uri} title={t("payments.formats.moneroPayTitle")} testId="monero-pay">{t("payments.invoice.pay")}</OpenInWallet>}
+      {copyStatus}
       <button className={quiet} onClick={copy}>{copied ? t("payments.invoice.copied") : t("payments.formats.copyAddress")}</button>
       {!mine && <InfoButton open={info} onToggle={() => setInfo(!info)} controls={infoId} testId="monero-info" className="self-center" />}
       {!mine && info && <p id={infoId} className="basis-full order-last chat-text-pay-line leading-snug m-0 text-text-primary/80" data-testid="monero-info-text">{t("payments.formats.moneroInfo")}</p>}

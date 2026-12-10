@@ -348,10 +348,11 @@ describe("the header while the tab lost its peer", () => {
       <PeerPresenceLine peerKey={PEER} testId="chat-presence" />
       <ChatConnection peerKey={PEER} />
     </div>);
-    act(() => view.engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", peerPresence: "active", pairing: { status: "ready", transport: "webrtc/1" } as Pairing })] }));
+    act(() => view.engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", peerPresence: "active", availableTransports: ["webrtc/1", "iroh/1", "hyperdht/1"], pairing: { status: "ready", transport: "webrtc/1" } as Pairing })] }));
     const trigger = screen.getByTestId("connection-options");
     expect(trigger).toHaveAttribute("data-state", "connected");
     expect(trigger).toHaveAttribute("aria-label", "Connection options: Connected · WebRTC");
+    expect(screen.getByTestId("connection-option-webrtc")).toHaveAttribute("data-in-use", "");
     expect(screen.getByTestId("chat-avatar-presence")).toHaveAttribute("data-tone", "online");
     expect(screen.getByTestId("chat-presence-presence")).toHaveTextContent("Online");
 
@@ -360,6 +361,8 @@ describe("the header while the tab lost its peer", () => {
     expect(trigger).not.toHaveAttribute("data-transport");
     expect(trigger).toHaveAttribute("aria-label", "Connection options: Connecting…");
     expect(screen.getByTestId("connection-state")).toHaveTextContent("Connecting…");
+    // Nor is a transport row "In use · N ms" beside it.
+    expect(screen.getByTestId("transport-options").querySelector("[data-in-use]")).toBeNull();
     expect(within(trigger).getByTestId("connection-dot")).toHaveClass("bg-text-muted", "motion-safe:animate-pulse");
     expect(screen.queryByText("Connected · WebRTC")).not.toBeInTheDocument();
     expect(screen.queryByTestId("chat-avatar-presence")).not.toBeInTheDocument();
@@ -370,6 +373,7 @@ describe("the header while the tab lost its peer", () => {
     await back();
     expect(trigger).toHaveAttribute("data-state", "connected");
     expect(trigger).toHaveAttribute("aria-label", "Connection options: Connected · WebRTC");
+    expect(screen.getByTestId("connection-option-webrtc")).toHaveAttribute("data-in-use", "");
     expect(screen.getByTestId("chat-avatar-presence")).toHaveAttribute("data-tone", "online");
   });
 

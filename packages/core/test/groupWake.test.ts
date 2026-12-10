@@ -90,4 +90,22 @@ describe("whom a message wakes", () => {
     expect(later).toHaveLength(GROUP_WAKE_GROUP_LIMIT);
     expect(later.some(w => first.some(f => f.member === w.member))).toBe(false);
   });
+
+  it("a clock stepped back does not freeze member or per-group mention limits for the length of the step", () => {
+    const limiter = new GroupWakeLimiter();
+    const members = Array.from({ length: 8 }, key);
+    const named = mentioning(...members);
+    let now = 1_800_003_600_000;
+    const first = groupWakes({ group: "g", ...named, limiter, now, target: m => m, reachable: () => false });
+    expect(first).toHaveLength(GROUP_WAKE_GROUP_LIMIT);
+
+    // An NTP step sets the clock back by an hour: the per-group window still enforces the 1-minute cap now,
+    // and frees after 1 minute instead of 61 minutes; woken members free after 5 minutes instead of 65 minutes.
+    now -= 60 * 60_000;
+    expect(groupWakes({ group: "g", ...named, limiter, now, target: m => m, reachable: () => false })).toHaveLength(0);
+    const afterMinute = groupWakes({ group: "g", ...named, limiter, now: now + GROUP_WAKE_GROUP_WINDOW_MS, target: m => m, reachable: () => false });
+    expect(afterMinute).toHaveLength(GROUP_WAKE_GROUP_LIMIT);
+    expect(limiter.take("h", first[0]!.member, now + GROUP_WAKE_MEMBER_INTERVAL_MS - 1)).toBe(false);
+    expect(limiter.take("h", first[0]!.member, now + GROUP_WAKE_MEMBER_INTERVAL_MS)).toBe(true);
+  });
 });

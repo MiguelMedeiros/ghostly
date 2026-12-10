@@ -413,6 +413,52 @@ describe("a move on mobile data: files over the limit stay on the old device", (
     await move(onward, 0);
     expect(onward.takerRecords.record.fetchFiles).toEqual([{ sha256: large.sha256, size: large.size, ids: ["large", "large-twin"], on: A }]);
     expect(filesOn(onward.takerRecords.record, A)).toEqual({ count: 1, bytes: large.size });
+
+    // A still knows B active when C's link opens and asks for the file: A checks the turn once and serves C at once,
+    // without holding C back for the two-minute retry wait.
+    const { LeftFilesServer, LeftFilesFetcher } = await filesModule();
+    let checks = 0;
+    const linkAC = new Link();
+    const server = new LeftFilesServer({
+      links: linkAC.end(A, C),
+      records: w.giverRecords,
+      read: (id, offset, length) => w.profile.read(id, offset, length),
+      checkTurn: async () => {
+        checks += 1;
+        await w.giverRecords.amend({ activeSlot: 2, turn: onward.takerRecords.record.turn });
+      },
+    });
+    const fetcher = new LeftFilesFetcher({ links: linkAC.end(C, A), records: onward.takerRecords, store: onward.live, metered: () => false });
+    linkAC.attach(A, { receive: (from, frame) => server.receive(from, frame), linkChanged: (key, live) => server.linkChanged(key, live) });
+    linkAC.attach(C, { receive: (from, frame) => (fetcher.takes(frame) ? fetcher.receive(from, frame) : undefined), linkChanged: (key, live) => fetcher.linkChanged(key, live) });
+    stops.push(() => { server.stop(); fetcher.stop(); });
+
+    await fetcher.kick();
+    await until(() => onward.takerRecords.record.fetchFiles === undefined);
+    expect(checks).toBe(1);
+    expect(linkAC.frames("handoff-file-request", C).length).toBe(1);
+    expect(digestOf(onward.live.bytes.get("large")!)).toBe(large.sha256);
+    expect(digestOf(onward.live.bytes.get("large-twin")!)).toBe(large.sha256);
+
+    // A listed standby that is not active makes it check the turn at most once in 30 s, and an unlisted key not at all.
+    let now = 1_000;
+    let pacedChecks = 0;
+    const paced = new LeftFilesServer({
+      links: linkAC.end(A, B),
+      records: w.giverRecords,
+      read: (id, offset, length) => w.profile.read(id, offset, length),
+      checkTurn: async () => { pacedChecks += 1; },
+      now: () => now,
+    });
+    stops.push(() => paced.stop());
+    await paced.receive(toBase64Url(new Uint8Array(32).fill(9)), handoffFileRequestFrame(large.sha256));
+    expect(pacedChecks).toBe(0);
+    await paced.receive(B, handoffFileRequestFrame(large.sha256));
+    await paced.receive(B, handoffFileRequestFrame(large.sha256));
+    expect(pacedChecks).toBe(1);
+    now += 30_000;
+    await paced.receive(B, handoffFileRequestFrame(large.sha256));
+    expect(pacedChecks).toBe(2);
   });
 
   it("moved back to a device that lost it meanwhile: nothing to fetch from itself", async () => {

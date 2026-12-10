@@ -290,6 +290,30 @@ describe("the sheet's words", () => {
     }
     document.documentElement.removeAttribute("dir");
   });
+
+  it("describe the sheet with its note, read as it takes the focus: the pick's sheet and the read-again one, in each language", async () => {
+    /** The text a screen reader reads as the sheet's description: the elements its aria-describedby names. */
+    const description = (box: HTMLElement) => (box.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
+    for (const language of ["en", "pt"] as const) {
+      const words = pickSheetText(translatorFor(language));
+      const host = webLinkedFiles({ text: () => words, picker: async () => null });
+      const pick = host.pick(REF, "Cinema", { folder: true, accept: [] });
+      const box = (await shown("[data-testid=app-files-sheet] [role=dialog]"));
+      expect(document.activeElement).toBe(box);
+      expect(description(box)).toBe(words.note("Cinema"));
+      (box.querySelector("[data-testid=app-files-cancel]") as HTMLButtonElement).click();
+      await expect(pick).rejects.toThrow(/^cancelled: /);
+
+      const state = { permission: "prompt" as PermissionState, asked: 0 };
+      const store = memoryStore();
+      await store.put({ ref: REF, id: "folder", keep: { dir: fakeDir("Films", {}, state) }, entries: [{ id: "e", path: "Films/a.mp4", size: 1, modified: 9 }] });
+      const listed = webLinkedFiles({ text: () => words, store }).list(REF, "Cinema");
+      const again = await shown("[data-testid=app-files-again] [role=dialog]");
+      expect(description(again)).toBe(words.note("Cinema"));
+      (again.querySelector("[data-testid=app-files-cancel]") as HTMLButtonElement).click();
+      await listed;
+    }
+  });
 });
 
 /** A folder as the File System Access API hands it over: names, files, and what the browser lets the page do now. */

@@ -6,6 +6,7 @@
     "connectingCommunity": "Ya estás dentro. Los mensajes salen cuando se alcance a un miembro.",
     "connectingMembers": "Ya estás dentro. Los mensajes salen cuando se alcance a un miembro.",
     "editFailed": "No se pudo editar el mensaje",
+    "escrowNeedThree": "El depósito en garantía requiere al menos 3 miembros en el grupo",
     "gone": "Este grupo ya no está en este dispositivo.",
     "invitation": "Invitación de {{contact}}",
     "invitationUnknown": "Invitación de un contacto",
@@ -103,7 +104,7 @@
   "hubs": {
     "auto": "Hub si está siempre activo",
     "badge": "hub",
-    "choice": "Hub",
+    "choiceFor": "Rol de hub de {{name}}",
     "exclude": "Nunca hub",
     "note": "Un hub reenvía los mensajes del grupo a los miembros conectados a él. Ve quién habla y cuándo, no lo que se dice.",
     "pin": "Siempre hub"
@@ -206,6 +207,8 @@
   },
   "makeAdmin": {
     "body": "Dejarás de ser el admin. Solo {{name}} podrá renombrar el grupo, cambiar su foto y su enlace, invitar o eliminar miembros, y devolverte el rol.",
+    "invitesWithdrawn": "Tus invitaciones a {{names}} se retiran. {{name}} puede enviarles otras.",
+    "invitesWithdrawn_one": "Tu invitación a {{names}} se retira. {{name}} puede enviarle otra.",
     "title": "¿Hacer a {{name}} el admin?"
   },
   "member": {

@@ -1,6 +1,6 @@
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import type { WalletNetwork } from "@ghostly/core";
-import { cut, insideUrl, trimUriEnd, URI_MAX_CHARS } from "./money-text";
+import { aroundAddress, cut, insideUrl, trimUriEnd, URI_MAX_CHARS } from "./money-text";
 
 export type MoneroChain = "mainnet" | "stagenet" | "testnet";
 
@@ -118,7 +118,7 @@ export function findMoneroAddress(text: string): { request: MoneroRequest; rest:
   if (/(?<![A-Za-z0-9])monero:/i.test(text)) return null;
   for (const match of text.matchAll(BARE)) {
     const decoded = insideUrl(text, match.index!) ? null : decodeMoneroAddress(match[0]);
-    if (decoded) return { request: { address: match[0], ...decoded, uri: `monero:${match[0]}` }, rest: cut(text, match.index!, match[0].length) };
+    if (decoded) return { request: { address: match[0], ...decoded, uri: `monero:${match[0]}` }, rest: aroundAddress(text, match.index!, match[0].length) };
   }
   return null;
 }

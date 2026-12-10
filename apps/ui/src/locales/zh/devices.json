@@ -20,6 +20,35 @@
     "tryAgain": "重试",
     "waiting": "正在等待你的另一台设备…"
   },
+  "companion": {
+    "cliHint": "在你的 CLI 伴随节点上运行以下命令以注册此设备",
+    "codeLabel": "配对码或伴随节点公钥",
+    "codePlaceholder": "ghostly-companion:v1:... 或设备公钥",
+    "connected": "已连接",
+    "copyCodeFailed": "无法复制。请选择上方的代码并手动复制。",
+    "hideCode": "隐藏配对码",
+    "info": "与你自己的 CLI 守护进程端到端同步聊天、群组、联系人和已读位置。钱包密钥、ecash 与主网支出绝不会同步。",
+    "lead": "24/7 CLI 伴随节点",
+    "leadHint": "通过你自己的无头 Ghostly 守护进程全天候接收并补齐离线消息。",
+    "nameLabel": "名称（可选）",
+    "namePlaceholder": "家用树莓派",
+    "offline": "离线",
+    "pairButton": "配对伴随节点",
+    "pairSubmit": "保存伴随节点",
+    "peerStats": "待发送的更改：{{pending}} · 已同步：{{scopes}}",
+    "rePairNotice": "密钥已轮换。请将新的配对码分享给：{{devices}}",
+    "revokeButton": "撤销",
+    "revokeConfirm": "确认撤销",
+    "secretLabel": "共享密钥（仅填公钥时使用）",
+    "secretPlaceholder": "使用配对码时可留空",
+    "showCode": "显示配对码",
+    "summary": "已同步（聊天、群组、联系人）：{{scopes}} · 保留的更改：{{buffered}}",
+    "syncDone": "伴随节点同步已完成。",
+    "syncNow": "立即同步",
+    "syncing": "同步中…",
+    "title": "伴随同步",
+    "walletSafetyNote": "钱包助记词、Cashu 凭证与主网支出绝不会通过伴随同步离开此设备。"
+  },
   "defaultName": {
     "app": "{{os}} 应用",
     "browser": "浏览器",
@@ -263,8 +292,7 @@
     "home": {
       "bark": "在那里尚未完成的退出或发送无法在这里完成。",
       "fedimint": "在这里会从其联盟恢复；这种恢复尚未经过验证。",
-      "line": "{{wallet}} 位于 {{device}}。移除后，它会改在这里打开。",
-      "usdt": "在你确认其最后一笔交易已上链之前，这里无法发送。"
+      "line": "{{wallet}} 位于 {{device}}。移除后，它会改在这里打开。"
     },
     "later": "{{size}} 的大文件仍然只在 {{device}} 上。",
     "laterNext": "两台设备都开着时它们会传过来。如果先移除它，这些文件就会丢失。",
@@ -368,8 +396,7 @@
       "home": {
         "bark": "在这里尚未完成的退出或发送，没有它就无法完成。",
         "fedimint": "你的其他设备会从其联盟恢复它；这种恢复尚未经过验证。",
-        "line": "{{wallet}} 位于此设备。它在这里保存的内容不在你的其他设备上。",
-        "usdt": "在你确认其最后一笔交易已上链之前，你的其他设备无法从它发送。"
+        "line": "{{wallet}} 位于此设备。它在这里保存的内容不在你的其他设备上。"
       },
       "removing": "正在移除…",
       "title": "从此设备移除 {{name}}？"
@@ -395,6 +422,7 @@
   },
   "takeover": {
     "checking": "正在确认哪台设备在使用 · 约 30 秒",
+    "closed": "你的设备组已被其他方式关闭。",
     "confirm": "输入 {{device}} 以确认",
     "fail": {
       "changed": "此设备上次持有个人资料之后，锁定密码已更改",
