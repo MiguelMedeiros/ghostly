@@ -744,8 +744,10 @@ export class GroupOps {
   groupCallToken(params: { groupId: string }): Promise<GroupCallPass> { return runGroupCallToken(this.node, params); }
   groupCallModerate(params: { groupId: string; act: GroupCallModerationAct; target?: string; src?: GroupCallSource[] }): Promise<GroupCallModerationResult> { return runGroupCallModerate(this.node, params); }
 
-  stopTimers(): void {
-    this.groupEdits.stop();
+  /** Resolves once the card updates still waiting for their pace are shown. */
+  stopTimers(): Promise<void> {
+    const cards = this.groupEdits.stop();
     this.groups.files?.stopSweeps();
+    return cards;
   }
 }

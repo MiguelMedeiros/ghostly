@@ -3064,7 +3064,8 @@ export class ChatOps {
   messagePage(asked: Parameters<typeof node_messagePage>[1]): Promise<MessagePage> { return node_messagePage(this.node, asked); }
   statusCardIndex(): Promise<CardIndexRow[]> { return node_statusCardIndex(this.node); }
 
-  stopTimers(): void {
+  /** Resolves once the contacts' card updates still waiting for their pace are shown. */
+  stopTimers(): Promise<void> {
     if (this.spareTimer) { clearTimeout(this.spareTimer); this.spareTimer = null; }
     for (const timer of this.reactionTimers.values()) clearTimeout(timer);
     this.reactionTimers.clear();
@@ -3076,7 +3077,7 @@ export class ChatOps {
     for (const restore of this.cardRestores.values()) clearTimeout(restore.timer);
     this.cardRestores.clear();
     this.reactions.stop();
-    this.cardEdits.stop();
+    return this.cardEdits.stop();
   }
 
   stopOutboxes(): Promise<PromiseSettledResult<void>[]> {
