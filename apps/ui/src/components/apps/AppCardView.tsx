@@ -7,7 +7,7 @@ import { Button } from "../wallet/ui";
 import { AppIcon, Fingerprint } from "./AppIcon";
 import { AppInstallDialog, InstalledAppDialog } from "./AppInstallDialog";
 import { NAME, aroundName, withName } from "./aroundName";
-import { appStopped, refreshInstalledApps, useInstalledApp } from "../../lib/apps/installed";
+import { appStopped, installedAppsTold, readInstalledAppsSince, useInstalledApp } from "../../lib/apps/installed";
 import { appsBlock, appsUnavailable } from "../../lib/apps/availability";
 import { openApp } from "../../lib/apps/open";
 import { appErrorText } from "../../lib/apps/errors";
@@ -100,14 +100,15 @@ export function AppCardView({ card, mine, contact, linkId, peerKey, time, marks 
   const open = (runAnyway = false) => {
     if (opening || appsBlock(servicesPlatform?.getPeer(peerKey)) === "blocked") return;
     setError(null); setOpening(runAnyway ? "anyway" : "open");
-    const lacked = app?.run.status === "needs-files";
+    const lacked = app?.run.status === "needs-files", since = installedAppsTold();
     // Refused (removed or revoked since the list was read): the list is read again first, so the card says Stopped,
     // and offers Run anyway only for a store's removal, as the Apps page then does. Refused as the contact was blocked
     // meanwhile (the chat did not close): the blocked line says why, and nothing is left to say after Unblock.
     void openApp(card.ref, linkId, { runAnyway })
-      // Opening is what fetched its files (a restored profile): every screen's list says so, and the icon shows.
-      .then(() => { if (lacked) void refreshInstalledApps(); }, async (e: unknown) => {
-        await refreshInstalledApps();
+      // Opening is what fetched its files (a restored profile): every screen's list says so, and the icon shows. The
+      // engine told every page as they came back, and that read is the one: not a second whole list.
+      .then(() => { if (lacked) void readInstalledAppsSince(since); }, async (e: unknown) => {
+        await readInstalledAppsSince(since);
         if (appsBlock(servicesPlatform?.getPeer(peerKey)) !== "blocked") setError(appErrorText(e, t));
       })
       .finally(() => setOpening(null));
