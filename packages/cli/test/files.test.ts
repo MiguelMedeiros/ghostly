@@ -1,6 +1,6 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { NO_PICTURE_METADATA } from "@ghostly/core";
 import { FILE_BYTES_STEP } from "@ghostly/browser/shared/fileBytes";
@@ -314,6 +314,8 @@ describe("group administration", () => {
     });
     // The engine's own words, by any other way in (`ghostly engine makeGroupAdmin`), are a refusal too.
     expect(asCliError(left)).toMatchObject({ code: "refused", message: left.message });
+    // The words are the engine's: a change there must fail here, not turn this back into `engine` unseen.
+    expect(readFileSync(resolve(import.meta.dirname, "../../core/src/groupCommunity.ts"), "utf8")).toContain(`throw new Error(${JSON.stringify(left.message)})`);
   });
 
   it("a member's whole key is that member, whatever another member calls itself", () => {
