@@ -8,7 +8,7 @@ import { Button, Notice } from "../wallet/ui";
 import { AppIcon, Fingerprint } from "./AppIcon";
 import { AppInstallDialog } from "./AppInstallDialog";
 import { StudioLoading } from "./StudioLoading";
-import { appStopped, refreshInstalledApps, sendOpenedCard, useBuiltInApps, useInstalledApps, useInstalledAppsFailure } from "../../lib/apps/installed";
+import { appStopped, installedAppsTold, readInstalledAppsSince, refreshInstalledApps, sendOpenedCard, useBuiltInApps, useInstalledApps, useInstalledAppsFailure } from "../../lib/apps/installed";
 import { openApp } from "../../lib/apps/open";
 import { chatAppOver } from "../../lib/apps/running";
 import { useTryAgain } from "../../lib/apps/tryAgain";
@@ -118,6 +118,7 @@ function ChatAppsList({ linkId, name, waiting, blocked = false, error: failed = 
   const open = async (app: InstalledAppView) => {
     if (blockedNow.current) return;
     setBusy(app.ref); setError(null);
+    const since = installedAppsTold();
     try {
       // Opened first: an app that cannot start here sends no card. Then the contact is told, with what to install.
       const shown = await openApp(app.ref, linkId);
@@ -138,8 +139,9 @@ function ChatAppsList({ linkId, name, waiting, blocked = false, error: failed = 
       if (onCovered && chatAppOver(linkId)) { onCovered(why, app.title); onClose(); } else setError(why);
     } finally {
       setBusy(null);
-      // Opening is what fetched its files: every screen's list says so (or that they are still missing).
-      if (app.run.status === "needs-files") void refreshInstalledApps();
+      // Opening is what fetched its files: every screen's list says so (or that they are still missing). The engine told
+      // every page as they came back, and that read is the one: not a second whole list.
+      if (app.run.status === "needs-files") void readInstalledAppsSince(since);
     }
   };
 
