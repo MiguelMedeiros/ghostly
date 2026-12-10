@@ -110,7 +110,9 @@ describe("a payment, a proof or a Lightning card that is not there", () => {
     await expect(callApi(ctx, "identity.share", { chat: "Alice", id: "nope" })).rejects.toMatchObject({ code: "not_found", message: 'No identity proof "nope" (ghostly identity list)' });
     await expect(callApi(ctx, "identity.recheck", { chat: "Alice", id: "nope" })).rejects.toMatchObject({ code: "not_found", message: 'No identity proof "nope" from this contact (ghostly identity contact chat-one)' });
     await expect(callApi(ctx, "payment.check", { chat: "Alice", payment: "nope" })).rejects.toMatchObject({ code: "not_found", message: 'No payment "nope" in this chat (ghostly payment list --chat chat-one)' });
-    await expect(callApi(ctx, "payment.reclaim", { payment: "nope" })).rejects.toMatchObject({ code: "not_found", message: 'No payment "nope" (ghostly payment list)' });
+    // A name every object has (the payments are a plain record) is not a payment either: before, the engine was asked.
+    for (const payment of ["nope", "constructor", "toString", "__proto__"])
+      await expect(callApi(ctx, "payment.reclaim", { payment })).rejects.toMatchObject({ code: "not_found", message: `No payment "${payment}" (ghostly payment list)` });
     await expect(callApi(ctx, "lightning.default", { card: "nope" })).rejects.toMatchObject({ code: "not_found", message: 'No Lightning card "nope" on testnet (ghostly wallet list)' });
     await expect(callApi(ctx, "lightning.rename", { card: "nope", name: "x" })).rejects.toMatchObject({ code: "not_found", message: 'No Lightning card "nope" on testnet (ghostly wallet list)' });
     // A card of another network is not this one's.
