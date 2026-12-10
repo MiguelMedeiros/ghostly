@@ -8,6 +8,7 @@ import type { LightningView } from "../engine/paymentAdapters/providers/lightnin
 import type { LightningCardView } from "../engine/paymentAdapters/providers/lightningCards";
 import type { BitcoinView } from "../engine/paymentAdapters/providers/bitcoinService";
 import type { Removal } from "../engine/removals";
+import type { KeptEdit } from "../engine/keptEdits";
 import type { PaymentReview, PaymentTarget, VapidKeys, WakeTarget, WalletNetwork } from "@ghostly/core";
 import type { ProviderDescriptorView } from "../engine/paymentAdapters/providers/types";
 import type { CapsState, DeliveryMode, DhtDeliveryState, DhtDeliveryView, HoldKind, RatchetState } from "@ghostly/core";
@@ -134,6 +135,8 @@ export interface StoredLink {
   peerSpoke?: true;
   /** My messages I deleted for everyone, their removal on its way to the contact (`engine/removals.ts`). */
   removals?: Removal[];
+  /** My edits still on their way to the contact whose message I deleted here (`engine/keptEdits.ts`). */
+  keptEdits?: KeptEdit[];
   /** Set once `restoreChat` has backfilled pending state across history older than the boot window. */
   bootIndexed?: 1;
   /** My messages whose edit is still on its way to the contact (`StoredMessage.edit.pending`), by row id. */

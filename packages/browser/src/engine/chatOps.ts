@@ -25,6 +25,7 @@ import { canEdit, canRemove, isJoinNotice, takesPeerEdit, withEdit } from "../sh
 import { isPurePlsEscrowEnvelope } from "../shared/plsEscrowFilter";
 import { CardEditPacer, EditBuffer, EditQueue } from "./edits";
 import { QuotePurges, QuoteSweeps, removalNumber, removalRow, withRemoval, type Removal, type RemovedQuotes } from "./removals";
+import { keptEdit, keptEditRow, withKeptEdit, withoutKeptEdit, type KeptEdit } from "./keptEdits";
 import { composeDetails, pathSnapshot, withSend, type PathSnapshot } from "./messageDetails";
 import { idbStoragePort, type MessageSearchCursor, type MessageSearchPage, type StoragePort } from "./db";
 import { settleAhead } from "./arrival";
@@ -693,7 +694,7 @@ export class ChatOps {
     // So are the cards due to go again: a session that opens reads no history for them when there are none.
     this.node.links.get(stored.id)!.cardsDue = Promise.resolve(new Set([...olderCardsDue, ...messages.filter(cardDue).map(m => m.id)]));
     // And my edits and removals on their way: the session that opens first reads those rows alone, not the history again.
-    this.node.editsFor(stored.id).learn([...olderEditsById.values(), ...messages, ...(stored.removals ?? []).map(r => removalRow(stored.id, r))]);
+    this.node.editsFor(stored.id).learn([...olderEditsById.values(), ...messages, ...(stored.removals ?? []).map(r => removalRow(stored.id, r)), ...(stored.keptEdits ?? []).map(k => keptEditRow(stored.id, k))]);
     this.node.links.get(stored.id)!.pkarrSeenAt = pkarrSeenAt(messages);
     // What the contact's clock was when the chat was last live: its first message of this run is read by it.
     for (const message of messages.slice(-4 * CLOCK_SAMPLES)) this.node.clockSample(message);
@@ -1591,13 +1592,19 @@ export class ChatOps {
   editsFor(linkId: string): EditQueue {
     let queue = this.editQueues.get(linkId);
     if (!queue) {
-      // My removals on their way read as rows of mine with an edit pending (`engine/removals.ts`).
+      // My removals on their way read as rows of mine with an edit pending (`engine/removals.ts`), and so do my edits
+      // whose message I deleted here (`engine/keptEdits.ts`).
       const removals = () => this.node.links.get(linkId)?.stored.removals ?? [];
+      const kept = () => this.node.links.get(linkId)?.stored.keptEdits ?? [];
       queue = new EditQueue({
-        read: async () => [...await this.node.storage.getMessages(linkId), ...removals().map(r => removalRow(linkId, r))],
+        read: async () => [...await this.node.storage.getMessages(linkId), ...removals().map(r => removalRow(linkId, r)), ...kept().map(k => keptEditRow(linkId, k))],
         rows: async ids => {
           const found = await this.node.storage.getMessagesById(linkId, ids);
-          return found.map((row, i) => { const removal = row ? undefined : removals().find(r => r.id === ids[i]); return row ?? (removal && removalRow(linkId, removal)); });
+          return found.map((row, i) => {
+            if (row) return row;
+            const removal = removals().find(r => r.id === ids[i]), edit = removal ? undefined : kept().find(k => k.id === ids[i]);
+            return removal ? removalRow(linkId, removal) : edit && keptEditRow(linkId, edit);
+          });
         },
         ready: () => {
           const live = this.node.links.get(linkId), link = live?.link;
@@ -1621,6 +1628,14 @@ export class ChatOps {
             await this.writeDeletions(linkId, { removals: live.stored.removals }, true);
             return;
           }
+          // An edit of a message deleted here confirmed (or given up on): nothing of the message is left here.
+          const kept = live?.stored.keptEdits?.find(k => k.id === messageId);
+          if (live && kept) {
+            if (kept.e !== seq) return;
+            live.stored = { ...live.stored, keptEdits: withoutKeptEdit(live.stored.keptEdits, messageId) };
+            await this.writeDeletions(linkId, { keptEdits: live.stored.keptEdits }, true);
+            return;
+          }
           const updated = await this.node.storage.patchMessage(linkId, messageId, current => {
             if (!current.edit?.pending || current.edit.seq !== seq) return null;
             const { pending: _done, ...edit } = current.edit;
@@ -1635,6 +1650,31 @@ export class ChatOps {
       this.editQueues.set(linkId, queue);
     }
     return queue;
+  }
+
+
+  /**
+   * An edit of mine the contact has not confirmed, of a message I delete here (`keptEdit`): it still goes, kept with the
+   * chat's row until confirmed or given up on (`engine/keptEdits.ts`). Told before the row goes, so a look of the edit
+   * queue in between reads the row or this.
+   */
+  private keepEdit(live: LiveLink, kept: KeptEdit): void {
+    live.stored = { ...live.stored, keptEdits: withKeptEdit(live.stored.keptEdits, kept) };
+    void this.writeDeletions(live.stored.id, { keptEdits: live.stored.keptEdits }).catch(() => {});
+    this.node.editsFor(live.stored.id).edited(kept.id);
+  }
+
+
+  /**
+   * A purge leaves none of a message's words here: an edit of it kept after a delete here (`keepEdit`) goes too, and
+   * off the DHT floor, so it never reaches the contact (as before it was kept).
+   */
+  private async dropKeptEdit(linkId: string, messageId: string): Promise<void> {
+    const live = this.node.links.get(linkId), kept = live?.stored.keptEdits?.find(k => k.id === messageId);
+    if (!live || !kept) return;
+    live.stored = { ...live.stored, keptEdits: withoutKeptEdit(live.stored.keptEdits, messageId) };
+    await this.writeDeletions(linkId, { keptEdits: live.stored.keptEdits });
+    if (!live.link || live.link.dhtHolds(kept.wireId)) await this.node.fileOps.withdrawFromFloor(live, kept.wireId);
   }
 
 
@@ -1962,7 +2002,7 @@ export class ChatOps {
   }
 
 
-  writeDeletions(linkId: string, patch: Pick<Partial<StoredLink>, "removals" | "deletedIds" | "removedRefs" | "pendingEdits" | "pendingOutbox" | "pendingCardsDue" | "unresolvedQuotes" | "unresolvedQuotesOverflowed">, relaxed = false): Promise<void> {
+  writeDeletions(linkId: string, patch: Pick<Partial<StoredLink>, "removals" | "keptEdits" | "deletedIds" | "removedRefs" | "pendingEdits" | "pendingOutbox" | "pendingCardsDue" | "unresolvedQuotes" | "unresolvedQuotesOverflowed">, relaxed = false): Promise<void> {
     const waiting = this.deletionWrites.get(linkId);
     if (waiting) { Object.assign(waiting.patch, patch); waiting.relaxed &&= relaxed; return waiting.done; }
     const entry = { patch: { ...patch } as Partial<StoredLink>, relaxed, done: Promise.resolve() };
@@ -2043,7 +2083,9 @@ export class ChatOps {
     // A text of mine still on the DHT floor, or an edit of it, leaves it (`withdrawDht`): the floor went on saying it for
     // minutes to a contact whose removal never goes there, and the chat's row kept its words. Awaited last, once the row
     // is gone: the floor's queue may hold a read of the away contact's mailbox (3 to 10 s), which the row waited out.
-    const withdrawn = message?.sender === "me" && message.wireId && (!live.link || live.link.dhtHolds(message.wireId)) ? this.node.fileOps.withdrawFromFloor(live, message.wireId) : undefined;
+    // Not one the contact has whose edit it has not confirmed (a delete here): that edit still goes, there too (`keptEdits`).
+    const keep = !removed && !live.stored.group ? keptEdit(message) : undefined;
+    const withdrawn = !keep && message?.sender === "me" && message.wireId && (!live.link || live.link.dhtHolds(message.wireId)) ? this.node.fileOps.withdrawFromFloor(live, message.wireId) : undefined;
     // A row of the contact's in the joined line's words that goes here was stored first: no later one is that line.
     if (message && contactJoinRow(message) && !live.stored.group && !live.stored.peerSpoke) {
       this.node.contactSpoke.add(live);
@@ -2071,6 +2113,7 @@ export class ChatOps {
       await removeStored(message.file.id);
       this.node.transfers.delete(message.file.id);
     }
+    if (keep) this.keepEdit(live, keep);
     await this.node.storage.deleteMessage(linkId, messageId);
     // The line of a payment of mine gone: ecash not taken yet is offered back on the Wallet page (`sentWithoutLine`).
     if (message?.sender === "me" && message.paymentId) this.node.walletOps.awaitingSoon();
@@ -2192,10 +2235,12 @@ export class ChatOps {
   /**
    * The replies of a chat or a group that quote `message`, gone here, lose its line now, not at the sweep that comes
    * within `QUOTE_SWEEP_MS` (or never, for a delete here): the CLI's `message delete --purge`, before the store folds.
-   * Purges of one chat at once share its reads (`QuotePurges`).
+   * Purges of one chat at once share its reads (`QuotePurges`). An edit of it kept to go after a delete here goes too
+   * (`dropKeptEdit`): a purge leaves none of its words in the chat's row.
    */
   async forgetQuotesOf(message: StoredMessage): Promise<void> {
     await this.quotePurges.purge(message.linkId, message.id, replyRef(message));
+    await this.dropKeptEdit(message.linkId, message.id);
     // A group's saved state, without the frame it kept of the message (`Groups.removed`), written now: saved within a
     // second otherwise, after the fold, which kept the state before it.
     if (message.linkId.startsWith("group:")) await this.node.groups.flush();
