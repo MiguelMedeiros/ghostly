@@ -2,12 +2,12 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { MAX_AVATAR_LENGTH, MAX_AVATAR_SIDE, MAX_GROUP_CALL_SFU, NO_PICTURE_METADATA, groupCallSfu, sanitizeAvatar, stripPictureMetadata } from "@ghostly/core";
 import type { GroupView } from "@ghostly/browser/shared/types";
-import { bool, contactKeyOf, groupById, groupNameOf, groupOf, node, nobodyJoined, notInYet, ownChatOf, settingsOf, str, type ApiContext, type Method, type Params } from "./apiKit";
+import { bool, contactKeyOf, groupById, groupNameOf, groupOf, node, nobodyJoined, notInYet, num, oneOf, ownChatOf, settingsOf, str, type ApiContext, type Method, type Params } from "./apiKit";
 import { CliError, localFileError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import { guardText } from "./secretGuard";
 import { groupJson } from "./views";
-import { outOf } from "./waits";
+import { outOf, waitForGroupChange } from "./waits";
 
 /**
  * Group administration and pictures (WISP 1100, phase 3): what the app's group menu and profile screen do. The
@@ -201,8 +201,14 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     const name = groupNameOf(params);
     // Every member reads it, and a community's anyone who opens its link (docs/CLI.md § Safety).
     guardText(name, bool(params, "force"), "group's name", "rename it");
+    const wait = oneOf(params, "wait", ["none", "sent"] as const, ctx.mode === "one-shot" ? "sent" : "none");
+    const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
     await node(ctx).renameGroup({ groupId: group.id, name });
-    return view(ctx, group.id, params);
+    // A private group's members hear it over the edges, which a one-shot opens only now: `wait: sent` (its default) stays
+    // until one took it, or it left before any did. A community's hubs carry it.
+    if (group.profile !== "mesh") return view(ctx, group.id, params);
+    const edges = wait === "sent" ? await waitForGroupChange(ctx, group.id, "meta", ms) : node(ctx).groupChangeTaken({ groupId: group.id, change: "meta" });
+    return { ...view(ctx, group.id, params), sent: edges > 0, edges };
   },
   async "group.rotate"(ctx, params) {
     const group = joined(ctx, params);

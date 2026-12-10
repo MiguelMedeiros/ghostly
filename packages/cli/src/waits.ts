@@ -149,6 +149,27 @@ export async function waitForGroupFrame(ctx: ApiContext, groupId: string, messag
 }
 
 /**
+ * Waits until an edge took my newest change of a private group (`meta`: a rename), as `waitForGroupFrame` waits for a
+ * message: 0 at once with nobody else in the group, refused once I am out of it, a timeout that says the change is kept
+ * and goes when the group next opens. A one-shot rename answered at once and left before any edge was open: the
+ * members heard it only when this profile next started the group.
+ */
+export async function waitForGroupChange(ctx: ApiContext, groupId: string, change: "meta", ms: number): Promise<number> {
+  const until = performance.now() + ms;
+  for (;;) {
+    const taken = node(ctx).groupChangeTaken({ groupId, change });
+    if (taken > 0) return taken;
+    const group = groupIn(ctx, groupId);
+    if (alone(group)) return taken;
+    const out = outOf(group);
+    if (out) throw new CliError("refused", `${out}: no member took it, and it no longer goes`, { group: groupId });
+    if (performance.now() >= until || stopped(ctx)) throw new CliError("timeout", `${ended(ctx, ms)}: no member's edge took it yet (it is kept and goes when the group next opens). It ${goesOn(ctx)}`, known(ctx, { group: groupId }));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (callGone()?.aborted) throw connectionClosed();
+  }
+}
+
+/**
  * A one-shot whose text went over the live link waits this long for its receipt before it leaves (`waitForMessage`).
  * Left at `sent`, the engine stopping took the text for unconfirmed, the next start sent it again on the DHT, and that
  * copy took the chat's one DHT text awaiting a receipt: a script's next one-shot send waited 30 s behind it, every 5-8

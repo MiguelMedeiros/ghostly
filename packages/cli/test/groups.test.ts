@@ -40,6 +40,7 @@ function fake(messages: StoredMessage[] = []) {
     messagePage: vi.fn(async (params: { limit?: number; before?: string | number }) => pageOf(messages, params)),
     sendGroupMessage: vi.fn(async () => ({ error: null, messageId: "mekey:0:7" })),
     groupTaken: vi.fn(() => 0),
+    groupChangeTaken: vi.fn(() => 0),
     removeGroupMember: vi.fn(async () => undefined),
     rotateGroup: vi.fn(async () => undefined),
     renameGroup: vi.fn(async () => undefined),
@@ -335,6 +336,32 @@ describe("group rename", () => {
       await expect(callApi(ctx, "group.rename", { group: "Crew", name }), JSON.stringify(name)).rejects.toMatchObject({ code: "bad_request" });
     expect(node.renameGroup).toHaveBeenCalledTimes(1);
     expect(COMMANDS["group rename"].params!(parseArgs(["Crew", "Book", "club"], {}), { group: "Crew", name: "Book club" })).toEqual({ group: "Crew", name: "Book club" });
+  });
+
+  // Found in a bug hunt: with no daemon it answered the new name at once, exit 0, and left before any edge was open;
+  // the member online kept the old name until this profile next started the group.
+  it("a one-shot waits until a member's edge took the new name, and says so; a daemon answers at once", async () => {
+    const { ctx, node } = fake();
+    expect(await callApi(ctx, "group.rename", { group: "Crew", name: "Book club" })).toMatchObject({ id: "g1", sent: false, edges: 0 });
+    node.groupChangeTaken.mockImplementation(() => 1);
+    expect(await callApi(ctx, "group.rename", { group: "Crew", name: "Book club" })).toMatchObject({ sent: true, edges: 1 });
+    expect(node.groupChangeTaken).toHaveBeenLastCalledWith({ groupId: "g1", change: "meta" });
+    const oneShot = Object.assign(ctx, { mode: "one-shot" });
+    node.groupChangeTaken.mockImplementation(() => 0);
+    setTimeout(() => node.groupChangeTaken.mockImplementation(() => 2), 300);
+    expect(await callApi(oneShot, "group.rename", { group: "Crew", name: "Book club" })).toMatchObject({ sent: true, edges: 2 });
+    node.groupChangeTaken.mockImplementation(() => 0);
+    await expect(callApi(oneShot, "group.rename", { group: "Crew", name: "Book club", timeout: 1 }))
+      .rejects.toMatchObject({ code: "timeout", message: expect.stringMatching(/kept and goes when the group next opens/), details: { group: "g1" } });
+    expect(await callApi(oneShot, "group.rename", { group: "Crew", name: "Book club", wait: "none" })).toMatchObject({ sent: false, edges: 0 });
+    expect(COMMANDS["group rename"].params!(parseArgs(["Crew", "Book", "--wait", "sent", "--timeout", "5"], COMMANDS["group rename"].options!), { group: "Crew", name: "Book" })).toMatchObject({ wait: "sent", timeout: 5 });
+  });
+
+  it("a one-shot in a group with nobody else in it answers at once: no edge will ever take it", async () => {
+    const { ctx, node } = fake();
+    const alone = { ...group, members: group.members.filter((m) => m.me) } as GroupView;
+    node.getState = () => ({ links: [], groups: [alone], settings: {}, transport: {} }) as unknown as EngineState;
+    expect(await callApi(Object.assign(ctx, { mode: "one-shot" }), "group.rename", { group: "Crew", name: "Book club", timeout: 30 })).toMatchObject({ sent: false, edges: 0 });
   });
 });
 

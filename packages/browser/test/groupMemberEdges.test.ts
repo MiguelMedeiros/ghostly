@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GhostLink, GroupSession, PIN_LIMITS, createIdentity, identityFromSeedB64, type GroupCommit, type GroupEdgeFrame } from "@ghostly/core";
+import { GhostLink, GroupSession, PIN_LIMITS, commitHash, createIdentity, identityFromSeedB64, type GroupCommit, type GroupEdgeFrame } from "@ghostly/core";
 import { GhostlyNode } from "../src/engine/node";
 import { FAREWELL_OPEN_MS, type Groups, type GroupsHost } from "../src/engine/groups";
 import { MeshHubs, removalEpoch } from "../src/engine/meshHubs";
@@ -597,3 +597,27 @@ describe("my pin in a private group counts once an edge took it", () => {
     expect(frames(bob).filter(f => f.t === "group-pin")).toHaveLength(pins);
   }, 30_000);
 });
+/**
+ * A one-shot `group rename` waits for an edge to take the new name (`groupChangeTaken`), as `group react` does for a
+ * reaction. Nothing counted it, so the CLI answered at once and left before any edge was open: the members kept the old name.
+ */
+describe("my rename of a private group counts once an edge took it", () => {
+  it("each open edge that takes it counts; one that was down counts when it opens and hears it", async () => {
+    const { node, groupId, session, members: [bob, away] } = await adminOf(["bob", "away"]);
+    const taken = () => node.groupChangeTaken({ groupId, change: "meta" });
+    expect(taken()).toBe(0);
+    await node.renameGroup({ groupId, name: "Ghosts, renamed" });
+    expect(frames(bob).filter(f => f.t === "group-meta")).toHaveLength(1);
+    expect(taken()).toBe(1);
+    // A new rename is a new statement: the old one taken says nothing of it, and it is not taken while nobody is there.
+    bob.wire.open = false;
+    bob.events.onDataLinkState("closed");
+    await node.renameGroup({ groupId, name: "Ghosts, again" });
+    expect(taken()).toBe(0);
+    // The member that was away comes up, its sync holding no statement, and is handed the newest: that edge took it.
+    await away.comeUp();
+    await away.events.onGroupFrame({ t: "group-sync", g: groupId, e: session.epoch, h: commitHash(session.top), have: {}, secrets: [], mt: "" });
+    await vi.waitFor(() => expect(taken()).toBe(1));
+  }, 30_000);
+});
+
