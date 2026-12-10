@@ -73,7 +73,7 @@ A member takes a call's application frame only near the time its author signed o
 | `mic`, `camera`, `screen` | Whether the member sends its microphone, its camera, its screen. |
 | `screenSound` | Optional: whether its screen share carries sound. Read only while `screen` is true. |
 
-A member's presence goes to every member of the group on the edges it has, so members not in the call see that a call is on and who is in it. A member in the call that sees a `join` from a session it did not know sends a `heartbeat` at once, so the one joining learns who is there without waiting 10 seconds.
+A member's presence goes to every member of the group on the edges it has, so members not in the call see that a call is on and who is in it. A member in the call that hears a `join` or a `heartbeat` from a session it does not hold (a newcomer, or a member back after 30 seconds without a word: its device asleep, or its app started again) sends it a `heartbeat` at once, so it learns who is there without waiting 10 seconds. A `leave` gets no answer. Each side answers the other at most once: after the answer, both hold each other's session.
 
 ### Signal
 
