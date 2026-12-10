@@ -106,8 +106,12 @@ export const commands: Record<string, Command> = {
     options: showSecret, params: ({ options }, a) => ({ group: a.group, member: a.member, ...secret(options) }),
   },
   "group rename": {
-    method: "group.rename", usage: "group rename <group> <name...> [--force] [--show-secret]", summary: "Rename the group (admin; the picture stays)", args: ["group", "name..."],
-    options: { ...showSecret, force: nameForce }, params: ({ options }, a) => ({ group: a.group, name: shownWord(a.name!, "<name>"), ...forced(options), ...secret(options) }),
+    method: "group.rename", usage: "group rename <group> <name...> [--force] [--wait none|sent] [--timeout s] [--show-secret]", summary: "Rename the group (admin; the picture stays)", args: ["group", "name..."],
+    options: {
+      ...showSecret, force: nameForce,
+      wait: { ...groupWait.wait, description: "none or sent: until a member's edge took it, in a private group (default: none with a daemon, sent without)" }, timeout: groupWait.timeout,
+    },
+    params: ({ options }, a) => ({ group: a.group, name: shownWord(a.name!, "<name>"), ...forced(options), ...secret(options), wait: options.wait, timeout: timeout(options) }),
   },
   "group rotate": {
     method: "group.rotate", usage: "group rotate <group> [--show-secret]", summary: "A fresh group secret, members unchanged (admin)", args: ["group"],

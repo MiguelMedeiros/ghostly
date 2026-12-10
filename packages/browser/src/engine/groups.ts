@@ -227,10 +227,13 @@ export const editKey = (id: string, e: number) => `${id}#e${e}`;
 export const reactionKey = (n: number) => `#r${n}`;
 /** The key my pin (or unpin) numbered `n` goes by in `FramesTaken`: one pin per group, its number newer each time. */
 export const pinKey = (n: number) => `#p${n}`;
+/** The key my statement of a private group's metadata (its name, picture, hubs) under commit `e`, revision `r`, goes by in `FramesTaken`. */
+export const metaKey = (e: number, r: number) => `#m${e}.${r}`;
 
 /**
  * Which of my frames an edge took (handed to an open session), per group: what `ghostly group send --wait sent` waits
- * for. A message by its id, an edit by `editKey`, a reaction by `reactionKey`, a pin by `pinKey`. A group has no
+ * for. A message by its id, an edit by `editKey`, a reaction by `reactionKey`, a pin by `pinKey`, a rename (or any
+ * statement of the group's metadata) by `metaKey`: what a one-shot `group rename` waits for. A group has no
  * receipts: this is as far as the author can see.
  */
 export class FramesTaken {
@@ -1365,6 +1368,15 @@ export class Groups {
   taken(groupId: string, messageId: string, edit?: number, reaction?: number, pin?: number): number {
     const key = pin ? pinKey(pin) : reaction ? reactionKey(reaction) : edit ? editKey(messageId, edit) : messageId;
     return this.isCommunity(groupId) ? this.communities.taken(groupId, key) : this.frames.count(groupId, key);
+  }
+  /**
+   * How many edges of a private group took my newest statement of its metadata (`change: "meta"`: a rename, a picture,
+   * hubs) so far. 0 while none did, when the newest is not mine, and in a community.
+   */
+  changeTaken(groupId: string, change: "meta"): number {
+    const session = this.sessions.get(groupId), meta = change === "meta" ? session?.state.meta : undefined;
+    if (!session || !meta || meta.by !== session.myKey || this.isCommunity(groupId)) return 0;
+    return this.frames.count(groupId, metaKey(meta.e, meta.r));
   }
   /** An edge of a private group took a frame of mine the engine said on it (a reaction, a pin): `key` as `taken` reads it. */
   noteTaken(groupId: string, key: string): void { this.frames.add(groupId, key); }
@@ -3892,6 +3904,9 @@ export class Groups {
           const id = session.messageIdOf(frame);
           this.frames.add(state.id, frame.t === GROUP_EDIT_FRAME ? editKey(id, frame.v) : id);
         }
+        // My statement of the group's name (or picture, or hubs), said when it was made or handed again to an edge whose
+        // sync holds an older one: what a one-shot `group rename` waits for, or it ends before any edge was open.
+        if (frame.t === "group-meta" && frame.by === session.myKey) this.frames.add(state.id, metaKey(frame.e, frame.r));
         return true;
       },
       message: async m => {

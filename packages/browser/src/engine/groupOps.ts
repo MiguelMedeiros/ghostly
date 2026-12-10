@@ -518,6 +518,8 @@ export class GroupOps {
   groupTaken({ groupId, messageId, edit, reaction, pin }: { groupId: string; messageId: string; edit?: number; reaction?: number; pin?: number }): number {
     return this.groups.taken(groupId, messageId, edit, reaction, pin);
   }
+  /** How many edges took my newest change of a private group (`meta`: its name, as `renameGroup` said it): what a one-shot `group rename` waits for. */
+  groupChangeTaken({ groupId, change }: { groupId: string; change: "meta" }): number { return this.groups.changeTaken(groupId, change); }
 
 
   /**
