@@ -208,7 +208,14 @@ function StandbyHandoff({ gate }: { gate: DeviceGateView }) {
     <div ref={box} className="space-y-3" data-testid="handoff-standby">
       {view?.step === "offer" && <div className={PANEL}><HandoffOffer view={view} /></div>}
       {view && view.step !== "offer" && <div className={PANEL}><HandoffProgress view={view} onCancel={() => engine.call("deviceHandoffCancel")} /></div>}
-      {!view && gate.state === "taking" && <p data-testid="handoff-line" className="text-sm text-text-secondary">{t("devices.handoff.step.settling")}</p>}
+      {!view && gate.state === "taking" && !gate.unsettled && <p data-testid="handoff-line" className="text-sm text-text-secondary">{t("devices.handoff.step.settling")}</p>}
+      {/* A forced takeover whose settle read could not be made within 2 minutes: Try again checks for 2 minutes more. */}
+      {!view && gate.state === "taking" && gate.unsettled && (
+        <>
+          <p data-testid="handoff-line" role="alert" className="text-sm text-text-secondary">{t("devices.handoff.fail.settle")}</p>
+          <Actions><button type="button" data-testid="takeover-settle-retry" onClick={() => void engine.call("deviceTurnCheck", { again: true }).catch(() => {})} className={SCREEN_BUTTON}>{t("devices.handoff.tryAgain")}</button></Actions>
+        </>
+      )}
       {/* Installed, and the turn could not be checked within 2 minutes: Try again checks it again. */}
       {settleFailed && <SettleRetry device={device} />}
       {/* After a move that failed, the same button starts it again: the files already copied are not sent twice. */}

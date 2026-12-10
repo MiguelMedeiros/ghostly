@@ -657,9 +657,10 @@ export interface EngineApi {
   deviceSecretOfferDismiss(): void;
   /**
    * A device that is not the active one reads the turn now (its screen came back to the front) and the pages follow what
-   * it found. What a page may know of it: the kind of outcome and what to show, never a packet or a key.
+   * it found. What a page may know of it: the kind of outcome and what to show, never a packet or a key. `again`: Try
+   * again on a forced takeover that could not check which device is active (`DeviceGateView.unsettled`).
    */
-  deviceTurnCheck(): { kind: string; screen?: string; device?: string; state?: string; result?: string } | null;
+  deviceTurnCheck(params?: { again?: boolean }): { kind: string; screen?: string; device?: string; state?: string; result?: string } | null;
   /** "Your devices are now: ..." answered on a device that took a new secret: OK, or "This is wrong" (`wrong`), which keeps it out. */
   deviceSetNoticeSeen(params: { wrong?: boolean }): void;
   /** Companion peer sync (`companion-sync/1`, WISP 07): enrolled companion peers, cursors, and connection status. */

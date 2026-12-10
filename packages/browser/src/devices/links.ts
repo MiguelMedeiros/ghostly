@@ -1,12 +1,12 @@
 import {
-  DEVICES_CAPABILITY, HANDOFF_CAPABILITY, GhostLink, RTC_CONFIG, SET_ACK, SET_UPDATE, checkPushEndpoint, vapidKeysMatch, createIdentity, deviceEchoFrame, deviceEchoNonce, deviceLinkPairing, devicePingFrame,
+  DEVICES_CAPABILITY, HANDOFF_CAPABILITY, HANDOFF_TIMINGS, GhostLink, RTC_CONFIG, SET_ACK, SET_UPDATE, checkPushEndpoint, vapidKeysMatch, createIdentity, deviceEchoFrame, deviceEchoNonce, deviceLinkPairing, devicePingFrame,
   fromBase64Url, readSetUpdate, setAckFrame, toBase64Url, type DeviceFrame, type NativeEndpoint, type NativeTransport, type PairedTransport, type PkarrTransport, type PollIntervals, type PushRequest, type TurnNetwork,
   type WakeTarget,
 } from "@ghostly/core";
 import { DEVICE_RENEW_FRAME, DEVICE_TOKENS_FRAME, DEVICE_WAKE_FRAME, DeviceWaker, deviceWakeFrame, otherTarget, ownTargetFor, postPush, pushForSet, readDeviceTokens, readDeviceWake, withAllowed, withOtherPush, withOwnPush, withRenew } from "./push";
 import type { WakeSubscription } from "../shared/types";
 import { enrollmentUnfinished, finishEnrollment } from "./enroll";
-import { viewOf } from "./gate";
+import { viewOf, type DeviceGateView } from "./gate";
 import { DEVICE_GATED_ERROR, type DeviceLinkEngine, type DeviceLinkHost } from "./linkOnly";
 import { DeviceSetError, deviceIdentity, openTurnKeeper } from "./setup";
 import { loadDeviceSigningKey, type DeviceSigningKey } from "./signingKey";
@@ -289,6 +289,15 @@ export const DEVICE_RTC_MAX_MS = 5 * 60_000;
 /** How often a standby reads the turn while its screen shows (WISP 06 § When a device checks), and the jitter on it. */
 export const STANDBY_TURN_EVERY_MS = 10 * 60_000;
 const STANDBY_TURN_JITTER_MS = 60_000;
+/**
+ * How often a forced takeover left `taking` reads the turn (WISP 06 § Forced takeover): a source that took its put did
+ * not answer its settle read, and the screen says "about 30 seconds". It does so for `HANDOFF_TIMINGS.settleMs` from the
+ * end of its put (or from Try again), as a handoff's take does; then the screen says it cannot check which device is
+ * active, with Try again, and the reads go back to the standby's pace. Nothing is undone: the device stays `taking`.
+ */
+export const TAKING_TURN_EVERY_MS = 30_000;
+/** A forced takeover waiting for its settle read: `taking` with no release (a handoff's take has its own bound, `handoff.ts`). */
+const forcing = (record: DeviceRecord | null): record is DeviceRecord => record?.state === "taking" && !record.handoff?.release;
 /** How long a device that took a new secret waits after its `set-ack` before it closes the old link the ack went out on. */
 export const SET_ACK_FLUSH_MS = 1_500;
 /**
@@ -321,6 +330,10 @@ export class DeviceLinks implements DeviceLinkEngine {
   private turnTimer: ReturnType<typeof setTimeout> | null = null;
   /** The turn watch ended on a `removed` record (`watchTurn`). */
   private turnWatchEnded = false;
+  /** When Try again was last pressed on a forced takeover that could not check (`takeAgain`): its bound counts from there. */
+  private takingAgainAt = 0;
+  /** What the pages were last told of that bound (`unsettled`). */
+  private unsettledShown = false;
   private lastHintRead = 0;
   /** When a link closing by the other side's doing last made this standby read the turn (`linkLost`). */
   private lastLossRead = 0;
@@ -363,7 +376,8 @@ export class DeviceLinks implements DeviceLinkEngine {
    * A standby's own reads of the turn: now, then every 10 minutes (with jitter) while it runs. A read that changes the
    * device's state (a tombstone: `moving` or `removed`; a record that names another active device) tells the pages.
    * None for a `removed` device: no read can change that state, so the watch ends there (and a screen that opens on it
-   * starts none); a new enrollment, which makes it `standby` again, starts it again (`reconcile`).
+   * starts none); a new enrollment, which makes it `standby` again, starts it again (`reconcile`). A forced takeover
+   * left `taking` reads every `TAKING_TURN_EVERY_MS` until its bound (`unsettled`).
    */
   private watchTurn(after: number): void {
     if (this.stopped) return;
@@ -375,9 +389,41 @@ export class DeviceLinks implements DeviceLinkEngine {
         if (await this.removed()) return;
         await this.checkAndShow().catch(() => null);
         if (await this.removed()) return;
-        this.watchTurn(STANDBY_TURN_EVERY_MS + Math.floor(Math.random() * STANDBY_TURN_JITTER_MS));
+        const record = await this.record().catch(() => null);
+        this.watchTurn(forcing(record) && !this.unsettled(record) ? TAKING_TURN_EVERY_MS : STANDBY_TURN_EVERY_MS + Math.floor(Math.random() * STANDBY_TURN_JITTER_MS));
       })();
     }, after);
+  }
+
+  /**
+   * A forced takeover with no settle read within `HANDOFF_TIMINGS.settleMs` of the end of its put, or of Try again
+   * (WISP 06 § Forced takeover): the screen says it cannot check which device is active, with Try again. Only what the
+   * screen says changes; the device stays `taking`, and a later read can still settle it.
+   */
+  private unsettled(record: DeviceRecord | null): boolean {
+    if (!forcing(record)) return false;
+    return Date.now() - Math.max(record.settle?.at ?? Date.now(), this.takingAgainAt) >= HANDOFF_TIMINGS.settleMs;
+  }
+
+  /** What the pages are told of the record: the gate's view, and whether a forced takeover could not check (`unsettled`). */
+  private gateView(record: DeviceRecord): DeviceGateView {
+    this.unsettledShown = this.unsettled(record);
+    return { ...viewOf(record), ...(this.unsettledShown ? { unsettled: true as const } : {}) };
+  }
+
+  /** A forced takeover left `taking`: it reads every `TAKING_TURN_EVERY_MS`, and its bound counts from the end of its put. */
+  private watchTaking(): void {
+    this.takingAgainAt = 0; this.unsettledShown = false;
+    if (this.options.watchTurn) this.watchTurn(TAKING_TURN_EVERY_MS);
+  }
+
+  /** Try again on a forced takeover that could not check: the screen says it is checking, for the bound once more. */
+  private async takeAgain(): Promise<void> {
+    const record = await this.record().catch(() => null);
+    if (!forcing(record)) return;
+    this.takingAgainAt = Date.now();
+    this.host?.show(this.gateView(record));
+    if (this.options.watchTurn) this.watchTurn(TAKING_TURN_EVERY_MS);
   }
 
   /** The record says `removed`: the turn watch ends here. */
@@ -397,11 +443,13 @@ export class DeviceLinks implements DeviceLinkEngine {
     // Active now (a forced takeover whose settle read missed a source, settled by this read): the pages start again
     // into the gate, as after a takeover that settled at once. The standby screen has nothing to show for `active`.
     if (now && before && runsEngine(now.state) && !runsEngine(before.state)) { this.host?.show({ state: "standby", reload: true }); return outcome; }
-    if (now && before && (now.state !== before.state || now.activeSlot !== before.activeSlot || now.d !== before.d || now.reenroll !== before.reenroll || names(now) !== names(before))) {
-      this.host?.show(viewOf(now));
+    // A forced takeover past its bound: "Can't check which device is active", with Try again, instead of a wait for good.
+    const unsettled = this.unsettled(now);
+    if (now && before && (now.state !== before.state || now.activeSlot !== before.activeSlot || now.d !== before.d || now.reenroll !== before.reenroll || names(now) !== names(before) || unsettled !== this.unsettledShown)) {
+      this.host?.show(this.gateView(now));
       if (names(now) !== names(before)) this.changed();
     }
-    return outcome;
+    return unsettled && outcome?.kind === "wait" ? { kind: "show", screen: "cannot-check", read: outcome.read } : outcome;
   }
 
   /** The frames still pending go again on every old link that is live now (the hourly run: a refusal for a passing reason is retried). */
@@ -1266,6 +1314,8 @@ export class DeviceLinks implements DeviceLinkEngine {
           keeper: () => this.turnKeeper(),
           dropStaging: async () => { await this.handoff?.dropStaging?.(); },
         }, { password: typeof p.password === "string" ? p.password : "", name: typeof p.name === "string" ? p.name : "" });
+        // Left `taking` (a source that took its put did not answer the settle read): read again soon, within a bound.
+        if (outcome.kind === "wait") this.watchTaking();
         // Lost or stolen: once the profile opens here, the money checklist comes first, then removing that device.
         if (outcome.kind === "start" && p.lost === true) {
           const now = await (this.options.readRecord ?? readDeviceRecord)(this.options.profile);
@@ -1284,6 +1334,8 @@ export class DeviceLinks implements DeviceLinkEngine {
         return { ms: await this.ping(key) };
       }
       case "deviceTurnCheck": {
+        // Try again on a forced takeover that could not check (`again`): the bound starts over, as a handoff's take does.
+        if ((params as { again?: unknown } | null | undefined)?.again === true) await this.takeAgain();
         // Also what a standby screen asks when it comes back to the front: what it shows follows a changed state.
         const outcome = await this.checkAndShow();
         // What a page may know of it: the kind and what to show, never a packet or a key.
