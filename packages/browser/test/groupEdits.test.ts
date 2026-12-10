@@ -88,7 +88,15 @@ describe("GroupEdits on its own", () => {
     // Taken (its session keeps it and hands no copy again), but paced: it waits for the card's second.
     expect(await edits.receive("g1", bob, { id, e: 2, ts: 2, m: "✅ Deploy", sc: card("done") })).toBe("applied");
     expect(messages[0]).toMatchObject({ edit: { seq: 1 } });
-    await edits.stop();
+    // A slow write: `stop()` resolves only once it landed, which the app's stop waits for before the database goes.
+    const host = (edits as unknown as { host: GroupEditsHost }).host, patch = host.patch;
+    host.patch = async (...args) => { await new Promise(resolve => setTimeout(resolve, 300)); return patch(...args); };
+    let stopped = false;
+    const stopping = edits.stop().then(() => { stopped = true; });
+    await vi.advanceTimersByTimeAsync(299);
+    expect(stopped).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await stopping;
     expect(messages[0]).toMatchObject({ text: "✅ Deploy", card: { status: "done" }, edit: { seq: 2 } });
     expect(vi.getTimerCount()).toBe(0);
   });

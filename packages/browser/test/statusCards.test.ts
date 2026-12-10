@@ -205,9 +205,9 @@ describe("receiving a status card", () => {
   it("the app stopping waits for a group member's card update still waiting for its second too", async () => {
     const t = await setup();
     let written = false;
-    const stop = t.node.groupOps.stopTimers.bind(t.node.groupOps);
+    const groupEdits = t.node.groupOps.groupEdits, stop = groupEdits.stop.bind(groupEdits);
     // As `GroupEdits.stop` resolves once its waiting card updates are written (the group case of groupEdits.test.ts).
-    vi.spyOn(t.node.groupOps, "stopTimers").mockImplementation(() => stop().then(() => new Promise<void>(resolve => setTimeout(() => { written = true; resolve(); }, 300))));
+    vi.spyOn(groupEdits, "stop").mockImplementation(() => stop().then(() => new Promise<void>(resolve => setTimeout(() => { written = true; resolve(); }, 300))));
     await t.node.shutdown();
     expect(written).toBe(true);
   });

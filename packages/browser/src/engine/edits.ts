@@ -242,6 +242,8 @@ export const CARD_APPLY_GAP_MS = 1_000;
  */
 export class CardEditPacer {
   private readonly slots = new Map<string, { last: number; e?: number; apply?: () => Promise<void>; timer?: ReturnType<typeof setTimeout> }>();
+  /** Paced updates being written now, which `stop` waits for too. */
+  private readonly writing = new Set<Promise<void>>();
 
   constructor(private readonly now: () => number = Date.now, private readonly gapMs = CARD_APPLY_GAP_MS) {}
 
@@ -256,7 +258,9 @@ export class CardEditPacer {
     slot.timer ??= setTimeout(() => {
       const run = slot.apply;
       slot.timer = undefined; slot.apply = undefined; slot.e = undefined; slot.last = this.now();
-      void run?.().catch(() => {});
+      if (!run) return;
+      const write = run().catch(() => {}).finally(() => { this.writing.delete(write); });
+      this.writing.add(write);
     }, Math.max(0, due));
     // Kept small: a slot whose card went quiet is forgotten.
     if (this.slots.size > 512) for (const [k, s] of this.slots) { if (!s.timer) { this.slots.delete(k); break; } }
@@ -264,7 +268,8 @@ export class CardEditPacer {
 
   /**
    * The engine stops: an update still waiting for its time is applied now. The session or the contact counts it taken
-   * already and hands no copy of it again, so dropped here the card would read as before for good.
+   * already and hands no copy of it again, so dropped here the card would read as before for good. One being written
+   * already is waited for too, so the database is not closed under it.
    */
   stop(): Promise<void> {
     const waiting: (() => Promise<void>)[] = [];
@@ -273,7 +278,7 @@ export class CardEditPacer {
       if (slot.apply) waiting.push(slot.apply);
     }
     this.slots.clear();
-    return Promise.allSettled(waiting.map(apply => apply())).then(() => {});
+    return Promise.allSettled([...this.writing, ...waiting.map(apply => apply())]).then(() => {});
   }
 }
 
