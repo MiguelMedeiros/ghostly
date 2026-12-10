@@ -53,6 +53,16 @@ describe("help", () => {
     expect((await ghostly(["help", "identity", "add"])).stdout).toMatch(/--timeout <n>\s+Seconds to wait for an approval \(default 300, 5 to 3600; Pubky at most 300\)/);
   });
 
+  // An app that asks for chat and internet serves with --grant chat alone: not every permission asked needs a --grant.
+  it("app serve's help names the two permissions --grant gives, and the two it never gives", async () => {
+    for (const args of [["help", "app", "serve"], ["app", "serve", "--help"]]) {
+      const { code, stdout } = await ghostly(args);
+      expect(code, args.join(" ")).toBe(0);
+      expect(stdout, args.join(" ")).toContain("of what the app asks, chat and name each need their --grant; internet and files are never granted here (no app's page runs on the CLI)");
+      expect(stdout, args.join(" ")).not.toContain("each permission the app asks needs its --grant");
+    }
+  });
+
   // --days said neither its default nor its range; only a refusal told the most.
   it("gives identity add's --days default and range, as each provider has them", async () => {
     const { IDENTITY_PROVIDERS } = await import("@ghostly/browser/proofs/registry");

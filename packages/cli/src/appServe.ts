@@ -10,9 +10,10 @@ import { CliError, shownValue } from "./errors";
 /*
  * `app serve` (WISP 1200 § A bot on the other side): the apps this profile speaks for, in chats, as a bot. No app runs
  * here: a program of the bot's own speaks the app's messages. An app is served from its signed bundle, checked as a
- * client checks one, and each permission its manifest asks is answered on the command line, never by itself. The list
- * is kept in the profile folder (`apps.json`); the engine offers apps/1 to contacts only while it holds an app, which
- * it reads when it starts.
+ * client checks one, and of the permissions its manifest asks, `chat` and `name` are answered on the command line,
+ * never by themselves (`internet` and `files` are never granted here; an app that asks one is served without it). The
+ * list is kept in the profile folder (`apps.json`); the engine offers apps/1 to contacts only while it holds an app,
+ * which it reads when it starts.
  */
 
 /** The permissions a bot can be granted: `internet` and `files` are a page's, and no page runs here. */

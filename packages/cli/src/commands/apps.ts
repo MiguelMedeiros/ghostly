@@ -102,7 +102,7 @@ export const commands: Record<string, Command> = {
   },
   "app serve": {
     method: "app.serve", usage: "app serve <bundle|url> --grant chat [--grant name] [--url <url>]",
-    summary: "Serve an app as a bot (WISP 1200): its signed .ghostlyapp is checked as a client would, and the profile speaks the app's messages in chats itself; each permission the app asks needs its --grant",
+    summary: "Serve an app as a bot (WISP 1200): its signed .ghostlyapp is checked as a client would, and the profile speaks the app's messages in chats itself; of what the app asks, chat and name each need their --grant; internet and files are never granted here (no app's page runs on the CLI)",
     args: ["bundle"],
     options: {
       grant: { type: "list", description: "A permission the app asks and you allow: chat (talk to the contact's app) or name (your name in that chat); again for each" },
