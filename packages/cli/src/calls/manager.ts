@@ -998,9 +998,10 @@ export class CallManager {
   /**
    * Refuses a ref that names no call and no chat, as `find` does, before a one-shot starts its chats (api.ts
    * `startOnceFound`): a chat's call may still ring once they start, so one named by its chat is not looked for here.
+   * The chat's id, when the ref names a chat and no call: the one chat to start, where that call rings.
    */
-  named(ref: string): void {
-    if (!this.calls.has(ref)) this.chatOfCall(ref);
+  named(ref: string): string | undefined {
+    return this.calls.has(ref) ? undefined : this.chatOfCall(ref).id;
   }
 
   private link(chat: string): LinkView | undefined {
