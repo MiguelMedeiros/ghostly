@@ -191,7 +191,7 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
   // `weighed`: a picture the app read from the clipboard, already checked there (`platformPastedImage`).
   const readImage = async (file?: File, weighed = false) => {
     if (!file || busyRef.current || joined.current || closed.current) return;
-    stop(); setError(null);
+    stop(); setError(null); setOwn(null);
     if (!weighed && file.size > IMAGE_MAX) { setError({ tone: "error", title: t("join.imageSize") }); return; }
     busyRef.current = true; setBusy(true);
     const current = generation.current;
@@ -219,7 +219,7 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
   // A picture the app holds (pasted, or dropped from another app), weighed as it was read. `named`: files or a picture
   // were offered, so finding none is said; otherwise `none` says it, if anything.
   const readHeld = (reading: NonNullable<ReturnType<typeof platformPastedImage>>, named: boolean, none?: () => void) => {
-    stop(); setError(null); busyRef.current = true; setBusy(true);
+    stop(); setError(null); setOwn(null); busyRef.current = true; setBusy(true);
     const current = generation.current;
     const ended = () => { if (current !== generation.current || closed.current) return false; busyRef.current = false; setBusy(false); return true; };
     reading.then(found => {
@@ -249,7 +249,7 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
     if (held) { readHeld(held, true); return; }
     const file = droppedFiles(event.dataTransfer)[0];
     if (file?.type.startsWith("image/")) void readImage(file);
-    else if (file) setError({ tone: "error", title: t("join.imageFailed") });
+    else if (file) { setOwn(null); setError({ tone: "error", title: t("join.imageFailed") }); }
   };
   const button = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 disabled:cursor-not-allowed";
   // Only the dialog's own cancel (Escape): Open image's picker closed with nothing picked sends one too, and it bubbles.

@@ -620,6 +620,25 @@ describe("A QR screenshot pasted or dropped on Join", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("No QR found. Try a clearer image.");
   });
 
+  // As a second paste or Scan does: "This is your own invite" and its Open that chat are about the last code read, not
+  // this picture's.
+  it.each([
+    ["a picture opened", "No QR found. Try a clearer image.", (_: HTMLElement, user: ReturnType<typeof renderApp>["user"]) => user.upload(screen.getByLabelText<HTMLInputElement>("Open image"), png())],
+    ["a picture pasted", "No QR found. Try a clearer image.", (on: HTMLElement) => { fireEvent.paste(on, { clipboardData: transfer({ files: [png()] }) }); }],
+    ["a picture dropped", "No QR found. Try a clearer image.", (on: HTMLElement) => { fireEvent.drop(on, { dataTransfer: transfer({ files: [png()] }) }); }],
+    ["a file that is no picture dropped", "Could not read the image. Try PNG or JPEG.", (on: HTMLElement) => { fireEvent.drop(on, { dataTransfer: transfer({ files: [new File(["%PDF"], "a.pdf", { type: "application/pdf" })] }) }); }],
+  ])("%s after this profile's own invite takes its place", async (_, said, give) => {
+    const { mine, inviteCode } = createChatInvite();
+    ensureSession({ seedB64: mine.seedB64, peerPubKeyB64: mine.peerPubKeyZ32, encKeyB64: mine.encKeyB64, profile: "paired-chat/1", participationSeedB64: mine.participationSeedB64 }, { inviteCode });
+    const { user, engine } = renderApp(<JoinDialog onJoin={() => {}} onOpenChat={() => {}} onClose={() => {}} />);
+    engine.readClipboardText = vi.fn(async () => inviteCode);
+    await user.click(screen.getByRole("button", { name: "Paste from clipboard" }));
+    expect(await screen.findByTestId("join-own-invite")).toBeInTheDocument();
+    await give(dialog(), user);
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(said));
+    expect(screen.queryByTestId("join-own-invite")).toBeNull();
+  });
+
   it("text, and a rich copy with a picture of itself, are left to the field", async () => {
     renderApp(<JoinDialog onJoin={() => {}} onClose={() => {}} />);
     expect(fireEvent.paste(dialog(), { clipboardData: transfer({ text: "ghostly1…" }) })).toBe(true);
