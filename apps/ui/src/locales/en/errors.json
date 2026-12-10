@@ -854,6 +854,7 @@
     "noneAnswered": "The relays did not answer",
     "noneAnsweredNext": "Check your connection, then try again.",
     "notAddress": "Not a relay address: {{address}}",
+    "pkarrAtMost": "Use at most {{max}} Pkarr relays",
     "useHttps": "Use an https:// relay address: {{address}}",
     "useShorter": "Use a shorter relay address: {{address}}",
     "useWss": "Use a wss:// relay address"

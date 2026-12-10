@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { irohRelayUrl, normalizeRelayUrl, relayUrlProblem } from "@ghostly/core";
+import { MAX_PKARR_RELAYS, irohRelayUrl, normalizeRelayUrl, relayUrlProblem } from "@ghostly/core";
 import { iceServerProblem } from "@ghostly/browser/shared/ice";
 import { hyperdhtRelayProblem } from "@ghostly/browser/shared/hyperdhtRelay";
 import { pushRelayProblem } from "@ghostly/browser/shared/pushRelay";
@@ -58,7 +58,7 @@ function pushRelayRefusedKey(refused: { http: number; text?: string }): Translat
 }
 
 function refusedField(message: string, irohRelays: readonly string[]): FieldName | undefined {
-  if (/^Enter at least one relay address/.test(message)) return "relays";
+  if (/^Enter at least one relay address|Pkarr relays$/.test(message)) return "relays";
   if (/Iroh relays$/.test(message)) return "iroh";
   const address = /: (\S+)$/.exec(message)?.[1];
   if (address && irohRelays.includes(address)) return "iroh";
@@ -143,11 +143,16 @@ export function NetworkSettings() {
     const relayList = relays.split(/\s+/).filter(Boolean);
     const badRelayLine = relayList.some(normalizeRelayUrl) ? relays.split("\n").find((line) => !line.trim().split(/\s+/).filter(Boolean).every(normalizeRelayUrl)) : undefined;
     const refused: Problems = {};
-    const relaysProblem = badRelayLine !== undefined ? relayUrlProblem(badRelayLine) : null;
+    // No more than the device record's copy of the settings holds, counted as the engine keeps them (each once). The
+    // relays saved now (over it before), in any order, are not new: another field's Save sends them again.
+    const keptRelays = new Set(relayList.map(normalizeRelayUrl).filter((url) => url !== null));
+    const savedRelays = new Set(network.relays.map(normalizeRelayUrl).filter((url) => url !== null));
+    const tooManyRelays = keptRelays.size > MAX_PKARR_RELAYS && (keptRelays.size !== savedRelays.size || [...keptRelays].some((url) => !savedRelays.has(url)));
+    const relaysProblem = badRelayLine !== undefined ? relayUrlProblem(badRelayLine) : tooManyRelays ? `Use at most ${MAX_PKARR_RELAYS} Pkarr relays` : null;
     if (relaysProblem) refused.relays = errorText(relaysProblem, t);
     const relayProblem = relay ? hyperdhtRelayProblem(relay) : null;
     if (relayProblem) refused.hyperdht = errorText(relayProblem, t);
-    const pushProblem = push ? pushRelayProblem(push) : null;
+    const pushProblem = push ? pushRelayProblem(push, network.pushRelay) : null;
     if (pushProblem) refused.push = errorText(pushProblem, t);
     const serverProblem = server ? iceServerProblem(server) : null;
     if (server && serverProblem) refused[turnField(serverProblem, server)] = errorText(serverProblem, t);

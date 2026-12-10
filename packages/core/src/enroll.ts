@@ -128,6 +128,15 @@ export interface EnrollNetwork {
   iceServers?: { urls: string; username?: string; credential?: string }[];
 }
 
+/**
+ * The most Pkarr relays and ICE servers, and the longest push relay address, that the device record's copy of the
+ * network settings holds (`devices/state.ts` in @ghostly/browser), as a grant does. Settings takes no more: past them,
+ * adding a device failed and the copy stopped following the settings.
+ */
+export const MAX_PKARR_RELAYS = 16;
+export const MAX_ICE_SERVERS = 8;
+export const MAX_PUSH_RELAY_LENGTH = 2048;
+
 const texts = (value: unknown, max: number): value is string[] => Array.isArray(value) && value.length <= max && value.every((v) => typeof v === "string" && v.length <= 2048);
 
 /** A grant's network settings, checked as the device record checks them; null when they are not well formed. */
@@ -140,7 +149,7 @@ function readEnrollNetwork(value: unknown): EnrollNetwork | null {
   if (n.irohRelays !== undefined && !texts(n.irohRelays, 4)) return null;
   if (n.hyperdhtRelay !== undefined && (typeof n.hyperdhtRelay !== "string" || n.hyperdhtRelay.length > 2048)) return null;
   if (n.iceServers !== undefined) {
-    if (!Array.isArray(n.iceServers) || n.iceServers.length > 8) return null;
+    if (!Array.isArray(n.iceServers) || n.iceServers.length > MAX_ICE_SERVERS) return null;
     for (const server of n.iceServers as Record<string, unknown>[]) {
       if (!server || typeof server !== "object" || typeof server.urls !== "string" || server.urls.length > 2048) return null;
       if ((server.username !== undefined && typeof server.username !== "string") || (server.credential !== undefined && typeof server.credential !== "string")) return null;
