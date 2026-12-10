@@ -2999,6 +2999,34 @@ describe("private groups through the engine", () => {
     expect(changes).toBe(4);
   });
 
+  it("a name the member said over its edge stays when the edge closes on a packet from before it", async () => {
+    // The member renamed over the open edge, then left: the edge closed on the packet it published before the rename,
+    // whose name took the new one's place, for good, in every member's history.
+    const { node } = await started();
+    const { groupId } = await node.createGroup({ name: "Friends", profile: "mesh" });
+    const state = (await db.getGroups()).find((g) => g.id === groupId)!.state;
+    const member = createIdentity().pubKeyZ32;
+    const edgeId = await openEdge(node, state, member);
+    const edge = links.find((l) => l.options.params.id === edgeId)!;
+    const session = node["groups"]["sessions"].get(groupId)!;
+    const nick = async () => { await session["serialize"](async () => {}); return session.state.nicks[member]; };
+    const { events } = edge.options;
+    edge.isDataLinkOpen = true;
+    events.onPresence({ online: true, lastPacketAt: 10, services: null, nick: "Bob" });
+    events.onPeerNick?.("Bob");
+    expect(await nick()).toBe("Bob");
+    events.onPeerNick?.("Robert");
+    events.onPresence({ online: true, lastPacketAt: 10, services: null, nick: "Robert" });
+    expect(await nick()).toBe("Robert");
+    // Closed: GhostLink's presence holds the name of the packet read before the rename again.
+    edge.isDataLinkOpen = false;
+    events.onPresence({ online: false, lastPacketAt: 10, services: null, nick: "Bob" });
+    expect(await nick()).toBe("Robert");
+    // A packet the member published since brings its name.
+    events.onPresence({ online: false, lastPacketAt: 11, services: null, nick: "Rob" });
+    expect(await nick()).toBe("Rob");
+  });
+
   it("a community group is what a group is by default; its link is group2 and every member's", async () => {
     const { node } = await started();
     const { groupId } = await node.createGroup({ name: "Plaza" });
