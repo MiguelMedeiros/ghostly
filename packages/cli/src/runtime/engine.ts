@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from "n
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ACTIVE_DHT_POLL_MS, DAEMON_WATCH_PEER_IDLE_MS, fromBase64Url, RTC_CONFIG, setLinkTraceSink, setPublicKeyFastPath, setSharedSecretFastPath, setSignFastPath, setVerifyFastPath, type NativeEndpoint, type PkarrTransport } from "@ghostly/core";
+import { ACTIVE_DHT_POLL_MS, DAEMON_WATCH_PEER_IDLE_MS, fromBase64Url, normalizeRelayUrl, RTC_CONFIG, setLinkTraceSink, setPublicKeyFastPath, setSharedSecretFastPath, setSignFastPath, setVerifyFastPath, type NativeEndpoint, type PkarrTransport } from "@ghostly/core";
 import { MAX_IROH_RELAYS, irohRelayProblem } from "@ghostly/browser/platform/irohWeb";
 import type { EngineServer } from "@ghostly/browser/engine/server";
 import type { StoragePort } from "@ghostly/browser/engine/storagePort";
@@ -105,8 +105,9 @@ function lastAt(relays: readonly string[]): number {
 export function pkarrRelays(env = process.env): string[] | null {
   const relays = (env.GHOSTLY_PKARR_RELAYS ?? "").split(",").map((url) => url.trim()).filter(Boolean);
   if (!relays.length) return null;
-  // Two relays split by ';' or a space were taken as one URL.
-  const bad = relays.findIndex((url) => !/^https?:\/\/[^/\s]/i.test(url) || /[\s;]/.test(url) || !URL.canParse(url));
+  // Two relays split by ';' or a space were taken as one URL. Nor one the relay list drops (`normalizeRelayUrl`: a
+  // host with a comma or `!$&'()*+`): taken here, the daemon started with no Pkarr relay at all, and said nothing.
+  const bad = relays.findIndex((url) => !/^https?:\/\/[^/\s]/i.test(url) || /[\s;]/.test(url) || !normalizeRelayUrl(url));
   if (bad !== -1) throw new CliError("usage", `GHOSTLY_PKARR_RELAYS takes http:// or https:// URLs, comma-separated, not ${shownValue(shownPiece(relays, bad, lastAt(relays)))}`);
   return relays;
 }

@@ -356,6 +356,14 @@ describe("a private network's relays (GHOSTLY_PKARR_RELAYS)", { timeout: 60_000 
     }
   });
 
+  it("are refused when a host has a character the relay list drops, as a daemon with none of them started in silence", () => {
+    for (const relays of ["https://relay.lan!", "http://10.9.9.9:8080,https://relay'lan", "https://relay(lan)"]) {
+      expect(() => pkarrRelays({ GHOSTLY_PKARR_RELAYS: relays }), relays).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(/http:\/\/ or https:\/\//) }));
+    }
+    // What the list keeps still passes: a port, a path, an IPv6 address, an underscore.
+    expect(pkarrRelays({ GHOSTLY_PKARR_RELAYS: "http://[fd00::1]:8080,https://my_relay.lan/pkarr" })).toEqual(["http://[fd00::1]:8080", "https://my_relay.lan/pkarr"]);
+  });
+
   it("are the only relays: the profile's relays setting does not replace them, and without a DHT they carry everything", async () => {
     const store = { down: false, packets: new Map<string, Uint8Array>() };
     const a = new RelaysAndDht(null, { relays: RELAYS, fetch: relays(store), log: () => {} }, true);
