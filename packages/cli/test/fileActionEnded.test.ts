@@ -8,6 +8,7 @@ import type { EngineState, LinkView, FileTransferView } from "@ghostly/browser/s
 import { callApi, type ApiContext } from "../src/api";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { chatViewOf, transfersOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -27,6 +28,8 @@ beforeAll(async () => {
 function world(transfers: Record<string, FileTransferView>, links: LinkView[] = [link]) {
   const node = {
     getState: () => ({ links, groups: [], settings: {}, transport: {}, transfers }) as unknown as EngineState,
+    chatView: chatViewOf,
+    get transfers() { return transfersOf(this); },
     fileAction: vi.fn(),
   };
   const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;

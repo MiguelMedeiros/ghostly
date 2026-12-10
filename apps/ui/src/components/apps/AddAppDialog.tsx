@@ -30,14 +30,23 @@ function hostOf(url: string): string {
 }
 
 export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: () => void; onStoreAdded: () => void; onInstalled?: (app: InstalledAppView) => void }) {
+  const [app, setApp] = useState<{ url: string; preview: AppPreview } | null>(null);
+  // An app found: its install screen takes Add's place, and Add goes, its Back and Escape with it. Left open under the
+  // install screen, unseen, a second Back went to Add and closed the install screen while it installed.
+  if (app) return <AppInstallDialog source={{ url: app.url }} fetched={app.preview} onClose={onClose} onInstalled={onInstalled} />;
+  return <AddLink onClose={onClose} onStoreAdded={onStoreAdded} onApp={setApp} />;
+}
+
+function AddLink({ onClose, onStoreAdded, onApp: setApp }: { onClose: () => void; onStoreAdded: () => void; onApp: (app: { url: string; preview: AppPreview }) => void }) {
   const { t } = useI18n();
   const titleId = useId();
   const fieldId = useId();
+  const hintId = useId();
+  const errorId = useId();
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const focusBack = useFocusBack(busy);
   const [error, setError] = useState<AppErrorView | null>(null);
-  const [app, setApp] = useState<{ url: string; preview: AppPreview } | null>(null);
   const [store, setStore] = useState<AppStorePreview | null>(null);
   // While Add store runs, Add stays, as the install screen's: closed, the store was added all the same. A Check may be
   // left: it adds nothing.
@@ -121,7 +130,6 @@ export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: 
   // its own direction, as every other line on the Apps page names it: in Arabic its punctuation stayed on the wrong side.
   const found = store ? [isolate(store.name), t("apps.store.count", { count: store.apps }), heldLine].filter(Boolean).join(". ") : "";
 
-  if (app) return <AppInstallDialog source={{ url: app.url }} fetched={app.preview} onClose={onClose} onInstalled={onInstalled} />;
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 sm:p-4 animate-fade-in" {...backdrop}>
       <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} data-testid="apps-add-dialog"
@@ -131,11 +139,14 @@ export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: 
         <form className="space-y-2" noValidate onSubmit={(e) => { e.preventDefault(); void check(); }}>
           <label htmlFor={fieldId} className="text-sm text-text-primary">{t("apps.add.label")}</label>
           {/* Fixed while Add store runs: an edit (or Enter, which checks again) dropped the store's question and its busy
-              state, and Cancel then closed Add while the store was added all the same. */}
+              state, and Cancel then closed Add while the store was added all the same. The field is described by the hint
+              (which links are taken) and, while there is one, by the error, and is invalid then, as Join's link field:
+              the alert is read once, and back on the field neither was read. An edit clears the error (`edit`). */}
           <input id={fieldId} data-testid="apps-add-url" autoFocus className={input} type="url" inputMode="url" autoComplete="off" spellCheck={false} dir="ltr"
+            aria-describedby={[hintId, error && errorId].filter(Boolean).join(" ")} aria-invalid={error ? true : undefined}
             readOnly={adding} placeholder="https://github.com/owner/repo" value={url} onChange={(e) => edit(e.target.value)} />
-          <Notice>{t("apps.add.hint")}</Notice>
-          {error && <Notice tone="error" testId="apps-add-error" details={error.info}>{error.text}</Notice>}
+          <div id={hintId}><Notice>{t("apps.add.hint")}</Notice></div>
+          {error && <div id={errorId}><Notice tone="error" testId="apps-add-error" details={error.info}>{error.text}</Notice></div>}
           {!store && (
             <div className="flex flex-wrap justify-end gap-2 pt-2">
               <Button onClick={onClose}>{t("common.cancel")}</Button>

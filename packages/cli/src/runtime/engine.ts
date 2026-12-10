@@ -2,14 +2,14 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from "n
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ACTIVE_DHT_POLL_MS, DAEMON_WATCH_PEER_IDLE_MS, fromBase64Url, RTC_CONFIG, setLinkTraceSink, setPublicKeyFastPath, setSignFastPath, setVerifyFastPath, type NativeEndpoint, type PkarrTransport } from "@ghostly/core";
+import { ACTIVE_DHT_POLL_MS, DAEMON_WATCH_PEER_IDLE_MS, fromBase64Url, RTC_CONFIG, setLinkTraceSink, setPublicKeyFastPath, setSharedSecretFastPath, setSignFastPath, setVerifyFastPath, type NativeEndpoint, type PkarrTransport } from "@ghostly/core";
 import { MAX_IROH_RELAYS, irohRelayProblem } from "@ghostly/browser/platform/irohWeb";
 import type { EngineServer } from "@ghostly/browser/engine/server";
 import type { StoragePort } from "@ghostly/browser/engine/storagePort";
 import { loadCallStack } from "../calls/media";
 import { CliError, shownRelay, shownValue } from "../errors";
 import { joinLogLine } from "../joinLog";
-import { nativeEd25519, nativePublicKey, nativeSign } from "../nativeEd25519";
+import { nativeEd25519, nativePublicKey, nativeSharedSecret, nativeSign } from "../nativeEd25519";
 import { nodeLocalFetch } from "../services";
 import { nodeFedimintSdk } from "./fedimint";
 import { installFileFetch } from "./fileFetch";
@@ -33,6 +33,8 @@ setPublicKeyFastPath(nativePublicKey);
 setVerifyFastPath(nativeEd25519);
 // And every one it makes (each chat's records and envelopes, again at each start), ~5x faster: the same bytes.
 setSignFastPath(nativeSign);
+// And each chat's X25519 secret (its pinned mailboxes and envelope key, at its first mailbox read), ~5x faster.
+setSharedSecretFastPath(nativeSharedSecret);
 
 /** What runs a profile: its store, the engine and the host around it. */
 export interface Runtime {
@@ -391,8 +393,10 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
     const iroh = await import("@ghostly/iroh-web");
     iroh.initSync({ module: irohWasmBytes() });
     // Files sent and received are real files in the profile's folder, as on the Desktop.
-    const [{ registerFileBytes }, { NodeFileBytes }] = await Promise.all([import("@ghostly/browser/shared/fileBytes"), import("./fileBytes")]);
-    registerFileBytes("native", async () => new NodeFileBytes(paths.files), true);
+    const [{ fileBytesOf, registerFileBytes }, { NodeFileBytes }] = await Promise.all([import("@ghostly/browser/shared/fileBytes"), import("./fileBytes")]);
+    registerFileBytes("native", () => NodeFileBytes.open(paths.files), true);
+    // Opened now, not at the first file this run touches: a copy in a killed run left goes at this start.
+    void fileBytesOf("native");
     // Files a profile took as Blobs in their records (held files, up to 1.3.0) go there too, and leave the snapshot.
     if (await (await import("./blobFiles")).moveBlobFiles()) await store.compact();
     const [{ EngineServer }, { idbStoragePort }, { defaultRegistry }, { createHyperEndpoint }] = await Promise.all([

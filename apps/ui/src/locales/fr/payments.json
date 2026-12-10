@@ -190,6 +190,7 @@
     "maxFee": "Frais maximum acceptés ({{unit}})",
     "maxFeeAria": "Frais maximum en {{unit}}",
     "millisats": "{{amount}} millisats",
+    "millisats_one": "{{amount}} millisat",
     "moneroInfo": "Ghostly n'a pas de portefeuille Monero. Payer ouvre ce lien dans le portefeuille Monero de cet appareil, où vous le vérifiez et l'envoyez.",
     "moneroLabel": "Monero",
     "moneroPayTitle": "Ouvre votre portefeuille Monero sur cet appareil",

@@ -526,7 +526,7 @@ describe("the connection icon while pairing (the header's only connection elemen
     const { engine, user } = renderApp(<Pairing inviter onShow={() => {}} />);
     show(published, engine);
     await user.click(icon());
-    expect(screen.getByTestId("connection-show-pairing")).toHaveClass("max-md:min-h-[44px]");
+    expect(screen.getByTestId("connection-show-pairing")).toHaveClass("touch:min-h-[44px]");
   });
 
   it("goes back to the plain icon once live", () => {

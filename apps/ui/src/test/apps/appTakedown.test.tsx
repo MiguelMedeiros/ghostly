@@ -19,6 +19,12 @@ import { windowIs } from "../viewport";
 // A version found revoked or removed while it runs (WISP 1200 § Takedowns): the page stops it and says why.
 vi.mock("../../lib/apps/runnerCheck", () => ({ runnerAvailable: vi.fn(async () => true), runnerPolicy: vi.fn(async () => true), forgetRunnerCheck: () => {}, isRunnerPolicy: () => true }));
 const started: { frame: HTMLIFrameElement; stop: Mock<(reason?: string) => void> }[] = [];
+/** The panel's own status line, the one there is: the chat's keys in its header have their Copy's (Copied) too. */
+const panelSaid = (scope: HTMLElement) => {
+  const [said, ...more] = within(scope).getAllByRole("status").filter((s) => !s.closest("[data-testid=connection-keys]"));
+  expect(more).toEqual([]);
+  return said!;
+};
 vi.mock("../../lib/apps/broker", async (actual) => ({
   ...(await actual<typeof import("../../lib/apps/broker")>()),
   startApp: ({ container, launch, onStop }: { container: HTMLElement; launch: { title: string }; onStop?: (reason: string) => void }) => {
@@ -173,7 +179,7 @@ describe("an app that stops on its own", () => {
     act(() => started[0]!.stop("navigated"));
     const app = screen.getByTestId("mini-app");
     expect(app).toBeVisible();
-    expect(within(app).getByRole("status")).toHaveTextContent(STOPPED);
+    expect(panelSaid(app)).toHaveTextContent(STOPPED);
     expect(started[0]!.frame.isConnected).toBe(false);
     await user.click(within(app).getByRole("button", { name: "Close" }));
     expect(app).not.toBeVisible();
@@ -187,7 +193,7 @@ describe("an app that stops on its own", () => {
       last.frame.focus();
       last.stop(reason);
       const app = screen.getByTestId("mini-app");
-      expect(within(app).getByRole("status"), reason).toHaveTextContent(STOPPED);
+      expect(panelSaid(app), reason).toHaveTextContent(STOPPED);
       const close = within(app).getByRole("button", { name: "Close" });
       expect(app.contains(document.activeElement), reason).toBe(true);
       close.click();
@@ -222,10 +228,10 @@ describe("an app the watchdog stopped", () => {
     await act(() => open(REF, "link-1"));
     act(() => started[0]!.stop("unresponsive"));
     const app = screen.getByTestId("mini-app");
-    expect(within(app).getByRole("status")).toHaveTextContent(UNRESPONSIVE);
+    expect(panelSaid(app)).toHaveTextContent(UNRESPONSIVE);
     await user.click(within(app).getByRole("button", { name: "Open again" }));
     await waitFor(() => expect(started).toHaveLength(2));
-    expect(within(app).getByRole("status")).toBeEmptyDOMElement();
+    expect(panelSaid(app)).toBeEmptyDOMElement();
     expect(within(app).queryByRole("button", { name: "Open again" })).not.toBeInTheDocument();
     expect(app).toContainElement(started[1]!.frame);
     expect(chatApp("link-1")?.stopped).toBeUndefined();
@@ -279,7 +285,7 @@ describe("an app the watchdog stopped", () => {
     await act(async () => { fail(new Error("offline: the runner page could not be reached")); await new Promise((r) => setTimeout(r, 10)); });
     expect(within(app).queryByRole("alert")).toHaveTextContent("You are offline.");
     expect(app).toBeVisible();
-    expect(within(app).getByRole("status")).toHaveTextContent(UNRESPONSIVE);
+    expect(panelSaid(app)).toHaveTextContent(UNRESPONSIVE);
     expect(busy).toBe("true");
     expect(again).not.toHaveAttribute("aria-busy");
     expect(app.contains(document.activeElement)).toBe(true);
@@ -308,6 +314,27 @@ describe("an app the watchdog stopped", () => {
     expect(app).not.toBeVisible();
   });
 
+  it("in a chat: Open again that a newer open overtook leaves the focus in the app the person went into", async () => {
+    setAppOpener(open);
+    const { user } = chatPanel();
+    await act(() => open(REF, "link-1"));
+    act(() => started[0]!.stop("unresponsive"));
+    const app = screen.getByTestId("mini-app");
+    let go!: () => void;
+    entryWaits = new Promise((resolve) => { go = resolve; });
+    await user.click(within(app).getByRole("button", { name: "Open again" }));
+    // Opened from the chat's Apps meanwhile, it starts first, and the person goes into its frame.
+    entryWaits = null;
+    await act(() => open(REF, "link-1"));
+    expect(started).toHaveLength(2);
+    act(() => started[1]!.frame.focus());
+    await act(async () => { go(); await new Promise((r) => setTimeout(r, 10)); });
+    expect(started).toHaveLength(2);
+    expect(chatApp("link-1")?.running).toBeDefined();
+    expect(app).toContainElement(started[1]!.frame);
+    expect(started[1]!.frame).toHaveFocus();
+  });
+
   const en = translateWith(locales.en, "en");
   const aloneOpener = () => webOpener({ apps: () => host, nameIn: () => undefined, closeLabel: () => "Close", openAgainLabel: () => "Open again", errorText: (error) => appErrorText(error, en), stoppedLabel: (title, takedown) => takedownText(title, takedown, en) });
 
@@ -325,7 +352,7 @@ describe("an app the watchdog stopped", () => {
     await act(() => new Promise((r) => setTimeout(r, 10)));
     expect(app).toBeInTheDocument();
     expect(within(app).queryByRole("alert")).toHaveTextContent("You are offline.");
-    expect(within(app).getByRole("status")).toHaveTextContent(UNRESPONSIVE);
+    expect(panelSaid(app)).toHaveTextContent(UNRESPONSIVE);
     expect(busy).toBe("true");
     expect(again).not.toHaveAttribute("aria-busy");
     expect(started).toHaveLength(1);
@@ -342,7 +369,7 @@ describe("an app the watchdog stopped", () => {
     await open(REF, null);
     started[0]!.stop("unresponsive");
     const app = screen.getByTestId("mini-app");
-    expect(within(app).getByRole("status")).toHaveTextContent(UNRESPONSIVE);
+    expect(panelSaid(app)).toHaveTextContent(UNRESPONSIVE);
     within(app).getByRole("button", { name: "Open again" }).click();
     await waitFor(() => expect(started).toHaveLength(2));
     expect(document.querySelectorAll("[data-place=alone]")).toHaveLength(1);
@@ -391,7 +418,7 @@ describe("an app stopped for taking the keyboard", () => {
     act(() => field.focus());
     act(() => started[0]!.stop("focus"));
     const app = screen.getByTestId("mini-app");
-    expect(within(app).getByRole("status")).toHaveTextContent(FOCUS);
+    expect(panelSaid(app)).toHaveTextContent(FOCUS);
     expect(within(app).queryByRole("button", { name: "Open again" })).not.toBeInTheDocument();
     expect(chatApp("link-1")?.stopped).toEqual({ why: "focus" });
     expect(document.activeElement).toBe(field);
@@ -403,7 +430,7 @@ describe("an app stopped for taking the keyboard", () => {
     await open(REF, null);
     started[0]!.stop("focus");
     const app = screen.getByTestId("mini-app");
-    expect(within(app).getByRole("status")).toHaveTextContent(FOCUS);
+    expect(panelSaid(app)).toHaveTextContent(FOCUS);
     expect(within(app).queryByRole("button", { name: "Open again" })).not.toBeInTheDocument();
   });
 
@@ -485,12 +512,12 @@ describe("an app in a chat that stops while the focus is in it", () => {
       chatPanel();
       await act(() => open(REF, "link-1"));
       const app = screen.getByTestId("mini-app");
-      const said = within(app).getByRole("status");
+      const said = panelSaid(app);
       expect(said).toBeEmptyDOMElement();
       act(() => screen.getByRole("textbox", { name: "Message" }).focus());
       if (reason === "revoked") await checked({ status: "revoked" });
       else act(() => started[0]!.stop(reason));
-      expect(within(app).getByRole("status")).toBe(said);
+      expect(panelSaid(app)).toBe(said);
       expect(said).toHaveTextContent(reason === "revoked" ? "\u2068Chess\u2069 was stopped: its publisher revoked this version" : /^\u2068Chess\u2069 stopped responding/);
       expect(said).toHaveTextContent(within(app).getByTestId("mini-app-stopped").textContent!);
     });
@@ -506,11 +533,11 @@ describe("an app opened alone that stops", () => {
     it(`${reason}: why is said in a status line that was there, empty, before it stopped`, async () => {
       await open(REF, null);
       const app = screen.getByTestId("mini-app");
-      const said = within(app).getByRole("status");
+      const said = panelSaid(app);
       expect(said).toBeEmptyDOMElement();
       if (reason === "revoked") await checked({ status: "revoked" });
       else act(() => started[0]!.stop(reason));
-      expect(within(app).getByRole("status")).toBe(said);
+      expect(panelSaid(app)).toBe(said);
       expect(said).toHaveTextContent(reason === "revoked" ? "\u2068Chess\u2069 was stopped: its publisher revoked this version" : /^\u2068Chess\u2069 stopped responding/);
       expect(said).toHaveTextContent(within(app).getByTestId("mini-app-stopped").textContent!);
       expect(document.activeElement).toBe(within(app).getByRole("button", { name: "Close" }));
@@ -565,11 +592,11 @@ describe("an app in a chat the person went Back from, that stops", () => {
           const field = screen.getByRole("textbox", { name: "Message" });
           await user.click(field);
           const column = document.querySelector<HTMLElement>(".chat-column")!;
-          const said = within(column).getByRole("status");
+          const said = panelSaid(column);
           expect(said).toBeEmptyDOMElement();
           if (reason === "revoked") await checked({ status: "revoked" });
           else act(() => started[0]!.stop(reason));
-          expect(within(column).getByRole("status")).toBe(said);
+          expect(panelSaid(column)).toBe(said);
           expect(said).toHaveTextContent(reason === "revoked" ? "\u2068Chess\u2069 was stopped: its publisher revoked this version" : /^\u2068Chess\u2069 stopped responding and was closed/);
           expect(document.activeElement).toBe(field);
           // Not a second name for the way back: it still reads "Back to Chess, Stopped".

@@ -1,8 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { callRtcConfig } from "@ghostly/core";
 import { endOtherCalls, otherCallOn, setCallOn } from "@ghostly/react";
-import type { GroupView } from "@ghostly/browser/shared/types";
+import type { GroupMemberView, GroupView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../contexts/I18nContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { useBackCloses, useBackdropDismiss, useQuestionDialog } from "../hooks/useDismiss";
@@ -33,7 +33,19 @@ export interface P2PGroupCallOptions {
    * profile's TURN servers alone (never empty then: the call is not joined without one).
    */
   iceServers: RTCIceServer[];
+  /**
+   * The engine took this side out of the call, or kept its join out: the call is left and says why (`P2PGroupCallOut`),
+   * as WISP 603 asks of an app that gives way ("tells its person the call is full"). A person's own Leave says nothing.
+   */
+  takenOut(why: P2PGroupCallOut): void;
 }
+
+/**
+ * Why the engine took this side out of the call: `full`, the others hold every place (a join that crossed this one took
+ * its place, or the call filled before this join); `elsewhere`, another page of the same engine is in the call (another
+ * tab of the extension); `refused`, a join it did not take for another reason (the group's secret not there for a moment).
+ */
+export type P2PGroupCallOut = "full" | "elsewhere" | "refused";
 
 /**
  * The call itself, asked for on every draw as a hook is: `active` from Join call or Start call until it is left (by
@@ -42,8 +54,16 @@ export interface P2PGroupCallOptions {
  */
 export type CreateP2PGroupCall = (active: boolean, options: P2PGroupCallOptions) => GroupCall;
 
+/**
+ * What the call reads of its group: who is in it and how each is named (`authorName`), and its call. Not who is
+ * typing, nor each member's `missing`, `online` or edge, which change all through a call and draw nothing in it.
+ */
+export type P2PGroupCallGroup = Pick<GroupView, "id" | "name" | "picture" | "profile" | "status" | "myKey" | "formerNames" | "p2pCall"> & {
+  members: Pick<GroupMemberView, "key" | "me" | "nick">[];
+};
+
 export interface P2PGroupCallButtonProps {
-  group: GroupView;
+  group: P2PGroupCallGroup;
   /** Who is in the group's call now, as the group's own presence says (never a server): Join call says how many. */
   occupants: ReadonlyArray<{ key: string; name: string }>;
   /** The call has no room for another: left out, it is full at `max` people. */
@@ -61,8 +81,9 @@ export interface P2PGroupCallButtonProps {
   /** Back to the group from the small window, while `pinned`. */
   onReturnToChat?: () => void;
   /**
-   * The call ended by itself while `pinned` (it could not connect, or Hide my IP turned on): why, said where the person
-   * is. The header's notice under the button is out of sight then, and goes with the button once the call is off.
+   * The call ended by itself while `pinned` (it could not connect, Hide my IP turned on, or the engine took this side
+   * out of it): why, said where the person is. The header's notice under the button is out of sight then, and goes
+   * with the button once the call is off.
    */
   onEndedAway?: (why: Problem) => void;
 }
@@ -95,8 +116,10 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
   // else. Those servers are this profile's own, so nobody else is told this device's IP and nothing is asked first.
   const relayOnly = useEngineValue((state) => state?.settings.relayOnly === true);
   const profileServers = useEngineValue((state) => state?.settings.iceServers);
+  // Why the engine took this side out (`P2PGroupCallOut`), until the call is left for it (below).
+  const [out, setOut] = useState<P2PGroupCallOut | null>(null);
   const options = useMemo<P2PGroupCallOptions>(
-    () => ({ relayOnly, iceServers: callRtcConfig(profileServers ?? [], { relayOnly }).iceServers ?? [] }),
+    () => ({ relayOnly, iceServers: callRtcConfig(profileServers ?? [], { relayOnly }).iceServers ?? [], takenOut: setOut }),
     [relayOnly, profileServers],
   );
   const noTurn = relayOnly && options.iceServers.length === 0;
@@ -178,6 +201,18 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the status moving there ends it
   }, [call.status]);
 
+  // The engine took this side out: the call is left, and says why as one that could not connect does. Full, it says
+  // every place is taken (the others hold them), whatever this draw counts yet. A person's own Leave says nothing.
+  useEffect(() => {
+    if (!out) return;
+    setOut(null);
+    if (!active) return;
+    leave();
+    ended(out === "elsewhere" ? awayProblem : out === "full" ? { ...fullProblem, title: t("calls.group.p2p.full", { n: max, max }) }
+      : { tone: "warning", title: t("calls.group.p2p.refused"), next: t("calls.group.p2p.refusedInfo") });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the engine's word ends it
+  }, [out]);
+
   // On the app's calls from the join to the leave: a call answered meanwhile ("End and answer") leaves this one.
   useEffect(() => {
     if (!active) return;
@@ -208,8 +243,13 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
   } : null);
 
   // Each tile is named by the group's roster, a key outside it said to be so.
-  const nameOf = (identity: string) => group.members.some((m) => m.key === identity)
-    ? authorName(group, identity, t) : t("calls.group.notMember", { key: identity.slice(-6) });
+  const nameOf = useCallback((identity: string) => group.members.some((m) => m.key === identity)
+    ? authorName(group, identity, t) : t("calls.group.notMember", { key: identity.slice(-6) }), [group, t]);
+  // The window is drawn again only when what it shows changes (`GroupCallView` is memoized): its buttons keep one
+  // function each, which acts on the call as it is when pressed.
+  const toggleMic = useHandler(() => void call.toggleMic());
+  const toggleCamera = useHandler(() => void call.toggleCamera());
+  const toggleScreen = useHandler(() => void call.toggleScreen());
 
   const look = active ? "joined" : away ? "elsewhere" : isFull ? "full" : count > 0 ? "on" : "off";
   const label = look === "off" ? t("calls.group.start") : look === "on" ? t("calls.group.p2p.joinCount", { n: count })
@@ -220,11 +260,12 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
 
   return (
     <div className="relative flex shrink-0 items-center">
+      {/* A thumb's 44 px on any touch screen (`touch:`), a phone on its side too, as the header's Share and ⋮. */}
       <button ref={button} type="button" onClick={press} {...(blocked && { "aria-disabled": true })} data-testid="p2p-group-call-join" data-call={look}
         title={who ?? label} aria-label={label} aria-describedby={described}
         className={look === "off"
-          ? `inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-full border border-transparent text-text-secondary transition-colors hover:bg-surface-hover hover:text-accent aria-disabled:opacity-40 forced-colors:border-[color:ButtonText] forced-colors:aria-disabled:border-[color:GrayText] max-md:min-h-[44px] max-md:min-w-[44px] ${focus}`
-          : `inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent/15 px-[11px] text-sm font-semibold text-accent transition-colors hover:bg-accent/20 hover:text-accent-hover aria-disabled:opacity-40 forced-colors:border-[color:ButtonText] forced-colors:aria-disabled:border-[color:GrayText] max-md:min-h-[44px] max-md:min-w-[44px] max-md:px-[9px] ${focus}`}>
+          ? `inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-full border border-transparent text-text-secondary transition-colors hover:bg-surface-hover hover:text-accent aria-disabled:opacity-40 forced-colors:border-[color:ButtonText] forced-colors:aria-disabled:border-[color:GrayText] touch:min-h-[44px] touch:min-w-[44px] ${focus}`
+          : `inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent/15 px-[11px] text-sm font-semibold text-accent transition-colors hover:bg-accent/20 hover:text-accent-hover aria-disabled:opacity-40 forced-colors:border-[color:ButtonText] forced-colors:aria-disabled:border-[color:GrayText] touch:min-h-[44px] touch:min-w-[44px] touch:px-[9px] ${focus}`}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
           <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
         </svg>
@@ -232,16 +273,19 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
       </button>
       {who && <span id={`${id}-in-call`} hidden data-testid="p2p-group-call-in-call">{who}</span>}
       {(unsupported || noTurn) && !active && <InfoButton open={!!problem} onToggle={press} controls={`${id}-problem`} testId="p2p-group-call-info" />}
-      {problem && <div id={`${id}-problem`} data-testid="p2p-group-call-problem" className="absolute end-0 top-full max-md:fixed max-md:inset-x-2 max-md:top-[calc(3.5rem_+_env(safe-area-inset-top))] max-md:w-auto z-40 mt-2 w-[min(18rem,calc(100vw-1rem))] rounded-xl border border-border bg-panel-header p-3 shadow-xl">
-        <Notice problem={problem} testId="p2p-group-call-problem-notice" />
-        <div className="mt-2 flex flex-wrap justify-end gap-2 text-xs">
-          <button type="button" onClick={() => { setProblem(null); button.current?.focus(); }} className={`min-h-8 rounded-md px-2 text-text-secondary hover:bg-surface-hover max-md:min-h-11 ${focus}`}>{t("common.close")}</button>
-          {!blocked && <button type="button" onClick={() => { button.current?.focus(); join(); }} data-testid="p2p-group-call-retry" className={`min-h-8 rounded-md px-2 font-semibold text-accent hover:bg-surface-hover max-md:min-h-11 ${focus}`}>{t("calls.group.retry")}</button>}
-        </div>
-      </div>}
-      {active && <GroupCallView call={call} groupName={groupName} canShareScreen={canShareScreen} nameOf={nameOf} raised={raised} connected={call.status === "connected"} devices={devices}
+      {/* Why, read out as it appears (the call taken out, Call is full pressed): the notice goes into a polite live
+          region that is there, empty, before it, as a screen reader hears only what changes in one it already knows.
+          Its Close and Try again stay out of it. Empty, nothing is drawn. */}
+      <div id={`${id}-problem`} data-testid={problem ? "p2p-group-call-problem" : undefined} className={problem ? "absolute end-0 top-full max-md:fixed max-md:left-[max(0.5rem,env(safe-area-inset-left))] max-md:right-[max(0.5rem,env(safe-area-inset-right))] max-md:top-[calc(3.5rem_+_env(safe-area-inset-top))] max-md:w-auto z-40 mt-2 w-[min(18rem,calc(100vw-1rem))] max-h-[calc(100dvh_-_4.5rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))] overflow-y-auto rounded-xl border border-border bg-panel-header p-3 shadow-xl" : undefined}>
+        <div role="status" data-testid="p2p-group-call-said">{problem && <Notice problem={problem} testId="p2p-group-call-problem-notice" />}</div>
+        {problem && <div className="mt-2 flex flex-wrap justify-end gap-2 text-xs">
+          <button type="button" onClick={() => { setProblem(null); button.current?.focus(); }} className={`min-h-8 rounded-md px-2 text-text-secondary hover:bg-surface-hover touch:min-h-11 ${focus}`}>{t("common.close")}</button>
+          {!blocked && <button type="button" onClick={() => { button.current?.focus(); join(); }} data-testid="p2p-group-call-retry" className={`min-h-8 rounded-md px-2 font-semibold text-accent hover:bg-surface-hover touch:min-h-11 ${focus}`}>{t("calls.group.retry")}</button>}
+        </div>}
+      </div>
+      {active && <GroupCallView call={call} groupName={groupName} canShareScreen={canShareScreen} nameOf={nameOf} raised={raised} connected={call.status === "connected"} devices={devices} info={t("calls.group.p2p.info", { max })}
         error={call.error?.action === "join" ? null : call.error} pinned={pinned} onReturnToChat={onReturnToChat}
-        onToggleMic={() => void call.toggleMic()} onToggleCamera={() => void call.toggleCamera()} onToggleScreen={() => void call.toggleScreen()} onLeave={leave} />}
+        onToggleMic={toggleMic} onToggleCamera={toggleCamera} onToggleScreen={toggleScreen} onLeave={leave} />}
       {askEnd && <EndOtherCallDialog onClose={() => setAskEnd(false)} onConfirm={() => { setAskEnd(false); endOtherCalls(key); join(); }} />}
     </div>
   );

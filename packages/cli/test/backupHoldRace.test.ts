@@ -6,6 +6,7 @@ import type { ApiContext } from "../src/apiKit";
 import { BACKUP_METHODS, restoreProfile } from "../src/backup";
 import { forgetHold, holdChat, releaseHold, resumeHolds } from "../src/holds";
 import { home } from "./support/cli";
+import { chatViewOf } from "./support/chatView";
 
 /**
  * A daemon's profile with one chat on its live link. Its store is the chat's mode (`setChatTransport` and
@@ -27,6 +28,7 @@ function profile(name: string) {
     restored: "",
   };
   const node = {
+    chatView: chatViewOf,
     getState: () => ({ links }),
     setChatTransport: async () => { if (t.failSwitch) throw new Error("Delivery method unavailable."); setMode("dht"); await t.switched; },
     setDeliveryMode: async ({ mode }: { mode: string }) => { setMode(mode); },
@@ -98,6 +100,7 @@ function start(dir: string, chats: string[]) {
   let links = chats.map((id) => ({ id, profile: "paired-chat/1", deliveryMode: "dht", runnableTransports: ["webrtc/1"] }));
   const emitted: Record<string, unknown>[] = [];
   const node = {
+    chatView: chatViewOf,
     getState: () => ({ links }),
     setDeliveryMode: vi.fn(async ({ linkId, mode }: { linkId: string; mode: string }) => { links = links.map((l) => (l.id === linkId ? { ...l, deliveryMode: mode } : l)); }),
   };

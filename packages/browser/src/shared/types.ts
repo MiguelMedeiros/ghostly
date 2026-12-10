@@ -165,6 +165,11 @@ export interface StoredLink {
    * from before it was kept: read from the history once, then kept. An app from before leaves it as it is.
    */
   reactionsLast?: number;
+  /**
+   * The reaction the chat list shows, by its message, who, emoji and time (its line is read from that row): a start
+   * reads only the newest messages, and one to an older message is found here. Absent: none shown, or from before it was kept.
+   */
+  reactionShown?: Pick<ReactionNote, "message" | "by" | "emoji" | "at">;
   /** The contact's reactions to messages not here yet, confirmed to them: kept here until their message lands or their wait ends. */
   reactionsWaiting?: WaitingReaction[];
   /** The chat's pinned message (WISP 400 § Pinned message): the latest pin, either side's; `id` "" once unpinned. */
@@ -268,6 +273,11 @@ export interface StoredGroup {
    * since go on naming what they wrote.
    */
   formerNames?: Record<string, string>;
+  /**
+   * Removed and invited back: the member keys I held here before the one I hold now, oldest first. The history kept
+   * from then has my lines under them, still mine.
+   */
+  myFormerKeys?: string[];
   /** Removed, then invited again: the removed group as it was, which a Decline puts back (with the history it kept). */
   previous?: StoredGroup;
   /**
@@ -335,6 +345,8 @@ export interface StoredGroup {
   quotesIndexed?: true;
   /** Set once >500 unresolved incoming replies evicted older entries (`GroupLight`). */
   unresolvedQuotesOverflowed?: true;
+  /** The reaction the chat list shows, as a 1:1 chat keeps it (`StoredLink.reactionShown`, `GroupLight`). */
+  reactionShown?: Pick<ReactionNote, "message" | "by" | "emoji" | "at">;
   /**
    * Where `state.seq` was raised to when `state` was last written whole (`engine/groupRows.ts`), in epoch `e`: the numbers
    * below `n` are this app's to send at, and the group's small row (`GroupLive`) says how far it went. An app from before
@@ -391,6 +403,7 @@ export interface GroupLight {
   unresolvedQuotes?: Record<string, string[]>;
   quotesIndexed?: true;
   unresolvedQuotesOverflowed?: true;
+  reactionShown?: StoredGroup["reactionShown"];
   of?: string;
 }
 
@@ -474,6 +487,8 @@ export interface GroupView {
   statusReason?: string;
   epoch?: number;
   myKey?: string;
+  /** Private groups: removed and invited back, the member keys I held before `myKey` (`StoredGroup.myFormerKeys`). */
+  myFormerKeys?: string[];
   isAdmin: boolean;
   /**
    * Admin work is off for this group on this device (WISP 06 § Forced takeover): no commit is signed and no door duty
@@ -862,6 +877,11 @@ export interface StoredPayment {
   lightningPending?: boolean;
   /** Requests we pay: this device paid it over Lightning (the payee's wallet cannot say who paid an invoice). */
   paidHere?: boolean;
+  /**
+   * Requests we pay: when this device last set out to pay it over Lightning (`paidHere`), by its own clock, so a group
+   * says it paid only in the membership it paid in (`authoredNote`). Absent on a record paid before this was kept.
+   */
+  paidHereAt?: number;
   /**
    * Requests we pay: the payee said it is paid (its `pay-res` ok), so its wallet has seen the money and our receipts
    * for it (on-chain, Ark, Bark, Spark, USDT) are not said again when the chat reconnects. Absent: not heard yet, or a
@@ -1323,9 +1343,9 @@ export interface ReactionNote {
   /** The message's id here: an edit of it changes `snippet`. */
   message?: string;
   /**
-   * A group's note: what the message is where its text is only an English fallback, so the chat list (which holds no
-   * group's rows) says it in the reader's language: a voice message's or a video's length (milliseconds), an app card's
-   * name. Absent for any other message, on a 1:1 chat's (the list reads its row), and on notes made before it.
+   * What the message is where its text is only an English fallback, so the chat list says it in the reader's language
+   * where it holds no row of it (a group's, a 1:1 chat's older than its newest page): a voice message's or a video's
+   * length (milliseconds), an app card's name. Absent for any other message, and on notes made before it.
    */
   kind?: ReactionNoteKind;
 }
@@ -1726,6 +1746,8 @@ export interface Settings {
   escrowAutoApproveSats?: number;
   /** Private owner chat (`linkId`, contact key/name, or `group:<id>`) where WISP 406 approval prompts are posted for PLS escrow actions above `escrowAutoApproveSats`. */
   escrowOwnerChat?: string;
+  /** Per-profile opt-in for Protected Payments on Bitcoin Mainnet (Beta). Absent or false restricts Protected Payments to test networks. */
+  escrowMainnetBeta?: boolean;
 }
 
 /** A browser push subscription and the VAPID key pair it was made with. */
@@ -1943,6 +1965,8 @@ export interface ReceivedIdentityView {
   /** A public name/picture looked up on request. */
   display?: IdentityDisplay;
   status: IdentityStatus;
+  /** When its owner made the proof (the binding's own time): its last days count from it, as on the owner's card. */
+  issuedAt?: number;
   verifiedAt: number;
   checkedAt: number;
   expiresAt: number;

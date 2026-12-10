@@ -13,4 +13,12 @@ object SharedText {
     is Collection<*> -> extra.filterIsInstance<CharSequence>().map { it.toString() }.filter { it.isNotBlank() }.joinToString("\n")
     else -> ""
   }
+
+  /**
+   * A share's title: its EXTRA_SUBJECT, else its EXTRA_TITLE, read untyped too. An app that puts a field's text there
+   * (an EditText's Editable) sends styled text, which comes as a SpannableString, not a String: `getStringExtra` read
+   * it as nothing, so the title was lost, and a share of that title alone never opened the Share to… picker.
+   */
+  fun title(subject: Any?, title: Any?): String =
+    (subject as? CharSequence)?.toString() ?: (title as? CharSequence)?.toString() ?: ""
 }

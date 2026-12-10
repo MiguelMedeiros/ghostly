@@ -83,6 +83,13 @@ describe("a device set of its own, from moving", () => {
     expect(phone.store.record.ownSet).toBeUndefined();
   });
 
+  it("the remover's name typed as it shows, without the variation selector or joiner it keeps, is the name (as for a forced takeover)", async () => {
+    for (const [stored, typed] of [["❤\u{FE0F} Desktop", "❤ desktop"], ["لپ\u{200C}تاپ", "لپتاپ"]]) {
+      const phone = device(await world(), 1, { deviceSet: [{ ...slot(0), name: stored }, slot(1), slot(2), slot(3)] });
+      expect(await startOwnSet(phone.ports, { password: PASSWORD, name: typed })).toBe("start");
+    }
+  });
+
   it("wrong passwords sent at once are each counted, whoever calls it: no more than five are checked in the hour", async () => {
     const network = await world();
     const phone = device(network, 1);

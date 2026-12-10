@@ -114,8 +114,8 @@ export function AccountBar({ rail = false }: { rail?: boolean }) {
   const mark = rail ? "current-mark" : "current-mark current-mark-under";
 
   return (
-    <div ref={panelRoot} className="account-footer relative border-t border-border bg-sidebar-bg" data-testid="account-bar" data-rail={rail || undefined}>
-      <nav ref={navRef} aria-label={t("sidebar.account")} className="account-actions" data-compact={labelsHidden || rail || undefined}>
+    <div ref={panelRoot} className={`account-footer relative border-t border-border bg-sidebar-bg${switcher.open ? " !block short:pointer-coarse:[[data-keyboard=true]_&]:border-t-0" : ""}`} data-testid="account-bar" data-rail={rail || undefined}>
+      <nav ref={navRef} aria-label={t("sidebar.account")} className={`account-actions${switcher.open ? " short:pointer-coarse:[[data-keyboard=true]_&]:!hidden" : ""}`} data-compact={labelsHidden || rail || undefined}>
         <button
           data-testid="account-profile"
           onClick={canSwitch ? switcher.toggle : () => (onProfile ? nav.home() : nav.place("/profile"))}

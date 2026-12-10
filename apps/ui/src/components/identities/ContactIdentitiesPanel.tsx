@@ -80,7 +80,8 @@ export function ContactIdentitiesPanel({ peerKey, name, card, onClose }: {
   }, [beside]);
   const face = useContactFace(peerKey), sent = usePeerAvatar(peerKey);
   const photo = face?.photo ?? sent;
-  const now = Math.floor(Date.now() / 1000);
+  // Not cut to the second: the proof clock ticks a millisecond past a proof's line, and the card must be past it too.
+  const now = Date.now() / 1000;
   // Every identity with a mark, in the header's order (contactBadges.ts), then the ones no longer shared.
   const received = link?.identities?.received ?? [];
   const order = contactBadges(received, { now, t, language }).map(b => b.id);
@@ -199,7 +200,7 @@ function TheirCards({ t, entries, link, links, name, nostr, initial }: { t: Tran
  * chat in full, to copy, whether it is verified (codes compared), and since when the chat exists.
  */
 function TheirGhostlyBack({ t, card, link, name, turning, onCards }: { t: Translate; card: IdCardContent; link: PanelLink; name: string; turning: boolean; onCards: () => void }) {
-  const { copied, failed, copy } = useCopyKey(card.subject);
+  const { copied, failed, copy, status } = useCopyKey(card.subject);
   return (
     <div className="id-card-back contact-card-back" data-testid="chat-identity-back" data-provider={GHOSTLY} data-status={card.status}>
       <div className="id-card-back-band">
@@ -224,6 +225,7 @@ function TheirGhostlyBack({ t, card, link, name, turning, onCards }: { t: Transl
           {card.issued && <><dt>{t("identities.contact.since")}</dt><dd>{card.validity}</dd></>}
         </dl>
         <div className="flex flex-wrap gap-2">
+          {status}
           <FocusSafeButton type="button" className="contact-card-action" data-testid="chat-identity-copy-key" disabled={turning} onClick={copy}>{copied ? t("identities.ghostly.copied") : t("identities.ghostly.copyKey")}</FocusSafeButton>
         </div>
         {failed && <p role="alert" className="id-card-back-note" data-testid="chat-identity-copy-error">{t("identities.add.copyError")}</p>}
@@ -304,7 +306,7 @@ function TheirCardBack({ t, entry, linkId, name, nostr, turning, onCards }: { t:
         </div>
         {/* What Check again does, only where there is one: a withdrawn or revoked card is not checked again. */}
         {canCheck && <p className="id-card-back-note">{provider?.recheck ? t("identities.contact.recheckNoteRepeat") : t("identities.contact.recheckNote")}{provider?.lookupDisplay && ok ? ` ${t("identities.contact.lookupNote")}` : ""}</p>}
-        {error && <p role="alert" dir={ownDirection(error)} className="m-0 text-xs text-danger" data-testid="chat-identities-error">{error}</p>}
+        {error && <p role="alert" dir={ownDirection(error)} className="m-0 text-xs id-card-back-bad" data-testid="chat-identities-error">{error}</p>}
         {r.provider === "nostr" && ok && nostr && <div className="contact-card-nostr"><NostrContactCard linkId={linkId} view={nostr} name={name} compact turning={turning} /></div>}
       </div>
       <span className="id-card-mrz id-card-back-mrz" aria-hidden="true">{machineLine(card.label, card.subject)}</span>

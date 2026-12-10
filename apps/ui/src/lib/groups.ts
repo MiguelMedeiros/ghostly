@@ -142,6 +142,9 @@ export const authorName = (group: FormerNamesOf & { formerNames?: GroupView["for
   return former ? othersName(formerName(group, key, former), t) : t("group.member.unnamed", { key: key.slice(0, 8) });
 };
 
+/** Every member key a group's history has my lines under (shared with the CLI's `group history`). */
+export { myGroupKeys } from "@ghostly/browser/shared/groupPayNotes";
+
 /**
  * The members `authorName` reads to name `key`: `key`'s, and every other one whose name could be taken for it (its
  * name's or, out of the roster, its former name's). `authorName` over these names `key` as over the whole roster, so
@@ -176,6 +179,18 @@ export function formerName(group: FormerNamesOf, key: string, name: string): str
   if (group.profile !== "community") return name;
   const form = sameNameForm(name);
   return group.members.some(m => !m.me && m.key !== key && m.nick && sameNameForm(m.nick) === form) ? withKeyEnd(name, key) : name;
+}
+
+/**
+ * A group without who is typing in it and who is in its call, for what draws neither: the open group's page and its
+ * members panel. Both change all the time (each start and stop, each mic toggled), and only the header's typing line
+ * (`GroupTypingLine`) and the call's button (`P2PGroupCallHost`) show them. With `useEngineValue`, which compares by
+ * content, what reads the group this way is drawn again only when the rest of it changes.
+ */
+export function withoutTypingOrCall(group: GroupView | undefined): GroupView | undefined {
+  if (!group?.typing && !group?.p2pCall) return group;
+  const { typing: _typing, p2pCall: _p2pCall, ...rest } = group;
+  return rest;
 }
 
 /**

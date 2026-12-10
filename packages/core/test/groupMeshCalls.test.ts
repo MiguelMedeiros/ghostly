@@ -4,7 +4,7 @@ import { randomBytes, toBase64Url } from "../src/bytes";
 import { identityFromSeed } from "../src/identity";
 import {
   GROUP_CALL_P2P_FRAME, GroupCallP2PBoard, MAX_P2P_CALL_BOX, MAX_P2P_CALL_CANDIDATES, MAX_P2P_CALL_SDP, MAX_P2P_GROUP_CALL_PEERS, P2P_CALL_CROSSING_MS, P2P_CALL_HEARTBEAT_MS,
-  P2P_CALL_RATE_BURST, P2P_CALL_RATE_PER_S, P2P_CALL_TTL_MS, groupCallP2PEpoch, isP2PCallOfferer, openGroupCallP2P, parseGroupCallP2PMessage, sealGroupCallP2P,
+  P2P_CALL_RATE_BURST, P2P_CALL_RATE_PER_S, P2P_CALL_TTL_MS, P2P_CALL_YIELD_WAIT_MS, groupCallP2PEpoch, isP2PCallOfferer, openGroupCallP2P, parseGroupCallP2PMessage, sealGroupCallP2P,
   type P2PCallPresence, type P2PCallSignal,
 } from "../src/groupMeshCalls";
 
@@ -364,5 +364,397 @@ describe("GroupCallP2PBoard", () => {
     expect(b.receive(h, presence("heartbeat", 2, "session-h"))).toBe("ok");
     expect(b.receive(i, presence("heartbeat", 2, "session-i"))).toBe("full");
     expect(b.participants().map((p) => p.member).sort()).toEqual([h, ...keys.slice(1)].sort());
+  });
+});
+
+/**
+ * Members on boards of their own, on one clock (WISP 603 § The call): `say` hands a presence to every board but those
+ * `cut` keeps it from, and `connect` stands for the pages, each member in the call signalling every member its board
+ * has in the call. `call(k)` is what `k` works out the call to be: the others its board holds, and itself while it is in.
+ */
+function boards(keys: readonly string[]) {
+  let now = 1_000_000, seq = 1;
+  const all = new Map(keys.map((k) => [k, new GroupCallP2PBoard(() => now)] as const));
+  const session = (k: string) => `session-${k.slice(0, 12)}`;
+  let cut: (from: string, to: string) => boolean = () => false;
+  const say = (from: string, action: P2PCallPresence["action"]) => {
+    const verdicts = new Map<string, string>();
+    for (const [to, b] of all) if (to !== from && !cut(from, to)) verdicts.set(to, b.receive(from, presence(action, seq, session(from))));
+    seq++;
+    return verdicts;
+  };
+  const connect = () => {
+    for (const [from, b] of all) if (b.joined) for (const p of b.participants()) if (!cut(from, p.member)) {
+      all.get(p.member)!.receive(from, { kind: "signal", to: p.member, fromSessionId: session(from), toSessionId: p.sessionId, seq: seq++, signalType: "candidates", candidates: ["c"] });
+    }
+  };
+  /** One round of heartbeats from everyone in the call on its own board, `order` first. */
+  const beat = (order: readonly string[] = []) => {
+    now += P2P_CALL_HEARTBEAT_MS;
+    for (const k of [...order, ...keys.filter((k) => !order.includes(k))]) if (all.get(k)!.joined) say(k, "heartbeat");
+  };
+  const call = (k: string) => [...all.get(k)!.participants().map((p) => p.member), ...(all.get(k)!.joined ? [k] : [])].sort();
+  /** Every distinct call those in one work out. */
+  const calls = () => new Set(keys.filter((k) => all.get(k)!.joined).map((k) => JSON.stringify(call(k))));
+  return {
+    all, say, connect, beat, call, calls,
+    board: (k: string) => all.get(k)!,
+    tick: (ms: number) => { now += ms; },
+    cutOff: (f: (from: string, to: string) => boolean) => { cut = f; },
+  };
+}
+
+describe("GroupCallP2PBoard: an app whose own place came after the 8 gives it away", () => {
+  it("an app that joins a call of 8 it heard only 7 of is out once it hears the 8th, and every board agrees on the same 8", () => {
+    for (let draw = 0; draw < 20; draw++) {
+      // n's key sorts first: no crossing join it weighs keys against gives way to it. m is one of the 8, n has not heard it yet.
+      const [n, ...eight] = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS + 1 }, key).sort();
+      const m = eight[draw % eight.length];
+      const w = boards([n, ...eight]);
+      // m's frames do not reach n yet (n's app just started, or its edge to m is still coming up).
+      w.cutOff((from, to) => from === m && to === n);
+      for (const k of eight) { expect(w.board(k).join(k)).toBe(true); w.say(k, "join"); }
+      for (let t = 0; t < 12; t++) w.beat();
+      expect(w.board(n).participants()).toHaveLength(MAX_P2P_GROUP_CALL_PEERS - 1);
+      // n sees 7 and joins: every one of the 8 refuses it.
+      expect(w.board(n).join(n)).toBe(true);
+      expect([...w.say(n, "join").values()]).toEqual(Array(MAX_P2P_GROUP_CALL_PEERS).fill("full"));
+      w.cutOff(() => false);
+      w.beat();
+      w.connect();
+      // m's first heartbeat on n's board: m was in from before n. n waits a heartbeat's time for a member's signal, and
+      // none comes: none of the 8 has n in the call.
+      expect(w.board(n).joined).toBe(true);
+      expect(w.call(n)).not.toContain(m);
+      w.beat();
+      expect(w.board(n).joined).toBe(false);
+      expect(w.call(n)).toEqual([...eight].sort());
+      for (let t = 0; t < 12; t++) w.beat();
+      expect([...w.calls()]).toEqual([JSON.stringify([...eight].sort())]);
+      expect(w.board(n).joined).toBe(false);
+    }
+  });
+
+  it("an app back after a minute asleep, whose place was taken meanwhile, gives it away on its own board too", () => {
+    for (const zFirst of [false, true]) for (let draw = 0; draw < 4; draw++) {
+      // s sorts first and z, who takes its place, last: the crossing rule would keep s.
+      const [s, ...rest] = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS + 1 }, key).sort();
+      const z = rest.pop()!, seven = rest;
+      const w = boards([s, ...seven, z]);
+      for (const k of [s, ...seven]) { w.board(k).join(k); w.say(k, "join"); }
+      for (let t = 0; t < 6; t++) w.beat();
+      // s's laptop sleeps: nothing comes or goes. The others take s out after 30 s, and z joins the 7 they see.
+      w.cutOff((from, to) => from === s || to === s);
+      w.tick(31_000);
+      for (const k of seven) w.say(k, "heartbeat");
+      expect(w.board(z).join(z)).toBe(true);
+      w.say(z, "join");
+      for (let t = 0; t < 4; t++) w.beat();
+      // s wakes: its engine let its own place go (unheard 30 s), and its page's heartbeat takes it again.
+      w.cutOff(() => false);
+      w.board(s).expire();
+      w.board(s).leave();
+      expect(w.board(s).join(s, "heartbeat")).toBe(true);
+      expect([...w.say(s, "heartbeat").values()]).toEqual(Array(MAX_P2P_GROUP_CALL_PEERS).fill("full"));
+      // Whether z (first heard by a heartbeat) or one of the 7 (in the call before s took its place again) is its ninth:
+      // no member signals s while it waits a heartbeat's time, so it gives its place away.
+      w.beat(zFirst ? [z] : []);
+      w.connect();
+      expect(w.board(s).joined).toBe(true);
+      w.beat();
+      expect(w.board(s).joined).toBe(false);
+      for (let t = 0; t < 6; t++) w.beat();
+      expect(w.call(s)).toEqual([...seven, z].sort());
+      expect([...w.calls()]).toEqual([JSON.stringify([...seven, z].sort())]);
+    }
+  });
+
+  it("two apps that cannot hear each other join a call of 7 within 30 s: only the one the others count out gives way", () => {
+    for (const draw of [0, 1, 2, 3]) {
+      const settled = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS - 1 }, key);
+      const [lo, hi] = [key(), key()].sort();
+      // a joins first; the others weigh the two crossing joins by key, so the one sorting first is in either way.
+      const [a, x] = draw % 2 ? [hi, lo] : [lo, hi];
+      const w = boards([...settled, a, x]);
+      for (const k of settled) { w.board(k).join(k); w.say(k, "join"); }
+      for (let t = 0; t < 12; t++) w.beat();
+      w.cutOff((from, to) => (from === a && to === x) || (from === x && to === a));
+      expect(w.board(a).join(a)).toBe(true);
+      w.say(a, "join");
+      w.tick(1_000);
+      expect(w.board(x).join(x)).toBe(true);
+      w.say(x, "join");
+      // Each page connects to those its board has in the call; a member signals only one it has in the call.
+      w.connect();
+      w.tick(2_000);
+      w.cutOff(() => false);
+      for (let t = 0; t < 6; t++) { w.beat(draw < 2 ? [a] : [x]); w.connect(); }
+      expect({ lo: w.board(lo).joined, hi: w.board(hi).joined }).toEqual({ lo: true, hi: false });
+      expect([...w.calls()]).toEqual([JSON.stringify([...settled, lo].sort())]);
+    }
+  });
+
+  it("keeps its place against a ninth it refused, once a member signalled it, or once its place is 30 s old", () => {
+    const [me, ...rest] = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS + 1 }, key).sort();
+    const ninth = rest.pop()!, seven = rest;
+    const start = () => {
+      const { b, tick } = board();
+      for (const k of seven) b.receive(k, presence("join", 1, "session-xx"));
+      settle(b, tick, seven);
+      expect(b.join(me)).toBe(true);
+      tick(1_000);
+      return { b, tick };
+    };
+    // Its join crossed this app's, and its key sorts last: refused, and so is its heartbeat after.
+    const crossed = start();
+    expect(crossed.b.receive(ninth, presence("join", 1, "session-n"))).toBe("full");
+    expect(crossed.b.receive(ninth, presence("heartbeat", 2, "session-n"))).toBe("full");
+    expect(crossed.b.joined).toBe(true);
+    // A member signalled this app: it has it in the call, so the others count this app among their 8.
+    const held = start();
+    expect(held.b.receive(seven[0], { ...signal(20, { to: me, fromSessionId: "session-xx" }) })).toBe("ok");
+    expect(held.b.receive(ninth, presence("heartbeat", 5, "session-n"))).toBe("full");
+    expect(held.b.joined).toBe(true);
+    // Its place is 30 s old: settled, as a join heard 30 s ago is.
+    const old = start();
+    settle(old.b, old.tick, seven, 20);
+    expect(old.b.receive(ninth, presence("heartbeat", 5, "session-n"))).toBe("full");
+    expect(old.b.joined).toBe(true);
+    // Within those 30 s, unsignalled, a ninth first heard by a heartbeat came first: refused while this app waits a
+    // heartbeat's time for a member's signal, then in, on its next presence or anyone's.
+    const fresh = start();
+    expect(fresh.b.receive(ninth, presence("heartbeat", 5, "session-n"))).toBe("full");
+    expect(fresh.b.joined).toBe(true);
+    fresh.tick(P2P_CALL_YIELD_WAIT_MS - 1);
+    expect(fresh.b.receive(ninth, presence("heartbeat", 6, "session-n"))).toBe("full");
+    expect(fresh.b.joined).toBe(true);
+    fresh.tick(1);
+    expect(fresh.b.receive(ninth, presence("heartbeat", 7, "session-n"))).toBe("ok");
+    expect(fresh.b.joined).toBe(false);
+    expect(fresh.b.participants().map((p) => p.member).sort()).toEqual([...seven, ninth].sort());
+    const other = start();
+    expect(other.b.receive(ninth, presence("heartbeat", 5, "session-n", { camera: true }))).toBe("full");
+    other.tick(P2P_CALL_YIELD_WAIT_MS);
+    expect(other.b.receive(seven[0], presence("heartbeat", 30, "session-xx"))).toBe("ok");
+    expect(other.b.joined).toBe(false);
+    expect(other.b.participants().find((p) => p.member === ninth)).toMatchObject({ sessionId: "session-n", camera: true });
+  });
+});
+
+describe("GroupCallP2PBoard: heartbeats said to one app alone do not put it out of the call", () => {
+  it("a member out of a call of 7 says made-up sessions to the newcomer alone: the newcomer keeps its place, and joins again after", () => {
+    for (const fresh of [false, true]) for (let draw = 0; draw < 10; draw++) {
+      // x's key sorts first, so it offers to every member; m, a member not in the call, sorts last.
+      const [x, ...rest] = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS + 1 }, key).sort();
+      const m = rest.pop()!, seven = rest, eight = [x, ...seven].sort();
+      const w = boards([x, ...seven, m]);
+      for (const k of seven) { expect(w.board(k).join(k)).toBe(true); w.say(k, "join"); }
+      for (let t = 0; t < 4; t++) w.beat();
+      expect(w.board(x).join(x)).toBe(true);
+      expect([...w.say(x, "join").values()]).toEqual(Array(MAX_P2P_GROUP_CALL_PEERS).fill("ok"));
+      // Before any member signals x, m says heartbeats to x alone, of one made-up session or a new one each time.
+      let seq = 1, lies = 0;
+      const lie = () => w.board(x).receive(m, presence("heartbeat", seq++, fresh ? `made-up-${lies++}` : "made-up-0"));
+      for (let i = 0; i < 5; i++) { expect(lie()).toBe("full"); w.tick(200); }
+      expect(w.board(x).joined).toBe(true);
+      expect(w.call(x)).toEqual(eight);
+      // The 7 have x in the call, and their pages connect to it: x keeps its place whatever m says after.
+      w.connect();
+      for (let t = 0; t < 6; t++) { w.beat(); w.connect(); expect(lie()).toBe("full"); }
+      expect(w.board(x).joined).toBe(true);
+      expect([...w.calls()]).toEqual([JSON.stringify(eight)]);
+      // m is nowhere on x's board: x leaves and joins again into the 7.
+      w.board(x).leave();
+      w.say(x, "leave");
+      expect(w.call(x)).toEqual([...seven].sort());
+      expect(w.board(x).join(x)).toBe(true);
+      expect([...w.say(x, "join").values()]).toEqual(Array(MAX_P2P_GROUP_CALL_PEERS).fill("ok"));
+      expect(lie()).toBe("full");
+      w.connect();
+      for (let t = 0; t < 4; t++) { w.beat(); w.connect(); expect(lie()).toBe("full"); }
+      expect(w.board(x).joined).toBe(true);
+      expect([...w.calls()]).toEqual([JSON.stringify(eight)]);
+    }
+  });
+
+  it("one signal from a member in the call while this app waits keeps its place, the moment before the wait ends too", () => {
+    const [me, ...rest] = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS + 1 }, key).sort();
+    const ninth = rest.pop()!, seven = rest;
+    const { b, tick } = board();
+    for (const k of seven) b.receive(k, presence("join", 1, "session-xx"));
+    settle(b, tick, seven);
+    expect(b.join(me)).toBe(true);
+    expect(b.receive(ninth, presence("heartbeat", 5, "session-n"))).toBe("full");
+    tick(P2P_CALL_YIELD_WAIT_MS - 1);
+    expect(b.receive(seven[3], signal(20, { to: me, fromSessionId: "session-xx", signalType: "answer" }))).toBe("ok");
+    tick(1);
+    for (let s = 6; s < 12; s++) {
+      for (const k of seven) b.receive(k, presence("heartbeat", 20 + s, "session-xx"));
+      expect(b.receive(ninth, presence("heartbeat", s, "session-n"))).toBe("full");
+      tick(P2P_CALL_HEARTBEAT_MS);
+    }
+    expect(b.joined).toBe(true);
+    expect(b.participants().map((p) => p.member)).not.toContain(ninth);
+  });
+});
+
+describe("GroupCallP2PBoard: a made-up join or heartbeat said to one app alone, as a join that crossed its own", () => {
+  it("a limit, pinned: a made-up join or heartbeat from a member out of the call whose key sorts first still puts the newcomer out at once, and keeps it out while the lies last", () => {
+    // WISP 603 § The call, "Size", second limit. The newcomer takes it for a join that crossed its own (a heartbeat: one
+    // whose join was lost on the way), and gives way at once with no wait: in an honest crossing, a member that heard the
+    // newcomer's join first signals it before the crossing join reaches that member, so a signal does not keep the place
+    // there. Once out, the newcomer only watches the call, and counts the liar among the 8 for as long as it hears it
+    // (the third limit).
+    for (const said of ["join", "heartbeat"] as const) for (const signalled of [false, true]) for (let draw = 0; draw < 5; draw++) {
+      // m, a member not in the call, sorts first; x, the newcomer, last.
+      const [m, ...rest] = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS + 1 }, key).sort();
+      const x = rest.pop()!, seven = rest.sort();
+      const w = boards([x, ...seven, m]);
+      for (const k of seven) { expect(w.board(k).join(k)).toBe(true); w.say(k, "join"); }
+      for (let t = 0; t < 4; t++) w.beat();
+      expect(w.board(x).join(x)).toBe(true);
+      expect([...w.say(x, "join").values()]).toEqual(Array(MAX_P2P_GROUP_CALL_PEERS).fill("ok"));
+      // The 7 have x in the call; their signals reach x, or not yet.
+      if (signalled) w.connect();
+      w.tick(500);
+      let seq = 1;
+      expect(w.board(x).receive(m, presence(said, seq++, "made-up"))).toBe("ok");
+      expect(w.board(x).joined).toBe(false);
+      w.say(x, "leave");
+      expect([...w.calls()]).toEqual([JSON.stringify(seven)]);
+      // m heartbeats x alone: x lists it with the 7 and cannot join again.
+      for (let t = 0; t < 4; t++) {
+        w.beat();
+        expect(w.board(x).receive(m, presence("heartbeat", seq++, "made-up"))).toBe("ok");
+        expect(w.call(x)).toEqual([m, ...seven].sort());
+        expect(w.board(x).join(x)).toBe(false);
+      }
+      for (const k of seven) expect(w.call(k)).not.toContain(m);
+      // Once m goes quiet for 30 s, x joins the 7 again.
+      for (let t = 0; t < 3; t++) w.beat();
+      expect(w.board(x).join(x)).toBe(true);
+      expect([...w.say(x, "join").values()]).toEqual(Array(MAX_P2P_GROUP_CALL_PEERS).fill("ok"));
+      expect([...w.calls()]).toEqual([JSON.stringify([x, ...seven].sort())]);
+    }
+  });
+
+  it("why a signal cannot guard it: in an honest crossing a member signals the newcomer before the crossing join reaches it, and the newcomer must still give way", () => {
+    for (let draw = 0; draw < 5; draw++) {
+      const all = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS + 1 }, key);
+      const seven = all.slice(2).sort(), [y, x] = all.slice(0, 2).sort();
+      const w = boards([x, y, ...seven]);
+      for (const k of seven) { expect(w.board(k).join(k)).toBe(true); w.say(k, "join"); }
+      for (let t = 0; t < 4; t++) w.beat();
+      // x and y each saw 7 and joined; x's join reaches everyone first, and the 7 signal x before y's join reaches them.
+      expect(w.board(y).join(y)).toBe(true);
+      expect(w.board(x).join(x)).toBe(true);
+      w.say(x, "join");
+      w.connect();
+      w.say(y, "join");
+      expect(w.board(x).joined).toBe(false);
+      for (let t = 0; t < 4; t++) w.beat();
+      expect([...w.calls()]).toEqual([JSON.stringify([y, ...seven].sort())]);
+      expect(w.call(x)).toEqual([y, ...seven].sort());
+    }
+  });
+});
+
+/**
+ * x sorts first and joins a call of 8 it heard only 7 of: n, the real 8th, has not reached it yet, and every one of the
+ * 8 refuses x. m, a member out of the call whose key also sorts after x's, says a made-up session to x alone just before
+ * n's first heartbeat reaches it. `lie` says m's next presence to x alone, of the made-up session it is on.
+ */
+function liarAndEighth(draw: number) {
+  const [x, ...rest] = Array.from({ length: MAX_P2P_GROUP_CALL_PEERS + 2 }, key).sort();
+  const m = rest.splice(draw % rest.length, 1)[0]!;
+  const n = rest[(draw * 3) % rest.length]!;
+  const eight = [...rest].sort(), seven = eight.filter((k) => k !== n);
+  const w = boards([x, ...eight, m]);
+  w.cutOff((from, to) => from === n && to === x);
+  for (const k of eight) { expect(w.board(k).join(k)).toBe(true); w.say(k, "join"); }
+  for (let t = 0; t < 4; t++) w.beat();
+  expect(w.call(x)).toEqual(seven);
+  expect(w.board(x).join(x)).toBe(true);
+  const refused = w.say(x, "join");
+  for (const k of eight) expect(refused.get(k)).toBe("full");
+  let seq = 1, session = 0;
+  const lie = (action: P2PCallPresence["action"], another = false) => w.board(x).receive(m, presence(action, seq++, `made-up-${another ? ++session : session}`));
+  // t = 0.5 s: m's first lie starts x's wait. t = 0.6 s: n's first heartbeat reaches x, refused and kept as well.
+  w.tick(500);
+  expect(lie("heartbeat")).toBe("full");
+  w.tick(100);
+  w.cutOff(() => false);
+  expect(w.say(n, "heartbeat").get(x)).toBe("full");
+  // None of the 8 has x in the call: no signal reaches it.
+  w.connect();
+  expect(w.board(x).joined).toBe(true);
+  return { w, x, m, n, eight, seven, lie };
+}
+
+describe("GroupCallP2PBoard: no ninth ends the wait or starts it again", () => {
+  it.each(["leave", "another session"] as const)("a liar that says %s just before the wait ends: x still gives its place to the real 8th, and every board lists the same 8", (end) => {
+    for (let draw = 0; draw < 8; draw++) {
+      const { w, x, m, n, eight, lie } = liarAndEighth(draw);
+      // t = 10.499 s, 1 ms before the wait that started at 0.5 s ends.
+      w.tick(P2P_CALL_YIELD_WAIT_MS - 101);
+      expect(end === "leave" ? lie("leave") : lie("heartbeat", true)).toBe(end === "leave" ? "ok" : "full");
+      expect(w.board(x).joined).toBe(true);
+      // t = 10.55 s: the next frame x takes ends the wait, n's heartbeat or m's next made-up session alike, and the
+      // place goes to n, the one still heard that x heard first.
+      w.tick(51);
+      expect(end === "leave" ? w.say(n, "heartbeat").get(x) : lie("heartbeat", true)).toBe("ok");
+      expect(w.board(x).joined).toBe(false);
+      expect(w.call(x)).toEqual(eight);
+      // A minute on: m keeps making up sessions for x alone, refused on its board of 8.
+      for (let t = 0; t < 6; t++) {
+        if (end !== "leave") expect(lie("heartbeat", true)).toBe("full");
+        w.beat();
+        w.connect();
+      }
+      expect(w.board(x).joined).toBe(false);
+      expect(w.call(x)).toEqual(eight);
+      expect(w.call(x)).not.toContain(m);
+      expect([...w.calls()]).toEqual([JSON.stringify(eight)]);
+    }
+  });
+
+  it("a limit, pinned: a liar that keeps saying the made-up session x heard before the real 8th's has x's place on x's board while the lies last", () => {
+    // WISP 603 § The call, "Size", third limit: x really is the ninth and gives way, as every other board has it, but
+    // nothing tells it which of the two it kept is the real 8th. It lists the first it heard until that one goes quiet.
+    for (let draw = 0; draw < 4; draw++) {
+      const { w, x, m, eight, seven, lie } = liarAndEighth(draw);
+      w.tick(P2P_CALL_YIELD_WAIT_MS);
+      expect(lie("heartbeat")).toBe("ok");
+      expect(w.board(x).joined).toBe(false);
+      for (let t = 0; t < 3; t++) {
+        w.beat();
+        w.connect();
+        expect(lie("heartbeat")).toBe("ok");
+        expect(w.call(x)).toEqual([...seven, m].sort());
+        expect(w.board(x).join(x)).toBe(false);
+      }
+      expect([...w.calls()]).toEqual([JSON.stringify(eight)]);
+      // m goes quiet: 30 s on, x lists the real 8th.
+      for (let t = 0; t < 4; t++) { w.beat(); w.connect(); }
+      expect(w.call(x)).toEqual(eight);
+      expect([...w.calls()]).toEqual([JSON.stringify(eight)]);
+    }
+  });
+
+  it("drops the wait when the call has room again before it ends: the ninth comes in, x keeps its place, and every board lists the same 8", () => {
+    for (let draw = 0; draw < 7; draw++) {
+      const { w, x, m, n, seven } = liarAndEighth(draw);
+      // One of the 7 leaves before x's wait ends: x is no longer a ninth anywhere, and m's made-up session does not
+      // take n's place later either.
+      const s = seven[draw];
+      w.board(s).leave();
+      w.say(s, "leave");
+      w.tick(P2P_CALL_YIELD_WAIT_MS);
+      for (let t = 0; t < 4; t++) { w.beat(); w.connect(); }
+      const after = [x, n, ...seven.filter((k) => k !== s)].sort();
+      expect(w.board(x).joined).toBe(true);
+      expect(w.call(x)).not.toContain(m);
+      expect([...w.calls()]).toEqual([JSON.stringify(after)]);
+    }
   });
 });

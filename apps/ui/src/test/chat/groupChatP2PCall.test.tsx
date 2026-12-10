@@ -1,7 +1,7 @@
 // covers: calls.group.p2p
 import "fake-indexeddb/auto";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Route, Routes, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { endOtherCalls } from "@ghostly/react";
@@ -30,15 +30,18 @@ vi.mock("../../hooks/useP2PGroupCall", async (load) => {
     useP2PGroupCall: (port: P2PGroupCallPort | null): GroupCall => {
       mesh.port = port;
       const joined = !!port;
+      // Left (`leave()`), its status turns `left` as the real call's does, until the next join.
+      const [left, setLeft] = useState(false);
       useEffect(() => {
         if (!joined) return;
         mesh.starts++;
+        setLeft(false);
         return () => { mesh.ends++; };
       }, [joined]);
       return {
-        participants: [], activeSpeaker: null, status: !joined ? "idle" : mesh.failed ? "failed" : "connected", error: null, removedByAdmin: false, joinedElsewhere: false, joinAsking: false, micTrack: null,
+        participants: [], activeSpeaker: null, status: !joined ? "idle" : mesh.failed ? "failed" : left ? "left" : "connected", error: null, removedByAdmin: false, joinedElsewhere: false, joinAsking: false, micTrack: null,
         local: { identity: ME, name: "Me", mic: true, camera: false, screen: false, speaking: false, tracks: {} },
-        toggleMic: async () => {}, toggleCamera: async () => {}, toggleScreen: async () => {}, switchMicrophone: async () => {}, switchCamera: async () => {}, leave: async () => { mesh.leaves++; },
+        toggleMic: async () => {}, toggleCamera: async () => {}, toggleScreen: async () => {}, switchMicrophone: async () => {}, switchCamera: async () => {}, leave: async () => { mesh.leaves++; setLeft(true); },
       };
     },
   };
@@ -237,6 +240,26 @@ describe("a private group's call in its page", () => {
     expect(screen.getByTestId("p2p-group-call-join")).toHaveAccessibleName("Join call (1)");
   });
 
+  it("leaves the call when another tab took its place while the engine started again: a heartbeat refused, another session here", async () => {
+    // The engine takes the join, then no heartbeat.
+    fakeEngine.on("sendGroupP2PCallPresence", ({ presence }) => presence.action !== "heartbeat");
+    fakeEngine.update({ groups: [group({ p2pCall: call() })] });
+    page();
+    fireEvent.click(await screen.findByTestId("p2p-group-call-join"));
+    await waitFor(() => expect(mesh.starts).toBe(1));
+    const said = (action: "join" | "heartbeat") => mesh.port!.sendPresence({ action, sessionId: "my-session-1", mic: false, camera: false, screen: false });
+    said("join");
+    act(() => fakeEngine.update({ groups: [group({ p2pCall: call({ here: { sessionId: "my-session-1" } }) })] }));
+    await waitFor(() => expect(screen.getByTestId("p2p-group-call-join")).toHaveAttribute("data-call", "joined"));
+
+    // The engine started again (the extension's offscreen peer) and forgot this tab's place; before this tab's next
+    // heartbeat, another tab joined and holds it. This tab's heartbeat is refused: it leaves, and says where the call is.
+    act(() => fakeEngine.update({ groups: [group({ p2pCall: call({ here: { sessionId: "other-tab-session" } }) })] }));
+    await waitFor(() => expect(mesh.port!.peers).toHaveLength(1));
+    said("heartbeat");
+    await waitFor(() => expect(mesh.leaves).toBe(1));
+  });
+
   /** In the call, then another chat opened: the call goes on in its small window, its button out of sight. */
   async function inCallElsewhere() {
     fakeEngine.update({ groups: [group({ p2pCall: call() })] });
@@ -265,5 +288,82 @@ describe("a private group's call in its page", () => {
     act(() => fakeEngine.update({ groups: [group({ p2pCall: call({ occupants: [{ key: ANA, sessionId: "ana-session-1", mic: false, camera: false, screen: false }] }) })] }));
     await waitFor(() => expect(screen.queryByTestId("group-call")).toBeNull());
     expect(await screen.findByText("The call couldn't connect")).toBeVisible();
+  });
+
+  describe("says why the engine took the call out (WISP 603: the app that gives way tells its person)", () => {
+    const said = (action: "join" | "heartbeat") => mesh.port!.sendPresence({ action, sessionId: "my-session-1", mic: false, camera: false, screen: false });
+    const eight = Array.from({ length: 8 }, (_, n) => ({ key: `m${n}`.padEnd(52, "k"), sessionId: `m${n}-session-1`, mic: true, camera: false, screen: false }));
+    const ended = async () => {
+      await waitFor(() => expect(mesh.leaves).toBe(1));
+      await waitFor(() => expect(screen.queryByTestId("group-call")).toBeNull());
+      return screen.findByTestId("p2p-group-call-ended");
+    };
+
+    it("in its small window, a join that crossed its own took its place: the call is full", async () => {
+      fakeEngine.on("sendGroupP2PCallPresence", ({ presence }) => presence.action !== "heartbeat");
+      await inCallElsewhere();
+      said("join");
+      act(() => fakeEngine.update({ groups: [group({ p2pCall: call({ occupants: eight, full: true }) })] }));
+      await waitFor(() => expect(mesh.port!.peers).toHaveLength(8));
+      said("heartbeat");
+      const toast = await ended();
+      expect(screen.getByTestId("p2p-group-call-ended-title")).toHaveTextContent("Call is full (8/8)");
+      expect(toast).toHaveTextContent("no room for more");
+    });
+
+    it("in its small window, another tab holds the call: it says the call is on there", async () => {
+      fakeEngine.on("sendGroupP2PCallPresence", ({ presence }) => presence.action !== "heartbeat");
+      await inCallElsewhere();
+      said("join");
+      act(() => fakeEngine.update({ groups: [group({ p2pCall: call({ here: { sessionId: "other-tab-session" } }) })] }));
+      said("heartbeat");
+      const toast = await ended();
+      expect(screen.getByTestId("p2p-group-call-ended-title")).toHaveTextContent("The call is on in another tab");
+      expect(toast).toHaveTextContent("Go to that tab to use it");
+    });
+
+    it("in its small window, a join refused as the call filled meanwhile: the call is full", async () => {
+      fakeEngine.on("sendGroupP2PCallPresence", () => false);
+      await inCallElsewhere();
+      act(() => fakeEngine.update({ groups: [group({ p2pCall: call({ occupants: eight, full: true }) })] }));
+      await waitFor(() => expect(mesh.port!.peers).toHaveLength(8));
+      said("join");
+      await ended();
+      expect(screen.getByTestId("p2p-group-call-ended-title")).toHaveTextContent("Call is full (8/8)");
+    });
+
+    it("in its small window, a join refused for another reason: it says it couldn't join", async () => {
+      fakeEngine.on("sendGroupP2PCallPresence", () => false);
+      await inCallElsewhere();
+      said("join");
+      const toast = await ended();
+      expect(screen.getByTestId("p2p-group-call-ended-title")).toHaveTextContent("Couldn't join the call");
+      expect(toast).toHaveTextContent("Try again in a moment.");
+    });
+
+    it("with its group open, says it under the button: no toast", async () => {
+      fakeEngine.on("sendGroupP2PCallPresence", ({ presence }) => presence.action !== "heartbeat");
+      fakeEngine.update({ groups: [group({ p2pCall: call() })] });
+      page();
+      fireEvent.click(await screen.findByTestId("p2p-group-call-join"));
+      await waitFor(() => expect(mesh.starts).toBe(1));
+      said("join");
+      act(() => fakeEngine.update({ groups: [group({ p2pCall: call({ occupants: eight, full: true }) })] }));
+      await waitFor(() => expect(mesh.port!.peers).toHaveLength(8));
+      said("heartbeat");
+      await waitFor(() => expect(mesh.leaves).toBe(1));
+      expect(await screen.findByTestId("p2p-group-call-problem-notice")).toHaveTextContent("Call is full (8/8)");
+      expect(screen.queryByTestId("p2p-group-call-ended")).toBeNull();
+    });
+
+    it("left by the person from its small window: nothing said", async () => {
+      await inCallElsewhere();
+      said("join");
+      fireEvent.click(screen.getByTestId("group-call-leave"));
+      await waitFor(() => expect(mesh.ends).toBe(1));
+      await act(async () => {});
+      expect(screen.queryByTestId("group-call")).toBeNull();
+      expect(screen.queryByTestId("p2p-group-call-ended")).toBeNull();
+    });
   });
 });

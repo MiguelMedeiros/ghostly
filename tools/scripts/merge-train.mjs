@@ -435,6 +435,8 @@ export function order(prs) {
  * so a push takes the pull request out of the line (`newCommitsText`), and the line is ordered by the latest `queue`.
  */
 const AT_BACK = "again at the back once it is reviewed and queued";
+/** The end of `waiting`'s reason for a fork's pull request: no run of the train boards one, so its place leads nowhere. */
+const NEVER = "which the train never lands";
 
 /**
  * Why a green full run of a pull request does not count (`own`, `planned` in `tick`), as what starts one that does, or
@@ -452,15 +454,17 @@ function notCounted(pr) {
 
 /** Why a queued pull request cannot board now, or null. It keeps its place while it waits, unless the reason says otherwise. */
 export function waiting(pr) {
+  // First of all: no run boards a fork's, so a hold, a review, a draft or a conflict it waits for leads nowhere either.
+  if (pr.fork) return `it comes from a fork, ${NEVER}: a maintainer lands it by hand (take \`${LABEL.queue}\` off first), or it is opened again from a branch of this repository`;
   if (onHold(pr)) return `it is on hold (\`${HOLD}\`): it boards once the label comes off`;
   // Nothing starts a train run when a verdict is posted: the next scheduled one sees it.
-  if (pr.review?.until === null) return `a reviewer asked for changes on its head at ${hhmm(pr.review.since)} UTC: it waits for a later \`Review: approved\` on this head or a new head, and boards on the train's next pass after that (up to about 30 minutes later)`;
+  // A pushed fix is a new head, which takes it out of the line (`newCommitsText`): only an approval keeps its place.
+  if (pr.review?.until === null) return `a reviewer asked for changes on its head at ${hhmm(pr.review.since)} UTC. A later \`Review: approved\` on this head keeps its place, and it boards on the train's next pass after that (up to about 30 minutes later); after a pushed fix it leaves the line and joins it ${AT_BACK}`;
   if (pr.review) return `a review is running on its head since ${hhmm(pr.review.since)} UTC (until ${hhmm(pr.review.until)} UTC at the latest): it boards on the train's next pass after the review's verdict is posted (up to about 30 minutes later), or after that time`;
   if (pr.draft) return "it is a draft";
   // First of the rest: GitHub runs no pull_request workflow on a pull request that conflicts with its base, so no CI
   // remedy below can work until the conflict is resolved. `tick` reads it only for one that waits anyway.
   if (pr.conflict) return `it conflicts with \`${pr.base}\`, and GitHub runs no CI on a pull request until its conflict with the base is resolved; merge \`origin/${pr.base}\` into it. It keeps its place until then; after that push it leaves the line and joins it ${AT_BACK}`;
-  if (pr.fork) return "it comes from a fork";
   if (pr.unread === "comments") return `it has more comments than the train reads (${PAGES_READ * 100}), so it cannot find its own record of the reviewed head; it moves on once a maintainer deletes some of them`;
   if (pr.unread) return `it has more events than the train reads (${PAGES_READ * 100}), so it cannot tell when it was queued or whether its base changed; close it and open a new pull request from the same branch, which joins the line ${AT_BACK}`;
   if (pr.ci === "failure") return `CI Success is red on its last commit. A re-run of a failed job keeps its place; after a pushed fix it leaves the line and joins it ${AT_BACK}`;
@@ -603,8 +607,15 @@ export function positionText(base, pr, place, batch, head = pr.sha, alone = null
   const hold = held ? ` The train is on hold: CI Success on \`${base}\` itself is ${held}, and nobody is blamed until it is green.${help}${pinned}` : "";
   // The train cancels a pull request's own full CI that it does not land on (`cancelOwnCi`), and `gh pr checks` lists
   // each cancelled job as "fail" (the gate under ci.yml's unrendered name): said here, so nobody pushes to "fix" it.
+  // It cancels nothing on a head its branch shares or whose list does not read (`pr.sharing`, `sharedHead`'s answer).
   const own = pr.ci !== "success" && pr.ci !== "failure" && !pr.draft;
   const cancelled = " Cancelled checks here are not failures; a push would take it out of the line.";
+  const others = pr.sharing?.with ?? [];
+  const goes = !pr.sharing
+    ? ""
+    : others.length
+      ? `its branch also heads ${others.map((n) => `#${n}`).join(", ")}, and that run may be ${others.length === 1 ? "that one's" : "one of theirs"}`
+      : "it could not read every pull request its branch heads, and that run may be another one's";
   if (alone) {
     const again = alone.retried ? " (a second run, after a red one)" : "";
     // A push GitHub refused (`refused`, its message): the branch never got that commit, so no CI Success is coming.
@@ -616,13 +627,19 @@ export function positionText(base, pr, place, batch, head = pr.sha, alone = null
     return `${POSITION}${mark}${aloneOf(alone)}\nMerge train: next into \`${base}\`, alone. ${where}${past}${alone.past ? "" : hold}`;
   }
   if (batch) {
-    const note = own ? ` Its own full CI is not needed: the batch's CI is its gate, so the train cancels that run if it is still going.${cancelled}` : "";
+    const note = !own
+      ? ""
+      : goes
+        ? ` Its own full CI is not needed: the batch's CI is its gate. The train leaves that run going, as ${goes}; its result does not hold this pull request back, and a push would take it out of the line.`
+        : ` Its own full CI is not needed: the batch's CI is its gate, so the train cancels that run if it is still going.${cancelled}`;
     return `${POSITION}${mark}\nMerge train: in batch #${batch} into \`${base}\`${held ? "." : ", waiting for its CI."}${note}${hold}`;
   }
   const why = waiting(pr);
   const note =
     !why && own && pr.fast === "success"
-      ? ` It can board on its fast tier (CI Success (draft)): while its head is behind \`${base}\`, the train cancels its own full CI run, which it would not land on.${cancelled}`
+      ? goes
+        ? ` It can board on its fast tier (CI Success (draft)). The train leaves its own full CI run going, as ${goes}; should that run go red before it boards, it waits until the failed jobs pass on a re-run, and a push would take it out of the line.`
+        : ` It can board on its fast tier (CI Success (draft)): while its head is behind \`${base}\`, the train cancels its own full CI run, which it would not land on.${cancelled}`
       : "";
   // Behind one aboard the batch in flight that it conflicts with (`git.build`'s "ahead"). Once that one lands, the base
   // holds it, so this one conflicts with the base and leaves the line as any other: said now, not "it boards next".
@@ -634,7 +651,7 @@ export function positionText(base, pr, place, batch, head = pr.sha, alone = null
     ? ` Waiting for company: a batch leaves once ${company.minBatch} can board (${company.count} now), or at the train's first run after ${new Date(company.leavesAt).toISOString().slice(11, 16)} UTC. It keeps its place.`
     : "";
   // A lone one parked in line (`parked`, its mark) keeps the mark, so the run after its hold or draft picks it up again.
-  return `${POSITION}${mark}${parked ? aloneOf(parked) : ""}\nMerge train: in line for \`${base}\`: **${ordinal(place)}**.${why ? ` Waiting: ${why}.${why.includes(AT_BACK) ? "" : " It keeps its place."}` : `${after}${wait}${note}`}${hold}`;
+  return `${POSITION}${mark}${parked ? aloneOf(parked) : ""}\nMerge train: in line for \`${base}\`: **${ordinal(place)}**.${why ? ` Waiting: ${why}.${why.includes(AT_BACK) || why.includes(NEVER) ? "" : " It keeps its place."}` : `${after}${wait}${note}`}${hold}`;
 }
 
 /** The head a pull request had when the train first saw it queued (the reviewed one), from its position comment. */
@@ -810,6 +827,23 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
     }
     return sharing.get(p.number);
   };
+  /**
+   * Why the train may not push to a pull request's branch, or cancel the runs on its head, for another open pull
+   * request it heads, or null: `why` names the other ones (`with`, their numbers), or a list of the branch's pull
+   * requests that is cut or that GitHub did not give (`with` empty).
+   */
+  const sharedHead = async (p) => {
+    let others;
+    try {
+      others = await siblings(p);
+    } catch (e) {
+      if (e instanceof BudgetLow) throw e;
+      return { with: [], why: `the train could not read which pull requests its branch \`${p.branch}\` heads (${e.message})` };
+    }
+    if (others.truncated) return { with: [], why: `its branch \`${p.branch}\` heads more pull requests than the train reads` };
+    const open = others.filter((o) => o.open !== false);
+    return open.length ? { with: open.map((o) => o.number), why: `its branch \`${p.branch}\` is also the head of ${open.map((o) => `#${o.number} into \`${o.base}\``).join(", ")}` } : null;
+  };
   // Open when the run was made, or not known to be closed well before: a time that does not read counts as open.
   const openAt = (o, made) => !(Date.parse(o.createdAt) > made) && (o.open !== false || !(Date.parse(o.closedAt) + CLOSED_GRACE_MS < made));
   const own = async (p, jobs, run) => {
@@ -906,6 +940,28 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   const byNumber = new Map(queued.map((p) => [p.number, p]));
   const line = () => order(queued.filter((p) => !gone.has(p.number)));
   say(`${base}: ${queued.length} in line, ${batches.length} batch(es) open.`);
+  // A person who takes `queue` (and `queue:priority`) off one waiting in line takes it out of what the train reads, so
+  // nothing rewrote its position comment: it said for good that it was in line and kept its place. The repository's
+  // newest events (one page) name the ones a label that puts one in line just came off. Of those still open into this
+  // base, out of the line and aboard no open batch (closing that batch deletes their comments, `retire`), the train's
+  // position comment goes; queued again, it gets a new one. Only those are read, never every open pull request: a run
+  // costs one request more, plus one per pull request a person took out. One the train took off itself went with its
+  // comment (`leave`).
+  const aboardBatch = new Set(batches.flatMap((b) => readState(b.body).prs.map((s) => s.number)));
+  const outOfLine = new Set(open.filter((p) => !isBatch(p, base, login) && !queued.includes(p) && !aboardBatch.has(p.number)).map((p) => p.number));
+  let takenOut = [];
+  try {
+    takenOut = (await gh.recentEvents()).filter((e) => e.event === "unlabeled" && inLine([e.label]) && e.actor !== login && outOfLine.has(e.number)).map((e) => e.number);
+  } catch (e) {
+    if (e instanceof BudgetLow) throw e;
+    say(`::warning::Could not read which pull requests were taken out of the line: ${e.message}`);
+  }
+  for (const n of new Set(takenOut)) {
+    const sticky = (await gh.comments(n)).find((c) => isPosition(c, login));
+    if (!sticky) continue;
+    say(`LEFT #${n}: it was taken out of the line while it waited, so its position comment goes`);
+    await w.deleteComment(sticky.id);
+  }
   /**
    * A pull request read again right before it lands, at the head `sha` the run read: its labels, draft and head, and a
    * review that started on that head since (its comments, read again too). `out`: closed, pushed to, moved to another
@@ -981,11 +1037,18 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   /**
    * Cancels a pull request's own full CI runs still going on its head once it is aboard: the batch's CI is its gate now,
    * and the runners go to the batch. Also while it waits in line with a head behind the base (see `cancelBehind`). A
-   * token that may not cancel runs is said once, and nothing is tried after it.
+   * token that may not cancel runs is said once, and nothing is tried after it. Nothing tells which pull request a run
+   * on a commit is for (its `pull_requests` lists every one from the branch), so on a head another open pull request
+   * shares, or whose branch's list is cut or unread, nothing is cancelled: that one's run would be cancelled too.
    */
   let mayCancel = true;
   const cancelOwnCi = async (p, why = "the batch's CI is its gate") => {
     if (!mayCancel || p.ci === "success") return;
+    const shared = await sharedHead(p);
+    if (shared) {
+      say(`Not cancelling #${p.number}'s own CI: ${shared.why}, and a run on its head may be that one's.`);
+      return;
+    }
     try {
       const r = await w.cancelCi(p.sha, p.author);
       if (r.denied) {
@@ -1466,23 +1529,6 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   };
 
   /**
-   * Why the train may not push to a pull request's branch for another open pull request it heads, or null: the other
-   * ones, or a list of the branch's pull requests that is cut or that GitHub did not give.
-   */
-  const sharedHead = async (p) => {
-    let others;
-    try {
-      others = await siblings(p);
-    } catch (e) {
-      if (e instanceof BudgetLow) throw e;
-      return `the train could not read which pull requests its branch \`${p.branch}\` heads (${e.message})`;
-    }
-    if (others.truncated) return `its branch \`${p.branch}\` heads more pull requests than the train reads`;
-    const open = others.filter((o) => o.open !== false);
-    return open.length ? `its branch \`${p.branch}\` is also the head of ${open.map((o) => `#${o.number} into \`${o.base}\``).join(", ")}` : null;
-  };
-
-  /**
    * The next pull request, alone: merged at once when its head holds the base's tip and is green, else rebased onto
    * the tip and pushed for CI. `rerun` rebases even when nothing moved (a fresh commit for a second CI run). So does CI
    * "none": nothing runs on a head at the tip whose own run was cancelled (a batch it boarded closed without it), and
@@ -1505,8 +1551,8 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
     // the branch's pull requests that is cut or does not read: one past what the train reads may be open.
     const shared = await sharedHead(p);
     if (shared) {
-      if (past) return pastBatchWay(p, shared);
-      say(`ALONE #${p.number}: ${shared}, so the train does not push to it; it goes the batch way.`);
+      if (past) return pastBatchWay(p, shared.why);
+      say(`ALONE #${p.number}: ${shared.why}, so the train does not push to it; it goes the batch way.`);
       return board([p], [], retried ? { retried } : {});
     }
     const built = await git.rebase(base, p, { force: rerun || (p.ci === "none" && !refused(p)) });
@@ -1720,6 +1766,9 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   for (const p of line()) {
     const after = behind.get(p.number);
     p.behind = after && inFlight && !inFlight.alone && after.batch === inFlight.number && !aboard.has(p.number) ? after : null;
+    // Where its comment speaks of its own full CI run: whether `cancelOwnCi` leaves that run be (`positionText`).
+    const tells = p.ci !== "success" && p.ci !== "failure" && !p.draft && (aboard.has(p.number) || (!waiting(p) && p.fast === "success"));
+    p.sharing = tells ? await sharedHead(p) : null;
     // Whoever is still in line passed the head checks above: its head is the one `queue` (or the train) vouches for.
     const text =
       past?.number === p.number
@@ -1926,6 +1975,12 @@ export function restLayer(token, repo, { budget = 100, wait = (ms) => new Promis
     /** Every `epic/*` branch: the bases a Mac serves besides `dev`. */
     epicBranches: async () => (await must("GET", "/git/matching-refs/heads/epic/")).map((r) => r.ref.replace("refs/heads/", "")),
     events: (n) => all(`/issues/${n}/events`),
+    /**
+     * The repository's newest issue and pull request events, newest first (one page of 100: a day or so of this
+     * repository's), as { number, event, label, actor, created_at }: where a run finds the ones a label just came off.
+     */
+    recentEvents: async () =>
+      (await must("GET", "/issues/events?per_page=100")).map((e) => ({ number: e.issue?.number, event: e.event, label: e.label?.name, actor: e.actor?.login, created_at: e.created_at })),
     /** Every pull request from this repository's branch `branch`, open or closed, into any base. */
     headPulls: async (branch) => {
       const list = await all(`/pulls?state=all&head=${encodeURIComponent(`${repo.split("/")[0]}:${branch}`)}`);
@@ -2335,13 +2390,13 @@ const COMMIT = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 /**
  * The bases with a train to run: `dev` and `epic/<name>` branches with a queued pull request or a batch open. `woken`:
- * the head commit of the CI run that woke the workflow, when one did. Then only the bases where that commit is the head
- * of a queued pull request or of a batch, or the base's own tip (`tips`: each base's tip): the only CI runs that move a
- * train. The base's own CI ending is what a red batch or lone pull request held for it waits on (HOLD in `tick`, which
- * holds only on the tip). A run on a pull request that is not in line (a draft still worked on, a ready one before
- * `queue`) or on a head a push has replaced moves nothing, and the `queue` label wakes the train by itself when it is
- * added. Anything that is not a commit id is no `woken`. A batch counts by its shape here (the train's login is not
- * known yet): the run itself ignores one another login opened.
+ * the head commit of the CI run (or the label's run) that woke the workflow, when one did. Then only the bases where
+ * that commit is the head of a queued pull request or of a batch, or the base's own tip (`tips`: each base's tip): the
+ * only CI runs that move a train. The base's own CI ending is what a red batch or lone pull request held for it waits on
+ * (HOLD in `tick`, which holds only on the tip). A run on a pull request that is not in line (a draft still worked on, a
+ * ready one before `queue`) or on a head a push has replaced moves nothing; adding `queue` wakes it with the pull
+ * request's head (the label's run). Anything that is not a commit id is no `woken`. A batch counts by its shape here
+ * (the train's login is not known yet): the run itself ignores one another login opened.
  */
 export const trainBases = (pulls, woken, tips = {}) => {
   const heads = [woken ?? []].flat().filter((w) => COMMIT.test(w));
@@ -2363,16 +2418,16 @@ export const listBases = async (gh, woken, runId) => {
   return trainBases(pulls, heads, tips);
 };
 
-/** The name merge-queue.yml gives a run woken by CI: it carries that CI run's head. */
-const WAKE_NAME = /^Merge queue: CI ended on ([0-9a-f]{40}(?:[0-9a-f]{24})?)$/;
+/** The names merge-queue.yml gives a run woken by CI or by a label (queue-label.yml's run): they carry that run's head. */
+const WAKE_NAME = /^Merge queue: (?:CI ended|label) on ([0-9a-f]{40}(?:[0-9a-f]{24})?)$/;
 
 /**
  * The wakes the run `id` serves besides its own: the runs that waited in the `bases` job's group and were replaced
  * (cancelled) since the last run before it that ran that job. `runs`: the workflow's runs, newest first; `jobsOf(id)`:
  * a run's jobs. A run whose jobs were all skipped (`skipped`) never joined the group. A cancelled run whose bases job
  * ran to its end was served (its train job was replaced in its base's own group): the walk stops there; one whose jobs
- * say nothing counts as replaced, so no wake is lost. The heads of the CI runs that woke them, or null when one was not
- * woken by CI (a `queue` label, a person's push, the schedule, by hand): then every base. None when `id` is not among
+ * say nothing counts as replaced, so no wake is lost. The heads of the CI or label runs that woke them, or null when one
+ * was woken by neither (a person's push, the schedule, by hand): then every base. None when `id` is not among
  * `runs`.
  */
 export const missedWakes = async (runs, id, jobsOf) => {

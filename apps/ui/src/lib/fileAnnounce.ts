@@ -1,14 +1,15 @@
 import type { Translate } from "../locales/translate";
-import { failedStatus, isGroupFile } from "./fileStatus";
+import { failedStatus, fileStatus, isGroupFile, stalledAction } from "./fileStatus";
 import { formatFileSize } from "./format";
 import type { FileTransferState } from "./platform";
 import type { ChatFile } from "./types";
 
 /**
  * Where a chat's file stands, as far as its person needs to hear it: waiting for an answer, moving (the percent is not
- * news), paused by this side or by the contact, arrived, or ended without it. Null: no transfer shown (yet, or any more).
+ * news), stuck (not moving for a while: its bubble offers Send again or Ask again), paused by this side or by the
+ * contact, arrived, or ended without it. Null: no transfer shown (yet, or any more).
  */
-export type FileMoment = "offered" | "moving" | "paused-me" | "paused-peer" | "done" | "failed";
+export type FileMoment = "offered" | "moving" | "stuck" | "paused-me" | "paused-peer" | "done" | "failed";
 
 export function fileMoment(transfer: FileTransferState | null): FileMoment | null {
   if (!transfer) return null;
@@ -17,7 +18,7 @@ export function fileMoment(transfer: FileTransferState | null): FileMoment | nul
   // A sent file's `queued` is the contact's app taking it after others: answered already.
   if (transfer.stage === "asking") return "offered";
   if (transfer.stage === "paused") return transfer.pausedBy === "peer" ? "paused-peer" : "paused-me";
-  return "moving";
+  return stalledAction(transfer) ? "stuck" : "moving";
 }
 
 /** An offer of a 1:1 file waiting for this person's Accept or Decline: its arrival says so. */
@@ -28,8 +29,9 @@ export function fileOfferLine(file: ChatFile, transfer: FileTransferState | null
 
 /**
  * What a 1:1 file's step from `before` to `now` is read out as, once: the contact answered, paused or went on, it
- * arrived, or it ended without the file. Null for a step this person took (Accept, Pause, Decline, Cancel: the button
- * they pressed said it), for one nobody needs to hear (moving again after a wait for the connection), and when where it
+ * stopped moving (its status as its bubble says it, and the Send again or Ask again that came), it arrived, or it ended
+ * without the file. Null for a step this person took (Accept, Pause, Decline, Cancel: the button they pressed said it),
+ * for one nobody needs to hear (moving again after a wait for the connection, or after it was stuck), and when where it
  * stood before is not known. `name`: the contact's.
  */
 export function fileMomentLine(file: ChatFile, before: FileMoment | null, now: FileMoment | null, transfer: FileTransferState | null, name: string, t: Translate): string | null {
@@ -41,6 +43,10 @@ export function fileMomentLine(file: ChatFile, before: FileMoment | null, now: F
     case "moving":
       if (before === "offered") return sent ? t("chat.announce.fileAccepted", values) : null;
       return before === "paused-peer" ? t("chat.announce.fileResumed", values) : null;
+    case "stuck": {
+      const action = stalledAction(transfer, t);
+      return action && t("chat.announce.fileFailed", { file: file.name, status: `${fileStatus(file, transfer, name, false, t)} · ${action.label}` });
+    }
     case "paused-peer": return t("chat.announce.filePaused", values);
     case "done": return before === "failed" ? null : t(sent ? "chat.announce.fileDelivered" : "chat.announce.fileArrived", values);
     case "failed": {

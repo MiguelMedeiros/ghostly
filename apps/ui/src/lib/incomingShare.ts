@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { LINK_STOP_CHARS } from "@ghostly/core";
+import { DETECTORS } from "./parse/detectors";
 import { tokenizeInline } from "./parse/inline";
+import { prettyJson } from "./parse/json";
 import { link, linkEnd } from "./parse/links";
 import { mdLink } from "./parse/mdlink";
 import type { Segment } from "./parse/types";
@@ -239,17 +241,17 @@ const FENCE_LANG = /^[A-Za-z][\w+#.-]{0,19}$/;
 const MAX_FENCE_SCAN = 65_536;
 
 /**
- * Whether `at` sits inside a fenced code block (` ``` `, lib/parse/blocks.ts), where the bubble draws no links. Read
- * once per share when needed, up to `MAX_FENCE_SCAN` (four times a message's cap): past a fence beyond that, the url
- * goes in once more.
+ * Where the prose `at` sits in starts: the end of the fenced code block (` ``` `, lib/parse/blocks.ts) before it, or
+ * the text's start; `null` where `at` sits inside one, where the bubble draws no links. Read once per share when
+ * needed, up to `MAX_FENCE_SCAN` (four times a message's cap): past a fence beyond that, the url goes in once more.
  */
-function fencedCodeAt(text: string): (at: number) => boolean {
+function fencedCodeAt(text: string): (at: number) => number | null {
   let firstFence: number | undefined;
   let ranges: [number, number][] | undefined;
-  return (at: number): boolean => {
+  return (at: number): number | null => {
     firstFence ??= text.indexOf("```");
-    if (firstFence < 0 || firstFence > at) return false;
-    if (at >= MAX_FENCE_SCAN) return true;
+    if (firstFence < 0 || firstFence > at) return 0;
+    if (at >= MAX_FENCE_SCAN) return null;
     if (!ranges) {
       ranges = [];
       const fence = /(^|\n)```/g;
@@ -274,7 +276,12 @@ function fencedCodeAt(text: string): (at: number) => boolean {
         if (text[cursor] === "\n") cursor += 1;
       }
     }
-    return ranges.some(([from, to]) => at >= from && at < to);
+    let prose = 0;
+    for (const [from, to] of ranges) {
+      if (at >= from && at < to) return null;
+      if (to <= at) prose = to;
+    }
+    return prose;
   };
 }
 
@@ -347,11 +354,60 @@ function apartFromLink(text: string, at: number, own: string, address: (link: st
   return found?.type === "text";
 }
 
+/** What ends a word, where a line too long to read whole is cut (`drawnAt`). */
+const WORD_END = /\s/;
+
 /**
- * Whether `text` carries `url` as a link of its own: after the text's start, a space, an opening bracket or quote, a
- * chat's marker or the CJK or Arabic punctuation a link stops at ("链接：https://a.example/p"), and ending where a bubble's link would
- * (`linkEnd`: "https://a.example/p.", "(https://a.example/p)" or "https://a.example/p。見て" carry it).
+ * Whether the bubble draws a link to `own` (as `address` reads it), or a markdown link to `whole` (its target is the
+ * url as written, with the last character a bare link leaves off), on the line around `at`: the bubble's own inline
+ * parser (`tokenizeInline` with its detectors) reads that line, so a link it draws after a direction mark, a colon or
+ * any other character counts, while one inside a code span, another address, another markdown link's label or a long
+ * word it draws as a block does not. The line is read from `prose` on where a fenced code block closes on it; fenced
+ * code and JSON are left to the caller. A line is read whole up to `MAX_LINK_RUN` before `at` and `reach` after it;
+ * a longer one is cut at a space, and only where nothing before the cut (or, cut after `at`, nothing in what is read)
+ * opens a code span or a markdown link that could run across it. Otherwise the url goes in once more. `read` keeps
+ * what each stretch read, so a line is parsed once.
+ */
+function drawnAt(text: string, at: number, prose: number, reach: number, own: string, whole: string, address: (link: string) => string, read: Map<string, boolean>): boolean {
+  const opens = (from: number, to: number) => text.slice(from, to).search(/[`[]/) >= 0;
+  const headFrom = Math.max(0, prose, at - MAX_LINK_RUN - 1);
+  const headBreak = text.slice(headFrom, at).lastIndexOf("\n");
+  let from = headBreak >= 0 ? headFrom + headBreak + 1 : headFrom;
+  if (headBreak < 0 && headFrom > prose) {
+    if (at >= MAX_FENCE_SCAN) return false;
+    let cut = at - MAX_LINK_RUN;
+    while (cut < at && !WORD_END.test(text[cut]!)) cut += 1;
+    if (cut >= at || opens(Math.max(prose, text.lastIndexOf("\n", cut) + 1), cut)) return false;
+    from = cut + 1;
+  }
+  const tailBreak = text.slice(at, at + reach + 1).indexOf("\n");
+  let to = tailBreak >= 0 ? at + tailBreak : Math.min(text.length, at + reach + 1);
+  if (tailBreak < 0 && to < text.length) {
+    let cut = at + reach;
+    while (cut > at && !WORD_END.test(text[cut]!)) cut -= 1;
+    if (cut <= at || opens(from, cut)) return false;
+    to = cut;
+  }
+  const key = `${from}:${to}`;
+  let drawn = read.get(key);
+  if (drawn === undefined) {
+    const target = (segment: Extract<Segment, { type: "atom" }>) => address((segment.data as { url: string }).url);
+    const walk = (segments: Segment[]): boolean => segments.some((segment) => segment.type === "span" ? walk(segment.children)
+      : segment.type === "atom" && ((segment.kind === "link" && target(segment) === own)
+        || (segment.kind === "md-link" && target(segment) === whole)));
+    drawn = walk(tokenizeInline(text.slice(from, to), DETECTORS));
+    read.set(key, drawn);
+  }
+  return drawn;
+}
+
+/**
+ * Whether `text` carries `url` as a link of its own. A web address: where the bubble draws a link to it from the
+ * text (`drawnAt`, the bubble's own parser), whatever stands before it ("رابط: ⁦https://a.example/p⁩", "Link:https://…")
+ * and with what a sentence puts after it ("https://a.example/p.", "(https://a.example/p)", "https://a.example/p。見て").
  * A longer address that starts with it ("https://a.example/p2") or holds it ("…?u=https://a.example/p") does not.
+ * Anything else: after the text's start, a space, an opening bracket or quote, a chat's marker or the CJK or Arabic
+ * punctuation a link stops at, and ending at a space or that punctuation.
  * Any website can post a share, of megabytes: only the first `MAX_LINK_LOOKS` places it turns up are read, each up to
  * `MAX_LINK_TAIL` characters past it (a word longer than that is not taken for it), so the text is never read once per
  * place. Past those, the link goes in once more, which says nothing wrong.
@@ -360,8 +416,11 @@ function apartFromLink(text: string, at: number, own: string, address: (link: st
  * The same address spelled another way is found too, among the text's first `MAX_LINK_LOOKS` web links: a page's
  * share puts its link in `url` as the browser writes it ("https://a.example/B%C3%BCcher", "https://xn--bcher-kva.example")
  * and in `text` as typed ("https://a.example/Bücher", "https://bücher.example").
+ * A text that is JSON the bubble draws whole as one pretty-printed code block (`prettyJson`, lib/parse/blocks.ts)
+ * carries no link at all, whatever it holds.
  */
 function carriesLink(text: string, url: string): boolean {
+  if (prettyJson(text) !== null) return false;
   const web = webAddress(url) !== null;
   const stem = web ? url.replace(/^(https?:\/\/[^/?#]+)\/$/i, "$1") : url;
   // Looked for as a plain string, never a RegExp of the link: a link has any length, and a RegExp's source does not.
@@ -369,9 +428,15 @@ function carriesLink(text: string, url: string): boolean {
   const sought = web ? foldCase(stem) : stem;
   const address = (link: string) => webAddress(link) ?? link;
   const own = address(linkEnd(url));
-  const inFence = fencedCodeAt(text);
+  // A markdown link's target keeps what a bare link leaves off its end ("…/Washington,_D.C.", "…/Yahoo!").
+  const whole = address(url);
+  const proseAt = fencedCodeAt(text);
+  const read = new Map<string, boolean>();
   const carriedAt = (at: number, longest: number): boolean => {
-    if (inFence(at) || !opensLink(text, at, own, address)) return false;
+    const prose = proseAt(at);
+    if (prose === null) return false;
+    if (web) return drawnAt(text, at, prose, longest + MAX_LINK_TAIL + MAX_LINK_RUN, own, whole, address, read);
+    if (!opensLink(text, at, own, address)) return false;
     const word = new RegExp(`[^\\s${LINK_STOP_CHARS}]{0,${longest + MAX_LINK_TAIL}}`, "y");
     word.lastIndex = at;
     const link = word.exec(text)![0];
@@ -405,10 +470,13 @@ function foldCase(text: string): string {
   return folded.replace(/ς/g, "σ");
 }
 
-/** A web address as the browser reads it ("HTTPS://X.EXAMPLE" is "https://x.example/"), or nothing when it is none. */
+/**
+ * A web address as the browser reads it ("HTTPS://X.EXAMPLE" is "https://x.example/"), or nothing when it is none.
+ * Its escapes in capitals: the browser keeps "%c3%a9" as written, yet it is the same "é" as "%C3%A9".
+ */
 function webAddress(link: string): string | null {
   if (!/^https?:\/\//i.test(link)) return null;
-  try { return new URL(link).href; } catch { return null; }
+  try { return new URL(link).href.replace(/%[0-9a-f]{2}/gi, (escape) => escape.toUpperCase()); } catch { return null; }
 }
 
 /**

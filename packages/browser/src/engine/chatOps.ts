@@ -18,6 +18,7 @@ import { groupFileId } from "./groupFiles";
 import type { MessageDetails, MessageDetailsView, MessageFile, CardIndexRow, SavedMessage, MessagePage, MessagePress, MessageReply, ReactionNote, MessageSend, StoredLink, StoredMessage, StoredPin } from "../shared/types";
 import { withoutFrame } from "../shared/messageChanges";
 import { pairedWireReply, replyRef, replyTo as replyToOriginal } from "../shared/replies";
+import { isSystemLine } from "../shared/systemLines";
 import { paymentAlias } from "../shared/paymentIds";
 import { buttonPress, buttonsState, messageButtons } from "../shared/buttons";
 import { canEdit, canRemove, isJoinNotice, takesPeerEdit, withEdit } from "../shared/edits";
@@ -390,12 +391,10 @@ export class ChatOps {
           if (before.length > REACTION_NOTES_KEPT) this.reactionNotesWhole.delete(chat);
           this.reactionNotesBefore.set(chat, before.slice(-REACTION_NOTES_KEPT));
         }
-        this.reactionNotes.set(chat, note);
+        this.showNote(chat, note);
       } else if (shown?.message === id) {
         // A reaction to the message the chat list quotes was taken back: the one before it is shown again, or none.
-        const before = await this.reactionNoteNow(chat, shown);
-        if (before) this.reactionNotes.set(chat, before);
-        else this.reactionNotes.delete(chat);
+        this.showNote(chat, await this.reactionNoteNow(chat, shown));
       }
       await this.node.messagesChanged(chat, [id]);
       // A group's reaction line is that group's view, a chat's its chat's: a 1:1 reaction built every chat's and group's.
@@ -427,6 +426,9 @@ export class ChatOps {
     const shown = this.reactionNotes.get(chat);
     if (emoji) {
       if (shown && shown.at > at && !(shown.message === message.id && shown.by === by)) {
+        // Older than the line: the notes kept before it that are older still leave, so past the newer ones the history is read and finds it.
+        const before = this.reactionNotesBefore.get(chat);
+        if (before) this.reactionNotesBefore.set(chat, before.filter(n => n.at > at));
         this.reactionNotesWhole.delete(chat);
         return;
       }
@@ -436,12 +438,10 @@ export class ChatOps {
         if (before.length > REACTION_NOTES_KEPT) this.reactionNotesWhole.delete(chat);
         this.reactionNotesBefore.set(chat, before.slice(-REACTION_NOTES_KEPT));
       }
-      this.reactionNotes.set(chat, next);
+      this.showNote(chat, next);
       this.node.historyChanged(chat);
     } else if (shown?.message === message.id && shown.by === by) {
-      const before = await this.reactionNoteNow(chat, shown);
-      if (before) this.reactionNotes.set(chat, before);
-      else this.reactionNotes.delete(chat);
+      this.showNote(chat, await this.reactionNoteNow(chat, shown));
       this.node.historyChanged(chat);
     }
   }
@@ -460,7 +460,46 @@ export class ChatOps {
       if (standing) return standing;
     }
     if (this.reactionNotesWhole.has(chat)) return undefined;
-    return this.noteFromHistory(chat, await this.node.storage.getMessages(chat));
+    const history = await this.node.storage.getMessages(chat);
+    const note = this.noteFromHistory(chat, history);
+    // The read holds every reaction there is: a second take-back in a row finds the one before by its row, as at a start.
+    if (note) this.reactionNotesBefore.set(chat, reactionsBefore(history, note).slice(-REACTION_NOTES_KEPT));
+    return note;
+  }
+
+
+  /**
+   * The chat list's reaction for a chat or group is now `note` (undefined: none). It is kept on the chat's record too
+   * (`StoredLink.reactionShown`, `StoredGroup.reactionShown`): a start reads only a long chat's newest messages, and one
+   * to an older message is found by its row.
+   */
+  showNote(chat: string, note: ReactionNote | undefined): void {
+    if (note) this.reactionNotes.set(chat, note);
+    else this.reactionNotes.delete(chat);
+    const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
+    const group = groupId ? this.node.groups.record(groupId) : undefined;
+    const live = groupId ? undefined : this.node.links.get(chat);
+    if (!group && !live) return;
+    const kept = group ? group.reactionShown : live!.stored.reactionShown;
+    const shown = note?.message ? { message: note.message, by: note.by, emoji: note.emoji, at: note.at } : undefined;
+    if (kept?.message === shown?.message && kept?.by === shown?.by && kept?.emoji === shown?.emoji && kept?.at === shown?.at) return;
+    if (group) {
+      if (shown) group.reactionShown = shown;
+      else delete group.reactionShown;
+      this.node.groups.saveGroupLight(groupId!);
+      return;
+    }
+    live!.stored = { ...live!.stored, reactionShown: shown };
+    // Relaxed: a power cut costs only this line, and a start shows a kept one only where it still stands (`keptNote`).
+    void this.node.storage.patchLink(chat, { reactionShown: shown }, true).catch(() => {});
+  }
+
+
+  /** The reaction the chat list showed when the engine last stopped, where it still stands and is newer than `than`. */
+  async keptNote(chat: string, kept: StoredLink["reactionShown"], than: ReactionNote | undefined): Promise<ReactionNote | undefined> {
+    if (!kept?.message || (than && than.at >= kept.at)) return undefined;
+    const row = await this.node.storage.getMessage(chat, kept.message).catch(() => undefined);
+    return row && noteIfStanding({ ...kept, snippet: "", mine: false }, row);
   }
 
 
@@ -658,13 +697,16 @@ export class ChatOps {
     this.node.links.get(stored.id)!.pkarrSeenAt = pkarrSeenAt(messages);
     // What the contact's clock was when the chat was last live: its first message of this run is read by it.
     for (const message of messages.slice(-4 * CLOCK_SAMPLES)) this.node.clockSample(message);
-    const note = more ? latestReaction(messages) : this.noteFromHistory(stored.id, messages);
+    const paged = more ? latestReaction(messages) : this.noteFromHistory(stored.id, messages);
+    // The newest messages read may not hold the reaction the chat list showed, to an older message: its row is read alone.
+    const note = (more ? await this.keptNote(stored.id, stored.reactionShown, paged) : undefined) ?? paged;
     if (note) {
       this.reactionNotes.set(stored.id, note);
       this.reactionNotesWhole.delete(stored.id);
-      // The read's other reactions are those shown before it: taking it back finds the one before by its row, not by
-      // reading the chat whole (each CLI one-shot did, 130 ms at 20,000 messages).
-      this.reactionNotesBefore.set(stored.id, reactionsBefore(messages, note).slice(-REACTION_NOTES_KEPT));
+      // A read that reached the chat's start holds every reaction there is: its others are those shown before it, and
+      // taking it back finds the one before by its row. A newest page does not: a later reaction to an older message,
+      // outside it, is newer than the page's, and only the whole history finds it then.
+      if (!more) this.reactionNotesBefore.set(stored.id, reactionsBefore(messages, note).slice(-REACTION_NOTES_KEPT));
     }
     // The contact's reactions that waited for their message when the engine stopped wait again (or land, if it did).
     if (stored.reactionsWaiting?.length) {
@@ -878,6 +920,9 @@ export class ChatOps {
     this.reactionNotes.delete(linkId);
     this.reactionNotesBefore.delete(linkId);
     this.reactionNotesWhole.delete(linkId);
+    // The contact's reactions that waited for their message go too: else the same invite joined again wrote them onto
+    // the new chat's record with the next one that waits.
+    this.reactions.forget(linkId);
     this.chatSearch.forget(linkId);
     this.forgetCardPresses(linkId);
     if (filesEnded) setTimeout(() => void live.link?.stop(true), FILES_END_MS);
@@ -1150,7 +1195,8 @@ export class ChatOps {
       if (row && replyRef(row) === messageId) original = row;
     }
     const ref = original && replyRef(original);
-    if (!original || !ref) return "That message is not in this chat, or cannot be replied to";
+    // A line the chat draws as the app's own (its joined line) is not answered, as the app offers no Reply on it.
+    if (!original || !ref || isSystemLine(original)) return "That message is not in this chat, or cannot be replied to";
     if (group && !original.member) return "That message cannot be replied to";
     return replyToOriginal(original, ref);
   }
@@ -1368,13 +1414,16 @@ export class ChatOps {
     // The contact deleted its message for everyone (WISP 400 § Delete for everyone): forgotten as a delete here is, a
     // file and its transfer included, and at once when it is not here yet, so it is taken as gone when it comes.
     if (edit.rm) {
-      const message = await this.node.storage.getMessage(linkId, id);
+      // A file that came over files/2 goes by its sender's time (`peer_<time>`, or `peer_<time>_<wire id>`), and its
+      // removal names it by its wire id: found by that, or it stayed here with its removal confirmed.
+      const message = await this.node.storage.getMessage(linkId, id)
+        ?? (await this.node.storage.findByWireId(linkId, edit.id)).find(m => m.sender === "peer" && m.file);
       // Under an id a payment, request or refusal line takes (`payments.ts`: the frame's time, `_refused` after it,
       // `spent_` and a token's digest): never forgotten, here or not yet, or a contact could hide the line of a payment
       // or request it sends next, or the line that says I refused one, which carries no `paymentId` for `canRemove` to
       // read. A removal never takes those. No text or file has such an id.
       if (PAYMENT_LINE_ID.test(edit.id)) return true;
-      if (!message || canRemove(message)) await this.node.forgetMessage(linkId, id, ref && (message ?? true));
+      if (!message || canRemove(message)) await this.node.forgetMessage(linkId, message?.id ?? id, ref && (message ?? true));
       return true;
     }
     const message = await this.node.storage.getMessage(linkId, id);
@@ -1424,8 +1473,12 @@ export class ChatOps {
     if (!message.card || message.cardRestore || message.buttonsRestore) return;
     const due = await this.node.storage.patchMessage(linkId, message.id, current => current.sender === "me" && current.card && !current.cardRestore && !current.buttonsRestore ? { cardRestore: "due" } : null);
     if (due) {
-      void this.node.links.get(linkId)?.cardsDue?.then(known => known.add(message.id), () => {});
+      const live = this.node.links.get(linkId);
+      void live?.cardsDue?.then(known => known.add(message.id), () => {});
       void this.notePendingCardDue(linkId, message.id, true).catch(() => {});
+      // The session opened while the floor carried it (sent just before, the floor answers in seconds): its look found
+      // none due, and the next session's is far off. This one takes it.
+      if (live?.link?.supportsEdits) this.restoreCardsSoon(linkId);
     }
   }
 
@@ -1775,16 +1828,33 @@ export class ChatOps {
 
 
   /** `everyone`: whether it is deleted for everyone, a waiting text the outbox already handed to the link; else only here. */
-  deleteMessage({ linkId, messageId }: { linkId: string; messageId: string }): { everyone: boolean } {
+  deleteMessage(at: { linkId: string; messageId: string }): { everyone: boolean } {
+    const { everyone, done } = this.deleting(at);
+    void done;
+    return { everyone };
+  }
+
+
+  /**
+   * `deleteMessage`, answered once the message is gone from the store: what a caller that ends with its answer awaits (a
+   * one-shot CLI). A waiting file's delete reads its offer back from the DHT floor before its row goes; a one-shot left in
+   * between, so the message stayed, sent its offer when the contact came back, and the contact kept a file with no bytes.
+   */
+  async deleteMessageNow(at: { linkId: string; messageId: string }): Promise<{ everyone: boolean }> {
+    const { everyone, done } = this.deleting(at);
+    await done;
+    return { everyone };
+  }
+
+
+  private deleting({ linkId, messageId }: { linkId: string; messageId: string }): { everyone: boolean; done: Promise<void> } {
     // The chat's outbox never sends it from now on, whatever its retry in progress read (`Outbox.cancel`). Cancel sending
     // that comes once that retry handed the waiting text to the link is too late to stop it: it may be out, so it is
     // deleted for everyone (its removal goes after it), never gone here and kept by the contact.
     if (this.outboxes.get(linkId)?.cancel(messageId)) {
-      void this.node.removeMessage({ linkId, messageId }).then(({ refused }) => refused ? this.node.forgetMessage(linkId, messageId) : undefined).catch(() => {});
-      return { everyone: true };
+      return { everyone: true, done: this.node.removeMessage({ linkId, messageId }).then(({ refused }) => refused ? this.node.forgetMessage(linkId, messageId) : undefined).catch(() => {}) };
     }
-    void this.node.forgetMessage(linkId, messageId);
-    return { everyone: false };
+    return { everyone: false, done: this.node.forgetMessage(linkId, messageId) };
   }
 
 
@@ -2710,13 +2780,12 @@ export class ChatOps {
       if (!row) {
         const before = await this.reactionNoteNow(linkId, reacted);
         if (this.reactionNotes.get(linkId) === reacted) {
-          if (before) this.reactionNotes.set(linkId, before);
-          else this.reactionNotes.delete(linkId);
+          this.showNote(linkId, before);
           this.node.historyChanged(linkId);
         }
       } else {
         const fresh = noteAfterChange(reacted, row);
-        if (fresh) { this.reactionNotes.set(linkId, fresh); this.node.historyChanged(linkId); }
+        if (fresh) { this.showNote(linkId, fresh); this.node.historyChanged(linkId); }
       }
     }
     const onChanges = this.node.events.onMessageChanges;

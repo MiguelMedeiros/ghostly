@@ -71,4 +71,18 @@ describe("a reaction or a pin the engine refuses in a 1:1 chat", () => {
     expect(await notice()).toHaveTextContent(SAID);
     expect(engine.callsTo("pinMessage")).toEqual([expect.objectContaining({ remove: true })]);
   });
+
+  // The page is kept for each chat opened (App's `loaded`): a refusal said once stayed there, hours later, until the
+  // next reaction or pin. A group's is gone once the group is left.
+  it("a refusal is gone once the chat is left", async () => {
+    const { user, engine, rerender } = openChat();
+    engine.on("react", () => ({ error: LIMITED, refused: true }));
+    await user.click(within(await bubble()).getByTestId("message-react-action"));
+    await user.click(screen.getAllByTestId("reaction-quick")[0]);
+    expect(await notice()).toHaveTextContent(SAID);
+    rerender(<Chat sessionId="chat-1" visible={false} onCallChange={() => {}} callLayer={null} />);
+    rerender(<Chat sessionId="chat-1" visible onCallChange={() => {}} callLayer={null} />);
+    await bubble();
+    expect(screen.queryByTestId("chat-notice")).not.toBeInTheDocument();
+  });
 });

@@ -1,33 +1,6 @@
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ghostly, home, ok, Running } from "./support/cli";
+import { ghostly, home, localRelay, ok, Running, type LocalRelay } from "./support/cli";
 // covers: headless.cli
-
-/** A Pkarr relay on loopback that counts each request. */
-async function countingRelay() {
-  const packets = new Map<string, Buffer>();
-  const relay = { url: "", requests: [] as string[], close: () => {} };
-  const server = createServer((request, response) => {
-    const chunks: Buffer[] = [];
-    request.on("data", (c: Buffer) => chunks.push(c));
-    request.on("end", () => {
-      relay.requests.push(request.method ?? "?");
-      const key = new URL(request.url ?? "/", "http://relay").pathname.slice(1);
-      if (request.method === "PUT") {
-        packets.set(key, Buffer.concat(chunks));
-        response.writeHead(204).end();
-        return;
-      }
-      const packet = packets.get(key);
-      response.writeHead(packet ? 200 : 404).end(packet);
-    });
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  relay.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  relay.close = () => { server.closeAllConnections(); server.close(); };
-  return relay;
-}
 
 /**
  * A one-shot `invite create` (no daemon) starts the new invite's chat only. It started every saved chat too, each of
@@ -36,12 +9,12 @@ async function countingRelay() {
  * instead of under a second, and `published: false`).
  */
 describe("a one-shot invite create in a profile with many chats", { timeout: 180_000 }, () => {
-  let relay: Awaited<ReturnType<typeof countingRelay>>;
+  let relay: LocalRelay;
   const dir = home("one-shot-invite-create");
   let env: NodeJS.ProcessEnv;
 
   beforeAll(async () => {
-    relay = await countingRelay();
+    relay = await localRelay();
     env = { GHOSTLY_PKARR_RELAYS: relay.url };
     // Twelve saved chats (invites nobody used yet), made through a daemon, which publishes them at its own pace.
     const daemon = new Running(["--home", dir, "daemon"], env);

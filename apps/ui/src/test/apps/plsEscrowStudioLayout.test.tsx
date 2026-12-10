@@ -97,7 +97,8 @@ describe("PLS Escrow Studio modal host focus and chunk-load resilience", () => {
     );
 
     const alert = await screen.findByTestId("pls-studio-not-loaded");
-    expect(alert).toHaveAttribute("role", "alert");
+    // Why, as an alert of its own; its Try again, Reload and Close are next to it, not read out as part of it.
+    expect(within(alert).getByRole("alert")).toHaveTextContent("Uma parte do Ghostly não carregou.");
     expect(alert).toHaveTextContent("Uma parte do Ghostly não carregou.");
     expect(screen.queryByTestId("app-error")).not.toBeInTheDocument();
     expect(screen.getByTestId("behind-studio")).toBeInTheDocument();
@@ -125,5 +126,41 @@ describe("PLS Escrow Studio modal host focus and chunk-load resilience", () => {
     expect(screen.getByTestId("pls-protected-payment")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByTestId("pls-studio-close")).toHaveFocus());
     expect(screen.queryByTestId("pls-studio-not-loaded")).not.toBeInTheDocument();
+  });
+
+  it("says each Try again that fails again as a new alert, the focus kept on Try again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const attempts = vi.fn();
+    vi.doMock("../../miniapps/studioRegistry", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../../miniapps/studioRegistry")>()),
+      loadPlsEscrowStudio: async () => {
+        attempts();
+        throw new TypeError("Failed to fetch dynamically imported module");
+      },
+    }));
+
+    const { renderApp } = await setupFreshStudioHost();
+    const { PlsEscrowStudioHost } = await import("../../miniapps/PlsEscrowStudioHost");
+    const { user } = renderApp(<PlsEscrowStudioHost onClose={() => {}} />);
+
+    const notLoaded = await screen.findByTestId("pls-studio-not-loaded");
+    const retry = within(notLoaded).getByTestId("pls-studio-retry");
+    let said = screen.getByRole("alert");
+    expect(notLoaded).toContainElement(said);
+    const words = said.textContent;
+    expect(words).toContain("Part of Ghostly did not load.");
+    // Each later try fails as the 1st did: the same words, each time a new alert, as the Apps page's Try again.
+    for (let i = 2; i <= 4; i++) {
+      await user.click(retry);
+      await waitFor(() => expect(attempts).toHaveBeenCalledTimes(i));
+      await waitFor(() => expect(screen.getByRole("alert")).not.toBe(said));
+      const now = screen.getByRole("alert");
+      expect(now.textContent).toBe(words);
+      expect(retry).not.toHaveAttribute("aria-busy");
+      expect(retry).toHaveFocus();
+      said = now;
+    }
+    expect(screen.getByTestId("pls-studio-not-loaded")).toBe(notLoaded);
   });
 });

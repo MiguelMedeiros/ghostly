@@ -20,6 +20,20 @@ import {
 } from "../../hooks/useP2PGroupCall";
 import { FakeMediaDevices, FakeMediaStream, FakeTrack } from "../../../../../packages/react/test/fakes";
 
+/** Who offers on a pair is core's rule (WISP 603): one test turns it around, and the mesh must follow. */
+const offererRule = vi.hoisted(() => ({ turned: false }));
+vi.mock("@ghostly/core", async (load) => {
+  const real = await load<typeof import("@ghostly/core")>();
+  return { ...real, isP2PCallOfferer: (mine: string, theirs: string) => (offererRule.turned ? real.isP2PCallOfferer(theirs, mine) : real.isP2PCallOfferer(mine, theirs)) };
+});
+
+/** Whether the lock screen covers the app: one test locks it over the call. */
+const lock = vi.hoisted(() => ({ on: false }));
+vi.mock("../../contexts/LockScreenContext", async (load) => ({
+  ...(await load<typeof import("../../contexts/LockScreenContext")>()),
+  useIsLocked: () => lock.on,
+}));
+
 /**
  * `useP2PGroupCall` over fake connections: the test DOM has no WebRTC. Each hook gets a port on one in-memory group
  * (`Group`): presences become the others' `peers`, signals reach the one they name. The fake connection keeps what
@@ -188,6 +202,9 @@ beforeEach(() => {
 const mountedViews: Array<{ unmount: () => void }> = [];
 
 afterEach(() => {
+  offererRule.turned = false;
+  lock.on = false;
+  Reflect.deleteProperty(document, "visibilityState");
   for (const view of mountedViews.splice(0)) view.unmount();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -235,6 +252,13 @@ describe("useP2PGroupCall", () => {
       expect(b.result.current.participants.every((p) => p.mic && p.tracks.audio)).toBe(true);
     });
     expect(a.result.current.micTrack).toBe(group.pcs.find((pc) => pc.owner === "aaa")!.sending(0));
+  });
+
+  it("offers by core's rule of who offers on a pair, so the rule its tests pin is the one the call runs", async () => {
+    offererRule.turned = true;
+    const { group } = await threeInCall();
+    const offers = group.signals.filter((s) => s.signalType === "offer").map((s) => `${s.from}>${s.to}`).sort();
+    expect(offers).toEqual(["bbb>aaa", "ccc>aaa", "ccc>bbb"]);
   });
 
   it("takes an offer that comes before its sender's presence once the presence comes", async () => {
@@ -444,6 +468,90 @@ describe("useP2PGroupCall", () => {
     expect(devices.liveTracks()).toEqual([]);
   });
 
+  it("turns the camera off when the only camera is unplugged and none opens in its place, as a 1:1 call does", async () => {
+    const { group, a } = await threeInCall();
+    await act(() => { void a.result.current.toggleCamera(); });
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.camera).toBe(true));
+    const [cam] = devices.liveTracks().filter((t) => t.kind === "video");
+    cam.stop();
+    let switched!: Promise<void>;
+    await act(async () => {
+      switched = a.result.current.switchCamera(null);
+      switched.catch(() => {});
+      await waitFor(() => expect(devices.userMedia).toHaveLength(1));
+      devices.userMedia.splice(0)[0].deny(new DOMException("no camera", "NotFoundError"));
+    });
+    // Still told to the caller: the device checks say the camera is gone.
+    await expect(switched).rejects.toMatchObject({ name: "NotFoundError" });
+    expect(a.result.current.local.camera).toBe(false);
+    expect(last(group.presences.filter((p) => p.from === "aaa"))).toMatchObject({ camera: false });
+    for (const pc of [group.pc("aaa", "bbb"), group.pc("aaa", "ccc")]) expect(pc.sending(1)).toBeNull();
+    // One press turns it on again.
+    await act(() => { void a.result.current.toggleCamera(); });
+    expect(devices.userMedia).toHaveLength(1);
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.camera).toBe(true));
+  });
+
+  it("keeps the camera on with the one it had when another camera will not open", async () => {
+    const { group, a } = await threeInCall();
+    await act(() => { void a.result.current.toggleCamera(); });
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.camera).toBe(true));
+    const [cam] = devices.liveTracks().filter((t) => t.kind === "video");
+    const told = group.presences.filter((p) => p.from === "aaa").length;
+    let switched!: Promise<void>;
+    await act(async () => {
+      switched = a.result.current.switchCamera("other");
+      switched.catch(() => {});
+      await waitFor(() => expect(devices.userMedia).toHaveLength(1));
+      devices.userMedia.splice(0)[0].deny(new DOMException("denied", "NotAllowedError"));
+    });
+    await expect(switched).rejects.toMatchObject({ name: "NotAllowedError" });
+    expect(a.result.current.local.camera).toBe(true);
+    expect(cam.readyState).toBe("live");
+    for (const pc of [group.pc("aaa", "bbb"), group.pc("aaa", "ccc")]) expect(pc.sending(1)).toBe(cam);
+    expect(group.presences.filter((p) => p.from === "aaa")).toHaveLength(told);
+  });
+
+  it("turns an unplugged camera off once for two switches that fail, and leaves off one turned off meanwhile", async () => {
+    const { group, a } = await threeInCall();
+    await act(() => { void a.result.current.toggleCamera(); });
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.camera).toBe(true));
+    devices.liveTracks().filter((t) => t.kind === "video")[0].stop();
+    let told = group.presences.filter((p) => p.from === "aaa").length;
+    const switches: Promise<void>[] = [];
+    await act(async () => {
+      switches.push(a.result.current.switchCamera(null), a.result.current.switchCamera(null));
+      for (const s of switches) s.catch(() => {});
+      await waitFor(() => expect(devices.userMedia).toHaveLength(2));
+      for (const req of devices.userMedia.splice(0)) req.deny(new DOMException("no camera", "NotFoundError"));
+    });
+    for (const s of switches) await expect(s).rejects.toMatchObject({ name: "NotFoundError" });
+    expect(a.result.current.local.camera).toBe(false);
+    expect(group.presences.filter((p) => p.from === "aaa").slice(told)).toEqual([expect.objectContaining({ camera: false })]);
+
+    // On again, unplugged, and turned off with its button while the switch waits.
+    await act(() => { void a.result.current.toggleCamera(); });
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.camera).toBe(true));
+    devices.liveTracks().filter((t) => t.kind === "video")[0].stop();
+    told = group.presences.filter((p) => p.from === "aaa").length;
+    let switched!: Promise<void>;
+    await act(async () => {
+      switched = a.result.current.switchCamera(null);
+      switched.catch(() => {});
+      await waitFor(() => expect(devices.userMedia).toHaveLength(1));
+      await a.result.current.toggleCamera();
+      devices.userMedia.splice(0)[0].deny(new DOMException("no camera", "NotFoundError"));
+    });
+    await expect(switched).rejects.toMatchObject({ name: "NotFoundError" });
+    expect(a.result.current.local.camera).toBe(false);
+    expect(group.presences.filter((p) => p.from === "aaa").slice(told)).toEqual([expect.objectContaining({ camera: false })]);
+  });
+
   it("stops its captures when unmounted", async () => {
     const group = new Group();
     const a = group.join("aaa");
@@ -596,20 +704,27 @@ describe("useP2PGroupCall", () => {
     expect(b.result.current.participants).toHaveLength(2);
   });
 
-  it("marks who speaks from an analyser on each voice, and closes the analysers at leave", async () => {
-    const contexts: Array<{ close: ReturnType<typeof vi.fn>; level: number }> = [];
+  /** Every audio context the call opens (one per voice it measures), each giving its own `level`. */
+  function audioContexts() {
+    const contexts: Array<{ close: ReturnType<typeof vi.fn>; level: number; reads: number }> = [];
     class FakeAudioContext {
       state = "running";
       level = 0;
+      reads = 0;
       readonly close = vi.fn(async () => {});
       constructor() { contexts.push(this); }
       createAnalyser() {
-        return { fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(this.level) };
+        return { fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => { this.reads++; samples.fill(this.level); } };
       }
       createMediaStreamSource() { return { connect: () => {} }; }
       async resume() {}
     }
     vi.stubGlobal("AudioContext", FakeAudioContext);
+    return contexts;
+  }
+
+  it("marks who speaks from an analyser on each voice, and closes the analysers at leave", async () => {
+    const contexts = audioContexts();
     const group = new Group();
     const a = group.join("aaa");
     const b = group.join("bbb");
@@ -625,6 +740,49 @@ describe("useP2PGroupCall", () => {
     });
     await act(() => a.result.current.leave());
     expect(contexts.filter((c) => c.close.mock.calls.length)).toHaveLength(2);
+  });
+
+  /** Waits past a few of the meters' reads: nothing measured meanwhile opens or reads a context. */
+  const pastReads = () => act(() => new Promise((done) => setTimeout(done, 700)));
+
+  it.each([
+    ["the page is hidden", (hidden: boolean) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }],
+    ["the app is locked over the call", (locked: boolean) => {
+      lock.on = locked;
+    }],
+  ] as const)("measures nobody's voice while %s, and again once the call is in sight", async (_, hide) => {
+    // Nobody sees the speaking marks then: each voice kept its own audio context read 5 times a second, and every
+    // change of who speaks drew the call's window again, for the whole call.
+    const contexts = audioContexts();
+    const group = new Group();
+    const a = group.join("aaa");
+    const b = group.join("bbb");
+    await grantAll();
+    await waitFor(() => expect(contexts).toHaveLength(4));
+    for (const c of contexts) c.level = 0.5;
+    await waitFor(() => expect(a.result.current.activeSpeaker).not.toBeNull());
+    act(() => hide(true));
+    a.update();
+    b.update();
+    // Every meter closed, and nobody is marked as speaking any more.
+    await waitFor(() => expect(contexts.every((c) => c.close.mock.calls.length === 1)).toBe(true));
+    expect(a.result.current.activeSpeaker).toBeNull();
+    expect(a.result.current.local.speaking).toBe(false);
+    expect(a.result.current.participants[0].speaking).toBe(false);
+    const reads = contexts.map((c) => c.reads);
+    await pastReads();
+    expect(contexts).toHaveLength(4);
+    expect(contexts.map((c) => c.reads)).toEqual(reads);
+    act(() => hide(false));
+    a.update();
+    b.update();
+    // In sight again: each voice is measured anew.
+    await waitFor(() => expect(contexts).toHaveLength(8));
+    for (const c of contexts) c.level = 0.5;
+    await waitFor(() => expect(a.result.current.participants[0].speaking).toBe(true));
   });
 
   it("connects to the first seven others by key at most", () => {
@@ -926,6 +1084,201 @@ describe("useP2PGroupCall", () => {
       await tick();
       await tick(10 * 60_000);
       expect(sigs(again, "aaa", "bbb", "offer")).toHaveLength(2);
+    });
+  });
+
+  /**
+   * In a community a call's signals go to every member, and each member takes 10 frames a second from each other one
+   * (WISP 603 § Rate). A member saying join after join with a new session each time had every other member make a new
+   * connection to each, an offer and its candidates (or an answer to each new offer), with no pause: their own rate
+   * was spent on it, and their real signals refused.
+   */
+  describe("a member who joins again and again with a new session", () => {
+    const CHURN_MS = 30_000;
+    const WINDOW_MS = 10_000;
+    // 2 connections at most every 10 s, the first window's included.
+    const BOUND = 2 * (CHURN_MS / WINDOW_MS + 1);
+    const tick = async (ms = 10) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+    const churner = (key: string, n: number): P2PGroupCallPeer => ({ key, name: key.toUpperCase(), sessionId: `${key}-session-${n}`, mic: true, camera: false, screen: false });
+
+    it("costs this side at most 2 offers to them every 10 s, and the others' connections go on", async () => {
+      vi.useFakeTimers();
+      const group = new Group();
+      let n = 0;
+      // aaa offers to both: bbb says a new session every 100 ms, ccc is in the call as anyone is.
+      const portOf = () => {
+        const base = group.port("aaa");
+        return { ...base, peers: [...base.peers, churner("bbb", n)] };
+      };
+      const view = renderHook(({ port }) => useP2PGroupCall(port), { initialProps: { port: portOf() } });
+      mountedViews.push({ unmount: () => view.unmount() });
+      group.join("ccc");
+      await grantAll();
+      for (let t = 0; t < CHURN_MS; t += 100) {
+        n++;
+        act(() => view.rerender({ port: portOf() }));
+        await tick(100);
+      }
+      const toB = group.signals.filter((s) => s.from === "aaa" && s.to === "bbb");
+      expect(toB.filter((s) => s.signalType === "offer").length).toBeLessThanOrEqual(BOUND);
+      // ccc was offered once, and answered: nothing of bbb's churn reached that connection.
+      expect(group.signals.filter((s) => s.from === "aaa" && s.to === "ccc" && s.signalType === "offer")).toHaveLength(1);
+      expect(group.pc("aaa", "ccc").signalingState).toBe("stable");
+      expect(group.pc("aaa", "ccc").close).not.toHaveBeenCalled();
+      // bbb's churn over, its last session is offered within the window.
+      await tick(WINDOW_MS);
+      expect(last(group.signals.filter((s) => s.from === "aaa" && s.to === "bbb" && s.signalType === "offer"))?.toSessionId).toBe(`bbb-session-${n}`);
+    });
+
+    it("connects a rejoin at once after the clock is set back", async () => {
+      vi.useFakeTimers();
+      const group = new Group();
+      let n = 1;
+      const portOf = () => ({ ...group.port("aaa"), peers: [churner("bbb", n)] });
+      const view = renderHook(({ port }) => useP2PGroupCall(port), { initialProps: { port: portOf() } });
+      mountedViews.push({ unmount: () => view.unmount() });
+      await grantAll();
+      await tick();
+      // bbb rejoins once 20 minutes later: the second connection, at once.
+      await tick(20 * 60_000);
+      n = 2;
+      act(() => view.rerender({ port: portOf() }));
+      await tick();
+      expect(last(group.signals.filter((s) => s.to === "bbb" && s.signalType === "offer"))?.toSessionId).toBe("bbb-session-2");
+      // The clock goes back an hour (NTP after it ran ahead), and bbb rejoins again.
+      vi.setSystemTime(Date.now() - 3_600_000);
+      n = 3;
+      act(() => view.rerender({ port: portOf() }));
+      await tick();
+      expect(last(group.signals.filter((s) => s.to === "bbb" && s.signalType === "offer"))?.toSessionId).toBe("bbb-session-3");
+    });
+
+    it("answers at most 2 of their new offers every 10 s, and their last one once they stop", async () => {
+      vi.useFakeTimers();
+      const group = new Group();
+      let n = 0;
+      let handler!: (msg: P2PGroupCallInboundSignal) => void;
+      const portOf = (): P2PGroupCallPort => ({
+        ...group.port("bbb"),
+        // aa0 sorts first: it offers, bbb answers.
+        peers: [churner("aa0", n)],
+        subscribeSignals: (h) => {
+          handler = h;
+          return () => {};
+        },
+      });
+      const view = renderHook(({ port }) => useP2PGroupCall(port), { initialProps: { port: portOf() } });
+      mountedViews.push({ unmount: () => view.unmount() });
+      await grantAll();
+      const sdp = (i: number) => `v=0 pc${1000 + i} offer m=audio m=video m=video m=audio\r\na=ice-ufrag:churn${i}\r\n`;
+      for (let t = 0; t < CHURN_MS; t += 100) {
+        n++;
+        act(() => view.rerender({ port: portOf() }));
+        act(() => handler({ from: "aa0", fromSessionId: `aa0-session-${n}`, signalType: "offer", sdp: sdp(n) }));
+        await tick(100);
+      }
+      const answers = () => group.signals.filter((s) => s.from === "bbb" && s.to === "aa0" && s.signalType === "answer");
+      expect(answers().length).toBeLessThanOrEqual(BOUND);
+      await tick(WINDOW_MS);
+      expect(last(answers())?.toSessionId).toBe(`aa0-session-${n}`);
+    });
+  });
+
+  describe("a microphone or camera switch that something else overtakes", () => {
+    const device = (kind: MediaDeviceKind, deviceId: string) => ({ kind, deviceId, label: deviceId, groupId: "", toJSON: () => ({}) }) as MediaDeviceInfo;
+    const videos = () => devices.liveTracks().filter((t) => t.kind === "video");
+    const mics = () => devices.liveTracks().filter((t) => t.kind === "audio");
+
+    beforeEach(() => {
+      devices.devices = [device("videoinput", "cam2"), device("audioinput", "m1"), device("audioinput", "m2")];
+    });
+
+    it("keeps the camera off when it is turned off while another camera opens", async () => {
+      const group = new Group();
+      const a = group.join("aaa");
+      await grantAll();
+      await act(() => { void a.result.current.toggleCamera(); });
+      await grantAll();
+      let switched!: Promise<void>;
+      await act(async () => { switched = a.result.current.switchCamera("cam2"); });
+      await act(() => a.result.current.toggleCamera());
+      await grantAll();
+      await act(() => switched);
+      expect(a.result.current.local.camera).toBe(false);
+      expect(videos()).toEqual([]);
+    });
+
+    it("keeps the camera turned off and on again, and stops the one the switch opened", async () => {
+      const group = new Group();
+      const a = group.join("aaa");
+      await grantAll();
+      await act(() => { void a.result.current.toggleCamera(); });
+      await grantAll();
+      let switched!: Promise<void>;
+      await act(async () => { switched = a.result.current.switchCamera("cam2"); });
+      const [toCam2] = devices.userMedia.splice(0);
+      await act(() => a.result.current.toggleCamera());
+      await act(async () => { void a.result.current.toggleCamera(); });
+      await grantAll();
+      await act(async () => {
+        toCam2.grant();
+        await switched;
+      });
+      expect(a.result.current.local.camera).toBe(true);
+      expect(videos()).toHaveLength(1);
+      expect(videos()[0].deviceId).toBe("default");
+      await act(() => a.result.current.leave());
+      expect(devices.liveTracks()).toEqual([]);
+    });
+
+    it("keeps the camera picked last on when the unplugged one's earlier switch fails", async () => {
+      const group = new Group();
+      const a = group.join("aaa");
+      await grantAll();
+      await act(() => { void a.result.current.toggleCamera(); });
+      await grantAll();
+      videos()[0].stop();
+      let first!: Promise<void>;
+      let second!: Promise<void>;
+      await act(async () => {
+        first = a.result.current.switchCamera(null);
+        first.catch(() => {});
+        second = a.result.current.switchCamera("cam2");
+      });
+      const [toDefault, toCam2] = devices.userMedia.splice(0);
+      await act(async () => {
+        toDefault.deny(new DOMException("no camera", "NotFoundError"));
+        await expect(first).rejects.toMatchObject({ name: "NotFoundError" });
+      });
+      await act(async () => {
+        toCam2.grant();
+        await second;
+      });
+      expect(a.result.current.local.camera).toBe(true);
+      expect(videos().map((t) => t.deviceId)).toEqual(["cam2"]);
+    });
+
+    it("uses the microphone picked last of two quick picks, whichever opens first, and leaves none open", async () => {
+      for (const order of [[0, 1], [1, 0]]) {
+        const group = new Group();
+        const a = group.join("aaa");
+        await grantAll();
+        let first!: Promise<void>;
+        let second!: Promise<void>;
+        await act(async () => {
+          first = a.result.current.switchMicrophone("m1");
+          second = a.result.current.switchMicrophone("m2");
+        });
+        const asked = devices.userMedia.splice(0);
+        await act(async () => {
+          for (const i of order) asked[i].grant();
+          await Promise.all([first, second]);
+        });
+        expect(mics().map((t) => t.deviceId)).toEqual(["m2"]);
+        expect(a.result.current.micTrack).toBe(mics()[0]);
+        await act(() => a.result.current.leave());
+        expect(devices.liveTracks()).toEqual([]);
+      }
     });
   });
 });

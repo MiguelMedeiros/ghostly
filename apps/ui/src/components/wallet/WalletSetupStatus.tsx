@@ -48,10 +48,16 @@ export function WalletSetupStatus({ wallet, setup, showProgress }: { wallet: Wal
   }, [rows, working]);
   // The last row gone, the whole list goes from the page.
   useEffect(() => () => { if (pressedHere.current || landing.current) requestAnimationFrame(focusAfterRow); }, []);
-  if (!setup.failed.length && !(showProgress && setup.running)) return null;
-  return (
-    <section className="space-y-3 rounded-2xl border border-border bg-panel-header p-4" data-testid="wallet-setup" aria-live="polite">
-      {showProgress && setup.running && !setup.failed.length && <Notice testId="wallet-setup-progress">{t("wallet.setup.progress")}</Notice>}
+  const progress = showProgress && setup.running && !setup.failed.length;
+  // The progress line is said by a live region there, empty, before the setup runs: one added with its text already in
+  // it is often not read. The line on screen is hidden from screen readers, which find the same words in that region.
+  // The rows are no live region: a failure is said once, by its own alert, without Try again and Skip read along.
+  const said = <p role="status" data-testid="wallet-setup-said" className="sr-only">{progress && t("wallet.setup.progress")}</p>;
+  if (!setup.failed.length && !progress) return said;
+  return (<>
+    {said}
+    <section className="space-y-3 rounded-2xl border border-border bg-panel-header p-4" data-testid="wallet-setup">
+      {progress && <div aria-hidden="true"><Notice testId="wallet-setup-progress">{t("wallet.setup.progress")}</Notice></div>}
       {setup.failed.length > 0 && <p className="text-sm font-medium text-text-primary">{t("wallet.setup.title")}</p>}
       {setup.failed.map((f) => (
         <div key={f.type} className="space-y-2" data-testid={`wallet-setup-failed-${f.type}`}>
@@ -66,5 +72,5 @@ export function WalletSetupStatus({ wallet, setup, showProgress }: { wallet: Wal
       ))}
       {error && <Notice problem={error} testId="wallet-setup-action-error" />}
     </section>
-  );
+  </>);
 }

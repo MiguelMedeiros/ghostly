@@ -38,6 +38,11 @@ const TIMER_MAX_MS = 2 ** 31 - 1
 const SNAPSHOT_HIGH_WATER_BYTES = 64 * 1024
 /** Minimum interval (ms) before one address may make room at the global push connection cap again. */
 const ROOM_MS = 10_000
+/**
+ * Longest gap (ms) between SSE keepalive comments, whatever `pingMs`: the app takes an SSE stream with no byte past this
+ * (core `PUSH_SSE_KEEPALIVE_MS`) as dead at a return to the app, and past its 75 s idle timeout at any time.
+ */
+const SSE_KEEPALIVE_MAX_MS = 30_000
 
 export const DEFAULT_LIMITS = Object.freeze({
   /** Maximum keys allowed in a single Batch GET or Batch PUT request. */
@@ -838,6 +843,7 @@ export function startRelay ({
   let hintedProxy = false
   let hintedCloudflare = false
   let nearbyHinted = false
+  let hintedMissing = false
   let trusted = proxies
   const allowedOrigins = new Set(origins.map(o => originOf(o) ?? o))
 
@@ -899,15 +905,22 @@ export function startRelay ({
     }
   }
 
+  /**
+   * A page whose origin is not in `origins`. A request without `Origin` is no page's: the Desktop and Android (Rust)
+   * and the CLI (Node's fetch) send none, and any other program may send whatever it likes, so it is let through.
+   */
   function originRefused (req) {
-    return allowedOrigins.size > 0 && !allowedOrigins.has(req.headers.origin)
+    const origin = req.headers.origin
+    return allowedOrigins.size > 0 && origin !== undefined && !allowedOrigins.has(origin)
   }
 
   function resolveIp (req) {
     if (!proxies && !cloudflare && !hintedProxy && req.headers['x-forwarded-for'] !== undefined) {
       hintedProxy = true
       log('requests carry X-Forwarded-For but GHOSTLY_RELAY_PROXIES is not set: every client counts as the proxy')
-    } else if (!cloudflare && !hintedCloudflare && req.headers['cf-connecting-ip'] !== undefined) {
+    } else if (!proxies && !cloudflare && !hintedCloudflare && req.headers['cf-connecting-ip'] !== undefined) {
+      // Not behind GHOSTLY_RELAY_PROXIES: there each client counts by X-Forwarded-For, and a client writes this header
+      // itself (nginx or Caddy pass it on), so the line would be wrong and its advice would let clients choose their address.
       hintedCloudflare = true
       log('requests carry CF-Connecting-IP but GHOSTLY_RELAY_CLOUDFLARE is not set: every client counts as the proxy')
     } else if (proxies) {
@@ -917,7 +930,14 @@ export function startRelay ({
         log(fewerHops(entries, proxies))
       }
     }
-    return rateKey(forwardedAddress(req, trusted, cloudflare) ?? req.socket.remoteAddress ?? '')
+    const forwarded = forwardedAddress(req, trusted, cloudflare)
+    // Told of Cloudflare but the header is not there (a tunnel or proxy that does not write it, or the relay reached
+    // directly): every such client counts as the socket's address and shares its limits. Said once, naming no address.
+    if (cloudflare && forwarded === null && !hintedMissing) {
+      hintedMissing = true
+      log('requests arrive without CF-Connecting-IP though GHOSTLY_RELAY_CLOUDFLARE is set: each counts as the proxy, so have the proxy write it or leave the setting out')
+    }
+    return rateKey(forwarded ?? req.socket.remoteAddress ?? '')
   }
 
   function maybeHintNearby (req) {
@@ -2232,6 +2252,9 @@ export function startRelay ({
         }
         res.write(': ping\n\n')
       },
+      keepalive: () => {
+        if (sub.open() && res.writableLength <= limits.wsQueuedBytes) res.write(': ping\n\n')
+      },
       close: () => {
         cleanup()
         if (!res.writableEnded && !res.destroyed) res.end()
@@ -2516,6 +2539,13 @@ export function startRelay ({
     for (const sub of [...subscribers]) sub.ping()
   }, limits.pingMs)
   pingTimer.unref?.()
+  // A `pingMs` longer than the app waits for an SSE byte: keepalive comments in between (only `ping` drops the slow).
+  const keepaliveTimer = limits.pingMs > SSE_KEEPALIVE_MAX_MS
+    ? setInterval(() => {
+      for (const sub of subscribers) sub.keepalive?.()
+    }, SSE_KEEPALIVE_MAX_MS)
+    : null
+  keepaliveTimer?.unref?.()
 
   // Periodic upstream refresh of actively subscribed keys (when upstreams are configured).
   // Selects up to `upstreamRefreshMaxKeysPerCycle` due keys using per-IP fair round-robin so one IP subscribing to
@@ -2627,6 +2657,7 @@ export function startRelay ({
     server.once('error', error => {
       clearInterval(maintenanceTimer)
       clearInterval(pingTimer)
+      if (keepaliveTimer) clearInterval(keepaliveTimer)
       if (refreshTimer) clearInterval(refreshTimer)
       reject(error)
     })
@@ -2648,6 +2679,7 @@ export function startRelay ({
           stopping = true
           clearInterval(maintenanceTimer)
           clearInterval(pingTimer)
+          if (keepaliveTimer) clearInterval(keepaliveTimer)
           if (refreshTimer) clearInterval(refreshTimer)
 
           const wsClosers = []

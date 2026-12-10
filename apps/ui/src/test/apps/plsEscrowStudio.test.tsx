@@ -103,9 +103,19 @@ describe("PLS Escrow Studio lazy registration & i18n invariants", () => {
       expect(extra, `extra in ${lang}`).toEqual([]);
 
       for (const [k, enVal] of enMap.entries()) {
+        // A plural form is checked against its key below, as every language's forms are: Arabic's one reads "كتلة واحدة"
+        // without the English "{{blocks}} block"'s number.
+        if (enMap.has(pluralBase(k) ?? "")) continue;
         const locVal = String(map.get(k) ?? "");
         expect(placeholders(locVal), `${lang}.${k} placeholders`).toEqual(placeholders(String(enVal)));
         expect(locVal, `${lang}.${k} em/en dash`).not.toMatch(/[\u2014\u2013]/);
+      }
+      for (const [k, locVal] of map.entries()) {
+        const base = pluralBase(k);
+        if (!base || !enMap.has(base)) continue;
+        const known = placeholders(String(enMap.get(base)));
+        expect(placeholders(String(locVal)).filter((p) => !known.includes(p)), `${lang}.${k} placeholders its key does not fill`).toEqual([]);
+        expect(String(locVal), `${lang}.${k} em/en dash`).not.toMatch(/[\u2014\u2013]/);
       }
     }
 
@@ -382,7 +392,7 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
           dataLink: "ready",
         } as never,
       ],
-      groups: [{ id: "group-1", name: "Builders" } as never],
+      groups: [{ id: "group-1", name: "Builders", members: [] } as never],
     });
     const customSk = sha256HexUtf8("fresh-non-demo-arb-seed");
     const customSkBytes = new Uint8Array(32);
@@ -503,7 +513,8 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     });
     await user.click(screen.getByTestId("pls-copy-escrow-block"));
     expect(await screen.findByTestId("pls-studio-copy-error")).toHaveTextContent("Could not copy to clipboard.");
-    expect(screen.queryByTestId("pls-studio-status")).toBeNull();
+    // The status line stays, mounted for what comes next, and says nothing.
+    expect(screen.getByTestId("pls-studio-status")).toBeEmptyDOMElement();
     await user.click(screen.getByTestId("pls-studio-copy-error-info"));
     expect(screen.getByTestId("pls-studio-copy-error-details")).toHaveTextContent("Write permission denied");
 
@@ -1159,17 +1170,17 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     );
     const input = screen.getByTestId("pls-protected-description");
     const count = screen.getByTestId("pls-protected-description-count");
-    expect(input).toHaveAttribute("maxLength", "120");
+    expect(input).not.toHaveAttribute("maxLength");
     expect(input).toHaveAccessibleDescription("0 / 120 characters");
 
-    // A pasted 173-character agreement: 119 characters, then an emoji (two UTF-16 units) that the cut at 120 halves.
+    // A pasted 173-character agreement: 119 characters, then an emoji, the 120th, then what the card has no room for.
     const visible = "Logo, icons and banner for the shop, ".repeat(4).slice(0, 119);
     await user.click(input);
     await user.paste(`${visible}\u{1F600} and the delivery deadline is Friday; refund if late`);
     expect(count).toHaveTextContent("120 / 120 characters");
     await user.click(screen.getByTestId("pls-protected-submit"));
     await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
-    expect(proposeSpy).toHaveBeenCalledWith(expect.objectContaining({ title: visible, terms: visible }));
+    expect(proposeSpy).toHaveBeenCalledWith(expect.objectContaining({ title: `${visible}\u{1F600}`, terms: `${visible}\u{1F600}` }));
   });
 
   it("pins the group member in a 2-person group without falling back to unrelated contacts, and accepts Arabic-Indic digits in ar", async () => {
