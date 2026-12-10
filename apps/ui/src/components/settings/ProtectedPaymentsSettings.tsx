@@ -4,9 +4,9 @@ import { engine } from "@ghostly/browser/platform/engine";
 import { useI18n } from "../../contexts/I18nContext";
 import { useBackdropDismiss, useDialogFocus } from "../../hooks/useDismiss";
 import { useEngineValue } from "../../lib/engineState";
-import { problemLine } from "../../lib/problemText";
+import { problemText } from "../../lib/problemText";
 import { Row, Section } from "../layout";
-import { FieldError } from "../ui/FieldError";
+import { Notice } from "../ui/Notice";
 import { Button, Switch } from "../wallet/ui";
 
 function MainnetBetaConfirmDialog({
@@ -28,7 +28,6 @@ function MainnetBetaConfirmDialog({
   const panelRef = useRef<HTMLDivElement>(null);
   const dialogTitleId = useId();
   const ackId = useId();
-  const errorId = useId();
   const backdrop = useBackdropDismiss(onClose);
   useDialogFocus(panelRef, onClose);
 
@@ -83,11 +82,10 @@ function MainnetBetaConfirmDialog({
           <span className="leading-snug">{t("settings.escrowMainnetBetaAck")}</span>
         </label>
 
+        {/* A Notice, an alert: a FieldError has no live role and nothing here points at it, so a refused Enable was not said. */}
         {error !== null && (
           <div className="mt-2">
-            <FieldError id={errorId} testId="escrow-mainnet-beta-dialog-error">
-              {problemLine(error, t)}
-            </FieldError>
+            <Notice problem={problemText(error, t)} testId="escrow-mainnet-beta-dialog-error" />
           </div>
         )}
 
@@ -125,7 +123,6 @@ export function ProtectedPaymentsSettings() {
   const [error, setError] = useState<unknown>(null);
 
   const switchRef = useRef<HTMLButtonElement>(null);
-  const rowErrorId = useId();
 
   const closeDialog = () => {
     if (busy) return;
@@ -186,11 +183,9 @@ export function ProtectedPaymentsSettings() {
             <>
               <span>{t("settings.escrowMainnetBetaHint")}</span>
               {error !== null && !dialogOpen && (
-                <span className="mt-1 block">
-                  <FieldError id={rowErrorId} testId="settings-escrow-mainnet-beta-error">
-                    {problemLine(error, t)}
-                  </FieldError>
-                </span>
+                <div className="mt-1">
+                  <Notice problem={problemText(error, t)} testId="settings-escrow-mainnet-beta-error" />
+                </div>
               )}
             </>
           }
