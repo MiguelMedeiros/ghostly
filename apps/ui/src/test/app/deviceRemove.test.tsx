@@ -302,6 +302,30 @@ describe("Remove, on the active device", () => {
     }
   });
 
+  it("removing the device a takeover stopped takes the offer away at once, with no New device secret until the next read", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "setTimeout"] });
+    try {
+      const { engine } = renderApp(<DevicesSection />);
+      let devices = activeSet().devices;
+      let secretOffer: DeviceSetView["secretOffer"] = { key: PHONE, device: "Phone", lost: true };
+      engine.on("deviceSet", () => activeSet({ devices, ...(secretOffer && { secretOffer }) }));
+      // The removal moves the set to a new secret, and that answers the offer (remove.ts).
+      engine.on("deviceRemove", () => { devices = devices.filter((device) => device.key !== PHONE); secretOffer = undefined; return activeSet({ devices }); });
+      const later = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      await later(0);
+      act(() => screen.getByTestId("device-secret-offer-remove").click());
+      act(() => screen.getByTestId("device-remove-go").click());
+      // deviceRemove answered; the 3-second read of the set has not come yet.
+      await later(0);
+      expect(screen.getByTestId("device-removed")).toHaveTextContent("Phone");
+      expect(screen.queryByTestId("device-secret-offer")).toBeNull();
+      expect(screen.queryByTestId("device-secret-offer-new")).toBeNull();
+      await later(3_000);
+      expect(screen.queryByTestId("device-secret-offer")).toBeNull();
+      expect(engine.callsTo("deviceNewSecret")).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("after a takeover whose stopped device is not known, offers a new device secret and removes nothing by name", async () => {
     const { engine } = renderApp(<DevicesSection />);
     engine.on("deviceSet", () => activeSet({ secretOffer: { device: "Phone" } }));
