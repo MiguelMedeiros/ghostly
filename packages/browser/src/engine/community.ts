@@ -729,7 +729,7 @@ export class Communities {
       if (s.status === "active" && s.roster.length === 1) return link.g;
       // The link opened is kept: told meanwhile that it is out, it knocks there (`tick`).
       if (s.status === "active") {
-        if (s.entryKey) await this.startJoining(door ? link : { g: link.g, host: s.entryKey }, s.state.seedB64, this.now(), true, door ? undefined : link.host);
+        await this.startJoining(door ? link : { g: link.g, host: s.entryKey }, s.state.seedB64, this.now(), true, door ? undefined : link.host);
         return link.g;
       }
       // Removed (or its admission lost): let in again by whoever is at the door, with the same key at the door it
@@ -773,6 +773,7 @@ export class Communities {
    */
   private async checkTurnedKnock(group: StoredGroup, s: CommunitySession, now: number): Promise<boolean> {
     const joining = group.joining!, link = this.knockLink(joining);
+    if (!link.host) { await this.endCheck(group); return false; }
     if (link.host !== joining.host) { await this.startJoining(link, this.rejoinSeed(s, link), now); return true; }
     delete joining.check;
     await this.store.putGroup(group);
@@ -781,19 +782,21 @@ export class Communities {
 
   /**
    * `check`: a member, as far as this device knows, asking the door whether it still is (`joinByLink`); `opened`, the
-   * entry key of the link it opened when that is not the door.
+   * entry key of the link it opened when that is not the door. While the link last known here is off (`link.host === ""`),
+   * nothing is opened or asked until a hub says this device is out (`checkTurnedKnock`).
    */
   private async startJoining(link: GroupEntryLink, seedB64: string, since: number, check = false, opened?: string): Promise<void> {
     this.lastKnock.delete(link.g); this.knocked.delete(link.g); this.knockAt.delete(link.g); this.knockingWith.delete(link.g); this.knockRead.delete(link.g);
     this.knockingSince.delete(link.g); this.gaveUp.delete(link.g); this.toldFull.delete(link.g);
     const before = this.stored.get(link.g)?.joining;
-    const linkId = await this.host.openEntry(link, "guest", seedB64, link.host);
-    if (before && before.linkId !== linkId) await this.host.closeEdge(before.linkId);
+    const linkId = link.host ? await this.host.openEntry(link, "guest", seedB64, link.host) : "";
+    if (before?.linkId && before.linkId !== linkId) await this.host.closeEdge(before.linkId);
     const group: StoredGroup = this.stored.get(link.g) ?? { id: link.g, createdAt: since };
     group.joining = { g: link.g, host: link.host, seedB64, linkId, name: group.community?.name ?? "", inviter: "", pieces: [], since, ...(check && { check: true }), ...(check && opened && { opened }) };
     this.stored.set(link.g, group);
     await this.store.putGroup(group);
     this.host.emit(undefined, link.g);
+    if (!link.host) return;
     traceJoin(link.g, "join.start");
     void this.knock(group, since).catch(() => {});
   }
@@ -821,13 +824,13 @@ export class Communities {
     countWaitingJoin(this.host, g, this.now(), false);
     traceJoin(g, "join.replaced");
     await this.store.putGroup(group);
-    await this.host.closeEdge(joining.linkId);
+    if (joining.linkId) await this.host.closeEdge(joining.linkId);
     this.host.emit(undefined, g);
   }
 
   /** The joiner's side of the link's entry session, opened again where it is gone (the same key, so the same session). */
   private async reopenEntry(joining: NonNullable<StoredGroup["joining"]>): Promise<void> {
-    if ([...this.host.entries(joining.g).values()].includes(joining.linkId)) return;
+    if (!joining.host || [...this.host.entries(joining.g).values()].includes(joining.linkId)) return;
     await this.host.openEntry({ g: joining.g, host: joining.host }, "guest", joining.seedB64, joining.host);
   }
 
@@ -838,7 +841,7 @@ export class Communities {
     delete group.joining;
     this.lastKnock.delete(group.id); this.knocked.delete(group.id); this.knockAt.delete(group.id);
     this.knockingWith.delete(group.id); this.knockRead.delete(group.id);
-    await this.host.closeEdge(joining.linkId);
+    if (joining.linkId) await this.host.closeEdge(joining.linkId);
     await this.store.putGroup(group);
     this.host.emit(undefined, group.id);
   }
@@ -1151,27 +1154,32 @@ export class Communities {
       if (group.joining?.check && live && live.session.status !== "active" && await this.checkTurnedKnock(group, live.session, now)) continue;
       if (group.joining && (this.knocking(group, live) || group.joining.check) && !this.gaveUp.has(group.id) && !group.joining.replaced) {
         const knocking = this.knocking(group, live), waited = now - group.joining.since;
-        // Knocking stops as soon as a member's side of the entry session is seen, before it is up: that one is answering.
-        const answered = this.host.linkReady(group.joining.linkId, 2) || !!this.host.linkSeen?.(group.joining.linkId);
-        const since = this.knockingSince.get(group.id);
-        if (since === undefined || answered) this.knockingSince.set(group.id, now);
-        // The first tick of a run: the entry session a join gave up in the run before is back.
-        if (since === undefined) await this.reopenEntry(group.joining).catch(() => {});
-        // Nobody answered for an hour of this run: the knocks stop, and the entry session with them, until Try again.
-        else if (knocking && !answered && now - since > JOIN_GIVE_UP_MS) {
-          this.gaveUp.add(group.id);
-          countWaitingJoin(this.host, group.id, now, false);
-          traceJoin(group.id, "join.unanswered");
-          await this.host.closeEdge(group.joining.linkId).catch(() => {});
-          this.host.emit(undefined, group.id);
-          continue;
+        if (!group.joining.host) {
+          if (knocking || waited > CHECK_MS) await this.endCheck(group);
+          if (!live) continue;
+        } else {
+          // Knocking stops as soon as a member's side of the entry session is seen, before it is up: that one is answering.
+          const answered = this.host.linkReady(group.joining.linkId, 2) || !!this.host.linkSeen?.(group.joining.linkId);
+          const since = this.knockingSince.get(group.id);
+          if (since === undefined || answered) this.knockingSince.set(group.id, now);
+          // The first tick of a run: the entry session a join gave up in the run before is back.
+          if (since === undefined) await this.reopenEntry(group.joining).catch(() => {});
+          // Nobody answered for an hour of this run: the knocks stop, and the entry session with them, until Try again.
+          else if (knocking && !answered && now - since > JOIN_GIVE_UP_MS) {
+            this.gaveUp.add(group.id);
+            countWaitingJoin(this.host, group.id, now, false);
+            traceJoin(group.id, "join.unanswered");
+            if (group.joining.linkId) await this.host.closeEdge(group.joining.linkId).catch(() => {});
+            this.host.emit(undefined, group.id);
+            continue;
+          }
+          // Nobody answering: less often the longer it waits, at one pace with the app's other joins (`joinKnockWait`).
+          const every = joinKnockWait(waited, this.timings, countWaitingJoin(this.host, group.id, now, knocking && !answered && waited > this.timings.patienceMs));
+          // A member checking it is still in does not ask for ever: nobody at the door says nothing either way.
+          if (!knocking && waited > CHECK_MS) await this.endCheck(group);
+          else if (!answered && now - (this.lastKnock.get(group.id) ?? 0) >= (this.knocked.has(group.id) ? every : Math.min(every, UNKNOCKED_RETRY_MS))) await this.knock(group, now).catch(() => {});
+          if (!live) continue;
         }
-        // Nobody answering: less often the longer it waits, at one pace with the app's other joins (`joinKnockWait`).
-        const every = joinKnockWait(waited, this.timings, countWaitingJoin(this.host, group.id, now, knocking && !answered && waited > this.timings.patienceMs));
-        // A member checking it is still in does not ask for ever: nobody at the door says nothing either way.
-        if (!knocking && waited > CHECK_MS) await this.endCheck(group);
-        else if (!answered && now - (this.lastKnock.get(group.id) ?? 0) >= (this.knocked.has(group.id) ? every : Math.min(every, UNKNOCKED_RETRY_MS))) await this.knock(group, now).catch(() => {});
-        if (!live) continue;
       }
       if (!live) continue;
       if (live.session.status === "lost" && !group.joining) {
