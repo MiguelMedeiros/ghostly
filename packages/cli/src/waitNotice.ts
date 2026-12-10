@@ -165,6 +165,12 @@ export function waitNotice(method: string, given: Record<string, unknown>, mode:
   if (method === "group.join") return mode === "one-shot"
     ? { waiting: "waiting for a member's app to let this profile in (up to 60 s; Ctrl-C stops waiting)", stopped: "not let in yet: the knock goes on while this profile is running (ghostly daemon --detach)" }
     : null;
+  // A one-shot invite join waits for the inviter's answer (api.ts `invite.join`); through a daemon it answers at once.
+  if (method === "invite.join") {
+    if (mode !== "one-shot") return null;
+    const label = word(given.label)?.trim(), ref = label && shellWord(label, "") === label ? label : "<chat>";
+    return { waiting: "waiting for the inviter's app to answer (up to 60 s; Ctrl-C stops waiting)", stopped: `not paired yet: the knock goes on while this profile is running (ghostly daemon --detach), then ghostly chat wait ${ref} --until paired` };
+  }
   const params = waitOf(method, given, mode);
   // A daemon's file send answers once it has copied the file into the profile (files.ts `stage`): 6-30 s for 1 GiB, said
   // nothing, and read as a hung daemon. Ctrl-C there stops the send (files.ts `stageWhileAsked`): nothing goes.
