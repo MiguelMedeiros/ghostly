@@ -166,6 +166,24 @@ export const WEBSITE_INPUTS = [
 export const NOT_APP = /^(apps\/website|docs)\//;
 
 /**
+ * The rest of what the two Desktop jobs on a Mac cannot read either: they build apps/ui, the crates and the native
+ * runtime (`npm run desktop:macos:build`, a vite build with no type check), run e2e/desktop-macos/ against it with bots
+ * on the headless CLI (packages/cli, built from source, and its test support), and play the voice recordings with
+ * tools/scripts/voice-media/. tools/scripts/test/ci-changes.test.ts holds this to what those specs and scripts import.
+ * - a unit test file (`*.test.ts`, `*.test.tsx`, `*.test.mjs`) outside e2e/ and tools/scripts/voice-media/: no source
+ *   the build or the specs read imports one;
+ * - the other e2e suites (the web, the extension, the Linux Desktop);
+ * - the extension, but for the one file a macOS spec imports and the package.json `npm ci` checks;
+ * - a workflow other than ci.yml and desktop-macos.yml, the two that define these jobs.
+ */
+export const MAC_READS = ["apps/extension/test/atlas.mjs", "apps/extension/package.json", ".github/workflows/ci.yml", ".github/workflows/desktop-macos.yml"];
+export const notMac = (file) =>
+  !covers(MAC_READS, file) &&
+  ((/\.test\.(ts|tsx|mjs)$/.test(file) && !/^(e2e|tools\/scripts\/voice-media)\//.test(file)) ||
+    /^(e2e\/(web|extension|desktop)|apps\/extension)\//.test(file) ||
+    /^\.github\/workflows\/[^/]+$/.test(file));
+
+/**
  * The packages' unit tests (the packages shards) read, of the docs and the site, only what is below: they skip a
  * pull request whose every change is elsewhere in docs/ or apps/website/. tools/scripts/test/ci-changes.test.ts holds this
  * list to the paths the packages' tests and sources name.
@@ -513,8 +531,13 @@ export function plan(files, { draft, queued = false, tested = false, superseded 
   // The path gates, as for a pull request that is ready.
   const site = any((f) => covers(WEBSITE_INPUTS, f));
   if (!site) why.push("Nothing the website reads changed: Website skipped");
-  const desktop = any((f) => !NOT_APP.test(f));
-  if (!desktop) why.push("Only apps/website/ and docs/ changed: the Desktop jobs on macOS skipped");
+  const desktop = any((f) => !NOT_APP.test(f) && !notMac(f));
+  if (!desktop)
+    why.push(
+      any((f) => !NOT_APP.test(f))
+        ? "Only unit tests, the other e2e suites, the extension or other workflows changed (and docs/, apps/website/): the Desktop jobs on macOS skipped"
+        : "Only apps/website/ and docs/ changed: the Desktop jobs on macOS skipped",
+    );
   const shards = any((f) => !NOT_APP.test(f) || covers(PACKAGES_READ_FROM_SITE, f));
   if (!shards) why.push("Nothing the packages' tests read changed: the packages shards skipped");
   // No file list runs Tauri Backend unless it is a draft.

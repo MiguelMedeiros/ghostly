@@ -191,6 +191,21 @@ describe("the voice bubble's layout", () => {
     expect(row.children).toHaveLength(2);
   });
 
+  it("wraps a long status under its time instead of cutting it with …", () => {
+    // On a 375 px phone "Paused by your contact · 0% of 44.8 KB" was cut before its progress (in French before its 0%).
+    const message = voice({ sender: "me" });
+    const id = message.file!.id;
+    fakeEngine.update({ links: [linkView({ id: "link-1" })], transfers: { [id]: { state: "transferring", direction: "out", stage: "paused", pausedBy: "peer", transferred: 0, size: 2048 } } });
+    show(message);
+    const status = screen.getByTestId("voice-status");
+    expect(status).toHaveTextContent("Paused by your contact · 0% of 2.0 KB");
+    expect(status).not.toHaveClass("truncate");
+    expect(status).toHaveClass("min-w-0", "[overflow-wrap:anywhere]");
+    // The time stays whole beside it, and the line grows to hold the wrapped status.
+    expect(screen.getByTestId("voice-time")).toHaveClass("shrink-0", "whitespace-nowrap");
+    expect(screen.getByTestId("voice-meta")).toHaveClass("min-h-[18px]");
+  });
+
   it("marks the mic until a received one is played; a sent one has a plain mic", async () => {
     show(voice());
     const meta = screen.getByTestId("voice-meta");

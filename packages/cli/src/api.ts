@@ -31,13 +31,14 @@ import { CALL_LOOKUPS, CALL_METHODS } from "./calls/api";
 import { COMPANION_METHODS } from "./companion";
 import { APP_SERVE_METHODS } from "./appServe";
 import { APP_CHAT_METHODS } from "./appChat";
-import { ESCROW_METHODS } from "./escrow";
+import { ESCROW_LOOKUPS, ESCROW_METHODS } from "./escrow";
 import { mintUrlShape, PAYMENT_LOOKUPS, payShape, tokenShape, WALLET_METHODS } from "./wallets";
 import { checkOwnStatus, statusJson } from "./ownStatus";
 import { TRANSPORT_NAMES } from "./words";
 import { chatState, dhtOnlyNote, heldWords, pinWaitsNote, removalWaitsNote, type DhtOnly } from "./waitNotice";
-import { chatDetailsJson, chatJson, chatMessageJson, groupJson, groupMessageJson, groupPayTwins, isLive, messageJson, type MessageJson } from "./views";
+import { chatDetailsJson, chatJson, chatMessageJson, connectionError, groupJson, groupMessageJson, groupPayTwins, isLive, messageJson, type MessageJson } from "./views";
 import { checkTextSize } from "./textSize";
+import { linkFirst } from "./linkFirst";
 
 // ---------- settings ----------
 
@@ -84,7 +85,7 @@ const SETTABLE_KINDS = {
   relays: "strings", irohRelays: "strings", hyperdhtRelay: "string",
   iceServers: "ice", publicProfiles: "boolean", online: "boolean", shareProfile: "boolean", sendTyping: "boolean", nick: "string",
   autoDownloads: "boolean", serveFiles: "boolean", daemonPresence: "boolean",
-  escrowAutoApproveSats: "number", escrowOwnerChat: "string",
+  escrowAutoApproveSats: "number", escrowOwnerChat: "string", escrowMainnetBeta: "boolean",
 } as const satisfies Partial<Record<keyof Settings, "strings" | "string" | "boolean" | "ice" | "number">>;
 export const SETTABLE: Record<string, "strings" | "string" | "boolean" | "ice" | "number"> = SETTABLE_KINDS;
 /**
@@ -103,7 +104,7 @@ const SETTING_DEFAULTS: { [K in Settable as undefined extends Settings[K] ? K : 
   irohRelays: () => [...DEFAULT_IROH_RELAYS], hyperdhtRelay: () => DEFAULT_HYPERDHT_RELAY,
   publicProfiles: () => true, shareProfile: () => true, sendTyping: () => true, autoDownloads: () => true, serveFiles: () => true,
   daemonPresence: () => false,
-  escrowAutoApproveSats: () => 0, escrowOwnerChat: () => "",
+  escrowAutoApproveSats: () => 0, escrowOwnerChat: () => "", escrowMainnetBeta: () => false,
 };
 
 /**
@@ -455,6 +456,17 @@ function liveNeverCame(ctx: ApiContext, linkId: string, ref: string, error: unkn
   return new CliError("timeout", `${error.message}. ${why.charAt(0).toUpperCase()}${why.slice(1)}`);
 }
 
+/**
+ * The apps' note that this device's clock seems to be off by `ms` (positive: ahead), to the minute or past ninety the
+ * hour: the rounding of `clockOffAmount` in apps/ui/src/lib/clockOff.ts (the CLI cannot import it; keep the two alike).
+ * Built in the daemon, the device whose clock is off, so its platform picks the advice.
+ */
+function clockOffWords(ms: number): string {
+  const minutes = Math.max(1, Math.round(Math.abs(ms) / 60_000));
+  const [value, unit] = minutes >= 90 ? [Math.round(minutes / 60), "hour"] : [minutes, "minute"];
+  return `This device's clock seems to be off by about ${value} ${unit}${value === 1 ? "" : "s"} (${ms > 0 ? "ahead" : "behind"}). Chats may be slow to connect: set the date and time to automatic${process.platform === "linux" ? " (timedatectl set-ntp true)" : " in this device's settings"}`;
+}
+
 const METHODS: Record<string, Method> = {
   ...WALLET_METHODS,
   ...FILE_METHODS,
@@ -484,6 +496,9 @@ const METHODS: Record<string, Method> = {
       events: { lastSeq: ctx.hub.lastSeq },
       // A listen running the profile: `daemon stop` and `restart` end it too, as their answers say.
       ...(ctx.listen && { listen: true }),
+      // This device's clock seems to be off (several sources agree, `ClockWatch`): its chats may not go live and its DHT
+      // texts may never come, and nothing said why. The apps' note, said on stderr; the field stays in the answer.
+      ...(s.transport.clockOffMs !== undefined && { clockOffMs: s.transport.clockOffMs, warning: clockOffWords(s.transport.clockOffMs) }),
     };
   },
 
@@ -840,8 +855,11 @@ const METHODS: Record<string, Method> = {
    * took it), each file until its transfer is done. What a chat refused comes back per chat; any refusal fails the call.
    */
   async "chat.forward"(ctx, params) {
-    const s = state(ctx);
-    const from = chatOrGroup(ctx, str(params, "chat", true), s);
+    // Each chat or group named by its id is read alone; the whole list, at most once, for those named otherwise. It was
+    // built for every call, and once more per 1:1 chat forwarded to: 5 builds for 4 chats, 30-80 ms each at 2,000 chats.
+    let s: EngineState | undefined;
+    const listed = () => (s ??= state(ctx));
+    const from = chatOrGroup(ctx, str(params, "chat", true), listed);
     // Each id once, and the engine's bounds before any row is read: one id given 50,000 times was read and guarded as
     // often (a minute of the daemon's thread) for the one message the engine forwarded.
     const messageIds = [...new Set(list(params, "messages"))];
@@ -850,7 +868,7 @@ const METHODS: Record<string, Method> = {
     // A chat or group named twice (by its name and its id too) is one of them, as the engine counts.
     const to: (ReturnType<typeof chatOrGroup> & { ref: string })[] = [];
     for (const ref of new Set(list(params, "to"))) {
-      const target = chatOrGroup(ctx, ref, s);
+      const target = chatOrGroup(ctx, ref, listed);
       if (to.some((t) => t.linkId === target.linkId)) continue;
       if (to.length === FORWARD_TARGETS) throw new CliError("bad_request", `Forward to at most ${FORWARD_TARGETS} chats and groups at once`);
       to.push({ ...target, ref });
@@ -881,7 +899,7 @@ const METHODS: Record<string, Method> = {
     // chat's result says why in a `note`, and a `--wait sent` that ends short says it too. It said nothing, and the
     // timeout that the text still goes by itself.
     for (const [i, result] of out.entries()) {
-      const link = to[i]!.group ? undefined : state(ctx).links.find((l) => l.id === to[i]!.id);
+      const link = to[i]!.group ? undefined : node(ctx).chatView(to[i]!.id);
       // Its copies read only in a chat on the DHT only, by either side's choice.
       if (!link || (link.deliveryMode !== "dht" && link.dhtDelivery?.peerMode !== "dht")) continue;
       for (const messageId of result.messageIds) {
@@ -1021,8 +1039,9 @@ const METHODS: Record<string, Method> = {
     const message = await node(ctx).getMessage(link.id, messageId);
     if (!message) throw noMessage(messageId, { group: false, ref: str(params, "chat", true) });
     // A waiting text of mine is cancelled; one the outbox already handed to the link may be out, so the engine deletes it
-    // for everyone instead, and `everyone` says so.
-    const { everyone } = node(ctx).deleteMessage({ linkId: link.id, messageId });
+    // for everyone instead, and `everyone` says so. A one-shot ends with its answer: it waits until the message is gone.
+    const at = { linkId: link.id, messageId };
+    const { everyone } = ctx.mode === "one-shot" ? await node(ctx).deleteMessageNow(at) : node(ctx).deleteMessage(at);
     ctx.companion?.noteMessageDeleted(`chat:${link.id}`, messageId);
     if (purge) await purgeMessage(ctx, message);
     return { chat: link.id, messageId, deleted: messageId, everyone, ...purged };
@@ -1063,8 +1082,13 @@ const METHODS: Record<string, Method> = {
       await declineRingingIn(ctx, link.id);
     } else if (transport !== "auto") transportOffered(link, transport);
     // A choice made during a hold (`chat disconnect --hold`) ends it: its time running out takes nothing back. Refused
-    // once the chat had left DHT only, it ends it too (`chooseTransport`).
-    await chooseTransport(ctx, link.id, () => node(ctx).setChatTransport({ linkId: link.id, transport }));
+    // once the chat had left DHT only, it ends it too (`chooseTransport`). One whose listener the engine started for it
+    // and that failed to (Iroh's relay out of reach) is refused as one this app lacks, with why: the engine said
+    // "Transport unavailable".
+    await chooseTransport(ctx, link.id, () => node(ctx).setChatTransport({ linkId: link.id, transport })).catch((error: unknown) => {
+      if (transport !== "auto" && transport !== "dht") transportOffered(chatNow(ctx, link.id), transport);
+      throw error;
+    });
     return chatDetailsJson(chatNow(ctx, link.id));
   },
   /** Reconnects now; a chat held off its direct link (`chat disconnect --hold`) leaves the hold first. */
@@ -1776,10 +1800,24 @@ const RESUMING_MS = 5 * 60_000;
  */
 function notLiveYet(ctx: ApiContext, link: LinkView): string {
   const now = node(ctx).chatView(link.id) ?? link;
+  const relays = noRelay(ctx, now);
+  if (relays) return relays;
   if (ctx.mode !== "daemon" || now.liveAttempt) return "the contact did not answer";
   const readOffline = !now.peerOnline && now.peerLastSeenAt > 0;
   if (process.uptime() * 1000 < RESUMING_MS && !readOffline && !ctx.hub.wasLive(link.id)) return "the chat is still resuming after the daemon's start, and no attempt to reach the contact has ended yet";
   return now.peerOnline ? "your contact's app reads online, and no attempt to reach it has ended yet" : "the contact did not answer";
+}
+
+/**
+ * The chat's connection details that no Pkarr relay took (`connectionError`'s "no relay answered", "no relay took it"),
+ * said as why it is not live: nothing reaches the contact until a relay answers again. With every relay down, a timeout
+ * said "the chat is still resuming" or "the contact did not answer", and never pointed at the relays. Only a daemon's
+ * `status` has discovery.health (a one-shot's asks no relay): a one-shot's words pointed there all the same.
+ */
+function noRelay(ctx: ApiContext, link: LinkView): string | undefined {
+  const said = /\b[Nn]o relay (answered|took it)( \([^)]*\))?/.exec(connectionError(link) ?? "");
+  const health = `${ctx.mode === "daemon" ? "" : "with the daemon running, "}ghostly status shows each relay under discovery.health`;
+  return said ? `no Pkarr relay ${said[1]}${said[2] ?? ""}, so this chat's connection details could not go out (${health})` : undefined;
 }
 
 /** What happens after a `chat connect` the contact did not answer: the daemon dials again by itself, a one-shot does not. */
@@ -1857,7 +1895,8 @@ async function groupPayTwinsOf(ctx: ApiContext, group: GroupView, page: readonly
     const note = (await node(ctx).getMessage(`group:${group.id}`, groupPayLineId(id)))?.groupPay;
     if (note) notes.set(note.id, note);
   }
-  return groupPayTwins(rows, notes, payments, group);
+  // The whole page: its other lines of mine name the keys I held before (`myGroupKeys`).
+  return groupPayTwins(page, notes, payments, group);
 }
 
 /** Each original a page's replies name, by its id: its row as it is now, or undefined when it is gone. */
@@ -1909,19 +1948,22 @@ export async function refuseBeforeStart(method: string, params: Params): Promise
 }
 
 /** Each method's lookup of the id it names, the one its handler makes first (main.ts `LOOKED_UP_FIRST`). */
-const LOOKUPS: Record<string, Lookup> = { ...IDENTITY_LOOKUPS, ...SERVICE_LOOKUPS, ...PAYMENT_LOOKUPS, ...CALL_LOOKUPS };
+const LOOKUPS: Record<string, Lookup> = { ...IDENTITY_LOOKUPS, ...SERVICE_LOOKUPS, ...PAYMENT_LOOKUPS, ...CALL_LOOKUPS, ...ESCROW_LOOKUPS };
 
 /**
  * Throws what `method` answers an id that names nothing, with no chat started; else starts every chat and group the
- * run left unstarted (main.ts `LOOKED_UP_FIRST`), as a run that left none would have.
+ * run left unstarted (main.ts `LOOKED_UP_FIRST`), as a run that left none would have. `call hangup <chat>` starts that
+ * chat alone: a call rings in its own chat. It started every saved one to say "No call in chat": with 1,000 chats,
+ * 4.1 s, 5.2 s of CPU and 29 relay requests instead of 0.5 s.
  */
 export async function startOnceFound(ctx: ApiContext, method: string, params: Params): Promise<void> {
-  if (Object.hasOwn(LOOKUPS, method)) LOOKUPS[method](ctx, params);
+  const found: unknown = Object.hasOwn(LOOKUPS, method) ? await LOOKUPS[method](ctx, params) : undefined;
+  if (method === "call.hangup" && typeof found === "string") return node(ctx).startDeferredChat(found);
   await node(ctx).startDeferredChats();
 }
 
 export { findChat, findGroup, startNamedChats } from "./apiKit";
-export { identityProvider } from "./identities";
+export { checkOneShotIdentityAdd, identityProvider } from "./identities";
 export type { ApiContext } from "./apiKit";
 export const API_METHODS: readonly string[] = Object.keys(METHODS);
 
@@ -1934,5 +1976,6 @@ export async function callApi(ctx: ApiContext, method: string, params: unknown =
   if (!run) throw new CliError("not_found", `No method ${method}`);
   if (params === null || typeof params !== "object" || Array.isArray(params)) throw new CliError("bad_request", "params must be an object");
   const named = await withStoredIds(ctx, params as Params);
-  return inCall(call, () => run(ctx, named, call));
+  // A one-shot's `group accept` and `group invite` wait for the 1:1 chat they go over (`linkFirst`).
+  return inCall(call, () => linkFirst(ctx, method, named, () => run(ctx, named, call)));
 }

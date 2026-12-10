@@ -4,8 +4,8 @@ import type { SubjectPreviewState } from "./useSubjectPreview";
 import { useI18n } from "../../contexts/I18nContext";
 import { ownDirection } from "../../lib/ownDirection";
 
-/** The preview under the subject field: its facts, "Looking it up…", or why it cannot be used. */
-export function SubjectPreviewFacts({ state }: { state: SubjectPreviewState }) {
+/** The preview under the subject field: its facts, "Looking it up…", or why it cannot be used (`errorId`, for the field). */
+export function SubjectPreviewFacts({ state, errorId }: { state: SubjectPreviewState; errorId?: string }) {
   const { t } = useI18n();
   const said = state.status === "loading" ? t("identities.add.lookingUp")
     : state.status === "ok" && state.preview.facts.length ? t("identities.add.lookedUp", { what: state.preview.facts[0].value }) : "";
@@ -13,7 +13,7 @@ export function SubjectPreviewFacts({ state }: { state: SubjectPreviewState }) {
     {/* Said out loud (a did:dht lookup can wait 10 s on a relay): always there, so its first words are heard. A refusal is the alert's. */}
     <p role="status" data-testid="add-identity-preview-live" className="sr-only">{said}</p>
     {state.status === "loading" && <p aria-hidden="true" data-testid="add-identity-preview" data-status="loading" className="text-xs text-text-muted">{t("identities.add.lookingUp")}</p>}
-    {state.status === "error" && <Notice tone="error" testId="add-identity-preview-error">{state.error}</Notice>}
+    {state.status === "error" && <Notice tone="error" testId="add-identity-preview-error" textId={errorId}>{state.error}</Notice>}
     {state.status === "ok" && (
       <dl data-testid="add-identity-preview" data-status="ok" className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg bg-surface-alt p-2.5 text-xs">
         {state.preview.facts.map(f => (

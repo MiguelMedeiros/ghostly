@@ -1,5 +1,5 @@
 import { decodeBolt11, isBitcoinAddress, type BitcoinNetwork, type Bolt11Invoice, type WalletNetwork } from "@ghostly/core";
-import { cut, insideUrl, trimUriEnd, URI_MAX_CHARS } from "./money-text";
+import { aroundAddress, insideUrl, trimUriEnd, URI_MAX_CHARS } from "./money-text";
 
 /**
  * The chain an address is for, as far as its prefix says. `tb1…` and the base58 test prefixes are shared by
@@ -48,13 +48,13 @@ export function chainAccepts(walletChain: string, address: string): boolean {
 const SEGWIT_WORD = /(?<![A-Za-z0-9])(?:bc|tb|bcrt)1[02-9ac-hj-np-z]{8,87}(?![A-Za-z0-9])|(?<![A-Za-z0-9])(?:BC|TB|BCRT)1[02-9AC-HJ-NP-Z]{8,87}(?![A-Za-z0-9])/g;
 const BASE58_WORD = /(?<![A-Za-z0-9])[123mn][1-9A-HJ-NP-Za-km-z]{25,34}(?![A-Za-z0-9])/g;
 
-/** A bare address anywhere in a message, checksum-validated. */
+/** A bare address anywhere in a message, checksum-validated; among other words it stays in the text (`aroundAddress`). */
 export function findBitcoinAddress(text: string): { request: OnchainRequest; rest: string } | null {
   for (const pattern of [SEGWIT_WORD, BASE58_WORD]) {
     for (const match of text.matchAll(pattern)) {
       const chain = insideUrl(text, match.index!) ? null : addressChain(match[0]);
       if (!chain) continue;
-      return { request: { address: match[0], chain, network: chain === "bitcoin" ? "mainnet" : "testnet" }, rest: cut(text, match.index!, match[0].length) };
+      return { request: { address: match[0], chain, network: chain === "bitcoin" ? "mainnet" : "testnet" }, rest: aroundAddress(text, match.index!, match[0].length) };
     }
   }
   return null;

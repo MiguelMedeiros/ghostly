@@ -48,7 +48,7 @@ import { EXPECT_PEER_MS, OFFER_FAST_MS, WATCH_PEER_MS, LinkSession, presenceSeen
 import type { ResolvedLink } from "./records";
 import { servicesFromWire, servicesToWire, type ServiceAd } from "./services";
 import { PairedHttp, type PairedHttpBodies } from "./pairedHttp";
-import { CALLS_CAPABILITY, FILES_CAPABILITY, FILES_BINARY_CAPABILITY, KNOWN_SESSION_CAPABILITIES, SERVICES_CAPABILITY, SESSION_CAPABILITIES_FRAME, SessionCapabilities, TYPING_CAPABILITY, STATUS_CAPABILITY, REACTIONS_CAPABILITY, EDIT_CAPABILITY, WAKE_SESSION_CAPABILITY, PIN_CAPABILITY, STATUS_CARD_CAPABILITY, BUTTONS_CAPABILITY, UPGRADE_CAPABILITY, APPS_CAPABILITY, APP_RANGES_CAPABILITY, type SessionCapability } from "./pairedCapabilities";
+import { CALLS_CAPABILITY, FILES_CAPABILITY, FILES_BINARY_CAPABILITY, KNOWN_SESSION_CAPABILITIES, SERVICES_CAPABILITY, SESSION_CAPABILITIES_FRAME, SessionCapabilities, parseSessionCapabilities, TYPING_CAPABILITY, STATUS_CAPABILITY, REACTIONS_CAPABILITY, EDIT_CAPABILITY, WAKE_SESSION_CAPABILITY, PIN_CAPABILITY, STATUS_CARD_CAPABILITY, BUTTONS_CAPABILITY, UPGRADE_CAPABILITY, APPS_CAPABILITY, APP_RANGES_CAPABILITY, type SessionCapability } from "./pairedCapabilities";
 import { APP_DATA_MAX_BYTES, APP_FRAME, APP_RESUME_GRACE_MS, AppSessions, appDataBytes, appCloseFrame, appDataFrame, appOpenFrame, type AppFrameEvent, type AppSendError } from "./pairedApps";
 import { APP_RANGE_DATA_KIND, APP_RANGE_FRAMES, APP_RANGE_LIMITS, AppRanges, appRangeChunk, appRangeDataFrame, appRangeErrorFrame, decodeAppRangeData, encodeAppRangeData, readAppRangeFrame, type AppRangeTask } from "./pairedAppRanges";
 import { WAKE_FRAME, parseWakeFrame, wakeFrame, type WakeTarget } from "./pairedWake";
@@ -316,7 +316,7 @@ export interface IncomingMessage {
 }
 
 /** Frames the contact says of itself and this side saves when they change, each read within its own window. */
-type PeerSaidKind = "paired-nick" | "paired-avatar" | "paired-hold" | "paired-payments" | "paired-adapters";
+type PeerSaidKind = "paired-nick" | "paired-avatar" | "paired-hold" | "paired-payments" | "paired-adapters" | "svc" | "paired-capabilities";
 function peerSaidWindow() {
   return { window: new RateWindow(6, 60_000), read: null as (() => void | Promise<void>) | null, timer: null as ReturnType<typeof setTimeout> | null };
 }
@@ -953,7 +953,7 @@ export class GhostLink {
   /** The native dial a transport change has in flight, per transport (`prepareSwitch`). */
   private readonly switchDials = new Map<PairedTransport, Promise<void>>();
   /** Channels a switch replaced, closed after `SWITCH_RETIRE_MS` (or at once on disconnect). */
-  private retiring = new Map<FrameChannel, { timer: ReturnType<typeof setTimeout>; close(): void; rtc: boolean; closed: Promise<void> }>();
+  private retiring = new Map<FrameChannel, { timer: ReturnType<typeof setTimeout>; close(): void; rtc: boolean; closed: Promise<void>; agreed: ReadonlySet<SessionCapability> }>();
   private rtcCandidateWaiter: { resolve(): void; reject(error: Error): void } | null = null;
   private transitionTarget?: PairedTransport;
   private transitionError?: string;
@@ -1052,7 +1052,8 @@ export class GhostLink {
   /**
    * The contact's name and picture, its word on held items, its ways of paying and its transport descriptors, each saved
    * on this side when it changes: said once a session and when changed, so a handful a minute each. Past that only the
-   * newest waits, read once the window has room again.
+   * newest waits, read once the window has room again. A legacy chat's shared apps (`hello`/`svc`) are read the same way,
+   * and so is what the contact offers on the session once it has said it (`paired-capabilities`).
    */
   private readonly peerSaid = {
     "paired-nick": peerSaidWindow(),
@@ -1060,6 +1061,8 @@ export class GhostLink {
     "paired-hold": peerSaidWindow(),
     "paired-payments": peerSaidWindow(),
     "paired-adapters": peerSaidWindow(),
+    svc: peerSaidWindow(),
+    "paired-capabilities": peerSaidWindow(),
   };
   /** Identity-proof frames the contact may send per window; the rest are dropped before they are read. */
   private readonly identityReceived = new RateWindow(IDENTITY_FRAME_LIMIT, IDENTITY_FRAME_WINDOW_MS);
@@ -2057,7 +2060,9 @@ export class GhostLink {
     let closed = () => {};
     const done = new Promise<void>(resolve => { closed = resolve; });
     const close = () => { this.retiring.delete(old); old.close(); also(); closed(); };
-    this.retiring.set(old, { close, timer: setTimeout(close, SWITCH_RETIRE_MS), rtc, closed: done });
+    // What the two agreed on that session: the contact's word on the new one can come after its last frames on the old.
+    const agreed = new Set(KNOWN_SESSION_CAPABILITIES.filter(capability => this.sessionCapabilities.agreed(capability)));
+    this.retiring.set(old, { close, timer: setTimeout(close, SWITCH_RETIRE_MS), rtc, closed: done, agreed });
   }
   /**
    * Where the receipt of a frame read on `channel` goes: that session while it carries the chat, the one now when a move
@@ -2681,9 +2686,12 @@ export class GhostLink {
    * `automatic`: back to the app's rule (no choice of this side's). `choice` false: the same transport with another
    * fallback (the Fallback switch), a policy change that raises no switch intent. A choice of the transport this side
    * already chose raises none either while that choice stands (see `TransportSwitch.chose`).
+   * The Fallback switch on the transport this side chose is taken while that one's endpoint is down (Iroh's relay out
+   * of reach): the chat waits for it (WISP 100), and Fallback on lets another carry the chat meanwhile.
    */
   async setTransportPreference(preferred: PairedTransport, fallback: boolean, automatic = false, choice = true): Promise<void> {
-    if (!this.options.params.profile || !this.availableTransports.includes(preferred)) throw new Error("Transport unavailable in this runtime");
+    const waitedFor = !automatic && !choice && !this.automatic && preferred === this.preferred;
+    if (!this.options.params.profile || (!this.availableTransports.includes(preferred) && !waitedFor)) throw new Error("Transport unavailable in this runtime");
     const again = this.preferred === preferred;
     this.preferred = preferred; this.fallback = fallback; this.automatic = automatic;
     // Someone chose: a wait from before starts over (its failures, its retry, the row a failure gets).
@@ -4736,6 +4744,8 @@ export class GhostLink {
           this.peerPaymentMethods = null; this.peerNetworks = null;
           this.peerHoldOverride = null;
           this.sessionCapabilities.reset();
+          // What the contact said on the session this one replaced and still waits goes with it (a move does not detach).
+          this.dropPeerSaid();
           this.peerGroupsWereOn = false;
           this.leaveHangUp();
           this.typingSender.reset(); this.typingReceiver.clear();
@@ -4785,6 +4795,8 @@ export class GhostLink {
           // Anything from the peer shows the session is alive.
           if (!retired) { this.unansweredPings = 0; this.heardFromPeer(); this.framesHeard++; }
           else if (typeof data !== "string") return;
+          // On a retiring session, what the two had agreed there: the reset at the move would drop its last frames.
+          const agreed = (now: boolean, capability: SessionCapability) => retired ? !!this.retiring.get(channel)?.agreed.has(capability) : now;
           if (typeof data !== "string") {
             // app-ranges/1 beside files/4: a served file's bytes, for a request of this side's.
             if (data[0] === APP_RANGE_DATA_KIND) {
@@ -4834,7 +4846,7 @@ export class GhostLink {
           }
           if (!this.isDataLinkOpen) return;
           if (typeof frame?.t === "string" && FILE_FRAMES.has(frame.t)) {
-            if (this.supportsLargeFiles) await this.options.events?.onFilesFrame?.(frame);
+            if (agreed(this.supportsLargeFiles, FILES_CAPABILITY)) await this.options.events?.onFilesFrame?.(frame);
             return;
           }
           if (typeof frame?.t === "string" && frame.t.startsWith("pf-")) {
@@ -4863,9 +4875,17 @@ export class GhostLink {
             return;
           }
           if (frame?.t === SESSION_CAPABILITIES_FRAME) {
+            // A malformed list says nothing (what the contact said before stands): it neither waits nor replaces one waiting.
+            if (!parseSessionCapabilities(frame)) return;
             const devices = this.options.deviceCapabilities;
-            const changed = devices ? this.sessionCapabilities.receive(frame, [...KNOWN_SESSION_CAPABILITIES, ...devices]) : this.sessionCapabilities.receive(frame);
-            if (changed) this.sessionCapabilitiesChanged(changed);
+            const read = () => {
+              const changed = devices ? this.sessionCapabilities.receive(frame, [...KNOWN_SESSION_CAPABILITIES, ...devices]) : this.sessionCapabilities.receive(frame);
+              if (changed) this.sessionCapabilitiesChanged(changed);
+            };
+            // The session's first word starts it at once; a change after it (each a pairing state, support events and
+            // frames back) is read within its window, the newest last.
+            if (!this.sessionCapabilities.peerAnnounced) read();
+            else this.peerSays(channel, "paired-capabilities", read);
             return;
           }
           if (frame?.t === WAKE_FRAME) {
@@ -4906,7 +4926,7 @@ export class GhostLink {
           }
           if (frame?.t === REACTION_FRAME) {
             // Counted before it is read: a flood of malformed frames costs as much as one of reactions.
-            if (!this.supportsReactions || !this.reactionsReceived.take()) return;
+            if (!agreed(this.supportsReactions, REACTIONS_CAPABILITY) || !this.reactionsReceived.take()) return;
             const reaction = parseReactionFrame(frame);
             if (!reaction) return;
             const reacted = await this.options.events?.onReaction?.(reaction), live = this.answerOn(channel);
@@ -4920,7 +4940,7 @@ export class GhostLink {
           }
           if (frame?.t === PIN_FRAME) {
             // Counted before it is read, as reactions are.
-            if (!this.supportsPins || !this.pinsReceived.take()) return;
+            if (!agreed(this.supportsPins, PIN_CAPABILITY) || !this.pinsReceived.take()) return;
             const pin = parsePinFrame(frame);
             if (!pin) return;
             const pinned = await this.options.events?.onPin?.(pin), live = this.answerOn(channel);
@@ -4934,7 +4954,7 @@ export class GhostLink {
           }
           if (frame?.t === EDIT_FRAME) {
             // Counted before it is read: a flood of malformed frames costs as much as one of edits.
-            if (!this.supportsEdits || !this.editsReceived.take()) return;
+            if (!agreed(this.supportsEdits, EDIT_CAPABILITY) || !this.editsReceived.take()) return;
             const edit = parseEditFrame(frame);
             if (!edit) return;
             const edited = await this.options.events?.onMessageEdit?.(edit), live = this.answerOn(channel);
@@ -5530,10 +5550,7 @@ export class GhostLink {
       case "hello":
       case "svc": {
         const services = servicesFromWire(frame.svc);
-        if (services) {
-          this.peerServicesOverride = services;
-          this.options.events?.onPresence?.(this.presence);
-        }
+        if (services && this.channel) this.peerSays(this.channel, "svc", () => { this.peerServicesOverride = services; this.options.events?.onPresence?.(this.presence); });
         break;
       }
       case "m":

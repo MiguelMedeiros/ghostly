@@ -7,8 +7,8 @@ import {
 import { resetDeviceGates } from "../src/devices/gate";
 import { DeviceLinks, type DeviceLinksOptions } from "../src/devices/links";
 import {
-  DEVICE_WAKE_FRAME, DeviceWaker, deviceOfToken, deviceWakeFrame, otherTarget, ownTargetFor, postPush, profileWakeAfter, profileWakeOnRemoval, pushForSet, readDeviceWake,
-  DEVICE_TOKENS_FRAME, readDeviceTokens, wakeOwnerOf, withAllowed, withOtherPush, withOwnPush, withRenew,
+  DEVICE_WAKE_FRAME, DeviceWaker, PushRelayRefusal, deviceOfToken, deviceWakeFrame, otherTarget, ownTargetFor, postPush, profileWakeAfter, profileWakeOnRemoval, pushForSet, readDeviceWake,
+  DEVICE_TOKENS_FRAME, forgetRelayFirst, readDeviceTokens, wakeOwnerOf, withAllowed, withOtherPush, withOwnPush, withRenew,
 } from "../src/devices/push";
 import { DEVICE_KEYS_DB, closeDeviceKeysDb, createDeviceSigningKey, type DeviceSigningKey } from "../src/devices/signingKey";
 import { parseDeviceRecord, type DeviceRecord, type DeviceSlot, type StoredDeviceState } from "../src/devices/state";
@@ -180,6 +180,8 @@ describe("the device record's push fields", () => {
 });
 
 describe("a device wake-up", () => {
+  beforeEach(() => forgetRelayFirst());
+
   it("goes to the device's subscription with its token and the device flag, once in 30 seconds; a gone subscription says so", async () => {
     const phone = subscription();
     const target = phone.target();
@@ -220,6 +222,46 @@ describe("a device wake-up", () => {
         now += 30_000;
         expect(await waker.wake(PHONE, target)).toBe(outcome);
       }
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("a push service the page could not post to, where the relay forwarded, gets the relay first from then on: no preflight before each wake-up", async () => {
+    const asked: string[] = [];
+    const timesOut = new Set(["updates.push.services.mozilla.com"]);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const host = hostOf(url);
+      asked.push(host);
+      if (host === "push-relay.example") return new Response(JSON.stringify({ status: 201 }), { status: 200 });
+      if (timesOut.has(host)) throw new DOMException("The operation timed out.", "TimeoutError");
+      if (host === "web.push.apple.com" || host === "fcm.googleapis.com") throw new TypeError("Failed to fetch");
+      return new Response(null, { status: 201 });
+    }));
+    try {
+      const post = (url: string, relay?: string) => postPush({ url, headers: { TTL: "60" }, body: new Uint8Array(8) }, { relay });
+      const apple = "https://web.push.apple.com/QOne", mozilla = "https://updates.push.services.mozilla.com/wpush/v2/one";
+      // No relay: the page's own post is all it has, each time.
+      await expect(post(apple)).rejects.toThrow(TypeError);
+      await expect(post(apple)).rejects.toThrow(TypeError);
+      expect(asked).toEqual(["web.push.apple.com", "web.push.apple.com"]);
+      asked.length = 0;
+      // Refused once (no CORS) where the relay forwarded it: the next three go to the relay alone.
+      for (let i = 0; i < 4; i++) expect(await post(apple, "https://push-relay.example/")).toBe(201);
+      expect(asked).toEqual(["web.push.apple.com", "push-relay.example", "push-relay.example", "push-relay.example", "push-relay.example"]);
+      asked.length = 0;
+      // A post that timed out is no refusal: tried again. And with the relay gone, the page posts itself again.
+      for (let i = 0; i < 2; i++) expect(await post(mozilla, "https://push-relay.example/")).toBe(201);
+      await expect(post(apple)).rejects.toThrow(TypeError);
+      expect(asked).toEqual(["updates.push.services.mozilla.com", "push-relay.example", "updates.push.services.mozilla.com", "push-relay.example", "web.push.apple.com"]);
+      // Remembered, then the relay fails: the next wake-up asks the service itself once more (the refusal may have been a one-off).
+      for (let i = 0; i < 2; i++) expect(await post(apple, "https://push-relay.example/")).toBe(201);
+      asked.length = 0;
+      vi.mocked(fetch).mockImplementationOnce(async (url) => { asked.push(hostOf(String(url))); return new Response(JSON.stringify({ error: "Too many" }), { status: 429 }); });
+      await expect(post(apple, "https://push-relay.example/")).rejects.toThrow(PushRelayRefusal);
+      expect(await post(apple, "https://push-relay.example/")).toBe(201);
+      expect(asked).toEqual(["push-relay.example", "web.push.apple.com", "push-relay.example"]);
+      // An endpoint that is no URL still reaches the relay once the page's own post is refused.
+      vi.mocked(fetch).mockImplementationOnce(async () => { throw new TypeError("Failed to parse URL"); });
+      expect(await post("not a url", "https://push-relay.example/")).toBe(201);
     } finally { vi.unstubAllGlobals(); }
   });
 });

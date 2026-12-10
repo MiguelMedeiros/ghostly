@@ -1,10 +1,12 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { registerFileBytes } from "@ghostly/browser/shared/fileBytes";
 import { fileStore } from "@ghostly/browser/shared/idb";
 import type { EngineState, FileTransferView, GroupView, LinkView, PaymentView } from "@ghostly/browser/shared/types";
-import { callApi, type ApiContext } from "../src/api";
+import { callApi, startOnceFound, type ApiContext } from "../src/api";
+import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
 import { chatDetailsJson, chatJson } from "../src/views";
 import { paymentJson } from "../src/wallets";
@@ -126,7 +128,7 @@ describe("an identity command", () => {
    */
   it("builds no engine state for the profile's proofs or a chat named by its id", async () => {
     const { ctx, node } = fake();
-    const proof = { id: "proof1", provider: "ssh", subject: "bot", verified: true, issuedAt: 1, expiresAt: 2, sharedWith: 0 };
+    const proof = { id: "proof1", provider: "ssh", subject: "bot", verified: true, issuedAt: 1, expiresAt: 4_102_444_800, sharedWith: 0 };
     Object.assign(node.getState(), { identityProofs: [proof] });
     Object.assign(node, {
       identities: { views: vi.fn(() => [proof]) },
@@ -267,6 +269,166 @@ describe("a note on a 1:1 chat named by its id", () => {
     // By its name, the list is read once.
     expect(await builds("chat.pin", { chat: "Friend 1", message: "me_1" })).toMatchObject({ answer: { chat: "chat1", note: expect.stringContaining("DHT only") }, builds: 1 });
   }, 10_000);
+});
+
+/** What a call answers or refuses, and how many times it built the engine state for it. */
+const counting = (ctx: ApiContext, node: ReturnType<typeof fake>["node"]) => async (method: string, params: Record<string, unknown>) => {
+  node.getState.mockClear();
+  const answer = await callApi(ctx, method, params).catch((error: { code?: string; message?: string; details?: unknown }) => ({ code: error.code, message: error.message, details: error.details }));
+  return { answer, builds: node.getState.mock.calls.length };
+};
+
+describe("chat forward naming its chats and groups by their ids", () => {
+  /**
+   * What a bot forwards with the ids its events give: each chat's and group's view alone, and a 1:1 chat's DHT-only
+   * note from that chat's view. It built every chat's and group's view once, and once more per 1:1 chat forwarded to (5
+   * for 4 chats). Named otherwise, the list is built once for all of them. The answers are the same either way.
+   */
+  it("builds no engine state, and one for any number of names", async () => {
+    const { ctx, node } = fake();
+    const s = node.getState();
+    s.links.push(...[3, 4].map((i) => ({ ...s.links[1]!, id: `chat${i}`, label: `Friend ${i}`, peerPubKeyZ32: `p${i}`, peerParticipationKey: `k${i}`, createdAt: i }) as LinkView));
+    // chat2 is on DHT only: a long text's copy there waits, and its result says why.
+    Object.assign(node.chatView("chat2")!, { deliveryMode: "dht" });
+    Object.assign(node, {
+      getMessage: vi.fn(async (linkId: string, id: string) => ({ linkId, id, text: "x".repeat(300), sender: "me", timestamp: 1, delivery: "waiting" })),
+      forwardMessages: vi.fn(async ({ to }: { to: string[] }) => ({ results: to.map((linkId) => ({ messageIds: [`fw_${linkId}`], sent: [], error: null })) })),
+    });
+    const builds = counting(ctx, node);
+    const chat = (id: string, note?: string) => ({ to: id, kind: "chat", messageIds: [`fw_${id}`], sent: [], error: null, ...(note ? { note } : {}) });
+    const crew = { to: "crew", kind: "group", messageIds: ["fw_group:crew"], sent: [], error: null, edges: 1 };
+    const noteFor = (ref: string) => expect.stringMatching(new RegExp(`DHT only.*${ref}|${ref}.*DHT only`, "s"));
+    expect(await builds("chat.forward", { chat: "chat0", messages: ["me_1"], to: ["chat1"] }))
+      .toEqual({ answer: { from: "chat0", results: [chat("chat1")] }, builds: 0 });
+    expect(await builds("chat.forward", { chat: "chat0", messages: ["me_1"], to: ["chat1", "chat2", "chat3", "chat4"] }))
+      .toEqual({ answer: { from: "chat0", results: [chat("chat1"), chat("chat2", noteFor("chat2")), chat("chat3"), chat("chat4")] }, builds: 0 });
+    expect(await builds("chat.forward", { chat: "chat0", messages: ["me_1"], to: ["chat1", "group:crew"] }))
+      .toEqual({ answer: { from: "chat0", results: [chat("chat1"), crew] }, builds: 0 });
+    expect(await builds("chat.forward", { chat: "group:crew", messages: ["me_1"], to: ["chat2"] }))
+      .toEqual({ answer: { from: "crew", results: [chat("chat2", noteFor("chat2"))] }, builds: 0 });
+    // A chat named by its id and its name too is one of them.
+    expect(await builds("chat.forward", { chat: "chat0", messages: ["me_1"], to: ["chat1", "Friend 1"] }))
+      .toEqual({ answer: { from: "chat0", results: [chat("chat1")] }, builds: 1 });
+    // Named otherwise, the list is built once for all of them, mixed with ids.
+    expect(await builds("chat.forward", { chat: "Friend 0", messages: ["me_1"], to: ["Friend 1", "Friend 2", "chat3", "Crew"] }))
+      .toEqual({ answer: { from: "chat0", results: [chat("chat1"), chat("chat2", noteFor("Friend 2")), chat("chat3"), crew] }, builds: 1 });
+    expect(await builds("chat.forward", { chat: "chat0", messages: ["me_1"], to: ["chat1", "Friend 2", "Crew"] }))
+      .toEqual({ answer: { from: "chat0", results: [chat("chat1"), chat("chat2", noteFor("Friend 2")), crew] }, builds: 1 });
+    // Refused as before: a name nothing has, and a group named as `group:<id>` that is no group.
+    expect(await builds("chat.forward", { chat: "chat0", messages: ["me_1"], to: ["chat1", "Nobody"] }))
+      .toEqual({ answer: { code: "not_found", message: 'No chat or group "Nobody" (ghostly chat list, ghostly group list)', details: undefined }, builds: 1 });
+    expect(await builds("chat.forward", { chat: "chat0", messages: ["me_1"], to: ["group:nope"] }))
+      .toMatchObject({ answer: { code: "not_found", message: expect.stringContaining("nope") }, builds: 1 });
+  });
+});
+
+describe("a payment named by its id", () => {
+  /**
+   * `chat pay-request`, `payment check` and `payment reclaim` read the payment from the engine's payments alone (the
+   * record the state lists, `paymentsOf`) and a chat named by its id alone: each built every chat's and group's view
+   * once (`chat pay-request` twice when it paid), 30-80 ms at 2,000 chats. What they answer and refuse is the same.
+   */
+  it("builds no engine state, and answers and refuses as before", async () => {
+    const { ctx, node } = fake();
+    const s = node.getState();
+    const pay2 = { id: "pay2", linkId: "chat1", kind: "request", direction: "in", amount: 7, createdAt: 3, state: "pending", network: "testnet" } as unknown as PaymentView;
+    const pay5 = { id: "pay5", linkId: "chat1", kind: "request", direction: "out", amount: 9, createdAt: 4, state: "pending", network: "testnet" } as unknown as PaymentView;
+    Object.assign(s.payments, { pay2, pay5 });
+    const paid = { ...pay2, state: "paid" } as unknown as PaymentView;
+    // Paying it changes the engine's record: the answer reads it after.
+    const payRequest = vi.fn(async () => { Object.assign(s.payments, { pay2: paid }); });
+    const checkPayment = vi.fn(async () => {}), reclaimPayment = vi.fn(async () => {});
+    Object.assign(node, { payRequest, checkPayment, reclaimPayment });
+    const builds = counting(ctx, node);
+    const listed = "(ghostly payment list --chat chat1)";
+    expect(await builds("chat.payRequest", { chat: "chat1", payment: "nope" }))
+      .toEqual({ answer: { code: "not_found", message: `No request "nope" in this chat ${listed}`, details: undefined }, builds: 0 });
+    expect(await builds("chat.payRequest", { chat: "chat0", payment: "pay2" }))
+      .toEqual({ answer: { code: "not_found", message: 'No request "pay2" in this chat (ghostly payment list --chat chat0)', details: undefined }, builds: 0 });
+    expect(await builds("chat.payRequest", { chat: "chat0", payment: "pay1" }))
+      .toMatchObject({ answer: { code: "not_found", message: expect.stringContaining('"pay1" is a payment you sent, not a request') }, builds: 0 });
+    expect(await builds("chat.payRequest", { chat: "chat1", payment: "pay5" }))
+      .toEqual({ answer: { code: "bad_request", message: '"pay5" is your own request: the contact pays it', details: undefined }, builds: 0 });
+    expect(await builds("payment.check", { chat: "chat1", payment: "pay2" })).toEqual({ answer: { chat: "chat1", paymentId: "pay2" }, builds: 0 });
+    expect(await builds("payment.check", { chat: "chat1", payment: "pay1" }))
+      .toEqual({ answer: { code: "not_found", message: `No payment "pay1" in this chat ${listed}`, details: undefined }, builds: 0 });
+    expect(await builds("payment.check", { chat: "chat1", payment: "pay5" }))
+      .toEqual({ answer: { code: "bad_request", message: '"pay5" is your own request: payment check is for a request the contact made of you', details: undefined }, builds: 0 });
+    expect(await builds("payment.reclaim", { payment: "pay1" })).toEqual({ answer: paymentJson(s.payments.pay1!), builds: 0 });
+    expect(await builds("payment.reclaim", { payment: "nope" }))
+      .toEqual({ answer: { code: "not_found", message: 'No payment "nope" (ghostly payment list)', details: undefined }, builds: 0 });
+    expect(checkPayment).toHaveBeenCalledTimes(1);
+    expect(reclaimPayment).toHaveBeenCalledTimes(1);
+    // The chat by its name: the list is read once, to find it.
+    expect(await builds("payment.check", { chat: "Friend 1", payment: "pay2" })).toEqual({ answer: { chat: "chat1", paymentId: "pay2" }, builds: 1 });
+    // Paid: the answer is the payment as the engine has it after.
+    expect(await builds("chat.payRequest", { chat: "chat1", payment: "pay2" })).toEqual({ answer: paymentJson(paid), builds: 0 });
+    expect(payRequest).toHaveBeenCalledWith({ linkId: "chat1", paymentId: "pay2", network: "testnet" });
+    expect(await builds("chat.payRequest", { chat: "Friend 1", payment: "pay2" })).toEqual({ answer: paymentJson(paid), builds: 1 });
+  });
+});
+
+describe("file send and a service command named by their ids", () => {
+  /**
+   * What a bot runs with the ids its events give: `file send` to a chat or a group (`group:<id>`) reads that chat's or
+   * group's view alone, and `service share`, `enable` and `remove` read the engine's services: each built every chat's
+   * and group's view once (~10 ms at 1,000 chats). Named otherwise, the list is read once; the answers are the same.
+   */
+  it("builds no engine state, and answers and refuses as before", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ghostly-state-builds-send-"));
+    try {
+      await openPersistentIndexedDb(join(dir, "db"));
+      registerFileBytes("native", async () => new NodeFileBytes(join(dir, "files")), true);
+      const { ctx, node } = fake();
+      // The engine keeps its services in the order they changed; a state lists them oldest first, with their requests.
+      const kept = [
+        { id: "notes-2", name: "Notes", target: "http://127.0.0.1:8082", enabled: true, sharedWith: [], createdAt: 3 },
+        { id: "web", name: "Web", target: "http://127.0.0.1:8080", enabled: true, sharedWith: [], createdAt: 2 },
+        { id: "notes", name: "Notes", target: "http://127.0.0.1:8081", enabled: true, sharedWith: [], createdAt: 1 },
+      ];
+      Object.assign(node.getState(), { services: [...kept].sort((a, b) => a.createdAt - b.createdAt).map((s) => ({ ...s, requests: 0 })) });
+      const sendFile = vi.fn(async (_sent: unknown) => {});
+      const sendGroupFile = vi.fn(async (_sent: unknown) => ({ error: null, messageId: "gm_2" }));
+      Object.assign(node, {
+        services: kept,
+        sendFile,
+        groupFileCheck: vi.fn(async () => ({ error: null })),
+        sendGroupFile,
+        setServiceShared: vi.fn(async () => {}), setServiceEnabled: vi.fn(async () => {}), removeService: vi.fn(async () => {}),
+        startDeferredChats: vi.fn(async () => {}),
+      });
+      (ctx as unknown as { hub: unknown }).hub = { onEvent: () => () => {}, onState: () => () => {} };
+      const path = join(dir, "a.txt");
+      writeFileSync(path, "hello");
+      const builds = counting(ctx, node);
+      const sent = { name: "a.txt", size: 5, mime: "text/plain" };
+      expect(await builds("file.send", { chat: "chat1", path, wait: "none" })).toMatchObject({ answer: { chat: "chat1", messageId: expect.stringMatching(/^me_/), file: sent }, builds: 0 });
+      expect(sendFile).toHaveBeenLastCalledWith(expect.objectContaining({ linkId: "chat1", file: expect.objectContaining(sent) }));
+      expect(await builds("file.send", { chat: "group:crew", path })).toMatchObject({ answer: { group: "crew", messageId: "gm_2", file: sent }, builds: 0 });
+      expect(sendGroupFile).toHaveBeenLastCalledWith(expect.objectContaining({ groupId: "crew" }));
+      expect(await builds("service.share", { service: "web", chat: "chat1" })).toEqual({ answer: { service: "web", chat: "chat1", shared: true }, builds: 0 });
+      expect(await builds("service.enable", { service: "Web", enabled: false })).toEqual({ answer: { service: "web", enabled: false }, builds: 0 });
+      expect(await builds("service.remove", { service: "web" })).toEqual({ answer: { removed: "web" }, builds: 0 });
+      // A name two services have: their ids in the order `service list` shows them, as before.
+      expect(await builds("service.enable", { service: "NOTES" })).toEqual({
+        answer: { code: "not_found", message: 'No service with id "NOTES". "NOTES" is the name of 2 services, notes and notes-2: use one of their ids (ghostly service list)', details: undefined }, builds: 0,
+      });
+      expect(await builds("service.remove", { service: "nope" })).toEqual({ answer: { code: "not_found", message: 'No service "nope" (ghostly service list)', details: undefined }, builds: 0 });
+      // A one-shot's look before any chat starts (`startOnceFound`) reads them alone too.
+      node.getState.mockClear();
+      await startOnceFound(ctx, "service.enable", { service: "web" });
+      await expect(startOnceFound(ctx, "service.remove", { service: "nope" })).rejects.toMatchObject({ code: "not_found" });
+      expect(node.getState).not.toHaveBeenCalled();
+      // By a name, the list is read once, to find it; nothing by that name is refused as before.
+      expect(await builds("file.send", { chat: "Friend 1", path, wait: "none" })).toMatchObject({ answer: { chat: "chat1", file: sent }, builds: 1 });
+      expect(await builds("file.send", { chat: "Crew", path })).toMatchObject({ answer: { group: "crew", file: sent }, builds: 1 });
+      expect(await builds("file.send", { chat: "Nobody", path })).toEqual({ answer: { code: "not_found", message: 'No chat or group "Nobody" (ghostly chat list, ghostly group list)', details: undefined }, builds: 1 });
+      expect(await builds("file.send", { chat: "group:nope", path })).toMatchObject({ answer: { code: "not_found", message: expect.stringContaining("nope") }, builds: 1 });
+      expect(await builds("service.share", { service: "web", chat: "Friend 1" })).toEqual({ answer: { service: "web", chat: "chat1", shared: true }, builds: 1 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("a command reading a setting", () => {

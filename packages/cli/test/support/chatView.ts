@@ -21,6 +21,11 @@ export function deskOf(node: { getState(): unknown }): { views(): Record<string,
   return { views: () => (node.getState() as { payments?: Record<string, never> }).payments ?? {} };
 }
 
+/** A fake engine's `services`, its own `getState`'s, read at each `get` as the engine's state copies them (`node.services`). */
+export function servicesOf(node: { getState(): unknown }): unknown[] {
+  return (node.getState() as { services?: unknown[] }).services ?? [];
+}
+
 /** A fake engine's `groupView`, read from its own `getState` as the engine's is (`GhostlyNode.groupView`). */
 export function groupViewOf(this: { getState(): unknown }, id: string): unknown {
   return (this.getState() as { groups?: { id: string }[] }).groups?.find((group) => group.id === id);

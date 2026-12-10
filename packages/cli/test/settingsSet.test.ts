@@ -33,7 +33,7 @@ describe("settings set", () => {
   it("refuses an unknown key or a value of the wrong kind as a usage error, before the profile opens", { timeout: 60_000 }, async () => {
     // Both opened the profile, asked the Pkarr relays, then answered bad_request (exit 1) with no "did you mean".
     const dir = home("settings-usage");
-    const keys = "relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, nick, autoDownloads, serveFiles, daemonPresence, escrowAutoApproveSats, escrowOwnerChat";
+    const keys = "relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, nick, autoDownloads, serveFiles, daemonPresence, escrowAutoApproveSats, escrowOwnerChat, escrowMainnetBeta";
     const usage = (args: string[]) => ghostly(["--home", dir, "settings", "set", ...args]);
     expect(error(await usage(["sendtyping", "false"]), "usage", 2).message).toBe(`sendtyping is not a setting the CLI changes (did you mean sendTyping?): ghostly settings set takes ${keys} (ghostly help settings set)`);
     expect(error(await usage(["SENDTYPING", "false"]), "usage", 2).message).toContain("(did you mean sendTyping?)");
@@ -98,6 +98,23 @@ describe("settings set", () => {
     // None kept: the default (none) is what `settings get` shows.
     expect(ok(await ghostly(["--home", dir, "settings", "get"])).hyperdhtRelay).toBe("");
     expect(ok(await ghostly(["--home", dir, "settings", "set", "hyperdhtRelay", "wss://relay.example"])).hyperdhtRelay).toBe("wss://relay.example");
+  });
+
+  it("refuses two Iroh or HyperDHT relays pasted as one address, or a host no DNS name has, and keeps none", { timeout: 60_000 }, async () => {
+    // `new URL` keeps a comma and `!$&'()*+;=` in a host: it was taken with exit 0, as one relay that never resolves.
+    const dir = home("settings-relay-host");
+    for (const bad of ["https://a.example,https://b.example", "https://relay,example.org", "https://relay*x.example.org"]) {
+      expect(error(await ghostly(["--home", dir, "settings", "set", "irohRelays", JSON.stringify([bad])]), "bad_request", 1).message).toBe(`irohRelays: not a relay address: ${bad}`);
+    }
+    for (const bad of ["wss://a.example,wss://b.example", "wss://relay!x.example.org"]) {
+      expect(error(await ghostly(["--home", dir, "settings", "set", "hyperdhtRelay", bad]), "bad_request", 1).message).toBe(`hyperdhtRelay: not a relay address: ${bad}`);
+    }
+    const kept = ok(await ghostly(["--home", dir, "settings", "get"]));
+    expect(kept.hyperdhtRelay).toBe("");
+    expect(kept.irohRelays).not.toContain("https://a.example,https://b.example");
+    // Each on its own, they are taken.
+    const both = ["https://a.example/", "https://b.example/"];
+    expect(ok(await ghostly(["--home", dir, "settings", "set", "irohRelays", JSON.stringify(both)])).irohRelays).toEqual(both);
   });
 
   it("says on stderr that the CLI's own HyperDHT does not dial through the HyperDHT relay it keeps", { timeout: 60_000 }, async () => {

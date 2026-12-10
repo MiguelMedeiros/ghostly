@@ -26,6 +26,24 @@ export function globToRegExp(glob) {
   return new RegExp(`^${re}$`);
 }
 
+/**
+ * What each `{a,b}` alternative of a glob names on its own: the glob with that one group narrowed to it, the other
+ * groups kept (`{a,b}/{c,d}` gives a/{c,d}, b/{c,d}, {a,b}/c, {a,b}/d). A group ends at its first `}`, as in
+ * globToRegExp, so groups don't nest. None for a glob without braces.
+ * @param {string} glob
+ * @returns {string[]}
+ */
+export function braceAlternatives(glob) {
+  const out = new Set();
+  for (let i = glob.indexOf("{"); i >= 0; i = glob.indexOf("{", i + 1)) {
+    const end = glob.indexOf("}", i);
+    if (end < 0) break;
+    for (const alt of glob.slice(i + 1, end).split(",")) out.add(glob.slice(0, i) + alt + glob.slice(end + 1));
+    i = end;
+  }
+  return [...out];
+}
+
 /** A feature pattern: an id, `area.*` (the id `area` and everything under it), or `*` (everything). */
 export function featureMatcher(pattern) {
   if (pattern === "*") return () => true;
@@ -49,7 +67,7 @@ export const EVERYTHING = ["package.json", "package-lock.json", "tools/patches/*
  * change outside `sources` still runs the tests whose relative imports reach it (testsReaching).
  * A test that reads a file from disk by its name (a config, a doc, a crate's Rust) is in no import graph: a change to
  * that file runs it (testsReading). `reads` (scripts only, whose tests name repository paths as data): the files its
- * tests read, listed instead.
+ * tests read outside `sources`, listed instead; its own files (a JSON list, a fixture) are found by their names.
  */
 export const UNIT_PROJECTS = [
   {
@@ -114,7 +132,7 @@ export const UNIT_PROJECTS = [
       "apps/desktop/src/{translate,translate_models}.rs": ["translationRuntimes"],
       "e2e/playwright.config.ts": ["e2eWorkflow"],
       ".github/security-allowlist.json": ["securityScanAllowlist"],
-      "rust-toolchain.toml": ["rustToolchain"],
+      "rust-toolchain.toml": ["rustToolchain", "irohWebBuild"],
       ".github/actions/node-npm/action.yml": ["npmCacheWorkflow"],
       "Cargo.toml": ["androidNativeWorkflow"],
       "{apps/desktop/tauri.e2e.conf.json,tsconfig.json}": ["desktopMacBuild"],
@@ -134,7 +152,10 @@ export const UNIT_PROJECTS = [
       "apps/web/public/app-frame.html": ["webAppsTestFlag"],
       "e2e/desktop/compat.spec.ts": ["fetchCompatDesktop"],
       "e2e/infra/docker-compose.yml": ["e2eInfra"],
-      "e2e/infra/sfu-token/package.json": ["sfuToken"],
+      // The macOS Desktop gate's test follows what the macOS specs, their setup and support and the voice check import
+      // and name.
+      "{e2e/desktop-macos/**,e2e/playwright.desktop-macos.config.ts,e2e/support/**,e2e/matrix/**,tools/scripts/voice-media/**}": ["ci-changes"],
+      "{e2e/infra/sfu-token,e2e/infra/atproto,infra/services/hyperdht-relay,infra/services/pkarr-relay}/{package.json,package-lock.json,Dockerfile}": ["sfuToken"],
       // Named through a list or a parameter, so the by-name guard can't see them.
       "{infra/docker-compose.yml,apps/website/docker-compose.yml}": ["composePorts"],
       "{packages/browser,packages/cli,native/transports/hyperdht,infra/services/hyperdht-relay}/{package.json,package-lock.json}": ["hyperdhtOneVersion"],
@@ -285,7 +306,8 @@ export function unitLoads(units, count) {
 
 /**
  * About how long a unit project's run takes: the test files the import graph reaches from what vitest is given
- * (testsReaching, and the test files among them), or all of the project's test files when it runs whole, and the
+ * (testsReaching by the imports left at run time, as vitest follows them, and the test files among them), or all of
+ * the project's test files when it runs whole, and the
  * seconds CI took for those (`seconds`: tools/scripts/test-durations.json; a file with no time counts as a typical one,
  * the median, as tools/vitest.shards.ts weighs it). Vitest also follows core's barrel, so it may run a few more: a
  * core change whose plan reached 735 UI test files (762 s recorded) ran 795 of them in 512 s on a draft runner.
@@ -300,7 +322,7 @@ export function unitEstimate(unit, files, seconds, packages) {
   const mine = (f) => isTest(f) && globs.some((re) => re.test(f));
   const tests = unit.mode === "whole"
     ? Object.keys(files).filter(mine)
-    : [...new Set([...(unit.files ?? []).filter(mine), ...testsReaching(unit.files ?? [], files, unit.tests, packages)])];
+    : [...new Set([...(unit.files ?? []).filter(mine), ...testsReaching(unit.files ?? [], files, unit.tests, packages, { types: false })])];
   const known = Object.values(seconds).sort((a, b) => a - b);
   const typical = known.length ? known[Math.floor(known.length / 2)] : 1;
   return { tests: tests.length, seconds: Math.round(tests.reduce((sum, f) => sum + (seconds[f] ?? typical), 0)) };
@@ -476,10 +498,12 @@ export function specsImporting(changed, e2eFiles) {
  * @param {Record<string, string>} files  path → text of the files to follow
  * @param {string[]} tests  globs of the test files wanted
  * @param {Record<string, [string, string][]>} [packages]  the workspaces' exports (workspaceExports)
+ * @param {{ types?: boolean }} [options]  types: false follows only the imports left at run time (withoutTypeImports),
+ *   as `vitest related` does; the plan's estimate counts those
  * @returns {string[]} those test files, sorted
  */
-export function testsReaching(changed, files, tests, packages) {
-  const importers = importersOf(files, packages);
+export function testsReaching(changed, files, tests, packages, { types = true } = {}) {
+  const importers = importersOf(files, packages, types);
   const wanted = tests.map(globToRegExp);
   const seen = new Set(changed);
   const queue = changed.map(stripExt);
@@ -495,26 +519,49 @@ export function testsReaching(changed, files, tests, packages) {
   return [...out].sort();
 }
 
-/** testsReaching's graphs, by `files` record and exports map: plan() asks once per unit project with the same two. */
+/** testsReaching's graphs, by `files` record, exports map and `types`: plan() asks once per unit project with the same. */
 const importerGraphs = new WeakMap();
 
-/** Module (no extension, and its `/index`) → the files that import it. `files` is read once: change none after. */
-function importersOf(files, packages) {
+/**
+ * `text` without its type-only imports and re-exports (`import type`, `export type … from`, an import whose every name
+ * is `type`): esbuild drops them, so Vitest's graph never follows them. A browser devices/store.ts change reached 571
+ * browser test files through them, 237 without; `vitest related` ran 230 (931 s recorded predicted, 387 s ran).
+ */
+export function withoutTypeImports(text) {
+  return text
+    .replace(/\b(?:import|export)\s+type\s+(?:\*(?:\s+as\s+[\w$]+)?|\{[^}]*\}|[\w$]+)\s*from\s*["'][^"']*["']/g, "")
+    .replace(/\bimport\s*\{([^}]*)\}\s*from\s*["'][^"']*["']/g, (all, names) => {
+      const list = names.split(",").map((n) => n.trim()).filter(Boolean);
+      return list.length && list.every((n) => /^type\s/.test(n)) ? "" : all;
+    });
+}
+
+/**
+ * Module (no extension, and its `/index`) → the files that import it; with `types` false, by the imports left at run
+ * time only. Both graphs are made in one pass, so `files` is read once: change none after.
+ */
+function importersOf(files, packages, types = true) {
   let graphs = importerGraphs.get(files);
   if (!graphs) importerGraphs.set(files, (graphs = new Map()));
-  let importers = graphs.get(packages);
-  if (importers) return importers;
-  importers = new Map();
-  for (const [path, text] of Object.entries(files)) {
-    for (const dep of [...relativeImports(path, text), ...packageImports(text, packages).filter((d) => d !== CORE_INDEX)]) {
-      for (const key of [dep, `${dep}/index`]) {
-        if (!importers.has(key)) importers.set(key, new Set());
-        importers.get(key).add(path);
+  let pair = graphs.get(packages);
+  if (!pair) {
+    pair = { true: new Map(), false: new Map() };
+    const add = (importers, deps, path) => {
+      for (const dep of deps) {
+        for (const key of [dep, `${dep}/index`]) {
+          if (!importers.has(key)) importers.set(key, new Set());
+          importers.get(key).add(path);
+        }
       }
+    };
+    const depsOf = (path, text) => [...relativeImports(path, text), ...packageImports(text, packages).filter((d) => d !== CORE_INDEX)];
+    for (const [path, text] of Object.entries(files)) {
+      add(pair.true, depsOf(path, text), path);
+      add(pair.false, depsOf(path, withoutTypeImports(text)), path);
     }
+    graphs.set(packages, pair);
   }
-  graphs.set(packages, importers);
-  return importers;
+  return pair[types];
 }
 
 /**
@@ -607,14 +654,29 @@ export function namedPaths(file, text) {
  * @returns {string[]} those test files, sorted
  */
 export function testsReading(changed, files) {
+  return filesNaming(changed, files, isTest);
+}
+
+/**
+ * The files in `files` that `keep` takes and that name one of `changed` by path (namedPaths), as testsReading.
+ *
+ * @param {string[]} changed
+ * @param {Record<string, string>} files  path → text
+ * @param {(path: string) => boolean} keep
+ * @param {boolean} [folders]  a folder named counts for the files in it (false: only the file's own name counts)
+ * @returns {string[]} sorted
+ */
+export function filesNaming(changed, files, keep, folders = true) {
   if (!changed.length) return [];
   const exact = new Set(changed);
-  // A test is read only when it holds the name of a changed file or of a folder one is in.
-  const words = [...new Set(changed.flatMap((p) => p.split("/")))];
+  // A file is read only when it holds the name of a changed file or of a folder one is in.
+  const words = [...new Set(changed.flatMap((p) => (folders ? p.split("/") : [p.split("/").pop()])))];
+  // The folders a changed file is in, at every depth: one lookup per folder named, not one pass over `changed`.
+  const above = new Set(folders ? changed.flatMap((p) => p.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))) : []);
   const out = [];
   for (const [path, text] of Object.entries(files)) {
-    if (!isTest(path) || !words.some((w) => text.includes(w))) continue;
-    if (namedPaths(path, text).some((n) => exact.has(n.path) || (n.dir && changed.some((c) => c.startsWith(`${n.path}/`))))) out.push(path);
+    if (!keep(path) || !words.some((w) => text.includes(w))) continue;
+    if (namedPaths(path, text).some((n) => exact.has(n.path) || (n.dir && above.has(n.path)))) out.push(path);
   }
   return out.sort();
 }
@@ -795,11 +857,23 @@ export function plan({ changed: all, inventory, e2eFiles, codeFiles, packages, s
     // deleted (or renamed away: the diff has no renames) inside `sources`: vitest is given only files that exist.
     const outside = [...code.filter((c) => !c.exists || !match(p.sources, c.path)).map((c) => c.path), ...coreDependents.filter((f) => !match(p.sources, f))];
     const viaPath = outside.length && codeFiles ? testsReaching(outside, codeFiles, p.tests, packages).filter((f) => !direct.includes(f) && !viaCore.includes(f)) : [];
+    // Its own files are read from disk too (test-durations.json, a fixture, a shell script a test runs): `vitest
+    // related` finds no test for those, so a changed one under `sources` runs the tests naming it, and the tests
+    // importing a script that names a changed non-code one (test-shards.mjs reads integration-tests.json). Found, not
+    // listed: `reads` holds only the files outside `sources`, whose names its tests also write as made-up data. By the
+    // file's own name only: a test naming tools/scripts or its test folder as a whole would run on every change.
+    const own = p.reads && codeFiles ? all.map((c) => c.path).filter((f) => match(p.sources, f)) : [];
+    const ownReaders = own.length
+      ? [
+        ...filesNaming(own, codeFiles, (f) => isTest(f) && match(p.tests, f), false),
+        ...testsReaching(filesNaming(own.filter((f) => !/\.[cm]?[jt]sx?$/.test(f)), codeFiles, (f) => !isTest(f) && match(p.sources, f), false), codeFiles, p.tests, packages),
+      ]
+      : [];
     // A deleted file counts too: the test that reads it fails. So does a package.json whose "scripts" alone changed.
     const read = Object.entries(p.reads ?? {})
       .filter(([glob]) => all.some((c) => match([glob], c.path)))
       .flatMap(([, names]) => names.map((n) => `tools/scripts/test/${n}.test.ts`))
-      .concat(p.reads ? [] : readers.filter((f) => match(p.tests, f)))
+      .concat(p.reads ? ownReaders : readers.filter((f) => match(p.tests, f)))
       .filter((f, i, all) => all.indexOf(f) === i && !direct.includes(f) && !viaCore.includes(f) && !viaPath.includes(f));
     const strings = p.strings && codeFiles ? usingStrings(changed.map((c) => c.path), codeFiles, p.strings).filter((f) => ![...direct, ...viaCore, ...viaPath, ...read].includes(f)) : [];
     const files = [...direct, ...viaCore, ...viaPath, ...read, ...strings];
@@ -908,17 +982,24 @@ export function featureGrep(ids) {
 /**
  * Problems in inventory.paths: a glob with no feature pattern list, or a pattern no feature matches. Given the
  * repository's files (`files`), also a glob none of them matches: the file it named was renamed or deleted, and the one
- * that took its place lost those features (a dialog's `nostr.*` stayed on its deleted name for months).
+ * that took its place lost those features (a dialog's `nostr.*` stayed on its deleted name for months). The same for
+ * each `{a,b}` alternative of a glob that matches some file: one live alternative must not hide a dead one.
  * @param {{ features: { id: string }[], paths?: Record<string, unknown> }} inventory
  * @param {string[]} [files]
  */
 export function checkPaths(inventory, files) {
   const problems = [];
   const ids = inventory.features.map((f) => f.id);
+  const matchesAny = (re) => files.some((f) => re.test(f));
   for (const [glob, pats] of Object.entries(inventory.paths ?? {})) {
     let re;
     try { re = globToRegExp(glob); } catch (error) { problems.push(error.message); continue; }
-    if (files && !files.some((f) => re.test(f))) problems.push(`paths["${glob}"]: matches no file of the repository`);
+    if (files && !matchesAny(re)) problems.push(`paths["${glob}"]: matches no file of the repository`);
+    else if (files) {
+      for (const alt of braceAlternatives(glob)) {
+        if (!matchesAny(globToRegExp(alt))) problems.push(`paths["${glob}"]: "${alt}" matches no file of the repository`);
+      }
+    }
     if (!Array.isArray(pats)) { problems.push(`paths["${glob}"]: a list of feature ids, area.* prefixes or "*"`); continue; }
     for (const pat of pats) {
       if (typeof pat !== "string" || !ids.some(featureMatcher(pat))) problems.push(`paths["${glob}"]: "${pat}" matches no feature`);

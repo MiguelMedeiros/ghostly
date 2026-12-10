@@ -1,4 +1,4 @@
-import { ed25519 } from "@noble/curves/ed25519.js";
+import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { fromBase64Url, fromZ32, randomBytes, toBase64Url, toZ32 } from "./bytes";
 
@@ -127,6 +127,35 @@ export function sign(message: Uint8Array, seed: Uint8Array): Uint8Array {
     } catch { /* noble's below */ }
   }
   return ed25519.sign(message, seed);
+}
+
+/**
+ * A faster X25519 a host may give (the CLI gives node:crypto's, ~5x noble's): the shared secret of a Montgomery secret
+ * key and a Montgomery public key, as RFC 7748 computes it, so the same 32 bytes either way. A throw, or an answer that
+ * is not 32 bytes or is all zeros (a key of small order, which noble refuses), leaves the secret to noble.
+ */
+export type SharedSecretFastPath = (secretKey: Uint8Array, publicKey: Uint8Array) => Uint8Array;
+
+let sharedSecretFastPath: SharedSecretFastPath | null = null;
+
+/**
+ * Gives (or, with `null`, takes back) the faster X25519 of every secret `sharedSecret` computes: each chat's first DHT
+ * mailbox read computes one (~0.65-0.9 ms by noble), and a one-shot command starts every chat.
+ */
+export function setSharedSecretFastPath(compute: SharedSecretFastPath | null): void {
+  sharedSecretFastPath = compute;
+}
+
+/** The X25519 secret an Ed25519 seed shares with the holder of an Ed25519 public key (both as Montgomery keys). */
+export function sharedSecret(seed: Uint8Array, peerPublicKey: Uint8Array): Uint8Array {
+  const secretKey = ed25519.utils.toMontgomerySecret(seed), publicKey = ed25519.utils.toMontgomery(peerPublicKey);
+  if (sharedSecretFastPath) {
+    try {
+      const shared = sharedSecretFastPath(secretKey, publicKey);
+      if (shared.length === 32 && shared.some(byte => byte !== 0)) return Uint8Array.from(shared);
+    } catch { /* noble's below */ }
+  }
+  return x25519.getSharedSecret(secretKey, publicKey);
 }
 
 /**

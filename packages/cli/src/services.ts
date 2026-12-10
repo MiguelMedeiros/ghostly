@@ -308,11 +308,13 @@ async function proxy(request: IncomingMessage, response: ServerResponse, chunks:
  * The service a command names, by its id: one of this profile's. The engine changes nothing for an id it does not
  * know and says nothing, so a mistyped id read as done ("shared": true, with a contact). Or by its name, when no other
  * service has that name (`service add "My App"` makes `my-app`): before, the name was refused as "No service" while
- * `service list` showed it. An id comes first; a name several services share is refused with their ids.
+ * `service list` showed it. An id comes first; a name several services share is refused with their ids. Read from the
+ * engine's services in the order a state lists them (the oldest first), not from a state: each built every chat's view
+ * for it (~10 ms at 1,000 chats).
  */
 function serviceOf(ctx: ApiContext, params: Params): string {
   const given = str(params, "service", true);
-  const { services } = state(ctx);
+  const services = [...node(ctx).services].sort((a, b) => a.createdAt - b.createdAt);
   if (services.some((s) => s.id === given)) return given;
   const named = servicesNamed(services, given);
   if (named.length === 1) return named[0];

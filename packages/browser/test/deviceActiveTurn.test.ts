@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  RELAY_POLL_INTERVALS, newDeviceSetSecret, readTurnPacket, seedSigner, signTurnPacket, toBase64Url, turnKeys,
+  RELAY_POLL_INTERVALS, fromBase64Url, newDeviceSetSecret, readTurnPacket, seedSigner, signTurnPacket, toBase64Url, turnKeys,
   type PkarrTransport, type Signer, type TurnConditions, type TurnNetwork, type TurnSourceAnswer, type TurnSourcePut,
 } from "@ghostly/core";
 import { replaceDeviceGate, resetDeviceGates } from "../src/devices/gate";
@@ -11,7 +11,7 @@ import { DEVICE_KEYS_DB, closeDeviceKeysDb, createDeviceSigningKey, type DeviceS
 import { amend, firstRecord, transition, type DevicePatch, type DeviceRecord, type DeviceSlot, type StoredDeviceState } from "../src/devices/state";
 import { TurnKeeper, type TurnStore } from "../src/devices/turn";
 import { FakeTurnNetwork } from "./helpers/turnNetwork";
-import { closeDevicesDb, setDeviceMirror } from "../src/devices/store";
+import { amendDevice, closeDevicesDb, readDeviceRecord, setDeviceMirror } from "../src/devices/store";
 import { GhostlyNode } from "../src/engine/node";
 import { databaseName } from "../src/shared/idb";
 import { dropDevicesDatabase, putDeviceRecord } from "./helpers/deviceRecord";
@@ -205,5 +205,91 @@ describe("a turn read out while the active device removes a device", () => {
     expect(record.seenSequence ?? 0).toBeLessThan(2 ** 52 - 1);
     expect((await keeper().check(true)).kind).not.toBe("gated");
     expect(record.state).toBe("active");
+  });
+
+  /**
+   * An active device of three that just changed its lock password: the record holds a verifier its stored packet does
+   * not state. A keeper read of the old address takes its answers at once and comes back when `open()` is called.
+   * `real`: the device store itself (fake-indexeddb), and the read comes back while the removal's write is in flight.
+   */
+  async function passwordChanged(seed: number, real = false) {
+    const label = (n: number) => new Uint8Array(32).fill(n);
+    const signers: Signer[] = [1, 2, 3].map((n) => seedSigner(label(seed + n)));
+    const names = ["Desktop", "Phone", "Tablet"];
+    const slot = (i: number): DeviceSlot => ({ key: toBase64Url(signers[i].publicKey), name: names[i] });
+    const oldD = label(seed), oldKeys = turnKeys(oldD);
+    const network = new SlowNetwork();
+    // The read answers with what the old address held before the removal, and comes back after it.
+    network.turnRead = async (z32) => {
+      const answers = await network.of(z32).turnRead(z32);
+      if (network.gate && network.gate.z32 === z32) { const { wait } = network.gate; network.gate = null; await wait; }
+      return answers;
+    };
+    // The stored packet states no verifier; the record holds one (the lock password was just changed).
+    const packet = await signTurnPacket(oldKeys, { turn: 4243, rev: 2, author: 0, active: 0, slots: [0, 1, 2, 3].map((i) => (i < 3 ? { key: signers[i].publicKey, name: names[i] } : null)), instance: label(9).slice(0, 8) }, (b) => signers[0].sign(b));
+    network.of(oldKeys.identity.pubKeyZ32).seed(packet);
+    const seen = Number((readTurnPacket(oldKeys, packet) as { sequence: bigint }).sequence);
+    let record: DeviceRecord = { ...firstRecord("ghostly", "standby", { turn: 4243, rev: 2, d: toBase64Url(oldD), deviceSet: [0, 1, 2].map(slot), ownSlot: 0, activeSlot: 0, turnPacket: toBase64Url(packet), seenSequence: seen }), state: "active", saved: 1, verifier: { v: 1, setup: "setup", record: "record" } };
+    if (real) await putDeviceRecord(record);
+    const fake: TurnStore = {
+      read: async () => record,
+      amend: async (_p, patch: DevicePatch) => (record = { ...amend(record, patch), saved: record.saved + 1 }),
+      move: async (p, to: StoredDeviceState, patch: DevicePatch = {}) => (record = { ...transition(record, p, to, patch), saved: record.saved + 1 }),
+    };
+    const current = async () => (real ? (await readDeviceRecord("ghostly"))! : record);
+    const keeper = () => new TurnKeeper({ profile: "ghostly", network, ...(real ? {} : { store: fake }), signer: (b) => signers[0].sign(b), now: () => 1_000_000, sleep: async () => {} });
+    let open!: () => void;
+    network.gate = { z32: oldKeys.identity.pubKeyZ32, wait: new Promise<void>((resolve) => { open = resolve; }) };
+    const ports: SetMovePorts = {
+      read: current,
+      amend: real ? (patch) => { const written = amendDevice("ghostly", patch); open(); return written; } : (patch) => fake.amend("ghostly", patch),
+      signer: signers[0], network,
+    };
+    /** Meanwhile the person removes the tablet: a new secret, and the new set's record stored. Its new `d`. */
+    const removeTablet = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await moveSet(ports, { remove: slot(2).key });
+      open();
+      const moved = (await current()).d!;
+      expect(moved).not.toBe(toBase64Url(oldD));
+      return moved;
+    };
+    /** The stored packet is still a record of the new address, listing the two devices left. */
+    const validAtNewAddress = async (moved: string) => {
+      const now = await current();
+      expect(now.d).toBe(moved);
+      expect(readTurnPacket(turnKeys(fromBase64Url(moved)), fromBase64Url(now.turnPacket!)).kind).toBe("valid");
+      expect(now.deviceSet.filter(Boolean)).toHaveLength(2);
+    };
+    return { keeper, removeTablet, validAtNewAddress };
+  }
+
+  it("does not state a new lock password in the old set's packet: the new set's record stays valid", async () => {
+    const { keeper, removeTablet, validAtNewAddress } = await passwordChanged(0x70);
+    const stating = keeper().stateVerifier();
+    const moved = await removeTablet();
+    expect(await stating).toBe(false);
+    await validAtNewAddress(moved);
+    // And the keeper goes on: the next statement is made at the new address.
+    expect(await keeper().read()).not.toBeNull();
+    expect(await keeper().stateVerifier()).not.toBeNull();
+  });
+
+  it("does not write the old set's packet behind the removal's own write still in flight", async () => {
+    const { keeper, removeTablet, validAtNewAddress } = await passwordChanged(0x80, true);
+    const stating = keeper().stateVerifier();
+    const moved = await removeTablet();
+    expect(await stating).toBe(false);
+    await validAtNewAddress(moved);
+    expect(await keeper().read()).not.toBeNull();
+  });
+
+  it("a start check whose read was out waits, and writes nothing of the old set", async () => {
+    const { keeper, removeTablet, validAtNewAddress } = await passwordChanged(0x90);
+    const checking = keeper().check(true);
+    const moved = await removeTablet();
+    expect((await checking).kind).toBe("wait");
+    await validAtNewAddress(moved);
+    expect(await keeper().read()).not.toBeNull();
   });
 });

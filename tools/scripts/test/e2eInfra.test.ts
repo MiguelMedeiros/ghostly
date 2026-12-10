@@ -1,6 +1,10 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { type WebSocket, WebSocketServer } from "ws";
 
 /** A service's lines in e2e/infra/docker-compose.yml, up to the next service (read as text: no YAML parser here). */
 function service(name: string): string {
@@ -103,6 +107,111 @@ describe("the regtest chain (e2e/infra/chain.mjs)", () => {
     expect(freshTip(now, () => now / 1000 - 4 * 24 * 3600, mineOne), "a chain idle for days").toBe(true);
     expect(mined).toEqual([1]);
   });
+
+  it("kills a docker exec that does not return, and throws naming the command with its secrets masked", async () => {
+    const { dockerRun } = await import("../../../e2e/infra/chain.mjs");
+    const { execFileSync } = await import("node:child_process");
+    // A real child that does not answer, under the options dockerRun gives the docker CLI: Node's own ETIMEDOUT. It
+    // ends by itself after 8 s, so a dockerRun that waits for it fails this test instead of hanging the run.
+    const hang = (_args: string[], options: object) => execFileSync(process.execPath, ["-e", "setTimeout(() => {}, 8000)"], options);
+    const args = ["exec", "ghostly-e2e-bitcoind", "bitcoin-cli", "-rpcpassword=hunter2", "--bitcoind-pass", "hunter3", "getblockcount"];
+    const since = Date.now();
+    let thrown: (Error & { code?: string }) | undefined;
+    try { dockerRun(args, { timeoutMs: 300, exec: hang }); } catch (error) { thrown = error as Error; }
+    expect(Date.now() - since, "stopped at its bound, not when the child gave up").toBeLessThan(6_000);
+    expect(thrown?.message).toBe("docker exec ghostly-e2e-bitcoind bitcoin-cli -rpcpassword=*** --bitcoind-pass *** getblockcount did not return within 0.3s: killed");
+    expect(thrown?.code).toBe("ETIMEDOUT");
+  }, 15_000);
+
+  it("bounds every docker call it makes, longer for a restart, and passes any other failure on as it was", async () => {
+    vi.resetModules();
+    // This machine's docker, not another host's over SSH (remote.mjs reads it at load).
+    vi.stubEnv("E2E_INFRA_HOST", "");
+    const calls: { file: string; args: string[]; options: { timeout?: number; killSignal?: string } }[] = [];
+    let answer: () => string = () => " 123\n";
+    vi.doMock("node:child_process", async (actual) => ({
+      ...(await actual<typeof import("node:child_process")>()),
+      execFileSync: (file: string, args: string[], options: { timeout?: number; killSignal?: string }) => { calls.push({ file, args, options }); return answer(); },
+    }));
+    try {
+      const { run, restart, height, DOCKER_TIMEOUT_MS } = await import("../../../e2e/infra/chain.mjs");
+      expect(DOCKER_TIMEOUT_MS).toBe(120_000);
+      expect(height()).toBe(123);
+      expect(run("bark-funder", ["bark", "balance"])).toBe("123");
+      restart("nwc-hub-bob");
+      expect(calls.map((c) => [c.file, c.args.slice(0, 2).join(" "), c.options.timeout, c.options.killSignal])).toEqual([
+        ["docker", "exec ghostly-e2e-bitcoind", 120_000, "SIGKILL"],
+        ["docker", "exec ghostly-e2e-bark-funder", 120_000, "SIGKILL"],
+        ["docker", "restart ghostly-e2e-nwc-hub-bob", 180_000, "SIGKILL"],
+      ]);
+      // As execFileSync throws it when the docker CLI is killed at its timeout.
+      answer = () => { throw Object.assign(new Error("spawnSync docker ETIMEDOUT"), { code: "ETIMEDOUT", signal: "SIGKILL", stderr: "" }); };
+      expect(() => run("bark-funder", ["bark", "board", "900000sat"])).toThrow("docker exec ghostly-e2e-bark-funder bark board 900000sat did not return within 120s: killed");
+      // A command that failed is not a timeout: its stderr stays for retry() to say.
+      const refused = Object.assign(new Error("Command failed: docker exec"), { status: 1, stderr: "bad user input" });
+      answer = () => { throw refused; };
+      let caught: unknown;
+      try { run("bark-funder", ["bark", "board", "900000sat"]); } catch (error) { caught = error; }
+      expect(caught).toBe(refused);
+    } finally {
+      vi.doUnmock("node:child_process");
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+});
+
+describe("each wallet's seed, bounded (e2e/infra/seeds.mjs)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** A seed's child process: what it prints is emitted by the test, and it runs until killed or closed by the test. */
+  function stuckChild() {
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kills: [] as string[], kill: (signal: string) => { child.kills.push(signal); queueMicrotask(() => child.emit("close", null, signal)); return true; } });
+    return child;
+  }
+
+  it("stops a wallet's seed still running at its deadline, says so, and counts it as failed", async () => {
+    vi.useFakeTimers();
+    const { runSeed, SEED_DEADLINE_MS } = await import("../../../e2e/infra/seeds.mjs");
+    expect(SEED_DEADLINE_MS).toBe(10 * 60_000);
+    const child = stuckChild();
+    const spawned: unknown[][] = [];
+    const result = runSeed(["e2e/support/bark-regtest/regtest.mjs", "ready"], { cwd: "/repo", env: {}, spawn: ((...a: unknown[]) => { spawned.push(a); return child; }) as never });
+    child.stdout.emit("data", "boarding\n");
+    await vi.advanceTimersByTimeAsync(SEED_DEADLINE_MS - 1);
+    expect(child.kills, "not before its deadline").toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(child.kills).toEqual(["SIGKILL"]);
+    await expect(result).resolves.toEqual({ code: 1, output: "boarding\n\nstopped: still running after 600s\n" });
+    expect(spawned[0].slice(1)).toEqual([["e2e/support/bark-regtest/regtest.mjs", "ready"], { cwd: "/repo", env: {}, stdio: ["ignore", "pipe", "pipe"] }]);
+  });
+
+  it("leaves a seed that finishes in time alone, with its own exit code, and no timer behind", async () => {
+    vi.useFakeTimers();
+    const { runSeed } = await import("../../../e2e/infra/seeds.mjs");
+    for (const code of [0, 3]) {
+      const child = stuckChild();
+      const result = runSeed(["x.mjs"], { deadlineMs: 60_000, spawn: (() => child) as never });
+      child.stderr.emit("data", "done\n");
+      await vi.advanceTimersByTimeAsync(59_000);
+      child.emit("close", code);
+      await expect(result).resolves.toEqual({ code, output: "done\n" });
+      expect(vi.getTimerCount()).toBe(0);
+      expect(child.kills).toEqual([]);
+    }
+  });
+
+  it("really kills a node child that hangs", async () => {
+    const { runSeed } = await import("../../../e2e/infra/seeds.mjs");
+    const dir = mkdtempSync(join(tmpdir(), "seed-"));
+    // It ends by itself after 8 s: a deadline that does not kill fails this test instead of leaving it running.
+    writeFileSync(join(dir, "hang.mjs"), "console.log('started'); setTimeout(() => {}, 8000);\n");
+    const since = Date.now();
+    const { code, output } = await runSeed(["hang.mjs"], { cwd: dir, env: process.env, deadlineMs: 500 });
+    expect(Date.now() - since).toBeLessThan(6_000);
+    expect(code).toBe(1);
+    expect(output).toBe("started\n\nstopped: still running after 1s\n");
+  }, 15_000);
 });
 
 describe("the Fedimint federation (e2e/support/fedimint-regtest/regtest.mjs)", () => {
@@ -151,6 +260,40 @@ describe("the Fedimint federation (e2e/support/fedimint-regtest/regtest.mjs)", (
   });
 });
 
+describe("the Bark server's chain view (e2e/support/bark-regtest/regtest.mjs)", () => {
+  it("boards only once captaind follows bitcoind's tip, restarting a captaind whose sync stalled, once", async () => {
+    const { captaindSynced } = await import("../../../e2e/support/bark-regtest/regtest.mjs");
+    // The nightly's stall: captaind 113 blocks behind until it is restarted, then still booting (no answer), then caught up.
+    let restarts = 0, reads = 0;
+    const tip = () => {
+      reads++;
+      if (restarts === 0) return 202;
+      if (reads % 2) throw new Error("psql: connection refused");
+      return 315;
+    };
+    await expect(captaindSynced({ tip, chain: () => 315, restart: () => { restarts++; }, tries: 10, stuck: 3, every: 0 })).resolves.toBe(315);
+    expect(restarts).toBe(1);
+
+    // Following, or a block behind (one just mined): nothing to restart.
+    for (const own of [315, 314]) {
+      await expect(captaindSynced({ tip: () => own, chain: () => 315, restart: () => { restarts++; }, tries: 3, stuck: 1, every: 0 })).resolves.toBe(own);
+    }
+    expect(restarts).toBe(1);
+  });
+
+  it("says how far behind captaind stayed, or that it never answered, when it gives up", async () => {
+    const { captaindSynced } = await import("../../../e2e/support/bark-regtest/regtest.mjs");
+    let restarts = 0;
+    const stalled = captaindSynced({ tip: () => 202, chain: () => 315, restart: () => { restarts++; }, tries: 6, stuck: 3, every: 0 });
+    await expect(stalled).rejects.toThrow("Timed out waiting for captaind to follow the chain: at block 202, bitcoind at 315, even after a restart");
+    expect(restarts).toBe(1);
+
+    const down = captaindSynced({ tip: () => { throw new Error("container is not running"); }, chain: () => 315, restart: () => { restarts++; }, tries: 3, every: 0 });
+    await expect(down).rejects.toThrow("Timed out waiting for captaind to follow the chain: it never answered");
+    expect(restarts).toBe(1);
+  });
+});
+
 describe("the NWC hubs (e2e/support/nwc-regtest/regtest.mjs)", () => {
   const RELAY = "ws://nwc-relay:7777";
   const state = (online: boolean) => ({ running: true, network: "regtest", relays: [{ url: RELAY, online }] });
@@ -182,4 +325,115 @@ describe("the NWC hubs (e2e/support/nwc-regtest/regtest.mjs)", () => {
     const failed = hubRunning("bob", { info: async () => ({ running: false, startupError: "LND unreachable" }), restart: () => {}, tries: 3, every: 0 });
     await expect(failed).rejects.toThrow("Timed out waiting for bob's hub to run: LND unreachable");
   });
+});
+
+describe("NWC pairing URIs (e2e/support/nwc-regtest/regtest.mjs)", () => {
+  type Info = { kind: number; pubkey: string };
+  const servers: WebSocketServer[] = [];
+  afterEach(async () => {
+    await Promise.all(servers.splice(0).map((s) => { for (const client of s.clients) client.terminate(); return new Promise((done) => s.close(done)); }));
+  });
+
+  /** A strfry stand-in: stored events, REQ answered with them then EOSE, live events to open subscriptions. */
+  async function fakeRelay({ silent = false } = {}) {
+    const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    servers.push(server);
+    await new Promise((ready) => server.once("listening", ready));
+    const stored: Info[] = [], reqs: unknown[] = [];
+    const subs = new Set<{ socket: WebSocket; id: string; filter: { kinds: number[]; authors: string[] } }>();
+    const matches = (filter: { kinds: number[]; authors: string[] }, event: Info) => filter.kinds.includes(event.kind) && filter.authors.includes(event.pubkey);
+    server.on("connection", (socket) => {
+      socket.on("message", (raw) => {
+        const [type, id, filter] = JSON.parse(String(raw));
+        if (type !== "REQ") return;
+        reqs.push(filter);
+        if (silent) return;
+        const sub = { socket, id, filter };
+        subs.add(sub);
+        socket.on("close", () => subs.delete(sub));
+        for (const event of stored) if (matches(filter, event)) socket.send(JSON.stringify(["EVENT", id, event]));
+        socket.send(JSON.stringify(["EOSE", id]));
+      });
+    });
+    return {
+      url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      reqs,
+      open: () => server.clients.size,
+      publish(event: Info) {
+        stored.push(event);
+        for (const { socket, id, filter } of subs) if (matches(filter, event)) socket.send(JSON.stringify(["EVENT", id, event]));
+      },
+      /** strfry back from a crash with an empty database. */
+      wipe: () => { stored.splice(0); },
+      stop: () => new Promise((done) => server.close(done)),
+    };
+  }
+
+  /** An Alby Hub stand-in: each app connection gets its own wallet key, and its info event a moment after the answer. */
+  function fakeHub(relay: Awaited<ReturnType<typeof fakeRelay>>, { publishes = true } = {}) {
+    let posts = 0;
+    return {
+      posts: () => posts,
+      create: async () => {
+        const wallet = (++posts).toString(16).padStart(64, "a");
+        if (publishes) setTimeout(() => relay.publish({ kind: 13194, pubkey: wallet }), 20);
+        return `nostr+walletconnect://${wallet}?relay=${encodeURIComponent(relay.url)}&secret=${"1".repeat(64)}`;
+      },
+    };
+  }
+
+  it("reuses a cached URI while its wallet's info event is on the relay, without a new app connection", async () => {
+    const { pairingUri } = await import("../../../e2e/support/nwc-regtest/regtest.mjs");
+    const relay = await fakeRelay(), hub = fakeHub(relay), cache: Record<string, string> = {};
+    const first = await pairingUri("alice", {}, { create: hub.create, cache, ms: 2000 });
+    expect(cache.alice).toBe(first);
+    expect(await pairingUri("alice", {}, { create: hub.create, cache, ms: 2000 })).toBe(first);
+    expect(hub.posts()).toBe(1);
+    expect(relay.reqs).toEqual([{ kinds: [13194], authors: [new URL(first).host], limit: 1 }, { kinds: [13194], authors: [new URL(first).host], limit: 1 }]);
+    await vi.waitFor(() => expect(relay.open()).toBe(0));
+  });
+
+  it("replaces a cached URI whose info event the relay lost (strfry restarted empty) with one new app connection", async () => {
+    const { pairingUri } = await import("../../../e2e/support/nwc-regtest/regtest.mjs");
+    const relay = await fakeRelay(), hub = fakeHub(relay), cache: Record<string, string> = {};
+    const lost = await pairingUri("alice", {}, { create: hub.create, cache, ms: 2000 });
+    relay.wipe();
+    const renewed = await pairingUri("alice", {}, { create: hub.create, cache, ms: 2000 });
+    expect(renewed).not.toBe(lost);
+    expect(cache.alice).toBe(renewed);
+    expect(hub.posts()).toBe(2);
+    // And that one is reused in turn.
+    expect(await pairingUri("alice", {}, { create: hub.create, cache, ms: 2000 })).toBe(renewed);
+    expect(hub.posts()).toBe(2);
+    // A budget connection is still new each time and never cached.
+    const budget = await pairingUri("alice", { budgetSat: 100 }, { create: hub.create, cache, ms: 2000 });
+    expect(budget).not.toBe(renewed);
+    expect(cache.alice).toBe(renewed);
+    await vi.waitFor(() => expect(relay.open()).toBe(0));
+  });
+
+  it("gives up, naming the relay, when a new app connection's info event never reaches it: once for a lost cache, twice for a new URI", async () => {
+    const { pairingUri } = await import("../../../e2e/support/nwc-regtest/regtest.mjs");
+    const relay = await fakeRelay(), hub = fakeHub(relay, { publishes: false });
+    const cache: Record<string, string> = { alice: `nostr+walletconnect://${"b".repeat(64)}?relay=${encodeURIComponent(relay.url)}` };
+    await expect(pairingUri("alice", {}, { create: hub.create, cache, ms: 200 })).rejects.toThrow(`alice's hub made an app connection, but its NWC info (kind 13194) never reached ${relay.url} within 0.2s`);
+    expect(hub.posts()).toBe(1);
+    expect(cache.alice).toBeUndefined();
+    await expect(pairingUri("alice", { fresh: true }, { create: hub.create, cache, ms: 200 })).rejects.toThrow(relay.url);
+    expect(hub.posts()).toBe(3);
+    await vi.waitFor(() => expect(relay.open()).toBe(0));
+  });
+
+  it("answers within its bound and closes its socket when the relay is silent or unreachable", async () => {
+    const { nwcInfoOn } = await import("../../../e2e/support/nwc-regtest/regtest.mjs");
+    const silent = await fakeRelay({ silent: true });
+    const uri = (relay: string) => `nostr+walletconnect://${"c".repeat(64)}?relay=${encodeURIComponent(relay)}`;
+    expect(await nwcInfoOn(uri(silent.url), { ms: 200 })).toBe(false);
+    expect(silent.reqs).toHaveLength(1);
+    await vi.waitFor(() => expect(silent.open()).toBe(0));
+    // A refused connection answers at once: a bound this long would outlast the test's own.
+    const gone = await fakeRelay();
+    await gone.stop();
+    expect(await nwcInfoOn(uri(gone.url), { ms: 60_000 })).toBe(false);
+  }, 15_000);
 });

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { codeFiles as repoCode, knownFiles, workspacePackages } from "../affected/files.mjs";
-import { bundleReaches, checkPaths, featureGrep, globToRegExp, integrationReached, namedPaths, packageImports, parseUnitGroup, plan, specsImporting, testsReaching, throughCoreBarrel, TYPECHECK_WHOLE, TYPECHECKS, UNIT_ALONE, UNIT_HALVED, UNIT_HALVED_FROM, UNIT_PROJECTS, UNIT_START_SECONDS, unitGroupOf, unitLoads, unitPartsOf, workspaceExports } from "../affected/select.mjs";
+import { braceAlternatives, bundleReaches, checkPaths, featureGrep, globToRegExp, integrationReached, namedPaths, packageImports, parseUnitGroup, plan, specsImporting, testsReaching, testsReading, throughCoreBarrel, TYPECHECK_WHOLE, TYPECHECKS, UNIT_ALONE, UNIT_HALVED, UNIT_HALVED_FROM, UNIT_PROJECTS, UNIT_START_SECONDS, unitEstimate, unitGroupOf, unitLoads, unitPartsOf, withoutTypeImports, workspaceExports } from "../affected/select.mjs";
 import { shardByTime, TimedShards } from "../../vitest.shards.ts";
 
 // A small repository: a few features, a paths map, specs tagged with them, and core modules behind a barrel.
@@ -234,6 +234,32 @@ describe("tests that import across workspaces", () => {
     // A delete alone, too.
     expect(byName(plan({ changed: changed("-tools/scripts/tar-gz.mjs"), inventory, e2eFiles, codeFiles: files }).unit).scripts.files)
       .toEqual(["tools/scripts/test/tarGz.test.ts", "tools/scripts/test/translationRuntime.test.ts"]);
+  });
+
+  it("a file under tools/scripts its tests read from disk runs them, named or read through a script they import", () => {
+    // vitest related follows imports only: a changed test-durations.json, quarantine.json or fixture ran no test.
+    const files: Record<string, string> = {
+      "tools/scripts/test-shards.mjs": `export const list = () => readFileSync(join(root, "tools/scripts/integration-tests.json"), "utf8");`,
+      "tools/scripts/test/test-shards.test.ts": `import { list } from "../test-shards.mjs";\nconst seconds = readFileSync(join(repo, "tools/scripts/test-durations.json"), "utf8");`,
+      "tools/scripts/test/quarantine.test.ts": `import { list } from "../test-shards.mjs";`,
+      "tools/scripts/test/storeKeys.test.ts": `const script = join(root, "tools/scripts/store-keys.sh");`,
+      "tools/scripts/test/smoke.test.ts": `spawnSync(process.execPath, ["--import", resolve(import.meta.dirname, "fixtures/device.mjs")]);`,
+      // A whole folder named (every script, every test) is not a read of each file in it.
+      "tools/scripts/test/scriptArguments.test.ts": "spawnSync(process.execPath, [`tools/scripts/${script}`]);\nreaddirSync(join(root, \"tools/scripts/test\"));",
+      "tools/scripts/test/other.test.ts": `import { x } from "../other.mjs";`,
+    };
+    const scripts = (file: string) => byName(plan({ changed: changed(file), inventory, e2eFiles, codeFiles: files }).unit).scripts;
+    expect(scripts("tools/scripts/test-durations.json").files).toEqual(["tools/scripts/test-durations.json", "tools/scripts/test/test-shards.test.ts"]);
+    expect(scripts("tools/scripts/integration-tests.json").files).toEqual(["tools/scripts/integration-tests.json", "tools/scripts/test/quarantine.test.ts", "tools/scripts/test/test-shards.test.ts"]);
+    expect(scripts("tools/scripts/store-keys.sh").files).toEqual(["tools/scripts/store-keys.sh", "tools/scripts/test/storeKeys.test.ts"]);
+    expect(scripts("tools/scripts/test/fixtures/device.mjs").files).toEqual(["tools/scripts/test/fixtures/device.mjs", "tools/scripts/test/smoke.test.ts"]);
+    // A deleted one too, and a .txt fixture (no code: nothing for vitest related).
+    expect(scripts("-tools/scripts/store-keys.sh").files).toEqual(["tools/scripts/test/storeKeys.test.ts"]);
+    files["tools/scripts/test/gradle.test.ts"] = `const file = "tools/scripts/test/fixtures/build.gradle.kts.txt";`;
+    expect(scripts("tools/scripts/test/fixtures/build.gradle.kts.txt")).toMatchObject({ mode: "related", files: ["tools/scripts/test/gradle.test.ts"] });
+    // Code still goes to vitest related by itself; a file nothing names adds no test.
+    expect(scripts("tools/scripts/other.mjs").files).toEqual(["tools/scripts/other.mjs"]);
+    expect(scripts("tools/scripts/test/fixtures/unread.json").files).toEqual(["tools/scripts/test/fixtures/unread.json"]);
   });
 
   it("keeps to the test files the project runs", () => {
@@ -503,6 +529,30 @@ describe("the real repository's import graph", () => {
     expect(realPlan("apps/ui/src/locales/ja/home.json").ui.files).not.toContain("apps/ui/src/lib/fileAnnounce.ts");
   });
 
+  it("a data file under tools/scripts runs the scripts tests that read it", { timeout: 30_000 }, () => {
+    // Each of these ran no test in the draft tier (vitest related: "No affected test files found"): a re-recorded
+    // test-durations.json that broke the integration runners' time cap went red first in the train's batch.
+    const cases: [string, string[]][] = [
+      ["tools/scripts/test-durations.json", ["affected", "test-shards"]],
+      ["tools/scripts/integration-tests.json", ["test-shards", "quarantine"]],
+      ["tools/scripts/quarantine.json", ["test-shards", "quarantine"]],
+      ["tools/scripts/store-keys.sh", ["storeKeys"]],
+      ["tools/scripts/appimage-drop-wayland-libs.sh", ["verifyUpdaterSignatures"]],
+      ["tools/scripts/test/fixtures/alias-lock.json", ["securityScanPackages"]],
+      ["tools/scripts/test/fixtures/android-smoke-device.mjs", ["androidSmokeTimeout"]],
+      ["tools/scripts/test/fixtures/build.gradle.kts.txt", ["securityScanPackages"]],
+      ["tools/scripts/test/fixtures/build-unread.gradle.kts.txt", ["securityScanCoverage"]],
+    ];
+    for (const [file, tests] of cases) {
+      const scripts = realPlan(file).scripts;
+      expect(scripts.mode, file).toBe("related");
+      expect(scripts.files, file).toEqual(expect.arrayContaining(tests.map((t) => `tools/scripts/test/${t}.test.ts`)));
+    }
+    // A script still goes to vitest related itself (its importers), and a whole folder named is no read of each file.
+    expect(realPlan("tools/scripts/tar-gz.mjs").scripts.files).toContain("tools/scripts/tar-gz.mjs");
+    expect(realPlan("tools/scripts/store-keys.sh").scripts.files).not.toContain("tools/scripts/test/scriptArguments.test.ts");
+  });
+
   // A tsc program runs only when a changed file matches its `sources`, so they have to name every file it reaches from
   // its tsconfig's `include`: the browser one compiles 71 apps/ui/src files and was skipped when one of them changed.
   it("each type check's sources hold every file its tsc program reaches", { timeout: 60_000 }, () => {
@@ -686,6 +736,11 @@ describe("the rest", () => {
       ["apps/desktop/gen/android/settings.gradle", "dependabotCoverage.test.ts"],
       [".github/actions/playwright-chromium/action.yml", "dependabotCoverage.test.ts"],
       ["infra/services/pkarr-relay/package-lock.json", "securityScanCoverage.test.ts"],
+      ["e2e/infra/sfu-token/package-lock.json", "sfuToken.test.ts"],
+      ["e2e/infra/sfu-token/package.json", "sfuToken.test.ts"],
+      ["e2e/infra/atproto/package-lock.json", "sfuToken.test.ts"],
+      ["infra/services/hyperdht-relay/package-lock.json", "sfuToken.test.ts"],
+      ["infra/services/pkarr-relay/package-lock.json", "sfuToken.test.ts"],
     ];
     for (const [file, test] of cases) {
       const p = scripts(file);
@@ -697,16 +752,23 @@ describe("the rest", () => {
     expect(scripts("infra/services/push-relay/README.md").mode).toBe("skip");
   });
 
-  it("every repository file a scripts test reads by name runs that test", () => {
-    // `read("x")`, `json("x")`, `readFileSync(join(root, "x"))` and the like, for an existing file outside
-    // tools/scripts (vitest related sees those): a new read must come with an entry in the scripts project's `reads`.
-    // So must a path from the test's own folder (`new URL("../../../x", import.meta.url)`, `resolve(__dirname,
-    // "../../../x")`), and a script a test runs with node in a folder it names: `spawn(process.execPath, ["server.mjs"],
-    // { cwd: resolve(SERVICES, service) })`, with SERVICES and each service a literal of the file.
+  it("every repository file a scripts test reads by name runs that test", { timeout: 60_000 }, () => {
+    // `read("x")`, `json("x")`, `readFileSync(join(root, "x"))` and the like, for an existing file: outside
+    // tools/scripts a new read must come with an entry in the scripts project's `reads`, and inside it (a JSON list, a
+    // fixture, a shell script a test runs: vitest related sees only imports) the plan finds the test by the name it
+    // writes. So must a path from the test's own folder (`new URL("../../../x", import.meta.url)`, `resolve(__dirname,
+    // "fixtures/x")`), any "tools/scripts/…" literal, and a script a test runs with node in a folder it names:
+    // `spawn(process.execPath, ["server.mjs"], { cwd: resolve(SERVICES, service) })`, with SERVICES and each service a
+    // literal of the file.
     const root = join(import.meta.dirname, "..", "..", "..");
     const dir = join(root, "tools/scripts/test");
     const read = /\b(?:read|json|readFileSync|copyFileSync|cpSync)\(\s*(?:(?:join|resolve)\(\s*root\s*,\s*)?["'`]([^"'`$]+)["'`]/g;
-    const near = /(?:\bnew URL\(|\b(?:join|resolve)\(\s*(?:import\.meta\.dirname|__dirname)\s*,)\s*["'`](\.\.?\/[^"'`$]+)["'`]/g;
+    const near = /(?:\bnew URL\(|\b(?:join|resolve)\(\s*(?:import\.meta\.dirname|__dirname)\s*,)\s*["'`]((?:\.\.?\/)?[^"'`$]+)["'`]/g;
+    const own = /["'`](tools\/scripts\/[\w./-]+)["'`]/g;
+    // What test-affected.mjs gives the plan: every file's text, for the reads it finds under tools/scripts.
+    const known = knownFiles(root);
+    const codeFiles = repoCode(root, known);
+    const packages = workspacePackages(root, known);
     const runs = /\bprocess\.execPath\s*,\s*\[?\s*["'`]([^"'`$]+)["'`]/g;
     const literal = /["'`]([\w./-]+)["'`]/g;
     const is = (path: string, kind: "isFile" | "isDirectory") => !/^(?:\.\.|\/)/.test(path) && existsSync(join(root, path)) && statSync(join(root, path))[kind]();
@@ -715,6 +777,7 @@ describe("the rest", () => {
       const text = readFileSync(join(dir, name), "utf8");
       const files = [...text.matchAll(read)].map((m) => m[1]);
       for (const [, path] of text.matchAll(near)) files.push(relative(root, resolve(dir, path)));
+      for (const [, path] of text.matchAll(own)) files.push(path);
       const scripts = [...text.matchAll(runs)].map((m) => m[1]);
       if (scripts.length) {
         const names = [...new Set([...text.matchAll(literal)].map((m) => m[1]))];
@@ -723,8 +786,9 @@ describe("the rest", () => {
         for (const folder of folders) for (const sub of subs) for (const script of scripts) files.push(join(folder, sub, script));
       }
       for (const file of new Set(files)) {
-        if (file.startsWith("tools/scripts/") || !is(file, "isFile")) continue;
-        const p = byName(plan({ changed: changed(file), inventory, e2eFiles }).unit).scripts;
+        if (!is(file, "isFile")) continue;
+        const inside = file.startsWith("tools/scripts/");
+        const p = byName(plan({ changed: changed(file), inventory, e2eFiles, ...(inside ? { codeFiles, packages } : {}) }).unit).scripts;
         if (p.mode !== "whole" && !p.files?.includes(`tools/scripts/test/${name}`)) missed.add(`${name} reads ${file}`);
       }
     }
@@ -764,6 +828,19 @@ for (const doc of [...DOCS, "docs/CLI.md"]) readFileSync(resolve(ROOT, doc), "ut
     expect(run("apps/ui/src/lib/sounds.ts").ui).toEqual([]);
     expect(run("docs/TESTING.md")).toEqual({});
     expect(run("apps/web/nginx.conf").ui).toBeUndefined();
+  });
+
+  it("looks up each folder a test names once, however many files the change has", () => {
+    // Each folder a test named was compared with every changed file: 4.2 s of a 6.4 s plan over an 852-file diff.
+    let reads = 0;
+    const list = [...Array.from({ length: 400 }, (_, i) => `apps/ui/src/c${i}/f.ts`), "apps/web/public/icons/icon-512.png"];
+    const changedFiles = new Proxy(list, { get: (t, k, r) => ((typeof k === "string" && /^\d+$/.test(k) && reads++), Reflect.get(t, k, r)) });
+    const files = {
+      "apps/ui/src/test/pwa/icons.test.ts": [...Array.from({ length: 400 }, (_, i) => `read("docs/d${i}");`), `read("apps/web/public");`].join("\n"),
+      "apps/ui/src/test/pwa/other.test.ts": `read("apps/web/private");`,
+    };
+    expect(testsReading(changedFiles, files)).toEqual(["apps/ui/src/test/pwa/icons.test.ts"]);
+    expect(reads).toBeLessThan(list.length * 5);
   });
 
   it("a UI locale file runs the tests of the code that uses its strings, and the tests that read the locales", () => {
@@ -904,8 +981,39 @@ for (const doc of [...DOCS, "docs/CLI.md"]) readFileSync(resolve(ROOT, doc), "ut
   it("checkPaths, given the repository's files, flags a glob no file matches", () => {
     // A renamed or deleted file's glob maps nothing: its features are lost for the file that took its place.
     const paths = { "src/gone.ts": ["groups.create"], "src/{a,b}.ts": ["groups.create"] };
-    expect(checkPaths({ features: inventory.features, paths }, ["src/b.ts"])).toEqual(['paths["src/gone.ts"]: matches no file of the repository']);
+    expect(checkPaths({ features: inventory.features, paths }, ["src/a.ts", "src/b.ts"])).toEqual(['paths["src/gone.ts"]: matches no file of the repository']);
     expect(checkPaths({ features: inventory.features, paths })).toEqual([]);
+  });
+
+  it("checkPaths flags a brace alternative no file matches, even when another one does", () => {
+    // One live alternative hid a renamed file named next to it in the same braces, and its features with it.
+    const paths = { "apps/ui/src/{hooks/useOnline.ts,gone/Old.tsx}": ["groups.create"] };
+    expect(checkPaths({ features: inventory.features, paths }, ["apps/ui/src/hooks/useOnline.ts"])).toEqual([
+      'paths["apps/ui/src/{hooks/useOnline.ts,gone/Old.tsx}"]: "apps/ui/src/gone/Old.tsx" matches no file of the repository',
+    ]);
+    // A glob nothing matches is named once, not once per alternative.
+    expect(checkPaths({ features: inventory.features, paths }, ["src/b.ts"])).toEqual([
+      'paths["apps/ui/src/{hooks/useOnline.ts,gone/Old.tsx}"]: matches no file of the repository',
+    ]);
+  });
+
+  it("checkPaths tests each alternative of every brace group in a glob, wildcards included", () => {
+    const paths = { "{a,b}/{c,d}.ts": ["groups.create"], "{src/**,lib/*.ts}": ["groups.create"] };
+    const files = ["a/c.ts", "b/c.ts", "src/deep/x.ts", "lib/y.ts"];
+    expect(checkPaths({ features: inventory.features, paths }, files)).toEqual(['paths["{a,b}/{c,d}.ts"]: "{a,b}/d.ts" matches no file of the repository']);
+    expect(checkPaths({ features: inventory.features, paths }, [...files, "b/d.ts"])).toEqual([]);
+    expect(checkPaths({ features: inventory.features, paths }, ["a/c.ts", "a/d.ts", "src/x.ts"])).toEqual([
+      'paths["{a,b}/{c,d}.ts"]: "b/{c,d}.ts" matches no file of the repository',
+      'paths["{src/**,lib/*.ts}"]: "lib/*.ts" matches no file of the repository',
+    ]);
+  });
+
+  it("braceAlternatives narrows one group at a time; braces don't nest", () => {
+    expect(braceAlternatives("src/x.ts")).toEqual([]);
+    expect(braceAlternatives("{a,b}/{c,d}")).toEqual(["a/{c,d}", "b/{c,d}", "{a,b}/c", "{a,b}/d"]);
+    expect(braceAlternatives("src/{,x/}a.ts")).toEqual(["src/a.ts", "src/x/a.ts"]);
+    // A nested group is no glob globToRegExp reads: checkPaths names it instead of passing it.
+    expect(checkPaths({ features: inventory.features, paths: { "{a,{b,c}}": ["groups.create"] } }, ["a", "b"])).toEqual(["glob {b: { without }"]);
   });
 });
 
@@ -1007,16 +1115,16 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
     const r = affected("--list", "--no-e2e", "--unit-group", "1/4", "--files", "packages/core/src/http.ts");
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("unit (vitest): group 1 of 4 (--unit-group)");
-    expect(r.stdout).toMatch(/\n {2}related ui {8}/);
-    expect(r.stdout).toMatch(/\n {2}other {3}browser {3}group 2 runs it \(related: /);
-    expect(r.stdout).toMatch(/\n {2}other {3}core {6}group 4 runs it \(related: /);
+    expect(r.stdout).toMatch(/\n {2}related ui +/);
+    expect(r.stdout).toMatch(/\n {2}other {3}browser +group 2 runs it \(related: /);
+    expect(r.stdout).toMatch(/\n {2}other {3}core +group 4 runs it \(related: /);
   }, 60_000);
 
   it("says a project nothing reaches is skipped, never that another group runs it", () => {
     // Group 1 of 4 told the author that group 4 runs core's tests, and group 4 skipped them: they ran nowhere.
     const r = affected("--no-e2e", "--no-rust", "--no-lint", "--no-typecheck", "--unit-group", "1/4", "--files", "docs/TESTING.md");
     expect(r.status).toBe(0);
-    expect(r.stdout).toMatch(/\n {2}skip {4}core {6}nothing it imports changed\n/);
+    expect(r.stdout).toMatch(/\n {2}skip {4}core +nothing it imports changed\n/);
     expect(r.stdout).toContain("· skipped unit core: nothing it imports changed");
     expect(r.stdout).not.toContain("runs it");
   }, 60_000);
@@ -1025,15 +1133,15 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
     const list = (group: string, file: string) => affected("--list", "--no-e2e", "--no-rust", "--no-lint", "--no-typecheck", "--unit-group", group, "--files", file);
     const [g1, g3, g4] = ["1/4", "3/4", "4/4"].map((g) => list(g, "packages/cli/src/args.ts"));
     for (const r of [g1, g3, g4]) expect(r.status).toBe(0);
-    expect(g3.stdout).toMatch(/\n {2}related cli {7}half 1\/2 \(vitest --shard; group 4 runs 2\/2\): /);
-    expect(g4.stdout).toMatch(/\n {2}related cli {7}half 2\/2 \(vitest --shard; group 3 runs 1\/2\): /);
-    expect(g1.stdout).toMatch(/\n {2}other {3}cli {7}groups 3 and 4 run it in halves \(related: /);
+    expect(g3.stdout).toMatch(/\n {2}related cli +half 1\/2 \(vitest --shard; group 4 runs 2\/2\): /);
+    expect(g4.stdout).toMatch(/\n {2}related cli +half 2\/2 \(vitest --shard; group 3 runs 1\/2\): /);
+    expect(g1.stdout).toMatch(/\n {2}other {3}cli +groups 3 and 4 run it in halves \(related: /);
     // A change the cli never sees plans as before: no half anywhere, and a skipped cli says so in every group (a leaf
     // of the UI, which reaches too few UI tests to cut them).
     const [u3, u4] = ["3/4", "4/4"].map((g) => list(g, "apps/ui/src/desktop/lnurlFetch.ts"));
     for (const r of [u3, u4]) {
       expect(r.status).toBe(0);
-      expect(r.stdout).toMatch(/\n {2}skip {4}cli {7}nothing it imports changed\n/);
+      expect(r.stdout).toMatch(/\n {2}skip {4}cli +nothing it imports changed\n/);
       expect(r.stdout).not.toContain("half");
     }
   }, 120_000);
@@ -1043,10 +1151,10 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
     const list = (group: string, file: string) => affected("--list", "--no-e2e", "--no-rust", "--no-lint", "--no-typecheck", "--unit-group", group, "--files", file);
     const out = ["1/4", "2/4", "3/4", "4/4"].map((g) => list(g, "packages/core/src/text.ts"));
     for (const r of out) expect(r.status).toBe(0);
-    const second = Number(/\n {2}related ui {8}half 1\/2 \(vitest --shard; group (\d) runs 2\/2\): /.exec(out[0].stdout)?.[1]);
+    const second = Number(/\n {2}related ui +half 1\/2 \(vitest --shard; group (\d) runs 2\/2\): /.exec(out[0].stdout)?.[1]);
     expect([2, 3, 4]).toContain(second);
-    expect(out[second - 1].stdout).toMatch(/\n {2}related ui {8}half 2\/2 \(vitest --shard; group 1 runs 1\/2\): /);
-    for (const [i, r] of out.entries()) if (i !== 0 && i !== second - 1) expect(r.stdout).toMatch(new RegExp(`\\n {2}other {3}ui {8}groups 1 and ${second} run it in halves \\(related: `));
+    expect(out[second - 1].stdout).toMatch(/\n {2}related ui +half 2\/2 \(vitest --shard; group 1 runs 1\/2\): /);
+    for (const [i, r] of out.entries()) if (i !== 0 && i !== second - 1) expect(r.stdout).toMatch(new RegExp(`\\n {2}other {3}ui +groups 1 and ${second} run it in halves \\(related: `));
     // Every runner predicts the same, and the half went where the others' load was least.
     const predicted = out.map((r) => /\n {2}groups {2}predicted (.*) \(recorded seconds/.exec(r.stdout)?.[1]);
     expect(new Set(predicted).size).toBe(1);
@@ -1055,8 +1163,29 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
     const without = loads.map((l, i) => (i === second - 1 ? l - loads[0] : l));
     for (const g of [2, 3, 4]) expect(without[second - 1]).toBeLessThanOrEqual(without[g - 1] + 2);
     // The cli's halves stay on groups 3 and 4.
-    expect(out[2].stdout).toMatch(/\n {2}related cli {7}half 1\/2 \(vitest --shard; group 4 runs 2\/2\): /);
+    expect(out[2].stdout).toMatch(/\n {2}related cli +half 1\/2 \(vitest --shard; group 4 runs 2\/2\): /);
   }, 120_000);
+
+  it("estimates a run by the imports left at run time: a test reached only through `import type` is not counted", () => {
+    // esbuild drops type-only imports, so `vitest related` never follows them. Counted, a change to
+    // packages/browser/src/devices/turn.ts put 806 UI files (838 s) in the estimate and cut the UI in halves; the two
+    // halves ran 6 and 8 files.
+    const files: Record<string, string> = {
+      "packages/browser/src/turn.ts": "export type Turn = { at: number };\nexport const turn = () => 1;",
+      "packages/browser/src/types.ts": `import type { Turn } from "./turn";\nexport type Shared = { turn: Turn };`,
+      "packages/browser/src/names.ts": `import { type Turn } from "./turn";\nexport type { Turn } from "./turn";\nexport const name = (t: Turn) => String(t.at);`,
+      "packages/browser/src/run.ts": `import { type Turn, turn } from "./turn";\nexport const run = (): Turn => ({ at: turn() });`,
+      "packages/browser/test/types.test.ts": `import type { Shared } from "../src/types";\nimport { name } from "../src/names";`,
+      "packages/browser/test/run.test.ts": `import { run } from "../src/run";`,
+      "packages/browser/test/turn.test.ts": `import { turn } from "../src/turn";`,
+    };
+    const seconds = { "packages/browser/test/types.test.ts": 600, "packages/browser/test/run.test.ts": 10, "packages/browser/test/turn.test.ts": 5 };
+    const unit = { mode: "related", tests: ["packages/browser/test/**"], files: ["packages/browser/src/turn.ts"] };
+    expect(unitEstimate(unit, files, seconds)).toEqual({ tests: 2, seconds: 15 });
+    // What the plan hands vitest itself (a test outside a project's sources) still follows every import.
+    expect(testsReaching(["packages/browser/src/turn.ts"], files, ["packages/browser/test/**"])).toEqual(["packages/browser/test/run.test.ts", "packages/browser/test/turn.test.ts", "packages/browser/test/types.test.ts"]);
+    expect(withoutTypeImports(`import type * as T from "./a";\nexport type * from "./b";\nimport x, { type Y } from "./c";\nimport { type Z } from "./d";`)).toBe(`;\n;\nimport x, { type Y } from "./c";\n;`);
+  });
 
   it("is what ci.yml's draft tier runs: one runner per group, each project of UNIT_ALONE on its own", () => {
     const ci = readFileSync(join(import.meta.dirname, "..", "..", "..", ".github", "workflows", "ci.yml"), "utf8");

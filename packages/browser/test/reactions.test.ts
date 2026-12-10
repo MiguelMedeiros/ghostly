@@ -531,6 +531,29 @@ describe("the reactions store", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("a group forgotten takes its members' windows with it, and only its own: g1 leaves g10's", async () => {
+    // Its members' windows stayed in memory for the rest of the run, one per member ever heard from, after `seen` went.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const members = Array.from({ length: 12 }, () => createIdentity().pubKeyZ32), [first] = members;
+      const rows = ["group:g1", "group:g10"].map(linkId => row({ linkId, id: `${first}:0:1`, member: first, text: "hello group" }));
+      const { reactions } = memory(rows);
+      const pace = () => (reactions as unknown as { memberPace: Map<string, unknown> }).memberPace;
+      const of = (chat: string) => [...pace().keys()].filter(key => key.startsWith(`${chat}\n`)).length;
+      for (const chat of ["group:g1", "group:g10"]) for (const by of members) expect(await reactions.receive(chat, by, { id: `${first}:0:1`, e: "👍", n: 1 })).toBe("applied");
+      // One member spends its whole window in g1.
+      for (let n = 2; n <= REACTION_LIMITS.receive + 1; n++) await reactions.receive("group:g1", first, { id: `${first}:0:1`, e: "👍", n });
+      expect([of("group:g1"), of("group:g10"), pace().size]).toEqual([12, 12, 24]);
+      reactions.forget("group:g1");
+      expect([of("group:g1"), of("group:g10"), pace().size]).toEqual([0, 12, 12]);
+      // Joined again under the same id, it starts with a window of its own.
+      expect(await reactions.receive("group:g1", first, { id: `${first}:0:1`, e: "😂", n: 1_000 })).toBe("applied");
+      reactions.forget("group:g10");
+      reactions.forget("group:g1");
+      expect(pace().size).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("on hubs, the copy of a member's reaction from its second hub spends no place in that member's window", async () => {
     // A member on hubs hears another member's reaction from each hub it has an edge with: 30 reactions came as 60, and
     // the copies took half the window, so 15 of them showed 10 s late.
@@ -657,6 +680,35 @@ describe("the reactions store", () => {
     rows.push(row({ id: "k:0:2", member: "k" }));
     await reactions.stored(rows[1]);
     expect(rows[1].reactions).toBeUndefined();
+  });
+
+  it("in a group, a member's reaction whose wait for its message ended, or that found no room to wait, is taken when said again", async () => {
+    // A member says its reactions again as an edge to it opens: the copy of one that waited past five minutes for its
+    // message, or was dropped past a sender's room, was called stale for the rest of the run.
+    const [ana, bo] = [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32];
+    const rows: StoredMessage[] = [];
+    const { reactions, tick } = memory(rows);
+    const late = { id: `${ana}:0:late`, e: "👍", n: 1 };
+    expect(await reactions.receive("group:g", bo, late)).toBe("waiting");
+    tick(REACTION_LIMITS.bufferMs + 1_000);
+    rows.push(row({ id: late.id, member: ana }));
+    await reactions.stored(rows[0]);
+    expect(rows[0].reactions).toBeUndefined();
+    expect(await reactions.receive("group:g", bo, { ...late })).toBe("applied");
+    expect(rows[0].reactions?.[bo]).toMatchObject({ e: "👍", n: 1 });
+    for (let i = 0; i < REACTION_LIMITS.buffer; i++) {
+      if (i % REACTION_LIMITS.receive === 0) tick(REACTION_LIMITS.windowMs);
+      expect(await reactions.receive("group:g", bo, { id: `${ana}:0:${i}`, e: "👍", n: 2 })).toBe("waiting");
+    }
+    tick(REACTION_LIMITS.windowMs);
+    const past = { id: `${ana}:0:past`, e: "😂", n: 2 };
+    expect(await reactions.receive("group:g", bo, past)).toBe("dropped");
+    rows.push(row({ id: past.id, member: ana }));
+    await reactions.stored(rows[1]);
+    expect(await reactions.receive("group:g", bo, { ...past })).toBe("applied");
+    expect(rows[1].reactions?.[bo]).toMatchObject({ e: "😂", n: 2 });
+    // A copy of one waiting still is no newer: it waits once, and its message landing shows it once.
+    expect(await reactions.receive("group:g", bo, { id: `${ana}:0:0`, e: "👍", n: 2 })).toBe("stale");
   });
 
   it("in a group, a reaction to a message not here yet waits after a lookup by id, and its message landing never reads the whole chat", async () => {
@@ -804,10 +856,10 @@ describe("the reactions store", () => {
     expect(noteAfterChange(plain, text)).toBeUndefined();
     expect(noteAfterChange(plain, { ...app, id: "k:0:4" })).toMatchObject({ snippet: note.snippet, kind: note.kind });
     expect(noteAfterChange(note, { ...text, id: "k:0:3" })).not.toHaveProperty("kind");
-    // A 1:1 chat's note says only its line: the chat list reads its row, and keeps the note on the chat's saved session.
+    // A 1:1 chat's note says it too: the chat list holds a 1:1 chat's rows only from its newest page until it opens.
     const paired = latestReaction([{ ...voice, linkId: "l", id: "peer_x" }])!;
-    expect(paired).not.toHaveProperty("kind");
-    expect(latestReaction([{ ...app, linkId: "l", id: "me_x" }])!.snippet).toBe(note.snippet);
+    expect(paired.kind).toEqual({ voice: 7_000 });
+    expect(latestReaction([{ ...app, linkId: "l", id: "me_x" }])).toMatchObject({ snippet: note.snippet, kind: note.kind });
   });
 
   it("numbers mine past what waits to be confirmed, even when the clock goes back", async () => {

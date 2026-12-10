@@ -1,6 +1,7 @@
 import { useRef, type HTMLAttributes, type ReactNode, type RefObject } from "react";
 import { useTabTrap } from "../hooks/useDismiss";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { useSheetRoom } from "../hooks/useSheetRoom";
 import "./composer-sheet.css";
 
 /**
@@ -16,6 +17,7 @@ export function ComposerSheet({ ref, className = "", children, ...props }: HTMLA
   // A phone's sheet covers the chat with its backdrop, as a dialog does: Tab and Shift+Tab go round its own controls.
   // They went on to the chat under it (its Back, its messages, the composer's buttons), the sheet still open.
   useTabTrap(box, useIsMobile());
+  useSheetRoom(box);
   return (<>
     <div className="sheet-backdrop" />
     <div ref={box} {...props}

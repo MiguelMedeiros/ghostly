@@ -568,10 +568,14 @@ const TRANSPORT_TITLES: Record<PairedTransport, string> = { "webrtc/1": "WebRTC"
  * "Transport unavailable". Refused instead, saying whose app lacks it (`details.reason`, as a chat's wait says it).
  * This app's lack names the way out, as the contact's does: the transports both apps run, `auto`, and for an Iroh
  * whose relays did not answer, where they are set. It read "This app has no Iroh running", with no next step.
+ * One this app runs whose listener has not started yet, and has not failed to, is offered: the engine starts it for
+ * the choice (`setChatTransport`). A one-shot has just opened the chat, its HyperDHT listening 1 to 6 s later, and
+ * `chat transport <chat> hyperdht` was refused there every time as one this app has no HyperDHT for.
  */
 export function transportOffered(link: LinkView, transport: PairedTransport): void {
-  const mine = (link.deliveryMode === "dht" ? link.runnableTransports : undefined) ?? link.availableTransports;
   const title = TRANSPORT_TITLES[transport], error = link.transportErrors?.[transport];
+  const starts = !error && !!link.runnableTransports?.includes(transport);
+  const mine = (link.deliveryMode === "dht" || starts ? link.runnableTransports : undefined) ?? link.availableTransports;
   if (mine && !mine.includes(transport)) {
     const both = mine.filter((t) => !link.peerTransports?.length || link.peerTransports.includes(t)).map((t) => t.split("/")[0]);
     const choose = both.length ? `choose another (${both.join(", ")}), or auto` : "choose auto";
@@ -584,16 +588,17 @@ export function transportOffered(link: LinkView, transport: PairedTransport): vo
 }
 
 /**
- * A chat or a group as `findChatOrGroup` reads it. `linkId` is what the engine calls it. `s`: as for `chatOf`. A chat's
- * id, or a group's as `group:<id>`, is built alone (`byId`, `groupById`).
+ * A chat or a group as `findChatOrGroup` reads it. `linkId` is what the engine calls it. A chat's id, or a group's as
+ * `group:<id>`, is built alone (`byId`, `groupById`); any other ref reads the whole list, from `listed`: a call naming
+ * several (`chat forward`) builds it once for all of them, and none when each is named by its id.
  */
-export function chatOrGroup(ctx: ApiContext, ref: string, s?: EngineState): { id: string; linkId: string; group: boolean } {
-  const chat = s ? undefined : byId(ctx, ref);
+export function chatOrGroup(ctx: ApiContext, ref: string, listed: () => EngineState = () => state(ctx)): { id: string; linkId: string; group: boolean } {
+  const chat = byId(ctx, ref);
   if (chat) return { id: chat.id, linkId: chat.id, group: false };
-  const groupRef = s ? null : groupPrefixed(ref);
+  const groupRef = groupPrefixed(ref);
   const group = groupRef ? groupById(ctx, groupRef) : undefined;
   if (group) return { id: group.id, linkId: `group:${group.id}`, group: true };
-  const { links, groups } = s ?? state(ctx);
+  const { links, groups } = listed();
   const found = findChatOrGroup(links, groups, ref);
   return "group" in found ? { id: found.group.id, linkId: `group:${found.group.id}`, group: true } : { id: found.link.id, linkId: found.link.id, group: false };
 }

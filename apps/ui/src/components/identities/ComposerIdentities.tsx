@@ -7,7 +7,7 @@ import { useOutsideDismiss } from "../../hooks/useDismiss";
 import { useCopyKey } from "../../hooks/useCopyKey";
 import { addableProviders, daysLeft, date, expiringSoon, providerLabel, sharedStatus, useEngineValue, useNewProof } from "../../lib/identities";
 import { useI18n, type Translate } from "../../contexts/I18nContext";
-import { fillNames } from "../../lib/fillNodes";
+import { fillNames, fillNodes } from "../../lib/fillNodes";
 import { isolate } from "../../lib/ownStatus";
 import { ComposerSheet, ComposerSheetHead, ForwardArrow } from "../ComposerSheet";
 import { Deck } from "../deck/Deck";
@@ -29,11 +29,10 @@ import { deckArrows } from "../deck/arrows";
 import { ownDirection } from "../../lib/ownDirection";
 import { problemLine } from "../../lib/problemText";
 
+import { isOn } from "./sharedIdentityCount";
 export { useSharedIdentityCount } from "./sharedIdentityCount";
 
 type Shared = NonNullable<LinkView["identities"]>["shared"][number];
-/** Shared in this chat, or about to be: what the card shows as shared. */
-const isOn = (s?: Shared) => !!s && s.status !== "withdrawn" && s.status !== "withdrawal-pending";
 
 /** The last card: a blank one that adds an identity. */
 const ADD = "add";
@@ -49,13 +48,19 @@ export const DONE_MS = 1200;
 /**
  * What the contact sees, as a sentence: "Alice sees your OpenPGP key …9F04 4120, your own key, valid until …". One
  * sentence per case, so each language orders it its own way; the category and validity are the card's own words.
+ * Every place is filled in one pass: a contact named "{{short}}", filled first, had the key put in its name.
  */
 const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
-function seesLine(card: IdCardContent, contact: string, on: boolean, t: Translate): string {
-  const params = { contact: isolate(contact), label: card.label, short: card.short, category: lower(card.category), validity: lower(card.validity) };
-  if (card.attested) return on ? t("identities.picker.seesAccount", params) : t("identities.picker.willSeeAccount", params);
-  if (card.provider === "domain") return on ? t("identities.picker.seesDomain", params) : t("identities.picker.willSeeDomain", params);
-  return on ? t("identities.picker.sees", params) : t("identities.picker.willSee", params);
+function seesLine(card: IdCardContent, contact: string, on: boolean, t: Translate): ReactNode {
+  const text = card.attested
+    ? (on ? t("identities.picker.seesAccount") : t("identities.picker.willSeeAccount"))
+    : card.provider === "domain"
+      ? (on ? t("identities.picker.seesDomain") : t("identities.picker.willSeeDomain"))
+      : (on ? t("identities.picker.sees") : t("identities.picker.willSee"));
+  return fillNodes(text, {
+    contact: isolate(contact), label: card.label, category: lower(card.category), validity: lower(card.validity),
+    short: <bdi dir="ltr">{card.short}</bdi>,
+  });
 }
 
 /**
@@ -89,7 +94,7 @@ export function ComposerIdentityPicker({ peerKey, contact, initial, onClose, onS
   return <IdentityPicker peerKey={peerKey} contact={contact} initial={initial} onManage={() => { onClose(); nav.open("/identities"); }} onAdding={setAdding} onShared={onShared ?? onClose} head focusOnOpen
     frame={({ side, tone }, children) => (
       <ComposerSheet ref={ref} tabIndex={-1} role="dialog" aria-label={t("identities.mine.deckLabel")} data-testid="composer-identities" data-side={side}
-        className={`composer-identities ${tone} focus:outline-none max-h-[70dvh] overflow-y-auto`}>{children}</ComposerSheet>
+        className={`composer-identities ${tone} focus:outline-none`}>{children}</ComposerSheet>
     )} />;
 }
 
@@ -147,7 +152,7 @@ export function IdentityPicker({ peerKey, contact, initial, onManage, onAdding, 
    */
   const [atRest, setAtRest] = useState(false);
   const turning = !atRest;
-  const ref = useRef<HTMLDivElement>(null), actionRef = useRef<HTMLButtonElement>(null);
+  const ref = useRef<HTMLDivElement>(null), actionRef = useRef<HTMLButtonElement>(null), doneRef = useRef<HTMLParagraphElement>(null);
   useNewProof(state, setChosen);
   // On the cards, the keys start on the chosen one (as the sheet opens, after adding one, back from its back): the
   // dialog replaces the sheet while it is open, since a phone's sheet sits above any dialog. Once a card has turned and
@@ -161,6 +166,8 @@ export function IdentityPicker({ peerKey, contact, initial, onManage, onAdding, 
   }, [adding, side, atRest, focusOnOpen]);
   useEffect(() => {
     if (!done) return;
+    // The action that had the keys is gone: they wait on the line saying it is done, in the sheet, until the card turns.
+    doneRef.current?.focus({ preventScroll: true });
     const timer = setTimeout(turnBack, DONE_MS);
     return () => clearTimeout(timer);
   }, [done, turnBack]);
@@ -232,8 +239,8 @@ export function IdentityPicker({ peerKey, contact, initial, onManage, onAdding, 
       {showing ? <CardFlip className="composer-identity" flipped={flipped} onSettle={setAtRest} tone={tone(showing)}
         front={<IdCardFace card={showing.card} shared={showing.on} />}
         back={showing.ghostly
-          ? <GhostlyBack t={t} card={showing.card} contact={contact} others={others.length} busy={busy} turning={turning} done={done} error={error} actionRef={actionRef} onShareOnly={shareOnlyGhostly} onCards={backToCards} />
-          : <IdentityBack t={t} entry={showing} contact={contact} now={now} busy={busy} turning={turning} stopping={stopping} done={done} error={error} actionRef={actionRef}
+          ? <GhostlyBack t={t} card={showing.card} contact={contact} others={others.length} busy={busy} turning={turning} done={done} error={error} actionRef={actionRef} doneRef={doneRef} onShareOnly={shareOnlyGhostly} onCards={backToCards} />
+          : <IdentityBack t={t} entry={showing} contact={contact} now={now} busy={busy} turning={turning} stopping={stopping} done={done} error={error} actionRef={actionRef} doneRef={doneRef}
             status={ids?.shared.find(s => s.id === showing.id)} onShare={() => toggle(showing.proof, false)} onStop={() => toggle(showing.proof, true)} onCards={backToCards} />} />
       : <>
         {head && <ComposerSheetHead title={t("identities.mine.deckLabel")} who={t("identities.picker.shownTo", { contact: named })} />}
@@ -251,7 +258,11 @@ export function IdentityPicker({ peerKey, contact, initial, onManage, onAdding, 
         </> : <>
           <p className="composer-sheet-hint" data-testid="composer-identity-hint" data-blocked={blocked ? true : undefined}>
             {blocked ?? (entry.ghostly
-              ? t("identities.ghostly.hintSees", { contact: named, name: entry.card.name ?? "", key: entry.card.short })
+              ? fillNodes(t("identities.ghostly.hintSees"), {
+                contact: named,
+                name: <bdi>{entry.card.name ?? ""}</bdi>,
+                key: <bdi dir="ltr">{entry.card.short}</bdi>,
+              })
               : seesLine(entry.card, contact, entry.on, t))}
           </p>
           {expired(entry)
@@ -268,16 +279,30 @@ export function IdentityPicker({ peerKey, contact, initial, onManage, onAdding, 
 }
 
 /**
+ * What the back last did, said out loud: always there (empty and out of sight until then), so its first words are
+ * heard; a live region inserted along with its text is often skipped. Once done it stands in the actions' place, and
+ * holds the keys until the card turns face up.
+ */
+function DoneLine({ doneRef, text }: { doneRef: RefObject<HTMLParagraphElement | null>; text: string }) {
+  return (
+    <p ref={doneRef} role="status" tabIndex={text ? -1 : undefined} className={text ? "id-card-back-done focus:outline-none" : "sr-only"} data-testid="composer-identity-done">
+      {text && <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>}
+      {text}
+    </p>
+  );
+}
+
+/**
  * The Ghostly card turned over: what the contact sees in any case (the name and picture, this chat's key in full,
  * to copy), whether they also see other identities, and "Share only this", which takes those back.
  */
-function GhostlyBack({ t, card, contact, others, busy, turning, done, error, actionRef, onShareOnly, onCards }: {
+function GhostlyBack({ t, card, contact, others, busy, turning, done, error, actionRef, doneRef, onShareOnly, onCards }: {
   t: Translate; card: IdCardContent; contact: string; others: number; busy: string;
   /** The card is still turning: its buttons wait, out of sight. */
   turning: boolean; done: "shared" | "stopped" | "only" | null; error: string;
-  actionRef: RefObject<HTMLButtonElement | null>; onShareOnly: () => void; onCards: () => void;
+  actionRef: RefObject<HTMLButtonElement | null>; doneRef: RefObject<HTMLParagraphElement | null>; onShareOnly: () => void; onCards: () => void;
 }) {
-  const { copied, failed, copy } = useCopyKey(card.subject);
+  const { copied, failed, copy, status: copyStatus } = useCopyKey(card.subject);
   const working = busy === GHOSTLY;
   const named = isolate(contact);
   const state = others === 0 ? t("identities.ghostly.onlyThis", { contact: named }) : others === 1 ? t("identities.ghostly.alsoSeesOne", { contact: named }) : t("identities.ghostly.alsoSees", { contact: named, count: others });
@@ -297,12 +322,11 @@ function GhostlyBack({ t, card, contact, others, busy, turning, done, error, act
           </span>
         </div>
         <code dir="ltr" className="block text-left break-all select-all rounded-lg bg-black/30 p-2 text-[11px] leading-4 text-white/85" data-testid="composer-identity-key">{card.subject}</code>
+        {copyStatus}
         {/* Once done, the line saying so stands for it: the engine's state catches up a moment later. */}
         {!done && <p className="id-card-back-state"><span data-testid="composer-identity-status">{state}</span></p>}
-        {done ? <p role="status" className="id-card-back-done" data-testid="composer-identity-done">
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-          {t("identities.ghostly.doneOnly")}
-        </p> : <div className="id-card-back-actions id-card-back-actions-row" data-turning={turning || undefined}>
+        <DoneLine doneRef={doneRef} text={done ? t("identities.ghostly.doneOnly") : ""} />
+        {!done && <div className="id-card-back-actions id-card-back-actions-row" data-turning={turning || undefined}>
           {/* While a call runs the button stays focusable (a disabled button would drop the keyboard's focus). */}
           {others > 0 && <button ref={actionRef} type="button" data-testid="composer-identity-share" className="composer-sheet-action flex-1" disabled={turning}
             aria-disabled={!!busy || undefined} aria-busy={working || undefined} onClick={onShareOnly}>
@@ -324,11 +348,11 @@ function GhostlyBack({ t, card, contact, others, busy, turning, done, error, act
  * The chosen identity's card, turned over: what the contact sees (its mark, the identity, who stands behind it and
  * until when), where it stands in this chat, and Share or Stop sharing. Once done, a line saying so in its place.
  */
-function IdentityBack({ t, entry, contact, now, busy, turning, stopping, done, error, status, actionRef, onShare, onStop, onCards }: {
+function IdentityBack({ t, entry, contact, now, busy, turning, stopping, done, error, status, actionRef, doneRef, onShare, onStop, onCards }: {
   t: Translate; entry: Proof; contact: string; now: number; busy: string;
   /** The card is still turning: its buttons wait, out of sight. */
   turning: boolean; stopping: boolean; done: "shared" | "stopped" | "only" | null; error: string; status?: Shared;
-  actionRef: RefObject<HTMLButtonElement | null>; onShare: () => void; onStop: () => void; onCards: () => void;
+  actionRef: RefObject<HTMLButtonElement | null>; doneRef: RefObject<HTMLParagraphElement | null>; onShare: () => void; onStop: () => void; onCards: () => void;
 }) {
   const { proof: p, card, on } = entry;
   const named = isolate(contact);
@@ -366,10 +390,8 @@ function IdentityBack({ t, entry, contact, now, busy, turning, stopping, done, e
           <span data-testid="composer-identity-status" className={tone}>{state}</span>
           {warn && <span data-testid="composer-identity-expiring" className="id-card-back-warn"> · {warn}</span>}
         </p>}
-        {done ? <p role="status" className="id-card-back-done" data-testid="composer-identity-done">
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-          {done === "shared" ? t("identities.ghostly.sharedWith", { contact: named }) : t("identities.picker.noLongerSees", { contact: named })}
-        </p> : <div className="id-card-back-actions" data-turning={turning || undefined}>
+        <DoneLine doneRef={doneRef} text={!done ? "" : done === "shared" ? t("identities.ghostly.sharedWith", { contact: named }) : t("identities.picker.noLongerSees", { contact: named })} />
+        {!done && <div className="id-card-back-actions" data-turning={turning || undefined}>
           {/* While a call runs the button stays focusable (a disabled button would drop the keyboard's focus). */}
           <button ref={actionRef} type="button" data-testid="composer-identity-share" data-variant={stops ? "secondary" : undefined} className="composer-sheet-action" disabled={turning}
             aria-disabled={!!busy || undefined} aria-busy={(working && stopping === stops) || undefined} onClick={stops ? onStop : onShare}>

@@ -470,10 +470,13 @@ function foldCase(text: string): string {
   return folded.replace(/ς/g, "σ");
 }
 
-/** A web address as the browser reads it ("HTTPS://X.EXAMPLE" is "https://x.example/"), or nothing when it is none. */
+/**
+ * A web address as the browser reads it ("HTTPS://X.EXAMPLE" is "https://x.example/"), or nothing when it is none.
+ * Its escapes in capitals: the browser keeps "%c3%a9" as written, yet it is the same "é" as "%C3%A9".
+ */
 function webAddress(link: string): string | null {
   if (!/^https?:\/\//i.test(link)) return null;
-  try { return new URL(link).href; } catch { return null; }
+  try { return new URL(link).href.replace(/%[0-9a-f]{2}/gi, (escape) => escape.toUpperCase()); } catch { return null; }
 }
 
 /**

@@ -1,4 +1,4 @@
-import { groupMemberOfLink, groupPayLineId, groupPayTwin } from "@ghostly/browser/shared/groupPayNotes";
+import { groupMemberOfLink, groupPayLineId, groupPayTwin, myGroupKeys } from "@ghostly/browser/shared/groupPayNotes";
 import { paymentRefusal } from "@ghostly/browser/shared/refusals";
 import type { GroupPayNote, GroupView, LinkView, MessageFile, PaymentRefusedNotice, PaymentView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
 import type { StatusCard } from "@ghostly/core";
@@ -62,7 +62,7 @@ export function isLive(link: LinkView): boolean {
  * The app's connection failure (ChatConnection's `connectionFailure`), with the relays' words made plain: the engine's
  * "Publish failed on every relay: Error: http://… responded 503" reads as the CLI failing, a class name per relay.
  */
-function connectionError(link: LinkView): string | null {
+export function connectionError(link: LinkView): string | null {
   const pair = link.pairing;
   const dht = link.deliveryMode === "dht" || link.textDelivery === "dht";
   const detail = pair?.transitionError || (pair?.status === "error" ? pair.error : "") || (dht ? link.dhtDelivery?.error : "");
@@ -308,11 +308,13 @@ export function groupMessageJson(message: StoredMessage, group: Pick<GroupView, 
  * it. Only for a note whose line is in `notes` (the group's, by note id): a twin of nothing is no twin.
  */
 export function groupPayTwins(messages: readonly StoredMessage[], notes: ReadonlyMap<string, GroupPayNote>, payments: Readonly<Record<string, Pick<PaymentView, "kind" | "requestId" | "linkId"> | undefined>>,
-  group: Pick<GroupView, "members" | "myKey"> | undefined): Map<string, string> {
-  const twins = new Map<string, string>();
+  group: Pick<GroupView, "members" | "myKey" | "myFormerKeys"> | undefined): Map<string, string> {
+  // Every key I held in the group, as the app's group page reads them: invited back, my lines from before are under an
+  // older one (`myGroupKeys`, from `messages`' own rows too).
+  const twins = new Map<string, string>(), mine = myGroupKeys(group, messages);
   for (const m of messages) {
     if (!m.paymentId || m.groupPay) continue;
-    const note = groupPayTwin(m, payments[m.paymentId], (id) => notes.get(id), group?.myKey, (linkId) => groupMemberOfLink(group, linkId));
+    const note = groupPayTwin(m, payments[m.paymentId], (id) => notes.get(id), mine, (linkId) => groupMemberOfLink(group, linkId));
     if (note && notes.has(note)) twins.set(m.id, groupPayLineId(note));
   }
   return twins;

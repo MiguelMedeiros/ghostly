@@ -35,7 +35,7 @@ interface UpdateContextValue {
   /** What failed with `error`: a check (the update found before, if any, still stands) or the install of one. */
   failed: "check" | "install" | null;
   lastCheckedAt: number | null;
-  /** Whether the user put this version aside. Settings still shows it. */
+  /** Whether the user put this version aside. Settings still shows it. A file of this build found gone since undoes it. */
   dismissed: boolean;
   downloadUrl: string;
   check: () => Promise<void>;
@@ -70,6 +70,9 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
   const [failed, setFailed] = useState<"check" | "install" | null>(null);
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(readDismissed);
+  // The platform said a file of this build is gone since Later was last pressed here: what runs is broken, so the
+  // banner comes back even for the version put aside. Later hides it again; the next file found gone brings it back.
+  const [gone, setGone] = useState(false);
   // A check in flight must not be started again by the interval or a tab coming back.
   const checking = useRef(false);
   // Read by the listeners below, which outlive the render that set it.
@@ -132,6 +135,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
 
   const dismiss = useCallback(() => {
     if (!update) return;
+    setGone(false);
     setDismissedVersion(identify(update));
     try {
       localStorage.setItem(DISMISSED_KEY, identify(update));
@@ -180,8 +184,9 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     // connection that asked for the file has already failed, so look at once, past the "checked recently" guard, and
     // the banner offers Reload now instead of hours later. A check already in flight asked before the file went:
     // `check` runs once more when it settles. Only while checks are allowed, like the rest: the setting is a promise
-    // that this device asks nobody on its own.
+    // that this device asks nobody on its own. Later pressed before for the version found does not hide it now.
     const onGone = () => {
+      setGone(true);
       if (checking.current) goneWhileChecking.current = true;
       else run();
     };
@@ -206,7 +211,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
         error,
         failed,
         lastCheckedAt,
-        dismissed: !!update && identify(update) === dismissedVersion,
+        dismissed: !!update && !gone && identify(update) === dismissedVersion,
         downloadUrl: update?.downloadUrl ?? updatePlatform?.downloadUrl ?? "",
         check,
         install,

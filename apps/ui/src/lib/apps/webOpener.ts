@@ -16,6 +16,7 @@ import { CHAT_CLOSED, chatDeletedSince, LOCKED, lockedSince, registerRunningApp,
 import type { AppsPlatform, LinkedFilesHost } from "../platform";
 import { openLayer } from "../layerHistory";
 import { ownDirection } from "../ownDirection";
+import { onCallWindowShown } from "../serviceWindows";
 
 export interface WebOpenerOptions {
   apps: () => AppsPlatform | null | undefined;
@@ -132,9 +133,18 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
           const why = takenDown ?? warnStop(entry.title, reason);
           // Taken down, or stopped on its own: the panel stays and says why until the person closes it. One the person
           // went Back from stays behind Back (its way back says it stopped): over the chat, it took the message field's focus.
+          // It stays registered until it goes: the profile locking, its contact blocked or the app uninstalled closes it
+          // as it does a running one, or its Open again would fail there. Already stopped, a takedown changes nothing of it.
           const was = chatApp(linkId);
-          if (mine && why) setChatApp(linkId, { ref, title: entry.title, shown: was?.shown ?? true, wide: was?.wide ?? false, view: entry.view ?? "chat", running: running!, runAnyway, stopped: why });
-          else if (mine) setChatApp(linkId, null);
+          if (mine && why) {
+            const stoppedApp = running!;
+            const release = registerRunningApp({
+              ref, digest: entry.digest, runAnyway, linkId,
+              takeDown: () => {},
+              stop: () => { if (chatApp(linkId)?.running === stoppedApp) setChatApp(linkId, null); },
+            });
+            setChatApp(linkId, { ref, title: entry.title, shown: was?.shown ?? true, wide: was?.wide ?? false, view: entry.view ?? "chat", running: stoppedApp, runAnyway, stopped: why, release });
+          } else if (mine) setChatApp(linkId, null);
           onStop?.(ref, reason);
         },
         onServing: (on) => { if (chatApp(linkId)?.running === running) updateChatApp(linkId, { serving: on }); },
@@ -197,8 +207,15 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
     // Back (Android's back gesture) closes it, as it does every dialog and sheet: without an entry of its own, Back moved
     // the page under it to the one before, the app stayed on top, and Close then left the focus nowhere.
     const closed = openLayer(() => end());
+    // A call that rings or starts is drawn in the shell this layer made inert, under it: the app closes for it, as a
+    // contact's shared app does, or the call could be neither seen nor answered.
+    const madeWay = onCallWindowShown(() => end());
 
+    /** Its stopped layer, registered until it goes as a running app is (`onStop` below). */
+    let release = () => {};
     const dismiss = () => {
+      release();
+      madeWay();
       closed();
       // One that goes from under another (stopped, taken down) leaves what it made inert to the one above it.
       const at = stack.indexOf(layer);
@@ -224,7 +241,9 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
         const stopped = takenDown ?? warnStop(entry.title, reason);
         onStop?.(ref, reason);
         if (!stopped) { dismiss(); return; }
-        // Taken down, or stopped on its own: its place says why, under the same bar, until Close.
+        // Taken down, or stopped on its own: its place says why, under the same bar, until Close. The profile locking
+        // or the app uninstalled closes it as it does a running one; already stopped, a takedown changes nothing of it.
+        release = registerRunningApp({ ref, digest: entry.digest, runAnyway: options?.runAnyway === true, takeDown: () => {}, stop: dismiss });
         const why = document.createElement("p");
         why.setAttribute("data-testid", "mini-app-stopped");
         why.className = "m-0 p-6 text-center text-sm text-text-secondary";

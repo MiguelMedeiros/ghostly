@@ -16,7 +16,7 @@ import { withoutFrame } from "../shared/messageChanges";
 import { patchRemoval, removalRow, withRemoval } from "./removals";
 import { Groups, otherEndSeen, pinKey, reactionKey } from "./groups";
 import { GroupPayments, paymentsMembership } from "./groupPayments";
-import { groupReactionsToResend, latestReaction } from "./reactions";
+import { groupReactionsToResend, latestReaction, type ReactionOutcome } from "./reactions";
 import { GroupEdits } from "./groupEdits";
 import { CommunityPay, groupLinkId, parsePayLink } from "./communityPay";
 import { BLOCKED_GROUP_SENDS, type NodeOptions, membershipOf, cardToSend } from "./nodeTypes";
@@ -140,7 +140,7 @@ export class GroupOps {
     // Its packet is newer than the moment the edge was last up (when this device first read it, so both times are this clock's).
     linkBack: linkId => { const live = this.node.links.get(linkId); return !!live?.lastSyncAt && !!live.presence?.online && presenceSeenAt(live.presence) > live.lastSyncAt; },
     publish: (identity, records, background, door, back) => this.node.groupTransport.publish(identity, records, { background, door, back }),
-    resolve: async (pubKeyZ32, background, door, back) => (await this.node.groupTransport.resolve(pubKeyZ32, { background, door, back }))?.records ?? null,
+    resolve: async (pubKeyZ32, background, door, back, bell) => (await this.node.groupTransport.resolve(pubKeyZ32, { background, door, back, bell }))?.records ?? null,
     readHeldBackFor: pubKeyZ32 => this.node.groupTransport.readHeldBackFor?.(pubKeyZ32),
     expectPeer: linkId => this.node.links.get(linkId)?.link?.expectPeer(),
     signalIn: (linkId, payload, direct) => !!this.node.links.get(linkId)?.carried?.accept(payload, direct),
@@ -167,12 +167,13 @@ export class GroupOps {
     emit: (delayMs, groupId) => groupId === undefined ? this.node.stateSnapshot.allGroupsChanged(delayMs) : this.node.groupChanged(groupId, delayMs),
     // A group file's progress is no chat's nor group's, as a 1:1 file's (`fileProgress`): every view stays as it was.
     transfersChanged: (delayMs = 50) => this.node.scheduleState(delayMs),
-    communityApp: (groupId, sender, frame) => frame.t === COMMUNITY_REACTION_FRAME ? this.receiveGroupReaction(groupId, sender, frame)
+    communityApp: (groupId, sender, frame) => frame.t === COMMUNITY_REACTION_FRAME ? this.receiveGroupReaction(groupId, sender, frame).then(() => {})
       : frame.t === COMMUNITY_EDIT_FRAME ? this.receiveCommunityEdit(groupId, sender, frame)
       : frame.t === COMMUNITY_PIN_FRAME ? this.receiveGroupPin(groupId, sender, readPin(frame))
       : this.communityPay.receiveApp(groupId, sender, frame),
     groupEdit: async (groupId, { sender, ...edit }) => { await this.groupEdits.receive(groupId, sender, edit); },
     groupReaction: (groupId, member, reaction) => this.receiveGroupReaction(groupId, member, reaction),
+    groupReactionWaits: (groupId, member, reaction) => this.node.reactions.waits(`group:${groupId}`, member, reaction),
     groupPin: (groupId, from, { member, pin, frame }) => this.receiveGroupPin(groupId, member, pin, { from, frame }),
     // A private group's call (WISP 603): its signals to the page in the call, and its candidates as Hide my IP lets them out.
     groupCallSignal: (groupId, signal) => this.node.events.onGroupP2PCallSignal?.(groupId, signal),
@@ -587,13 +588,13 @@ export class GroupOps {
 
   /**
    * A reaction from a member of a group: over the edge pinned to them or signed and passed on by a hub (private, read by
-   * `Groups`), or signed by them (community).
+   * `Groups`), or signed by them (community). What became of it, for `Groups` to count it as taken or not.
    */
-  async receiveGroupReaction(groupId: string, member: string, raw: Record<string, unknown> | WireReaction): Promise<void> {
+  async receiveGroupReaction(groupId: string, member: string, raw: Record<string, unknown> | WireReaction): Promise<ReactionOutcome | undefined> {
     const membership = this.node.membership(groupId);
-    if (!membership?.members.has(member) || member === membership.me) return;
+    if (!membership?.members.has(member) || member === membership.me) return undefined;
     const reaction = readReaction(raw);
-    if (reaction) await this.node.reactions.receive(`group:${groupId}`, member, reaction);
+    return reaction ? await this.node.reactions.receiveInGroup(`group:${groupId}`, member, reaction) : undefined;
   }
 
 

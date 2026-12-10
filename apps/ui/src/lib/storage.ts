@@ -460,6 +460,15 @@ export function setEngineMessages(sessionId: string, ids?: Iterable<string>): Ch
   return heldSession;
 }
 
+/**
+ * The rows an engine-backed chat's `localStorage` record still keeps: those the engine was not seen to hold (call lines,
+ * rows mirrored there before the engine kept the chat). None for a chat the engine does not back.
+ */
+export function storedPageRows(sessionId: string): readonly ChatMessage[] {
+  const key = readableKey(sessionId);
+  return (key && engineBacked.has(key) && engineSessions.get(key)?.storedMessages) || NO_PAGE_MESSAGES;
+}
+
 export function markEngineSession(sessionId: string, ids?: Iterable<string>): ChatSession | null {
   return setEngineMessages(sessionId, ids);
 }
