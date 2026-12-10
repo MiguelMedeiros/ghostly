@@ -1,3 +1,4 @@
+import { ESCROW_STATES } from "@ghostly/core";
 import { CliError } from "../errors";
 import { PROPOSE_LIMITS } from "../escrowLimits";
 import { type Command, force, here, sats } from "./shared";
@@ -170,7 +171,8 @@ export const commands: Record<string, Command> = {
     summary: "List PLS Taproot escrows in a chat, group or across the profile, newest update first",
     options: {
       chat: chatOpt,
-      state: { type: "string", description: "Filter by lifecycle state (proposed, joined, funded_mempool, funded_confirmed, settling, disputed, settled, cancelled)" },
+      // A typo (`--state funded`) is a usage error: before, it matched nothing and printed no escrows, exit 0.
+      state: { type: "string", choices: ESCROW_STATES, description: "Filter by lifecycle state (proposed, joined, funded_mempool, funded_confirmed, settling, disputed, settled, cancelled)" },
     },
     params: ({ options }) => ({
       chat: nonEmptyFlag(options, "chat", "a chat or group"),
