@@ -124,6 +124,14 @@ export class HoldEngine {
   constructor(private readonly host: HoldHost) {}
 
   private now(): number { return this.host.now?.() ?? Date.now(); }
+  /**
+   * How long ago `at` was (Infinity for never). A time ahead of the clock was read before it stepped back: that wait is
+   * over, or a chat's reads, its pointer and its manifest's renewal would all wait out the step too.
+   */
+  private since(at: number | undefined): number {
+    const now = this.now();
+    return at === undefined || at > now ? Infinity : now - at;
+  }
   private ttl(): number { const custom = this.host.ttlMs?.(); return custom && custom > 0 ? Math.min(custom, HOLD_LIMITS.ttlMs) : HOLD_LIMITS.ttlMs; }
 
   start(): void {
@@ -222,16 +230,16 @@ export class HoldEngine {
    */
   private peerPoll(linkId: string): void {
     if (!this.running || this.peerPolls.has(linkId)) return;
-    const at = Math.max((this.lastPoll.get(linkId) ?? 0) + POLL_GAP_MS, (this.lastPeerPoll.get(linkId) ?? -Infinity) + POLL_BUSY_MS);
+    const wait = Math.max(0, POLL_GAP_MS - this.since(this.lastPoll.get(linkId)), POLL_BUSY_MS - this.since(this.lastPeerPoll.get(linkId)));
     this.peerPolls.set(linkId, setTimeout(() => {
       this.peerPolls.delete(linkId);
       const hold = this.state(linkId);
       if (!this.running || !this.expecting.has(linkId) || !hold.enabled || !hold.peerAllows || !this.keysFor(linkId)) return;
       // A read this person asked for went out meanwhile: this one waits its gap again.
-      if ((this.lastPoll.get(linkId) ?? 0) + POLL_GAP_MS > this.now()) return this.peerPoll(linkId);
+      if (this.since(this.lastPoll.get(linkId)) < POLL_GAP_MS) return this.peerPoll(linkId);
       this.lastPeerPoll.set(linkId, this.now());
       void this.serialize(linkId, () => this.poll(linkId)).catch(() => {});
-    }, Math.max(0, at - this.now())));
+    }, wait));
   }
   /** Ways of paying the contact allowed at the last session, whatever the hold settings; undefined before any. */
   lastPeerMethods(linkId: string): PaymentMethodName[] | undefined { return this.state(linkId).peerPaymentMethods; }
@@ -476,8 +484,8 @@ export class HoldEngine {
       if (!hold.enabled || !this.keysFor(linkId)) continue;
       await this.serialize(linkId, () => this.maintain(linkId)).catch(() => {});
       const busy = hold.outbox.some((e) => e.state !== "failed") || this.expecting.has(linkId);
-      const due = (this.lastPoll.get(linkId) ?? 0) + (busy ? POLL_BUSY_MS : POLL_IDLE_MS) <= this.now();
-      if (hold.peerAllows && (all || due) && (this.lastPoll.get(linkId) ?? 0) + POLL_GAP_MS <= this.now()) await this.serialize(linkId, () => this.poll(linkId)).catch(() => {});
+      const since = this.since(this.lastPoll.get(linkId));
+      if (hold.peerAllows && (all || since >= (busy ? POLL_BUSY_MS : POLL_IDLE_MS)) && since >= POLL_GAP_MS) await this.serialize(linkId, () => this.poll(linkId)).catch(() => {});
     }
     if (this.running) this.timer = setTimeout(() => void this.tick(), TICK_MS);
   }
@@ -499,8 +507,8 @@ export class HoldEngine {
     const resealed = await this.resealStale(linkId);
     hold = this.state(linkId);
     const held = hold.outbox.some((e) => e.state === "held");
-    if (this.host.storage() && (expired.length || resealed || (held && (hold.manifestSignedAt ?? 0) + RENEW_AFTER_MS <= now))) await this.publishPointer(linkId, true).catch((error) => this.errors.set(linkId, String(error instanceof Error ? error.message : error)));
-    else if (this.pointerDue.has(linkId) || (held && (this.lastPublish.get(linkId) ?? 0) + REPUBLISH_MS <= now)) await this.publishPointer(linkId, false).catch(() => {});
+    if (this.host.storage() && (expired.length || resealed || (held && this.since(hold.manifestSignedAt) >= RENEW_AFTER_MS))) await this.publishPointer(linkId, true).catch((error) => this.errors.set(linkId, String(error instanceof Error ? error.message : error)));
+    else if (this.pointerDue.has(linkId) || (held && this.since(this.lastPublish.get(linkId)) >= REPUBLISH_MS)) await this.publishPointer(linkId, false).catch(() => {});
   }
 
   /**

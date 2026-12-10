@@ -253,6 +253,18 @@ describe("the sender's timers", () => {
     expect(transport.puts).toBe(puts + 2);
     expect(a.stored.hold!.manifestSignedAt).toBeGreaterThan(signed);
   });
+
+  it("a clock stepped back a day still repeats the pointer an hour on and signs the manifest again within four days", async () => {
+    const { a, transport, clock, look, holdText } = setup();
+    await holdText("m1", "one");
+    const puts = transport.puts;
+    clock.t -= 24 * 3600_000;
+    await look(a, 61 * 60_000);
+    expect(transport.puts).toBe(puts + 1);
+    await look(a, 4 * 24 * 3600_000);
+    expect(transport.puts).toBe(puts + 2);
+    expect(a.stored.hold!.manifestSignedAt).toBe(clock.t);
+  });
 });
 
 describe("picking up: the storage and the pointer misbehave", () => {
@@ -409,6 +421,25 @@ describe("picking up: the storage and the pointer misbehave", () => {
     await look(a);
     expect(a.stored.hold!.peerAck).toBe(1);
     expect(a.delivery.size).toBe(0);
+  });
+
+  it("a clock stepped back an hour keeps the contact's pointer read at the chat's pace, not an hour later", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { a, b, clock, look, holdText } = setup();
+    await look(b);
+    clock.t -= 3600_000;
+    await holdText("m1", "one");
+    // The chat's own look, once its idle pace (5 minutes) is past.
+    clock.t += 5 * 60_000;
+    await (b.engine as unknown as { tick(all?: boolean): Promise<void> }).tick();
+    expect(b.received.map((r) => r.text)).toEqual(["one"]);
+    // The contact's word that it holds more is read within its gap too.
+    await holdText("m2", "two");
+    clock.t += 5_000;
+    await b.engine.peerSaid("link-b", { peerAllows: true, peerTop: 2 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(b.received.map((r) => r.text)).toEqual(["one", "two"]);
+    void a;
   });
 
   it("a contact repeating that it holds items, every 20 ms for a minute, gets its items read and the chat's reads kept to their pace", async () => {
