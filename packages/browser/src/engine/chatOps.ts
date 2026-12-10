@@ -722,9 +722,18 @@ export class ChatOps {
       await this.reactions.restore(stored.id, stored.reactionsWaiting, [...extraTargets, ...messages]);
     }
     if (stored.profile) {
+      const live = this.node.links.get(stored.id)!;
+      // A row of mine the chat lists as deleted (here or for everyone) is one whose delete the app stopped in: it goes
+      // now, never to the outbox, which sent a waiting file whole once the contact was back. So does a floor offer whose
+      // withdraw that stop cut short, before the chat's link publishes it again.
+      const listed = new Set([...stored.deletedIds ?? [], ...(stored.removals ?? []).map(r => r.id)]);
+      const deleted = listed.size ? [...olderOutboxById.values(), ...messages].filter(m => m.sender === "me" && listed.has(m.id)) : [];
+      for (const message of deleted) await this.forgetMessage(stored.id, message.id, stored.removals?.some(r => r.id === message.id) ? message : false);
+      if (!live.link) await this.node.fileOps.withdrawLeftOnFloor(live);
+      const gone = new Set(deleted.map(m => m.id)), kept = (rows: StoredMessage[]) => gone.size ? rows.filter(m => !gone.has(m.id)) : rows;
       const recoverRows = olderOutboxById.size
-        ? [...olderOutboxById.values(), ...messages].sort(byMessageTimeAndId)
-        : messages;
+        ? kept([...olderOutboxById.values(), ...messages].sort(byMessageTimeAndId))
+        : kept(messages);
       await this.node.outboxFor(stored.id).recover(recoverRows);
     }
   }
@@ -1836,13 +1845,15 @@ export class ChatOps {
 
 
   /**
-   * `deleteMessage`, answered once the message is gone from the store: what a caller that ends with its answer awaits (a
-   * one-shot CLI). A waiting file's delete reads its offer back from the DHT floor before its row goes; a one-shot left in
-   * between, so the message stayed, sent its offer when the contact came back, and the contact kept a file with no bytes.
+   * `deleteMessage`, answered once the message is gone from the store and a waiting file's offer left the DHT floor:
+   * what a caller that ends with its answer awaits (a one-shot CLI). A one-shot that left before, its message still
+   * there, sent its offer when the contact came back, and the contact kept a file with no bytes.
    */
   async deleteMessageNow(at: { linkId: string; messageId: string }): Promise<{ everyone: boolean }> {
     const { everyone, done } = this.deleting(at);
     await done;
+    // A waiting file's offer leaves the floor after its row went (`forgetMessage`): a one-shot ends once it left.
+    await Promise.allSettled(this.node.fileOps.leavingFloor.values());
     return { everyone };
   }
 
@@ -1892,6 +1903,9 @@ export class ChatOps {
     const edits = this.node.editsFor(linkId);
     edits.edited(messageId);
     void edits.flush().catch(() => {});
+    // A waiting file's offer leaves the DHT floor after its row went (`forgetMessage`), its removal already on its way:
+    // the delete answers once it left, as before, so a one-shot that ends with this answer leaves no offer there.
+    if (message.file?.id.startsWith(out)) await this.node.fileOps.leavingFloor.get(message.file.id.slice(out.length))?.catch(() => {});
     return { error: null };
   }
 
@@ -2056,8 +2070,13 @@ export class ChatOps {
     // A contact's receipt still waiting for its money is dropped with its message: its request can take another.
     if (message?.paymentId && message.sender === "peer") await this.node.desk.dropReceipt(message.paymentId).catch(() => {});
     // A file whose offer went on the floor, deleted before it went live: the contact's bubble is told on the next session.
+    // The chat keeps its id before the row goes, and the floor's withdraw goes on without the row waiting for it: it may
+    // wait behind a read of the away contact's mailbox (3 to 10 s), and an app stopped in that wait kept the row, which
+    // went whole once the contact was back. A start finishes a withdraw left so (`withdrawLeftOnFloor`).
     if (message?.sender === "me" && message.file && message.delivery === "waiting" && (message.fileOnFloor === "sent" || message.fileOnFloor === "seen")) {
-      await this.node.fileOps.withdrawFloorFile(live, message.file.id.slice(`${linkId}-out-`.length));
+      const wireId = message.file.id.slice(`${linkId}-out-`.length);
+      await this.node.fileOps.noteWithdrawnFile(live, wireId);
+      void this.node.fileOps.fileLeavesFloor(live, wireId);
     }
     if (message?.file) {
       const stored = await fileStore.get(message.file.id);

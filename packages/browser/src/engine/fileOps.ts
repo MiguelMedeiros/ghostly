@@ -269,6 +269,8 @@ export class FileOps {
    */
   async sendWaitingFile(linkId: string, message: StoredMessage, cancelled: () => boolean): Promise<void> {
     const live = this.node.links.get(linkId), file = message.file;
+    // Deleted here or for everyone, its row not gone yet (a delete the app stopped in): nothing of it goes.
+    if (this.deletedHere(linkId, message.id)) return;
     if (live?.link && file && !live.link.isDataLinkOpen) return this.node.sayFileOnFloor(live, message, cancelled);
     if (!live?.link?.isDataLinkOpen || !file) return;
     // Said on the floor before: it needs no more retries there, it goes live now.
@@ -356,12 +358,56 @@ export class FileOps {
    * A file of mine said on the floor and deleted here before it went live: the floor stops saying it (`withdrawDht`: a
    * new envelope without it takes its place, as for a text; only settled, the relays kept its offer for minutes and a
    * contact who read them then got its bubble), and the next session that carries files/3 tells a bubble the contact
-   * already has that it was cancelled (`sayWithdrawnFiles`).
+   * already has that it was cancelled (`sayWithdrawnFiles`). The chat keeps its id first (`noteWithdrawnFile`): a start
+   * after an app stopped while the floor's withdraw was on its way finishes it (`withdrawLeftOnFloor`).
    */
   async withdrawFloorFile(live: LiveLink, wireId: string): Promise<void> {
-    await this.withdrawFromFloor(live, dhtFileId(wireId));
+    await this.noteWithdrawnFile(live, wireId);
+    await this.fileLeavesFloor(live, wireId);
+  }
+
+
+  /** The floor stops saying the offer of a file of mine (`withdrawFromFloor`, by its floor id), kept in `leavingFloor` meanwhile. */
+  fileLeavesFloor(live: LiveLink, wireId: string): Promise<void> {
+    const leaving = this.withdrawFromFloor(live, dhtFileId(wireId));
+    this.leavingFloor.set(wireId, leaving);
+    void leaving.finally(() => { if (this.leavingFloor.get(wireId) === leaving) this.leavingFloor.delete(wireId); }).catch(() => {});
+    return leaving;
+  }
+
+
+  /**
+   * Floor withdraws of files deleted here still on their way (`forgetMessage` does not wait for them), by the file's wire
+   * id: a one-shot's delete awaits them, and a delete for everyone the one of its file.
+   */
+  readonly leavingFloor = new Map<string, Promise<void>>();
+
+
+  /** A file of mine said on the floor is withdrawn: its id saved with the chat (`withdrawnFiles`, the newest 64). */
+  noteWithdrawnFile(live: LiveLink, wireId: string): Promise<void> {
     live.stored = { ...live.stored, withdrawnFiles: [...(live.stored.withdrawnFiles ?? []).filter(id => id !== wireId), wireId].slice(-64) };
-    await this.node.storage.patchLink(live.stored.id, { withdrawnFiles: live.stored.withdrawnFiles });
+    return this.node.storage.patchLink(live.stored.id, { withdrawnFiles: live.stored.withdrawnFiles });
+  }
+
+
+  /**
+   * At a chat's start, before its link runs: the floor's saved state still says the offer of a file withdrawn here (the
+   * app stopped while its withdraw waited behind a read of the away contact's mailbox). It lets go of it now, or the
+   * link published it again to the contact.
+   */
+  async withdrawLeftOnFloor(live: LiveLink): Promise<void> {
+    const pending = live.stored.dhtDeliveryState?.pending?.message[0];
+    if (pending && live.stored.withdrawnFiles?.some(id => dhtFileId(id) === pending)) await this.withdrawFromFloor(live, pending);
+  }
+
+
+  /**
+   * A waiting row of mine the chat lists as deleted here or for everyone (`deletedIds`, `removals`): its delete did not
+   * end (the app stopped before its row went). Nothing of it goes; a start removes it.
+   */
+  deletedHere(linkId: string, messageId: string): boolean {
+    const stored = this.node.links.get(linkId)?.stored;
+    return !!stored && (!!stored.deletedIds?.includes(messageId) || !!stored.removals?.some(r => r.id === messageId));
   }
 
 
