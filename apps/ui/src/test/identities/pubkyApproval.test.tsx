@@ -29,6 +29,8 @@ const sdk = vi.hoisted(() => ({
   approve: undefined as undefined | ((session: unknown, form: "grant" | "cookie") => void),
   written: [] as [string, string][],
   deleted: [] as string[],
+  /** A delete waits for this while set (a homeserver that takes its time). */
+  held: undefined as undefined | Promise<void>,
 }));
 
 vi.mock("@synonymdev/pubky", () => {
@@ -53,7 +55,7 @@ function session() {
     info: { publicKey: { z32: () => key, free: () => {} }, capabilities: [granted], free: () => {} },
     storage: {
       putText: async (path: string, text: string) => { sdk.written.push([path, text]); },
-      delete: async (path: string) => { sdk.deleted.push(path); },
+      delete: async (path: string) => { await sdk.held; sdk.deleted.push(path); },
     },
     signout: async () => {}, free: () => {},
   };
@@ -66,7 +68,7 @@ describe("Pubky approval in the UI", () => {
   let popup: { closed: boolean; close: ReturnType<typeof vi.fn> };
   let open: ReturnType<typeof vi.fn>;
   beforeEach(() => {
-    Object.assign(sdk, { capabilities: [], written: [], deleted: [] });
+    Object.assign(sdk, { capabilities: [], written: [], deleted: [], held: undefined });
     logged.length = 0;
     for (const level of ["log", "info", "warn", "error", "debug"] as const) vi.spyOn(console, level).mockImplementation((...args) => { logged.push(args); });
     popup = { closed: false, close: vi.fn(() => { popup.closed = true; }) };
@@ -206,5 +208,45 @@ describe("Pubky approval in the UI", () => {
     expect(engine.callsTo("removeIdentityProof")).toEqual([{ id }]);
     expect(sdk.capabilities).toHaveLength(2);
     expect(sdk.deleted).toEqual([]);
+  });
+
+  it("Keep while the approval waits revokes nothing, and Remove again asks as at first, with no take-down failed", async () => {
+    const id = "e".repeat(64);
+    const { user, engine } = renderApp(<IdentityProofsSection />);
+    engine.on("removeIdentityProof", () => undefined);
+    act(() => engine.update({ identityProofs: [proofView({ id, provider: "pubky", subject: key, verified: { subject: key, source: "File" }, evidence: { folder: "f".repeat(64) } })] }));
+    await user.click(screen.getByTestId("identity-proof"));
+    await user.click(screen.getByTestId("identity-proof-remove"));
+    await user.click(screen.getByTestId("identity-proof-remove-confirm"));
+    await screen.findByTestId("approval");
+    await user.click(screen.getByRole("button", { name: "Keep" }));
+    await user.click(screen.getByTestId("identity-proof-remove"));
+    // Kept, not failed: it said "could not be taken down" and offered Remove without it.
+    expect(screen.getByTestId("identity-proof-remove-notes")).not.toHaveTextContent("could not be taken down");
+    expect(screen.queryByTestId("identity-proof-remove-anyway")).not.toBeInTheDocument();
+    expect(screen.getByTestId("identity-proof-remove-confirm")).toHaveTextContent("Remove");
+    expect(engine.callsTo("removeIdentityProof")).toEqual([]);
+  });
+
+  it("Keep once approved, while the file is being deleted: the delete ends, and the proof is not revoked", async () => {
+    const folder = "1".repeat(64);
+    const id = "2".repeat(64);
+    let release!: () => void;
+    sdk.held = new Promise(resolve => { release = resolve; });
+    const { user, engine } = renderApp(<IdentityProofsSection />);
+    engine.on("removeIdentityProof", () => undefined);
+    act(() => engine.update({ identityProofs: [proofView({ id, provider: "pubky", subject: key, verified: { subject: key, source: "File" }, evidence: { folder } })] }));
+    await user.click(screen.getByTestId("identity-proof"));
+    await user.click(screen.getByTestId("identity-proof-remove"));
+    await user.click(screen.getByTestId("identity-proof-remove-confirm"));
+    await screen.findByTestId("approval");
+    await act(async () => { sdk.approve!(session(), "grant"); });
+    expect(await screen.findByTestId("identity-proof-remove-progress", {}, { timeout: 5_000 })).toHaveTextContent("Deleting the proof file");
+    await user.click(screen.getByRole("button", { name: "Keep" }));
+    await act(async () => { release(); });
+    await vi.waitFor(() => expect(sdk.deleted).toEqual([pubkyProofPath(folder, id)]));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    expect(engine.callsTo("removeIdentityProof")).toEqual([]);
+    expect(screen.getByTestId("identity-proof")).not.toHaveTextContent("Revoking");
   });
 });

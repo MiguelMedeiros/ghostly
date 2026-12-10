@@ -475,13 +475,14 @@ export function GroupCallView({ call, groupName, onToggleMic, onToggleCamera, on
         </div>
       ) : (
         <>
-          {/* On a phone the row keeps 12 px (the ⓘ's grown side) from the Small window button and from the "N removed" chip.
-              Over a shared screen the window starts at the phone's top, so the row starts below its status bar. */}
-          <div data-testid="group-call-top" className={`call-top flex items-center justify-center gap-1.5 max-md:gap-3 px-16 max-md:px-[72px] ${presenter ? "pt-[calc(1.5rem+env(safe-area-inset-top))]" : "pt-6"} pb-2`}>
+          {/* On a touch screen the row keeps 12 px (the ⓘ's grown side) from the Small window button and from the "N removed"
+              chip. Over a shared screen the window starts at the phone's top, so the row starts below its status bar. */}
+          <div data-testid="group-call-top" className={`call-top flex items-center justify-center gap-1.5 touch:gap-3 px-16 touch:px-[72px] ${presenter ? "pt-[calc(1.5rem+env(safe-area-inset-top))]" : "pt-6"} pb-2`}>
             {/* Over a shared screen the name is on a black chip too, as the ⓘ and "Removed": white alone vanished on a white screen. */}
             <p dir="auto" data-over-picture={presenter ? true : undefined} data-testid="group-call-name" className={`min-w-0 truncate font-medium ${presenter ? "rounded-full bg-black/70 px-3 py-1 text-white" : "text-text-primary"}`}>{groupName}</p>
-            {/* Its phone hit area reaches up into the window's top, not down onto the tiles drawn over it 8 px below. */}
-            <InfoButton open={info} onToggle={() => setInfo(!info)} controls={infoId} testId="group-call-info" className={`max-md:before:-top-4 max-md:before:-bottom-2 ${presenter ? "bg-black/70 text-white hover:bg-black/80 hover:text-white aria-expanded:text-white" : ""}`} />
+            {/* Its touch hit area reaches up into the window's top, not down onto the tiles drawn over it 8 px below. In
+                the same `touch:` variant as InfoButton's own 44 px inset, so these sides win over it. */}
+            <InfoButton open={info} onToggle={() => setInfo(!info)} controls={infoId} testId="group-call-info" className={`touch:before:-top-4 touch:before:-bottom-2 ${presenter ? "bg-black/70 text-white hover:bg-black/80 hover:text-white aria-expanded:text-white" : ""}`} />
             {moderation && <RemovedFromCall moderation={moderation} nameOf={(identity) => (groupNameOf ? groupNameOf(identity) : identity)} host={box} overPicture={!!presenter} />}
           </div>
           {/* Over a shared screen in the theme's grey it was 2.3:1 on black in the light theme: there it is a dark chip, as the error notice is. */}
@@ -532,8 +533,9 @@ export function GroupCallView({ call, groupName, onToggleMic, onToggleCamera, on
 
       {!mini && <ModerationProblem moderation={moderation} />}
 
-      {/* A headset unplugged, the chosen microphone back: said over the controls, in the whole window (the small one has no room). */}
-      {!mini && devices?.notice && <DeviceNoticeBar devices={devices} />}
+      {/* A headset unplugged, the chosen microphone back: said over the controls, in the whole window (the small one has no room).
+          It waits while the error line is shown, which sits at its place, as in the 1:1 call: drawn together, neither could be read. */}
+      {!mini && devices?.notice && !errorShown && <DeviceNoticeBar devices={devices} />}
 
       <div className="call-controls absolute bottom-12 max-md:bottom-[calc(2rem+env(safe-area-inset-bottom))] left-0 right-0 flex items-center justify-center gap-6 max-md:gap-8 z-10">
         <button onClick={held?.mic ? undefined : onToggleMic} {...(held?.mic && { "aria-disabled": true })} data-testid="group-call-mic"

@@ -11,6 +11,7 @@ import { setStorageProfile } from "../../../ui/src/lib/storage";
 import { extensionHost } from "../host";
 import { loadSettings } from "../../../ui/src/lib/settings";
 import { applyDocumentLanguage } from "../../../ui/src/lib/documentLanguage";
+import { paintSavedTheme } from "../../../ui/src/contexts/ThemeContext";
 import { loadLocale } from "../../../ui/src/locales";
 import { clearInProgress } from "../../../ui/src/lib/clearData";
 import { restoreInProgress } from "../../../ui/src/lib/profileBackup";
@@ -34,8 +35,10 @@ followEngineRestart(() => location.reload());
 
 setBrowserHost(extensionHost);
 registerPlatformHost(browserPlatformHost);
-// The language on <html> before anything is painted (the I18nProvider keeps it in step from then on).
+// The language and theme on <html> before anything is painted (the I18nProvider and ThemeProvider keep them in step
+// from then on): without the theme, index.css's Classic dark drew the page while the gate and the words loaded.
 applyDocumentLanguage(loadSettings().language);
+paintSavedTheme();
 
 // The device state, before the page touches the profile (WISP 06 § The gate): the peer reads it too, in its own
 // document, before it starts. On a device that is not the active one the page shows the standby screen and keeps

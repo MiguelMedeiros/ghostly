@@ -1043,8 +1043,9 @@ const METHODS: Record<string, Method> = {
     const message = await node(ctx).getMessage(link.id, messageId);
     if (!message) throw noMessage(messageId, { group: false, ref: str(params, "chat", true) });
     // A waiting text of mine is cancelled; one the outbox already handed to the link may be out, so the engine deletes it
-    // for everyone instead, and `everyone` says so.
-    const { everyone } = node(ctx).deleteMessage({ linkId: link.id, messageId });
+    // for everyone instead, and `everyone` says so. A one-shot ends with its answer: it waits until the message is gone.
+    const at = { linkId: link.id, messageId };
+    const { everyone } = ctx.mode === "one-shot" ? await node(ctx).deleteMessageNow(at) : node(ctx).deleteMessage(at);
     ctx.companion?.noteMessageDeleted(`chat:${link.id}`, messageId);
     if (purge) await purgeMessage(ctx, message);
     return { chat: link.id, messageId, deleted: messageId, everyone, ...purged };

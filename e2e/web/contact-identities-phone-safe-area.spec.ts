@@ -41,6 +41,7 @@ test(
       await page.goto(chatUrl);
       await page.reload();
       await expect(page.locator("html")).toHaveAttribute("dir", language === "ar" ? "rtl" : "ltr");
+      await expect(page.getByTestId("chat-options")).toBeVisible();
 
       for (const vp of [
         { width: 320, height: 568, insets: UPRIGHT_INSETS },
@@ -52,6 +53,8 @@ test(
         const at = `${language} ${vp.width}x${vp.height}`;
         await page.setViewportSize({ width: vp.width, height: vp.height });
         await setSafeArea(page, vp.insets);
+        // Let usePhoneHeader's matchMedia and ResizeObserver settle for the new viewport and safe-area column width.
+        await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
         const headerBadges = page.getByTestId("chat-identity-badges");
         if (!(await headerBadges.isVisible())) {
@@ -93,11 +96,16 @@ test(
         }, [vp.insets] as const);
         expect(clipped, `safe-area bounds ${at}`).toEqual([]);
 
-        // Turn the Ghostly card over and verify Copy key and Back to cards meet 44 px.
+        // Turn the Ghostly card over and verify Copy key and Back to cards meet 44 px once the 3D turn settles.
         const cardRadio = panel.locator("[role=radio]").first();
         await cardRadio.focus();
         await page.keyboard.press("Enter");
         await expect(panel.getByTestId("chat-identity-back")).toBeVisible();
+        await expect(panel.locator(".contact-identity-flip")).toHaveAttribute("data-settled", "true");
+        await expect(panel.getByTestId("chat-identity-copy-key")).toBeEnabled();
+        await panel.locator(".contact-identity-flip-card").evaluate((el) =>
+          Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))),
+        );
         await panel.getByTestId("chat-identity-copy-key").scrollIntoViewIfNeeded();
         expect(await smallTargets(page, 44, "[data-testid=chat-identity-back] button"), `back targets ${at}`).toEqual([]);
 

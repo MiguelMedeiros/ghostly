@@ -36,7 +36,10 @@ export function AppIcon({ size = 40, icon, installed }: { size?: number; icon?: 
   const ref = installed?.icon && installed.run?.status !== "needs-files" ? installed.ref : null;
   const digest = installed?.digest;
   useEffect(() => {
-    if (!ref || !digest) { setRead(null); return; }
+    // The picture read for the version before goes once another is read (`installedIconUrl`): none shows until this
+    // one's is read, and the generic mark stays if it cannot be. A read that ends after the next one began is dropped.
+    setRead(null);
+    if (!ref || !digest) return;
     let live = true;
     installedIconUrl(ref, digest).then((url) => { if (live) setRead(url); }, () => {});
     return () => { live = false; };

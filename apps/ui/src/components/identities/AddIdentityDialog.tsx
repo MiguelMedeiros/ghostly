@@ -187,6 +187,10 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
     {signer?.description && <p className="text-xs text-text-muted"><bdi>{signer.description}</bdi></p>}
   </>;
   const fieldsFilled = signer?.kind !== "in-app" || (signer.fields ?? []).every(f => f.optional || values[f.name]?.trim());
+  // A refused DID or pasted signature is said on its field too: a screen reader on it hears why, not a valid field.
+  const refusedBy = (id: string, refused: boolean) => refused ? { "aria-invalid": true, "aria-describedby": id } : {};
+  const subjectRefused = refusedBy("add-identity-preview-error-text", previewFirst && preview.status === "error");
+  const pasteRefused = refusedBy("add-identity-error-text", !!error);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 max-md:p-0 animate-fade-in" {...backdrop}>
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="add-identity-title" data-testid="add-identity"
@@ -225,8 +229,8 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
             {signer?.kind === "external-tool" && pending.instructions?.paste && (
               <label className="block text-xs text-text-muted">{pending.instructions.paste.label}
                 {pending.instructions.paste.multiline
-                  ? <textarea data-testid="add-identity-paste" className={`${input} touch:min-h-11 mt-1 h-32 font-mono`} value={pasted} onChange={e => setPasted(e.target.value)} placeholder={pending.instructions.paste.placeholder} {...exactText} />
-                  : <input data-testid="add-identity-paste" className={`${input} touch:min-h-11 mt-1 font-mono`} value={pasted} onChange={e => setPasted(e.target.value)} placeholder={pending.instructions.paste.placeholder} {...exactText} autoComplete="off" />}
+                  ? <textarea data-testid="add-identity-paste" className={`${input} touch:min-h-11 mt-1 h-32 font-mono`} value={pasted} onChange={e => setPasted(e.target.value)} placeholder={pending.instructions.paste.placeholder} {...exactText} {...pasteRefused} />
+                  : <input data-testid="add-identity-paste" className={`${input} touch:min-h-11 mt-1 font-mono`} value={pasted} onChange={e => setPasted(e.target.value)} placeholder={pending.instructions.paste.placeholder} {...exactText} autoComplete="off" {...pasteRefused} />}
               </label>
             )}
             {leaving ? (
@@ -284,11 +288,11 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
               </div>
             ) : (
               <label className="block text-xs text-text-muted">{provider.subject.label}
-                <input data-testid="add-identity-subject" className={`${input} touch:min-h-11 mt-1 font-mono`} value={subject} placeholder={provider.subject.placeholder} disabled={busy} {...exactText} autoComplete="off" onChange={e => setSubject(e.target.value)} />
+                <input data-testid="add-identity-subject" className={`${input} touch:min-h-11 mt-1 font-mono`} value={subject} placeholder={provider.subject.placeholder} disabled={busy} {...exactText} autoComplete="off" {...subjectRefused} onChange={e => setSubject(e.target.value)} />
                 {provider.subject.help && <span className="block mt-1">{provider.subject.help}</span>}
               </label>
             ))}
-            {previewFirst && <SubjectPreviewFacts state={preview} />}
+            {previewFirst && <SubjectPreviewFacts state={preview} errorId="add-identity-preview-error-text" />}
             {previewFirst && preview.status === "ok" && signerChoice}
             <label className="block space-y-1 text-xs text-text-muted">{t("identities.add.validFor")}
               <Select data-testid="add-identity-validity" aria-label={t("identities.add.validFor")} value={String(validity)} disabled={busy} onChange={d => setDays(Number(d))}
@@ -307,7 +311,7 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
         {authUrl && <a {...externalLinkProps(authUrl)} className="block text-xs text-accent underline">{t("identities.add.openSigner")}</a>}
         {progress && <Notice testId="add-identity-progress">{progress}</Notice>}
         {/* A refusal in a few words; the record, file or key it names behind the ⓘ. */}
-        {error && (typeof error === "string" ? <Notice tone="error" testId="add-identity-error">{error}</Notice> : <Notice problem={error} testId="add-identity-error" />)}
+        {error && (typeof error === "string" ? <Notice tone="error" testId="add-identity-error" textId="add-identity-error-text">{error}</Notice> : <Notice problem={error} testId="add-identity-error" textId="add-identity-error-text" />)}
       </div>
     </div>
   );

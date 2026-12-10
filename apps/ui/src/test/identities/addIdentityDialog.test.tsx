@@ -337,6 +337,22 @@ describe("AddIdentityDialog", () => {
       expect(screen.getByTestId("add-identity-start")).toBeDisabled();
     });
 
+    it("marks the refused DID's field and names why on it, and lets it go once one is found", async () => {
+      const { user } = dialog();
+      await openDid(user);
+      const field = screen.getByTestId("add-identity-subject");
+      expect(field).not.toHaveAttribute("aria-invalid");
+      await user.type(field, "did:plc:ewvi7nxzyoun6zhxrhs64oiz");
+      await screen.findByTestId("add-identity-preview-error", {}, { timeout: 3000 });
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveAccessibleDescription("did:plc is not supported yet. Ghostly checks did:key, did:jwk, did:dht and did:web.");
+      await user.clear(field);
+      await user.type(field, DID_KEY);
+      await vi.waitFor(() => expect(screen.getByTestId("add-identity-start")).toBeEnabled(), { timeout: 3000 });
+      expect(field).not.toHaveAttribute("aria-invalid");
+      expect(field).not.toHaveAttribute("aria-describedby");
+    });
+
     it("begins with the DID and shows the statement to sign, with snippets for its key", async () => {
       const { user, engine } = dialog();
       answerBegin();
@@ -554,6 +570,21 @@ describe("AddIdentityDialog", () => {
       expect(await screen.findByTestId("add-identity-error")).toHaveTextContent("That is not the whole signaturePaste it from -----BEGIN SSH SIGNATURE----- to -----END SSH SIGNATURE-----.");
       // Refused in the page: nothing reached the engine.
       expect(engine.callsTo("completeIdentityProof")).toEqual([]);
+    });
+
+    it("marks a refused pasted signature's field and names why on it", async () => {
+      const { user } = dialog();
+      answerBegin();
+      await user.click(screen.getByTestId("add-identity-ssh"));
+      await user.type(screen.getByTestId("add-identity-subject"), "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl");
+      await user.click(screen.getByTestId("add-identity-start"));
+      const paste = await screen.findByTestId("add-identity-paste");
+      expect(paste).not.toHaveAttribute("aria-invalid");
+      await user.type(paste, "not a signature");
+      await user.click(screen.getByTestId("add-identity-finish"));
+      await screen.findByTestId("add-identity-error");
+      expect(paste).toHaveAttribute("aria-invalid", "true");
+      expect(paste).toHaveAccessibleDescription(/^That is not the whole signature ?Paste it from -----BEGIN SSH SIGNATURE----- to -----END SSH SIGNATURE-----\.$/);
     });
     it("keeps the focus on Verify and save while it checks, and there when it is refused", async () => {
       const { user, engine } = dialog();
