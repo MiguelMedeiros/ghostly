@@ -18,5 +18,5 @@ export default defineConfig({
       { find: /^\.\/store-snapshot\.json$/, replacement: storeSnapshot },
     ],
   },
-  test: { maxWorkers, reporters, exclude: quarantined() },
+  test: { maxWorkers, reporters, exclude: quarantined(import.meta.dirname) },
 });

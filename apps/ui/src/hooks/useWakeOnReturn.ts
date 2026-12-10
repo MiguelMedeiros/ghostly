@@ -15,22 +15,49 @@ export const SLEPT_LATE_MS = 30_000;
 export function useWakeOnReturn(): void {
   useEffect(() => {
     let last = 0;
+    let wasHidden = document.visibilityState === "hidden";
+    const wakeReturned = () => {
+      wasHidden = false;
+      last = Date.now();
+      void engine.call("wake", { returned: true }).catch(() => {});
+    };
     const wake = () => {
-      if (document.visibilityState !== "visible" || Date.now() - last < 5_000) return;
+      if (document.visibilityState !== "visible") return;
+      if (wasHidden) { wakeReturned(); return; }
+      if (Date.now() - last < 5_000) return;
       last = Date.now();
       void engine.call("wake").catch(() => {});
     };
+    const visibility = () => {
+      if (document.visibilityState === "hidden") { wasHidden = true; return; }
+      wake();
+    };
+    const pageHide = () => { wasHidden = true; };
+    const pageShow = (e: PageTransitionEvent) => {
+      if (document.visibilityState !== "visible") return;
+      if (wasHidden || (e.persisted && Date.now() - last >= 1_000)) { wakeReturned(); return; }
+      wake();
+    };
     // Back online (another network, a VPN up or down): discovery forgets the relays that failed on the old one.
-    const online = () => { last = Date.now(); void engine.call("wake", { network: true }).catch(() => {}); };
+    const online = () => { if (document.visibilityState === "visible") wasHidden = false; last = Date.now(); void engine.call("wake", { network: true }).catch(() => {}); };
     let ticked = Date.now();
     const tick = setInterval(() => {
       const now = Date.now();
-      if (now - ticked > WAKE_TICK_MS + SLEPT_LATE_MS) wake();
+      if (now - ticked > WAKE_TICK_MS + SLEPT_LATE_MS && document.visibilityState === "visible" && now - last >= 5_000) wakeReturned();
       ticked = now;
     }, WAKE_TICK_MS);
-    document.addEventListener("visibilitychange", wake);
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("pagehide", pageHide);
+    window.addEventListener("pageshow", pageShow);
     window.addEventListener("focus", wake);
     window.addEventListener("online", online);
-    return () => { clearInterval(tick); document.removeEventListener("visibilitychange", wake); window.removeEventListener("focus", wake); window.removeEventListener("online", online); };
+    return () => {
+      clearInterval(tick);
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("pagehide", pageHide);
+      window.removeEventListener("pageshow", pageShow);
+      window.removeEventListener("focus", wake);
+      window.removeEventListener("online", online);
+    };
   }, []);
 }

@@ -163,7 +163,10 @@ export interface MiniAppRequest {
  *   `apps/1`, or for `files.serve` and `remote.*` the read lane, `app-ranges/1`).
  * - `stopped`: a store removed or the publisher revoked the version running.
  * - `too-fast`: past 50 requests a second, past 48 `chat.send` frames a second, or a `chat.send` while the chat's
- *   connection is still sending earlier ones (back off and send again).
+ *   connection is still sending earlier ones (back off and send again). Also a `files.pick` while one of this app's
+ *   picks is still open (in this chat or another), within 10 seconds of the person cancelling one, or while the app is
+ *   not on screen (its chat or page not showing, its tab in the background, on Desktop its window without the focus):
+ *   ask again once the person is back in the app.
  * - `too-large`: a request, a stored value or a `chat.send` value past its bound (`MINI_APP_LIMITS`).
  * - `unknown-type`: a request `type` the broker does not answer.
  *

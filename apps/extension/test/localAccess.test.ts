@@ -12,8 +12,12 @@ vi.mock("../../ui/src/lib/wakePush", async (importOriginal) => ({ ...await impor
 
 /**
  * Chrome's optional host permission for a shared local app is per host (`http://127.0.0.1/*`, every port), and the
- * extension's profiles all hold the same ones. Removing the last app at a host, in every profile, gives it back.
+ * extension's profiles all hold the same ones. Removing the last app at a host, in every profile, gives it back. The
+ * three loopback names are one host: an app at one may redirect to itself at another.
  */
+
+const LOOPBACK = ["http://localhost/*", "http://127.0.0.1/*", "http://[::1]/*"];
+const LOOPBACK_HTTPS = ["https://localhost/*", "https://127.0.0.1/*", "https://[::1]/*"];
 
 const WORK = "work000000";
 const DATABASES = ["ghostly", `ghostly_${WORK}`];
@@ -83,7 +87,7 @@ describe("removing the last app at a local address", () => {
     await shareIn("ghostly", "http://127.0.0.1:3400");
     await unshareIn("ghostly", "http://127.0.0.1:3400");
     await (await host()).forgetLocalAccess!("http://127.0.0.1:3400");
-    expect(world.callsTo("permissions.remove")).toEqual([[{ origins: ["http://127.0.0.1/*"] }]]);
+    expect(world.callsTo("permissions.remove")).toEqual([[{ origins: LOOPBACK }]]);
     expect([...world.hostAccess]).toEqual([]);
   });
 
@@ -93,7 +97,7 @@ describe("removing the last app at a local address", () => {
     await unshareIn("ghostly", "http://127.0.0.1:3400");
     await (await host()).forgetLocalAccess!("http://127.0.0.1:3400");
     expect(world.callsTo("permissions.remove")).toEqual([]);
-    expect([...world.hostAccess]).toEqual(["http://127.0.0.1/*"]);
+    expect([...world.hostAccess]).toEqual(LOOPBACK);
   });
 
   it("keeps it while another profile shares an app at that host, which holds the same permission", async () => {
@@ -102,24 +106,36 @@ describe("removing the last app at a local address", () => {
     await shareIn(`ghostly_${WORK}`, "http://127.0.0.1:8080");
     await unshareIn("ghostly", "http://127.0.0.1:3400");
     await (await host()).forgetLocalAccess!("http://127.0.0.1:3400");
-    expect([...world.hostAccess]).toEqual(["http://127.0.0.1/*"]);
+    expect([...world.hostAccess]).toEqual(LOOPBACK);
     // Once that one goes too, from the other profile, nothing needs it.
     await unshareIn(`ghostly_${WORK}`);
     await (await host()).forgetLocalAccess!("http://127.0.0.1:8080");
     expect([...world.hostAccess]).toEqual([]);
   });
 
-  it("takes each host as its own pattern: localhost, 127.0.0.1 and [::1], http and https", async () => {
-    await granted("http://localhost/*", "http://[::1]/*", "https://localhost/*", "http://127.0.0.1/*");
-    // An app at 127.0.0.1 or over https keeps its own pattern, not localhost's over http.
+  it("takes localhost, 127.0.0.1 and [::1] as one host, and http and https apart", async () => {
+    await granted("http://localhost/*", "https://localhost/*");
+    // An app at 127.0.0.1 keeps localhost's and [::1]'s too; one over https keeps only the https patterns.
     await shareIn("ghostly", "http://localhost:3400", "http://[::1]:3400", "https://localhost:8443", "http://127.0.0.1:3400");
     await unshareIn("ghostly", "http://localhost:3400");
     await unshareIn("ghostly", "http://[::1]:3400");
     const extensionHost = await host();
     await extensionHost.forgetLocalAccess!("http://localhost:3400");
     await extensionHost.forgetLocalAccess!("http://[::1]:3400");
-    expect(world.callsTo("permissions.remove")).toEqual([[{ origins: ["http://localhost/*"] }], [{ origins: ["http://[::1]/*"] }]]);
-    expect([...world.hostAccess].sort()).toEqual(["http://127.0.0.1/*", "https://localhost/*"]);
+    expect(world.callsTo("permissions.remove")).toEqual([]);
+    await unshareIn("ghostly", "http://127.0.0.1:3400");
+    await extensionHost.forgetLocalAccess!("http://127.0.0.1:3400");
+    expect(world.callsTo("permissions.remove")).toEqual([[{ origins: LOOPBACK }]]);
+    expect([...world.hostAccess]).toEqual(LOOPBACK_HTTPS);
+  });
+
+  it("gives back only the loopback names Chrome holds, as after an Allow that asked for one", async () => {
+    world.hostAccess.add("http://localhost/*");
+    await shareIn("ghostly", "http://localhost:3400");
+    await unshareIn("ghostly", "http://localhost:3400");
+    await (await host()).forgetLocalAccess!("http://localhost:3400");
+    expect(world.callsTo("permissions.remove")).toEqual([[{ origins: ["http://localhost/*"] }]]);
+    expect([...world.hostAccess]).toEqual([]);
   });
 
   it("keeps it when a profile's apps could not be read", async () => {
@@ -127,7 +143,7 @@ describe("removing the last app at a local address", () => {
     vi.spyOn(indexedDB, "databases").mockRejectedValue(new Error("refused"));
     await (await host()).forgetLocalAccess!("http://127.0.0.1:3400");
     expect(world.callsTo("permissions.remove")).toEqual([]);
-    expect([...world.hostAccess]).toEqual(["http://127.0.0.1/*"]);
+    expect([...world.hostAccess]).toEqual(LOOPBACK);
   });
 });
 
@@ -204,23 +220,24 @@ describe("a profile's apps all going at once", () => {
   }
 
   it("gives back on Clear all data every host only that profile shared an app at", async () => {
-    await granted("http://127.0.0.1/*", "http://localhost/*");
-    await shareIn("ghostly", "http://127.0.0.1:3400", "http://127.0.0.1:5000", "http://localhost:3400");
-    await shareIn(`ghostly_${WORK}`, "http://localhost:8080");
+    await granted("https://127.0.0.1/*", "http://localhost/*");
+    await shareIn("ghostly", "https://127.0.0.1:3400", "https://localhost:5000", "http://localhost:3400");
+    // The other profile's app at [::1] keeps localhost's pattern too: the same host.
+    await shareIn(`ghostly_${WORK}`, "http://[::1]:8080");
     const { clearAllData } = await page();
     await clearAllData();
-    expect(world.callsTo("permissions.remove")).toEqual([[{ origins: ["http://127.0.0.1/*"] }]]);
-    expect([...world.hostAccess]).toEqual(["http://localhost/*"]);
+    expect(world.callsTo("permissions.remove")).toEqual([[{ origins: LOOPBACK_HTTPS }]]);
+    expect([...world.hostAccess]).toEqual(LOOPBACK);
   });
 
   it("gives back on Delete profile the hosts no profile left shares an app at", async () => {
-    await granted("http://127.0.0.1/*", "http://localhost/*");
-    await shareIn(`ghostly_${WORK}`, "http://127.0.0.1:3400", "http://localhost:3400");
-    await shareIn("ghostly", "http://localhost:5000");
+    await granted("https://127.0.0.1/*", "http://localhost/*");
+    await shareIn(`ghostly_${WORK}`, "https://127.0.0.1:3400", "http://localhost:3400");
+    await shareIn("ghostly", "http://127.0.0.1:5000");
     const { deleteProfile } = await page();
     await deleteProfile(WORK);
-    expect(world.callsTo("permissions.remove")).toEqual([[{ origins: ["http://127.0.0.1/*"] }]]);
-    expect([...world.hostAccess]).toEqual(["http://localhost/*"]);
+    expect(world.callsTo("permissions.remove")).toEqual([[{ origins: LOOPBACK_HTTPS }]]);
+    expect([...world.hostAccess]).toEqual(LOOPBACK);
   });
 
   it("gives back nothing Chrome never granted, nor a permission that is not a local host's", async () => {
@@ -298,10 +315,10 @@ describe("a share in another tab while the last app at its host goes", () => {
     held.open();
     await Promise.all([forgetting, sharing]);
     expect(await targetsIn(`ghostly_${WORK}`)).toEqual(["http://127.0.0.1:5000"]);
-    expect([...world.hostAccess]).toEqual(["http://127.0.0.1/*"]);
+    expect([...world.hostAccess]).toEqual(LOOPBACK);
     // B's app was added once, after the give-back, with Chrome asked again for what A gave back.
     expect(adds()).toBe(1);
-    expect(world.callsTo("permissions.request").slice(1)).toEqual([[{ origins: ["http://127.0.0.1/*"] }], [{ origins: ["http://127.0.0.1/*"] }]]);
+    expect(world.callsTo("permissions.request").slice(1)).toEqual([[{ origins: LOOPBACK }], [{ origins: LOOPBACK }]]);
   });
 
   it("still gives the pattern back when two tabs remove the last two apps at one host", async () => {
@@ -325,9 +342,9 @@ describe("a share in another tab while the last app at its host goes", () => {
   it("shares and gives back as before when nothing runs alongside", async () => {
     const { services, adds } = await servicesPage();
     await services.shareService("notes", "http://127.0.0.1:5000");
-    expect(world.callsTo("permissions.request")).toEqual([[{ origins: ["http://127.0.0.1/*"] }]]);
+    expect(world.callsTo("permissions.request")).toEqual([[{ origins: LOOPBACK }]]);
     expect(adds()).toBe(1);
-    expect([...world.hostAccess]).toEqual(["http://127.0.0.1/*"]);
+    expect([...world.hostAccess]).toEqual(LOOPBACK);
     await unshareIn(`ghostly_${WORK}`);
     await (await host()).forgetLocalAccess!("http://127.0.0.1:5000");
     expect([...world.hostAccess]).toEqual([]);
@@ -355,6 +372,91 @@ describe("a share in another tab while the last app at its host goes", () => {
     answer(true);
     await sharing;
     expect(adds()).toBe(1);
-    expect([...world.hostAccess]).toEqual(["http://localhost/*"]);
+    expect([...world.hostAccess]).toEqual(LOOPBACK);
+  });
+
+  it("asks again when Chrome holds the shared host but not another loopback name", async () => {
+    // Allowed before the loopback names went as one, or one of them turned off in chrome://extensions.
+    world.hostAccess.add("http://localhost/*");
+    const { services, adds } = await servicesPage();
+    await services.shareService("notes", "http://localhost:3400");
+    expect(world.callsTo("permissions.request")).toEqual([[{ origins: LOOPBACK }]]);
+    expect(adds()).toBe(1);
+    expect([...world.hostAccess]).toEqual(LOOPBACK);
+  });
+
+  it("asks again when another loopback name is turned off between the yes and the app's row", async () => {
+    const { services, adds } = await servicesPage();
+    const request = world.chrome.permissions.request.bind(world.chrome.permissions) as (request: chrome.permissions.Permissions) => Promise<boolean>;
+    vi.spyOn(world.chrome.permissions, "request").mockImplementationOnce((async (asked: chrome.permissions.Permissions) => {
+      const yes = await request(asked);
+      world.revokeHostAccess("http://127.0.0.1/*");
+      return yes;
+    }) as never);
+    await services.shareService("notes", "http://localhost:3400");
+    expect(world.callsTo("permissions.request")).toEqual([[{ origins: LOOPBACK }], [{ origins: LOOPBACK }]]);
+    expect(adds()).toBe(1);
+    expect([...world.hostAccess].sort()).toEqual([...LOOPBACK].sort());
+  });
+});
+
+describe("a share in one tab while another prunes the allowed addresses (Delete profile, Clear all data)", () => {
+  /** A Services page of the running profile; its `addService` waits for `gate` once it is called. */
+  async function servicesPage(gate?: Promise<void>, reached?: () => void) {
+    const extensionHost = await host();
+    return world.load("page", async () => {
+      const { setBrowserHost } = await import("@ghostly/browser/host");
+      setBrowserHost(extensionHost);
+      const { engine } = await import("@ghostly/browser/platform/engine");
+      vi.spyOn(engine, "call").mockImplementation((async (method: string, params: { target: string }) => {
+        if (method !== "addService") return;
+        reached?.();
+        await gate;
+        await shareIn("ghostly", params.target);
+      }) as never);
+      return (await import("@ghostly/browser/platform/services")).servicesPlatform!;
+    });
+  }
+
+  const allowed = async () => (await world.chrome.storage.local.get("localAccessAllowed:"))["localAccessAllowed:"];
+
+  it("keeps the address allowed and shared while the prune was reading the profiles", async () => {
+    await shareIn("ghostly", "http://localhost:9000");
+    await (await host()).requestLocalAccess("http://localhost/*", "http://localhost:9000");
+    const services = await servicesPage();
+    // The prune read the running profile's apps and list, and is reading the next profile's.
+    const databases = indexedDB.databases.bind(indexedDB);
+    let open!: () => void;
+    let reached!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const at = new Promise<void>((resolve) => { reached = resolve; });
+    vi.spyOn(indexedDB, "databases").mockImplementationOnce(databases).mockImplementationOnce(async () => { reached(); await gate; return databases(); });
+    const releasing = (await host()).releaseUnusedLocalAccess!();
+    await at;
+    const sharing = services.shareService("notes", "http://localhost:7000");
+    await settle();
+    open();
+    await Promise.all([releasing, sharing]);
+    expect(await targetsIn("ghostly")).toEqual(["http://localhost:7000", "http://localhost:9000"]);
+    expect(await allowed()).toEqual(["http://localhost:9000", "http://localhost:7000"]);
+  });
+
+  it("keeps the address of a share whose app was not added yet when the prune read the apps", async () => {
+    await shareIn("ghostly", "http://localhost:9000");
+    await (await host()).requestLocalAccess("http://localhost/*", "http://localhost:9000");
+    let open!: () => void;
+    let reached!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const at = new Promise<void>((resolve) => { reached = resolve; });
+    const services = await servicesPage(gate, reached);
+    // The Allow landed; the app's row has not.
+    const sharing = services.shareService("notes", "http://localhost:7000");
+    await at;
+    const releasing = (await host()).releaseUnusedLocalAccess!();
+    await settle();
+    open();
+    await Promise.all([releasing, sharing]);
+    expect(await targetsIn("ghostly")).toEqual(["http://localhost:7000", "http://localhost:9000"]);
+    expect(await allowed()).toEqual(["http://localhost:9000", "http://localhost:7000"]);
   });
 });

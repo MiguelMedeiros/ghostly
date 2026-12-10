@@ -329,12 +329,13 @@ function readRange(value: unknown): { offset: number; length: number } {
 }
 
 /**
- * How many bytes a `storage.keys` answer takes as JSON, escapes included: a key is bounded by its UTF-8 bytes, but a
- * control character, one byte kept, is six as JSON (`\u0001`), so a full scope's list reaches about 3.7 MB.
+ * How many bytes a `storage.keys` answer takes as JSON, escapes included, in UTF-8 as every answer is counted: a key is
+ * bounded by its UTF-8 bytes, but a control character, one byte kept, is six as JSON (`\u0001`), so a full scope's list
+ * reaches about 3.7 MB.
  */
-function keysBytes(keys: readonly string[]): number {
+export function keysBytes(keys: readonly string[]): number {
   let bytes = 2;
-  for (const key of keys) bytes += JSON.stringify(key).length + 1;
+  for (const key of keys) bytes += utf8Bytes(JSON.stringify(key)) + 1;
   return bytes;
 }
 
@@ -359,6 +360,8 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
    * the Desktop's one writing lock in turn on threads of their own, holding off every other app's pick for seconds.
    */
   let forgetting: Promise<unknown> = Promise.resolve();
+  /** The `files.list` asking the person about kept picks, one at a time and apart from `reading`. */
+  let askingKept: Promise<unknown> = Promise.resolve();
   const scope = launch.chat?.linkId ?? "alone";
   const chatAllowed = !!launch.chat && launch.permissions.includes("chat");
   /** Linked files: only for an app granted `files`, in a client that keeps them. Not a version's: the outer platform's. */
@@ -370,6 +373,13 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
    * unserved yet. The engine answers the same id for a file served again, so each serve needs its own unserve.
    */
   const serving = new Map<string, { file: string; size: number; count: number }>();
+  /**
+   * The app's serves and unserves, one at a time and in order: an unserve that overtook a serve of the same file ended
+   * the id that serve was then answered with, and the app was handed a serve the engine no longer held.
+   */
+  let serveTurn: Promise<unknown> = Promise.resolve();
+  /** Counts the times every serve ended at once (the contact's close, the app's stop): a serve answered across one is gone. */
+  let servesCleared = 0;
   /** The last serve ids this app ended: an ask under one that was on its way is still answered, so its place frees at once. */
   const ended: string[] = [];
   /** Says when the app starts or stops serving anything. */
@@ -403,7 +413,7 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
       if ("d" in frame) { if (peer) event("chat.message", frame.d as MiniAppJson); return; }
       if (frame.o === "open") { peer = { version: frame.v }; event("chat.peer", { open: true, version: frame.v }); }
       // The contact's side closed (or the session went): every serve ended with it.
-      else { peer = null; servingChange(() => serving.clear()); ended.length = 0; event("chat.peer", { open: false }); }
+      else { peer = null; servesCleared++; servingChange(() => serving.clear()); ended.length = 0; event("chat.peer", { open: false }); }
     });
     const lane = ranges(), files = linkedFiles();
     const asks = lane && files ? lane.onAsk((askLink, ask) => {
@@ -432,6 +442,7 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
     if (phase === "stopped") return;
     phase = "stopped";
     alive.abort();
+    servesCleared++;
     servingChange(() => serving.clear());
     ended.length = 0;
     unsubscribe?.();
@@ -569,8 +580,16 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
         if (!files) return refuse("not-allowed");
         // Asking the person again about kept picks is a sheet, as a pick's: only for an app on screen.
         const ask = await shown();
+        // Their answer is waited for apart from the chain, where a sheet left open held the app's own `file`,
+        // `storage.keys`, `files.read` and `files.serve` until it was answered: those answer as the files read now.
+        // Lists ask one at a time, so a second one waits for the first one's sheet, as it did on the chain.
+        if (ask && files.askKept) {
+          const asked = askingKept.then(() => files.askKept!(launch.ref, launch.title, alive.signal));
+          askingKept = asked.catch(() => {});
+          await asked;
+        }
         // Counted as file bytes: 100 000 links answered 15 MB, and 50 lists a second made the page copy 758 MB a second.
-        return { value: await counted(() => files.list(launch.ref, launch.title, alive.signal, ask), listBytes) as unknown as MiniAppJson };
+        return { value: await counted(() => files.list(launch.ref, launch.title, alive.signal, ask && !files.askKept), listBytes) as unknown as MiniAppJson };
       }
       case "files.read": {
         const files = linkedFiles();
@@ -591,33 +610,48 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
         if (!files || !lane || !launch.chat) return refuse("not-allowed");
         const id = args[0];
         if (typeof id !== "string" || !LINK_ID.test(id)) refuse("bad-request");
+        // A stop or the contact's close from here on ends what this serve would be answered with.
+        const cleared = servesCleared;
         // Its size, as the contact's reads tell it: an id this app does not keep, or cannot read now, is gone.
         // The one link where the host can look it up: a library's whole list per serve spent the app's second on it.
         const entry = files.entry
           ? await counted(() => files.entry!(launch.ref, id as string), (link) => (link ? listBytes([link]) : 0))
           : (await counted(() => files.list(launch.ref, launch.title, alive.signal), listBytes)).find((link) => link.id === id);
         if (!entry?.available) refuse("gone");
-        const answer = await lane.serve(launch.chat!.linkId, launch.ref, id as string);
-        if ("error" in answer) refuse(answer.error);
-        const { serve } = answer as { serve: string };
-        const held = serving.get(serve);
-        const count = (held && held.file === id ? held.count : 0) + 1;
-        servingChange(() => serving.set(serve, { file: id as string, size: entry!.size, count }));
-        return { value: serve };
+        const stillServing = () => { if (servesCleared !== cleared) refuse(phase === "stopped" ? "stopped" : "peer-closed"); };
+        const turn = serveTurn.then(async () => {
+          // Ended while its file was looked up or a serve before it was answered: the engine is not asked.
+          stillServing();
+          const answer = await lane.serve(launch.chat!.linkId, launch.ref, id as string);
+          if ("error" in answer) refuse(answer.error);
+          // The contact closed or the app stopped while the engine answered: that ended the serve it answered with.
+          stillServing();
+          const { serve } = answer as { serve: string };
+          const held = serving.get(serve);
+          const count = (held && held.file === id ? held.count : 0) + 1;
+          servingChange(() => serving.set(serve, { file: id as string, size: entry!.size, count }));
+          return serve;
+        });
+        serveTurn = turn.catch(() => {});
+        return { value: await turn };
       }
       case "files.unserve": {
         const lane = ranges();
         if (!linkedFiles() || !lane || !launch.chat) return refuse("not-allowed");
         const serve = args[0];
         if (typeof serve !== "string" || !LINK_ID.test(serve)) refuse("bad-request");
-        const held = serving.get(serve as string);
-        if (held && held.count > 1) held.count--;
-        else if (held) {
-          servingChange(() => serving.delete(serve as string));
-          ended.push(serve as string);
-          if (ended.length > ENDED_SERVES_KEPT) ended.shift();
-          await lane.unserve(launch.chat!.linkId, serve as string);
-        }
+        const turn = serveTurn.then(async () => {
+          const held = serving.get(serve as string);
+          if (held && held.count > 1) held.count--;
+          else if (held) {
+            servingChange(() => serving.delete(serve as string));
+            ended.push(serve as string);
+            if (ended.length > ENDED_SERVES_KEPT) ended.shift();
+            await lane.unserve(launch.chat!.linkId, serve as string);
+          }
+        });
+        serveTurn = turn.catch(() => {});
+        await turn;
         return {};
       }
       case "remote.read":
@@ -751,10 +785,14 @@ export interface RunningApp {
 /**
  * Whether an app's frame is on screen: in the page, in a tab that shows, and not under anything hidden (a chat kept
  * loaded behind another one, a panel Back hid), nor inert under a layer over it (an app open alone, a dialog): a frame
- * covered that way still counts as visible to `checkVisibility`.
+ * covered that way still counts as visible to `checkVisibility`. The client's own dialogs (the chat's Apps, Forward, a
+ * payment's review) make nothing inert: one that shows, holds no part of the app and is not itself under a layer (another
+ * app open alone, under this one) covers it too, or the app's file sheet came up over it and took the focus from its field.
  */
 export function onScreen(frame: HTMLIFrameElement): boolean {
-  return frame.isConnected && document.visibilityState !== "hidden" && !frame.closest("[inert]") && (frame.checkVisibility?.() ?? true);
+  return frame.isConnected && document.visibilityState !== "hidden" && !frame.closest("[inert]") && (frame.checkVisibility?.() ?? true)
+    && ![...document.querySelectorAll<HTMLElement>("[aria-modal='true'], dialog[open]")]
+      .some((layer) => !layer.contains(frame) && !layer.closest("[inert]") && (layer.checkVisibility?.() ?? true));
 }
 
 export interface AppWatch {

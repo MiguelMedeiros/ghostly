@@ -49,7 +49,9 @@ describe("the daemon's version", { timeout: 120_000 }, () => {
         const { id, method, params } = JSON.parse(line) as { id: number; method: string; params: { nonce?: string } };
         methods.push(method);
         if (method === "daemon.hello") { connection.write(JSON.stringify({ id, result: { proof: proof(secret, "daemon", params.nonce!) } }) + "\n"); return; }
-        connection.write(JSON.stringify({ id, result: method === "status" ? { version: "0.0.1", profile: "default" } : { chats: [] } }) + "\n");
+        // Its clock off too: `daemon status` says the note on stderr and keeps it out of the JSON.
+        const status = { version: "0.0.1", profile: "default", clockOffMs: 1_800_000, warning: "the clock note" };
+        connection.write(JSON.stringify({ id, result: method === "status" ? status : { chats: [] } }) + "\n");
       });
     });
     await new Promise<void>((listening, failed) => { server.once("error", failed); server.listen(socket, listening); });
@@ -59,6 +61,10 @@ describe("the daemon's version", { timeout: 120_000 }, () => {
       expect(listed.stderr).toContain(`the daemon runs 0.0.1 and this command is ${packageJson.version}`);
       expect(listed.stderr).toContain("ghostly daemon restart");
       expect(methods).toEqual(["daemon.hello", "status", "chat.list"]);
+      const status = await ghostly(["--home", other, "daemon", "status"]);
+      expect(ok(status)).toMatchObject({ running: true, clockOffMs: 1_800_000 });
+      expect(status.json).not.toHaveProperty("warning");
+      expect(status.stderr).toContain("ghostly: the clock note");
     } finally {
       server.close();
       rmSync(outside ? dirname(socket) : socket, { recursive: true, force: true });
@@ -381,9 +387,16 @@ describe("the daemon's version", { timeout: 120_000 }, () => {
     const listen = new Running(["--home", own, "listen", "--since", "0"], env);
     try {
       await listen.waitFor((l) => l.type === "daemon.started" && l.listen === true && l.pid === listen.child.pid);
-      // A `daemon --detach` refused as "A daemon already runs" is looked up here: the restart that would end the listen is not a surprise.
+      // A `daemon --detach` refused for the listen is looked up here: the restart that would end the listen is not a surprise.
       expect(ok(await ghostly(["--home", own, "daemon", "status"], { env }))).toMatchObject({ running: true, pid: listen.child.pid, listen: true });
       expect(ok(await ghostly(["--home", own, "status"], { env }))).toMatchObject({ mode: "daemon", pid: listen.child.pid, listen: true });
+      // Found in a bug hunt: `daemon --detach` (and `daemon`) said "A daemon already runs profile default" of a listen
+      // nobody started as one, with no pid and no way out. It names the listen and the step that puts a daemon in its place.
+      for (const args of [["daemon", "--detach"], ["daemon"]]) {
+        const refused = error(await ghostly(["--home", own, ...args], { env }), "busy", 1) as { message: string; details?: unknown };
+        expect(refused.message).toBe(`Profile default is run by a ghostly listen (process ${listen.child.pid}) as its daemon, not by a daemon: ghostly daemon restart starts one in its place and ends that listen; then listen again, through the daemon`);
+        expect(refused.details).toEqual({ pid: listen.child.pid, listen: true });
+      }
     } finally {
       await listen.stop();
     }

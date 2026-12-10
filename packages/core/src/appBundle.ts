@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
-import { toBase64Url, toZ32, utf8Encode } from "./bytes";
+import { APP_BUNDLE_MAGIC, pacer, toBase64Url, toZ32, utf8Encode, yieldThread } from "./bytes";
+export { APP_BUNDLE_MAGIC, pacer, yieldThread };
 import { canonicalJsonBytes, readCanonicalJson, type JsonValue } from "./canonicalJson";
 import { imageSize } from "./image";
 import {
@@ -22,7 +23,6 @@ import type { Signer } from "./signer";
  * stores a bundle and again before it runs one.
  */
 
-export const APP_BUNDLE_MAGIC = "GHOSTLYAPP1";
 const MAGIC = utf8Encode(APP_BUNDLE_MAGIC);
 
 export const APP_BUNDLE_LIMITS = {
@@ -308,42 +308,6 @@ export interface AppBundle {
 export type AppBundleReading = { ok: true; bundle: AppBundle } | { ok: false; reason: AppBundleRefusal; detail?: string };
 
 const u32 = (b: Uint8Array, at: number) => ((b[at]! << 24) >>> 0) + (b[at + 1]! << 16) + (b[at + 2]! << 8) + b[at + 3]!;
-
-/**
- * Lets the thread go for one turn: what waits (input, drawing, timers, port messages, IndexedDB answers) runs, then the
- * caller goes on. A message to itself, queued behind the page's other tasks. Never `scheduler.yield()`: in Chromium its
- * continuation outranks every normal task, so a paced read of 4096 revocations held the page's timers, its apps' broker
- * ports and IndexedDB for the whole 1.8 s. Never `setTimeout(0)` but as the last resort: from the fifth nested timer on
- * the browser waits at least 4 ms (HTML's clamp), which made that read take 60% longer than the work, and a hidden tab
- * runs timers once a second.
- */
-export function yieldThread(): Promise<void> {
-  if (typeof MessageChannel === "function") {
-    return new Promise((resolve) => {
-      const channel = new MessageChannel();
-      channel.port1.onmessage = () => {
-        channel.port1.close();
-        resolve();
-      };
-      channel.port2.postMessage(null);
-    });
-  }
-  return new Promise((resolve) => setTimeout(resolve, 0));
-}
-
-/**
- * A pause for a loop of short steps: `await pause()` after each step lets the thread go once `sliceMs` of work has
- * run since the last time, and answers at once otherwise.
- */
-export function pacer(sliceMs: number): () => Promise<void> | undefined {
-  let since = performance.now();
-  return () => {
-    if (performance.now() - since < sliceMs) return undefined;
-    return yieldThread().then(() => {
-      since = performance.now();
-    });
-  };
-}
 
 /** `sha256Paced` hashes up to this much at once: under a millisecond of the thread. */
 const HASH_AT_ONCE = 64 * 1024;

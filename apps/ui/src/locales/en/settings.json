@@ -1,6 +1,13 @@
 {
   "about": "About",
   "appearance": "Appearance",
+  "blocked": {
+    "hint": "Block a contact from their chat's menu: nothing they send reaches you, on any of your devices.",
+    "none": "No blocked contacts",
+    "title": "Blocked contacts",
+    "unblock": "Unblock",
+    "unblockLabel": "Unblock {{name}}"
+  },
   "changePassword": "Change password",
   "chatListDensities": {
     "comfortable": "Comfortable",
@@ -62,6 +69,15 @@
   "deleteAllChatsConfirm": "Delete all {{count}} chats?",
   "deleteAllChatsConfirm_one": "Delete your only chat?",
   "deleteAllChatsHint": "Messages and files go. Settings and wallets stay.",
+  "escrowMainnetBeta": "Protected Payments: Mainnet (Beta)",
+  "escrowMainnetBetaAck": "I have verified my recovery seed backup and understand Mainnet (Beta) contracts lock real Bitcoin (bc1p...).",
+  "escrowMainnetBetaBadge": "MAINNET BETA",
+  "escrowMainnetBetaConfirm": "Enable Mainnet (Beta)",
+  "escrowMainnetBetaDialogBody": "Enabling Mainnet (Beta) lets this profile create, join, and fund 2-of-3 Taproot Protected Payment contracts using real Bitcoin (bc1p...). On-chain transactions are irreversible and pay real miner fees.",
+  "escrowMainnetBetaDialogSeed": "Before funding any Mainnet contract, verify that your Ghostly profile backup and Bitcoin wallet recovery seed are safely written down.",
+  "escrowMainnetBetaDialogTitle": "Enable Protected Payments on Mainnet (Beta)?",
+  "escrowMainnetBetaHint": "Allow 2-of-3 Taproot escrow contracts with real Bitcoin (bc1p...). Off by default.",
+  "escrowSection": "Protected Payments",
   "groupDownloads": {
     "always": "Always",
     "hint": "Voice messages and small files",
@@ -156,12 +172,14 @@
   "searchEmpty": "No settings match",
   "searchWords": {
     "account": "account",
+    "blocked": "block, blocked, unblock, contact, ignore",
     "camera": "video, webcam",
     "chatList": "compact, comfortable, rows",
     "clearData": "reset, erase, wipe",
     "colour": "colour, accent, theme",
     "deleteChats": "erase, history",
     "domains": "DNS, DoH",
+    "escrowMainnetBeta": "escrow, mainnet, bitcoin, protected payments, taproot, multisig, pls",
     "groupDownloads": "automatic, auto-download, media, Wi-Fi, mobile data, voice messages, files, groups",
     "language": "translation, locale",
     "linkPreviews": "links, URL",

@@ -93,7 +93,7 @@ describe("a reaction arriving in a long open chat", () => {
   const reactions = { peer: { e: "👍", n: 1, at: NOW } };
   const note = { at: NOW, by: "peer", emoji: "👍", snippet: "message 990", mine: false };
 
-  it("costs what an edit does: the row and the chat list's note in one write, no walk over the history", async () => {
+  it("updates the row and the chat list's note in memory with zero localStorage writes or parses, and no walk over the history", async () => {
     const { linkId, peer, row, reads } = await longChat("c");
     const watch = watchSession("c");
     fakeEngine.emit({ kind: "message-changes", linkId, messages: [row(990, { reactions })], deleted: [] });
@@ -105,13 +105,14 @@ describe("a reaction arriving in a long open chat", () => {
     const cost = watch.count();
     watch.stop();
     expect(reads()).toBe(0);
-    expect(cost).toEqual({ writes: 1, parses: 1, told: 1 });
+    expect(cost).toEqual({ writes: 0, parses: 0, told: 1 });
+    expect(localStorage.getItem("ghostly_c")!).not.toContain("message 990");
     const session = loadSession("c")!;
     expect(session.lastReaction).toEqual(note);
     expect(session.messages[990]).toMatchObject({ id: "peer_990", reactions });
   });
 
-  it("its note, told after the row was mirrored, is written once and leaves the history mirrored", async () => {
+  it("its note, told after the row was mirrored, updates in memory with zero localStorage writes and leaves the history mirrored", async () => {
     const { linkId, peer, row, reads } = await longChat("d");
     const watch = watchSession("d");
     fakeEngine.emit({ kind: "message-changes", linkId, messages: [row(990, { reactions })], deleted: [] });
@@ -123,7 +124,8 @@ describe("a reaction arriving in a long open chat", () => {
     const cost = watch.count();
     watch.stop();
     expect(reads()).toBe(0);
-    expect(cost).toEqual({ writes: 2, parses: 2, told: 2 });
+    expect(cost).toEqual({ writes: 0, parses: 0, told: 2 });
+    expect(localStorage.getItem("ghostly_d")!).not.toContain("message 990");
     expect(loadSession("d")!.lastReaction).toEqual(note);
   });
 });

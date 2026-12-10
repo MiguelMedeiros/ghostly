@@ -270,6 +270,19 @@ describe("what it says", () => {
     expect(screen.getByTestId("message-details-keys-hint")).toHaveTextContent("Keys are never shown here.");
   });
 
+  it("a long text's excerpt ends before an emoji it would cut in half, or a family emoji it would cut into its parts", async () => {
+    fakeEngine.on("messageDetails", () => null);
+    for (const [text, kept] of [[`${"a".repeat(89)}😀 and more`, "a".repeat(89)], [`${"a".repeat(85)}👨‍👩‍👧 and more`, "a".repeat(85)]]) {
+      const { user, unmount, container } = bubble({ text });
+      await detailsClick(user, container.querySelector("[data-message-bubble]")!);
+      const excerpt = await screen.findByTestId("message-details-excerpt");
+      expect(excerpt).toHaveTextContent(`${kept}…`);
+      // No half of an emoji (a lone surrogate) in it.
+      expect(excerpt.textContent).not.toMatch(/\p{Cs}/u);
+      unmount();
+    }
+  });
+
   it("a text received through an Iroh relay names the relay", async () => {
     fakeEngine.on("messageDetails", () => textView({
       message: { id: "peer_x", wireId: "w", linkId: "link-1", sender: "peer", timestamp: 1_700_000_000_000, via: "datalink", kind: "text", textBytes: 5 },
@@ -468,6 +481,14 @@ describe("the words", () => {
     expect(formatDuration(125_000)).toBe("2 min 5 s");
   });
 
+  it("a size that rounds up to 1024 KB is said in MB, MB staying the top unit", () => {
+    expect(formatBytes(1_048_524)).toBe("1,023.9 KB (1,048,524 bytes)");
+    expect(formatBytes(1_048_525)).toBe("1.0 MB (1,048,525 bytes)");
+    expect(formatBytes(1_048_575)).toBe("1.0 MB (1,048,575 bytes)");
+    expect(formatBytes(1_048_575, translateWith(locales.pt, "pt"))).toBe("1,0 MB (1.048.575 bytes)");
+    expect(formatBytes(1024 ** 3 - 1)).toBe("1,024.0 MB (1,073,741,823 bytes)");
+  });
+
   it("in another language: its words, its numbers and its times, with the JSON copy still in English", () => {
     const pt = translateWith(locales.pt, "pt");
     expect(formatBytes(3_000_000, pt)).toBe("2,9 MB (3.000.000 bytes)");
@@ -498,6 +519,28 @@ describe("the words", () => {
     expect(sends().map(line => line.replace(/^.*\(/, "("))).toEqual(["(sent)", "(failed: closed)", "(sending)"]);
     for (const [language, said] of [["pt", ["(enviado)", "(falhou: closed)", "(enviando)"]], ["ar", ["(أُرسل)", "(فشل: closed)", "(جارٍ الإرسال)"]]] as const)
       expect(sends(translateWith(locales[language], language)).map(line => line.replace(/^.*\(/, "("))).toEqual(said);
+  });
+
+  // 1 byte (and 0 in French and Portuguese) reads in the singular, so a participle after the size would not agree with
+  // it ("1 octet scellés"): the confirmed and sealed lines say the size where nothing has to agree with it.
+  it.each([
+    ["fr", ["0 octet en stockage durable", "1 octet en stockage durable", "2 octets en stockage durable"], ["n° 1 dans la boîte", "n° 1 dans la boîte, scellé (1 octet)", "n° 1 dans la boîte, scellé (2 octets)"]],
+    ["es", ["0 bytes en almacenamiento duradero", "1 byte en almacenamiento duradero", "2 bytes en almacenamiento duradero"], ["#1 en el buzón", "#1 en el buzón, sellado (1 byte)", "#1 en el buzón, sellado (2 bytes)"]],
+    ["pt", ["0 byte em armazenamento seguro", "1 byte em armazenamento seguro", "2 bytes em armazenamento seguro"], ["#1 na caixa de correio", "#1 na caixa de correio, selado (1 byte)", "#1 na caixa de correio, selado (2 bytes)"]],
+    ["it", ["0 byte in archiviazione durevole", "1 byte in archiviazione durevole", "2 byte in archiviazione durevole"], ["n. 1 nella casella", "n. 1 nella casella, sigillato (1 byte)", "n. 1 nella casella, sigillato (2 byte)"]],
+  ] as const)("in %s, the confirmed and sealed sizes read right at 0, 1 and 2 bytes", (language, confirmed, held) => {
+    const t = translateWith(locales[language], language);
+    const said = (n: number) => {
+      const file = { id: "f", name: "x.bin", size: n, mime: "application/octet-stream" };
+      const model = buildDetails(message({ id: "me_f", text: "x.bin", delivery: undefined, file }), textView({
+        message: { id: "me_f", linkId: "link-1", sender: "me", timestamp: 1_700_000_000_000, via: "hold", kind: "file", textBytes: n },
+        details: { hold: { seq: 1, bytes: n } },
+        file: { ...file, protocol: "files/3", state: "offered", confirmed: n, since: 1_700_000_000_100 },
+      }), { t });
+      const row = (label: string) => model.sections.flatMap(s => s.rows).find(r => r.label === t(`messageDetails.label.${label}` as Parameters<typeof t>[0]))?.value;
+      return [row("confirmed"), row("heldItem")];
+    };
+    expect([0, 1, 2].map(said)).toEqual([0, 1, 2].map(i => [confirmed[i], held[i]]));
   });
 
   it("in Arabic, a duration says short units, right for every number (a full noun changes form from 3 to 10)", () => {

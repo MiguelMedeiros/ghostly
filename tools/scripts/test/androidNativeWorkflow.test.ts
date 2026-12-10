@@ -5,10 +5,10 @@ import { RUST_INPUTS } from "../ci-changes.mjs";
 
 /**
  * android-native.yml is the pull request lane that builds the Rust workspace for Android (debug APKs, then the
- * emulator). The build reads the workspace's crates and its root files: Cargo.toml (members, the vendored tauri
- * patch), Cargo.lock and rust-toolchain.toml (rustup finds it above apps/desktop, whatever the workflow installs). A
- * pull request that changes only a root file (#6048 pinned Rust for every build, Android targets included) merged
- * without an Android build.
+ * emulator). The build reads the workspace's crates and its root files: Cargo.toml (workspace members), Cargo.lock and
+ * rust-toolchain.toml (rustup finds it above apps/desktop, whatever the workflow installs). A pull request that
+ * changes only a root file (#6048 pinned Rust for every build, Android targets included) merged without an Android
+ * build.
  */
 const root = resolve(import.meta.dirname, "../../..");
 const text = readFileSync(resolve(root, ".github/workflows/android-native.yml"), "utf8");

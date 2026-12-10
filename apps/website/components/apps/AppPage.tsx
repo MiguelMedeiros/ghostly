@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { Shell } from "@/components/site/Shell";
 import { APP_URL, NO_INTERNET, PERMISSIONS, VIEWS, apps, clientLabel } from "@/content/apps";
+import { descriptionParagraphs } from "@/lib/appDescription";
 import { ICON_DRAWN } from "@/lib/appIcon";
+import { appLinks } from "@/lib/appLinks";
 import { linkText } from "@/lib/linkText";
 import type { StoreApp } from "@/lib/storeRead";
 import { AppIcon } from "./AppIcon";
@@ -23,7 +25,8 @@ export function AppPage({ app, store }: { app: StoreApp; store: string }) {
     { label: t.version, value: app.version },
     app.category && { label: t.category, value: app.category },
   ].filter((m): m is { label: string; value: string } => Boolean(m));
-  const source = app.homepage ?? app.repo;
+  const { source, website } = appLinks(app);
+  const description = descriptionParagraphs(app.description ?? "");
 
   return (
     <Shell>
@@ -35,13 +38,17 @@ export function AppPage({ app, store }: { app: StoreApp; store: string }) {
           <div className="ap-head">
             <AppIcon app={app} size={ICON_DRAWN.page} />
             <div className="ap-head-copy">
-              <h1 className="h-section ap-app-title">{app.title}</h1>
-              <p className="lead">{app.tagline}</p>
+              <h1 className="h-section ap-app-title" dir="auto">
+                {app.title}
+              </h1>
+              <p className="lead" dir="auto">
+                {app.tagline}
+              </p>
               <dl className="ap-meta">
                 {meta.map((m) => (
                   <div key={m.label}>
                     <dt>{m.label}</dt>
-                    <dd>{m.value}</dd>
+                    <dd dir="auto">{m.value}</dd>
                   </div>
                 ))}
               </dl>
@@ -82,7 +89,7 @@ export function AppPage({ app, store }: { app: StoreApp; store: string }) {
               {t.install.title}
             </h2>
             <ol className="ap-steps">
-              {t.install.steps(app.title, app.fingerprint, app.release).map((step) => (
+              {t.install.steps(app.title, app.fingerprint, app.release, app.view).map((step) => (
                 <li key={step}>{step}</li>
               ))}
             </ol>
@@ -105,14 +112,14 @@ export function AppPage({ app, store }: { app: StoreApp; store: string }) {
           {/* The publisher's own words, after Ghostly's (what it can do, the key to check), under a heading that says whose
               they are: first, a line like "✓ Verified by Ghostly, no internet" read as the site's, and 2000 characters of
               lines pushed the permissions far down. As the install screen draws it (apps/ui AppDescription). */}
-          {app.description && (
+          {description.length > 0 && (
             <section className="ap-block ap-description" aria-labelledby="ap-from">
               <h2 id="ap-from" className="h-card">
                 {t.fromPublisher}
               </h2>
-              {app.description.split(/\n+/).map((line, i) => (
+              {description.map((paragraph, i) => (
                 <p key={i} dir="auto">
-                  {line}
+                  {paragraph}
                 </p>
               ))}
             </section>
@@ -159,6 +166,14 @@ export function AppPage({ app, store }: { app: StoreApp; store: string }) {
                   </dd>
                 </div>
               )}
+              {website && (
+                <div>
+                  <dt>{t.website}</dt>
+                  <dd>
+                    <ExternalLink href={website} />
+                  </dd>
+                </div>
+              )}
               {app.support && (
                 <div>
                   <dt>{t.support}</dt>
@@ -170,7 +185,7 @@ export function AppPage({ app, store }: { app: StoreApp; store: string }) {
               {app.releaseNotes && (
                 <div>
                   <dt>{t.notes}</dt>
-                  <dd>{app.releaseNotes}</dd>
+                  <dd dir="auto">{app.releaseNotes}</dd>
                 </div>
               )}
             </dl>

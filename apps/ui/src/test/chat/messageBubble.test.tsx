@@ -9,8 +9,8 @@ import { previewText } from "../../lib/chatList";
 import { publicKeyLabel } from "../../lib/publicKeyLabel";
 import { servicesPlatform } from "../../lib/platform";
 import type { ChatMessage } from "../../lib/types";
-import { fakeEngine, linkView } from "../fakeEngine";
-import { REGTEST_INVOICE } from "../payments/fixtures";
+import { fakeEngine, linkView, paymentView } from "../fakeEngine";
+import { mint, REAL_MINT, REGTEST_INVOICE } from "../payments/fixtures";
 import { renderApp } from "../render";
 import type { MessageReaction } from "@ghostly/browser/shared/types";
 import { fileURLToPath } from "node:url";
@@ -301,6 +301,28 @@ describe("MessageBubble: a picture link under each shell's img-src", () => {
     await user.click(screen.getByTestId("image-reveal"));
     expect(await screen.findByRole("link", { name: url })).toHaveAttribute("href", url);
     expect(image(container)).toBeNull();
+  });
+
+  it.each([
+    ["the site answers 404", async () => new Response("", { status: 404 })],
+    ["what comes is over the 5 MiB a picture may have", async () => answer(new Uint8Array(6 * 1024 * 1024))],
+    ["what comes is a page, not a picture", async () => answer(new TextEncoder().encode("<html>".repeat(100_000)))],
+  ])("my own picture link is read once for a bubble drawn again, not again each time, when %s", async (_, respond) => {
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(respond);
+    const url = "https://cdn.example.com/photos/cat.png";
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    for (let i = 0; i < 3; i++) {
+      const { unmount } = bubble({ text: url, sender: "me" });
+      expect(await screen.findByRole("link", { name: url })).toHaveAttribute("href", url);
+      unmount();
+    }
+    expect(fetched).toHaveBeenCalledTimes(1);
+    // Some minutes later the site may answer: the bubble drawn again asks it again.
+    now += 5 * 60_000;
+    bubble({ text: url, sender: "me" });
+    expect(await screen.findByRole("link", { name: url })).toBeInTheDocument();
+    expect(fetched).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -632,6 +654,12 @@ describe("MessageBubble: system lines", () => {
     expect(time).toHaveClass("whitespace-nowrap", "shrink-0");
   });
 
+  // At 320 px in Spanish and Portuguese a call's length showed "(1 min" on one line and "2 s)" on the next.
+  it.each(["es", "pt", "en"] as const)("keeps a call's length whole on one line in %s", (language) => {
+    renderApp(<MessageBubble message={message({ sender: "system", text: "Audio call ended", callEvent: { type: "call_ended", duration: 62_000 } })} peerPubKey="peer" />, { language });
+    expect(screen.getByText("(1 min 2 s)")).toHaveClass("whitespace-nowrap");
+  });
+
   it("lets a system line be deleted too, from its menu", async () => {
     const { user } = bubble({ sender: "system", text: "Call ended", callEvent: { type: "call_ended" } }, { onDelete: () => {} });
     await user.click(screen.getByTestId("message-options"));
@@ -693,6 +721,17 @@ describe("MessageBubble: delivery", () => {
       act(() => { window.dispatchEvent(new Event("online")); });
       expect(mark()).not.toHaveAccessibleName("You are offline");
     } finally { onLine.mockRestore(); }
+  });
+
+  it.each(["waiting", "sending", "queued"] as const)("with Ghostly's own network switch off, a %s message says it waits for this device, not the contact", async (delivery) => {
+    // Bug hunt (2026-12-05): the device online and the switch off, it said "Waiting for your contact to be online".
+    fakeEngine.setState({ settings: { online: false } });
+    const { user } = bubble({ sender: "me", delivery });
+    expect(mark()).toHaveAccessibleName("You are offline");
+    await user.hover(mark());
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Sends by itself when you are back online.");
+    act(() => { fakeEngine.update({ settings: { online: true } }); });
+    expect(mark()).not.toHaveAccessibleName("You are offline");
   });
 
   it("with this device offline, a message the contact's hold keeps still waits for the contact", () => {
@@ -1497,5 +1536,23 @@ describe("a message that cannot be drawn, and what a peer can put in one", () =>
       expect(screen.queryByTestId("rich-codeblock")).toBeNull();
       expect(screen.getByTestId("message-text").textContent).toBe(deep);
     });
+  });
+});
+
+// A contact's payment is dated by its clock; its row's timestamp is when it came to this device, which decides.
+describe("MessageBubble: a payment's \"just arrived\" marks", () => {
+  const settled = (createdAt: number) =>
+    fakeEngine.setState({ links: [linkView()], wallet: { mints: [mint(REAL_MINT, 0)] }, payments: { "pay-1": paymentView({ kind: "payment", direction: "in", state: "settled", createdAt }) } });
+
+  it("shine for a payment that just came, dated an hour behind", () => {
+    settled(Date.now() - 3_600_000);
+    bubble({ paymentId: "pay-1", timestamp: Date.now(), sentAt: Date.now() - 3_600_000 });
+    expect(screen.getByTestId("payment-bubble")).toHaveClass("animate-sats-shine");
+  });
+
+  it("do not shine again for one that came a minute ago, dated a minute ahead", () => {
+    settled(Date.now() + 60_000);
+    bubble({ paymentId: "pay-1", timestamp: Date.now() - 60_000, sentAt: Date.now() + 60_000 });
+    expect(screen.getByTestId("payment-bubble")).not.toHaveClass("animate-sats-shine");
   });
 });

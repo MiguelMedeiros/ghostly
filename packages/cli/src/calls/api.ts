@@ -1,9 +1,12 @@
 import { bool, given, list, onlyKeys, str, type Lookup, type Method } from "../apiKit";
 import { CliError } from "../errors";
 
-/** What a one-shot looks up before any chat starts (api.ts `startOnceFound`): `hangup`'s call or chat, when it names one. */
+/**
+ * What a one-shot looks up before any chat starts (api.ts `startOnceFound`): `hangup`'s call or chat, when it names one.
+ * A chat named is the one whose call it hangs up: its id is what starts.
+ */
 export const CALL_LOOKUPS: Record<string, Lookup> = {
-  "call.hangup": (ctx, params) => { const ref = str(params, "call"); if (ref) ctx.calls.named(ref); },
+  "call.hangup": (ctx, params) => { const ref = str(params, "call"); return ref ? ctx.calls.named(ref) : undefined; },
 };
 
 /** Voice calls (WISP 1100 § Calls): the API methods. The audio itself goes over each call's own socket. */

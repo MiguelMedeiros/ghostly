@@ -1,0 +1,1 @@
+§ The frame, "In a community": a community whose metadata names no call node carries the call's messages in its own fleeting application frames, which its hubs pass on live and nobody keeps or catches up; a signal inside is sealed to its member alone as a 903 pair payload. Settles the open decision on how a community carries the frame.

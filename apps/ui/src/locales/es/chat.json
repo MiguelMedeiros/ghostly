@@ -29,15 +29,18 @@
     "save": "Guardar audio",
     "tooLarge": "Demasiado grande para reproducirlo aquí. Descárgalo para escucharlo."
   },
+  "block": {
+    "blocked": "Bloqueaste a este contacto",
+    "body": "Ya no podrá llamarte ni enviarte nada, y nada se lo avisa. El chat se queda. Desbloquéalo desde este menú o en Ajustes → Privacidad y seguridad.",
+    "confirm": "Bloquear",
+    "title": "¿Bloquear a {{name}}?"
+  },
   "compat": {
     "burned": "El chat se ha destruido",
     "continued": "Invitaste a tu contacto a un chat nuevo.",
     "hint": "Este chat se creó con un código de Ghostly 0.4. El texto y las llamadas siguen funcionando en ambos sentidos; un chat nuevo añade archivos, pagos y mensajes retenidos.",
     "label": "Chat de compatibilidad · Ghostly antiguo",
-    "open": "Abrir el chat nuevo",
-    "overLimit": "No se pudo publicar el mensaje: se superó el límite de la DHT.",
-    "sendFailed": "No se pudo enviar el mensaje. Revisa tu conexión.",
-    "tooLarge": "Demasiado largo para la DHT ({{bytes}} de {{max}} bytes). Acórtalo o envía un enlace."
+    "open": "Abrir el chat nuevo"
   },
   "connecting": "conectando",
   "createdHere": "Creaste este chat",
@@ -45,6 +48,8 @@
   "deleteForEveryone": "Eliminar para todos",
   "deleteForEveryoneGroupHint": "Se elimina también en los dispositivos de los miembros. Las apps antiguas muestran \"Mensaje eliminado\"; las copias guardadas se quedan.",
   "deleteForEveryoneHint": "Se elimina también en los dispositivos de tu contacto. Las apps antiguas muestran \"Mensaje eliminado\"; las copias guardadas se quedan.",
+  "deleteForEveryoneHintDhtContact": "Se elimina aquí ahora. Los dispositivos de tu contacto lo eliminan solo si el chat vuelve a tener conexión directa en una semana: el chat de tu contacto está en Solo DHT, hasta que la permita de nuevo. Las apps antiguas muestran \"Mensaje eliminado\"; las copias guardadas se quedan.",
+  "deleteForEveryoneHintDhtYou": "Se elimina aquí ahora. Los dispositivos de tu contacto lo eliminan solo si el chat vuelve a tener conexión directa en una semana: este chat está en Solo DHT, cámbialo desde el icono de conexión. Las apps antiguas muestran \"Mensaje eliminado\"; las copias guardadas se quedan.",
   "deleteMessage": "Eliminar mensaje",
   "deleteMessageHint": "Se elimina solo aquí. Tu contacto conserva su copia.",
   "deleteSendingFileHint": "Se elimina solo aquí. El envío se detiene; tu contacto no recibirá el archivo.",
@@ -170,7 +175,9 @@
     "gone": "Ya no está disponible",
     "leftHours": "quedan {{hours}} h",
     "leftHoursMinutes": "quedan {{hours}} h {{minutes}} min",
+    "leftHours_one": "queda {{hours}} h",
     "leftMinutes": "quedan {{minutes}} min",
+    "leftMinutes_one": "queda {{minutes}} min",
     "leftUnderMinute": "menos de un minuto restante",
     "noRoomDevice": "No hay espacio suficiente: quedan {{size}} en este dispositivo",
     "nobodyHas": "Nadie con quien estás conectado tiene este archivo todavía",
@@ -185,6 +192,7 @@
     "preparing": "Preparando… {{progress}}",
     "queuedHere": "Esperando su turno · {{done}} hecho",
     "queuedThere": "En cola de {{name}} · {{done}} hecho",
+    "rate": "{{size}}/s",
     "resendHint": "Lo ofrece de nuevo. Sigue desde lo que tu contacto ya tiene.",
     "restoring": "Cargando… · {{size}}",
     "resume": "Reanudar",
@@ -222,6 +230,7 @@
     "search": "Buscar chats",
     "select": "Seleccionar",
     "selected": "{{count}} seleccionados",
+    "selected_one": "{{count}} seleccionado",
     "send": "Enviar",
     "sentTo": "Enviado a {{names}}",
     "title": "Reenviar a…"
@@ -233,11 +242,11 @@
     "contactOnSession": "Contacto: se muestra cuando la sesión esté activa",
     "heldMany": "{{count}} elementos guardados para {{name}} · {{used}} MB de {{max}} MB",
     "heldOne": "1 elemento guardado para {{name}} · {{used}} MB de {{max}} MB",
-    "intro": "Mientras {{name}} no esté, lo que envíes espera en tu propio almacenamiento, sellado para que solo esa persona lo abra, hasta {{days}} días. Textos, imágenes y solicitudes de pago; nunca ecash. También tiene que permitirlo.",
+    "intro": "Mientras {{name}} no esté, lo que envíes espera en tu propio almacenamiento, sellado para que solo esa persona lo abra, hasta {{days}} días después de enviarlo, menos si sigues sin conexión. Textos, archivos y mensajes de voz de hasta {{size}}, y solicitudes de pago; nunca ecash. También tiene que permitirlo.",
     "noStorage": "Almacenamiento: sin configurar. Configura S3 en Perfil → Copias de seguridad para retener mensajes; recoger los suyos no lo necesita.",
     "nothing": "Retenido: nada",
     "off": "Desactivado en este chat",
-    "privacy": "Tu almacenamiento y los relays solo ven elementos sellados, su tamaño y cuándo se mueven. Un elemento retenido se puede recoger hasta siete días después de tu última conexión.",
+    "privacy": "Tu almacenamiento y los relays solo ven elementos sellados, su tamaño y cuándo se mueven.",
     "quota": "Retenido para {{name}}: {{count}} de {{max}} elementos · {{bytes}} de {{maxBytes}}",
     "refusedMany": "{{count}} elementos retenidos de {{name}} no se pudieron verificar y se rechazaron.",
     "refusedOne": "1 elemento retenido de {{name}} no se pudo verificar y se rechazó.",
@@ -250,6 +259,7 @@
   "jump": {
     "bottom": "Desplazar al final",
     "count": "{{count}} nuevos",
+    "count_one": "{{count}} nuevo",
     "new": "{{count}} mensajes nuevos, desplazar al final",
     "newOne": "1 mensaje nuevo, desplazar al final"
   },
@@ -276,6 +286,7 @@
     "wantsToSend": "{{name}} quiere enviarlo · quedan {{size}}"
   },
   "menu": {
+    "block": "Bloquear contacto",
     "continueNew": "Continuar en un chat nuevo",
     "hold": "Retener mensajes…",
     "more": "Más…",
@@ -285,6 +296,7 @@
     "pin": "Fijar chat",
     "refresh": "Actualizar",
     "techInfo": "Información técnica",
+    "unblock": "Desbloquear contacto",
     "unpin": "Dejar de fijar"
   },
   "message": {
@@ -358,6 +370,7 @@
     "arkAddress": "Dirección Ark",
     "bitcoinAddress": "₿ Dirección Bitcoin",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Depósito Taproot",
     "invoice": "⚡ Factura Lightning",
     "lightningAddress": "Dirección Lightning",
     "lightningOffer": "⚡ Oferta Lightning",
@@ -386,8 +399,12 @@
     "payment": "No se pudo recibir un pago: {{reason}}",
     "sats": "No se pudieron recibir {{amount}} sats: {{reason}}",
     "satsFedimint": "No se pudieron recibir {{amount}} sats por Fedimint: {{reason}}",
+    "satsFedimint_one": "No se pudo recibir {{amount}} sat por Fedimint: {{reason}}",
+    "sats_one": "No se pudo recibir {{amount}} sat: {{reason}}",
     "testSats": "No se pudieron recibir {{amount}} sats de prueba: {{reason}}",
-    "testSatsFedimint": "No se pudieron recibir {{amount}} sats de prueba por Fedimint: {{reason}}"
+    "testSatsFedimint": "No se pudieron recibir {{amount}} sats de prueba por Fedimint: {{reason}}",
+    "testSatsFedimint_one": "No se pudo recibir {{amount}} sat de prueba por Fedimint: {{reason}}",
+    "testSats_one": "No se pudo recibir {{amount}} sat de prueba: {{reason}}"
   },
   "reply": {
     "cancel": "Cancelar respuesta",
@@ -506,13 +523,14 @@
     "label": "Sin confirmar"
   },
   "video": {
-    "arriving": "Llegando",
+    "arrivingOf": "Llegando, {{progress}}",
     "cantPlay": "Este dispositivo no puede reproducir este vídeo ({{format}}). Descárgalo para verlo.",
     "exitFullScreen": "Salir de pantalla completa",
     "fullScreen": "Pantalla completa",
     "label": "Vídeo, {{length}}",
     "play": "Reproducir vídeo",
     "save": "Guardar vídeo",
+    "sendingOf": "Enviando, {{progress}}",
     "tooLarge": "Demasiado grande para reproducirlo aquí. Descárgalo para verlo."
   },
   "voice": {

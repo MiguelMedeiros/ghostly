@@ -127,9 +127,12 @@ export function MobileTabBar() {
                 {tab.icon}
                 {dot && <span data-testid="identities-attention" aria-hidden="true" className="nav-dot nav-dot-tab" />}
                 {wallet && <UnseenSatsDot unseen={unseen} tab backup={backupDue} />}
-                {/* Whose Settings these are: the active profile's picture, ringed when another one left something unread. */}
+                {/* Whose Settings these are: the active profile's picture, ringed when another one left something unread.
+                    Held by its left edge: grown with Android's font size (ProfileBadge), it widens away from the icon. In
+                    px, as the 24px icon is: a rem `left-5` grew with the browser's text size, and at 200 % the dot sat
+                    16px past the icon, cut by the screen's edge on a phone. */}
                 {account && (
-                  <span data-testid="mobile-tab-profile" aria-hidden="true" className="absolute bottom-0 -right-2.5 rounded-full" style={{ boxShadow: `0 0 0 2px var(--theme-panel-header)${others ? ", 0 0 0 3.5px var(--theme-accent)" : ""}` }}>
+                  <span data-testid="mobile-tab-profile" aria-hidden="true" className="absolute bottom-0 left-[20px] rounded-full" style={{ boxShadow: `0 0 0 2px var(--theme-panel-header)${others ? ", 0 0 0 3.5px var(--theme-accent)" : ""}` }}>
                     <ProfileBadge entry={glances.current} size={14} avatar={myAvatar} />
                     {fresh && <span data-testid="mobile-tab-profile-new" className="profile-others-new" />}
                   </span>

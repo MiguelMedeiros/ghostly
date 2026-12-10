@@ -162,11 +162,25 @@ export function deviceLinkPairing(d: Uint8Array, signer: Signer, peerKey: Uint8A
 export const DEVICES_CAPABILITY = "devices/1";
 export const HANDOFF_CAPABILITY = "handoff/1";
 export const ENROLL_CAPABILITY = "enroll/1";
-export type DeviceCapability = typeof DEVICES_CAPABILITY | typeof HANDOFF_CAPABILITY | typeof ENROLL_CAPABILITY;
-export const DEVICE_CAPABILITIES: readonly DeviceCapability[] = [DEVICES_CAPABILITY, HANDOFF_CAPABILITY, ENROLL_CAPABILITY];
+export const COMPANION_SYNC_CAPABILITY = "companion-sync/1";
+export type DeviceCapability =
+  | typeof DEVICES_CAPABILITY
+  | typeof HANDOFF_CAPABILITY
+  | typeof ENROLL_CAPABILITY
+  | typeof COMPANION_SYNC_CAPABILITY;
+export const DEVICE_CAPABILITIES: readonly DeviceCapability[] = [
+  DEVICES_CAPABILITY,
+  HANDOFF_CAPABILITY,
+  ENROLL_CAPABILITY,
+  COMPANION_SYNC_CAPABILITY,
+];
 
 const FRAME_PREFIXES: readonly [string, DeviceCapability][] = [
-  ["device-", DEVICES_CAPABILITY], ["set-", DEVICES_CAPABILITY], ["handoff-", HANDOFF_CAPABILITY], ["enroll-", ENROLL_CAPABILITY],
+  ["device-", DEVICES_CAPABILITY],
+  ["set-", DEVICES_CAPABILITY],
+  ["handoff-", HANDOFF_CAPABILITY],
+  ["enroll-", ENROLL_CAPABILITY],
+  ["companion-", COMPANION_SYNC_CAPABILITY],
 ];
 
 /** The capability a frame of this type travels under, or null when it is no device frame. */

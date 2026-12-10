@@ -78,8 +78,10 @@ export function useChatSearch({ messages, chat, active, t, returnFocus }: { mess
     back?.focus({ preventScroll: true });
   };
 
-  // Another chat: closed, the focus left alone (the chat that opens decides).
-  useEffect(() => close, [chat, close]);
+  // Another chat: closed, the focus left alone (the chat that opens decides). `shown`: the chat as last drawn, so the render
+  // a group's page draws the next group in (still open, the old words) is not taken for a late match there.
+  const shown = useRef(chat);
+  useEffect(() => { shown.current = chat; return close; }, [chat, close]);
 
   useEffect(() => {
     if (!active || locked) return;
@@ -124,6 +126,17 @@ export function useChatSearch({ messages, chat, active, t, returnFocus }: { mess
     const timer = setTimeout(() => jump(first), 0);
     return () => clearTimeout(timer);
   }, [term]);
+
+  // Words that found nothing yet, and then a match came (the rest of a long chat's history, read once it opened, or a
+  // message): on its newest, as new words are. Before, the count said "1 of 1" with no message shown or marked, and a
+  // screen reader heard the count alone. Not cleared with the pick it sets: that would stop its own jump. Only in the chat
+  // the words were searched in: a group's page switching groups with the search open closes it instead.
+  const late = pick.term === term && pick.id === null && shown.current === chat ? (results[0] ?? null) : null;
+  useEffect(() => {
+    if (!late) return;
+    setPick({ term, id: late });
+    setTimeout(() => jump(late), 0);
+  }, [late, term]);
 
   const index = current ? results.indexOf(current) : -1;
   /**

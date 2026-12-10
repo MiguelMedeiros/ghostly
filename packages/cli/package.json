@@ -1,6 +1,6 @@
 {
   "name": "@ghostlytools/cli",
-  "version": "1.13.8",
+  "version": "1.17.8",
   "type": "module",
   "description": "Ghostly for bots and terminals: the app's own engine, headless on Node, behind a daemon and a `ghostly` command with JSON output.",
   "license": "MIT",
@@ -60,13 +60,12 @@
     "eventsource": "^5.1.4",
     "fake-indexeddb": "6.2.8",
     "hyperdht": "6.36.0",
-    "keet-identity-key": "3.2.0",
     "mpg123-decoder": "1.0.3",
     "node-datachannel": "^0.33.6",
     "nostr-tools": "2.26.0",
     "opus-decoder": "0.7.12",
     "opusscript": "0.1.1",
-    "ws": "8.22.1"
+    "ws": "8.23.0"
   },
   "devDependencies": {
     "@ghostly/browser": "*",

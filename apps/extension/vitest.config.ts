@@ -19,6 +19,6 @@ export default defineConfig({
     hookTimeout: 60_000,
     maxWorkers,
     reporters,
-    exclude: quarantined(),
+    exclude: quarantined(import.meta.dirname),
   },
 });

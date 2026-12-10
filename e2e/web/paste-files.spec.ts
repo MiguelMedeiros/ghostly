@@ -179,9 +179,11 @@ test("the sender's own pasted picture shows at once, stays through the transfer,
   await alice.page.getByTestId("attachment-send").click();
   const mine = chat(alice).getByTestId("file-bubble").filter({ hasText: /Pasted image .*\.png/ });
   const picture = mine.getByRole("img", { name: /^Pasted image .*\.png$/ });
-  // The bytes are on this device already: the picture does not wait for the contact, nor for the transfer.
+  // The bytes are on this device already: the picture does not wait for the contact, nor for the transfer. Bob stays
+  // paused until it has loaded, so the transfer cannot end first, however long it takes: its read from storage and its
+  // decode took more than the 500 ms it once had on a loaded runner.
   await expect(mine).toBeVisible();
-  await expect.poll(() => loadedWidth(picture), { timeout: 500, intervals: [25] }).toBeGreaterThan(0);
+  await expect.poll(() => loadedWidth(picture), { timeout: 10_000, intervals: [25] }).toBeGreaterThan(0);
   await expect(mine).toHaveAttribute("data-stage", /transferring|waiting|queued|asking/);
   // Still there a while later, the transfer still going (a revoked URL under it showed WebKit's broken "?").
   await alice.page.waitForTimeout(1500);

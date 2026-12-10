@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CueChat } from "../lib/cues";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
@@ -7,10 +7,11 @@ import { MessageBubble, sameMessageRow } from "../components/MessageBubble";
 import { MessageInput } from "../components/MessageInput";
 import { JumpToLatest } from "../components/chat/JumpToLatest";
 import { DaySections } from "../components/chat/DaySections";
+import { useZone } from "../hooks/useZone";
 import { leftOn, leftScrolledUp, useChatScroll, type ScrollRow } from "../hooks/useChatScroll";
 import { useRowWindow } from "../hooks/useRowWindow";
 import { useOpenedHeading } from "../hooks/useOpenedHeading";
-import { useNarrowPhone } from "../hooks/usePhoneHeader";
+import { usePhoneHeader } from "../hooks/usePhoneHeader";
 import { GroupMembersDialog } from "../components/GroupMembersDialog";
 import { DeleteChatDialog } from "../components/DeleteChatDialog";
 import { LeaveGroupDialog } from "../components/LeaveGroupDialog";
@@ -18,6 +19,7 @@ import { GroupShareDialog } from "../components/GroupLinkPanel";
 import { GroupLinkAskDialog } from "../components/GroupLinkAskDialog";
 import { GroupConnection } from "../components/GroupConnection";
 import { GroupCallButton } from "../components/GroupCallButton";
+import { P2PGroupCallSlot } from "../components/P2PGroupCallHost";
 import { groupCallOf } from "../lib/groupCallPass";
 import { useNoLinksHint } from "../hooks/useNoLinksHint";
 import { TasksButton } from "../components/chat/TasksButton";
@@ -25,7 +27,7 @@ import { useJumpTo } from "../hooks/useJumpTo";
 import { RoutineStack } from "../components/chat/RoutineCard";
 import type { MemberFaceOf } from "../components/chat/SenderAvatar";
 import { AdminMark } from "../components/chat/AdminMark";
-import { panelCard, routineStacksReader } from "../lib/statusCards";
+import { isHiddenPlsEscrowProtocolMessage, panelCard, routineStacksReader } from "../lib/statusCards";
 import { rowPicker } from "../lib/chatRows";
 import { useComposerTranslation } from "../hooks/useComposerTranslation";
 import { keepSentOriginal } from "../lib/sentOriginals";
@@ -43,7 +45,7 @@ import { forgetSentOriginal } from "../lib/sentOriginals";
 import { useI18n, type Translate } from "../contexts/I18nContext";
 import { GroupInvitationCard, focusPastRow, rowAfter } from "../components/GroupInvitation";
 import { GroupOthers } from "../components/GroupOthers";
-import { authorName, forgetGroupLocal, groupPath, groupReadAt, groupStatusText, groupUnreadAt, markGroupRead, formerName, memberName, memberPhoto, othersName, sameNamed } from "../lib/groups";
+import { authorName, forgetGroupLocal, groupPath, groupReadAt, groupStatusText, groupUnreadAt, markGroupRead, formerName, memberName, memberPhoto, myGroupKeys, othersName, sameNamed, withoutTypingOrCall } from "../lib/groups";
 import { NowPlayingChat, stopPlayingFrom } from "../lib/nowPlaying";
 import { clearChatNotification } from "../lib/notifications";
 import { closeWakeNotices } from "../lib/wakePush";
@@ -72,12 +74,23 @@ import { publicKeyLabel } from "../lib/publicKeyLabel";
 import { videoMetaOf } from "../lib/videoPoster";
 import { heldOriginal, messageSnippet, quoteFor, replyIndexer, replyTarget, type NameOf, type QuoteView } from "../lib/replies";
 import { useKeptEdit } from "../lib/keptEdits";
+import { readReply, replyNow, useKeptReply } from "../lib/keptReplies";
 import { buttonsViews, compactPresses } from "../lib/buttons";
 import { useForwarding } from "../hooks/useForwarding";
 import { useChatSearch } from "../hooks/useChatSearch";
 import { usePageShown } from "../hooks/usePageShown";
 import { ChatSearchBar, SearchIcon } from "../components/chat/ChatSearch";
 import { PinnedBar } from "../components/chat/PinnedBar";
+import { EscrowBarSlot } from "../components/chat/EscrowBarSlot";
+import { loadSettings } from "../lib/settings";
+// With the app language's escrow card strings (a chunk per language), so the dialog opens in them, not in English.
+const CreateEscrowModal = lazy(async () => {
+  const [m] = await Promise.all([
+    import("../components/CreateEscrowModal"),
+    import("../components/escrowCard/i18n").then((i18n) => i18n.loadEscrowCardLocale(loadSettings().language)),
+  ]);
+  return { default: m.CreateEscrowModal };
+});
 import { OfflineBanner } from "../components/OfflineBanner";
 import { ReconnectingBanner } from "../components/ReconnectingBanner";
 import { MessageAnnouncer } from "../components/chat/MessageAnnouncer";
@@ -125,6 +138,7 @@ function toChatMessage(message: StoredMessage, names: RosterNames): ChatMessage 
     nick: message.sender === "peer" && message.member ? names.author(message.member) : undefined,
     ...(mentions.length ? { mentions } : {}), ...(message.replyTo && { replyTo: message.replyTo }), ...(message.reactions && { reactions: message.reactions }),
     ...(message.edit && { edit: message.edit }), ...(message.forwarded && { forwarded: message.forwarded }), ...(message.card && { card: message.card }),
+    ...(message.escrowProtocol !== undefined && { escrowProtocol: message.escrowProtocol }),
     // A file or voice message a member announced (WISP 503): its bubble, its bytes fetched from whoever holds them.
     ...(message.file && { file: message.file }) };
 }
@@ -151,9 +165,12 @@ function mentionCandidates(group: GroupView, t: Translate): MentionCandidate[] {
   return group.members.filter(m => !m.me).map(m => ({ key: m.key, name: memberName(m, t), tag: `…${m.key.slice(-6)}`, ...(m.nick ? {} : { label: publicKeyLabel(m.key) }) }));
 }
 
-/** The note that captions a payment bubble (`groupPayCaption`, shared with the CLI's group history). */
-function captionOf(payments: Payments, notes: ReadonlyMap<string, GroupPayNote>, message: StoredMessage, myKey: string | undefined): GroupPayNote | undefined {
-  return groupPayCaption(message, payments[message.paymentId!], id => notes.get(id), myKey);
+/**
+ * The note that captions a payment bubble (`groupPayCaption`, shared with the CLI's group history). `mine`: every key I
+ * held in the group (`myGroupKeys`).
+ */
+function captionOf(payments: Payments, notes: ReadonlyMap<string, GroupPayNote>, message: StoredMessage, mine: ReadonlySet<string>): GroupPayNote | undefined {
+  return groupPayCaption(message, payments[message.paymentId!], id => notes.get(id), mine);
 }
 
 /** What the engine writes after "Group created. " and "You joined. ": who can read what (GROUP_READ_NOTE), in the interface's words. */
@@ -227,19 +244,20 @@ const namedNodes = (text: string): ReactNode => text.split(NAMED).map((part, i) 
  * A membership line, naming its member as the roster knows them now; what was stored, when they are gone. The engine
  * stores it in English: the line is said again in the interface's language from its kind, where the stored text has
  * the shape the engine writes. Any other text (a reason the core gave) is shown as it is. Its names are set apart
- * (`namesApart`), for `eventLine`.
+ * (`namesApart`), for `eventLine`. `mine`: every key I wrote the history under (`myGroupKeys`).
  */
-function eventText(message: StoredMessage, group: GroupView, t: Translate, nameSlot?: string): string {
+function eventText(message: StoredMessage, group: GroupView, t: Translate, mine: ReadonlySet<string>, nameSlot?: string): string {
   const say = namesApart(t);
   const member = message.member ? group.members.find(m => m.key === message.member) : undefined;
   const text = message.text;
   // My own key is me whatever the roster says: once removed, it no longer lists me, and my lines still read "You …".
-  const me = !!member?.me || (!!message.member && message.member === group.myKey);
+  // So is a key I held before I was invited back.
+  const me = !!member?.me || (!!message.member && mine.has(message.member));
   // A private group's removal names the admin who signed it (`by`), as the roster or the group's former names know
   // them now; my own removal of someone in my words. Mine, the line of a member back in the group, stays "You were removed".
   if (message.event === "gone" && message.member && message.by && !me) {
     const name = authorName(group, message.member, t);
-    const byMe = message.by === group.myKey || !!group.members.find(m => m.key === message.by)?.me;
+    const byMe = mine.has(message.by) || !!group.members.find(m => m.key === message.by)?.me;
     return byMe ? say("group.event.goneByYou", { name }) : say("group.event.goneBy", { by: authorName(group, message.by, t), name });
   }
   // A member who has left since: the group still knows the name they had (`formerNames`), so their lines are said in
@@ -297,11 +315,11 @@ const NAME_SLOT = "";
  * A membership line (`eventText`), the admin's name in it with the admin's mark, which no name a member picks can be.
  * Not the line that makes them the admin: it says so in its own words, and the mark would only repeat "admin".
  */
-function eventLine(message: StoredMessage, group: GroupView, t: Translate): ReactNode {
+function eventLine(message: StoredMessage, group: GroupView, t: Translate, mine: ReadonlySet<string>): ReactNode {
   const member = message.member ? group.members.find(m => m.key === message.member) : undefined;
-  if (!member || member.me || member.role !== "admin" || message.event === "admin") return namedNodes(eventText(message, group, t));
-  const [before, after, ...more] = eventText(message, group, t, NAME_SLOT).split(NAME_SLOT);
-  if (after === undefined || more.length) return namedNodes(eventText(message, group, t));
+  if (!member || member.me || member.role !== "admin" || message.event === "admin") return namedNodes(eventText(message, group, t, mine));
+  const [before, after, ...more] = eventText(message, group, t, mine, NAME_SLOT).split(NAME_SLOT);
+  if (after === undefined || more.length) return namedNodes(eventText(message, group, t, mine));
   return <>{namedNodes(before)}<bdi>{othersName(memberName(member, t, sameNamed(group.members)), t)}</bdi> <AdminMark testId="group-event-admin" />{namedNodes(after)}</>;
 }
 
@@ -346,6 +364,8 @@ function usePast(since: number | undefined, ms: number): boolean {
   return past;
 }
 const JOIN_ORDER: JoinStep[] = ["knocking", "knocked", "answered", "admitted", "in"];
+/** The dot of the join step under way in a Contrast theme: filled with Highlight, as a chosen transport's dot is. */
+const CURRENT_STEP_FORCED = "forced-colors:forced-color-adjust-none forced-colors:border-[color:Highlight] forced-colors:bg-[color:Highlight]";
 /** A step at a stage: done once reached, current while it is the next one, else still to come. Full or blocked: the knock is there. */
 function joinStepState(at: GroupJoinStage, step: JoinStep): "done" | "current" | "todo" {
   const stage = at === "full" || at === "blocked" ? "knocked" : at;
@@ -377,13 +397,6 @@ function joiningText(stage: GroupJoinStage, name: string, community: boolean, t:
  */
 const MessageRow = memo(MessageBubble, sameMessageRow);
 
-/** The group as the page draws it: who is typing is read by the header's line alone (`GroupTypingLine`). */
-function withoutTyping(group: GroupView | undefined): GroupView | undefined {
-  if (!group?.typing) return group;
-  const { typing: _typing, ...rest } = group;
-  return rest;
-}
-
 /**
  * Of the 1:1 chats, the ones the page reads: those of the group's members who are contacts (`memberLinks`), each by
  * what names and pictures its member. Every chat of the profile was copied and compared on each engine state (0.3 ms a
@@ -406,7 +419,8 @@ function GroupTypingLine({ group, children }: { group: GroupView; children: Reac
   const typing = useEngineValue(state => state?.groups.find(g => g.id === group.id)?.typing);
   const typers = useMemo(() => (typing ?? []).map(({ key, kind, status }): GroupTyper => {
     const member = group.members.find(m => m.key === key);
-    return { key, name: member ? memberName(member, t, sameNamed(group.members)) : t("group.member.unnamed", { key: key.slice(0, 8) }), ...(kind ? { kind } : {}), ...(status ? { status } : {}) };
+    // Someone else types (`othersName`): a member named "You" reads "“You” is typing…", not as if I were.
+    return { key, name: member ? othersName(memberName(member, t, sameNamed(group.members)), t) : t("group.member.unnamed", { key: key.slice(0, 8) }), ...(kind ? { kind } : {}), ...(status ? { status } : {}) };
   }), [typing, group, t]);
   return <>
     {/* Only who is typing is said by a screen reader: the count, inside the live region, was read again each time they stopped. */}
@@ -425,7 +439,8 @@ export function GroupChat() {
   // open group, its header and its rows' authors on every change, up to 20 a second while a file moves.
   const started = useEngineValue(state => !!state);
   // Who is typing changes all the time, and only the header's line shows it: that line reads it (`GroupTypingLine`).
-  const rosterGroup = useEngineValue(state => withoutTyping(state?.groups.find(g => g.id === groupId)));
+  // Nor who is in its call: the call's button reads that (`P2PGroupCallHost`).
+  const rosterGroup = useEngineValue(state => withoutTypingOrCall(state?.groups.find(g => g.id === groupId)));
   // An extension tab that lost its peer (the Reconnecting notice): who is reachable is the last thing it was told.
   const peerLost = useEngineReconnecting();
   // Of the 1:1 chats, what names and pictures members who are contacts: theirs alone, not each link's whole state.
@@ -445,27 +460,49 @@ export function GroupChat() {
   // groups the last one's messages would still be here (the timeline would open on them, and never find where this
   // group was left). Until this group's own list comes, what the engine last sent for it.
   const [loaded, setLoaded] = useState<{ groupId: string; list: StoredMessage[] }>({ groupId: "", list: NO_MESSAGES });
-  const messages = loaded.groupId === groupId ? loaded.list : engine.messages.get(`group:${groupId}`) ?? NO_MESSAGES;
+  const rawMessages = loaded.groupId === groupId ? loaded.list : engine.messages.get(`group:${groupId}`) ?? NO_MESSAGES;
+  const groupEscrowScope = `group:${groupId}`;
+  const ingestedEscrowKey = useEngineValue((s) => {
+    if (!s?.escrows?.length) return "";
+    return s.escrows
+      .filter((e) => e.linkId === groupEscrowScope)
+      .map((e) => e.id)
+      .sort()
+      .join(",");
+  });
+  const ingestedEscrowIds = useMemo(
+    () => new Set(ingestedEscrowKey ? ingestedEscrowKey.split(",") : []),
+    [ingestedEscrowKey],
+  );
+  const pickVisibleMessage = useMemo(
+    () => rowPicker<StoredMessage, StoredMessage>((m) => (isHiddenPlsEscrowProtocolMessage(m, ingestedEscrowIds) ? undefined : m)),
+    [ingestedEscrowIds],
+  );
+  const messages = useMemo(() => pickVisibleMessage(rawMessages), [pickVisibleMessage, rawMessages]);
   /** This group's history is here: what comes in it from now on is news to a screen reader (MessageAnnouncer). */
   const historyIn = loaded.groupId === groupId || engine.messages.has(`group:${groupId}`);
   // A group with a history whose rows have not come yet (shown at start, the engine still starting): it says it is
   // loading, not an empty group.
   const reading = !historyIn && (group?.lastMessageAt ?? 0) > 0;
   const [readReplies] = useState(() => replyIndexer(true));
-  const quoteIndex = useMemo(() => readReplies(messages), [messages, readReplies]);
+  const quoteIndex = useMemo(() => readReplies(rawMessages), [rawMessages, readReplies]);
   /**
    * The message the composer answers (WISP 902 § Replies), read as the group has it now (as a 1:1 chat's, Chat.tsx): an
-   * edit shows in the bar, and a message deleted (for everyone, by its author or an admin) lets the bar go.
+   * edit shows in the bar, and a message deleted (for everyone, by its author or an admin) lets the bar go. Kept per
+   * group with its draft while the page is away or on another group (lib/keptReplies.ts), as an edit is; until this
+   * group's own list is read again, it stays as it was kept.
    */
-  const [chosenReply, setReplyingTo] = useState<StoredMessage | null>(null);
-  const replyingTo = useMemo(() => (chosenReply && heldOriginal(chosenReply, quoteIndex, true)) ?? null, [chosenReply, quoteIndex]);
-  useEffect(() => { if (chosenReply && !replyingTo) setReplyingTo(null); }, [chosenReply, replyingTo]);
+  const chat = `group:${groupId}`;
+  const [chosenReply, setReplyingTo, repliedIn] = useKeptReply<StoredMessage>(chat);
+  const replyingTo = useMemo(() => (chosenReply && (loaded.groupId !== groupId ? chosenReply : heldOriginal(chosenReply, quoteIndex, true))) ?? null,
+    [chosenReply, quoteIndex, loaded.groupId, groupId]);
+  useEffect(() => { if (chosenReply && !replyingTo) setReplyingTo(null); }, [chosenReply, replyingTo, setReplyingTo]);
   /**
    * The reply as it is when a message goes, not as a render's closure saw it: the composer sends what was queued one
-   * after the other, and only the first of them after Reply carries it.
+   * after the other, and only the first of them after Reply carries it. Read for the group it goes to (`replyNow`):
+   * what is still queued in a group left answers that group's reply, never the one chosen in the group open now.
    */
-  const replyingRef = useRef(replyingTo);
-  replyingRef.current = replyingTo;
+  readReply(chat, replyingTo);
   /**
    * The message of mine the composer edits (WISP 902 § Edits). Only while the group has it: deleted meanwhile, the edit
    * ends, its words with it, and the draft set aside comes back. Kept per group while the page is away or on another
@@ -474,17 +511,17 @@ export function GroupChat() {
   const [chosenEdit, setEditing] = useKeptEdit<StoredMessage>(`group:${groupId}`);
   const editing = chosenEdit && (loaded.groupId !== groupId || heldOriginal(chosenEdit, quoteIndex, true)) ? chosenEdit : null;
   useEffect(() => { if (chosenEdit && !editing) setEditing(null); }, [chosenEdit, editing, setEditing]);
-  useEffect(() => { setReplyingTo(null); }, [groupId]);
   // The group no longer takes my messages (removed, left on another device): the composer under the bars is off, and
   // they go. Not while it is off for a moment in a group still active (a join or removal past 16 members).
   const closed = !!rosterGroup && !rosterGroup.canSend && rosterGroup.status !== "active";
-  useEffect(() => { if (closed) { setReplyingTo(null); setEditing(null); } }, [closed, setEditing]);
+  useEffect(() => { if (closed) { setReplyingTo(null); setEditing(null); } }, [closed, setReplyingTo, setEditing]);
   // A bot's buttons (WISP 406 · Message Buttons): which one was chosen, and whether I may still press, from my replies.
   const [pickButtonRow] = useState(() => rowPicker<StoredMessage, StoredMessage>(m => m.card?.kind === "buttons" || m.replyTo ? m : undefined));
-  const buttonRows = useMemo(() => pickButtonRow(messages), [pickButtonRow, messages]);
+  const buttonRows = useMemo(() => pickButtonRow(rawMessages), [pickButtonRow, rawMessages]);
   const buttonsOf = useMemo(() => buttonsViews(buttonRows, m => replyRef(m, true)), [buttonRows]);
   const presses = useMemo(() => compactPresses(buttonRows, m => replyRef(m, true)), [buttonRows]);
   const [showMembers, setShowMembers] = useState(false);
+  const [showCreateEscrowModal, setShowCreateEscrowModal] = useState(false);
   /** The member whose name or picture above a message opened the members, marked there. */
   const [focusMember, setFocusMember] = useState<string>();
   /** The group's picture, large (AvatarViewer.tsx), and the header's avatar that opened it. */
@@ -537,11 +574,13 @@ export function GroupChat() {
   const setError = (problem: Problem | null) => { if (openGroupId.current === groupId) setRefused(problem && { groupId, problem }); };
   const menuRef = useRef<HTMLDivElement>(null), optionsRef = useRef<HTMLButtonElement>(null), shareRef = useRef<HTMLButtonElement>(null);
   // Where the Share dialog gives the focus back: Share, or the ⋮ once the link went off and took Share with it (or
-  // Share is a row of ⋮, on the narrowest phone). Out of the group under it, the line that says why comes before the ⋮.
+  // Share is a row of ⋮, on a phone). Out of the group under it, the line that says why comes before the ⋮.
   const shareBack = useMemo(() => ({ get current() { return shareRef.current ?? noticeRef.current ?? optionsRef.current; } }), []);
-  // At 320px the back button, the picture, the connection, Share and ⋮ left the name about 70px ("Clube d…" for every
-  // "Clube de …"): there Share is a row of ⋮, and the name has half again as much room, as a 1:1 chat's has.
-  const narrow = useNarrowPhone();
+  // On a phone held upright (or in a column as narrow on a touch screen, as Chat.tsx does), Back, the picture, the
+  // connection, the call and ⋮ stay in the row and Share link is a row of ⋮, so the name keeps its room even at 150%
+  // browser text size.
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
+  const phoneHeader = usePhoneHeader(column);
   const { settings } = useSettings();
   // Forward, and Select then Forward (WISP 400 § Forwards): a group's texts, to chats and other groups.
   // The group is a new object on every state of the engine (up to 20 a second): the names, and so the rows, are made
@@ -614,7 +653,10 @@ export function GroupChat() {
   const rowWindow = useRowWindow(rowIds, groupId ?? "", { opensOn: leftOn(groupId ?? ""), heads: stackHeads });
   // The day each row goes under, over the whole history (see Chat.tsx).
   const [readDays] = useState(() => rowDaysReader<StoredMessage>(m => m.timestamp));
-  const days = useMemo(() => readDays(messages), [readDays, messages]);
+  // Found again when the page comes back in another time zone: the reader drops the old zone's days itself.
+  const zone = useZone();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the zone: see above
+  const days = useMemo(() => readDays(messages), [readDays, messages, zone]);
   // At the bottom a new message keeps the view there; scrolled up, nothing moves it and the ↓ pill counts the members'.
   // Always every message, in the page or not; a new list when the window moves (see Chat.tsx).
   const [pickScrollRow] = useState(() => rowPicker<StoredMessage, ScrollRow>(m => m.event || m.groupPay ? undefined : { id: m.id, mine: m.sender === "me" }));
@@ -664,19 +706,16 @@ export function GroupChat() {
 
   /** `extra.translated`: a translation from the composer's preview, whose original is kept beside it on this device. */
   const send = useCallback(async (text: string, mentions?: GroupMention[], extra?: { translated?: SentTranslation }): Promise<string | null> => {
-    const answering = replyingRef.current;
+    const answering = replyNow<StoredMessage>(`group:${groupId}`);
     try {
       const { error, messageId } = await engine.call("sendGroupMessage", { groupId, text, ...(mentions?.length && { mentions }), ...(answering && { replyTo: answering.id }) });
       if (!error && messageId && extra?.translated) keepSentOriginal(`group:${groupId}`, messageId, extra.translated);
-      if (!error && answering) {
-        if (replyingRef.current?.id === answering.id) replyingRef.current = null;
-        setReplyingTo(current => current?.id === answering.id ? null : current);
-      }
+      if (!error && answering) repliedIn(`group:${groupId}`, answering.id);
       // The engine says why in English: said here in the app's language (lib/errorText.ts).
       return error && problemLine(error, t);
     }
     catch (e) { return e instanceof Error ? problemLine(e, t) : t("group.chat.sendFailed"); }
-  }, [groupId, t]);
+  }, [groupId, repliedIn, t]);
   const { translation: composerTranslation, question: translateQuestion } = useComposerTranslation(`group:${groupId}`);
 
   // Files and voice messages (WISP 503): the 1:1 composer's, within the group's limit. The first thing sent after
@@ -685,18 +724,15 @@ export function GroupChat() {
   const sendFile = useCallback(async (source: File, voice?: VoiceMeta): Promise<string | null> => {
     if (!platform?.sendGroupFile) return null;
     if (source.size > GROUP_FILE_LIMITS.maxBytes) return t("chat.fileTooLarge", { size: formatFileSize(GROUP_FILE_LIMITS.maxBytes, t) });
-    const answering = replyingRef.current;
+    const answering = replyNow<StoredMessage>(`group:${groupId}`);
     try {
       // A video goes with its length, size and first frame, so members see it before they fetch it.
       const video = !voice && isPlayableVideoType(source.type) ? await videoMetaOf(source).catch(() => undefined) : undefined;
       await platform.sendGroupFile(groupId, source, { ...(voice && { voice }), ...(video && { video }), ...(answering && { replyTo: answering.id }) });
-      if (answering) {
-        if (replyingRef.current?.id === answering.id) replyingRef.current = null;
-        setReplyingTo(current => current?.id === answering.id ? null : current);
-      }
+      if (answering) repliedIn(`group:${groupId}`, answering.id);
       return null;
     } catch (e) { return problemLine(e, t); }
-  }, [platform, groupId, t]);
+  }, [platform, groupId, repliedIn, t]);
 
   // Typing (WISP 902 · Group Mesh § Typing): private groups only; a community does not carry it yet.
   const onTyping = useGroupTypingSender(rosterGroup?.profile === "mesh" && rosterGroup.status === "active" ? groupId : undefined);
@@ -780,25 +816,28 @@ export function GroupChat() {
   </button>;
   // Deleted on another device, or an address kept from before: the header keeps its way back (the group page hides the tabs).
   if (!group) return <div className="flex-1 flex flex-col h-full bg-chat-bg" data-testid="group-gone">
-    <div className="h-14 header-safe flex items-center px-4 max-md:pl-1 max-md:pr-1 bg-panel-header border-b border-border shrink-0">{back}</div>
+    <div className="h-14 header-safe flex items-center px-4 max-md:px-[4px] bg-panel-header border-b border-border shrink-0">{back}</div>
     <div className="flex flex-1 items-center justify-center px-4 text-center text-sm text-text-muted">{t("group.chat.gone")}</div>
   </div>;
   const nameOf = replyNames(group, t("chat.reply.you"), t);
   const quoteOf = (m: StoredMessage): QuoteView | undefined => m.replyTo && quoteFor(m.replyTo, quoteIndex, nameOf, t);
   const canPin = group.canSend && !!group.myKey && mayPin(group.profile, group.myKey, group.members.find(m => m.role === "admin")?.key);
-  // A private group knows my lines by the member key I wrote them under: removed and invited back, I hold a new one,
-  // and the group refuses an edit or a deletion of what I wrote before.
-  const underMyKey = (m: StoredMessage) => group.profile !== "mesh" || !group.myKey || m.id.startsWith(`${group.myKey}:`);
+  // A group knows my lines by the member key I wrote them under: removed and invited back (or let back into a community
+  // by a replaced link), I hold a new one, and the group refuses an edit or a deletion of what I wrote before.
+  const underMyKey = (m: StoredMessage) => !group.myKey || m.id.startsWith(`${group.myKey}:`);
   // So does a reaction of mine from before (it stays under the old key): one row with it takes no other of mine.
   let rejoinedAt = 0;
   if (group.profile === "mesh") for (const m of messages) if (m.event === "joined" && !m.member) rejoinedAt = Math.max(rejoinedAt, m.timestamp);
   const reactedBefore = (m: StoredMessage) => !!m.reactions?.me?.e && m.reactions.me.at < rejoinedAt;
+  // A line under a key I held before is still mine to read ("You renamed the group"), not to change (`underMyKey`).
+  const mine = myGroupKeys(group, messages);
 
   const others = group.members.filter(m => !m.me);
   const reachable = others.filter(m => m.online).length;
   // Payments: this device's own bubbles (from the desk, over an edge) and the notes the group shares about them.
   // A note is left out of the timeline only when one of these bubbles is about it: its own caption, or a payment answering it.
-  const ownNotes = new Set(paymentRows.flatMap(m => groupPayTwin(m, payments[m.paymentId!], id => notes.get(id), group.myKey, linkId => groupMemberOfLink(group, linkId)) ?? []));
+  // Mine under any key I held here: invited back, a bubble of mine from before still has its note under my old key.
+  const ownNotes = new Set(paymentRows.flatMap(m => groupPayTwin(m, payments[m.paymentId!], id => notes.get(id), mine, linkId => groupMemberOfLink(group, linkId)) ?? []));
   // Who wrote each member's message (their colour, their picture once per run): see `authorsOf`.
   // A bot's routines folded into one row count as one message of the run (the rest are under it, drawn when it opens).
   const authors = authorsFor(messages, stackHeads, group, ownNotes, key => memberPhoto(group, { key, me: false }, links, faceOf));
@@ -820,14 +859,15 @@ export function GroupChat() {
     return linkId ? links?.find(l => l.id === linkId)?.peerPubKeyZ32 : undefined;
   };
   const peerOf = (paymentId: string) => paymentPeers[paymentId] ?? "";
-  // A row of the timeline: an event, a payment's note, or a message.
+  // A row of the timeline: an event, a payment's note, or a message. A name of one long word (a member's, the group's)
+  // breaks inside the line: unbroken, the centred line ran off both sides of a phone.
   const row = (m: StoredMessage, inStack?: MessageAuthor) => m.event
-    ? <div key={m.id} data-testid="group-event" className="flex justify-center mb-3.5 px-6"><span className="rounded-lg bg-surface-alt/90 px-3 py-1.5 text-center chat-text-system text-text-muted">{eventLine(m, group, t)}</span></div>
+    ? <div key={m.id} data-testid="group-event" className="flex justify-center mb-3.5 px-6"><span className="min-w-0 rounded-lg bg-surface-alt/90 px-3 py-1.5 text-center chat-text-system text-text-muted [overflow-wrap:anywhere]">{eventLine(m, group, t, mine)}</span></div>
     // A note about a payment this device is part of is shown under its own bubble instead.
-    : m.groupPay ? (ownNotes.has(m.groupPay.id) ? null : <GroupPaymentNote key={m.id} note={m.groupPay} group={group} />)
+    : m.groupPay ? (ownNotes.has(m.groupPay.id) ? null : <GroupPaymentNote key={m.id} note={m.groupPay} group={group} mine={mine} />)
     : m.paymentId ? <div key={m.id} data-testid="group-payment">
       <MessageRow message={shownOf(m)} peerAck={Number.MAX_SAFE_INTEGER} peerPubKey={peerOf(m.paymentId)} linkId={`group:${groupId}`} {...forwarding.rowProps(shownOf(m))} {...authorProps(m, inStack)} />
-      {(() => { const note = captionOf(payments, notes, m, group.myKey); return note && <GroupPaymentCaption note={note} group={group} />; })()}
+      {(() => { const note = captionOf(payments, notes, m, mine); return note && <GroupPaymentCaption note={note} group={group} mine={mine} />; })()}
     </div>
     // No `peerAck`: a group has no receipts (WISP 902), so a message of mine is sent, one tick, never "Delivered".
     : <MessageRow key={m.id} message={shownOf(m)} linkId={`group:${groupId}`} {...forwarding.rowProps(shownOf(m))} highlight={search.highlight(m.id)} {...authorProps(m, inStack)} payee={payeeOf(m)}
@@ -845,8 +885,17 @@ export function GroupChat() {
   // A contact's invitation, not answered yet (or on its way): its page says who invited and to what, with Accept and
   // Decline, and has nothing a member has (a field, Search, a folder). Over the history kept for a member invited back.
   const invited = !!group.invitation && !group.invitation.viaLink;
-  // A member invited back keeps what was said while they were in (the engine gives such a group no status).
-  const invitedFresh = invited && !group.status && messages.length === 0;
+  // A member invited back keeps what was said while they were in (the engine gives such a group no status). Its rows
+  // not read yet (`reading`, after a reload) are no empty group: the band and the loading line, not the whole-page card.
+  // The engine says such a group is kept (`invitation.kept`): a history of membership lines only leaves `lastMessageAt`
+  // at 0, and it still gets the band from the first render, not the card until its rows come.
+  const invitedFresh = invited && !group.status && !group.invitation?.kept && rawMessages.length === 0 && !reading;
+  // Not a member yet (a contact's invitation, a first knock through a link): the engine knows no member, so nothing opens
+  // a member list (it read "0 members" under "Waiting to be let in").
+  const noMembers = invited || joiningByLink;
+  // One left open closes as the page turns into such a group (removed while looking at it, then invited back; a link's
+  // knock opened over it), and does not open again by itself once the members are known.
+  if (showMembers && noMembers) { setShowMembers(false); setFocusMember(undefined); }
   const noTimeline = joiningByLink || invitedFresh;
   const knockingAgain = !!group.invitation?.viaLink && !!group.status;
   const waitingWith = group.invitation?.waiting ?? 0;
@@ -921,21 +970,21 @@ export function GroupChat() {
     {/* Each member's colour, given out over the roster: the same on every member's device (lib/memberColors.ts). */}
     <MemberColorsProvider keys={group.members.map(m => m.key)}>
     {/* A file dropped anywhere on the group goes to the composer (`data-file-drop`), as in a chat. */}
-    <div data-file-drop className="flex-1 flex flex-col h-full bg-chat-bg" data-testid="group-chat" data-status={group.status ?? "invitation"}>
+    <div ref={setColumn} data-file-drop className="flex-1 flex flex-col h-full min-w-0 bg-chat-bg" data-testid="group-chat" data-status={group.status ?? "invitation"}>
       {/* A member's message that comes while the group is open, read out once to a screen reader. A note shown by my own
           bubble instead is not: the bubble's payment says its step. */}
-      <MessageAnnouncer chat={groupId} linkId={`group:${groupId}`} messages={messages} nameOf={m => m.member ? authorName(group, m.member, t) : group.name || t("group.chat.unnamed")} noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t)} ready={historyIn} />
+      <MessageAnnouncer chat={groupId} linkId={`group:${groupId}`} messages={messages} nameOf={m => m.member ? authorName(group, m.member, t) : group.name || t("group.chat.unnamed")} noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t, mine)} ready={historyIn} />
       <p role="status" data-testid="group-role-live" className="sr-only">{roleSaid}</p>
-      {/* On a phone its buttons are sized in px, as the name is (and as a chat's header, pages/Chat.tsx): in rem they grew
-          with the browser's text size and left the name 23px at 150%, the members line under the connection button. */}
-      {/* A size container: Share keeps its label by the header's width, not the window's. By the window, a phone on its
-          side (844x390 with an iPhone's safe areas) kept it beside the chat list and cut "Clube do livro" to 65 of 92 px. */}
-      <div className="@container/group-head h-14 header-safe flex items-center justify-between px-4 max-md:pl-1 max-md:pr-1 bg-panel-header border-b border-border shrink-0">
-        <div className="flex items-center gap-3 max-md:gap-1.5 min-w-0">
+      {/* On a phone its buttons and gaps are sized in px, as the name is (and as a chat's header, pages/Chat.tsx): in rem
+          they grew with the browser's text size and squeezed the name, with the members line under the connection button. */}
+      {/* A size container: in a narrow mouse window (`!phoneHeader`) Share keeps its icon alone by the header's width, and
+          the call button folds its label away under 640 px. */}
+      <div className="@container/group-head h-14 header-safe flex items-center justify-between px-4 max-md:px-[4px] bg-panel-header border-b border-border shrink-0">
+        <div className="flex items-center gap-3 max-md:gap-[6px] min-w-0">
           {back}
           {/* With a picture, the avatar opens it large; without one, the members, as the line under the name does. A contact's
-              invitation has no member yet (the engine knows only the count the card says): its avatar and line open nothing. */}
-          {invited ? <GroupAvatar picture={group.picture} size={40} glyph={20} testId="group-avatar" className="bg-accent/15" />
+              invitation or a first knock through a link has no member yet: its avatar and line open nothing. */}
+          {noMembers ? <GroupAvatar picture={group.picture} size={40} glyph={20} testId="group-avatar" className="bg-accent/15" />
           : <button ref={avatarButton} onClick={() => (group.picture ? setViewingPicture(true) : setShowMembers(true))} data-testid="group-avatar-open"
             className={`relative rounded-full shrink-0 max-md:p-[2px] ${group.picture ? "cursor-zoom-in" : ""}`}
             {...(group.picture ? { "aria-label": t("common.viewPhoto", { name: isolate(group.name || t("group.chat.unnamed")) }) } : { title: t("group.chat.membersButton"), "aria-label": t("group.chat.membersButton") })}>
@@ -947,35 +996,39 @@ export function GroupChat() {
                   screen's heading, as a menu page's title is (layout/Page.tsx), focusable by the page alone, never by Tab. */}
               <h1 ref={headingRef} tabIndex={-1} dir="auto" className="text-[15px] font-normal m-0 leading-tight truncate text-text-primary outline-none" data-testid="group-name">{group.name || t("group.chat.unnamed")}</h1>
             </div>
-            {invited ? <p data-testid="group-members" className="m-0 max-w-full text-xs text-text-muted truncate">{subtitle}</p>
+            {noMembers ? <p data-testid="group-members" className="m-0 max-w-full text-xs text-text-muted truncate">{subtitle}</p>
             // On a phone where a tap lands reaches up over the name: the line alone is 24px tall, under a thumb's 44px. The
             // cut with … is inside it, so it does not clip that taller area.
-            : <button onClick={() => setShowMembers(true)} data-testid="group-members" className="relative block max-w-full text-start text-xs text-text-muted hover:text-accent cursor-pointer max-md:min-h-[24px] max-md:min-w-[44px] max-md:before:absolute max-md:before:inset-x-0 max-md:before:bottom-0 max-md:before:-top-[20px] max-md:before:content-['']">
+            : <button onClick={() => setShowMembers(true)} data-testid="group-members" className="relative block max-w-full text-start text-xs text-text-muted hover:text-accent cursor-pointer touch:min-h-[24px] touch:min-w-[44px] touch:before:absolute touch:before:inset-x-0 touch:before:bottom-0 touch:before:-top-[20px] touch:before:content-['']">
               <span className="block truncate">
               <GroupTypingLine group={group}>{subtitle}</GroupTypingLine>
               </span>
             </button>}
           </div>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 touch:gap-[4px] shrink-0">
           {group.status === "active" && <GroupConnection group={group} />}
           {/* Only in a group whose admin named a call node (WISP 602); another group opened ends this one's call. */}
           {group.status === "active" && groupCallOf(group) && <GroupCallButton key={group.id} group={group} />}
+          {/* A group with no call node (a private group, or a community whose admin named none): everyone's devices
+              link directly (WISP 603). The button lives in the app (`P2PGroupCallHost`), so a call goes on in its
+              small window when another chat opens. */}
+          {group.status === "active" && !groupCallOf(group) && <P2PGroupCallSlot groupId={group.id} />}
           {/* Only while a bot's card is here (WISP 405 · Status Cards). */}
           <TasksButton rows={cardRows} nameOf={author => nameOf("peer", author) ?? `…${author.slice(-6)}`} faceOf={memberFace} />
-          {canShare && !narrow && <button ref={shareRef} onClick={() => void openShare()} data-testid="group-share" title={t("group.chat.shareHint")} aria-label={t("group.chat.shareLink")}
-            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full bg-accent/15 px-3 text-sm font-semibold text-accent hover:bg-accent/25 max-md:min-h-[44px] max-md:min-w-[44px] max-md:px-[10px]">
+          {canShare && !phoneHeader && <button ref={shareRef} onClick={() => void openShare()} data-testid="group-share" title={t("group.chat.shareHint")} aria-label={t("group.chat.shareLink")}
+            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent/15 px-[11px] text-sm font-semibold text-accent hover:bg-accent/20 hover:text-accent-hover forced-colors:border-[color:ButtonText] touch:min-h-[44px] touch:min-w-[44px] touch:px-[9px]">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>
             <span className="@max-[480px]/group-head:hidden">{t("group.chat.shareLink")}</span>
           </button>}
           <div className="relative" ref={menuRef}>
-            <button ref={optionsRef} onClick={() => setMenuOpen(!menuOpen)} onKeyDown={openOnArrow(() => setMenuOpen(true))} className="flex items-center justify-center p-2 max-md:h-[44px] max-md:w-[44px] max-md:p-0 text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer" title={t("chat.options")} aria-haspopup="true" aria-expanded={menuOpen} data-testid="group-options">
+            <button ref={optionsRef} onClick={() => setMenuOpen(!menuOpen)} onKeyDown={openOnArrow(() => setMenuOpen(true))} className="flex items-center justify-center p-2 touch:h-[44px] touch:w-[44px] touch:p-0 text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer" title={t("chat.options")} aria-haspopup="true" aria-expanded={menuOpen} data-testid="group-options">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="1" /><circle cx="12" cy="5" r="1" /><circle cx="12" cy="19" r="1" /></svg>
             </button>
             <Menu testId="group-options-menu" open={menuOpen} onClose={closeMenu} anchorRef={menuRef} focusFirst>
-              {canShare && narrow && <MenuItem testId="group-share" title={t("group.chat.shareHint")} onClick={() => { closeMenu(); void openShare(); }}>{t("group.chat.shareLink")}</MenuItem>}
+              {canShare && phoneHeader && <MenuItem testId="group-share" title={t("group.chat.shareHint")} onClick={() => { closeMenu(); void openShare(); }}>{t("group.chat.shareLink")}</MenuItem>}
               {/* Not on a group not joined: it has no member list yet, and nothing comes from it to mute. */}
-              {!invited && <MenuItem onClick={() => { setShowMembers(true); closeMenu(); }}>{t("group.menu.members")}</MenuItem>}
+              {!noMembers && <MenuItem onClick={() => { setShowMembers(true); closeMenu(); }}>{t("group.menu.members")}</MenuItem>}
               {!invited && <MuteMenuItem chat={groupChat(group.id)} onChoose={() => { closeMenu(); setShowMute(true); }} onDone={closeMenu} />}
               {!invited && <TranslateMenuItem chat={groupChat(group.id)} onChoose={() => { closeMenu(); setShowTranslate(true); }} />}
               {!invited && <FolderMenuItem chat={groupChat(group.id)} onChoose={() => { closeMenu(); setShowFolders(true); }} />}
@@ -996,8 +1049,9 @@ export function GroupChat() {
       <OfflineBanner inChat />
       <ReconnectingBanner inChat />
       {!noTimeline && <ChatSearchBar search={search} nameOf={m => m.sender === "me" ? t("chat.reply.you") : m.nick ?? (group.name || t("group.chat.unnamed"))}
-        noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t)} />}
+        noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t, mine)} />}
       {!noTimeline && <PinnedBar pin={group.pin} index={quoteIndex} onUnpin={canPin ? () => pinMessage(undefined, true) : undefined} returnFocus={optionsRef} />}
+      {!noTimeline && <EscrowBarSlot linkId={`group:${groupId}`} returnFocus={optionsRef} />}
 
       {connecting && !error &&<div role="status" data-testid="group-connecting" className="px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border">
         {community ? t("group.chat.connectingCommunity") : t("group.chat.connectingMembers")}
@@ -1025,16 +1079,20 @@ export function GroupChat() {
       {(error || (group.status && group.status !== "active")) && <div ref={noticeRef} tabIndex={-1} role={knockingAgain ? undefined : "status"} data-testid="group-notice" className="px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border">
         {knockingAgain ? <div role="status">{error && <Notice problem={error} className="text-xs" />}</div> : error && <Notice problem={error} className="text-xs" />}
         {/* Knocking again: how far the knock got, and a way to stop asking that keeps the group here (a decline, not a delete). */}
-        {knockingAgain ? <div className={`flex items-center justify-between gap-3${error ? " mt-2" : ""}`}>
-          <p className="min-w-0"><span className="block font-medium text-text-primary">{joining.title}</span>{joining.body}
+        {/* On a phone the buttons go under the line, together, once it would be narrower than 12rem: beside both it was
+            squeezed to a column a few words wide, or a letter or two (Try again with Cancel joining, Spanish, 320 px). */}
+        {knockingAgain ? <div className={`flex flex-wrap items-center justify-end gap-x-3 gap-y-2${error ? " mt-2" : ""}`}>
+          <p data-testid="group-rejoin-line" className="min-w-0 flex-[1_1_12rem]"><span className="block font-medium text-text-primary">{joining.title}</span>{joining.body}
             {knockedLong && !linkUnanswered && <span data-testid="group-joining-stale" className="mt-1 block">{staleText}</span>}</p>
           {/* Said once per change, politely, as the first join's card says it: the step just reached, or the two-minute hint. */}
           <p role="status" data-testid="group-rejoin-live" className="sr-only">{joinAnnouncement}</p>
-          {linkUnanswered && <button data-testid="group-link-retry" onClick={e => tryAgain(e.currentTarget)}
-            className="min-h-11 shrink-0 rounded-lg bg-accent px-3 text-xs font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] focus-visible:ring-2 focus-visible:ring-accent">{t("group.join.tryAgain")}</button>}
-          {/* The line goes with the knock it ends: the focus goes to the group's ⋮, which stays. */}
-          <button ref={cancelJoinRef} data-testid="group-rejoin-cancel" onClick={() => void act(async () => { await engine.call("declineGroupInvitation", { groupId }); optionsRef.current?.focus(); })}
-            className="min-h-11 shrink-0 rounded-lg px-3 text-xs text-text-secondary hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">{t("group.join.cancel")}</button>
+          <div className="flex flex-wrap justify-end gap-2">
+            {linkUnanswered && <button data-testid="group-link-retry" onClick={e => tryAgain(e.currentTarget)}
+              className="min-h-11 shrink-0 rounded-lg bg-accent px-3 text-xs font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] focus-visible:ring-2 focus-visible:ring-accent">{t("group.join.tryAgain")}</button>}
+            {/* The line goes with the knock it ends: the focus goes to the group's ⋮, which stays. */}
+            <button ref={cancelJoinRef} data-testid="group-rejoin-cancel" onClick={() => void act(async () => { await engine.call("declineGroupInvitation", { groupId }); optionsRef.current?.focus(); })}
+              className="min-h-11 shrink-0 rounded-lg px-3 text-xs text-text-secondary hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">{t("group.join.cancel")}</button>
+          </div>
         </div>
         : !error && (group.profile === "community" && group.status === "removed" ? t("group.chat.removedCommunity") : outOfIt)}
       </div>}
@@ -1056,8 +1114,10 @@ export function GroupChat() {
             {joinSteps(group.profile === "community", t).map(step => {
               const state = joinStepState(stage, step.stage);
               const done = state === "done", current = state === "current";
+              // In a Contrast theme (forced colors) the accent is gone, and the step under way drew the same empty ring as
+              // those to come: its dot is filled with the system's Highlight.
               return <li key={step.stage} data-state={state} aria-current={current ? "step" : undefined} className={`flex items-center gap-2 ${done ? "text-text-primary" : current ? "text-accent" : "text-text-muted"}`}>
-                <span aria-hidden="true" className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] ${done ? "bg-accent text-on-accent" : current ? "border border-accent" : "border border-border"}`}>{done ? "✓" : ""}</span>
+                <span aria-hidden="true" className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] ${done ? "bg-accent text-on-accent" : current ? `border border-accent ${CURRENT_STEP_FORCED}` : "border border-border"}`}>{done ? "✓" : ""}</span>
                 {step.label}
                 {done && <span className="sr-only"> ({t("pairing.done")})</span>}
               </li>;
@@ -1115,11 +1175,17 @@ export function GroupChat() {
         } : undefined}
         onSendFile={platform?.sendGroupFile ? sendFile : undefined}
         paymentsUnavailable={others.length === 0 ? t("group.chat.nobodyElse") : undefined}
-        paymentComposer={close => <GroupPaymentComposer group={group} onClose={close} />} />}
+        paymentComposer={close => <GroupPaymentComposer group={group} onClose={close} />}
+        escrow={group.canSend ? { onOpen: () => setShowCreateEscrowModal(true), unavailable: others.length === 0 ? t("group.chat.nobodyElse") : others.length < 2 ? t("group.chat.escrowNeedThree") : undefined } : undefined} />}
       {/* Translate's question for a model that is not here yet. */}
       {translateQuestion}
 
       {showMembers && <GroupMembersDialog group={group} focusKey={focusMember} returnFocus={optionsRef} onClose={() => { setShowMembers(false); setFocusMember(undefined); }} />}
+      {showCreateEscrowModal && (
+        <Suspense fallback={null}>
+          <CreateEscrowModal linkId={`group:${groupId}`} onClose={() => setShowCreateEscrowModal(false)} />
+        </Suspense>
+      )}
       {viewingPicture && group.picture && <AvatarViewer src={group.picture} name={group.name || t("group.chat.unnamed")} returnFocus={avatarButton} onClose={() => setViewingPicture(false)} />}
       {sharing && (group.entryLink || shareShown) && <GroupShareDialog group={group} created={sharing === "created"} returnFocus={shareBack} onClose={closeShare} />}
       {confirmLeave && <LeaveGroupDialog group={group} returnFocus={optionsRef} onClose={() => setConfirmLeave(false)}

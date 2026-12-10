@@ -149,6 +149,27 @@ describe("GroupEdits on its own", () => {
     edits.stop();
   });
 
+  it("a community: refuses to edit or delete for everyone a text of mine under the member key I had before I was let back in by a new link", async () => {
+    vi.useFakeTimers();
+    // Let back in by a link the admin replaced, I knock with a new member key: every member drops an edit of a line
+    // under the old one (its id names another author than the frame's signer). Taken here, it was "deleted" on my side alone.
+    const before = createIdentity().pubKeyZ32;
+    const old = (n: number, text = `old ${n}`): StoredMessage => ({ linkId: chat, id: `${before}:1:00000000000000aa:${n}`, text, sender: "me", member: before, timestamp: n + 1, via: "datalink" });
+    const now = (n: number): StoredMessage => ({ ...mine(n), id: `${me}:2:00000000000000bb:${n}` });
+    const removed: string[] = [];
+    const { edits, sent, messages, tick } = setup([old(0, "c1"), old(1, "c2"), now(2)], [me, bob, carol], removed, true);
+    expect(await edits.edit("g1", old(0).id, "c1 edited")).toEqual({ refused: true, missing: false, error: "This message is from before you were removed and invited back, and can't be edited now" });
+    expect(await edits.removeMine("g1", old(1).id)).toEqual({ refused: true, error: "This message is from before you were removed and invited back, and can't be deleted for everyone now" });
+    tick(60_000); await vi.advanceTimersByTimeAsync(60_000);
+    expect(messages.map(m => m.text)).toEqual(["c1", "c2", "text 2"]);
+    expect(removed).toEqual([]);
+    expect(sent).toEqual([]);
+    // A line under the key I hold now is mine to edit and delete.
+    expect(await edits.edit("g1", now(2).id, "text 2, edited")).toEqual({ error: null, messageId: now(2).id });
+    expect(await edits.removeMine("g1", now(2).id)).toMatchObject({ error: null });
+    edits.stop();
+  });
+
   it("says at most EDIT_SEND_LIMIT a window; the rest go when it has room, each at its latest text", async () => {
     vi.useFakeTimers();
     const messages = Array.from({ length: EDIT_SEND_LIMIT + 2 }, (_, n) => mine(n));
@@ -163,6 +184,32 @@ describe("GroupEdits on its own", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     await edits.flush("g1");
     expect(sent.slice(EDIT_SEND_LIMIT).map(s => [s.edit.id, s.edit.e, s.edit.m])).toEqual([[messages.at(-2)!.id, 1, `text ${EDIT_SEND_LIMIT}, edited`], [messages.at(-1)!.id, 2, "the latest"]]);
+    edits.stop();
+  });
+
+  it("a group forgotten takes its members' windows and its send window with it, and only its own: g1 leaves g10's", async () => {
+    // They stayed in memory for the rest of the run, one per member ever heard from, after the rest of the group went.
+    vi.useFakeTimers();
+    const others = [bob, carol, ...Array.from({ length: 10 }, () => createIdentity().pubKeyZ32)];
+    const messages = ["group:g1", "group:g10"].flatMap(linkId => [{ ...mine(0), linkId }, { ...bobs(0), linkId }]);
+    const { edits } = setup(messages, [me, ...others]);
+    const internals = edits as unknown as { receivePace: Map<string, unknown>; sendPace: Map<string, unknown> };
+    const of = (groupId: string) => [...internals.receivePace.keys()].filter(key => key.startsWith(`${groupId}\n`)).length;
+    for (const groupId of ["g1", "g10"]) {
+      for (const sender of others) await edits.receive(groupId, sender, { id: `${sender}:1:0`, e: 1, ts: 1, m: "edited" });
+      await edits.edit(groupId, mine(0).id, "mine, edited");
+      await edits.flush(groupId);
+    }
+    // Bob spends his whole window in g1.
+    for (let e = 2; e <= EDIT_RECEIVE_LIMIT + 1; e++) await edits.receive("g1", bob, { id: bobs(0).id, e, ts: e, m: `bob ${e}` });
+    expect([of("g1"), of("g10"), internals.receivePace.size, [...internals.sendPace.keys()]]).toEqual([12, 12, 24, ["g1", "g10"]]);
+    edits.forget("g1");
+    expect([of("g1"), of("g10"), internals.receivePace.size, [...internals.sendPace.keys()]]).toEqual([0, 12, 12, ["g10"]]);
+    // Joined again under the same id, he starts with a window of his own.
+    expect(await edits.receive("g1", bob, { id: bobs(0).id, e: 1_000, ts: 1_000, m: "back" })).toBe("applied");
+    edits.forget("g10");
+    edits.forget("g1");
+    expect([internals.receivePace.size, internals.sendPace.size]).toEqual([0, 0]);
     edits.stop();
   });
 
@@ -882,7 +929,8 @@ describe("an edit that names me no more", { timeout: 120_000 }, () => {
     expect(marks()).toEqual(pinged);
 
     expect(await bob.edits.edit(id, messageId!, "no ping after all")).toMatchObject({ error: null });
-    await world.until(() => textOf(carol.peer, messageId!) === "no ping after all", 60_000);
+    // The "@" goes back once the history is read (`unmark`), a few steps after the text changed.
+    await world.until(() => textOf(carol.peer, messageId!) === "no ping after all" && (marks().lastMentionAt ?? 0) <= first, 60_000);
     expect(carol.peer.messages.find(m => m.id === messageId)!.mentioned).toBeUndefined();
     // Back to the mention before it; the message is still the newest, unread.
     const edited = marks();
@@ -892,6 +940,116 @@ describe("an edit that names me no more", { timeout: 120_000 }, () => {
     await new Promise(r => setTimeout(r, 1_100));
     await world.restart(carol.peer);
     expect(marks().lastMentionAt).toBe(edited.lastMentionAt);
+    for (const m of [alice, bob, carol]) m.edits.stop();
+  });
+
+  it.each(["mesh", "community"] as const)("in a %s group: an edit that names me shows no \"@\", nor after a restart, not even edited again or back", async (kind) => {
+    const world = new CommunityWorld();
+    vi.spyOn(Date, "now").mockImplementation(() => world.now);
+    const alice = member(world, "alice"), bob = member(world, "bob"), carol = member(world, "carol");
+    const id = kind === "mesh" ? await alice.peer.groups.create("Pings", "mesh") : await alice.peer.groups.create("Pings");
+    const link = await alice.peer.groups.enableLink(id);
+    for (const m of [bob, carol]) await m.peer.groups.joinByLink(link);
+    await world.until(() => [bob, carol].every(m => world.member(m.peer, id) && world.view(m.peer, id)!.members.length === 3), 10 * 60_000);
+    await world.run(20_000);
+    const carolKey = world.view(carol.peer, id)!.myKey!;
+    const mention = () => world.view(carol.peer, id)!.lastMentionAt;
+    const edit = async (messageId: string, text: string, names: boolean) => {
+      expect(await bob.edits.edit(id, messageId, text, names ? [{ k: carolKey, o: 0, l: 6 }] : [])).toMatchObject({ error: null });
+      await world.until(() => textOf(carol.peer, messageId) === text, 60_000);
+    };
+    const { messageId } = await bob.peer.groups.send(id, "plain words");
+    await world.until(() => world.texts(carol.peer, id).includes("plain words"), MESH_GOSSIP_MS + 60_000);
+    expect(mention()).toBeUndefined();
+
+    await edit(messageId!, "@carol plain words", true);
+    expect(carol.peer.messages.find(m => m.id === messageId)!.mentioned).toBe(true);
+    expect(mention()).toBeUndefined();
+    await world.restart(carol.peer);
+    expect(mention()).toBeUndefined();
+
+    // An edit that keeps the mention it added, or one that takes it out and names me again, is still no new mention.
+    await edit(messageId!, "@carol plain words, edited", true);
+    await edit(messageId!, "plain words again", false);
+    await edit(messageId!, "@carol once more", true);
+    expect(mention()).toBeUndefined();
+    await world.restart(carol.peer);
+    expect(mention()).toBeUndefined();
+    for (const m of [alice, bob, carol]) m.edits.stop();
+  });
+
+  it.each(["mesh", "community"] as const)("in a %s group: a message that named me, its mention taken out and put back by edits, shows no \"@\" again, nor after a restart", async (kind) => {
+    const world = new CommunityWorld();
+    vi.spyOn(Date, "now").mockImplementation(() => world.now);
+    const alice = member(world, "alice"), bob = member(world, "bob"), carol = member(world, "carol");
+    const id = kind === "mesh" ? await alice.peer.groups.create("Pings", "mesh") : await alice.peer.groups.create("Pings");
+    const link = await alice.peer.groups.enableLink(id);
+    for (const m of [bob, carol]) await m.peer.groups.joinByLink(link);
+    await world.until(() => [bob, carol].every(m => world.member(m.peer, id) && world.view(m.peer, id)!.members.length === 3), 10 * 60_000);
+    await world.run(20_000);
+    const carolKey = world.view(carol.peer, id)!.myKey!;
+    const mention = () => world.view(carol.peer, id)!.lastMentionAt;
+    const edit = async (messageId: string, text: string, names: boolean) => {
+      expect(await bob.edits.edit(id, messageId, text, names ? [{ k: carolKey, o: 0, l: 6 }] : [])).toMatchObject({ error: null });
+      await world.until(() => textOf(carol.peer, messageId) === text, 60_000);
+    };
+    const { messageId } = await bob.peer.groups.send(id, "@carol look", [{ k: carolKey, o: 0, l: 6 }]);
+    await world.until(() => world.texts(carol.peer, id).includes("@carol look"), MESH_GOSSIP_MS + 60_000);
+    expect(mention()).toBeGreaterThan(0);
+
+    await edit(messageId!, "look", false);
+    expect(mention()).toBeUndefined();
+    await edit(messageId!, "@carol look again", true);
+    expect(mention()).toBeUndefined();
+    await world.restart(carol.peer);
+    expect(mention()).toBeUndefined();
+    for (const m of [alice, bob, carol]) m.edits.stop();
+  });
+});
+
+/**
+ * An edit that came before its message (a member away: the author's edits are said again as its edge opens, ahead of the
+ * catch-up) is applied as the message is stored (`GroupEdits.stored`). One that took my mention out left the group's "@"
+ * in the list for a row that names me no more: the mark followed the message as it came, not as it was stored.
+ */
+describe("an edit that reached me before its message", { timeout: 120_000 }, () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each(["mesh", "community"] as const)("in a %s group: one that took my mention out leaves no \"@\"; one that kept it does", async (kind) => {
+    const world = new CommunityWorld();
+    vi.spyOn(Date, "now").mockImplementation(() => world.now);
+    const alice = member(world, "alice"), bob = member(world, "bob"), carol = member(world, "carol");
+    const id = kind === "mesh" ? await alice.peer.groups.create("Pings", "mesh") : await alice.peer.groups.create("Pings");
+    const link = await alice.peer.groups.enableLink(id);
+    for (const m of [bob, carol]) await m.peer.groups.joinByLink(link);
+    await world.until(() => [bob, carol].every(m => world.member(m.peer, id) && world.view(m.peer, id)!.members.length === 3), 10 * 60_000);
+    await world.run(20_000);
+    const [bobKey, carolKey] = [bob, carol].map(m => world.view(m.peer, id)!.myKey!);
+    const ping = [{ k: carolKey, o: 0, l: 6 }];
+    const mention = () => world.view(carol.peer, id)!.lastMentionAt;
+    // Carol is away while Bob writes to her and edits it; his edit reaches her first, then the message.
+    const pinged = async (text: string, edited: string, names: boolean) => {
+      carol.peer.online = false;
+      await world.run(5_000);
+      const { messageId } = await bob.peer.groups.send(id, text, ping);
+      await world.until(() => textOf(alice.peer, messageId!) === text, 60_000);
+      expect(await bob.edits.edit(id, messageId!, edited, names ? ping : [])).toMatchObject({ error: null });
+      await world.until(() => textOf(alice.peer, messageId!) === edited, 60_000);
+      await carol.edits.receive(id, bobKey, { id: messageId!, e: 1, ts: world.now, m: edited, ...(names && { k: ping }) });
+      expect(textOf(carol.peer, messageId!)).toBeUndefined();
+      carol.peer.online = true;
+      await world.until(() => textOf(carol.peer, messageId!) === edited, 3 * 60_000);
+      await world.run(10_000);
+      return carol.peer.messages.find(m => m.id === messageId)!;
+    };
+
+    const out = await pinged("@carol ping", "no ping after all", false);
+    expect(out.mentioned).toBeUndefined();
+    expect(mention()).toBeUndefined();
+
+    const kept = await pinged("@carol ping again", "@carol ping, edited", true);
+    expect(kept.mentioned).toBe(true);
+    expect(mention()).toBeGreaterThan(0);
     for (const m of [alice, bob, carol]) m.edits.stop();
   });
 });

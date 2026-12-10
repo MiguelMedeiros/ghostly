@@ -110,7 +110,12 @@ export async function standbyHandoff(options: StandbyHandoffOptions): Promise<De
   const follow = () => void readDeviceRecord(options.profile).then((now) => { if (now && now.state !== shown) { shown = now.state; options.show(viewOf(now)); } }).catch(() => {});
   const source = host.source(options.profile);
   // The files a move left here for later, served to the active device from the frozen copy (`handoffFiles.ts`).
-  const server = new LeftFilesServer({ links, records, read: (id, offset, length) => source.read(id, offset, length) });
+  const server = new LeftFilesServer({
+    links,
+    records,
+    read: (id, offset, length) => source.read(id, offset, length),
+    checkTurn: async () => { await options.links.checkTurn(false).catch(() => null); follow(); },
+  });
   const giver = new HandoffGiver({
     ...common,
     onChange: follow,

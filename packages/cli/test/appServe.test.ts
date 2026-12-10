@@ -185,3 +185,38 @@ describe("the engine of a profile that serves an app", () => {
     } finally { server.detach(page); }
   });
 });
+
+/*
+ * A one-shot runs only while the profile has no daemon (a command goes through the daemon whenever one answers), and
+ * offers nothing once it exits: whatever its own engine read of the list, apps/1 is offered to no contact, and there
+ * is no daemon to restart.
+ */
+describe("app serve with no daemon running", () => {
+  const plain = vector("the entry only");
+  const inMode = (mode: ApiContext["mode"], apps: boolean) => { const p = profile(apps); return { ...p, ctx: { ...p.ctx, mode } as ApiContext }; };
+
+  it("says apps/1 is not offered, and asks for no restart, on serve, served and unserve", async () => {
+    for (const apps of [false, true]) {
+      const { ctx, file } = inMode("one-shot", apps);
+      const answer = await callApi(ctx, "app.serve", { bundle: file("plain", plain.bytes), grant: ["chat"] }) as { served: { ref: string } };
+      expect(answer, `engine read apps: ${apps}`).toMatchObject({ offered: false });
+      expect(answer).not.toHaveProperty("restart");
+      const ref = answer.served.ref;
+      expect(await callApi(ctx, "app.served")).toEqual({ apps: [expect.objectContaining({ ref })], offered: false });
+      expect(await callApi(ctx, "app.unserve", { ref })).toEqual({ unserved: ref, apps: 0, offered: false });
+      expect(await callApi(ctx, "app.served")).toEqual({ apps: [], offered: false });
+    }
+  });
+
+  it("on a daemon, still says what its engine offers and when the list waits for a restart", async () => {
+    const before = inMode("daemon", false);
+    const first = await callApi(before.ctx, "app.serve", { bundle: before.file("plain", plain.bytes), grant: ["chat"] });
+    expect(first).toMatchObject({ offered: false, restart: true });
+    expect(await callApi(before.ctx, "app.served")).toMatchObject({ offered: false, restart: true });
+    const after = inMode("daemon", true);
+    const again = await callApi(after.ctx, "app.serve", { bundle: after.file("plain", plain.bytes), grant: ["chat"] });
+    expect(again).toMatchObject({ offered: true });
+    expect(again).not.toHaveProperty("restart");
+    expect(await callApi(inMode("daemon", true).ctx, "app.served")).toEqual({ apps: [], offered: true, restart: true });
+  });
+});

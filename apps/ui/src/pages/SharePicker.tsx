@@ -53,22 +53,42 @@ export function SharePicker() {
   const search = useRef<HTMLInputElement>(null), list = useRef<HTMLUListElement>(null);
   const [query, setQuery] = useState("");
   const shown = useMemo(() => findChatTargets(targets, query), [targets, query]);
-  const preview = share ? sharePreview(share) : "";
+  // Read once per share: its text may be megabytes, and the search redraws the page on each letter.
+  const preview = useMemo(() => share ? sharePreview(share) : "", [share]);
   // File names as the language lists them ("a.jpg、b.pdf"), each isolated: an Arabic name beside a Latin one keeps its own order.
   const names = (list: readonly string[]) => listText(list.map((name) => `⁨${name}⁩`), t);
   const filesName = (shown: IncomingShare) => shown.files.length === 1 ? shown.files[0]!.name || t("pwa.shareOneFile") : t("pwa.shareFiles", { count: String(shown.files.length) });
 
-  // Each share shown (the first, and the next in place of the one just picked or put aside): said, and not acted on before it is.
+  // Each share shown (the first, one replacing a waiting share or notice, and the next behind the one just picked or
+  // put aside): said, and not acted on before it is. A notice or dropped count joining the same share leaves it in place.
   const [said, setSaid] = useState("");
+  const [turn, setTurn] = useState(0);
   const shownAt = useRef(0);
+  const shownShare = useRef<IncomingShare | null>(null);
+  const replaced = useRef(false);
   const settling = () => Date.now() - shownAt.current < SEARCH_STATUS_SETTLE_MS;
   const say = (shown: IncomingShare) => isEmptyShare(shown) ? "" : [t("pwa.shareFrom"), shown.files.length ? filesName(shown) : "", sharePreview(shown)].filter(Boolean).join(" ");
-  // The first share shown is said and waits as long: the picker may have opened by itself (a share forwarded to this
-  // tab moves it here from any screen), under a press meant for the screen it replaced.
-  if (share && !shownAt.current) {
+  const sameShown = (a: IncomingShare | null, b: IncomingShare) =>
+    !!a && a.files === b.files && a.text === b.text && a.url === b.url && a.title === b.title;
+  if (!share) {
+    shownShare.current = null;
+  } else if (!sameShown(shownShare.current, share)) {
+    const hadBefore = shownShare.current !== null;
+    shownShare.current = share;
     shownAt.current = Date.now();
     setSaid(say(share));
+    setTurn((n) => n + 1);
+    if (hadBefore) {
+      replaced.current = true;
+      setQuery("");
+    }
   }
+  useEffect(() => {
+    if (!replaced.current) return;
+    replaced.current = false;
+    document.querySelector<HTMLElement>('[data-testid="share-picker"] h1')?.focus();
+    document.querySelector<HTMLElement>('[data-testid="share-picker"] [data-page-body]')?.scrollTo?.({ top: 0 });
+  }, [turn]);
   /**
    * Another share waited behind this one (the web app's, `receiveShare` with `queue`): the picker shows it now. The
    * focus leaves the button just pressed for the page's heading and the page is scrolled to the new share, which is
@@ -76,10 +96,12 @@ export function SharePicker() {
    * sent or put aside before anyone saw it.
    */
   const showNext = (next: IncomingShare) => {
+    shownShare.current = next;
     shownAt.current = Date.now();
     // The next share may be for another chat: the whole list again.
     setQuery("");
     setSaid(say(next));
+    setTurn((n) => n + 1);
     document.querySelector<HTMLElement>('[data-testid="share-picker"] h1')?.focus();
     document.querySelector<HTMLElement>('[data-testid="share-picker"] [data-page-body]')?.scrollTo?.({ top: 0 });
   };
@@ -103,7 +125,7 @@ export function SharePicker() {
   return (
     <Page title={t("pwa.shareTitle")} testId="share-picker">
       {/* Said too when nothing came: the waiting line changes on its own after a while. */}
-      <SearchStatus testId="share-next" text={share ? said : waited ? t("pwa.shareNone") : ""} />
+      <SearchStatus key={turn} testId="share-next" text={share ? said : waited ? t("pwa.shareNone") : ""} />
       {!share ? (
         <p className="text-sm text-text-muted" data-testid="share-none">{waited ? t("pwa.shareNone") : t("pwa.shareWaiting")}</p>
       ) : (

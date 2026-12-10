@@ -26,6 +26,24 @@ export function globToRegExp(glob) {
   return new RegExp(`^${re}$`);
 }
 
+/**
+ * What each `{a,b}` alternative of a glob names on its own: the glob with that one group narrowed to it, the other
+ * groups kept (`{a,b}/{c,d}` gives a/{c,d}, b/{c,d}, {a,b}/c, {a,b}/d). A group ends at its first `}`, as in
+ * globToRegExp, so groups don't nest. None for a glob without braces.
+ * @param {string} glob
+ * @returns {string[]}
+ */
+export function braceAlternatives(glob) {
+  const out = new Set();
+  for (let i = glob.indexOf("{"); i >= 0; i = glob.indexOf("{", i + 1)) {
+    const end = glob.indexOf("}", i);
+    if (end < 0) break;
+    for (const alt of glob.slice(i + 1, end).split(",")) out.add(glob.slice(0, i) + alt + glob.slice(end + 1));
+    i = end;
+  }
+  return [...out];
+}
+
 /** A feature pattern: an id, `area.*` (the id `area` and everything under it), or `*` (everything). */
 export function featureMatcher(pattern) {
   if (pattern === "*") return () => true;
@@ -49,7 +67,7 @@ export const EVERYTHING = ["package.json", "package-lock.json", "tools/patches/*
  * change outside `sources` still runs the tests whose relative imports reach it (testsReaching).
  * A test that reads a file from disk by its name (a config, a doc, a crate's Rust) is in no import graph: a change to
  * that file runs it (testsReading). `reads` (scripts only, whose tests name repository paths as data): the files its
- * tests read, listed instead.
+ * tests read outside `sources`, listed instead; its own files (a JSON list, a fixture) are found by their names.
  */
 export const UNIT_PROJECTS = [
   {
@@ -79,7 +97,7 @@ export const UNIT_PROJECTS = [
   {
     name: "ui", cwd: ".", args: ["-c", "apps/ui/vitest.ui.config.ts"],
     sources: ["packages/core/src/**", "packages/browser/src/**", "packages/react/**", "apps/ui/src/**"],
-    whole: ["apps/ui/vitest.ui.config.ts", "apps/ui/src/test/setup.ts", "packages/browser/vite-plugin.ts", "packages/core/src/index.ts", "tools/vitest.shared.ts"],
+    whole: ["apps/ui/vitest.ui.config.ts", "apps/ui/src/test/setup.ts", "packages/browser/vite-plugin.ts", "packages/core/src/index.ts", "tools/vitest.shared.ts", "tools/vitest.shards.ts"],
     tests: ["apps/ui/src/**", "packages/react/test/**"],
     // Its config reads the locale files from disk (localesAtOnce), so they are in no import graph: a changed area file
     // runs the tests of the code that names its keys, and the tests that load the locales themselves (usingStrings).
@@ -114,7 +132,8 @@ export const UNIT_PROJECTS = [
       "apps/desktop/src/{translate,translate_models}.rs": ["translationRuntimes"],
       "e2e/playwright.config.ts": ["e2eWorkflow"],
       ".github/security-allowlist.json": ["securityScanAllowlist"],
-      "rust-toolchain.toml": ["rustToolchain"],
+      "rust-toolchain.toml": ["rustToolchain", "irohWebBuild"],
+      ".github/actions/node-npm/action.yml": ["npmCacheWorkflow"],
       "Cargo.toml": ["androidNativeWorkflow"],
       "{apps/desktop/tauri.e2e.conf.json,tsconfig.json}": ["desktopMacBuild"],
       // Its postinstall: matched even when its "scripts" alone changed (a change elsewhere in it runs everything).
@@ -122,6 +141,29 @@ export const UNIT_PROJECTS = [
       "{packages/cli/vite.config.ts,packages/cli/vitest.config.ts,packages/cli/test/support/cli.ts}": ["affected"],
       "{packages/cli/vite.config.ts,e2e/fixtures/chess/**}": ["storeKeys"],
       "{eslint.config.mjs,tools/eslint/**}": ["eslintRules"],
+      // The relays' servers run in their own folder (`spawn(process.execPath, ["server.mjs"], { cwd })`): no import.
+      "infra/services/{push-relay,hyperdht-relay}/server.mjs": ["relayListen", "relayLogWriteError", "relaySettings", "relayStop"],
+      "infra/services/pkarr-relay/server.mjs": ["pkarrRelay"],
+      "infra/services/hyperdht-relay/README.md": ["hyperdhtRelayLimitLines"],
+      "infra/services/hyperdht-relay/{Dockerfile,docker-compose.yml}": ["relaySettings"],
+      "apps/desktop/gen/android/app/src/main/AndroidManifest.xml": ["androidConfigChanges", "androidTaskAffinity"],
+      "apps/desktop/gen/android/app/build.gradle.kts": ["androidConfigChanges"],
+      "apps/desktop/Cargo.toml": ["updaterManifest"],
+      "apps/web/public/app-frame.html": ["webAppsTestFlag"],
+      "e2e/desktop/compat.spec.ts": ["fetchCompatDesktop"],
+      "e2e/infra/docker-compose.yml": ["e2eInfra"],
+      // The macOS Desktop gate's test follows what the macOS specs, their setup and support and the voice check import
+      // and name.
+      "{e2e/desktop-macos/**,e2e/playwright.desktop-macos.config.ts,e2e/support/**,e2e/matrix/**,tools/scripts/voice-media/**}": ["ci-changes"],
+      "{e2e/infra/sfu-token,e2e/infra/atproto,infra/services/hyperdht-relay,infra/services/pkarr-relay}/{package.json,package-lock.json,Dockerfile}": ["sfuToken"],
+      // Named through a list or a parameter, so the by-name guard can't see them.
+      "{infra/docker-compose.yml,apps/website/docker-compose.yml}": ["composePorts"],
+      "{packages/browser,packages/cli,native/transports/hyperdht,infra/services/hyperdht-relay}/{package.json,package-lock.json}": ["hyperdhtOneVersion"],
+      // Found by walking the tree: a Dockerfile's `FROM node:N`, and which folders hold a lockfile.
+      "{**/Dockerfile,**/settings.gradle,**/settings.gradle.kts,.github/actions/*/action.yml,.github/actions/*/action.yaml}": ["dependabotCoverage"],
+      "**/{package-lock.json,Cargo.lock}": ["dependabotCoverage", "securityScanCoverage"],
+      // The Android build has no lockfile: the scan reads the Maven coordinates of its build files.
+      "**/*.{gradle,gradle.kts}": ["securityScanCoverage", "securityScanAllowlist"],
       // Each workspace's src and manifest (and the shared UI's src, the root's), listed by git: no path in its text.
       "{packages/*/src/**,packages/*/package.json,apps/extension/src/**,apps/extension/package.json,apps/mini/*/src/**,apps/mini/*/package.json,apps/web/src/**,apps/web/package.json,apps/ui/src/**}": ["workspaceDepsDeclared"],
     },
@@ -153,13 +195,16 @@ export const UNIT_PROJECTS = [
     tests: [],
   },
   {
-    // CI's path gates (tools/scripts/ci-changes.mjs) must cover every file the website's scripts, the packages' and the
-    // extension's code and the crates' Rust name. Its test reads those from disk for the paths they name, which no import
-    // graph shows, so a change to one runs it (whole: that one file, about 150 ms). A draft's tier is all the merge train
-    // waits for: without this, a website script naming an uncovered file went red only in batches (2026-11-03).
+    // CI's path gates (tools/scripts/ci-changes.mjs) must cover every file the website's scripts and code (browser
+    // checks, lib, app, components), the packages' and the extension's code and the crates' Rust name, every local
+    // action CI's workflows use, and every file a document the site publishes links to. Its test reads those from disk
+    // for the paths they name, which no import graph shows, so a change to one runs it (whole: that one file, about
+    // 150 ms). A draft's tier is all the merge train waits for: without this, a website script naming an uncovered file
+    // went red only in batches (2026-11-03). A workflow change runs it through the scripts project, which holds it and
+    // runs whole.
     name: "ci gates", cwd: ".", args: ["-c", "tools/scripts/vitest.config.ts", "test/ci-changes.test.ts"],
     sources: [],
-    whole: ["apps/website/scripts/**", "packages/**/*.{ts,tsx,mts,js,mjs}", "apps/extension/**/*.{ts,tsx,mts,js,mjs}", "apps/desktop/**/*.rs", "native/transports/**/*.rs"],
+    whole: ["apps/website/scripts/**", "apps/website/**/*.{ts,tsx,mts,js,mjs}", "docs/wisps/**", "docs/{PROTOCOL,SDK,USDT-INTEGRATION,DHT-DELIVERY}.md", "packages/**/*.{ts,tsx,mts,js,mjs}", "apps/extension/**/*.{ts,tsx,mts,js,mjs}", "apps/desktop/**/*.rs", "native/transports/**/*.rs", ".github/actions/**"],
     tests: [],
   },
   {
@@ -181,10 +226,24 @@ export const UNIT_ALONE = ["ui", "browser", "cli"];
 
 /**
  * Projects of UNIT_ALONE too slow for one runner even alone: they run in two halves (`vitest --shard 1/2` and `2/2`,
- * cut by time: tools/vitest.shards.ts), the first in their own group, the second beside the last group's small
- * projects. A change reaching the CLI's bundle ran ~130 of its files for 6-8 minutes while the other groups took 1-2.
+ * cut by time: tools/vitest.shards.ts), the first in their own group. The cli's second half goes beside the last
+ * group's small projects; one of UNIT_HALVED_FROM's to the group the plan predicts lightest. A change reaching the CLI's
+ * bundle ran ~130 of its files for 6-8 minutes while the other groups took 1-2; one reaching core code the UI imports
+ * ran all ~795 UI files for 7-12 minutes on one runner, 2-6 minutes past every other group.
  */
-export const UNIT_HALVED = ["cli"];
+export const UNIT_HALVED = ["cli", "ui"];
+
+/**
+ * A project of UNIT_HALVED listed here is cut only when it runs whole or the plan predicts its run long: its estimate
+ * (unitEstimate, the seconds CI took for the test files it reaches) at least this many seconds. A UI change usually
+ * reaches a few files, run in well under two minutes, where a second Vitest start would only cost a runner its start.
+ * Its second half goes to the group the plan predicts lightest (unitLoads) rather than the last, which holds the cli's
+ * second half and every small project already. The cli, not listed, is always cut and its second half is the last's.
+ */
+export const UNIT_HALVED_FROM = { ui: 180 };
+
+/** unitLoads' seconds for each Vitest a group starts, before its first test (the UI's took about 15 s). */
+export const UNIT_START_SECONDS = 15;
 
 /** `<i>/<n>` (1 ≤ i ≤ n) → { index, count }, or null. */
 export function parseUnitGroup(text) {
@@ -206,13 +265,67 @@ export function unitGroupOf(name, count) {
 
 /**
  * Every group (of `count`) a unit project runs in, each with the `--shard` it takes there (null: all of it). One
- * group, unsharded, unless the project is halved and has a group of its own besides the last.
+ * group, unsharded, unless the project is halved and has a group of its own besides the last; one of UNIT_HALVED_FROM
+ * also needs `units` (the plan's unit projects, with their estimates) to say its run is long, and they place its second
+ * half. Every group's runner plans the same change, so each computes the same parts.
+ * @param {string} name
+ * @param {number} count
+ * @param {{ name: string, mode: string, estimate?: { tests: number, seconds: number } }[]} [units]
  * @returns {{ group: number, shard: string | null }[]}
  */
-export function unitPartsOf(name, count) {
+export function unitPartsOf(name, count, units = []) {
   const group = unitGroupOf(name, count);
   if (!UNIT_HALVED.includes(name) || group === count) return [{ group, shard: null }];
-  return [{ group, shard: "1/2" }, { group: count, shard: "2/2" }];
+  if (!(name in UNIT_HALVED_FROM)) return [{ group, shard: "1/2" }, { group: count, shard: "2/2" }];
+  const unit = units.find((u) => u.name === name);
+  const long = unit?.mode === "whole" || (unit?.mode === "related" && (unit.estimate?.seconds ?? 0) >= UNIT_HALVED_FROM[name]);
+  if (!long) return [{ group, shard: null }];
+  // The lightest of the other groups without it, the first of those on a tie.
+  const loads = unitLoads(units.filter((u) => u.name !== name), count);
+  let second = group === 1 ? 2 : 1;
+  for (let g = 1; g <= count; g++) if (g !== group && loads[g - 1] < loads[second - 1]) second = g;
+  return [{ group, shard: "1/2" }, { group: second, shard: "2/2" }];
+}
+
+/**
+ * The seconds the plan predicts for each group of `count` (index 0 is group 1): the estimate of every part of a unit
+ * project it runs (half of it for a half), plus UNIT_START_SECONDS for each. A project without an estimate counts its
+ * start only.
+ * @param {{ name: string, mode: string, estimate?: { tests: number, seconds: number } }[]} units
+ * @param {number} count
+ * @returns {number[]}
+ */
+export function unitLoads(units, count) {
+  const loads = Array.from({ length: count }, () => 0);
+  for (const u of units) {
+    if (u.mode === "skip") continue;
+    for (const part of unitPartsOf(u.name, count, units)) loads[part.group - 1] += (u.estimate?.seconds ?? 0) / (part.shard ? 2 : 1) + UNIT_START_SECONDS;
+  }
+  return loads;
+}
+
+/**
+ * About how long a unit project's run takes: the test files the import graph reaches from what vitest is given
+ * (testsReaching by the imports left at run time, as vitest follows them, and the test files among them), or all of
+ * the project's test files when it runs whole, and the
+ * seconds CI took for those (`seconds`: tools/scripts/test-durations.json; a file with no time counts as a typical one,
+ * the median, as tools/vitest.shards.ts weighs it). Vitest also follows core's barrel, so it may run a few more: a
+ * core change whose plan reached 735 UI test files (762 s recorded) ran 795 of them in 512 s on a draft runner.
+ * @param {{ mode: string, tests: string[], files?: string[] }} unit  a unit project of `plan`
+ * @param {Record<string, string>} files  path → text of the files to follow
+ * @param {Record<string, number>} seconds
+ * @param {Record<string, [string, string][]>} [packages]  the workspaces' exports (workspaceExports)
+ * @returns {{ tests: number, seconds: number }}
+ */
+export function unitEstimate(unit, files, seconds, packages) {
+  const globs = unit.tests.map(globToRegExp);
+  const mine = (f) => isTest(f) && globs.some((re) => re.test(f));
+  const tests = unit.mode === "whole"
+    ? Object.keys(files).filter(mine)
+    : [...new Set([...(unit.files ?? []).filter(mine), ...testsReaching(unit.files ?? [], files, unit.tests, packages, { types: false })])];
+  const known = Object.values(seconds).sort((a, b) => a - b);
+  const typical = known.length ? known[Math.floor(known.length / 2)] : 1;
+  return { tests: tests.length, seconds: Math.round(tests.reduce((sum, f) => sum + (seconds[f] ?? typical), 0)) };
 }
 
 /** `npm run lint`'s scope: what eslint is given, and what makes the whole lint run. */
@@ -385,18 +498,12 @@ export function specsImporting(changed, e2eFiles) {
  * @param {Record<string, string>} files  path → text of the files to follow
  * @param {string[]} tests  globs of the test files wanted
  * @param {Record<string, [string, string][]>} [packages]  the workspaces' exports (workspaceExports)
+ * @param {{ types?: boolean }} [options]  types: false follows only the imports left at run time (withoutTypeImports),
+ *   as `vitest related` does; the plan's estimate counts those
  * @returns {string[]} those test files, sorted
  */
-export function testsReaching(changed, files, tests, packages) {
-  const importers = new Map();
-  for (const [path, text] of Object.entries(files)) {
-    for (const dep of [...relativeImports(path, text), ...packageImports(text, packages).filter((d) => d !== CORE_INDEX)]) {
-      for (const key of [dep, `${dep}/index`]) {
-        if (!importers.has(key)) importers.set(key, new Set());
-        importers.get(key).add(path);
-      }
-    }
-  }
+export function testsReaching(changed, files, tests, packages, { types = true } = {}) {
+  const importers = importersOf(files, packages, types);
   const wanted = tests.map(globToRegExp);
   const seen = new Set(changed);
   const queue = changed.map(stripExt);
@@ -410,6 +517,51 @@ export function testsReaching(changed, files, tests, packages) {
     }
   }
   return [...out].sort();
+}
+
+/** testsReaching's graphs, by `files` record, exports map and `types`: plan() asks once per unit project with the same. */
+const importerGraphs = new WeakMap();
+
+/**
+ * `text` without its type-only imports and re-exports (`import type`, `export type … from`, an import whose every name
+ * is `type`): esbuild drops them, so Vitest's graph never follows them. A browser devices/store.ts change reached 571
+ * browser test files through them, 237 without; `vitest related` ran 230 (931 s recorded predicted, 387 s ran).
+ */
+export function withoutTypeImports(text) {
+  return text
+    .replace(/\b(?:import|export)\s+type\s+(?:\*(?:\s+as\s+[\w$]+)?|\{[^}]*\}|[\w$]+)\s*from\s*["'][^"']*["']/g, "")
+    .replace(/\bimport\s*\{([^}]*)\}\s*from\s*["'][^"']*["']/g, (all, names) => {
+      const list = names.split(",").map((n) => n.trim()).filter(Boolean);
+      return list.length && list.every((n) => /^type\s/.test(n)) ? "" : all;
+    });
+}
+
+/**
+ * Module (no extension, and its `/index`) → the files that import it; with `types` false, by the imports left at run
+ * time only. Both graphs are made in one pass, so `files` is read once: change none after.
+ */
+function importersOf(files, packages, types = true) {
+  let graphs = importerGraphs.get(files);
+  if (!graphs) importerGraphs.set(files, (graphs = new Map()));
+  let pair = graphs.get(packages);
+  if (!pair) {
+    pair = { true: new Map(), false: new Map() };
+    const add = (importers, deps, path) => {
+      for (const dep of deps) {
+        for (const key of [dep, `${dep}/index`]) {
+          if (!importers.has(key)) importers.set(key, new Set());
+          importers.get(key).add(path);
+        }
+      }
+    };
+    const depsOf = (path, text) => [...relativeImports(path, text), ...packageImports(text, packages).filter((d) => d !== CORE_INDEX)];
+    for (const [path, text] of Object.entries(files)) {
+      add(pair.true, depsOf(path, text), path);
+      add(pair.false, depsOf(path, withoutTypeImports(text)), path);
+    }
+    graphs.set(packages, pair);
+  }
+  return pair[types];
 }
 
 /**
@@ -502,14 +654,29 @@ export function namedPaths(file, text) {
  * @returns {string[]} those test files, sorted
  */
 export function testsReading(changed, files) {
+  return filesNaming(changed, files, isTest);
+}
+
+/**
+ * The files in `files` that `keep` takes and that name one of `changed` by path (namedPaths), as testsReading.
+ *
+ * @param {string[]} changed
+ * @param {Record<string, string>} files  path → text
+ * @param {(path: string) => boolean} keep
+ * @param {boolean} [folders]  a folder named counts for the files in it (false: only the file's own name counts)
+ * @returns {string[]} sorted
+ */
+export function filesNaming(changed, files, keep, folders = true) {
   if (!changed.length) return [];
   const exact = new Set(changed);
-  // A test is read only when it holds the name of a changed file or of a folder one is in.
-  const words = [...new Set(changed.flatMap((p) => p.split("/")))];
+  // A file is read only when it holds the name of a changed file or of a folder one is in.
+  const words = [...new Set(changed.flatMap((p) => (folders ? p.split("/") : [p.split("/").pop()])))];
+  // The folders a changed file is in, at every depth: one lookup per folder named, not one pass over `changed`.
+  const above = new Set(folders ? changed.flatMap((p) => p.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))) : []);
   const out = [];
   for (const [path, text] of Object.entries(files)) {
-    if (!isTest(path) || !words.some((w) => text.includes(w))) continue;
-    if (namedPaths(path, text).some((n) => exact.has(n.path) || (n.dir && changed.some((c) => c.startsWith(`${n.path}/`))))) out.push(path);
+    if (!keep(path) || !words.some((w) => text.includes(w))) continue;
+    if (namedPaths(path, text).some((n) => exact.has(n.path) || (n.dir && above.has(n.path)))) out.push(path);
   }
   return out.sort();
 }
@@ -660,8 +827,11 @@ export function throughCoreBarrel(changedCore, files) {
  *   file deleted anywhere) reaches the project's tests that import it by relative path or package name (testsReaching)
  * @param {Record<string, [string, string][]>} [input.packages]  the workspaces' exports (workspaceExports), for the
  *   imports by package name; without it, @ghostly/core and @ghostly/browser's src
+ * @param {Record<string, number>} [input.seconds]  the seconds CI took per test file (tools/scripts/test-durations.json;
+ *   0 for one the run leaves out): with codeFiles, each unit project that runs gets its `estimate` (unitEstimate), which
+ *   cuts a project of UNIT_HALVED_FROM in halves and places them (unitPartsOf)
  */
-export function plan({ changed: all, inventory, e2eFiles, codeFiles, packages }) {
+export function plan({ changed: all, inventory, e2eFiles, codeFiles, packages, seconds }) {
   const scriptsOnly = all.filter((c) => c.scriptsOnly).map((c) => c.path);
   const changed = all.filter((c) => !c.scriptsOnly);
   const match = (globs, path) => globs.some((g) => globToRegExp(g).test(path));
@@ -676,7 +846,7 @@ export function plan({ changed: all, inventory, e2eFiles, codeFiles, packages })
   const coreDependents = coreChanged.length && codeFiles ? throughCoreBarrel(coreChanged, codeFiles) : [];
   // The tests that read a changed file from disk by its name (docs included): no import graph shows those.
   const readers = codeFiles ? testsReading(changed.map((c) => c.path), codeFiles) : [];
-  const unit = UNIT_PROJECTS.map((p) => {
+  const planned = UNIT_PROJECTS.map((p) => {
     const whole = matching(p.whole);
     if (everythingWhy || whole.length) return { ...p, mode: "whole", reason: everythingWhy ?? `${why(whole)} changed` };
     // Without codeFiles a core module goes to vitest as it is (and reaches every test behind the barrel).
@@ -687,11 +857,23 @@ export function plan({ changed: all, inventory, e2eFiles, codeFiles, packages })
     // deleted (or renamed away: the diff has no renames) inside `sources`: vitest is given only files that exist.
     const outside = [...code.filter((c) => !c.exists || !match(p.sources, c.path)).map((c) => c.path), ...coreDependents.filter((f) => !match(p.sources, f))];
     const viaPath = outside.length && codeFiles ? testsReaching(outside, codeFiles, p.tests, packages).filter((f) => !direct.includes(f) && !viaCore.includes(f)) : [];
+    // Its own files are read from disk too (test-durations.json, a fixture, a shell script a test runs): `vitest
+    // related` finds no test for those, so a changed one under `sources` runs the tests naming it, and the tests
+    // importing a script that names a changed non-code one (test-shards.mjs reads integration-tests.json). Found, not
+    // listed: `reads` holds only the files outside `sources`, whose names its tests also write as made-up data. By the
+    // file's own name only: a test naming tools/scripts or its test folder as a whole would run on every change.
+    const own = p.reads && codeFiles ? all.map((c) => c.path).filter((f) => match(p.sources, f)) : [];
+    const ownReaders = own.length
+      ? [
+        ...filesNaming(own, codeFiles, (f) => isTest(f) && match(p.tests, f), false),
+        ...testsReaching(filesNaming(own.filter((f) => !/\.[cm]?[jt]sx?$/.test(f)), codeFiles, (f) => !isTest(f) && match(p.sources, f), false), codeFiles, p.tests, packages),
+      ]
+      : [];
     // A deleted file counts too: the test that reads it fails. So does a package.json whose "scripts" alone changed.
     const read = Object.entries(p.reads ?? {})
       .filter(([glob]) => all.some((c) => match([glob], c.path)))
       .flatMap(([, names]) => names.map((n) => `tools/scripts/test/${n}.test.ts`))
-      .concat(p.reads ? [] : readers.filter((f) => match(p.tests, f)))
+      .concat(p.reads ? ownReaders : readers.filter((f) => match(p.tests, f)))
       .filter((f, i, all) => all.indexOf(f) === i && !direct.includes(f) && !viaCore.includes(f) && !viaPath.includes(f));
     const strings = p.strings && codeFiles ? usingStrings(changed.map((c) => c.path), codeFiles, p.strings).filter((f) => ![...direct, ...viaCore, ...viaPath, ...read].includes(f)) : [];
     const files = [...direct, ...viaCore, ...viaPath, ...read, ...strings];
@@ -709,6 +891,8 @@ export function plan({ changed: all, inventory, e2eFiles, codeFiles, packages })
     if (bundled.length) parts.push(`the tests of the built CLI (${bundled.length} changed file(s) it is built from)`);
     return { ...p, mode: "related", files, reason: `vitest related over ${parts.join(" + ")}${tests ? ` (${tests} test file(s) among them)` : ""}` };
   });
+  // About how long each run takes: the draft tier cuts a long one of UNIT_HALVED_FROM in halves by it, and places them.
+  const unit = seconds && codeFiles ? planned.map((u) => (u.mode === "skip" ? u : { ...u, estimate: unitEstimate(u, codeFiles, seconds, packages) })) : planned;
 
   // lint
   let lint;
@@ -795,12 +979,27 @@ export function featureGrep(ids) {
   return `@feature:(?:${ids.map((id) => id.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&")).join("|")})(?![\\w.-])`;
 }
 
-/** Problems in inventory.paths: a glob with no feature pattern list, or a pattern no feature matches. */
-export function checkPaths(inventory) {
+/**
+ * Problems in inventory.paths: a glob with no feature pattern list, or a pattern no feature matches. Given the
+ * repository's files (`files`), also a glob none of them matches: the file it named was renamed or deleted, and the one
+ * that took its place lost those features (a dialog's `nostr.*` stayed on its deleted name for months). The same for
+ * each `{a,b}` alternative of a glob that matches some file: one live alternative must not hide a dead one.
+ * @param {{ features: { id: string }[], paths?: Record<string, unknown> }} inventory
+ * @param {string[]} [files]
+ */
+export function checkPaths(inventory, files) {
   const problems = [];
   const ids = inventory.features.map((f) => f.id);
+  const matchesAny = (re) => files.some((f) => re.test(f));
   for (const [glob, pats] of Object.entries(inventory.paths ?? {})) {
-    try { globToRegExp(glob); } catch (error) { problems.push(error.message); continue; }
+    let re;
+    try { re = globToRegExp(glob); } catch (error) { problems.push(error.message); continue; }
+    if (files && !matchesAny(re)) problems.push(`paths["${glob}"]: matches no file of the repository`);
+    else if (files) {
+      for (const alt of braceAlternatives(glob)) {
+        if (!matchesAny(globToRegExp(alt))) problems.push(`paths["${glob}"]: "${alt}" matches no file of the repository`);
+      }
+    }
     if (!Array.isArray(pats)) { problems.push(`paths["${glob}"]: a list of feature ids, area.* prefixes or "*"`); continue; }
     for (const pat of pats) {
       if (typeof pat !== "string" || !ids.some(featureMatcher(pat))) problems.push(`paths["${glob}"]: "${pat}" matches no feature`);

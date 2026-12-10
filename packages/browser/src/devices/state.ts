@@ -132,6 +132,8 @@ export interface DeviceHandoff {
   h?: string;
   /** The taker was replaced (`superseded`): its old namespace is the fork, kept after the install, not deleted. */
   fork?: true;
+  /** A forced takeover: the record this device held before it wrote its own, put back when it loses. */
+  back?: { turn: number; rev: number; turnPacket?: string; activeSlot?: number };
 }
 
 /** A file this device holds in its frozen copy, by digest: what a later pull says it has, and copies instead of fetching. */
@@ -543,6 +545,13 @@ export function isEarlierSet(value: unknown): value is EarlierDeviceSet {
   return set.pending.length <= MAX_DEVICES && (set.foreign === undefined || set.foreign === true) && optional(set.removed, bytes);
 }
 
+/** One file to fetch as a record keeps it, and as a handoff's part `devices` carries it. */
+export function isFetchFile(value: unknown): value is FetchFile {
+  const file = value as Partial<FetchFile> | null;
+  return !!file && typeof file === "object" && bytes(file.sha256) && count(file.size, Number.MAX_SAFE_INTEGER) && bytes(file.on)
+    && Array.isArray(file.ids) && file.ids.length > 0 && file.ids.length <= 64 && file.ids.every(text);
+}
+
 /** Why a stored record cannot be trusted. The gate then starts nothing (see `gate.ts`). */
 export class DeviceRecordError extends Error {
   constructor(what: string) {
@@ -591,6 +600,10 @@ export function parseDeviceRecord(value: unknown): DeviceRecord {
     if (!optional(h.id, bytes) || !optional(h.peer, bytes) || !optional(h.secret, bytes) || !optional(h.old, text) || !optional(h.h, bytes)) return bad("the handoff");
     if (!optional(h.from, (v): v is number => count(v, 2 ** 32 - 1)) || !optional(h.at, (v): v is number => count(v, Number.MAX_SAFE_INTEGER))) return bad("the handoff");
     if ((h.newer !== undefined && h.newer !== true) || (h.fork !== undefined && h.fork !== true)) return bad("the handoff");
+    if (h.back !== undefined) {
+      const back = h.back as Partial<NonNullable<DeviceHandoff["back"]>> | null;
+      if (!back || typeof back !== "object" || !count(back.turn, 2 ** 32 - 1) || !count(back.rev, 2 ** 18 - 1) || !optional(back.turnPacket, bytes) || !optional(back.activeSlot, slotIndex)) return bad("the handoff");
+    }
     if (h.release !== undefined) {
       const release = h.release as Partial<DeviceRelease> | null;
       if (!release || typeof release !== "object" || !count(release.turn, 2 ** 32 - 1) || !bytes(release.to) || !bytes(release.h) || !bytes(release.s)) return bad("the release");
@@ -602,9 +615,7 @@ export function parseDeviceRecord(value: unknown): DeviceRecord {
   }
   if (r.fetchFiles !== undefined) {
     if (!Array.isArray(r.fetchFiles) || r.fetchFiles.length > MAX_FETCH_FILES) return bad("fetchFiles");
-    for (const file of r.fetchFiles as Partial<FetchFile>[]) {
-      if (!file || !bytes(file.sha256) || !count(file.size, Number.MAX_SAFE_INTEGER) || !bytes(file.on) || !Array.isArray(file.ids) || !file.ids.length || file.ids.length > 64 || !file.ids.every(text)) return bad("a file to fetch");
-    }
+    if (!r.fetchFiles.every(isFetchFile)) return bad("a file to fetch");
   }
   if (r.heldFiles !== undefined) {
     if (!Array.isArray(r.heldFiles)) return bad("heldFiles");

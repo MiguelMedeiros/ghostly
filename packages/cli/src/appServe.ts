@@ -1,8 +1,9 @@
 import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appCardUrl, appRef, isAppRef, isAppUrl, type AppPermission } from "@ghostly/core";
-import { list, node, str, type ApiContext, type Method } from "./apiKit";
+import { list, node, state, str, type ApiContext, type Method } from "./apiKit";
 import { isAppFetchUrl } from "@ghostly/browser/engine/appFetch";
+import { forgetServedApp } from "./appEvents";
 import { checkedBundle } from "./apps";
 import { CliError, shownValue } from "./errors";
 
@@ -66,7 +67,7 @@ function writeServed(dir: string, apps: ServedApp[]): void {
 /** A served app by its reference or, when only one has it, its name. */
 export function servedApp(apps: readonly ServedApp[], ref: string): ServedApp {
   const matches = apps.filter((a) => a.ref === ref || a.ref.split("/")[1] === ref);
-  if (matches.length !== 1) throw new CliError(matches.length ? "bad_request" : "not_found", matches.length ? `${JSON.stringify(ref)} names more than one served app: give its whole reference` : `No served app ${JSON.stringify(ref)}: app serve its bundle first`);
+  if (matches.length !== 1) throw new CliError(matches.length ? "bad_request" : "not_found", matches.length ? `${shownValue(ref)} names more than one served app: give its whole reference` : `No served app ${shownValue(ref)}: app serve its bundle first`);
   return matches[0];
 }
 
@@ -74,10 +75,13 @@ export function servedApp(apps: readonly ServedApp[], ref: string): ServedApp {
 const readable = (url: string | undefined): url is string => isAppFetchUrl(url) && appCardUrl(url) !== undefined;
 
 /**
- * Whether this engine offers apps/1 now: it read the list when it started, so the first app served waits for a restart,
- * and so does the end of the offer once the last one is unserved.
+ * Whether this profile offers apps/1 now. A daemon read the list when it started, so the first app served waits for a
+ * restart, and so does the end of the offer once the last one is unserved. A one-shot runs only while the profile has
+ * no daemon (a command goes through the daemon whenever one answers) and offers nothing once it exits: apps/1 is not
+ * offered, and there is no daemon to restart (the next one to start reads the list).
  */
-const offered = (ctx: ApiContext, apps: ServedApp[]) => ({ offered: ctx.runtime.apps, ...(apps.length > 0 !== ctx.runtime.apps && { restart: true }) });
+const offered = (ctx: ApiContext, apps: ServedApp[]) =>
+  ctx.mode === "one-shot" ? { offered: false } : { offered: ctx.runtime.apps, ...(apps.length > 0 !== ctx.runtime.apps && { restart: true }) };
 
 export const APP_SERVE_METHODS: Record<string, Method> = {
   async "app.serve"(ctx, params) {
@@ -117,6 +121,15 @@ export const APP_SERVE_METHODS: Record<string, Method> = {
     if (held && app.sequence === held.sequence && app.digest !== held.digest) throw new CliError("refused", `Another ${m.title} with sequence ${app.sequence} is served (two different versions ${app.sequence} exist); app unserve it first to take this one`);
     const next = [...apps.filter((a) => a.ref !== ref), app].sort((a, b) => (a.ref < b.ref ? -1 : 1));
     writeServed(ctx.runtime.paths.dir, next);
+    // An app already open in a chat says `open` again on an update (WISP 1200 § In a chat), so the contact's side
+    // learns the new version now and every reconnect re-announces it.
+    if (ctx.mode === "daemon" && ctx.runtime.apps && held && held.version !== app.version) {
+      for (const link of state(ctx).links) {
+        let isOpen = false;
+        try { isOpen = node(ctx).appIsOpen({ linkId: link.id, ref }); } catch { /* not a paired chat */ }
+        if (isOpen) try { await node(ctx).appOpen({ linkId: link.id, ref, version: app.version }); } catch { /* closed meanwhile */ }
+      }
+    }
     return { served: app, ...offered(ctx, next) };
   },
 
@@ -132,7 +145,10 @@ export const APP_SERVE_METHODS: Record<string, Method> = {
     const next = apps.filter((a) => a !== app);
     writeServed(ctx.runtime.paths.dir, next);
     // Open in a chat, it stops there too: `app close` no longer names it, and the contact's frames would still come.
-    if (ctx.mode === "daemon") node(ctx).appsCloseOf(app.ref);
+    if (ctx.mode === "daemon") {
+      forgetServedApp(ctx.hub, app.ref);
+      node(ctx).appsCloseOf(app.ref);
+    }
     return { unserved: app.ref, apps: next.length, ...offered(ctx, next) };
   },
 };

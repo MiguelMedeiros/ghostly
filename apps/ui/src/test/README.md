@@ -5,9 +5,9 @@ happy-dom. `npm run test:ui` runs them alone; `npm run test:app` (part of `npm t
 do CI's "Frontend tests (app)" shards, a third of the files each. Config: `apps/ui/vitest.ui.config.ts`. `npm run test:affected` runs only the ones
 your change can break ([docs/TESTING.md](../../../../docs/TESTING.md#testing-only-what-changed)).
 
-They render the UI as the **web app** builds it: `ghostlyPlatformModules()` swaps `apps/ui/src/lib/platform.ts` and
-the other platform modules for the browser peer's (`packages/browser/src/platform/`), exactly as
-`apps/web/vite.config.ts` does. That peer's `engine` connects to `fakeEngine`, a `BrowserHost` the test scripts:
+They render the UI as the **web app** builds it: `setup.ts` registers `browserPlatformHost`
+(`packages/browser/src/platform/adapter.ts`) via `registerPlatformHost()`, matching `apps/web/src/main.tsx`.
+That peer's `engine` connects to `fakeEngine`, a `BrowserHost` the test scripts:
 no engine, network, IndexedDB or Tauri is involved.
 
 | File | What it gives a test |

@@ -53,7 +53,7 @@ function setup(entry: Partial<AppEntry> = {}, windowTitle?: (title: string, link
     await vi.waitFor(() => expect(posts(label).some((m) => m.id === id)).toBe(true));
     return posts(label).find((m) => m.id === id)!;
   };
-  return { host, calls, hooks, open, request, posts, answer, stops, closed: (label: string) => handlers.get(APP_CLOSED_EVENT)!({ payload: label }) };
+  return { host, calls, hooks, open, request, posts, answer, stops, closed: (label: string) => handlers.get(APP_CLOSED_EVENT)!({ payload: label }), emit: (event: string, payload: unknown) => handlers.get(event)!({ payload }) };
 }
 
 describe("opening an app on Desktop", () => {
@@ -365,6 +365,27 @@ describe("opening an app on Desktop", () => {
     await vi.waitFor(() => expect(host.calls.filter((c) => c.op === "chat.close")).toHaveLength(2));
   });
 
+  it("stops the app for protocol when Rust closed its window for asking ten times the rate, as the web does", async () => {
+    const { open, request, answer, stops, emit, host } = setup();
+    await open(REF, LINK);
+    request("app-1", { id: 1, type: "writing", args: [] });
+    await answer("app-1", 1);
+    // Anything else from Rust is only a close.
+    emit(APP_CLOSED_EVENT, { label: "app-9", reason: "protocol" });
+    emit(APP_CLOSED_EVENT, { reason: "protocol" });
+    emit(APP_CLOSED_EVENT, null);
+    expect(stops).toEqual([]);
+    emit(APP_CLOSED_EVENT, { label: "app-1", reason: "protocol" });
+    expect(stops).toEqual(["protocol"]);
+    await vi.waitFor(() => expect(host.calls.filter((c) => c.op === "chat.close")).toHaveLength(1));
+
+    await open(REF, LINK);
+    request("app-2", { id: 1, type: "writing", args: [] });
+    await answer("app-2", 1);
+    emit(APP_CLOSED_EVENT, { label: "app-2", reason: "unknown" });
+    expect(stops).toEqual(["protocol", "stopped"]);
+  });
+
   it("brings the app's window to the front when it is opened again in the same chat, and its chat closes once with it", async () => {
     const { open, request, answer, calls, closed, host } = setup();
     // A double click: both opens find the one window.
@@ -402,5 +423,25 @@ describe("opening an app on Desktop", () => {
     hooks.opened = (label) => request(label, { id: 1, type: "writing", args: [] });
     await open(REF, null);
     expect(await answer("app-1", 1)).toEqual({ id: 1, ok: true });
+  });
+
+  it("stops at once when the window closes before its label comes back, and the next open makes a new window", async () => {
+    const { calls, hooks, open, closed, emit, stops, request, answer } = setup();
+    // Closed while `app_open`'s answer is still on its way: reported at once, not 15 s later as `timeout`.
+    hooks.opened = (label) => closed(label);
+    await open(REF, LINK);
+    expect(stops).toEqual(["stopped"]);
+
+    // Protocol flood before `app_open` resolves keeps its `protocol` reason too.
+    hooks.opened = (label) => emit(APP_CLOSED_EVENT, { label, reason: "protocol" });
+    await open(REF, LINK);
+    expect(stops).toEqual(["stopped", "protocol"]);
+
+    // Opening again makes a fresh window instead of focusing the dead one.
+    hooks.opened = undefined;
+    expect(await open(REF, LINK)).toBeUndefined();
+    expect(calls.filter((c) => c.command === "app_open")).toHaveLength(3);
+    request("app-3", { id: 1, type: "writing", args: [] });
+    expect(await answer("app-3", 1)).toEqual({ id: 1, ok: true });
   });
 });

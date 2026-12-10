@@ -16,9 +16,16 @@ import { listParts, listText } from "../../lib/listText";
 /** How long a pointer rests on a chip before its names show; a touch held this long shows them instead of a toggle. */
 const WHO_DELAY = 300, WHO_PRESS = 450;
 
+/** What a reaction carries: the + panel offers only these (a kiss with a skin tone is past its 32 bytes). */
+const isReaction = (emoji: string) => reactionEmoji(emoji) !== null;
+
 /**
  * The chips under a bubble. A click on mine takes it back; on another's emoji, reacts with the same. The names show
- * on hover, on focus, or on a long press (whose click is then not a toggle).
+ * on hover, on focus, or on a long press (whose click is then not a toggle). Mine is marked by the accent's edge and
+ * tint, which forced colors (Windows Contrast themes) replace with the page's: there it is filled with Highlight, as
+ * the quick bar's chosen emoji is, or it looked like everyone else's. Not adjusted there, or the browser draws a square
+ * of the page's colour behind the emoji (its backplate for text on a fill) and hides it. Its keyboard focus (a Highlight
+ * outline, index.css) stands 2px off the fill there, or the two were one; a hover keeps the fill.
  */
 export function ReactionChips({ chips, onReact, align }: { chips: ReactionChip[]; onReact?: (emoji: string) => void; align: "start" | "end" }) {
   const { t } = useI18n();
@@ -51,7 +58,7 @@ export function ReactionChips({ chips, onReact, align }: { chips: ReactionChip[]
                 onReact?.(chip.mine ? "" : chip.emoji);
               }}
               className={`inline-flex items-center gap-1 h-6 px-1.5 rounded-full border text-[13px] leading-none shadow-sm transition-colors cursor-pointer disabled:cursor-default ${
-                chip.mine ? "border-accent bg-accent/20 text-text-primary" : "border-border bg-surface-alt text-text-secondary hover:bg-surface-hover"}`}>
+                chip.mine ? "border-accent bg-accent/20 text-text-primary forced-colors:forced-color-adjust-none forced-colors:border-[color:Highlight] forced-colors:bg-[color:Highlight] forced-colors:text-[color:HighlightText] forced-colors:focus-visible:outline-offset-2" : "border-border bg-surface-alt text-text-secondary hover:bg-surface-hover"}`}>
               <span aria-hidden="true">{chip.emoji}</span>
               {chip.count > 1 && <span data-testid="reaction-count" aria-hidden="true" className="chat-text-tag tabular-nums">{chip.count}</span>}
             </button>
@@ -141,7 +148,7 @@ function OpenReactionBar({ open, onClose, anchorRef, current, onReact, align, on
         {QUICK_REACTIONS.map((emoji, i) => (
           <button key={emoji} type="button" data-testid="reaction-quick" data-emoji={emoji} aria-pressed={current === emoji} aria-label={emoji} title={emoji}
             {...roving(i)} onClick={() => choose(emoji)}
-            className={`w-9 h-9 max-md:w-[44px] max-md:h-[44px] rounded-full text-[22px] leading-none flex items-center justify-center transition-transform hover:scale-125 hover:bg-surface-hover cursor-pointer ${current === emoji ? "bg-accent/25" : ""}`}>
+            className={`w-9 h-9 max-md:w-[44px] max-md:h-[44px] rounded-full text-[22px] leading-none flex items-center justify-center transition-transform hover:scale-125 hover:bg-surface-hover cursor-pointer ${current === emoji ? "bg-accent/25 forced-colors:forced-color-adjust-none forced-colors:bg-[color:Highlight] forced-colors:hover:bg-[color:Highlight] forced-colors:text-[color:HighlightText] forced-colors:focus-visible:outline-offset-2" : ""}`}>
             {emoji}
           </button>
         ))}
@@ -178,7 +185,7 @@ function OpenReactionBar({ open, onClose, anchorRef, current, onReact, align, on
     <Menu open={open && more} onClose={onClose} anchorRef={anchorRef} testId="reaction-picker" align={align} prefer="up" portal within="[data-message-list]" label={t("chat.reactions.more")}>
       <div className="expression-panel reaction-picker" style={{ width: "min(20rem, calc(100vw - 1rem))", height: 360, border: 0, boxShadow: "none" }}>
         {/* Its search field only where the caret costs nothing: on a touch screen the keyboard would hide the emoji. */}
-        <EmojiTab onPick={choose} autoFocus={!touchOnly()} />
+        <EmojiTab onPick={choose} autoFocus={!touchOnly()} fits={isReaction} />
       </div>
     </Menu>
   </>;

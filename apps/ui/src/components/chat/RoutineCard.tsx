@@ -154,7 +154,7 @@ export function RoutineView({ card, time, marks }: { card: RoutineCard; time?: R
             <dd className="m-0 min-w-0 [overflow-wrap:anywhere]"><bdi>{card.schedule}</bdi></dd>
             {card.cron && <>
               <dt className="text-text-secondary">{t("cards.routine.cron")}</dt>
-              <dd className="m-0 min-w-0"><bdi className="font-mono" dir="ltr">{card.cron}</bdi></dd>
+              <dd data-testid="status-card-cron" className="m-0 min-w-0 [overflow-wrap:anywhere]"><bdi className="font-mono" dir="ltr">{card.cron}</bdi></dd>
             </>}
           </dl>
           {card.runs && (

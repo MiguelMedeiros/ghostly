@@ -1,5 +1,7 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { MAX_WAIT, missedWakes, wakeIn } from "../merge-train.mjs";
 
@@ -8,22 +10,31 @@ import { MAX_WAIT, missedWakes, wakeIn } from "../merge-train.mjs";
  * on `dev` as one squash merge per pull request, a push each by the queue app: those must not each start a run.
  */
 const root = resolve(import.meta.dirname, "../../..");
-const text = readFileSync(resolve(root, ".github/workflows/merge-queue.yml"), "utf8");
-// The job's `if: >-` block: its indented lines, folded into one expression.
-const condition = (text.match(/^ {2}bases:\n(?: {4}#.*\n| {4}name:.*\n)*? {4}if: >-\n((?: {6}.+\n)+)/m)?.[1] ?? "").replace(/\s+/g, " ").trim();
+const workflow = (file: string) => readFileSync(resolve(root, ".github/workflows", file), "utf8");
+const text = workflow("merge-queue.yml");
+const labelText = workflow("queue-label.yml");
+// A job's `if: >-` block: its indented lines, folded into one expression.
+const jobIf = (file: string, job: string) =>
+  (file.match(new RegExp(`^ {2}${job}:\\n(?: {4}#.*\\n| {4}name:.*\\n)*? {4}if: >-\\n((?: {6}.+\\n)+)`, "m"))?.[1] ?? "").replace(/\s+/g, " ").trim();
+const condition = jobIf(text, "bases");
+const labelCondition = jobIf(labelText, "wake");
 
 type Event = { event_name: string; event: Record<string, unknown> };
 const repository = "MiguelMedeiros/ghostly";
-/** The operators the condition uses (==, !=, &&, ||, startsWith) behave as in JavaScript for these values. */
-const wakes = ({ event_name, event }: Event) =>
-  Boolean(new Function("github", "startsWith", `return (${condition.replace(/!=|==/g, (m) => `${m}=`)});`)({ event_name, event, repository }, (s: string, p: string) => String(s).startsWith(p)));
+/** The operators the conditions use (==, !=, &&, ||, startsWith) behave as in JavaScript for these values. */
+const holds = (expr: string, { event_name, event }: Event) =>
+  Boolean(new Function("github", "startsWith", `return (${expr.replace(/!=|==/g, (m) => `${m}=`)});`)({ event_name, event, repository }, (s: string, p: string) => String(s).startsWith(p)));
+const wakes = (e: Event) => holds(condition, e);
 
 const push = (type: string): Event => ({ event_name: "push", event: { sender: { type, login: type === "Bot" ? "ghostly-merge-queue-mm[bot]" : "MiguelMedeiros" } } });
-const label = (name: string, action = "labeled"): Event => ({ event_name: "pull_request_target", event: { action, label: { name } } });
-const ci = (conclusion: string, event = "pull_request", from = repository, branch = "fix"): Event => ({
+const ci = (conclusion: string, event = "pull_request", from = repository, branch = "fix", name = "CI"): Event => ({
   event_name: "workflow_run",
-  event: { workflow_run: { event, conclusion, head_branch: branch, head_repository: { full_name: from } } },
+  event: { workflow_run: { name, event, conclusion, head_branch: branch, head_repository: { full_name: from } } },
 });
+// GitHub blocks pull_request_target on public repositories by default since 2026-12-02: a label reaches the train as
+// queue-label.yml's run on `pull_request` ending, green when its job ran and skipped when its condition left it out.
+const label = (name: string, action = "labeled", from = repository): Event =>
+  ci(holds(labelCondition, { event_name: "pull_request", event: { action, label: { name } } }) ? "success" : "skipped", "pull_request", from, "fix", "Queue label");
 
 describe("merge-queue.yml wakes the train", () => {
   it("found the condition", () => expect(condition).toContain("github.event_name"));
@@ -74,8 +85,8 @@ describe("merge-queue.yml wakes the train", () => {
       expect(wakes(ci("failure", "push", repository, branch)), branch).toBe(true);
       expect(wakes(ci("cancelled", "push", repository, branch)), branch).toBe(false);
     }
-    // The trigger is CI's completed runs, from any branch: the condition above is what picks.
-    expect(text).toMatch(/^ {2}workflow_run:\n {4}workflows: \[CI\]\n {4}types: \[completed\]$/m);
+    // The trigger is CI's (and queue-label.yml's) completed runs, from any branch: the condition above is what picks.
+    expect(text).toMatch(/^ {2}workflow_run:\n {4}workflows: \[CI, Queue label\]\n {4}types: \[completed\]$/m);
   });
 
   // A held pull request waits in line and boards once `queue:hold` comes off: nothing else may wake the train then, and
@@ -85,7 +96,30 @@ describe("merge-queue.yml wakes the train", () => {
     // Put on hold: the train reads the labels again at its next run, and the hold only stops what it would do.
     expect(wakes(label("queue:hold"))).toBe(false);
     for (const name of ["queue", "queue:priority", "queue:conflict", "queue:failed", "kind:bug"]) expect(wakes(label(name, "unlabeled")), name).toBe(false);
-    expect(text).toMatch(/^ {2}pull_request_target:\n {4}types: \[labeled, unlabeled\]$/m);
+    // Its only trigger.
+    expect(labelText).toMatch(/^on:\n {2}pull_request:\n {4}types: \[labeled, unlabeled\]\n\n?[a-z]/m);
+  });
+
+  // Since 2026-12-02 every run on it ended in startup_failure ("GitHub restricts `pull_request_target` on public
+  // repositories by default"), so no label woke the train: a green pull request queued at 20:31 waited 51 minutes.
+  it("from no pull_request_target, which GitHub refuses to start on a public repository", () => {
+    for (const file of readdirSync(resolve(root, ".github/workflows")).filter((f) => /\.ya?ml$/.test(f))) {
+      expect([file, /^ {2}pull_request_target:/m.test(workflow(file))]).toEqual([file, false]);
+    }
+  });
+
+  it("not for a queue label on a fork's pull request, nor for a label run that failed or was cancelled", () => {
+    expect(wakes(label("queue", "labeled", "someone/ghostly"))).toBe(false);
+    expect(wakes(ci("failure", "pull_request", repository, "fix", "Queue label"))).toBe(false);
+    expect(wakes(ci("cancelled", "pull_request", repository, "fix", "Queue label"))).toBe(false);
+  });
+
+  // `pull_request` runs the pull request's own copy of queue-label.yml: it gets no secret and no write, checks out
+  // nothing and runs nothing of it. The train itself runs from merge-queue.yml's `workflow_run`, the base's copy.
+  it("through a label workflow that holds nothing", () => {
+    expect(labelText).toMatch(/^permissions: \{\}$/m);
+    expect(labelText).not.toMatch(/secrets\.|actions\/checkout|\buses:/);
+    expect(labelText).toMatch(/^name: Queue label$/m);
   });
 });
 
@@ -114,9 +148,14 @@ describe("merge-queue.yml waits in line", () => {
     expect(name({ event_name: "workflow_run", event: { workflow_run: { head_sha: sha } } })).toBe(`Merge queue: CI ended on ${sha}`);
     const runs = [{ id: 2, conclusion: null }, { id: 1, conclusion: "cancelled", display_title: name({ event_name: "workflow_run", event: { workflow_run: { head_sha: sha } } }) }];
     expect(await missedWakes(runs, 2, async () => [])).toEqual([sha]);
+    // A label wakes it as queue-label.yml's run ends: no CI run ended then, so the name says a label, and still carries
+    // the head (2026-12-05, run 47495283793 read "CI ended on" the head a label had just put in line).
+    const labelWake = { event_name: "workflow_run", event: { workflow_run: { name: "Queue label", head_sha: sha } } };
+    expect(name(labelWake)).toBe(`Merge queue: label on ${sha}`);
+    expect(await missedWakes([{ id: 2, conclusion: null }, { id: 1, conclusion: "cancelled", display_title: name(labelWake) }], 2, async () => [])).toEqual([sha]);
+    expect(name({ event_name: "workflow_run", event: { workflow_run: { name: "CI", head_sha: sha } } })).toBe(`Merge queue: CI ended on ${sha}`);
     // missedWakes tells a run replaced while it waited from one served by its bases job's name.
     expect(job("bases")).toMatch(/^ {4}name: Bases with a train$/m);
-    expect(name({ event_name: "pull_request_target", event: { pull_request: { title: "fix: x" } } })).toBe("fix: x");
     expect(name({ event_name: "push", ref_name: "dev", event: {} })).toBe("Merge queue: push to dev");
     expect(name({ event_name: "schedule", event: {} })).toBe("Merge queue");
     expect(text).toMatch(/--list-bases --woken "\$WOKEN" --run-id "\$RUN_ID"/);
@@ -143,11 +182,44 @@ describe("merge-queue.yml wakes the train when a held batch leaves", () => {
     expect(wake).toMatch(/^ {4}concurrency:\n {6}group: merge-queue-wake\n {6}cancel-in-progress: true$/m);
     // The workflow's own token may start a run with workflow_dispatch, and needs nothing else.
     expect(wake).toMatch(/^ {4}permissions:\n {6}actions: write$/m);
-    expect(wake).toMatch(/sleep "\$WAKE_IN"\n {10}gh workflow run merge-queue\.yml --repo "\$GITHUB_REPOSITORY"$/m);
+    expect(wake).toMatch(/^ {10}sleep "\$WAKE_IN"$/m);
+    expect(wake).toMatch(/^ {12}gh workflow run merge-queue\.yml --repo "\$GITHUB_REPOSITORY" && exit 0$/m);
   });
 
-  it("with time to sleep through the longest hold", () => {
+  // The wake step's own script, run with a fake `gh` that fails its first `fails` calls and a `sleep` that only logs.
+  const runWake = (fails: number) => {
+    const script = job("wake").match(/^ {8}run: \|\n((?: {10}.*\n)+)/m)![1].replace(/^ {10}/gm, "");
+    const bin = mkdtempSync(join(tmpdir(), "wake-"));
+    writeFileSync(join(bin, "sleep"), `#!/bin/sh\necho "sleep $*" >> "${bin}/log"\n`, { mode: 0o755 });
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/sh\necho "gh $*" >> "${bin}/log"\nn=$(grep -c '^gh ' "${bin}/log")\n[ "$n" -gt ${fails} ] && exit 0\necho "HTTP 503: No server is currently available" >&2; exit 1\n`,
+      { mode: 0o755 },
+    );
+    const { status } = spawnSync("bash", ["-e", "-c", script], { env: { PATH: `${bin}:${process.env.PATH}`, WAKE_IN: "120", GITHUB_REPOSITORY: repository }, encoding: "utf8" });
+    const log = readFileSync(join(bin, "log"), "utf8").trim().split("\n");
+    rmSync(bin, { recursive: true });
+    return { status, log };
+  };
+  const start = "gh workflow run merge-queue.yml --repo MiguelMedeiros/ghostly";
+
+  // A 503 from GitHub on the one dispatch (2026-11-25, run 45647790003) left the held batch to the schedule.
+  it("and starts it again when GitHub fails the first tries", () => {
+    const { status, log } = runWake(2);
+    expect(status).toBe(0);
+    expect(log[0]).toBe("sleep 120");
+    expect(log.filter((l) => l === start)).toHaveLength(3);
+  });
+
+  it("and gives up, red, after a few tries", () => {
+    const { status, log } = runWake(Infinity);
+    expect(status).not.toBe(0);
+    expect(log.filter((l) => l === start)).toHaveLength(4);
+  });
+
+  it("with time to sleep through the longest hold and every try", () => {
     const minutes = Number(job("wake").match(/^ {4}timeout-minutes: (\d+)$/m)?.[1]);
-    expect(minutes * 60).toBeGreaterThan(wakeIn(MAX_WAIT, 0)!);
+    const pauses = runWake(Infinity).log.slice(1).filter((l) => l.startsWith("sleep ")).reduce((s, l) => s + Number(l.slice(6)), 0);
+    expect(minutes * 60).toBeGreaterThan(wakeIn(MAX_WAIT, 0)! + pauses);
   });
 });

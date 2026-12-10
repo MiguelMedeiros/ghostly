@@ -560,7 +560,7 @@ All frames travel on a device link only, under a capability `handoff/1` that onl
 | `handoff-verified` | B | `{"h":"<H>","s":"<B's signature over [\"ghostly-handoff-verified\", turnAddress, N + 1, H]>"}` |
 | `handoff-release` | A | `{"turn":N + 1,"to":"<B's key>","h":"<H>","s":"<the release signature of the turn record>"}` |
 | `handoff-done` | B | `{"seq":<the sequence it read back>}` |
-| `handoff-cancel` | either | `{"why":"..."}`. From A it is valid before `handoff-release`; after it, only once A holds a turn above the released one, which B checks by reading the turn |
+| `handoff-cancel` | either | `{"why":"..."}`. From A it is valid before `handoff-release`; after it, only once A holds a turn above the released one, which B checks by reading the turn. B sends it before any release, and again in answer to A's hello for a handoff B gave up |
 | `handoff-file-request` | the active device | `{"sha256":"<digest>","o":<offset>}`: asks a standby for a file left for later, from byte `o` (absent: 0); answered by a file transfer of the part `file/<sha256>`, or `{"t":"handoff-file-missing","sha256":"..."}`. In this build the transfer is `handoff-data` pieces confirmed by `handoff-ack`, sealed with `HKDF-SHA256(D, transcript hash, "ghostly-handoff-file/1")`. The active device asks while the link is live and it is not on a metered connection, or at once when the person asks |
 | `device-wake` | any device | `{"w":{...} or null}`: this device's push target, in the shape of `paired-wake` ([401](401-paired-chat.md#wake-up-push)), with a token of its own. Sent on each new device-link session and when it changes |
 
@@ -583,6 +583,7 @@ One handoff at a time per profile: a second request gets `handoff-busy`.
 | pass 1 | No confirmed bytes for 1 minute, or the link drops | Pauses; resumes when the link is back | pass 1 |
 | pass 1 | Nothing from B for 2 minutes, the link up or not | Fails as `stalled`: `handoff-cancel` `stalled` when the link lets it, "The move stopped" with Try again (which offers the move again, a push) | `active` |
 | pass 1 | All files confirmed | Tries to quiesce; if a payment runs, waits up to 30 s, then `handoff-busy` `payment` | quiescing or pass 1 |
+| pass 1 or quiescing | `handoff-cancel` from B, or the person presses Cancel | Acts on it at once, not after the freeze: stops nothing, or writes `active` again before the reload; no pass 2 follows | `active` |
 | quiescing | Database frozen | Writes the index of files left for later and the Breez database's name beside the device state, writes `releasing`, reloads into the gate, opens the database read-only, sends manifest 2 and the parts | pass 2 |
 | pass 2 | The link drops, nothing from B for 2 minutes before every part is confirmed, or no `handoff-verified` within 10 minutes of the last part | Writes `active`, reloads, starts, and says why once it runs again | `active` |
 | pass 2 | `handoff-verified` with a valid signature and the same `H` | Writes `standby` durably, sends `handoff-release` | `standby` |
@@ -603,6 +604,7 @@ One handoff at a time per profile: a second request gets `handoff-busy`.
 | verified | No release within 60 s | Reads the turn, then asks again each time the link is back; never starts without a release | verified |
 | verified | `handoff-cancel`, or its own read shows a turn above `N` | Drops the staged parts of pass 2, keeps the files | `standby` |
 | verified | `handoff-release` that verifies | Writes `taking` durably, installs | `taking` |
+| `standby` (gave up a handoff before any release) | A's hello with that handoff's id | `handoff-cancel` with why it gave up: A went on with pass 2 because B's cancel was lost or reached it as it froze, and is active again at once. Never for another handoff's id, nor once B holds a release | `standby` |
 | `taking` | Install done | Reads the turn, then puts `N + 1` within `P`, naming `N` to each source; waits `T`; reads every source again | `taking` |
 | `taking` | First read says `none` (A's record expired) | Puts `N + 1` with no condition, waits `T`, reads again | `taking` |
 | `taking` | Settle read says `mine` | Writes `active`, starts, sends `handoff-done` | `active` |
@@ -676,7 +678,7 @@ In phase 1 **a device that goes to standby keeps its frozen copy**. It makes com
 | Outbox: message rows in `sending`, `queued`, `waiting`, `held`, with wire ids and resend window; pending edits, reactions, pins | Yes | Ids make a resend harmless | No | Frozen |
 | Message history | Yes | No | No | Frozen, not shown in phase 1 |
 | Items held for contacts in the hold storage | Stay in the storage; their records move | Sequence numbers, yes | No | n/a |
-| Files (OPFS, Desktop files, database pieces) | Yes, whatever the size, in pass 1, skipped when the taker holds the digest. Files left for later show as "On <device>" and are fetched over the device link when both are on (`handoff-file-request`) | No | No | Frozen. A standby serves a file over a device link, found through the index written at quiesce (digest, size, where the bytes are), without opening the profile database; that is all it serves |
+| Files (OPFS, Desktop files, database pieces) | Yes, whatever the size, in pass 1, skipped when the taker holds the digest. Files left for later show as "On <device>" and are fetched over the device link when both are on (`handoff-file-request`). A move before they came hands them on: back to the device that holds them, they are copied in from its frozen copy; to another device, the list goes in the part `devices` and that device fetches them from where they are | No | No | Frozen. A standby serves a file over a device link, found through the index written at quiesce (digest, size, where the bytes are), without opening the profile database; that is all it serves |
 | File transfers in progress with a contact | Yes | No | The transfer starts over from its checkpoint | Frozen |
 | Private groups: member seed, chain, epoch secrets, send counter, seen windows, hubs used | Yes | **Send counter and, for an admin, the chain head** | A member is caught up by `group-sync` within the 32 epochs kept; an admin's wrong commit cannot be undone | Frozen |
 | Communities: chain and side branches, secrets, entry seed, rendezvous secret, counters, the last 256 frames | Yes | Counters; admin chain head | Frames, from hubs; the rest no | Frozen |

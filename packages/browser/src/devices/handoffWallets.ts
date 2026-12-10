@@ -159,7 +159,7 @@ export const NETWORK_FIELDS: Readonly<Record<keyof NetworkWalletsView, "checked"
   mints: "checked", balance: "checked", awaiting: "checked", ark: "checked", bark: "checked", fedimint: "checked", spark: "checked", usdt: "checked",
   lightning: "checked", lightnings: "checked", bitcoin: "checked", history: "past", feesPaid: "past",
   // Cashu: sats set aside for a payment or a swap, swaps not finished yet and what they hold (read with the mints).
-  setAside: "checked", openSwaps: "checked", swapsAmount: "checked", unconfirmed: "checked",
+  setAside: "checked", openSwaps: "checked", swapsAmount: "checked", unconfirmed: "checked", pendingOnchainSwaps: "checked",
 };
 
 /** The fields of the whole view the plan reads (or that hold no money); anything else is looked through for amounts. */
@@ -197,7 +197,14 @@ function candidates(net: NetworkWalletsView, network: WalletNetwork, at: string,
   const awaiting = net.awaiting ?? [];
   const waits = (type: WalletType, card?: string) => awaiting.flatMap((item, i) => item.type === type && (card === undefined || item.card === card) ? [[`${at}.awaiting[${i}]`, item.amount > 0 ? item.amount : 1] as [string, unknown]] : []);
   // Sats a payment or a swap holds at a mint are ecash too: not in the balance, and not gone.
-  const cashuHeld: [string, unknown][] = [[`${at}.setAside`, net.setAside], [`${at}.swapsAmount`, net.swapsAmount], [`${at}.unconfirmed`, net.unconfirmed], [`${at}.openSwaps`, net.openSwaps]];
+  const onchainHeld = (net.pendingOnchainSwaps ?? []).reduce((sum, s) => sum + s.totalCashuSats, 0);
+  const cashuHeld: [string, unknown][] = [
+    [`${at}.setAside`, net.setAside],
+    [`${at}.swapsAmount`, net.swapsAmount],
+    [`${at}.unconfirmed`, net.unconfirmed],
+    [`${at}.openSwaps`, net.openSwaps],
+    [`${at}.pendingOnchainSwaps`, onchainHeld || (net.pendingOnchainSwaps?.length ?? 0)],
+  ];
   if (net.mints.length || money(net.balance) || held(cashuHeld)) {
     list.push({
       id: `cashu:${network}`, type: "cashu", network, at, route: "moves", unreadable: false,
@@ -231,17 +238,20 @@ function candidates(net: NetworkWalletsView, network: WalletNetwork, at: string,
       : providerId === "lnd" ? (pinned ? "home" : "moves") : LIGHTNING_MOVES.has(providerId) ? "moves" : "unknown";
     // The Cashu mints as a Lightning source hold nothing of their own: their money is the mints' ecash, counted there.
     const mints = providerId === CASHU_MINT_SOURCE;
+    // A read that fails keeps the last balance shown, with its error: what it holds now is not known.
     list.push({
       id: `lightning:${network}:${source.card}`, type: "lightning", network, card: source.card, at: where, route, ...(providerId === "breez" ? { breez: true as const } : {}),
-      unreadable: !mints && (source.status === "connecting" || source.status === "error" || (source.status === "ready" && !source.read)),
-      amounts: mints ? [] : [[`${where}.balance`, source.balance], ...waits("lightning", source.card)],
+      unreadable: !mints && (source.status === "connecting" || source.status === "error" || (source.status === "ready" && (!source.read || !!source.error))),
+      // A source that cannot read its balance (an NWC connection without get_balance, a macaroon without
+      // offchain:read) is read with none to show: what it holds is not known, so it may be money.
+      amounts: mints ? [] : [[`${where}.balance`, source.balance ?? Number.NaN], ...waits("lightning", source.card)],
     });
   }
   if (bitcoin?.providerId) {
     const route: Candidate["route"] = ONCHAIN_MOVES.has(bitcoin.providerId) ? "moves" : bitcoin.providerId === "bitcoind" ? "home" : "unknown";
     list.push({
       id: `bitcoin:${network}`, type: "bitcoin", network, at: `${at}.bitcoin`, route,
-      unreadable: bitcoin.status === "connecting" || bitcoin.status === "error" || (bitcoin.status === "ready" && !bitcoin.read),
+      unreadable: bitcoin.status === "connecting" || bitcoin.status === "error" || (bitcoin.status === "ready" && (!bitcoin.read || !!bitcoin.error)),
       amounts: [[`${at}.bitcoin.balance`, bitcoin.balance], [`${at}.bitcoin.unconfirmed`, bitcoin.unconfirmed], ...waits("bitcoin")],
     });
   }

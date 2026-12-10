@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { GroupView } from "@ghostly/browser/shared/types";
 import { useBackdropDismiss, useBackCloses } from "../hooks/useDismiss";
-import { memberName, sameNamed } from "../lib/groups";
+import { memberName, othersName, sameNamed } from "../lib/groups";
 import { useI18n } from "../contexts/I18nContext";
 import { problemText, type Problem } from "../lib/problemText";
 import { Notice } from "./ui/Notice";
@@ -47,6 +47,8 @@ export function LeaveGroupDialog({ group, onClose, onConfirm, returnFocus, forge
   // member reached through a hub is online, but the role commit does not travel through hubs.
   const community = group.profile === "community";
   const successor = !group.isAdmin ? undefined : community ? others.find(m => m.online) ?? others[0] : others.find(m => m.online && !m.viaHub);
+  // Someone else: a member named "You" reads "“You” becomes the admin", not as if I stayed it.
+  const successorName = successor && othersName(memberName(successor, t, sameNamed(group.members)), t);
   const unheard = community && others.length > 0 && !group.community?.connected;
   // A member deleting a community nobody is connected to: it goes anyway (the engine's `deleteHere`), the leave unsaid.
   const unsaid = unheard && forget && !group.isAdmin;
@@ -67,13 +69,14 @@ export function LeaveGroupDialog({ group, onClose, onConfirm, returnFocus, forge
     <h2 id={`${id}-title`} className="break-words text-base font-semibold">{forget
       ? group.name ? withName(t("group.leave.forgetTitle", { name: NAME }), group.name) : t("group.leave.forgetTitleUnnamed")
       : group.name ? withName(t("group.leave.title", { name: NAME }), group.name) : t("group.leave.titleUnnamed")}</h2>
-    <div id={`${id}-body`} className="mt-2 space-y-2 text-sm text-text-muted">
+    {/* A member's name of one long word (up to 64 characters) breaks at the dialog's side, as the title's does. */}
+    <div id={`${id}-body`} className="mt-2 space-y-2 break-words text-sm text-text-muted">
       {forget && <p>{t("group.leave.forgetBody")}</p>}
       {/* The last one in has no way back: nobody is left to answer the link or let anyone in. */}
       <p>{t(others.length === 0 ? "group.leave.bodyLast" : community ? "group.leave.bodyCommunity" : "group.leave.body")}</p>
-      {successor && others.length > 0 && <p data-testid="group-leave-successor">{withName(t("group.leave.successor", { name: NAME }), memberName(successor, t, sameNamed(group.members)))}
+      {successorName && others.length > 0 && <p data-testid="group-leave-successor">{withName(t("group.leave.successor", { name: NAME }), successorName)}
         {/* A private group's link works from the admin's app: the one shared so far stops working with the role. */}
-        {group.entryLink && !community && <> {withName(t("group.link.endsOnHandover", { name: NAME }), memberName(successor, t, sameNamed(group.members)))}</>}</p>}
+        {group.entryLink && !community && <> {withName(t("group.link.endsOnHandover", { name: NAME }), successorName)}</>}</p>}
       {unsaid && <Notice tone="warning" className="text-sm" testId="leave-unsaid" title={t("group.leave.blockedCommunity")} next={t("group.leave.unsaidNext")} />}
       {blocked && <Notice tone={community ? "wait" : "error"} className="text-sm" testId="leave-blocked" title={community ? t("group.leave.blockedCommunity") : t("group.leave.blocked")} next={t(blockedNext)} />}
     </div>
