@@ -85,7 +85,7 @@ describe.each(["one-shot", "daemon"] as const)("a chat named by its id, in a %s"
       // Each chat's payments, newest first, the two of the same millisecond as the whole state ordered them.
       for (const id of [...ids, undefined]) {
         const listed = await call("payment.list", id ? { chat: id } : {});
-        const before = { payments: Object.values(node.getState().payments).filter((p) => !id || p.linkId === id).sort((a, b) => b.createdAt - a.createdAt).map(paymentJson) };
+        const before = { payments: Object.values(node.getState().payments).filter((p) => !id || p.linkId === id).sort((a, b) => b.createdAt - a.createdAt).map((p) => paymentJson(p)) };
         expect(listed, id).toStrictEqual(before);
         expect(JSON.stringify(listed), id).toBe(JSON.stringify(before));
       }

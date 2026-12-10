@@ -494,7 +494,7 @@ describe("a chat command on a chat named by its id", () => {
       // Newest first; the two of the same millisecond in the order the engine lists them, as before.
       const listed = await counted("payment list --chat", "payment.list", { chat: "chat1" }) as { payments: { id: string }[] };
       expect(listed.payments.map((p) => p.id)).toEqual(["pay2", "pay3", "pay4"]);
-      expect(listed).toEqual({ payments: Object.values(s.payments).filter((p) => p.linkId === "chat1").sort((a, b) => b.createdAt - a.createdAt).map(paymentJson) });
+      expect(listed).toEqual({ payments: Object.values(s.payments).filter((p) => p.linkId === "chat1").sort((a, b) => b.createdAt - a.createdAt).map((p) => paymentJson(p)) });
       // A wait that is not over at once: the states the engine pushes are read, never one built.
       node.getState.mockClear();
       const live = callApi(ctx, "chat.wait", { chat: "chat2", until: "live", timeout: 5 });
