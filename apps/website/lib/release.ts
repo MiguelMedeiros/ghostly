@@ -29,6 +29,12 @@ export const assetNames = (version: string) => ({
   androidApk: `ghostly-${version}-android-arm64.apk`,
 });
 
+/**
+ * The systems the site's structured data (app/layout.tsx) says the app runs on: one for each installer family in
+ * assetNames, and the web app and browser extension as "Web" (scripts/operating-systems.test.mjs).
+ */
+export const OPERATING_SYSTEMS = "macOS, Windows, Linux, Android, Web";
+
 /** Every download link of one release, plus the extension's Chrome Web Store page. */
 export function downloads(version: string) {
   const names = assetNames(version);
