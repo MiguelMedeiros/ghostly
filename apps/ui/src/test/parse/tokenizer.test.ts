@@ -173,6 +173,10 @@ describe("links", () => {
     ["هل رأيت https://x.example/a؟", "هل رأيت [link:https://x.example/a]؟"],
     ["«https://x.example/a»", "«[link:https://x.example/a]»"],
     ["“https://x.example/a”", "“[link:https://x.example/a]”"],
+    ["打开“https://x.example/a”后", "打开“[link:https://x.example/a]”后"],
+    ["«https://x.example/a»و", "«[link:https://x.example/a]»و"],
+    ["https://r.example/»https://x.example/a", "[link:https://r.example/]»[link:https://x.example/a]"],
+    ["打开 https://x.example/a．", "打开 [link:https://x.example/a]．"],
     ["see https://x.example/a…", "see [link:https://x.example/a]…"],
     ["https://ja.wikipedia.org/wiki/東京", "[link:https://ja.wikipedia.org/wiki/東京]"],
   ])("ends a link before the sentence's punctuation in any language: %s", (text, shown) => expect(inline(text)).toBe(shown));

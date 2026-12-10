@@ -57,9 +57,30 @@ const LINK_STOP = new RegExp(`[${LINK_STOP_CHARS}]`);
 /**
  * What a link leaves out at its end: a sentence's punctuation ("…", "»", "”" too), never a path's "/". The closing
  * quotes are each language's: "“", "‘", "«" and "‹" close a quote in German, Czech or Danish ("„…“", "»…«"), "›" a
- * Swiss or French one ("‹…›").
+ * Swiss or French one ("‹…›"). The full-width full stop too: it is no `LINK_STOP_CHARS` one, as a host can be
+ * written with it ("a．example" opens a.example).
  */
-export const LINK_TRAILING = /[.,;:!?'"*_>…»’”“‘«‹›]/;
+export const LINK_TRAILING = /[.,;:!?'"*_>…»’”“‘«‹›．]/;
+
+/** Closing quotes a sentence puts after a link, and the opener that makes one the link's own. */
+const QUOTE_OPENERS: Record<string, string> = { "”": "“", "»": "«", "›": "‹" };
+
+/**
+ * A link up to the first closing quote it did not open: in "打开“https://x.example/a”后" or "«https://x.example/a»و"
+ * the quote ends the link though a word follows it with no space. A raw "”", "»" or "›" typed in an address is lost,
+ * and so is the rest of a payment link after one in its label ("…?label=Joe”s&amount=1" asks no amount): a label
+ * carries it percent-encoded.
+ */
+function quoteEnd(url: string): string {
+  const open: Record<string, number> = { "“": 0, "«": 0, "‹": 0 };
+  for (let at = 0; at < url.length; at++) {
+    const c = url[at];
+    if (c in open) open[c]++;
+    const opener = QUOTE_OPENERS[c];
+    if (opener && open[opener]-- === 0) return url.slice(0, at);
+  }
+  return url;
+}
 
 /**
  * What a chat puts right after a link with no space and no address ends with: an emoji ("https://x.example/a🔥", with
@@ -113,7 +134,7 @@ export function uriEnd(whole: string): string {
 }
 
 function trimEnd(whole: string, tails: boolean): string {
-  const url = linkStop(whole);
+  const url = quoteEnd(linkStop(whole));
   // Brackets counted once, then taken off as they go: linear in the link, however many ")" a peer puts at its end.
   const count: Record<string, number> = { "(": 0, ")": 0, "[": 0, "]": 0, "{": 0, "}": 0 };
   for (const c of url) if (c in count) count[c]++;
@@ -137,13 +158,26 @@ export const LINK_MAX_CHARS = 4 * 1024;
 
 /**
  * An http(s) link's run in a text, as a `RegExp` source: up to a space or a `LINK_STOP_CHARS` character, as the bubble
- * reads it. A link written right after another one's "。" or "،", with no space, is a run of its own.
+ * reads it. A link written right after another one's "。" or "،", with no space, is a run of its own. So is one after
+ * a closing quote the link did not open ("“https://a.example/x”和“https://b.example/y”"): the run ends there, so a word
+ * of links each ended by "”" is read once, not again from each link to its end. A quote pair the link opens stays in
+ * it, one level deep: "?q=“a“b”c”d" ends before the last "”d", where `quoteEnd` would keep it. A pair's inside holds
+ * no other kind's closer either ("“»”" ends at "»", as `quoteEnd` cuts it), so no run reads past where its link ends.
  */
-export const LINK_RUN = String.raw`https?:\/\/[^\s${LINK_STOP_CHARS}]+`;
+export const LINK_RUN = String.raw`https?:\/\/(?:“[^\s${LINK_STOP_CHARS}“”»›]*”|«[^\s${LINK_STOP_CHARS}«»”›]*»|‹[^\s${LINK_STOP_CHARS}‹›”»]*›|[^\s${LINK_STOP_CHARS}”»›])+`;
 
 /** The http(s) links of a text, in order, each ending as the bubble ends it. */
 export function linksIn(text: string): string[] {
-  return [...text.matchAll(new RegExp(LINK_RUN, "gi"))].filter(match => match[0].length <= LINK_MAX_CHARS).map(match => linkEnd(match[0])).filter(url => url.length > 8);
+  const links: string[] = [];
+  const run = new RegExp(LINK_RUN, "gi");
+  for (let match = run.exec(text); match; match = run.exec(text)) {
+    if (match[0].length > LINK_MAX_CHARS) continue;
+    const url = linkEnd(match[0]);
+    if (url.length <= 8) continue;
+    links.push(url);
+    run.lastIndex = match.index + url.length;
+  }
+  return links;
 }
 
 /**
