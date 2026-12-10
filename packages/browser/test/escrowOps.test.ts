@@ -1030,6 +1030,66 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     for (const p of Object.values(peers)) p.ops.stop();
   });
 
+  it("refuses a Mainnet deposit approved after Mainnet (Beta) was turned off while it waited, and unlocks its coins", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_355,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers, simulateOwnerButtonTap } = createFourPeerGroupHarness(chain);
+    for (const p of Object.values(peers)) p.settings.escrowMainnetBeta = true;
+    peers.buyer.settings.escrowAutoApproveSats = 0;
+    peers.buyer.settings.escrowOwnerChat = "owner_buyer";
+
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Mainnet deposit",
+      network: "bitcoin",
+      amountSats: 40_000,
+      terms: "Checked again after the approval",
+    });
+    const escrowId = proposed.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+    });
+    const derived = peers.buyer.ops["buildDerivedTree"](peers.buyer.ops["records"].get(escrowId)!.machine)!;
+
+    const prepare = vi.fn(async (_target: unknown, amount: number, _feeCap: number) => ({
+      fee: 187,
+      prepared: { txid: "cd".repeat(32), address: derived.address, amount, fee: 187 },
+    }));
+    const execute = vi.fn(async (review: { fee: number }, prepared: { txid: string }) => ({
+      txid: prepared.txid,
+      settled: false,
+      fee: review.fee,
+    }));
+    const release = vi.fn(async () => {});
+    (peers.buyer.ops.node as unknown as { bitcoins: unknown }).bitcoins = {
+      mainnet: { sources: { active: { info: async () => ({ network: "bitcoin" }) } }, adapter: { prepare, execute, release } },
+    };
+
+    const waitPromise = peers.buyer.ops.escrowFund({ id: escrowId, waitForApproval: true, approvalTimeoutMs: 5_000 });
+    await vi.waitFor(() => {
+      expect((peers.buyer.messages.get("owner_buyer") ?? []).filter((m) => m.card?.kind === "buttons")).toHaveLength(1);
+    });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    peers.buyer.settings.escrowMainnetBeta = false;
+    const prompt = peers.buyer.messages.get("owner_buyer")!.find((m) => m.card?.kind === "buttons")!;
+    await simulateOwnerButtonTap("buyer", prompt.id, "approve");
+
+    await expect(waitPromise).rejects.toMatchObject({ code: "mainnet_disabled" });
+    expect(execute).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(chain.broadcastedTxs).toHaveLength(0);
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
   it("funds a deposit the owner approved when the wallet prices it again at a fee no higher than the approved one, and refuses a higher one", async () => {
     const chain: MockChainState = {
       tipHeight: 850_360,

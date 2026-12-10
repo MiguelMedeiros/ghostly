@@ -48,6 +48,14 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
   const [input, setInput] = useState("");
   const [error, setError] = useState<Problem | null>(null);
   const [own, setOwn] = useState<string | null>(null);
+  const openChat = useRef<HTMLButtonElement>(null), ownFocused = useRef(false);
+  // What was read next takes the notice's place; the keys on its Open that chat go to Paste, not to the page.
+  const clearOwn = () => { if (document.activeElement === openChat.current) ownFocused.current = true; setOwn(null); };
+  useEffect(() => {
+    if (own || !ownFocused.current) return;
+    ownFocused.current = false;
+    primary.current?.focus();
+  }, [own]);
   const [scanning, setScanning] = useState(false);
   const [starting, setStarting] = useState(false);
   const stop = () => {
@@ -121,26 +129,29 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
       onJoinGroup(value.trim()).catch((cause: unknown) => {
         if (closed.current) return;
         joined.current = false; busyRef.current = false; setBusy(false);
-        setError(cause instanceof Error ? problemText(cause, t) : said(t("join.invalid"))); setManual(true);
+        setOwn(null); setError(cause instanceof Error ? problemText(cause, t) : said(t("join.invalid"))); setManual(true);
       });
       return;
     }
     // A group's link that does not read (a character lost): said as one, with what to do, not as "not an invite".
     // Its bare code is found in any quotes a working one is read in (`unwrapPasted`: „…“, ‹…›, `…`).
     if (onJoinGroup && (/(?:^|[\s/#<("'«“[])group[12]\//.test(value) || /^group[12]\//.test(unwrapPasted(value)))) {
-      setError({ tone: "error", title: t("group.link.broken"), next: t("group.link.brokenNext") }); setManual(true); return;
+      setOwn(null); setError({ tone: "error", title: t("group.link.broken"), next: t("group.link.brokenNext") }); setManual(true); return;
     }
     const reading = readInvite(value);
     // A good code that adds a device (WISP 06), scanned from the active device with Join: it goes where such a code goes.
     if (!reading.ok && reading.reason === "device" && readDeviceInvite(value).ok) { joined.current = true; close(); offerDeviceLink(value.trim()); return; }
     // The reason, as WISP 801 words it: a typo, a newer version, not an invite at all, or a damaged one.
-    if (!reading.ok) { setError({ tone: "error", title: t(INVITE_REFUSAL_MESSAGE[reading.reason]) }); setManual(true); return; }
+    // A refusal takes the place of a notice for this profile's own invite, as Paste and Scan clear it; the field it
+    // opens takes the focus (from that notice's Open that chat too).
+    if (!reading.ok) { setOwn(null); setError({ tone: "error", title: t(INVITE_REFUSAL_MESSAGE[reading.reason]) }); setManual(true); return; }
     const outcome = classifyInvite(reading.keys);
-    if (outcome.kind === "own") { setError(null); setManual(false); setOwn(outcome.sessionId); return; }
+    // The camera stops here as on a join, so no later frame's refusal shows beside the notice; keys on its Cancel go to Scan.
+    if (outcome.kind === "own") { if (document.activeElement === cancelButton.current) focusSwap.current = "scan"; stop(); setError(null); setManual(false); setOwn(outcome.sessionId); return; }
     joined.current = true; stop();
     if (outcome.kind === "joined") { showJoinNotice("join.alreadyIn"); (onOpenChat ?? (() => onJoin?.(reading.keys)))(outcome.sessionId); return; }
     // A chat that could not be stored (no room left) is said here, the dialog still open: the invite was good.
-    try { onJoin?.(reading.keys); } catch (cause) { joined.current = false; setError(problemText(cause, t)); setManual(true); }
+    try { onJoin?.(reading.keys); } catch (cause) { joined.current = false; setOwn(null); setError(problemText(cause, t)); setManual(true); }
   };
   const paste = async () => {
     if (busyRef.current || joined.current || closed.current) return;
@@ -191,7 +202,7 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
   // `weighed`: a picture the app read from the clipboard, already checked there (`platformPastedImage`).
   const readImage = async (file?: File, weighed = false) => {
     if (!file || busyRef.current || joined.current || closed.current) return;
-    stop(); setError(null);
+    stop(); setError(null); clearOwn();
     if (!weighed && file.size > IMAGE_MAX) { setError({ tone: "error", title: t("join.imageSize") }); return; }
     busyRef.current = true; setBusy(true);
     const current = generation.current;
@@ -219,7 +230,7 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
   // A picture the app holds (pasted, or dropped from another app), weighed as it was read. `named`: files or a picture
   // were offered, so finding none is said; otherwise `none` says it, if anything.
   const readHeld = (reading: NonNullable<ReturnType<typeof platformPastedImage>>, named: boolean, none?: () => void) => {
-    stop(); setError(null); busyRef.current = true; setBusy(true);
+    stop(); setError(null); clearOwn(); busyRef.current = true; setBusy(true);
     const current = generation.current;
     const ended = () => { if (current !== generation.current || closed.current) return false; busyRef.current = false; setBusy(false); return true; };
     reading.then(found => {
@@ -249,7 +260,7 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
     if (held) { readHeld(held, true); return; }
     const file = droppedFiles(event.dataTransfer)[0];
     if (file?.type.startsWith("image/")) void readImage(file);
-    else if (file) setError({ tone: "error", title: t("join.imageFailed") });
+    else if (file) { clearOwn(); setError({ tone: "error", title: t("join.imageFailed") }); }
   };
   const button = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 disabled:cursor-not-allowed";
   // Only the dialog's own cancel (Escape): Open image's picker closed with nothing picked sends one too, and it bubbles.
@@ -293,7 +304,7 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
     {error && error === reloadProblem && <ReloadButton testId="join-reload" to={onDevice ? undefined : "#/scan"} className={`${button} mt-3 w-full border border-border aria-disabled:opacity-60 aria-disabled:cursor-not-allowed`} noteClassName="mt-2 text-center text-sm text-text-secondary" />}
     {own && <div data-testid="join-own-invite" className="mt-3 rounded-lg border border-border bg-input-bg p-3">
       <p role="alert" className="text-sm text-text-primary">{t("join.own")}</p>
-      <button type="button" data-testid="join-open-chat" onClick={() => { joined.current = true; stop(); (onOpenChat ?? onClose)(own); }} className={`${button} mt-3 w-full bg-accent text-panel-header forced-colors:border forced-colors:border-[color:ButtonText]`}>{t("join.openChat")}</button>
+      <button ref={openChat} type="button" data-testid="join-open-chat" onClick={() => { joined.current = true; stop(); (onOpenChat ?? onClose)(own); }} className={`${button} mt-3 w-full bg-accent text-panel-header forced-colors:border forced-colors:border-[color:ButtonText]`}>{t("join.openChat")}</button>
     </div>}
     {manual && <form className="mt-3" onSubmit={event => { event.preventDefault(); if (!busyRef.current) accept(input.trim()); }}>
       <textarea ref={manualInput} aria-label={onDevice ? t("devices.join.code") : t("join.invite")} autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-invalid={error && input.trim() ? true : undefined} aria-describedby={error ? errorId : undefined} value={input} onChange={event => { setInput(event.target.value); setError(null); }} placeholder={onDevice ? t("devices.join.codePlaceholder") : t("join.placeholder")} rows={3} className="w-full resize-none rounded-lg bg-input-bg p-3 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-accent" />

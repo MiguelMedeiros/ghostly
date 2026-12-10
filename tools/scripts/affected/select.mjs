@@ -152,6 +152,9 @@ export const UNIT_PROJECTS = [
       "apps/web/public/app-frame.html": ["webAppsTestFlag"],
       "e2e/desktop/compat.spec.ts": ["fetchCompatDesktop"],
       "e2e/infra/docker-compose.yml": ["e2eInfra"],
+      // The macOS Desktop gate's test follows what the macOS specs, their setup and support and the voice check import
+      // and name.
+      "{e2e/desktop-macos/**,e2e/playwright.desktop-macos.config.ts,e2e/support/**,e2e/matrix/**,tools/scripts/voice-media/**}": ["ci-changes"],
       "{e2e/infra/sfu-token,e2e/infra/atproto,infra/services/hyperdht-relay,infra/services/pkarr-relay}/{package.json,package-lock.json,Dockerfile}": ["sfuToken"],
       // Named through a list or a parameter, so the by-name guard can't see them.
       "{infra/docker-compose.yml,apps/website/docker-compose.yml}": ["composePorts"],

@@ -1,5 +1,9 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { rmSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { EngineState, LinkView } from "@ghostly/browser/shared/types";
 import { error, ghostly, home, localRelay, ok, type LocalRelay } from "./support/cli";
+import { startOnceFound, type ApiContext } from "../src/api";
+import { CallManager } from "../src/calls/manager";
 // covers: headless.one-shot
 
 /**
@@ -37,5 +41,40 @@ describe("a one-shot on an id that names nothing", { timeout: 120_000 }, () => {
     relay.requests.length = 0;
     expect(ok(await ghostly(["--home", dir, "service", "enable", service, "--off"], { env }))).toEqual({ service, enabled: false });
     expect(relay.requests.length).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * `call hangup <chat>` hangs up that chat's call, one that may ring once the chat starts: a one-shot starts that chat
+ * alone. It started every saved chat and group first, to say "No call in chat": with 1,000 chats, 4.1 s, 5.2 s of CPU
+ * and 29 relay requests instead of 0.5 s. With no chat named, any chat's call may be the one, so they all start.
+ */
+describe("a one-shot call hangup naming a chat", () => {
+  const dir = home("one-shot-hangup-chat");
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("starts that chat alone", async () => {
+    const links = [
+      { id: "chat-ana", label: "ana", peerPubKeyZ32: "o".repeat(52), profile: "paired-chat/1" },
+      { id: "chat-bob", label: "bob", peerPubKeyZ32: "y".repeat(52), profile: "paired-chat/1" },
+    ] as LinkView[];
+    const state = () => ({ links, groups: [], settings: {} }) as unknown as EngineState;
+    const calls = new CallManager({
+      engine: { getState: state, chatView: (id) => links.find((l) => l.id === id), getSettings: () => state().settings, setCallSignal: () => {} },
+      emit: () => {}, profileDir: dir, answers: false,
+    });
+    const node = { startDeferredChat: vi.fn(async () => {}), startDeferredChats: vi.fn(async () => {}) };
+    const ctx = { runtime: { server: { node }, paths: { name: "default", dir } }, calls, mode: "one-shot", version: "test" } as unknown as ApiContext;
+    for (const ref of ["bob", "chat-bob"]) {
+      node.startDeferredChat.mockClear();
+      await startOnceFound(ctx, "call.hangup", { call: ref });
+      expect(node.startDeferredChat.mock.calls).toEqual([["chat-bob"]]);
+    }
+    expect(node.startDeferredChats).not.toHaveBeenCalled();
+    await expect(startOnceFound(ctx, "call.hangup", { call: "carol" })).rejects.toMatchObject({ code: "not_found" });
+    expect(node.startDeferredChats).not.toHaveBeenCalled();
+    await startOnceFound(ctx, "call.hangup", {});
+    expect(node.startDeferredChats).toHaveBeenCalledTimes(1);
+    expect(node.startDeferredChat).toHaveBeenCalledTimes(1);
   });
 });
