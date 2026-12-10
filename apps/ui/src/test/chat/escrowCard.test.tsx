@@ -932,7 +932,9 @@ describe("8-locale i18n parity, RTL rendering, and narrow mobile overflow classe
           placeholders(enFlat.get(key) as string),
         );
         expect(str, `${lang}:${key} no em/en dashes`).not.toMatch(/[\u2013\u2014]/);
-        expect(str, `${lang}:${key} no raw bidi marks`).not.toMatch(
+        // Arabic may isolate a Latin token (\u2066…\u2069, written escaped in the JSON) so it is drawn left to right.
+        const marks = lang === "ar" ? str.replace(/\u2066[^\u2066\u2069]*\u2069/g, "") : str;
+        expect(marks, `${lang}:${key} no raw bidi marks`).not.toMatch(
           /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/,
         );
         if (lang === "fr") {
