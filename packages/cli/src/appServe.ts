@@ -4,7 +4,7 @@ import { appCardUrl, appRef, isAppRef, isAppUrl, type AppPermission } from "@gho
 import { list, node, state, str, type ApiContext, type Method } from "./apiKit";
 import { isAppFetchUrl } from "@ghostly/browser/engine/appFetch";
 import { forgetServedApp } from "./appEvents";
-import { checkedBundle } from "./apps";
+import { checkedBundle, revokedDetails, revokedIn } from "./apps";
 import { CliError, shownValue } from "./errors";
 
 /*
@@ -30,6 +30,33 @@ export interface ServedApp {
   permissions: AppPermission[];
   granted: AppPermission[];
   servedAt: number;
+  /**
+   * The `ghostly-revoke.json` files `app serve` read for this version (beside the bundle file, or beside the URL and
+   * its sources, no query): read again by `app served` and `app open`, as a publisher may revoke a served version.
+   * Missing on an app served before they were kept.
+   */
+  revocations?: string[];
+}
+
+/** A served app with its publisher's revocation of it since it was served, when there is one. */
+export type ServedAppNow = ServedApp & ({ revoked?: never } | { revoked: true; revokedIn: string; reason?: string });
+
+/**
+ * How long `app served` and `app open` wait for the `ghostly-revoke.json` files together: a host that never answers
+ * holds a listing or a card this long, not `app serve`'s 60 s, and then reads as not revoked, as on serve.
+ */
+export const REVOCATIONS_REREAD_MS = 10_000;
+
+/** Whether the publisher revoked a served version since it was served, read where `app serve` read it. */
+export async function servedNow(app: ServedApp): Promise<ServedAppNow> {
+  const revoked = app.revocations?.length ? await revokedIn(app, app.revocations, REVOCATIONS_REREAD_MS) : null;
+  return revoked ? { ...app, revoked: true, revokedIn: revoked.file, ...(revoked.reason !== undefined && { reason: revoked.reason }) } : app;
+}
+
+/** Refuses a served version its publisher revoked: no client would run what it is offered. */
+export async function refuseRevoked(app: ServedApp): Promise<void> {
+  const now = await servedNow(app);
+  if (now.revoked) throw new CliError("refused", `${app.title} ${app.version} is revoked by its publisher (in ${now.revokedIn}): app unserve it, or serve a newer version`, revokedDetails(now));
 }
 
 const servedFile = (dir: string) => join(dir, "apps.json");
@@ -97,7 +124,7 @@ export const APP_SERVE_METHODS: Record<string, Method> = {
     // A contact's app installs a card's app only from the hosts it reads from (isAppFetchUrl), and a card's link has no
     // space or control character (appCardUrl): any other link went on the card, or off it without a word.
     if (given !== undefined && !readable(given)) throw new CliError("bad_request", "url is where a contact's app reads the bundle: raw.githubusercontent.com, or cdn.jsdelivr.net at a full commit, with no port and no space");
-    const { bundle, url } = await checkedBundle(source);
+    const { bundle, url, revocations } = await checkedBundle(source);
     const m = bundle.manifest;
     if (!m.permissions.includes("chat")) throw new CliError("refused", `${m.title} does not ask for chat: it talks to no contact, so a bot has nothing to speak for it`);
     const extra = grant.filter((p) => !m.permissions.includes(p as AppPermission));
@@ -111,7 +138,7 @@ export const APP_SERVE_METHODS: Record<string, Method> = {
     const cardUrl = appCardUrl(given ?? [url, ...(m.sources ?? [])].find(readable));
     const app: ServedApp = {
       ref, title: m.title, version: m.version, sequence: m.sequence, digest: bundle.digest, ...(cardUrl !== undefined && { url: cardUrl }),
-      permissions: m.permissions, granted: m.permissions.filter((p) => grant.includes(p)), servedAt: Date.now(),
+      permissions: m.permissions, granted: m.permissions.filter((p) => grant.includes(p)), servedAt: Date.now(), revocations,
     };
     const apps = servedApps(ctx.runtime.paths.dir);
     const held = apps.find((a) => a.ref === ref);
@@ -135,7 +162,7 @@ export const APP_SERVE_METHODS: Record<string, Method> = {
 
   async "app.served"(ctx) {
     const apps = servedApps(ctx.runtime.paths.dir);
-    return { apps, ...offered(ctx, apps) };
+    return { apps: await Promise.all(apps.map(servedNow)), ...offered(ctx, apps) };
   },
 
   async "app.unserve"(ctx, params) {

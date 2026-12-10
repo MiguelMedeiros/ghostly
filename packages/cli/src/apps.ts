@@ -6,7 +6,7 @@ import {
   APP_BUNDLE_LIMITS, APP_PREFIXES, appFingerprint, appRef, appRevocationFor, appStoreDecision, assembleAppBundle, canonicalJson, canonicalJsonBytes,
   APP_STATEMENT_LIMITS, APP_STORE_LIMITS, checkAppManifest, checkAppRevokeStatement, checkAppStoreIndex, fromBase64Url, isAppHash, isAppLine, isAppUrl, readAppBundle,
   readAppRevocations, readAppStore, repeatedJsonKey, seedSigner, setAppSignatureFastPath, signAppObject, signAppRevocation, signAppStore, toBase64Url, toZ32, type AppBundle,
-  type AppManifest, type AppRevokeStatement, type AppStoreIndex, type AppStoreReading, type SignedAppRevocation, type Signer,
+  type AppManifest, type AppRevokeStatement, type AppVersion, type AppStoreIndex, type AppStoreReading, type SignedAppRevocation, type Signer,
 } from "@ghostly/core";
 import { APP_FETCH_HOSTS, APP_FETCH_LIMITS, isAppFetchUrl } from "@ghostly/browser/engine/appFetch";
 import { templateManifest, templatePage, templateReadme } from "./appTemplate";
@@ -254,10 +254,10 @@ const tokenLink = (urls: readonly string[]) => urls.find((url) => /[?#]/.test(ur
  * 16 MiB. A redirect stays on the URL's own host and port or goes to a host a client reads from (isAppFetchUrl): never
  * a host or port of the server's choosing on this machine's network.
  */
-async function fetchBundle(url: string): Promise<Uint8Array> {
+async function fetchBundle(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<Uint8Array> {
   // One wait for the URL, its redirects and its body together: a host that redirects just before a wait runs out
   // never earns another.
-  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(timeoutMs);
   let at = url;
   for (let hop = 0; ; hop++) {
     if (!isAppUrl(at)) {
@@ -272,7 +272,7 @@ async function fetchBundle(url: string): Promise<Uint8Array> {
     try {
       response = await fetch(at, { redirect: "manual", signal });
     } catch (error) {
-      if (error instanceof Error && error.name === "TimeoutError") throw new CliError("timeout", `${saidUrl(at)} did not answer in ${FETCH_TIMEOUT_MS / 1000} s`);
+      if (error instanceof Error && error.name === "TimeoutError") throw new CliError("timeout", `${saidUrl(at)} did not answer in ${timeoutMs / 1000} s`);
       throw new CliError("unavailable", `Could not read ${saidUrl(at)}: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (response.status >= 300 && response.status < 400 && response.headers.get("location")) {
@@ -300,7 +300,7 @@ async function fetchBundle(url: string): Promise<Uint8Array> {
       }
     } catch (error) {
       if (error instanceof CliError) throw error;
-      if (error instanceof Error && error.name === "TimeoutError") throw new CliError("timeout", `${saidUrl(at)} did not finish in ${FETCH_TIMEOUT_MS / 1000} s`);
+      if (error instanceof Error && error.name === "TimeoutError") throw new CliError("timeout", `${saidUrl(at)} did not finish in ${timeoutMs / 1000} s`);
       throw new CliError("unavailable", `Could not read ${saidUrl(at)}: ${error instanceof Error ? error.message : String(error)}`);
     }
     const out = new Uint8Array(total);
@@ -331,10 +331,10 @@ export async function verifyApp(source: string): Promise<Record<string, unknown>
  * answer, or one a client would not read, revokes nothing. A revocation `checked` holds is not verified again: one
  * repeated in a file, or in the files beside the URL and its sources, is checked once.
  */
-async function revocationsIn(file: string, isUrl: boolean, checked?: Set<string>): Promise<SignedAppRevocation[]> {
+async function revocationsIn(file: string, isUrl: boolean, checked?: Set<string>, timeoutMs?: number): Promise<SignedAppRevocation[]> {
   let bytes: Uint8Array;
   try {
-    if (isUrl) bytes = await fetchBundle(file);
+    if (isUrl) bytes = await fetchBundle(file, timeoutMs);
     else if (!existsSync(file)) return [];
     else bytes = readBundleFile(file);
   } catch { return []; }
@@ -358,30 +358,42 @@ function besideUrl(url: string): string[] {
  * for a URL, beside each of the manifest's `sources` too (WISP 1200 · Revocation: a client reads them there, where a
  * publisher revokes a version a store's pinned URL still holds). A file is checked offline: beside it only.
  */
-export async function checkedBundle(source: string): Promise<{ bundle: AppBundle; bytes: Uint8Array; url?: string }> {
-  const isUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(source);
+export async function checkedBundle(source: string): Promise<{ bundle: AppBundle; bytes: Uint8Array; url?: string; revocations: string[] }> {
+  const isUrl = isUrlSource(source);
   const said = isUrl ? saidUrl(source) : source;
   const bytes = isUrl ? await fetchBundle(source) : readBundleFile(userPath(source));
   const read = readAppBundle(bytes);
   if (!read.ok) throw refused(`${said} is not a valid bundle`, read);
   const m = read.bundle.manifest;
-  const version = { ref: appRef(m.publisher, m.name), sequence: m.sequence, digest: read.bundle.digest };
   // The `sources` are the publisher's words: beside them only on the hosts a client reads from (isAppFetchUrl), never a
   // host or port of the publisher's choosing on this machine's network.
   const files = isUrl
-    ? new Set([source, ...(m.sources ?? []).filter(isAppFetchUrl)].flatMap(besideUrl))
+    ? [...new Set([source, ...(m.sources ?? []).filter(isAppFetchUrl)].flatMap(besideUrl))]
     : [join(dirname(userPath(source)), APP_REVOKE_FILE)];
-  // Read together: one host that does not answer holds the check for one wait, not one per file after it. Each
-  // revocation's signature is checked once across them all (at most 9 files of 4096).
+  const revoked = await revokedIn({ ref: appRef(m.publisher, m.name), sequence: m.sequence, digest: read.bundle.digest }, files);
+  if (revoked) throw refused(`${said} is a version its publisher revoked in ${revoked.file}: a client stops it`, revokedDetails(revoked), { file: revoked.file });
+  return { bundle: read.bundle, bytes, ...(isUrl && { url: source }), revocations: files };
+}
+
+const isUrlSource = (source: string) => /^[a-z][a-z0-9+.-]*:\/\//i.test(source);
+
+/** A version's revocation, as `refused` details: `revoked`, with the publisher's reason when it gave one. */
+export const revokedDetails = ({ reason }: { reason?: string }) => ({ reason: "revoked", ...(reason !== undefined && { detail: reason }) });
+
+/**
+ * The first of `files` (the `ghostly-revoke.json` files a client reads for a version, URLs or paths) that revokes the
+ * version, and the publisher's reason; null when none does. Read together: one host that does not answer holds the
+ * check for one wait (`timeoutMs`, 60 s by default), not one per file after it. Each revocation's signature is checked
+ * once across them all (at most 9 files of 4096).
+ */
+export async function revokedIn(version: AppVersion, files: readonly string[], timeoutMs?: number): Promise<{ file: string; reason?: string } | null> {
   const checked = new Set<string>();
-  const lists = await Promise.all([...files].map((file) => revocationsIn(file, isUrl, checked)));
-  for (const [i, file] of [...files].entries()) {
+  const lists = await Promise.all(files.map((file) => revocationsIn(file, isUrlSource(file), checked, timeoutMs)));
+  for (const [i, file] of files.entries()) {
     const revocation = appRevocationFor(version, lists[i]!);
-    if (revocation) {
-      throw refused(`${said} is a version its publisher revoked in ${file}: a client stops it`, { reason: "revoked", ...(revocation.statement.reason !== undefined && { detail: revocation.statement.reason }) }, { file });
-    }
+    if (revocation) return { file, ...(revocation.statement.reason !== undefined && { reason: revocation.statement.reason }) };
   }
-  return { bundle: read.bundle, bytes, ...(isUrl && { url: source }) };
+  return null;
 }
 
 // ---------- starting an app ----------

@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { appCardId, appRef, checkStatusCard, type AppManifest } from "@ghostly/core";
+import { appCardId, appRef, canonicalJsonBytes, checkStatusCard, seedSigner, signAppRevocation, type AppManifest } from "@ghostly/core";
 import type { EngineState, LinkView } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { reportAppFrames } from "../src/appEvents";
@@ -13,6 +14,13 @@ import { chatViewOf } from "./support/chatView";
 /** A served app in a chat, over a fake engine: what `app open` and `app close` ask of it, and what they refuse first. */
 const REF = `${"y".repeat(52)}/chess`;
 const CHESS: ServedApp = { ref: REF, title: "Chess", version: "2.3.0", sequence: 4, digest: "E".repeat(43), url: "https://raw.githubusercontent.com/o/chess/HEAD/app.ghostlyapp", permissions: ["chat", "name"], granted: ["chat", "name"], servedAt: 1 };
+type Segment = { hex: string } | { fill: string; size: number };
+const vectors = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../core/test/vectors/app-bundle.json"), "utf8")) as {
+  valid: { name: string; bytes: Segment[]; read: { digest: string; manifest: AppManifest } }[];
+};
+const bytesOf = (segments: Segment[]) => Buffer.concat(segments.map((s) => ("hex" in s ? Buffer.from(s.hex, "hex") : Buffer.alloc(s.size, Number.parseInt(s.fill, 16)))));
+/** The key that signed the vectors (packages/core/test/appBundle.test.ts), which alone revokes their versions. */
+const publisher = seedSigner(new Uint8Array(createHash("sha256").update("ghostly apps vectors: publisher").digest()));
 const link = (id: string, fields: Partial<LinkView> = {}) => ({ id, peerPubKeyZ32: "p" + id, createdAt: 1, lastMessageAt: 0, profile: "paired-chat/1", textDelivery: "stream", ...fields }) as unknown as LinkView;
 
 const dirs: string[] = [];
@@ -101,6 +109,22 @@ describe("app open", () => {
     await expect(callApi(fake({ mode: "one-shot" }).ctx, "app.open", { chat: "Alice", ref: REF })).rejects.toMatchObject({ message: expect.stringContaining("ghostly daemon --detach") });
   });
 
+  it("refuses a served version its publisher revoked since, sending no card, and says what to do", async () => {
+    const { ctx, node, dir } = fake({ served: [] });
+    const full = vectors.valid.find((v) => v.name.startsWith("an icon, screenshots"))!;
+    const m = full.read.manifest;
+    const bundle = join(dir, "full.ghostlyapp");
+    writeFileSync(bundle, bytesOf(full.bytes));
+    await callApi(ctx, "app.serve", { bundle, grant: ["chat", "name"] });
+    const revocation = await signAppRevocation({ ghostlyRevoke: 1, app: appRef(m.publisher, m.name), upTo: m.sequence, reason: "Leaks the board" }, publisher);
+    writeFileSync(join(dir, "ghostly-revoke.json"), canonicalJsonBytes([revocation] as never));
+    await expect(callApi(ctx, "app.open", { chat: "Alice", ref: m.name })).rejects.toMatchObject({
+      code: "refused", message: expect.stringContaining("app unserve it, or serve a newer version"), details: { reason: "revoked", detail: "Leaks the board" },
+    });
+    expect(node.appOpen).not.toHaveBeenCalled();
+    expect(node.sendMessage).not.toHaveBeenCalled();
+  });
+
   it("says why in the engine's words when the chat cannot carry an app", async () => {
     const { ctx, node } = fake();
     node.appOpen.mockRejectedValueOnce(new Error("This chat is not paired yet"));
@@ -149,13 +173,8 @@ describe("app close", () => {
   });
 
   it("tells open chats the new version when app.serve updates a served app on a running daemon", async () => {
-    type Segment = { hex: string } | { fill: string; size: number };
-    const vectors = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../core/test/vectors/app-bundle.json"), "utf8")).valid as {
-      name: string; bytes: Segment[]; read: { digest: string; manifest: AppManifest };
-    }[];
-    const bytesOf = (segments: Segment[]) => Buffer.concat(segments.map((s) => ("hex" in s ? Buffer.from(s.hex, "hex") : Buffer.alloc(s.size, Number.parseInt(s.fill, 16)))));
-    const v1 = vectors.find((v) => v.name === "the entry only")!;
-    const v7 = vectors.find((v) => v.name.startsWith("an icon, screenshots"))!;
+    const v1 = vectors.valid.find((v) => v.name === "the entry only")!;
+    const v7 = vectors.valid.find((v) => v.name.startsWith("an icon, screenshots"))!;
     const vRef = appRef(v1.read.manifest.publisher, v1.read.manifest.name);
 
     const { ctx, node, dir } = fake({ served: [] });
