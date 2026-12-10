@@ -6,7 +6,7 @@ import { STATUS_IDLE_AFTER_MS, liveStatus, personStatus, type PersonStatus, type
 import { arrivalKey, claimedTime, heardTime, receivedTimestamp, shownTime, typingActivity, type TypingKind, type GroupMention } from "@ghostly/core";
 import { INVITE_TAKEN, sanitizeDisplayText } from "@ghostly/core";
 import { REACTION_LIMITS, ReactionWindow, queueReaction, validReactionNumber } from "@ghostly/core";
-import { COMMUNITY_PIN_FRAME, PIN_LIMITS, pinIsNewer, type WirePin } from "@ghostly/core";
+import { COMMUNITY_PIN_FRAME, PIN_LIMITS, nextPinNumber, pinIsNewer, type WirePin } from "@ghostly/core";
 import { parseLinkPreview, pairedMessageFrame, pairedMessageFits, pairedEditFits, PAIRED_FRAME_TOO_LARGE, MESSAGE_PACED, type LinkPreview, HOLD_LIMITS, MAX_DHT_TEXT_BYTES } from "@ghostly/core";
 import { GhostLink, utf8Encode, emptyLinkRecords, createRelayPayload, type Identity, DHT_TEXT_BYTES, DHT_MESSAGE_TTL, LIMITS, createChatInvite, createIdentity, decodeInviteCode, inviteOwnership, OwnInviteError, encodeInviteCode, identityFromSeedB64, randomBytes, toBase64Url, type LinkParams } from "@ghostly/core";
 import { SavedMessages } from "./saved";
@@ -1880,7 +1880,7 @@ export class ChatOps {
     // A waiting file of mine whose offer went on the DHT floor may be in the contact's chat (its bubble waits there for
     // the bytes): it left, and its removal goes, or the contact kept it as "Cancelled by the sender". So
     // may one whose offer is being said there now (a relay publication of seconds): its row says so only once it is done.
-    const onFloor = !!message.file && (message.fileOnFloor === "sent" || message.fileOnFloor === "seen" || this.node.fileOps.floorSaying.has(message.file.id));
+    const onFloor = this.fileOffered(message);
     if (!wireId || (message.delivery === "waiting" && !going && !onFloor)) { await this.node.forgetMessage(linkId, messageId, message); return { error: null }; }
     const removal: Removal = { id: messageId, wireId, e: removalNumber(message.edit?.seq), at: Date.now(), pending: true };
     live.stored = { ...live.stored, removals: withRemoval(live.stored.removals, removal) };
@@ -1893,6 +1893,33 @@ export class ChatOps {
     edits.edited(messageId);
     void edits.flush().catch(() => {});
     return { error: null };
+  }
+
+
+  /** Whether a file of mine may be in the contact's chat while it waits: its offer went on the DHT floor, or is being said there now. */
+  private fileOffered(message: StoredMessage): boolean {
+    return !!message.file && (message.fileOnFloor === "sent" || message.fileOnFloor === "seen" || this.node.fileOps.floorSaying.has(message.file.id));
+  }
+
+
+  /**
+   * A message of mine `ref` was deleted before it reached the contact: my pin of it goes with it, as the message does.
+   * One still standing here becomes my unpin, said as any unpin is: what the contact shows (my pin before it, or theirs)
+   * goes, as it would had the pin gone and then the message's removal. One a newer pin replaced here is not said at all.
+   */
+  async pinNeverSent(linkId: string, ref: string): Promise<void> {
+    const live = this.node.links.get(linkId);
+    if (!live || live.stored.group) return;
+    const { pin, pinOut } = live.stored, standing = pin?.id === ref && pin.by === "me";
+    if (!standing && pinOut?.id !== ref) return;
+    const unpin: StoredPin | undefined = standing ? { id: "", n: nextPinNumber(pin.n), by: "me", at: Date.now() } : undefined;
+    const patch = unpin ? { pin: unpin, pinOut: { id: "", n: unpin.n } } : { pinOut: undefined };
+    clearTimeout(this.pinTimers.get(linkId));
+    this.pinTimers.delete(linkId);
+    live.stored = { ...live.stored, ...patch };
+    await this.node.storage.patchLink(linkId, patch);
+    this.node.chatChanged(linkId);
+    if (unpin) this.flushPin(linkId);
   }
 
 
@@ -2040,6 +2067,10 @@ export class ChatOps {
     void this.node.hold.forget(linkId, messageId).catch(() => {});
 
     const message = await this.node.storage.getMessage(linkId, messageId);
+    // One of mine that never reached the contact (Cancel sending, or a delete for everyone before it left: no removal
+    // of it goes) takes my pin of it along (`pinNeverSent`).
+    const unsent = message?.sender === "me" && message.delivery === "waiting" && !this.fileOffered(message) && !live.stored.removals?.some(r => r.id === messageId) ? replyRef(message) : undefined;
+    if (unsent) await this.pinNeverSent(linkId, unsent).catch(() => {});
     // A text of mine still on the DHT floor, or an edit of it, leaves it (`withdrawDht`): the floor went on saying it for
     // minutes to a contact whose removal never goes there, and the chat's row kept its words. Awaited last, once the row
     // is gone: the floor's queue may hold a read of the away contact's mailbox (3 to 10 s), which the row waited out.
