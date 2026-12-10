@@ -3332,7 +3332,13 @@ export class CommunitySession {
         }
         case "group-sync": await this.receiveSync(from, frame as unknown as CommunitySyncFrame); return false;
         case "group-meta": return this.receiveMeta(from, raw);
-        case "group-leave": return this.receiveLeave(frame);
+        case "group-leave": {
+          // Saved now, not within a second: a leaver whose app quit says it no more, so a request lost to a kill
+          // left that member in every roster for good.
+          const took = this.receiveLeave(frame);
+          if (took) await this.persist();
+          return took;
+        }
         case "group-left": return this.receiveLeft(frame);
         case "group-entry": {
           if (frame.to !== this.myKey || !isSealed(frame.s) || frame.x !== this.currentEntryKey()) return false;
@@ -3383,7 +3389,6 @@ export class CommunitySession {
     if (held && !ls3) return false;
     if (!leaveStands({ g: this.id, s, ls, ls3 }, this.ancestry(this.topHash), cp)) return false;
     this.state.pendingLeaves = [...this.state.pendingLeaves.filter(r => r !== held), { s, ls, ...(ls3 ? { ls3 } : {}) }].slice(-COMMUNITY_LIMITS.pendingLeaves);
-    this.persistSoon();
     return true;
   }
 
