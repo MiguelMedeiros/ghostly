@@ -155,6 +155,9 @@ export const GROUP_LINK_ORIGIN = "https://app.ghostly.tools";
  */
 export const withUrl = (group: string, link: string | null) => ({ group, link, ...(link && { url: `${GROUP_LINK_ORIGIN}/#/join/${link}` }) });
 
+/** The engine's refusal to make the admin a member who has left (groupCommunity.ts `transferAdmin`). */
+const MEMBER_LEFT = "This member has left the group. Make someone else the admin.";
+
 const view = (ctx: ApiContext, id: string, params: Params) => groupJson(groupOf(ctx, { group: id }), bool(params, "showSecret"));
 
 export const GROUP_ADMIN_METHODS: Record<string, Method> = {
@@ -184,7 +187,15 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
   },
   async "group.admin"(ctx, params) {
     const group = joined(ctx, params);
-    await node(ctx).makeGroupAdmin({ groupId: group.id, key: member(ctx, group, params, true).key });
+    const chosen = member(ctx, group, params, true);
+    // A community member whose signed leave this admin holds (no hub committed it yet) is still listed, and the engine
+    // refuses it in words that name nobody: said as a refusal naming the member. Before, `engine`, read as a fault.
+    try {
+      await node(ctx).makeGroupAdmin({ groupId: group.id, key: chosen.key });
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== MEMBER_LEFT) throw error;
+      throw new CliError("refused", `${chosen.nick?.trim() || "This member"} (${chosen.key.slice(0, 8)}…) has left ${group.name}: make someone else the admin (${memberList(group, str(params, "group", true))})`, { member: chosen.key });
+    }
     return view(ctx, group.id, params);
   },
   async "group.hub"(ctx, params) {

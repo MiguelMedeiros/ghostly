@@ -1,11 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { NO_PICTURE_METADATA } from "@ghostly/core";
 import { FILE_BYTES_STEP } from "@ghostly/browser/shared/fileBytes";
 import type { EngineState, GroupView } from "@ghostly/browser/shared/types";
 import { callApi, mentionsFor, type ApiContext } from "../src/api";
+import { asCliError } from "../src/errors";
 import { fitName, mimeOf, saveName } from "../src/files";
 import { findMember, pictureFrom } from "../src/groupAdmin";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
@@ -298,6 +299,23 @@ describe("group administration", () => {
     await callApi(ctx, "group.hub", { group: "Crew", member: "Bob", role: "exclude" });
     await callApi(ctx, "group.remove", { group: "Crew", member: "Bob" });
     expect(node.removeGroupMember).toHaveBeenCalledWith({ groupId: "g1", key: KEY });
+  });
+
+  // A community member whose signed leave the admin holds (no hub committed it yet) is still listed, and the engine
+  // refuses to make it the admin: that refusal came out as `engine`, read by a bot as the engine failing.
+  it("group admin to a member who has left answers refused, naming the member", async () => {
+    const KEY = "ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1o";
+    const crew = { id: "g1", name: "Crew", members: [{ key: "595m389h77", me: true }, { key: KEY, nick: "Bob", me: false }] } as unknown as GroupView;
+    const left = new Error("This member has left the group. Make someone else the admin.");
+    const node = { getState: () => ({ links: [], groups: [crew], settings: {}, transport: {} }) as unknown as EngineState, groupView: groupViewOf, getSettings: () => ({}), makeGroupAdmin: vi.fn(async () => { throw left; }) };
+    const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
+    await expect(callApi(ctx, "group.admin", { group: "Crew", member: KEY })).rejects.toMatchObject({
+      code: "refused", message: "Bob (ybndrfg8…) has left Crew: make someone else the admin (ghostly group show Crew)", details: { member: KEY },
+    });
+    // The engine's own words, by any other way in (`ghostly engine makeGroupAdmin`), are a refusal too.
+    expect(asCliError(left)).toMatchObject({ code: "refused", message: left.message });
+    // The words are the engine's: a change there must fail here, not turn this back into `engine` unseen.
+    expect(readFileSync(resolve(import.meta.dirname, "../../core/src/groupCommunity.ts"), "utf8")).toContain(`throw new Error(${JSON.stringify(left.message)})`);
   });
 
   it("a member's whole key is that member, whatever another member calls itself", () => {
