@@ -192,7 +192,7 @@ export class IdentityProofs {
   private drafts = new Map<string, { binding: IdentityBinding; seed: Uint8Array; at: number }>();
   private exchanges = new Map<string, IdentityExchange>();
   private saving: Promise<void> = Promise.resolve();
-  /** Each proof's share or removal under way, by proof id: `inTurn`. */
+  /** Each proof's share, withdrawal or removal under way, by proof id: `inTurn`. */
   private turns = new Map<string, Promise<void>>();
   private errors = new Map<string, string>();
   /**
@@ -784,8 +784,9 @@ export class IdentityProofs {
     if (!p.shared) await this.save((proofs, revocations) => [proofs.map(q => proofId(q.binding) === id ? { ...q, shared: true as const } : q), revocations]);
     await x.share(id, !!this.host.channel(linkId));
   }
-  async withdraw({ linkId, id }: { linkId: string; id: string }): Promise<void> {
-    await this.exchange(linkId)?.withdraw(id, !!this.host.channel(linkId));
+  /** In the proof's turn: a share still under way had not named it in the chat yet, and went out after this found nothing. */
+  withdraw({ linkId, id }: { linkId: string; id: string }): Promise<void> {
+    return this.inTurn(id, async () => { await this.exchange(linkId)?.withdraw(id, !!this.host.channel(linkId)); });
   }
   /** The contact's proof, checked again: its revocation record, then the provider's own check. */
   async recheck({ linkId, id }: { linkId: string; id: string }): Promise<void> {

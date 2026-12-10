@@ -302,6 +302,32 @@ describe("removing a proof and its revocation", () => {
     p.engines.b.stop();
   });
 
+  /**
+   * A share waits for the proof's shared mark and its key's seed before the chat's ledger names it: a Stop sharing
+   * meanwhile (another tab, a CLI `identity withdraw`) found nothing to withdraw, and the share went out after it.
+   */
+  it("a Stop sharing sent while a share of the same proof is under way takes it back before it goes", async () => {
+    const { engines, ledgers } = pair();
+    await clearStorage(); await engines.a.load(); await engines.b.load();
+    const { id } = await prove(engines.a);
+    const settled = () => new Promise(resolve => setTimeout(resolve, 300));
+    await Promise.all([engines.a.share({ linkId: "chat", id }), engines.a.withdraw({ linkId: "chat", id })]);
+    await settled();
+    expect(ledgers.a.shared.find(s => s.id === id), "this side's chat").toBeUndefined();
+    expect(ledgers.b.received.find(r => r.id === id), "the contact's").toBeUndefined();
+
+    // Shared, stopped, then shared again and stopped at once: the contact keeps it withdrawn.
+    await engines.a.share({ linkId: "chat", id });
+    await vi.waitFor(() => expect(ledgers.b.received.find(r => r.id === id)?.status).toBe("verified"));
+    await engines.a.withdraw({ linkId: "chat", id });
+    await vi.waitFor(() => expect(ledgers.b.received.find(r => r.id === id)?.status).toBe("withdrawn"));
+    await Promise.all([engines.a.share({ linkId: "chat", id }), engines.a.withdraw({ linkId: "chat", id })]);
+    await settled();
+    expect(ledgers.a.shared.find(s => s.id === id)?.status ?? "none", "this side's chat").not.toMatch(/queued|pending|accepted/);
+    expect(ledgers.b.received.find(r => r.id === id)?.status, "the contact's").toBe("withdrawn");
+    engines.a.stop(); engines.b.stop();
+  });
+
   it("a proof never shared is removed without publishing anything; an unknown id changes nothing", async () => {
     const { engines, pkarr } = pair();
     await clearStorage(); await engines.a.load();
