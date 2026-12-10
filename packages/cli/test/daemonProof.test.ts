@@ -219,6 +219,25 @@ describe.skipIf(process.platform === "win32")("a listener that is not this profi
     }
   });
 
+  it("the hello's answer says the daemon's version, which the client reads with no call of its own; an older daemon's says none", async () => {
+    const { dir, socket } = profileAt("hello-version");
+    const real = await serve({ ctx: { version: "9.9.9", runtime: { paths: { dir, socket } }, hub: quietHub } } as unknown as Host);
+    const client = await connectDaemon({ dir, socket }, 1_000);
+    expect(await client!.version()).toBe("9.9.9");
+    client!.close();
+    await real.close();
+    rmSync(socket, { force: true });
+
+    // Before this release the answer was the proof alone: the version is not known from it.
+    const secret = Buffer.from("ab".repeat(32), "hex");
+    writeFileSync(daemonSecretPath(dir), secret.toString("hex") + "\n", { mode: 0o600 });
+    const older = await impostor(socket, (line) => ({ id: line.id, result: { proof: proof(secret, "daemon", line.params?.nonce ?? "") } }), () => greeting(secret));
+    const old = await connectDaemon({ dir, socket }, 1_000);
+    expect(await old!.version()).toBeUndefined();
+    expect(methods(older.lines)).toEqual(["daemon.hello"]);
+    old!.close();
+  });
+
   it("a secret file anyone else may read, or none, proves nothing, and nothing is written", async () => {
     for (const mode of ["open", "missing"] as const) {
       const { dir, socket } = profileAt(`secret-${mode}`);
