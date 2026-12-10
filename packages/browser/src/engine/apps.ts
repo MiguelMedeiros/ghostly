@@ -1184,7 +1184,7 @@ export class Apps {
    * version (its mark of another bundle, its files brought back), which do not set the record's store: one
    * changed since `was` (pinned, moved or unpinned meanwhile) is the one written. "version": the write brings a version found under the store as it was, so
    * the record pinned or moved meanwhile is not written at all.
-   * "store": Install's new version, whose store its screen judged against `was`: a store changed since is judged again.
+   * "store": Install's new version or pin, whose store its screen judged against `was`: a store changed since is judged again.
    */
   private async putAppIfUnchanged(app: InstalledApp, was: InstalledApp | undefined, pinned?: "kept" | "version" | "store"): Promise<boolean> {
     const stores = await this.records();
@@ -2164,8 +2164,9 @@ export class Apps {
           const pin = fromStore !== undefined && installed.store !== fromStore;
           if (files || pin) {
             const { pending, ...rest } = installed;
-            // Files only (by URL or card): with the store the record has at the write, as the mark above.
-            if (!(await this.putAppIfUnchanged({ ...(pin ? rest : installed), ...files, ...(pin && { store: fromStore }) }, installed, pin ? undefined : "kept"))) continue;
+            // Files only (by URL or card): with the store the record has at the write, as the mark above. A pin: one
+            // pinned, moved or unpinned while the files were written is judged again, as a new version's is.
+            if (!(await this.putAppIfUnchanged({ ...(pin ? rest : installed), ...files, ...(pin && { store: fromStore }) }, installed, pin ? "store" : "kept"))) continue;
             // A newer version found under the other rule does not wait any more.
             if (pin && pending) await this.removeBundle(pending.bytes, pending.digest);
           }
