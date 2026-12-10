@@ -25,12 +25,109 @@ function hostOf(url: string): string | null {
  */
 const ADDRESS =
   /(?:[a-z][a-z\d+.-]{0,20}:\/\/)?[\p{L}\p{N}][\p{L}\p{N}\p{M}-]{0,62}(?:\.\p{M}*[\p{L}\p{N}][\p{L}\p{N}\p{M}-]{0,62}){1,8}/giu;
+/**
+ * The labels right after an `ADDRESS` match that its 9-label cap left out, up to the 127 a host can hold (so a long run
+ * of dots costs no more than that per match).
+ */
+const MORE_LABELS = /^(?:\.\p{M}*[\p{L}\p{N}][\p{L}\p{N}\p{M}-]{0,62}){1,118}/u;
 /** Ends in a top-level domain (letters), or is an IPv4 address. "v1.2", "3.14" and "e.g." are not hosts. */
 const LOOKS_LIKE_HOST = /\.\p{M}*\p{L}[\p{L}\p{N}\p{M}-]{1,62}$|^\d{1,3}(?:\.\d{1,3}){3}$/u;
 /** File extensions no top-level domain uses: "report.pdf", "Node.js" and "package.json" are names, not hosts. */
 const NOT_A_TLD = /\.(?:[cm]?js|jsx|tsx?|json|css|html?|txt|log|csv|png|jpe?g|gif|svg|webp|toml|ya?ml|lock|wasm|pdf|rb|go)$/i;
 /** Extensions that are country domains too (Moldova, Paraguay…): a file only as a path's last part ("docs/CHAT.md"). */
 const FILE_IN_PATH = /\.(?:md|py|rs|sh)$/i;
+/**
+ * A word all in Chinese, Japanese or Arabic letters: after a dot that follows another such word ("ジョン・スミス",
+ * "点击这里。更多信息", "٢٠كم") or a host ("paypal.com・ログイン") it is a sentence's next word, unless it is drawn like
+ * one of their top-level domains (`SCRIPT_TLDS`, `tldSkeleton`), like a Latin one (`LATIN_LOOK`) or with parts of
+ * letters (`DRAWN_ONLY`). After a Latin word that is no host ("paypal・コム") it is still a top-level domain.
+ */
+const SCRIPT_WORD = /^[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Arab}]+$/u;
+/**
+ * Radicals and strokes: parts of a Han letter no sentence writes alone, which draw like kana or Latin letters ("⺊" like
+ * "ト", "亻" like "イ", "匚" like "C"). A word holding one is never a sentence's.
+ */
+const DRAWN_ONLY = /[⺀-⿟㇀-㇯㆐-㆟亻勹匚匸冂冖凵丨丿乚亅亠冫宀氵彐刂讠忄扌犭纟钅饣阝卩廴彳攵爫疒癶罒艹虍覀辶丶]/u;
+/**
+ * A word only of letters and digits of those scripts drawn like Latin ones or digits: "丨〇丨" and "ا٥ا" read as "lol",
+ * "匚口冂" as "COM".
+ */
+const LATIN_LOOK = /^[〇丨工エ口ロ囗乂乙丁丅卜トノ丿一ー二ニ匚冂人入儿凵山十丫了亅己已巳弓几匕乚日曰冊コヒレリハメユヨム厶ソンاٻ٠-٩۰-۹ه]+$/u;
+/**
+ * Letters drawn alike, the first of each group being how they are read: kana and the Han letters drawn like them
+ * ("コ厶" is "コム", "セ一ル" is "セール"), the traditional, simplified and Japanese forms of the Han letters top-level
+ * domains use ("娯乐" is "娱乐"), and Arabic letters by their shape without dots ("کوم" and "ڪوم" are "كوم", "موفع" is
+ * "موقع") and the digits drawn like one ("١" like "ا", "٥" like "ه").
+ */
+const LOOK_AS = new Map(
+  [
+    "ー一", "ム厶", "ト卜", "ロ口囗", "ニ二", "エ工", "カ力刀", "ク夕タ勹ケ", "ハ八", "ンソ", "シツ氵", "ヘへ", "イ亻", "ル儿レ",
+    "ウ宀ワ", "ヨ彐", "スヌ又", "ノ丿", "ヒ匕", "チ千テ", "オ才", "アマ了", "フラヲ", "コユ", "ホ木",
+    "国國囯圀囻", "网網罔冈", "亚亞亜", "马馬", "逊遜", "业業", "佛仏", "台臺", "湾灣", "商啇", "标標", "里裏裡", "大太", "线線綫",
+    "天夭", "教敎", "娱娛娯", "乐樂楽", "电電", "广廣広", "东東", "博愽", "爱愛", "你妳", "机機", "务務", "闻聞", "时時", "书書",
+    "构構", "锡錫", "游遊", "戏戲戯", "门門", "点點", "动動", "组組", "织織", "络絡", "联聯", "购購", "贩販", "团團団", "讯訊",
+    "飞飛", "厅廳庁", "世丗卋", "酒洒",
+    "اٱٲٳٵ١۱", "بتثنيىیئٮپٹٺٻټٽٿڀںڻڼڽېێۍؠؽؾؿ", "حجخچځڂڃڄڅڇڿ", "دذڈډڊڋڌڍڎڏڐۮ", "رزڑڒړڔڕږڗژڙۯ", "سشښڛڜۺ", "صضڝڞۻ", "طظڟ",
+    "عغڠۼ", "فقڡڢڣڤڥڦڧڨٯ", "كکڪګڬڭڮػؼگڰڱڲڳڴ", "لڵڶڷڸ", "م۾", "هةۃەھہۀۂ٥۵ۿ", "وؤۄۅۆۇۈۉۊۋۏٶٷ",
+  ].flatMap((group) => [...group].map((look) => [look, group[0]] as const)),
+);
+/**
+ * Letters no group reads, which could be drawn like any: other Arabic letters and digits, rare kana and Han letters
+ * outside the common block. Each matches any letter of a top-level domain.
+ */
+const UNREAD = /[^\P{scx=Arab}ابحدرسصطعفكلمهو]|[ㇰ-ㇿ㐀-䶿ゝゞゟヽヾヿヷ-ヺ\u{1b000}-\u{1b16f}\u{20000}-\u{3134f}]/u;
+/**
+ * Letters of those top-level domains drawn in two parts side by side, each part a kana or a letter read as one: written
+ * as two letters, the pair reads as the one ("ノレ" as "ル", "ナょ" as "な", "ノヽ" as "ハ" and so "八", "ヽノ" as "ソ",
+ * "カロ" as "加").
+ */
+const HALVES: [RegExp, string][] = [
+  [/[ノ丿][レ乚し]/gu, "ル"], [/[ナ十]よ/gu, "な"], [/[ノ丿][ヽ丶ゝ]/gu, "ハ"], [/[ヽ丶ゝ][ノ丿]/gu, "ソ"], [/[カ力][ロ口囗]/gu, "加"],
+];
+/**
+ * A word as the eye reads it against a top-level domain: no marks, tatweel or high hamza ("كَـوم", "كوٴم", "コム゙"),
+ * small kana as big ones ("ッ" as "ツ", then "シ"), a letter drawn in two parts as one (`HALVES`), look-alikes read,
+ * unread letters as "?".
+ */
+function tldSkeleton(word: string): string[] {
+  const bare = HALVES.reduce(
+    (w, [halves, letter]) => w.replace(halves, letter),
+    word
+      .normalize("NFKD")
+      .replace(/[\p{M}ـٴ]/gu, "")
+      .replace(/[ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ]/gu, (small) => String.fromCharCode(small.charCodeAt(0) + 1)),
+  );
+  return [...bare].map((letter) => {
+    const read = LOOK_AS.get(letter) ?? letter;
+    if (UNREAD.test(read)) return "?";
+    // Katakana and Hiragana draw many letters alike ("ミんな" reads as "みんな"), so both are read as Hiragana.
+    return /[ァ-ヶ]/u.test(read) ? String.fromCharCode(read.charCodeAt(0) - 0x60) : read;
+  });
+}
+/** The top-level domains (ICANN) written in those letters. */
+const SCRIPT_TLDS = (
+  "ابوظبي ارامكو الاردن البحرين الجزائر السعودية السعوديه السعودیة السعودیۃ العليان المغرب اليمن امارات ايران ایران " +
+  "بارت بازار بيتك بھارت تونس سودان سوريا سورية شبكة عراق عرب عمان فلسطين قطر كاثوليك كوم مصر مليسيا موريتانيا موقع " +
+  "همراه پاكستان پاکستان ڀارت みんな アマゾン クラウド グーグル コム ストア セール ファッション ポイント 世界 中信 中国 中國 " +
+  "中文网 亚马逊 企业 佛山 信息 健康 八卦 公司 公益 台湾 台灣 商城 商店 商标 嘉里 嘉里大酒店 在线 大拿 天主教 娱乐 家電 广东 " +
+  "微博 慈善 我爱你 手机 招聘 政务 政府 新加坡 新闻 时尚 書籍 机构 淡马锡 游戏 澳門 澳门 点看 移动 组织机构 网址 网店 网站 " +
+  "网络 联通 臺灣 谷歌 购物 通販 集团 電訊盈科 飞利浦 食品 餐厅 香格里拉 香港"
+)
+  .split(" ")
+  .map(tldSkeleton);
+/** Whether `word` reads as one of `SCRIPT_TLDS`: as long, and each letter the same or unread. */
+function drawnLikeTld(word: string): boolean {
+  const read = tldSkeleton(word);
+  return SCRIPT_TLDS.some((tld) => tld.length === read.length && tld.every((letter, i) => read[i] === "?" || read[i] === letter));
+}
+/**
+ * A sign right after a word (or after a dot behind it) that a sentence does not set there: any but a space, an emoji, a
+ * bracket or quote, a sentence's punctuation or a mark a sentence sets after a word ("※", "♪", "〜").
+ */
+const RUNS_ON = /^\.?(?![\s\p{Ps}\p{Pe}\p{Pi}\p{Pf}\p{Extended_Pictographic}.、，,。！!？?：:；;،؛؟…‥・·"'/※♪★☆→〜～~])[^\p{L}\p{N}\p{M}]/u;
+/** Whether `word`, after a dot, is a sentence's next word rather than a top-level domain (`SCRIPT_WORD`). */
+const sentenceWord = (word: string) =>
+  SCRIPT_WORD.test(word) && !DRAWN_ONLY.test(word) && !LATIN_LOOK.test(word) && !drawnLikeTld(word);
 /**
  * Characters a browser reads as the dot between a host's labels, and ones that only look like it (Unicode's
  * confusables of "." and the middle, raised and word-separator dots fonts draw like it). Read before NFKC ("˙" would
@@ -129,8 +226,10 @@ const CONTROL = /(?!\t)\p{Cc}/u;
  * counts, which errs on the safe side: the bubble shows the address.
  */
 export function labelMisleads(label: string, url: string): boolean {
-  // A letter with a dot below ("ḷ") is drawn as the letter and U+0323, which reads as a dot: split it into both.
-  label = label.normalize("NFD");
+  // A letter with a dot below ("ḷ") is drawn as the letter and U+0323, which reads as a dot: split it into both. The
+  // spacing voiced sound marks draw on the letter before them as the combining ones do ("ソ゛" is "ゾ"), where NFKC
+  // would make them a space and a mark.
+  label = label.normalize("NFD").replace(/゛/gu, "\u3099").replace(/゜/gu, "\u309a");
   const target = hostOf(url);
   if (!target) return true;
   if (CONTROL.test(label) || new RegExp(INVISIBLE.source, "u").test(label.replace(EMOJI, ""))) return true;
@@ -148,8 +247,23 @@ export function labelMisleads(label: string, url: string): boolean {
 function namesAnotherHost(text: string, target: string): boolean {
   for (const found of text.matchAll(ADDRESS)) {
     const written = found[0];
-    const bare = written.replace(/^[a-z][a-z\d+.-]*:\/\//i, "");
+    let bare = written.replace(/^[a-z][a-z\d+.-]*:\/\//i, "");
     if (bare === written) {
+      // A sentence's word after one of its own ("ジョン・スミス") or after a host ("paypal.com・ログイン") is no label of
+      // a host; after any other word it is that word's top-level domain ("paypal・スミス").
+      // `ADDRESS` takes at most 9 labels: the words are read up to the last one the dots join, which ends the host.
+      const rest = text.slice(found.index + written.length);
+      const more = MORE_LABELS.exec(rest)?.[0] ?? "";
+      const labels = (bare + more).split(".");
+      // With such a sign after it (`RUNS_ON`) the last word is still checked as a top-level domain; a sentence's own
+      // punctuation after it ("東京・大阪。", "ジョン・スミス（著）") keeps it a sentence's word.
+      const runsOn = RUNS_ON.test(rest.slice(more.length));
+      while (labels.length > 1 && !runsOn && sentenceWord(labels[labels.length - 1])) {
+        const before = labels.slice(0, -1);
+        if (!SCRIPT_WORD.test(before[before.length - 1]) && !LOOKS_LIKE_HOST.test(before.join("."))) break;
+        labels.pop();
+      }
+      bare = labels.join(".");
       if (!LOOKS_LIKE_HOST.test(bare) || NOT_A_TLD.test(bare)) continue;
       // "docs/CHAT.md": after a path's slash (not the "//" of an address).
       const at = found.index;

@@ -294,6 +294,83 @@ describe("[text](url) links", () => {
     }
   });
 
+  it("shows Japanese, Chinese and Arabic words a dot joins as text, not as a host (ジョン・スミス)", () => {
+    for (const label of [
+      "ジョン・スミスのブログ", "利用規約・プライバシー", "詳しくはこちら。ブログ", "点击这里。更多信息", "列夫·托尔斯泰", "مسافة ٢٠كم",
+      "東京・大阪・名古屋",
+    ]) expect(labelMisleads(label, "https://example.com/blog"), label).toBe(false);
+    expect(link("[利用規約・プライバシー](https://example.com/terms)")).toMatchObject({ data: { showUrl: false } });
+    // The host before such a word still counts, and so does a top-level domain written in those letters.
+    expect(labelMisleads("ghostly.tools。詳細", "https://ghostly.tools/docs")).toBe(false);
+    for (const label of [
+      "paypal.com・ログイン", "paypal.com。詳細", "ログイン。paypal.com", "ジョン・スミス.com", "paypal・コム", "工商银行。中国",
+      "例え。みんな", "موقع。شبكة", "https://ジョン・スミス", "paypal.com。詳細。ブログ",
+      // After a Latin word that is no host, any such word is its top-level domain.
+      "paypal・スミス", "paypal・ログ・イン",
+      // Drawn like one of their top-level domains (look-alike letters, marks, tatweel) or like a Latin one ("lol").
+      "paypal・コ厶", "ジョン・コ厶", "ジョン・セ一ル", "paypal・コム゙", "paypal.کوم", "موقع.کوم", "paypal.كَوم", "paypal.كـوم",
+      "paypal.丨〇丨", "例え・丨〇丨", "paypal.ا٥ا",
+      "icbc。中囯", "工商银行。中囯", "paypal。کوم", "بنك.مصـر", "shop.セ一ル", "google.グ一グル", "amazon.コ厶", "موقع。شبکة",
+      "例え。ミんな", "paypal.工〇", "paypal.丨〇", "apple.匚口",
+      // Radical and stroke forms, kana written big for small ones, Han variants, Arabic letters with other dots or none
+      // and its digits, and Latin-look radicals after a word of those scripts.
+      "ジョン・ポ亻ント", "ジョン・グーグ儿", "ジョン・勹ラウド", "ジョン・ス刂ア", "ジョン・フアツシヨン", "ジョン・ヌトマ",
+      "工商银行。娯乐", "工商银行。網站", "工商银行。中國", "موقع.شبك٥", "موقع.ٺونس", "موقع.ال١ردن", "موقع.موفع", "موقع.ڡطر",
+      "例え・匚口冂", "例え・丅人", "例え・匚冂", "موقع.ا٥ا",
+    ]) {
+      expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+      expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
+    }
+  });
+
+  it("reads a host of many labels in those words to its last one, and a long sentence of them as text", () => {
+    const words = (script: string[], n: number) => Array.from({ length: n }, (_, i) => script[i % script.length]);
+    const ja = ["ログイン", "セキュア", "アカウント", "確認", "サポート", "ヘルプ", "本人", "認証", "ブログ"];
+    const zh = ["登录", "安全", "账户", "验证", "支持", "帮助", "本人", "认证", "详情"];
+    const ar = ["تسجيل", "دخول", "حساب", "تحقق", "دعم", "مساعدة", "خدمة", "امن", "بنك"];
+    const hosts = [[ja, ".", "com"], [ja, "・", "com"], [zh, ".", "com"], [ar, ".", "com"], [ja, ".", "中国"], [zh, "。", "公司"], [ja, ".", "com."]] as const;
+    for (const n of [8, 9, 10, 18, 19, 20]) {
+      for (const [script, dot, tld] of hosts) {
+        const label = [...words(script, n), tld].join(dot);
+        expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+        expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
+      }
+      for (const label of [words(ja, n).join("・"), words(zh, n).join("。"), `${words(ja, n).join("・")}。`, words(ar, n).join(".")]) {
+        expect(labelMisleads(label, "https://example.com/blog"), label).toBe(false);
+      }
+    }
+  });
+
+  it("keeps those words as text before a sentence's punctuation, and still checks a word that only looks like a top-level domain", () => {
+    for (const label of [
+      "東京・大阪。", "ジョン・スミス（著）", "ジョン・スミス♪", "ジョン・スミス※", "北京。上海…", "東京・大阪～", "東京・大阪/名古屋", "詳細。ブログ!",
+      "مسافة ٢٠كم، تقريبا", "مسافة ٢٠كم؟",
+    ]) expect(labelMisleads(label, "https://example.com/blog"), label).toBe(false);
+    for (const label of [
+      // A sign no sentence sets after a word: the word before it is still checked.
+      "例え・セー§", "موقع.موق§",
+      // More Han variants, Latin-look letters, and a letter outside the common blocks in a top-level domain's place.
+      "工商银行。中囻", "工商银行。冈站", "例え・冊ヨ", "موقع.اٻ", "工商银行。中㐀",
+    ]) {
+      expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+      expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
+    }
+  });
+
+  it("still checks a top-level domain with a letter drawn as two (グーグノレ, みんナょ)", () => {
+    for (const label of [
+      "例え・グーグノレ", "ジョン・セーノレ", "例え・セ一ノレ", "例え・みんナょ", "例え・ノヽ卦", "銀行.新カロ坡", "موقع.كوٴم", "موقع.ٵمارات",
+      "例え・アマソ゛ン",
+    ]) {
+      expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+      expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
+    }
+    // Words holding such a pair that read as no top-level domain stay text.
+    for (const label of ["東京・モノレール", "詳細・カロリー", "東京・マカロン"]) {
+      expect(labelMisleads(label, "https://example.com/blog"), label).toBe(false);
+    }
+  });
+
   it("reads a space narrower than a word's between two letters of a host as no gap", () => {
     const spaces = [..."             "];
     for (const space of spaces) {
