@@ -206,10 +206,28 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
     close.focus({ preventScroll: true });
     // Back (Android's back gesture) closes it, as it does every dialog and sheet: without an entry of its own, Back moved
     // the page under it to the one before, the app stayed on top, and Close then left the focus nowhere.
-    const closed = openLayer(() => end());
-    // A call that rings or starts is drawn in the shell this layer made inert, under it: the app closes for it, as a
-    // contact's shared app does, or the call could be neither seen nor answered.
-    const madeWay = onCallWindowShown(() => end());
+    let closed = openLayer(() => end());
+    // A call that rings or starts is drawn in the shell this layer made inert, under it: the app makes way for it, or
+    // the call could be neither seen nor answered. It is the person's own app, not a contact's: hidden, not stopped (an
+    // unsaved edit, a game in progress stays), with what it made inert live again, and back as it was once no call's
+    // window is on screen (the ringing declined or missed; answered, once the call ends). Hidden, Back closes nothing
+    // of it: the person cannot see it.
+    let hidden = false;
+    const hide = () => {
+      if (hidden || !overlay.isConnected) return;
+      hidden = true;
+      overlay.hidden = true;
+      for (const node of layer.under) node.inert = false;
+      closed();
+    };
+    const show = () => {
+      if (!hidden || !overlay.isConnected) return;
+      hidden = false;
+      overlay.hidden = false;
+      for (const node of layer.under) node.inert = true;
+      closed = openLayer(() => end());
+    };
+    const madeWay = onCallWindowShown(hide, show);
 
     /** Its stopped layer, registered until it goes as a running app is (`onStop` below). */
     let release = () => {};
@@ -225,6 +243,8 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
       else for (const node of layer.under) node.inert = false;
       overlay.remove();
       if (alone.get(place) === overlay) alone.delete(place);
+      // Gone while hidden (the profile locked, taken down): the focus is the call's, where it stays.
+      if (hidden) return;
       const row = document.querySelector<HTMLElement>(`[data-testid=installed-app][data-ref="${CSS.escape(ref)}"] [data-testid=installed-app-open]`);
       (before?.isConnected ? before : row)?.focus({ preventScroll: true });
     };
