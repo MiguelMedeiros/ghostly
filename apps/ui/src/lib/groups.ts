@@ -184,7 +184,7 @@ export function formerName(group: FormerNamesOf, key: string, name: string): str
 /**
  * A group without who is typing in it and who is in its call, for what draws neither: the open group's page and its
  * members panel. Both change all the time (each start and stop, each mic toggled), and only the header's typing line
- * (`GroupTypingLine`) and the call's button (`P2PGroupCallHost`) show them. With `useEngineValue`, which compares by
+ * (`GroupMembersLine`) and the call's button (`P2PGroupCallHost`) show them. With `useEngineValue`, which compares by
  * content, what reads the group this way is drawn again only when the rest of it changes.
  */
 export function withoutTypingOrCall(group: GroupView | undefined): GroupView | undefined {
