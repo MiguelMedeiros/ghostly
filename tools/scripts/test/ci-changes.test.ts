@@ -338,6 +338,117 @@ describe("plan", () => {
   });
 });
 
+describe("the Desktop jobs on macOS", () => {
+  const ready = { draft: false };
+  const app = (files: string[]) => plan(files, ready).app;
+
+  it("skip a change to unit tests, the other e2e suites, the extension or another workflow alone", () => {
+    expect(app(["packages/cli/test/callManager.test.ts"])).toBe(false);
+    expect(app(["apps/ui/src/components/ChatRow.test.tsx", "packages/core/test/invite.test.ts", "tools/scripts/test/ci-changes.test.ts"])).toBe(false);
+    expect(app(["apps/website/scripts/llms.test.mjs"])).toBe(false);
+    expect(app([".github/workflows/security.yml"])).toBe(false);
+    expect(app(["e2e/web/contact-identities-phone-safe-area.spec.ts"])).toBe(false);
+    expect(app(["e2e/extension/popup.spec.ts", "e2e/desktop/native-upgrade.spec.ts"])).toBe(false);
+    expect(app(["apps/extension/src/background.ts"])).toBe(false);
+    expect(app(["packages/browser/test/escrow.regtest.test.ts", "docs/changelog/unreleased/x.md"])).toBe(false);
+    expect(plan([".github/workflows/security.yml"], ready).why).toContain(
+      "Only unit tests, the other e2e suites, the extension or other workflows changed (and docs/, apps/website/): the Desktop jobs on macOS skipped",
+    );
+  });
+
+  it("leave the other gates as they were", () => {
+    expect(plan(["packages/cli/test/callManager.test.ts"], ready)).toMatchObject({ full: true, packages: true, app: false });
+    expect(plan(["apps/extension/src/background.ts"], ready)).toMatchObject({ full: true, packages: true, app: false });
+  });
+
+  it("run for what the build, the specs, their bots and the voice check read", () => {
+    for (const file of [
+      "apps/ui/src/x.ts",
+      "packages/core/src/x.ts",
+      "packages/browser/src/x.ts",
+      // The specs' bots run the headless CLI, built from source (e2e/support/headlessBuild.ts), with its test support.
+      "packages/cli/src/calls/manager.ts",
+      "packages/cli/test/support/network.ts",
+      "e2e/desktop-macos/x.spec.ts",
+      "e2e/support/x.ts",
+      "e2e/matrix/people.ts",
+      "e2e/playwright.desktop-macos.config.ts",
+      "tools/scripts/voice-media/x.mjs",
+      "apps/extension/test/atlas.mjs",
+      "apps/extension/package.json",
+      ".github/workflows/ci.yml",
+      ".github/workflows/desktop-macos.yml",
+      ".github/actions/node-npm/action.yml",
+      "package-lock.json",
+      "apps/desktop/src/lib.rs",
+      "apps/desktop/tauri.e2e.conf.json",
+      "native/transports/src/lib.rs",
+    ])
+      expect(app([file]), file).toBe(true);
+  });
+
+  it("run when any file they read changed beside the ones they cannot", () => {
+    expect(app(["packages/cli/test/callManager.test.ts", "packages/cli/src/calls/manager.ts"])).toBe(true);
+    expect(app([".github/workflows/security.yml", "apps/ui/src/App.tsx"])).toBe(true);
+    expect(app(["e2e/web/x.spec.ts", "e2e/support/fixtures.ts"])).toBe(true);
+  });
+
+  it("run for every file the macOS specs, their setup and the voice check import, and every repository path they name", () => {
+    // What e2e/desktop-macos/ and tools/scripts/voice-media/ read: their relative imports, followed, and the
+    // root-relative paths they name (packages/cli/dist, apps/desktop/tauri.conf.json, ...).
+    const seeds = [
+      ...readdirSync(join(root, "e2e/desktop-macos")).map((f) => `e2e/desktop-macos/${f}`),
+      ...readdirSync(join(root, "tools/scripts/voice-media")).map((f) => `tools/scripts/voice-media/${f}`),
+      "e2e/playwright.desktop-macos.config.ts",
+    ];
+    const config = readFileSync(join(root, "e2e/playwright.desktop-macos.config.ts"), "utf8");
+    seeds.push(posix.join("e2e", config.match(/globalSetup:\s*"([^"]+)"/)?.[1] ?? "missing"));
+    const isFile = (p: string) => {
+      try {
+        return statSync(join(root, p)).isFile();
+      } catch {
+        return false;
+      }
+    };
+    const seen = new Set<string>();
+    const named = new Set<string>();
+    const queue = [...seeds];
+    while (queue.length) {
+      const file = queue.pop() as string;
+      if (seen.has(file) || !isFile(file)) continue;
+      seen.add(file);
+      if (!/\.(ts|tsx|mjs|js)$/.test(file)) continue;
+      const text = readFileSync(join(root, file), "utf8");
+      for (const m of text.matchAll(/(?:from\s+|import\s*\(\s*|require\(\s*)["'`](\.[^"'`]+)["'`]/g)) {
+        const base = posix.join(posix.dirname(file), m[1]);
+        const hit = ["", ".ts", ".tsx", ".mjs", ".js", "/index.ts"].map((e) => base + e).find(isFile);
+        if (hit) queue.push(hit);
+      }
+      for (const m of text.matchAll(/["'`]((?:apps|packages|e2e|tools|native)\/[\w./-]*[\w-])\/?["'`]/g)) named.add(m[1]);
+    }
+    expect(seen.size).toBeGreaterThan(30);
+    expect([...seen]).toEqual(expect.arrayContaining(["apps/extension/test/atlas.mjs", "packages/cli/test/support/network.ts", "e2e/support/headless.ts"]));
+    expect([...named]).toEqual(expect.arrayContaining(["packages/cli/dist/ghostly.mjs", "apps/desktop/tauri.conf.json"]));
+    const missed = [...seen, ...[...named].map((p) => (isFile(p) ? p : `${p}/x.ts`))].filter((f) => !app([f]));
+    expect(missed).toEqual([]);
+  });
+
+  it("no source the packages or the macOS specs read imports a unit test file", () => {
+    const files = (dir: string): string[] =>
+      readdirSync(join(root, dir), { withFileTypes: true }).flatMap((e: Dirent) =>
+        e.name === "node_modules" || e.name === "dist" ? [] : e.isDirectory() ? files(`${dir}/${e.name}`) : [`${dir}/${e.name}`],
+      );
+    const dirs = ["e2e/desktop-macos", "e2e/support", "e2e/matrix", "tools/scripts/voice-media", ...readdirSync(join(root, "packages")).map((p) => `packages/${p}/src`)];
+    const sources = dirs
+      .filter((d) => statSync(join(root, d), { throwIfNoEntry: false })?.isDirectory())
+      .flatMap(files)
+      .filter((f) => /\.(ts|tsx|mjs|js)$/.test(f) && !/\.test\.(ts|tsx|mjs)$/.test(f));
+    expect(sources.length).toBeGreaterThan(500);
+    const importsTest = sources.filter((f) => /(?:from\s+|import\s*\(\s*|require\(\s*)["'`][^"'`]*\.test(?:\.(?:ts|tsx|mjs|js))?["'`]/.test(readFileSync(join(root, f), "utf8")));
+    expect(importsTest).toEqual([]);
+  });
+});
+
 describe("a push to dev whose tree a pull request already tested", () => {
   it("runs only Tauri Backend, which saves the Cargo cache, and CI Success accepts that plan", () => {
     expect(plan(null, { draft: false, tested: true })).toMatchObject({ lint: false, rust: true, website: false, website_e2e: false, app: false, packages: false, full: false, affected: false, tested: true });
