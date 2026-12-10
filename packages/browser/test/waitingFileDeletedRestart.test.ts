@@ -218,6 +218,31 @@ describe("a waiting file deleted here stays gone after a restart", () => {
     expect((await saved(chat.id))?.dhtDeliveryState?.pending?.message[0]).toBe(dhtFileId("other"));
   });
 
+  it("delete for everyone answers once the file's offer left the floor; its row and removal went first", async () => {
+    const wireId = "leavingevery", messageId = "me_6";
+    const chat = chatRow(wireId);
+    await db.putLink(chat);
+    const file = await waitingFile(chat, wireId, messageId, 6);
+    const a = await startNode();
+    const linkA = lastLink(chat.id);
+    linkA.isDataLinkOpen = false;
+    let leave = () => {};
+    linkA.withdrawDht.mockImplementation(() => new Promise<void>((resolve) => { leave = resolve; }));
+    let answered = false;
+    const answer = a.removeMessage({ linkId: chat.id, messageId }).then((result) => { answered = true; return result; });
+    await vi.waitFor(() => expect(linkA.withdrawDht).toHaveBeenCalledWith(dhtFileId(wireId)));
+    // The row, its file and the removal do not wait for the floor.
+    await vi.waitFor(async () => expect(await db.getMessage(chat.id, messageId)).toBeUndefined());
+    expect(await fileStore.get(file.id)).toBeUndefined();
+    expect((await saved(chat.id))?.removals?.map((r) => r.id)).toContain(messageId);
+    // A one-shot `message delete --everyone` or `engine removeMessage` ends with this answer: not before the offer left.
+    await sleep(20);
+    expect(answered).toBe(false);
+    leave();
+    expect(await answer).toEqual({ error: null });
+    await vi.waitFor(() => expect(a.fileOps.leavingFloor.size).toBe(0));
+  });
+
   it("a waiting file nobody deleted still goes after a restart", async () => {
     const chat = chatRow("keptonly");
     await db.putLink(chat);

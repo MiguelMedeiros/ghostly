@@ -1853,7 +1853,7 @@ export class ChatOps {
     const { everyone, done } = this.deleting(at);
     await done;
     // A waiting file's offer leaves the floor after its row went (`forgetMessage`): a one-shot ends once it left.
-    await Promise.allSettled(this.node.fileOps.leavingFloor);
+    await Promise.allSettled(this.node.fileOps.leavingFloor.values());
     return { everyone };
   }
 
@@ -1903,6 +1903,9 @@ export class ChatOps {
     const edits = this.node.editsFor(linkId);
     edits.edited(messageId);
     void edits.flush().catch(() => {});
+    // A waiting file's offer leaves the DHT floor after its row went (`forgetMessage`), its removal already on its way:
+    // the delete answers once it left, as before, so a one-shot that ends with this answer leaves no offer there.
+    if (message.file?.id.startsWith(out)) await this.node.fileOps.leavingFloor.get(message.file.id.slice(out.length))?.catch(() => {});
     return { error: null };
   }
 
