@@ -805,6 +805,13 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["companion-bad-name: Device name must be 64 characters or fewer.", `${BROWSER}/engine/companionPeer.ts`],
   ["companion-self-key: Cannot pair this device with its own companion key.", `${BROWSER}/engine/companionPeer.ts`],
   ["companion-roster-full: A companion roster holds at most 5 devices.",`${BROWSER}/engine/companionPeer.ts`, "`companion-roster-full: A companion roster holds at most ${COMPANION_SYNC_LIMITS.maxDevices} devices.`"],
+  // Companion sync's other codes: its saved settings, a device no longer paired, and one not read by name.
+  ["companion-not-initialized: Companion sync is not configured on this profile.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-not-found: No enrolled companion device matching Home Pi.", `${BROWSER}/engine/companionPeer.ts`, "companion-not-found: No enrolled companion device matching ${options.device}."],
+  ["companion-storeUnavailable: Could not read the saved companion sync settings; nothing was changed. Try again.", `${BROWSER}/engine/companionPeer.ts`, "Could not read the saved companion sync settings; nothing was changed. Try again."],
+  ["companion-corrupt: Corrupt companion store: invalid role", `${BROWSER}/engine/companionPeer.ts`, "Corrupt companion store: invalid role"],
+  ["companion-unsupportedVersion: Unsupported companion store version", `${BROWSER}/engine/companionPeer.ts`, "Unsupported companion store version"],
+  ["companion-bad-role: Role must be client or companion.", `${BROWSER}/engine/companionPeer.ts`],
 ];
 
 const translators = Object.fromEntries(LANGUAGES.map((l) => [l, translateWith(LOCALES[l], l)]));
