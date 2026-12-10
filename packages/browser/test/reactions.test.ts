@@ -646,6 +646,22 @@ describe("the reactions store", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("a group member's reaction that waited for its message is not shown once that member is out of the group", async () => {
+    // As one that waited for its window: the message came after the admin removed the member who reacted to it.
+    const [ana, bo, cy] = [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32, createIdentity().pubKeyZ32];
+    const rows: StoredMessage[] = [];
+    const { reactions, host } = memory(rows);
+    const members = new Set([ana, bo, cy]);
+    Object.assign(host, { believed: (_chat: string, by: string) => members.has(by) });
+    expect(await reactions.receive("group:g", bo, { id: `${ana}:0:0`, e: "👍", n: 1 })).toBe("waiting");
+    expect(await reactions.receive("group:g", cy, { id: `${ana}:0:0`, e: "😂", n: 1 })).toBe("waiting");
+    members.delete(bo);
+    const message = row({ id: `${ana}:0:0`, member: ana, text: "late" });
+    rows.push(message);
+    await reactions.stored(message);
+    expect(rows[0].reactions).toEqual({ [cy]: expect.objectContaining({ e: "😂", n: 1 }) });
+  });
+
   it("keeps one reaction per member per message in a group, by member key", async () => {
     const [ana, bo] = [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32];
     const rows = [row({ id: `${ana}:0:1`, member: ana, text: "hello group" }), row({ id: `${bo}:0:1`, member: bo, sender: "me", text: "mine" })];
