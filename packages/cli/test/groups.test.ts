@@ -357,6 +357,15 @@ describe("group rename", () => {
     expect(COMMANDS["group rename"].params!(parseArgs(["Crew", "Book", "--wait", "sent", "--timeout", "5"], COMMANDS["group rename"].options!), { group: "Crew", name: "Book" })).toMatchObject({ wait: "sent", timeout: 5 });
   });
 
+  // Found in review: the name the group has already publishes no new statement, so the one-shot waited its 30 s and
+  // exited 4, "kept and goes", with nothing pending; a script that renames on every run broke.
+  it("a one-shot to the name the group has already answers at once, unchanged", async () => {
+    const { ctx, node } = fake();
+    expect(await callApi(Object.assign(ctx, { mode: "one-shot" }), "group.rename", { group: "Crew", name: "Crew", timeout: 30 })).toMatchObject({ name: "Crew", sent: false, edges: 0, unchanged: true });
+    expect(node.renameGroup).toHaveBeenCalledWith({ groupId: "g1", name: "Crew" });
+    expect(node.groupChangeTaken).not.toHaveBeenCalled();
+  });
+
   it("a one-shot in a group with nobody else in it answers at once: no edge will ever take it", async () => {
     const { ctx, node } = fake();
     const alone = { ...group, members: group.members.filter((m) => m.me) } as GroupView;

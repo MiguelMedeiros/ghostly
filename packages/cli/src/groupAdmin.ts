@@ -207,6 +207,9 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     // A private group's members hear it over the edges, which a one-shot opens only now: `wait: sent` (its default) stays
     // until one took it, or it left before any did. A community's hubs carry it.
     if (group.profile !== "mesh") return view(ctx, group.id, params);
+    // The name it has already: no new statement goes, so no edge would ever take one, and the wait timed out (exit 4)
+    // where a script renaming on every run had its answer at once.
+    if (name === group.name) return { ...view(ctx, group.id, params), sent: false, edges: 0, unchanged: true };
     const edges = wait === "sent" ? await waitForGroupChange(ctx, group.id, "meta", ms) : node(ctx).groupChangeTaken({ groupId: group.id, change: "meta" });
     return { ...view(ctx, group.id, params), sent: edges > 0, edges };
   },
