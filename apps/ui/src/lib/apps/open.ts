@@ -93,6 +93,9 @@ export const LOCKED = "The profile locked before the app started";
 /** Why an open in a chat that closed meanwhile (the person went elsewhere) did not start. */
 export const CHAT_CLOSED = "The chat closed before the app started";
 
+/** Why an open alone (full screen, over the whole app) did not start: a call's window is on screen (`callWindowOn`). */
+export const CALL_ON = "A call is on: an app opened alone would cover it";
+
 /** How many times the profile locked (`stopRunningApps`): an open still on its way when it locks never starts. */
 let locks = 0;
 

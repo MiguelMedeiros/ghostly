@@ -2,8 +2,10 @@ import { act, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IncomingCallNotification } from "../../components/IncomingCallNotification";
 import { memoryHost } from "../../lib/apps/memoryHost";
-import { stopRunningApps } from "../../lib/apps/open";
+import { appErrorText } from "../../lib/apps/errors";
+import { CALL_ON, stopRunningApps } from "../../lib/apps/open";
 import { webOpener } from "../../lib/apps/webOpener";
+import { callWindowShown } from "../../lib/serviceWindows";
 import type { AppEntry } from "../../lib/platform";
 import { renderApp } from "../render";
 
@@ -100,5 +102,25 @@ describe("an app open alone when a call rings (web)", () => {
     expect(layers()).toEqual([]);
     expect(inert(callLayer)).toBe(false);
     await act(async () => ringing.unmount());
+  });
+});
+
+describe("an app opened alone while a call is on screen (web)", () => {
+  it("does not open over it, says why, and opens once the call ends", async () => {
+    // A call's window, small or whole: drawn in the shell, which an app opened alone would make inert, Mute and End
+    // call with it, until the app was closed.
+    const callEnded = callWindowShown();
+    const open = opener();
+    const refused = await open(CHESS, null).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(Error);
+    expect((refused as Error).message).toBe(CALL_ON);
+    expect(appErrorText(refused, (key) => key)).toBe("apps.errors.callOn");
+    expect(layers()).toEqual([]);
+    expect(stops).toEqual([]);
+    expect(inert(callLayer)).toBe(false);
+
+    callEnded();
+    await open(CHESS, null);
+    expect(layers()).toHaveLength(1);
   });
 });
