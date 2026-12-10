@@ -113,6 +113,8 @@
     "confirmPlaceholder": "Escribe {{name}}",
     "deleting": "Eliminando…",
     "downloaded": "Copia descargada ✓",
+    "escrowCount": "{{count}} depósitos en garantía abiertos",
+    "escrowCount_one": "1 depósito en garantía abierto",
     "lockPassword": "Su contraseña de bloqueo",
     "lockPasswordLabel": "Contraseña de bloqueo de {{name}}",
     "reading": "Leyendo…",
@@ -120,7 +122,9 @@
     "serviceOne": "1 app",
     "title": "¿Eliminar «{{name}}»?",
     "wallet": "Monedero {{name}}",
-    "warning": "No se puede deshacer. Sus monederos se van con él."
+    "warning": "No se puede deshacer. Sus monederos se van con él.",
+    "withdrawalSats": "{{amount}} sats en retiro a Bitcoin Capa 1",
+    "withdrawalSats_one": "{{amount}} sat en retiro a Bitcoin Capa 1"
   },
   "deleteNamed": "Eliminar {{name}}",
   "inThisProfile": "En este perfil",

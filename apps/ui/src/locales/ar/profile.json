@@ -121,6 +121,11 @@
     "confirmPlaceholder": "اكتب {{name}}",
     "deleting": "جارٍ الحذف…",
     "downloaded": "تم تنزيل النسخة الاحتياطية ✓",
+    "escrowCount": "{{count}} ضمانات مفتوحة",
+    "escrowCount_many": "{{count}} ضمانًا مفتوحًا",
+    "escrowCount_one": "ضمان مفتوح واحد",
+    "escrowCount_other": "{{count}} ضمان مفتوح",
+    "escrowCount_two": "ضمانان مفتوحان",
     "lockPassword": "كلمة مرور القفل الخاصة به",
     "lockPasswordLabel": "كلمة مرور قفل {{name}}",
     "reading": "جارٍ القراءة…",
@@ -132,7 +137,9 @@
     "serviceOne": "تطبيق واحد",
     "title": "حذف «{{name}}»؟",
     "wallet": "محفظة {{name}}",
-    "warning": "لا يمكن التراجع عن هذا. تُحذف محافظه معه."
+    "warning": "لا يمكن التراجع عن هذا. تُحذف محافظه معه.",
+    "withdrawalSats": "{{amount}} ساتوشي قيد السحب إلى الطبقة الأولى من بيتكوين",
+    "withdrawalSats_one": "{{amount}} ساتوشي قيد السحب إلى الطبقة الأولى من بيتكوين"
   },
   "deleteNamed": "حذف {{name}}",
   "inThisProfile": "في هذا الملف الشخصي",

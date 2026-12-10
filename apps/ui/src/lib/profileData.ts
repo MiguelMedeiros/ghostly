@@ -6,6 +6,8 @@ import { deviceStateOf, forgetDevice, readDeviceRecord } from "@ghostly/browser/
 import { handoffProfileHost } from "@ghostly/browser/devices/handoffHost";
 import { dropFileSpace } from "@ghostly/browser/shared/fileBytes";
 import { dropBreezDatabasesOf } from "@ghostly/browser/engine/paymentAdapters/providers/breezDatabases";
+import { satsInOpenOnchainSwaps, swapRange } from "@ghostly/browser/engine/cashuOnchainRows";
+import { ESCROW_MASTER_SEED_KEY, isSpendableEscrowRecord } from "@ghostly/browser/shared/idb";
 import { activeProfileId, chosenProfileId, forgetProfileHere, homeDatabaseOf, listProfiles, namespaceOf, prefixOf, registryKey, settingsKeyFor, unregisterProfile } from "./profiles";
 import { LEGACY_JOIN_PREFIX, originalKeyOwner, retryUnsaved, unreadUnder } from "./storage";
 import { clearPeek, peekFresh, storeKey as peekStoreKey } from "./profilePeek";
@@ -19,7 +21,13 @@ import { forgetGifSearchesOf } from "./gifSearch";
  * What deleting a profile would take away, read from its own storage without starting it. `wallets`: the kinds of
  * wallet it keeps (Cashu aside, counted in sats), each named once however many networks it has one on.
  */
-export interface ProfileSummary { chats: number; cashuSats: number; wallets: WalletName[]; services: number }
+export interface ProfileSummary {
+  chats: number; cashuSats: number; wallets: WalletName[]; services: number;
+  /** Sats in Cashu -> Bitcoin Layer 1 withdrawals not yet claimed, refunded or failed (not in `cashuSats`). */
+  withdrawalSats: number;
+  /** Escrows that may still hold coins only this profile's escrow keys spend. */
+  escrows: number;
+}
 export type WalletName = "Ark" | "USDT" | "Bark" | "Spark" | "Fedimint" | "Lightning" | "Bitcoin";
 
 /**
@@ -51,7 +59,7 @@ function chatsOf(prefix: string): number {
 
 export async function profileSummary(id: string): Promise<ProfileSummary> {
   const ns = namespaceOf(id);
-  const summary: ProfileSummary = { chats: chatsOf(`ghostly_${ns}_`), cashuSats: 0, wallets: [], services: 0 };
+  const summary: ProfileSummary = { chats: chatsOf(`ghostly_${ns}_`), cashuSats: 0, wallets: [], services: 0, withdrawalSats: 0, escrows: 0 };
   // A profile this device is on standby for (WISP 06 § The gate): its database is not opened, even to count.
   if (!(await deviceStateOf(`ghostly_${ns}`).then(runsEngine, () => false))) return summary;
   const db = await openExisting(`ghostly_${ns}`);
@@ -62,7 +70,18 @@ export async function profileSummary(id: string): Promise<ProfileSummary> {
     // Its groups are chats too, as the chat list shows them, and go with it.
     if (has("groups")) summary.chats += await request(tx.objectStore("groups").count());
     if (has("proofs")) summary.cashuSats = (await request(tx.objectStore("proofs").getAll()) as { amount: number; reserved?: boolean }[]).reduce((sum, p) => sum + (p.reserved ? 0 : p.amount), 0);
-    if (has("settings")) summary.wallets = walletsIn(await request(tx.objectStore("settings").getAllKeys()));
+    if (has("settings")) {
+      const settings = tx.objectStore("settings");
+      const keys = await request(settings.getAllKeys());
+      summary.wallets = walletsIn(keys);
+      const range = swapRange();
+      if (range) summary.withdrawalSats = satsInOpenOnchainSwaps(await request(settings.getAll(range)));
+      // An escrow's keys come from this profile's escrow seed: without it, nothing of the escrow goes with the profile.
+      if (keys.includes(ESCROW_MASTER_SEED_KEY)) {
+        const records: unknown = await request(settings.get("escrowRecords"));
+        summary.escrows = Array.isArray(records) ? records.filter(isSpendableEscrowRecord).length : 0;
+      }
+    }
     if (has("services")) summary.services = (await request(tx.objectStore("services").count()));
   } finally { db.close(); }
   return summary;

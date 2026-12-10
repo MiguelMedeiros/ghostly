@@ -219,7 +219,7 @@ it("deletes another profile completely, after an optional backup of it, and neve
   (await wrap(request)).close();
   storage.setItem("ghostly_0123456789abcdef0123456789abcdef", JSON.stringify({ id: "y", mySeedB64: "s", peerPubKeyB64: "keep", encKeyB64: "e", messages: [] }));
 
-  expect(await profileSummary(work.id)).toEqual({ chats: 1, cashuSats: 64, wallets: ["Ark"], services: 1 });
+  expect(await profileSummary(work.id)).toEqual({ chats: 1, cashuSats: 64, wallets: ["Ark"], services: 1, withdrawalSats: 0, escrows: 0 });
   const bundle = await createProfileBackup("a long backup passphrase", work.id);
   expect(textOf(bundle)).toContain("ghostly-backup");
 
