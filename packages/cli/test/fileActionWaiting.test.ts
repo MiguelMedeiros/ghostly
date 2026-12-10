@@ -21,6 +21,8 @@ const link = { id: "chat-one", label: "Alice", peerPubKeyZ32: "palice", createdA
 const OUT = "chat-one-out-w";
 // Beside it: sent files the engine has a transfer of (under way, paused here), one all there, and one coming in.
 const MOVING = "chat-one-out-moving", PAUSED = "chat-one-out-paused", DONE = "chat-one-out-done", IN = "chat-one-in-coming";
+// Sent while the contact was away, with this profile's storage holding for them.
+const HELD = "chat-one-out-held";
 const transfers = {
   [MOVING]: { state: "transferring", transferred: 1000, size: 1_048_576, direction: "out" },
   [PAUSED]: { state: "transferring", transferred: 1000, size: 1_048_576, direction: "out", stage: "paused", pausedBy: "me" },
@@ -38,16 +40,17 @@ beforeAll(async () => {
   await record(PAUSED, "out", "transferring");
   await record(IN, "in", "transferring");
   await record(DONE, "out", "done");
+  await record(HELD, "out", "transferring");
 });
 
-function world() {
+function world(more: Record<string, FileTransferView> = {}) {
   const node = {
-    getState: () => ({ links: [link], groups: [], settings: {}, transport: {}, transfers }) as unknown as EngineState,
+    getState: () => ({ links: [link], groups: [], settings: {}, transport: {}, transfers: { ...transfers, ...more } }) as unknown as EngineState,
     chatView: chatViewOf,
     get transfers() { return transfersOf(this); },
     fileMessages: vi.fn(async () => [{ id: "me_5", file: { id: OUT } }]),
     // As the engine answers: it has no transfer of a file still in the outbox.
-    fileAction: vi.fn(({ fileId }: { fileId: string }) => { if (fileId === OUT) throw new Error("No such file transfer"); }),
+    fileAction: vi.fn(({ fileId }: { fileId: string }) => { if (fileId === OUT || fileId === HELD) throw new Error("No such file transfer"); }),
   };
   const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
   return { ctx, node };
@@ -84,6 +87,24 @@ describe("file actions on a sent file waiting for the contact", () => {
 
   it("a sent file all there is not taken for one waiting", async () => {
     await expect(callApi(world().ctx, "file.action", { file: DONE, action: "cancel" })).rejects.toMatchObject({ code: "refused", message: "Nothing to stop: the file is all here" });
+  });
+
+  // Sent to a contact who is away while this profile's storage holds for them: the engine's transfer says it is under
+  // way (no direction: it is no files/3 transfer) until storage has it, and it has nothing to pause or cancel.
+  it("one being put in storage for the contact is refused as one waiting, naming its message delete", async () => {
+    const { ctx, node } = world({ [HELD]: { state: "transferring", transferred: 0, size: 1_048_576 } as FileTransferView });
+    node.fileMessages.mockResolvedValue([{ id: "me_7", file: { id: HELD }, via: "hold", delivery: "sending" }] as never);
+    await expect(callApi(ctx, "file.action", { chat: "Alice", file: HELD, action: "cancel" })).rejects.toMatchObject({
+      code: "refused", message: "Not sent yet: your storage is taking it for the contact. Deleting its message cancels it (ghostly message delete Alice me_7)",
+      details: { reason: "held", chat: "chat-one", messageId: "me_7" },
+    });
+    for (const action of ["pause", "resume", "resend"]) {
+      await expect(callApi(ctx, "file.action", { file: HELD, action })).rejects.toMatchObject({
+        code: "refused", message: "Not sent yet: your storage is taking it for the contact, who gets it from there (ghostly message delete chat-one me_7 cancels it)",
+        details: { reason: "held", chat: "chat-one", messageId: "me_7" },
+      });
+    }
+    expect(node.fileAction).not.toHaveBeenCalled();
   });
 
   it("request of a waiting sent file and pause of a received one answer as before", async () => {
