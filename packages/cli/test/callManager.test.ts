@@ -837,11 +837,14 @@ describe("two call managers", { timeout: 60_000 }, () => {
     expect(Date.now() - cut).toBeLessThan(2000);
     expect(stalled).toMatchObject({ chat: "chat-ab", direction: "out", silentMs: expect.any(Number) });
     expect(stalled.silentMs).toBeGreaterThanOrEqual(800);
+    // Whole ms, like `call.ended`'s `duration`: the audio's clock reads fractions.
+    expect(Number.isInteger(stalled.silentMs)).toBe(true);
     expect(a.calls.get(undefined)).toMatchObject({ state: "connected", stalled: true });
 
     stack.deaf(false);
     const resumed = await until(() => a.events.find((e) => e.type === "call.resumed"));
     expect(resumed.silentMs).toBeGreaterThanOrEqual(800);
+    expect(Number.isInteger(resumed.silentMs)).toBe(true);
     expect(a.calls.get(undefined)).toMatchObject({ state: "connected", stalled: false });
 
     stack.deaf(true);
