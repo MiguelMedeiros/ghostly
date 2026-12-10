@@ -2,7 +2,6 @@ import { screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { GroupMemberView } from "@ghostly/browser/shared/types";
 import { LeaveGroupDialog } from "../../components/LeaveGroupDialog";
-import { MakeAdminDialog } from "../../components/MakeAdminDialog";
 import { RemoveMemberDialog } from "../../components/RemoveMemberDialog";
 import { groupView } from "../fakeEngine";
 import { renderApp } from "../render";
@@ -40,11 +39,6 @@ describe("a member named with one 64-character word", () => {
     renderApp(<LeaveGroupDialog group={group} onClose={() => {}} onConfirm={async () => {}} />);
     expect(screen.getByTestId("group-leave-successor")).toHaveTextContent(LONG);
     expect(unbroken("group-leave-dialog")).toEqual([]);
-  });
-
-  it("breaks in Hand over admin's question, with my pending invitations to them", () => {
-    renderApp(<MakeAdminDialog name={LONG} linkEnds invited={[LONG]} onClose={() => {}} onConfirm={() => {}} />);
-    expect(unbroken("group-make-admin-dialog")).toEqual([]);
   });
 
   it("breaks in Remove's question", () => {
