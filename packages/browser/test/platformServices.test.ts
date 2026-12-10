@@ -566,6 +566,62 @@ describe("sending files", () => {
     }
   });
 
+  // A large file is copied in before its record is written. A page that went meanwhile (a reload, a closed tab, a phone
+  // ending the app) left the copy so far with no record naming it: 60 MB of a 400 MB file kept until the chat was
+  // deleted, and the chat's row read Sent and "No longer available", though the file never left.
+  it("a large file whose page went while it was copied in is not sent after a reload, and its copy goes; another page's copy under way stays", async () => {
+    const kept = new Map<string, string>();
+    /** Web Locks as a browser has them: a page's locks go with the page (`die`). */
+    const held = new Set<string>();
+    const locks = {
+      request: async (name: string, ...args: unknown[]) => {
+        const run = args.pop() as (lock: unknown) => Promise<unknown>;
+        if ((args[0] as { ifAvailable?: boolean } | undefined)?.ifAvailable && held.has(name)) return run(null);
+        held.add(name);
+        try { return await run({ name }); } finally { held.delete(name); }
+      },
+    };
+    vi.stubGlobal("localStorage", { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) });
+    vi.stubGlobal("navigator", { locks });
+    withLinks(chat({ id: "cut-link" }));
+    engine.answers = { groupFileCheck: {} };
+    const removed: string[] = [];
+    /** Copies that never end: the page goes in the middle of each. */
+    const copies = (copied: string[]) => ({
+      kind: "native",
+      stage: vi.fn((id: string) => { copied.push(id); return new Promise<string>(() => {}); }),
+      removeWhere: vi.fn(async (prefix: string) => { removed.push(prefix); }),
+    }) as unknown as FileBytes;
+    const big = () => new File([new Uint8Array(17 * 1024 * 1024)], "big.bin");
+    const copied: string[] = [];
+    registerFileBytes("native", async () => copies(copied), true);
+    try {
+      const { file } = await services.sendFile("peer-1", big());
+      void services.sendGroupFile!("g1", big()).catch(() => {});
+      await vi.waitFor(() => expect(copied).toHaveLength(2));
+      const [, groupFile] = copied;
+      // The page goes: its locks with it. A second page copies a file of its own meanwhile, and lives on.
+      held.clear();
+      const other = await services.sendFile("peer-1", big());
+      await vi.waitFor(() => expect(copied).toHaveLength(3));
+
+      vi.resetModules();
+      const reloadedBytes = await import("../src/shared/fileBytes");
+      reloadedBytes.registerFileBytes("native", async () => copies([]), true);
+      const reloaded = (await import("../src/platform/services")).servicesPlatform!;
+      reloaded.getTransfer(file.id);
+      await vi.waitFor(() => expect(reloaded.getTransfer(file.id)).toMatchObject({ state: "failed", direction: "out", retry: false, error: "The app closed before the file was copied" }));
+      await expect(reloaded.retryFile!(file.id)).rejects.toThrow("cannot be retried");
+      expect(removed.sort()).toEqual([file.id, groupFile].sort());
+      // The other page's copy is under way: kept, and not said to have failed.
+      expect(reloaded.getTransfer(other.file.id)).toBeNull();
+    } finally {
+      registerFileBytes("native", async () => null);
+      resetFileBytes();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("serves a received file as opaque bytes unless it is a previewable image", async () => {
     await fileStore.put({ id: "page", linkId: "l", blob: new Blob(["<script>"], { type: "text/html" }), createdAt: 1 });
     await fileStore.put({ id: "pic", linkId: "l", blob: new Blob(["png"], { type: "image/png" }), createdAt: 1 });

@@ -9,6 +9,7 @@ import { tryLockPassword, waitSeconds } from "../../lib/lockAttempts";
 import { problemText, type Problem } from "../../lib/problemText";
 import { activeProfileId } from "../../lib/profiles";
 import { copySecret, copyText } from "../../lib/shareLink";
+import { CopiedStatus } from "../ui/CopiedStatus";
 import { FieldError } from "../ui/FieldError";
 import { Block, Button, Notice, Row, Section, Switch, input } from "../wallet/ui";
 import { DeviceGlyph } from "./DeviceGlyph";
@@ -41,7 +42,10 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
   const [busy, setBusy] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
-  const [copied, setCopied] = useState<"cli" | "code" | null>(null);
+  // Which Copy said Copied, or Not copied (`failed`): on its label, and by the CopiedStatus beside them.
+  const [copied, setCopied] = useState<{ which: "cli" | "code"; failed: boolean } | null>(null);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(copiedTimer.current), []);
   const [syncDone, setSyncDone] = useState(false);
   const [error, setError] = useState<Problem | null>(null);
   const didInitRef = useRef(false);
@@ -202,16 +206,23 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
     if (!target) return;
     try {
       await copySecret(target);
-      setCopied("code");
-      setTimeout(() => setCopied((was) => (was === "code" ? null : was)), 2_000);
+      settleCopy("code", false);
     } catch {
+      settleCopy("code", true);
       setShowSecret(true);
       setError({ title: t("devices.companion.copyCodeFailed"), tone: "warning" });
     }
   };
 
+  const settleCopy = (which: "cli" | "code", failed: boolean) => {
+    setCopied({ which, failed });
+    clearTimeout(copiedTimer.current);
+    copiedTimer.current = setTimeout(() => setCopied(null), failed ? 4_000 : 2_000);
+  };
+
   const handleCopy = async (which: "cli" | "code", value: string | null) => {
-    setError(null);
+    // Emptied at each click, so a second Copied is said again.
+    setError(null); setCopied(null);
     if (which === "code") {
       if (needsPassword) {
         setLockError(null);
@@ -222,14 +233,10 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
       return;
     }
     if (!value) return;
-    try {
-      await copyText(value);
-      setCopied("cli");
-      setTimeout(() => setCopied((was) => (was === "cli" ? null : was)), 2_000);
-    } catch {
-      // ignore plain text clipboard error
-    }
+    await copyText(value).then(() => settleCopy("cli", false), () => settleCopy("cli", true));
   };
+  const copyLabel = (which: "cli" | "code") =>
+    copied?.which !== which ? t("common.copy") : copied.failed ? t("common.notCopied") : t("common.copied");
 
   const revealSecretNow = async () => {
     setError(null);
@@ -287,6 +294,9 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
 
   return (
     <Section ref={box} title={t("devices.companion.title")} testId="profile-companion">
+      {/* A sync done, said: its notice has no role. Mounted before it, first in the card (a last child would draw a line
+          under the one before it). */}
+      <p role="status" className="sr-only" data-testid="companion-sync-said">{syncDone ? t("devices.companion.syncDone") : ""}</p>
       <Row
         label={t("devices.companion.lead")}
         hint={t("devices.companion.leadHint")}
@@ -542,6 +552,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
           <div className="space-y-2 text-start">
             <p className="text-xs font-medium text-text-secondary">{t("devices.companion.cliHint")}</p>
             <div className="flex flex-wrap items-center gap-2">
+              <CopiedStatus copied={copied?.failed === false} failed={copied?.failed === true} />
               <code
                 data-testid="companion-cli-command"
                 dir="ltr"
@@ -553,7 +564,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                 data-testid="companion-copy-cli"
                 onClick={() => void handleCopy("cli", status.cliEnrollCommand)}
               >
-                {copied === "cli" ? t("common.copied") : t("common.copy")}
+                {copyLabel("cli")}
               </Button>
               <Button
                 data-testid="companion-toggle-secret"
@@ -575,7 +586,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                   data-testid="companion-copy-code"
                   onClick={() => void handleCopy("code", revealedCode)}
                 >
-                  {copied === "code" ? t("common.copied") : t("common.copy")}
+                  {copyLabel("code")}
                 </Button>
               </div>
             )}

@@ -25,7 +25,7 @@ import { forgetPosition, holdPlayback, playingFrom, rememberPosition, remembered
 import { decodeToWav } from "../../lib/voiceDecode";
 import { followSpeaker } from "../../lib/mediaDevices";
 import { claimMediaSession, mediaSessionPosition, mediaSessionState, releaseMediaSession, type MediaSessionPlayer } from "../../lib/mediaSession";
-import { FORCED_EDGE, ProgressRing, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
+import { FORCED_EDGE, ProgressRing, RefusalSaid, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
 import { NAME, withName } from "../apps/aroundName";
 import { PROGRESS_STEP_MS, Waveform } from "./Waveform";
 import "./voice.css";
@@ -489,6 +489,7 @@ export function VoiceBubble({ file, sender, peerName: named, timestamp }: { file
       data-played={played ? "true" : "false"}
       style={{ ["--voice-fill" as string]: sender === "me" ? "var(--color-text-primary)" : "var(--color-accent-hover)" }}
     >
+      <RefusalSaid text={actionError} testId="voice-refusal-said" />
       <div className="flex items-center gap-1.5">
         {canRetry ? (
           <RoundRetry danger busy={busy} testId="voice-retry" label={t("chat.message.retry")} hint={t("chat.file.notSentHint")}
@@ -540,7 +541,8 @@ export function VoiceBubble({ file, sender, peerName: named, timestamp }: { file
             onPointerCancel={onScrubEnd}
             onKeyDown={onWaveKey}
           />
-          {/* One line under the waveform, all inside the bubble: what it is and how long; while it plays, the speed in the mic's place. */}
+          {/* One line under the waveform, all inside the bubble: what it is and how long; while it plays, the speed in the mic's place.
+              The status wraps under the time, as an audio file's: cut with … on a phone, it lost its end (how far it is, its size). */}
           <div className="flex items-center gap-1 mt-1 min-h-[18px] chat-text-media-meta text-text-primary/75" data-testid="voice-meta">
             {active ? (
               <SpeedPill rate={rate} locale={locale} onGone={() => playRef.current?.focus()} />
@@ -558,10 +560,10 @@ export function VoiceBubble({ file, sender, peerName: named, timestamp }: { file
                 <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z" />
               </svg>
             )}
-            <span data-testid="voice-time" className={`tabular-nums ${unplayed ? "text-accent-hover font-medium" : ""}`}>
+            <span data-testid="voice-time" className={`tabular-nums shrink-0 whitespace-nowrap ${unplayed ? "text-accent-hover font-medium" : ""}`}>
               {active ? formatVoiceDuration(position * 1000) : formatVoiceDuration(file.voice.duration)}
             </span>
-            {status && <span data-testid="voice-status" className={`min-w-0 truncate ${failed ? "text-danger-ink" : ""}`}>· <bdi>{status}</bdi></span>}
+            {status && <span data-testid="voice-status" className={`min-w-0 [overflow-wrap:anywhere] ${failed ? "text-danger-ink" : ""}`}>· <bdi>{status}</bdi></span>}
             {(reason || hint) && <WhyButton open={why} onToggle={() => setWhy(!why)} controls={whyId} testId="voice-why" danger={!!reason} />}
           </div>
         </div>

@@ -843,6 +843,7 @@ export function startRelay ({
   let hintedProxy = false
   let hintedCloudflare = false
   let nearbyHinted = false
+  let hintedMissing = false
   let trusted = proxies
   const allowedOrigins = new Set(origins.map(o => originOf(o) ?? o))
 
@@ -917,7 +918,9 @@ export function startRelay ({
     if (!proxies && !cloudflare && !hintedProxy && req.headers['x-forwarded-for'] !== undefined) {
       hintedProxy = true
       log('requests carry X-Forwarded-For but GHOSTLY_RELAY_PROXIES is not set: every client counts as the proxy')
-    } else if (!cloudflare && !hintedCloudflare && req.headers['cf-connecting-ip'] !== undefined) {
+    } else if (!proxies && !cloudflare && !hintedCloudflare && req.headers['cf-connecting-ip'] !== undefined) {
+      // Not behind GHOSTLY_RELAY_PROXIES: there each client counts by X-Forwarded-For, and a client writes this header
+      // itself (nginx or Caddy pass it on), so the line would be wrong and its advice would let clients choose their address.
       hintedCloudflare = true
       log('requests carry CF-Connecting-IP but GHOSTLY_RELAY_CLOUDFLARE is not set: every client counts as the proxy')
     } else if (proxies) {
@@ -927,7 +930,14 @@ export function startRelay ({
         log(fewerHops(entries, proxies))
       }
     }
-    return rateKey(forwardedAddress(req, trusted, cloudflare) ?? req.socket.remoteAddress ?? '')
+    const forwarded = forwardedAddress(req, trusted, cloudflare)
+    // Told of Cloudflare but the header is not there (a tunnel or proxy that does not write it, or the relay reached
+    // directly): every such client counts as the socket's address and shares its limits. Said once, naming no address.
+    if (cloudflare && forwarded === null && !hintedMissing) {
+      hintedMissing = true
+      log('requests arrive without CF-Connecting-IP though GHOSTLY_RELAY_CLOUDFLARE is set: each counts as the proxy, so have the proxy write it or leave the setting out')
+    }
+    return rateKey(forwarded ?? req.socket.remoteAddress ?? '')
   }
 
   function maybeHintNearby (req) {

@@ -17,7 +17,7 @@ import { applyVoiceRate, claimPlayback, onVoiceRate, registerVoicePlayer, releas
 import { claimMediaSession, mediaSessionPosition, mediaSessionState, releaseMediaSession, type MediaSessionPlayer } from "../../lib/mediaSession";
 import { forgetPosition, holdPlayback, playingFrom, rememberPosition, rememberedPosition, takePlayback, usePlayingChat } from "../../lib/nowPlaying";
 import { Highlight } from "../chat/ChatSearch";
-import { FORCED_EDGE, ProgressRing, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
+import { FORCED_EDGE, ProgressRing, RefusalSaid, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
 import { SpeedPill } from "../voice/VoiceBubble";
 import { problemLine, saveProblemLine } from "../../lib/problemText";
 import { FilesStillComing } from "../chat/FilesStillComing";
@@ -268,6 +268,7 @@ export function AudioBubble({ file, sender, peerName: named, highlight }: { file
 
   return (
     <div ref={rootRef} className="w-[300px] max-w-full pt-1 rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" data-testid="audio-bubble" data-state={state} data-playable={playable ? "true" : "false"} data-stage={transfer?.stage ?? transfer?.state ?? (restoring ? "restoring" : "done")}>
+      <RefusalSaid text={actionError} testId="audio-refusal-said" />
       <div className="flex items-center gap-2">
         {canRetry ? (
           <RoundRetry danger busy={busy} testId="audio-retry" label={t("chat.message.retry")} hint={t("chat.file.notSentHint")} onClick={() => again(() => platform!.retryFile!(file.id))} />

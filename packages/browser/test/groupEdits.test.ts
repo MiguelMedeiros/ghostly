@@ -149,6 +149,27 @@ describe("GroupEdits on its own", () => {
     edits.stop();
   });
 
+  it("a community: refuses to edit or delete for everyone a text of mine under the member key I had before I was let back in by a new link", async () => {
+    vi.useFakeTimers();
+    // Let back in by a link the admin replaced, I knock with a new member key: every member drops an edit of a line
+    // under the old one (its id names another author than the frame's signer). Taken here, it was "deleted" on my side alone.
+    const before = createIdentity().pubKeyZ32;
+    const old = (n: number, text = `old ${n}`): StoredMessage => ({ linkId: chat, id: `${before}:1:00000000000000aa:${n}`, text, sender: "me", member: before, timestamp: n + 1, via: "datalink" });
+    const now = (n: number): StoredMessage => ({ ...mine(n), id: `${me}:2:00000000000000bb:${n}` });
+    const removed: string[] = [];
+    const { edits, sent, messages, tick } = setup([old(0, "c1"), old(1, "c2"), now(2)], [me, bob, carol], removed, true);
+    expect(await edits.edit("g1", old(0).id, "c1 edited")).toEqual({ refused: true, missing: false, error: "This message is from before you were removed and invited back, and can't be edited now" });
+    expect(await edits.removeMine("g1", old(1).id)).toEqual({ refused: true, error: "This message is from before you were removed and invited back, and can't be deleted for everyone now" });
+    tick(60_000); await vi.advanceTimersByTimeAsync(60_000);
+    expect(messages.map(m => m.text)).toEqual(["c1", "c2", "text 2"]);
+    expect(removed).toEqual([]);
+    expect(sent).toEqual([]);
+    // A line under the key I hold now is mine to edit and delete.
+    expect(await edits.edit("g1", now(2).id, "text 2, edited")).toEqual({ error: null, messageId: now(2).id });
+    expect(await edits.removeMine("g1", now(2).id)).toMatchObject({ error: null });
+    edits.stop();
+  });
+
   it("says at most EDIT_SEND_LIMIT a window; the rest go when it has room, each at its latest text", async () => {
     vi.useFakeTimers();
     const messages = Array.from({ length: EDIT_SEND_LIMIT + 2 }, (_, n) => mine(n));
@@ -163,6 +184,32 @@ describe("GroupEdits on its own", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     await edits.flush("g1");
     expect(sent.slice(EDIT_SEND_LIMIT).map(s => [s.edit.id, s.edit.e, s.edit.m])).toEqual([[messages.at(-2)!.id, 1, `text ${EDIT_SEND_LIMIT}, edited`], [messages.at(-1)!.id, 2, "the latest"]]);
+    edits.stop();
+  });
+
+  it("a group forgotten takes its members' windows and its send window with it, and only its own: g1 leaves g10's", async () => {
+    // They stayed in memory for the rest of the run, one per member ever heard from, after the rest of the group went.
+    vi.useFakeTimers();
+    const others = [bob, carol, ...Array.from({ length: 10 }, () => createIdentity().pubKeyZ32)];
+    const messages = ["group:g1", "group:g10"].flatMap(linkId => [{ ...mine(0), linkId }, { ...bobs(0), linkId }]);
+    const { edits } = setup(messages, [me, ...others]);
+    const internals = edits as unknown as { receivePace: Map<string, unknown>; sendPace: Map<string, unknown> };
+    const of = (groupId: string) => [...internals.receivePace.keys()].filter(key => key.startsWith(`${groupId}\n`)).length;
+    for (const groupId of ["g1", "g10"]) {
+      for (const sender of others) await edits.receive(groupId, sender, { id: `${sender}:1:0`, e: 1, ts: 1, m: "edited" });
+      await edits.edit(groupId, mine(0).id, "mine, edited");
+      await edits.flush(groupId);
+    }
+    // Bob spends his whole window in g1.
+    for (let e = 2; e <= EDIT_RECEIVE_LIMIT + 1; e++) await edits.receive("g1", bob, { id: bobs(0).id, e, ts: e, m: `bob ${e}` });
+    expect([of("g1"), of("g10"), internals.receivePace.size, [...internals.sendPace.keys()]]).toEqual([12, 12, 24, ["g1", "g10"]]);
+    edits.forget("g1");
+    expect([of("g1"), of("g10"), internals.receivePace.size, [...internals.sendPace.keys()]]).toEqual([0, 12, 12, ["g10"]]);
+    // Joined again under the same id, he starts with a window of his own.
+    expect(await edits.receive("g1", bob, { id: bobs(0).id, e: 1_000, ts: 1_000, m: "back" })).toBe("applied");
+    edits.forget("g10");
+    edits.forget("g1");
+    expect([internals.receivePace.size, internals.sendPace.size]).toEqual([0, 0]);
     edits.stop();
   });
 

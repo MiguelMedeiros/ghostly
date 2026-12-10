@@ -102,6 +102,19 @@ describe("a link preview in the composer", () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
+  // The × goes with the card: pressed from the keyboard, the focus fell to the page and the next keys went nowhere.
+  it("gives the focus back to the message field when its × is pressed from the keyboard", async () => {
+    sites();
+    const { user } = composer();
+    type("look https://news.example/a");
+    await rest();
+    await waitFor(() => expect(screen.getByTestId("composer-link-preview")).toHaveAttribute("data-status", "ready"));
+    screen.getByTestId("link-preview-remove").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("composer-link-preview")).toBeNull();
+    expect(field()).toHaveFocus();
+  });
+
   it("asks nothing when previews are off, for local addresses, or when the site does not allow it", async () => {
     const fetch = sites();
     const view = composer(false);

@@ -132,6 +132,8 @@ export interface DeviceHandoff {
   h?: string;
   /** The taker was replaced (`superseded`): its old namespace is the fork, kept after the install, not deleted. */
   fork?: true;
+  /** A forced takeover: the record this device held before it wrote its own, put back when it loses. */
+  back?: { turn: number; rev: number; turnPacket?: string; activeSlot?: number };
 }
 
 /** A file this device holds in its frozen copy, by digest: what a later pull says it has, and copies instead of fetching. */
@@ -598,6 +600,10 @@ export function parseDeviceRecord(value: unknown): DeviceRecord {
     if (!optional(h.id, bytes) || !optional(h.peer, bytes) || !optional(h.secret, bytes) || !optional(h.old, text) || !optional(h.h, bytes)) return bad("the handoff");
     if (!optional(h.from, (v): v is number => count(v, 2 ** 32 - 1)) || !optional(h.at, (v): v is number => count(v, Number.MAX_SAFE_INTEGER))) return bad("the handoff");
     if ((h.newer !== undefined && h.newer !== true) || (h.fork !== undefined && h.fork !== true)) return bad("the handoff");
+    if (h.back !== undefined) {
+      const back = h.back as Partial<NonNullable<DeviceHandoff["back"]>> | null;
+      if (!back || typeof back !== "object" || !count(back.turn, 2 ** 32 - 1) || !count(back.rev, 2 ** 18 - 1) || !optional(back.turnPacket, bytes) || !optional(back.activeSlot, slotIndex)) return bad("the handoff");
+    }
     if (h.release !== undefined) {
       const release = h.release as Partial<DeviceRelease> | null;
       if (!release || typeof release !== "object" || !count(release.turn, 2 ** 32 - 1) || !bytes(release.to) || !bytes(release.h) || !bytes(release.s)) return bad("the release");

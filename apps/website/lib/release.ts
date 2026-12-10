@@ -3,7 +3,7 @@
  * published one (lib/latestRelease.ts). `tools/scripts/bump-version.mjs` sets it, and
  * /latest.json answers with it.
  */
-export const VERSION = "1.17.1";
+export const VERSION = "1.17.8";
 
 /** The version an app screenshot's caption names ("Ghostly {n}"): that release without its patch, so it follows each bump. */
 export const SHOTS_VERSION = VERSION.split(".").slice(0, 2).join(".");
@@ -28,6 +28,12 @@ export const assetNames = (version: string) => ({
   /** The native Android app, arm64, signed with the upload key: in every release since 1.6.0 (docs/ANDROID.md). */
   androidApk: `ghostly-${version}-android-arm64.apk`,
 });
+
+/**
+ * The systems the site's structured data (app/layout.tsx) says the app runs on: one for each installer family in
+ * assetNames, and the web app and browser extension as "Web" (scripts/operating-systems.test.mjs).
+ */
+export const OPERATING_SYSTEMS = "macOS, Windows, Linux, Android, Web";
 
 /** Every download link of one release, plus the extension's Chrome Web Store page. */
 export function downloads(version: string) {

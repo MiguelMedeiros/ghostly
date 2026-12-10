@@ -132,7 +132,7 @@ export function parseNote(event: NostrEvent, pubkey: string): NostrNote | undefi
   if (event.kind !== KIND_NOTE || event.pubkey !== pubkey) return;
   const content = plainText(event.content, MAX_NOTE_LENGTH, true);
   if (!content) return;
-  const mentions = [...new Set(event.tags.filter(t => t[0] === "p" && typeof t[1] === "string" && HEX64.test(t[1])).map(t => t[1]))].slice(0, 50);
+  const mentions = [...new Set(event.tags.filter(t => t[0] === "p" && typeof t[1] === "string").map(t => t[1].toLowerCase()).filter(k => HEX64.test(k)))].slice(0, 50);
   return { id: event.id, createdAt: event.created_at, content, reply: event.tags.some(t => t[0] === "e"), mentions };
 }
 
@@ -153,8 +153,9 @@ export function parseMuteList(event: NostrEvent, pubkey: string): NostrMuteList 
   const pubkeys = new Set<string>(), eventIds = new Set<string>(), words = new Set<string>();
   for (const tag of event.tags) {
     if (typeof tag[1] !== "string") continue;
-    if (tag[0] === "p" && HEX64.test(tag[1])) pubkeys.add(tag[1]);
-    else if (tag[0] === "e" && HEX64.test(tag[1])) eventIds.add(tag[1]);
+    const hex = tag[1].toLowerCase();
+    if (tag[0] === "p" && HEX64.test(hex)) pubkeys.add(hex);
+    else if (tag[0] === "e" && HEX64.test(hex)) eventIds.add(hex);
     else if (tag[0] === "word") { const w = plainText(tag[1], 64)?.toLowerCase(); if (w) words.add(w); }
   }
   return { pubkeys: [...pubkeys].slice(0, MAX_FOLLOWS), eventIds: [...eventIds].slice(0, MAX_FOLLOWS), words: [...words].slice(0, 500), eventId: event.id, eventAt: event.created_at, hasPrivate: event.content.length > 0 };

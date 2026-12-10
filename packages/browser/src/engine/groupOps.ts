@@ -140,7 +140,7 @@ export class GroupOps {
     // Its packet is newer than the moment the edge was last up (when this device first read it, so both times are this clock's).
     linkBack: linkId => { const live = this.node.links.get(linkId); return !!live?.lastSyncAt && !!live.presence?.online && presenceSeenAt(live.presence) > live.lastSyncAt; },
     publish: (identity, records, background, door, back) => this.node.groupTransport.publish(identity, records, { background, door, back }),
-    resolve: async (pubKeyZ32, background, door, back) => (await this.node.groupTransport.resolve(pubKeyZ32, { background, door, back }))?.records ?? null,
+    resolve: async (pubKeyZ32, background, door, back, bell) => (await this.node.groupTransport.resolve(pubKeyZ32, { background, door, back, bell }))?.records ?? null,
     readHeldBackFor: pubKeyZ32 => this.node.groupTransport.readHeldBackFor?.(pubKeyZ32),
     expectPeer: linkId => this.node.links.get(linkId)?.link?.expectPeer(),
     signalIn: (linkId, payload, direct) => !!this.node.links.get(linkId)?.carried?.accept(payload, direct),
@@ -173,6 +173,7 @@ export class GroupOps {
       : this.communityPay.receiveApp(groupId, sender, frame),
     groupEdit: async (groupId, { sender, ...edit }) => { await this.groupEdits.receive(groupId, sender, edit); },
     groupReaction: (groupId, member, reaction) => this.receiveGroupReaction(groupId, member, reaction),
+    groupReactionWaits: (groupId, member, reaction) => this.node.reactions.waits(`group:${groupId}`, member, reaction),
     groupPin: (groupId, from, { member, pin, frame }) => this.receiveGroupPin(groupId, member, pin, { from, frame }),
     // A private group's call (WISP 603): its signals to the page in the call, and its candidates as Hide my IP lets them out.
     groupCallSignal: (groupId, signal) => this.node.events.onGroupP2PCallSignal?.(groupId, signal),

@@ -152,6 +152,16 @@ export function composeMentions(text: string, chosen: readonly ChosenMention[]):
     .map(f => ({ k: f.key, o: points(f.at), l: points(f.end) - points(f.at) }));
 }
 
+/**
+ * `composeMentions` the other way: the mentions a text was to be sent with, as choices placed in that text as the field
+ * has it (UTF-16, before any trim), so the words put back in the field name the same members.
+ */
+export function chosenIn(text: string, named: readonly GroupMention[]): ChosenMention[] {
+  const lead = text.length - text.trimStart().length;
+  const points = Array.from(text.trim());
+  return named.map(({ k, o, l }) => ({ key: k, label: points.slice(o + 1, o + l).join(""), at: lead + points.slice(0, o).join("").length }));
+}
+
 /*
  * How a bubble draws them, through the rich text parser: a mention is a place in the message (code points), not a
  * pattern in its text, and a detector only sees stretches of text. So before parsing, each mention's place is

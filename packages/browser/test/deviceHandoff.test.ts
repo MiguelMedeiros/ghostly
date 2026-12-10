@@ -356,6 +356,26 @@ describe("a pull with the right password", () => {
     expect(w.giverRecords.record.handoff).toBeUndefined();
   });
 
+  it("after its reload the giver still names the device it moves to: in pass 2, once released, and after a restart", async () => {
+    const w = world();
+    w.profile.add("chat-in", bytesOf(1_000));
+    await w.taker.pull(PASSWORD);
+    await until(() => w.quiesced.length === 1);
+    expect(w.giver.view()).toMatchObject({ step: "ready", device: "Phone" });
+    // Device-link-only mode after the freeze: pass 2's screen, then "Moving to Phone. Waiting for it to finish."
+    w.giver.stop(); w.link.drop();
+    w.giver = w.makeGiver("gated");
+    await w.giver.resume();
+    expect(w.giver.view()).toMatchObject({ step: "rest", device: "Phone" });
+    w.link.reconnect();
+    await until(() => w.reloads === 1);
+    expect(w.giver.view()).toMatchObject({ step: "switching", device: "Phone" });
+    w.giver.stop();
+    w.giver = w.makeGiver("gated");
+    await w.giver.resume();
+    expect(w.giver.view()).toMatchObject({ step: "switching", device: "Phone" });
+  });
+
   it("the files of a pass begin together: one call to the staging for the whole manifest, not one round trip per file", async () => {
     const w = world();
     for (let n = 0; n < 30; n++) w.profile.add(`chat-in-${String(n).padStart(3, "0")}`, bytesOf(100 + n));
@@ -2324,6 +2344,25 @@ describe("the taker's Cancel at Ready, while the giver's quiesce runs", () => {
     expect(w.giver.view()).toMatchObject({ step: "failed", failure: "cancelled" });
     expect(w.link.sent.filter((s) => s.frame.t === "handoff-manifest" && s.frame.pass === 2)).toHaveLength(0);
     expect(w.taker.view()).toMatchObject({ step: "failed", failure: "cancelled" });
+    expect(w.takes).toHaveLength(0);
+  });
+
+  it("lost with the link, and the taker's page reloaded since: the record alone answers the giver's hello with the cancel", async () => {
+    const w = world();
+    const open = await atReady(w, "write");
+    await w.taker.cancel();
+    // The reload loses what the taker held in memory: its record still names the handoff, stopped.
+    await reloadTaker(w);
+    expect(w.takerRecords.record.handoff?.step).toBe("stopped");
+    open();
+    await until(() => w.gateReloads.length === 1);
+    await reloadGiver(w);
+    await until(() => w.giver.view()?.step === "failed", 3_000);
+    expect(w.link.sent.filter((s) => s.from === B && s.frame.t === "handoff-cancel").map((s) => s.frame.why)).toEqual(["cancelled"]);
+    expect(w.activeAgain).toBe(1);
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.giver.view()).toMatchObject({ step: "failed", failure: "cancelled" });
+    expect(w.link.sent.filter((s) => s.frame.t === "handoff-manifest" && s.frame.pass === 2)).toHaveLength(0);
     expect(w.takes).toHaveLength(0);
   });
 

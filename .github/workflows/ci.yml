@@ -557,10 +557,11 @@ jobs:
       # mirror outlasted the Cargo restore by 19 s at the median, but by 4 to 20 minutes on one dev run in five, and
       # set the job's time; from the cache the packages install with no network, inside the Cargo restore. One entry
       # per runner image (a new image has other versions already installed, so it needs another set) and package
-      # list, about 80 MB. Unlike the Cargo cache, any run saves it on a miss: that happens once per weekly image.
+      # list, about 80 MB. Unlike the Cargo cache, any run saves it on a miss: that happens once per weekly image. A
+      # saved entry never changes: raise the "v" number to drop sets that no longer install on their image.
       - name: Apt cache key
         id: apt-key
-        run: echo "key=${ImageOS}-${ImageVersion}-apt-tauri-$(echo "$APT_PACKAGES" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        run: echo "key=${ImageOS}-${ImageVersion}-apt-tauri-v2-$(echo "$APT_PACKAGES" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: Restore the system packages
         id: apt-cache
@@ -585,26 +586,46 @@ jobs:
             # GStreamer's headers (calls on Linux, apps/desktop/src/native_call) need libunwind-dev, which the
             # runner image's libunwind-14-dev (LLVM's) blocks.
             apt_get remove libunwind-14-dev || true
-            if [[ "$CACHED" != "true" ]]; then
+            # Empties the set (keeping its folder), then downloads APT_PACKAGES, and any pinned version given, into it
+            # from the current index: a stale .deb left beside the fresh ones would be installed with them.
+            fetch() {
+              sudo find "$debs" -maxdepth 1 -name '*.deb' -delete
+              mkdir -p "$debs/partial"
+              # shellcheck disable=SC2086
+              apt_get install --download-only -o Dir::Cache::Archives="$debs" "$@" $APT_PACKAGES
+              local status=$?
+              sudo rm -rf "$debs/partial" "$debs/lock"
+              return "$status"
+            }
+            install_set() {
+              echo "$(date +%T) install $(ls "$debs" | wc -l) packages, $(du -sh "$debs" | cut -f1)"
+              apt_get install "$debs"/*.deb
+            }
+            mkdir -p "$debs"
+            # A cached set can miss a package a newer runner image now needs, name a version the mirror no longer
+            # serves (404), or hold a -dev package older than the library the image has installed. Then fetch the set
+            # again from a fresh index.
+            if [[ "$CACHED" != "true" ]] || ! install_set; then
+              if [[ "$CACHED" == "true" ]]; then
+                echo "$(date +%T) install from the cached set failed: update and download again"
+              fi
               echo "$(date +%T) update"
               apt_get update
               echo "$(date +%T) download"
-              mkdir -p "$debs/partial"
-              # shellcheck disable=SC2086
-              apt_get install --download-only -o Dir::Cache::Archives="$debs" $APT_PACKAGES
-              sudo rm -rf "$debs/partial" "$debs/lock"
-            fi
-            echo "$(date +%T) install $(ls "$debs" | wc -l) packages, $(du -sh "$debs" | cut -f1)"
-            # A cached set can miss a package a newer runner image now needs, and the image's own index can name a
-            # version the mirror no longer serves (404). Then fetch the set again from a fresh index.
-            if ! apt_get install "$debs"/*.deb; then
-              echo "$(date +%T) install from the cached set failed: update and download again"
-              apt_get update
-              mkdir -p "$debs/partial"
-              # shellcheck disable=SC2086
-              apt_get install --download-only -o Dir::Cache::Archives="$debs" $APT_PACKAGES
-              sudo rm -rf "$debs/partial" "$debs/lock"
-              apt_get install "$debs"/*.deb
+              if ! { fetch && install_set; }; then
+                # A mirror out of step with the image can offer a libdbus-1-dev older than the image's libdbus-1-3,
+                # which it must equal: ask for the -dev of the installed version.
+                dbus=$(dpkg-query -W -f='${Version}' libdbus-1-3 || true)
+                echo "$(date +%T) install from a fresh set failed: download again with libdbus-1-dev=$dbus"
+                if ! { fetch "libdbus-1-dev=$dbus" && install_set; }; then
+                  # The last resort: no .deb file forced on apt, which resolves the list against the mirror as it is.
+                  # The set left behind does not install alone, so "Save the system packages" skips it.
+                  echo "$(date +%T) install from a set failed again: install from the mirror"
+                  touch "$RUNNER_TEMP/apt-live"
+                  # shellcheck disable=SC2086
+                  apt_get install $APT_PACKAGES
+                fi
+              fi
             fi
             echo "$(date +%T) done"
           } > "$RUNNER_TEMP/apt.log" 2>&1 &
@@ -670,6 +691,7 @@ jobs:
 
       # A hung apt fails here with its log, not after the job's 6 h: a merge-train batch waited 31 min on one.
       - name: Wait for the system dependencies
+        id: apt-wait
         if: steps.cargo-saved.outputs.cache-hit != 'true'
         run: |
           pid=$(cat "$RUNNER_TEMP/apt.pid")
@@ -687,9 +709,11 @@ jobs:
           # The exit status of a process that is not this shell's child is gone: check the result instead.
           # shellcheck disable=SC2086
           dpkg -s $APT_PACKAGES > /dev/null
+          if [[ -e "$RUNNER_TEMP/apt-live" ]]; then echo "live=true" >> "$GITHUB_OUTPUT"; fi
 
+      # Not a set that only installed with apt's own resolution: the next run would restore it and fail on it.
       - name: Save the system packages
-        if: steps.cargo-saved.outputs.cache-hit != 'true' && steps.apt-cache.outputs.cache-hit != 'true'
+        if: steps.cargo-saved.outputs.cache-hit != 'true' && steps.apt-cache.outputs.cache-hit != 'true' && steps.apt-wait.outputs.live != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/apt-debs

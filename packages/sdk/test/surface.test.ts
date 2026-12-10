@@ -5,7 +5,7 @@ import * as testing from "../src/testing";
 import * as core from "../src/core";
 import * as app from "../src/app";
 import { readFileSync } from "node:fs";
-import type { MiniAppApi, MiniAppRequestType } from "../src/app";
+import type { MiniAppApi, MiniAppLinkedFile, MiniAppPickOptions, MiniAppRequestType } from "../src/app";
 // covers: sdk.package
 
 /** The public surface, by name: a name that leaves here is a breaking change (docs/SDK.md, "Versioning"). */
@@ -69,6 +69,7 @@ describe("@ghostlytools/sdk", () => {
     // `remote` is optional: an app tests for it, as for `files`.
     const reads = async (ghostly: MiniAppApi, serveId: string) => ghostly.remote ? (await ghostly.remote.read(serveId, { offset: 0, length: 1 })).byteLength + (await ghostly.remote.stat(serveId)).size : -1;
     const serves = async (ghostly: MiniAppApi, id: string) => { const serveId = await ghostly.files!.serve(id); await ghostly.files!.unserve(serveId); return serveId; };
-    expect([typeof reads, typeof serves]).toEqual(["function", "function"]);
+    const picks = async (ghostly: MiniAppApi, options: MiniAppPickOptions): Promise<MiniAppLinkedFile[]> => ghostly.files ? await ghostly.files.pick(options) : [];
+    expect([typeof reads, typeof serves, typeof picks]).toEqual(["function", "function", "function"]);
   });
 });

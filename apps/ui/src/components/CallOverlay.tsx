@@ -5,8 +5,11 @@ import { CORNERS, useFloatingBox, type Corner } from "../hooks/useFloatingBox";
 import type { CallDevices } from "../hooks/useCallDevices";
 import { applySpeaker, type DeviceKind } from "../lib/mediaDevices";
 import { useI18n } from "../contexts/I18nContext";
+import { useIsLocked } from "../contexts/LockScreenContext";
 import { useBackCloses, useTabTrap } from "../hooks/useDismiss";
+import { useFocusCameFrom } from "../hooks/useFocusCameFrom";
 import { useFocusKept } from "../hooks/useFocusKept";
+import { canTakeFocus } from "../lib/focus";
 import { useVoiceRing } from "../hooks/useVoiceRing";
 import { callLevels } from "../lib/voiceLevels";
 import { Menu, MenuItem } from "./Menu";
@@ -153,11 +156,13 @@ export function CallOverlay({
   // the small window: the chat beside it is in use. Either way, what had the focus (the button that started the call)
   // has it back when the call ends with the focus gone with it: a call ended from the small window's own End call, or
   // by the contact while the focus was on its Mute, left it on the page body. With no such button left (End and
-  // answer), the chat's own call button has it, as after a call started from there.
+  // answer), the chat's own call button has it, as after a call started from there. With another chat open, both are in
+  // its hidden chat and take nothing: the place the focus came into the small window from (that chat's message field).
   const box = miniWindow.boxProps.ref;
   const opener = useRef<HTMLElement | null>(null);
   const fallback = useRef(returnFocus);
   fallback.current = returnFocus;
+  const cameFrom = useFocusCameFrom(box);
   // Over a contact's app too (the web draws it over everything): it closes first, so Mute and End call are in reach.
   useEffect(callWindowShown, []);
   // A video made to fill the window after it (Desktop on Linux) is drawn over everything: the small window stays over
@@ -176,10 +181,10 @@ export function CallOverlay({
       if (!mini) box.current.focus({ preventScroll: true });
     }
     return () => {
-      const before = opener.current?.isConnected ? opener.current : fallback.current?.();
-      if (before?.isConnected && (!document.activeElement || document.activeElement === document.body)) before.focus({ preventScroll: true });
+      const before = [opener.current, fallback.current?.(), cameFrom.current].find(canTakeFocus);
+      if (before && (!document.activeElement || document.activeElement === document.body)) before.focus({ preventScroll: true });
     };
-  }, [mini, box]);
+  }, [mini, box, cameFrom]);
   // The device notice goes by its Switch back, its close or its time, maybe with the focus on it: the focus goes to
   // the Devices button it is about, not to the page's body.
   useFocusKept(box, () => box.current?.querySelector<HTMLElement>("[data-testid=call-devices]") ?? null);
@@ -192,22 +197,31 @@ export function CallOverlay({
     { enabled: !mini, aspect: selfAspect, minWidth: phone ? 96 : 140 },
   );
 
+  // Under the lock screen nobody sees either picture: the videos let go of their streams, and have them back at the
+  // unlock. The contact's voice is the <audio>'s, which goes on. Kept, both drew 20 frames a second under it all call.
+  const locked = useIsLocked();
   useEffect(() => {
-    if (localVideoRef.current && localStream) {
+    const video = localVideoRef.current;
+    if (!video) return;
+    if (locked) {
+      if (video.srcObject) video.srcObject = null;
+    } else if (localStream) {
       // The picture only: the self view is muted anyway. On Linux the microphone's track is a silent stand-in
       // (the sound stays in Rust), and with it in the stream WebKitGTK never loaded the picture: paused, 0 frames.
-      localVideoRef.current.srcObject = new MediaStream(localStream.getVideoTracks());
+      video.srcObject = new MediaStream(localStream.getVideoTracks());
     }
     // The element is recreated when the camera is turned back on, so it needs its stream again.
-  }, [localStream, isVideoOff]);
+  }, [localStream, isVideoOff, locked]);
 
   useEffect(() => {
-    if (!remoteStream || !remoteVideoRef.current) return;
-    
-    if (remoteVideoRef.current.srcObject !== remoteStream) {
-      remoteVideoRef.current.srcObject = remoteStream;
+    const video = remoteVideoRef.current;
+    if (!video) return;
+    if (locked) {
+      if (video.srcObject) video.srcObject = null;
+    } else if (remoteStream && video.srcObject !== remoteStream) {
+      video.srcObject = remoteStream;
     }
-  }, [remoteStream]);
+  }, [remoteStream, locked]);
 
   useEffect(() => {
     if (!remoteStream || !remoteAudioRef.current) return;
@@ -228,15 +242,18 @@ export function CallOverlay({
       setDuration(0);
       return;
     }
+    // Under the lock screen its own clock is the one seen (`callUnderLock`): this one rests, and reads the call's time
+    // again as soon as the lock is gone.
+    if (locked) return;
     // Counted on the monotonic clock from what had passed when the window started counting: the device's clock put
     // forward or back mid-call moves the time of day, not the call's length. From the wall clock, an hour ahead read
     // 1:00:06 six seconds in, and an hour back -1:-59:-54.
     const from = performance.now() - Math.max(0, Date.now() - callStartedAt);
-    const interval = setInterval(() => {
-      setDuration(Math.floor((performance.now() - from) / 1000));
-    }, 1000);
+    const count = () => setDuration(Math.floor((performance.now() - from) / 1000));
+    count();
+    const interval = setInterval(count, 1000);
     return () => clearInterval(interval);
-  }, [callState, callStartedAt]);
+  }, [callState, callStartedAt, locked]);
 
   const statusText = {
     offering: t("calls.outgoing"),

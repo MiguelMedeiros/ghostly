@@ -403,6 +403,10 @@ describe("with the apps flag on", () => {
       ["needs-files: The update's files are gone; it is fetched again at the next check", "The update's files are gone."],
       // Installed or dropped meanwhile: said of the update, not "Ghostly won't install it" with the engine's English.
       ["no-update: This update can no longer be installed", "This update no longer waits."],
+      // Revoked or taken down by digest, the update alone: said of the update, not "this version" or "this app" under the
+      // installed version's header, which neither stopped.
+      ["revoked: Its publisher revoked this version", "Its publisher revoked this update."],
+      ["removed: Removed by Ana's store: It sends spam", "A store you added removed this update."],
     ] as const;
     function Shown() {
       const shown = useInstalledApps(true)?.find((a) => a.ref === REF);
@@ -417,7 +421,7 @@ describe("with the apps flag on", () => {
       await user.click(await screen.findByTestId("app-update-accept"));
       const error = await screen.findByTestId("app-details-error");
       expect(error).toHaveTextContent(words);
-      expect(error).not.toHaveTextContent(/link|not on this device yet|won't install/);
+      expect(error).not.toHaveTextContent(/link|not on this device yet|won't install|this version\.|this app\./);
       expect(within(error).queryByRole("button")).toBeNull();
       await waitFor(() => expect(screen.queryByTestId("app-update")).not.toBeInTheDocument());
       expect(screen.getByTestId("app-open")).toBeEnabled();
@@ -1385,6 +1389,9 @@ describe("with the apps flag on", () => {
     expect(question).toHaveTextContent("updates or takedowns");
     expect(fakeEngine.callsTo("appStoreRemove")).toEqual([]);
     expect(within(question).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    // Entered at its Cancel, a screen reader read only "Remove Hunt?": what the removal does is the question's description.
+    // (Each title is a <bdi>, which happy-dom's styles leave a space after when the description is computed.)
+    expect(question).toHaveAccessibleDescription(/^It lists an app you installed: Chess ?\. It will no longer get updates or takedowns from this store\.$/);
     await user.keyboard("{Enter}");
     expect(screen.queryByTestId("app-store-remove-question")).not.toBeInTheDocument();
     expect(screen.getByTestId("app-store-remove")).toHaveFocus();
@@ -1414,6 +1421,7 @@ describe("with the apps flag on", () => {
     expect(question).toHaveTextContent("Chess");
     expect(question).toHaveTextContent("took down");
     expect(question).toHaveTextContent("ends that takedown");
+    expect(question).toHaveAccessibleDescription(/^It took down an app you installed: Chess ?\. Removing the store ends that takedown\.$/);
     unmount();
 
     // Still listed (a newer version), it is named once, as taken down, not only as an app that gets no more takedowns.
@@ -1443,6 +1451,8 @@ describe("with the apps flag on", () => {
     // The language's own "and" between them, outside the titles, and the sentence around them as it was.
     expect(listed).toHaveTextContent(/^يضم تطبيقات ثبّتها: Chess! و ?Notes \(beta\)\. /);
     expect(question).toHaveTextContent("Hunt");
+    // Both lines describe it, the takedown first, as shown.
+    expect(question).toHaveAccessibleDescription(/Snake.*Chess!.*Notes \(beta\)/);
   });
 
   it("a store that lists none of the installed apps says only how to get it back", async () => {
@@ -1455,6 +1465,7 @@ describe("with the apps flag on", () => {
     expect(question).toHaveTextContent("Remove Hunt?");
     expect(question).not.toHaveTextContent("updates or takedowns");
     expect(question).toHaveTextContent("its link");
+    expect(question).toHaveAccessibleDescription("To add it again, you will need its link.");
   });
 
   it("the focus goes back to Add when Add closes, and to the new app's Open after Install from a pasted link", async () => {
@@ -1933,6 +1944,8 @@ describe("an app that comes with Ghostly (WISP 1200 § Built-in apps)", () => {
     expect(question).toHaveTextContent("from a store");
     expect(screen.queryByTestId("built-in-app-open")).not.toBeInTheDocument();
     expect(within(question).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    // Entered at its Cancel, a screen reader read only "Remove Chess?": that it cannot be undone is its description.
+    expect(question).toHaveAccessibleDescription("It will not be offered again. To get it back, install it from a store.");
     await user.keyboard("{Enter}");
     expect(screen.queryByTestId("built-in-app-remove-question")).not.toBeInTheDocument();
     expect(screen.getByTestId("built-in-app-remove")).toHaveFocus();

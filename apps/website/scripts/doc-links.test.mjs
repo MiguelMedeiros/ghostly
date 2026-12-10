@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { missingDocLinks, privateRefs } from "./doc-links.mjs";
+import { missingDocLinks, privateRefs, publishedFiles, publishedLinks } from "./doc-links.mjs";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 
@@ -23,6 +23,31 @@ test("a published document's relative .md links each name a file of the reposito
   ].join("\n");
   assert.deepEqual(missingDocLinks(body, "docs/wisps/400-chat.md", root), ["../../503-group-files.md", "404-nothing.md#part"]);
   assert.deepEqual(missingDocLinks("[up](wisps/503-group-files.md)", "docs/PROTOCOL.md", root), []);
+});
+
+test("a published copy's relative links open from /reference/: another published document, the WISP index, or the file on main", () => {
+  const published = publishedFiles(["docs/wisps/400-chat.md", "docs/wisps/503-group-files.md", "docs/PROTOCOL.md"], [
+    { oldFile: "13-chat.md", file: "400-chat.md" },
+    { oldFile: "503-group-files.md", file: "503-group-files.md" },
+  ]);
+  const body = [
+    "[sibling](503-group-files.md#sharing), [up](../PROTOCOL.md), [old name](13-chat.md), [index](README.md), [map](MAP.md)",
+    "[code](../../packages/core/src/invite.ts#L4), [folder](../../infra/services/hyperdht-relay/), [same page](#log), [out](https://example.org/x.md), [root](/wisps)",
+    "`[text](url.md)` is how a link is written:",
+    "```",
+    "[label](../../example.md)",
+    "```",
+  ].join("\n");
+  assert.equal(publishedLinks(body, "docs/wisps/400-chat.md", published), [
+    "[sibling](https://ghostly.tools/reference/503-group-files.md#sharing), [up](https://ghostly.tools/reference/PROTOCOL.md), [old name](https://ghostly.tools/reference/400-chat.md), [index](https://ghostly.tools/wisps), [map](https://github.com/MiguelMedeiros/ghostly/blob/main/docs/wisps/MAP.md)",
+    "[code](https://github.com/MiguelMedeiros/ghostly/blob/main/packages/core/src/invite.ts#L4), [folder](https://github.com/MiguelMedeiros/ghostly/blob/main/infra/services/hyperdht-relay/), [same page](#log), [out](https://example.org/x.md), [root](/wisps)",
+    "`[text](url.md)` is how a link is written:",
+    "```",
+    "[label](../../example.md)",
+    "```",
+  ].join("\n"));
+  assert.equal(publishedLinks("[a WISP](wisps/400-chat.md) and [the CLI](../packages/cli/README.md)", "docs/PROTOCOL.md", published),
+    "[a WISP](https://ghostly.tools/reference/400-chat.md) and [the CLI](https://github.com/MiguelMedeiros/ghostly/blob/main/packages/cli/README.md)");
 });
 
 test("another repository's issue with no owner, or under this one's owner, is found; this repository's and an upstream's are not", () => {

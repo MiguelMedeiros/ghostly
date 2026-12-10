@@ -232,14 +232,31 @@ export function oneChatOnly(method: string, params: Record<string, unknown>): bo
 const GROUP_EDGES_ONLY: ReadonlySet<string> = new Set(["group.send", "group.edit", "group.react", "group.typing", "group.rename", "group.picture", "group.call", "group.hub", "group.rotate"]);
 
 /**
+ * A command that makes a new group or joins one by its link: a one-shot for it leaves the saved 1:1 chats and the saved
+ * groups' edges unstarted (`deferChats`). The groups' ticks still run (not `deferGroups`): a join knocks at the link's
+ * entry on them. Started, each saved chat put its records and its leave packet on the relays, and each group's edges
+ * theirs: with 12 invites and seven groups saved, a `group join` asked the relay about 41 keys (6 to 9 alone) and its
+ * knock, behind them, never got in, and `group create` 34 keys (none alone); with 500 chats and 50,000 messages
+ * `group create` took 1.8 to 3.5 s and 280 MB instead of 0.4 to 0.6 s and 190 MB.
+ */
+export function newGroupOnly(method: string): boolean {
+  return method === "group.create" || method === "group.join";
+}
+
+/**
  * A command about one group that goes over its edges only (`GROUP_EDGES_ONLY`): a one-shot for it leaves the saved 1:1
  * chats and the other groups' edges unstarted (`deferChats`), and starts the group's own (`startNamedChats`). Started,
  * each saved chat put its records and its leave packet on the relays: with 12 invites saved, one `group send` asked the
  * relay 32 times (3 with none), its whole minute, and a text to an away contact, or the next one-shot, waited behind
  * them. Each other group's edges did the same: with six more groups shared with one member, 31 to 47 times.
+ *
+ * So does `group forget`: its leave goes over the group's edges (a community's admin nobody is connected to is refused
+ * either way), and what a 1:1 chat carries for it waits for that chat's next session (the leave to the admin's contact
+ * chat, beside the tombstone that says it again; a decline its inviter's chat was down for, `StoredGroup.declined`).
+ * It started every saved chat and group first: with 500 chats and 50,000 messages, 1.43-3.31 s and 266-282 MB.
  */
 export function oneGroupOnly(method: string): boolean {
-  return GROUP_EDGES_ONLY.has(method);
+  return GROUP_EDGES_ONLY.has(method) || method === "group.forget";
 }
 
 /**
@@ -254,12 +271,14 @@ export function oneGroupOnly(method: string): boolean {
  * with 50,000. `saved list` reads each saved row by its key, a quoted original by its id and the contact's name from
  * the chat's record: 1.2 s instead of 0.7 s with 30,000 messages, nothing saved. The escrow reads (`escrow list`,
  * `escrow market list`, `escrow status` with no `--refresh`) read the escrow blocks from the store themselves, every
- * chat an unstarted one too: each chat's history was read whole at start and again for its blocks.
+ * chat an unstarted one too: each chat's history was read whole at start and again for its blocks. `events` reads the
+ * event journal only (`EventHub.replay`): 0.6 to 1.1 s and 213 MB instead of 0.42 s and 180 MB with 500 chats and
+ * 50,000 messages.
  */
 const NO_HISTORY_READS: ReadonlySet<string> = new Set([
   "status", "profile.get", "settings.get", "status.get", "companion.status", "chat.list", "group.list", "group.get", "group.history",
   "call.list", "service.list", "identity.list", "x401.credential.list", "app.served", "wallet.list", "wallet.history",
-  "payment.list", "identity.providers", "saved.list", "escrow.list", "escrow.market.list",
+  "payment.list", "identity.providers", "saved.list", "escrow.list", "escrow.market.list", "events.replay",
 ]);
 
 /**
@@ -269,25 +288,41 @@ const NO_HISTORY_READS: ReadonlySet<string> = new Set([
  * 30,000 messages in the profile, about 0.95 s and 200 MB instead of 0.45 s and 140 MB. The wallet's own stores too (an
  * address, a Lightning card's name or default, a wallet removed): each started every chat, 20 relay requests and 0.35 s
  * more with 10 chats and 30,000 messages, a refusal too. A removal tells a contact of a request it closes only on a chat
- * that is open; one away hears when their chat opens.
+ * that is open; one away hears when their chat opens. So do a wallet made, a mint added, an invoice asked for, test
+ * coins, ecash taken and a payment of no chat's (`pay --chat` starts the chat it names): the wallet and its mint only,
+ * nothing a chat is told. Each started every chat: with 10 saved, 32 relay requests, a refusal too.
  */
 const NO_HISTORY_WRITES: ReadonlySet<string> = new Set([
-  "status.set", "status.clear", "companion.off", "x401.key.new", "x401.credential.add", "x401.credential.remove", "service.add", "identity.cancel",
+  "status.set", "status.clear", "companion.off", "x401.key.new", "x401.credential.add", "x401.credential.remove", "service.add", "identity.complete", "identity.cancel",
   "app.serve", "app.unserve", "call.answer", "call.flush", "wallet.address", "lightning.rename", "lightning.default", "wallet.remove", "wallet.withdrawOnchain",
+  "wallet.create", "wallet.mint.add", "wallet.receive", "wallet.faucet", "wallet.redeem", "pay",
 ]);
 
 /**
  * Calls that name their thing by an id of no chat (a proof, a service, a payment, a call) and need the chats once it is
  * found (a proof is withdrawn from each; a call may ring in any): a one-shot for one leaves every saved chat and group
  * unstarted, looks the id up, and starts them only when it names something (api.ts `startOnceFound`). Each started every
- * saved chat first, then said not_found for a typo: with 20 chats, 20 relay requests and 0.4-0.7 s more.
+ * saved chat first, then said not_found for a typo: with 20 chats, 20 relay requests and 0.4-0.7 s more. So do the
+ * escrow actions that name an escrow (its contract is found in the store's escrow blocks, an unstarted chat's too): an
+ * unknown id took 1.5 s and 31 relay requests with 500 chats, 0.4 s and 27 with 10.
  */
-const LOOKED_UP_FIRST: ReadonlySet<string> = new Set(["identity.remove", "service.enable", "service.remove", "payment.reclaim", "call.hangup"]);
+const LOOKED_UP_FIRST: ReadonlySet<string> = new Set([
+  "identity.remove", "service.enable", "service.remove", "payment.reclaim", "call.hangup",
+  "escrow.fund", "escrow.release", "escrow.refund", "escrow.dispute", "escrow.arbitrate", "escrow.cancel", "escrow.sweep",
+]);
+
+/** Whether a one-shot for this call looks the id it names up before any saved chat or group starts (`LOOKED_UP_FIRST`). */
+export function looksUpFirst(method: string): boolean {
+  return LOOKED_UP_FIRST.has(method);
+}
 
 /** Whether a one-shot for this call leaves every saved chat unstarted, its history unread (`NO_HISTORY_READS`, `NO_HISTORY_WRITES`). */
 export function readsNoHistory(method: string, params: Record<string, unknown> = {}): boolean {
   if (method === "call.auto" || method === "group.auto") return params.on === undefined;
   if (method === "escrow.status") return params.refresh !== true;
+  // A setting of this device only (`LOCAL_SETTINGS`): no chat hears of it. Each read every 1:1 chat whole first: with
+  // 30,000 messages in the profile, 0.54 s and 193 MB instead of 0.35 s and 145 MB.
+  if (method === "settings.set") return Object.keys(params).every((key) => key === "force" || LOCAL_SETTINGS.has(key));
   return NO_HISTORY_READS.has(method) || NO_HISTORY_WRITES.has(method);
 }
 
@@ -339,7 +374,7 @@ const LOCAL_WRITES: ReadonlySet<string> = new Set([
  * Settings of this device only: no contact and no relay hears of them (nick, avatar and the relays' do). A one-shot
  * says no presence (`daemonPresence`): only a daemon does, from its start or at once when it is the one that sets it.
  */
-export const LOCAL_SETTINGS: ReadonlySet<string> = new Set(["sendTyping", "autoDownloads", "serveFiles", "daemonPresence", "escrowAutoApproveSats", "escrowOwnerChat"]);
+export const LOCAL_SETTINGS: ReadonlySet<string> = new Set(["sendTyping", "autoDownloads", "serveFiles", "daemonPresence", "escrowAutoApproveSats", "escrowOwnerChat", "escrowMainnetBeta"]);
 
 /**
  * Said on a live session only (WISP 401 § Typing, WISP 902 · Group Mesh § Typing). A one-shot starts the chat or group
@@ -356,7 +391,7 @@ const LIVE_ONLY: ReadonlySet<string> = new Set(["chat.typing", "group.typing"]);
  * no audio to flush and has no service open to close: those said "not found" after 6-12 s online. `call hangup` stays
  * online: a call may ring while a one-shot runs, and be declined.
  */
-const DAEMON_ONLY: ReadonlySet<string> = new Set(["call.start", "call.answer", "call.flush", "service.open", "service.close", "app.open", "app.close", "app.send"]);
+const DAEMON_ONLY: ReadonlySet<string> = new Set(["call.start", "call.answer", "call.flush", "identity.complete", "service.open", "service.close", "app.open", "app.close", "app.send"]);
 
 /** Whether a one-shot for this call opens the profile offline: a read, a change that stays on this device, typing, or what only a daemon does. */
 export function offlineCall(method: string, params: Record<string, unknown>): boolean {
@@ -402,7 +437,9 @@ async function session(g: Globals, options: RuntimeOptions, again = true, first?
   if (client) return throughDaemon(client, anew);
   const [, { callApi, refuseBeforeStart, startNamedChats, startOnceFound }] = await Promise.all([engineHost(), engineApi()]);
   if (first) await refuseBeforeStart(first.method, first.params);
-  const lookup = first && LOOKED_UP_FIRST.has(first.method) ? first.method : undefined;
+  // A call that already starts only the chat it names (`escrow cancel <escrow> --chat Sam`, `oneChatOnly`) is looked up
+  // by its handler: found first, it started every saved chat.
+  const lookup = first && !options.deferChats && LOOKED_UP_FIRST.has(first.method) ? first.method : undefined;
   const host = await openOneShot(g, lookup ? { ...options, deferChats: true } : options);
   if (host instanceof DaemonClient) return throughDaemon(host, anew);
   let looked = false;
@@ -681,7 +718,7 @@ export const SPECIAL: [usage: string, summary: string, options?: Record<string, 
     translate,
   }],
   ["settings get [--show-secret]", "The profile's settings: each key settings set takes with its value in effect (unset: the default)", { "show-secret": o("boolean", "Show credentials too") }],
-  ["settings set <key> <json-value> [--force]", "Change one: relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, autoDownloads, serveFiles, daemonPresence, nick, escrowAutoApproveSats, escrowOwnerChat. daemonPresence true: contacts see this profile online while a daemon runs it (off by default). hyperdhtRelay is kept for the apps: this CLI's own HyperDHT does not dial through it. <json-value> - (or none, piped) reads it from stdin: a TURN password stays out of ps", { force: o("boolean", "Set a nick even if it looks like a seed, a key or ecash") }],
+  ["settings set <key> <json-value> [--force]", "Change one: relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, autoDownloads, serveFiles, daemonPresence, nick, escrowAutoApproveSats, escrowOwnerChat, escrowMainnetBeta. daemonPresence true: contacts see this profile online while a daemon runs it (off by default). hyperdhtRelay is kept for the apps: this CLI's own HyperDHT does not dial through it. <json-value> - (or none, piped) reads it from stdin: a TURN password stays out of ps", { force: o("boolean", "Set a nick even if it looks like a seed, a key or ecash") }],
   ["engine <method> [json-params | -] [--confirm-real] [--show-secret] [--yes] [--force]", "Any call of the app's engine, with its own parameters (engine --list --verbose names them)", { "confirm-real": o("boolean", "Confirm a Mainnet (real money) spend"), "show-secret": o("boolean", "Print a call's secrets"), yes: o("boolean", "Confirm a call that deletes chats or groups"), force: o("boolean", "Send a text that looks like a secret, or remove a chat (or clear the profile) while a delete for everyone has not reached the contact") }],
   ["engine --list [--verbose]", "The engine's calls", { verbose: o("boolean", "With what each call takes: { linkId, label }, ? for an optional one") }],
   ["call pipe [<chat|call>]", "A call's audio on stdin/stdout: raw s16le mono PCM at the call's rate (e.g. with sox or ffmpeg)"],
@@ -1200,7 +1237,7 @@ async function daemonCommand(argv: string[]): Promise<void> {
       print({ running: false, ...(starting === null ? {} : { starting: true, pid: starting }), profile: g.profile, socket: g.paths.socket });
       return;
     }
-    try { print({ running: true, ...(await client.call("status", {}, { timeoutMs: seconds(parsed, 15) * 1000 }) as object), socket: g.paths.socket }); } finally { client.close(); }
+    try { printAnswer({ running: true, ...(await client.call("status", {}, { timeoutMs: seconds(parsed, 15) * 1000 }) as object), socket: g.paths.socket }); } finally { client.close(); }
     return;
   }
   if (sub === "stop") {
@@ -1669,7 +1706,8 @@ async function listenCommand(argv: string[]): Promise<void> {
     // The subscription takes the connection: a chat's contact key is asked on a connection of its own.
     const handle = await start((m, p) => client.call(m, p), async (chat) => {
       const c = await connectDaemon(g.paths, 1000);
-      if (!c) return null;
+      // No daemon answering (one restarting) is a lookup that failed, not a chat with no contact: its event is held.
+      if (!c) throw new CliError("unavailable", "the daemon did not answer");
       try { return ((await c.call("chat.get", { chat }, { timeoutMs: ANSWER_MS })) as { peer?: string }).peer || null; } finally { c.close(); }
     }).catch((error) => { client.close(); throw error; });
     // Followed until stopped, past a daemon restart and past a feed that fell behind (`followDaemon`); a daemon gone
@@ -1791,7 +1829,8 @@ async function settingsCommand(sub: string | undefined, argv: string[]): Promise
     if (kind === "string" && typeof parsedValue !== "string") parsedValue = value;
     if (kind) checkSettingValue(key, kind, parsedValue, value, api && Object.hasOwn(api.SETTING_MAX, key) ? api.SETTING_MAX[key] : undefined);
     const force = parsed.options.force === true ? { force: true } : {};
-    printAnswer(await withSession(g, (s) => s.call("settings.set", { [key]: parsedValue, ...force }), { offline: LOCAL_SETTINGS.has(key) }) as Record<string, unknown>);
+    const params = { [key]: parsedValue, ...force };
+    printAnswer(await withSession(g, (s) => s.call("settings.set", params), { offline: LOCAL_SETTINGS.has(key), deferChats: readsNoHistory("settings.set", params) }) as Record<string, unknown>);
     return;
   }
   throw unknownCommand("settings", sub);
@@ -1881,19 +1920,21 @@ async function identityAddCommand(argv: string[]): Promise<void> {
   requireProfile(g);
   const client = await connectDaemon(g.paths);
   if (client) { await addThroughDaemon(client); return; }
-  const [, { callApi, identityProvider }] = await Promise.all([engineHost(), engineApi()]);
-  // A provider there is none of, refused before the profile opens: it started every saved chat to be refused.
-  identityProvider(provider);
-  const host = await openOneShot(g);
+  const [, { callApi, checkOneShotIdentityAdd }] = await Promise.all([engineHost(), engineApi()]);
+  // Every refusal `identity.add` gives before a signer runs, checked before the profile opens: an app-only or unknown
+  // signer, a missing or malformed bunker link, a bad subject or Pubky's timeout started every saved chat first. A
+  // two-step proof needs a daemon, so it opens offline only to hand off if one is starting; an in-app proof leaves
+  // every saved chat and group unstarted.
+  const { inApp } = checkOneShotIdentityAdd(params);
+  const host = await openOneShot(g, { deferChats: true, deferGroups: true, ...(!inApp ? { offline: true } : {}) });
   if (host instanceof DaemonClient) { await addThroughDaemon(host); return; }
+  if (!inApp) {
+    await host.close();
+    throw new CliError("unavailable", "A proof made in two steps waits in the daemon between them: start `ghostly daemon --detach`, then run this again");
+  }
   const off = host.ctx.hub.onEvent(tell);
   try {
-    const result = await callApi(host.ctx, "identity.add", params) as { done: boolean; draft?: string };
-    if (!result.done) {
-      await callApi(host.ctx, "identity.cancel", { draft: result.draft }).catch(() => {});
-      throw new CliError("unavailable", "A proof made in two steps waits in the daemon between them: start `ghostly daemon --detach`, then run this again");
-    }
-    print(result);
+    print(await callApi(host.ctx, "identity.add", params));
   } finally { off(); await host.close(); }
 }
 
@@ -1991,7 +2032,7 @@ async function tableCommand(name: string, argv: string[]): Promise<void> {
       return joined.answer;
     }
     return result;
-  }, { deferGroups: chatOnly(command.method, params) || newChatOnly(command.method), deferChats: oneChatOnly(command.method, params) || oneGroupOnly(command.method) || readsNoHistory(command.method, params), offline: offlineCall(command.method, params) }, { method: command.method, params });
+  }, { deferGroups: chatOnly(command.method, params) || newChatOnly(command.method), deferChats: oneChatOnly(command.method, params) || oneGroupOnly(command.method) || newGroupOnly(command.method) || readsNoHistory(command.method, params), offline: offlineCall(command.method, params) }, { method: command.method, params });
   if (translator) {
     try { printAnswer(await (await import("./translate")).translateAnswer(result, translator)); } finally { translator.close(); }
     return;

@@ -45,7 +45,7 @@ import { forgetSentOriginal } from "../lib/sentOriginals";
 import { useI18n, type Translate } from "../contexts/I18nContext";
 import { GroupInvitationCard, focusPastRow, rowAfter } from "../components/GroupInvitation";
 import { GroupOthers } from "../components/GroupOthers";
-import { authorName, forgetGroupLocal, groupPath, groupReadAt, groupStatusText, groupUnreadAt, markGroupRead, formerName, memberName, memberPhoto, othersName, sameNamed, withoutTypingOrCall } from "../lib/groups";
+import { authorName, forgetGroupLocal, groupPath, groupReadAt, groupStatusText, groupUnreadAt, markGroupRead, formerName, memberName, memberPhoto, myGroupKeys, othersName, sameNamed, withoutTypingOrCall } from "../lib/groups";
 import { NowPlayingChat, stopPlayingFrom } from "../lib/nowPlaying";
 import { clearChatNotification } from "../lib/notifications";
 import { closeWakeNotices } from "../lib/wakePush";
@@ -165,9 +165,12 @@ function mentionCandidates(group: GroupView, t: Translate): MentionCandidate[] {
   return group.members.filter(m => !m.me).map(m => ({ key: m.key, name: memberName(m, t), tag: `…${m.key.slice(-6)}`, ...(m.nick ? {} : { label: publicKeyLabel(m.key) }) }));
 }
 
-/** The note that captions a payment bubble (`groupPayCaption`, shared with the CLI's group history). */
-function captionOf(payments: Payments, notes: ReadonlyMap<string, GroupPayNote>, message: StoredMessage, myKey: string | undefined): GroupPayNote | undefined {
-  return groupPayCaption(message, payments[message.paymentId!], id => notes.get(id), myKey);
+/**
+ * The note that captions a payment bubble (`groupPayCaption`, shared with the CLI's group history). `mine`: every key I
+ * held in the group (`myGroupKeys`).
+ */
+function captionOf(payments: Payments, notes: ReadonlyMap<string, GroupPayNote>, message: StoredMessage, mine: ReadonlySet<string>): GroupPayNote | undefined {
+  return groupPayCaption(message, payments[message.paymentId!], id => notes.get(id), mine);
 }
 
 /** What the engine writes after "Group created. " and "You joined. ": who can read what (GROUP_READ_NOTE), in the interface's words. */
@@ -241,19 +244,20 @@ const namedNodes = (text: string): ReactNode => text.split(NAMED).map((part, i) 
  * A membership line, naming its member as the roster knows them now; what was stored, when they are gone. The engine
  * stores it in English: the line is said again in the interface's language from its kind, where the stored text has
  * the shape the engine writes. Any other text (a reason the core gave) is shown as it is. Its names are set apart
- * (`namesApart`), for `eventLine`.
+ * (`namesApart`), for `eventLine`. `mine`: every key I wrote the history under (`myGroupKeys`).
  */
-function eventText(message: StoredMessage, group: GroupView, t: Translate, nameSlot?: string): string {
+function eventText(message: StoredMessage, group: GroupView, t: Translate, mine: ReadonlySet<string>, nameSlot?: string): string {
   const say = namesApart(t);
   const member = message.member ? group.members.find(m => m.key === message.member) : undefined;
   const text = message.text;
   // My own key is me whatever the roster says: once removed, it no longer lists me, and my lines still read "You …".
-  const me = !!member?.me || (!!message.member && message.member === group.myKey);
+  // So is a key I held before I was invited back.
+  const me = !!member?.me || (!!message.member && mine.has(message.member));
   // A private group's removal names the admin who signed it (`by`), as the roster or the group's former names know
   // them now; my own removal of someone in my words. Mine, the line of a member back in the group, stays "You were removed".
   if (message.event === "gone" && message.member && message.by && !me) {
     const name = authorName(group, message.member, t);
-    const byMe = message.by === group.myKey || !!group.members.find(m => m.key === message.by)?.me;
+    const byMe = mine.has(message.by) || !!group.members.find(m => m.key === message.by)?.me;
     return byMe ? say("group.event.goneByYou", { name }) : say("group.event.goneBy", { by: authorName(group, message.by, t), name });
   }
   // A member who has left since: the group still knows the name they had (`formerNames`), so their lines are said in
@@ -311,11 +315,11 @@ const NAME_SLOT = "";
  * A membership line (`eventText`), the admin's name in it with the admin's mark, which no name a member picks can be.
  * Not the line that makes them the admin: it says so in its own words, and the mark would only repeat "admin".
  */
-function eventLine(message: StoredMessage, group: GroupView, t: Translate): ReactNode {
+function eventLine(message: StoredMessage, group: GroupView, t: Translate, mine: ReadonlySet<string>): ReactNode {
   const member = message.member ? group.members.find(m => m.key === message.member) : undefined;
-  if (!member || member.me || member.role !== "admin" || message.event === "admin") return namedNodes(eventText(message, group, t));
-  const [before, after, ...more] = eventText(message, group, t, NAME_SLOT).split(NAME_SLOT);
-  if (after === undefined || more.length) return namedNodes(eventText(message, group, t));
+  if (!member || member.me || member.role !== "admin" || message.event === "admin") return namedNodes(eventText(message, group, t, mine));
+  const [before, after, ...more] = eventText(message, group, t, mine, NAME_SLOT).split(NAME_SLOT);
+  if (after === undefined || more.length) return namedNodes(eventText(message, group, t, mine));
   return <>{namedNodes(before)}<bdi>{othersName(memberName(member, t, sameNamed(group.members)), t)}</bdi> <AdminMark testId="group-event-admin" />{namedNodes(after)}</>;
 }
 
@@ -818,19 +822,22 @@ export function GroupChat() {
   const nameOf = replyNames(group, t("chat.reply.you"), t);
   const quoteOf = (m: StoredMessage): QuoteView | undefined => m.replyTo && quoteFor(m.replyTo, quoteIndex, nameOf, t);
   const canPin = group.canSend && !!group.myKey && mayPin(group.profile, group.myKey, group.members.find(m => m.role === "admin")?.key);
-  // A private group knows my lines by the member key I wrote them under: removed and invited back, I hold a new one,
-  // and the group refuses an edit or a deletion of what I wrote before.
-  const underMyKey = (m: StoredMessage) => group.profile !== "mesh" || !group.myKey || m.id.startsWith(`${group.myKey}:`);
+  // A group knows my lines by the member key I wrote them under: removed and invited back (or let back into a community
+  // by a replaced link), I hold a new one, and the group refuses an edit or a deletion of what I wrote before.
+  const underMyKey = (m: StoredMessage) => !group.myKey || m.id.startsWith(`${group.myKey}:`);
   // So does a reaction of mine from before (it stays under the old key): one row with it takes no other of mine.
   let rejoinedAt = 0;
   if (group.profile === "mesh") for (const m of messages) if (m.event === "joined" && !m.member) rejoinedAt = Math.max(rejoinedAt, m.timestamp);
   const reactedBefore = (m: StoredMessage) => !!m.reactions?.me?.e && m.reactions.me.at < rejoinedAt;
+  // A line under a key I held before is still mine to read ("You renamed the group"), not to change (`underMyKey`).
+  const mine = myGroupKeys(group, messages);
 
   const others = group.members.filter(m => !m.me);
   const reachable = others.filter(m => m.online).length;
   // Payments: this device's own bubbles (from the desk, over an edge) and the notes the group shares about them.
   // A note is left out of the timeline only when one of these bubbles is about it: its own caption, or a payment answering it.
-  const ownNotes = new Set(paymentRows.flatMap(m => groupPayTwin(m, payments[m.paymentId!], id => notes.get(id), group.myKey, linkId => groupMemberOfLink(group, linkId)) ?? []));
+  // Mine under any key I held here: invited back, a bubble of mine from before still has its note under my old key.
+  const ownNotes = new Set(paymentRows.flatMap(m => groupPayTwin(m, payments[m.paymentId!], id => notes.get(id), mine, linkId => groupMemberOfLink(group, linkId)) ?? []));
   // Who wrote each member's message (their colour, their picture once per run): see `authorsOf`.
   // A bot's routines folded into one row count as one message of the run (the rest are under it, drawn when it opens).
   const authors = authorsFor(messages, stackHeads, group, ownNotes, key => memberPhoto(group, { key, me: false }, links, faceOf));
@@ -855,12 +862,12 @@ export function GroupChat() {
   // A row of the timeline: an event, a payment's note, or a message. A name of one long word (a member's, the group's)
   // breaks inside the line: unbroken, the centred line ran off both sides of a phone.
   const row = (m: StoredMessage, inStack?: MessageAuthor) => m.event
-    ? <div key={m.id} data-testid="group-event" className="flex justify-center mb-3.5 px-6"><span className="min-w-0 rounded-lg bg-surface-alt/90 px-3 py-1.5 text-center chat-text-system text-text-muted [overflow-wrap:anywhere]">{eventLine(m, group, t)}</span></div>
+    ? <div key={m.id} data-testid="group-event" className="flex justify-center mb-3.5 px-6"><span className="min-w-0 rounded-lg bg-surface-alt/90 px-3 py-1.5 text-center chat-text-system text-text-muted [overflow-wrap:anywhere]">{eventLine(m, group, t, mine)}</span></div>
     // A note about a payment this device is part of is shown under its own bubble instead.
-    : m.groupPay ? (ownNotes.has(m.groupPay.id) ? null : <GroupPaymentNote key={m.id} note={m.groupPay} group={group} />)
+    : m.groupPay ? (ownNotes.has(m.groupPay.id) ? null : <GroupPaymentNote key={m.id} note={m.groupPay} group={group} mine={mine} />)
     : m.paymentId ? <div key={m.id} data-testid="group-payment">
       <MessageRow message={shownOf(m)} peerAck={Number.MAX_SAFE_INTEGER} peerPubKey={peerOf(m.paymentId)} linkId={`group:${groupId}`} {...forwarding.rowProps(shownOf(m))} {...authorProps(m, inStack)} />
-      {(() => { const note = captionOf(payments, notes, m, group.myKey); return note && <GroupPaymentCaption note={note} group={group} />; })()}
+      {(() => { const note = captionOf(payments, notes, m, mine); return note && <GroupPaymentCaption note={note} group={group} mine={mine} />; })()}
     </div>
     // No `peerAck`: a group has no receipts (WISP 902), so a message of mine is sent, one tick, never "Delivered".
     : <MessageRow key={m.id} message={shownOf(m)} linkId={`group:${groupId}`} {...forwarding.rowProps(shownOf(m))} highlight={search.highlight(m.id)} {...authorProps(m, inStack)} payee={payeeOf(m)}
@@ -878,8 +885,17 @@ export function GroupChat() {
   // A contact's invitation, not answered yet (or on its way): its page says who invited and to what, with Accept and
   // Decline, and has nothing a member has (a field, Search, a folder). Over the history kept for a member invited back.
   const invited = !!group.invitation && !group.invitation.viaLink;
-  // A member invited back keeps what was said while they were in (the engine gives such a group no status).
-  const invitedFresh = invited && !group.status && rawMessages.length === 0;
+  // A member invited back keeps what was said while they were in (the engine gives such a group no status). Its rows
+  // not read yet (`reading`, after a reload) are no empty group: the band and the loading line, not the whole-page card.
+  // The engine says such a group is kept (`invitation.kept`): a history of membership lines only leaves `lastMessageAt`
+  // at 0, and it still gets the band from the first render, not the card until its rows come.
+  const invitedFresh = invited && !group.status && !group.invitation?.kept && rawMessages.length === 0 && !reading;
+  // Not a member yet (a contact's invitation, a first knock through a link): the engine knows no member, so nothing opens
+  // a member list (it read "0 members" under "Waiting to be let in").
+  const noMembers = invited || joiningByLink;
+  // One left open closes as the page turns into such a group (removed while looking at it, then invited back; a link's
+  // knock opened over it), and does not open again by itself once the members are known.
+  if (showMembers && noMembers) { setShowMembers(false); setFocusMember(undefined); }
   const noTimeline = joiningByLink || invitedFresh;
   const knockingAgain = !!group.invitation?.viaLink && !!group.status;
   const waitingWith = group.invitation?.waiting ?? 0;
@@ -957,7 +973,7 @@ export function GroupChat() {
     <div ref={setColumn} data-file-drop className="flex-1 flex flex-col h-full min-w-0 bg-chat-bg" data-testid="group-chat" data-status={group.status ?? "invitation"}>
       {/* A member's message that comes while the group is open, read out once to a screen reader. A note shown by my own
           bubble instead is not: the bubble's payment says its step. */}
-      <MessageAnnouncer chat={groupId} linkId={`group:${groupId}`} messages={messages} nameOf={m => m.member ? authorName(group, m.member, t) : group.name || t("group.chat.unnamed")} noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t)} ready={historyIn} />
+      <MessageAnnouncer chat={groupId} linkId={`group:${groupId}`} messages={messages} nameOf={m => m.member ? authorName(group, m.member, t) : group.name || t("group.chat.unnamed")} noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t, mine)} ready={historyIn} />
       <p role="status" data-testid="group-role-live" className="sr-only">{roleSaid}</p>
       {/* On a phone its buttons and gaps are sized in px, as the name is (and as a chat's header, pages/Chat.tsx): in rem
           they grew with the browser's text size and squeezed the name, with the members line under the connection button. */}
@@ -967,8 +983,8 @@ export function GroupChat() {
         <div className="flex items-center gap-3 max-md:gap-[6px] min-w-0">
           {back}
           {/* With a picture, the avatar opens it large; without one, the members, as the line under the name does. A contact's
-              invitation has no member yet (the engine knows only the count the card says): its avatar and line open nothing. */}
-          {invited ? <GroupAvatar picture={group.picture} size={40} glyph={20} testId="group-avatar" className="bg-accent/15" />
+              invitation or a first knock through a link has no member yet: its avatar and line open nothing. */}
+          {noMembers ? <GroupAvatar picture={group.picture} size={40} glyph={20} testId="group-avatar" className="bg-accent/15" />
           : <button ref={avatarButton} onClick={() => (group.picture ? setViewingPicture(true) : setShowMembers(true))} data-testid="group-avatar-open"
             className={`relative rounded-full shrink-0 max-md:p-[2px] ${group.picture ? "cursor-zoom-in" : ""}`}
             {...(group.picture ? { "aria-label": t("common.viewPhoto", { name: isolate(group.name || t("group.chat.unnamed")) }) } : { title: t("group.chat.membersButton"), "aria-label": t("group.chat.membersButton") })}>
@@ -980,17 +996,17 @@ export function GroupChat() {
                   screen's heading, as a menu page's title is (layout/Page.tsx), focusable by the page alone, never by Tab. */}
               <h1 ref={headingRef} tabIndex={-1} dir="auto" className="text-[15px] font-normal m-0 leading-tight truncate text-text-primary outline-none" data-testid="group-name">{group.name || t("group.chat.unnamed")}</h1>
             </div>
-            {invited ? <p data-testid="group-members" className="m-0 max-w-full text-xs text-text-muted truncate">{subtitle}</p>
+            {noMembers ? <p data-testid="group-members" className="m-0 max-w-full text-xs text-text-muted truncate">{subtitle}</p>
             // On a phone where a tap lands reaches up over the name: the line alone is 24px tall, under a thumb's 44px. The
             // cut with … is inside it, so it does not clip that taller area.
-            : <button onClick={() => setShowMembers(true)} data-testid="group-members" className="relative block max-w-full text-start text-xs text-text-muted hover:text-accent cursor-pointer max-md:min-h-[24px] max-md:min-w-[44px] max-md:before:absolute max-md:before:inset-x-0 max-md:before:bottom-0 max-md:before:-top-[20px] max-md:before:content-['']">
+            : <button onClick={() => setShowMembers(true)} data-testid="group-members" className="relative block max-w-full text-start text-xs text-text-muted hover:text-accent cursor-pointer touch:min-h-[24px] touch:min-w-[44px] touch:before:absolute touch:before:inset-x-0 touch:before:bottom-0 touch:before:-top-[20px] touch:before:content-['']">
               <span className="block truncate">
               <GroupTypingLine group={group}>{subtitle}</GroupTypingLine>
               </span>
             </button>}
           </div>
         </div>
-        <div className="flex items-center gap-1 max-md:gap-[4px] shrink-0">
+        <div className="flex items-center gap-1 touch:gap-[4px] shrink-0">
           {group.status === "active" && <GroupConnection group={group} />}
           {/* Only in a group whose admin named a call node (WISP 602); another group opened ends this one's call. */}
           {group.status === "active" && groupCallOf(group) && <GroupCallButton key={group.id} group={group} />}
@@ -1001,18 +1017,18 @@ export function GroupChat() {
           {/* Only while a bot's card is here (WISP 405 · Status Cards). */}
           <TasksButton rows={cardRows} nameOf={author => nameOf("peer", author) ?? `…${author.slice(-6)}`} faceOf={memberFace} />
           {canShare && !phoneHeader && <button ref={shareRef} onClick={() => void openShare()} data-testid="group-share" title={t("group.chat.shareHint")} aria-label={t("group.chat.shareLink")}
-            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent/15 px-[11px] text-sm font-semibold text-accent hover:bg-accent/20 hover:text-accent-hover forced-colors:border-[color:ButtonText] max-md:min-h-[44px] max-md:min-w-[44px] max-md:px-[9px]">
+            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent/15 px-[11px] text-sm font-semibold text-accent hover:bg-accent/20 hover:text-accent-hover forced-colors:border-[color:ButtonText] touch:min-h-[44px] touch:min-w-[44px] touch:px-[9px]">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>
             <span className="@max-[480px]/group-head:hidden">{t("group.chat.shareLink")}</span>
           </button>}
           <div className="relative" ref={menuRef}>
-            <button ref={optionsRef} onClick={() => setMenuOpen(!menuOpen)} onKeyDown={openOnArrow(() => setMenuOpen(true))} className="flex items-center justify-center p-2 max-md:h-[44px] max-md:w-[44px] max-md:p-0 text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer" title={t("chat.options")} aria-haspopup="true" aria-expanded={menuOpen} data-testid="group-options">
+            <button ref={optionsRef} onClick={() => setMenuOpen(!menuOpen)} onKeyDown={openOnArrow(() => setMenuOpen(true))} className="flex items-center justify-center p-2 touch:h-[44px] touch:w-[44px] touch:p-0 text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer" title={t("chat.options")} aria-haspopup="true" aria-expanded={menuOpen} data-testid="group-options">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="1" /><circle cx="12" cy="5" r="1" /><circle cx="12" cy="19" r="1" /></svg>
             </button>
             <Menu testId="group-options-menu" open={menuOpen} onClose={closeMenu} anchorRef={menuRef} focusFirst>
               {canShare && phoneHeader && <MenuItem testId="group-share" title={t("group.chat.shareHint")} onClick={() => { closeMenu(); void openShare(); }}>{t("group.chat.shareLink")}</MenuItem>}
               {/* Not on a group not joined: it has no member list yet, and nothing comes from it to mute. */}
-              {!invited && <MenuItem onClick={() => { setShowMembers(true); closeMenu(); }}>{t("group.menu.members")}</MenuItem>}
+              {!noMembers && <MenuItem onClick={() => { setShowMembers(true); closeMenu(); }}>{t("group.menu.members")}</MenuItem>}
               {!invited && <MuteMenuItem chat={groupChat(group.id)} onChoose={() => { closeMenu(); setShowMute(true); }} onDone={closeMenu} />}
               {!invited && <TranslateMenuItem chat={groupChat(group.id)} onChoose={() => { closeMenu(); setShowTranslate(true); }} />}
               {!invited && <FolderMenuItem chat={groupChat(group.id)} onChoose={() => { closeMenu(); setShowFolders(true); }} />}
@@ -1033,7 +1049,7 @@ export function GroupChat() {
       <OfflineBanner inChat />
       <ReconnectingBanner inChat />
       {!noTimeline && <ChatSearchBar search={search} nameOf={m => m.sender === "me" ? t("chat.reply.you") : m.nick ?? (group.name || t("group.chat.unnamed"))}
-        noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t)} />}
+        noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t, mine)} />}
       {!noTimeline && <PinnedBar pin={group.pin} index={quoteIndex} onUnpin={canPin ? () => pinMessage(undefined, true) : undefined} returnFocus={optionsRef} />}
       {!noTimeline && <EscrowBarSlot linkId={`group:${groupId}`} returnFocus={optionsRef} />}
 

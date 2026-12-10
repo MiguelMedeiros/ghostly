@@ -305,7 +305,8 @@ describe("Lightning in", () => {
 });
 
 describe("Lightning out", () => {
-  const INVOICE = fakeInvoice(90, new Uint8Array(32).fill(9));
+  // Valid for a day: a payment below is made hours into fake time, and an expired invoice is never quoted nor paid.
+  const INVOICE = fakeInvoice(90, new Uint8Array(32).fill(9), "", 24 * 3600);
   const meltQuote = (state: string, extra: object = {}) => ({ quote: "m1", request: INVOICE, amount: Amount.from(90), fee_reserve: Amount.from(10), unit: "sat", state, expiry: 0, ...extra });
   const unspent = [{ state: "UNSPENT" }, { state: "UNSPENT" }, { state: "UNSPENT" }];
 

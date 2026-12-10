@@ -8,9 +8,9 @@
 | Editors | Ghostly contributors; maintainer review pending |
 | Dependencies | [400](400-chat.md), [401](401-paired-chat.md), [403](403-dht-text.md), [03](03-capabilities.md), [1000](1000-storage.md), [1002](1002-s3-storage.md), [200](200-payments.md) |
 | Implementation | Experimental: `hold/1` in web, extension and desktop clients; exercised against a local S3-compatible server |
-| Summary | Text, a picture or a payment request sent while a contact is away waits, sealed, in your own S3 bucket and reaches them when they are back. |
+| Summary | Text up to 16 KiB, a file or voice message up to 8 MiB, or a Cashu or Lightning request waits, sealed, in your S3 bucket until an away contact returns. |
 | Availability | Available |
-| Notes | Experimental, in chats with the switch on at both ends; web, desktop and extension. Picked up until seven days after you were last online. Ecash is never held. |
+| Notes | Experimental, in chats with the switch on at both ends; web, desktop and extension. Picked up at most seven days after it was sent, sooner if you stay offline meanwhile; never extended. Ecash is never held. |
 
 > This is a review draft. Candidate numbers and new wire formats are not registered standards. Normative language describes a candidate requirement, not a shipped guarantee. See the [catalogue](README.md).
 
@@ -30,7 +30,7 @@ In the one chat of [400](400-chat.md), holding is what lets a chat that is not `
 | (b) A mailbox the contact designates (their own storage) | The reader's space | The reader, who must pre-issue write slots (presigned `PUT`s) to each sender on a live session | Slots expire seven days after the reader was last online: the one who is away is the one who cannot renew | The reader's bucket must allow writes from every contact's client origin |
 | (c) Larger DHT records only | Relays and the DHT | Nobody; relays already rate-limit and evict | Records are replaced by every publish and retained at the relay's discretion | None, but a picture does not fit in 1,000 bytes and never will |
 
-(a) keeps the reader's exposure bounded and the reader's setup at zero, needs no server of Ghostly's, and its honest bound is the one people expect: *a held item can be picked up until seven days after the sender was last online*. (b) inverts who must be online to keep things alive. (c) preserves nothing but text and turns relays into a message store, which [403](403-dht-text.md) and the roadmap explicitly avoid.
+(a) keeps the reader's exposure bounded and the reader's setup at zero, needs no server of Ghostly's, and its honest bound is the one people expect: *a held item can be picked up for at most seven days after it was sent*. (b) inverts who must be online to keep things alive. (c) preserves nothing but text and turns relays into a message store, which [403](403-dht-text.md) and the roadmap explicitly avoid.
 
 ## Consent: `hold/1`
 
@@ -86,7 +86,7 @@ The record carries both roles: each side reads the other's pointer to learn what
 ## What this does and does not promise
 
 - Storage and relays see ciphertext, object sizes, the number of items, and when they move. The sender's storage provider also sees the reader's address and the time it comes back; someone self-hosting their storage learns when their contact returns. This is the same class of exposure as relay polling, and it is stated in the setting.
-- A held item can be picked up until seven days after the sender was last online, because only the sender can re-sign its read addresses. A sender offline for a week strands what it held until it is back.
+- A held item can be picked up at most seven days after it was sent: its `expires` is set when it is held and never extended, however often the sender re-signs its read addresses. It can be sooner when the sender stays offline, because only the sender republishes its pointer (hourly, TTL at most a day). A sender offline past an item's `expires` drops it, failed, when it is back (revision 2026-12-08: written down, not changed).
 - A Lightning invoice inside a held request may expire before it is read; the request's Cashu endpoint does not.
 - Ordering is per sender by sequence; nothing is promised across the two directions or across held and live delivery. Ids deduplicate an item that arrives both ways.
 - No retention or availability beyond the person's own storage provider's. A bucket that loses objects loses held items; the sender's row still says `held` until it learns otherwise (a fetch that fails is reported, not silently skipped).

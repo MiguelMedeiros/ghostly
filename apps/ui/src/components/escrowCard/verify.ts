@@ -47,6 +47,8 @@ export interface EscrowSecurityInput {
   engineRecomputedAddress?: string;
   engineAddressMismatch?: boolean;
   engineAddressMismatchReason?: string;
+  /** True when per-profile Mainnet (Beta) is enabled (or when recovering an already-funded Mainnet contract). */
+  allowMainnet?: boolean;
 }
 
 export interface EscrowSecurityEvaluation {
@@ -90,16 +92,25 @@ export function evaluateEscrowCardSecurity(input: EscrowSecurityInput): EscrowSe
   const arbitratorXonly = roleKeys?.arbitratorXonly?.trim();
   const hasAllRoleKeys = Boolean(buyerXonly && sellerXonly && arbitratorXonly);
 
+  const allowMainnet = Boolean(input.allowMainnet || ESCROW_MAINNET_ENABLED);
   const rawNetwork = String(card.network ?? "").trim().toLowerCase();
-  if (!ESCROW_MAINNET_ENABLED && (rawNetwork === "bitcoin" || rawNetwork === "mainnet" || rawNetwork === "bitcoin_mainnet")) {
+  if (rawNetwork === "mainnet" || rawNetwork === "bitcoin_mainnet") {
     return {
       blocked: true,
-      code: "mainnet_disabled",
-      reason: "Mainnet escrow is disabled by policy (ESCROW_MAINNET_ENABLED = false).",
+      code: allowMainnet ? "unknown_network" : "mainnet_disabled",
+      reason: allowMainnet
+        ? `Non-canonical Mainnet network identifier (${rawNetwork}); expected "bitcoin".`
+        : "Mainnet Protected Payments (Beta) are disabled in Settings.",
       verified: false,
       hasAllRoleKeys,
     };
   }
+
+  const isMainnetContract =
+    rawNetwork === "bitcoin" || expectedContract?.network === "bitcoin";
+  const cryptoAllowMainnet =
+    rawNetwork === "bitcoin" &&
+    (!expectedContract || expectedContract.network === "bitcoin");
 
   const candidateAddresses = [
     card.address,
@@ -109,14 +120,36 @@ export function evaluateEscrowCardSecurity(input: EscrowSecurityInput): EscrowSe
     roleKeys?.arbitratorPayoutAddress,
   ];
   for (const addr of candidateAddresses) {
-    if (!ESCROW_MAINNET_ENABLED && looksLikeMainnetAddress(addr)) {
+    if (!isMainnetContract && looksLikeMainnetAddress(addr)) {
       return {
         blocked: true,
-        code: "mainnet_disabled",
-        reason: "Mainnet Bitcoin addresses (bc1/1/3) are disabled by policy (ESCROW_MAINNET_ENABLED = false).",
+        code: allowMainnet ? "network_mismatch" : "mainnet_disabled",
+        reason: allowMainnet
+          ? "Mainnet Bitcoin addresses (bc1/1/3) cannot be used on a test-network contract."
+          : "Mainnet Bitcoin addresses (bc1/1/3) are disabled by policy.",
         verified: false,
         hasAllRoleKeys,
       };
+    }
+  }
+  if (cryptoAllowMainnet) {
+    const rolePayouts = [
+      roleKeys?.buyerPayoutAddress,
+      roleKeys?.sellerPayoutAddress,
+      roleKeys?.arbitratorPayoutAddress,
+    ];
+    for (const addr of rolePayouts) {
+      if (!addr) continue;
+      const check = validateEscrowPayoutAddress(addr, "bitcoin", { allowMainnet: true });
+      if (!check.ok) {
+        return {
+          blocked: true,
+          code: check.code,
+          reason: check.reason,
+          verified: false,
+          hasAllRoleKeys,
+        };
+      }
     }
   }
 
@@ -160,7 +193,9 @@ export function evaluateEscrowCardSecurity(input: EscrowSecurityInput): EscrowSe
     };
 
     try {
-      const derived = derivePlsEscrowTaproot(spec);
+      const derived = derivePlsEscrowTaproot(spec, {
+        allowMainnet: cryptoAllowMainnet || allowMainnet,
+      });
       derivedAddress = derived.address;
     } catch (err) {
       return {
@@ -173,7 +208,9 @@ export function evaluateEscrowCardSecurity(input: EscrowSecurityInput): EscrowSe
     }
 
     if (card.address !== undefined) {
-      const verified = verifyEscrowAddress(spec, card.address);
+      const verified = verifyEscrowAddress(spec, card.address, {
+        allowMainnet: cryptoAllowMainnet || allowMainnet,
+      });
       if (!verified.ok || card.address.trim().toLowerCase() !== derivedAddress.toLowerCase()) {
         return {
           blocked: true,
@@ -229,9 +266,12 @@ export function evaluateEscrowCardSecurity(input: EscrowSecurityInput): EscrowSe
   }
 
   if (!hasAllRoleKeys && card.address !== undefined) {
-    const check = validateEscrowPayoutAddress(card.address, card.network);
+    const check = validateEscrowPayoutAddress(card.address, card.network, {
+      allowMainnet: cryptoAllowMainnet || allowMainnet,
+    });
     const lower = card.address.trim().toLowerCase();
-    const expectedPrefix = card.network === "regtest" ? "bcrt1p" : "tb1p";
+    const expectedPrefix =
+      card.network === "bitcoin" ? "bc1p" : card.network === "regtest" ? "bcrt1p" : "tb1p";
     if (!check.ok || !lower.startsWith(expectedPrefix)) {
       return {
         blocked: true,
@@ -255,6 +295,17 @@ export function evaluateEscrowCardSecurity(input: EscrowSecurityInput): EscrowSe
         "Cannot verify Taproot escrow address: fewer than 3 participant x-only public keys are bound.",
       verified: false,
       hasAllRoleKeys: false,
+    };
+  }
+
+  if (isMainnetContract && !allowMainnet) {
+    return {
+      blocked: true,
+      code: "mainnet_disabled",
+      reason: "Mainnet Protected Payments (Beta) are disabled in Settings.",
+      derivedAddress,
+      verified: false,
+      hasAllRoleKeys,
     };
   }
 
@@ -437,6 +488,7 @@ export function networkFaucetUrl(network: EscrowNetwork): string | undefined {
       return "https://mempool.space/testnet4/faucet";
     case "testnet":
       return "https://coinfaucet.eu/en/btc-testnet/";
+    case "bitcoin":
     case "regtest":
       return undefined;
   }

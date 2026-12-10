@@ -6,10 +6,19 @@
 import type { Translate, TranslationKey } from "../locales/translate";
 import { contactTag } from "./publicKeyLabel";
 
-let closer: (() => void) | null = null;
+/**
+ * Why they close: the whole profile locked or went relay-only ("profile": Lock Now, which locks every page, or Hide my
+ * IP), or only this page locked ("page": it started locked, or its own time away was up).
+ */
+export type ServiceWindowsClose = "profile" | "page";
 
-/** How to close them: set by the Desktop host, the extension's (its viewer tabs) and the web's (its drawn view). */
-export function setServiceWindowsCloser(next: (() => void) | null): void {
+let closer: ((why: ServiceWindowsClose) => void) | null = null;
+
+/**
+ * How to close them: set by the Desktop host, the extension's (its viewer tabs) and the web's (its drawn view). Only
+ * the extension's are served by something other than the page that opened them (its one peer, for every tab).
+ */
+export function setServiceWindowsCloser(next: ((why: ServiceWindowsClose) => void) | null): void {
   closer = next;
 }
 
@@ -17,9 +26,44 @@ export function setServiceWindowsCloser(next: (() => void) | null): void {
 let closes = 0;
 
 /** Closes every one of them, where the app has them. */
-export function closeServiceWindows(): void {
+export function closeServiceWindows(why: ServiceWindowsClose = "profile"): void {
   closes += 1;
-  closer?.();
+  closer?.(why);
+}
+
+/*
+ * The extension runs the app in several tabs, each with its own lock (its time away is its own), and one peer serves
+ * the contact's apps for all of them: a tab that locks alone closes them only if no other tab is unlocked. An unlocked
+ * page holds a lock the other pages can see, which goes with the page; its name is its own, so a page asking never
+ * counts itself.
+ */
+const UNLOCKED = "ghostly-unlocked:";
+const page = Math.random().toString(36).slice(2);
+/** Settles once this page's lock is let go: a page that just locked asks about the others only after. */
+let letGone: Promise<unknown> = Promise.resolve();
+
+/** Holds this page's lock while it is unlocked: the returned function lets it go. */
+export function holdUnlocked(): () => void {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (typeof locks?.request !== "function") return () => {};
+  let letGo!: () => void;
+  const gone = new Promise<void>((resolve) => { letGo = resolve; });
+  letGone = locks.request(UNLOCKED + page, () => gone).catch(() => {});
+  return letGo;
+}
+
+/**
+ * Whether another page of the app is unlocked, once this page's own lock is let go: two tabs locking at once then see
+ * each other gone, and one of them closes. Where locks cannot be read, none is.
+ */
+export async function otherPageUnlocked(): Promise<boolean> {
+  await letGone;
+  try {
+    const { held = [] } = (await navigator.locks?.query()) ?? {};
+    return held.some((lock) => lock.name?.startsWith(UNLOCKED) && lock.name !== UNLOCKED + page);
+  } catch {
+    return false;
+  }
 }
 
 /**

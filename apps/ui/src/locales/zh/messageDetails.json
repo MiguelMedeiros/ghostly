@@ -207,6 +207,7 @@
   },
   "unit": {
     "bytes": "{{n}} 字节",
+    "bytes_one": "{{n}} 字节",
     "daysHours": "{{d}} 天 {{h}} 小时",
     "hoursMinutes": "{{h}} 小时 {{min}} 分",
     "kbits": "{{n}} kbit/s",
