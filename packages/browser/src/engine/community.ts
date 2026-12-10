@@ -2,7 +2,7 @@ import {
   COMMUNITY_LIMITS, COMMUNITY_TOPOLOGY, CommunitySession, GROUP_READ_NOTE_COMMUNITY, KNOCK_TTL_MS, MAX_KNOCKS, MEMBER_KEY,
   beaconKeys, beaconRecords, communityCommitHash, createIdentity, decodeCommunityLink, doorHubs, groupName, entryParams, publicKeyFromZ32, encodeCommunityLink, freshHubs, identityFromSeedB64, knockIdentity, knockRecords, lobbyKeys, lobbyRecords, memberAdmissions, mergeBeacon, newerHead, readBeaconHead, type CommunityHead,
   mentionsMember, receivedTimestamp, mergeKnocks, mergeLobby, pickHubs, rankHubs, readBeacon, readKnocks, readLobby, rosterHas, routedCommunityFrame, shouldBeHub,
-  GROUP_HAVE_FRAME, WATCH_PEER_MS, COMMUNITY_PIN_FRAME, communitySeqAtLoad, communityCallFrameFresh,
+  GROUP_HAVE_FRAME, WATCH_PEER_MS, COMMUNITY_PIN_FRAME, COMMUNITY_EDIT_FRAME, COMMUNITY_REACTION_FRAME, communitySeqAtLoad, communityCallFrameFresh,
   type CommunityFrame, type CommunityLeaveFrame, type CommunityMessageFrame, type GroupEdit, type GroupFileMeta, type GroupMention, type WireReply, type StatusCard, type CommunityState, type GroupEntryLink, type GroupMeta, type GroupMetaChange, type Hub, type Knock, type Roster,
 } from "@ghostly/core";
 import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupView, StoredGroup, StoredMessage } from "../shared/types";
@@ -2674,6 +2674,8 @@ export class Communities {
       // would push the oldest texts out of what a member back from away gets.
       // A call's presence and signals (WISP 603) are live too: the hubs pass them on, nobody keeps or catches them up.
       fleeting: frame => frame.t === GROUP_HAVE_FRAME || isCommunityCallFrame(frame),
+      // An edit or a reaction that comes before its message is handed again with it: the app holds it in memory only.
+      about: frame => (frame.t === COMMUNITY_EDIT_FRAME || frame.t === COMMUNITY_REACTION_FRAME) && typeof frame.id === "string" ? frame.id : undefined,
       pair: m => this.deliver(id, () => this.host.communityPair?.(id, m.sender, m.payload)),
       changed: () => { void this.membershipChanged(id); },
       metaChanged: (by, change, at) => {
