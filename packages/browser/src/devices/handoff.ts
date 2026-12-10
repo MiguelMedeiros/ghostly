@@ -48,7 +48,7 @@ import type { HandoffTakerFacts } from "./handoffWallets";
  */
 export const STOPPED_STEP = "stopped:";
 /** The failures of pass 2 that the screen shows again after the reload. */
-const SHOWN_AFTER_RELOAD = new Set<HandoffFailure>(["stalled", "dropped", "damaged", "cancelled"]);
+const SHOWN_AFTER_RELOAD = new Set<HandoffFailure>(["stalled", "dropped", "damaged", "cancelled", "failed"]);
 /** A take the taker's settle wait gave up waiting for. */
 const NO_ANSWER: unique symbol = Symbol("no answer");
 
@@ -958,7 +958,13 @@ export class HandoffGiver {
     this.haveBuffer = emptyHave();
     const session = this.sessionFor(from);
     if (!session?.key || !session.peer) return;
-    void this.sendPass(session).catch(() => this.reset("failed"));
+    const id = this.id;
+    void this.sendPass(session).catch(() => this.exclusive(async () => {
+      if (this.id !== id || (this.phase !== "pass1" && this.phase !== "pass2")) return;
+      if (this.peer && this.ports.links.live(this.peer)) this.out(handoffCancelFrame("failed"));
+      if (this.phase === "pass2") { this.failure = "failed"; await this.backToActive(); }
+      else this.reset("failed");
+    }));
   }
 
   /** The manifest of this pass and its parts, from what the taker said it holds. */
@@ -1015,8 +1021,9 @@ export class HandoffGiver {
       this.paused = true;
       this.changed();
     }, Math.min(HANDOFF_TIMINGS.stallMs / 4, 30_000));
-    const result = await this.sender.send(out, this.have!.p, session.key!, (frame) => this.out(frame));
-    clearInterval(this.stallTimer);
+    let result: "done" | "stopped";
+    try { result = await this.sender.send(out, this.have!.p, session.key!, (frame) => this.out(frame)); }
+    finally { clearInterval(this.stallTimer); }
     if (result !== "done" || this.stopped) return;
     this.passDone = pass === 2;
     this.changed();
@@ -1107,6 +1114,7 @@ export class HandoffGiver {
     if (this.phase === "released" || this.phase === "failed") return;
     this.sender.stop();
     this.bundleMade = null;
+    clearInterval(this.stallTimer);
     clearInterval(this.stuckTimer);
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     this.phase = "failed";
@@ -1445,7 +1453,7 @@ export class HandoffTaker {
         if (!why || from !== this.peer) return;
         // A cancel after a release counts only once a turn above the released one is on the network (the take finds out).
         if (this.phase === "installing" || this.phase === "settling" || this.phase === "unsettled" || this.phase === "done") return;
-        await this.giveUp(why === "password" ? "password" : why === "damaged" ? "damaged" : why === "stalled" ? "stalled" : "cancelled");
+        await this.giveUp(why === "password" ? "password" : why === "damaged" ? "damaged" : why === "stalled" ? "stalled" : why === "failed" ? "failed" : "cancelled");
         return;
       }
       default: return;
