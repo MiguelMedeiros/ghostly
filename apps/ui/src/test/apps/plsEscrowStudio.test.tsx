@@ -375,6 +375,57 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     const failed = screen.getByTestId("pls-verify-result");
     expect(failed).toHaveAttribute("data-verified", "false");
     expect(failed).toHaveAttribute("data-error-code", "address_mismatch");
+    expect(failed).toHaveTextContent("Address verification failed. Do not fund this address.");
+
+    // A recognised contract or envelope, two blocks in one paste, or any paste naming an address keeps the warning on `invalid_frame`.
+    const badCommunication = JSON.stringify({ ...JSON.parse(contractFileJson), communication: "bad" });
+    const noDocument = JSON.stringify({ ...valid.envelope, contract: { ...valid.envelope.contract, document: undefined } });
+    const protoKey = JSON.stringify(valid.envelope).replace(/^\{/, '{"__proto__":{},');
+    for (const paste of [
+      badCommunication,
+      `${valid.block}\n${other.block}`,
+      noDocument,
+      protoKey,
+      `Fund ${other.derived.address} today`,
+    ]) {
+      fireEvent.change(screen.getByTestId("pls-verify-textarea"), { target: { value: paste } });
+      await user.click(screen.getByTestId("pls-verify-submit"));
+      const refused = screen.getByTestId("pls-verify-result");
+      expect(refused).toHaveAttribute("data-error-code", "invalid_frame");
+      expect(refused).toHaveTextContent("Address verification failed. Do not fund this address.");
+    }
+  });
+
+  it("tells a paste that is not a pls-escrow block to paste the whole block, not that an address failed, and keeps Verify off while the paste is blank", async () => {
+    const { user } = renderApp(<PlsEscrowStudio onClose={() => {}} />);
+    await user.click(screen.getByTestId("pls-tab-inspector"));
+
+    const verify = screen.getByTestId("pls-verify-submit");
+    expect(verify).toBeDisabled();
+    fireEvent.change(screen.getByTestId("pls-verify-textarea"), { target: { value: " \n " } });
+    expect(verify).toBeDisabled();
+
+    for (const paste of ["hello", "```pls-market\n{}\n```", "```pls-escrow\n```"]) {
+      fireEvent.change(screen.getByTestId("pls-verify-textarea"), { target: { value: paste } });
+      await user.click(verify);
+      const failed = screen.getByTestId("pls-verify-result");
+      expect(failed).toHaveAttribute("data-error-code", "invalid_frame");
+      expect(failed).toHaveTextContent("This is not a complete pls-escrow block.");
+      expect(failed).not.toHaveTextContent("Do not fund");
+    }
+    // The code and the reason stay behind the ⓘ.
+    await user.click(screen.getByTestId("pls-verify-error-notice-info"));
+    expect(screen.getByTestId("pls-verify-error-notice-details")).toHaveTextContent("invalid_frame:");
+  });
+
+  it("names a payout field without its hint when it refuses a Mainnet address", async () => {
+    renderApp(<PlsEscrowStudio onClose={() => {}} />);
+    fireEvent.change(screen.getByTestId("pls-input-seller-address"), {
+      target: { value: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" },
+    });
+    const alert = await screen.findByTestId("pls-builder-error");
+    expect(alert).toHaveTextContent("Mainnet addresses are blocked in Seller Payout Address.");
+    expect(alert).not.toHaveTextContent("optional");
   });
 
   it("blocks Copy/Send on empty or sample keys, defers messagePage until Market opens, hides Select on demo arbitrators, and sends once 3 fresh keys are entered", async () => {
