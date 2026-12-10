@@ -386,7 +386,8 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
   };
   const grant = async (shown: AppPreview) => {
     const app = await engine.call("appInstall", { stage: shown.stage, digest: shown.digest, grant: [...shown.manifest.permissions], asks: [...shown.asks] });
-    await forgetLinkedFilesOnGrant(app.ref, shown.asks);
+    // Only what this press granted: one another tab installed first (and picked a folder for since) keeps its links.
+    await forgetLinkedFilesOnGrant(app.ref, app.granted ?? shown.asks);
     return app;
   };
   const install = async () => {
@@ -632,7 +633,7 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
           {app.pending.added.length > 0 && <Permissions asks={app.pending.added} update />}
           {/* Update grants only the update listed here: another one found since is refused, and the list read again shows it. */}
           <div className="flex justify-end">
-            <Button variant="primary" data-testid="app-update-accept" disabled={busy} loading={pending === "update"} onClick={() => void act(async () => { const added = [...app.pending!.added]; await engine.call("appUpdateAccept", { ref: app.ref, sequence: app.pending!.sequence, added }); await forgetLinkedFilesOnGrant(app.ref, added); }, false, "update", appUpdateErrorView)}>{t("apps.install.update")}</Button>
+            <Button variant="primary" data-testid="app-update-accept" disabled={busy} loading={pending === "update"} onClick={() => void act(async () => { const added = [...app.pending!.added]; const now = await engine.call("appUpdateAccept", { ref: app.ref, sequence: app.pending!.sequence, added }); await forgetLinkedFilesOnGrant(app.ref, now.granted ?? added); }, false, "update", appUpdateErrorView)}>{t("apps.install.update")}</Button>
           </div>
         </div>
       )}

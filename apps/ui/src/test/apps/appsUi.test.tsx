@@ -1259,6 +1259,52 @@ describe("with the apps flag on", () => {
       await waitFor(() => expect(fakeEngine.callsTo("appUpdateAccept")).toHaveLength(1));
       expect(await files.list(REF, "Chess")).toHaveLength(1);
     });
+
+    // Two tabs: this one's screen was opened first; the other installs, or accepts the update, then picks a folder.
+    // The engine answers this tab's press with what it granted: nothing new, so the other tab's folder stays.
+    const otherTab = () => {
+      const files = webLinkedFiles({ text: () => ({}) as never, ask: async () => ({ files: [{ path: "Private/tax.pdf", file: new Blob(["1040"]) }] }) });
+      setLinkedFiles(files);
+      let installedThere = false;
+      return { files, installedThere: () => installedThere, install: async () => { installedThere = true; await files.pick(REF, "Chess", { folder: true, accept: [] }); } };
+    };
+
+    it("Install on a screen opened before another tab installed the same version keeps the folder that tab picked", async () => {
+      const tab = otherTab();
+      fakeEngine.on("appPreview", () => preview({ asks: ["chat", "files"] }))
+        .on("appInstall", () => installed({ permissions: ["chat", "files"], granted: tab.installedThere() ? [] : ["chat", "files"] }));
+      const onInstalled = vi.fn();
+      const { user } = renderApp(<AppInstallDialog source={{ url: URL_ }} onClose={() => {}} onInstalled={onInstalled} />);
+      const confirm = await screen.findByTestId("app-install-confirm");
+      await tab.install();
+      await user.click(confirm);
+      await waitFor(() => expect(onInstalled).toHaveBeenCalled());
+      expect(await tab.files.list(REF, "Chess")).toHaveLength(1);
+    });
+
+    it("a first install that grants files drops links an earlier grant left", async () => {
+      const files = await linked();
+      fakeEngine.on("appPreview", () => preview({ asks: ["chat", "files"] })).on("appInstall", () => installed({ permissions: ["chat", "files"], granted: ["chat", "files"] }));
+      const onInstalled = vi.fn();
+      const { user } = renderApp(<AppInstallDialog source={{ url: URL_ }} onClose={() => {}} onInstalled={onInstalled} />);
+      await user.click(await screen.findByTestId("app-install-confirm"));
+      await waitFor(() => expect(onInstalled).toHaveBeenCalled());
+      expect(await files.list(REF, "Chess")).toEqual([]);
+    });
+
+    it("Update on a screen drawn before another tab accepted that update keeps the folder that tab picked", async () => {
+      const tab = otherTab();
+      fakeEngine.on("appList", () => []).on("appUpdateAccept", () => installed({ permissions: ["chat", "files"], granted: tab.installedThere() ? [] : ["files"] }));
+      const { user } = renderApp(<InstalledAppDialog onClose={() => {}} onOpen={() => {}}
+        app={installed({ pending: { sequence: 9, version: "1.4.0", added: ["files"] } })} />);
+      const update = await screen.findByTestId("app-update-accept");
+      await tab.install();
+      await user.click(update);
+      await waitFor(() => expect(fakeEngine.callsTo("appUpdateAccept")).toHaveLength(1));
+      // Done once the button is free again: what the press forgets, it forgot by then.
+      await waitFor(() => expect((screen.getByTestId("app-update-accept") as HTMLButtonElement).disabled).toBe(false));
+      expect(await tab.files.list(REF, "Chess")).toHaveLength(1);
+    });
   });
 
   it("an installed app's row is named with all it shows, then details, so a stopped app says so to a screen reader", async () => {
