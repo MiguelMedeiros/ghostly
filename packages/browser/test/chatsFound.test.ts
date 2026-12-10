@@ -214,11 +214,22 @@ describe("the chats' texts searched through the store", () => {
     stored.quiet = [...stored.quiet, row("quiet", "700", "the needle came")];
     search.changed("quiet", ["700"]);
     expect(await search.found(["quiet"], "need")).toEqual(["quiet"]);
-    // "lo" is found at the newest row; "lor" is read again, and found there too.
+    // "lo" is found on the row below the needle; "lor" on that same row with nothing read, and "lorx" reads only what is
+    // older than it.
     expect(await search.found(["quiet"], "lo")).toEqual(["quiet"]);
     expect(await search.found(["quiet"], "lor")).toEqual(["quiet"]);
     expect(await search.found(["quiet"], "lorx")).toEqual([]);
-    expect(scanned.quiet).toBe(600 + 1 + 2 + 2 + 601);
+    expect(scanned.quiet).toBe(600 + 1 + 2 + 0 + 599);
+  });
+
+  it("reads a long chat once while a word found only far back is typed, not down to it again at each letter", async () => {
+    const far = long("far", 3_000);
+    far[0] = row("far", "1", "a xylophone");
+    const { port, scanned } = countingPort({ far });
+    const search = new ChatTextSearch(port);
+    for (const typed of ["x", "xy", "xyl", "xylo"]) expect(await search.found(["far"], typed)).toEqual(["far"]);
+    expect(await search.found(["far"], "xylos")).toEqual([]);
+    expect(scanned.far).toBe(3_000);
   });
 
   it("reads a chat for a longer word when the shorter one's read failed", async () => {

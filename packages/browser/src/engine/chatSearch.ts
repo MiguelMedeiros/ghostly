@@ -2,7 +2,7 @@ import { foldText } from "../shared/fold";
 import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import { isSystemLine } from "../shared/systemLines";
 import type { StoredMessage } from "../shared/types";
-import { normalizeSearchQuery, type MessageSearchCursor, type StoragePort } from "./storagePort";
+import { messageMatchesSearch, normalizeSearchQuery, type MessageSearchCursor, type StoragePort } from "./storagePort";
 
 /**
  * How long the chats' folded texts or search results stay after the last search: a search asks again at each letter
@@ -42,8 +42,14 @@ function searchTexts(message: StoredMessage): string[] {
 /** A chat's texts as kept by the legacy callback path: by message, and the messages changed since. */
 interface Kept { texts: Promise<Map<string, string[]>>; changed: Set<string> }
 
-/** Per-chat bounded search cache when backed by `StoragePort.searchMessages`. */
-interface CachedScope { version: number; results: Map<string, Promise<boolean>> }
+/**
+ * Per-chat bounded search cache when backed by `StoragePort.searchMessages`: per query, the newest message that holds it,
+ * or null for none.
+ */
+interface CachedScope { version: number; results: Map<string, Promise<StoredMessage | null>> }
+
+/** Whether `a` is older than `b` in the store's search order (`timestamp`, then `id`, newest first). */
+const olderThan = (a: StoredMessage, b: StoredMessage) => a.timestamp < b.timestamp || (a.timestamp === b.timestamp && a.id < b.id);
 
 export type SearchPortSource = Pick<StoragePort, "searchMessages">;
 
@@ -139,6 +145,10 @@ export class ChatTextSearch {
   }
 
   private matchesScope(linkId: string, rawQuery: string, normalizedQuery: string): Promise<boolean> {
+    return this.newestMatch(linkId, rawQuery, normalizedQuery).then((found) => found !== null);
+  }
+
+  private newestMatch(linkId: string, rawQuery: string, normalizedQuery: string): Promise<StoredMessage | null> {
     const version = this.versions.get(linkId) ?? 0;
     let scope = this.scopes.get(linkId);
     if (!scope || scope.version !== version) {
@@ -147,14 +157,22 @@ export class ChatTextSearch {
     }
     const existing = scope.results.get(normalizedQuery);
     if (existing) return existing;
-    // Each letter typed is a new query. A shorter one this one holds that found nothing in the chat (since it last changed)
-    // means this one finds nothing there either: the chat is not read again, and a read still running for it is waited
-    // for, not run a second time beside it. A long chat was read whole at every letter (~6.5 s for 100,000 rows in IDB).
+    // Each letter typed is a new query, and a message that holds it holds each shorter one it holds. A shorter one that
+    // found nothing in the chat (since it last changed) means this one finds nothing there either: the chat is not read
+    // again, and a read still running for it is waited for, not run a second time beside it. One that was found has
+    // nothing newer than where it was found: this one starts there. A long chat was read whole at every letter (~6.5 s
+    // for 100,000 rows in IDB), and again down to a shorter word found far back.
     const shorter = [...scope.results].filter(([query]) => normalizedQuery.includes(query)).map(([, found]) => found);
     const targetScope = scope;
-    const run = (async (): Promise<boolean> => {
-      for (const found of shorter) if (!(await found.catch(() => true))) return false;
-      let cursor: MessageSearchCursor | undefined;
+    const run = (async (): Promise<StoredMessage | null> => {
+      let from: StoredMessage | undefined;
+      for (const found of shorter) {
+        const at = await found.catch(() => undefined);
+        if (at === null) return null;
+        if (at && (!from || olderThan(at, from))) from = at;
+      }
+      if (from && messageMatchesSearch(from, normalizedQuery)) return from;
+      let cursor: MessageSearchCursor | undefined = from && { linkId, timestamp: from.timestamp, id: from.id };
       for (;;) {
         const page = await this.storage!.searchMessages(rawQuery, {
           linkId,
@@ -162,8 +180,8 @@ export class ChatTextSearch {
           maxScan: SEARCH_PAGE_SCAN,
           ...(cursor && { cursor }),
         });
-        if (page.messages.length > 0) return true;
-        if (!page.nextCursor) return false;
+        if (page.messages.length > 0) return page.messages[0]!;
+        if (!page.nextCursor) return null;
         cursor = page.nextCursor;
       }
     })();
