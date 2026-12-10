@@ -3,6 +3,7 @@ import { IDENTITY_MAX_RECEIVED, type AppFrameEvent } from "@ghostly/core";
 import type { EngineClientSink } from "@ghostly/browser/engine/server";
 import type { EngineEvent, RpcResponse } from "@ghostly/browser/shared/rpc";
 import { parsePayLink } from "@ghostly/browser/shared/payLinks";
+import { paymentRefusal } from "@ghostly/browser/shared/refusals";
 import type { EngineState, EscrowSummaryView, FileTransferView, GroupView, LinkView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
 import { chatJson, chatMessageJson, groupJson, groupMessageJson, groupPayTwins, type MessageJson } from "./views";
 import { paymentJson } from "./wallets";
@@ -1136,8 +1137,11 @@ export class EventHub {
           // The contact's joined line is the row the engine took as it (`joinLine`), as the app draws it: any other row of
           // theirs in those words is a message. Mine by the words.
           const notice = (message.sender === "me" || message.joinLine) ? JOIN_NOTICE.exec(message.text) : null;
-          const type = notice ? (message.sender === "peer" ? "chat.joined" : "chat.announced") : message.sender === "peer" ? "message.received" : "message.sent";
-          this.emit(type, `${type}:${chat}:${message.id}`, { chat, message: json(), ...(notice ? { name: notice[1] ?? null } : {}) });
+          // The line this app writes when it refused a contact's payment, stored as theirs: the app's own line, as the
+          // pages draw it, so no message of theirs and no turn.
+          const refused = !notice && message.sender === "peer" ? paymentRefusal(message) : undefined;
+          const type = notice ? (message.sender === "peer" ? "chat.joined" : "chat.announced") : refused ? "chat.notice" : message.sender === "peer" ? "message.received" : "message.sent";
+          this.emit(type, `${type}:${chat}:${message.id}`, { chat, message: json(), ...(notice ? { name: notice[1] ?? null } : {}), ...(refused ? { notice: refused } : {}) });
         }
         if (message.sender === "peer" && message.press) this.pressed(chat, group, message, json());
         continue;

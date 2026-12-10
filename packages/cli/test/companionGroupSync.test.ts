@@ -438,4 +438,29 @@ describe("CLI CompanionManager group edit metadata, reaction removals, and group
     const syncEngine = (manager as unknown as { engine: { getItem(s: string, id: string): { payload: Record<string, unknown> } | undefined } }).engine;
     expect(syncEngine.getItem("group:g1", "gm_1")?.payload).toMatchObject({ text: "Hi team", edits: 1, mentioned: false });
   });
+
+  it("a refused payment's line, reported as chat.notice, syncs as the chat's row as when it was a message.received", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cli-companion-group-"));
+    dirs.push(dir);
+    const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-cli-group-${++seq}`);
+    await hub.open();
+    const { engine } = stubEngine();
+    const manager = new CompanionManager({
+      engine,
+      hub,
+      runtime: { webrtc: false, transport: null, createHyperEndpoint: null },
+      profileDir: dir,
+      live: false,
+    });
+    await manager.enable({ role: "companion" });
+    const text = "Could not receive 21 sats: The mint did not answer";
+    (hub as unknown as { emit(t: string, i: string, f: Record<string, unknown>): void }).emit("chat.notice", "chat.notice:c1:peer_5_refused", {
+      chat: "c1",
+      message: { id: "peer_5_refused", from: "peer", text, timestamp: 5_000 },
+      notice: { type: "paymentRefused", amount: 21, reason: "The mint did not answer" },
+    });
+
+    const syncEngine = (manager as unknown as { engine: { getItem(s: string, id: string): { kind: string; payload: Record<string, unknown> } | undefined } }).engine;
+    expect(syncEngine.getItem("chat:c1", "peer_5_refused")).toMatchObject({ kind: "chat.message", payload: { id: "peer_5_refused", from: "peer", text } });
+  });
 });
