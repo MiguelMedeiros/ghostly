@@ -81,11 +81,19 @@ interface GroupCallViewProps {
 
 const MINI_KEY = "ghostly_group_call_mini";
 
+/** LiveKit's PublishTrackError for a source the room's permissions leave out (403, "insufficient permissions"). */
+function takenByAdmin(cause: unknown): boolean {
+  const { name, status } = (cause ?? {}) as { name?: unknown; status?: unknown };
+  return name === "PublishTrackError" && status === 403;
+}
+
 /**
  * Why your mic, camera or screen did not come on, as the 1:1 call says it: a title, and the next step when there is one.
  * Refused in the Android app, `android`: the line opens Android's settings, as the 1:1 call's notice does.
  */
 function errorLines(error: GroupCallError, t: Translate): { title: string; next?: string; android?: boolean } {
+  // The admin took it away while its prompt or picker was open: the room refused it, the button's words say why.
+  if (takenByAdmin(error.cause)) return { title: t(error.action === "mic" ? "calls.group.mutedByAdmin" : "calls.group.offByAdmin") };
   if (error.action === "mic" || error.action === "camera") {
     const problem = mediaProblem(error.cause);
     if (problem === "denied" || problem === "unavailable") {
