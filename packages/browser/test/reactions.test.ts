@@ -1028,6 +1028,29 @@ describe("the reactions store", () => {
     expect(await mine("a:1:1", "")).toBe(refusal);
     expect(whole).toHaveBeenCalledTimes(2);
   });
+
+  it("in a community I was let back into by a replaced link, refuses to change or take back a reaction of mine from before my new key", async () => {
+    // Let back in under a fresh member key, the members keep my reaction from before under the old one: changed here,
+    // they showed both, and taken back here it stayed for them. Let back in under the same key, it is still mine to change.
+    const rows = [
+      row({ id: "event:1:joined:100", event: "joined", text: "You joined.", timestamp: 100 }),
+      row({ id: "a:1:0", member: "a", text: "before", reactions: { me: { e: "👍", n: 200, at: 200 } } }),
+      row({ id: "event:4:joined:300", event: "joined", text: "You joined again", timestamp: 300 }),
+      row({ id: "a:4:0", member: "a", text: "between", reactions: { me: { e: "👀", n: 350, at: 350 } } }),
+      row({ id: "event:6:joined:400", event: "joined", text: "You joined again", timestamp: 400 }),
+      row({ id: "a:6:0", member: "a", text: "after", reactions: { me: { e: "🎉", n: 500, at: 500 } } }),
+    ];
+    const { reactions, host } = memory(rows);
+    Object.assign(host, { message: async (chat: string, id: string) => rows.find(r => r.linkId === chat && r.id === id), keySince: () => 300 });
+    const mine = async (id: string, emoji: string) => { const out = await reactions.mine("group:g", id, emoji); return "error" in out ? out.error : out.reaction.e; };
+    const refusal = "Your reaction to this message is from before you were removed and invited back, and stays as it is";
+    expect(await mine("a:1:0", "❤️")).toBe(refusal);
+    expect(await mine("a:1:0", "")).toBe(refusal);
+    expect(rows[1].reactions?.me).toEqual({ e: "👍", n: 200, at: 200 });
+    // The last "joined again" kept the key (the link it knocked at was the one it knew): not a cut.
+    expect(await mine("a:4:0", "❤️")).toBe("❤️");
+    expect(await mine("a:6:0", "")).toBe("");
+  });
 });
 
 describe("a private group's edge that opens", () => {

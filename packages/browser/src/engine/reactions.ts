@@ -41,6 +41,11 @@ export interface ReactionsHost {
   /** My member key in a private group's chat (none in a community or a 1:1 chat): a new one each time I am invited back. */
   memberKey?(chat: string): string | undefined;
   /**
+   * A community's chat: when a welcome let me back in under a member key other than the one I held (`StoredGroup.myKeySince`),
+   * since when I hold it. Undefined while I hold the key I first joined with: nothing of mine is from before.
+   */
+  keySince?(chat: string): number | undefined;
+  /**
    * My highest reaction number in a chat as the chat keeps it (`StoredLink.reactionsLast`, written by the caller of
    * `mine` with each one): the first reaction of mine in a run reads no history for it. Undefined where none is kept
    * (a chat from before it was, a group): its history is read once in the run, as before.
@@ -207,7 +212,7 @@ export class Reactions {
       if (!e && !current?.e) return { error: "No reaction of yours to take back" };
       let history: StoredMessage[] | undefined;
       const read = async () => history ??= await this.host.messages(chat);
-      if (group && current?.e && current.at < await this.joinedAt(chat, read)) return { error: "Your reaction to this message is from before you were removed and invited back, and stays as it is" };
+      if (group && current?.e && current.at < (this.host.keySince?.(chat) ?? await this.joinedAt(chat, read))) return { error: "Your reaction to this message is from before you were removed and invited back, and stays as it is" };
       let last = this.last.get(chat) ?? this.host.lastMine?.(chat) ?? lastMine(await read());
       for (const p of pending) last = Math.max(last, p.n);
       // And the row's own: one of mine on it from my other device, synced here, goes past it on that message whatever.
