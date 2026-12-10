@@ -160,6 +160,7 @@ export class DeviceOps {
           await this.node.groups.noteSyncedMessage(linkId.slice(6), message, previous);
           this.node.historyChanged(linkId);
         } else {
+          await this.node.chatOps.contactRowSynced(linkId, message);
           const live = this.node.links.get(linkId);
           if (live) {
             live.lastMessageAt = Math.max(live.lastMessageAt, message.timestamp);

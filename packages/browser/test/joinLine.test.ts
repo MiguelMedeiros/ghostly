@@ -177,4 +177,45 @@ describe("a 1:1 chat's joined line", () => {
     expect(await joinLine("peer_j")).toBe(true);
     expect(await joinLine("peer_again")).toBeUndefined();
   });
+
+  /** A chat older than the rows read at start (`CHAT_BOOT_WINDOW`), its contact's rows none in those words. */
+  const longChat = async () => {
+    await chat();
+    for (let i = 0; i < 150; i++) {
+      await db.putMessage(mine(`m${i}`, "hi"));
+      await db.putMessage(theirs(`t${i}`, "hello"));
+    }
+  };
+  const walks = () => {
+    const pages = vi.spyOn(db, "getMessagePageAfter");
+    return () => pages.mock.calls.filter(([id, query]) => id === CHAT && query.after.timestamp === -Infinity).length;
+  };
+
+  it("a long chat whose contact has no row in those words is looked through at one start, not at every start", async () => {
+    await longChat();
+    const first = walks();
+    const one = await started();
+    expect(first()).toBe(1);
+    await one.server.node.shutdown();
+    vi.restoreAllMocks();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const second = walks();
+    const two = await started();
+    expect(second()).toBe(0);
+    // Their line coming after it is still it.
+    await two.store(theirs("j", "👋 Alice joined"));
+    expect(await joinLine("peer_j")).toBe(true);
+  });
+
+  it("a long chat looked through: their row in those words synced from my other device is it at the next start", async () => {
+    await longChat();
+    const one = await started();
+    await vi.waitFor(async () => expect((await db.getLinks()).find((l) => l.id === CHAT)?.joinLooked).toBe(1));
+    const synced = theirs("j", "👋 Alice joined");
+    await db.putMessage(synced);
+    await one.server.node.chatOps.contactRowSynced(CHAT, synced);
+    await one.server.node.shutdown();
+    await started();
+    expect(await joinLine("peer_j")).toBe(true);
+  });
 });
