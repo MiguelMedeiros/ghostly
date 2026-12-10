@@ -4067,6 +4067,15 @@ export class EscrowOps {
       return { status: "approval_required", escrow: this.viewOf(rec), preview: gate.preview };
     }
 
+    // Mainnet (Beta) may have been turned off while the deposit waited for the owner's approval: read it again.
+    const allowMainnet = this.isMainnetBetaEnabled;
+    try {
+      assertAllowedEscrowNetwork(m.network, { allowMainnet });
+    } catch (err) {
+      await releaseWalletSend();
+      throw err;
+    }
+
     let broadcastTxid: string | undefined;
 
     if (params.txHex !== undefined) {
@@ -4075,7 +4084,7 @@ export class EscrowOps {
         txHex: params.txHex,
         esploraUrl: rec.esploraUrl,
         signal: this.abortController.signal,
-        allowMainnet: policy.allowMainnet,
+        allowMainnet,
       });
       broadcastTxid = bcast.txid;
     } else {
