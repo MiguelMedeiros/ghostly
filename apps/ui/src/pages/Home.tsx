@@ -32,8 +32,11 @@ export function Home() {
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-chat-bg">
-    <div className="flex-1 flex items-center justify-center overflow-y-auto">
-      <div className="text-center flex flex-col gap-5 animate-fade-in w-full max-w-[388px] px-6 py-6">
+    {/* The welcome centres itself by its auto margins, not the box by `items-center`/`justify-center`: on a short window
+        (a phone on its side) that pushed its top above the box, where no scroll reaches. Auto margins centre it when it
+        fits and start it at the top when it does not, so the whole of it scrolls. */}
+    <div className="flex-1 flex flex-col items-center overflow-y-auto">
+      <div className="my-auto shrink-0 text-center flex flex-col gap-5 animate-fade-in w-full max-w-[388px] px-6 py-6">
         <div className="flex flex-col items-center gap-2">
         <div className="text-accent">
           <svg className="w-16 h-16 mx-auto" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
@@ -95,7 +98,7 @@ export function Home() {
         <button onClick={() => setJoining(true)} className="inline-flex min-h-11 min-w-0 items-center justify-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm font-semibold text-accent hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"><svg aria-hidden="true" width="18" height="18" className="shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M14 3h5a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-5 M3 12h12 M10 7l5 5-5 5"/></svg>{t("sidebar.join")}</button>
         </div>
         {fresh && (
-          <button type="button" data-testid="home-already" onClick={() => openJoinProfile()} className="mx-auto min-h-10 px-2 text-sm text-text-secondary underline underline-offset-4 hover:text-accent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded">
+          <button type="button" data-testid="home-already" onClick={() => openJoinProfile()} className="mx-auto min-h-10 touch:min-h-11 px-2 text-sm text-text-secondary underline underline-offset-4 hover:text-accent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded">
             {t("devices.join.already")}
           </button>
         )}
