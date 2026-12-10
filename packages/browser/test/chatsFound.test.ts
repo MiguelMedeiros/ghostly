@@ -220,6 +220,18 @@ describe("the chats' texts searched through the store", () => {
     expect(await search.found(["quiet"], "lorx")).toEqual([]);
     expect(scanned.quiet).toBe(600 + 1 + 2 + 2 + 601);
   });
+
+  it("reads a chat for a longer word when the shorter one's read failed", async () => {
+    const { port, scanned } = countingPort({ found: [row("found", "1", "a needle here")] });
+    let fail = true;
+    const search = new ChatTextSearch({ searchMessages: async (query, options) => { if (fail) throw new Error("store closed"); return port.searchMessages(query, options); } });
+    const failed = search.found(["found"], "ne");
+    fail = false;
+    const longer = search.found(["found"], "nee");
+    await expect(failed).rejects.toThrow("store closed");
+    expect(await longer).toEqual(["found"]);
+    expect(scanned.found).toBe(1);
+  });
 });
 
 /** A transport that sends nothing: the node runs in limited mode, and nothing it does here needs the network. */
