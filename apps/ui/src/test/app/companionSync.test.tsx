@@ -429,6 +429,64 @@ describe("Profile Companion Sync lazy UI", () => {
     }
   });
 
+  it("drops the password step of a pairing when the pairing form is cancelled", async () => {
+    localStorage.setItem(
+      "ghostly_app_settings",
+      JSON.stringify({
+        lockScreen: {
+          enabled: true,
+          passwordHash: await hashPassword("correct-horse"),
+          timeoutMinutes: 5,
+        },
+      }),
+    );
+    fakeEngine.on("deviceSet", () => ({ state: "single", devices: [] }));
+    fakeEngine.on("deviceHandoffView", () => null);
+    fakeEngine.on("companionStatus", () =>
+      makeStatus({
+        enabled: false,
+        running: false,
+        deviceId: null,
+        deviceKey: null,
+        cliEnrollCommand: null,
+        scopes: {},
+        scopeCounts: {},
+        bufferedDeltas: 0,
+        companions: [],
+        devices: [],
+      }),
+    );
+    fakeEngine.on("pairCompanion", () => makeStatus());
+
+    const { user } = renderApp(<Profile />);
+    const card = await screen.findByTestId("profile-companion");
+    await user.click(within(card).getByTestId("companion-open"));
+
+    await user.type(
+      await screen.findByTestId("companion-input-code"),
+      `ghostly-companion:v1:${SECRET}:${PEER_KEY}:companion`,
+    );
+    await user.click(screen.getByTestId("companion-pair-submit"));
+    const gate = await screen.findByTestId("companion-password-gate");
+    await user.type(within(gate).getByTestId("companion-lock-password"), "correct-horse");
+
+    await user.click(screen.getByTestId("companion-pair-cancel"));
+    expect(screen.queryByTestId("companion-pair-form")).toBeNull();
+    expect(screen.queryByTestId("companion-password-gate")).toBeNull();
+    expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
+
+    // Reopening the form does not bring back the cancelled pairing's password step.
+    await user.click(screen.getByTestId("companion-pair-open"));
+    expect(await screen.findByTestId("companion-pair-form")).toBeInTheDocument();
+    expect(screen.queryByTestId("companion-password-gate")).toBeNull();
+
+    // Pairing again asks for the password from an empty field.
+    await user.click(screen.getByTestId("companion-pair-submit"));
+    const askedAgain = await screen.findByTestId("companion-password-gate");
+    expect(within(askedAgain).getByTestId("companion-lock-password")).toHaveValue("");
+    expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
+  });
+
   it("renders cleanly in Arabic RTL when companion sync is active", async () => {
     await loadLocale("ar");
     fakeEngine.on("deviceSet", () => ({ state: "single", devices: [] }));
