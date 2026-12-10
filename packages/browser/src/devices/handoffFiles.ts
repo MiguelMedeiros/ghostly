@@ -25,18 +25,29 @@ function fileKey(record: DeviceRecord | null, links: HandoffLinks, key: string):
 }
 
 const activeKey = (record: DeviceRecord): string | undefined => (record.activeSlot === undefined ? undefined : record.deviceSet[record.activeSlot]?.key);
+const ownKey = (record: DeviceRecord): string | undefined => (record.ownSlot === undefined ? undefined : record.deviceSet[record.ownSlot]?.key);
+const listedInSet = (record: DeviceRecord, key: string): boolean => key !== ownKey(record) && record.deviceSet.some((slot) => slot?.key === key);
+/** How often a request from a listed sibling that is not yet known active can ask this standby to check the turn. */
+const TURN_CHECK_EVERY_MS = 30_000;
 
 export interface LeftFilesServerPorts {
   links: HandoffLinks;
   records: Pick<HandoffRecords, "read">;
   /** Bytes of a file of this device's frozen copy, by its id there (`LeftFile.where`). */
   read(id: string, offset: number, length: number): Promise<Uint8Array>;
+  /**
+   * Reads the turn when another device of the set asks for a file left here: the profile may have moved on from the
+   * device this standby last knew active before its own read caught up.
+   */
+  checkTurn?(): Promise<unknown>;
   now?(): number;
 }
 
 /** The standby's side: serves the files its record left for later, to the active device only, one at a time. */
 export class LeftFilesServer {
   private sending: { peer: string; part: string; sender: PartSender } | null = null;
+  private turnCheck: Promise<unknown> | null = null;
+  private lastTurnCheck: number | null = null;
   private stopped = false;
   private readonly now: () => number;
 
@@ -59,7 +70,27 @@ export class LeftFilesServer {
     }
     const request = readHandoffFileFrame(frame);
     if (!request || request.missing) return;
-    const record = await this.ports.records.read().catch(() => null);
+    let record = await this.ports.records.read().catch(() => null);
+    if (
+      record?.state === "standby"
+      && record.leftFiles?.length
+      && activeKey(record) !== from
+      && listedInSet(record, from)
+      && this.ports.checkTurn
+    ) {
+      if (!this.turnCheck && (this.lastTurnCheck === null || this.now() - this.lastTurnCheck >= TURN_CHECK_EVERY_MS)) {
+        this.lastTurnCheck = this.now();
+        const run = Promise.resolve().then(() => this.ports.checkTurn!()).catch(() => {}).finally(() => {
+          if (this.turnCheck === run) this.turnCheck = null;
+        });
+        this.turnCheck = run;
+      }
+      if (this.turnCheck) {
+        await this.turnCheck;
+        if (this.stopped) return;
+        record = await this.ports.records.read().catch(() => null);
+      }
+    }
     // Only a standby serves, and only to the device it knows active: its frozen copy is what it holds.
     if (!record || record.state !== "standby" || activeKey(record) !== from) return;
     const left = record.leftFiles?.find((file) => file.sha256 === request.sha256);
