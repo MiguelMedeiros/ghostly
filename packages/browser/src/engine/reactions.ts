@@ -359,7 +359,9 @@ export class Reactions {
     if (!id || !list.some(w => w.reaction.id === id)) return Promise.resolve();
     return this.run(async () => {
       const now = this.now(), all = (this.waiting.get(message.linkId) ?? []).filter(w => w.until > now);
-      const mine = all.filter(w => w.reaction.id === id).sort((a, b) => a.reaction.n - b.reaction.n);
+      // A group member's taken only while still one, as one that waited for its window (`takeHeld`).
+      const mine = all.filter(w => w.reaction.id === id && (!this.host.believed || !isGroup(message.linkId) || this.host.believed(message.linkId, w.by)))
+        .sort((a, b) => a.reaction.n - b.reaction.n);
       const rest = all.filter(w => w.reaction.id !== id);
       this.waiting.set(message.linkId, rest);
       // The message just kept is their row: written to directly (the patch keeps only a newer one), the chat not read.
