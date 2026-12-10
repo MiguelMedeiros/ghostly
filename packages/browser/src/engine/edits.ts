@@ -262,9 +262,18 @@ export class CardEditPacer {
     if (this.slots.size > 512) for (const [k, s] of this.slots) { if (!s.timer) { this.slots.delete(k); break; } }
   }
 
-  stop(): void {
-    for (const slot of this.slots.values()) clearTimeout(slot.timer);
+  /**
+   * The engine stops: an update still waiting for its time is applied now. The session or the contact counts it taken
+   * already and hands no copy of it again, so dropped here the card would read as before for good.
+   */
+  stop(): Promise<void> {
+    const waiting: (() => Promise<void>)[] = [];
+    for (const slot of this.slots.values()) {
+      clearTimeout(slot.timer);
+      if (slot.apply) waiting.push(slot.apply);
+    }
     this.slots.clear();
+    return Promise.allSettled(waiting.map(apply => apply())).then(() => {});
   }
 }
 
