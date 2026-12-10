@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserHost } from "@ghostly/browser/host";
 import type { FoundUpdate } from "../../lib/updates";
@@ -86,6 +86,37 @@ describe("the host says a file of this build is gone", () => {
     renderApp(<UpdateProvider><UpdateBanner /></UpdateProvider>);
     await waitFor(() => expect(listening()).toBe(true));
     gone();
+    expect(await screen.findByTestId("update-banner")).toHaveTextContent("Ghostly 1.1.5 is available");
+  });
+
+  it("Later pressed before does not hide it: the build is gone, the banner comes back with Reload", async () => {
+    // The server has had 1.1.5 since the load: the banner was there, and Later put it aside.
+    const found: FoundUpdate = { version: "1.1.5", build: "b2", apply: "reload" };
+    const told: { listener?: () => void } = {};
+    const tell = () => told.listener?.();
+    const check = vi.fn(async () => found);
+    (fakeEngine as BrowserHost).updates = {
+      downloadUrl: "https://github.com/MiguelMedeiros/ghostly/releases",
+      check,
+      install: () => Promise.resolve(),
+      onBuildGone: (listener) => { told.listener = listener; return () => { delete told.listener; }; },
+    };
+    saveSettings({ ...loadSettings(), checkForUpdates: true });
+    const { user } = renderApp(<UpdateProvider><UpdateBanner /></UpdateProvider>);
+    await screen.findByTestId("update-banner");
+    await user.click(screen.getByRole("button", { name: "Later" }));
+    expect(screen.queryByTestId("update-banner")).toBeNull();
+
+    // A file of this build is gone from the server: what runs is broken, and Reload is the way out.
+    act(() => tell());
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+    expect(await screen.findByTestId("update-banner")).toHaveTextContent("Ghostly 1.1.5 is available");
+    expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+
+    // Later again puts it aside again, until the next file found gone.
+    await user.click(screen.getByRole("button", { name: "Later" }));
+    expect(screen.queryByTestId("update-banner")).toBeNull();
+    act(() => tell());
     expect(await screen.findByTestId("update-banner")).toHaveTextContent("Ghostly 1.1.5 is available");
   });
 

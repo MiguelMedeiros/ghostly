@@ -2004,8 +2004,10 @@ export class Apps {
       if (!expect) return;
       if (version.ref !== expect.ref) fail("other-app", "The URL holds another app");
       if (expect.sequence !== undefined && version.sequence < expect.sequence) fail("rollback", "The URL holds an older version than the one named");
-      if (expect.sequence === version.sequence && expect.digest !== undefined && expect.digest !== version.digest) fail("equivocation", "The URL holds another version under the same number");
+      // Another build under the number named: not installed and not kept, so not `equivocation` (Install's clash with an
+      // installed version). A listing's is a version its store does not list; a card's, another copy than it named.
       if (expect.exact && version.digest !== expect.digest) fail("unlisted", "The URL holds a version the store does not list");
+      if (expect.sequence === version.sequence && expect.digest !== undefined && expect.digest !== version.digest) fail("other-copy", "The URL holds another copy of the version named");
     };
     let last: unknown = null;
     for (const url of urls) {

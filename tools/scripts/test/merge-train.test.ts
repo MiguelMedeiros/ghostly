@@ -341,10 +341,11 @@ describe("the line", () => {
     expect(pickBatch(line).map((p) => p.number)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
   });
 
-  it("puts a conflict with the base before every reason but a hold or a draft", () => {
+  it("puts a conflict with the base before every reason but a fork, a hold or a draft", () => {
     const pr = (extra = {}) => ({ number: 1, ci: "failure", draft: false, fork: false, base: "epic/x", conflict: true, labels: [LABEL.queue], ...extra });
     expect(waiting(pr())).toBe("it conflicts with `epic/x`, and GitHub runs no CI on a pull request until its conflict with the base is resolved; merge `origin/epic/x` into it. It keeps its place until then; after that push it leaves the line and joins it again at the back once it is reviewed and queued");
-    for (const extra of [{ ci: "pending", fast: "failure" }, { ci: "pending", misplanned: true }, { fork: true }, { unread: "events" }]) expect(waiting(pr(extra))).toMatch(/^it conflicts with `epic\/x`/);
+    for (const extra of [{ ci: "pending", fast: "failure" }, { ci: "pending", misplanned: true }, { unread: "events" }]) expect(waiting(pr(extra))).toMatch(/^it conflicts with `epic\/x`/);
+    expect(waiting(pr({ fork: true }))).toMatch(/^it comes from a fork/);
     expect(waiting(pr({ draft: true }))).toBe("it is a draft");
     expect(waiting(pr({ labels: [LABEL.queue, HOLD] }))).toMatch(/on hold/);
     expect(waiting(pr({ conflict: false }))).toMatch(/^CI Success is red/);
@@ -929,6 +930,22 @@ describe("a run of the train", () => {
     const said = positionText("dev", fork, 2, null);
     expect(said).toMatch(/in line for `dev`: \*\*2nd\*\*\. Waiting: it comes from a fork, which the train never lands: .*a branch of this repository\.$/);
     expect(said).not.toMatch(/It keeps its place/);
+  });
+
+  it("tells a fork's pull request that the train never lands it whatever else it waits for", () => {
+    const start = Date.parse("2026-12-08T03:00:00Z");
+    const fork = (extra) => ({ number: 1, ci: "success", draft: false, fork: true, sha: "h1", base: "dev", labels: [LABEL.queue], ...extra });
+    const cases = [
+      { labels: [LABEL.queue, HOLD] },
+      { review: { since: start, until: null } },
+      { review: { since: start, until: start + REVIEW_HOLD } },
+      { draft: true },
+      { conflict: true },
+    ];
+    for (const extra of cases) {
+      expect(waiting(fork(extra))).toMatch(/^it comes from a fork, which the train never lands/);
+      expect(positionText("dev", fork(extra), 2, null)).not.toMatch(/It keeps its place|keeps its place|boards once/);
+    }
   });
 
   it("rebuilds a batch on the new tip when the base moved under it", async () => {
@@ -2984,6 +3001,109 @@ describe("one pull request alone", () => {
     expect(repo.pushes).toEqual([]);
     expect(repo.pulls.get(12)).toMatchObject({ open: true, sha: "h11" });
     expect(repo.pulls.get(12)!.merged).toBeFalsy();
+  });
+
+  it("cancels no CI run on a head another open pull request into another base shares, boarding or waiting behind", async () => {
+    // The runs on a commit do not tell whose they are: #12's full run on that head was cancelled with #11's, and nothing
+    // started it again.
+    const repo = fakeRepo();
+    for (const n of [11, 13, 14]) {
+      repo.add(n, { ci: running });
+      repo.drafts.set(`h${n}`, fastGreen);
+      repo.going.set(`h${n}`, [100 + n]);
+    }
+    twin(repo);
+    const r = await repo.run();
+    expect(repo.members()).toEqual([11, 13, 14]);
+    expect(repo.cancelled).toEqual([113, 114]);
+    expect(r.log).toContain("Not cancelling #11's own CI: its branch `fix-11` is also the head of #12 into `epic/x`, and a run on its head may be that one's.");
+    // Waiting in line behind the base on a green fast tier: the same.
+    const next = fakeRepo();
+    for (const n of [15, 16]) next.add(n);
+    await next.run();
+    next.add(11, { ci: running, behind: true });
+    next.drafts.set("h11", fastGreen);
+    next.going.set("h11", [111]);
+    twin(next);
+    const waiting = await next.run();
+    expect(next.cancelled).toEqual([]);
+    expect(waiting.log).toContain("Not cancelling #11's own CI: its branch `fix-11` is also the head of #12 into `epic/x`, and a run on its head may be that one's.");
+  });
+
+  it.each(["cut", "unread"])("cancels no CI run on a boarding pull request's head when the list of its branch's pull requests is %s", async (how) => {
+    const repo = fakeRepo();
+    repo.add(11, { ci: running });
+    repo.drafts.set("h11", fastGreen);
+    repo.going.set("h11", [111]);
+    repo.gh.headPulls = how === "cut" ? async () => Object.assign([], { truncated: true }) : async () => Promise.reject(new Error("HTTP 502 Bad Gateway"));
+    const r = await repo.run();
+    expect(repo.members()).toEqual([11]);
+    expect(repo.cancelled).toEqual([]);
+    expect(r.log.join("\n")).toMatch(/Not cancelling #11's own CI: (its branch `fix-11` heads more pull requests than the train reads|the train could not read which pull requests its branch `fix-11` heads \(HTTP 502 Bad Gateway\))/);
+  });
+
+  it("tells a pull request on a head another open pull request shares that its own CI run goes on, aboard or waiting behind", async () => {
+    // Its comment said the train cancels that run, while the run went on (and could go red on its page).
+    const repo = fakeRepo();
+    for (const n of [11, 13]) {
+      repo.add(n, { ci: running });
+      repo.drafts.set(`h${n}`, fastGreen);
+      repo.going.set(`h${n}`, [100 + n]);
+    }
+    twin(repo);
+    await repo.run();
+    expect(repo.members()).toEqual([11, 13]);
+    const said = (r: typeof repo, n: number) => r.comments.get(n)!.at(-1)!.body;
+    expect(said(repo, 11)).toContain(
+      "Its own full CI is not needed: the batch's CI is its gate. The train leaves that run going, as its branch also heads #12, and that run may be that one's; its result does not hold this pull request back, and a push would take it out of the line.",
+    );
+    expect(said(repo, 11)).not.toMatch(/cancel/i);
+    // Its own branch only: unchanged.
+    expect(said(repo, 13)).toMatch(/the batch's CI is its gate, so the train cancels that run if it is still going\. Cancelled checks here are not failures/);
+    // Waiting in line behind the base on a green fast tier: its full run goes on, and a red one would hold it.
+    const next = fakeRepo();
+    for (const n of [15, 16]) next.add(n);
+    await next.run();
+    for (const n of [11, 17]) {
+      next.add(n, { ci: running, behind: true });
+      next.drafts.set(`h${n}`, fastGreen);
+      next.going.set(`h${n}`, [100 + n]);
+    }
+    twin(next);
+    await next.run();
+    expect(next.cancelled).toEqual([117]);
+    expect(said(next, 11)).toContain(
+      "1st**. It can board on its fast tier (CI Success (draft)). The train leaves its own full CI run going, as its branch also heads #12, and that run may be that one's; should that run go red before it boards, it waits until the failed jobs pass on a re-run, and a push would take it out of the line.",
+    );
+    expect(said(next, 11)).not.toMatch(/cancel/i);
+    expect(said(next, 17)).toMatch(/2nd\*\*\. It can board on its fast tier \(CI Success \(draft\)\): while its head is behind `dev`, the train cancels its own full CI run, which it would not land on\. Cancelled checks here are not failures/);
+  });
+
+  it.each(["cut", "unread"])("tells a pull request whose branch's list of pull requests is %s that its own CI run goes on, aboard or waiting behind", async (how) => {
+    const lost = (r: ReturnType<typeof fakeRepo>) => {
+      r.gh.headPulls = how === "cut" ? async () => Object.assign([], { truncated: true }) : async () => Promise.reject(new Error("HTTP 502 Bad Gateway"));
+    };
+    const repo = fakeRepo();
+    repo.add(11, { ci: running });
+    repo.drafts.set("h11", fastGreen);
+    repo.going.set("h11", [111]);
+    lost(repo);
+    await repo.run();
+    expect(repo.members()).toEqual([11]);
+    const said = (r: typeof repo, n: number) => r.comments.get(n)!.at(-1)!.body;
+    expect(said(repo, 11)).toContain("The train leaves that run going, as it could not read every pull request its branch heads, and that run may be another one's; its result does not hold this pull request back");
+    expect(said(repo, 11)).not.toMatch(/cancel/i);
+    const next = fakeRepo();
+    for (const n of [15, 16]) next.add(n);
+    await next.run();
+    next.add(11, { ci: running, behind: true });
+    next.drafts.set("h11", fastGreen);
+    next.going.set("h11", [111]);
+    lost(next);
+    await next.run();
+    expect(next.cancelled).toEqual([]);
+    expect(said(next, 11)).toContain("The train leaves its own full CI run going, as it could not read every pull request its branch heads, and that run may be another one's; should that run go red");
+    expect(said(next, 11)).not.toMatch(/cancel/i);
   });
 
   it("still goes alone when the only other pull request from its branch is closed", async () => {

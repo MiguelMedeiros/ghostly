@@ -856,10 +856,10 @@ describe("the reactions store", () => {
     expect(noteAfterChange(plain, text)).toBeUndefined();
     expect(noteAfterChange(plain, { ...app, id: "k:0:4" })).toMatchObject({ snippet: note.snippet, kind: note.kind });
     expect(noteAfterChange(note, { ...text, id: "k:0:3" })).not.toHaveProperty("kind");
-    // A 1:1 chat's note says only its line: the chat list reads its row, and keeps the note on the chat's saved session.
+    // A 1:1 chat's note says it too: the chat list holds a 1:1 chat's rows only from its newest page until it opens.
     const paired = latestReaction([{ ...voice, linkId: "l", id: "peer_x" }])!;
-    expect(paired).not.toHaveProperty("kind");
-    expect(latestReaction([{ ...app, linkId: "l", id: "me_x" }])!.snippet).toBe(note.snippet);
+    expect(paired.kind).toEqual({ voice: 7_000 });
+    expect(latestReaction([{ ...app, linkId: "l", id: "me_x" }])).toMatchObject({ snippet: note.snippet, kind: note.kind });
   });
 
   it("numbers mine past what waits to be confirmed, even when the clock goes back", async () => {

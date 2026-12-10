@@ -97,7 +97,14 @@ function DeviceRow({ kind, list, choices, info, children, below }: {
   const { t } = useI18n();
   const name = t(NAME_KEY[kind]);
   const { id, missing } = resolveDevice(kind, list, choices);
+  // "Could not open it" is the device it was tried on: another one picked is not tried yet. A refusal is said for
+  // every device of the kind, as the browser or system refuses them all.
   const [failed, setFailed] = useState<Failure>(false);
+  const [triedOn, setTriedOn] = useState(id);
+  if (triedOn !== id) {
+    setTriedOn(id);
+    if (failed === "failed") setFailed(false);
+  }
   const chosen = choices[kind];
   const options: SelectOption[] = [
     { value: "", label: t("settings.media.systemDefault"), description: list.defaults[kind] },
@@ -221,14 +228,20 @@ function CameraPreview({ id, fail }: { id: string | undefined; fail: (failure: F
 /** A short sound on the chosen speaker: the page's own, or the device source's. */
 function SpeakerTest({ id, fail }: { id: string | undefined; fail: (failure: Failure) => void }) {
   const { t } = useI18n();
+  // A test still on its way (the Linux Desktop's waits up to 5 s for the tone's end) when another speaker is picked,
+  // or the test pressed again, says nothing: what it found is not the new one's.
+  const tries = useRef(0);
+  useEffect(() => () => { tries.current++; }, [id]);
   const play = async () => {
+    const mine = ++tries.current;
+    const said = (failure: Failure) => { if (tries.current === mine) fail(failure); };
     const source = deviceSource();
     if (source?.testSpeaker) {
       try {
         await source.testSpeaker(id);
-        fail(false);
+        said(false);
       } catch {
-        fail("failed");
+        said("failed");
       }
       return;
     }
@@ -238,9 +251,9 @@ function SpeakerTest({ id, fail }: { id: string | undefined; fail: (failure: Fai
     try {
       await applySpeaker(audio, id);
       await audio.play();
-      fail(false);
+      said(false);
     } catch {
-      fail("failed");
+      said("failed");
     }
   };
   return (

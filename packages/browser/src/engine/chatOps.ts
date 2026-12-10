@@ -1828,16 +1828,33 @@ export class ChatOps {
 
 
   /** `everyone`: whether it is deleted for everyone, a waiting text the outbox already handed to the link; else only here. */
-  deleteMessage({ linkId, messageId }: { linkId: string; messageId: string }): { everyone: boolean } {
+  deleteMessage(at: { linkId: string; messageId: string }): { everyone: boolean } {
+    const { everyone, done } = this.deleting(at);
+    void done;
+    return { everyone };
+  }
+
+
+  /**
+   * `deleteMessage`, answered once the message is gone from the store: what a caller that ends with its answer awaits (a
+   * one-shot CLI). A waiting file's delete reads its offer back from the DHT floor before its row goes; a one-shot left in
+   * between, so the message stayed, sent its offer when the contact came back, and the contact kept a file with no bytes.
+   */
+  async deleteMessageNow(at: { linkId: string; messageId: string }): Promise<{ everyone: boolean }> {
+    const { everyone, done } = this.deleting(at);
+    await done;
+    return { everyone };
+  }
+
+
+  private deleting({ linkId, messageId }: { linkId: string; messageId: string }): { everyone: boolean; done: Promise<void> } {
     // The chat's outbox never sends it from now on, whatever its retry in progress read (`Outbox.cancel`). Cancel sending
     // that comes once that retry handed the waiting text to the link is too late to stop it: it may be out, so it is
     // deleted for everyone (its removal goes after it), never gone here and kept by the contact.
     if (this.outboxes.get(linkId)?.cancel(messageId)) {
-      void this.node.removeMessage({ linkId, messageId }).then(({ refused }) => refused ? this.node.forgetMessage(linkId, messageId) : undefined).catch(() => {});
-      return { everyone: true };
+      return { everyone: true, done: this.node.removeMessage({ linkId, messageId }).then(({ refused }) => refused ? this.node.forgetMessage(linkId, messageId) : undefined).catch(() => {}) };
     }
-    void this.node.forgetMessage(linkId, messageId);
-    return { everyone: false };
+    return { everyone: false, done: this.node.forgetMessage(linkId, messageId) };
   }
 
 

@@ -192,7 +192,7 @@ describe("a one-shot about one chat", { timeout: 180_000 }, () => {
     for (const method of ["wallet.create", "wallet.mint.add", "wallet.receive", "wallet.faucet", "wallet.redeem", "pay"]) expect(readsNoHistory(method), method).toBe(true);
     // A setting of this device only, which no contact hears of: each read every 1:1 chat whole first, with 30 chats and
     // 30,000 messages 0.54 s and 193 MB instead of 0.35 s and 145 MB. The name and the relays are the contacts' to hear.
-    for (const key of ["sendTyping", "autoDownloads", "serveFiles", "daemonPresence", "escrowAutoApproveSats", "escrowOwnerChat"]) {
+    for (const key of ["sendTyping", "autoDownloads", "serveFiles", "daemonPresence", "escrowAutoApproveSats", "escrowOwnerChat", "escrowMainnetBeta"]) {
       expect(readsNoHistory("settings.set", { [key]: false, force: true }), key).toBe(true);
     }
     for (const key of ["nick", "relays"]) expect(readsNoHistory("settings.set", { [key]: "x" }), key).toBe(false);

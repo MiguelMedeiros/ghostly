@@ -25,6 +25,7 @@ import { HARNESS_PORTS, REMOTE, VARIABLES } from "../../e2e/infra/env.mjs";
 import { codeFiles as repoCode, knownFiles, workspacePackages } from "./affected/files.mjs";
 import { draftUnitJob, integrationReached, plan as makePlan, parseUnitGroup, UNIT_START_SECONDS, unitLoads, unitPartsOf } from "./affected/select.mjs";
 import { COMMANDS, SHARED, blanked, envTarget, gatedTests, stackDecision, statusWhy } from "./affected/stack.mjs";
+import { duration } from "./affected/summary.mjs";
 
 const ROOT = join(fileURLToPath(import.meta.url), "..", "..", "..");
 const argv = process.argv.slice(2);
@@ -185,11 +186,13 @@ for (const s of p.scriptsOnly) console.log(`\nnote: only the "scripts" of ${s} c
 console.log(`\nworkers: vitest ${JOBS} (JOBS), playwright ${E2E_WORKERS} (E2E_WORKERS)\n`);
 
 console.log(`unit (vitest)${unitGroup ? `: group ${unitGroup.index} of ${unitGroup.count} (--unit-group)` : ""}`);
+// Padded to the longest project name ("android kotlin"), so every reason starts in one column.
+const nameWidth = Math.max(9, ...p.unit.map((u) => u.name.length));
 for (const u of p.unit) {
-  if (otherGroup(u)) console.log(`  ${"other".padEnd(7)} ${u.name.padEnd(9)} ${runsIt(u)} (${u.mode}: ${u.reason})`);
-  else console.log(`  ${u.mode.padEnd(7)} ${u.name.padEnd(9)} ${u.mode !== "skip" && partHere(u).shard ? `half ${partHere(u).shard} (vitest --shard${otherParts(u)}): ` : ""}${u.reason}`);
+  if (otherGroup(u)) console.log(`  ${"other".padEnd(7)} ${u.name.padEnd(nameWidth)} ${runsIt(u)} (${u.mode}: ${u.reason})`);
+  else console.log(`  ${u.mode.padEnd(7)} ${u.name.padEnd(nameWidth)} ${u.mode !== "skip" && partHere(u).shard ? `half ${partHere(u).shard} (vitest --shard${otherParts(u)}): ` : ""}${u.reason}`);
   const reached = otherGroup(u) ? [] : integrationReached(u, integrationList, codeFiles, packages);
-  if (reached.length) console.log(`  ${"integ".padEnd(7)} ${u.name.padEnd(9)} ${reached.length} integration test file(s) it reaches, ${integration ? "run with it (--integration)" : "not run (CI's Integration tests job runs them; --integration runs them here)"}: ${short(reached.map((f) => f.split("/").pop()), 6)}`);
+  if (reached.length) console.log(`  ${"integ".padEnd(7)} ${u.name.padEnd(nameWidth)} ${reached.length} integration test file(s) it reaches, ${integration ? "run with it (--integration)" : "not run (CI's Integration tests job runs them; --integration runs them here)"}: ${short(reached.map((f) => f.split("/").pop()), 6)}`);
   if (reached.length && !integration) skipped.push(`integration ${u.name}: ${reached.length} file(s) the change reaches (--integration runs them)`);
 }
 // What each group is predicted to take (the recorded seconds of the tests its runs reach): where a long UI run's halves go.
@@ -397,9 +400,8 @@ async function joinStack() {
 }
 
 // ---------- the summary ----------
-const mins = (s) => (s >= 60 ? `${Math.floor(s / 60)}m${String(Math.round(s % 60)).padStart(2, "0")}s` : `${s.toFixed(1)}s`);
-console.log(`\n── test:affected summary (${mins((Date.now() - started) / 1000)}) ──`);
-for (const r of results) console.log(`  ${r.ok ? "✓" : "✗"} ${r.label}  ${mins(r.seconds)}`);
+console.log(`\n── test:affected summary (${duration((Date.now() - started) / 1000)}) ──`);
+for (const r of results) console.log(`  ${r.ok ? "✓" : "✗"} ${r.label}  ${duration(r.seconds)}`);
 for (const s of skipped) console.log(`  · skipped ${s}`);
 if (e2eRuns && stack.lines.length && !skipped.some((s) => s.startsWith("gated:"))) console.log(`  · gated: ${stack.lines[0]}`);
 const failed = results.filter((r) => !r.ok);

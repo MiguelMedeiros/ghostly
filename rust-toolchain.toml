@@ -1,7 +1,7 @@
 # The one Rust every build uses: CI, the release and your own `cargo` in this tree (rustup reads this file from the
 # folder cargo runs in or any folder above it, and installs it on first use). A new stable no longer turns dev red or
 # changes what ships by itself: raising `channel` is a pull request of its own that fixes what the new clippy and
-# rustfmt find (docs/TESTING.md, "The Rust toolchain").
+# rustfmt find and rebuilds packages/iroh-web/pkg with it (docs/TESTING.md, "The Rust toolchain").
 [toolchain]
 channel = "1.99.1"
 components = ["rustfmt", "clippy"]

@@ -89,7 +89,7 @@ export function AttachmentSheet({ files, alert, status, returnFocus, onPaste, on
   const picture = (i: number) => broken.has(files[i]) ? undefined : pictures[i];
   const lost = (file: File) => setBroken((was) => new Set(was).add(file));
   const single = files.length === 1 ? files[0] : null;
-  const button = "min-h-10 max-md:min-h-11 px-4 rounded-full text-sm font-medium cursor-pointer";
+  const button = "min-h-10 touch:min-h-11 px-4 rounded-full text-sm font-medium cursor-pointer";
 
   return createPortal(
     // \`keyboard-layer\` (index.css): with a phone's keyboard up the layer ends where the keyboard starts, so the panel is
