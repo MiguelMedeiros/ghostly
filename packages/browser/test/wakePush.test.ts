@@ -926,6 +926,35 @@ describe("private groups: a mention wakes a member whose app is closed", () => {
     expect(pushSend).toHaveBeenCalledTimes(1);
   });
 
+  it("a mention's wake-up that did not reach the push service does not hold the next mention's back past a short pause", async () => {
+    let status = 503;
+    const pushSend = vi.fn(async () => status);
+    const t = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(t);
+    const node = engine({ pushSend });
+    const away = memberKey();
+    await addEdge(node, "g", away, edgeLink({ isDataLinkOpen: false, groupsSupport: false }), { peerWake: contactTarget().target });
+    sender(node);
+    await node.sendGroupMessage({ groupId: "g", ...mentioning(away) });
+    await vi.waitFor(() => expect(pushSend).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    status = 201;
+    // At once: the push service is not asked again yet.
+    now.mockReturnValue(t + 50);
+    await node.sendGroupMessage({ groupId: "g", ...mentioning(away) });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(pushSend).toHaveBeenCalledTimes(1);
+    // A little later, the next mention's own wake-up goes.
+    now.mockReturnValue(t + WAKE_RETRY_MS);
+    await node.sendGroupMessage({ groupId: "g", ...mentioning(away) });
+    await vi.waitFor(() => expect(pushSend).toHaveBeenCalledTimes(2));
+    // That one went out: the 5-minute limit holds from it.
+    now.mockReturnValue(t + 4 * 60_000);
+    await node.sendGroupMessage({ groupId: "g", ...mentioning(away) });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(pushSend).toHaveBeenCalledTimes(2);
+  });
+
   it("a message naming sixteen away members wakes four; a failed send, a community or this app offline wakes nobody", async () => {
     const pushSend = vi.fn(async () => 201);
     const node = engine({ pushSend });
