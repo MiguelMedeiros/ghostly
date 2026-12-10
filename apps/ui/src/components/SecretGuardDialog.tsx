@@ -32,7 +32,9 @@ export function SecretGuardDialog({ finding, recipient, onCancel, onConfirm }: {
   let title: string, body: string;
   if (finding.kind === "cashu") {
     const { amount, unit } = finding;
-    const worth = amount === null ? null : unit === "sat" ? t(amount === 1 ? "secretGuard.sat" : "secretGuard.sats", { count: formatAmount(amount, t.language) }) : `${formatAmount(amount, t.language)} ${unit.toUpperCase()}`;
+    // Another unit counts its own cents (NUT-00: 21 usd is $0.21), so its amount is left out, as the token's card does.
+    const worth = amount === null ? null : unit === "sat" ? t(amount === 1 ? "secretGuard.sat" : "secretGuard.sats", { count: formatAmount(amount, t.language) })
+      : unit === "msat" ? `${formatAmount(amount, t.language)} MSAT` : null;
     title = worth === null ? t("secretGuard.cashuUnknownTitle", { contact }) : t("secretGuard.cashuTitle", { amount: worth, contact });
     body = t("secretGuard.cashu");
   } else {

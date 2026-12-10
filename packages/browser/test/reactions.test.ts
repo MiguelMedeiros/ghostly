@@ -143,12 +143,62 @@ describe("reacting over the live link", () => {
     await t.contact.sendMessage("hi");
     const original = await t.row("hi");
     const whole = vi.spyOn(db, "getMessages");
-    const errors = [];
-    for (const messageId of ["me_typo", "Z".repeat(22), "Y".repeat(22), "nope"]) errors.push((await t.node.react({ linkId: t.id, messageId, emoji: "👍" })).error);
-    expect(whole.mock.calls.filter(([chat]) => chat === t.id)).toHaveLength(1);
-    expect(errors).toEqual(Array(4).fill("That message is not in this chat, or takes no reaction"));
-    whole.mockRestore();
+    try {
+      const errors = [];
+      for (const messageId of ["me_typo", "Z".repeat(22), "Y".repeat(22), "nope"]) errors.push((await t.node.react({ linkId: t.id, messageId, emoji: "👍" })).error);
+      expect(whole.mock.calls.filter(([chat]) => chat === t.id)).toHaveLength(0);
+      expect(errors).toEqual(Array(4).fill("That message is not in this chat, or takes no reaction"));
+    } finally {
+      whole.mockRestore();
+    }
     expect((await t.node.react({ linkId: t.id, messageId: original.id, emoji: "👍" })).error).toBeNull();
+  });
+
+  it("keeps my highest number on the chat's record in the same write: a run's first reaction reads no history for it", async () => {
+    // A one-shot `react` is a new run each time, and each read the chat whole for my highest number in it: 1.2-1.5 s
+    // and 364 MB at 100,000 messages. The clock went back an hour since that number: the next still goes past it.
+    // The pages take changed rows (`onMessageChanges`), as the CLI's and the app's do: no whole history for them.
+    const ahead = Date.now() + 3_600_000;
+    const t = await setup({ onMessageChanges: vi.fn(), before: id => db.patchLink(id, { reactionsLast: ahead }) });
+    await t.contact.sendMessage("hi");
+    const original = await t.row("hi");
+    const kept = async () => (await db.getLinks()).find(l => l.id === t.id)?.reactionsLast;
+    const whole = vi.spyOn(db, "getMessages");
+    try {
+      expect(await t.node.react({ linkId: t.id, messageId: original.id, emoji: "👍" })).toEqual({ error: null });
+      expect(whole.mock.calls.filter(([chat]) => chat === t.id)).toHaveLength(0);
+    } finally {
+      whole.mockRestore();
+    }
+    expect((await t.row("hi")).reactions?.me?.n).toBe(ahead + 1);
+    expect(await kept()).toBe(ahead + 1);
+  });
+
+  it("a chat from before keeps no highest number of mine: its history is read once, and the number kept from then on", async () => {
+    const t = await setup({ onMessageChanges: vi.fn() });
+    await t.contact.sendMessage("hi");
+    await t.contact.sendMessage("there");
+    const [hi, there] = [await t.row("hi"), await t.row("there")];
+    const kept = async () => (await db.getLinks()).find(l => l.id === t.id)?.reactionsLast;
+    const mine = async (id: string) => (await db.getMessage(t.id, id))?.reactions?.me?.n;
+    expect(await kept()).toBeUndefined();
+    const whole = vi.spyOn(db, "getMessages");
+    try {
+      await t.node.react({ linkId: t.id, messageId: hi.id, emoji: "👍" });
+      expect(whole.mock.calls.filter(([chat]) => chat === t.id)).toHaveLength(1);
+      expect(await kept()).toBe(await mine(hi.id));
+      await t.node.react({ linkId: t.id, messageId: there.id, emoji: "🎉" });
+      expect(whole.mock.calls.filter(([chat]) => chat === t.id)).toHaveLength(1);
+      expect(await kept()).toBe(await mine(there.id));
+    } finally {
+      whole.mockRestore();
+    }
+    // One of mine from my other device, synced onto a row with a higher number, raises it; a lower one does not.
+    const now = (await kept())!;
+    await t.node.chatOps.mineSynced(t.id, now + 1_000);
+    expect(await kept()).toBe(now + 1_000);
+    await t.node.chatOps.mineSynced(t.id, now);
+    expect(await kept()).toBe(now + 1_000);
   });
 
   it("a contact's reaction lands on the row under `peer`, the latest number winning, and mine stays mine", async () => {
@@ -275,6 +325,73 @@ describe("reacting over the live link", () => {
     await vi.waitFor(() => expect(t.view().lastReaction).toBeUndefined());
     expect(reads()).toBe(2);
     whole.mockRestore();
+  });
+
+  /**
+   * A chat of `count` messages of mine stored before the start: past 256, the page a start reads, its history is not
+   * read whole then. `reacted` gives the contact's reaction on a message by its index: its emoji and its time after `at`.
+   */
+  async function started(reacted: Record<number, [string, number]>, count = 200) {
+    const at = Date.now() - 86_400_000;
+    const row = (id: string, i: number): StoredMessage => ({ linkId: id, id: `me_seed${i}`, wireId: `w${String(i).padStart(15, "0")}`, text: `meal ${i}?`, sender: "me", timestamp: at + i * 1000, delivery: "delivered", via: "datalink" });
+    const t = await setup({
+      onMessageChanges: () => {},
+      before: async id => {
+        for (let i = 0; i < count; i++) {
+          const r = reacted[i];
+          await db.putMessage({ ...row(id, i), ...(r && { reactions: { peer: { e: r[0], n: r[1], at: at + r[1] } } }) });
+        }
+      },
+    });
+    await t.agreed();
+    const whole = vi.spyOn(db, "getMessages");
+    cleanup.push(async () => whole.mockRestore());
+    let n = 1000;
+    const takesBack = async (i: number) => {
+      t.contact.sendReaction({ id: row(t.id, i).wireId!, e: "", n: ++n });
+      await vi.waitFor(() => expect(t.receipts).toContain(n));
+    };
+    return { ...t, takesBack, reads: () => whole.mock.calls.filter(([chat]) => chat === t.id).length };
+  }
+
+  it("after a start that read the whole chat, the reactions before the one shown are its others: taking it back reads no history", async () => {
+    // A start (a restart, a CLI one-shot, a reload) showed the chat's latest reaction and kept none before it: taking it
+    // back, or deleting its message, read the chat whole again for the one before.
+    const t = await started({ 197: ["😂", 10], 198: ["👍", 20], 199: ["🙏", 30] });
+    expect(t.view().lastReaction).toMatchObject({ by: "peer", emoji: "🙏", snippet: "meal 199?" });
+    await t.takesBack(199);
+    await vi.waitFor(() => expect(t.view().lastReaction).toMatchObject({ by: "peer", emoji: "👍", snippet: "meal 198?" }));
+    await t.takesBack(198);
+    await vi.waitFor(() => expect(t.view().lastReaction).toMatchObject({ by: "peer", emoji: "😂", snippet: "meal 197?" }));
+    expect(t.reads()).toBe(0);
+    // Its message deleted here: none kept before it, the history is looked at then.
+    await t.node.deleteMessage({ linkId: t.id, messageId: "me_seed197" });
+    await vi.waitFor(() => expect(t.view().lastReaction).toBeUndefined());
+    expect(t.reads()).toBe(1);
+  });
+
+  it("after a start, the reactions kept before the one shown go by when they were made, the newest REACTION_NOTES_KEPT", async () => {
+    // Twelve, the newest made on the oldest message: the one before each is the one made before it, whatever its message.
+    const reacted = Object.fromEntries(Array.from({ length: 12 }, (_, k) => [188 + k, ["👍", 100 - k]])) as Record<number, [string, number]>;
+    const t = await started(reacted);
+    expect(t.view().lastReaction).toMatchObject({ snippet: "meal 188?" });
+    for (let k = 0; k < 9; k++) {
+      await t.takesBack(188 + k);
+      await vi.waitFor(() => expect(t.view().lastReaction).toMatchObject({ snippet: `meal ${189 + k}?` }));
+      // The ninth goes past the eight kept: only the history knows the one before it.
+      expect(t.reads()).toBe(k < 8 ? 0 : 1);
+    }
+  });
+
+  it("after a start that read only the newest page, taking back the reaction shown brings back the newest one still there, outside that page too", async () => {
+    // The page's other reactions were kept as those shown before it: one made later to an older message, outside the
+    // page, never was, and the line went back to the page's older one.
+    const t = await started({ 0: ["😮", 50], 298: ["👍", 20], 299: ["🙏", 30] }, 300);
+    expect(t.view().lastReaction).toMatchObject({ by: "peer", emoji: "🙏", snippet: "meal 299?" });
+    await t.takesBack(299);
+    await vi.waitFor(() => expect(t.view().lastReaction).toMatchObject({ by: "peer", emoji: "😮", snippet: "meal 0?" }));
+    await t.takesBack(0);
+    await vi.waitFor(() => expect(t.view().lastReaction).toMatchObject({ by: "peer", emoji: "👍", snippet: "meal 298?" }));
   });
 
   it("a contact's reactions to my files and to payments, one right after another, each land as they come", async () => {
@@ -414,6 +531,62 @@ describe("the reactions store", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("a group forgotten takes its members' windows with it, and only its own: g1 leaves g10's", async () => {
+    // Its members' windows stayed in memory for the rest of the run, one per member ever heard from, after `seen` went.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const members = Array.from({ length: 12 }, () => createIdentity().pubKeyZ32), [first] = members;
+      const rows = ["group:g1", "group:g10"].map(linkId => row({ linkId, id: `${first}:0:1`, member: first, text: "hello group" }));
+      const { reactions } = memory(rows);
+      const pace = () => (reactions as unknown as { memberPace: Map<string, unknown> }).memberPace;
+      const of = (chat: string) => [...pace().keys()].filter(key => key.startsWith(`${chat}\n`)).length;
+      for (const chat of ["group:g1", "group:g10"]) for (const by of members) expect(await reactions.receive(chat, by, { id: `${first}:0:1`, e: "👍", n: 1 })).toBe("applied");
+      // One member spends its whole window in g1.
+      for (let n = 2; n <= REACTION_LIMITS.receive + 1; n++) await reactions.receive("group:g1", first, { id: `${first}:0:1`, e: "👍", n });
+      expect([of("group:g1"), of("group:g10"), pace().size]).toEqual([12, 12, 24]);
+      reactions.forget("group:g1");
+      expect([of("group:g1"), of("group:g10"), pace().size]).toEqual([0, 12, 12]);
+      // Joined again under the same id, it starts with a window of its own.
+      expect(await reactions.receive("group:g1", first, { id: `${first}:0:1`, e: "😂", n: 1_000 })).toBe("applied");
+      reactions.forget("group:g10");
+      reactions.forget("group:g1");
+      expect(pace().size).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("on hubs, the copy of a member's reaction from its second hub spends no place in that member's window", async () => {
+    // A member on hubs hears another member's reaction from each hub it has an edge with: 30 reactions came as 60, and
+    // the copies took half the window, so 15 of them showed 10 s late.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const [ana, bo] = [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32];
+      const rows = Array.from({ length: REACTION_LIMITS.receive }, (_, i) => row({ id: `${ana}:0:${i}`, member: ana, text: `message ${i}` }));
+      const { reactions } = memory(rows);
+      const burst = rows.map((_, i) => ({ id: `${ana}:0:${i}`, e: "👍", n: i + 1 }));
+      // As the two hubs' frames come: interleaved, each taken before the last is written.
+      const outcomes = await Promise.all(burst.flatMap(r => [reactions.receive("group:g", bo, r), reactions.receive("group:g", bo, { ...r })]));
+      expect(outcomes.filter(o => o === "applied")).toHaveLength(REACTION_LIMITS.receive);
+      expect(outcomes.filter(o => o === "stale")).toHaveLength(REACTION_LIMITS.receive);
+      expect(rows.filter(r => r.reactions?.[bo])).toHaveLength(REACTION_LIMITS.receive);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("a group member's reaction already shown, heard again after a restart, gives its place in the window back", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const [ana, bo] = [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32];
+      const rows = Array.from({ length: REACTION_LIMITS.receive + 1 }, (_, i) => row({ id: `${ana}:0:${i}`, member: ana, text: `message ${i}` }));
+      rows[0].reactions = { [bo]: { e: "👍", n: 1, at: 1 } };
+      const { reactions } = memory(rows);
+      expect(await reactions.receive("group:g", bo, { id: `${ana}:0:0`, e: "👍", n: 1 })).toBe("stale");
+      const outcomes: string[] = [];
+      for (let i = 1; i <= REACTION_LIMITS.receive; i++) outcomes.push(await reactions.receive("group:g", bo, { id: `${ana}:0:${i}`, e: "😂", n: i + 1 }));
+      expect(outcomes).toEqual(Array(REACTION_LIMITS.receive).fill("applied"));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("a group member's reactions past the window are kept for the next one, the newest per message: a catch-up's burst loses none", async () => {
     // A community's catch-up hands back every reaction a member made while this one was away, at once, and a frame it
     // handed is never handed again: the ten past the thirty a window takes were dropped for good.
@@ -507,6 +680,35 @@ describe("the reactions store", () => {
     rows.push(row({ id: "k:0:2", member: "k" }));
     await reactions.stored(rows[1]);
     expect(rows[1].reactions).toBeUndefined();
+  });
+
+  it("in a group, a member's reaction whose wait for its message ended, or that found no room to wait, is taken when said again", async () => {
+    // A member says its reactions again as an edge to it opens: the copy of one that waited past five minutes for its
+    // message, or was dropped past a sender's room, was called stale for the rest of the run.
+    const [ana, bo] = [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32];
+    const rows: StoredMessage[] = [];
+    const { reactions, tick } = memory(rows);
+    const late = { id: `${ana}:0:late`, e: "👍", n: 1 };
+    expect(await reactions.receive("group:g", bo, late)).toBe("waiting");
+    tick(REACTION_LIMITS.bufferMs + 1_000);
+    rows.push(row({ id: late.id, member: ana }));
+    await reactions.stored(rows[0]);
+    expect(rows[0].reactions).toBeUndefined();
+    expect(await reactions.receive("group:g", bo, { ...late })).toBe("applied");
+    expect(rows[0].reactions?.[bo]).toMatchObject({ e: "👍", n: 1 });
+    for (let i = 0; i < REACTION_LIMITS.buffer; i++) {
+      if (i % REACTION_LIMITS.receive === 0) tick(REACTION_LIMITS.windowMs);
+      expect(await reactions.receive("group:g", bo, { id: `${ana}:0:${i}`, e: "👍", n: 2 })).toBe("waiting");
+    }
+    tick(REACTION_LIMITS.windowMs);
+    const past = { id: `${ana}:0:past`, e: "😂", n: 2 };
+    expect(await reactions.receive("group:g", bo, past)).toBe("dropped");
+    rows.push(row({ id: past.id, member: ana }));
+    await reactions.stored(rows[1]);
+    expect(await reactions.receive("group:g", bo, { ...past })).toBe("applied");
+    expect(rows[1].reactions?.[bo]).toMatchObject({ e: "😂", n: 2 });
+    // A copy of one waiting still is no newer: it waits once, and its message landing shows it once.
+    expect(await reactions.receive("group:g", bo, { id: `${ana}:0:0`, e: "👍", n: 2 })).toBe("stale");
   });
 
   it("in a group, a reaction to a message not here yet waits after a lookup by id, and its message landing never reads the whole chat", async () => {
@@ -654,10 +856,10 @@ describe("the reactions store", () => {
     expect(noteAfterChange(plain, text)).toBeUndefined();
     expect(noteAfterChange(plain, { ...app, id: "k:0:4" })).toMatchObject({ snippet: note.snippet, kind: note.kind });
     expect(noteAfterChange(note, { ...text, id: "k:0:3" })).not.toHaveProperty("kind");
-    // A 1:1 chat's note says only its line: the chat list reads its row, and keeps the note on the chat's saved session.
+    // A 1:1 chat's note says it too: the chat list holds a 1:1 chat's rows only from its newest page until it opens.
     const paired = latestReaction([{ ...voice, linkId: "l", id: "peer_x" }])!;
-    expect(paired).not.toHaveProperty("kind");
-    expect(latestReaction([{ ...app, linkId: "l", id: "me_x" }])!.snippet).toBe(note.snippet);
+    expect(paired.kind).toEqual({ voice: 7_000 });
+    expect(latestReaction([{ ...app, linkId: "l", id: "me_x" }])).toMatchObject({ snippet: note.snippet, kind: note.kind });
   });
 
   it("numbers mine past what waits to be confirmed, even when the clock goes back", async () => {
@@ -665,6 +867,64 @@ describe("the reactions store", () => {
     const { reactions } = memory(rows);
     const out = await reactions.mine("l", rows[0].id, "👍", [{ id: "B".repeat(22), e: "😂", n: 5_000 }]);
     expect(out).toMatchObject({ reaction: { id: "A".repeat(22), n: 5_001 } });
+  });
+
+  it("a new run reads no history for my highest number where the chat keeps it, and still goes past it with the clock back", async () => {
+    const [a, b] = [`peer_${"A".repeat(22)}`, `peer_${"B".repeat(22)}`];
+    const rows = [row({ linkId: "l", id: a, reactions: { me: { e: "👍", n: 9_000, at: 1 } } }), row({ linkId: "l", id: b })];
+    // What the chat keeps (`StoredLink.reactionsLast`): above its history here, as after a row of mine was deleted.
+    let kept: number | undefined = 9_500;
+    // A fresh `Reactions` is a new run of the engine, as each one-shot `ghostly react` is. Its clock (1,000) is behind.
+    const run = () => {
+      const { reactions, host } = memory(rows);
+      Object.assign(host, { message: async (chat: string, id: string) => rows.find(r => r.linkId === chat && r.id === id), lastMine: () => kept });
+      const n = async (id: string, emoji: string, pending: WireReaction[] = []) => {
+        const out = await reactions.mine("l", id, emoji, pending);
+        if ("error" in out) throw new Error(out.error);
+        return out.reaction.n;
+      };
+      return { n, whole: vi.spyOn(host, "messages") };
+    };
+    let { n, whole } = run();
+    expect(await n(b, "😂")).toBe(9_501);
+    // Past what waits to be confirmed, too.
+    expect(await n(a, "🙏", [{ id: "C".repeat(22), e: "👍", n: 9_800 }])).toBe(9_801);
+    expect(whole).not.toHaveBeenCalled();
+    // A chat from before keeps none: its history is read, once a run.
+    kept = undefined;
+    ({ n, whole } = run());
+    expect(await n(b, "👀")).toBe(9_802);
+    expect(await n(a, "")).toBe(9_803);
+    expect(whole).toHaveBeenCalledOnce();
+  });
+
+  it("goes past a reaction of mine from my other device synced onto a row: in the run, and on its message whatever the chat keeps", async () => {
+    const [a, b] = [`peer_${"A".repeat(22)}`, `peer_${"B".repeat(22)}`];
+    const rows = [row({ linkId: "l", id: a, reactions: { me: { e: "👍", n: 9_000, at: 1 } } }), row({ linkId: "l", id: b })];
+    const run = (kept: number | undefined) => {
+      const { reactions, host } = memory(rows);
+      Object.assign(host, { message: async (chat: string, id: string) => rows.find(r => r.linkId === chat && r.id === id), lastMine: () => kept });
+      const n = async (id: string, emoji: string) => {
+        const out = await reactions.mine("l", id, emoji);
+        if ("error" in out) throw new Error(out.error);
+        return out.reaction.n;
+      };
+      return { reactions, n, whole: vi.spyOn(host, "messages") };
+    };
+    const first = run(9_000);
+    expect(await first.n(a, "😂")).toBe(9_001);
+    // Companion sync writes it on the row directly, and says so.
+    rows[1] = { ...rows[1], reactions: { me: { e: "🎉", n: 12_000, at: 2 } } };
+    first.reactions.syncedMine("l", 12_000);
+    expect(await first.n(a, "🙏")).toBe(12_001);
+    // A lower one changes nothing.
+    first.reactions.syncedMine("l", 10_000);
+    expect(await first.n(a, "👀")).toBe(12_002);
+    // A run whose chat kept a number below it (the raise lost, or an app from before reacted): that message's own
+    // number is passed still, so the contact never takes the new one as older.
+    const next = run(9_001);
+    expect(await next.n(b, "")).toBe(12_001);
+    expect(next.whole).not.toHaveBeenCalled();
   });
 
   it("a reaction of mine reads the row it names; my highest number in a chat is read from its history once", async () => {

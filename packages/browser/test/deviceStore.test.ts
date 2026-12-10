@@ -1,5 +1,6 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toBase64Url } from "@ghostly/core";
 import { DeviceRecordError, DeviceTransitionError, type DeviceRecord } from "../src/devices/state";
 import { DEVICES_DB, DEVICES_DB_VERSION, DEVICE_READ_TIMINGS, amendDevice, closeDevicesDb, deviceStateOf, enrollDevice, forgetDevice, installDeviceRecord, listDeviceRecords, moveDevice, readDeviceRecord, setDeviceMirror,
   type DeviceMirror } from "../src/devices/store";
@@ -76,6 +77,16 @@ describe("a profile's device state", () => {
     const [a, b] = await Promise.all([amendDevice("ghostly", { rev: 1 }), amendDevice("ghostly", { seenSequence: 7 })]);
     expect([a.saved, b.saved]).toEqual([2, 3]);
     expect(await stored("ghostly")).toMatchObject({ rev: 1, seenSequence: 7, saved: 3 });
+  });
+
+  it("a move with `ifSecret` is made only while the record still holds that device-set secret, checked inside the write", async () => {
+    const a = toBase64Url(new Uint8Array(32).fill(1)), b = toBase64Url(new Uint8Array(32).fill(2));
+    await putDeviceRecord(record("standby", { d: a }));
+    // A set-update's write, queued ahead of the move after every read its caller made.
+    const update = amendDevice("ghostly", { d: b });
+    await expect(moveDevice("ghostly", "removed", {}, a)).resolves.toMatchObject({ state: "standby", d: b });
+    await update;
+    await expect(moveDevice("ghostly", "removed", {}, b)).resolves.toMatchObject({ state: "removed", d: b });
   });
 
   it("is forgotten with the profile", async () => {

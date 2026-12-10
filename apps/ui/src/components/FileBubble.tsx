@@ -10,7 +10,7 @@ import { knownPictureSize, MAX_EDGE, pictureBox, PLACEHOLDER_BOX, rememberPictur
 import { forgetPicture, readPicture, type HeldPicture } from "../lib/pictureReads";
 import { AvatarViewer } from "./AvatarViewer";
 import { Highlight } from "./chat/ChatSearch";
-import { FORCED_EDGE, RoundRetry, WhyButton, WhyText } from "./chat/RoundRetry";
+import { FORCED_EDGE, RefusalSaid, RoundRetry, WhyButton, WhyText } from "./chat/RoundRetry";
 import { useT } from "../contexts/I18nContext";
 import { NAME, SECOND_NAME, withNames } from "./apps/aroundName";
 import type { ChatFile } from "../lib/types";
@@ -193,6 +193,7 @@ export function FileBubble({ file, peerName: named, highlight }: { file: ChatFil
 
   return (
     <div ref={rootRef} className="min-w-[220px] max-md:min-w-[min(220px,68vw)] max-w-[min(330px,72vw)] rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" data-testid="file-bubble" data-stage={transfer?.stage ?? transfer?.state ?? (restoring ? "restoring" : "done")}>
+      <RefusalSaid text={actionError} testId="file-refusal-said" />
       {box && (
         <div data-testid="file-picture" data-box={size ? "sized" : "placeholder"} {...(gone && { "data-gone": "" })}
           className={`rounded-[4px] overflow-hidden mb-1 ${blobUrl && loaded?.url === blobUrl ? "" : "bg-black/10"}`}
@@ -295,8 +296,9 @@ export function FileBubble({ file, peerName: named, highlight }: { file: ChatFil
       )}
       {(controls && !offered && !group && (canPause || pausedHere || canCancel)) && (
         <div className="flex flex-wrap gap-1.5 px-2 pb-1">
-          {canPause && <button type="button" className={linkButton} data-testid="file-pause" onClick={() => act("pause")}>{t("chat.file.pause")}</button>}
-          {pausedHere && <button type="button" className={linkButton} data-testid="file-resume" onClick={() => act("resume")}>{t("chat.file.resume")}</button>}
+          {/* One button that turns from Pause to Resume and back: two, the focus on the one pressed went with it. */}
+          {(canPause || pausedHere) && <button type="button" className={linkButton} data-testid={pausedHere ? "file-resume" : "file-pause"}
+            onClick={() => act(pausedHere ? "resume" : "pause")}>{t(pausedHere ? "chat.file.resume" : "chat.file.pause")}</button>}
           {canCancel && <button type="button" className={linkButton} data-testid="file-cancel" onClick={() => act("cancel")}>{t("common.cancel")}</button>}
         </div>
       )}

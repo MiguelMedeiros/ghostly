@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { SPARK_PROVIDER, type PaymentReview as Review } from "@ghostly/core";
 import type { FederationInfo } from "@ghostly/browser/engine/paymentAdapters/fedimintSdk";
@@ -265,6 +266,8 @@ describe("the Spark panel", () => {
     await user.click(screen.getByLabelText("Spark address or invoice"));
     await user.paste(INVOICE);
     expect(screen.getByTestId("spark-invoice-summary")).toHaveTextContent("Invoice for 1,234 test sats · probe");
+    // The memo is the invoice maker's text: in its own isolate, as a history row's.
+    expect(screen.getByTestId("spark-invoice-summary").querySelector("bdi")).toHaveTextContent(/^probe$/);
     expect(screen.queryByTestId("spark-amount")).toBeNull();
     await user.click(screen.getByTestId("spark-review"));
     expect(engine.callsTo("preparePayment")[0]).toMatchObject({ amount: 1_234, target: { address: INVOICE } });
@@ -306,6 +309,27 @@ describe("the Spark panel", () => {
     await screen.findByText("Histórico");
     expect(screen.getAllByTestId("spark-history-row")[0]).toHaveTextContent("Lightning · pendente · taxa 1.500");
     expect(screen.getAllByTestId("spark-history-row")[1]).toHaveTextContent("Spark · falhou");
+  });
+
+  it("a history row's memo is the invoice maker's text: isolated and without direction controls, so the status and fee keep their order", () => {
+    const CONTROLS = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+    const row = (id: string, memo: string, status: "completed" | "pending" | "failed" = "failed", fee = 3) =>
+      ({ id, direction: "out" as const, amount: 300, fee, at: Date.UTC(2026, 8, 24), status, via: "lightning" as const, memo });
+    const history = [row("t1", "Refund\u202e"), row("t2", "\u2066pay\u200f back"), row("t3", "غداء", "pending", 0), row("t4", "\u202e\u2067")];
+    renderApp(<SparkWalletPanel wallet={wallet} state={ready({ history })} />);
+    const rows = screen.getAllByTestId("spark-history-row");
+    const line = (i: number) => rows[i].children[1];
+    expect(line(0).textContent).toBe("Lightning · Refund · failed · fee 3");
+    expect(line(1).textContent).toBe("Lightning · pay back · failed · fee 3");
+    for (const i of [0, 1]) expect(line(i).textContent).not.toMatch(CONTROLS);
+    // Each memo in its own isolate, the status and fee outside it.
+    expect([...line(0).querySelectorAll("bdi")].map((b) => b.textContent)).toEqual(["Refund"]);
+    expect([...line(1).querySelectorAll("bdi")].map((b) => b.textContent)).toEqual(["pay back"]);
+    // A memo in another script still shows, isolated; one of controls alone leaves no empty part between the dots.
+    expect(line(2).textContent).toBe("Lightning · غداء · pending");
+    expect(line(2).querySelector("bdi")).toHaveTextContent("غداء");
+    expect(line(3).textContent).toBe("Lightning · failed · fee 3");
+    expect(line(3).querySelector("bdi")).toBeNull();
   });
 });
 
@@ -818,6 +842,13 @@ describe("a payment's words, not the engine's", () => {
       expect(screen.getAllByTestId("wallet-intent").map((b) => b.textContent?.split(" ")[0])).toEqual(["10", "11", "12", "13"]);
     });
 
+    it("the Bitcoin wallet's list keeps what is left to do or read: a settled one is in its on-chain history", () => {
+      const states = ["pending", "submitted", "unknown", "failed", "settled", "cancelled"] as const;
+      const intents = states.map((state, i) => review({ method: "bitcoin", network: "signet", provider: "onchain", id: `r${i}`, state, amount: 10 + i }));
+      renderApp(<BitcoinWalletPanel wallet={wallet} state={onNetwork("testnet", { bitcoin: bitcoinSource({ mode: "testnet" }), intents })} />);
+      expect(screen.getAllByRole("button", { name: / · / }).map((b) => b.textContent?.split(" ")[0])).toEqual(["10", "11", "12", "13"]);
+    });
+
     it("a Lightning card's recent invoices and payments say their state in words, and test sats on Testnet", () => {
       const ln = lightningSource({ mode: "testnet", recent: [
         { direction: "in", providerId: "cln-1", mode: "testnet", paymentHash: "h1", invoice: "lntb1", amount: 50, expiresAt: 0, createdAt: 0, state: "open" },
@@ -984,5 +1015,79 @@ describe("the away panel", () => {
     renderApp(<WalletAway wallet={{ type: "bark", name: "Bark", home: { device: "" } }} />);
     expect(screen.getByTestId("wallet-away")).toHaveTextContent("On the device that holds it");
     expect(screen.queryByTestId("wallet-away-backup")).not.toBeInTheDocument();
+  });
+});
+
+// covers: payments.chat.review
+describe("closing a listed payment's review", () => {
+  /**
+   * A wallet's listed payment opens its review in its place: its own button is gone while the review shows. Close took
+   * the review away and left the keyboard on the page, so the next Tab started again from its top. The focus goes back
+   * to that payment's button, shown again.
+   */
+  const wallet = servicesPlatform!.wallet;
+  const onTestnet = (patch: Partial<WalletState>) => networkState(walletView(patch) as WalletState, "testnet");
+  const failed = (patch: Partial<Review>): Review => ({
+    method: "cashu", network: "cashu-test", provider: TEST_MINT, asset: "BTC", unit: "sat", address: "pay-1", expiresAt: Date.now() + 60_000,
+    id: "review-1", payee: "peer", amount: 21, fee: 1, feeCap: 10, createdAt: 0, state: "failed", ...patch,
+  } as Review);
+
+  it.each([
+    ["Cashu", () => <CashuWallet wallet={wallet} state={onTestnet({ mints: [mint(TEST_MINT, 0)], intents: [failed({})] })} rail="cashu" onOpenCashu={() => {}} />],
+    ["Ark", () => <ArkWalletPanel wallet={wallet} state={onTestnet({ ark: arkReady({ network: "mutinynet" }), intents: [failed({ method: "arkade", network: "mutinynet", provider: "ark" })] })} />],
+    ["Bark", () => <BarkWalletPanel wallet={wallet} state={onTestnet({ bark: barkReady(), intents: [failed({ method: "bark", network: "signet", provider: "bark" })] })} />],
+    ["Spark", () => <SparkWalletPanel wallet={wallet} state={onTestnet({ spark: sparkReady(), intents: [failed({ method: "spark", network: "regtest", provider: SPARK_PROVIDER })] })} />],
+    ["Bitcoin", () => <BitcoinWalletPanel wallet={wallet} state={onTestnet({ bitcoin: bitcoinSource({ mode: "testnet" }), intents: [failed({ method: "bitcoin", network: "signet", provider: "onchain" })] })} />],
+    ["USDT", () => <UsdtWalletPanel wallet={wallet} state={onTestnet({ usdt: usdtReady(), intents: [failed({ method: "usdt", network: "sepolia", provider: "usdt", asset: "TEST-USDT", decimals: 6, amount: 21_000_000 } as Partial<Review>)] })} />],
+  ])("%s: Close gives the focus back to the payment's button", async (_, panel) => {
+    const { user } = renderApp(panel());
+    screen.getByRole("button", { name: / · failed$/ }).focus();
+    await user.keyboard("{Enter}");
+    const review = await screen.findByTestId("payment-review");
+    expect(screen.queryByRole("button", { name: / · failed$/ })).not.toBeInTheDocument();
+    within(review).getByRole("button", { name: "Close" }).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByTestId("payment-review")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: / · failed$/ })).toHaveFocus();
+  });
+
+  it("Cashu: a listed payment cancelled, so gone from the list, then closed: the focus goes to the card, not the page", async () => {
+    const pending = failed({ state: "pending" });
+    let show: (intents: Review[]) => void = () => {};
+    function Card() {
+      const [intents, setIntents] = useState([pending]);
+      show = setIntents;
+      return <CashuWallet wallet={wallet} state={onTestnet({ mints: [mint(TEST_MINT, 0)], intents })} rail="cashu" onOpenCashu={() => {}} />;
+    }
+    const { user, engine } = renderApp(<Card />);
+    engine.on("cancelPayment", () => ({ ...pending, state: "cancelled" }) as never);
+    screen.getByRole("button", { name: / · pending$/ }).focus();
+    await user.keyboard("{Enter}");
+    const review = await screen.findByTestId("payment-review");
+    await user.click(within(review).getByRole("button", { name: "Cancel" }));
+    act(() => show([{ ...pending, state: "cancelled" }]));
+    within(review).getByRole("button", { name: "Close" }).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByTestId("payment-review")).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: / · (pending|cancelled)$/ })).not.toBeInTheDocument();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.tagName).toBe("BUTTON");
+  });
+
+  it("a review from Send, cancelled then closed, gives the focus back to Review payment", async () => {
+    const pending = failed({ method: "arkade", network: "mutinynet", provider: "ark", state: "pending", id: "sent-1", amount: 700 });
+    const { user, engine } = renderApp(<ArkWalletPanel wallet={wallet} state={onTestnet({ ark: arkReady({ network: "mutinynet" }) })} />);
+    engine.on("preparePayment", () => pending as never);
+    engine.on("cancelPayment", () => ({ ...pending, state: "cancelled" }) as never);
+    await user.click(screen.getByTestId("wallet-send"));
+    await user.type(screen.getByLabelText("Ark recipient address"), "tark1someone");
+    await user.type(screen.getByRole("textbox", { name: /amount/i }), "700");
+    await user.click(screen.getByRole("button", { name: "Review payment" }));
+    const review = await screen.findByTestId("payment-review");
+    await user.click(within(review).getByRole("button", { name: "Cancel" }));
+    within(review).getByRole("button", { name: "Close" }).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByTestId("payment-review")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Review payment" })).toHaveFocus();
   });
 });

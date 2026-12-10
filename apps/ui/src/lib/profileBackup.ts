@@ -8,7 +8,9 @@ import { PENDING_RAISE_KEY, pendingRaise } from "@ghostly/browser/devices/raise"
 import { unsealSeed } from "@ghostly/browser/engine/paymentAdapters/persistence";
 import { homeOf } from "@ghostly/browser/devices/walletHomes";
 import { createDatabase, databaseExists, putRows, restoreDatabase, snapshotDatabase, type DatabaseSnapshot, type StoreShape } from "@ghostly/browser/backup/database";
-import { DB_VERSION, databaseName, wrap, type StoredFile } from "@ghostly/browser/shared/idb";
+import { DB_VERSION, ESCROW_MASTER_SEED_KEY, databaseName, wrap, type StoredFile } from "@ghostly/browser/shared/idb";
+import { readExternalMessages } from "@ghostly/browser/platform/desktopSqliteStorage";
+import type { StoredMessage } from "@ghostly/browser/shared/types";
 import { RESTORED_WALLET_STORES, restoredWalletRow } from "@ghostly/browser/shared/restoredRows";
 import { FILE_BYTES_STEP, SMALL_FILE_BYTES, checkFileId, fileBytes, fileBytesOf, type FileBytes, type FileBytesKind } from "@ghostly/browser/shared/fileBytes";
 import { restoreArkDatabase, snapshotArkDatabase, type ArkDatabaseSnapshot } from "@ghostly/browser/engine/paymentAdapters/backup";
@@ -20,6 +22,7 @@ import { builtInNameBefore, currentProfile, hasBuiltInName, listProfiles, namesp
 import { NAME_STEP_SUFFIX } from "./nameStep";
 import { SENT_ORIGINALS_SUFFIX } from "./sentOriginals";
 import { MEDIA_DEVICES_SUFFIX } from "./mediaDevices";
+import { atMost } from "./atMost";
 
 /** What a bundle says about the profile it holds, and the profile's local keys without its prefix. */
 interface ProfileHead {
@@ -196,6 +199,9 @@ interface CollectedFiles {
   leftOutBytes: number;
 }
 
+/** How many files' sizes a backup, or its size estimate, asks file storage for at once. */
+const SIZE_READS = 16;
+
 /**
  * Sorts the profile's file records (with what changed about each read over it) into what travels with its bytes and
  * what travels as a record alone. In a light backup a file over the cut (`keptInLight`) goes as its record, without
@@ -204,10 +210,12 @@ interface CollectedFiles {
 async function collectFiles(records: readonly unknown[], states: readonly unknown[], at: (file: StoredFile) => Promise<FileSource | null>, light: boolean, signal?: AbortSignal): Promise<CollectedFiles> {
   const state = new Map(states.map((value) => [(value as StoredFile).id, value as Partial<StoredFile>]));
   const out: CollectedFiles = { plain: [], carried: [], merged: new Set(), skipped: 0, leftOut: 0, leftOutBytes: 0 };
-  for (const value of records) {
-    const record = value as StoredFile;
-    const file = { ...record, ...state.get(record?.id) } as StoredFile;
-    const source = file?.blob || file?.bytes ? await at(file).catch(() => null) : null;
+  const files = records.map((value) => ({ record: value as StoredFile, file: { ...(value as StoredFile), ...state.get((value as StoredFile)?.id) } as StoredFile }));
+  // Each size is a round trip to file storage (the OPFS worker, Desktop's IPC): one at a time, 1,000 files took about 2 s
+  // in Chromium before the size estimate showed and before a backup began; 16 at a time, 0.35 s (bug hunt, 2026-12-04).
+  const sources = await atMost(SIZE_READS, files, async ({ file }) => !signal?.aborted && (file?.blob || file?.bytes) ? at(file).catch(() => null) : null);
+  for (const [i, { record, file }] of files.entries()) {
+    const source = sources[i];
     if (source && light && !keptInLight(source.size, !!file.metadata?.voice)) {
       const { blob: _blob, bytes: _bytes, ...rest } = file;
       out.plain.push({ ...rest, leftOut: true } as StoredFile);
@@ -316,6 +324,22 @@ export async function writeProfileBackup(sink: BackupSink, { passphrase, id, loc
   // The pieces of large files are not read here: every file's bytes are read through file storage, a step at a time.
   const peer = await snapshotDatabase(space, ["fileChunks"]);
   const storeOf = (name: string) => peer?.stores.find((store) => store.name === name);
+  const externalMessages = peer ? await readExternalMessages(space) : null;
+  if (peer && externalMessages?.length) {
+    const messagesStore = storeOf("messages");
+    if (messagesStore) {
+      const byKey = new Map<string, StoredMessage>();
+      for (const value of messagesStore.values as StoredMessage[]) {
+        if (value?.linkId && value?.id) byKey.set(`${value.linkId.length}:${value.linkId}:${value.id}`, value);
+      }
+      for (const msg of externalMessages) {
+        byKey.set(`${msg.linkId.length}:${msg.linkId}:${msg.id}`, msg);
+      }
+      const merged = [...byKey.values()];
+      messagesStore.values = merged;
+      messagesStore.keys = merged.map((m) => [m.linkId, m.id]);
+    }
+  }
   // A chat's ratchet (WISP 4xx) is this device's alone: never in a backup, never moved by a handoff. A restored chat, or
   // the device that takes the profile, starts a new session with its contact on its first item.
   const linksStore = storeOf("links");
@@ -346,8 +370,9 @@ export async function writeProfileBackup(sink: BackupSink, { passphrase, id, loc
   }
 
   // Every file with its bytes on this device: its record as it stands (what changed since it was stored read over it).
-  let piecesDb: IDBDatabase | null = null;
-  const pieces = async () => (piecesDb ??= (await databaseExists(space)) ? await wrap(indexedDB.open(space)) : null);
+  // Opened once, by whichever file asks first: the sizes are read several at a time.
+  let piecesDb: Promise<IDBDatabase | null> | null = null;
+  const pieces = () => (piecesDb ??= databaseExists(space).then((here) => here ? wrap(indexedDB.open(space)) : null));
   try {
     // A handoff: every record goes without its bytes, which move as parts of their own (the taker points it at them),
     // and every `fileState` row goes as a row of its own. A light cut never applies to it.
@@ -433,7 +458,7 @@ export async function writeProfileBackup(sink: BackupSink, { passphrase, id, loc
     if (counted > MAX_RECORD_VALUES + MAX_VALUES_PER_BUNDLE_BYTE * writer.written) throw new Error("This profile's data is too dense for a backup");
     return { bytes: await writer.finish(), files, fileBytes, skipped, ...(light && { leftOut, leftOutBytes }) };
   } finally {
-    (piecesDb as IDBDatabase | null)?.close();
+    (await (piecesDb as Promise<IDBDatabase | null> | null)?.catch(() => null))?.close();
   }
 }
 
@@ -639,6 +664,7 @@ const freshFedimint = (value: unknown) => {
 function restoredRows(store: string, keys: IDBValidKey[], values: unknown[], fresh: (walletId: string) => string, handoff = false): unknown[] {
   if (store === "settings") {
     return values.map((value, i) => {
+      if (keys[i] === ESCROW_MASTER_SEED_KEY) return value;
       const record = value as { config?: { walletId?: unknown } };
       const walletId = record?.config?.walletId;
       // In a handoff, a wallet at home on a device keeps its database's name: that device holds the database, and opens

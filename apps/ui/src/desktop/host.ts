@@ -40,6 +40,7 @@ import { desktopGroupCallFetch } from "./groupCallFetch";
 import { desktopOidc } from "./oidc";
 import { desktopAtprotoHost } from "./atproto";
 import { appCommandForKey, isAppCommand, sendAppCommand } from "../lib/appCommands";
+import { setAppMenuSink } from "../lib/appMenu";
 import { nativeCallOptions, nativeDevices, type NativeCallSupport } from "./nativeCalls";
 import { setDeviceSource } from "../lib/mediaDevices";
 import { setAppBadgeTarget } from "../lib/appBadge";
@@ -53,7 +54,15 @@ import type { Translate } from "../locales/translate";
 import { webkitGtkSoundsRelease } from "../lib/webkitGtk";
 import { dockBadge } from "./dockBadge";
 import { engine } from "@ghostly/browser/platform/engine";
+import {
+  createDesktopSqliteStoragePort,
+  dropDesktopSqliteSpace,
+  readDesktopSqliteMessagesIfPresent,
+  registerExternalMessagesReader,
+  type DesktopSqliteInvoke,
+} from "@ghostly/browser/platform/desktopSqliteStorage";
 import { fileSpace, registerFileBytes } from "@ghostly/browser/shared/fileBytes";
+import { registerMessageSpaceDropper } from "@ghostly/browser/shared/idb";
 import { NativeFileBytes, type NativeInvoke } from "@ghostly/browser/shared/fileBytesNative";
 import { setWindowThemeSink } from "../lib/windowTheme";
 import { hostErrorText, serviceFraming, setServiceWindowsCloser } from "../lib/serviceWindows";
@@ -421,6 +430,9 @@ export function createDesktopHost(version: string, calls: NativeCallSupport | nu
   // The title bar follows the app's Light / Dark choice (null: the system's). On a Mac this is the app's appearance, so
   // the page's `prefers-color-scheme` follows it too, and comes back to the system's with System.
   setWindowThemeSink((value) => void invoke("plugin:window|set_theme", { label: "main", value }).catch(() => {}));
+  // The Mac menu bar's titles in the app's language (`set_menu_titles`; Linux and Windows have no menu bar, and the
+  // command does nothing there).
+  setAppMenuSink((titles) => void invoke("set_menu_titles", { titles }).catch(() => {}));
   // Every step of a link's way to a live connection goes to the app's log (see `diagnostic_log`), so a
   // pairing that took long can be read back afterwards, step by step.
   setLinkTraceSink((line) => void invoke("diagnostic_log", { line: `link ${line}` }).catch(() => {}));
@@ -435,6 +447,13 @@ export function createDesktopHost(version: string, calls: NativeCallSupport | nu
   // Files sent and received are real files in the app's data folder, written and read through Rust. Android's IPC is
   // JSON only: there the bytes go as base64url.
   registerFileBytes("native", async () => new NativeFileBytes(invoke as NativeInvoke, { jsonIpc: androidApp() }), true);
+  const sqliteInvoke = invoke as DesktopSqliteInvoke;
+  const desktopSqliteOn = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window && !androidApp();
+  if (!androidApp()) {
+    registerMessageSpaceDropper((space) => dropDesktopSqliteSpace(sqliteInvoke, space));
+    registerExternalMessagesReader((space) => (desktopSqliteOn() ? readDesktopSqliteMessagesIfPresent(sqliteInvoke, space) : Promise.resolve(null)));
+  }
+  const desktopStorage = androidApp() ? undefined : createDesktopSqliteStoragePort({ invoke: sqliteInvoke, available: desktopSqliteOn });
   // The unread count, as the web app's icon has it (muted chats left out), on the Dock icon.
   setAppBadgeTarget(dockBadge());
   // WebKitGTK names another app's dragged files to the page by their address only: Rust says when such a drag is over
@@ -446,7 +465,7 @@ export function createDesktopHost(version: string, calls: NativeCallSupport | nu
   // Android opens no contact's app (`viewer` is Desktop's).
   if (!androidApp()) noteChatsOnce();
   const apps = desktopApps(appsPlatform());
-  const node: NodeOptions = { nativeTransports: { "iroh/1": createIrohEndpoint, "hyperdht/1": createHyperEndpoint }, nativeIrohRelays: true, transport: createTauriTransport(), pollIntervals: DHT_POLL_INTERVALS, localFetch: tauriLocalFetch, platform: "desktop", invoke,
+  const node: NodeOptions = { ...(desktopStorage && { storage: desktopStorage }), nativeTransports: { "iroh/1": createIrohEndpoint, "hyperdht/1": createHyperEndpoint }, nativeIrohRelays: true, transport: createTauriTransport(), pollIntervals: DHT_POLL_INTERVALS, localFetch: tauriLocalFetch, platform: "desktop", invoke,
     // Wake-ups go from Rust: push services answer without CORS, which a WebView would enforce (WISP 401 § Wake-up push).
     pushSend: (request) => invoke<number>("push_send", { url: request.url, headers: Object.entries(request.headers), body: toBase64Url(request.body) }),
     // A Lightning address service, its redirects and its callback are asked from Rust, on public addresses only.

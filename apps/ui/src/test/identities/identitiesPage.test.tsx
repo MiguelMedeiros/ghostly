@@ -1,6 +1,7 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { describe, expect, it } from "vitest";
+import { newIdentityBinding } from "@ghostly/core";
 import type { LinkView } from "@ghostly/browser/shared/types";
 import { AccountBar } from "../../components/AccountBar";
 import { MobileTabBar } from "../../components/MobileTabBar";
@@ -129,6 +130,21 @@ describe("the Identities page", () => {
     expect(screen.getByTestId("where")).toHaveTextContent("/chat/chat-alice");
   });
 
+  it("says whose chat each contact's Open chat opens, keeping Open chat as its name", async () => {
+    const { user } = renderApp(withWhere(<Identities />));
+    saveSession({ id: "chat-bruno", mySeedB64: "seed", peerPubKeyB64: "bruno-key", encKeyB64: "key", messages: [], createdAt: 0, label: "Bruno" } as ChatSession);
+    act(() => fakeEngine.update({ links: [
+      alice({ identities: identitiesView({ received: [receivedView({ id: "ok" })] }) }),
+      linkView({ id: "link-bruno", peerPubKeyZ32: "bruno-key", identities: identitiesView({ received: [receivedView({ id: "ok" })] }) }),
+    ] }));
+    const section = screen.getByTestId("identities-received");
+    const opens = within(section).getAllByRole("button", { name: "Open chat" });
+    expect(opens).toHaveLength(2);
+    expect(within(section).getByRole("button", { name: "Open chat", description: "Alice" })).toBeInTheDocument();
+    await user.click(within(section).getByRole("button", { name: "Open chat", description: "Bruno" }));
+    expect(screen.getByTestId("where")).toHaveTextContent("/chat/chat-bruno");
+  });
+
   it("has no contacts' section when nobody shared anything, and shows Nostr once there is a Nostr key", () => {
     renderApp(<Identities />);
     act(() => fakeEngine.update({ links: [alice()] }));
@@ -154,6 +170,60 @@ describe("the Identities page", () => {
     const t = now();
     act(() => fakeEngine.update({ identityProofs: [proofView({ issuedAt: t - 28 * DAY, expiresAt: t + DAY })] }));
     expect(screen.getByTestId("identities-attention")).toBeInTheDocument();
+  });
+});
+
+describe("the focus after Renew", () => {
+  const t = now();
+  const old = () => proofView({ id: "b", subject: "example.net", issuedAt: t - 28 * DAY, expiresAt: t + 2 * DAY });
+  const renewed = () => proofView({ id: "b2", subject: "example.net" });
+  const card = (id: string) => screen.getAllByRole("tab").find(tab => tab.id === `identity-tab-${id}`);
+
+  /** The Identities page with a proof in its last days, chosen, and its Renew's add flow open at its steps. */
+  async function renewing() {
+    const shown = renderApp(<Identities />, { route: "/identities" });
+    act(() => fakeEngine.update({ identityProofs: [proofView({ id: "a" }), old()] }));
+    const { user, engine } = shown;
+    await user.click(screen.getAllByTestId("identity-proof")[1]);
+    const renew = screen.getByTestId("identity-renew");
+    await user.click(renew);
+    engine.on("beginIdentityProof", ({ provider: id, subject, validityDays = 30 }) =>
+      ({ draftId: "draft-1", binding: newIdentityBinding({ provider: id, subject, validitySeconds: validityDays * 86400 }).binding }));
+    await user.click(screen.getByTestId("add-identity-domain"));
+    await user.type(screen.getByTestId("add-identity-subject"), "example.net");
+    await user.click(screen.getByTestId("add-identity-start"));
+    await screen.findByTestId("add-identity-steps");
+    return { ...shown, renew };
+  }
+
+  it("goes to the new proof's card when the proof comes before the flow closes", async () => {
+    const { user, engine } = await renewing();
+    engine.on("completeIdentityProof", () => { fakeEngine.update({ identityProofs: [proofView({ id: "a" }), old(), renewed()] }); return renewed(); });
+    await user.click(screen.getByRole("button", { name: "Check and save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.queryByTestId("identity-renew")).not.toBeInTheDocument();
+    expect(card("b2")).toHaveAttribute("aria-selected", "true");
+    expect(document.activeElement).toBe(card("b2"));
+  });
+
+  it("goes to the new proof's card when the proof comes after the flow closed", async () => {
+    const { user, engine, renew } = await renewing();
+    engine.on("completeIdentityProof", () => renewed());
+    await user.click(screen.getByRole("button", { name: "Check and save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(document.activeElement).toBe(renew);
+    act(() => fakeEngine.update({ identityProofs: [proofView({ id: "a" }), old(), renewed()] }));
+    expect(renew).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(card("b2"));
+  });
+
+  it("goes back to Renew when the flow is closed without a new proof", async () => {
+    const { user, renew } = await renewing();
+    fakeEngine.on("cancelIdentityProof", () => undefined);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(within(screen.getByTestId("add-identity-leave")).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(renew);
   });
 });
 

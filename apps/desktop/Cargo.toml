@@ -1,6 +1,6 @@
 [package]
 name = "ghostly"
-version = "1.13.10"
+version = "1.17.8"
 edition = "2021"
 
 # The app is a library (src/lib.rs) that src/main.rs runs on Desktop; Android and iOS load it as a shared or static
@@ -44,6 +44,12 @@ png = "0.18"
 tauri-plugin-dialog = "2"
 sha2 = "0.11"
 fs4 = { version = "1.1", features = ["sync"] }
+# Each profile's SQLite + trigram FTS5 message store (src/message_store.rs): bundled SQLite with FTS5, and the
+# crypto/Unicode crates already in the lockfile for row sealing (`ring`) and NFKD search folding (`icu_*`).
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
+ring = "0.17"
+icu_normalizer = "2"
+icu_properties = "2"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
@@ -84,8 +90,10 @@ webrtc = "0.21"
 rtc = "0.21"
 async-trait = "0.1"
 bytes = "1"
-# Element full screen off in WebKitGTK (src/fullscreen.rs): the version Tauri's wry uses.
-webkit2gtk = "2"
+# Element full screen off and bounded post-message IPC in WebKitGTK (src/fullscreen.rs, src/ipc_limit.rs): the
+# versions Tauri's wry uses.
+webkit2gtk = { version = "2", features = ["v2_22"] }
+javascriptcore-rs = "1.1"
 # The WebView's drags (src/dropped_files.rs): the version Tauri's wry and webkit2gtk use.
 gtk = "0.18"
 # One app per profile (src/single_instance.rs): a second launch brings the running window forward.
@@ -111,6 +119,6 @@ objc2-user-notifications = "0.3"
 # `NSApplication` and `NSDockTile`: the test driver reads the Dock icon's badge (src/e2e_driver.rs).
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSView", "NSSharingService"] }
 block2 = "0.6"
-# An installed app's window (src/app_sandbox.rs): its own WKWebViewConfiguration, with a content rule list and
-# WebKit's preconnect, DNS prefetch and WebRTC switched off.
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKContentRuleList", "WKContentRuleListStore", "WKPreferences", "WKUserContentController", "WKWebViewConfiguration"] }
+# An installed app's window (src/app_sandbox.rs) and bounded post-message IPC (src/ipc_limit.rs): its own
+# WKWebViewConfiguration, with a content rule list and WebKit's preconnect, DNS prefetch and WebRTC switched off.
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKContentRuleList", "WKContentRuleListStore", "WKFrameInfo", "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKWebViewConfiguration"] }

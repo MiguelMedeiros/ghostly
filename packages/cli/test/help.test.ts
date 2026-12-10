@@ -53,6 +53,16 @@ describe("help", () => {
     expect((await ghostly(["help", "identity", "add"])).stdout).toMatch(/--timeout <n>\s+Seconds to wait for an approval \(default 300, 5 to 3600; Pubky at most 300\)/);
   });
 
+  // --days said neither its default nor its range; only a refusal told the most.
+  it("gives identity add's --days default and range, as each provider has them", async () => {
+    const { IDENTITY_PROVIDERS } = await import("@ghostly/browser/proofs/registry");
+    const line = (await ghostly(["help", "identity", "add"])).stdout.split("\n").find((l) => l.includes("--days <n>")) ?? "";
+    expect(line).toMatch(/--days <n>\s+Days the proof holds \(default 90, 1 to 365; oidc default 7, at most 14\)$/);
+    for (const { id, validity: { defaultDays, maxDays } } of IDENTITY_PROVIDERS) {
+      if (defaultDays !== 90 || maxDays !== 365) expect(line, id).toContain(`${id} default ${defaultDays}, at most ${maxDays}`);
+    }
+  });
+
   it("an unknown command is a usage error; plain help is the whole list", async () => {
     const unknown = await ghostly(["help", "frobnicate"]);
     expect(unknown.code).toBe(2);
@@ -95,8 +105,15 @@ describe("help", () => {
     // `profile frob` said "ghostly profile create|list|use|show|set|picture|backup|restore", `settings frob` "ghostly
     // settings get | settings set <key> <json-value>"; `help chat histroy` printed the chat group's list with exit 0.
     const profile = "create, list, use, show, set, backup, restore or picture";
+    const dir = home("groups-globals");
     for (const [args, message] of [
       [["profile"], `ghostly profile takes a command: ${profile} (ghostly help profile)`],
+      // A global option with no command after the group: `--home` and `-p` were read as the command, "Unknown command:
+      // profile --home" and "Unknown command: settings -p" (a table group like `wallet` named its commands).
+      [["--home", dir, "profile"], `ghostly profile takes a command: ${profile} (ghostly help profile)`],
+      [["profile", "-p", "bot"], `ghostly profile takes a command: ${profile} (ghostly help profile)`],
+      [["--home", dir, "settings"], "ghostly settings takes a command: get or set (ghostly help settings)"],
+      [["settings", "-p", "bot"], "ghostly settings takes a command: get or set (ghostly help settings)"],
       [["profile", "frob"], `Unknown command: profile frob: ghostly profile takes ${profile} (ghostly help profile)`],
       [["settings"], "ghostly settings takes a command: get or set (ghostly help settings)"],
       [["settings", "frob"], "Unknown command: settings frob: ghostly settings takes get or set (ghostly help settings)"],

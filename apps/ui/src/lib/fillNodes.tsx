@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from "react";
 import type { Translate } from "../locales/translate";
-import { listParts } from "./listText";
+import { listParts, type ListStyle } from "./listText";
 
 /**
  * A translated sentence with elements inside it: `fillNodes(t("wallet.first.orNew"), { new: <button>…</button> })`
@@ -26,7 +26,8 @@ export function fillNames(text: string | undefined, names: Record<string, string
 /**
  * Names (relays, hosts, modules) for a `{{name}}` of `fillNodes`, as the language lists them ("a、b", "a وb"), each its
  * own `<bdi>`: a Latin host keeps its order in an Arabic sentence, and the text selected or copied is the plain names.
+ * `style` "long" for people named in a sentence ("Carol, Dave, and Erin").
  */
-export function listNodes(names: readonly string[], t: Translate): ReactNode {
-  return listParts(names, t).map((part, i) => part.item ? <bdi key={i}>{part.text}</bdi> : <Fragment key={i}>{part.text}</Fragment>);
+export function listNodes(names: readonly string[], t: Translate, style: ListStyle = "narrow"): ReactNode {
+  return listParts(names, t, style).map((part, i) => part.item ? <bdi key={i}>{part.text}</bdi> : <Fragment key={i}>{part.text}</Fragment>);
 }

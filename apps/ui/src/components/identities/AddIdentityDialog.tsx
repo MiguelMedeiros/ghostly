@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { identityStatement, type IdentityStatement } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
 import { availableSigners } from "@ghostly/browser/proofs/verify";
@@ -32,9 +32,11 @@ interface Pending { draftId: string; statement: IdentityStatement; instructions?
 /**
  * Identities → Add. Renders any provider from its descriptor: pick the kind of identity, the
  * signer, the subject and how long it lasts; then the signer's flow by its kind. The engine verifies the
- * evidence exactly as a contact will before anything is saved.
+ * evidence exactly as a contact will before anything is saved. Closed, the focus goes back to what opened it, or to
+ * `fallback` once that is gone (a Renew leaves with its proof's panel when the new proof comes up; an interrupted
+ * sign-in's Try again goes with its notice as the dialog opens).
  */
-export function AddIdentityDialog({ onClose }: { onClose: () => void }) {
+export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; fallback?: RefObject<HTMLElement | null> }) {
   const { t } = useI18n();
   const providers = addableProviders();
   const platform = identityPlatform();
@@ -76,7 +78,7 @@ export function AddIdentityDialog({ onClose }: { onClose: () => void }) {
   const [leaving, setLeaving] = useState(false);
   const askFirst = !!pending && signer?.kind === "publish";
   const requestClose = () => { if (leaving) setLeaving(false); else if (askFirst) setLeaving(true); else close(); };
-  useDialogFocus(dialog, requestClose);
+  useDialogFocus(dialog, requestClose, undefined, fallback);
   const backdrop = useBackdropDismiss(requestClose);
   useEffect(() => () => abort.current?.abort(), []);
 
@@ -186,10 +188,14 @@ export function AddIdentityDialog({ onClose }: { onClose: () => void }) {
     {signer?.description && <p className="text-xs text-text-muted"><bdi>{signer.description}</bdi></p>}
   </>;
   const fieldsFilled = signer?.kind !== "in-app" || (signer.fields ?? []).every(f => f.optional || values[f.name]?.trim());
+  // A refused DID or pasted signature is said on its field too: a screen reader on it hears why, not a valid field.
+  const refusedBy = (id: string, refused: boolean) => refused ? { "aria-invalid": true, "aria-describedby": id } : {};
+  const subjectRefused = refusedBy("add-identity-preview-error-text", previewFirst && preview.status === "error");
+  const pasteRefused = refusedBy("add-identity-error-text", !!error);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 max-md:p-0 animate-fade-in" {...backdrop}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 max-md:p-0 animate-fade-in" {...backdrop}>
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="add-identity-title" data-testid="add-identity"
-        className="sheet sheet-padded focus:outline-none w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-panel-header border border-border rounded-2xl shadow-2xl p-5 space-y-4 @container">
+        className="sheet sheet-padded focus:outline-none w-full max-w-lg max-h-full overflow-y-auto bg-panel-header border border-border rounded-2xl shadow-2xl p-5 space-y-4 @container">
         {/* The progress line below, said out loud (a check can take 30 s): always there, so its first words are heard. */}
         <p role="status" data-testid="add-identity-progress-live" className="sr-only">{progress}</p>
         <div className="flex items-start justify-between gap-4">
@@ -197,7 +203,7 @@ export function AddIdentityDialog({ onClose }: { onClose: () => void }) {
             <h2 id="add-identity-title" className="text-lg font-medium text-text-primary">{t("identities.ghostly.addOne")}</h2>
             <p className="text-xs text-text-muted mt-1">{t("identities.add.lead")}</p>
           </div>
-          <button type="button" aria-label={t("common.close")} onClick={requestClose} className="tap-target grid place-items-center w-10 h-10 shrink-0 rounded-lg text-text-muted hover:text-text-primary hover:bg-surface-alt cursor-pointer">×</button>
+          <button type="button" aria-label={t("common.close")} onClick={requestClose} className="tap-target grid place-items-center w-10 h-10 touch:w-[44px] touch:h-[44px] shrink-0 rounded-lg text-text-muted hover:text-text-primary hover:bg-surface-alt cursor-pointer">×</button>
         </div>
 
         {!provider ? (
@@ -224,8 +230,8 @@ export function AddIdentityDialog({ onClose }: { onClose: () => void }) {
             {signer?.kind === "external-tool" && pending.instructions?.paste && (
               <label className="block text-xs text-text-muted">{pending.instructions.paste.label}
                 {pending.instructions.paste.multiline
-                  ? <textarea data-testid="add-identity-paste" className={`${input} mt-1 h-32 font-mono`} value={pasted} onChange={e => setPasted(e.target.value)} placeholder={pending.instructions.paste.placeholder} {...exactText} />
-                  : <input data-testid="add-identity-paste" className={`${input} mt-1 font-mono`} value={pasted} onChange={e => setPasted(e.target.value)} placeholder={pending.instructions.paste.placeholder} {...exactText} autoComplete="off" />}
+                  ? <textarea data-testid="add-identity-paste" className={`${input} touch:min-h-11 mt-1 h-32 font-mono`} value={pasted} onChange={e => setPasted(e.target.value)} placeholder={pending.instructions.paste.placeholder} {...exactText} {...pasteRefused} />
+                  : <input data-testid="add-identity-paste" className={`${input} touch:min-h-11 mt-1 font-mono`} value={pasted} onChange={e => setPasted(e.target.value)} placeholder={pending.instructions.paste.placeholder} {...exactText} autoComplete="off" {...pasteRefused} />}
               </label>
             )}
             {leaving ? (
@@ -233,13 +239,13 @@ export function AddIdentityDialog({ onClose }: { onClose: () => void }) {
                 <p id="add-identity-leave-title" className="text-sm font-medium text-text-primary">{t("identities.add.leaveTitle")}</p>
                 <p id="add-identity-leave-body" className="text-xs text-text-muted">{t("identities.add.leaveBody")}</p>
                 <div className="flex flex-wrap justify-end gap-2">
-                  <Button onClick={close}>{t("common.close")}</Button>
-                  <Button ref={keep} variant="primary" onClick={() => setLeaving(false)}>{t("identities.add.keepOpen")}</Button>
+                  <Button className="touch:min-h-11" onClick={close}>{t("common.close")}</Button>
+                  <Button ref={keep} variant="primary" className="touch:min-h-11" onClick={() => setLeaving(false)}>{t("identities.add.keepOpen")}</Button>
                 </div>
               </div>
             ) : <div className="flex flex-wrap justify-end gap-2">
-              <Button onClick={requestClose}>{t("common.cancel")}</Button>
-              <Button variant="primary" data-testid="add-identity-finish" loading={busy} disabled={signer?.kind === "external-tool" && !pasted.trim()} onClick={finish}>{busy ? (signer?.kind === "redirect" ? t("identities.waiting") : t("identities.contact.checking")) : signer?.kind === "publish" ? t("identities.add.checkAndSave") : signer?.kind === "redirect" ? t("identities.add.continueWith", { provider: provider!.label }) : t("identities.add.verifyAndSave")}</Button>
+              <Button className="touch:min-h-11" onClick={requestClose}>{t("common.cancel")}</Button>
+              <Button variant="primary" className="touch:min-h-11" data-testid="add-identity-finish" loading={busy} disabled={signer?.kind === "external-tool" && !pasted.trim()} onClick={finish}>{busy ? (signer?.kind === "redirect" ? t("identities.waiting") : t("identities.contact.checking")) : signer?.kind === "publish" ? t("identities.add.checkAndSave") : signer?.kind === "redirect" ? t("identities.add.continueWith", { provider: provider!.label }) : t("identities.add.verifyAndSave")}</Button>
             </div>}
           </div>
         ) : approval ? (
@@ -258,13 +264,13 @@ export function AddIdentityDialog({ onClose }: { onClose: () => void }) {
                 <p className="text-sm text-text-primary"><bdi>{provider.label}</bdi></p>
                 <CategoryPill provider={provider} />
               </div>
-              <Button ref={back} disabled={busy} onClick={() => { setProvider(null); setError(""); }}>{t("common.back")}</Button>
+              <Button ref={back} className="touch:min-h-11" disabled={busy} onClick={() => { setProvider(null); setError(""); }}>{t("common.back")}</Button>
             </div>
             <ProviderAbout provider={provider} testId="add-identity-about" />
             {!previewFirst && signerChoice}
             {signer?.kind === "in-app" && signer.fields?.map(f => (
               <label key={f.name} className="block text-xs text-text-muted">{f.label}
-                <input data-testid={`add-identity-field-${f.name}`} className={`${input} mt-1`} type={f.kind === "secret" ? "password" : "text"} autoComplete="off" {...exactText}
+                <input data-testid={`add-identity-field-${f.name}`} className={`${input} touch:min-h-11 mt-1`} type={f.kind === "secret" ? "password" : "text"} autoComplete="off" {...exactText}
                   value={values[f.name] ?? ""} placeholder={f.placeholder} disabled={busy} onChange={e => setValues({ ...values, [f.name]: e.target.value })} />
                 {f.help && <span className="block mt-1">{f.help}</span>}
               </label>
@@ -275,7 +281,7 @@ export function AddIdentityDialog({ onClose }: { onClose: () => void }) {
                 <div className="mt-1 grid gap-2 grid-cols-2 @sm:grid-cols-3">
                   {provider.subject.options.map((o, i) => (
                     <FocusSafeButton key={o.value} type="button" role="radio" aria-checked={subject === o.value} disabled={busy} onClick={() => setSubject(o.value)} tabIndex={i === subjectStop ? 0 : -1}
-                      className={`flex items-center gap-2 rounded-xl border p-2 text-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${subject === o.value ? `border-accent bg-accent/5 text-text-primary ${chosenInForcedColors}` : "border-border text-text-secondary hover:bg-surface-alt"}`}>
+                      className={`flex items-center gap-2 touch:min-h-11 rounded-xl border p-2 text-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${subject === o.value ? `border-accent bg-accent/5 text-text-primary ${chosenInForcedColors}` : "border-border text-text-secondary hover:bg-surface-alt"}`}>
                       <ProviderMark provider={provider.id} subject={o.value} /><span className="truncate">{o.label}</span>
                     </FocusSafeButton>
                   ))}
@@ -283,11 +289,11 @@ export function AddIdentityDialog({ onClose }: { onClose: () => void }) {
               </div>
             ) : (
               <label className="block text-xs text-text-muted">{provider.subject.label}
-                <input data-testid="add-identity-subject" className={`${input} mt-1 font-mono`} value={subject} placeholder={provider.subject.placeholder} disabled={busy} {...exactText} autoComplete="off" onChange={e => setSubject(e.target.value)} />
+                <input data-testid="add-identity-subject" className={`${input} touch:min-h-11 mt-1 font-mono`} value={subject} placeholder={provider.subject.placeholder} disabled={busy} {...exactText} autoComplete="off" {...subjectRefused} onChange={e => setSubject(e.target.value)} />
                 {provider.subject.help && <span className="block mt-1">{provider.subject.help}</span>}
               </label>
             ))}
-            {previewFirst && <SubjectPreviewFacts state={preview} />}
+            {previewFirst && <SubjectPreviewFacts state={preview} errorId="add-identity-preview-error-text" />}
             {previewFirst && preview.status === "ok" && signerChoice}
             <label className="block space-y-1 text-xs text-text-muted">{t("identities.add.validFor")}
               <Select data-testid="add-identity-validity" aria-label={t("identities.add.validFor")} value={String(validity)} disabled={busy} onChange={d => setDays(Number(d))}
@@ -296,8 +302,8 @@ export function AddIdentityDialog({ onClose }: { onClose: () => void }) {
             <p className="text-xs text-text-muted"><bdi>{provider.privacy}</bdi> {t("identities.add.linkable")}</p>
             {provider.experimental && <Notice tone="warning">{t("identities.add.experimental")}</Notice>}
             <div className="flex flex-wrap justify-end gap-2">
-              {busy && <Button onClick={stop}>{t("common.cancel")}</Button>}
-              <Button variant="primary" data-testid="add-identity-start" loading={busy} disabled={!signer || !fieldsFilled || (needsSubject && !subject.trim()) || (previewFirst && preview.status !== "ok")} onClick={start}>
+              {busy && <Button className="touch:min-h-11" onClick={stop}>{t("common.cancel")}</Button>}
+              <Button variant="primary" className="touch:min-h-11" data-testid="add-identity-start" loading={busy} disabled={!signer || !fieldsFilled || (needsSubject && !subject.trim()) || (previewFirst && preview.status !== "ok")} onClick={start}>
                 {busy ? t("identities.waiting") : signer?.action ?? (signer?.kind === "in-app" ? t("identities.add.signWithNamed", { signer: signer.label.replace(/ \(.*\)$/, "") }) : t("identities.add.continue"))}
               </Button>
             </div>
@@ -306,7 +312,7 @@ export function AddIdentityDialog({ onClose }: { onClose: () => void }) {
         {authUrl && <a {...externalLinkProps(authUrl)} className="block text-xs text-accent underline">{t("identities.add.openSigner")}</a>}
         {progress && <Notice testId="add-identity-progress">{progress}</Notice>}
         {/* A refusal in a few words; the record, file or key it names behind the ⓘ. */}
-        {error && (typeof error === "string" ? <Notice tone="error" testId="add-identity-error">{error}</Notice> : <Notice problem={error} testId="add-identity-error" />)}
+        {error && (typeof error === "string" ? <Notice tone="error" testId="add-identity-error" textId="add-identity-error-text">{error}</Notice> : <Notice problem={error} testId="add-identity-error" textId="add-identity-error-text" />)}
       </div>
     </div>
   );
@@ -399,7 +405,7 @@ function CopyBlock({ text, step, testId }: { text: string; step: number; testId:
     <div className="space-y-1.5">
       <CopiedStatus copied={copied} />
       <code data-testid={testId} dir="ltr" className="block text-left break-all select-all whitespace-pre-wrap bg-surface-alt rounded-lg p-2.5 text-xs text-text-primary font-mono">{text}</code>
-      <Button aria-label={copied ? undefined : t("identities.add.copyStep", { step })} onClick={() => void copy()}>{copied ? t("identities.ghostly.copied") : t("common.copy")}</Button>
+      <Button className="touch:min-h-11" aria-label={copied ? undefined : t("identities.add.copyStep", { step })} onClick={() => void copy()}>{copied ? t("identities.ghostly.copied") : t("common.copy")}</Button>
       {failed && <Notice tone="error" testId="add-identity-copy-error">{t("identities.add.copyError")}</Notice>}
     </div>
   );

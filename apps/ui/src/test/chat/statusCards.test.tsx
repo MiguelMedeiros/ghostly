@@ -60,6 +60,18 @@ describe("a task card in the chat", () => {
     expect(screen.queryByTestId("status-card-details")).not.toBeInTheDocument();
   });
 
+  it("wraps an unbroken step, branch and link label inside the card, as its title and items do", async () => {
+    const branch = `feature/${"b".repeat(52)}`;
+    const c = card({ step: "a".repeat(64), branch, links: [{ url: "https://ci.example/run/1", label: "c".repeat(40) }] });
+    const { user } = renderApp(<MessageBubble message={message(c)} peerPubKey="peer" />);
+    await user.click(screen.getByTestId("status-card-toggle"));
+    const details = screen.getByTestId("status-card-details");
+    const wraps = (el: Element) => el.closest("p, li")!.className;
+    expect(wraps(within(details).getByTestId("status-card-step"))).toContain("[overflow-wrap:anywhere]");
+    expect(wraps(within(details).getByText(branch))).toContain("[overflow-wrap:anywhere]");
+    expect(wraps(within(details).getByTestId("status-card-link"))).toContain("[overflow-wrap:anywhere]");
+  });
+
   it("draws its strings as plain text: no Markdown, no links found in a line", () => {
     renderApp(<MessageBubble message={message(card({ title: "**bold** https://evil.example" }))} peerPubKey="peer" />);
     expect(screen.getByTestId("status-card-title")).toHaveTextContent("**bold** https://evil.example");
@@ -343,6 +355,16 @@ describe("a routine card in the chat", () => {
     expect(screen.getAllByTestId("status-card-run").map(r => r.dataset.result)).toEqual(["ok", "skipped"]);
     expect(screen.getByTestId("status-card-details")).toHaveTextContent("Cron0 1 * * *");
     expect(screen.getByTestId("status-card-details")).toHaveTextContent("Scheduleevery day 01:00");
+  });
+
+  it("wraps an opened card's unbroken cron line inside the card, with its text unchanged", async () => {
+    const cron = "0,5,10,15,20,25,30,35,40,45,50,55,1,2,3,4,6,7,8,9,11,12,13,14,16";
+    expect(cron).toHaveLength(64);
+    const { user } = renderApp(<MessageBubble message={message(routine({ cron }))} peerPubKey="peer" />);
+    await user.click(screen.getByTestId("status-card-toggle"));
+    const line = screen.getByTestId("status-card-cron");
+    expect(line.className).toContain("[overflow-wrap:anywhere]");
+    expect(line.textContent).toBe(cron);
   });
 
   it("says so when it has not run yet", () => {
@@ -645,6 +667,16 @@ describe("routines in a row in the chat", () => {
     expect(read(list)).toBe(stacks);
   });
 
+  it("are not read again for an old text changed in its place (a reaction on it)", () => {
+    const reads = { n: 0 };
+    const read = routineStacksReader<ReturnType<typeof msg>, ReturnType<typeof msg>>(m => { reads.n++; return m; });
+    const rows = Array.from({ length: 1_000 }, (_, i) => i % 10 < 4 ? msg(`m${i}`, r(`${i}`)) : msg(`m${i}`, undefined));
+    const first = read(rows);
+    reads.n = 0;
+    expect(read(rows.map((m, i) => (i === 105 ? { ...m } : m)))).toBe(first);
+    expect(reads.n).toBeLessThan(5);
+  });
+
   it("read as a chat's list changes, are what routineStacks finds, whatever happens to the list", () => {
     // A small generator with a fixed seed: the same lists on every run.
     let seed = 5;
@@ -660,6 +692,9 @@ describe("routines in a row in the chat", () => {
       // The newest rows handed out anew, or one deleted.
       () => { list = [...list.slice(0, -3), ...list.slice(-3).map(m => ({ ...m }))]; },
       () => { list = list.filter((_, i) => i !== pick(list.length || 1)); },
+      // An old row changed in its place, or turned into a routine or a text there.
+      () => { const k = pick(list.length || 1); list = list.map((m, i) => (i === k ? { ...m } : m)); },
+      () => { const k = pick(list.length || 1); list = list.map((m, i) => (i === k ? msg(m.id, pick(2) ? r(`${next++}`) : undefined, pick(2) ? "z" : "o") : m)); },
     ];
     for (let k = 0; k < 800; k++) {
       steps[pick(steps.length)]();

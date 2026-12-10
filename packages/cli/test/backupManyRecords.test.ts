@@ -10,10 +10,11 @@ import { home } from "./support/cli";
 
 const RECORDS = 200_000;
 /**
- * The stated bound: 200,000 tiny records open in well under this (~1.5-3 s here; ~6-17 s with a WebCrypto call per
- * frame, ~36 s with a DecompressionStream per gzip frame, ~7 s with a write per bytes frame).
+ * A loose backstop: the counts below are what catch an async call or a write per record. 200,000 tiny records open in
+ * ~1.5-3 s here and took 7.1 s on a busy CI runner (~6-17 s here with a WebCrypto call per frame, ~36 s with a
+ * DecompressionStream per gzip frame, ~7 s with a write per bytes frame).
  */
-const BOUND_MS = 7_000;
+const BOUND_MS = 30_000;
 const PASSPHRASE = "correct horse battery";
 
 const frame = (kind: number, body: Uint8Array) => { const head = Buffer.alloc(5); head[0] = kind; head.writeUInt32BE(body.length, 1); return Buffer.concat([head, body]); };
@@ -80,11 +81,13 @@ it.each([
   const write = vi.spyOn(Object.getPrototypeOf(probe) as { write: () => unknown }, "write");
   await probe.close();
   const decrypt = vi.spyOn(crypto.subtle, "decrypt"), digest = vi.spyOn(crypto.subtle, "digest");
+  const inflate = vi.spyOn(globalThis, "DecompressionStream");
   const started = performance.now();
   const restored = await restoreProfile(home(`backup-many-records-to-${tag}`), "back", file, sealed ? PASSPHRASE : undefined);
   const took = performance.now() - started;
   expect(readFileSync(join(restored.db, "snapshot.bin")).toString()).toBe(shape === "bytes" ? "S".repeat(RECORDS) : "STORE");
   expect(decrypt.mock.calls.length + digest.mock.calls.length).toBeLessThan(10);
+  expect(inflate.mock.calls.length).toBeLessThan(10);
   expect(write.mock.calls.length).toBeLessThan(10);
   expect(took).toBeLessThan(BOUND_MS);
 }, 120_000);

@@ -105,6 +105,54 @@ describe("a shared screen", () => {
     expect(within(screen.getByTestId("group-call-side")).getAllByTestId("group-call-tile").map((t) => t.dataset.identity)).toEqual(["me", "ana", "bo"]);
   });
 
+  // Laid out between the name row, the faces and the controls, a 1920 × 1080 screen had 60% of a 1280 × 800 window and
+  // 22% of a phone's (measured in Chromium against the viewport): fitted to the window, 90% and 26%.
+  it("fills the whole window edge to edge, fitted whole, with the faces drawn over it, on a phone too", () => {
+    const { rerenderWith } = view(state(0, { participants: [person("ana", { screen: true, tracks: { screen: video() } }), person("bo")] }));
+    const stage = screen.getByTestId("group-call-stage");
+    // Behind the name row, which stays in the flow; the faces over it let a tap through to that row but take their own.
+    expect(stage).toHaveClass("absolute", "inset-0", "-z-10");
+    expect(screen.getByTestId("group-call-faces")).toHaveClass("absolute", "inset-0", "z-10", "pointer-events-none");
+    expect(screen.getByTestId("group-call-side")).toHaveClass("pointer-events-auto");
+    expect(within(stage).getAllByTestId("group-call-tile")).toHaveLength(1);
+    const main = within(stage).getByTestId("group-call-tile");
+    expect(main).not.toHaveClass("rounded-xl");
+    expect(main.querySelector("video")).toHaveClass("absolute", "inset-0", "w-full", "h-full", "object-contain");
+    expect(stage.contains(screen.getByTestId("group-call-side"))).toBe(false);
+    // A phone's whole window is the whole screen while a screen is shown, not a sheet 24 px under its top.
+    const callWindow = screen.getByTestId("group-call");
+    expect(callWindow).toHaveClass("fixed", "inset-0");
+    expect(callWindow.className).not.toMatch(/max-md:top-/);
+    // So the name row and the faces start below an installed app's status bar.
+    expect(screen.getByTestId("group-call-top")).toHaveClass("pt-[calc(1.5rem+env(safe-area-inset-top))]");
+    expect(screen.getByTestId("group-call-top")).not.toHaveClass("pt-6");
+    expect(screen.getByTestId("group-call-faces")).toHaveClass("pt-[calc(3.5rem+env(safe-area-inset-top))]");
+    // The faces alone keep the sheet.
+    rerenderWith(state(2));
+    expect(screen.getByTestId("group-call")).toHaveClass("max-md:top-6");
+    expect(screen.getByTestId("group-call-top")).toHaveClass("pt-6");
+  });
+
+  // Over the picture in the theme's colours the ⓘ and its words were 2.3:1 on black in the light theme.
+  it("draws the name row's ⓘ and its words over the picture in white, and in the theme's colours over the faces alone", () => {
+    const { rerenderWith } = view(state(0, { participants: [person("ana", { screen: true, tracks: { screen: video() } })] }));
+    act(() => screen.getByTestId("group-call-info").click());
+    // On a black backing, as its words: white alone was 1.0:1 over a white shared screen. Open, white too: the accent
+    // it takes elsewhere was 3.2:1 on black in the light theme. Under the mouse too: its accent was 1.06 to 1.3:1 there.
+    expect(screen.getByTestId("group-call-info")).toHaveClass("bg-black/70", "text-white", "hover:bg-black/80", "hover:text-white", "aria-expanded:text-white");
+    expect(screen.getByTestId("group-call-info-text")).toHaveClass("bg-black/70", "text-white");
+    expect(screen.getByTestId("group-call-info-text")).not.toHaveClass("text-text-secondary");
+    // The group's name too: white on a white shared screen was 1.0:1.
+    expect(screen.getByTestId("group-call-name")).toHaveClass("bg-black/70", "text-white");
+    rerenderWith(state(2));
+    expect(screen.getByTestId("group-call-name")).not.toHaveClass("bg-black/70");
+    expect(screen.getByTestId("group-call-name")).toHaveClass("text-text-primary");
+    expect(screen.getByTestId("group-call-info")).not.toHaveClass("bg-black/70");
+    expect(screen.getByTestId("group-call-info")).not.toHaveClass("text-white");
+    expect(screen.getByTestId("group-call-info-text")).toHaveClass("text-text-secondary");
+    expect(screen.getByTestId("group-call-info-text")).not.toHaveClass("bg-black/70");
+  });
+
   it("plays a screen's sound beside its sharer's voice, and says on your own screen when it went without its sound", () => {
     const sound = new FakeTrack("audio") as unknown as MediaStreamTrack;
     const { rerenderWith } = view(state(0, {
@@ -200,10 +248,10 @@ describe("the tiles on a phone's safe areas", () => {
 
   it.each([
     ["the grid", state(2)],
-    ["the stage", state(0, { participants: [person("ana", { screen: true, tracks: { screen: video() } })] })],
+    ["the faces over a shared screen", state(0, { participants: [person("ana", { screen: true, tracks: { screen: video() } })] })],
   ])("%s keeps clear of the notch on either side and of the controls over a home bar", (_, call) => {
     view(call);
-    const area = screen.getByTestId(call.participants.some((p) => p.screen) ? "group-call-stage" : "group-call-grid");
+    const area = call.participants.some((p) => p.screen) ? screen.getByTestId("group-call-faces") : screen.getByTestId("group-call-grid");
     expect(area).toHaveClass("call-tiles");
     const rules = tileRules();
     // On its side the notch is on the left or the right: the tiles start 1rem past it.
@@ -248,13 +296,14 @@ describe("the group call window", () => {
     expect(await axeViolations(screen.getByTestId("group-call"))).toEqual([]);
   });
 
-  it("takes a tap on its ⓘ in 40 px, 44 on a phone, as every ⓘ (InfoButton) does, not on the 20 px mark alone", () => {
+  it("takes a tap on its ⓘ in 40 px, 44 on a touch screen, as every ⓘ (InfoButton) does, not on the 20 px mark alone", () => {
     view(state(1));
-    // happy-dom lays nothing out: the hit area is the ::before grown past the mark, on a phone 16 px up and 8 down (the
-    // tiles start 8 px under it); e2e/web/group-call-targets-phone.spec.ts measures it.
-    expect(screen.getByTestId("group-call-info")).toHaveClass("relative", "before:absolute", "before:-inset-2.5", "max-md:before:-inset-3", "max-md:before:-top-4", "max-md:before:-bottom-2");
+    // happy-dom lays nothing out: the hit area is the ::before grown past the mark, on a touch screen (a phone, on its side
+    // too, or a tablet) 16 px up and 8 down (the tiles start 8 px under it); e2e/web/group-call-targets-phone.spec.ts
+    // measures it. Its sides are in InfoButton's own `touch:` variant, so they win over its 44 px inset.
+    expect(screen.getByTestId("group-call-info")).toHaveClass("relative", "before:absolute", "before:-inset-2.5", "touch:before:-inset-3", "touch:before:-top-4", "touch:before:-bottom-2");
     // Its 12 px grown side ends at the Small window button (16 + 44 px) when a long name pushes it to the row's edge.
-    expect(screen.getByTestId("group-call-info").parentElement).toHaveClass("max-md:px-[72px]");
+    expect(screen.getByTestId("group-call-info").parentElement).toHaveClass("touch:gap-3", "touch:px-[72px]");
   });
 
   it("rides in a small window away from the group, showing who speaks, and goes back to it", async () => {
@@ -515,5 +564,28 @@ describe("the group call's device notice", () => {
   it("is not drawn in the small window, which has no room for it", () => {
     view(state(1), { devices: devicesWith({ kind: "audioinput", type: "lost", name: "Headset" }), pinned: true });
     expect(screen.queryByTestId("call-device-notice")).toBeNull();
+  });
+
+  // Both sit over the controls at the same place: drawn together, each covered the other's words (the only camera
+  // unplugged, then turned on again within the notice's 10 s). As in the 1:1 call, the notice waits for the error.
+  it("waits while the window's error line is shown, and comes back once it goes", () => {
+    vi.useFakeTimers();
+    try {
+      const devices = devicesWith({ kind: "videoinput", type: "gone", name: "USB Webcam" });
+      const handlers = { onToggleMic: vi.fn(), onToggleCamera: vi.fn(), onToggleScreen: vi.fn(), onLeave: vi.fn() };
+      const draw = (error: GroupCallError | null) => <GroupCallView call={state(1)} groupName="Community" {...handlers} devices={devices} error={error} />;
+      const { rerender } = renderApp(draw(null));
+      expect(screen.getByTestId("call-device-notice")).toHaveTextContent("USB Webcam");
+
+      rerender(draw({ action: "camera", message: "Requested device not found", cause: Object.assign(new Error("Requested device not found"), { name: "NotFoundError" }) }));
+      expect(screen.getByTestId("group-call-error")).toHaveTextContent("No camera found, so video is off");
+      expect(screen.queryByTestId("call-device-notice")).toBeNull();
+
+      act(() => { vi.advanceTimersByTime(8100); });
+      expect(screen.queryByTestId("group-call-error")).toBeNull();
+      expect(screen.getByTestId("call-device-notice")).toHaveTextContent("USB Webcam");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

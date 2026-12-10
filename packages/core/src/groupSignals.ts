@@ -134,6 +134,7 @@ export class CarriedTransport implements PkarrTransport {
   readonly publishPayload?: PkarrTransport["publishPayload"];
   readonly discovery?: PkarrTransport["discovery"];
   readonly subscribe?: PkarrTransport["subscribe"];
+  readonly subscribeKey?: PkarrTransport["subscribeKey"];
   readonly networkChanged?: PkarrTransport["networkChanged"];
   readonly configure?: PkarrTransport["configure"];
 
@@ -142,7 +143,8 @@ export class CarriedTransport implements PkarrTransport {
     if (inner.publishPayload) this.publishPayload = (key, payload, options) => inner.publishPayload!(key, payload, options);
     if (inner.discovery) this.discovery = () => inner.discovery!();
     if (inner.subscribe) this.subscribe = listener => inner.subscribe!(listener);
-    if (inner.networkChanged) this.networkChanged = () => inner.networkChanged!();
+    if (inner.subscribeKey) this.subscribeKey = (key, onRecord, options) => inner.subscribeKey!(key, onRecord, options);
+    if (inner.networkChanged) this.networkChanged = params => inner.networkChanged!(params);
     if (inner.configure) this.configure = options => inner.configure!(options);
     // No `publishHeld` for the link above: down, its packet goes through members whatever the relays say (`publish`).
   }

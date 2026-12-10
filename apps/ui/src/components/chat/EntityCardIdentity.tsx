@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { parseDid } from "@ghostly/core";
-import { PUBKY_RELAYS, pubkyHomeserver } from "@ghostly/browser/proofs/pubky";
+import { PUBKY_RELAYS } from "@ghostly/browser/proofs/pubkyRelays";
 import { boundedIdentityFetch } from "@ghostly/browser/proofs/verify";
 import { isGood, type BadgeState } from "../identities/contactBadges";
 import { ProviderMark, StatusPill } from "../identities/ProviderMark";
+import { useProofClock } from "../identities/proofClock";
 import { providerOf, shortSubject, useEngineValue } from "../../lib/identities";
 import { EntityCardFrame, cardQuiet } from "./EntityCardFrame";
 import { identityStanding } from "./identityStanding";
@@ -50,7 +51,9 @@ type Lookup = { status: "idle" } | { status: "loading" } | { status: "ok"; facts
  * else wrote it (a contact's message, or one I forwarded), so Hide my IP keeps its did:web server uncontacted.
  */
 export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice }: { provider: "pubky" | "did"; subject: string; peerPubKey?: string; othersChoice: boolean }) {
-  // Its badge only: the engine sends its whole state anew on every change.
+  // Its badge only: the engine sends its whole state anew on every change. A contact's proof turns expiring and
+  // expired by the clock alone, with nothing from the engine: the proof clock draws the card again then.
+  useProofClock();
   const standing = useEngineValue(state => identityStanding(state, provider, subject, peerPubKey));
   const t = useT();
   const relayOnly = useEngineValue(state => state?.settings.relayOnly === true);
@@ -67,6 +70,7 @@ export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice
     try {
       let facts: readonly { label: string; value: string }[];
       if (provider === "pubky") {
+        const { pubkyHomeserver } = await import("@ghostly/browser/proofs/pubky");
         const { homeserver, endpoint } = await pubkyHomeserver(subject, fetchForCard, current.signal);
         facts = [{ label: t("chat.entity.homeserver"), value: shortSubject("pubky", homeserver) }, { label: t("chat.entity.address"), value: endpoint.host }];
       } else {

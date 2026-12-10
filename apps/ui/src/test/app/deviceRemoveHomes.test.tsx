@@ -59,7 +59,9 @@ describe("Remove <device>, with wallets at home on it", () => {
     expect(lines[0]).toHaveTextContent("An exit or a send still open there can't be finished here.");
     expect(lines[1]).toHaveTextContent("Testnet Fedimint lives on Tablet.");
     expect(lines[1]).toHaveTextContent("Here it is recovered from its federation; that recovery is still untested.");
-    expect(lines[2]).toHaveTextContent("Sending stays off here until you confirm its last transaction on chain.");
+    // USDT names no hold: nothing holds its sends once it opens here (each send checks the account's nonce on chain).
+    expect(lines[2]).toHaveTextContent("Mainnet USDT lives on Tablet.");
+    expect(within(lines[2]).queryByTestId("device-remove-homes-loss")).toBeNull();
     // Ark's row names no loss: the line alone.
     expect(lines[3]).toHaveTextContent("Testnet Ark lives on Tablet.");
     expect(within(lines[3]).queryByTestId("device-remove-homes-loss")).toBeNull();
@@ -101,7 +103,8 @@ describe("Remove this profile here, on the home device of a wallet", () => {
     expect(lines.map((line) => line.dataset.type)).toEqual(["bark", "usdt", "lightning"]);
     expect(lines[0]).toHaveTextContent("Mainnet Bark lives on this device. What it keeps here is not on your other devices.");
     expect(lines[0]).toHaveTextContent("An exit or a send still open here can't be finished without it.");
-    expect(lines[1]).toHaveTextContent("Your other devices can't send from it until you confirm its last transaction on chain.");
+    expect(lines[1]).toHaveTextContent("Testnet USDT lives on this device.");
+    expect(within(lines[1]).queryByTestId("device-remove-here-homes-loss")).toBeNull();
     expect(lines[2]).toHaveTextContent("Mainnet Lightning lives on this device.");
     expect(within(lines[2]).queryByTestId("device-remove-here-homes-loss")).toBeNull();
     // Said before the name is typed and Remove pressed.

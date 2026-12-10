@@ -1,3 +1,4 @@
+import { linkTrace, watchPageLink } from "../support/callTrace";
 import { expect, test } from "../support/fixtures";
 
 /**
@@ -45,6 +46,9 @@ const JOIN_SAID = new Set(["Waiting to be let in", "Knock sent to the group", "A
 test("with a member's app open a while, joining a community through its link takes seconds and shows each step", { tag: ["@feature:groups.community.join"] }, async ({ peer }) => {
   test.setTimeout(4 * 60_000);
   const [alice, bob, carol] = await Promise.all(["alice", "bob", "carol"].map(name => peer(name, { localStun: true })));
+  // Each app's links, step by step, with its requests to the relays: a joiner let in that never reached the member
+  // showed only that, and the requests the relays' budget held back are in no network trace.
+  await Promise.all([alice, bob, carol].map(p => watchPageLink(p.page)));
   await alice.page.getByTestId("sidebar-new-more").click();
   await alice.page.getByTestId("new-group").click();
   await expect(alice.page.getByTestId("new-group-kind-community").getByRole("radio")).toBeChecked();
@@ -56,7 +60,14 @@ test("with a member's app open a while, joining a community through its link tak
   // Open past the first minute: its relay budget in the steady state of a hub's polling.
   await alice.page.waitForTimeout(75_000);
 
-  for (const [joiner, members, n] of [[bob, 2, 0], [carol, 3, 1]] as const) {
+  try {
+    for (const [joiner, members, n] of [[bob, 2, 0], [carol, 3, 1]] as const) await joins(joiner, members, n);
+  } catch (error) {
+    for (const p of [alice, bob, carol]) await test.info().attach(`${p.name}-link-trace.txt`, { body: await linkTrace({ kind: "web", ...p }).catch(e => `(no trace: ${e})`), contentType: "text/plain" });
+    throw error;
+  }
+
+  async function joins(joiner: typeof bob, members: number, n: number): Promise<void> {
     await joiner.page.addInitScript(watchSteps);
     await joiner.page.evaluate(watchSteps);
     const started = Date.now();

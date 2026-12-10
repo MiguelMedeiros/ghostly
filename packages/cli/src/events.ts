@@ -1,9 +1,9 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, ftruncateSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from "node:fs";
-import type { AppFrameEvent } from "@ghostly/core";
+import { IDENTITY_MAX_RECEIVED, type AppFrameEvent } from "@ghostly/core";
 import type { EngineClientSink } from "@ghostly/browser/engine/server";
 import type { EngineEvent, RpcResponse } from "@ghostly/browser/shared/rpc";
 import { parsePayLink } from "@ghostly/browser/shared/payLinks";
-import type { EngineState, FileTransferView, GroupView, LinkView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
+import type { EngineState, EscrowSummaryView, FileTransferView, GroupView, LinkView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
 import { chatJson, chatMessageJson, groupJson, groupMessageJson, groupPayTwins, type MessageJson } from "./views";
 import { paymentJson } from "./wallets";
 
@@ -55,6 +55,8 @@ type Listener = (event: GhostlyEvent) => void;
 type Seen = Map<string, Map<string, string>>;
 
 interface ChatShape { stage: string | null; live: boolean; transport: string | null; name: string | null; typing: boolean; typingKind: string; typingStatus: string | null; pin: PinView | null; peer: string | null }
+/** A contact's proof as `identity.received` and `identity.status` tell it. */
+interface ReceivedJson { id: string; provider: string; subject: string; status: string; verified: unknown; error: string | null }
 interface GroupShape { status: string | null; members: string[]; typing: Record<string, { kind: string; status?: string }>; pin: PinView | null }
 
 /**
@@ -105,8 +107,10 @@ export class EventHub {
   private liveThisRun = new Set<string>();
   private groups = new Map<string, GroupShape>();
   private payments = new Map<string, string>();
+  private escrows = new Map<string, { state: string; confirmations: number; activeProposalId: string; settlementTxid: string }>();
   private transfers = new Map<string, string>();
-  private received = new Map<string, string>();
+  /** Each chat's proofs from the contact, by id, as the last event told them: those in its list, and those that left it. */
+  private received = new Map<string, { shown: Map<string, ReceivedJson>; gone: Map<string, ReceivedJson> }>();
   /** File id to the message that carries it, for `file.*` events. */
   private fileMessages = new Map<string, string>();
   /** `file.*` events whose message was not seen yet: they wait for it a moment (the engine stores it right after). */
@@ -250,6 +254,7 @@ export class EventHub {
   baseline(state: EngineState, histories: Map<string, readonly StoredMessage[]>, rest?: { newest: Map<string, readonly StoredMessage[]>; files: (chat: string) => Promise<readonly StoredMessage[]> }): void {
     this.stateChanged(state);
     this.stateKnown = true;
+    this.unsayGone();
     for (const [chat, messages] of histories) this.messages(chat, messages);
     // `rest.newest`: chats and groups in step (`inStep`), only their newest messages read. Nothing in them is news;
     // a file of an older message is looked up when an event needs it (`rest.files` reads the history's file rows then:
@@ -281,6 +286,7 @@ export class EventHub {
     this.chatReads = reads;
     this.stateChanged(state);
     this.stateKnown = true;
+    this.unsayGone();
     this.baselined = true;
     for (const id of [...state.links.map((link) => link.id), ...state.groups.map((group) => `group:${group.id}`)]) this.unread.set(id, reads.files);
   }
@@ -723,7 +729,9 @@ export class EventHub {
       // The contact's key (`peer`) goes with it: `listen --from <key>` cannot ask the daemon for a chat that is gone.
       const peer = this.chats.get(id)?.peer;
       this.chats.delete(id);
+      this.received.delete(id);
       this.liveThisRun.delete(id);
+      this.unsay(id);
       if (!quiet) this.emit("chat.removed", `chat.removed:${id}:${this.now()}`, { chat: id, ...(peer ? { peer } : {}) });
     }
     // A chat removed deletes its history here: its events go too, but for its removal.
@@ -777,19 +785,44 @@ export class EventHub {
     }
     for (const link of state.links) {
       if (last.get(link.id) === link) continue;
+      const before = this.received.get(link.id), shown = new Map<string, ReceivedJson>();
       for (const identity of link.identities?.received ?? []) {
-        const key = `${link.id}:${identity.id}`, shape = identity.status, before = this.received.get(key);
-        this.received.set(key, shape);
-        if (quiet || before === shape) continue;
+        const key = `${link.id}:${identity.id}`, shape = identity.status, was = (before?.shown.get(identity.id) ?? before?.gone.get(identity.id))?.status;
+        const json = { id: identity.id, provider: identity.provider, subject: identity.subject, status: identity.status, verified: identity.verified, error: identity.error ?? null };
+        shown.set(identity.id, json);
+        // Its `identity.received` is told once, across restarts: each proof this side has known is noted (`said`,
+        // `noteProofs`), the ones a quiet start finds too. One an earlier run knew that is not in the list this run began
+        // with left it since, and shared again it is a change of status, as within a run: its first id again was dropped
+        // by a listener that dedupes by id.
+        const noted = this.said(link.id, `identity:${identity.id}`);
+        if (quiet || was === shape) continue;
+        const first = was === undefined && !noted;
         // A proof can come back to a status it had (a record removed and restored, a re-share after a withdraw): each
-        // change is a new fact, so its id carries the time and the sequence, as a typing change does.
-        const id = before === undefined ? `identity.received:${key}:${shape}` : `identity.status:${key}:${shape}:${this.now()}:${this.seq + 1}`;
-        this.emit(before === undefined ? "identity.received" : "identity.status", id, {
-          chat: link.id, identity: { id: identity.id, provider: identity.provider, subject: identity.subject, status: identity.status, verified: identity.verified, error: identity.error ?? null },
-        });
+        // change is a new fact, so its id carries the time and the sequence, as a typing change does. A first one carries
+        // when the chat was joined: the same invite joined again is the same chat id, and its proof the same proof id.
+        const id = first ? `identity.received:${key}:${shape}:${link.createdAt}` : `identity.status:${key}:${shape}:${this.now()}:${this.seq + 1}`;
+        this.emit(first ? "identity.received" : "identity.status", id, { chat: link.id, identity: json });
       }
+      // A newer proof of the same identity replaces the older one, which leaves the chat's list: the engine's timeline
+      // says it stopped, withdrawn, and so does its owner's side. One that had ended already (withdrawn, revoked,
+      // expired) and was dropped to make room had its last status told. Either stays known as last told, so one shared
+      // again is a change of status with an id of its own, not its first `identity.received` again.
+      const gone = new Map([...before?.gone ?? []].filter(([proof]) => !shown.has(proof)));
+      for (const [proof, identity] of before?.shown ?? []) {
+        if (shown.has(proof)) continue;
+        const ended = identity.status === "withdrawn" || identity.status === "revoked" || identity.status === "expired";
+        const told = ended ? identity : { ...identity, status: "withdrawn", error: null };
+        gone.delete(proof);
+        gone.set(proof, told);
+        if (!quiet && !ended) this.emit("identity.status", `identity.status:${link.id}:${proof}:withdrawn:${this.now()}:${this.seq + 1}`, { chat: link.id, identity: told });
+      }
+      // As many as the engine keeps: the oldest to leave goes first.
+      for (const proof of [...gone.keys()].slice(0, Math.max(0, gone.size - IDENTITY_MAX_RECEIVED))) gone.delete(proof);
+      if (shown.size || gone.size) this.received.set(link.id, { shown, gone }); else this.received.delete(link.id);
+      this.noteProofs(link.id, [...shown.keys()]);
     }
     for (const [id, transfer] of Object.entries(state.transfers ?? {})) this.transferChanged(id, transfer, state, quiet);
+    for (const esc of state.escrows ?? []) this.escrowChanged(esc, quiet);
     this.state = state;
     for (const listener of this.stateListeners) {
       try { listener(state); } catch { /* its own */ }
@@ -828,6 +861,84 @@ export class EventHub {
       emit = (messageId) => this.emit("file.stage", key, { ...fields, messageId, ...stage });
     }
     if (emit) this.fileEvent(id, emit, chat ?? (group ? `group:${group}` : null));
+  }
+
+  private escrowChanged(esc: EscrowSummaryView, quiet: boolean): void {
+    const nextShape = {
+      state: esc.state,
+      confirmations: esc.confirmations,
+      activeProposalId: esc.activeProposalId ?? "",
+      settlementTxid: esc.settlementTxid ?? "",
+    };
+    const prev = this.escrows.get(esc.id);
+    this.escrows.set(esc.id, nextShape);
+    if (quiet) return;
+
+    const where = esc.linkId.startsWith("group:")
+      ? { group: esc.linkId.slice("group:".length) }
+      : { chat: esc.linkId };
+    const fields: Record<string, unknown> = {
+      ...where,
+      escrowId: esc.id,
+      state: esc.state,
+      network: esc.network,
+      collateralType: esc.collateralType,
+      amountSats: esc.amountSats,
+      sellerBondSats: esc.sellerBondSats,
+      totalCollateralSats: esc.totalCollateralSats,
+      confirmations: esc.confirmations,
+      minConfirmations: esc.minConfirmations,
+      timelockBlocks: esc.timelockBlocks,
+      termsHash: esc.termsHash,
+      ...(esc.recomputedAddress && { address: esc.recomputedAddress }),
+      addressMismatch: esc.addressMismatch,
+      ...(esc.myRole && { myRole: esc.myRole }),
+      ...(esc.fundingTxid && { fundingTxid: esc.fundingTxid, fundingVout: esc.fundingVout }),
+      ...(esc.settlementTxid && { settlementTxid: esc.settlementTxid }),
+      ...(esc.resolution && { resolution: esc.resolution }),
+      ...(esc.activeProposalId && { proposalId: esc.activeProposalId, intent: esc.activeProposalIntent }),
+      ...(esc.disputeOpenedBy && { openedBy: esc.disputeOpenedBy }),
+      updatedAt: esc.updatedAt,
+      untrusted: {
+        title: esc.title,
+        ...(esc.disputeReason !== undefined && { reason: esc.disputeReason }),
+        ...(esc.evidenceNames && { evidenceNames: esc.evidenceNames }),
+        ...(esc.cancelReason !== undefined && { cancelReason: esc.cancelReason }),
+      },
+    };
+
+    if (!prev) {
+      if (esc.state === "proposed") this.emit("escrow.proposed", `escrow.proposed:${esc.id}`, fields);
+      else if (esc.state === "joined") this.emit("escrow.joined", `escrow.joined:${esc.id}`, fields);
+      else if (esc.state === "funded_mempool" || esc.state === "funded_confirmed") this.emit("escrow.funded", `escrow.funded:${esc.id}:${esc.state}:${esc.confirmations}`, fields);
+      else if (esc.state === "settling") this.emit("escrow.cosign_requested", `escrow.cosign_requested:${esc.id}:${esc.activeProposalId ?? this.now()}`, fields);
+      else if (esc.state === "disputed") this.emit("escrow.disputed", `escrow.disputed:${esc.id}`, fields);
+      else if (esc.state === "settled") this.emit("escrow.settled", `escrow.settled:${esc.id}:${esc.settlementTxid ?? ""}`, fields);
+      else if (esc.state === "cancelled") this.emit("escrow.cancelled", `escrow.cancelled:${esc.id}`, fields);
+      return;
+    }
+
+    if (esc.state === "joined" && prev.state !== "joined") {
+      this.emit("escrow.joined", `escrow.joined:${esc.id}`, fields);
+    }
+    if (
+      (esc.state === "funded_mempool" || esc.state === "funded_confirmed") &&
+      (prev.state !== esc.state || (esc.confirmations >= esc.minConfirmations && prev.confirmations < esc.minConfirmations))
+    ) {
+      this.emit("escrow.funded", `escrow.funded:${esc.id}:${esc.state}:${esc.confirmations}`, fields);
+    }
+    if (esc.activeProposalId && esc.activeProposalId !== prev.activeProposalId) {
+      this.emit("escrow.cosign_requested", `escrow.cosign_requested:${esc.id}:${esc.activeProposalId}`, fields);
+    }
+    if (esc.state === "disputed" && prev.state !== "disputed") {
+      this.emit("escrow.disputed", `escrow.disputed:${esc.id}:${this.now()}`, fields);
+    }
+    if (esc.state === "settled" && prev.state !== "settled") {
+      this.emit("escrow.settled", `escrow.settled:${esc.id}:${esc.settlementTxid ?? ""}`, fields);
+    }
+    if (esc.state === "cancelled" && prev.state !== "cancelled") {
+      this.emit("escrow.cancelled", `escrow.cancelled:${esc.id}`, fields);
+    }
   }
 
   /**
@@ -904,6 +1015,56 @@ export class EventHub {
   markSaid(chat: string, what: string): void {
     this.seenOf(`said:${chat}`).set(what, "yes");
     this.persist(`said:${chat}`, [[what, "yes"]]);
+  }
+
+  /**
+   * A chat's notes of the proofs it received (`said`, `identity:<proof>`) as its list now is (`ids`): each proof in it,
+   * and of those that left it, the last `IDENTITY_MAX_RECEIVED` to leave (with when they left; with them, any that left
+   * in the same moment as the last of those), at least as many as the hub keeps of them within a run (`received`'s
+   * `gone`). One of those shared again after a restart is a change of status, as within a run; one that left before
+   * them is told as a first share, as within a run. However many proofs a contact shares, the notes stay bounded. One
+   * write for the whole change.
+   */
+  private noteProofs(chat: string, ids: readonly string[]): void {
+    const key = `said:${chat}`, notes = this.seen.get(key);
+    if (!notes && !ids.length) return;
+    const known = notes ?? this.seenOf(key), here = new Set(ids), at = this.now();
+    const changes: [string, string | null][] = [], left: [string, number][] = [];
+    for (const id of ids) if (known.get(`identity:${id}`) !== "yes") changes.push([`identity:${id}`, "yes"]);
+    for (const [what, note] of known) {
+      if (!what.startsWith("identity:") || here.has(what.slice(9))) continue;
+      // Not marked yet: it left since the last state (or while no hub ran).
+      const since = note.startsWith(LEFT) ? parseInt(note.slice(LEFT.length), 36) : NaN;
+      if (Number.isNaN(since)) changes.push([what, LEFT + at.toString(36)]);
+      left.push([what, Number.isNaN(since) ? at : since]);
+    }
+    // The oldest to leave goes first. Those that left in the same moment as the 16th to leave stay with it (at most a
+    // list, 16, leave in one state): the hub's `gone` keeps one of them by the engine's order, which the notes do not
+    // know, and a restart must not tell the one it kept as a first share.
+    left.sort((a, b) => b[1] - a[1]);
+    const cut = left[IDENTITY_MAX_RECEIVED - 1]?.[1] ?? -Infinity;
+    for (const [what, since] of left) if (since < cut) changes.push([what, null]);
+    if (!changes.length) return;
+    for (const [what, note] of changes) {
+      if (note === null) known.delete(what); else known.set(what, note);
+    }
+    if (!known.size) this.seen.delete(key);
+    this.persist(key, changes);
+  }
+
+  /** Drops what this side said in a chat (`said`): the chat is gone, and one joined again starts over. */
+  private unsay(chat: string): void {
+    const key = `said:${chat}`;
+    if (!this.seen.delete(key)) return;
+    // Its whole range, in one write: a note the store holds and memory does not goes too.
+    this.db.transaction(SEEN, "readwrite", { durability: "relaxed" }).objectStore(SEEN).delete(IDBKeyRange.bound([key], [key, []]));
+  }
+
+  /** At a start: what this side said in the chats removed while no hub ran (`unsay`). */
+  private unsayGone(): void {
+    for (const key of [...this.seen.keys()]) {
+      if (key.startsWith("said:") && !this.chats.has(key.slice(5))) this.unsay(key.slice(5));
+    }
   }
 
   private seenOf(chat: string): Map<string, string> {
@@ -1109,6 +1270,8 @@ const MENTIONS_NOTED = "mentions";
 const AGES_NOTED = "ages";
 /** The seen set's notes of the transfers seen under way whose end was not told yet, by file id. */
 const UNDERWAY = "files:";
+/** What a chat's note of a proof received (`said`, `identity:<proof>`) holds once the proof left its list, then the time. */
+const LEFT = "left@";
 
 /** How `EventHub.perChat` reads a chat's or group's history when it catches it up, as the baseline does. */
 export interface ChatReads {

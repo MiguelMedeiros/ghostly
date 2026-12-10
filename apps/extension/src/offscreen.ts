@@ -5,6 +5,7 @@ import { copyingSink } from "@ghostly/browser/engine/copyingSink";
 import { createPeerServer } from "@ghostly/browser/devices/peer";
 import type { PeerServer } from "@ghostly/browser/devices/linkOnly";
 import type { ClientMessage } from "@ghostly/browser/shared/rpc";
+import { ATTACH_NEWEST } from "@ghostly/browser/shared/attach";
 import { setDatabaseName } from "@ghostly/browser/shared/idb";
 import { defaultWalletsAllowed } from "@ghostly/browser/platform/walletSetupSwitch";
 import { uiPortMark, VIEWER_PORT, type EngineStatus, type HttpRequest, type HttpRequestReply, type RuntimeMessage, type ViewerAsk, type ViewerReply, type ViewerTaken } from "./messages";
@@ -27,13 +28,6 @@ const STOP_GRACE_MS = 3_000;
  * its database: `CLEAR_WITHDRAW_MS` and a little more), as long as the page gives it (clearData.ts `CLEAR_ENGINE_MS`).
  */
 const CLEAR_GRACE_MS = 15_000;
-/**
- * Each chat's newest rows a page gets when it connects (`EngineServer.attach`'s `newest`), not its whole history: this
- * port carries JSON, and every chat's whole history went across to each tab opened or reloaded (about 20 MiB for 50
- * chats of 2,000 messages). Twice what a page keeps of a chat (`STORED_MESSAGES`, 200): a chat that got fewer than 200
- * while no tab showed it needs nothing more. A page asks for the rest of a chat it shows whole.
- */
-const ATTACH_NEWEST = 400;
 /** A contact's app refused while Hide my IP from contacts is on: the words of background.ts `RELAY_ONLY_REFUSED`. */
 const RELAY_ONLY_CODE = "relay-only";
 const RELAY_ONLY_REFUSED = "A contact's app does not open in the browser extension while Hide my IP from contacts is on";

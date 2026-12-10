@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../../contexts/I18nContext";
 import { copyMessageText } from "../../lib/shareLink";
+import { CopiedStatus } from "../ui/CopiedStatus";
 
 /**
  * Copies `text` and says so for a moment. A seed or a key in it is copied as a secret, as the message's own Copy does
@@ -21,16 +22,19 @@ export function CopyButton({ text, label, testId, className = "" }: { text: stri
   // Refused, its name starts with the words it shows (a voice control's "click Not copied"), and sends no one "below":
   // a long key's text is beside it, or above it once shown whole.
   const refused = t("chat.rich.notCopiedHint");
-  return (
+  // A screen reader does not say the focused button's new name: the status beside it says Copied (or Not copied). It
+  // empties at each click, so a second Copied is said again.
+  return (<>
+    <CopiedStatus copied={said === "copied"} failed={said === "failed"} />
     <button
       type="button"
       data-testid={testId}
       aria-label={said === "copied" ? t("chat.rich.copied") : said === "failed" ? refused : name}
       title={said === "failed" ? refused : undefined}
-      onClick={() => { void copyMessageText(text).then(() => say("copied"), () => say("failed")); }}
+      onClick={() => { setSaid(null); void copyMessageText(text).then(() => say("copied"), () => say("failed")); }}
       className={`rich-action tap-target ${className}`}
     >
       {said === "copied" ? t("chat.rich.copied") : said === "failed" ? t("chat.rich.notCopied") : t("chat.rich.copy")}
     </button>
-  );
+  </>);
 }

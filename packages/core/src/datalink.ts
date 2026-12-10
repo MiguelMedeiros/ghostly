@@ -132,6 +132,14 @@ export const ANSWER_REFUSED_REDIALS = 4;
  * app has WebRTC alone (one from before native group links) was never reached again (groupCompat, 2026-10-12).
  */
 const ANSWER_REFUSED_AFTER_MS = 1_000;
+/**
+ * Chromium's twin of that race: an earlier answer to this side's offer (unread before the answerer reloaded and
+ * answered the standing offer again) already started the DTLS server handshake on this connection, so the second
+ * answer's `ClientHello` is ignored while ICE consent checks keep `iceConnectionState` `connected` for a minute. Once
+ * both descriptions are applied and ICE is connected, DTLS and SCTP finish in a few round trips; still unopened after
+ * this long, the connection is stuck in DTLS, says nothing against direct paths, and offers again at once.
+ */
+export const ANSWER_DTLS_STALL_MS = 4_000;
 /** An offer this close to the end of the offerer's attempt is not answered again: the new answer would come too late. */
 const REANSWER_MARGIN_MS = 15_000;
 /**
@@ -194,6 +202,7 @@ export class DataLink {
   private connectingSince = 0;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private dtlsTimer: ReturnType<typeof setTimeout> | null = null;
   /** The offer this side answered in the current attempt, when it took it (this clock), and how many times it answered it again. */
   private answered: { offer: RtcSignal; at: number; again: number } | null = null;
   /** Answers refused since a connection last opened, each followed by a new offer at once (`ANSWER_REFUSED_REDIALS`). */
@@ -294,7 +303,10 @@ export class DataLink {
         this.remoteSdp = buildDataSdp(signal);
         await pc.setRemoteDescription({ type: "answer", sdp: this.remoteSdp });
         // On a quick path the channel is open before this resolves: never step back from open.
-        if (this.pc === pc && this.state === "offering") this.setState("connecting");
+        if (this.pc === pc && this.state === "offering") {
+          this.setState("connecting");
+          this.watchDtls(pc);
+        }
       } catch (error) {
         if (this.pc === pc) this.answerRefused(error);
       }
@@ -515,6 +527,10 @@ export class DataLink {
       if (this.pc === pc) this.failed(true);
     }, { signal });
 
+    pc.addEventListener("iceconnectionstatechange", () => {
+      if (this.pc === pc) this.watchDtls(pc);
+    }, { signal });
+
     pc.addEventListener("connectionstatechange", () => {
       if (this.pc !== pc) return;
       if (this.disconnectTimer) { clearTimeout(this.disconnectTimer); if (pc.connectionState === "connected") this.options.onDisconnected?.(false); }
@@ -552,10 +568,28 @@ export class DataLink {
     if (this.pc && this.connectTimer && this.state !== "open" && this.state !== "idle") this.startAttemptTimer(this.pc);
   }
 
+  /**
+   * Arms (or clears) `ANSWER_DTLS_STALL_MS` while this side's answered offer has ICE connected and its channel is not
+   * yet open. Fakes that leave `iceConnectionState` unset never arm it.
+   */
+  private watchDtls(pc: RTCPeerConnection): void {
+    const iceReady = pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed";
+    if (this.pc !== pc || this.state !== "connecting" || !this.myOfferTs || !iceReady) {
+      if (this.dtlsTimer) { clearTimeout(this.dtlsTimer); this.dtlsTimer = null; }
+      return;
+    }
+    if (this.dtlsTimer) return;
+    this.dtlsTimer = setTimeout(() => {
+      this.dtlsTimer = null;
+      if (this.pc === pc && this.state === "connecting" && this.myOfferTs) this.answerRefused("dtls-stalled");
+    }, ANSWER_DTLS_STALL_MS);
+  }
+
   private clearTimers(): void {
     if (this.connectTimer) clearTimeout(this.connectTimer);
     if (this.disconnectTimer) clearTimeout(this.disconnectTimer);
-    this.connectTimer = this.disconnectTimer = null;
+    if (this.dtlsTimer) clearTimeout(this.dtlsTimer);
+    this.connectTimer = this.disconnectTimer = this.dtlsTimer = null;
   }
 
   private teardown(): boolean {

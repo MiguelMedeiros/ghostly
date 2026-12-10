@@ -1,6 +1,5 @@
 import { validExternalKey } from '@ghostly/core';
 import type { Pubky } from '@synonymdev/pubky';
-import { boundedBytes } from '../profiles/public';
 import { loadPubky } from './pubkySdk';
 
 let publicClient: Promise<Pubky> | undefined;
@@ -9,7 +8,7 @@ let publicClient: Promise<Pubky> | undefined;
  * homeserver supplied in a proof. A separate unauthenticated client reads it. */
 export async function readPubkyProof(key: string, path: string): Promise<string> {
   if (!validExternalKey('pubky-storage', key) || !/^\/pub\/ghostly\.app\/proofs\/[a-f0-9]{64}\/[a-f0-9]{64}\.json$/.test(path)) throw new Error('Invalid Pubky proof address');
-  const pubky = await (publicClient ??= loadPubky().then(({ Pubky }) => new Pubky()));
+  const [pubky, { boundedBytes }] = await Promise.all([publicClient ??= loadPubky().then(({ Pubky }) => new Pubky()), import('../profiles/public')]);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const read = async () => {
     const response = await pubky.publicStorage.get(`pubky://${key}${path as `/pub/${string}`}`);

@@ -2,10 +2,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { groupName, INVITE_TAKEN, isZ32Key, MAX_GROUP_NAME_BYTES, MAX_GROUP_NAME_LENGTH, sanitizeDisplayText, type PairedTransport } from "@ghostly/core";
 import type { GhostlyNode } from "@ghostly/browser/engine/node";
 import { replyRef } from "@ghostly/browser/shared/replies";
-import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
+import type { EngineState, GroupView, LinkView, PaymentView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { CliError, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import type { CallManager } from "./calls/manager";
+import type { CompanionManager } from "./companion";
 import type { EventHub } from "./events";
 import type { GroupAutoJoin } from "./groupAuto";
 import type { Runtime } from "./runtime/engine";
@@ -21,6 +22,8 @@ export interface ApiContext {
   calls: CallManager;
   /** Group invitations accepted by themselves (`group auto`). */
   groupAuto: GroupAutoJoin;
+  /** 24/7 E2E companion peer sync (`companion-sync/1`, WISP 07). */
+  companion: CompanionManager;
   /** How the host runs: a daemon stays; a one-shot leaves when its command is done. */
   mode: "daemon" | "one-shot";
   version: string;
@@ -488,6 +491,19 @@ export function ownChatOf(ctx: ApiContext, params: Params, s?: EngineState): Lin
  */
 const byId = (ctx: ApiContext, ref: string): LinkView | undefined => node(ctx).chatView(ref);
 
+/**
+ * The chat whose id `id` is, as it is now: what a command that changed it answers with (`chat rename`, `connect`,
+ * `disconnect`, `transport`). Its view alone (`byId`): each built every chat's view for one, 30-80 ms at 2,000 chats on
+ * a daemon. A chat gone meanwhile is read from the whole list, as before, for `findChat`'s answer.
+ */
+export const chatNow = (ctx: ApiContext, id: string): LinkView => byId(ctx, id) ?? findChat(state(ctx).links, id);
+
+/**
+ * Every payment as the state lists it (`payments`), the same record, without building every chat's view: `payment
+ * list --chat` and `chat request` read one chat's or one payment.
+ */
+export const paymentsOf = (ctx: ApiContext): Readonly<Record<string, PaymentView>> => node(ctx).desk.views();
+
 /** A chat of mine whose invite nobody took yet: no contact's key, so nothing goes out until they join. */
 export const nobodyJoined = (link: LinkView): boolean => !!(link.profile && link.inviteCode && !link.peerParticipationKey);
 
@@ -552,10 +568,14 @@ const TRANSPORT_TITLES: Record<PairedTransport, string> = { "webrtc/1": "WebRTC"
  * "Transport unavailable". Refused instead, saying whose app lacks it (`details.reason`, as a chat's wait says it).
  * This app's lack names the way out, as the contact's does: the transports both apps run, `auto`, and for an Iroh
  * whose relays did not answer, where they are set. It read "This app has no Iroh running", with no next step.
+ * One this app runs whose listener has not started yet, and has not failed to, is offered: the engine starts it for
+ * the choice (`setChatTransport`). A one-shot has just opened the chat, its HyperDHT listening 1 to 6 s later, and
+ * `chat transport <chat> hyperdht` was refused there every time as one this app has no HyperDHT for.
  */
 export function transportOffered(link: LinkView, transport: PairedTransport): void {
-  const mine = (link.deliveryMode === "dht" ? link.runnableTransports : undefined) ?? link.availableTransports;
   const title = TRANSPORT_TITLES[transport], error = link.transportErrors?.[transport];
+  const starts = !error && !!link.runnableTransports?.includes(transport);
+  const mine = (link.deliveryMode === "dht" || starts ? link.runnableTransports : undefined) ?? link.availableTransports;
   if (mine && !mine.includes(transport)) {
     const both = mine.filter((t) => !link.peerTransports?.length || link.peerTransports.includes(t)).map((t) => t.split("/")[0]);
     const choose = both.length ? `choose another (${both.join(", ")}), or auto` : "choose auto";
@@ -567,11 +587,18 @@ export function transportOffered(link: LinkView, transport: PairedTransport): vo
   if (link.peerTransports?.length && !link.peerTransports.includes(transport)) throw new CliError("refused", `Your contact's app doesn't have ${title}: choose another, or auto`, { reason: "contact-lacks", transport });
 }
 
-/** A chat or a group as `findChatOrGroup` reads it. `linkId` is what the engine calls it. `s`: as for `chatOf`. */
-export function chatOrGroup(ctx: ApiContext, ref: string, s?: EngineState): { id: string; linkId: string; group: boolean } {
-  const chat = s ? undefined : byId(ctx, ref);
+/**
+ * A chat or a group as `findChatOrGroup` reads it. `linkId` is what the engine calls it. A chat's id, or a group's as
+ * `group:<id>`, is built alone (`byId`, `groupById`); any other ref reads the whole list, from `listed`: a call naming
+ * several (`chat forward`) builds it once for all of them, and none when each is named by its id.
+ */
+export function chatOrGroup(ctx: ApiContext, ref: string, listed: () => EngineState = () => state(ctx)): { id: string; linkId: string; group: boolean } {
+  const chat = byId(ctx, ref);
   if (chat) return { id: chat.id, linkId: chat.id, group: false };
-  const { links, groups } = s ?? state(ctx);
+  const groupRef = groupPrefixed(ref);
+  const group = groupRef ? groupById(ctx, groupRef) : undefined;
+  if (group) return { id: group.id, linkId: `group:${group.id}`, group: true };
+  const { links, groups } = listed();
   const found = findChatOrGroup(links, groups, ref);
   return "group" in found ? { id: found.group.id, linkId: `group:${found.group.id}`, group: true } : { id: found.link.id, linkId: found.link.id, group: false };
 }
@@ -656,9 +683,12 @@ export async function messageOf(ctx: ApiContext, linkId: string, ref: string, ke
  * `stopping` (a daemon's `ctx.stopping`): the daemon's stop ends it too, as a timeout with `details.reason:
  * "daemon-stopped"`, for a wait whose command did something (`file send --wait`) and answers with what it knows. A
  * wait that changes nothing is left to its connection's end, and its client asks it again (main.ts `READ_WAITS`).
+ *
+ * `first`: the check made now, before any state comes; by default on a state built for it. A wait that reads one
+ * thing of the engine reads it there and builds no state: a file's transfer, or `waitForChat`'s one chat's view.
  */
-export function waitForState<T>(ctx: ApiContext, check: (state: EngineState) => T | undefined, ms: number, what: string, stopping?: AbortSignal): Promise<T> {
-  const now = check(state(ctx));
+export function waitForState<T>(ctx: ApiContext, check: (state: EngineState) => T | undefined, ms: number, what: string, stopping?: AbortSignal, first: () => T | undefined = () => check(state(ctx))): Promise<T> {
+  const now = first();
   if (now !== undefined) return Promise.resolve(now);
   const closed = callGone();
   return new Promise<T>((resolve, reject) => {
@@ -688,3 +718,11 @@ export function waitForState<T>(ctx: ApiContext, check: (state: EngineState) => 
 /** How a wait ends whose client's connection closed (`callGone`): nobody reads it, the wait only stops. */
 export const connectionClosed = () => new CliError("interrupted", "The connection closed before the wait ended");
 
+/**
+ * `waitForState` on the chat whose id `linkId` is: `check` reads its view (undefined: none, removed). The first look
+ * builds that chat's view alone (`byId`): it built every chat's (30-80 ms at 2,000 chats, `chat wait`); a later look
+ * reads the chat in the state the engine pushed.
+ */
+export function waitForChat<T>(ctx: ApiContext, linkId: string, check: (link: LinkView | undefined) => T | undefined, ms: number, what: string, stopping?: AbortSignal): Promise<T> {
+  return waitForState(ctx, (s) => check(s.links.find((l) => l.id === linkId)), ms, what, stopping, () => check(byId(ctx, linkId)));
+}

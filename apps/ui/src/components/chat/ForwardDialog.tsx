@@ -124,7 +124,7 @@ export function ForwardDialog({ from, messages, onClose, onSent }: {
   return createPortal(<dialog ref={dialog} data-testid="forward-dialog" aria-labelledby={`${id}-title`}
     // Not a cancel from the seed question over it (SecretGuardDialog): React hands it here too, and it is the question's.
     onCancel={(e) => { e.preventDefault(); if (!busy && e.target === e.currentTarget) onClose(); }}
-    className="m-auto w-[calc(100%_-_2rem)] max-w-md max-h-[min(640px,calc(100dvh_-_2rem))] flex-col rounded-2xl border border-border bg-sidebar-bg p-0 text-text-primary shadow-2xl backdrop:bg-black/60 open:flex">
+    className="m-auto w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))] max-w-md max-h-[min(640px,calc(100dvh_-_2rem))] flex-col overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-0 text-text-primary shadow-2xl backdrop:bg-black/60 open:flex">
     <div className="px-4 pt-4 pb-2 space-y-2">
       <h2 id={`${id}-title`} className="text-base font-semibold">{t("chat.forward.title")}</h2>
       {messages.length > 1 && <p className="m-0 text-xs text-text-muted" data-testid="forward-count">{t("chat.forward.messages", { count: String(messages.length) })}</p>}
@@ -132,8 +132,9 @@ export function ForwardDialog({ from, messages, onClose, onSent }: {
       <SearchStatus testId="forward-found" text={!query.trim() ? "" : shown.length ? t("chat.forward.found", { count: shown.length }) : t(targets.length ? "chat.forward.noMatch" : "chat.forward.noChats")} />
     </div>
     {/* As tall as its rows, shrinking and scrolling within the dialog's max height: `flex-1` (a basis of 0) in a
-        dialog as tall as its content leaves WebKit a list of no height at all, with no chat to pick. */}
-    <div className="min-h-0 flex-auto overflow-y-auto px-2">
+        dialog as tall as its content leaves WebKit a list of no height at all, with no chat to pick. At least one row
+        tall when the keyboard leaves a short screen, with the dialog itself scrolling past it to Send. */}
+    <div className={`${shown.length > 0 ? "min-h-14" : "min-h-11"} flex-auto overflow-y-auto px-2`}>
       {shown.length === 0 ? (
         <p className="px-2 py-3 text-sm text-text-muted" data-testid="forward-none">{t(targets.length ? "chat.forward.noMatch" : "chat.forward.noChats")}</p>
       ) : (
@@ -159,8 +160,10 @@ export function ForwardDialog({ from, messages, onClose, onSent }: {
     )}
     {sentTo.length > 0 && <p className="m-0 mx-4 mt-1 line-clamp-2 break-words text-xs text-text-muted" data-testid="forward-sent"
       title={namesTitle(sentTo, t)}>{sentBefore}<NameList names={sentTo} />{sentAfter}</p>}
-    <div className="flex items-center gap-2 px-4 py-3">
-      <div className="min-w-0 flex-1 text-xs text-text-muted">
+    {/* The buttons go under the hint, at the end, when the line can't hold them beside 6rem of it (a phone's largest text
+        size): kept on it, the hint was squeezed to a letter a line, or to nothing, and Send ran past the dialog's edge. */}
+    <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+      <div className="min-w-0 flex-1 basis-24 text-xs text-text-muted">
         {/* Two lines at most, then cut: the whole list is in its title and read aloud (NameList). */}
         <p className="m-0 line-clamp-2 break-words" data-testid="forward-chosen" title={chosen.length ? namesTitle(chosen.map(c => c.name), t) : undefined}>
           {chosen.length ? <NameList names={chosen.map(c => c.name)} /> : t("chat.forward.pick", { count: String(FORWARD_MAX_TARGETS) })}
@@ -170,15 +173,17 @@ export function ForwardDialog({ from, messages, onClose, onSent }: {
           {full ? t("chat.forward.limit", { count: String(FORWARD_MAX_TARGETS) }) : ""}
         </p>
       </div>
-      <FocusSafeButton type="button" data-testid="forward-cancel" onClick={onClose} disabled={busy}
-        className="min-h-10 max-md:min-h-11 rounded-lg px-3 text-sm hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent cursor-pointer">{t("common.cancel")}</FocusSafeButton>
-      {/* Not disabled while it runs: a focused button that turns disabled drops the focus to the page, and a refusal
-          left Enter doing nothing. A press then is ignored by `send`. */}
-      <button type="button" data-testid="forward-send" onClick={() => void send()} disabled={!chosen.length}
-        aria-disabled={busy || undefined} aria-busy={busy || undefined}
-        className="min-h-10 max-md:min-h-11 rounded-lg bg-accent forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] px-4 text-sm font-medium text-on-accent hover:bg-accent-hover disabled:opacity-50 aria-disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-accent cursor-pointer disabled:cursor-default aria-disabled:cursor-default">
-        {t("chat.forward.send")}
-      </button>
+      <div className="ms-auto flex max-w-full flex-wrap justify-end gap-2">
+        <FocusSafeButton type="button" data-testid="forward-cancel" onClick={onClose} disabled={busy}
+          className="min-h-10 max-md:min-h-11 rounded-lg px-3 text-sm hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent cursor-pointer">{t("common.cancel")}</FocusSafeButton>
+        {/* Not disabled while it runs: a focused button that turns disabled drops the focus to the page, and a refusal
+            left Enter doing nothing. A press then is ignored by `send`. */}
+        <button type="button" data-testid="forward-send" onClick={() => void send()} disabled={!chosen.length}
+          aria-disabled={busy || undefined} aria-busy={busy || undefined}
+          className="min-h-10 max-md:min-h-11 rounded-lg bg-accent forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] px-4 text-sm font-medium text-on-accent hover:bg-accent-hover disabled:opacity-50 aria-disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-accent cursor-pointer disabled:cursor-default aria-disabled:cursor-default">
+          {t("chat.forward.send")}
+        </button>
+      </div>
     </div>
     {/* The guard's title is a string: each name isolated there by FSI…PDI. */}
     {secret && <SecretGuardDialog finding={secret} recipient={namesTitle(chosen.map(c => c.name), t)} onCancel={() => setSecret(null)} onConfirm={() => { setSecret(null); void send(true); }} />}

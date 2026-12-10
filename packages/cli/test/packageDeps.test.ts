@@ -25,6 +25,29 @@ it("declares every npm package the bundle imports", () => {
 });
 
 /**
+ * The other way round: every package the CLI's package.json installs is one the bundle loads (an import, a `require`,
+ * or a file it resolves in that package, as the wallets' WebAssembly). keet-identity-key stayed one after #6391 checked
+ * Keet proofs without it: every install fetched it, bip39-mnemonic and sodium-hmac (920 KB) for nothing.
+ */
+it("installs no npm package the bundle never loads", () => {
+  const dist = join(import.meta.dirname, "../dist");
+  const files = ["ghostly.mjs", ...readdirSync(join(dist, "assets")).filter((f) => f.endsWith(".js")).map((f) => join("assets", f))];
+  const loaded = new Set<string>();
+  for (const file of files) {
+    const code = readFileSync(join(dist, file), "utf8");
+    const specs = [
+      ...code.matchAll(/(?:^import [^;]*? from |\bimport\()"([^".][^"]*)"/gm),
+      ...code.matchAll(/(?:\b__require|\bcreateRequire\(import\.meta\.url\)|\.resolve)\("([^".][^"]*)"\)/g),
+    ].map((m) => m[1]);
+    for (const spec of specs) loaded.add(spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : spec.split("/")[0]);
+  }
+  // hyperdht is bundled (with its patch, vite.config.ts): installed for the packages its bundled code requires.
+  const bundled = ["hyperdht"];
+  const manifest = JSON.parse(readFileSync(join(import.meta.dirname, "../package.json"), "utf8")) as { dependencies: Record<string, string> };
+  expect(Object.keys(manifest.dependencies).filter((name) => !loaded.has(name) && !bundled.includes(name)).sort()).toEqual([]);
+});
+
+/**
  * Every file the bundle loads by a relative path is in dist/ and in what `npm pack` sends: the chunks it imports and the
  * WebAssembly it reads with `new URL(…, import.meta.url)` (Iroh's included, which every runtime start loads).
  * (`.ts` workers are the browser's paths, which Node never takes.)

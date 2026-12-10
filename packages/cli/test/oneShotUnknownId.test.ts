@@ -1,33 +1,10 @@
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { error, ghostly, home, ok } from "./support/cli";
+import { rmSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { EngineState, LinkView } from "@ghostly/browser/shared/types";
+import { error, ghostly, home, localRelay, ok, type LocalRelay } from "./support/cli";
+import { startOnceFound, type ApiContext } from "../src/api";
+import { CallManager } from "../src/calls/manager";
 // covers: headless.one-shot
-
-/** A Pkarr relay on loopback that counts each request. */
-async function countingRelay() {
-  const packets = new Map<string, Buffer>();
-  const relay = { url: "", requests: [] as string[], close: () => {} };
-  const server = createServer((request, response) => {
-    const chunks: Buffer[] = [];
-    request.on("data", (c: Buffer) => chunks.push(c));
-    request.on("end", () => {
-      relay.requests.push(request.method ?? "?");
-      const key = new URL(request.url ?? "/", "http://relay").pathname.slice(1);
-      if (request.method === "PUT") {
-        packets.set(key, Buffer.concat(chunks));
-        response.writeHead(204).end();
-        return;
-      }
-      const packet = packets.get(key);
-      response.writeHead(packet ? 200 : 404).end(packet);
-    });
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  relay.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  relay.close = () => { server.closeAllConnections(); server.close(); };
-  return relay;
-}
 
 /**
  * A one-shot that names a proof, a service, a payment or a call by an id that names nothing (a typo, one removed) says
@@ -35,12 +12,12 @@ async function countingRelay() {
  * chats saved, 20 relay requests and 0.4-0.7 s more per typo. An id that names something still starts them.
  */
 describe("a one-shot on an id that names nothing", { timeout: 120_000 }, () => {
-  let relay: Awaited<ReturnType<typeof countingRelay>>;
+  let relay: LocalRelay;
   const dir = home("one-shot-unknown-id");
   let env: NodeJS.ProcessEnv;
 
   beforeAll(async () => {
-    relay = await countingRelay();
+    relay = await localRelay();
     env = { GHOSTLY_PKARR_RELAYS: relay.url };
     for (const label of ["bob", "carol", "dave"]) ok(await ghostly(["--home", dir, "invite", "create", "--label", label], { env }));
   });
@@ -64,5 +41,40 @@ describe("a one-shot on an id that names nothing", { timeout: 120_000 }, () => {
     relay.requests.length = 0;
     expect(ok(await ghostly(["--home", dir, "service", "enable", service, "--off"], { env }))).toEqual({ service, enabled: false });
     expect(relay.requests.length).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * `call hangup <chat>` hangs up that chat's call, one that may ring once the chat starts: a one-shot starts that chat
+ * alone. It started every saved chat and group first, to say "No call in chat": with 1,000 chats, 4.1 s, 5.2 s of CPU
+ * and 29 relay requests instead of 0.5 s. With no chat named, any chat's call may be the one, so they all start.
+ */
+describe("a one-shot call hangup naming a chat", () => {
+  const dir = home("one-shot-hangup-chat");
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("starts that chat alone", async () => {
+    const links = [
+      { id: "chat-ana", label: "ana", peerPubKeyZ32: "o".repeat(52), profile: "paired-chat/1" },
+      { id: "chat-bob", label: "bob", peerPubKeyZ32: "y".repeat(52), profile: "paired-chat/1" },
+    ] as LinkView[];
+    const state = () => ({ links, groups: [], settings: {} }) as unknown as EngineState;
+    const calls = new CallManager({
+      engine: { getState: state, chatView: (id) => links.find((l) => l.id === id), getSettings: () => state().settings, setCallSignal: () => {} },
+      emit: () => {}, profileDir: dir, answers: false,
+    });
+    const node = { startDeferredChat: vi.fn(async () => {}), startDeferredChats: vi.fn(async () => {}) };
+    const ctx = { runtime: { server: { node }, paths: { name: "default", dir } }, calls, mode: "one-shot", version: "test" } as unknown as ApiContext;
+    for (const ref of ["bob", "chat-bob"]) {
+      node.startDeferredChat.mockClear();
+      await startOnceFound(ctx, "call.hangup", { call: ref });
+      expect(node.startDeferredChat.mock.calls).toEqual([["chat-bob"]]);
+    }
+    expect(node.startDeferredChats).not.toHaveBeenCalled();
+    await expect(startOnceFound(ctx, "call.hangup", { call: "carol" })).rejects.toMatchObject({ code: "not_found" });
+    expect(node.startDeferredChats).not.toHaveBeenCalled();
+    await startOnceFound(ctx, "call.hangup", {});
+    expect(node.startDeferredChats).toHaveBeenCalledTimes(1);
+    expect(node.startDeferredChat).toHaveBeenCalledTimes(1);
   });
 });
