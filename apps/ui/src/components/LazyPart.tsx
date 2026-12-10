@@ -211,7 +211,9 @@ function PartNotLoadedDialog({
         aria-modal="true"
         aria-label={t("errors.app.partNotLoaded")}
         data-testid="part-not-loaded-dialog"
-        className="w-full sm:max-w-md min-w-0 rounded-t-2xl sm:rounded-2xl border border-border bg-panel-header p-4 shadow-2xl focus:outline-none pb-[calc(1rem+env(safe-area-inset-bottom))]"
+        // Below `sm` a sheet across the whole screen: its words and buttons keep clear of the side cutouts, as the Apps
+        // sheets' do (ChatAppsDialog.tsx); centred from `sm`, the layer's padding keeps it clear.
+        className="w-full sm:max-w-md min-w-0 rounded-t-2xl sm:rounded-2xl border border-border bg-panel-header pt-4 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-4 shadow-2xl focus:outline-none pb-[calc(1rem+env(safe-area-inset-bottom))]"
       >
         {children}
       </div>
