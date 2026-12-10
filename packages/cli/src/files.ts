@@ -624,14 +624,21 @@ export const FILE_METHODS: Record<string, Method> = {
     // Sent while the contact was away and nothing holds it: it waits in the chat's outbox (WISP 500), not as a transfer,
     // so the engine has none to act on. Its Cancel sending is the message's delete. Before, cancel and pause answered the
     // engine's "No such file transfer", and resend "it arrived whole" of a file that never left.
-    if (fileId.startsWith(`${linkId}-out-`) && action !== "accept" && action !== "decline" && action !== "request" && !transferOf(ctx, fileId)
-      && (await fileStore.get(fileId).catch(() => undefined))?.transfer?.state === "transferring") {
-      const messageId = (await node(ctx).fileMessages(linkId).catch(() => [])).find((m) => m.file?.id === fileId)?.id;
+    // One this profile's storage is taking for the away contact (`via: "hold"`) is no transfer either, though the engine
+    // shows it under way (with no direction) until storage has it: the same engine error came back, so it is said too.
+    const shown = transferOf(ctx, fileId);
+    const message = fileId.startsWith(`${linkId}-out-`) && action !== "accept" && action !== "decline" && action !== "request" && (!shown || (shown.state === "transferring" && !shown.direction))
+      && (await fileStore.get(fileId).catch(() => undefined))?.transfer?.state === "transferring"
+      ? (await node(ctx).fileMessages(linkId).catch(() => [])).find((m) => m.file?.id === fileId) ?? null : undefined;
+    const held = message?.via === "hold";
+    if (message !== undefined && (!shown || held)) {
+      const messageId = message?.id;
       const cancels = `ghostly message delete ${shellWord(typeof params.chat === "string" ? params.chat : linkId, linkId)} ${messageId ? shellWord(messageId, "<message>") : "<message>"}`;
+      const why = held ? "your storage is taking it for the contact" : "it waits for the contact";
       throw new CliError("refused", action === "cancel"
-        ? `Not sent yet: it waits for the contact. Deleting its message cancels it (${cancels})`
-        : `Not sent yet: it waits for the contact and goes when the chat is live (${cancels} cancels it)`,
-      { reason: "waiting", chat: linkId, ...(messageId ? { messageId } : {}) });
+        ? `Not sent yet: ${why}. Deleting its message cancels it (${cancels})`
+        : `Not sent yet: ${why}${held ? ", who gets it from there" : " and goes when the chat is live"} (${cancels} cancels it)`,
+      { reason: held ? "held" : "waiting", chat: linkId, ...(messageId ? { messageId } : {}) });
     }
     if (action === "resend" || action === "request") {
       const outgoing = fileId.startsWith(`${linkId}-out-`);
