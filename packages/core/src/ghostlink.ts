@@ -3291,7 +3291,7 @@ export class GhostLink {
       if (frame.length > SESSION_FRAME_MAX) return PAIRED_FRAME_TOO_LARGE;
       if (!this.paceRoom()) return MESSAGE_PACED;
       this.pairedPending.set(id, timestamp);
-      try { this.channel.send(frame); this.messagesSent.took(id); return null; }
+      try { this.channel.send(frame); this.messagesSent.took(id); this.pingAfterText(this.channel); return null; }
       catch { this.pairedPending.delete(id); return "The connection closed before sending. Reconnect and retry."; }
     }
     if (this.channel && trimmed.length <= LIMITS.maxChatMessageBytes / 4) {
@@ -5123,15 +5123,7 @@ export class GhostLink {
     // One ping at the open, not counted as missed: the round trip is known at once, not 15 s later.
     const ping = () => {
       this.sendPing(channel, true);
-      // An app that never answers pings (an older one) would cost a read of the relays at each.
-      if (!this.peerAnswersPings || this.pongWait) return;
-      this.pongWait = setTimeout(() => {
-        this.pongWait = null;
-        if (this.channel !== channel || this.stopped) return;
-        traceLink(this.myPubKeyZ32, "pong-late", { unanswered: this.unansweredPings });
-        this.pongLate = true;
-        this.session.pollNow();
-      }, PONG_WAIT_MS);
+      this.awaitPong(channel);
     };
     if (peerAnswersPings) try { ping(); } catch { /* closing: the timer below finds out */ }
     this.livenessTimer = setInterval(() => {
@@ -5153,6 +5145,29 @@ export class GhostLink {
     this.appInFlight = [];
     this.appUnmarked = 0;
     for (const waiter of [...this.handledWaiters]) waiter.done(false);
+  }
+  /** Waits `PONG_WAIT_MS` for anything back on the session; with nothing, the contact's link packet is read now. */
+  private awaitPong(channel: FrameChannel): void {
+    // An app that never answers pings (an older one) would cost a read of the relays at each.
+    if (!this.peerAnswersPings || this.pongWait) return;
+    this.pongWait = setTimeout(() => {
+      this.pongWait = null;
+      if (this.channel !== channel || this.stopped) return;
+      traceLink(this.myPubKeyZ32, "pong-late", { unanswered: this.unansweredPings });
+      this.pongLate = true;
+      this.session.pollNow();
+    }, PONG_WAIT_MS);
+  }
+  /**
+   * A text just went on the session: a ping follows it, and nothing back within `PONG_WAIT_MS` reads the relays now, as
+   * for a liveness ping. The contact's app may have started again with this session left half-open here (an extension's
+   * peer whose document went): the text went nowhere, and the contact's new packet was read only at the next liveness
+   * ping, up to `LIVENESS_PING_MS` later, and 4 s after that (7-20 s from the send in process; 19-41 s in the extension).
+   */
+  private pingAfterText(channel: FrameChannel): void {
+    if (!this.peerAnswersPings || this.pongWait) return;
+    try { this.sendPing(channel, false); } catch { return; }
+    this.awaitPong(channel);
   }
   /** `live`: a liveness ping, whose pong measures the round trip. */
   private sendPing(channel: FrameChannel, live: boolean): void {
