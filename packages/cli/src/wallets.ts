@@ -791,10 +791,12 @@ const WALLETS: Record<string, Method> = {
    */
   async "payment.list"(ctx, params) {
     const chat = params.chat === undefined ? null : chatOf(ctx, params).id;
-    // The groups (every chat's view with them) are read only once a payment does not name its own group.
+    // A chat named is a 1:1 chat: its payments name a group only themselves. The whole list reads the groups' edges
+    // (every chat's view with them) once, for the first payment that does not name its own group.
     let groupOf: ReturnType<typeof paymentGroupOf> | undefined;
+    const group = (p: PaymentView) => p.group ?? (chat ? undefined : (groupOf ??= paymentGroupOf(state(ctx).groups ?? []))(p));
     const payments = Object.values(paymentsOf(ctx)).filter((p) => !chat || p.linkId === chat).sort((a, b) => b.createdAt - a.createdAt)
-      .map((p) => paymentJson(p, p.group ?? (groupOf ??= paymentGroupOf(state(ctx).groups ?? []))(p)));
+      .map((p) => paymentJson(p, group(p)));
     return { payments };
   },
 

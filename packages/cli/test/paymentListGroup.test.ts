@@ -40,7 +40,7 @@ const payments = {
 const engineState = () => ({ links: [c1], groups, settings: {}, transport: {}, payments }) as unknown as EngineState;
 
 function fake() {
-  const node = { getState: engineState, chatView: (id: string) => (id === "c1" ? c1 : undefined) };
+  const node = { getState: engineState, desk: { views: () => payments }, chatView: (id: string) => (id === "c1" ? c1 : undefined) };
   return { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {} }, mode: "daemon", version: "t" } as unknown as ApiContext;
 }
 type Row = { id: string; chat: string; group?: string };
