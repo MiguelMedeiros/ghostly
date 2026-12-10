@@ -195,8 +195,21 @@ describe("receiving a status card", () => {
     expect(await t.contact.sendEdit({ id: WIRE("S"), e: 2, ts: Date.now(), m: statusCardText(done), sc: done })).toBeNull();
     await vi.waitFor(() => expect(confirmed).toContain(2));
     expect((await t.row(row.id)).edit?.seq).toBe(1);
+    // A slow write: only `shutdown` waiting for it keeps it before the host closes the database.
+    const patch = t.node.storage.patchMessage.bind(t.node.storage);
+    vi.spyOn(t.node.storage, "patchMessage").mockImplementation(async (...args) => { await new Promise(resolve => setTimeout(resolve, 300)); return patch(...args); });
     await t.node.shutdown();
     expect(await t.row(row.id)).toMatchObject({ card: done, edit: { seq: 2 } });
+  });
+
+  it("the app stopping waits for a group member's card update still waiting for its second too", async () => {
+    const t = await setup();
+    let written = false;
+    const stop = t.node.groupOps.stopTimers.bind(t.node.groupOps);
+    // As `GroupEdits.stop` resolves once its waiting card updates are written (the group case of groupEdits.test.ts).
+    vi.spyOn(t.node.groupOps, "stopTimers").mockImplementation(() => stop().then(() => new Promise<void>(resolve => setTimeout(() => { written = true; resolve(); }, 300))));
+    await t.node.shutdown();
+    expect(written).toBe(true);
   });
 
   it("keeps the contact's card with its text, and an edit replaces it with its own, or none", async () => {
