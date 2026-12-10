@@ -254,9 +254,13 @@ export function newGroupOnly(method: string): boolean {
  * either way), and what a 1:1 chat carries for it waits for that chat's next session (the leave to the admin's contact
  * chat, beside the tombstone that says it again; a decline its inviter's chat was down for, `StoredGroup.declined`).
  * It started every saved chat and group first: with 500 chats and 50,000 messages, 1.43-3.31 s and 266-282 MB.
+ *
+ * So do `group leave`, the same leave, and `group link`, whose entry is kept in the group's own row (a community's goes
+ * over its own edges). Each started every saved chat and group, a refusal too: with 12 invites and seven groups saved,
+ * 33 keys asked of the relay instead of none.
  */
 export function oneGroupOnly(method: string): boolean {
-  return GROUP_EDGES_ONLY.has(method) || method === "group.forget";
+  return GROUP_EDGES_ONLY.has(method) || method === "group.forget" || method === "group.leave" || method === "group.link";
 }
 
 /**
