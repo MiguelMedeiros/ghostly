@@ -252,9 +252,69 @@ describe("Select", () => {
     expect(combobox()).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("keeps the small size small with a mouse, and a finger's 44 px on a phone", () => {
-    renderApp(<Picker size="sm" />);
-    expect(combobox()).toHaveClass("min-h-8", "max-md:min-h-11");
+  it("keeps the small size small with a mouse, and a finger's 44 px on every touch screen (landscape phones included)", async () => {
+    const { user } = renderApp(<>
+      <Picker size="sm" />
+      <Select aria-label="Regular" value="a" onChange={() => {}} options={[{ value: "a", label: "Alpha" }]} />
+    </>);
+    expect(combobox()).toHaveClass("min-h-8", "touch:min-h-11");
+    expect(screen.getByRole("combobox", { name: "Regular" })).toHaveClass("min-h-10", "touch:min-h-11");
+    await user.click(combobox());
+    for (const option of screen.getAllByRole("option")) {
+      expect(option).toHaveClass("min-h-10", "touch:min-h-11");
+    }
+  });
+
+  it("places an upward-flipped list above the button using layout-viewport bottom when the iOS keyboard shrinks visualViewport", async () => {
+    const originalInnerHeight = window.innerHeight;
+    const originalVisualViewport = window.visualViewport;
+    const vpEvents = new EventTarget();
+    let offsetTop = 0;
+    const fakeViewport = {
+      width: 390,
+      height: 508,
+      get offsetTop() { return offsetTop; },
+      offsetLeft: 0,
+      pageTop: 0,
+      pageLeft: 0,
+      scale: 1,
+      addEventListener: vpEvents.addEventListener.bind(vpEvents),
+      removeEventListener: vpEvents.removeEventListener.bind(vpEvents),
+      dispatchEvent: vpEvents.dispatchEvent.bind(vpEvents),
+    };
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: fakeViewport });
+    try {
+      const { user } = renderApp(<Picker />);
+      const trigger = combobox();
+      vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(() => ({
+        x: 24, y: 380, left: 24, top: 380, right: 366, bottom: 424, width: 342, height: 44, toJSON: () => ({}),
+      }));
+      const scrollSpy = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(280);
+      try {
+        await user.click(trigger);
+        const list = listOf(trigger);
+        expect(list).toHaveAttribute("data-placement", "top");
+        // Fixed bottom is measured from window.innerHeight (844), so 844 - 468 = 376 (4 px above trigger.top = 380).
+        expect(list.style.bottom).toBe("468px");
+        expect(window.innerHeight - parseFloat(list.style.bottom)).toBe(376);
+
+        // If visualViewport scrolls (offsetTop shifts down by 30 px), maxHeight updates on visualViewport scroll.
+        offsetTop = 30;
+        vpEvents.dispatchEvent(new Event("scroll"));
+        await new Promise((frame) => requestAnimationFrame(() => setTimeout(frame, 20)));
+        expect(list.style.maxHeight).toBe("320px");
+        offsetTop = 100;
+        vpEvents.dispatchEvent(new Event("scroll"));
+        await new Promise((frame) => requestAnimationFrame(() => setTimeout(frame, 20)));
+        expect(list.style.maxHeight).toBe("268px");
+      } finally {
+        scrollSpy.mockRestore();
+      }
+    } finally {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: originalInnerHeight });
+      Object.defineProperty(window, "visualViewport", { configurable: true, value: originalVisualViewport });
+    }
   });
 
   it("submits its value with a form through a hidden input when named", () => {

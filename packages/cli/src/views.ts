@@ -61,7 +61,7 @@ export function isLive(link: LinkView): boolean {
  * The app's connection failure (ChatConnection's `connectionFailure`), with the relays' words made plain: the engine's
  * "Publish failed on every relay: Error: http://… responded 503" reads as the CLI failing, a class name per relay.
  */
-function connectionError(link: LinkView): string | null {
+export function connectionError(link: LinkView): string | null {
   const pair = link.pairing;
   const dht = link.deliveryMode === "dht" || link.textDelivery === "dht";
   const detail = pair?.transitionError || (pair?.status === "error" ? pair.error : "") || (dht ? link.dhtDelivery?.error : "");

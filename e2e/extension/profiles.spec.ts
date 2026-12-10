@@ -21,13 +21,22 @@ async function openProfile(page: Page): Promise<void> {
 }
 
 /**
+ * Does what switches the profile (a switch, a new profile, a restored copy, the account bar's switcher) and waits for
+ * the page to start again as it. The registry says the new profile before the old page is gone: what it shows then
+ * (the field, the bar's title) can already read the new name, and a hash set on that page is cut by the reload.
+ */
+async function reloading(page: Page, action: () => Promise<void>): Promise<void> {
+  const reloaded = page.waitForEvent("load", { timeout: 60_000 });
+  await action();
+  await reloaded;
+}
+
+/**
  * Switches from the Profile page; the app starts again as that profile. The page reloads for it: a restored copy's
  * field holds the same name as its original (#969), so the field alone could say the name before the switch is done.
  */
 async function switchTo(page: Page, name: string): Promise<void> {
-  const reloaded = page.waitForEvent("load", { timeout: 60_000 });
-  await row(page, name).getByTestId("profile-switch").click();
-  await reloaded;
+  await reloading(page, () => row(page, name).getByTestId("profile-switch").click());
   await expect(profileName(page)).toHaveValue(name, { timeout: 60_000 });
 }
 
@@ -95,7 +104,7 @@ test("the extension keeps several profiles: create, switch, restore a backup int
   // A second profile: empty, on its own database, and the contact's chat is not in it.
   await page.getByTestId("profile-new").click();
   await page.getByTestId("profile-new-name").fill("Work");
-  await page.getByTestId("profile-create").click();
+  await reloading(page, () => page.getByTestId("profile-create").click());
   await expect(profileName(page)).toHaveValue("Work", { timeout: 60_000 });
   await expect(page.getByTestId("profile-links")).toContainText("0 chats");
   await expect(rows(page)).toHaveCount(2);
@@ -120,7 +129,7 @@ test("the extension keeps several profiles: create, switch, restore a backup int
   await backups.getByTestId("restore-passphrase").fill(PASSPHRASE);
   await backups.getByTestId("restore-go").click();
   // Casa is still here: the warning first, then a copy anyway (WISP 05 § Restoring on the same device).
-  await backups.getByTestId("restore-same-device").getByTestId("restore-copy").click();
+  await reloading(page, () => backups.getByTestId("restore-same-device").getByTestId("restore-copy").click());
   // Its name alone in the field, and "Restored" a tag beside it.
   await expect(page.getByTestId("profile-restored-tag")).toHaveText("Restored", { timeout: 60_000 });
   await expect(profileName(page)).toHaveValue("Casa");
@@ -143,12 +152,12 @@ test("the extension keeps several profiles: create, switch, restore a backup int
 
   // The account bar's switcher (a click on its Profile place) does the same in one tap, and the peer follows it too.
   await page.getByTestId("account-profile").click();
-  await page.getByTestId("profile-switcher").getByTestId("profile-switcher-item").filter({ hasText: "Casa (restored)" }).click();
+  await reloading(page, () => page.getByTestId("profile-switcher").getByTestId("profile-switcher-item").filter({ hasText: "Casa (restored)" }).click());
   await expect(page.getByTestId("account-profile")).toHaveAttribute("title", /: Casa \(restored\)$/, { timeout: 60_000 });
   await openChatAt(ext, chatHash);
   await reaches(web, ext, "switched in one tap");
   await page.getByTestId("account-profile").click();
-  await page.getByTestId("profile-switcher").getByTestId("profile-switcher-item").filter({ hasText: "Casa" }).filter({ hasNotText: "restored" }).click();
+  await reloading(page, () => page.getByTestId("profile-switcher").getByTestId("profile-switcher-item").filter({ hasText: "Casa" }).filter({ hasNotText: "restored" }).click());
   await expect(page.getByTestId("account-profile")).toHaveAttribute("title", /: Casa$/, { timeout: 60_000 });
 
   // Another tab of the extension follows a switch made in this one: one peer, one profile in use.

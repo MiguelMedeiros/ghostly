@@ -4,6 +4,461 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.17.8
+
+### Fixed
+
+**Identities**
+
+- Adding an identity: a DID that cannot be used, or a pasted signature that is refused, now marks its field as invalid and names why on it, so a screen reader on the field hears the reason instead of a valid field.
+- What Identities refuses is said in the app's language: Check again or Show public profile on a contact's identity
+  with the network off ("Offline: turn the network on first", also on a public activity or Nostr card), "No public
+  profile found", an identity shared just as it expired, a proof whose start was dropped ("started too long ago"),
+  and a 33rd identity ("Your profile can't keep more identities. Remove one first."). Each read in English in every
+  language.
+- On Identities, a screen reader now says which contact each Open chat and Stop sharing button acts on: in a proof's
+  "Shared in" list and in From your contacts, each button is described by its row's contact name. Before, every row's
+  buttons read the same, so stopping sharing with one contact could not be told apart from another.
+- In a chat's identity picker, a screen reader now says "Shared with …", "… no longer sees it" and "Only your Ghostly identity is shared" after Share, Stop sharing and Share only this, and the focus waits on that line until the card turns over, instead of falling to the page.
+- Removing a Pubky or AT Protocol identity, which also takes down its file or record after one more approval: Keep, or
+  choosing another card, now keeps the proof. Pressed once the approval was in, the proof was revoked anyway when the
+  take-down ended. Pressed while the approval waited, the next Remove said the take-down had failed and offered "Remove
+  without it".
+- The Nostr publish dialog is in the app's language: its title (Post a note, Update profile, Follow or Unfollow a key),
+  its warning of what becomes public and where (readable by anyone, kept by the relays, a later delete they may ignore,
+  your IP address seen by them) and the signer choices read in English in every language.
+
+**Wallets**
+
+- An amount field open while the app's language changes (in another tab, or in Settings with a payment sheet open) is
+  written again in the new language: "1.50" becomes "1,50" in Portuguese instead of being called unclear, and an
+  amount typed in Portuguese is never shown in English as a thousand times more or less than the one that would be
+  sent. A half-typed amount that meant nothing clear is emptied rather than re-read.
+- A contact's payment or request plays its "just arrived" shine, count-up or nudge only when it reaches this device, whatever the contact's clock says: no longer again each time the chat opens or the message scrolls back into view, and no longer never when the contact's clock runs behind.
+
+**Apps**
+
+- Apps (web): a call that rings while a full-screen app is open from the Apps page closes the app, so the ringing card can be seen and answered. Before, the card was drawn under the app and could not be pressed until the app was closed.
+- Apps: when an updated app's new icon cannot be read on this device (damaged stored files, a storage error), its rows, chat cards and screen show the generic app mark. Before, they kept the previous version's icon, or a broken picture.
+
+**CLI**
+
+- `ghostly profile backup --out` into a folder others write to (`/tmp`) is written even when a half-written backup
+  left there by another account's stopped backup cannot be removed. Before, every backup into that folder failed with
+  no backup written, for as long as that file (or a folder under its name) stayed.
+- `ghostly app served`, `ghostly app serve` and `ghostly app unserve` with no daemon running now answer
+  `offered: false`, and no `restart`: with no daemon, no contact is offered apps, and there is no daemon to restart
+  (the next `ghostly daemon` reads the list when it starts). Before, a profile with an app served answered
+  `offered: true`, and a serve or unserve answered `restart: true`, so a bot read its app as offered while nothing
+  was. The `--json` shape is unchanged (`restart` stays optional); through a running daemon the answers are as before.
+- `ghostly message delete <chat> <message>` run without a daemon now answers once the message is gone. Deleting a file that waited for a contact who was away answered `deleted`, but the message stayed in the chat, and when the contact came back its offer went: they got a file that never arrived. This is the command `file cancel` names for such a file. Through a daemon it answers at once, as before.
+
+**Calls**
+
+- With Ghostly open in two browser extension tabs, a call answered in one tab is no longer taken back a few seconds
+  later by the other tab, when that tab had declined or ended a call with the same contact just before.
+- Group calls: a device notice ("… disconnected", "… is back") and a camera, microphone or screen error no longer show on top of each other over the controls, where neither could be read. As in a 1:1 call, the device notice waits while the error is shown.
+
+**Chat**
+
+- Typing in the chat list's search no longer reads each long chat's whole history again at every letter. Once a shorter word found nothing in a chat, the longer words that hold it skip that chat, and a letter typed while the shorter word's read is still running waits for it instead of starting a second read beside it. In the browser extension, with a 100,000-message chat, a five-letter word that no chat holds took 13.2 s to answer, with five reads running together; it now takes 5.8 s, with one.
+- A chat reconnects over WebRTC within seconds when the contact's app reloads right after answering an offer. Before, an earlier unread answer could leave the WebRTC handshake stuck waiting for a minute before trying a new offer.
+
+**Everywhere**
+
+- On a phone on its side or a tablet, a chat's jump-to-latest button, a blocked contact's Unblock, the composer notice's action and a video's Cancel, the Tasks rows, and the buttons of cards, files still coming and the attachment sheet are 44 px tall, as on a phone held upright, instead of 20-40 px.
+- The Desktop app and the browser extension's app page open in your theme: a light or coloured theme no longer shows the window in Classic dark for a moment at every start and every switch of profile.
+- On a phone on its side or a tablet, Settings' and Profile's theme colours, a sound's ▶ preview and each row's ⓘ take taps on 44 px, and the New and Add buttons at the top of Wallets, Identities and Apps are 44 px tall, as on a phone held upright, instead of 32-41 px.
+- In the web app, an update put aside with Later comes back with its Reload button once a file of the running version is found gone from the server after a new deploy, instead of staying hidden while a wallet or another part of the app fails to open.
+
+**Groups**
+
+- Leaving a community right after another member left skips members whose signed leave is already held: an admin hands the role to a member who stays instead of failing with "This member has left the group", a leave whose only open edge is to a departing member waits for someone who stays, and leaving once every other member's leave is held forgets the group.
+- Leaving a group you run, the line that names the next admin no longer runs past the dialog's edge when that member's
+  name is one long word: the name breaks at the dialog's side, as it does in the dialog's title.
+
+**Desktop**
+
+- The Desktop app shows your theme from its very first frame: a light or coloured theme no longer opens, or switches profile, on a fraction of a second of Classic dark while the app loads.
+
+**Devices**
+
+- When Add a device cannot set up the lock password for moving the profile (for example while offline on the web before the password-proof module has loaded), it no longer turns on or overwrites the profile's lock screen password anyway.
+- When a move on mobile data left large files on the first device and the profile moved on to a third device before they arrived, the first device now checks which device is active when that third device asks for them, instead of ignoring the first request and waiting two minutes to retry.
+- A forced takeover that lost while another device removed a device or made a new device secret no longer leaves this
+  device unable to read its turn or force a takeover again, nor shows the removed device as the active one: the other
+  device's record at the old address is not kept on the new device set.
+
+**Extension**
+
+- Ghostly Browser: an action pressed in a tab whose Ghostly could not start now says, as the "Reconnecting…" line above the chat list does, that the tab keeps trying and to try again once it's back, instead of telling the person to reopen the extension.
+
+**Web**
+
+- With the theme on System, the "Ghostly is already open in another tab" screen now turns light or dark when the device does, as the app does. It kept the scheme it opened with until the open tab saved a setting.
+
+**Website**
+
+- On ghostly.tools, leaving the home page on a phone or a tablet no longer holds the next page back while the home measures itself. The home keeps the place you were reading, for a reload or a step back, from where it last scrolled, instead of laying out the whole page again on the way out: on a slow phone the next page shows about a tenth of a second sooner.
+
+### For developers
+
+**Tests**
+
+- `npm run test:affected` and the draft tier's runners print a step of 119.6 s as 2m00s, not 1m60s, and line up each unit project's reason after the longest project name, so `chess fixture` and `android kotlin` no longer run into it.
+
+## 1.17.7
+
+### Fixed
+
+**Desktop**
+
+- On Linux distributions with FreeType 2.13 or newer and a COLRv1 color emoji font (such as Fedora 44), the AppImage no longer crashes when drawing an emoji in a chat or in the emoji picker.
+
+**Apps**
+
+- Apps: on an installed app's screen, the error from a Get its files that found no copy goes once the app's files come back elsewhere (another tab, a chat card's Open) or the app stops for another reason. Before, it stayed beside the Open that took that button's place.
+- Apps: an Install refused because what the app asks changed reads the app again; when that read is refused for good (the store no longer lists the app or that version, the link now holds another app or an older version, the link's host refuses it), the install screen says why, offers neither Install nor Try again, and moves the focus to the screen. Before, Try again stayed and was refused the same way at every press, while the screen still said to look at what the app asks again. A read that may work later (offline, the host down) still waits for Try again.
+- Apps: when Update is refused because the publisher revoked that update, or a store you added removed it, the app's screen now says so of the update ("Its publisher revoked this update." / "A store you added removed this update.") and that the version installed is the one shown above. Before, it said "Its publisher revoked this version." or "A store you added removed this app." under the installed version, which was not revoked and kept running.
+- PLS Escrow Studio's Copy buttons (the escrow block, the contract JSON, a market listing, the dispute frame) now say
+  Copied, or Not copied, on their own label: the confirmation above the tabs was out of sight from a Copy at the end of
+  a long panel. They also copy the way the rest of the app does, with the older route where the Clipboard API is
+  refused, and a refused copy shows the browser's reason behind ⓘ.
+
+**Everywhere**
+
+- On a phone on its side or a tablet, the app's standard buttons (Open on the Apps page and in a chat's Apps, Add's Check and Cancel, an app card's Join, the wallet's buttons) are 44 px tall, as they already were on a phone held upright, instead of 40 px.
+- When a language chosen in Settings still does not load after Try again, its row now offers Reload as well: some browsers keep a file that failed to load until the page is reloaded, so asking again could never bring it. With no connection, Reload stays on the page and says so.
+- A chat's pinned message bar keeps its line, ⓘ and ✕ at 44 px on every touch screen, a phone on its side and a tablet included, where they were 32 px.
+- Menus opened upward from a dropdown field on a phone now stay above the field when the on-screen keyboard is open, and dropdown fields and choices meet 44 px touch targets on landscape phones.
+- Settings on a phone turned on its side (or back) while typing in a field: the field keeps what was typed, the focus and the keyboard, and stays in view, instead of the section being drawn again empty with the keyboard gone.
+- Share to Ghostly no longer adds the shared link a second time when the sharing site writes its escapes in small letters ("caf%c3%a9") and the text already shows the same address ("café").
+- A chat's Tasks or Usage panel open on a phone turned on its side (or back): it stays the same panel, with the focus on the row it was on and the routines it had opened, instead of being drawn again with the focus lost and the routines folded.
+- On a phone on its side or a tablet, a control drawn smaller than a thumb takes a tap on 44 px around it, as on a phone held upright: a message's details ✕ and Copy as JSON, a long key's Show all and Copy, a code block's Copy and the select bar's Cancel among them, where a tap had to land on their 20-34 px.
+
+**Chat**
+
+- A search in a chat that found nothing yet goes to a match that comes later (the older part of a long chat, read a moment after it opens, or a new message) and marks it. Before, the count said "1 of 1" while no message was shown or marked, and a screen reader heard only the count.
+- The Desktop app and the web app start as quickly with long chats as with short ones: each start read every chat's whole history (on the Desktop, 20,000 messages took the chat list from under a second to 6 to 9 seconds), and now reads each chat's newest 400 messages, and the rest of a chat when it is opened, as the browser extension already did. The Saved view, the Tasks board and the chat list's search still find older messages.
+- The chat list's line for a reaction to a voice message, a video or an app card older than a chat's newest 400 messages says what it is in the app's language, not in English.
+- The web app and the browser extension read a long chat's history from their storage half as often when they go through it a page at a time: each page read from a message read the storage twice. A start with three chats of 5,000 messages read 36,800 rows instead of 51,800, and the first start after an update 51,200 instead of 80,000.
+- A new chat's pairing scene on a narrow phone shows the contact's name whole under its ghost, on two lines if needed: at 320 px "Contact · 8uruaw" was cut to "Contact · 8u…", and in Arabic up to 375 px to its first word, losing the letters that tell two new chats apart.
+- Searching for a status emoji on a phone now keeps matching emoji rows visible above the on-screen keyboard, and Set a status controls meet 44 px touch targets on landscape phones.
+- On a phone on its side or a tablet, the Tasks button in a group's header (shown while a bot's task is there) is 44 by 44 px, as ⋮ and the connection button beside it are, instead of 34 px.
+
+**CLI**
+
+- CLI: discovery status no longer stays reported as direct Mainline DHT after "Hide my IP from contacts" closes the DHT node, after a live Pkarr relay push delivers an update, or after a hedged lookup of an unpublished key fails on the DHT and answers 404 on a relay.
+- The CLI no longer waits forever on a contact's identity check or a held item's read when the server it asks
+  replies with a status the CLI could not hold (205 with a body, 101, or 600 and above). The read is now refused at
+  once. Before, it never settled (the identity check's own time limit did not end it), the daemon logged an uncaught
+  error each time, and a command without a daemon could crash.
+- `ghostly listen --from <contact key>` no longer drops an allowed contact's event when looking up which contact a chat belongs to fails (the daemon restarting or busy). The event is held, with the cursor before it and later events waiting behind it, and the lookup is tried again, waiting up to a minute between tries, until it answers. stderr says once that it is holding the event. Only a chat that has no contact key, or is gone, is still dropped.
+- A wake-up push the CLI sends to another device no longer waits forever when the push service replies 101: it is
+  refused at once, as a held item's or an identity's read already is. Before, the push's own 10-second limit did not
+  end it.
+- A CLI command no longer sometimes spends 5 extra seconds at full CPU before it exits (a `ghostly chat history` of 0.6 s took 5.8 s, run after run on some profiles). Its store left a write waiting behind reads that had already finished, so the last write of the command (the mark that says it stopped cleanly) waited until the store gave up at close and was lost. The next start then took that run for a crash.
+- A bot that sends a few hundred texts at once to one chat through the daemon no longer holds the daemon for seconds.
+  Each new text read every text still waiting in that chat again, so the work grew with the square of the texts,
+  and it ran in one piece: a call on the same daemon went silent for up to 3.5 seconds at 400 texts, and the other
+  chats and the socket waited too. A burst now costs about the same per text however long it is, and the daemon
+  takes a breath every few texts. The texts go in the same order as before, and a text that waits for the contact's
+  room goes as before.
+
+**Relays**
+
+- When a device clock that ran ahead is set back (an NTP step or turning on automatic date and time), tripped Pkarr relay circuit breakers, their 15-second all-down recovery probes, and 1:1, call, device-handoff, and group mention wake-up limiters now shift their timestamps back with the clock instead of holding relays and wake-ups back for the length of the step.
+
+**Communities**
+
+- Opening a community's link no longer waits one to several minutes when the app at the door is in about eight communities (an organiser, a bot): the door now reads its knocks before the other communities' background requests, within a share of each relay's minute, so the second and third people to open a link are let in within seconds too.
+
+**Wallets**
+
+- Creating a Protected Payment in a group chat now defaults to the test network your connected Bitcoin wallet uses (Mutinynet, Testnet4 or Signet), instead of always starting on Signet.
+- The Protected Payment bar above a chat now links the deposit and the payout to the escrow's own explorer when the
+  escrow was given one (`--esplora <url>` on `ghostly escrow propose`, `join`, `fund` or `status`), as the payment's
+  card already did. Before, it always linked to the network's default public explorer.
+- Contract: `ghostly escrow list --json` and `ghostly escrow status --json` now carry an optional `esploraUrl` field on
+  each escrow: the escrow's own explorer URL, normalized, only when it is a valid `https://` URL (or `http://` on
+  localhost). Escrows that use the default explorer have no such field.
+- Coins sent to the address of an escrow that both buyer and seller cancelled after everyone joined are now seen: the
+  escrow moves to funded and the coins can be released or refunded. Before, Ghostly stopped reading a cancelled
+  escrow's address, even on `ghostly escrow status <id> --refresh`, so those coins stayed stuck. Its address is read
+  every 5 minutes, and hourly after a day.
+- The escrow card says its errors in the app's language: a dispute form left without a reason, a malformed evidence hash or file ID, an evidence file that is empty, too large or unreadable, and every error the escrow engine names (a co-sign that spends other coins or pays other outputs, an escrow not yet signed by all three, a wallet not connected or on another test network) read in Portuguese and the other languages instead of in English. A confirm, a dispute or a cancel that fails now says why the way funding does, and a wallet's own error (not enough coins) reads as the app says it elsewhere. Portuguese also calls an escrow "custódia" throughout, instead of mixing in "escrow".
+- Protected Payments on Signet, Testnet4 and Testnet now ask `blockstream.info` before `mempool.space`, fall back to `blockstream.info` on Testnet4 when `mempool.space` does not answer, and stay on the working server for five minutes instead of waiting on a down server at every check.
+- Protected Payments in groups and 1:1 chats now buffer and apply protocol messages that arrive out of order across peer links or after coming back online (such as a second participant's contract signature arriving ahead of the third participant's join, or joins and rulings arriving ahead of the proposal), instead of leaving the contract stuck on waiting for keys or showing raw protocol text in the chat.
+- Review payment on a contact's request in a chat shows the review from its top (its title, amount and destination) under the day's date, instead of pushing it up out of sight when the request was the chat's last message, on a phone and on a desktop; the keyboard focus on its title is in view.
+
+**Devices**
+
+- A takeover that lost while another device removed a device or made a new device secret no longer leaves this device
+  unable to take over again later: what it saw at the old address is not kept on the new device set.
+- Removing a device or making a new device secret just as another device finished checking which device is active no
+  longer breaks that device's device set: what it read of the old set is not kept on the new one. A device it already
+  broke is not repaired by this update: checking which device is active still fails there.
+
+**Languages**
+
+- In right-to-left languages (Arabic), the connection panel's Discovery section now isolates each Pkarr relay host and port in its own left-to-right `<bdi dir="ltr">` element, so bracketed IPv6 and `host:port` relay addresses no longer mirror their brackets or reorder `:port` ahead of the host.
+
+**Groups**
+
+- Groups: the connection popover in a group's header closes when Tab takes the keyboard focus out of it, as a chat's connection panel does, instead of staying open over the messages on a phone while the focus moves on to the controls under it.
+- Groups: switching from one group to another now closes an open connection popover and clears any pending or failed "Retry now" state from the group you left, instead of carrying its open panel, disabled retry state, or error notice onto the next group.
+- With a group's link open (the Share dialog or the members panel), a screen reader now says a second New link too, as it says the first: "New link made" for the admin, "The admin made a new link" for a member. Before, the second one in a row was not said.
+
+**Identities**
+
+- Answering a contact's check of a shared identity no longer works out every identity of the profile again to find the one asked: with 32 identities, each answer cost up to 0.45 ms more, for every chat on every reconnect.
+- Add an identity and invite QR dialogs now stay clear of status-bar, notch, and home-indicator safe areas on wide landscape phones and keep 44 px touch targets on touch screens.
+- With a contact on Ghostly 1.17.5 or older, the composer again says when the contact's app cannot verify a kind of identity after the chat moves to another transport. In 1.17.6 it stopped saying so until the connection closed.
+
+**Calls**
+
+- Settings → Audio & video: when the speaker test was still playing and another speaker was picked, the first speaker's late failure no longer shows "Could not open it" under the new speaker, which hasn't been tried yet. On Linux Desktop the test waits up to 5 seconds for the tone to finish.
+
+### For developers
+
+**Tests**
+
+- The draft tier's estimate of each unit run counts only the test files a change reaches through imports left at run time, as `vitest related` does: type-only imports no longer put hundreds of UI and engine test files in it. A change to `packages/browser/src/devices/turn.ts` was estimated at 806 UI files (838 s) and the UI cut in halves on two runners; the halves ran 6 and 8 files. Over the last 80 merges, 13 no longer cut the UI and 4 place its second half on the runner that really is lightest.
+
+## 1.17.6
+
+### Fixed
+
+**Apps**
+
+- An app open beside a chat can no longer bring up its file question over one of Ghostly's own windows (the chat's Apps, Forward, a payment's review) and take the keyboard from it: while such a window is open, the app counts as covered, as it already did under an app open full screen, and its file pick is refused until the window closes.
+- Apps: an app installed in one tab now shows as installed in the other open tabs: their Apps page, its store listings and built-in rows, and the app's cards in chats. Before, another tab kept offering Install (or Join on a card) until it read the list again, as it already did after an uninstall or an update.
+
+**Calls**
+
+- With Ghostly open in two browser extension tabs, a call declined in one tab and rung right back by the contact now
+  stops ringing in that tab when the other tab answers it, even more than five seconds later. Before, it rang on, then
+  marked the call that was on as missed.
+
+**Wallets**
+
+- Ecash a contact sent you is no longer lost when the mint's first answer to its redeem got lost and the retry gets a
+  plain error page (from a proxy in front of the mint, for instance): the redeem stays written down, so the ecash comes
+  in once the mint signs the first request, instead of the payment being called refused.
+- Wallets: Close on a payment's review (Cashu, Ark, Bark, Spark, Bitcoin, USDT) now puts the keyboard focus back on that payment in the wallet's list, or on the Send form after a Send, instead of losing it to the top of the page.
+
+**Chat**
+
+- A chat's Hold messages dialog now says how long a held item waits: up to 7 days after you send it, less if you
+  stay offline. It said an item could be picked up until seven days after you were last online, but an item's time
+  runs from when it is sent and is never extended.
+- A chat's Hold messages dialog now says what waits for an away contact: text, files and voice messages up to 8 MB,
+  and payment requests. It said "text, pictures and payment requests", though any file up to 8 MB is held and a
+  picture larger than that waits for the chat to be live.
+- Chat list search: with many chats, erasing a search back to one every chat matches no longer freezes the search field while the rows come back. On a phone with 300 chats that key took about a third of a second to show; now the field answers at once and the rows follow.
+- Hold messages on a phone at a larger text size: the switch goes under its words when both do not fit, instead of squeezing them to a narrow column where a word ("l'absence" in French) ran under the switch.
+- On a phone held on its side or a tablet with the keyboard up, the payment, identity and group-payment sheets stay clear of the top cutout and scroll within the visible screen with 44px touch controls instead of clipping the focused amount field off the top.
+- On a phone held on its side or a tablet with the keyboard up, the chat and group connection panels stay above the keyboard and scroll in place with 44px touch controls.
+- When a first connection to a contact fails, a screen reader says the reason once. Try again now sits beside that message instead of inside it, so pressing it no longer reads the failure out again; "Trying again…" is said once on its own, and a refused retry is said by itself.
+- On a phone, opening a chat from a long chat list is quicker: the list, hidden behind the open chat, is no longer drawn again row by row on every open, so the time no longer grows with the number of chats.
+- A voice message's status line reads whole on a phone: it wraps under its time instead of being cut with "…", which
+  hid how far the message was and its size ("Paused by your contact · 0% o…"), as an audio file's already did.
+
+**CLI**
+
+- `call start` no longer calls a contact you block while it gets the call ready (the first call loads the audio and
+  connection code, which takes a moment). It answers `unavailable` with "You blocked this contact. Unblock them to
+  call" and sends nothing. Before, the call rang on their side for a minute and ended as unanswered.
+- `call start` no longer places a call over the contact's own call, when theirs comes right after one they hung up
+  as it rang and arrives while the first call gets ready (it loads the audio and connection code). Their call now
+  rings here and `call start` answers `busy` with how to answer it. Before, the two calls crossed and both rang out
+  unanswered.
+- Stopping or restarting the daemon (`ghostly daemon stop`, `daemon restart`), or a one-shot command exiting, while a contact's call still rings in no longer declines it: the call rings out on their side, as it does when the app closes.
+- One-shot `ghostly group forget <group> --yes` no longer starts every saved chat and every other group's members first, only the group it forgets: with 500 chats and 50,000 messages it took 1.43-3.31 s and 266-282 MB, and with 12 chats and seven groups it now asks the relays about 2 addresses instead of 33. What a chat says for the group (a decline, the leave to the admin's chat) still goes on that chat's next connection.
+
+**Devices**
+
+- A device that takes a new device secret when it opens again (after another device was removed, or a new secret was
+  made) no longer offers Check connection on its old link, which is about to close and answers "No answer". The button
+  comes back once the link under the new secret is open.
+- Changing the lock password while removing a device or making a new device secret no longer breaks the active device's
+  device set. A device it already broke is not repaired by this update: checking which device is active, renaming and
+  adding a device still fail there.
+- Devices: a device whose Take over lost to another device taking over at the same moment now names the device that
+  took the profile, and taking over again asks for that device's name, instead of naming no active device until its
+  next check.
+- Removing a device or making a new device secret while another device was checking which device is active no longer
+  breaks that device's device set: it reads the new set's record instead of keeping the old one, and checking which
+  device is active keeps working there.
+- Taking over on a device while the active device removed a device or made a new device secret no longer breaks that
+  device's device set: the takeover writes nothing, the device stays on standby in the new set, and Take over can be
+  tried again.
+
+**Groups**
+
+- In a private group, a member who was away while someone replaced or removed the pin and then left the group (or was removed) no longer keeps showing the older pinned message once back: like everyone else, they see nothing pinned.
+
+**Identities**
+
+- Identities: a contact's identity shared late in its life (in a new chat, or shared again after a stop) shows its clock and "Expires in N days" in its last week, as its owner's card does. Before, its last days were counted from when your app checked it, so it said Verified until about its last day.
+- An identity shared right after your contact's app reloaded no longer stays on "Shared when you next connect" while the chat is connected again. When the contact's new connection took the place of one your app had not seen close, the share waited for the next reconnect, or a minute at best, and your app did not tell the contact's new session which kinds of identity it verifies.
+- A Nostr mute list from another client that writes a key or a note id in upper-case hex now hides that contact's notes, and notes that mention them, on their Nostr card and public activity, as the follow list already took that spelling.
+
+**Everywhere**
+
+- On a phone or tablet turned while typing, moving from one field to another keeps the keyboard and hardware-keyboard shortcut bar room in place instead of dropping the bottom bars over the focused field.
+
+**Settings**
+
+- Settings → Audio & video: once a microphone, camera or speaker that would not open is changed for another one, its "Could not open it" goes until the new one is tried. Before, it stayed under the row as if the new device had failed too.
+
+## 1.17.5
+
+### Fixed
+
+**Apps**
+
+- Desktop: an app window that closes before `app_open` finishes returning its label now stops immediately with its close reason and lets the next `Open` create a fresh window, instead of staying registered as running for the 15 s start timeout.
+- Apps: on a phone with a large text size, a built-in app's line "Comes with Ghostly · …" (and an installed app's "Unknown publisher · …") now puts the app's tagline under those words when they leave it too little room. Before, the tagline was squeezed to nothing (2 px in Japanese, 0 px in Spanish, Italian and Chinese), and in some languages the words themselves ran past the screen's edge.
+- Apps: when another tab (or the extension) uninstalls, allows or removes an app whose row on the Apps page has the keyboard focus, the focus now goes to the same button of the next row (Open to Open, the app's name to the next name, Remove to Remove), else to the row before it, else to Add. Before, it fell to the page and the next Tab started again from the top.
+- Apps: on a phone on its side with the on-screen keyboard up, a running app's "Back to …" bar under the chat header now waits behind the keyboard like the pinned and offline bars so a reply or edit keeps the message field in view above the keyboard, and comes back as soon as the keyboard closes. Before, the bar pushed the message field 17 to 28 px under the keyboard.
+- `@ghostlytools/sdk/app` now re-exports the `MiniAppLinkedFile` and `MiniAppPickOptions` types used by `ghostly.files.pick` and `ghostly.files.list`.
+- In PLS Escrow Studio, an arbitrator's 1-sat fee and a contract locking 1 sat say "1 test sat" in English, Portuguese,
+  French and Spanish, and a script tree of one leaf says "(1 path)" in those languages and Italian. Before, they read
+  "1 test sats" and "(1 paths)".
+
+**Calls**
+
+- A call placed or answered right after one whose microphone or camera picked in the call's menu could not be opened
+  no longer opens with "Could not use … The call keeps the one it had." about the last call's choice.
+- A call placed or answered right after one whose chosen microphone or camera was unplugged as it ended no longer opens
+  with "… disconnected" about that device, even while it captures from it again.
+- A call placed or answered right after one whose only microphone or camera was unplugged no longer opens with
+  "… disconnected. Connect another to go on." about the last call, when the app found no other only once that call ended.
+- A group call with the app locked over it no longer keeps drawing everyone's camera and shared screen under the lock screen; the pictures come back at the unlock, and the voices go on throughout.
+
+**Chat**
+
+- An app or task card sent just as a chat reconnected no longer stays plain text with a link on your contact's side
+  until the next reconnect: the card follows on the connection that just opened.
+- A Bitcoin, Monero, USDT or Ark address written among other words now stays in the message's text, where it was written, above its card with Copy address, Open wallet and QR. It used to be cut out of the text, leaving "send to  please". A message that is only the address still shows the card alone, and a payment link or invoice is still shown as its card only.
+- On a phone on its side or a tablet, the chat list's logo, New, New's arrow, Join and the button that folds the list give a thumb's 44 px, as on a phone held upright, where they took taps on 40 px and the arrow on 24 px.
+- A chat's connection history no longer says "You chose Iroh" when it left DHT only for a transport the app then refused (Iroh's relay out of reach) or that DHT only replaced before it was ready. The "DHT only ended" line now names the choice the chat kept, or says the apps choose the transport again.
+- On a phone on its side with the on-screen keyboard up, Forward and the Apps page's Open chat picker keep their chat rows at least one row tall so you can scroll to and pick a chat while searching, Forward stays clear of side camera cutouts on narrow landscape screens, and Open drops the home-indicator bottom padding while the keyboard covers it. Before, the chat list collapsed to 0 px tall with no chat to pick.
+- On a chat on DHT only, a transport you picked and then replaced by DHT only again before it was ready is no longer kept. Before, the chat said that transport was chosen, and after a restart it came back on it once the chat left DHT only, though the app had refused it.
+- An opened bot task card wraps a long unbroken word in its current step, branch or link label inside the card, so on a phone its end is no longer cut off at the edge of the screen.
+
+**Wallets**
+
+- A Cashu request you closed (by removing the wallet it was paid to) while a contact's ecash for it was already on its
+  way now reads Paid when that ecash comes in anyway, on your side as on theirs, instead of staying closed on yours.
+- Cashu to Bitcoin Layer 1: a withdrawal that goes through is now said to a screen reader ("Withdrawal broadcast to
+  Bitcoin Layer 1." or the step it is waiting on), once, as the focus moves to Done; before, only "Done, button" was
+  heard.
+- A paid Lightning invoice's ecash is no longer lost when the mint refuses a retry ("quote is pending", or a page from a
+  proxy in front of it) while the first request, which got no answer, is still being worked on: the wallet keeps the
+  outputs it asked to be signed, so the mint's signatures for them are taken back once it issues them.
+- A Lightning address or LNURL payment left pending now tells a screen reader how it ended (paid, or failed) once
+  the mint or the node settles it, even when the focus has moved on to Done.
+- Wallets → New: when a wallet can't be created, a screen reader now says why once. Before, the reason sat in two
+  alerts, one inside the other, and the outer one also read out the Try again button's label.
+- Cashu: Make primary on a mint, pressed from the keyboard, now moves the focus to that mint's Remove once the mint is first, instead of losing it to the page (the button goes away when its mint becomes the primary one). If the mint can't be made primary, the focus stays on Make primary.
+- Ecash a mint refuses with a plain error and no code (such as cdk-mintd's answer for a malformed coin) is refused at once with "The mint did not confirm the ecash". Before, it read "has not answered yet", and the wallet kept the token and sent it to the mint again every 30 seconds for a few minutes.
+- Wallets: a screen reader now says each step of New wallet once, when it starts ("Making your Testnet Cashu wallet…"
+  first, then each next step, then Ready), and says Start on Testnet's and Start on Mainnet's "Creating your wallets"
+  line, which it did not read at all. Before, New wallet's steps came with a live region of their own, added with its
+  text already in it, which screen readers often do not read out.
+- Wallets: when a new profile's Mainnet wallet could not be made, a screen reader now says the failure once. Before, it
+  said the alert, then read the whole row again with Try again and Skip, as the setup's rows sat in a live region of
+  their own. "Setting up your Mainnet wallets…" is still said, from a live region on the page before the setup runs.
+
+**CLI**
+
+- `ghostly app serve` updating a served app to a newer version on a running daemon now announces the new version in every chat where the app is already open, so the contact's side hears `app.opened` / `chat.peer` with the updated version and reconnects re-announce it instead of the older one.
+- One-shot `ghostly settings set` of a setting kept on this device only (`sendTyping`, `autoDownloads`, `serveFiles`, `daemonPresence`, `escrowAutoApproveSats`, `escrowOwnerChat`) no longer reads every saved chat's history first: with 30 chats and 30,000 messages it took 0.54 s and 193 MB instead of the 0.35-0.4 s and 145 MB of `settings get`. No contact hears of these settings; `nick` and the relays still start the chats.
+- A one-shot `ghostly events` (no daemon running) no longer reads every chat's whole history before it answers: it
+  reads the event journal only. With 500 chats and 50,000 messages it took 0.6 to 1.1 s and about 213 MB instead of
+  0.42 s and 180 MB.
+- A one-shot `ghostly group join <link>` (no daemon running) gets into the group again in a profile with many saved
+  chats and groups, and `ghostly group create` returns at once: both now leave the saved chats and the other groups
+  unstarted, as `invite create` and `invite join` do. Before, each started every one of them first, which spent the
+  relays' budget: the join's knock waited behind it and left `joined: false`, and with 500 chats `group create` took
+  up to 3.5 s instead of about half a second.
+- `ghostly daemon` and every command run without a daemon start faster on a profile with many chats. At its first DHT mailbox read, each chat computes the secret it shares with its contact, and this now uses Node's own X25519 code instead of the slower JavaScript code, once per chat instead of twice. It is the same secret. Each chat saves about 0.6 to 0.8 ms: with 2,000 chats, a start takes about 1.2 to 1.5 s less.
+
+**Groups**
+
+- Removed from a community and let back in through a new link, your messages from before no longer offer Edit or
+  Delete for everyone. You come back with a new member key, and the other members never took those changes: a message
+  you deleted was gone only from your device and stayed for everyone else.
+- A group you were invited back to whose kept history holds only lines about who joined or left no longer opens as a
+  full-page invitation for a moment after a reload: the invitation is a band over that history from the start.
+- A group you were invited back to no longer opens as a full-page invitation for a moment after a reload: the
+  invitation stays a band over the messages you kept, which say they are loading until they show.
+- A group's members panel left open no longer stays over an invitation back into that group, or over a group link's "Waiting to be let in", saying "0 members": it closes, and does not open again by itself once you are back in.
+
+**Identities**
+
+- On a contact's identity, the last More posts or Older notes moves the keyboard focus to the first post it brought in, and a Try again that works moves it to the first post (or to Posts when there are none), where it fell to the page and the next Tab started from the top.
+- On a phone on its side or a tablet, a contact's identities panel beside the chat gives Close, Copy key, Check again, Show profile and Back to cards a thumb's 44 px, and its cards scroll clear of the home bar.
+- In the light themes, the grey pills of Identities (Add identity's "Your own key", a public DID's "Not published") read at full contrast on a sheet or panel; Classic, Cyan and Purple drew them at 4.4:1.
+- On a contact's Nostr identity, an Older notes that finds nothing older moves the keyboard focus to the last note (to Refresh notes when every note is hidden), where it fell to the page and the next Tab started from the top.
+
+**Devices**
+
+- Devices: after adding a profile's 4th device, Done (or × or Escape) now puts the keyboard focus back on Add a device, which stays off and says why (this profile has 4 devices), instead of losing it to the top of the page.
+- Devices: the "Add this phone to" title, on a device joining a profile, keeps the profile's name in its own direction in a right-to-left language. Before, in Arabic, a name like "Work (2)" showed its bracket on the wrong side.
+- Devices: a screen reader now says "Offline until Ghostly can check which device is active" when that line shows
+  above the chat list during a session. Before, the line came with a live region of its own, added with its text
+  already in it, which screen readers often do not read out.
+- Move to <device>: Escape and the × no longer close its dialog before the other device has the offer, so a refusal
+  such as "Can't reach <device>" is still said there instead of nowhere. Choosing another language while it is open no
+  longer sends the move a second time.
+- Moving a profile: when the other device starts the move with Use here while the keyboard focus is on "Move to" or on
+  this device's own ⋮ in Profile, Devices, the focus now goes to the move's steps that take their place. Before, it fell
+  to the page and the next Tab started again from the top. Focus anywhere else on the page stays where it was.
+- Devices: a move between devices says each step to a screen reader (Connecting, Checking the password, Copying files and so on, then which device is now active) from one status line there for the whole move. Before, each step came with a status line of its own, so a screen reader often missed the change of step.
+- Devices: a move whose steps are shown there and that stops on its way (the connection dropped, the other device did
+  not answer, the copy was damaged) is now said to a screen reader, and the keyboard focus on its Cancel goes to the
+  row with Try again instead of to the page.
+- Devices: on a restored copy that is offline until its turn is read, a screen reader reads only the line's title and hint when they change. A refused "Start as its own profile" is now read once, by its error, instead of twice, and opening the ⓘ or typing the profile's name is no longer read out as news.
+- Devices: a screen reader now says "Restored copy, offline for now" when that line shows above the chat list. Before,
+  the line came with a live region of its own, added with its text already in it, which screen readers often do not
+  read out.
+- Devices: on a device that took the profile but could not check which device is active, Try again keeps the keyboard focus: it moves to the move's steps once the check runs again, instead of the page. A refusal is now said under the button, and a second press while the first one waits does nothing.
+- Use here on a device on standby: Escape and the × no longer close its password dialog while the move is starting, so
+  a refusal such as "Can't reach <device>" is still said there instead of nowhere.
+
+**Everywhere**
+
+- A screen reader now hears once when a file, audio, voice message or video in a 1:1 chat stops moving, as its line
+  says it ("Not moving · 7% of 300.0 MB") with the Send again or Ask again that comes with it. Before, nothing was said
+  on either side, so the new button went unnoticed.
+- A screen reader now says when a wallet's Lightning or Bitcoin source is saved, when its server is changed, and
+  whether Remove wallet's Copy ecash copied the ecash (or found none to copy). Before, these lines only showed on
+  screen.
+
+**Files**
+
+- Files: a chat deleted while one of its large files is still being copied into this device (its bubble says Preparing) no longer leaves that copy behind on the web app, Desktop and the browser extension, also when the app starts again before the copy ends (the browser extension's background part can restart on its own). Before, the copy went on after the chat was gone, and the file (up to its whole size) stayed in the app's storage for good, with no chat to show or remove it.
+- Files: a file a contact deletes for everyone now goes from this device too when it came from an app without the current file transfer (an older or third-party app). Before, its bubble and its bytes stayed here, and the contact's app was told the removal was done.
+- Voice messages: a screen reader reads the recording bar's clock as how long is recorded ("Recorded 0:03"), recording or paused. Before, the words were a label on a plain text element, which screen readers skip, and it read only the bare "0:03".
+
+**Relays**
+
+- On a phone with a larger browser text size, Settings > Network's "Pkarr relays" (and the Desktop's "Iroh relays") no longer breaks inside its words beside Reset, as "Rel / ais / Pka / rr" did in French and Spanish at 200%: Reset goes under the label when both do not fit, and the ⓘ stays beside the label.
+
+**Web**
+
+- Lock screen on a phone: the lock screen fills the whole window clear of camera cutouts and the home indicator, and scrolls cleanly from the heading to the password field and Unlock on small and landscape phones with or without the on-screen keyboard up. Before, the card dialog height cap clipped Unlock off screen on landscape phones at rest and clipped the password field or pushed the heading above the scroll area when the keyboard opened.
+- An opened routine card's cron line now wraps inside the card. Before, a long cron line with no spaces ran past the card's edge, and on a phone a very long one ran past the screen so the chat scrolled sideways.
+
+### For developers
+
+**Tests**
+
+- Two devices UI test files (`deviceAddFull`, `deviceMoveStartedElsewhereFocus`) no longer wait out the real 3 s device-set poll in each of their 8 tests: they move the poll's clock on instead, ~3.1 s -> ~0.1-0.9 s a test, about 25 s less of the app suite.
+
 ## 1.17.4
 
 ### Fixed

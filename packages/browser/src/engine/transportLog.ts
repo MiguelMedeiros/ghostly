@@ -315,6 +315,22 @@ export class TransportLog {
     return true;
   }
 
+  /**
+   * A transport picked out of DHT only did not apply (its listener failed, or another choice came before it was
+   * ready): the rows and events since `since` that said the chat left DHT only set to it name `kept` instead, what
+   * the chat is set to without it (none: automatic). They said "You chose Iroh" on a chat running on Automatic.
+   * True when one changed.
+   */
+  notApplied(transport: PairedTransport, kept: PairedTransport | undefined, since: number): boolean {
+    let changed = false;
+    for (const line of [...this.entries, ...this.history]) {
+      if (line.kind !== "dht-left" || line.at < since || line.transport !== transport) continue;
+      if (kept) line.transport = kept; else delete line.transport;
+      changed = true;
+    }
+    return changed;
+  }
+
   /** The link changed (or may have). True when a row or the history changed. */
   observe(next: TransportSnapshot, now: number): boolean {
     const prev = this.snapshot;

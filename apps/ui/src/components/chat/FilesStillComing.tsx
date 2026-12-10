@@ -12,7 +12,7 @@ import { contactTag } from "../../lib/publicKeyLabel";
 import { loadSession, sessionIdsByPeer } from "../../lib/storage";
 import { FORCED_EDGE } from "./RoundRetry";
 
-const linkButton = `text-xs px-2.5 py-0.5 max-md:min-h-11 max-md:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
+const linkButton = `text-xs px-2.5 py-0.5 touch:min-h-11 touch:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
 
 /**
  * The files still coming that hold this device's room, under an offer that does not fit beside them: which file, from

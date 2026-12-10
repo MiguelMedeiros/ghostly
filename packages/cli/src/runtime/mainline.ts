@@ -422,7 +422,11 @@ export class RelaysAndDht implements PkarrTransport {
   }
 
   async resolve(pubKeyZ32: string, options: PkarrRequestOptions = {}, keptOnFailure = true): Promise<SignedPacket | null> {
-    if (!this.dht) return this.relays.resolve(pubKeyZ32, options, keptOnFailure);
+    if (!this.dht) {
+      const packet = await this.relays.resolve(pubKeyZ32, options, keptOnFailure);
+      this.lastVia = "relay";
+      return packet;
+    }
     let fromRelays: SignedPacket | null = null, failed: unknown = null;
     // Every relay left alone for failing: the relays answer from what they last saw, if anything; the DHT is asked.
     const down = () => this.relays.discovery().relays.every((relay) => relay.state === "failing");
@@ -521,7 +525,7 @@ export class RelaysAndDht implements PkarrTransport {
     if (fromRelays?.packet) { this.lastVia = "relay"; return fromRelays.packet; }
     if (!fromDht.failed) { this.lastVia = "dht"; return null; }
     if (!fromRelays) throw fromDht.failed;
-    if (!fromRelays.failed) return null;
+    if (!fromRelays.failed) { this.lastVia = "relay"; return null; }
     throw fromRelays.failed;
   }
 
@@ -530,10 +534,15 @@ export class RelaysAndDht implements PkarrTransport {
   }
   discovery(): DiscoveryStatus {
     const status = this.relays.discovery();
-    return this.lastVia === "dht" ? { ...status, path: { via: "dht" } } : status;
+    return this.dht && this.lastVia === "dht" ? { ...status, path: { via: "dht" } } : status;
   }
   subscribe(listener: Parameters<RelayTransport["subscribe"]>[0]): () => void { return this.relays.subscribe(listener); }
-  subscribeKey(...args: Parameters<RelayTransport["subscribeKey"]>): () => void { return this.relays.subscribeKey(...args); }
+  subscribeKey(pubKeyZ32: string, onRecord: Parameters<RelayTransport["subscribeKey"]>[1]): () => void {
+    return this.relays.subscribeKey(pubKeyZ32, (packet, meta) => {
+      this.lastVia = "relay";
+      onRecord(packet, meta);
+    });
+  }
   networkChanged(...args: Parameters<RelayTransport["networkChanged"]>): void { this.relays.networkChanged(...args); }
   close(): void { this.relays.close(); }
   /** A relay's answer only: a packet the DHT hands back when the relays are down may be older than one already read. */
@@ -559,7 +568,10 @@ export class RelaysAndDht implements PkarrTransport {
     if (!this.pinned) this.relays.setRelays(relays);
     if (dhtDirect === undefined) return;
     this.direct = dhtDirect;
-    if (!dhtDirect) this.mainline?.stop().catch(() => {});
+    if (!dhtDirect) {
+      this.lastVia = "relay";
+      this.mainline?.stop().catch(() => {});
+    }
   }
   /**
    * The relays' side, and a write's turn `publishHeld` gave that no publish took (`writeTurns`). What the DHT side keeps

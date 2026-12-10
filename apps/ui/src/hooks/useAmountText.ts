@@ -14,7 +14,11 @@ export function useAmountText(value: string, onChange: (value: string) => void, 
   const [text, setText] = useState(() => amountText(value, language));
   // The amount this field last gave its owner (or was given): another one is the owner's, and replaces the text.
   const [given, setGiven] = useState(value);
-  if (value !== given) { setGiven(value); setText(amountText(value, language)); }
+  // The language the text is written in. Another one would read it otherwise ("1.500" is 1.5 in Portuguese, 1500 in
+  // English), so the text is written again from the owner's amount. A text that meant nothing clear gave the owner "",
+  // and is emptied rather than re-read: a new language could find an amount in it that was never meant.
+  const [writtenIn, setWrittenIn] = useState(language);
+  if (value !== given || language !== writtenIn) { setGiven(value); setWrittenIn(language); setText(amountText(value, language)); }
   const read = readAmount(text, language, decimals);
   const change = (typed: string) => {
     const next = amountInput(typed, language), meant = readAmount(next, language, decimals);

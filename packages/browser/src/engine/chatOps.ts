@@ -1414,13 +1414,16 @@ export class ChatOps {
     // The contact deleted its message for everyone (WISP 400 § Delete for everyone): forgotten as a delete here is, a
     // file and its transfer included, and at once when it is not here yet, so it is taken as gone when it comes.
     if (edit.rm) {
-      const message = await this.node.storage.getMessage(linkId, id);
+      // A file that came over files/2 goes by its sender's time (`peer_<time>`, or `peer_<time>_<wire id>`), and its
+      // removal names it by its wire id: found by that, or it stayed here with its removal confirmed.
+      const message = await this.node.storage.getMessage(linkId, id)
+        ?? (await this.node.storage.findByWireId(linkId, edit.id)).find(m => m.sender === "peer" && m.file);
       // Under an id a payment, request or refusal line takes (`payments.ts`: the frame's time, `_refused` after it,
       // `spent_` and a token's digest): never forgotten, here or not yet, or a contact could hide the line of a payment
       // or request it sends next, or the line that says I refused one, which carries no `paymentId` for `canRemove` to
       // read. A removal never takes those. No text or file has such an id.
       if (PAYMENT_LINE_ID.test(edit.id)) return true;
-      if (!message || canRemove(message)) await this.node.forgetMessage(linkId, id, ref && (message ?? true));
+      if (!message || canRemove(message)) await this.node.forgetMessage(linkId, message?.id ?? id, ref && (message ?? true));
       return true;
     }
     const message = await this.node.storage.getMessage(linkId, id);
@@ -1470,8 +1473,12 @@ export class ChatOps {
     if (!message.card || message.cardRestore || message.buttonsRestore) return;
     const due = await this.node.storage.patchMessage(linkId, message.id, current => current.sender === "me" && current.card && !current.cardRestore && !current.buttonsRestore ? { cardRestore: "due" } : null);
     if (due) {
-      void this.node.links.get(linkId)?.cardsDue?.then(known => known.add(message.id), () => {});
+      const live = this.node.links.get(linkId);
+      void live?.cardsDue?.then(known => known.add(message.id), () => {});
       void this.notePendingCardDue(linkId, message.id, true).catch(() => {});
+      // The session opened while the floor carried it (sent just before, the floor answers in seconds): its look found
+      // none due, and the next session's is far off. This one takes it.
+      if (live?.link?.supportsEdits) this.restoreCardsSoon(linkId);
     }
   }
 
@@ -1821,16 +1828,33 @@ export class ChatOps {
 
 
   /** `everyone`: whether it is deleted for everyone, a waiting text the outbox already handed to the link; else only here. */
-  deleteMessage({ linkId, messageId }: { linkId: string; messageId: string }): { everyone: boolean } {
+  deleteMessage(at: { linkId: string; messageId: string }): { everyone: boolean } {
+    const { everyone, done } = this.deleting(at);
+    void done;
+    return { everyone };
+  }
+
+
+  /**
+   * `deleteMessage`, answered once the message is gone from the store: what a caller that ends with its answer awaits (a
+   * one-shot CLI). A waiting file's delete reads its offer back from the DHT floor before its row goes; a one-shot left in
+   * between, so the message stayed, sent its offer when the contact came back, and the contact kept a file with no bytes.
+   */
+  async deleteMessageNow(at: { linkId: string; messageId: string }): Promise<{ everyone: boolean }> {
+    const { everyone, done } = this.deleting(at);
+    await done;
+    return { everyone };
+  }
+
+
+  private deleting({ linkId, messageId }: { linkId: string; messageId: string }): { everyone: boolean; done: Promise<void> } {
     // The chat's outbox never sends it from now on, whatever its retry in progress read (`Outbox.cancel`). Cancel sending
     // that comes once that retry handed the waiting text to the link is too late to stop it: it may be out, so it is
     // deleted for everyone (its removal goes after it), never gone here and kept by the contact.
     if (this.outboxes.get(linkId)?.cancel(messageId)) {
-      void this.node.removeMessage({ linkId, messageId }).then(({ refused }) => refused ? this.node.forgetMessage(linkId, messageId) : undefined).catch(() => {});
-      return { everyone: true };
+      return { everyone: true, done: this.node.removeMessage({ linkId, messageId }).then(({ refused }) => refused ? this.node.forgetMessage(linkId, messageId) : undefined).catch(() => {}) };
     }
-    void this.node.forgetMessage(linkId, messageId);
-    return { everyone: false };
+    return { everyone: false, done: this.node.forgetMessage(linkId, messageId) };
   }
 
 

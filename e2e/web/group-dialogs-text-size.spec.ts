@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
+import { HeadlessBot } from "../support/headless";
 
 /*
  * A group's questions on a 375 px phone with the browser's text size at 200 % (WCAG 1.4.4): New group, Leave, New link
@@ -79,5 +80,52 @@ test("on a phone at a doubled text size, New group, Leave, New link and Turn off
     await page.keyboard.press("Escape");
     await page.goto(group);
     await expect(page.getByTestId("group-chat")).toHaveAttribute("data-status", "active");
+  }
+});
+
+/*
+ * The admin's Hand over admin and Remove on a member's row of the members dialog, on a 375 px phone at 150 % and 200 %
+ * text size. They kept one line beside each other, wider than the row at those sizes, and the member list cut what
+ * went past its side: Remove read "Remov" at 150 % and began past the screen's edge at 200 %. They wrap now.
+ */
+test("on a phone at a larger text size, a member's Hand over admin and Remove stay inside the members list", { tag: ["@feature:app.accessibility", "@feature:app.mobile-layout", "@feature:groups.admin-change", "@feature:groups.remove-member"] }, async ({ peer, relay }, info) => {
+  test.setTimeout(5 * 60_000);
+  const bot = new HeadlessBot();
+  try {
+    await bot.start(await relay.listen(), "Member");
+    const { page } = await peer("group-member-tools", { mobile: true, viewport: PHONE });
+    await page.getByTestId("sidebar-new-more").click();
+    await page.getByTestId("new-group").click();
+    await page.getByTestId("new-group-name").fill("Clube do livro");
+    await page.getByTestId("new-group-create").click();
+    const share = page.getByTestId("group-share-dialog");
+    const link = await share.getByTestId("group-link-url").inputValue();
+    await share.getByTestId("group-share-done").click();
+    await bot.run("group", "join", link);
+    await expect(page.getByTestId("group-members")).toContainText("2 members", { timeout: 120_000 });
+
+    for (const [language, px] of [["en", 24], ["en", 32], ["fr", 32], ["ar", 32]] as const) {
+      await useLanguage(page, language);
+      await textSize(page, px);
+      await page.getByTestId("group-members").click();
+      const tools = page.getByTestId("group-members-dialog").locator("[data-testid=group-member]:not([data-role=admin])").getByTestId("group-member-actions");
+      await expect(tools.getByTestId("group-remove-member")).toBeAttached();
+      // Each button whole inside the list (which cuts what passes its sides) and on the screen.
+      const out = await tools.evaluate((el) => {
+        const list = el.closest("ul")!.getBoundingClientRect();
+        return [...el.querySelectorAll<HTMLElement>("button")].filter((b) => {
+          const own = b.getBoundingClientRect();
+          return own.left < list.left - 0.5 || own.right > list.right + 0.5 || own.left < 0 || own.right > innerWidth;
+        }).map((b) => `"${b.textContent?.trim()}" at ${Math.round(b.getBoundingClientRect().left)}-${Math.round(b.getBoundingClientRect().right)}, the list holds ${Math.round(list.left)}-${Math.round(list.right)}`);
+      });
+      expect.soft(out, `${language} at ${px} px`).toEqual([]);
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("group-members-dialog")).toHaveCount(0);
+    }
+  } catch (error) {
+    await bot.attachLogs(info);
+    throw error;
+  } finally {
+    await bot.stop();
   }
 });

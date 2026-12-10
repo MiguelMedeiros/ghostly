@@ -12,6 +12,15 @@
    the Tasks board 31px. 500px at the default 16px. */
 @custom-variant short (@media (max-height: 31.25em));
 
+/* Under a thumb: a phone, and a touch screen of any width (a phone on its side is 768px wide or more, as is a tablet).
+   For a thumb's 44px where `max-md` alone left those at the mouse's 40. A block: the one-line form takes the comma
+   as a list of two variants, and wrote `(pointer: coarse)` into the selector. */
+@custom-variant touch {
+  @media (max-width: 767px), (pointer: coarse) {
+    @slot;
+  }
+}
+
 @theme {
   /* Tailwind's breakpoints in px, as the app's own media queries and its JS layout queries are (`MOBILE_QUERY` is
      767px, hooks/useIsMobile.ts). In rem they followed the browser's font size: at Very large (24px) a 1024px window was
@@ -41,7 +50,6 @@
      1.4.11). The border tokens are 1.0-1.7:1 there, so a field's fill alone, close to the panel's, left it no edge. */
   --color-field-border: var(--theme-text-muted);
   --color-accent: var(--theme-accent);
-  --color-accent-dim: var(--theme-accent-dim);
   --color-accent-hover: var(--theme-accent-hover);
   /* The keyboard focus's ring around a field: the accent, 3:1 or more on what is around it (WCAG 2.4.13). */
   --color-focus-ring: var(--theme-accent);
@@ -82,8 +90,6 @@
   --color-member-11: var(--theme-member-11);
   --color-input-bg: var(--theme-input-bg);
   --color-search-bg: var(--theme-search-bg);
-  --color-unread: var(--theme-accent);
-  --color-chat-pattern: var(--theme-chat-pattern);
 }
 
 /* ============================================
@@ -109,12 +115,10 @@
   --theme-received-bg: #202c33;
   --theme-input-bg: #2a3942;
   --theme-search-bg: #202c33;
-  --theme-chat-pattern: #0d1418;
   --theme-scrollbar: #374151;
   --theme-scrollbar-hover: #4b5563;
   /* Its words (Join, a link, a chosen tab) read at 4.5:1 on every surface, a chosen row and its own tints (a pill at 15 %). */
   --theme-accent: #15c099;
-  --theme-accent-dim: #005c4b;
   --theme-accent-hover: #06cf9c;
   --theme-sent-bg: #005c4b;
   /* Shared by every dark theme: at least 4.5:1 (link) and 3:1 (danger) on each one's bubbles. */
@@ -156,13 +160,11 @@
   --theme-received-bg: #ffffff;
   --theme-input-bg: #f0f2f5;
   --theme-search-bg: #f0f2f5;
-  --theme-chat-pattern: #d9dbd5;
   --theme-scrollbar: #c5c6c8;
   --theme-scrollbar-hover: #9a9b9d;
   /* Words in the accent (links, section titles, a chosen tab, Real money) read at 4.5:1 on white, the greys, the
      chat's beige and the accent's own tints, and white words on it as well. */
   --theme-accent: #006954;
-  --theme-accent-dim: #dcf8c6;
   --theme-accent-hover: #005c4b;
   --theme-sent-bg: #d9fdd3;
   /* Shared by every light theme, as for dark. */
@@ -210,11 +212,9 @@
   --theme-received-bg: #1a1a1a;
   --theme-input-bg: #2a2a2a;
   --theme-search-bg: #1a1a1a;
-  --theme-chat-pattern: #121212;
   --theme-scrollbar: #3a3a3a;
   --theme-scrollbar-hover: #4a4a4a;
   --theme-accent: #ffffff;
-  --theme-accent-dim: #404040;
   --theme-accent-hover: #e0e0e0;
   --theme-sent-bg: #333333;
 }
@@ -236,11 +236,9 @@
   --theme-received-bg: #ffffff;
   --theme-input-bg: #f5f5f5;
   --theme-search-bg: #f5f5f5;
-  --theme-chat-pattern: #eeeeee;
   --theme-scrollbar: #d0d0d0;
   --theme-scrollbar-hover: #b0b0b0;
   --theme-accent: #0a0a0a;
-  --theme-accent-dim: #e8e8e8;
   --theme-accent-hover: #2a2a2a;
   --theme-sent-bg: #e8e8e8;
   --theme-on-accent: #ffffff;
@@ -267,11 +265,9 @@
   --theme-received-bg: #0c1929;
   --theme-input-bg: #142840;
   --theme-search-bg: #0c1929;
-  --theme-chat-pattern: #08121c;
   --theme-scrollbar: #1a3050;
   --theme-scrollbar-hover: #264060;
   --theme-accent: #22d3ee;
-  --theme-accent-dim: #0e5c6b;
   --theme-accent-hover: #67e8f9;
   --theme-sent-bg: #0e4d5a;
 }
@@ -292,13 +288,11 @@
   --theme-received-bg: #ffffff;
   --theme-input-bg: #ecfeff;
   --theme-search-bg: #ecfeff;
-  --theme-chat-pattern: #d5f5f8;
   --theme-scrollbar: #a5f3fc;
   --theme-scrollbar-hover: #67e8f9;
   /* Words in the accent (links, section titles, a chosen tab) read at 4.5:1 on white, on the cyan panels and on the
      accent's own tints (a pill at 10-20 %), and white words on it as well. */
   --theme-accent: #0b6680;
-  --theme-accent-dim: #cffafe;
   --theme-accent-hover: #155e75;
   --theme-sent-bg: #cffafe;
   --theme-on-accent: #ffffff;
@@ -325,11 +319,9 @@
   --theme-received-bg: #1a1625;
   --theme-input-bg: #2a2438;
   --theme-search-bg: #1a1625;
-  --theme-chat-pattern: #120f1a;
   --theme-scrollbar: #3d3455;
   --theme-scrollbar-hover: #4d4465;
   --theme-accent: #a78bfa;
-  --theme-accent-dim: #4c3a70;
   --theme-accent-hover: #c4b5fd;
   --theme-sent-bg: #3b2d5c;
 }
@@ -350,12 +342,10 @@
   --theme-received-bg: #ffffff;
   --theme-input-bg: #faf5ff;
   --theme-search-bg: #faf5ff;
-  --theme-chat-pattern: #f0e5f8;
   --theme-scrollbar: #e9d5ff;
   --theme-scrollbar-hover: #d8b4fe;
   /* 4.5:1 or more on its own tints too (a pill at 10-15 %). */
   --theme-accent: #6d28d9;
-  --theme-accent-dim: #f3e8ff;
   --theme-accent-hover: #5b21b6;
   --theme-sent-bg: #f3e8ff;
   --theme-on-accent: #ffffff;
@@ -1093,10 +1083,11 @@ html[data-standalone="true"] {
     background: var(--color-border, rgb(255 255 255 / 0.25));
   }
 
+  /* Above the home bar at rest (on a phone on its side a full one ended on it), on the keyboard while it is up. */
   dialog:modal:not([data-testid="avatar-viewer"]) {
     top: env(safe-area-inset-top);
-    bottom: calc(100% - var(--app-height, 100%));
-    max-height: calc(var(--app-height, 100dvh) - env(safe-area-inset-top) - 2rem);
+    bottom: max(env(safe-area-inset-bottom), calc(100% - var(--app-height, 100%)));
+    max-height: min(calc(var(--app-height, 100dvh) - env(safe-area-inset-top) - 2rem), calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 2rem));
   }
 
   /* Across the whole screen, on a phone on its side its words and buttons keep clear of the notch at either end. */
@@ -1899,6 +1890,8 @@ button[data-held] { opacity: 0.4; }
    between them there; wherever the row has room, it spreads them further apart. */
 .sidebar-desktop .sidebar-header { container: chat-sidebar / inline-size; gap: 8px; }
 .sidebar-desktop .sidebar-home { min-width: 40px; min-height: 40px; flex-shrink: 0; }
+/* On a touch screen (a phone on its side, a tablet) the logo takes a thumb's 44px, as the buttons beside it (`touch:`). */
+@media (pointer: coarse) { .sidebar-desktop .sidebar-home { min-height: 44px; } }
 /* Connection controls keep native checkbox behavior with an explicit WebKit-safe visual. */
 .connection-switch-row { cursor: pointer; }
 .connection-switch-row:has(input:disabled) { cursor: not-allowed; }
@@ -1924,10 +1917,11 @@ button[data-held] { opacity: 0.4; }
   .connection-switch input:checked + .connection-switch-track::after { background: HighlightText; }
   .connection-switch input:focus-visible + .connection-switch-track { outline-color: Highlight; }
 }
-/* A thumb's 44px on a phone, for a control drawn smaller there: where a tap lands grows past its box, centred on it, and
-   it looks the same. Its own box must not clip (no overflow-hidden, no ::after of its own), nor what holds it. One
-   placed with `absolute` (a × in a tile's corner) stays where it is: it already holds its ::after. */
-@media (width < 768px) {
+/* A thumb's 44px on a touch screen, for a control drawn smaller there: where a tap lands grows past its box, centred on
+   it, and it looks the same. Its own box must not clip (no overflow-hidden, no ::after of its own), nor what holds it.
+   One placed with `absolute` (a × in a tile's corner) stays where it is: it already holds its ::after. Under 768px or a
+   coarse pointer, as `touch:`: a phone on its side and a tablet are 768px or wider, and took taps on 20-28px. */
+@media (width < 768px), (pointer: coarse) {
   .tap-target:not(.absolute) { position: relative; }
   .tap-target::after { content: ""; position: absolute; top: 50%; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
 }

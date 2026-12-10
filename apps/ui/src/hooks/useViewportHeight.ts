@@ -70,6 +70,9 @@ export function useViewportHeight() {
     let carried = 0;
     let visible = viewport.height;
     let written = "";
+    // Pressing a <label> blurs the active field on pointerdown/mousedown (relatedTarget is null) before click focuses the label's control.
+    let labelTarget: HTMLElement | null = null;
+    let labelTimer = 0;
     const write = (element: Element) => (element as HTMLElement).style.setProperty("--app-height", written);
     // A sheet, a dialog or a toast that opens later gets the height too, the keyboard up included.
     const appeared = new MutationObserver((records) => {
@@ -81,9 +84,17 @@ export function useViewportHeight() {
     });
     appeared.observe(document.body, { childList: true, subtree: true });
     const update = (event?: Event) => {
-      const typing = typedInto(document.activeElement);
+      if (event?.type === "focusin") {
+        window.clearTimeout(labelTimer);
+        labelTarget = null;
+      }
+      const active = document.activeElement;
+      const next = event instanceof FocusEvent && event.type === "focusout"
+        ? (event.relatedTarget instanceof Element ? event.relatedTarget : labelTarget)
+        : (typedInto(active) || active instanceof HTMLIFrameElement ? active : labelTarget);
+      const typing = typedInto(next);
       // A field in an app's frame has the focus as the frame itself.
-      const mayType = typing || document.activeElement instanceof HTMLIFrameElement;
+      const mayType = typing || next instanceof HTMLIFrameElement;
       if (!typing) { bar = 0; turned = false; }
       if (!mayType) carried = 0;
       // A new width is a rotation (or a resized window): what was tallest at another width says nothing now.
@@ -145,21 +156,56 @@ export function useViewportHeight() {
       update();
       settling = RESETTLE_MS.map((ms) => window.setTimeout(update, ms));
     };
+    const clearLabel = () => {
+      if (!labelTarget) return;
+      labelTarget = null;
+      update();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      window.clearTimeout(labelTimer);
+      const control = event.target instanceof Element ? event.target.closest("label")?.control ?? null : null;
+      labelTarget = typedInto(control) ? control : null;
+    };
+    // On touch screens pointerup precedes the tap's synthetic mousedown -> focusout -> click -> focusin by >1 frame.
+    const onPointerUp = () => {
+      if (!labelTarget) return;
+      window.clearTimeout(labelTimer);
+      labelTimer = window.setTimeout(clearLabel, 250);
+    };
+    const onPointerCancel = () => {
+      if (!labelTarget) return;
+      window.clearTimeout(labelTimer);
+      clearLabel();
+    };
+    const onClick = () => {
+      if (!labelTarget) return;
+      window.clearTimeout(labelTimer);
+      labelTimer = window.setTimeout(clearLabel, 0);
+    };
     update();
     viewport.addEventListener("resize", update);
     viewport.addEventListener("scroll", update);
     // The shortcut bar's height counts only while a field has the focus: the answer can change with no resize.
     document.addEventListener("focusin", update);
     document.addEventListener("focusout", update);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("pointerup", onPointerUp, true);
+    document.addEventListener("pointercancel", onPointerCancel, true);
+    document.addEventListener("click", onClick);
     document.addEventListener("visibilitychange", shown);
     window.addEventListener("focus", shown);
     return () => {
       appeared.disconnect();
+      window.clearTimeout(labelTimer);
       settling.forEach(clearTimeout);
       viewport.removeEventListener("resize", update);
       viewport.removeEventListener("scroll", update);
       document.removeEventListener("focusin", update);
       document.removeEventListener("focusout", update);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("pointerup", onPointerUp, true);
+      document.removeEventListener("pointercancel", onPointerCancel, true);
+      document.removeEventListener("click", onClick);
       document.removeEventListener("visibilitychange", shown);
       window.removeEventListener("focus", shown);
     };
