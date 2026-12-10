@@ -1309,4 +1309,5 @@ export class GhostlyNode implements EngineImplementation {
   escrowMarketPost(params: EscrowMarketPostRequest): Promise<EscrowMarketPostResult> { return this.escrowOps.escrowMarketPost(params); }
   escrowMarketList(params?: { linkId?: string; listingType?: PlsMarketListingType; search?: string }): Promise<PlsMarketListingFrame[]> { return this.escrowOps.escrowMarketList(params); }
   escrowMarketClose(params: { linkId: string; id: string }): Promise<EscrowMarketPostResult> { return this.escrowOps.escrowMarketClose(params); }
+  escrowCheckOwnerChat(rawOwner: string): Promise<void> { return this.escrowOps.escrowCheckOwnerChat(rawOwner); }
 }

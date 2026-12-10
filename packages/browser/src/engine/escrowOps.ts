@@ -3094,9 +3094,17 @@ export class EscrowOps {
 
   // ---- WISP 406 Human-in-the-Loop Owner Approval Gate ----
 
+  /**
+   * Refuses an owner chat no escrow action could use, as each would (`unsafe_owner_chat`): `settings set
+   * escrowOwnerChat` checks it as it is set. Without a contract, the contract's chat and its parties are not checked.
+   */
+  checkOwnerChat(rawOwner: string): void {
+    this.resolveOwnerLinkId(rawOwner);
+  }
+
   private resolveOwnerLinkId(
     rawOwner: string | undefined,
-    record: EscrowStoredRecord,
+    record?: EscrowStoredRecord,
   ): { linkId: string; ownerPeerKey: string } | undefined {
     const trimmed = rawOwner?.trim();
     if (!trimmed) return undefined;
@@ -3152,7 +3160,7 @@ export class EscrowOps {
       }
     }
 
-    if (matchedLinkId === record.linkId) {
+    if (record && matchedLinkId === record.linkId) {
       throw new PlsEscrowError(
         "invalid_transition",
         "Refused (unsafe_owner_chat): ownerChat must be your private chat with your human owner, never the escrow chat or group",
@@ -3167,6 +3175,7 @@ export class EscrowOps {
       );
     }
 
+    if (!record) return { linkId: matchedLinkId, ownerPeerKey };
     const candidateOwnerKeys = new Set<string>([ownerPeerKey]);
     if (matchedLive.stored.pairedPeerKey) candidateOwnerKeys.add(matchedLive.stored.pairedPeerKey);
     if (matchedLive.stored.peerPubKeyZ32) candidateOwnerKeys.add(matchedLive.stored.peerPubKeyZ32);
