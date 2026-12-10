@@ -125,12 +125,12 @@ export class HoldEngine {
 
   private now(): number { return this.host.now?.() ?? Date.now(); }
   /**
-   * When `times` last noted this chat (a read of the contact's pointer, a read the contact asked for, this side's
-   * pointer), or undefined. One later than `now` was noted before the device clock went back: it counts as long ago, or
-   * the reads and repeats it paces would stop for as long as the clock went back. The next one goes now and sets the pace.
+   * A time a chat's pace counts from (a read of the contact's pointer, a read the contact asked for, this side's pointer,
+   * the manifest's signing), or undefined. One later than `now` was noted before the device clock went back: it counts as
+   * long ago, or the reads, repeats and renewals it paces would stop for as long as the clock went back. The next one
+   * goes now and sets the pace.
    */
-  private since(times: Map<string, number>, linkId: string, now: number): number | undefined {
-    const at = times.get(linkId);
+  private since(at: number | undefined, now: number): number | undefined {
     return at !== undefined && at <= now ? at : undefined;
   }
   private ttl(): number { const custom = this.host.ttlMs?.(); return custom && custom > 0 ? Math.min(custom, HOLD_LIMITS.ttlMs) : HOLD_LIMITS.ttlMs; }
@@ -232,14 +232,14 @@ export class HoldEngine {
   private peerPoll(linkId: string): void {
     if (!this.running || this.peerPolls.has(linkId)) return;
     const now = this.now();
-    const at = Math.max((this.since(this.lastPoll, linkId, now) ?? 0) + POLL_GAP_MS, (this.since(this.lastPeerPoll, linkId, now) ?? -Infinity) + POLL_BUSY_MS);
+    const at = Math.max((this.since(this.lastPoll.get(linkId), now) ?? 0) + POLL_GAP_MS, (this.since(this.lastPeerPoll.get(linkId), now) ?? -Infinity) + POLL_BUSY_MS);
     this.peerPolls.set(linkId, setTimeout(() => {
       this.peerPolls.delete(linkId);
       const hold = this.state(linkId);
       if (!this.running || !this.expecting.has(linkId) || !hold.enabled || !hold.peerAllows || !this.keysFor(linkId)) return;
       const now = this.now();
       // A read this person asked for went out meanwhile: this one waits its gap again.
-      if ((this.since(this.lastPoll, linkId, now) ?? 0) + POLL_GAP_MS > now) return this.peerPoll(linkId);
+      if ((this.since(this.lastPoll.get(linkId), now) ?? 0) + POLL_GAP_MS > now) return this.peerPoll(linkId);
       this.lastPeerPoll.set(linkId, now);
       void this.serialize(linkId, () => this.poll(linkId)).catch(() => {});
     }, Math.max(0, at - now)));
@@ -487,7 +487,7 @@ export class HoldEngine {
       if (!hold.enabled || !this.keysFor(linkId)) continue;
       await this.serialize(linkId, () => this.maintain(linkId)).catch(() => {});
       const busy = hold.outbox.some((e) => e.state !== "failed") || this.expecting.has(linkId);
-      const now = this.now(), last = this.since(this.lastPoll, linkId, now) ?? 0;
+      const now = this.now(), last = this.since(this.lastPoll.get(linkId), now) ?? 0;
       const due = last + (busy ? POLL_BUSY_MS : POLL_IDLE_MS) <= now;
       if (hold.peerAllows && (all || due) && last + POLL_GAP_MS <= now) await this.serialize(linkId, () => this.poll(linkId)).catch(() => {});
     }
@@ -511,8 +511,8 @@ export class HoldEngine {
     const resealed = await this.resealStale(linkId);
     hold = this.state(linkId);
     const held = hold.outbox.some((e) => e.state === "held");
-    if (this.host.storage() && (expired.length || resealed || (held && (hold.manifestSignedAt ?? 0) + RENEW_AFTER_MS <= now))) await this.publishPointer(linkId, true).catch((error) => this.errors.set(linkId, String(error instanceof Error ? error.message : error)));
-    else if (this.pointerDue.has(linkId) || (held && (this.since(this.lastPublish, linkId, now) ?? 0) + REPUBLISH_MS <= now)) await this.publishPointer(linkId, false).catch(() => {});
+    if (this.host.storage() && (expired.length || resealed || (held && (this.since(hold.manifestSignedAt, now) ?? 0) + RENEW_AFTER_MS <= now))) await this.publishPointer(linkId, true).catch((error) => this.errors.set(linkId, String(error instanceof Error ? error.message : error)));
+    else if (this.pointerDue.has(linkId) || (held && (this.since(this.lastPublish.get(linkId), now) ?? 0) + REPUBLISH_MS <= now)) await this.publishPointer(linkId, false).catch(() => {});
   }
 
   /**
