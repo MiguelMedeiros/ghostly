@@ -439,4 +439,40 @@ describe("Protected Payments Mainnet (Beta) Settings, Create Modal, Card, and Ba
     expect(screen.getByTestId("active-escrow-cta-release")).toBeInTheDocument();
     expect(user).toBeDefined();
   });
+
+  it("asks for nothing on a cancelled Mainnet contract while Mainnet (Beta) is off: nobody can join or fund it any more", async () => {
+    const cancelledCard = makeMainnetCard({
+      state: "cancelled",
+      address: undefined,
+      roles: {
+        buyer: { label: "PeerBuyer", signed: true },
+        seller: { label: "Open", signed: false },
+        arbitrator: { label: "Open", signed: false },
+      },
+    });
+    const cancelledView = makeMainnetView(makeMainnetCard({ ...cancelledCard, state: "proposed" }), {
+      state: "cancelled",
+      myRole: undefined,
+    });
+    const { engine } = renderApp(
+      <>
+        <ActiveEscrowBar linkId="group:grp_mainnet" />
+        <EscrowCard card={cancelledCard} linkId="group:grp_mainnet" />
+      </>,
+    );
+    engine.on("escrowStatus", async () => cancelledView);
+    engine.setState({
+      settings: { escrowMainnetBeta: false },
+      escrows: [cancelledView as EscrowSummaryView],
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("active-escrow-bar")).toHaveAttribute("data-state", "cancelled");
+    });
+    expect(screen.queryByTestId("escrow-mainnet-disabled-notice")).toBeNull();
+    expect(screen.queryByTestId("active-escrow-enable-mainnet")).toBeNull();
+    expect(screen.queryByTestId("escrow-mismatch-banner")).toBeNull();
+    expect(screen.getByTestId("active-escrow-bar")).not.toHaveAttribute("data-blocked", "true");
+    expect(screen.getByTestId("escrow-card-state")).toHaveAttribute("data-state", "cancelled");
+  });
 });

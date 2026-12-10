@@ -49,6 +49,7 @@ import {
   evaluateEscrowCardSecurity,
   formatEscrowSats,
   networkFaucetUrl,
+  pastMainnetOptIn,
   safeHttpsUrl,
   sanitizeEvidenceFileName,
   selectActionableProposal,
@@ -441,14 +442,10 @@ export function EscrowCard({
   }, [scopedView, summary]);
 
   const isMainnet = effectiveNetwork === "bitcoin";
-  const isFundedOrLater =
-    effectiveState === "funded_mempool" ||
-    effectiveState === "funded_confirmed" ||
-    effectiveState === "settling" ||
-    effectiveState === "disputed" ||
-    effectiveState === "settled";
+  // Cancelled too: nobody joins or funds it any more, so the Beta being off has nothing to hold back.
+  const pastOptIn = pastMainnetOptIn(effectiveState);
   const allowMainnetForSecurity = isMainnet
-    ? mainnetBetaEnabled || isFundedOrLater
+    ? mainnetBetaEnabled || pastOptIn
     : mainnetBetaEnabled;
 
   const security = useMemo(
@@ -482,7 +479,7 @@ export function EscrowCard({
   const mainnetNeedsEnable =
     isMainnet &&
     !mainnetBetaEnabled &&
-    !isFundedOrLater &&
+    !pastOptIn &&
     security.code === "mainnet_disabled";
   const hardSecurityAlert = security.blocked && !mainnetNeedsEnable;
 

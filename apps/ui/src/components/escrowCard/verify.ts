@@ -60,6 +60,14 @@ export interface EscrowSecurityEvaluation {
   hasAllRoleKeys: boolean;
 }
 
+/**
+ * Whether an escrow is past what Mainnet (Beta) holds back, joining and funding: funded or later, or cancelled. A
+ * Mainnet one is then checked and shown with the Beta off too, and its card and bar ask for nothing.
+ */
+export function pastMainnetOptIn(state: EscrowState): boolean {
+  return state !== "proposed" && state !== "joined";
+}
+
 function looksLikeMainnetAddress(addr: string | undefined): boolean {
   if (!addr) return false;
   const trimmed = addr.trim();
