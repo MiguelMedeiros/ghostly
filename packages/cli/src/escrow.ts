@@ -37,6 +37,30 @@ function requiredScopeLinkId(ctx: ApiContext, params: Params): string {
   return chatOrGroup(ctx, ref).linkId;
 }
 
+/**
+ * Whether `--confirm` (`confirm`) approves the spend in place of the owner's tap. On a Mainnet escrow it moves real
+ * bitcoin, so it holds only with `--confirm-real` (`confirmReal`) too, as every other Mainnet spend of the CLI does
+ * (WISP 1100 § Mainnet): before, the same `--confirm` a Testnet script passes signed and broadcast real bitcoin.
+ */
+async function ownerConfirmed(ctx: ApiContext, params: Params, id: string, linkId: string | undefined): Promise<boolean> {
+  if (!bool(params, "confirm")) return false;
+  if (bool(params, "confirmReal")) return true;
+  const { network } = await node(ctx).escrowStatus({ id, linkId });
+  if (network === "bitcoin") {
+    throw new CliError("confirm", `Escrow ${id} is on Mainnet: --confirm spends real bitcoin, pass --confirm-real (confirmReal: true over the socket) with it to confirm`);
+  }
+  return true;
+}
+
+/** The engine's escrow calls that sign or broadcast: `engine escrowFund …` with `confirmedOwner` is `escrow fund --confirm`. */
+const ENGINE_ESCROW_SPENDS: ReadonlySet<string> = new Set(["escrowFund", "escrowRelease", "escrowRefund", "escrowArbitrate", "escrowSweepPayout"]);
+
+/** `engine <escrow spend>` held to `ownerConfirmed`'s rule: its `confirmedOwner` on a Mainnet escrow needs `confirmReal`. */
+export async function checkEngineEscrowConfirm(ctx: ApiContext, method: string, args: Params | undefined, confirmReal: boolean): Promise<void> {
+  if (!ENGINE_ESCROW_SPENDS.has(method) || args?.confirmedOwner !== true || typeof args.id !== "string") return;
+  await ownerConfirmed(ctx, { confirm: true, confirmReal }, args.id, typeof args.linkId === "string" ? args.linkId : undefined);
+}
+
 function toEscrowCliError(error: unknown): never {
   if (error instanceof CliError) throw error;
   if (error instanceof PlsEscrowError) {
@@ -270,6 +294,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
     const linkId = optionalScopeLinkId(ctx, params);
     const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
     try {
+      const confirmedOwner = await ownerConfirmed(ctx, params, id, linkId);
       const res = await node(ctx).escrowFund({
         id,
         linkId,
@@ -281,7 +306,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
         ownerLinkId: str(params, "ownerChat"),
         autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
         approvalId: str(params, "approvalId"),
-        confirmedOwner: bool(params, "confirm"),
+        confirmedOwner,
         maxFeeSats: params.maxFee !== undefined ? num(params, "maxFee", 0, { min: 0, whole: true }) : undefined,
         waitForApproval: bool(params, "waitApproval"),
         approvalTimeoutMs: timeoutSec * 1000,
@@ -298,6 +323,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
     const linkId = optionalScopeLinkId(ctx, params);
     const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
     try {
+      const confirmedOwner = await ownerConfirmed(ctx, params, id, linkId);
       const res = await node(ctx).escrowRelease({
         id,
         linkId,
@@ -310,7 +336,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
         ownerLinkId: str(params, "ownerChat"),
         autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
         approvalId: str(params, "approvalId"),
-        confirmedOwner: bool(params, "confirm"),
+        confirmedOwner,
         waitForApproval: bool(params, "waitApproval"),
         approvalTimeoutMs: timeoutSec * 1000,
       });
@@ -326,6 +352,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
     const linkId = optionalScopeLinkId(ctx, params);
     const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
     try {
+      const confirmedOwner = await ownerConfirmed(ctx, params, id, linkId);
       const res = await node(ctx).escrowRefund({
         id,
         linkId,
@@ -337,7 +364,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
         ownerLinkId: str(params, "ownerChat"),
         autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
         approvalId: str(params, "approvalId"),
-        confirmedOwner: bool(params, "confirm"),
+        confirmedOwner,
         waitForApproval: bool(params, "waitApproval"),
         approvalTimeoutMs: timeoutSec * 1000,
       });
@@ -378,6 +405,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
     const outputs = parseOutputSpecs(list(params, "output"));
     const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
     try {
+      const confirmedOwner = await ownerConfirmed(ctx, params, id, linkId);
       const res = await node(ctx).escrowArbitrate({
         id,
         linkId,
@@ -391,7 +419,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
         ownerLinkId: str(params, "ownerChat"),
         autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
         approvalId: str(params, "approvalId"),
-        confirmedOwner: bool(params, "confirm"),
+        confirmedOwner,
         waitForApproval: bool(params, "waitApproval"),
         approvalTimeoutMs: timeoutSec * 1000,
       });
@@ -421,6 +449,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
     const linkId = optionalScopeLinkId(ctx, params);
     const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
     try {
+      const confirmedOwner = await ownerConfirmed(ctx, params, id, linkId);
       const res = await node(ctx).escrowSweepPayout({
         id,
         linkId,
@@ -431,7 +460,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
         ownerLinkId: str(params, "ownerChat"),
         autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
         approvalId: str(params, "approvalId"),
-        confirmedOwner: bool(params, "confirm"),
+        confirmedOwner,
         waitForApproval: bool(params, "waitApproval"),
         approvalTimeoutMs: timeoutSec * 1000,
       });
