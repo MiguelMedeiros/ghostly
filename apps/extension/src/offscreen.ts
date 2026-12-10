@@ -107,7 +107,7 @@ chrome.runtime.onConnect.addListener((port) => {
   // Listeners go on at once, so nothing a page sends while the peer waits for its lock is lost.
   withPeer((s) => {
     const engine = engineOf(s);
-    if (engine) engine.attach(client, undefined, { newest: ATTACH_NEWEST, marks: true, since: page.since });
+    if (engine) engine.attach(client, undefined, { newest: ATTACH_NEWEST, marks: true, since: page.since, restored: true });
     else s.attach(client);
   });
   port.onDisconnect.addListener(() => withPeer((s) => s.detach(client)));
@@ -251,7 +251,10 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
     // (`start-failed`). Before, no answer came and the page got "The Ghostly peer did not start" after five seconds.
     // A peer that stopped for good says so, and the worker starts another in its place: one whose start failed too, so
     // the person who freed some space and pressed Try again gets a new start, not this one again until Chrome restarts.
-    void server.then((s) => s.ready.catch(() => {}), () => {}).then(() => {
+    // Answered once the chats are restored, not once every link started too (seconds at hundreds of chats): the page
+    // connects then and is sent them (`attach`'s `restored`); what it sends waits for the start as before, and a start
+    // that fails later still reaches it (`start-failed`). The registry is read then, so a switch made meanwhile counts.
+    void server.then((s) => (engineOf(s)?.node.restored ?? s.ready).catch(() => {}), () => {}).then(() => {
       sendResponse({ profile, active: activeNamespace(), activeId: activeProfileId(), stopped: stoppedForGood() } satisfies EngineStatus);
     });
     return true;

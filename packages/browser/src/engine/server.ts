@@ -162,8 +162,10 @@ export class EngineServer implements PeerServer {
    * this engine's it was told, a chat that has not changed since is not sent: it has it (the extension's pages mirror
    * every chat into the stored chats they share). Its newest page goes with its first change, as a chat's the client
    * does not have.
+   * `restored`: the snapshot is sent once the chats are restored (`GhostlyNode.restored`), not once the start is over (its
+   * links started too: seconds at hundreds of chats). A start that fails after that is told to the client then.
    */
-  attach(client: EngineClientSink, read?: { mark: number; ids: Iterable<string> }, scope: { newest?: number; marks?: boolean; since?: AttachMark } = {}): void {
+  attach(client: EngineClientSink, read?: { mark: number; ids: Iterable<string> }, scope: { newest?: number; marks?: boolean; since?: AttachMark; restored?: boolean } = {}): void {
     this.clients.add(client);
     const sent = new Set<string>();
     if (read) for (const id of read.ids) if ((this.changedAt.get(id) ?? 0) <= read.mark) sent.add(id);
@@ -171,8 +173,17 @@ export class EngineServer implements PeerServer {
     if (scope.newest) this.newest.set(client, scope.newest);
     else this.newest.delete(client);
     const since = scope.since?.epoch === this.epoch && typeof scope.since.mark === "number" ? scope.since.mark : undefined;
-    void this.ready.then(async () => {
-      if (!this.clients.has(client)) return;
+    let failed = false;
+    // The peer never started (the profile's database did not open): the client is told why, so the app says so
+    // instead of showing a chat list that looks alive. Before, this was dropped here and nothing was said.
+    const fail = (error: unknown) => {
+      if (failed) return;
+      failed = true;
+      this.post(client, { kind: "start-failed", failure: profileOpenFailure(error) });
+    };
+    if (scope.restored) this.ready.catch(fail);
+    void (scope.restored ? this.node.restored : this.ready).then(async () => {
+      if (!this.clients.has(client) || failed) return;
       client.post({ kind: "state", state: this.node.getState() });
       // A call still ringing; one too old to answer is forgotten (the client would refuse it too).
       for (const [linkId, signal] of this.offers) {
@@ -197,11 +208,7 @@ export class EngineServer implements PeerServer {
       if (!this.clients.has(client)) return;
       this.marking.set(client, mark);
       client.post({ kind: "mark", epoch: this.epoch, mark, ...(since !== undefined && { skipped }) });
-    }, (error: unknown) => {
-      // The peer never started (the profile's database did not open): the client is told why, so the app says so
-      // instead of showing a chat list that looks alive. Before, this was dropped here and nothing was said.
-      this.post(client, { kind: "start-failed", failure: profileOpenFailure(error) });
-    }).catch(() => {
+    }, fail).catch(() => {
       // The client went away mid-snapshot (dropped, as broadcast does).
       this.clients.delete(client);
     });
