@@ -42,6 +42,7 @@ import type { GroupP2PCallPresence, GroupP2PCallSignal, WakeSubscription } from 
 import { EditQueue } from "./edits";
 import { type RemovedQuotes } from "./removals";
 import { idbStoragePort, type MessageSearchCursor, type MessageSearchPage, type StoragePort } from "./db";
+import { EdgeOpenRows } from "./edgeOpenRows";
 import { Groups } from "./groups";
 import { parsePayLink } from "./communityPay";
 import { Outbox } from "./outbox";
@@ -86,6 +87,8 @@ export { GROUP_NATIVE_SLOTS, GROUP_IROH_WEB_SLOTS, CLEAR_WITHDRAW_MS, NATIVE_HOL
 export class GhostlyNode implements EngineImplementation {
 
   readonly storage: StoragePort;
+  /** What an edge of a private group that opens hears again from, kept as the group's rows are written (`storage`). */
+  readonly edgeOpenRows: EdgeOpenRows;
 
   settings: Settings = DEFAULT_SETTINGS;
 
@@ -271,7 +274,8 @@ export class GhostlyNode implements EngineImplementation {
     readonly events: NodeEvents,
     readonly options: NodeOptions = {},
   ) {
-    this.storage = options.storage ?? idbStoragePort;
+    this.edgeOpenRows = new EdgeOpenRows(chat => this.storage.getMessages(chat));
+    this.storage = this.edgeOpenRows.watch(options.storage ?? idbStoragePort);
     this.relays = options.transport ? null : new RelayTransport();
     this.limitedMode = options.limited === true;
     this.startChecking = options.startCheck !== undefined;
