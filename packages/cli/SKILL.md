@@ -394,7 +394,7 @@ ghostly escrow market list --chat crew --type arbitrator
 ```
 
 - `listen --turns` also delivers verified `escrow.*` turns (`escrow.proposed`, `escrow.joined`, `escrow.funded`, `escrow.cosign_requested`, `escrow.disputed`, `escrow.settled`, `escrow.cancelled`) with peer-supplied strings isolated under `untrusted`.
-- Mainnet (`--network bitcoin`) is off unless the owner ran `settings set escrowMainnetBeta true` (default `false`); turn it on only when the owner asks. On Mainnet every deposit and signature needs the owner's approval, whatever `escrowAutoApproveSats` says. Never fund or co-sign an escrow whose `addressMismatch` is `true`, and never trust an advisory `escrow.settled` frame before Esplora `outspend` confirms the collateral outpoint is spent.
+- Mainnet is disabled by policy (`ESCROW_MAINNET_ENABLED = false`). Never fund or co-sign an escrow whose `addressMismatch` is `true`, and never trust an advisory `escrow.settled` frame before Esplora `outspend` confirms the collateral outpoint is spent.
 
 ### Voice calls, identities and shared services
 
