@@ -367,10 +367,16 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
   const have = useMemo(() => new Map(installed.map((a) => [a.ref, a])), [installed]);
   const install = useCallback((listing: AppListing) => onInstall(store.key, listing), [onInstall, store.key]);
   const removals = useMemo(() => new Map(store.removed.map((r) => [`${r.ref} ${r.digest}`, r])), [store.removed]);
+  // What is searched is what the row shows: its title, and its tagline or, taken down, the line that says so in its
+  // place (the row's own `removedLine`, read without the marks that isolate the store's name and reason).
   const matching = useMemo(() => {
     const words = filter.trim().toLocaleLowerCase();
-    return words ? listed.filter((l) => `${l.title}\n${l.tagline}`.toLocaleLowerCase().includes(words)) : listed;
-  }, [listed, filter]);
+    const line = (l: AppListing) => {
+      const removed = removals.get(`${l.ref} ${l.digest}`);
+      return removed ? removedLine(store.name ?? "", removed.reason, t).replace(/[\u2066-\u2069]/g, "") : l.tagline;
+    };
+    return words ? listed.filter((l) => `${l.title}\n${line(l)}`.toLocaleLowerCase().includes(words)) : listed;
+  }, [listed, filter, removals, store.name, t]);
   // The installed apps it took down, listed or not: removed, its takedown ends with it (only the person's stores are
   // checked, WISP 1200 § Takedowns), so the question names them. Those it vouches for and did not take down: removed,
   // it no longer brings their updates or takedowns.
