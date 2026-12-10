@@ -409,3 +409,30 @@ it("Fallback turned on while the chosen Iroh's listener is down is taken; Iroh c
     expect(await stored()).toMatchObject({ preferredTransport: "iroh/1", transportFallback: false });
   } finally { await node.shutdown(); await db.deleteLink(row.id); vi.unstubAllGlobals(); }
 }, 5000);
+
+it("Fallback switched while Iroh picked out of DHT only waits for its listener is refused before it is stored, and taken once the pick lands", async () => {
+  const s = await leftDhtOnly("dht-only-iroh-then-fallback", false);
+  try {
+    const pick = s.node.setChatTransport({ linkId: s.row.id, transport: "iroh/1" });
+    expect(await s.settled(pick)).toBe(false);
+    // What the Connection panel shows meanwhile: Iroh chosen, live, so its Fallback switch is enabled.
+    expect(s.current()).toMatchObject({ deliveryMode: "stream", preferredTransport: "iroh/1", transportAutomatic: false });
+    const fallback = s.current().transportFallback;
+    const link = s.node.links.get(s.row.id)!.link!;
+    const told = vi.spyOn(link, "setTransportPreference");
+    // The link, still on Automatic, refused it in its own words, while the store kept the other Fallback: the chat came
+    // back with it after a restart.
+    await expect(s.node.setTransportPreference({ linkId: s.row.id, preferred: "iroh/1", fallback: !fallback })).rejects.toThrow(/^Transport unavailable$/);
+    expect(told).not.toHaveBeenCalled();
+    expect((await s.stored()).transportFallback).toBeUndefined();
+    expect(s.current().transportFallback).toBe(fallback);
+    s.irohUp();
+    await pick;
+    expect(s.current()).toMatchObject({ preferredTransport: "iroh/1", transportAutomatic: false });
+    told.mockClear();
+    await s.node.setTransportPreference({ linkId: s.row.id, preferred: "iroh/1", fallback: false });
+    expect(told).toHaveBeenCalledWith("iroh/1", false, false, false);
+    expect(s.current().transportFallback).toBe(false);
+    expect(await s.stored()).toMatchObject({ preferredTransport: "iroh/1", transportFallback: false });
+  } finally { await s.end(); }
+}, 5000);

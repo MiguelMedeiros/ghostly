@@ -602,6 +602,19 @@ describe("ChatConnection: what the panel does", () => {
     expect(header().kind).not.toBe("failure");
   });
 
+  it.each(["Transport unavailable", "Transport unavailable in this runtime"])("says a Fallback switch the engine refuses in the app's words, and leaves it as it was (%s)", async raw => {
+    // Iroh picked out of DHT only, its listener not up yet: the switch reads enabled, and the engine refuses it.
+    const { user, engine } = banner({ textDelivery: "dht", dataLink: "idle", pairing: { status: "connecting" } as Pairing, availableTransports: ["webrtc/1"],
+      runnableTransports: ["webrtc/1", "iroh/1"], preferredTransport: "iroh/1", transportAutomatic: false, transportFallback: false });
+    engine.on("setTransportPreference", () => { throw new Error(raw); });
+    await user.click(screen.getByTestId("connection-options"));
+    await user.click(screen.getByRole("switch", { name: "Fallback" }));
+    const failure = await screen.findByTestId("connection-failure");
+    expect(failure).toHaveTextContent("This transport isn't available right now");
+    expect(failure).not.toHaveTextContent(raw);
+    expect(screen.getByRole("switch", { name: "Fallback" })).not.toBeChecked();
+  });
+
   it("shows what the engine refused, as a connection issue, and stays open", async () => {
     const { user, engine } = banner({ pairing: ready() });
     engine.on("setChatTransport", () => { throw new Error("The contact's app cannot do DHT-only"); });
