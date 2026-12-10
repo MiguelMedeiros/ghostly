@@ -100,7 +100,9 @@ export function asCliError(error: unknown): CliError {
  * `bad_request`, money that is not there `refused`, a contact that offers no way of paying `refused` with its reason in
  * `details.reason`. A group call's pass (`groupCallToken`): not a member, no call node, or the node not letting me in
  * (its 403 after the retries) `refused`, asking again does not help; the node busy (429) or answering no pass
- * `unavailable`, try again later. Any other keeps `engine`. Read by its shape, as `profileOpenError`.
+ * `unavailable`, try again later. A group invitation over a blocked contact's chat, sent (`group invite`) or accepted
+ * (`group accept`): `refused` with `contact_blocked`, until the contact is unblocked. Any other keeps `engine`. Read by
+ * its shape, as `profileOpenError`.
  */
 const ENGINE_CODES: Record<string, ErrorCode> = {
   mintUnreachable: "unavailable", lnurlUnreachable: "unavailable", hostUnreachable: "unavailable", networkUnreachable: "unavailable", usdtRpcUnavailable: "unavailable", mintFailedInvoice: "unavailable",
@@ -110,9 +112,10 @@ const ENGINE_CODES: Record<string, ErrorCode> = {
   invalidMintUrl: "bad_request", mintNotHttps: "bad_request", invalidMaxFee: "bad_request",
   notEnoughSats: "refused", notEnoughForFee: "refused", mintsNoAnyAmount: "refused", ecashAlreadySpent: "refused", ecashFeeTakesAll: "refused", lightningRefused: "refused", contactNoWallet: "refused", contactNoPayments: "refused",
   serviceShareFull: "refused",
+  groupContactBlocked: "refused", groupInviterBlocked: "refused",
 };
 /** `details.reason` of an engine error a bot tells apart from others of its code. */
-const ENGINE_REASONS: Record<string, string> = { contactNoWallet: "contact_no_wallet", contactNoPayments: "contact_payments_off" };
+const ENGINE_REASONS: Record<string, string> = { contactNoWallet: "contact_no_wallet", contactNoPayments: "contact_payments_off", groupContactBlocked: "contact_blocked", groupInviterBlocked: "contact_blocked" };
 
 function engineKnown(error: unknown): CliError | undefined {
   if (!(error instanceof Error)) return undefined;
