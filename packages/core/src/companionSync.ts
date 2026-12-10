@@ -1346,7 +1346,7 @@ export interface CompanionEngineSnapshot {
  */
 export class CompanionSyncEngine {
   readonly deviceId: string;
-  readonly role: CompanionRole;
+  private currentRole: CompanionRole;
   private readonly roster: CompanionRoster;
   private readonly maxEntriesPerScope: number;
   private readonly defaultMaxBatchBytes: number;
@@ -1380,7 +1380,7 @@ export class CompanionSyncEngine {
   constructor(options: CompanionSyncEngineOptions) {
     if (options.deviceKey.length !== 32) throw new Error("A device signing key is 32 bytes");
     this.deviceId = deviceKeyZ32(options.deviceKey);
-    this.role = options.role;
+    this.currentRole = options.role;
     this.roster = options.roster;
     this.maxEntriesPerScope = Math.max(1, options.maxEntriesPerScope ?? COMPANION_SYNC_LIMITS.defaultMaxEntriesPerScope);
     this.defaultMaxBatchBytes = Math.min(
@@ -1391,6 +1391,20 @@ export class CompanionSyncEngine {
       Math.max(1, options.defaultMaxBatchItems ?? COMPANION_SYNC_LIMITS.maxBatchItems),
       COMPANION_SYNC_LIMITS.maxBatchItems,
     );
+  }
+
+  /** This device's role in the set; it only rides in the `sync.hello` frames this engine builds. */
+  get role(): CompanionRole {
+    return this.currentRole;
+  }
+
+  /**
+   * Changes this device's role in place. Logs, cursors and catch-up state stay as they are, so sessions already bound
+   * to this engine keep applying what they receive instead of feeding a replaced engine.
+   */
+  setRole(role: CompanionRole): void {
+    if (role !== "client" && role !== "companion") throw new Error("A companion role is client or companion");
+    this.currentRole = role;
   }
 
   private ensureScope(scope: CompanionScope): ScopeLogState {

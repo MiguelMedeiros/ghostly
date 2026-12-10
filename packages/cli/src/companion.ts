@@ -792,17 +792,7 @@ export class CompanionManager {
     secretToUse.fill(0);
     for (const revId of this.revokedIds) roster.revokeDevice(revId);
 
-    if (roleChanged) {
-      const snap = this.engine!.exportSnapshot();
-      this.engine = new CompanionSyncEngine({
-        deviceKey: signer.publicKey,
-        role: nextRole,
-        roster,
-        defaultMaxBatchBytes: LINK_MAX_BATCH_BYTES,
-        defaultMaxBatchItems: LINK_MAX_BATCH_ITEMS,
-      });
-      this.engine.restoreSnapshot(snap);
-    }
+    if (roleChanged) this.engine!.setRole(nextRole);
 
     for (const revId of newlyRevoked) {
       await this.closePeerLink(revId, false);
