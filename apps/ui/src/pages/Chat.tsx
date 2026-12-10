@@ -1024,7 +1024,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     <div role="status" data-testid="wake-call" data-state={wakeCall.waking ? "waking" : "gave-up"}
       className="top-notice flex items-center gap-3 rounded-lg border border-border bg-panel-header px-4 py-2 text-sm text-text-primary shadow-xl">
       <span>{fillNames(t(wakeCall.waking ? "calls.waking" : "calls.wakeGaveUp"), { name: shownName })}</span>
-      {wakeCall.waking && <button type="button" onClick={cancelWake} data-testid="wake-call-cancel" className="text-accent hover:text-accent-hover cursor-pointer">{t("common.cancel")}</button>}
+      {wakeCall.waking && <button type="button" onClick={cancelWake} data-testid="wake-call-cancel" className="tap-target text-accent hover:text-accent-hover cursor-pointer">{t("common.cancel")}</button>}
     </div>
   );
   // A call could not use the microphone or camera (refused, or none there), or "Hide my IP from contacts" kept it from

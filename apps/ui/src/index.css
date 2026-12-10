@@ -1355,7 +1355,9 @@ html .toast-place.toast-place-page[data-at="top"] {
 
 /* A notice at the top of the window (a call that waits for the contact, a link that could not be used): in the middle,
    as wide as its words up to the window less 1rem a side (a fixed box at 50% with no width is laid out in the half
-   that is left to its right), and below the status bar an installed iPhone app draws under. */
+   that is left to its right), and below the status bar an installed iPhone app draws under. Centred, it keeps the larger
+   of the two side insets on both sides, as Backup's centred panel does (BackupProgress.tsx): on a phone on its side a
+   notice two lines long stays clear of the notch and the rounded corners. */
 .top-notice {
   position: fixed;
   top: calc(0.75rem + env(safe-area-inset-top));
@@ -1363,7 +1365,7 @@ html .toast-place.toast-place-page[data-at="top"] {
   translate: -50% 0;
   z-index: 60;
   width: max-content;
-  max-width: calc(100% - 2rem);
+  max-width: calc(100% - 2 * max(1rem, env(safe-area-inset-left), env(safe-area-inset-right)));
 }
 
 /*
