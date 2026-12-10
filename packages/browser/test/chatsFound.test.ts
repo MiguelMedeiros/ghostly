@@ -232,6 +232,18 @@ describe("the chats' texts searched through the store", () => {
     expect(scanned.far).toBe(3_000);
   });
 
+  it("keeps the newest 16 queries of a chat, and reads the chat again for one asked before them", async () => {
+    const { port, scanned } = countingPort({ quiet: long("quiet", 100) });
+    const search = new ChatTextSearch(port);
+    const words = Array.from({ length: 17 }, (_, i) => `zz${i}q`);
+    for (const word of words) expect(await search.found(["quiet"], word)).toEqual([]);
+    expect(scanned.quiet).toBe(17 * 100);
+    expect(await search.found(["quiet"], words[16]!)).toEqual([]);
+    expect(scanned.quiet).toBe(17 * 100);
+    expect(await search.found(["quiet"], words[0]!)).toEqual([]);
+    expect(scanned.quiet).toBe(18 * 100);
+  });
+
   it("reads a chat for a longer word when the shorter one's read failed", async () => {
     const { port, scanned } = countingPort({ found: [row("found", "1", "a needle here")] });
     let fail = true;
