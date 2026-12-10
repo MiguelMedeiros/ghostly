@@ -22,9 +22,10 @@ const COLOR: Record<NoticeTone, string> = {
  * Copy button, never in the line itself. A plain `children` is the title, as the wallet's notices always were.
  * `problem` (lib/problemText.ts) gives the parts and the tone at once; its `info`, the why in the app's language, goes
  * behind the same ⓘ, above the English.
+ * `textId` names the title and next step (not the ⓘ or its Copy), for a refused field's `aria-describedby`.
  */
-export function Notice({ tone, title, next, details, problem, children, testId, className = "text-xs" }: {
-  tone?: NoticeTone; title?: ReactNode; next?: ReactNode; details?: string; problem?: Problem | null; children?: ReactNode; testId?: string; className?: string;
+export function Notice({ tone, title, next, details, problem, children, testId, textId, className = "text-xs" }: {
+  tone?: NoticeTone; title?: ReactNode; next?: ReactNode; details?: string; problem?: Problem | null; children?: ReactNode; testId?: string; textId?: string; className?: string;
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -39,7 +40,7 @@ export function Notice({ tone, title, next, details, problem, children, testId, 
     {more && status}
     <div role={kind === "error" ? "alert" : undefined} data-testid={testId} data-tone={kind} className={`${COLOR[kind]} ${className}`}>
       <div className="flex items-start gap-1.5">
-        <p className="m-0 min-w-0 flex-1 break-words">
+        <p id={textId} className="m-0 min-w-0 flex-1 break-words">
           {/* A title as it came (the engine's English) in its own direction: in Arabic its stop stays at its end. */}
           <span dir={ownDirection(head)} data-testid={testId ? `${testId}-title` : undefined}>{head}</span>
           {then && <span data-testid={testId ? `${testId}-next` : undefined} className="block text-text-secondary">{then}</span>}

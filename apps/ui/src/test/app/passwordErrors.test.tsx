@@ -308,6 +308,38 @@ describe("a refused lock password in Add a device", () => {
     expect(await screen.findByTestId("device-add-error")).toHaveTextContent("This password could not be set up for moving the profile. Try again.");
     expect(screen.getByTestId("device-add-notice")).toHaveTextContent("This password could not be set up for moving the profile. Try again.");
     expect(engine.callsTo("deviceEnrollInvite")).toHaveLength(0);
+    expect(stored()).toBeNull();
+  }, 30_000);
+
+  it("lengthening a short password or turning the lock back on leaves the stored lock settings untouched until the proof is set up", async () => {
+    const shortHash = await lockWith("1234");
+    const first = renderApp(<AddDeviceDialog onClose={() => {}} />);
+    let refuse = true;
+    first.engine.on("deviceHandoffVerifier", () => { if (refuse) throw new Error("offline"); });
+    first.engine.on("deviceEnrollInvite", () => ({ role: "inviter", step: "waiting", code: "ghostly1zexample", expires: Math.floor(Date.now() / 1000) + 600 }));
+    await first.user.type(screen.getByTestId("device-add-password"), "1234");
+    await first.user.click(screen.getByTestId("device-add-next"));
+    const againField = await screen.findByTestId("device-add-password-again");
+    await first.user.type(screen.getByTestId("device-add-password"), "long enough");
+    await first.user.type(againField, "long enough");
+    await first.user.click(screen.getByTestId("device-add-next"));
+    expect(await screen.findByTestId("device-add-error")).toHaveTextContent("This password could not be set up for moving the profile. Try again.");
+    expect(stored()).toBe(shortHash);
+    refuse = false;
+    await first.user.click(screen.getByTestId("device-add-next"));
+    expect(await screen.findByTestId("device-add-code")).toBeInTheDocument();
+    expect(stored()).not.toBe(shortHash);
+    expect(stored()).not.toBeNull();
+    first.unmount();
+
+    const longHash = await hashPassword("a long password");
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ lockScreen: { enabled: false, passwordHash: longHash, timeoutMinutes: 5 } }));
+    const second = renderApp(<AddDeviceDialog onClose={() => {}} />);
+    second.engine.on("deviceHandoffVerifier", () => { throw new Error("offline"); });
+    await second.user.type(screen.getByTestId("device-add-password"), "a long password");
+    await second.user.click(screen.getByTestId("device-add-next"));
+    expect(await screen.findByTestId("device-add-error")).toHaveTextContent("This password could not be set up for moving the profile. Try again.");
+    expect(JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}").lockScreen?.enabled).toBe(false);
   }, 30_000);
 
   it("the card goes with the error it repeats: once the field is typed in again", async () => {

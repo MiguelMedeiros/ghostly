@@ -20,7 +20,7 @@ export function Section({ title, children, testId, ref }: { title: ReactNode; ch
  * never becomes a one-letter column, and a button is never pushed out of the card: one wider than the row (a phone at
  * 200% text size) wraps its label.
  */
-export function Row({ label, hint, info, value, leading, children, testId }: {
+export function Row({ label, hint, info, value, leading, leadingClassName = "", children, testId }: {
   label: ReactNode;
   /** One short line: what changing it does. */
   hint?: ReactNode;
@@ -30,6 +30,8 @@ export function Row({ label, hint, info, value, leading, children, testId }: {
   value?: ReactNode;
   /** An icon or avatar before the text. */
   leading?: ReactNode;
+  /** Classes of the box around `leading`: hidden, it takes the gap before the text with it. */
+  leadingClassName?: string;
   /** The row's controls: buttons, a switch, a select. */
   children?: ReactNode;
   testId?: string;
@@ -37,7 +39,7 @@ export function Row({ label, hint, info, value, leading, children, testId }: {
   return (
     <div data-testid={testId} className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3.5">
       <div className={`flex items-center gap-3 min-w-0 ${hint ? "flex-[1_1_12rem]" : "flex-[1_1_8rem]"}`}>
-        {leading && <div className="shrink-0">{leading}</div>}
+        {leading && <div className={`shrink-0 ${leadingClassName}`}>{leading}</div>}
         <RowText label={label} hint={hint} info={info} />
       </div>
       {value !== undefined && <div className="shrink-0 whitespace-nowrap text-sm text-text-secondary tabular-nums">{value}</div>}
@@ -56,7 +58,7 @@ export function InfoButton({ open, onToggle, controls, label, testId, className 
   const more = label ?? i18n?.t("common.moreInfo") ?? "More info";
   return (
     <button type="button" data-testid={testId} aria-expanded={open} aria-controls={controls} aria-label={more} title={more} onClick={onToggle}
-      className={`relative shrink-0 grid place-items-center w-5 h-5 rounded-full text-text-muted hover:text-accent aria-expanded:text-accent transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent before:absolute before:-inset-2.5 max-md:before:-inset-3 before:content-[''] ${className}`}>
+      className={`relative shrink-0 grid place-items-center w-5 h-5 rounded-full text-text-muted hover:text-accent aria-expanded:text-accent transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent before:absolute before:-inset-2.5 touch:before:-inset-3 before:content-[''] ${className}`}>
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5" /><path d="M12 11v5.5M12 7.5v.01" /></svg>
     </button>
   );

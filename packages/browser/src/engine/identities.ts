@@ -131,7 +131,10 @@ export class IdentityDraftGone extends Error {
 }
 const MAX_PROOFS = 32;
 const now = () => Math.floor(Date.now() / 1000);
-/** A stored proof's id (its statement's hash), worked out once per binding: `own` runs at every emit, once per identity the DID lists. */
+/**
+ * A stored proof's id (its statement's hash), worked out once per binding: `own` runs at every emit, once per identity
+ * the DID lists, and a proof is found by its id at each challenge a contact sends (33 hashes for the 32nd proof).
+ */
 const ids = new WeakMap<IdentityBinding, string>();
 const proofId = (b: IdentityBinding) => { let id = ids.get(b); if (id === undefined) ids.set(b, id = identityStatement(b).id); return id; };
 
@@ -193,7 +196,7 @@ export class IdentityProofs {
   private drafts = new Map<string, { binding: IdentityBinding; seed: Uint8Array; at: number }>();
   private exchanges = new Map<string, IdentityExchange>();
   private saving: Promise<void> = Promise.resolve();
-  /** Each proof's share or removal under way, by proof id: `inTurn`. */
+  /** Each proof's share, withdrawal or removal under way, by proof id: `inTurn`. */
   private turns = new Map<string, Promise<void>>();
   private errors = new Map<string, string>();
   /**
@@ -388,7 +391,7 @@ export class IdentityProofs {
   };
 
   private async local(id: string): Promise<LocalIdentityProof | undefined> {
-    const p = this.proofs.find(x => identityStatement(x.binding).id === id);
+    const p = this.proofs.find(x => proofId(x.binding) === id);
     return p && { statement: identityStatement(p.binding), evidence: p.evidence, seed: await this.seedOf(id, p.seed), account: p.verified.subject };
   }
 
@@ -442,7 +445,7 @@ export class IdentityProofs {
     return this.inTurn(id, () => this.removeNow(id));
   }
   private async removeNow(id: string): Promise<void> {
-    const proof = this.proofs.find(p => identityStatement(p.binding).id === id);
+    const proof = this.proofs.find(p => proofId(p.binding) === id);
     if (!proof) return;
     for (const linkId of this.host.linkIds()) {
       const shared = this.host.ledger(linkId)?.shared.find(s => s.id === id);
@@ -457,8 +460,8 @@ export class IdentityProofs {
     const revocation: Revocation = { id, key: proof.binding.key, seed: proof.seed, revokedAt: now(), expiresAt: Math.min(proof.binding.expiresAt, proof.verified.expiresAt ?? Infinity) };
     // Kept whatever this clock says: the contacts decide expiry by theirs.
     const wasShared = this.everShared(proof);
-    await this.save((proofs, revocations) => proofs.some(p => identityStatement(p.binding).id === id)
-      ? [proofs.filter(p => identityStatement(p.binding).id !== id), wasShared ? [...revocations, revocation] : revocations]
+    await this.save((proofs, revocations) => proofs.some(p => proofId(p.binding) === id)
+      ? [proofs.filter(p => proofId(p.binding) !== id), wasShared ? [...revocations, revocation] : revocations]
       : [proofs, revocations]);
     if (wasShared) {
       // Not waited for here, but at the shutdown: a CLI one-shot `identity remove` ended before it reached any relay,
@@ -481,7 +484,7 @@ export class IdentityProofs {
     const last: Revocation[] = [
       ...this.revocations,
       ...this.proofs.filter(p => this.everShared(p)).map(p => ({
-        id: identityStatement(p.binding).id, key: p.binding.key, seed: p.seed, revokedAt: at, expiresAt: Math.min(p.binding.expiresAt, p.verified.expiresAt ?? Infinity),
+        id: proofId(p.binding), key: p.binding.key, seed: p.seed, revokedAt: at, expiresAt: Math.min(p.binding.expiresAt, p.verified.expiresAt ?? Infinity),
       })),
     ];
     await Promise.allSettled(last.map(r => this.publishRevocation(r)));
@@ -490,7 +493,7 @@ export class IdentityProofs {
 
   /** Marked when shared; the chats' ledgers still count for a proof shared before the mark was kept. */
   private everShared(p: StoredIdentityProof): boolean {
-    const id = identityStatement(p.binding).id;
+    const id = proofId(p.binding);
     return !!p.shared || this.host.linkIds().some(l => this.host.ledger(l)?.shared.some(s => s.id === id));
   }
 
@@ -776,17 +779,18 @@ export class IdentityProofs {
   private async shareNow(linkId: string, id: string): Promise<void> {
     const x = this.exchange(linkId);
     if (!x) throw new Error("Identities can be shared in paired chats only");
-    const p = this.proofs.find(q => identityStatement(q.binding).id === id);
+    const p = this.proofs.find(q => proofId(q.binding) === id);
     if (!p) throw new Error("That identity is no longer in your profile");
     if (Math.min(p.binding.expiresAt, p.verified.expiresAt ?? Infinity) <= now())
       throw new Error("This identity has expired. Make a new proof in your profile.");
     this.errors.delete(linkId);
     // Noted before it can leave the device: the chat's ledger goes if the chat is deleted, the contact's copy does not.
-    if (!p.shared) await this.save((proofs, revocations) => [proofs.map(q => identityStatement(q.binding).id === id ? { ...q, shared: true as const } : q), revocations]);
+    if (!p.shared) await this.save((proofs, revocations) => [proofs.map(q => proofId(q.binding) === id ? { ...q, shared: true as const } : q), revocations]);
     await x.share(id, !!this.host.channel(linkId));
   }
-  async withdraw({ linkId, id }: { linkId: string; id: string }): Promise<void> {
-    await this.exchange(linkId)?.withdraw(id, !!this.host.channel(linkId));
+  /** In the proof's turn: a share still under way had not named it in the chat yet, and went out after this found nothing. */
+  withdraw({ linkId, id }: { linkId: string; id: string }): Promise<void> {
+    return this.inTurn(id, async () => { await this.exchange(linkId)?.withdraw(id, !!this.host.channel(linkId)); });
   }
   /** The contact's proof, checked again: its revocation record, then the provider's own check. */
   async recheck({ linkId, id }: { linkId: string; id: string }): Promise<void> {
@@ -841,7 +845,8 @@ export class IdentityProofs {
       if (this.greeted.get(linkId) === session) return;
       // A new session with no close before it: what went on the old one is gone, as after a close. A share made
       // meanwhile waited there for a resend a minute later, and one its dead channel refused for the next connection.
-      if (this.greeted.has(linkId)) this.exchanges.get(linkId)?.stop();
+      // Only what the contact said it verifies stays (a contact's reloaded app says it again).
+      if (this.greeted.has(linkId)) this.exchanges.get(linkId)?.stop(true);
       this.exchange(linkId)?.ready();
       this.greeted.set(linkId, session);
     } catch { /* the channel closed again */ }

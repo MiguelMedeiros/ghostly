@@ -70,11 +70,16 @@ describe("the pinned message's bar, Unpin and a phone", () => {
     });
   });
 
-  describe("the pinned message's bar on a phone", () => {
-    it("has a 44 px row, ⓘ and ✕ on any touch screen (including >= 768 px phones on their side), and the desktop keeps its 32 px", () => {
+  describe("the pinned message's bar on a touch screen", () => {
+    // `touch:` is under 768 px or a coarse pointer: a phone on its side (874 × 402) and a tablet are 768 px or wider, and
+    // `max-md:` left them a 32 px ⓘ and ✕ and a 33 px line.
+    it("has a 44 px ⓘ, ✕ and line on every touch screen, a phone on its side included, and the desktop keeps its 32 px", () => {
       renderApp(<Chat />);
-      expect(screen.getByTestId("pinned-open")).toHaveClass("touch:min-h-11");
-      for (const id of ["pinned-info", "pinned-unpin"]) expect(screen.getByTestId(id)).toHaveClass("w-8", "h-8", "touch:w-[44px]", "touch:h-[44px]");
+      for (const id of ["pinned-info", "pinned-unpin"]) {
+        expect(screen.getByTestId(id)).toHaveClass("w-8", "h-8", "touch:w-[44px]", "touch:h-[44px]");
+        expect(screen.getByTestId(id).className).not.toMatch(/max-md:[wh]-/);
+      }
+      expect(screen.getByTestId("pinned-open")).toHaveClass("touch:min-h-[44px]");
     });
   });
 });

@@ -522,22 +522,16 @@ export class CallManager {
   async start(chat: string, options: { rate?: unknown }): Promise<Record<string, unknown>> {
     const link = this.callable(chat);
     this.refuseBusy(link.id);
-    // The contact's call held back here (QUICK_REDIAL_MS) may still ring there: ours would cross it, and theirs, the
-    // earlier offer, would win on their side while this side has already spent it. It rings here instead, as the apps do.
-    const held = this.held.get(link.id);
-    if (held && this.within(held.at, RING_MS)) {
-      this.incoming(link.id, held.offer);
-      this.refuseBusy(link.id);
-      throw new CliError("busy", "The contact is calling: their call rings here");
-    }
+    this.ringHeld(link.id);
     this.paced(link.id);
     // The default rate, as documented: auto-answer's rate is for the calls it answers, not the ones placed here.
     const rate = rateOf(options.rate, DEFAULT_RATE);
     const stack = await this.stack();
     // The contact may have been blocked (endBlocked had no call to end yet), or the chat gone, while the stack loaded;
-    // their call may have come in.
+    // their call may have come in, or been held back.
     this.callable(link.id);
     this.refuseBusy(link.id);
+    this.ringHeld(link.id);
     const call = this.add(link.id, "out", rate);
     try {
       await this.attach(call, (media) => CallMedia.offer(stack, media));
@@ -803,10 +797,12 @@ export class CallManager {
       } else if (silentMs >= afterMs && call.stalledFrom === null) {
         call.stalledFrom = heardAt;
         call.stalls++;
-        process.stderr.write(`ghostly: call ${call.id}: stalled, nothing heard from the contact for ${silentMs} ms\n`);
-        this.host.emit("call.stalled", `call.stalled:${call.id}:${call.stalls}`, { ...fields, silentMs });
+        // Whole ms, like `duration`: the audio's clock reads fractions.
+        const wholeMs = Math.round(silentMs);
+        process.stderr.write(`ghostly: call ${call.id}: stalled, nothing heard from the contact for ${wholeMs} ms\n`);
+        this.host.emit("call.stalled", `call.stalled:${call.id}:${call.stalls}`, { ...fields, silentMs: wholeMs });
       } else if (silentMs < afterMs && call.stalledFrom !== null) {
-        const gapMs = heardAt - call.stalledFrom;
+        const gapMs = Math.round(heardAt - call.stalledFrom);
         call.stalledFrom = null;
         process.stderr.write(`ghostly: call ${call.id}: resumed after ${gapMs} ms\n`);
         this.host.emit("call.resumed", `call.resumed:${call.id}:${call.stalls}`, { ...fields, silentMs: gapMs });
@@ -946,6 +942,19 @@ export class CallManager {
     throw new CliError("busy", "A call is already on in this chat");
   }
 
+  /**
+   * Refuses a call placed in a chat whose contact's call is held back here (QUICK_REDIAL_MS) and may still ring there:
+   * ours would cross it, and theirs, the earlier offer, would win on their side while this side has already spent it.
+   * It rings here instead, as the apps do.
+   */
+  private ringHeld(chat: string): void {
+    const held = this.held.get(chat);
+    if (!held || !this.within(held.at, RING_MS)) return;
+    this.incoming(chat, held.offer);
+    this.refuseBusy(chat);
+    throw new CliError("busy", "The contact is calling: their call rings here");
+  }
+
   private byChat(chat: string): Call | undefined {
     for (const call of this.calls.values()) if (call.chat === chat) return call;
     return undefined;
@@ -989,9 +998,10 @@ export class CallManager {
   /**
    * Refuses a ref that names no call and no chat, as `find` does, before a one-shot starts its chats (api.ts
    * `startOnceFound`): a chat's call may still ring once they start, so one named by its chat is not looked for here.
+   * The chat's id, when the ref names a chat and no call: the one chat to start, where that call rings.
    */
-  named(ref: string): void {
-    if (!this.calls.has(ref)) this.chatOfCall(ref);
+  named(ref: string): string | undefined {
+    return this.calls.has(ref) ? undefined : this.chatOfCall(ref).id;
   }
 
   private link(chat: string): LinkView | undefined {

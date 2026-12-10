@@ -123,6 +123,24 @@ describe("how full the call is", () => {
     expect(problem).not.toHaveClass("max-md:inset-x-2");
   });
 
+  // On a phone on its side (768 px wide or more) it kept the mouse's 36 px beside the header's 44 px Share and ⋮.
+  it("is a thumb's 44 px on any touch screen, as the header's Share and ⋮ are, and so are its notice's Close and Try again", async () => {
+    const { user, again } = button();
+    expect(join()).toHaveClass("min-h-9", "touch:min-h-[44px]", "touch:min-w-[44px]");
+    expect(join()).not.toHaveClass("max-md:min-h-[44px]");
+    again({ occupants: people(2) });
+    expect(join()).toHaveClass("min-h-9", "touch:min-h-[44px]", "touch:min-w-[44px]", "touch:px-[9px]");
+    expect(join()).not.toHaveClass("max-md:min-h-[44px]");
+    await user.click(join());
+    status = "failed";
+    again({ occupants: people(2) });
+    await waitFor(() => expect(screen.getByTestId("p2p-group-call-retry")).toBeInTheDocument());
+    for (const control of [screen.getByRole("button", { name: "Close" }), screen.getByTestId("p2p-group-call-retry")]) {
+      expect(control).toHaveClass("min-h-8", "touch:min-h-11");
+      expect(control).not.toHaveClass("max-md:min-h-11");
+    }
+  });
+
   it("full when the host says so, or at a lower cap it gives", () => {
     const { again } = button({ occupants: people(3), full: true });
     expect(join()).toHaveAccessibleName("Call is full (3/8)");

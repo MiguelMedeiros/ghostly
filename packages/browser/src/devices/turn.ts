@@ -47,7 +47,8 @@ export interface TurnStore {
    * otherwise it is dropped, and the record comes back as it is.
    */
   amend(profile: string, patch: DevicePatch, ifSecret?: string): Promise<DeviceRecord>;
-  move(profile: string, to: StoredDeviceState, patch?: DevicePatch): Promise<DeviceRecord>;
+  /** `ifSecret`: as `amend`'s, the state is kept too. */
+  move(profile: string, to: StoredDeviceState, patch?: DevicePatch, ifSecret?: string): Promise<DeviceRecord>;
 }
 const realStore: TurnStore = {
   read: readDeviceRecord,
@@ -242,6 +243,8 @@ export function newestSlots(held: Pick<Held, "record" | "ownSlot" | "ownKey" | "
 
 interface Held {
   record: DeviceRecord; keys: TurnKeys; ownSlot: number; ownKey: Uint8Array; stored: Uint8Array | null; storedRecord: TurnRecord | null;
+  /** The device-set secret `keys` were made from: `record` is replaced by every write in the check, and a set-update may land before one. */
+  d: string;
   /** This device wrote the packet it stored. */
   wrote: boolean;
   /** A record was written since this was read from the store (in this check). */
@@ -298,7 +301,7 @@ export class TurnKeeper {
     const storedRecord = read?.record ?? null;
     const author = storedRecord?.slots[storedRecord.author];
     const wrote = !!storedRecord && storedRecord.author === ownSlot && !!author && toBase64Url(author.key) === own.key;
-    return { record, keys, ownSlot, ownKey, stored, storedRecord, wrote };
+    return { record, keys, d: record.d, ownSlot, ownKey, stored, storedRecord, wrote };
   }
 
   /**
@@ -322,8 +325,15 @@ export class TurnKeeper {
     if (kept > (held.record.seenSequence ?? 0)) {
       // A new device secret taken while this read was out (a removal, `remove.ts`): the read was of the old address,
       // and its mark (that set's own tombstone, often) belongs to no record any more. Kept, it would close the new one.
+      // The read is a cheap early exit; the check that counts is made inside the write, behind a move still being
+      // written. The record held stays the old one then, so nothing this check goes on to store lands on the new one.
+      // Checked against the secret the read's keys are of: the record held may be the new one already (a settle write
+      // made after the set-update landed hands it back).
       const fresh = await this.store.read(this.options.profile);
-      if (!fresh || fresh.d === held.record.d) held.record = await this.store.amend(this.options.profile, { seenSequence: kept });
+      if (!fresh || fresh.d === held.d) {
+        const written = await this.store.amend(this.options.profile, { seenSequence: kept }, held.d);
+        if (written.d === held.d) held.record = written;
+      }
     }
     return read;
   }
@@ -479,6 +489,8 @@ export class TurnKeeper {
       if (!held) return null;
       const prior = held.record.state;
       if (prior !== "standby" && prior !== "superseded") throw new Error(`A ${prior} device does not force a takeover`);
+      // The secret the read and the write are of: a `set-update` (`links.ts`) does not wait for this keeper.
+      const secret = held.record.d;
       const read = await this.readWith(held, true);
       if (!read.good || read.result === "tombstone") return this.settle(held, read, true);
       // What the caller checks against the last record known before anything is written (`takeover.ts`): it throws to refuse.
@@ -495,11 +507,18 @@ export class TurnKeeper {
       held.record = await this.store.move(this.options.profile, "taking", { handoff: { role: "taking", step: `${TAKEOVER}${prior}`, ...(stopping ? { peer: stopping } : {}), back } });
       // The set of the newest record it knows, not only the one it stored: a device added since its last read stays listed.
       const slots = options.slots ?? newestSlots(held, read);
-      try { await this.writeWith(held, read.conditions, { turn, ...(slots ? { slots } : {}) }, true); } catch (error) {
-        // Nothing was put: the device is what it was.
-        if (!held.wroteNow) held.record = await this.store.move(this.options.profile, prior, { handoff: undefined, settle: undefined });
+      try {
+        // A new device secret taken while the read was out: the read, the keys and the set are of the old address.
+        if (held.record.d !== secret) throw new TurnSecretMovedError();
+        await this.writeWith(held, read.conditions, { turn, ...(slots ? { slots } : {}) }, true);
+      } catch (error) {
+        // Nothing was put: the device is what it was, or the standby a `set-update` makes it.
+        const to = error instanceof TurnSecretMovedError ? "standby" : prior;
+        if (!held.wroteNow) held.record = await this.store.move(this.options.profile, to, { handoff: undefined, settle: undefined });
         // No record can be written above what it saw: it stays what it was, and the host is told.
         if (error instanceof TurnClosedError) return this.exhausted(held, turnRow(prior, true), read);
+        // As `settle`: the read says nothing about the set now, and the next one is of the new address.
+        if (error instanceof TurnSecretMovedError) return { kind: "wait", read };
         throw error;
       }
       return this.settle(held, await this.readWith(held), true);
@@ -653,10 +672,17 @@ export class TurnKeeper {
       }
       case "become": {
         // A new device secret taken while this read was out (`links.ts`): the read was of the old address, and says
-        // nothing about the set this device is in now.
-        const fresh = await this.store.read(this.options.profile);
-        if (fresh && fresh.d !== held.record.d) return { kind: "wait", read };
+        // nothing about the set this device is in now. A forced takeover it was making is over, as in `raise`: the
+        // standby a `set-update` makes it, with nothing of the old address put back. The read is a cheap early exit;
+        // the check that counts is made inside the move.
         const takeover = held.record.state === "taking" && held.record.handoff?.step.startsWith(TAKEOVER) ? held.record.handoff.step.slice(TAKEOVER.length) as StoredDeviceState : null;
+        const secret = held.d;
+        const moved = async (): Promise<TurnOutcome> => {
+          if (takeover) held.record = await this.store.move(this.options.profile, "standby", { handoff: undefined, settle: undefined });
+          return { kind: "wait", read };
+        };
+        const fresh = await this.store.read(this.options.profile);
+        if (fresh && fresh.d !== secret) return moved();
         // A device that was forcing a takeover has no staged state, and goes back to the state it had.
         const state = takeover && action.undo === "staging" ? takeover : action.state;
         if (action.undo === "staging" && !takeover) {
@@ -701,7 +727,8 @@ export class TurnKeeper {
         held.record = await this.store.move(this.options.profile, state, {
           ...(takeover ? { handoff: undefined } : {}), ...(held.record.settle ? { settle: undefined } : {}), ...copy, ...lost, ...replacedBy, ...tombstoned,
           ...(won ? { takeovers, raise: pendingRaise("takeover", takeovers, this.now()), secretOffer: { why: "takeover" as const, at: this.now(), ...(stopped ? { key: stopped.key, device: stopped.name } : {}) } } : {}),
-        });
+        }, secret);
+        if (held.record.d !== secret) return moved();
         if (!action.then) return { kind: "gated", state, reload: action.reload, ...(action.notice ? { notice: action.notice } : {}), read };
         return this.carryOut(held, turnRow(state as DeviceState, true), action.then, read);
       }
@@ -717,7 +744,9 @@ export class TurnKeeper {
         if (read.result === "other" && !read.known && read.record && read.payload && !!listed && toBase64Url(listed.key) === toBase64Url(held.ownKey)) {
           // A new device secret taken while this read was out (a `set-update`, `setUpdate.ts`): the read was of the old
           // address, and its packet is no record at the new one. Checked in the same write, so none can land between.
-          const secret = held.record.d;
+          // Against the secret the read's keys are of: the record held may be the new one already (a settle write
+          // made after the set-update landed hands it back).
+          const secret = held.d;
           held.record = await this.store.amend(this.options.profile, { turn: read.record.turn, rev: read.record.rev, turnPacket: toBase64Url(read.payload), activeSlot: read.record.active, deviceSet: adoptedSet(held.record.deviceSet, held.storedRecord, read.record, held.record.activeSlot) }, secret);
           if (held.record.d !== secret) return { kind: "wait", read };
         }

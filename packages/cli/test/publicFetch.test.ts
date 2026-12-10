@@ -4,6 +4,7 @@ import { fetchLnurlJson } from "@ghostly/core";
 import { boundedIdentityFetch } from "@ghostly/browser/proofs/verify";
 import { nodeLnurlFetch, nodePublicFetch } from "../src/runtime/publicFetch";
 import { publicOnly } from "../src/runtime/pushSend";
+import { oddStatusServer } from "./support/oddStatusServer";
 
 // covers: proofs.share, profiles.public, wallet.lnurl.protocol
 
@@ -62,3 +63,27 @@ it("sends only a GET over HTTPS", async () => {
   await expect(get("http://8.8.8.8/")).rejects.toThrow(/HTTPS/);
   await expect(get("https://8.8.8.8/", { method: "POST" })).rejects.toThrow(/GET/);
 });
+
+it("an identity server's answer a Response cannot carry (205 with a body, a status of 600, a 101) is said at once, not thrown out of the request", async () => {
+  const server = await oddStatusServer("proof.example");
+  vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", "0");
+  const thrown: unknown[] = [];
+  const caught = (error: unknown) => { thrown.push(error); };
+  process.on("uncaughtException", caught);
+  try {
+    const read = boundedIdentityFetch({ online: () => true, timeoutMs: 3_000, fetcher: nodePublicFetch(server.lookup) });
+    const started = Date.now();
+    server.state.status = 205;
+    expect((await read(`${server.origin}/.well-known/did.json`)).status).toBe(205);
+    for (const status of [600, 999, 101]) {
+      server.state.status = status;
+      await expect(read(`${server.origin}/.well-known/did.json`), String(status)).rejects.toThrow(String(status));
+    }
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(thrown).toEqual([]);
+  } finally {
+    process.off("uncaughtException", caught);
+    vi.unstubAllEnvs();
+    await server.close();
+  }
+}, 30_000);

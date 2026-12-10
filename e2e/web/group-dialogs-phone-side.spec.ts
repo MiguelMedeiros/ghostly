@@ -105,7 +105,9 @@ test("on a phone on its side a group's New, Share, Link ask, members, Leave dial
     await page.getByTestId("message-menu").getByTestId("message-pin").click();
     await expect(page.getByTestId("pinned-bar")).toBeVisible();
 
-    for (const target of await smallTargets(page, 44, "[data-testid=group-members], [data-testid=group-options], [data-testid=pinned-bar] button")) {
+    // The call button beside them too (a group with no call node calls directly, WISP 603): it kept the mouse's 36 px.
+    await expect(page.getByTestId("p2p-group-call-join")).toBeVisible();
+    for (const target of await smallTargets(page, 44, "[data-testid=group-members], [data-testid=group-options], [data-testid=p2p-group-call-join], [data-testid=pinned-bar] button")) {
       small.push(`${language} group header/pinned: ${target.name} ${target.width}x${target.height} (${target.stops})`);
     }
     if (shots) await page.screenshot({ path: join(shots, `${tag}-pinned-bar-844-${language}.png`), animations: "disabled" });

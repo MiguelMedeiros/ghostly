@@ -9,8 +9,8 @@ import { previewText } from "../../lib/chatList";
 import { publicKeyLabel } from "../../lib/publicKeyLabel";
 import { servicesPlatform } from "../../lib/platform";
 import type { ChatMessage } from "../../lib/types";
-import { fakeEngine, linkView } from "../fakeEngine";
-import { REGTEST_INVOICE } from "../payments/fixtures";
+import { fakeEngine, linkView, paymentView } from "../fakeEngine";
+import { mint, REAL_MINT, REGTEST_INVOICE } from "../payments/fixtures";
 import { renderApp } from "../render";
 import type { MessageReaction } from "@ghostly/browser/shared/types";
 import { fileURLToPath } from "node:url";
@@ -1536,5 +1536,23 @@ describe("a message that cannot be drawn, and what a peer can put in one", () =>
       expect(screen.queryByTestId("rich-codeblock")).toBeNull();
       expect(screen.getByTestId("message-text").textContent).toBe(deep);
     });
+  });
+});
+
+// A contact's payment is dated by its clock; its row's timestamp is when it came to this device, which decides.
+describe("MessageBubble: a payment's \"just arrived\" marks", () => {
+  const settled = (createdAt: number) =>
+    fakeEngine.setState({ links: [linkView()], wallet: { mints: [mint(REAL_MINT, 0)] }, payments: { "pay-1": paymentView({ kind: "payment", direction: "in", state: "settled", createdAt }) } });
+
+  it("shine for a payment that just came, dated an hour behind", () => {
+    settled(Date.now() - 3_600_000);
+    bubble({ paymentId: "pay-1", timestamp: Date.now(), sentAt: Date.now() - 3_600_000 });
+    expect(screen.getByTestId("payment-bubble")).toHaveClass("animate-sats-shine");
+  });
+
+  it("do not shine again for one that came a minute ago, dated a minute ahead", () => {
+    settled(Date.now() + 60_000);
+    bubble({ paymentId: "pay-1", timestamp: Date.now() - 60_000, sentAt: Date.now() + 60_000 });
+    expect(screen.getByTestId("payment-bubble")).not.toHaveClass("animate-sats-shine");
   });
 });

@@ -1,4 +1,4 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MAX_GROUP_NAME_LENGTH, createIdentity, encodeCommunityLink, encodeGroupEntryLink } from "@ghostly/core";
 import type { GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
@@ -734,10 +734,10 @@ describe("GroupLinkPanel", () => {
     await user.click(screen.getByTestId("group-link-ask-confirm"));
     view.rerender(<GroupLinkPanel group={admin({ entryLink: next })} />);
     expect(screen.getByTestId("group-link-live")).toBe(live);
-    expect(live).toHaveTextContent("New link made: the one shared before no longer works");
+    await waitFor(() => expect(live).toHaveTextContent("New link made: the one shared before no longer works"));
   });
 
-  it.each([false, true])("tells a member whose share dialog is open that the admin turned the link off, then made a new one (large: %s)", large => {
+  it.each([false, true])("tells a member whose share dialog is open that the admin turned the link off, then made a new one (large: %s)", async large => {
     const community = (entry?: string) => groupView({ id, status: "active", profile: "community", isAdmin: false, members, entryLink: entry });
     const link = encodeCommunityLink({ g: id, host: createIdentity().pubKeyZ32 });
     const view = renderApp(<GroupLinkPanel group={community(link)} large={large} />);
@@ -745,9 +745,25 @@ describe("GroupLinkPanel", () => {
     view.rerender(<GroupLinkPanel group={community()} large={large} />);
     expect(screen.getByTestId("group-link")).toHaveAttribute("data-state", "off");
     expect(screen.getByTestId("group-link-live")).toBe(live);
-    expect(live).toHaveTextContent("The admin turned the link off");
+    await waitFor(() => expect(live).toHaveTextContent("The admin turned the link off"));
     view.rerender(<GroupLinkPanel group={community(encodeCommunityLink({ g: id, host: createIdentity().pubKeyZ32 }))} large={large} />);
-    expect(live).toHaveTextContent("The admin made a new link");
+    await waitFor(() => expect(live).toHaveTextContent("The admin made a new link"));
+  });
+
+  // A status whose text stays the same is not said again: a second New link while the panel is open empties the line first.
+  it.each([true, false])("says a second New link again, emptied first (admin: %s)", async isAdmin => {
+    const panel = (entry: string) => <GroupLinkPanel group={groupView({ id, status: "active", profile: "community", isAdmin, members, entryLink: entry })} />;
+    const view = renderApp(panel(encodeCommunityLink({ g: id, host: createIdentity().pubKeyZ32 })));
+    const live = screen.getByTestId("group-link-live");
+    const said = isAdmin ? "New link made: the one shared before no longer works" : "The admin made a new link";
+    view.rerender(panel(encodeCommunityLink({ g: id, host: createIdentity().pubKeyZ32 })));
+    await waitFor(() => expect(live).toHaveTextContent(said));
+    const texts: string[] = [];
+    const watch = new MutationObserver(() => texts.push(live.textContent ?? ""));
+    watch.observe(live, { childList: true, characterData: true, subtree: true });
+    view.rerender(panel(encodeCommunityLink({ g: id, host: createIdentity().pubKeyZ32 })));
+    await waitFor(() => expect(texts.slice(-2)).toEqual(["", said]));
+    watch.disconnect();
   });
 
   it("shows and hides the QR", async () => {
