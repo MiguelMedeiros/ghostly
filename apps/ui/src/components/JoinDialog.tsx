@@ -121,26 +121,29 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
       onJoinGroup(value.trim()).catch((cause: unknown) => {
         if (closed.current) return;
         joined.current = false; busyRef.current = false; setBusy(false);
-        setError(cause instanceof Error ? problemText(cause, t) : said(t("join.invalid"))); setManual(true);
+        setOwn(null); setError(cause instanceof Error ? problemText(cause, t) : said(t("join.invalid"))); setManual(true);
       });
       return;
     }
     // A group's link that does not read (a character lost): said as one, with what to do, not as "not an invite".
     // Its bare code is found in any quotes a working one is read in (`unwrapPasted`: „…“, ‹…›, `…`).
     if (onJoinGroup && (/(?:^|[\s/#<("'«“[])group[12]\//.test(value) || /^group[12]\//.test(unwrapPasted(value)))) {
-      setError({ tone: "error", title: t("group.link.broken"), next: t("group.link.brokenNext") }); setManual(true); return;
+      setOwn(null); setError({ tone: "error", title: t("group.link.broken"), next: t("group.link.brokenNext") }); setManual(true); return;
     }
     const reading = readInvite(value);
     // A good code that adds a device (WISP 06), scanned from the active device with Join: it goes where such a code goes.
     if (!reading.ok && reading.reason === "device" && readDeviceInvite(value).ok) { joined.current = true; close(); offerDeviceLink(value.trim()); return; }
     // The reason, as WISP 801 words it: a typo, a newer version, not an invite at all, or a damaged one.
-    if (!reading.ok) { setError({ tone: "error", title: t(INVITE_REFUSAL_MESSAGE[reading.reason]) }); setManual(true); return; }
+    // A refusal takes the place of a notice for this profile's own invite, as Paste and Scan clear it; the field it
+    // opens takes the focus (from that notice's Open that chat too).
+    if (!reading.ok) { setOwn(null); setError({ tone: "error", title: t(INVITE_REFUSAL_MESSAGE[reading.reason]) }); setManual(true); return; }
     const outcome = classifyInvite(reading.keys);
-    if (outcome.kind === "own") { setError(null); setManual(false); setOwn(outcome.sessionId); return; }
+    // The camera stops here as on a join, so no later frame's refusal shows beside the notice; keys on its Cancel go to Scan.
+    if (outcome.kind === "own") { if (document.activeElement === cancelButton.current) focusSwap.current = "scan"; stop(); setError(null); setManual(false); setOwn(outcome.sessionId); return; }
     joined.current = true; stop();
     if (outcome.kind === "joined") { showJoinNotice("join.alreadyIn"); (onOpenChat ?? (() => onJoin?.(reading.keys)))(outcome.sessionId); return; }
     // A chat that could not be stored (no room left) is said here, the dialog still open: the invite was good.
-    try { onJoin?.(reading.keys); } catch (cause) { joined.current = false; setError(problemText(cause, t)); setManual(true); }
+    try { onJoin?.(reading.keys); } catch (cause) { joined.current = false; setOwn(null); setError(problemText(cause, t)); setManual(true); }
   };
   const paste = async () => {
     if (busyRef.current || joined.current || closed.current) return;

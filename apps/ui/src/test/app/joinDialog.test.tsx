@@ -526,6 +526,63 @@ describe("Join's camera scan when the camera ends", () => {
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(qr.calls).toBe(after);
   });
+
+  // The camera read this profile's own invite and kept reading: a later frame's refused code then showed its error
+  // beside "This is your own invite", with a stale Open that chat and both Cancels on screen.
+  describe("reading this profile's own invite", () => {
+    function ownInvite() {
+      const { mine, inviteCode } = createChatInvite();
+      ensureSession({ seedB64: mine.seedB64, peerPubKeyB64: mine.peerPubKeyZ32, encKeyB64: mine.encKeyB64, profile: "paired-chat/1", participationSeedB64: mine.participationSeedB64 }, { inviteCode });
+      const typo = inviteCode.slice(0, 50) + (inviteCode[50] === "q" ? "p" : "q") + inviteCode.slice(51);
+      return { inviteCode, typo };
+    }
+    const typoAlert = "This code has a typo";
+
+    it("stops the camera as a join does, reads no further frame, and gives the keys on its Cancel to Scan", async () => {
+      const { inviteCode, typo } = ownInvite();
+      const { user } = renderApp(<JoinDialog onJoin={() => {}} onOpenChat={() => {}} onClose={() => {}} />);
+      qr.data = inviteCode;
+      act(() => screen.getByRole("button", { name: "Scan QR" }).focus());
+      await user.keyboard("{Enter}");
+      expect(await screen.findByTestId("join-own-invite")).toBeInTheDocument();
+      expect(track.readyState).toBe("ended");
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Scan QR" })).toHaveFocus());
+      // A broken code in view next is never read: the notice stays alone.
+      const after = qr.calls;
+      qr.data = typo;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(qr.calls).toBe(after);
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(screen.getByRole("alert")).toHaveTextContent("This is your own invite");
+      // A later scan of it takes the notice's place.
+      track.readyState = "live";
+      await user.click(screen.getByRole("button", { name: "Scan QR" }));
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(typoAlert));
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(screen.queryByTestId("join-own-invite")).toBeNull();
+      expect(document.activeElement).not.toBe(document.body);
+    });
+
+    it("a refused code read after it takes the notice's place, and the focus on Open that chat goes to the field", async () => {
+      const { inviteCode, typo } = ownInvite();
+      renderApp(<JoinDialog onJoin={() => {}} onOpenChat={() => {}} onClose={() => {}} />);
+      qr.data = inviteCode;
+      fireEvent.click(screen.getByRole("button", { name: "Scan QR" }));
+      const openChat = await screen.findByTestId("join-open-chat");
+      act(() => openChat.focus());
+      // A screenshot of a broken copy of the code, pasted on the dialog.
+      vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 400, height: 400, close() {} })));
+      const PNG = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 1, 144, 0, 0, 1, 144, 8, 6, 0, 0, 0];
+      const file = new File([new Uint8Array(PNG)], "Screenshot.png", { type: "image/png" });
+      qr.data = typo;
+      fireEvent.paste(screen.getByRole("dialog"), { clipboardData: { files: [file], types: ["Files"], items: [{ kind: "file", type: file.type, getAsFile: () => file }], getData: () => "" } });
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(typoAlert));
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(screen.queryByTestId("join-own-invite")).toBeNull();
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Invite code" })).toHaveFocus());
+    });
+  });
 });
 
 // covers: invite.qr.image
