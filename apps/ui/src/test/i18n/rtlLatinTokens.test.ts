@@ -114,7 +114,7 @@ const componentStrings = (dir: string, language: string) =>
 const COMPONENT_NAMED: readonly (readonly [string, string, string])[] = [
   ["components/escrowCard/i18n", "create.mainnetConfirmCheck", "bc1p..."],
   ["components/escrowCard/i18n", "create.mainnetWarningBody", "bc1p..."],
-  ["components/escrowCard/i18n", "join.mainnetHint", "bc1p..."],
+  ["components/escrowCard/i18n", "fund.mainnetHint", "bc1p..."],
   ["miniapps/plsEscrowStudio/i18n", "builder.mainnetBlockedNext", "tb1..."],
 ];
 
