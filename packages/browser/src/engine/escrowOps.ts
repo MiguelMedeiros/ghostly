@@ -2794,6 +2794,9 @@ export class EscrowOps {
 
   private isWatchable(rec: EscrowStoredRecord): boolean {
     if (rec.addressMismatch || !rec.machine.recomputedAddress) return false;
+    // A Mainnet (Beta) address is looked up only by the contract's parties, whatever the setting: a member who is not
+    // one never sends it to a public explorer. A party keeps watching after turning the setting off, so it can settle.
+    if (rec.machine.network === "bitcoin" && !this.myRoleIn(rec)) return false;
     const s = rec.machine.state;
     return (
       s === "joined" ||
