@@ -2060,11 +2060,12 @@ async function callPipeCommand(argv: string[]): Promise<void> {
     call = await client.call("call.get", ref ? { call: ref } : {}, { timeoutMs: ANSWER_MS }) as typeof call;
     if (!call.audio) throw new CliError("unavailable", "That call has no audio yet: answer it first");
     const id = call.call;
+    // A close of the pipe's own (its `call.get` in `whyClosed` timed out on a daemon that is busy) is no daemon gone.
     await client.subscribe(undefined, (event) => {
       if (event.type !== "call.ended" || event.call !== id) return;
       reason = String(event.reason);
       heard?.();
-    }, () => { daemonGone = true; heard?.(); });
+    }, (ownClose) => { if (!ownClose) daemonGone = true; heard?.(); });
   } catch (error) {
     client.close();
     throw error;
