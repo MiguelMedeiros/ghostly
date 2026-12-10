@@ -267,7 +267,8 @@ const QUIET_FRAMES = new Set(["paired-ping", "paired-pong", "paired-bye", "paire
 /**
  * What a session a move replaced still reads while its channel retires (`SWITCH_RETIRE_MS`): the contact's texts,
  * reactions, pins and edits, and its receipts of this side's, which it sends on that session until its own side moves.
- * Its files/3 frames too (a cancel, a pause, a file's check): `ChatFiles` answers them on the session now.
+ * Its files/3 frames too (a cancel, a pause, a file's check): `ChatFiles` answers them on the session now. And its
+ * `group-*` frames (WISP 900), still only while both said groups: `Groups` takes each once, whichever session it came on.
  */
 const RETIRING_FRAMES = new Set(["paired-message", "paired-received", REACTION_FRAME, REACTED_FRAME, PIN_FRAME, PINNED_FRAME, EDIT_FRAME, EDITED_FRAME, ...FILE_FRAMES]);
 /**
@@ -4789,7 +4790,7 @@ export class GhostLink {
           if (replaced) { this.options.events?.onDataLinkState?.("open"); this.emitFilesSession(true); }
         },
         onApplication: async data => {
-          // A session a move replaced, while its channel retires: only what `RETIRING_FRAMES` names is read on it.
+          // A session a move replaced, while its channel retires: only what `RETIRING_FRAMES` names (and `group-*`) is read on it.
           const retired = this.channel !== channel;
           if (retired && !this.retiring.has(channel)) return;
           // Anything from the peer shows the session is alive.
@@ -4814,7 +4815,7 @@ export class GhostLink {
           if (data.length > 60 * 1024) return;
           let frame: Record<string, unknown>;
           try { frame = JSON.parse(data); } catch { return; }
-          if (retired && !RETIRING_FRAMES.has(String(frame?.t))) return;
+          if (retired && !RETIRING_FRAMES.has(String(frame?.t)) && !String(frame?.t).startsWith("group-")) return;
           // What the two people do (texts, receipts, typing, files, calls, payments...), not the session's upkeep.
           if (frame && typeof frame === "object" && !QUIET_FRAMES.has(String(frame.t))) this.activityAt = Date.now();
           if (frame?.t === "paired-ping") { try { channel.send(JSON.stringify({ t: "paired-pong" })); } catch { /* closing */ } return; }
