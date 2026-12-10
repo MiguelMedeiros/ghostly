@@ -49,6 +49,17 @@ describe("a one-shot on a chat nobody joined yet", () => {
     expect(answer).toMatchObject({ confirmed: false, note: expect.stringContaining("Nobody joined this chat yet") });
   });
 
+  // A message sent again by hand is no longer only waiting here: its removal is kept for the contact, and the delete sat
+  // its whole 30 s, then failed `timeout` (exit 4), though its own words said nobody had joined.
+  it("a delete for everyone of a message sent again answers at once too", { timeout: 60_000 }, async () => {
+    const { dir, chat, messageId } = await unjoined("delete-everyone");
+    ok(await ghostly(["--home", dir, "message", "retry", chat, messageId]));
+    const from = performance.now();
+    const answer = ok(await ghostly(["--home", dir, "message", "delete", chat, messageId, "--everyone"]));
+    expect(performance.now() - from).toBeLessThan(15_000);
+    expect(answer).toMatchObject({ messageId, everyone: true, confirmed: false, note: expect.stringMatching(/^Nobody joined this chat yet: the removal goes once they join while this profile is online/) });
+  });
+
   it("still waits when --wait is given, and its timeout says it goes once the contact joins", { timeout: 60_000 }, async () => {
     const { dir, chat, messageId } = await unjoined("wait");
     const reacted = error(await ghostly(["--home", dir, "react", chat, messageId, "👍", "--wait", "confirmed", "--timeout", "1"]), "timeout", 4);
