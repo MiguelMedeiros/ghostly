@@ -703,6 +703,19 @@ describe("A QR screenshot pasted or dropped on Join", () => {
       expect(huge.done).toHaveBeenCalledTimes(1);
     });
 
+    it("a picture the app holds, refused unread after this profile's own invite, takes that notice's place", async () => {
+      const { mine, inviteCode } = createChatInvite();
+      ensureSession({ seedB64: mine.seedB64, peerPubKeyB64: mine.peerPubKeyZ32, encKeyB64: mine.encKeyB64, profile: "paired-chat/1", participationSeedB64: mine.participationSeedB64 }, { inviteCode });
+      const { user, engine } = renderApp(<JoinDialog onJoin={() => {}} onOpenChat={() => {}} onClose={() => {}} />);
+      engine.readClipboardText = vi.fn(async () => inviteCode);
+      await user.click(screen.getByRole("button", { name: "Paste from clipboard" }));
+      expect(await screen.findByTestId("join-own-invite")).toBeInTheDocument();
+      fakeEngine.readClipboardFiles = vi.fn(async () => [held("photo.png", 12 * 1024 * 1024 + 1)]);
+      fireEvent.paste(dialog(), { clipboardData: transfer({}) });
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Choose an image smaller than 12 MB."));
+      expect(screen.queryByTestId("join-own-invite")).toBeNull();
+    });
+
     it("a picture the app made a PNG of is judged by its pixels, not by how many bytes its PNG came to", async () => {
       // A 12 MP phone photo of a QR: 14 MB once the app packs it as a PNG, while the same picture as a JPEG reads.
       const { invite } = createLink();
