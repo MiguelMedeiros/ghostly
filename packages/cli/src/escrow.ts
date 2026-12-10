@@ -14,6 +14,7 @@ import { shellWord } from "./shellWord";
 import {
   bool,
   chatOrGroup,
+  keptForJoin,
   list,
   node,
   num,
@@ -456,7 +457,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
     if (description) guardText(description, force, "description", "post it");
 
     try {
-      return await node(ctx).escrowMarketPost({
+      const posted = await node(ctx).escrowMarketPost({
         linkId,
         id: str(params, "id"),
         listingType,
@@ -465,6 +466,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
         description,
         priceSats: params.priceSats !== undefined ? num(params, "priceSats", 0, { min: 0, whole: true }) : undefined,
       });
+      return { ...posted, ...keptForJoin(ctx, linkId, "the listing") };
     } catch (error) {
       toEscrowCliError(error);
     }
@@ -489,7 +491,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
     const linkId = requiredScopeLinkId(ctx, params);
     const id = str(params, "id", true);
     try {
-      return await node(ctx).escrowMarketClose({ linkId, id });
+      return { ...await node(ctx).escrowMarketClose({ linkId, id }), ...keptForJoin(ctx, linkId, "the listing's close") };
     } catch (error) {
       // The engine's `MarketListingNotFoundError` (by its name): no active listing of mine has that id there.
       if (error instanceof Error && error.name === "MarketListingNotFoundError") {

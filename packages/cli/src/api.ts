@@ -961,7 +961,7 @@ const METHODS: Record<string, Method> = {
     if (message.sender !== "me") throw noMessage(messageId, place, { whose: "of yours", tail: ": only your own messages are sent again" });
     if (message.delivery === "delivered") throw new CliError("refused", "Nothing to send again: it was delivered");
     await node(ctx).retryMessage({ linkId: link.id, messageId });
-    return { chat: link.id, messageId };
+    return { chat: link.id, messageId, ...keptForJoin(ctx, link.id, "the message") };
   },
   // `--purge` folds the store even when the delete answers no (`foldsAnyway`): a message already gone, another's.
   "chat.delete": foldsAnyway(async (ctx, params) => {
