@@ -147,8 +147,13 @@ export class ChatTextSearch {
     }
     const existing = scope.results.get(normalizedQuery);
     if (existing) return existing;
+    // Each letter typed is a new query. A shorter one this one holds that found nothing in the chat (since it last changed)
+    // means this one finds nothing there either: the chat is not read again, and a read still running for it is waited
+    // for, not run a second time beside it. A long chat was read whole at every letter (~6.5 s for 100,000 rows in IDB).
+    const shorter = [...scope.results].filter(([query]) => normalizedQuery.includes(query)).map(([, found]) => found);
     const targetScope = scope;
     const run = (async (): Promise<boolean> => {
+      for (const found of shorter) if (!(await found.catch(() => true))) return false;
       let cursor: MessageSearchCursor | undefined;
       for (;;) {
         const page = await this.storage!.searchMessages(rawQuery, {

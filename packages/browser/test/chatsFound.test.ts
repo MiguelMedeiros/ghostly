@@ -1,7 +1,8 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createIdentity, type PkarrTransport } from "@ghostly/core";
-import { ChatTextSearch, SEARCH_KEPT_MS } from "../src/engine/chatSearch";
+import { ChatTextSearch, SEARCH_KEPT_MS, type SearchPortSource } from "../src/engine/chatSearch";
+import { messageMatchesSearch, normalizeSearchQuery } from "../src/engine/storagePort";
 import { GhostlyNode } from "../src/engine/node";
 import { db } from "../src/engine/db";
 import { STORES, transact } from "../src/shared/idb";
@@ -152,6 +153,72 @@ describe("the chats' texts searched in the engine", () => {
     expect(await found(reason)).toEqual([]);
     expect(await found("already spent")).toEqual([]);
     expect(await found("the club")).toEqual(["texts"]);
+  });
+});
+
+/**
+ * The store's bounded search (`StoragePort.searchMessages`), newest row first, as IndexedDB walks `byLinkTime`: it counts
+ * the rows it reads per chat.
+ */
+function countingPort(stored: Record<string, StoredMessage[]>) {
+  const scanned: Record<string, number> = {};
+  const port: SearchPortSource = {
+    async searchMessages(query, { linkId, limit, cursor, maxScan }) {
+      const normalized = normalizeSearchQuery(query);
+      const rows = [...stored[linkId!] ?? []].sort((a, b) => b.timestamp - a.timestamp || (a.id < b.id ? 1 : -1));
+      let at = cursor ? rows.findIndex((m) => m.id === cursor.id) + 1 : 0;
+      const messages: StoredMessage[] = [];
+      for (let read = 0; at < rows.length; at++, read++) {
+        if (messages.length >= limit || (maxScan !== undefined && read >= maxScan)) {
+          const last = rows[at - 1]!;
+          return { messages, nextCursor: { linkId: linkId!, timestamp: last.timestamp, id: last.id } };
+        }
+        scanned[linkId!] = (scanned[linkId!] ?? 0) + 1;
+        if (messageMatchesSearch(rows[at]!, normalized)) messages.push(rows[at]!);
+      }
+      await Promise.resolve();
+      return { messages };
+    },
+  };
+  return { port, scanned };
+}
+
+describe("the chats' texts searched through the store", () => {
+  /*
+   * Each letter typed in the chat list's search is a new query. A long chat with none of it was read whole again at each
+   * letter, in IndexedDB, beside the reads the letters before it still ran: about 6.5 s a letter for 100,000 rows in the
+   * extension's peer. A query holding a shorter one that found nothing in a chat finds nothing there either.
+   */
+  const long = (linkId: string, count: number) => Array.from({ length: count }, (_, i) => row(linkId, String(i + 1), `lorem ipsum dolor sit amet ${i}`));
+
+  it("reads a long chat with none of the word once while it is typed, not once per letter", async () => {
+    const { port, scanned } = countingPort({ quiet: long("quiet", 3_000), other: [...long("other", 10), row("other", "99", "a needle here")] });
+    const search = new ChatTextSearch(port);
+    for (const typed of ["n", "ne", "nee", "need", "needl", "needle"]) expect(await search.found(["quiet", "other"], typed)).toEqual(["other"]);
+    expect(scanned.quiet).toBe(3_000);
+  });
+
+  it("reads it once too when the letters come before the first answer, as a page sends them", async () => {
+    const { port, scanned } = countingPort({ quiet: long("quiet", 3_000), other: [row("other", "1", "a needle here")] });
+    const search = new ChatTextSearch(port);
+    const answers = await Promise.all(["n", "ne", "nee", "need"].map((typed) => search.found(["quiet", "other"], typed)));
+    expect(answers).toEqual([["other"], ["other"], ["other"], ["other"]]);
+    expect(scanned.quiet).toBe(3_000);
+  });
+
+  it("reads a chat again for a longer word once it changed, and where the shorter one was found", async () => {
+    const stored = { quiet: long("quiet", 600) };
+    const { port, scanned } = countingPort(stored);
+    const search = new ChatTextSearch(port);
+    expect(await search.found(["quiet"], "nee")).toEqual([]);
+    stored.quiet = [...stored.quiet, row("quiet", "700", "the needle came")];
+    search.changed("quiet", ["700"]);
+    expect(await search.found(["quiet"], "need")).toEqual(["quiet"]);
+    // "lo" is found at the newest row; "lor" is read again, and found there too.
+    expect(await search.found(["quiet"], "lo")).toEqual(["quiet"]);
+    expect(await search.found(["quiet"], "lor")).toEqual(["quiet"]);
+    expect(await search.found(["quiet"], "lorx")).toEqual([]);
+    expect(scanned.quiet).toBe(600 + 1 + 2 + 2 + 601);
   });
 });
 
