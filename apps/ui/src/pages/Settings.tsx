@@ -161,6 +161,10 @@ export function Settings() {
   // check starts on its own) can turn into Update and restart, and the next Enter would install. The row takes it then.
   const updateRow = useRef<HTMLDivElement>(null);
   useFocusKept(updateRow, () => updateRow.current?.querySelector<HTMLElement>("a[data-update-action]") ?? null);
+  // The language that did not load comes (Try again, or asked again by itself) while the line's Try again or Reload has
+  // the focus: the line goes with them, and the focus goes to the Language select, not to the page.
+  const languageRow = useRef<HTMLDivElement>(null);
+  useFocusKept(languageRow, () => languageRow.current?.querySelector<HTMLElement>('[data-testid="settings-language"]') ?? null);
   const chosenLanguageName = LANGUAGE_OPTIONS.find((option) => option.value === settings.language)?.native ?? settings.language;
   const install = useInstallState();
   // Wake-up push (WISP 401 § Wake-up push): the installed web app only.
@@ -760,6 +764,7 @@ export function Settings() {
           </div>
         </Row>
         <TextSizeSetting />
+        <div ref={languageRow}>
         <Row label={t("settings.language")}
           hint={languageNotLoaded ? (
             // A new version found: a deploy replaced this build, whose language files are gone from the server, so asking
@@ -785,6 +790,7 @@ export function Settings() {
           <Select fit aria-label={t("settings.language")} data-testid="settings-language" value={settings.language} onChange={handleLanguageChange}
             options={LANGUAGE_OPTIONS.map((option) => ({ value: option.value, label: option.native, description: option.label === option.native ? undefined : option.label }))} />
         </Row>
+        </div>
         {translateOffered() && <TranslateSettings />}
         <Row label={t("settings.reduceMotion")} hint={t("settings.reduceMotionHint")}>
           <Switch testId="settings-reduce-motion" label={t("settings.reduceMotion")} checked={settings.reduceMotion} onChange={(on) => updateReduceMotion(on)} />
