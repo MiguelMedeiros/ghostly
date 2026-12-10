@@ -296,13 +296,14 @@ describe("the group call window", () => {
     expect(await axeViolations(screen.getByTestId("group-call"))).toEqual([]);
   });
 
-  it("takes a tap on its ⓘ in 40 px, 44 on a phone, as every ⓘ (InfoButton) does, not on the 20 px mark alone", () => {
+  it("takes a tap on its ⓘ in 40 px, 44 on a touch screen, as every ⓘ (InfoButton) does, not on the 20 px mark alone", () => {
     view(state(1));
-    // happy-dom lays nothing out: the hit area is the ::before grown past the mark, on a phone 16 px up and 8 down (the
-    // tiles start 8 px under it); e2e/web/group-call-targets-phone.spec.ts measures it.
-    expect(screen.getByTestId("group-call-info")).toHaveClass("relative", "before:absolute", "before:-inset-2.5", "max-md:before:-inset-3", "max-md:before:-top-4", "max-md:before:-bottom-2");
+    // happy-dom lays nothing out: the hit area is the ::before grown past the mark, on a touch screen (a phone, on its side
+    // too, or a tablet) 16 px up and 8 down (the tiles start 8 px under it); e2e/web/group-call-targets-phone.spec.ts
+    // measures it. Its sides are in InfoButton's own `touch:` variant, so they win over its 44 px inset.
+    expect(screen.getByTestId("group-call-info")).toHaveClass("relative", "before:absolute", "before:-inset-2.5", "touch:before:-inset-3", "touch:before:-top-4", "touch:before:-bottom-2");
     // Its 12 px grown side ends at the Small window button (16 + 44 px) when a long name pushes it to the row's edge.
-    expect(screen.getByTestId("group-call-info").parentElement).toHaveClass("max-md:px-[72px]");
+    expect(screen.getByTestId("group-call-info").parentElement).toHaveClass("touch:gap-3", "touch:px-[72px]");
   });
 
   it("rides in a small window away from the group, showing who speaks, and goes back to it", async () => {
