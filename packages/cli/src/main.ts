@@ -304,11 +304,15 @@ const NO_HISTORY_WRITES: ReadonlySet<string> = new Set([
  * unstarted, looks the id up, and starts them only when it names something (api.ts `startOnceFound`). Each started every
  * saved chat first, then said not_found for a typo: with 20 chats, 20 relay requests and 0.4-0.7 s more. So do the
  * escrow actions that name an escrow (its contract is found in the store's escrow blocks, an unstarted chat's too): an
- * unknown id took 1.5 s and 31 relay requests with 500 chats, 0.4 s and 27 with 10.
+ * unknown id took 1.5 s and 31 relay requests with 500 chats, 0.4 s and 27 with 10. So do the group commands that talk
+ * over a 1:1 chat as well as the group (not `oneGroupOnly`): their group, and the member or chat they name, are looked
+ * up first. With 12 invites and 7 groups saved, a group, member or chat that was none, an accept of a group this
+ * profile is in, or an invitation over a chat nobody joined, each asked the relay 34 times (33 keys) to be refused.
  */
 const LOOKED_UP_FIRST: ReadonlySet<string> = new Set([
   "identity.remove", "service.enable", "service.remove", "payment.reclaim", "call.hangup",
   "escrow.fund", "escrow.release", "escrow.refund", "escrow.dispute", "escrow.arbitrate", "escrow.cancel", "escrow.sweep",
+  "group.accept", "group.decline", "group.invite", "group.remove", "group.admin",
 ]);
 
 /** Whether a one-shot for this call looks the id it names up before any saved chat or group starts (`LOOKED_UP_FIRST`). */

@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { chatOnly, newGroupOnly, oneChatOnly, oneGroupOnly, readsNoHistory } from "../src/main";
-import { ghostly, home, hyperdhtTestnet, ok, Running } from "./support/cli";
+import { error, ghostly, home, hyperdhtTestnet, ok, Running } from "./support/cli";
 // covers: headless.one-shot, headless.groups
 
 /** Pkarr relays on loopback that keep one store between them: each keeps the key each request that came to it named. */
@@ -310,6 +310,27 @@ describe("a one-shot about one group", { timeout: 300_000 }, () => {
     expect(after.groups.map((g) => g.id)).not.toContain(forgotten);
     // 13 chats and seven groups' edges started asked the relay about 33 keys; the group alone about 2.
     expect(forget.keys).toBeLessThan(6);
+  });
+
+  it("group accept, decline, invite, remove and admin start nothing to be refused", async () => {
+    // A group of Dave's own, nobody else in it: made by a one-shot, which starts no saved chat or group.
+    const own = ok(await ghostly(["--home", dave, "group", "create", "Desk", "--mesh"], { env: daveEnv })).group as string;
+    const refusals = [
+      [["group", "accept", "nosuchgroup"], "not_found", 3],
+      [["group", "decline", "nosuchgroup"], "not_found", 3],
+      [["group", "accept", group], "refused", 1],
+      [["group", "invite", own, "nosuchchat"], "not_found", 3],
+      // A chat nobody joined: no contact to send it to, whatever starts.
+      [["group", "invite", own, "unused0"], "unavailable", 1],
+      [["group", "remove", own, "nosuchmember"], "not_found", 3],
+      [["group", "admin", own, "nosuchmember"], "not_found", 3],
+    ] as const;
+    for (const [args, code, exit] of refusals) {
+      const refused = await counted([...args]);
+      error(refused.result, code, exit);
+      // 13 chats and seven groups' edges started asked the relay about 33 keys before each was refused.
+      expect(refused.keys, args.join(" ")).toBeLessThan(6);
+    }
   });
 
   it("group join and group create start no saved chat or group, and the new group's link opens", async () => {
