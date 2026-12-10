@@ -490,11 +490,14 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
       }
     });
 
-    it("refuses Mainnet spelled any way as Mainnet (refused, mainnet_disabled), and keeps none", { timeout: 60_000 }, async () => {
+    it("refuses Mainnet spelled any way as Mainnet (refused, mainnet_disabled), names the setting that turns it on, and keeps none", { timeout: 60_000 }, async () => {
       for (const spelling of ["mainnet", "Mainnet", " mainnet ", "MAINNET", "Bitcoin", "BITCOIN_MAINNET"]) {
         const refused = error(await propose(`Mainnet ${spelling}`, "--network", spelling), "refused", 1) as { message: string; details?: { reason?: string } };
         expect(refused.details?.reason, JSON.stringify(spelling)).toBe("mainnet_disabled");
         expect(refused.message).toMatch(/Mainnet escrow is disabled/);
+        // A terminal has no Settings screen: the step is the CLI's own.
+        expect(refused.message).toContain("ghostly settings set escrowMainnetBeta true");
+        expect(refused.message).not.toMatch(/in Settings/);
       }
       expect((error(await propose("Unknown", "--network", "mainnet2"), "bad_request", 1) as { details?: { reason?: string } }).details?.reason).toBe("unknown_network");
       const listed = ok(await ghostly(["--home", dir, "escrow", "list"])) as { escrows: { network: string }[] };

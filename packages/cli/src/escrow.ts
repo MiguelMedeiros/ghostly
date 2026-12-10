@@ -52,9 +52,13 @@ function toEscrowCliError(error: unknown): never {
       "mismatched_outputs",
       "invalid_timelock",
     ]);
+    // The engine's words send a person to the app's Settings, which a terminal has not: name the CLI's own step.
+    const message = error.code === "mainnet_disabled"
+      ? "Mainnet escrow is disabled on this profile: turn on Mainnet (Beta) with ghostly settings set escrowMainnetBeta true, or use mutinynet, signet or testnet4"
+      : error.message;
     throw new CliError(
       refusedCodes.has(error.code) ? "refused" : "bad_request",
-      error.message,
+      message,
       { reason: error.code },
     );
   }
