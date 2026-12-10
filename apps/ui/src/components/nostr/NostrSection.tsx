@@ -136,7 +136,7 @@ function OwnKey({ view, publish, onPublish, onError }: { view: NostrOwnView; pub
           <div className="flex justify-end"><Button type="submit" variant="primary" data-testid="nostr-profile-submit">{t("identities.nostr.review")}</Button></div>
         </form>
       )}
-      {view.error && <Notice tone="error" testId="nostr-own-error">{view.error}</Notice>}
+      {view.error && <Notice tone="error" testId="nostr-own-error">{problemLine(view.error, t)}</Notice>}
     </Block>
   );
 }
