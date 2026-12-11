@@ -123,7 +123,8 @@ if (baseArgs.length) {
   const git = (...rest) => execFileSync("git", rest, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   try {
     const since = git("merge-base", base, "HEAD").trim();
-    for (const p of git("diff", "--name-only", "--diff-filter=A", "-M", since, "HEAD").split("\n")) if (p) added.files.add(p);
+    // -z: each name as it is (no "caf\303\251" quoting for a byte above 0x7f, a `"` or a `\`), NUL after it.
+    for (const p of git("diff", "-z", "--name-only", "--diff-filter=A", "-M", since, "HEAD").split("\0")) if (p) added.files.add(p);
     let before = [];
     try { before = JSON.parse(git("show", `${since}:${FEATURES}`)).features ?? []; } catch { /* no inventory there: every feature is new */ }
     const old = new Set(before.map((f) => f.id));
