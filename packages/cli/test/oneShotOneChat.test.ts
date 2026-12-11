@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { chatOnly, newGroupOnly, oneChatOnly, oneGroupOnly, readsNoHistory } from "../src/main";
+import { chatOnly, groupFileOnly, newGroupOnly, oneChatOnly, oneGroupOnly, readsNoHistory } from "../src/main";
 import { ghostly, home, hyperdhtTestnet, ok, Running } from "./support/cli";
 // covers: headless.one-shot, headless.groups
 
@@ -312,6 +312,20 @@ describe("a one-shot about one group", { timeout: 300_000 }, () => {
     expect(forget.keys).toBeLessThan(6);
   });
 
+  it("file wait and file save given a group's file's id alone start that group only", async () => {
+    // A file Dave sent to the group, then named by its id alone, as `file wait <file>` takes it.
+    const path = join(dave, "crew.txt");
+    writeFileSync(path, "a file for the crew\n");
+    const sent = ok(await ghostly(["--home", dave, "file", "send", group, path], { env: daveEnv })) as { file: { id: string } };
+    expect(sent.file.id.startsWith(`group-${group}-out-`)).toBe(true);
+    const wait = await counted(["file", "wait", sent.file.id, "--timeout", "60"]);
+    const save = await counted(["file", "save", sent.file.id, "--path", join(dave, "crew-saved.txt")]);
+    expect(ok(wait.result)).toMatchObject({ group, file: sent.file.id, state: "done" });
+    expect(ok(save.result)).toMatchObject({ file: sent.file.id, size: 20 });
+    // Read as about no chat or group, each started the 13 saved chats and the seven groups' edges: some 33 keys.
+    for (const [name, keys] of [["file wait", wait.keys], ["file save", save.keys]] as const) expect(keys, name).toBeLessThan(6);
+  });
+
   it("group join and group create start no saved chat or group, and the new group's link opens", async () => {
     // Joined by its link: the knock goes on the link's entry, not on a saved chat or another group's edges.
     const made = ok(await ghostly(["--home", erin, "group", "create", "Seven", "--mesh"], { env: erinEnv })).group as string;
@@ -346,6 +360,13 @@ describe("a one-shot about one group", { timeout: 300_000 }, () => {
     // one removed over the chat that invited them, and a new admin takes back the invitations still out, over theirs.
     for (const method of ["group.invite", "group.accept", "group.decline", "group.join", "group.remove", "group.admin", "chat.send"]) expect(oneGroupOnly(method), method).toBe(false);
     // A group made or joined by its link needs no saved chat or group; an answer to an invitation, the chat it came by.
+    // A group's file named by its id alone comes over that group's edges only; with the group named, `oneChatOnly` says so.
+    for (const method of ["file.wait", "file.save", "file.action"]) {
+      expect(groupFileOnly(method, { file: "group-g1-in-abc" }), method).toBe(true);
+      expect(groupFileOnly(method, { file: "chat1-in-abc" }), method).toBe(false);
+      expect(groupFileOnly(method, { chat: "Crew", file: "group-g1-in-abc" }), method).toBe(false);
+    }
+    expect(groupFileOnly("file.send", { chat: "Crew", path: "group-a.txt" })).toBe(false);
     for (const method of ["group.create", "group.join"]) expect(newGroupOnly(method), method).toBe(true);
     for (const method of ["group.accept", "group.decline", "group.forget", "invite.join"]) expect(newGroupOnly(method), method).toBe(false);
   });
