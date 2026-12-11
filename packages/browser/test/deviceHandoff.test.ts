@@ -927,6 +927,27 @@ describe("a copy that stops (WISP 06 § States and events)", () => {
     expect(w.takerRecords.record.state).toBe("standby");
   });
 
+  it("the device clock set back an hour while the link is down: both still fail as stalled within the same 2 minutes, not an hour later", async () => {
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const w = world();
+    w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 40));
+    let pieces = 0;
+    w.link.meddle = (from, frame) => {
+      if (frame.t === "handoff-data" && ++pieces === 6) queueMicrotask(() => w.link.drop());
+      return frame;
+    };
+    await w.taker.pull(PASSWORD);
+    await until(() => !w.link.live);
+    // An NTP step, or a clock that ran ahead set right by hand: both devices' clocks go back an hour.
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stuckMs + HANDOFF_TIMINGS.stuckMs / 4);
+    await settle();
+    expect([w.taker.view()?.step, w.giver.view()?.step]).toEqual(["failed", "failed"]);
+    expect(w.taker.view()!.failure).toBe("stalled");
+    expect(w.giver.view()!.failure).toBe("stalled");
+    expect(w.giverRecords.record.state).toBe("active");
+  });
+
   /** A bundle as the app makes it: its head says when it was made, so no two are the same bytes. */
   const freshBundles = (w: World): { made: number } => {
     const count = { made: 0 };
