@@ -633,12 +633,16 @@ export class FileOps {
   }
 
 
-  fileSettled(fileId: string | undefined, error?: string, linkId?: string): void {
+  /**
+   * A files/2 transfer ended. `direction` is the wire's: its view has none (no files/3 transfer to pause or cancel), so
+   * read from the view, a file received whole never played the "downloaded" sound.
+   */
+  fileSettled(fileId: string | undefined, error?: string, linkId?: string, direction?: "in" | "out"): void {
     if (!fileId) return;
     const transfer = this.transfers.get(fileId);
     if (!transfer) return;
     if (linkId) void this.node.noteFileEnd(linkId, fileId, error);
-    if (linkId && !error && transfer.direction === "in" && transfer.state === "transferring") this.node.cueFeedback({ cue: "downloaded", key: fileId }, this.node.chatOf(linkId));
+    if (linkId && !error && (direction ?? transfer.direction) === "in" && transfer.state === "transferring") this.node.cueFeedback({ cue: "downloaded", key: fileId }, this.node.chatOf(linkId));
     this.transfers.set(fileId, error ? { ...transfer, state: "failed", error } : { ...transfer, state: "done", transferred: transfer.size });
     const state = this.transfers.get(fileId)!;
     void fileStore.updateTransfer(fileId, state).catch(() => {});

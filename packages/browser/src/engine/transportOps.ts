@@ -1331,7 +1331,7 @@ export class TransportOps {
         onFileProgress: (id, transferred, direction) =>
           this.node.fileProgress(this.node.fileOps.localFileId(linkId, id, direction), transferred),
         onFileComplete: (id, direction) =>
-          this.node.fileOps.fileSettled(this.node.fileOps.localFileId(linkId, id, direction, { failed: false }), undefined, linkId),
+          this.node.fileOps.fileSettled(this.node.fileOps.localFileId(linkId, id, direction, { failed: false }), undefined, linkId, direction),
         // A deleted chat's link, still up while the ends of its files get out (`removeLink`), makes it no files again.
         // A blocked contact's files frames go unanswered, as if this app were closed: an offer is neither taken nor
         // declined (a decline would tell the contact), and nothing of it is written. Its answers about a file I send there
@@ -1341,7 +1341,7 @@ export class TransportOps {
         onFilesSession: (open) => { if (this.node.links.get(linkId) !== live) return; this.node.fileDesk.session(linkId, open); if (open) this.node.fileOps.sayWithdrawnFiles(linkId); },
         onFileAnnounced: stored.profile && !stored.group ? (file, packet) => this.node.fileAnnounced(linkId, file, packet) : undefined,
         onFileFailed: (id, reason, direction) =>
-          this.node.fileOps.fileSettled(this.node.fileOps.localFileId(linkId, id, direction, { failed: true }), reason, linkId),
+          this.node.fileOps.fileSettled(this.node.fileOps.localFileId(linkId, id, direction, { failed: true }), reason, linkId, direction),
       }, () => this.node.links.get(linkId) === live),
     });
     const link = live.link;
