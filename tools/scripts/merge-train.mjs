@@ -578,6 +578,9 @@ export function batchBody(base, baseSha, head, prs, next, extra = {}, commits = 
   ].join("\n");
 }
 
+/** What an aboard pull request's comment says of its own full CI run while `cancelOwnCi` leaves that run be. */
+const LEFT_GOING = "The train leaves that run going";
+
 /**
  * The comment that says where a pull request is. It also records the head the train first saw queued (`head`) and,
  * while the train lands it alone, the commit it rebased it to (`alone`: sha, baseSha, at, retried). `held` is CI
@@ -630,7 +633,7 @@ export function positionText(base, pr, place, batch, head = pr.sha, alone = null
     const note = !own
       ? ""
       : goes
-        ? ` Its own full CI is not needed: the batch's CI is its gate. The train leaves that run going, as ${goes}; its result does not hold this pull request back, and a push would take it out of the line.`
+        ? ` Its own full CI is not needed: the batch's CI is its gate. ${LEFT_GOING}, as ${goes}; its result does not hold this pull request back, and a push would take it out of the line.`
         : ` Its own full CI is not needed: the batch's CI is its gate, so the train cancels that run if it is still going.${cancelled}`;
     return `${POSITION}${mark}\nMerge train: in batch #${batch} into \`${base}\`${held ? "." : ", waiting for its CI."}${note}${hold}`;
   }
@@ -1037,9 +1040,10 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   /**
    * Cancels a pull request's own full CI runs still going on its head once it is aboard: the batch's CI is its gate now,
    * and the runners go to the batch. Also while it waits in line with a head behind the base (see `cancelBehind`). A
-   * token that may not cancel runs is said once, and nothing is tried after it. Nothing tells which pull request a run
-   * on a commit is for (its `pull_requests` lists every one from the branch), so on a head another open pull request
-   * shares, or whose branch's list is cut or unread, nothing is cancelled: that one's run would be cancelled too.
+   * token that may not cancel runs is said once, and nothing is tried after it. Only runs from its own branch are
+   * cancelled (another branch at the same commit runs for its own pull requests). Nothing tells which pull request
+   * from that branch a run is for (its `pull_requests` lists every one), so on a branch another open pull request
+   * heads, or whose list is cut or unread, nothing is cancelled: that one's run would be cancelled too.
    */
   let mayCancel = true;
   const cancelOwnCi = async (p, why = "the batch's CI is its gate") => {
@@ -1050,7 +1054,7 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
       return;
     }
     try {
-      const r = await w.cancelCi(p.sha, p.author);
+      const r = await w.cancelCi(p.sha, p.branch, p.author);
       if (r.denied) {
         mayCancel = false;
         say(`Not cancelling the boarded pull requests' own CI: this token may not cancel workflow runs (${r.denied}); it needs "Actions: write".`);
@@ -1769,6 +1773,10 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
     // Where its comment speaks of its own full CI run: whether `cancelOwnCi` leaves that run be (`positionText`).
     const tells = p.ci !== "success" && p.ci !== "failure" && !p.draft && (aboard.has(p.number) || (!waiting(p) && p.fast === "success"));
     p.sharing = tells ? await sharedHead(p) : null;
+    // Aboard, its run was left going at boarding while another pull request headed its branch (its comment said so).
+    // That one closed since: the run is cancelled now, as the comment then says, rather than left to the batch.
+    const inBatch = aboard.has(p.number) && past?.number !== p.number && !(inFlight?.alone && inFlight.number === p.number);
+    if (inBatch && tells && !p.sharing && p.sticky?.body?.includes(LEFT_GOING)) await cancelOwnCi(p);
     // Whoever is still in line passed the head checks above: its head is the one `queue` (or the train) vouches for.
     const text =
       past?.number === p.number
@@ -1808,7 +1816,7 @@ function dryWriter(gh, say) {
     createPull: async ({ title }) => (would(`open a pull request "${title}"`), { number: `new${++n}` }),
     merge: async (num, sha) => (would(`merge #${num} at ${sha.slice(0, 12)} (rebase)`), { ok: true }),
     squash: async (num, sha, title) => (would(`merge #${num} at ${sha.slice(0, 12)} (squash) as "${title}"`), { ok: true }),
-    cancelCi: async (sha) => (would(`cancel CI's runs still going on ${sha.slice(0, 12)}`), { cancelled: [] }),
+    cancelCi: async (sha, branch) => (would(`cancel CI's runs of \`${branch}\` still going on ${sha.slice(0, 12)}`), { cancelled: [] }),
   };
 }
 
@@ -2041,16 +2049,18 @@ export function restLayer(token, repo, { budget = 100, wait = (ms) => new Promis
       return [];
     },
     /**
-     * Cancels CI's pull request runs still going on a commit: { cancelled: [run ids] }, or { denied } when the token may
-     * not (no "Actions: write"); after a denial nothing more is asked. The runs are read afresh, not from what `ciJobs`
-     * read earlier in the run: a pull request that left draft since then has a full run that list does not hold.
+     * Cancels CI's pull request runs from branch `branch` still going on a commit: { cancelled: [run ids] }, or
+     * { denied } when the token may not (no "Actions: write"); after a denial nothing more is asked. Another branch
+     * may point at the same commit with an open pull request of its own: its runs are that one's, never touched. The
+     * runs are read afresh, not from what `ciJobs` read earlier in the run: a pull request that left draft since then
+     * has a full run that list does not hold.
      */
-    cancelCi: async (sha, author) => {
+    cancelCi: async (sha, branch, author) => {
       if (cancelDenied) return { cancelled: [], denied: cancelDenied };
       const r = await readCiRuns(sha, Infinity, author);
       if (r.status === 403) return { cancelled: [], denied: (cancelDenied = `HTTP 403 ${r.data?.message ?? ""}`.trim()) };
       const cancelled = [];
-      for (const run of ciRuns(r.data.workflow_runs, repo, sha).filter((x) => x.event === "pull_request" && x.status !== "completed")) {
+      for (const run of ciRuns(r.data.workflow_runs, repo, sha).filter((x) => x.event === "pull_request" && x.head_branch === branch && x.status !== "completed")) {
         const c = await api("POST", `/actions/runs/${run.id}/cancel`);
         if (c.status === 403) return { cancelled, denied: (cancelDenied = `HTTP 403 ${c.data?.message ?? ""}`.trim()) };
         // 409: it ended meanwhile.
