@@ -107,6 +107,11 @@ export const FILE_LIMITS = {
    * no byte came for this long while a session was open (`ChatFiles.sweep`).
    */
   offerTtlMs: 7 * 24 * 60 * 60 * 1000,
+  /**
+   * How far the two devices' clocks may be apart when a receiver reads a sender's `pf-abort` for an offer still asked
+   * about as that offer's week running out there (`ChatFiles.ranOutThere`).
+   */
+  clockSkewMs: 60 * 60 * 1000,
   /** While a session is open, its files are swept (`ChatFiles.sweep`) this often. */
   sweepEveryMs: 60 * 60 * 1000,
   /**
@@ -929,6 +934,23 @@ export class ChatFiles {
     if (freed) this.startNext();
   }
 
+  /**
+   * Whether the sender's `pf-abort` for an offer still asked about here is its week running out there (`sweep`), not
+   * its person's Cancel: the frame says neither. Never answered here, it was never taken there either, so a Cancel
+   * comes before the week the sender's sweep ends it with. That week began when it was sent, at the file's time
+   * (`timestamp`, the sender's clock) or a little after it, and before it arrived here (`since`): read from the earlier
+   * of the two, it also holds for an offer that arrived days late, while this side was away. One sent again ("Send
+   * again", after this side refused it) began its week anew there: arrived a week or more after its time, only its
+   * arrival counts. Clocks may be `clockSkewMs` apart, so a Cancel in the week's last hour reads as its end; so does one
+   * after the first week of a file sent again sooner than that. Only a reason in `pf-abort` could tell those apart.
+   */
+  private ranOutThere(record: FileTransferRecord): boolean {
+    if (record.direction !== "in" || record.state !== "asking") return false;
+    const { offerTtlMs: week, clockSkewMs: skew } = FILE_LIMITS, sent = record.file.timestamp;
+    const began = record.since - sent < week - skew ? Math.min(sent, record.since) : record.since;
+    return this.now() >= began + week - skew;
+  }
+
   private async sayRoom(): Promise<void> {
     const room = await this.host.room?.().catch(() => null);
     const max = typeof room === "number" ? coarseRoom(room) : null;
@@ -1530,9 +1552,11 @@ export class ChatFiles {
     if (frame.t === "pf-sum") { if (incoming) void this.onSum(incoming, frame); return; }
     if (frame.t === "pf-abort") {
       if (incoming && !transferEnded(incoming.record)) {
+        const ranOut = this.ranOutThere(incoming.record);
         await this.discardStored(incoming);
-        incoming.record.abortedBySender = true;
-        this.end(incoming, "cancelled", "Cancelled by the sender");
+        // The frame says only that it ended: one whose week ran out there ends as it would have here.
+        if (ranOut) this.end(incoming, "failed", "The offer expired");
+        else { incoming.record.abortedBySender = true; this.end(incoming, "cancelled", "Cancelled by the sender"); }
         this.startNext();
       }
       return;
