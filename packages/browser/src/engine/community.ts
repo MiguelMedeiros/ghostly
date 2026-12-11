@@ -1066,6 +1066,8 @@ export class Communities {
   async replaceLink(groupId: string, off = false): Promise<string> {
     const s = this.require(groupId);
     if (!s.isAdmin) throw new Error("Only the admin can replace or turn off the group's link");
+    // Off already: as for a private group, nothing changes, and no other `link` commit grows the chain every member keeps.
+    if (off && !s.entryKey) return "";
     await this.closeEntries(groupId);
     const live = this.live.get(groupId);
     if (live) { live.unanswered = undefined; live.unansweredTold = false; }
