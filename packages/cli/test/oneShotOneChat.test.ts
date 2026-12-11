@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -324,6 +325,32 @@ describe("a one-shot about one group", { timeout: 300_000 }, () => {
     expect(ok(save.result)).toMatchObject({ file: sent.file.id, size: 20 });
     // Read as about no chat or group, each started the 13 saved chats and the seven groups' edges: some 33 keys.
     for (const [name, keys] of [["file wait", wait.keys], ["file save", save.keys]] as const) expect(keys, name).toBeLessThan(6);
+  });
+
+  it("a member's one-shot fetches a group's file it received, named by its id alone, over that group only", async () => {
+    // Dave's own sent file above is done once sent, with no edge needed: this one comes from Erin over the group's edges,
+    // so it arrives only if the one-shot started that group. On dev the relay minute went to the saved chats first, and
+    // `save --wait` timed out.
+    ok(await ghostly(["--home", dave, "settings", "set", "autoDownloads", "false"], { env: daveEnv }));
+    const bytes = randomBytes(200_000);
+    const path = join(erin, "from-erin.bin");
+    writeFileSync(path, bytes);
+    const sent = ok(await ghostly(["--home", erin, "file", "send", group, path], { env: erinEnv })) as { messageId: string };
+    type Listed = { messageId: string; file: { id: string } };
+    let incoming: Listed | undefined;
+    for (let i = 0; i < 15 && !incoming; i++) {
+      ok(await ghostly(["--home", dave, "group", "send", group, `ping ${i}`, "--wait", "sent"], { env: daveEnv }));
+      incoming = (ok(await ghostly(["--home", dave, "file", "list", group], { env: daveEnv })).files as Listed[]).find((f) => f.messageId === sent.messageId);
+    }
+    const id = incoming!.file.id;
+    expect(id.startsWith(`group-${group}-in-`)).toBe(true);
+    const accept = await counted(["file", "accept", id]);
+    const save = await counted(["file", "save", id, "--path", join(dave, "from-erin-saved.bin"), "--wait", "--timeout", "90"]);
+    ok(accept.result);
+    ok(save.result);
+    const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+    expect(sha(readFileSync(join(dave, "from-erin-saved.bin")))).toBe(sha(bytes));
+    for (const [name, keys] of [["file accept", accept.keys], ["file save --wait", save.keys]] as const) expect(keys, name).toBeLessThan(6);
   });
 
   it("group join and group create start no saved chat or group, and the new group's link opens", async () => {

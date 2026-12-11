@@ -191,7 +191,7 @@ function chatFileOnly(method: string, params: Record<string, unknown>): boolean 
  * A group's file named by its id alone (`file wait group-<id>-in-…`, `file accept`…): it comes over that group's edges
  * only, so a one-shot for it leaves the saved 1:1 chats and the other groups' edges unstarted (`deferChats`), and
  * `startNamedChats` starts the group the id names, as with the group given. Read as about none, it started every saved
- * chat and group: with 13 chats and seven groups saved, one `file wait` asked the relay about 33 keys instead of 2.
+ * chat and group: with 13 chats and seven groups saved, one `file wait` asked the relay about 33 keys instead of 3.
  */
 export function groupFileOnly(method: string, params: Record<string, unknown>): boolean {
   return method.startsWith("file.") && params.chat === undefined && typeof params.file === "string" && params.file.startsWith("group-");
