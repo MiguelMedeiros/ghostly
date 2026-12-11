@@ -37,6 +37,7 @@ import {
   studioTranslatorFor,
   type StudioDict,
 } from "../../miniapps/plsEscrowStudio/i18n";
+import { formatAmount } from "../../lib/amount";
 import type { Language } from "../../lib/settings";
 import { fakeEngine } from "../fakeEngine";
 import { LANGUAGES, flatten } from "../i18n/locales";
@@ -462,7 +463,7 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     // 7. Selecting the real non-demo arbitrator completes 3 fresh non-sample keys -> Send & Copy become enabled!
     await user.click(pickBtn);
     expect(await screen.findByTestId("pls-input-arbitrator-key")).toHaveValue(customSigned.authorXonly);
-    expect(screen.getByTestId("pls-input-arbitrator-fee")).toHaveValue(2200);
+    expect(screen.getByTestId("pls-input-arbitrator-fee")).toHaveValue("2200");
     expect(screen.queryByTestId("pls-sample-key-warning")).toBeNull();
     expect(screen.getByTestId("pls-send-escrow-chat")).toBeEnabled();
     expect(screen.getByTestId("pls-copy-escrow-block")).toBeEnabled();
@@ -529,6 +530,56 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     await user.click(closeRadio);
     await user.click(screen.getByTestId("pls-pub-sign"));
     await waitFor(() => expect(screen.queryByTestId("pls-select-arbitrator-pls-arb-signet-custom")).toBeNull());
+  });
+
+  it("reads the sats fields the app language's way: 12.000 typed in Portuguese is twelve thousand, never 12 sats", async () => {
+    const pt = renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />, { language: "pt" });
+    await pt.user.click(screen.getByTestId("pls-load-golden"));
+    fireEvent.change(screen.getByTestId("pls-input-amount"), { target: { value: "12.000" } });
+    expect(screen.queryByTestId("pls-input-amount-hint")).toBeNull();
+    expect(screen.getByTestId("pls-builder-derived")).toHaveTextContent(formatAmount(12_000, "pt"));
+
+    // A market listing's price is signed as the amount meant, 1.500 is fifteen hundred.
+    await pt.user.click(screen.getByTestId("pls-tab-market"));
+    fireEvent.change(screen.getByTestId("pls-pub-price"), { target: { value: "1.500" } });
+    await pt.user.click(screen.getByTestId("pls-pub-sign"));
+    const listing = extractPlsMarketBlocksFromText(screen.getByTestId("pls-pub-preview").textContent ?? "").valid[0];
+    expect(listing?.priceSats).toBe(1500);
+    pt.unmount();
+
+    // In English the same text has a decimal point in a field of whole sats: refused with the hint, nothing built.
+    const en = renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />, { language: "en" });
+    await en.user.click(screen.getByTestId("pls-load-golden"));
+    fireEvent.change(screen.getByTestId("pls-input-amount"), { target: { value: "12.000" } });
+    expect(screen.getByTestId("pls-input-amount-hint")).toHaveTextContent("Whole numbers only");
+    expect(screen.getByTestId("pls-input-amount")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.queryByTestId("pls-builder-derived")).toBeNull();
+    expect(screen.getByTestId("pls-copy-escrow-block")).toBeDisabled();
+    fireEvent.change(screen.getByTestId("pls-input-amount"), { target: { value: "12000" } });
+    expect(screen.getByTestId("pls-builder-derived")).toHaveTextContent(formatAmount(12_000, "en"));
+
+    // An arbitrator fee or seller bond that cannot be read is never left out of the contract instead.
+    fireEvent.change(screen.getByTestId("pls-input-arbitrator-fee"), { target: { value: "1.500" } });
+    expect(screen.getByTestId("pls-input-arbitrator-fee-hint")).toBeInTheDocument();
+    expect(screen.queryByTestId("pls-builder-derived")).toBeNull();
+    fireEvent.change(screen.getByTestId("pls-input-arbitrator-fee"), { target: { value: "1500" } });
+    fireEvent.change(screen.getByTestId("pls-input-bond"), { target: { value: "2.000" } });
+    expect(screen.getByTestId("pls-input-bond-hint")).toBeInTheDocument();
+    expect(screen.queryByTestId("pls-builder-derived")).toBeNull();
+
+    await en.user.click(screen.getByTestId("pls-tab-market"));
+    fireEvent.change(screen.getByTestId("pls-pub-price"), { target: { value: "1.500" } });
+    expect(screen.getByTestId("pls-pub-price-hint")).toBeInTheDocument();
+    expect(screen.getByTestId("pls-pub-sign")).toBeDisabled();
+
+    // A dispute's split is offered only once it reads as the amount meant.
+    await en.user.click(screen.getByTestId("pls-tab-evidence"));
+    expect(screen.getByTestId("pls-copy-dispute-frame")).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("pls-dispute-buyer-split"), { target: { value: "2.000" } });
+    expect(screen.getByTestId("pls-dispute-buyer-split-hint")).toBeInTheDocument();
+    expect(screen.queryByTestId("pls-copy-dispute-frame")).toBeNull();
+    fireEvent.change(screen.getByTestId("pls-dispute-buyer-split"), { target: { value: "2000" } });
+    expect(screen.getByTestId("pls-copy-dispute-frame")).toBeInTheDocument();
   });
 
   it("hashes local files and statements with SHA-256 without network fetches and renders localized Arabic UI", async () => {
