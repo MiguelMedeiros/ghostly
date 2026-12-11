@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { NostrDraftRequest, NostrOwnView } from "@ghostly/browser/nostr/types";
 import { useEngineValue } from "../../lib/engineState";
@@ -67,30 +67,41 @@ export function NostrSection() {
         <Switch testId="nostr-publish" label={t("identities.nostr.publish")} checked={settings.publish} onChange={v => toggle({ publish: v })} />
       </Row>
       {own.length === 0 && <Block><p className="text-xs text-text-muted">{t("identities.nostr.addOwn")}</p></Block>}
-      {own.map(o => <OwnKey key={o.subject} view={o} publish={settings.publish} onPublish={setPublish} onError={setError} />)}
+      {own.map(o => <OwnKey key={o.subject} view={o} several={own.length > 1} publish={settings.publish} onPublish={setPublish} onError={setError} />)}
       {error && <Block><Notice tone="error" testId="nostr-section-error">{error}</Notice></Block>}
     </Section>
     {publish && <NostrPublishDialog request={publish} onClose={() => setPublish(null)} />}
   </>);
 }
 
-function OwnKey({ view, publish, onPublish, onError }: { view: NostrOwnView; publish: boolean; onPublish: (r: NostrDraftRequest) => void; onError: (e: string) => void }) {
+function OwnKey({ view, several, publish, onPublish, onError }: { view: NostrOwnView; several: boolean; publish: boolean; onPublish: (r: NostrDraftRequest) => void; onError: (e: string) => void }) {
   const { t, language } = useI18n();
   const ago = agoIn(language);
   const [mode, setMode] = useState<"" | "note" | "profile">("");
   const [note, setNote] = useState("");
+  // With several keys of the person's own, each block's buttons are described by that key's name and short npub, so a
+  // screen reader's list of buttons says which key each acts on; their names stay the visible words.
+  const keyId = useId();
   const p = view.profile?.profile;
   const [fields, setFields] = useState({ displayName: "", name: "", about: "", picture: "", nip05: "", website: "" });
-  const load = () => { onError(""); void engine.call("nostrLoadOwn", { subject: view.subject }).catch(e => onError(problemLine(e, t))); };
-  const startProfile = () => { setFields({ displayName: p?.name ?? "", name: p?.handle ?? p?.name ?? "", about: p?.about ?? "", picture: "", nip05: p?.nip05 ?? "", website: p?.website ?? "" }); setMode("profile"); };
   const short = `${view.npub.slice(0, 12)}…${view.npub.slice(-4)}`;
+  // The section's one error line serves every key: with several, it says which key's load failed.
+  const load = () => {
+    onError("");
+    void engine.call("nostrLoadOwn", { subject: view.subject }).catch(e => {
+      const error = problemLine(e, t);
+      onError(several ? t("identities.nostr.ownKeyProblem", { key: namesText([p?.name || short], t), error }) : error);
+    });
+  };
+  const startProfile = () => { setFields({ displayName: p?.name ?? "", name: p?.handle ?? p?.name ?? "", about: p?.about ?? "", picture: "", nip05: p?.nip05 ?? "", website: p?.website ?? "" }); setMode("profile"); };
+  const describedBy = several ? `${keyId}-name ${keyId}-npub` : undefined;
   return (
     <Block testId="nostr-own">
       <div className="flex items-start gap-3">
         {p?.avatar ? <img src={p.avatar} alt="" className="w-10 h-10 rounded-full object-cover shrink-0" /> : null}
         <div className="min-w-0 flex-1">
-          <p className="text-sm text-text-primary break-words" data-testid="nostr-own-name">{p?.name ? <bdi>{p.name}</bdi> : (view.profile ? t("identities.nostr.noProfile") : t("identities.nostr.yourKey"))}</p>
-          <p className="text-xs text-text-muted font-mono break-all" title={view.npub}><bdi dir="ltr">{short}</bdi></p>
+          <p id={`${keyId}-name`} className="text-sm text-text-primary break-words" data-testid="nostr-own-name">{p?.name ? <bdi>{p.name}</bdi> : (view.profile ? t("identities.nostr.noProfile") : t("identities.nostr.yourKey"))}</p>
+          <p id={`${keyId}-npub`} className="text-xs text-text-muted font-mono break-all" title={view.npub}><bdi dir="ltr">{short}</bdi></p>
           {view.profile && <p className="text-[11px] text-text-muted">{(() => {
             const from = { relays: namesText(view.profile.relays.map(r => r.replace(/^wss?:\/\//, "")), t), time: ago(view.profile.fetchedAt) };
             return view.profile.stale ? t("identities.nostr.profileStaleFrom", from) : t("identities.nostr.profileFrom", from);
@@ -111,9 +122,9 @@ function OwnKey({ view, publish, onPublish, onError }: { view: NostrOwnView; pub
         </div>
       </div>
       <div className="flex flex-wrap gap-2">
-        <Button data-testid="nostr-own-load" disabled={view.loading} onClick={load}>{view.loading ? t("identities.activity.loading") : view.profile ? t("identities.nostr.refresh") : t("identities.nostr.loadMine")}</Button>
-        {publish && <Button data-testid="nostr-post" onClick={() => setMode(mode === "note" ? "" : "note")}>{t("identities.nostr.post")}</Button>}
-        {publish && <Button data-testid="nostr-profile-edit" onClick={() => mode === "profile" ? setMode("") : startProfile()}>{t("identities.nostr.updateProfile")}</Button>}
+        <Button data-testid="nostr-own-load" aria-describedby={describedBy} disabled={view.loading} onClick={load}>{view.loading ? t("identities.activity.loading") : view.profile ? t("identities.nostr.refresh") : t("identities.nostr.loadMine")}</Button>
+        {publish && <Button data-testid="nostr-post" aria-describedby={describedBy} onClick={() => setMode(mode === "note" ? "" : "note")}>{t("identities.nostr.post")}</Button>}
+        {publish && <Button data-testid="nostr-profile-edit" aria-describedby={describedBy} onClick={() => mode === "profile" ? setMode("") : startProfile()}>{t("identities.nostr.updateProfile")}</Button>}
       </div>
       {mode === "note" && (
         <form className="space-y-2" onSubmit={e => { e.preventDefault(); onPublish({ subject: view.subject, action: "note", content: note }); setMode(""); setNote(""); }}>
