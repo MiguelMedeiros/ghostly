@@ -289,8 +289,17 @@ async function completed(ctx: ApiContext, draft: { draftId: string; evidence: un
   }
 }
 
+/**
+ * The proof `identity remove` names, as the chats it is still shared in: a one-shot starts those alone (api.ts
+ * `startOnceFound`). It started every saved chat and group, though the removal tells no other chat and no group holds
+ * a proof: 34 relay requests with 12 chats and 3 groups saved, for a proof shared nowhere that needs none.
+ */
+function removedFrom(ctx: ApiContext, params: Params): string[] {
+  return node(ctx).identities.sharedIn(ownProof(ctx, params));
+}
+
 /** What a one-shot looks up before any chat starts (api.ts `startOnceFound`). */
-export const IDENTITY_LOOKUPS: Record<string, Lookup> = { "identity.remove": ownProof };
+export const IDENTITY_LOOKUPS: Record<string, Lookup> = { "identity.remove": removedFrom };
 
 export const IDENTITY_METHODS: Record<string, Method> = {
   async "identity.providers"() {

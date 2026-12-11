@@ -444,12 +444,17 @@ export class IdentityProofs {
   remove({ id }: { id: string }): Promise<void> {
     return this.inTurn(id, () => this.removeNow(id));
   }
+  /** The chats a proof is shared in and not withdrawn from yet: the ones its removal tells. */
+  sharedIn(id: string): string[] {
+    return this.host.linkIds().filter(linkId => {
+      const shared = this.host.ledger(linkId)?.shared.find(s => s.id === id);
+      return !!shared && shared.status !== "withdrawn";
+    });
+  }
   private async removeNow(id: string): Promise<void> {
     const proof = this.proofs.find(p => proofId(p.binding) === id);
     if (!proof) return;
-    for (const linkId of this.host.linkIds()) {
-      const shared = this.host.ledger(linkId)?.shared.find(s => s.id === id);
-      if (!shared || shared.status === "withdrawn") continue;
+    for (const linkId of this.sharedIn(id)) {
       try {
         await this.exchange(linkId)?.withdraw(id, !!this.host.channel(linkId));
       } catch (error) {
