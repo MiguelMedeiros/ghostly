@@ -1652,6 +1652,34 @@ describe("with the apps flag on", () => {
     expect(within(unread).queryByTestId("app-store-chevron")).not.toBeInTheDocument();
   });
 
+  it("a store's apps shown without a tap stay shown when a read finds it lists more, and an Install with the focus keeps it", async () => {
+    // Shown as it listed a few beside another store, its apps went by themselves once a read found a seventh: the update
+    // check run as the page opens took them, and the focus on an Install with them, and a Refresh hid what it read.
+    const listings = (n: number, name: string) => Array.from({ length: n }, (_, i) => ({ ref: `${KEY}/${name}${i}`, sequence: 1, digest: DIGEST, urls: [URL_], title: `${name} ${i}`, tagline: "A game" }));
+    const store = (key: string, name: string, n: number) => ({ key, fingerprint: "abcd efgh ijkl mnop", url: `https://raw.githubusercontent.com/g/${key}/HEAD/ghostly-store.json`, preloaded: false,
+      name, kind: "curated" as const, sequence: 1, expires: 2_000_000_000, expired: false, fetchedAt: 1, apps: listings(n, name), removed: [] });
+    let stores = [store("s", "Few", 6), store("b", "Big", 7)];
+    let checked: (results: unknown[]) => void = () => {};
+    fakeEngine.on("appList", () => []).on("appStoreList", () => stores)
+      .on("appCheckUpdates", () => new Promise<never>((resolve) => { checked = resolve as never; }))
+      .on("appStoreRefresh", () => { stores = [store("s", "Few", 8), store("b", "Big", 7)]; return [stores[0]]; });
+    const { user } = renderApp(<Apps />, { route: "/apps" });
+    const [few] = await screen.findAllByTestId("app-store");
+    const name = within(few!).getByRole("button", { name: /^Few/ });
+    expect(name).toHaveAttribute("aria-expanded", "true");
+    const install = within(few!).getAllByTestId("app-listing-install")[2]!;
+    act(() => install.focus());
+    // The check found something to say: the stores are read again, and this one lists a seventh app now.
+    stores = [store("s", "Few", 7), store("b", "Big", 7)];
+    await act(async () => checked([{ ref: REF }]));
+    await waitFor(() => expect(within(few!).getAllByTestId("app-listing")).toHaveLength(7));
+    expect(name).toHaveAttribute("aria-expanded", "true");
+    expect(install).toHaveFocus();
+    await user.click(within(few!).getByTestId("app-store-refresh"));
+    await waitFor(() => expect(within(few!).getAllByTestId("app-listing")).toHaveLength(8));
+    expect(name).toHaveAttribute("aria-expanded", "true");
+  });
+
   // happy-dom draws nothing: the class is what gives each the 44 px a thumb needs under 768 px (36, 40, 35 and 36 before;
   // e2e/web/apps-store-text-size.spec.ts measures them in a browser).
   it("on a phone, a store's name, an installed app's row, the store's search and Show more are each 44 px tall", async () => {

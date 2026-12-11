@@ -321,10 +321,12 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
 }) {
   const { t } = useI18n();
   // Its apps show from the start when it is the only store or lists a few: nothing told a person on a phone that the
-  // name opens them. Once the person closed or opened it, that stays.
+  // name opens them. Once the person closed or opened it, that stays; so does how it was first shown with its apps: a read
+  // that found a seventh (the update check as the page opens, a Refresh) closed it by itself, the focus on an Install with it.
   const [chosen, setChosen] = useState<boolean | null>(null);
   const listed = useMemo(() => listedOf(store), [store]);
-  const open = chosen ?? (listed.length > 0 && (alone || listed.length <= LISTING_FEW));
+  if (chosen === null && listed.length > 0) setChosen(alone || listed.length <= LISTING_FEW);
+  const open = chosen ?? false;
   const [busy, setBusy] = useState(false);
   // Which button started the work in progress: that one shows it is going (Refresh, Remove).
   const [pending, setPending] = useState<"refresh" | "remove" | null>(null);
