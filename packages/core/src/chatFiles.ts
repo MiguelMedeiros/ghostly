@@ -628,15 +628,18 @@ export function coarseRoom(room: number): number | null {
   return room >= step * 1.5 ? step * 1.5 : step;
 }
 
-/** What a refusal means to the sender's person. */
-export function refusalText(why: string, room?: number): { state: TransferState; error: string } {
+/**
+ * What a refusal means to the sender's person. `taken`: the contact had accepted it (`agreed`), so an `expired` one did
+ * not fail for want of an answer but stopped arriving there for a week (WISP 501 § Consent).
+ */
+export function refusalText(why: string, room?: number, taken?: boolean): { state: TransferState; error: string } {
   switch (why) {
     case "declined": return { state: "declined", error: "Declined by your contact" };
     case "cancelled": return { state: "cancelled", error: "Cancelled by your contact" };
     case "no-room": return { state: "failed", error: room !== undefined ? `Not enough space on your contact's device (${formatFileSize(room)} free)` : "Not enough space on your contact's device" };
     case "too-many": return { state: "failed", error: "Your contact has too many files waiting. Try again later." };
     case "damaged": return { state: "failed", error: "The file arrived damaged and was deleted. Send it again." };
-    case "expired": return { state: "failed", error: "Not accepted in time" };
+    case "expired": return { state: "failed", error: taken ? "Not delivered in time. Send it again." : "Not accepted in time" };
     default: return { state: "failed", error: "Your contact could not take this file" };
   }
 }
@@ -1613,7 +1616,7 @@ export class ChatFiles {
       }
       case "pf-refuse": {
         if (frame.why === "too-many" && this.waitForRoom(outgoing)) return;
-        const { state, error } = refusalText(String(frame.why), isInt(frame.room) ? frame.room : undefined);
+        const { state, error } = refusalText(String(frame.why), isInt(frame.room) ? frame.room : undefined, record.agreed);
         this.end(outgoing, state, error);
         return;
       }

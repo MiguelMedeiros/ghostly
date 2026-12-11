@@ -47,6 +47,18 @@ describe("a sent file the contact's app refused", () => {
     expect(shown.why).toHaveTextContent("Ask them to make room, then send it again.");
   });
 
+  it.each<[Language, string, string]>([
+    ["en", "Not delivered in time", "Send it again."],
+    ["pt", "Não entregue a tempo", "Envie de novo."],
+    ["ar", "لم يُسلَّم في الوقت المحدد", "أرسله مجددًا."],
+  ])("%s: one the contact accepted that then stopped arriving for a week says it was not delivered, not not accepted", (language, status, next) => {
+    const shown = show(refusalText("expired", undefined, true).error, language);
+    expect(shown.status).toBe(status);
+    expect(shown.why).toHaveTextContent(next);
+    expect(shown.why).not.toHaveAttribute("lang", "en");
+    shown.view.unmount();
+  });
+
   it.each<Language>(["es", "fr", "it", "ja", "zh", "ar"])("%s: none of it in English", (language) => {
     for (const why of ["no-room", "too-many", "damaged", "expired", "other"]) {
       const english = show(error(why), "en");

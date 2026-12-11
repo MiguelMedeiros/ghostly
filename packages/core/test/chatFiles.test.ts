@@ -1531,8 +1531,33 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     expect(w.b.records.get("in:idle-0001")?.error).toBe("The offer expired");
     expect(w.b.sent).toContainEqual({ t: "pf-refuse", id: "idle-0001", why: "expired" });
     await until(() => state(w.a, "out", "idle-0001") === "failed");
-    expect(w.a.records.get("out:idle-0001")?.error).toBe("Not accepted in time");
+    // Its contact had accepted it: it was answered in time, it did not arrive in time.
+    expect(w.a.records.get("out:idle-0001")?.error).toBe("Not delivered in time. Send it again.");
     await until(() => w.b.disks.get("idle-0001")?.discarded);
+  });
+
+  it("an offer its contact never answered, ended there after a week, tells its sender it was not accepted in time", async () => {
+    let now = 1_000;
+    const w = wire();
+    w.b.decide = async () => "ask";
+    for (const side of [w.a, w.b]) (side.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    w.attach();
+    send(w, file("week-003", 40 * 1024 * 1024));
+    await until(() => state(w.a, "out", "week-003") === "asking" && state(w.b, "in", "week-003") === "asking");
+    now += FILE_LIMITS.offerTtlMs + 1;
+    // Only the receiver's sweep runs: the sender hears it from its refusal.
+    w.b.files.sweep();
+    expect(w.b.sent).toContainEqual({ t: "pf-refuse", id: "week-003", why: "expired" });
+    await until(() => state(w.a, "out", "week-003") === "failed");
+    expect(w.a.records.get("out:week-003")?.error).toBe("Not accepted in time");
+  });
+
+  it("an expired refusal reads as not delivered only for a file its contact had accepted", () => {
+    expect(refusalText("expired")).toEqual({ state: "failed", error: "Not accepted in time" });
+    expect(refusalText("expired", undefined, false)).toEqual({ state: "failed", error: "Not accepted in time" });
+    expect(refusalText("expired", undefined, true)).toEqual({ state: "failed", error: "Not delivered in time. Send it again." });
+    // The other reasons do not depend on it.
+    for (const why of ["declined", "cancelled", "no-room", "too-many", "damaged", "other"]) expect(refusalText(why, undefined, true)).toEqual(refusalText(why));
   });
 
   it("a file taken here does not count time with no session: closed for 8 days, it goes on when the session comes back", async () => {
