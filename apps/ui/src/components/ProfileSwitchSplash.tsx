@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { engine } from "@ghostly/browser/platform/engine";
 import { useI18n } from "../contexts/I18nContext";
 import { useLockScreen } from "../contexts/LockScreenContext";
-import { clearPendingSwitch, pendingSwitch, type PendingSwitch } from "../lib/profiles";
+import { clearPendingSwitch, keepSwitchWords, pendingSwitch, type PendingSwitch } from "../lib/profiles";
 import { fillNames } from "../lib/fillNodes";
 import { initial } from "../lib/initial";
 import { isolate } from "../lib/ownStatus";
@@ -55,7 +55,8 @@ export function ProfileSwitchView({ pending, arrived, leaving, label, textRef }:
  * old page shows it until it reloads, the new one takes over from the same state and then lets go.
  */
 export function ProfileSwitchSplash() {
-  const { t } = useI18n();
+  const i18n = useI18n();
+  const { t } = i18n;
   const { isLocked } = useLockScreen();
   const [arrived] = useState(() => !!pendingSwitch());
   const [pending, setPending] = useState<PendingSwitch | null>(() => pendingSwitch());
@@ -63,8 +64,17 @@ export function ProfileSwitchSplash() {
   // Something to see: the profile, the notice that it cannot be opened (`ProfileUnavailable`), or the standby screen.
   const ready = useSyncExternalStore(subscribe, () => !!engine.state || !!engine.startFailure || !!engine.deviceGate);
 
+  // Its words kept with the switch as it starts, before the page reloads (a tab that follows another reloads at once):
+  // the page that loads next says them from its first frame, while its bundle still runs.
+  const words = useRef(i18n);
+  words.current = i18n;
   useEffect(() => {
-    const starting = (e: Event) => setPending((e as CustomEvent<PendingSwitch>).detail);
+    const starting = (e: Event) => {
+      const next = (e as CustomEvent<PendingSwitch>).detail;
+      const { t: say, language, dir } = words.current;
+      keepSwitchWords(say(next.elsewhere === true ? "profileSwitcher.switchingFromOtherTab" : "profileSwitcher.switching", { name: isolate(next.name) }), language, dir);
+      setPending(next);
+    };
     window.addEventListener("profile-switching", starting);
     return () => window.removeEventListener("profile-switching", starting);
   }, []);
