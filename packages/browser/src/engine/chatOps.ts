@@ -1365,8 +1365,16 @@ export class ChatOps {
     // only, on either side) refuses it as a text is refused; otherwise it goes once live, and the answer says so.
     const tooBig = !card && message.wireId && this.takesDhtEdits(live) ? live.link?.dhtEditTooBig({ id: message.wireId, e: seq, ts: at, m: text }) : null;
     if (tooBig && dhtByChoice(live)) return refuse(tooBig);
-    const edited = withEdit(message, { seq, at, text, preview, card, pending: true });
-    await this.node.storage.patchMessage(linkId, message.id, () => ({ text: edited.text, edit: edited.edit, preview: edited.preview, card: edited.card }));
+    // On the row as it is now: a card's restore (`restoreCards`) may have taken this number since it was read, and the
+    // contact, which took the restore under it, would drop the update as one it has and still confirm it.
+    let over = false;
+    await this.node.storage.patchMessage(linkId, message.id, current => {
+      const next = (current.edit?.seq ?? 0) + 1;
+      if (next > most) { over = true; return null; }
+      const edited = withEdit(current, { seq: next, at, text, preview, card, pending: true });
+      return { text: edited.text, edit: edited.edit, preview: edited.preview, card: edited.card };
+    });
+    if (over) return refuse(`This message was edited ${most} times, the most one takes.`);
     this.forgetCardPresses(linkId, message.id);
     await this.notePendingEdit(linkId, message.id, true);
     await this.node.messagesChanged(linkId, [message.id]);
