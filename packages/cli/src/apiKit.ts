@@ -463,6 +463,9 @@ export async function startNamedChats(ctx: ApiContext, method: string, params: P
   const ofFile = file === undefined ? undefined : links.find((l) => file.startsWith(`${l.id}-in-`) || file.startsWith(`${l.id}-out-`));
   if (ofFile) await (read ? node(ctx).readDeferredChat(ofFile.id) : node(ctx).startDeferredChat(ofFile.id));
   if (read) return;
+  // A group's file named by its id alone (main.ts `groupFileOnly`): the group whose id it starts with.
+  const ofGroup = file === undefined ? undefined : groups.find((g) => file.startsWith(`group-${g.id}-in-`) || file.startsWith(`group-${g.id}-out-`));
+  if (ofGroup) node(ctx).startDeferredGroup(ofGroup.id);
   if (typeof params.group === "string") {
     try { node(ctx).startDeferredGroup(findGroup(groups, params.group).id); } catch { /* the call says so itself */ }
   }
