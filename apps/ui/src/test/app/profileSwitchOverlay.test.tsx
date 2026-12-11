@@ -6,7 +6,7 @@ import { LockScreen } from "../../components/LockScreen";
 import { ProfileSwitchSplash } from "../../components/ProfileSwitchSplash";
 import { LockScreenProvider, useLockScreen } from "../../contexts/LockScreenContext";
 import { handOverUnlock } from "../../lib/lockHandover";
-import { activeProfileId, announceSwitch, createProfile, settingsKeyFor } from "../../lib/profiles";
+import { activeProfileId, announceSwitch, createProfile, registerProfile, setDefaultProfileName, setRestoredProfileName, settingsKeyFor } from "../../lib/profiles";
 import { hashPassword } from "../../lib/settings";
 import { fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
@@ -189,6 +189,34 @@ describe("what the overlay holds and gives back", () => {
     expect(field.closest("[inert]")).toBeNull();
     field.focus();
     expect(field).toHaveFocus();
+  });
+});
+
+describe("a switch to a profile with the built-in name, from a profile in another language", () => {
+  afterEach(() => {
+    setDefaultProfileName("Personal");
+    setRestoredProfileName((name) => `${name} (restored)`);
+    localStorage.clear(); sessionStorage.clear();
+  });
+
+  it("names it in the language of the page that loads, not in the old page's", () => {
+    const copy = registerProfile("restoredcp", "Personal", true, true);
+    // The page before the reload reads in Portuguese.
+    setDefaultProfileName("Pessoal");
+    setRestoredProfileName((name) => `${name} (restaurado)`);
+    announceSwitch("");
+    const first = JSON.parse(sessionStorage.getItem("ghostly_switching")!);
+    announceSwitch(copy.id);
+    const restored = JSON.parse(sessionStorage.getItem("ghostly_switching")!);
+
+    // The profile opened reads in English.
+    sessionStorage.setItem("ghostly_switching", JSON.stringify({ ...first, at: Date.now() }));
+    const { unmount } = renderApp(<LockScreenProvider><ProfileSwitchSplash /></LockScreenProvider>, { language: "en" });
+    expect(screen.getByTestId("profile-switch-splash")).toHaveTextContent("Opening ⁨Personal⁩…");
+    unmount();
+    sessionStorage.setItem("ghostly_switching", JSON.stringify({ ...restored, at: Date.now() }));
+    renderApp(<LockScreenProvider><ProfileSwitchSplash /></LockScreenProvider>, { language: "en" });
+    expect(screen.getByTestId("profile-switch-splash")).toHaveTextContent("Opening ⁨Personal (restored)⁩…");
   });
 });
 

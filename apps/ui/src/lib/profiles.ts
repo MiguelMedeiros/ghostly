@@ -473,9 +473,10 @@ function rememberRoute(id: string): void {
 
 /**
  * What the switch overlay shows while the app restarts as another profile, kept across the reload. `elsewhere`: this
- * page only follows a switch another tab of the app made (the extension's `startAsProfileInUse`), and says so.
+ * page only follows a switch another tab of the app made (the extension's `startAsProfileInUse`), and says so. `name`
+ * is the registry's, with its `builtIn` and `restored` marks: the page that loads may read in another language.
  */
-export interface PendingSwitch { id: string; name: string; color: string; avatar?: string; at: number; elsewhere?: boolean }
+export interface PendingSwitch { id: string; name: string; builtIn?: true; restored?: true; color: string; avatar?: string; at: number; elsewhere?: boolean }
 const SWITCH_KEY = "ghostly_switching";
 /** A switch started in the last few seconds: the page that just loaded is its other half. */
 export function pendingSwitch(): PendingSwitch | null {
@@ -484,6 +485,9 @@ export function pendingSwitch(): PendingSwitch | null {
     return pending && typeof pending.name === "string" && Date.now() - pending.at < 15_000 ? pending : null;
   } catch { return null; }
 }
+/** The name of the profile a switch opens as shown in this page's language ("Pessoal" saved by a Portuguese page). */
+export const switchingName = ({ id, name, builtIn, restored }: PendingSwitch) =>
+  shown({ id, name, createdAt: 0, ...(builtIn === true && { builtIn }), ...(restored === true && { restored }) }).name;
 export function clearPendingSwitch(): void {
   try { sessionStorage.removeItem(SWITCH_KEY); } catch { /* nothing kept */ }
 }
@@ -494,7 +498,10 @@ export function clearPendingSwitch(): void {
 export function announceSwitch(id: string, { avatar, elsewhere }: { avatar?: string; elsewhere?: boolean } = {}): void {
   const target = read().profiles.find((p) => p.id === id);
   if (!target) return;
-  const pending: PendingSwitch = { id, name: shown(target).name, color: THEME_COLOR[themeOf(id)], avatar, at: Date.now(), ...(elsewhere ? { elsewhere } : {}) };
+  const pending: PendingSwitch = {
+    id, name: target.name, ...(target.builtIn && { builtIn: true }), ...(target.restored && { restored: true }),
+    color: THEME_COLOR[themeOf(id)], avatar, at: Date.now(), ...(elsewhere ? { elsewhere } : {}),
+  };
   try { sessionStorage.setItem(SWITCH_KEY, JSON.stringify(pending)); } catch { /* no overlay after the reload */ }
   window.dispatchEvent(new CustomEvent<PendingSwitch>("profile-switching", { detail: pending }));
 }
