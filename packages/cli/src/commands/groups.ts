@@ -3,6 +3,7 @@ import { type Command, groupWait, here, picture, refs, showSecret, secret, curso
 
 const nameForce = { type: "boolean", description: "Use the name even if it looks like a seed, a key or ecash" } as const;
 const forced = (options: Record<string, unknown>) => (options.force === true ? { force: true } : {});
+const GROUP_CALL = "group call <group> --sfu <https origin> [--e2ee | --no-e2ee] | --e2ee | --no-e2ee | --clear [--show-secret]";
 
 /** Groups: one entry per command, in alphabetical order (test/commands.test.ts checks). */
 export const commands: Record<string, Command> = {
@@ -25,7 +26,7 @@ export const commands: Record<string, Command> = {
     },
   },
   "group call": {
-    method: "group.call", usage: "group call <group> --sfu <https origin> [--e2ee | --no-e2ee] | --e2ee | --no-e2ee | --clear [--show-secret]",
+    method: "group.call", usage: GROUP_CALL,
     summary: "Name the node a community group's calls go through, turn sealed call media on or off, or --clear (admin)", args: ["group"],
     options: {
       ...showSecret, sfu: { type: "string", description: "The node's https origin, e.g. https://call.example.com" },
@@ -34,7 +35,7 @@ export const commands: Record<string, Command> = {
     },
     params: ({ options }, a) => {
       // Every form the usage line takes: before, only --sfu and --clear, though `--e2ee` alone seals the node set already.
-      if (options.sfu === undefined && options.clear !== true && options.e2ee === undefined) throw new CliError("usage", "Missing --sfu, --e2ee, --no-e2ee or --clear: ghostly group call <group> --sfu <https origin> [--e2ee | --no-e2ee] | --e2ee | --no-e2ee | --clear");
+      if (options.sfu === undefined && options.clear !== true && options.e2ee === undefined) throw new CliError("usage", `Missing --sfu, --e2ee, --no-e2ee or --clear: ghostly ${GROUP_CALL}`);
       if (options.sfu !== undefined && options.clear === true) throw new CliError("usage", "--clear removes the call node: not with --sfu");
       if (options.e2ee !== undefined && options.clear === true) throw new CliError("usage", "--clear removes the call node: not with --e2ee or --no-e2ee");
       return { group: a.group, ...(options.clear === true ? { clear: true } : options.sfu !== undefined ? { sfu: options.sfu } : {}), ...(options.e2ee !== undefined && { e2ee: options.e2ee === true }), ...secret(options) };

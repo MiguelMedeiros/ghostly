@@ -14,6 +14,11 @@ const AUTO = "call auto [on|off] [--from <chat>]... [--rate 48000]";
 const REVOKE = "app revoke <dir> --key <file> (--digest <digest>... | --up-to <sequence>) [--reason <text>] [--bundle <file>] [--force]";
 const EDIT = "edit <chat> <message> [text... | --text <text> | --stdin] [--force] [--wait none|confirmed] [--timeout s]";
 const GROUP_SEND = "group send <group> [text...] [--mention <member>]... [--reply <message>] [--button id:Label]... [--style id=primary|neutral|danger]... [--once] [--id id] [--stdin] [--force] [--wait none|sent] [--timeout s]";
+const PIN = "pin <chat|group> <message> | --remove [--wait none|confirmed|sent] [--timeout s]";
+const GROUP_CALL = "group call <group> --sfu <https origin> [--e2ee | --no-e2ee] | --e2ee | --no-e2ee | --clear [--show-secret]";
+const ESCROW_JOIN = "escrow join <escrow> --chat <chat|group> --role <buyer|seller|arbitrator> [--payout-address <addr>] [--allow-shared-address] [--esplora <url>]";
+const MARKET_POST = "escrow market post <chat|group> --type <arbitrator|offer|request> --title <text> [--id <id>] [--summary <text>] [--description <text>] [--stdin] [--price-sats n] [--force]";
+const PROPOSE = "escrow propose <group> <sats> --title <text> [--id <id>] [--network mutinynet|signet|testnet4|testnet|regtest|bitcoin] [--collateral-type taproot-v0|taproot-csv-v1] [--seller-bond <sats>] [--min-confirmations n] [--timelock-blocks n] [--deadline-at ms] [--terms <text>] [--terms-file <path>] [--terms-hash <hex>] [--terms-file-id <id>] [--stdin] [--role buyer] [--seller <peer>] [--arbitrator <peer>] [--payout-address <addr>] [--allow-shared-address] [--esplora <url>] [--force]";
 
 /**
  * A usage error says what is wrong, then the command's whole usage line, as `ghostly help <command>` shows it. These
@@ -40,6 +45,16 @@ describe("a usage error", { timeout: 120_000 }, () => {
     [["edit"], "Missing <chat>", EDIT, ["edit"]],
     [["edit", "bob"], "Missing <message>", EDIT, ["edit"]],
     [["group", "send"], "Missing <group>", GROUP_SEND, ["group", "send"]],
+    // Checked by the command itself, not by its positionals: these printed a shorter line of their own, without the
+    // options help gives (and `escrow propose` a `<chat|group>` its usage no longer takes).
+    [["pin", "bob"], "Missing <message>", PIN, ["pin"]],
+    [["pin", "bob", "one", "two"], "Too many arguments", PIN, ["pin"]],
+    [["group", "call", "team"], "Missing --sfu, --e2ee, --no-e2ee or --clear", GROUP_CALL, ["group", "call"]],
+    [["escrow", "join", "esc_1"], "Missing --chat", ESCROW_JOIN, ["escrow", "join"]],
+    [["escrow", "join", "esc_1", "--chat", "bob"], "Missing --role", ESCROW_JOIN, ["escrow", "join"]],
+    [["escrow", "market", "post", "bob"], "Missing --type", MARKET_POST, ["escrow", "market", "post"]],
+    [["escrow", "market", "post", "bob", "--type", "offer"], "Missing --title", MARKET_POST, ["escrow", "market", "post"]],
+    [["escrow", "propose", "team", "1000"], "Missing --title", PROPOSE, ["escrow", "propose"]],
   ];
 
   it.each(cases)("%j says what is wrong and the whole usage", async (args, reason, usage, command) => {
