@@ -108,10 +108,10 @@ export const FILE_LIMITS = {
    */
   offerTtlMs: 7 * 24 * 60 * 60 * 1000,
   /**
-   * How far the two devices' clocks may be apart when a receiver reads a sender's `pf-abort` for an offer still asked
-   * about as that offer's week running out there (`ChatFiles.ranOutThere`).
+   * How long after its sender began an offer's week the offer may arrive, and the sender's `pf-abort` at that week's
+   * end still read here as the week running out (`ChatFiles.ranOutThere`): a live session delivers it in seconds.
    */
-  clockSkewMs: 60 * 60 * 1000,
+  offerLatencyMs: 60 * 60 * 1000,
   /** While a session is open, its files are swept (`ChatFiles.sweep`) this often. */
   sweepEveryMs: 60 * 60 * 1000,
   /**
@@ -937,18 +937,16 @@ export class ChatFiles {
   /**
    * Whether the sender's `pf-abort` for an offer still asked about here is its week running out there (`sweep`), not
    * its person's Cancel: the frame says neither. Never answered here, it was never taken there either, so a Cancel
-   * comes before the week the sender's sweep ends it with. That week began when it was sent, at the file's time
-   * (`timestamp`, the sender's clock) or a little after it, and before it arrived here (`since`): read from the earlier
-   * of the two, it also holds for an offer that arrived days late, while this side was away. One sent again ("Send
-   * again", after this side refused it) began its week anew there: arrived a week or more after its time, only its
-   * arrival counts. Clocks may be `clockSkewMs` apart, so a Cancel in the week's last hour reads as its end; so does one
-   * after the first week of a file sent again sooner than that. Only a reason in `pf-abort` could tell those apart.
+   * comes before the sweep that ends it a week after the sender offered it (`offer`, `retry`), which was before it
+   * arrived here (`since`, this side's own clock; not the file's time, which may be days older). From
+   * `offerLatencyMs` before this side's own week ends, an abort reads as that end: a Cancel only there, when this
+   * side's sweep would end it as expired within the hour anyway. One that arrived late (offered while this side was
+   * away) began its week there earlier, so its end reads as a Cancel, as before. Only a reason in `pf-abort` could tell
+   * those apart. `since` is the wall clock, kept across restarts: set forward, it ends the week early here as `sweep` does.
    */
   private ranOutThere(record: FileTransferRecord): boolean {
     if (record.direction !== "in" || record.state !== "asking") return false;
-    const { offerTtlMs: week, clockSkewMs: skew } = FILE_LIMITS, sent = record.file.timestamp;
-    const began = record.since - sent < week - skew ? Math.min(sent, record.since) : record.since;
-    return this.now() >= began + week - skew;
+    return this.now() >= record.since + FILE_LIMITS.offerTtlMs - FILE_LIMITS.offerLatencyMs;
   }
 
   private async sayRoom(): Promise<void> {
