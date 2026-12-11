@@ -82,12 +82,15 @@ class SharedCopiesTest {
   @Test
   fun aStartLeavesOnlySharesTakenSinceIt() {
     val root = temp.newFolder("shared")
-    for (share in listOf("900", "1000", "1001", "junk")) copy(root, share, 0, "f")
+    // 5000: an earlier run's, numbered after this start as the clock was set back since.
+    for (share in listOf("900", "1000", "1001", "5000", "junk")) copy(root, share, 0, "f")
     File(root, "stray.bin").writeText("x")
+    val turns = ShareTurns<String>(1000) {}
+    turns.arrive()
     assertEquals(
-      setOf("900", "1000", "junk", "stray.bin"),
-      SharedCopies.stale(root, 1000).map { it.name }.toSet(),
+      setOf("900", "1000", "5000", "junk", "stray.bin"),
+      SharedCopies.stale(root, turns::taken).map { it.name }.toSet(),
     )
-    assertEquals(emptyList<File>(), SharedCopies.stale(File(root, "missing"), 1000))
+    assertEquals(emptyList<File>(), SharedCopies.stale(File(root, "missing"), turns::taken))
   }
 }
