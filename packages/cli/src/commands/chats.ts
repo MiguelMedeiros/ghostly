@@ -23,6 +23,7 @@ const usageWait: Record<string, OptionSpec> = {
   timeout: groupWait.timeout,
 };
 const BUTTON_UPDATE = "button update <chat|group> <message> [--chosen <button>] [--close] [--text <text>] [--force] [--wait none|confirmed|sent] [--timeout s]";
+const PIN = "pin <chat|group> <message> | --remove [--wait none|confirmed|sent] [--timeout s]";
 
 /** Invites, chats and messages: one entry per command, in alphabetical order (test/commands.test.ts checks). */
 export const commands: Record<string, Command> = {
@@ -136,7 +137,7 @@ export const commands: Record<string, Command> = {
   "message details": { method: "chat.details", usage: "message details <chat|group> <message>", summary: "How a message travelled", args: ["chat", "message"], params: (_, a) => ({ chat: a.chat, message: a.message }) },
   "message retry": { method: "chat.retry", usage: "message retry <chat> <message>", summary: "Send a failed message again", args: ["chat", "message"], params: (_, a) => ({ chat: a.chat, message: a.message }) },
   "pin": {
-    method: "chat.pin", usage: "pin <chat|group> <message> | --remove [--wait none|confirmed|sent] [--timeout s]", summary: "Pin a message at the top of a chat or group (one per chat: it replaces the pinned one); --remove unpins",
+    method: "chat.pin", usage: PIN, summary: "Pin a message at the top of a chat or group (one per chat: it replaces the pinned one); --remove unpins",
     args: ["chat", "message...?"],
     options: {
       remove: { type: "boolean", description: "Unpin the chat's pinned message (it names no message)" },
@@ -147,8 +148,8 @@ export const commands: Record<string, Command> = {
       // --remove names no message: the chat has one pin. One given beside it was taken and not read, so a script that
       // meant "unpin X" unpinned whatever was pinned: refused. One given as "" (an unset variable in a script) is
       // missing too, as for `react`: before, a one-shot went online to refuse it.
-      if (!a.message && options.remove !== true) throw new CliError("usage", "Missing <message>: ghostly pin <chat|group> <message> | --remove");
-      if (a.message?.includes(" ")) throw new CliError("usage", "Too many arguments: ghostly pin <chat|group> <message> | --remove");
+      if (!a.message && options.remove !== true) throw new CliError("usage", `Missing <message>: ghostly ${PIN}`);
+      if (a.message?.includes(" ")) throw new CliError("usage", `Too many arguments: ghostly ${PIN}`);
       if (a.message && options.remove === true) throw new CliError("usage", "--remove names no message, it unpins whatever is pinned: ghostly pin <chat|group> --remove");
       return { chat: a.chat, message: a.message, remove: options.remove === true, wait: options.wait, timeout: timeout(options) };
     },
