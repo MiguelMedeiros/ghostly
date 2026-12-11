@@ -48,10 +48,12 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
   const [input, setInput] = useState("");
   const [error, setError] = useState<Problem | null>(null);
   const [own, setOwn] = useState<string | null>(null);
-  const openChat = useRef<HTMLButtonElement>(null), ownFocused = useRef(false);
+  const openChat = useRef<HTMLButtonElement>(null), ownFocused = useRef(false), formFocused = useRef(false);
   // What was read next takes the notice's place; the keys on its Open that chat go to Paste, not to the page.
   const clearOwn = () => { if (document.activeElement === openChat.current) ownFocused.current = true; setOwn(null); };
   useEffect(() => {
+    // The notice takes the field's place: the keys on its Join go to Open that chat.
+    if (own && formFocused.current) { formFocused.current = false; openChat.current?.focus(); return; }
     if (own || !ownFocused.current) return;
     ownFocused.current = false;
     primary.current?.focus();
@@ -147,7 +149,11 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
     if (!reading.ok) { setOwn(null); setError({ tone: "error", title: t(INVITE_REFUSAL_MESSAGE[reading.reason]) }); setManual(true); return; }
     const outcome = classifyInvite(reading.keys);
     // The camera stops here as on a join, so no later frame's refusal shows beside the notice; keys on its Cancel go to Scan.
-    if (outcome.kind === "own") { if (document.activeElement === cancelButton.current) focusSwap.current = "scan"; stop(); setError(null); setManual(false); setOwn(outcome.sessionId); return; }
+    if (outcome.kind === "own") {
+      if (document.activeElement === cancelButton.current) focusSwap.current = "scan";
+      else if (manualInput.current?.form?.contains(document.activeElement)) formFocused.current = true;
+      stop(); setError(null); setManual(false); setOwn(outcome.sessionId); return;
+    }
     joined.current = true; stop();
     if (outcome.kind === "joined") { showJoinNotice("join.alreadyIn"); (onOpenChat ?? (() => onJoin?.(reading.keys)))(outcome.sessionId); return; }
     // A chat that could not be stored (no room left) is said here, the dialog still open: the invite was good.
