@@ -79,6 +79,28 @@ describe("GroupEdits on its own", () => {
     expect(messages[0].card).toBeUndefined();
   });
 
+  it("a member's card update still waiting for its second is shown when the app stops, not lost", async () => {
+    vi.useFakeTimers();
+    const card = (status: "running" | "done") => ({ kind: "task" as const, id: "deploy", title: "Deploy", status });
+    const { edits, messages } = setup([{ ...bobs(0, "🔄 Deploy"), card: card("running") }]);
+    const id = bobs(0).id;
+    expect(await edits.receive("g1", bob, { id, e: 1, ts: 1, m: "🔄 Deploy", sc: card("running") })).toBe("applied");
+    // Taken (its session keeps it and hands no copy again), but paced: it waits for the card's second.
+    expect(await edits.receive("g1", bob, { id, e: 2, ts: 2, m: "✅ Deploy", sc: card("done") })).toBe("applied");
+    expect(messages[0]).toMatchObject({ edit: { seq: 1 } });
+    // A slow write: `stop()` resolves only once it landed, which the app's stop waits for before the database goes.
+    const host = (edits as unknown as { host: GroupEditsHost }).host, patch = host.patch;
+    host.patch = async (...args) => { await new Promise(resolve => setTimeout(resolve, 300)); return patch(...args); };
+    let stopped = false;
+    const stopping = edits.stop().then(() => { stopped = true; });
+    await vi.advanceTimersByTimeAsync(299);
+    expect(stopped).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await stopping;
+    expect(messages[0]).toMatchObject({ text: "✅ Deploy", card: { status: "done" }, edit: { seq: 2 } });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("shows mine at once, says it to the group, and keeps what it replaces", async () => {
     const { edits, sent, messages } = setup([mine(0, "Working: 0 of 3")]);
     expect(await edits.edit("g1", mine(0).id, "  Working: 1 of 3 ")).toEqual({ error: null, messageId: mine(0).id });

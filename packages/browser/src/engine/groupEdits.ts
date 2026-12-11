@@ -477,13 +477,15 @@ export class GroupEdits {
     this.buffer.forget(chatOf(groupId));
   }
 
-  stop(): void {
+  /** Stops its timers; resolves once a member's card update still waiting for its pace is shown (`CardEditPacer.stop`). */
+  stop(): Promise<void> {
     this.stopped = true;
-    this.cards.stop();
+    const cards = this.cards.stop();
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.dropResends();
     this.dropHeld();
+    return cards;
   }
 
   private dropHeld(groupId?: string): void {

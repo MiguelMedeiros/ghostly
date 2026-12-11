@@ -420,9 +420,9 @@ export class GhostlyNode implements EngineImplementation {
     this.clockOff?.();
     this.transportOps.stopTimers();
     this.walletOps.stopTimers();
-    this.chatOps.stopTimers();
+    const chatCards = this.chatOps.stopTimers();
     const didClosed = this.identityOps.stop();
-    this.groupOps.stopTimers();
+    const groupCards = this.groupOps.stopTimers();
     this.fileOps.stop();
     this.escrowOps.stop();
     await Promise.allSettled([
@@ -432,6 +432,8 @@ export class GhostlyNode implements EngineImplementation {
       this.quoteSweeps.stop().then(() => this.groups.flush()),
       this.identities.published(),
       didClosed,
+      chatCards,
+      groupCards,
       ...this.walletOps.stopAsync(),
       this.nativeQueue,
       this.chatOps.stopOutboxes().then(() => this.hold.stop()),
