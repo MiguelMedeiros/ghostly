@@ -249,6 +249,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Your contact has too many files waiting. Try again later.", `${CORE}/chatFiles.ts`],
   ["The file arrived damaged and was deleted. Send it again.", `${CORE}/chatFiles.ts`],
   ["Not accepted in time", `${CORE}/chatFiles.ts`],
+  ["Not delivered in time. Send it again.", `${CORE}/chatFiles.ts`],
   ["The file arrived damaged and was deleted. Ask for it again.", `${CORE}/chatFiles.ts`],
   ["The offer expired", `${CORE}/chatFiles.ts`],
   ["Not delivered in time", `${CORE}/chatFiles.ts`],
