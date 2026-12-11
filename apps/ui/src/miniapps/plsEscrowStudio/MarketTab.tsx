@@ -1,4 +1,6 @@
 import { useId, useMemo, useState } from "react";
+import { useI18n } from "../../contexts/I18nContext";
+import { useAmountText } from "../../hooks/useAmountText";
 import { formatAmount } from "../../lib/amount";
 import { Button, Notice, Segmented, input } from "../../components/wallet/ui";
 import {
@@ -17,6 +19,7 @@ import {
 import { isPlsMarketListingVerified, reducedPlsMarketListings } from "./marketVerified";
 import type { StudioTranslate } from "./i18n";
 import { CopyButton } from "./CopyButton";
+import { SatsInput } from "./SatsInput";
 import type { Language } from "../../lib/settings";
 
 type MarketFilter = "all" | PlsMarketListingType;
@@ -53,6 +56,7 @@ export function MarketTab({
   s: StudioTranslate;
   language: Language;
 }) {
+  const { t } = useI18n();
   const idPrefix = useId();
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<MarketFilter>("all");
@@ -73,7 +77,9 @@ export function MarketTab({
   const shownPubTitle = pubTitle ?? s("market.defaultPubTitle");
   const shownPubSummary = pubSummary ?? s("market.defaultPubSummary");
   const shownPubDesc = pubDesc ?? s("market.defaultPubDesc");
+  // The price as an amount ("1500"), shown and read the app language's way: "1.500" is never signed as 1.
   const [pubPrice, setPubPrice] = useState("1200");
+  const priceField = useAmountText(pubPrice, setPubPrice, language, 0, t);
   const [pubSecretHex, setPubSecretHex] = useState(generateRandomSecretKeyHex);
   const [showSecret, setShowSecret] = useState(false);
   const [signedBlock, setSignedBlock] = useState<string | null>(null);
@@ -123,6 +129,7 @@ export function MarketTab({
 
   const handleSignListing = () => {
     setComposerError(null);
+    if (priceField.problem) return;
     const trimmedPrice = pubPrice.trim();
     const parsedPrice = trimmedPrice === "" ? null : Number(trimmedPrice);
     if (parsedPrice !== null && (!Number.isSafeInteger(parsedPrice) || parsedPrice < 0)) {
@@ -350,17 +357,7 @@ export function MarketTab({
             <label htmlFor={`${idPrefix}-pub-price`} className="block text-xs font-medium text-text-secondary [overflow-wrap:anywhere]">
               {s("market.publishPriceLabel")}
             </label>
-            <input
-              id={`${idPrefix}-pub-price`}
-              data-testid="pls-pub-price"
-              type="number"
-              inputMode="numeric"
-              dir="ltr"
-              min={0}
-              value={pubPrice}
-              onChange={(e) => setPubPrice(e.target.value)}
-              className={input}
-            />
+            <SatsInput id={`${idPrefix}-pub-price`} testId="pls-pub-price" field={priceField} />
           </div>
         </div>
 
@@ -507,7 +504,7 @@ export function MarketTab({
         )}
 
         <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <Button variant="primary" data-testid="pls-pub-sign" onClick={handleSignListing}>
+          <Button variant="primary" data-testid="pls-pub-sign" disabled={priceField.problem !== null} onClick={handleSignListing}>
             {s("market.signListingButton")}
           </Button>
           {signedBlock && (

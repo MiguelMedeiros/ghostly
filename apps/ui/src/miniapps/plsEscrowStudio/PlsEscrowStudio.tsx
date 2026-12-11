@@ -26,6 +26,7 @@ import {
   type PlsMarketSourcedEntry,
   type StudioTemplateId,
 } from "./codec";
+import { useAmountText } from "../../hooks/useAmountText";
 import { useStudioI18n } from "./i18n";
 import { BuilderTab, type BuilderDraftState, type BuilderOutcome } from "./BuilderTab";
 import { InspectorTab } from "./InspectorTab";
@@ -198,6 +199,13 @@ export function PlsEscrowStudio({
   const patchDraft = useCallback((patch: Partial<BuilderDraftState>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
   }, []);
+  // The draft's sats are amounts ("12000"); each field shows and reads them the app language's way. A text that means
+  // nothing clear gives the draft "" and builds nothing: never 12 for "12.000", nor a fee or bond left out.
+  const amountField = useAmountText(draft.amountSatsInput, (amountSatsInput) => patchDraft({ amountSatsInput }), language, 0, t);
+  const bondField = useAmountText(draft.sellerBondSatsInput, (sellerBondSatsInput) => patchDraft({ sellerBondSatsInput }), language, 0, t);
+  const feeField = useAmountText(draft.arbitratorFeeInput, (arbitratorFeeInput) => patchDraft({ arbitratorFeeInput }), language, 0, t);
+  const unclearSats =
+    amountField.problem !== null || (draft.collateralType === "taproot-v0" && bondField.problem !== null) || feeField.problem !== null;
 
   const handleSelectTemplate = useCallback((id: StudioTemplateId) => {
     const preset = STUDIO_TEMPLATES.find((item) => item.id === id);
@@ -296,6 +304,10 @@ export function PlsEscrowStudio({
       };
     }
 
+    if (unclearSats) {
+      return { ok: false, code: "amount_out_of_range", reason: "A sats field is unclear", unclearSats: true, termsHash };
+    }
+
     const amountSats = Number(draft.amountSatsInput.trim());
     const sellerBondSats = draft.collateralType === "taproot-v0" ? Number(draft.sellerBondSatsInput.trim() || "0") : 0;
     const minConfirmations = Number(draft.minConfirmationsInput.trim() || "1");
@@ -348,7 +360,7 @@ export function PlsEscrowStudio({
         termsHash,
       };
     }
-  }, [draft, s, chatBuyerPeer]);
+  }, [draft, s, chatBuyerPeer, unclearSats]);
 
   // The app's copy (lib/shareLink.ts), with its older route where a WebView refuses the Clipboard API. Resolves to
   // whether the text is on the clipboard, for the Copy's own label (CopyButton).
@@ -654,6 +666,7 @@ export function PlsEscrowStudio({
                 void sendToChat(txt);
               }}
               onOpenInspector={() => showTab("inspector")}
+              satsFields={{ amount: amountField, bond: bondField, fee: feeField }}
               s={s}
               language={language}
             />
@@ -697,6 +710,7 @@ export function PlsEscrowStudio({
               outcome={outcome}
               onCopyText={copyText}
               s={s}
+              language={language}
             />
           </div>
         </div>
