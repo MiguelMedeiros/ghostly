@@ -623,12 +623,14 @@ const WALLETS: Record<string, Method> = {
   },
 
   async "wallet.mint.add"(ctx, params) {
+    takesOnly(params, "wallet.mint.add");
     return node(ctx).walletAddMint({ url: mintUrlShape(params), ...(bool(params, "primary") ? { primary: true } : {}) }).catch((error: unknown) => {
       throw badMintUrl(error) ? new CliError("bad_request", (error as Error).message) : error;
     });
   },
 
   async "lightning.default"(ctx, params) {
+    takesOnly(params, "lightning.default");
     lightningCard(ctx, params);
     await node(ctx).lightningSetReceive({ network: network(params), card: str(params, "card", true) });
     return { network: network(params), receive: str(params, "card", true) };
@@ -700,6 +702,8 @@ const WALLETS: Record<string, Method> = {
    * The answer says the amount asked: USDT's carries the engine's tag of a few base units, and its decimals.
    */
   async "chat.request"(ctx, params) {
+    // A misspelt `network` asked the contact for test coins: refused, naming it.
+    takesOnly(params, "chat.request");
     const memo = memoOf(params, "request");
     const card = cardParam(params);
     const link = chatOf(ctx, params);
