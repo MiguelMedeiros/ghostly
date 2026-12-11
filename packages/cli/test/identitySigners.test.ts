@@ -522,6 +522,20 @@ describe("identity signers on Node", () => {
       const electrum = await callApi(ctx, "identity.add", { provider: "bitcoin", subject: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", signer: "electrum" }) as { instructions: { steps: { text: string }[] } };
       expect(electrum.instructions.steps.map((s) => s.text)).toContain("Paste the statement into Message, click Sign, copy the Signature and keep it for the last step.");
     });
+
+    /** The refused add began a draft first, and the engine dropped its oldest one then: the CLI forgets that one too. */
+    it("a refused add still lets go of the draft the engine dropped as it began", async () => {
+      const { ctx, node } = fake();
+      let n = 0;
+      node.beginIdentityProof.mockImplementation(async ({ provider, subject }: { provider: string; subject: string }) => ({
+        draftId: `room${++n}`, binding: { v: 1, provider, subject, key: "y".repeat(52), issuedAt: 1_800_000_000, expiresAt: 1_800_086_400, nonce: "A".repeat(22) },
+      }));
+      const added = [];
+      for (let i = 0; i < 4; i++) added.push(await callApi(ctx, "identity.add", { provider: "domain", subject: "example.com", signer: "dns" }) as { draft: string });
+      await expect(callApi(ctx, "identity.add", { provider: "bitcoin", subject: "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", signer: "bitcoin-core" })).rejects.toMatchObject({ code: "unavailable" });
+      await expect(callApi(ctx, "identity.cancel", { draft: added[0].draft })).rejects.toMatchObject({ code: "not_found" });
+      await expect(callApi(ctx, "identity.cancel", { draft: added[1].draft })).resolves.toMatchObject({ cancelled: added[1].draft });
+    });
   });
 
   /**

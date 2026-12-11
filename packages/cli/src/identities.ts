@@ -361,6 +361,8 @@ export const IDENTITY_METHODS: Record<string, Method> = {
       subject: checked.subject,
       ...(checked.days ? { validityDays: checked.days } : {}),
     });
+    // The engine dropped its oldest draft as this one began, refused next or not: this map forgets it too.
+    makeRoom();
     const statement = identityStatement(binding);
     const steps = signer.instructions(statement);
     // A tool's steps with nothing to run or sign say why it cannot (a wallet and an address type it does not sign for):
@@ -375,7 +377,6 @@ export const IDENTITY_METHODS: Record<string, Method> = {
       const reason = inCliWords(steps.steps[0]?.text ?? `${signer.label} cannot make this proof`).replace(/\.$/, "");
       throw new CliError("unavailable", `${reason}${can.length ? ` (here: --signer ${can.map((s) => s.id).join(" or ")})` : ""}`);
     }
-    makeRoom();
     drafts.set(draftId, { draftId, provider: p.id, signer: signer.id, binding, createdAt: Date.now() });
     return { done: false, draft: draftId, provider: p.id, signer: signer.id, statement: statement.text, instructions: instructionsJson(signer, steps, draftId), expiresInSeconds: IDENTITY_DRAFT_TTL_MS / 1000 };
   },
