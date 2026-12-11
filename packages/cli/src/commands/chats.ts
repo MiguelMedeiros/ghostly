@@ -3,6 +3,9 @@ import type { OptionSpec } from "../args";
 import { TRANSPORT_NAMES } from "../words";
 import { type Command, chatLabel, CONNECT_SECONDS, force, groupWait, cursor, HOLD_MINUTES, inRange, LONG_WAIT_SECONDS, needs, pageLimit, prLinked, quota, reaction, refs, routineFields, routineOptions, runOf, secret, showInvite, taskFields, taskOptions, timeout, translate, typingFor, typingKind, typingWords, usageFields, usageOptions, wait } from "./shared";
 
+const CHAT_VERIFY = "chat verify <chat> --code <code>";
+const FORWARD = "forward <chat|group> <message>... --to <chat|group>... [--force] [--wait none|sent] [--timeout s]";
+
 /** `react` and `pin` in a 1:1 chat: until the contact confirmed it, by default without a daemon (the process leaves). */
 const confirmWait: Record<string, OptionSpec> = {
   wait: { type: "string", choices: ["none", "confirmed"], description: "none or confirmed: until the contact confirmed it, in a 1:1 chat (default: none with a daemon, confirmed without)" },
@@ -81,9 +84,9 @@ export const commands: Record<string, Command> = {
   "chat show": { method: "chat.get", usage: "chat show <chat> [--show-secret]", summary: "One chat and its connection (its pending invite code only with --show-secret)", args: ["chat"], options: showInvite, params: ({ options }, { chat }) => ({ chat, ...secret(options) }) },
   "chat transport": { method: "chat.transport", usage: "chat transport <chat> <auto|dht|webrtc|iroh|hyperdht>", summary: "Choose what carries a chat", args: ["chat", "transport"], words: { transport: Object.keys(TRANSPORT_NAMES) }, params: (_, a) => ({ chat: a.chat, transport: a.transport }) },
   "chat verify": {
-    method: "chat.verify", usage: "chat verify <chat> --code <code>", summary: "Mark a contact verified after comparing codes", args: ["chat"],
+    method: "chat.verify", usage: CHAT_VERIFY, summary: "Mark a contact verified after comparing codes", args: ["chat"],
     options: { code: { type: "string", description: "The code the contact reads out: the comparisonCode their chat show prints (spaces or hyphens between its groups, or none)" } }, params: ({ options }, { chat }) => {
-      if (typeof options.code !== "string" || !options.code.trim()) throw new CliError("usage", "--code is needed: ghostly chat verify <chat> --code <code>");
+      if (typeof options.code !== "string" || !options.code.trim()) throw new CliError("usage", `--code is needed: ghostly ${CHAT_VERIFY}`);
       return { chat, code: options.code };
     },
   },
@@ -93,7 +96,7 @@ export const commands: Record<string, Command> = {
     params: ({ options }, { chat }) => ({ chat, until: options.until, timeout: timeout(options, LONG_WAIT_SECONDS) }),
   },
   "forward": {
-    method: "chat.forward", usage: "forward <chat|group> <message>... --to <chat|group>... [--force] [--wait none|sent] [--timeout s]",
+    method: "chat.forward", usage: FORWARD,
     summary: "Forward messages (texts, files from the bytes here) to up to 5 chats and groups, as new messages of yours",
     args: ["chat", "message..."],
     options: {
@@ -103,7 +106,7 @@ export const commands: Record<string, Command> = {
       timeout: groupWait.timeout,
     },
     params: ({ options }, a) => {
-      if (!Array.isArray(options.to) || !options.to.length) throw new CliError("usage", "Missing --to: ghostly forward <chat|group> <message>... --to <chat|group>... [--force] [--wait none|sent] [--timeout s]");
+      if (!Array.isArray(options.to) || !options.to.length) throw new CliError("usage", `Missing --to: ghostly ${FORWARD}`);
       refs(options.to, "to", "chat or group");
       return { chat: a.chat, messages: (a.message ?? "").split(" ").filter(Boolean), to: options.to, force: options.force === true, wait: options.wait, timeout: timeout(options) };
     },
