@@ -187,13 +187,17 @@ export class AppSessions {
   private readonly peer = new Map<string, string>();
   /**
    * What the peer had open on a session that ended, until it says so again: each with its version and the time its
-   * grace ends, counted from the suspension that took it from the peer.
+   * grace ends on `elapsed`, counted from the suspension that took it from the peer.
    */
   private readonly held = new Map<string, { version: string; until: number }>();
   private received = new RateWindows(APP_RATE_LIMIT, 4 * APP_PEER_OPEN_MAX);
   private sent = new RateWindows(APP_SEND_LIMIT, 4 * APP_PEER_OPEN_MAX);
 
-  constructor(readonly open: Map<string, string> = new Map(), private readonly now: () => number = Date.now) {}
+  /**
+   * `elapsed` times the grace: a clock that only moves forward, so a device clock set back while apps are held does
+   * not keep them shown open for the whole step on top of the grace.
+   */
+  constructor(readonly open: Map<string, string> = new Map(), private readonly now: () => number = Date.now, private readonly elapsed: () => number = () => performance.now()) {}
 
   /** The peer has this app open on this session, at this version. */
   peerVersion(app: string): string | undefined { return this.peer.get(app); }
@@ -248,7 +252,7 @@ export class AppSessions {
    * as in `sessionEnded`.
    */
   sessionSuspended(graceMs = APP_RESUME_GRACE_MS): void {
-    const until = this.now() + graceMs;
+    const until = this.elapsed() + graceMs;
     for (const [app, version] of this.peer) this.held.set(app, { version, until });
     this.peer.clear();
   }
@@ -256,16 +260,22 @@ export class AppSessions {
   /** Whether any of the peer's apps is held, waiting for its next session. */
   get holding(): boolean { return this.held.size > 0; }
 
-  /** When the next held app's grace ends; undefined when none is held. */
+  /** When the next held app's grace ends, on `elapsed`; undefined when none is held. */
   get heldUntil(): number | undefined {
     let first: number | undefined;
     for (const { until } of this.held.values()) if (first === undefined || until < first) first = until;
     return first;
   }
 
+  /** Milliseconds until the next held app's grace ends (0 when it is over); undefined when none is held. */
+  get heldLeft(): number | undefined {
+    const until = this.heldUntil;
+    return until === undefined ? undefined : Math.max(0, until - this.elapsed());
+  }
+
   /** Each app held whose grace is over is closed, with `offline`; the ones held later keep theirs. */
   heldExpired(): AppFrameEvent[] {
-    const now = this.now(), closed: AppFrameEvent[] = [];
+    const now = this.elapsed(), closed: AppFrameEvent[] = [];
     for (const [app, { until }] of this.held) if (until <= now) { this.held.delete(app); closed.push({ app, o: "close", offline: true }); }
     return closed;
   }

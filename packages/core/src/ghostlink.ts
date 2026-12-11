@@ -4158,8 +4158,8 @@ export class GhostLink {
   /** A timer for the next held app's grace, as long as any is held. */
   private armAppsGrace(): void {
     if (this.appsGrace) { clearTimeout(this.appsGrace); this.appsGrace = null; }
-    const until = this.apps.heldUntil;
-    if (until === undefined) return;
+    const left = this.apps.heldLeft;
+    if (left === undefined) return;
     this.appsGrace = setTimeout(() => {
       this.appsGrace = null;
       for (const event of this.apps.heldExpired()) {
@@ -4167,7 +4167,7 @@ export class GhostLink {
         this.options.events?.onAppFrame?.(event);
       }
       this.armAppsGrace();
-    }, Math.max(0, until - Date.now()));
+    }, left);
   }
   /** Whether files/3 was agreed on the session open now; kept to say when that changes. */
   private filesOpen = false;
