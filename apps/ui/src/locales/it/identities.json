@@ -293,6 +293,7 @@
     "noticeNote": "Questa nota sarà pubblica su Nostr: inviata a {{relays}}, leggibile da chiunque, conservata dai relay per tutto il tempo che vogliono. Cancellarla in seguito è una richiesta che i relay possono ignorare. I relay vedono il tuo indirizzo IP.",
     "noticeProfile": "Il tuo profilo sarà pubblico su Nostr: inviato a {{relays}}, leggibile da chiunque, conservato dai relay per tutto il tempo che vogliono. Cancellarlo in seguito è una richiesta che i relay possono ignorare. I relay vedono il tuo indirizzo IP.",
     "olderNotes": "Note più vecchie",
+    "ownKeyProblem": "{{key}}: {{error}}",
     "picture": "Indirizzo della foto",
     "pictureHost": "La sua foto è su un host da cui Ghostly non scarica.",
     "picturePlaceholder": "Foto https://… (invariata se vuoto)",
