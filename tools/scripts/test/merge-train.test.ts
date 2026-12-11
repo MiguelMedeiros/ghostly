@@ -4266,12 +4266,15 @@ describe("a pull request with a review running (Review: in progress)", () => {
     expect(reviewHold([note("Review: changes needed (head d06086e)", start, "NONE")], sha, start + 60_000)).toBeNull();
   });
 
-  it("says a held one boards on the train's next pass after the verdict, not once it is posted", () => {
+  // GitHub ran the `*/15` schedule every 5 to 26 hours from 2026-12-01: a verdict waits for whatever starts the next run.
+  it("says a held one boards on the train's next run after the verdict, and what starts that run, with no time promised", () => {
+    const next =
+      "a verdict starts no run, so the next comes when CI ends on a pull request in line or on a batch, when one joins the line, when someone starts the Merge queue workflow by hand, or on its schedule, which GitHub has run hours late";
     expect(waiting({ review: { since: start, until: start + REVIEW_HOLD } })).toBe(
-      "a review is running on its head since 19:45 UTC (until 21:15 UTC at the latest): it boards on the train's next pass after the review's verdict is posted (up to about 30 minutes later), or after that time",
+      `a review is running on its head since 19:45 UTC (until 21:15 UTC at the latest): it boards on the train's next run after the review's verdict is posted, or after that time; ${next}`,
     );
     expect(waiting({ review: { since: start, until: null } })).toBe(
-      "a reviewer asked for changes on its head at 19:45 UTC. A later `Review: approved` on this head keeps its place, and it boards on the train's next pass after that (up to about 30 minutes later); after a pushed fix it leaves the line and joins it again at the back once it is reviewed and queued",
+      `a reviewer asked for changes on its head at 19:45 UTC. A later \`Review: approved\` on this head keeps its place, and it boards on the train's next run after that (${next}); after a pushed fix it leaves the line and joins it again at the back once it is reviewed and queued`,
     );
   });
 
@@ -4310,7 +4313,7 @@ describe("a pull request with a review running (Review: in progress)", () => {
     const r = await repo.run({ now: start + 10 * 60_000 });
     expect(repo.merges).toEqual([]);
     expect(r.inFlight).toBeNull();
-    expect(said(repo, 11)).toMatch(/1st\*\*\. Waiting: a review is running on its head since 19:45 UTC \(until 21:15 UTC at the latest\): it boards on the train's next pass after the review's verdict is posted \(up to about 30 minutes later\), or after that time\. It keeps its place\.$/);
+    expect(said(repo, 11)).toMatch(/1st\*\*\. Waiting: a review is running on its head since 19:45 UTC \(until 21:15 UTC at the latest\): it boards on the train's next run after the review's verdict is posted, or after that time; a verdict starts no run, .*, which GitHub has run hours late\. It keeps its place\.$/);
     review(repo, 11, "Review: approved (head h11)", start + 30 * 60_000);
     await repo.run({ now: start + 31 * 60_000 });
     expect(repo.landed).toEqual(["#11"]);
