@@ -586,6 +586,27 @@ describe("AddIdentityDialog", () => {
       expect(paste).toHaveAttribute("aria-invalid", "true");
       expect(paste).toHaveAccessibleDescription(/^That is not the whole signature ?Paste it from -----BEGIN SSH SIGNATURE----- to -----END SSH SIGNATURE-----\.$/);
     });
+
+    it.each([
+      ["ssh", "ssh-ed25519 not-a-key", /^That is not an SSH public key Paste the one line/],
+      ["bitcoin", "bc1qnotanaddress", /^That is not a Bitcoin address Copy it again/],
+      ["domain", "not a domain", /^Enter only the domain name, without a path or port$/],
+    ])("marks a %s subject Continue refuses and names why on it, until it is changed", async (id, bad, said) => {
+      const { user } = dialog();
+      answerBegin();
+      await user.click(screen.getByTestId(`add-identity-${id}`));
+      const field = screen.getByTestId("add-identity-subject");
+      await user.type(field, bad);
+      await user.click(screen.getByTestId("add-identity-start"));
+      await screen.findByTestId("add-identity-error");
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveAccessibleDescription(said);
+      // Typed again, the refusal was about what was there before: it goes, and the field is no longer said invalid.
+      await user.type(field, "x");
+      expect(screen.queryByTestId("add-identity-error")).toBeNull();
+      expect(field).not.toHaveAttribute("aria-invalid");
+      expect(field).not.toHaveAttribute("aria-describedby");
+    });
     it("keeps the focus on Verify and save while it checks, and there when it is refused", async () => {
       const { user, engine } = dialog();
       answerBegin();
