@@ -826,6 +826,16 @@ pub fn file_bytes_room<R: tauri::Runtime>(
     store.room()
 }
 
+/// Where Linux's save dialog starts: Downloads, else home, whichever is a folder now. GTK given none starts in the
+/// app's working folder (the AppImage's own folder, a build's sources); Windows and macOS pick their own.
+#[cfg(target_os = "linux")]
+fn save_folder(downloads: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    [downloads, home]
+        .into_iter()
+        .flatten()
+        .find(|dir| dir.is_dir())
+}
+
 /// Asks where to save a copy (the system's save dialog), then copies the file there. False when
 /// the person cancelled.
 #[tauri::command]
@@ -849,6 +859,15 @@ pub async fn file_bytes_save<R: tauri::Runtime>(
         use tauri_plugin_dialog::DialogExt;
         let _ = source;
         let dialog = app.dialog().file().set_file_name(suggested_name(&name));
+        #[cfg(target_os = "linux")]
+        let dialog = {
+            use tauri::Manager;
+            let paths = app.path();
+            match save_folder(paths.download_dir().ok(), paths.home_dir().ok()) {
+                Some(folder) => dialog.set_directory(folder),
+                None => dialog,
+            }
+        };
         let target = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
             .await
             .map_err(|e| e.to_string())?;
@@ -902,6 +921,30 @@ mod tests {
             )),
             "Access is denied. (os error 5)"
         );
+    }
+
+    /// The issue: Linux's save dialog opened in the app's working folder (a build's sources, the AppImage's own
+    /// folder), not in Downloads. Downloads gone or never set up: home; neither: GTK's own choice.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_linux_save_dialog_starts_in_downloads_else_home() {
+        let (_, base) = store();
+        let downloads = base.join("Downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        let home = base.clone();
+        let gone = base.join("Gone");
+        assert_eq!(
+            save_folder(Some(downloads.clone()), Some(home.clone())),
+            Some(downloads)
+        );
+        assert_eq!(
+            save_folder(Some(gone.clone()), Some(home.clone())),
+            Some(home.clone())
+        );
+        assert_eq!(save_folder(None, Some(home.clone())), Some(home));
+        assert_eq!(save_folder(Some(gone.clone()), Some(gone)), None);
+        assert_eq!(save_folder(None, None), None);
+        let _ = fs::remove_dir_all(&base);
     }
 
     fn store() -> (FileStore, PathBuf) {
