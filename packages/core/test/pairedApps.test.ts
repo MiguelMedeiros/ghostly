@@ -229,6 +229,22 @@ describe("the receiver's limits", () => {
     expect(apps.canSend(id, "next")).toBeNull();
   });
 
+  it("a clock set back leaves each app its 50 a second both ways, not a window that never moves", () => {
+    const { apps, clock } = sessions({ now: 3_600_000 });
+    apps.open.set(id, "1.0.0");
+    apps.receive(wire(appOpenFrame(id, "1.0.0")));
+    for (let n = 0; n < APP_RATE_LIMIT; n++) { apps.receive(wire(appDataFrame(id, n))); apps.canSend(id, n); }
+    // An hour back: what was counted lies ahead of the clock. Before, it stayed counted until the clock caught up,
+    // and the app heard nothing and sent nothing for that hour.
+    clock.now -= 3_600_000 - APP_RATE_WINDOW_MS;
+    expect(apps.receive(wire(appDataFrame(id, "back")))).toEqual({ app: id, d: "back" });
+    expect(apps.canSend(id, "back")).toBeNull();
+    clock.now += APP_RATE_WINDOW_MS;
+    const taken = Array.from({ length: APP_RATE_LIMIT + 10 }, (_, n) => apps.receive(wire(appDataFrame(id, n)))).filter(Boolean).length;
+    expect(taken).toBe(APP_RATE_LIMIT);
+    expect(Array.from({ length: APP_RATE_LIMIT }, (_, n) => apps.canSend(id, n)).filter(sent => sent === null)).toHaveLength(APP_SEND_LIMIT);
+  });
+
   it("keeps at most 16 apps the peer has open", () => {
     const { apps } = sessions();
     for (const app of ids.slice(0, APP_PEER_OPEN_MAX)) expect(apps.receive(wire(appOpenFrame(app, "1.0.0")))).not.toBeNull();
