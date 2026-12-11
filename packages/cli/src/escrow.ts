@@ -509,9 +509,9 @@ export const ESCROW_METHODS: Record<string, Method> = {
  * The escrow an action names, in the escrow blocks the store keeps of every chat, an unstarted one too, as `escrow
  * status` reads it; the keys a method takes first, as its handler checks them.
  */
-function escrowToAct(method: MoneyMethod | "escrow.dispute"): Lookup {
+function escrowToAct(method: MoneyMethod): Lookup {
   return async (ctx, params) => {
-    if (method !== "escrow.dispute") takesOnly(params, method);
+    takesOnly(params, method);
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     try {
