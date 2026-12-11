@@ -187,6 +187,16 @@ function chatFileOnly(method: string, params: Record<string, unknown>): boolean 
   return method.startsWith("file.") && params.chat === undefined && typeof params.file === "string" && !params.file.startsWith("group-");
 }
 
+/**
+ * A group's file named by its id alone (`file wait group-<id>-in-…`, `file accept`…): it comes over that group's edges
+ * only, so a one-shot for it leaves the saved 1:1 chats and the other groups' edges unstarted (`deferChats`), and
+ * `startNamedChats` starts the group the id names, as with the group given. Read as about none, it started every saved
+ * chat and group: with 13 chats and seven groups saved, one `file wait` asked the relay about 33 keys instead of 3.
+ */
+export function groupFileOnly(method: string, params: Record<string, unknown>): boolean {
+  return method.startsWith("file.") && params.chat === undefined && typeof params.file === "string" && params.file.startsWith("group-");
+}
+
 /** A command whose `chat` may name a group as well: a one-shot for it starts the groups' sessions. */
 function chatOrGroup(method: string, params: Record<string, unknown>): boolean {
   if (method.startsWith("escrow.")) return true;
@@ -2032,7 +2042,7 @@ async function tableCommand(name: string, argv: string[]): Promise<void> {
       return joined.answer;
     }
     return result;
-  }, { deferGroups: chatOnly(command.method, params) || newChatOnly(command.method), deferChats: oneChatOnly(command.method, params) || oneGroupOnly(command.method) || newGroupOnly(command.method) || readsNoHistory(command.method, params), offline: offlineCall(command.method, params) }, { method: command.method, params });
+  }, { deferGroups: chatOnly(command.method, params) || newChatOnly(command.method), deferChats: oneChatOnly(command.method, params) || oneGroupOnly(command.method) || groupFileOnly(command.method, params) || newGroupOnly(command.method) || readsNoHistory(command.method, params), offline: offlineCall(command.method, params) }, { method: command.method, params });
   if (translator) {
     try { printAnswer(await (await import("./translate")).translateAnswer(result, translator)); } finally { translator.close(); }
     return;
