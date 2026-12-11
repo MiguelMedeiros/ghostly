@@ -342,7 +342,8 @@ const MemberRow = memo(function MemberRow({ member: m, focused, out, viaHub, pho
   // Never mine (my row has none): a member named "You" is quoted.
   const whose = tools ? isolate(othersName(memberName(m, t, sameName ? new Set([m.key]) : undefined), t)) : "";
   const hubLabels = { auto: t("group.hubs.auto"), pin: t("group.hubs.pin"), exclude: t("group.hubs.exclude") };
-  return <li data-testid="group-member" data-key={m.key} data-role={m.role} data-focused={focused || undefined}
+  // The member the list was opened for is said as current too, not only shown.
+  return <li data-testid="group-member" data-key={m.key} data-role={m.role} data-focused={focused || undefined} aria-current={focused || undefined}
     className={`flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-2 py-1.5 hover:bg-surface-hover ${focused ? "bg-surface-hover ring-1 ring-accent/60" : ""}`}>
     {/* A community member my app holds no edge with is reached through the hubs: not "not reachable", and nothing says whether their app is open. */}
     {out ? null : viaHub ? <span role="img" aria-label={t("group.member.viaHub")} className={`h-2 w-2 shrink-0 rounded-full ${reachDot("bg-text-muted/50")}`} />
