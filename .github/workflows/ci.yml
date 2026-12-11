@@ -122,9 +122,10 @@ jobs:
           if [[ "$EVENT" == "merge_group" ]]; then
             echo "draft=false" >> "$GITHUB_OUTPUT"
             # The checkout holds the head (depth 1); the base is one more commit, trees only needed. --no-renames
-            # lists a renamed file by both names, as the pull request path does.
+            # lists a renamed file by both names, as the pull request path does. -z with tr: each name as it is, not
+            # in git's quotes ("caf\303\251"); pipefail in the subshell keeps a failed diff a failure.
             if git fetch --no-tags --depth=1 origin "$BASE_SHA" &&
-               files=$(git diff --name-only --no-renames "$BASE_SHA" "$HEAD_SHA") && [[ -n "$files" ]]; then
+               files=$(set -o pipefail; git diff -z --name-only --no-renames "$BASE_SHA" "$HEAD_SHA" | tr '\0' '\n') && [[ -n "$files" ]]; then
               echo "$files"
               node tools/scripts/ci-changes.mjs --draft=false <<< "$files"
             else
