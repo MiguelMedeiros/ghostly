@@ -188,7 +188,8 @@ export const MAX_BATCH = 12;
 // longest has waited MAX_WAIT since it could board, or at once for `queue:priority`. Pull requests come in minutes
 // apart and each batch's CI takes ~20 minutes, one at a time, so leaving with the first one ready made batches of ~2
 // (15 batches on 2026-10-15/16: 1 to 4 each): more full CI runs, and a slower line. A run that holds a batch has the
-// workflow wake the train just past the deadline (`wakeIn`): GitHub keeps the workflow's schedule only loosely.
+// workflow wake the train just past the deadline (`wakeIn`): GitHub keeps the workflow's schedule only loosely (every
+// 5 to 26 hours from 2026-12-01).
 export const MIN_BATCH = 3;
 export const MAX_WAIT = 15 * 60_000;
 /**
@@ -437,6 +438,11 @@ export function order(prs) {
 const AT_BACK = "again at the back once it is reviewed and queued";
 /** The end of `waiting`'s reason for a fork's pull request: no run of the train boards one, so its place leads nowhere. */
 const NEVER = "which the train never lands";
+/**
+ * What starts the run that boards a pull request held for a review (`waiting`): nothing does when a verdict is posted,
+ * or when the review's hold ends. The schedule is no bound: GitHub ran the `*\/15` one every 5 to 26 hours from 2026-12-01.
+ */
+const NEXT_RUN = "a verdict starts no run, so the next comes when CI ends on a pull request in line or on a batch, when one joins the line, when someone starts the Merge queue workflow by hand, or on its schedule, which GitHub has run hours late";
 
 /**
  * Why a green full run of a pull request does not count (`own`, `planned` in `tick`), as what starts one that does, or
@@ -457,10 +463,9 @@ export function waiting(pr) {
   // First of all: no run boards a fork's, so a hold, a review, a draft or a conflict it waits for leads nowhere either.
   if (pr.fork) return `it comes from a fork, ${NEVER}: a maintainer lands it by hand (take \`${LABEL.queue}\` off first), or it is opened again from a branch of this repository`;
   if (onHold(pr)) return `it is on hold (\`${HOLD}\`): it boards once the label comes off`;
-  // Nothing starts a train run when a verdict is posted: the next scheduled one sees it.
   // A pushed fix is a new head, which takes it out of the line (`newCommitsText`): only an approval keeps its place.
-  if (pr.review?.until === null) return `a reviewer asked for changes on its head at ${hhmm(pr.review.since)} UTC. A later \`Review: approved\` on this head keeps its place, and it boards on the train's next pass after that (up to about 30 minutes later); after a pushed fix it leaves the line and joins it ${AT_BACK}`;
-  if (pr.review) return `a review is running on its head since ${hhmm(pr.review.since)} UTC (until ${hhmm(pr.review.until)} UTC at the latest): it boards on the train's next pass after the review's verdict is posted (up to about 30 minutes later), or after that time`;
+  if (pr.review?.until === null) return `a reviewer asked for changes on its head at ${hhmm(pr.review.since)} UTC. A later \`Review: approved\` on this head keeps its place, and it boards on the train's next run after that (${NEXT_RUN}); after a pushed fix it leaves the line and joins it ${AT_BACK}`;
+  if (pr.review) return `a review is running on its head since ${hhmm(pr.review.since)} UTC (until ${hhmm(pr.review.until)} UTC at the latest): it boards on the train's next run after the review's verdict is posted, or after that time; ${NEXT_RUN}`;
   if (pr.draft) return "it is a draft";
   // First of the rest: GitHub runs no pull_request workflow on a pull request that conflicts with its base, so no CI
   // remedy below can work until the conflict is resolved. `tick` reads it only for one that waits anyway.
@@ -507,8 +512,8 @@ export const WAKE_MARGIN = 30_000;
 
 /**
  * The seconds a workflow sleeps before it wakes the train for a held batch that leaves at `leavesAt`, or null with
- * nothing held (or a time no hold gives, past MAX_WAIT from now). GitHub runs the `*\/5` schedule only every 10 to 30
- * minutes, so without this a held batch left up to ~45 minutes after the oldest could board, not 15.
+ * nothing held (or a time no hold gives, past MAX_WAIT from now). GitHub ran the `*\/5` schedule only every 10 to 30
+ * minutes, and the `*\/15` one every 5 to 26 hours from 2026-12-01, so without this a held batch would wait for those.
  */
 export function wakeIn(leavesAt, now, { maxWait = MAX_WAIT } = {}) {
   if (leavesAt === null || leavesAt === undefined || leavesAt - now > maxWait) return null;
