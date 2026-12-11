@@ -316,7 +316,7 @@ export interface IncomingMessage {
 }
 
 /** Frames the contact says of itself and this side saves when they change, each read within its own window. */
-type PeerSaidKind = "paired-nick" | "paired-avatar" | "paired-hold" | "paired-payments" | "paired-adapters" | "svc" | "paired-capabilities";
+type PeerSaidKind = "paired-nick" | "paired-avatar" | "paired-hold" | "paired-payments" | "paired-adapters" | "paired-services" | "svc" | "paired-capabilities";
 function peerSaidWindow() {
   return { window: new RateWindow(6, 60_000), read: null as (() => void | Promise<void>) | null, timer: null as ReturnType<typeof setTimeout> | null };
 }
@@ -1050,10 +1050,11 @@ export class GhostLink {
   /** Said once a session by the requester's app: a few a minute at most. */
   private readonly askerReceived = new RateWindow(4, 60_000);
   /**
-   * The contact's name and picture, its word on held items, its ways of paying and its transport descriptors, each saved
-   * on this side when it changes: said once a session and when changed, so a handful a minute each. Past that only the
-   * newest waits, read once the window has room again. A legacy chat's shared apps (`hello`/`svc`) are read the same way,
-   * and so is what the contact offers on the session once it has said it (`paired-capabilities`).
+   * The contact's name and picture, its word on held items, its ways of paying, its transport descriptors and its shared
+   * apps, each saved or shown on this side when it changes: said once a session and when changed, so a handful a minute
+   * each. Past that only the newest waits, read once the window has room again. A legacy chat's shared apps
+   * (`hello`/`svc`) are read the same way, and so is what the contact offers on the session once it has said it
+   * (`paired-capabilities`).
    */
   private readonly peerSaid = {
     "paired-nick": peerSaidWindow(),
@@ -1061,6 +1062,7 @@ export class GhostLink {
     "paired-hold": peerSaidWindow(),
     "paired-payments": peerSaidWindow(),
     "paired-adapters": peerSaidWindow(),
+    "paired-services": peerSaidWindow(),
     svc: peerSaidWindow(),
     "paired-capabilities": peerSaidWindow(),
   };
@@ -4981,7 +4983,7 @@ export class GhostLink {
           if (frame?.t === "paired-services") {
             if (!this.supportsServices) return;
             const services = servicesFromWire(frame.s);
-            if (services) { this.peerServicesOverride = services; this.options.events?.onPresence?.(this.presence); }
+            if (services) this.peerSays(channel, "paired-services", () => { if (!this.supportsServices) return; this.peerServicesOverride = services; this.options.events?.onPresence?.(this.presence); });
             return;
           }
           if (frame?.t === "paired-payments") {
