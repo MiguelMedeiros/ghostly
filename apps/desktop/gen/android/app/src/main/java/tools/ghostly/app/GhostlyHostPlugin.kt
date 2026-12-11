@@ -146,8 +146,8 @@ class GhostlyHostPlugin(private val activity: Activity) : Plugin(activity) {
     private const val MAX_SHARED_BYTES = 256L * 1024 * 1024
     /**
      * The shares' numbers: an older share still copying stops, and is never handed over after a newer one with
-     * something in it. Starts at the clock, so a share's folder is newer than any a previous run left. A share never
-     * handed over (overtaken while it waited) has its copies go.
+     * something in it. Starts at the clock, but what a previous run left is told by `taken`, not by the number: the
+     * clock may have been set back since. A share never handed over (overtaken while it waited) has its copies go.
      */
     private val shareTurns =
       ShareTurns<Handover>(System.currentTimeMillis()) { thread(name = "ghostly-share-clean") { it.folder.deleteRecursively() } }
@@ -181,8 +181,7 @@ class GhostlyHostPlugin(private val activity: Activity) : Plugin(activity) {
   override fun load(webView: WebView) {
     // Copies an earlier run left (a share never read, the app stopped): only shares this run takes are kept.
     if (sharesSwept.compareAndSet(false, true)) {
-      val since = shareTurns.last()
-      thread(name = "ghostly-share-clean") { SharedCopies.stale(sharedRoot(), since).forEach { it.deleteRecursively() } }
+      thread(name = "ghostly-share-clean") { SharedCopies.stale(sharedRoot(), shareTurns::taken).forEach { it.deleteRecursively() } }
     }
     // The latest intent the activity got (MainActivity keeps a new one as its intent): one that came while the plugin
     // was not loaded yet reaches the page too. One already taken is marked handled.
