@@ -1,6 +1,7 @@
 import { EDIT_BUFFER_MAX, EDIT_BUFFER_MS, EDIT_RATE_WINDOW_MS, EDIT_SEND_LIMIT, RateWindow, dhtEditId, type WireEdit } from "@ghostly/core";
 import type { StoredMessage } from "../shared/types";
 import { RESEND_POLICY, type ResendPolicy } from "./outbox";
+import { waitLeft } from "./clockWait";
 
 /**
  * My edits on their way to the contact (WISP 400 § Edits), one chat's worth. What goes is always the latest version of
@@ -202,11 +203,12 @@ export class EditQueue {
       if (last?.seq === edit.seq) {
         if (last.attempts >= this.policy.maxAttempts) continue;
         const wait = this.policy.backoffMs[Math.min(last.attempts - 1, this.policy.backoffMs.length - 1)];
-        const at = last.at + Math.max(wait, last.receiptMs);
-        if (at > now) { next = Math.min(next, at); continue; }
+        const left = waitLeft(last.at, Math.max(wait, last.receiptMs), now);
+        if (left > 0) { next = Math.min(next, now + left); continue; }
       }
       // Cards going again go one per gap; a live edit after them is not held back.
-      if (edit.restore && this.restoredAt + gap > now) { next = Math.min(next, this.restoredAt + gap); continue; }
+      const restoreLeft = edit.restore ? waitLeft(this.restoredAt, gap, now) : 0;
+      if (restoreLeft > 0) { next = Math.min(next, now + restoreLeft); continue; }
       const pace = this.pace.wait();
       if (pace > 0) { next = Math.min(next, now + pace); break; }
       if (!this.pace.take()) break;
@@ -249,7 +251,7 @@ export class CardEditPacer {
   async take(key: string, e: number, apply: () => Promise<void>): Promise<void> {
     const slot = this.slots.get(key) ?? { last: 0 };
     this.slots.set(key, slot);
-    const due = slot.last + this.gapMs - this.now();
+    const due = waitLeft(slot.last, this.gapMs, this.now());
     if (due <= 0 && !slot.timer) { slot.last = this.now(); await apply(); return; }
     if (slot.e !== undefined && slot.e >= e) return;
     slot.e = e; slot.apply = apply;
