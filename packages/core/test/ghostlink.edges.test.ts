@@ -522,6 +522,45 @@ describe("what a paired peer says about itself", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("the contact's shared apps changing without end are read a handful of times a minute, and the newest still counts", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
+    try {
+      const onPresence = vi.fn();
+      const t = linkedPair([{}, { events: { onPresence } }]);
+      await t.ready();
+      await t.settle("b");
+      const said = () => onPresence.mock.calls.filter(([p]) => (p as { services?: { id: string }[] }).services?.some(s => s.id === "x" || s.id === "y" || s.id === "z")).length;
+      for (let i = 0; i < 200; i++) t.toB({ t: "paired-services", s: { v: 1, s: [i % 2 ? "y" : "x"] } });
+      // The last list is one no earlier frame sent, so only the newest held list can show it.
+      t.toB({ t: "paired-services", s: { v: 1, s: ["z"] } });
+      await t.settle("b");
+      // Each a new list to show (the chat redraws, every tab is told): six a minute at most, the rest wait as one.
+      expect(said()).toBeLessThanOrEqual(6);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(said()).toBeLessThanOrEqual(7);
+      expect(t.b.presence.services?.map(s => s.id)).toEqual(["z"]);
+      const settled = said();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(said()).toBe(settled);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("a shared-apps list still waiting is dropped once the contact stops offering apps", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
+    try {
+      const t = linkedPair([{}, {}]);
+      await t.ready();
+      await t.settle("b");
+      for (let i = 0; i < 20; i++) t.toB({ t: "paired-services", s: { v: 1, s: [i % 2 ? "y" : "x"] } });
+      await t.settle("b");
+      t.toB({ t: "paired-capabilities", c: ["calls/1"] });
+      await t.settle("b");
+      expect(t.b.presence.services ?? []).toEqual([]);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(t.b.presence.services ?? []).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("what the contact offers changing without end is read a handful of times a minute, and the newest still counts", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
     try {
