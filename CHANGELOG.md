@@ -4,6 +4,81 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.17.9
+
+### Security
+
+**Everywhere**
+
+- Desktop, Android and Iroh for browsers move `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659), and the CLI moves `ws` to 8.23.0 (GHSA-37g9-w4hg-h9qr).
+
+### Fixed
+
+**Identities**
+
+- Adding an identity: an SSH key, Bitcoin address, domain or other subject refused on Continue now marks its field as invalid and names why on it, and the refusal goes once the field is changed.
+- On Identities → Nostr with two or more of your own Nostr keys, a screen reader now says which key each Refresh (or
+  Load my profile and follows), Post a note and Update profile button acts on: each is described by its key's name
+  and short npub. A key whose profile failed to load is now named in the error line, so "The relays did not answer"
+  says for which key.
+- A Stop sharing sent while a share of the same identity in that chat is still on its way (from another tab, or a CLI `identity withdraw` next to an `identity share`) now takes it back, where it was dropped and the contact read the identity verified.
+
+**Android**
+
+- The Android app removes, as it starts, the copies of files shared to Ghostly that an earlier run left (the app ended before they were sent), also when the phone's clock was set back since that run; before, those copies stayed in the app's storage until the clock passed the time they were made.
+
+**Apps**
+
+- Apps (phone): when an app hidden behind "Back to <app>" goes while that bar has the keyboard focus (uninstalled in another tab, or its contact blocked on another device), the focus moves to the chat's message field. Before, it was lost to the page.
+- An app open in a chat, like Chess, keeps hearing the contact and sending to them after the device's clock is set back: before, after some 50 more messages it went silent both ways until the clock caught up again, an hour for a clock set back an hour.
+- In a chat's app panel, Open again on an app that stopped responding no longer pulls the focus out of another app
+  opened in that chat while it was on its way: the newer app runs, and the focus stays in it.
+
+**Chat**
+
+- Typing in the chat list's search no longer reads a long chat down to an old message again at every letter. When a shorter word was found in a chat, the longer words that hold it start where it was found, since nothing newer can hold them. With a 3,000-message chat whose only match is its oldest message, typing five letters read 15,000 messages; it now reads 3,000.
+- A contact whose list of shared services changes without end no longer redraws the chat and every open tab each time: the list is read a handful of times a minute, and its newest version still shows.
+- Held messages: after the device clock is set back, an app left in the background or the CLI keeps reading what a
+  contact held for this side every few minutes, keeps repeating its own pointer hourly, and signs the addresses of what
+  it holds again on time. Before, all three waited for as long as the clock went back (an hour back: nothing picked up
+  for about an hour; more than about three days back: the addresses of what this side held lapsed before they were
+  signed again, and the contact could not pick it up).
+- After Join said "This is your own invite", a picture opened, pasted or dropped on it (or a file that is no picture) now takes that notice's place, as a second paste or Scan does: the picture's result is no longer shown beside the old notice and its Open that chat.
+- When you type your own invite into Join's field and press Join chat from the keyboard, the focus now moves to "Open that chat" in the "This is your own invite" notice. Before, the field went away and took the focus with it, so the keyboard and screen readers were left on the page.
+- After Join's camera reads your own invite and says "This is your own invite", the camera now stops, as it does after a join: a code it would read next (one with a typo, say) no longer shows its error beside that notice with a second Cancel. A refused code read after the notice in any other way also takes the notice's place.
+- On a phone with a larger text size, Join's title no longer breaks inside its words ("gro / up", "discuss / ion"): when it has no room beside the ×, the × goes above it and the title takes the whole width.
+- New chats: when texts already go over the DHT and no live connection is being tried (the Desktop app before its
+  native link is up, for one), the pairing steps give the chat back after their short wait even if the device clock is
+  set back during it. Before, they stayed over the chat for as long as the clock went back.
+
+**Devices**
+
+- On a narrow phone with a large text size, Profile, Devices no longer runs another device's "Connected" or "Not connected" past the edge of its card: the rows leave out the device's picture there, and the name and state get the whole width.
+
+**Groups**
+
+- With Windows Contrast themes (forced colors), the member whose name or picture opened a group's Members list is
+  outlined there again; their row's highlight was dropped and looked like every other row.
+
+**Everywhere**
+
+- When a language chosen in Settings that did not load arrives (after Try again or Reload, or asked for again by itself once the network is back), the keyboard focus goes to the Language menu instead of falling to the page, so a screen reader keeps its place.
+
+**Files**
+
+- In a chat added from an old invite (one without a chat profile), a file whose connection drops while it is being sent now says "Connection lost", as other chats do, instead of "The peer refused the file". A contact who really refuses the file is still said to have refused it.
+
+**Website**
+
+- On ghostly.tools/brand, the long boilerplate (also in the press kit's boilerplate.txt) now names the Android app among the ways Ghostly runs, next to the browser, the desktop app for macOS, Windows and Linux, the Chrome extension and the command line tool.
+- On ghostly.tools, the links inside the WISPs' and the protocol's Markdown files (ghostly.tools/reference/…, which llms.txt points AI readers to) and in llms-full.txt open what they name. They were written for the repository's folders, so from the site about 180 of them, to the code, the tests and the documents kept on GitHub, opened a page that does not exist; they now go to the file on GitHub, or to the site's own copy of a document it publishes. The WISP pages themselves are unchanged.
+
+### For developers
+
+**Tests**
+
+- `npm run test:affected` and the draft tier's runners read a changed or new file whose name has a non-ASCII character (`café.test.ts`) by its real name, and run the tests it reaches. Git printed such a name in quotes, with each of its bytes as an octal escape, so it was taken as deleted and its project's tests were skipped. `npm run test:map -- --base=<ref>` holds such a new test file to declaring what it covers, as any other.
+
 ## 1.17.8
 
 ### Fixed
