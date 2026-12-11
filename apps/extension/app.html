@@ -8,6 +8,9 @@
   </head>
   <body>
     <div id="root"></div>
+    <!-- A profile switch's "Opening <name>…" in #root from the reloaded page's first frame, before the bundle has run:
+         a plain script of its own (public/switch-splash.js), as the extension's pages run no inline one. -->
+    <script src="/switch-splash.js"></script>
     <script type="module" src="/src/ui/main.tsx"></script>
   </body>
 </html>

@@ -474,8 +474,9 @@ function rememberRoute(id: string): void {
 /**
  * What the switch overlay shows while the app restarts as another profile, kept across the reload. `elsewhere`: this
  * page only follows a switch another tab of the app made (the extension's `startAsProfileInUse`), and says so.
+ * `words`, in `lang` and `dir`: what the old page's overlay said (`keepSwitchWords`), for the new page's first frame.
  */
-export interface PendingSwitch { id: string; name: string; color: string; avatar?: string; at: number; elsewhere?: boolean }
+export interface PendingSwitch { id: string; name: string; color: string; avatar?: string; at: number; elsewhere?: boolean; words?: string; lang?: string; dir?: "ltr" | "rtl" }
 const SWITCH_KEY = "ghostly_switching";
 /** A switch started in the last few seconds: the page that just loaded is its other half. */
 export function pendingSwitch(): PendingSwitch | null {
@@ -497,6 +498,15 @@ export function announceSwitch(id: string, { avatar, elsewhere }: { avatar?: str
   const pending: PendingSwitch = { id, name: shown(target).name, color: THEME_COLOR[themeOf(id)], avatar, at: Date.now(), ...(elsewhere ? { elsewhere } : {}) };
   try { sessionStorage.setItem(SWITCH_KEY, JSON.stringify(pending)); } catch { /* no overlay after the reload */ }
   window.dispatchEvent(new CustomEvent<PendingSwitch>("profile-switching", { detail: pending }));
+}
+/**
+ * The words the overlay shows for the switch under way, kept with it: the extension's page draws them from its first
+ * frame after the reload (apps/extension/public/switch-splash.js), before the app's bundle has run.
+ */
+export function keepSwitchWords(words: string, lang: string, dir: "ltr" | "rtl"): void {
+  const pending = pendingSwitch();
+  if (!pending) return;
+  try { sessionStorage.setItem(SWITCH_KEY, JSON.stringify({ ...pending, words, lang, dir })); } catch { /* the badge alone */ }
 }
 
 /**
