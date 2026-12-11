@@ -1390,7 +1390,9 @@ const METHODS: Record<string, Method> = {
     if (method === "getState") return state(ctx);
     // Someone chose the chat on screen: an invite's mark no longer clears it.
     if (method === "setActiveLink") inviteShown.get(ctx)?.();
-    const target = (node(ctx) as unknown as Record<string, (p?: unknown) => unknown>)[method];
+    // A one-shot ends with its answer: its delete waits until the message is gone, as `message delete`'s does.
+    const called = method === "deleteMessage" && ctx.mode === "one-shot" ? "deleteMessageNow" : method;
+    const target = (node(ctx) as unknown as Record<string, (p?: unknown) => unknown>)[called];
     if (typeof target !== "function") throw new CliError("not_found", `The engine has no call ${method}`);
     if ((method === "removeLink" || toDht) && typeof args?.linkId === "string") await declineRingingIn(ctx, args.linkId);
     const removedPeer = method === "removeLink" ? state(ctx).links.find((link) => link.id === args?.linkId)?.peerPubKeyZ32 : undefined;
