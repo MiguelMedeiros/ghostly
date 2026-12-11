@@ -11,6 +11,8 @@ import { fitText } from "../lib/fitText";
 
 const Z32_KEY_RE = /^[ybndrfg8ejkmcpqxot1uwisza345h769]{52}$/;
 import { engine } from "@ghostly/browser/platform/engine";
+import { useI18n } from "../contexts/I18nContext";
+import { useAmountText } from "../hooks/useAmountText";
 import { useAppNavigation } from "../hooks/useAppNavigation";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { useEngineValue } from "../lib/engineState";
@@ -39,8 +41,10 @@ export interface CreateEscrowModalProps {
 
 export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
   const { e, language, dir } = useEscrowCardI18n();
+  const { t } = useI18n();
   const nav = useAppNavigation();
   const titleId = useId();
+  const amountHintId = useId();
   const mainnetConfirmId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const backdrop = useBackdropDismiss(onClose);
@@ -55,7 +59,10 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
       (st?.wallet?.bitcoin?.mode === "testnet" ? st.wallet.bitcoin : undefined);
     return btc && btc.status !== "none" ? btc.network : undefined;
   });
+  // The sats the field means ("" while what was typed means nothing clear), read the app language's way: "600.000" is
+  // six hundred thousand in Portuguese, and no whole number of sats in English, never 600.
   const [amountInput, setAmountInput] = useState("21000");
+  const amountField = useAmountText(amountInput, setAmountInput, t.language ?? "en", 0, t);
   const [termsInput, setTermsInput] = useState("");
   const [pickedNetwork, setPickedNetwork] = useState<EscrowNetwork | null>(null);
   const effectivePickedNetwork =
@@ -215,19 +222,30 @@ export function CreateEscrowModal({ linkId, onClose }: CreateEscrowModalProps) {
           </label>
           <input
             id={`${titleId}-amount`}
-            type="number"
+            type="text"
             inputMode="numeric"
-            min={ESCROW_LIMITS.dustSats}
-            step={1}
+            autoComplete="off"
+            spellCheck={false}
             dir="ltr"
             data-testid="create-escrow-amount"
-            value={amountInput}
+            value={amountField.text}
+            aria-invalid={amountField.hint ? true : undefined}
+            aria-describedby={amountField.hint ? amountHintId : undefined}
             onChange={(ev) => {
               setError(null);
-              setAmountInput(ev.target.value);
+              amountField.change(ev.target.value);
             }}
             className={`${fieldInput} tabular-nums text-sm`}
           />
+          {amountField.hint && (
+            <p
+              id={amountHintId}
+              data-testid="create-escrow-amount-hint"
+              className="m-0 text-[11px] text-danger-ink [overflow-wrap:anywhere]"
+            >
+              {amountField.hint}
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-1.5 max-md:gap-x-3 max-md:gap-y-3 pt-0.5 max-md:pt-1.5">
             {QUICK_AMOUNTS.map((amt) => {
               const selected = parsedQuickAmount === amt;
