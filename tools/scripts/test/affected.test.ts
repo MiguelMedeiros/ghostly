@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -1219,6 +1219,40 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
       expect(run({ GITHUB_ACTIONS: "" }).stdout).not.toContain("::error::");
     } finally {
       rmSync(bin, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("reads a changed or new file whose name has a non-ASCII character or a space as it is, and plans its project", () => {
+    // Git quotes such a name in a plain list ("caf\303\251"): no file on disk by that name, so it read as deleted and
+    // the UI's tests were skipped. A throwaway repository with the script and what it reads.
+    const repo = join(import.meta.dirname, "..", "..", "..");
+    const dir = mkdtempSync(join(tmpdir(), "affected-names-"));
+    try {
+      const copied = ["tools/scripts/test-affected.mjs", "tools/scripts/affected", "e2e/infra/env.mjs", "e2e/features.json", "tools/scripts/integration-tests.json", "tools/scripts/test-durations.json", "package.json"];
+      for (const path of copied) cpSync(join(repo, path), join(dir, path), { recursive: true });
+      mkdirSync(join(dir, "apps/ui/src/test"), { recursive: true });
+      writeFileSync(join(dir, "apps/ui/src/naïve.ts"), "export const a = 1;\n");
+      const git = (...args: string[]) => {
+        const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" });
+        expect(r.status, r.stderr).toBe(0);
+      };
+      git("init", "-q", "-b", "dev");
+      git("add", "-A");
+      git("commit", "-qm", "base");
+      // A tracked file changed, and a test file not added yet.
+      writeFileSync(join(dir, "apps/ui/src/naïve.ts"), "export const a = 2;\n");
+      writeFileSync(join(dir, "apps/ui/src/test/café plan.test.ts"), "it('runs', () => {});\n");
+      const r = spawnSync(process.execPath, ["tools/scripts/test-affected.mjs", "--base", "HEAD", "--list", "--no-e2e", "--no-rust", "--no-lint", "--no-typecheck", "--no-stack"], {
+        cwd: dir,
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain("2 changed file(s)");
+      expect(r.stdout).toContain("\n    apps/ui/src/naïve.ts\n    apps/ui/src/test/café plan.test.ts\n");
+      expect(r.stdout).toMatch(/\n {2}related ui +vitest related over 2 changed file\(s\) \(1 test file\(s\) among them\)\n/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
 });

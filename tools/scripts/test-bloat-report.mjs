@@ -424,7 +424,7 @@ const weakList = () => new Promise((resolve) => {
 });
 
 /** The unit test files that name their features (`// covers:`), with their test titles. */
-const unitFiles = () => spawnSync("git", ["ls-files", "*.test.ts", "*.test.tsx", ":!e2e"], { cwd: ROOT, encoding: "utf8" }).stdout.split("\n").filter(Boolean)
+const unitFiles = () => spawnSync("git", ["ls-files", "-z", "*.test.ts", "*.test.tsx", ":!e2e"], { cwd: ROOT, encoding: "utf8" }).stdout.split("\0").filter(Boolean)
   .map((path) => ({ path, ...unitCovers(readFileSync(join(ROOT, path), "utf8")) })).filter((x) => x.features.length);
 
 /**
