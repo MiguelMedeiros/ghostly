@@ -293,6 +293,7 @@
     "noticeNote": "Esta nota será pública no Nostr: enviada para {{relays}}, legível por qualquer pessoa, guardada pelos relays pelo tempo que quiserem. Apagar depois é um pedido que os relays podem ignorar. Os relays ficam sabendo seu endereço IP.",
     "noticeProfile": "Seu perfil será público no Nostr: enviado para {{relays}}, legível por qualquer pessoa, guardado pelos relays pelo tempo que quiserem. Apagar depois é um pedido que os relays podem ignorar. Os relays ficam sabendo seu endereço IP.",
     "olderNotes": "Notas mais antigas",
+    "ownKeyProblem": "{{key}}: {{error}}",
     "picture": "Endereço da foto",
     "pictureHost": "A foto está em um servidor de onde o Ghostly não busca.",
     "picturePlaceholder": "Foto https://… (inalterada se vazio)",
