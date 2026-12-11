@@ -127,6 +127,34 @@ describe("GroupEdits on its own", () => {
     expect(await edits.edit("g1", "nobody:9:9", "x")).toEqual({ error: "Only your own text messages can be edited", refused: true, missing: true });
   });
 
+  it("numbers two updates of one card made at the same time one after the other, and says both", async () => {
+    // Two task updates the daemon serves together: both read the card before either is written, and the second's write
+    // lands late. Numbered from what each read, both were edit 1: the first's settle took the second's pending mark,
+    // and the group kept "Running" while my row showed "Done".
+    const card = (status: "running" | "done") => ({ kind: "task" as const, id: "t1", title: "Build", status });
+    const messages: StoredMessage[] = [{ ...mine(0, "🔄 Build"), card: card("running") }];
+    const sent: GroupEdit[] = [], store = rows(messages);
+    let patches = 0;
+    const edits = new GroupEdits({
+      ...store,
+      patch: async (...args) => {
+        if (++patches === 2) await new Promise(resolve => setTimeout(resolve, 50));
+        return store.patch(...args);
+      },
+      changed: () => {},
+      membership: () => ({ me, members: new Set([me, bob]), community: false }),
+      send: async (_g, edit) => { sent.push(edit); return null; },
+    });
+    const id = mine(0).id;
+    expect(await Promise.all([edits.edit("g1", id, "🔄 Build 50%", [], card("running")), edits.edit("g1", id, "✅ Build", [], card("done"))]))
+      .toEqual([{ error: null, messageId: id }, { error: null, messageId: id }]);
+    await edits.flush("g1");
+    expect(messages[0]).toMatchObject({ text: "✅ Build", card: { status: "done" }, edit: { seq: 2 } });
+    expect(messages[0].edit).not.toHaveProperty("pending");
+    expect(sent.map(edit => [edit.e, edit.sc?.status])).toEqual([[1, "running"], [2, "done"]]);
+    edits.stop();
+  });
+
   it("refuses to edit or delete for everyone a text of mine written under the member key I had before I was removed and invited back", async () => {
     vi.useFakeTimers();
     // Invited back, I hold a new member key: the group knows my lines from before by the old one, and its session
