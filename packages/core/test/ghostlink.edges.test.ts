@@ -1322,6 +1322,28 @@ describe("legacy data link frames", () => {
     expect(text()).toBe("abcde");
   });
 
+  it("a file the receiver refuses is refused, and one whose link drops mid-send says the connection was lost", async () => {
+    const onFileFailed = vi.fn();
+    const t = legacyPair([{ events: { onFileFailed } }, { events: { onFileIncoming: (file) => file.id === "abcdefgh12345678" ? null : memorySink().sink } }]);
+    t.attach();
+    await expect(t.a.sendFile({ id: "abcdefgh12345678", name: "a.txt", mime: "text/plain", size: 5, timestamp: 1 }, bytesOf(utf8Encode("abcde"))))
+      .rejects.toThrow("The peer refused the file");
+    expect(onFileFailed).toHaveBeenLastCalledWith("abcdefgh12345678", "The peer refused the file", "out");
+
+    let release!: () => void;
+    const sending = t.a.sendFile({ id: "abcdefgh87654321", name: "b.txt", mime: "text/plain", size: 5, timestamp: 2 }, (async function* () {
+      await new Promise<void>((resolve) => (release = resolve));
+      yield utf8Encode("abcde");
+    })());
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    // The connection drops: the channel closes and the data link's close detaches the link, as a WebRTC close does.
+    t.ca.close();
+    (t.a as unknown as { detach(): void }).detach();
+    release();
+    await expect(sending).rejects.toThrow("Connection lost");
+    expect(onFileFailed).toHaveBeenLastCalledWith("abcdefgh87654321", "Connection lost", "out");
+  });
+
   it("re-announces services on the link and in Pkarr, and a hang-up closes everything", async () => {
     let services = [{ id: "a", type: "a" }];
     const t = legacyPair([{ getServices: () => services }, {}]);
