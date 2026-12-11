@@ -109,6 +109,28 @@ describe("install", () => {
     expect(await store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 1 } })).toMatchObject({ digest: v2.digest, install: "new" });
   });
 
+  it("a card's link holding another app, an older version or another build is refused from a peek, or at a commit from what it held: not read whole at each open", async () => {
+    const v1 = await bundle({ data: new Uint8Array(256 * 1024) });
+    net.put(BUNDLE_URL, v1.bytes);
+    net.put(PINNED_URL, v1.bytes);
+    const fetcher = boundedAppFetch({ fetcher: (input, init) => net.fetch(input, init) });
+    const reads: { url: string; peek: boolean }[] = [];
+    const store = apps(net, { fetch: (url, options) => { reads.push({ url, peek: !!options.peek }); return fetcher(url, options); } });
+    const refused = [
+      [{ ref: v1.ref, sequence: 2 }, /^rollback/],
+      [{ ref: v1.ref, sequence: 1, digest: "A".repeat(43) }, /^other-copy: /],
+      [{ ref: `${keyOf(signer("other"))}/chess` }, /^other-app/],
+    ] as const;
+    // Each card's install screen opened three times.
+    for (const url of [BUNDLE_URL, PINNED_URL]) {
+      for (const [card, code] of refused) for (let i = 0; i < 3; i++) await expect(store.preview({ card: { ...card, url } })).rejects.toThrow(code);
+    }
+    expect(reads.filter((r) => r.url === BUNDLE_URL), "a raw link only peeked").toEqual(Array(9).fill({ url: BUNDLE_URL, peek: true }));
+    expect(reads.filter((r) => r.url === PINNED_URL), "a link at a commit read whole once").toEqual([{ url: PINNED_URL, peek: false }]);
+    // The version it holds, named: taken from either.
+    for (const url of [BUNDLE_URL, PINNED_URL]) expect(await store.preview({ card: { ref: v1.ref, url, sequence: 1, digest: v1.digest } })).toMatchObject({ digest: v1.digest, from: url });
+  });
+
   it("from a store's listing: its URLs in order, its digest held, and a curated store clears Unknown publisher", async () => {
     const v1 = await bundle();
     net.put(PINNED_URL, v1.bytes);
