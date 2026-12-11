@@ -2219,8 +2219,10 @@ export class GhostLink {
    * dial, Rust work on a Desktop (a Linux Desktop's idle CPU, 2026-10-01). The failures keep counting.
    */
   private dialOnNews(): void {
-    if (Date.now() - this.lastNewsDialAt < this.dialWait()) return;
-    this.lastNewsDialAt = Date.now();
+    // One let go after now: the clock went back since, and that wait is over too.
+    const now = Date.now();
+    if (this.lastNewsDialAt <= now && now - this.lastNewsDialAt < this.dialWait()) return;
+    this.lastNewsDialAt = now;
     this.lastAutoConnectAt = 0;
   }
 
@@ -3250,7 +3252,7 @@ export class GhostLink {
     this.attempt = null;
     if (!attempt || this.isDataLinkOpen || this.stopped || (!attempt.failed.length && !reason)) return;
     this.lastAttempt = { at: Date.now(), side: attempt.side, failed: attempt.failed, ...(!attempt.failed.length && reason ? { reason } : {}),
-      ...(attempt.side === "dialled" && !this.awaitsContactDial() ? { retryAt: Math.max(Date.now(), this.lastAutoConnectAt + this.dialWait()) } : {}) };
+      ...(attempt.side === "dialled" && !this.awaitsContactDial() ? { retryAt: Date.now() + Math.max(0, this.dialWait() - this.sinceDial()) } : {}) };
     traceLink(this.myPubKeyZ32, "attempt-ended", { side: attempt.side, failed: attempt.failed.map(f => f.transport), reason: this.lastAttempt.reason });
     this.options.events?.onLiveAttempt?.(this.lastAttempt);
   }
@@ -3510,13 +3512,13 @@ export class GhostLink {
       }
       return;
     }
-    const wait = this.dialWait();
-    if (Date.now() - this.lastAutoConnectAt < wait) {
+    const wait = this.dialWait(), since = this.sinceDial();
+    if (since < wait) {
       // Once per wait: the Desktop writes each line to its log, and a look every few seconds only changed `left`.
       const backoff = `${this.lastAutoConnectAt}:${this.autoConnectFailures}`;
       if (backoff !== this.backoffTraced) {
         this.backoffTraced = backoff;
-        traceLink(this.myPubKeyZ32, "dial-backoff", { failures: this.autoConnectFailures, left: wait - (Date.now() - this.lastAutoConnectAt) });
+        traceLink(this.myPubKeyZ32, "dial-backoff", { failures: this.autoConnectFailures, left: wait - since });
       }
       // The contact waits for this side's dial (the higher key, not lost from a live session, where it may come back and
       // offer): a read before the wait is over can only end here again. The look at its end is armed (`lookAtRetry`),
@@ -3598,7 +3600,7 @@ export class GhostLink {
       if (this.lastAutoConnectAt !== from || this.stopped || this.leaving || this.yielding || this.streamBlocked || this.keyStopped || this.channel || this.dialing || this.dataLink.state !== "idle") return;
       traceLink(this.myPubKeyZ32, "retry-look", { failures: this.autoConnectFailures });
       this.session.lookNow();
-    }, Math.max(0, from + this.dialWait() - Date.now()));
+    }, Math.max(0, this.dialWait() - this.sinceDial()));
   }
 
   /**
@@ -3631,6 +3633,15 @@ export class GhostLink {
     if (progress.stage !== "on-dht") return true;
     if (progress.retryable === false || Date.now() - progress.startedAt > FIRST_PAIRING_PACE_MS) return false;
     return !!(this.attempt ?? this.lastAttempt)?.failed.some(f => f.transport !== "webrtc/1");
+  }
+
+  /**
+   * How long ago the last automatic dial went. One dated after now went before the device clock went back (an NTP step,
+   * a clock that ran ahead set right): long ago, its wait over. Counted as it was, the wait held every dial, and the chat
+   * stayed off live with both apps up, for as long as the clock went back.
+   */
+  private sinceDial(now = Date.now()): number {
+    return this.lastAutoConnectAt > now ? Infinity : now - this.lastAutoConnectAt;
   }
 
   /** How long after the last automatic dial the next one may go. A first pairing tries again sooner: the contact just read the invite and is waiting. */
