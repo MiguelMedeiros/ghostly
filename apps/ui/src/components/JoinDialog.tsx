@@ -279,9 +279,11 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }}
     aria-labelledby="join-title" className="m-auto w-[calc(100%_-_2rem)] max-w-sm max-h-[85dvh] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
-    <div className="mb-4 flex items-center justify-between gap-3">
-      <h2 id="join-title" className="min-w-0 break-words font-semibold">{onDevice ? t("devices.join.addThis") : t("join.title")}</h2>
-      <button onClick={close} aria-label={t(onDevice ? "common.close" : "join.close")} className="tap-target h-10 w-10 shrink-0 cursor-pointer rounded-lg text-xl hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">×</button>
+    {/* The title beside the × while it has room for its longest word ("dispositivo"); at a larger text size on a phone
+        the × goes above it, and the title takes the whole width instead of breaking inside its words. */}
+    <div className="mb-4 flex flex-wrap-reverse items-center justify-between gap-3">
+      <h2 id="join-title" className="min-w-0 grow basis-[6.5em] break-words font-semibold">{onDevice ? t("devices.join.addThis") : t("join.title")}</h2>
+      <button onClick={close} aria-label={t(onDevice ? "common.close" : "join.close")} className="tap-target ms-auto h-10 w-10 shrink-0 cursor-pointer rounded-lg text-xl hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">×</button>
     </div>
     <video ref={video} muted playsInline aria-label={t("join.cameraPreview")} className={`${scanning ? "block" : "hidden"} mb-3 aspect-square w-full rounded-xl bg-black object-cover`} />
     {camera ? <button ref={cancelButton} onClick={() => { focusSwap.current = document.activeElement === cancelButton.current ? "scan" : null; stop(); }} className={`${button} mb-3 w-full border border-border`}>{t("common.cancel")}</button> : <>
