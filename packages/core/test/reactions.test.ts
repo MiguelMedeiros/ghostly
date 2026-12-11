@@ -111,6 +111,18 @@ describe("ordering", () => {
     window.reset(); expect([window.take(), window.take()]).toEqual([true, true]);
   });
 
+  it("a clock set back holds a full window for one window, not for as long as the clock went back", () => {
+    let now = 3_600_000;
+    const window = new ReactionWindow(3, 1_000, () => now);
+    expect([window.take(), window.take(), window.take()]).toEqual([true, true, true]);
+    now -= 3_600_000;
+    expect(window.take()).toBe(false);
+    expect(window.wait()).toBe(1_000);
+    now += 1_000;
+    expect(window.wait()).toBe(0);
+    expect(window.take()).toBe(true);
+  });
+
   it("is a session capability both sides must list", () => {
     const caps = new SessionCapabilities(() => [REACTIONS_CAPABILITY]);
     expect(caps.agreed(REACTIONS_CAPABILITY)).toBe(false);

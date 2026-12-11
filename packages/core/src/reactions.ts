@@ -170,10 +170,18 @@ export class ReactionWindow {
 
   constructor(private readonly limit: number, private readonly windowMs: number = REACTION_LIMITS.windowMs, private readonly now: () => number = Date.now) {}
 
+  /**
+   * The times of the last window. One dated after now, the device clock set back since, counts as of now: as just
+   * taken, not for as long as the clock went back (as `relay.ts` counts its budget times).
+   */
+  private prune(now: number): void {
+    this.recent = this.recent.map(at => Math.min(at, now)).filter(at => now - at < this.windowMs);
+  }
+
   /** Counts one now; false (and not counted) when the window is full. */
   take(): boolean {
     const now = this.now();
-    this.recent = this.recent.filter(at => now - at < this.windowMs);
+    this.prune(now);
     if (this.recent.length >= this.limit) return false;
     this.recent.push(now);
     return true;
@@ -185,7 +193,7 @@ export class ReactionWindow {
   /** Milliseconds until the window has room again; 0 when it has room now. */
   wait(): number {
     const now = this.now();
-    this.recent = this.recent.filter(at => now - at < this.windowMs);
+    this.prune(now);
     return this.recent.length < this.limit ? 0 : this.recent[0] + this.windowMs - now;
   }
 
