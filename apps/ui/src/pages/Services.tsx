@@ -242,8 +242,11 @@ function ServiceCard({ service, online, contacts, accessAsked, onAccessAsked, on
   const href = /^https?:\/\//.test(service.target) ? service.target : `http://${service.target}`;
   // What Allow asks the browser for: the whole host, as the extension's permission takes it, not only this port.
   const host = (() => { try { return new URL(href).hostname; } catch { return service.target; } })();
+  // One no per card, from the latest ask: Allow takes the switch's away (and the switch Allow's), or the two stacked
+  // with the same words, and the switch's still said to choose Allow once Allow was granted.
   const allow = () => {
     setRefused(null);
+    setNotTurned(null);
     void platform.allowLocalAccess?.(service.target).catch((e) => setRefused(problemText(e, t))).finally(onAccessAsked);
   };
   return (
@@ -266,6 +269,7 @@ function ServiceCard({ service, online, contacts, accessAsked, onAccessAsked, on
           <Button onClick={() => setShowPeople(!showPeople)} data-testid="service-people" aria-expanded={showPeople}>{showPeople ? t("services.peopleDone") : t("services.people")}</Button>
           <Switch label={t("services.shareNamed", { app: service.name })} testId="service-sharing" checked={service.enabled} onChange={(on) => {
             setNotTurned(null);
+            setRefused(null);
             void platform.setServiceEnabled(service.id, on).catch((e) => setNotTurned({ on, problem: problemText(e, t) })).finally(onAccessAsked);
           }} />
           {!asking && <button type="button" aria-label={t("services.removeNamed", { app: service.name })} title={t("services.remove")} autoFocus={asked} onClick={() => { setAsking(true); setAsked(true); }} className="grid place-items-center w-10 h-10 rounded-lg text-text-muted hover:text-danger hover:bg-surface-alt transition-colors cursor-pointer">
