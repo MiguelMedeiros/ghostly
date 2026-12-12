@@ -241,6 +241,14 @@ export function newestSlots(held: Pick<Held, "record" | "ownSlot" | "ownKey" | "
   return set.map((slot, i) => slot ?? (held.record.deviceSet[i] && !set.some((s) => s?.key === held.record.deviceSet[i]!.key) ? held.record.deviceSet[i] : null));
 }
 
+/**
+ * Whether a read made at `at` is at most `maxAgeMs` old. One stamped after `now` was made before the clock was set
+ * back, by a length nobody knows: it is not fresh, and the next read counts again.
+ */
+export function readWithin(at: number | null, now: number, maxAgeMs: number): boolean {
+  return at !== null && at <= now && now - at <= maxAgeMs;
+}
+
 interface Held {
   record: DeviceRecord; keys: TurnKeys; ownSlot: number; ownKey: Uint8Array; stored: Uint8Array | null; storedRecord: TurnRecord | null;
   /** The device-set secret `keys` were made from: `record` is replaced by every write in the check, and a set-update may land before one. */
@@ -280,7 +288,7 @@ export class TurnKeeper {
    * a single-writer wallet, a group commit and door duty need one under 60 seconds old).
    */
   goodWithin(maxAgeMs = 60_000): boolean {
-    return this.lastGoodAt !== null && this.now() - this.lastGoodAt <= maxAgeMs;
+    return readWithin(this.lastGoodAt, this.now(), maxAgeMs);
   }
 
   /** What this device holds for the profile, or null for a `single` profile. Throws when the record cannot carry a turn. */
@@ -359,7 +367,7 @@ export class TurnKeeper {
 
   /** Whether a put now would be sent within `P` of the start of the read it acts on. */
   private readIsFresh(): boolean {
-    return this.readStartedAt !== null && this.now() - this.readStartedAt <= TURN_PUT_WINDOW_MS;
+    return readWithin(this.readStartedAt, this.now(), TURN_PUT_WINDOW_MS);
   }
 
   private async put(held: Held, payload: Uint8Array, conditions: TurnConditions, raising = held.record.state === "taking"): Promise<TurnPutReport> {

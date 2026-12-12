@@ -22,6 +22,7 @@ import { LeftFilesFetcher, type LeftFilesStore } from "../devices/handoffFiles";
 import { handoffLinks, profileRecords } from "../devices/handoffStandby";
 import { handoffPakeReady, isHandoffVerifier, makeHandoffVerifier, provesHandoffPassword, type HandoffVerifier } from "../devices/handoffPake";
 import { deviceIdentity, openTurnKeeper } from "../devices/setup";
+import { readWithin } from "../devices/turn";
 import { moveSet, resumeSetMove, type SetMovePorts } from "../devices/remove";
 import { renameDevice, renamedDeviceName } from "../devices/rename";
 import { newDeviceSecretDue } from "../devices/rotate";
@@ -604,7 +605,7 @@ export class DeviceOps {
   /** Whether this device needs no read now: a profile on one device has no turn, and a good read under 60 seconds old counts. */
   turnFresh(): boolean {
     if (this.node.options.singleDevice || knownDeviceGate()?.state !== "active") return true;
-    return this.turnGoodAt !== null && Date.now() - this.turnGoodAt <= 60_000;
+    return readWithin(this.turnGoodAt, Date.now(), 60_000);
   }
 
 

@@ -826,6 +826,24 @@ describe("settle: how a raised turn becomes active", () => {
     expect((await taker.keeper.write(again.conditions, { turn: 41, release: await releaseTo(41, 0, 1) }))!.puts[0].outcome).toBe("stored");
   });
 
+  it("a read made before the clock was set back is too old for a put, and for a good read under 60 seconds", async () => {
+    const network = new FakeTurnNetwork([{ name: "https://relay.test", kind: "relay" }]);
+    network.seed(await packet(40, 3, 0));
+    const taker = device(1, network, takingRecord(1));
+    const read = (await taker.keeper.read())!;
+    expect(read.good).toBe(true);
+    // The clock went back ten minutes after the read: how long ago it was made is not known any more.
+    clock.t -= 600_000;
+    expect(taker.keeper.goodWithin(60_000)).toBe(false);
+    network.calls.length = 0;
+    await expect(taker.keeper.write(read.conditions, { turn: 41, release: await releaseTo(41, 0, 1) })).rejects.toThrow(TurnStaleReadError);
+    expect(network.puts()).toEqual([]);
+    // A read made after the step counts again.
+    const again = (await taker.keeper.read())!;
+    expect(taker.keeper.goodWithin(60_000)).toBe(true);
+    expect((await taker.keeper.write(again.conditions, { turn: 41, release: await releaseTo(41, 0, 1) }))!.puts[0].outcome).toBe("stored");
+  });
+
   it("a taker that was reloaded while it settled finds in its record when its put ended and which sources took it", async () => {
     const network = new FakeTurnNetwork([{ name: "https://relay.test", kind: "relay" }]);
     network.seed(await packet(40, 3, 0));
