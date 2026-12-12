@@ -353,6 +353,11 @@ export class DataLink {
   /** The peer connection this link holds now (null when idle): a later one is another attempt. */
   get connection(): RTCPeerConnection | null { return this.pc; }
 
+  /** The time of the peer's offer this attempt answers, while it has not opened yet; null otherwise. */
+  get answeringOfferTs(): number | null {
+    return (this.state === "answering" || this.state === "connecting") && !this.myOfferTs ? this.answered?.offer.ts ?? null : null;
+  }
+
   close(): void {
     // Given up for another transport that went live while this one had long had both descriptions: evidence all the same.
     const stalled = Date.now() - this.connectingSince >= STALLED_EVIDENCE_MS;
