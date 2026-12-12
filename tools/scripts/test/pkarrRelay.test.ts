@@ -3,7 +3,7 @@ import { subscribe as subscribeChannel } from "node:diagnostics_channel";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 
 // covers: transport.pkarr-relay
@@ -17,6 +17,7 @@ import {
   decodeZ32PublicKey,
   DEFAULT_LIMITS,
   encodeZ32,
+  forwardWallClock,
   isValidZ32,
   limitVariable,
   listenProblem,
@@ -273,6 +274,26 @@ describe("Pkarr relay validation helpers (infra/services/pkarr-relay)", () => {
     // Small-order Ed25519 key (all zeros)
     const zeroKeyZ32 = encodeZ32(Buffer.alloc(32));
     expect(verifyPkarrPacket(zeroKeyZ32, pkt.payload)).toMatchObject({ ok: false, code: "invalid_key" });
+  });
+
+  it("reads a wall clock for packet dates that follows the host forward and never runs back while the relay runs", () => {
+    let wall = 1_750_000_000_000;
+    let mono = 5_000.25;
+    const now = forwardWallClock(() => wall, () => mono);
+    expect(now()).toBe(wall);
+    // Set back by an hour 2.5 s later: the latest wall time read, carried on by the monotonic clock (whole ms).
+    mono += 2_500;
+    wall -= 60 * 60_000;
+    expect(now()).toBe(1_750_000_002_500);
+    mono += 1_000;
+    wall += 1_000;
+    expect(now()).toBe(1_750_000_003_500);
+    // Set right again (or stepped forward): the host's clock.
+    wall = 1_750_000_009_000;
+    expect(now()).toBe(1_750_000_009_000);
+    mono += 500;
+    wall += 500;
+    expect(now()).toBe(1_750_000_009_500);
   });
 
   it("enforces monotonic timestamps with future-skew protection", () => {
@@ -841,6 +862,73 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     upstream.store.clear();
     expect((await fetch(`${proxyBase}/${id.pubKeyZ32}`)).status).toBe(404);
     expect((await fetch(`${proxyBase}/${id.pubKeyZ32}`, { method: "PUT", body: pOld.payload })).status).toBe(409);
+  });
+
+  it("takes a packet dated by a right clock over the one it holds after its host clock is set back, and still refuses older or far-ahead ones", async () => {
+    const realNow = Date.now.bind(Date);
+    let shift = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + shift);
+    const MIN = 60_000;
+    const dated = (ms: number) => BigInt(ms) * 1000n;
+    const valueOf = async (res: Response, key: string) => parseRelayPayload(key, Buffer.from(await res.arrayBuffer())).records[0].value;
+    try {
+      // Host clock set back `step` minutes while the relay holds a packet dated `heldMin` minutes ago.
+      for (const [step, heldMin] of [[60, 55], [0, 55], [15, 6], [15, 4], [11, 2]]) {
+        shift = 0;
+        const relay = await boot();
+        const base = `http://127.0.0.1:${relay.port}`;
+        const id = createIdentity();
+        const held = makePacket(id, "held", dated(realNow() - heldMin * MIN));
+        expect((await fetch(`${base}/${id.pubKeyZ32}`, { method: "PUT", body: held.payload })).status).toBe(204);
+        shift = -step * MIN;
+        const current = makePacket(id, "current", dated(realNow()));
+        expect({ step, heldMin, status: (await fetch(`${base}/${id.pubKeyZ32}`, { method: "PUT", body: current.payload })).status }).toEqual({ step, heldMin, status: 204 });
+        expect(await valueOf(await fetch(`${base}/${id.pubKeyZ32}`), id.pubKeyZ32)).toBe("current");
+        // The older packet put again, and one dated a day ahead of a right clock, are still refused.
+        expect((await fetch(`${base}/${id.pubKeyZ32}`, { method: "PUT", body: held.payload })).status).toBe(409);
+        const farAhead = makePacket(id, "far", dated(realNow() + 24 * 60 * MIN));
+        expect((await fetch(`${base}/${id.pubKeyZ32}`, { method: "PUT", body: farAhead.payload })).status).toBe(409);
+        expect(await valueOf(await fetch(`${base}/${id.pubKeyZ32}`), id.pubKeyZ32)).toBe("current");
+      }
+
+      // Batch PUT takes the same order.
+      shift = 0;
+      const batchRelay = await boot();
+      const batchBase = `http://127.0.0.1:${batchRelay.port}`;
+      const bid = createIdentity();
+      const batchPut = async (payload: Buffer) => {
+        const res = await fetch(`${batchBase}/batch`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ packets: { [bid.pubKeyZ32]: payload.toString("base64") } }),
+        });
+        return ((await res.json()) as { results: Record<string, { status: string }> }).results[bid.pubKeyZ32].status;
+      };
+      const bHeld = makePacket(bid, "held", dated(realNow() - 55 * MIN));
+      expect(await batchPut(bHeld.payload)).toBe("ok");
+      shift = -60 * MIN;
+      expect(await batchPut(makePacket(bid, "current", dated(realNow())).payload)).toBe("ok");
+      expect(await batchPut(bHeld.payload)).toBe("stale");
+
+      // Proxy: the upstream holds the key's newer packet; the proxy's host clock is set back an hour.
+      shift = 0;
+      const upstream = await startMockUpstream();
+      closers.push(() => upstream.close());
+      const pid = createIdentity();
+      upstream.store.set(pid.pubKeyZ32, makePacket(pid, "held", dated(realNow() - 55 * MIN)).payload);
+      const proxy = await boot({ upstreams: [upstream.url], limits: { cacheTtlMs: 60, upstreamRefreshMs: 0 } });
+      const proxyBase = `http://127.0.0.1:${proxy.port}`;
+      expect(await valueOf(await fetch(`${proxyBase}/${pid.pubKeyZ32}`), pid.pubKeyZ32)).toBe("held");
+      upstream.store.set(pid.pubKeyZ32, makePacket(pid, "current", dated(realNow())).payload);
+      shift = -60 * MIN;
+      await new Promise((r) => setTimeout(r, 120));
+      const networkOnly = await fetch(`${proxyBase}/${pid.pubKeyZ32}?policy=NetworkOnly`);
+      expect(networkOnly.status).toBe(200);
+      expect(await valueOf(networkOnly, pid.pubKeyZ32)).toBe("current");
+      expect(await valueOf(await fetch(`${proxyBase}/${pid.pubKeyZ32}`), pid.pubKeyZ32)).toBe("current");
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("isolates upstream pool from batch floods via per-miss IP budget, bounded queue, negative 404 cache, and post-slot breaker check", async () => {
