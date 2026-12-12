@@ -1246,6 +1246,22 @@ export class Groups {
     this.saveSoon(group);
   }
 
+  /** My rows with an edit to say in a private group, as it keeps them (`StoredGroup.pendingEdits`); none in a community. */
+  pendingEdits(groupId: string): readonly string[] | undefined { return this.stored.get(groupId)?.pendingEdits; }
+
+  /**
+   * Keeps them (undefined: none kept, read whole the next run): their row alone (`GroupRows`). Written now when the list
+   * gains an id or goes undefined, as the row it names is written next and a list without it would be believed for good;
+   * with the next save when ids only go (one said already costs a read of its row).
+   */
+  async keepPendingEdits(groupId: string, ids: readonly string[] | undefined): Promise<void> {
+    const group = this.stored.get(groupId), was = group?.pendingEdits;
+    if (!group || JSON.stringify(was) === JSON.stringify(ids)) return;
+    if (ids) group.pendingEdits = [...ids]; else delete group.pendingEdits;
+    if (!ids || ids.some(id => !was?.includes(id))) await this.store.putGroup(group);
+    else this.saveSoon(group);
+  }
+
   saveGroupLight(groupId: string): void {
     const group = this.record(groupId);
     if (group) this.saveSoon(group);
