@@ -112,6 +112,37 @@ describe("a HyperDHT-only chat whose first dials after a restart fail", () => {
   }, 240_000);
 });
 
+describe("a HyperDHT-only chat whose device clock is set back while its next dial waits", () => {
+  // An NTP step, or a clock that ran ahead set right (a machine whose hardware clock keeps local time, read as UTC at
+  // boot): the last dial is dated after now. The wait counted from it held every dial, and the chat stayed off live
+  // with both apps up, for as long as the clock went back on top of the wait.
+  it("dials again once the wait is over, not once the clock is back where it was", async () => {
+    const world = { pkarr: new MemoryPkarr(DESKTOP_NETWORK), native: new NativeWorld() };
+    world.native.dialMs = 30;
+    const made = invitationWhere("inviter");
+    let goes = startApp(world, "goes", made.inviter, { side: made.joiner, name: "stays" }, emptyDhtDeliveryState());
+    const stays = startApp(world, "stays", made.joiner, { side: made.inviter, name: "goes" }, emptyDhtDeliveryState());
+    expect(await until(() => goes.link.isDataLinkOpen && stays.link.isDataLinkOpen, 120_000)).toBeLessThan(Infinity);
+    await run(20_000);
+    goes.link.depart(); await run(300);
+    world.native.kill("goes");
+    goes.stopped = goes.link.stop(false);
+    await run(10_000);
+    world.native.dialsLost.add("goes"); world.native.dialFailMs = 5_000;
+    const steps: { me: string; step: string }[] = [];
+    setLinkTraceSink(line => { steps.push(JSON.parse(line) as { me: string; step: string }); });
+    goes = startApp(world, "goes", made.inviter, { side: made.joiner, name: "stays" }, goes.dhtState, true);
+    const waits = () => steps.some(line => goes.link.myPubKeyZ32.startsWith(line.me) && line.step === "dial-backoff");
+    expect(await until(waits, 60_000), "a dial failed and the next waits").toBeLessThan(Infinity);
+    // The path works again, and the clock goes back an hour.
+    world.native.dialsLost.delete("goes");
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    const liveMs = await until(() => goes.link.isDataLinkOpen && stays.link.isDataLinkOpen, 180_000);
+    console.log(`clock set back an hour during the wait: live again ${liveMs} ms`);
+    expect(liveMs, "from the clock set back to live on both sides").toBeLessThan(90_000);
+  }, 240_000);
+});
+
 describe("a HyperDHT-only chat whose contact turns its network back on", () => {
   // The DHT-direct lab (two CLI daemons, 100 ms RTT): the app with the higher key turned its network off for 20 s and
   // on again; its contact read the fresh record and dialled before the app's listener was announced again, the dial
