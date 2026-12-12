@@ -109,6 +109,56 @@ describe("install", () => {
     expect(await store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 1 } })).toMatchObject({ digest: v2.digest, install: "new" });
   });
 
+  it("a card's link holding another app, an older version or another build is refused from a peek, or at a commit from what it held: not read whole at each open", async () => {
+    const v1 = await bundle({ data: new Uint8Array(256 * 1024) });
+    net.put(BUNDLE_URL, v1.bytes);
+    net.put(PINNED_URL, v1.bytes);
+    const fetcher = boundedAppFetch({ fetcher: (input, init) => net.fetch(input, init) });
+    const reads: { url: string; peek: boolean }[] = [];
+    const store = apps(net, { fetch: (url, options) => { reads.push({ url, peek: !!options.peek }); return fetcher(url, options); } });
+    const refused = [
+      [{ ref: v1.ref, sequence: 2 }, /^rollback/],
+      [{ ref: v1.ref, sequence: 1, digest: "A".repeat(43) }, /^other-copy: /],
+      [{ ref: `${keyOf(signer("other"))}/chess` }, /^other-app/],
+    ] as const;
+    // Each card's install screen opened three times.
+    for (const url of [BUNDLE_URL, PINNED_URL]) {
+      for (const [card, code] of refused) for (let i = 0; i < 3; i++) await expect(store.preview({ card: { ...card, url } })).rejects.toThrow(code);
+    }
+    expect(reads.filter((r) => r.url === BUNDLE_URL), "a raw link only peeked").toEqual(Array(9).fill({ url: BUNDLE_URL, peek: true }));
+    expect(reads.filter((r) => r.url === PINNED_URL), "a link at a commit read whole once").toEqual([{ url: PINNED_URL, peek: false }]);
+    // The version it holds, named: taken from either.
+    for (const url of [BUNDLE_URL, PINNED_URL]) expect(await store.preview({ card: { ref: v1.ref, url, sequence: 1, digest: v1.digest } })).toMatchObject({ digest: v1.digest, from: url });
+  });
+
+  it("a raw link whose peek shows the version named but whose whole read holds another app or another build is refused by the whole read", async () => {
+    const v1 = await bundle();
+    const v1b = await bundle({ entry: "<!doctype html><title>rebuilt</title>" });
+    const other = await bundle({ name: "other" });
+    for (const [served, code] of [[other.bytes, /^other-app/], [v1b.bytes, /^other-copy/]] as const) {
+      const fetcher = boundedAppFetch({ fetcher: (input, init) => net.fetch(input, init) });
+      // The link moves on between the peek and the whole read.
+      const store = apps(net, { fetch: (url, options) => { net.put(url, options.peek ? v1.bytes : served); return fetcher(url, options); } });
+      await expect(store.preview({ card: { ref: v1.ref, url: BUNDLE_URL, sequence: 1, digest: v1.digest } })).rejects.toThrow(code);
+    }
+  });
+
+  it("remembers what at most 256 links at a commit held when refused, the oldest forgotten first", async () => {
+    const v1 = await bundle();
+    const pinned = (i: number) => `https://cdn.jsdelivr.net/gh/ana/chess@${i.toString(16).padStart(40, "0")}/app.ghostlyapp`;
+    const fetcher = boundedAppFetch({ fetcher: (input, init) => net.fetch(input, init) });
+    const reads: string[] = [];
+    const store = apps(net, { fetch: (url, options) => { reads.push(url); return fetcher(url, options); } });
+    for (let i = 0; i <= 256; i++) {
+      net.put(pinned(i), v1.bytes);
+      await expect(store.preview({ card: { ref: v1.ref, url: pinned(i), sequence: 2 } })).rejects.toThrow(/^rollback/);
+    }
+    reads.length = 0;
+    // The newest 256 refused again with no read; the first, forgotten, read whole again.
+    for (let i = 256; i >= 0; i--) await expect(store.preview({ card: { ref: v1.ref, url: pinned(i), sequence: 2 } })).rejects.toThrow(/^rollback/);
+    expect(reads).toEqual([pinned(0)]);
+  });
+
   it("from a store's listing: its URLs in order, its digest held, and a curated store clears Unknown publisher", async () => {
     const v1 = await bundle();
     net.put(PINNED_URL, v1.bytes);

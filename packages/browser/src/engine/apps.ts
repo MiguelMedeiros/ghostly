@@ -881,6 +881,18 @@ export class Apps {
     for (const old of this.refusedReads.keys()) { if (this.refusedReads.size <= REFUSED_READS_KEPT) break; this.refusedReads.delete(old); }
   }
   /**
+   * What a URL at a commit (`isPinnedAppUrl`) held when an install screen read it whole and refused it (another app, an
+   * older version, another build than named): such a URL never changes, so the screen opened again judges this and does
+   * not download it again. At most `REFUSED_READS_KEPT`, the oldest going first.
+   */
+  private readonly pinnedHolds = new Map<string, { ref: string; sequence: number; digest: string }>();
+
+  private holdPinned(url: string, { ref, sequence, digest }: AppVersion): void {
+    this.pinnedHolds.delete(url);
+    this.pinnedHolds.set(url, { ref, sequence, digest });
+    if (this.pinnedHolds.size > REFUSED_READS_KEPT) this.pinnedHolds.delete(this.pinnedHolds.keys().next().value!);
+  }
+  /**
    * The index a store's own URL served at its last read when it was not taken (behind the copy the person took, at a
    * commit): by store key, with that URL. The same bytes there again are not checked whole at every refresh.
    */
@@ -2014,15 +2026,15 @@ export class Apps {
       try {
         const kept = expect?.digest !== undefined ? this.staged.get(stagedKey(expect.digest, url, fromStore)) : undefined;
         const fresh = kept && this.checkedWithin(kept.at, STAGED.ms);
-        // A listing's URL that may have moved on (not at a commit: tried once the pinned ones failed) is peeked first, as
-        // the update check does: a raw HEAD holding a newer version is not downloaded whole (up to 16 MiB) only to be
-        // refused, at each Try again while the pinned copy's host has trouble.
-        if (!fresh && expect?.exact && !isPinnedAppUrl(url)) {
-          const peek = await this.peekAt(url);
-          if (peek) judge(peek);
-        }
+        // A URL that may have moved on (not at a commit), a listing's or a card's, is peeked first, as the update check
+        // does: one holding another app, an older version or another build than named is not downloaded whole (up to
+        // 16 MiB) only to be refused, at each open of the install screen or Try again. One at a commit never changes:
+        // what it held when refused whole is judged again instead (`pinnedHolds`).
+        const held = fresh || !expect ? undefined : isPinnedAppUrl(url) ? this.pinnedHolds.get(url) : await this.peekAt(url);
+        if (held) judge(held);
         const { bundle, bytes } = fresh ? kept : await this.fetchBundle(url);
-        judge(versionOf(bundle.manifest, bundle.digest));
+        const version = versionOf(bundle.manifest, bundle.digest);
+        try { judge(version); } catch (error) { if (isPinnedAppUrl(url)) this.holdPinned(url, version); throw error; }
         return this.stage(bundle, bytes, url, fromStore);
       } catch (error) { if (!passing(last) || passing(error)) last = error; }
     }
