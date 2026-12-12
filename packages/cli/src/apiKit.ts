@@ -639,11 +639,16 @@ export const groupCalled = (group: GroupView) => group.name || "this group";
 export function notInYet(group: GroupView, ref: string, decline = false): string | undefined {
   if (group.status || !group.invitation) return undefined;
   const shown = shellWord(ref, group.id);
-  const { accepted, viaLink, takenBack } = group.invitation;
+  const { accepted, viaLink, takenBack, stage, unanswered } = group.invitation;
   if (takenBack && !decline) return `Its invitation to ${groupCalled(group)} was taken back: ghostly group decline ${shown} drops it`;
+  if (viaLink && stage === "replaced" && !decline) {
+    return `This link to ${groupCalled(group)} was replaced or turned off: ask someone in the group for the current link, then ghostly group join <link>, or ghostly group decline ${shown} drops it`;
+  }
   const why = decline ? `ghostly group decline ${shown} turns it down`
     : !accepted ? `ghostly group accept ${shown} joins it`
-    : viaLink ? "you opened its link, and no member's app has let you in"
+    : viaLink ? (unanswered
+      ? `you opened its link, and nobody let you in (ghostly group accept ${shown} knocks again)`
+      : "you opened its link, and no member's app has let you in")
     : "you accepted its invitation, and its admin has not let you in";
   return `You are not in ${groupCalled(group)} yet: ${why}`;
 }
