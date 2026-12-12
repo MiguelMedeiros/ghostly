@@ -1,25 +1,32 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { createIdentity } from "@ghostly/core";
-import { Communities } from "../src/engine/community";
-import { CommunityWorld, sameRun, seededRandom } from "./communityWorld";
-// covers: groups.community.leave, groups.protocol.community-topology, groups.community.remove
+import { createIdentity, decodeCommunityLink, knockIdentity, knockRecords } from "@ghostly/core";
+import { Communities, KNOCK_SHARDS } from "../src/engine/community";
+import { CommunityWorld, RELAY_NETWORK, sameRun, seededRandom } from "./communityWorld";
+// covers: groups.community.leave, groups.protocol.community-topology, groups.community.remove, groups.link.join
 
 /**
  * A community's engine paces what it does again by when it last did it, read on the device's wall clock: my leave said
  * again while no commit took it (`leftMoved`), the fast looks of an admission's links (`keepLooking`), the look at
  * another hub past one that may not pass the chain on (`lookPast`), the farewell to a member the chain took out
- * (`sayFarewell`). Set back (an automatic time correction, a wrong date put right), that last time was "in the future":
- * each stayed shut for as long as the clock went back. All on the engine's own clock (`tick(now)`), never real time.
+ * (`sayFarewell`), a hub's readings of its beacon and its lobby and its own entry there (`topology`), a knock's turn at
+ * the door (`answerKnocks`). Set back (an automatic time correction, a wrong date put right), that last time was "in
+ * the future": each stayed shut for as long as the clock went back. All on the engine's own clock (`tick(now)`), never
+ * real time.
  */
 const HOUR = 60 * 60_000;
 const T0 = Date.UTC(2026, 11, 12, 12);
 
 interface Inner {
   time: number;
+  leftBehind: Map<string, object>;
+  leftMoved(groupId: string, now: number): Promise<void>;
+  handOn(groupId: string, now: number): Promise<void>;
   keepLooking(groupId: string, live: object, now: number): Promise<void>;
   lookPast(groupId: string, live: object, others: object[], kept: string[], now: number): Promise<void>;
   sayFarewell(groupId: string, live: object, key: string, sync: Record<string, unknown>): void;
   endFarewells(live: object, now: number): void;
+  endAhead(groupId: string, live: object, now: number): void;
+  answerKnocks(groupId: string, live: object, now: number, busy: boolean): Promise<void>;
 }
 const engine = (host: object): Inner => new Communities({ edges: () => new Map(), entries: () => new Map(), linkReady: () => false, ...host } as never, {} as never) as unknown as Inner;
 
@@ -95,5 +102,110 @@ describe("a community's timers after the device clock is set back", { timeout: 3
     }
     expect(sent).toEqual(back ? [0, 1, 11, 21] : [0, 10, 20]);
     expect(live.farewellSaid.size).toBe(1);
+  });
+
+  it.each([0, HOUR])("set back %i ms: a leaver still in, missing its tip's secret, asks where the chain stands every 5 s", async back => {
+    let t = 0;
+    const asked: number[] = [];
+    const c = engine({ edges: () => new Map([["bob", "edge:1"]]), linkReady: () => true, sendOnLink: () => {} });
+    const session = { myKey: "me", admin: "admin", roster: [["me"], ["bob"], ["admin"]], leftWaitsForSecret: true, catchUp: () => asked.push(t) };
+    c.leftBehind.set("g", { session, frame: { t: "group-leave" }, since: T0, heard: new Set(), saidAt: T0 });
+    await c.leftMoved("g", T0);
+    for (t = 1; t <= 60; t++) await c.leftMoved("g", T0 - back + t * 1_000);
+    const every5 = (from: number) => Array.from({ length: Math.floor((60 - from) / 5) + 1 }, (_, i) => from + 5 * i);
+    expect(asked).toEqual(back ? [0, ...every5(1)] : every5(0));
+  });
+
+  it.each([0, HOUR])("set back %i ms: a role that reached my leave goes on within a second or two", async back => {
+    let t = 0;
+    const on: number[] = [];
+    const c = engine({});
+    c.handOn = async () => { on.push(t); };
+    const session = { myKey: "me", admin: "me", roster: [["me"], ["bob"]], leftWaitsForSecret: false, catchUp: () => {} };
+    c.leftBehind.set("g", { session, frame: {}, since: T0, heard: new Set(), saidAt: T0, askedAt: T0 });
+    await c.leftMoved("g", T0);
+    for (t = 1; t <= 60 && !on.length; t++) await c.leftMoved("g", T0 - back + t * 1_000);
+    // Its wait (a second) was set before the clock went back: one second from the first look after, not an hour more.
+    expect(on).toEqual(back ? [2] : [1]);
+  });
+
+  it("set back an hour: a hub's farewell and ahead edges end, and their quiet holds at most its longest span from now", () => {
+    const c = engine({});
+    const told = T0 + 60_000, now = T0 - HOUR;
+    const live = {
+      session: { wasRemoved: (key: string) => key !== "stranger", roster: [] }, hub: true,
+      farewells: new Map([["old", { since: T0 }]]), farewellQuiet: new Map([["gone", told]]), farewellSaid: new Map(),
+      ahead: new Map([["stranger", { since: T0 }]]), aheadQuiet: new Map([["other", T0 + 10 * 60_000]]), members: new Map(),
+    };
+    c.endFarewells(live, now);
+    c.endAhead("g", live, now);
+    expect([...live.farewells.keys()], "a farewell edge opened before the step ends").toEqual([]);
+    expect(Object.fromEntries(live.farewellQuiet)).toEqual({ gone: now + 10 * 60_000, old: now + 60_000 });
+    expect([...live.ahead.keys()], "an ahead edge opened before the step ends").toEqual([]);
+    expect(Object.fromEntries(live.aheadQuiet)).toEqual({ other: now + 10 * 60_000, stranger: now + 60_000 });
+    // No step: what was set stays as it was.
+    c.endFarewells(live, now + 1_000);
+    c.endAhead("g", live, now + 1_000);
+    expect(Object.fromEntries(live.farewellQuiet)).toEqual({ gone: now + 10 * 60_000, old: now + 60_000 });
+    expect(Object.fromEntries(live.aheadQuiet)).toEqual({ other: now + 10 * 60_000, stranger: now + 60_000 });
+  });
+
+  // Two hubs at the door of a long-lived community (both hubs for a day, so a 10-minute step keeps the same door set).
+  it.each([[true, 0], [true, 10 * 60_000], [false, 0], [false, 10 * 60_000]] as const)("door %s, set back %i ms: a knock first seen before the step is answered at its turn", async (door, back) => {
+    const [a, b] = [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32].sort();
+    const me = door ? a : b, other = door ? b : a, joiner = createIdentity().pubKeyZ32, entryKey = createIdentity().pubKeyZ32;
+    const bell = { g: "g.0", host: entryKey };
+    let t = 0, turnOk = !door;
+    const opened: number[] = [];
+    // The door's first sighting falls on a stale read of the device's turn (`adminTurn`): it waits, and is answered next tick.
+    const c = engine({
+      resolve: async (key: string) => key === knockIdentity(bell).pubKeyZ32 ? knockRecords(bell, [{ key: joiner, ts: T0 + t * 1_000 }]) : null,
+      openEntry: async () => { opened.push(t); },
+      ...(door ? { adminTurn: async () => turnOk } : {}),
+    });
+    let hubs: object[] = [];
+    Object.assign(c, { hubs: () => hubs, doorHeld: () => false, knockRecordsToRead: () => [0], room: () => 100 });
+    const s = { myKey: me, admin: me, isAdmin: true, adminWork: true, entryKey, state: { entry: { seedB64: "seed" }, chain: [] }, roster: [[me], [other]], wasRemoved: () => false };
+    const live = { session: s, fullTold: new Map(), seenHubs: new Map(), hubSince: T0 - 24 * HOUR, doors: "", knocksSeen: new Map(), pendingEntries: new Map(), members: new Map(), crowdUntil: 0, knocksScanned: true };
+    const at = async (now: number) => {
+      hubs = [a, b].map(key => ({ key, ts: now, load: 0, since: T0 - 24 * HOUR }));
+      c.time = now;
+      await c.answerKnocks("g", live, now, false);
+    };
+    await at(T0);
+    turnOk = true;
+    for (t = 1; t <= 150 && !opened.length; t++) await at(T0 - back + t * 1_000);
+    // The door answers on the next tick; the other hub at its own turn, two minutes after the knock was first seen (set
+    // back, it counts as first seen at the first look after the step: one second later).
+    expect(opened).toEqual(door ? [1] : [back ? 121 : 120]);
+  });
+});
+
+describe("a community hub's reads after the device clock is set back", { timeout: 300_000 }, () => {
+  // A hub alone in its community with the link shown reads its beacon and its lobby twice a minute each, and writes its
+  // own beacon entry twice a minute; set back, each waited for as long as the clock went back.
+  it.each([0, 10 * 60_000, HOUR])("set back %i ms: the beacon and the lobby are read, and the hub's entry written, as before", async back => {
+    const world = new CommunityWorld(undefined, RELAY_NETWORK);
+    const alice = world.add("alice");
+    const id = await alice.groups.create("Hub");
+    const entry = decodeCommunityLink(await alice.groups.enableLink(id))!;
+    const knocks = Array.from({ length: KNOCK_SHARDS }, (_, n) => knockIdentity({ g: `${entry.g}.${n}`, host: entry.host }).pubKeyZ32);
+    await world.run(3 * 60_000);
+    alice.clock = (alice.clock ?? 0) - back;
+    const minutes: string[] = [];
+    for (let m = 0; m < 3; m++) {
+      const reads = new Map<string, number>();
+      let writes = 0;
+      world.onPkarr = (p, op, key) => {
+        if (p !== alice || knocks.includes(key)) return;
+        if (op === "publish") writes++;
+        else reads.set(key, (reads.get(key) ?? 0) + 1);
+      };
+      await world.run(60_000, 500);
+      minutes.push(`reads=${JSON.stringify([...reads.values()].sort())} writes=${writes}`);
+    }
+    world.onPkarr = null;
+    // Two records read (beacon, lobby) twice each, and the beacon written twice, every minute from the first one on.
+    expect(minutes).toEqual(Array(3).fill("reads=[2,2] writes=2"));
   });
 });
