@@ -2,7 +2,7 @@ import { FILE_LIMITS } from "@ghostly/core";
 import { readForwarded } from "@ghostly/core";
 import { arrivalKey } from "@ghostly/core";
 import { DHT_FILE_CAPABILITY, DHT_FILE_TOO_LARGE, dhtFileId, type DhtFileAnnouncement, type DhtPacketFacts } from "@ghostly/core";
-import { fileMessageText, type WireReply, HOLD_LIMITS } from "@ghostly/core";
+import { fileMessageText, type WireReply, HOLD_LIMITS, heldFileBytes } from "@ghostly/core";
 import { utf8Encode, LIMITS, randomBytes, toBase64Url, type FileSink } from "@ghostly/core";
 import { fileStore } from "../shared/idb";
 import { fileBytes } from "../shared/fileBytes";
@@ -160,14 +160,14 @@ export class FileOps {
     // Sent, as a text is: whatever this side was typing or recording (a voice note) is done.
     this.node.setTyping({ linkId, typing: false });
     // A file too large to hold waits for the chat to be live instead, like one sent where nothing holds it.
-    const holdable = file.size <= HOLD_LIMITS.maxBundleBytes - 4096;
+    const holdable = heldFileBytes(file) <= HOLD_LIMITS.maxBundleBytes - 4096;
     if (!live.link.isDataLinkOpen) this.node.wakePeer(live);
     if (!(this.node.constructor as typeof GhostlyNode).takesFiles(live.link) && this.node.deviceOps.holdingFor(live) && holdable) {
       // The contact is away: the file waits in this device's storage, sealed for them.
       live.files.wireIds.add(wireId);
       this.transfers.set(file.id, { state: "transferring", transferred: 0, size: file.size });
       void this.node.storeMessage({ linkId, id: `me_${timestamp}`, text: fileMessageText(file), sender: "me", timestamp, via: "hold", delivery: "sending", file, ...answers })
-        .then(() => this.node.hold.hold(linkId, { kind: "file", id: wireId, messageId: `me_${timestamp}`, ref: file.id, bytes: file.size, timestamp })).catch(() => {});
+        .then(() => this.node.hold.hold(linkId, { kind: "file", id: wireId, messageId: `me_${timestamp}`, ref: file.id, bytes: heldFileBytes(file), timestamp })).catch(() => {});
       return;
     }
     if (!(this.node.constructor as typeof GhostlyNode).takesFiles(live.link) && live.stored.profile && !live.link.isDataLinkOpen) {
