@@ -730,6 +730,93 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     await expect(openWs(`ws://127.0.0.1:${relay.port}/subscribe`, { "CF-Connecting-IP": "198.51.100.5" })).rejects.toThrow(/429/);
   });
 
+  it("lets a 64-key batch heavier than the per-IP burst through once the budget is full, then holds the address for as long as its Retry-After says", async () => {
+    const burst = 64 * 1024;
+    const rate = 64 * 1024;
+    const relay = await boot({
+      proxies: 1,
+      limits: { burstBytesPerIp: burst, bytesPerSecondPerIp: rate, newKeysPerMinutePerIp: 1024 },
+    });
+    const base = `http://127.0.0.1:${relay.port}`;
+    const batchBody = (packets: ReturnType<typeof makePacket>[]) =>
+      JSON.stringify({ packets: Object.fromEntries(packets.map((p) => [p.key, p.payload.toString("base64")])) });
+    const putBatch = (from: string, body: string) => fetch(`${base}/batch`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": from },
+      body,
+    });
+    const largeBatch = () => Array.from({ length: 64 }, () => makePacket(createIdentity(), LARGE_RECORD_VALUE));
+    // The seconds a full bucket needs to pay off `bytes` spent past the burst and hold a full burst again.
+    const payOff = (bytes: number) => Math.ceil(bytes / rate);
+
+    // Batch write: the body weighs more than the whole burst.
+    const writer = "198.51.100.30";
+    const first = batchBody(largeBatch());
+    expect(Buffer.byteLength(first)).toBeGreaterThan(burst);
+    expect(Buffer.byteLength(first)).toBeLessThanOrEqual(DEFAULT_LIMITS.maxBatchBodyBytes);
+    const wrote = await putBatch(writer, first);
+    expect(wrote.status).toBe(200);
+    const { results } = await wrote.json() as { results: Record<string, { status: string }> };
+    expect(Object.values(results).every((r) => r.status === "ok")).toBe(true);
+    // The address is now in debt: the next batch and even a single small record wait for it to be paid off.
+    const again = await putBatch(writer, batchBody(largeBatch()));
+    expect(again.status).toBe(429);
+    const wait = Number(again.headers.get("retry-after"));
+    expect(wait).toBeGreaterThanOrEqual(payOff(Buffer.byteLength(first)) - 1);
+    expect(wait).toBeLessThanOrEqual(payOff(Buffer.byteLength(first)));
+    const single = makePacket();
+    expect((await fetch(`${base}/${single.key}`, { method: "PUT", body: single.payload, headers: { "X-Forwarded-For": writer } })).status).toBe(429);
+    // Its Retry-After comes true: once it has passed, the next batch goes through.
+    await new Promise((r) => setTimeout(r, wait * 1000 + 50));
+    expect((await putBatch(writer, batchBody(largeBatch()))).status).toBe(200);
+
+    // Batch read: the answer for 64 large records weighs more than the burst too.
+    const records = largeBatch();
+    for (let i = 0; i < 64; i += 32) {
+      expect((await putBatch(`198.51.100.${31 + i / 32}`, batchBody(records.slice(i, i + 32)))).status).toBe(200);
+    }
+    const readBatch = () => fetch(`${base}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.33" },
+      body: JSON.stringify({ keys: records.map((p) => p.key) }),
+    });
+    const read = await readBatch();
+    expect(read.status).toBe(200);
+    const answer = await read.text();
+    expect(Buffer.byteLength(answer)).toBeGreaterThan(burst);
+    const { packets: answered } = JSON.parse(answer) as { packets: Record<string, string> };
+    expect(Object.keys(answered).sort()).toEqual(records.map((p) => p.key).sort());
+    const reread = await readBatch();
+    expect(reread.status).toBe(429);
+    expect(Number(reread.headers.get("retry-after"))).toBeGreaterThanOrEqual(payOff(Buffer.byteLength(answer)) - 1);
+    expect(Number(reread.headers.get("retry-after"))).toBeLessThanOrEqual(payOff(Buffer.byteLength(answer)));
+  }, 15_000);
+
+  it("still turns away a flood of batches that each fit the burst once the address has spent it", async () => {
+    expect(DEFAULT_LIMITS.burstBytesPerIp).toBe(256 * 1024);
+    const relay = await boot({ proxies: 1, limits: { burstBytesPerIp: 64 * 1024, bytesPerSecondPerIp: 1 } });
+    const base = `http://127.0.0.1:${relay.port}`;
+    const packets = Array.from({ length: 8 }, () => makePacket(createIdentity(), LARGE_RECORD_VALUE));
+    const body = JSON.stringify({ packets: Object.fromEntries(packets.map((p) => [p.key, p.payload.toString("base64")])) });
+    expect(Buffer.byteLength(body)).toBeLessThan(64 * 1024 / 4);
+    const statuses: number[] = [];
+    let refused: Response | undefined;
+    for (let i = 0; i < 20 && !refused; i++) {
+      const res = await fetch(`${base}/batch`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.34" },
+        body,
+      });
+      statuses.push(res.status);
+      if (res.status === 429) refused = res;
+      else await res.arrayBuffer();
+    }
+    expect(refused).toBeDefined();
+    expect(statuses.filter((s) => s === 200).length).toBe(Math.floor(64 * 1024 / Buffer.byteLength(body)));
+    // At 1 byte a second the honest wait is long, not the old flat second.
+    expect(Number(refused!.headers.get("retry-after"))).toBeGreaterThan(60);
+  });
+
   it("evicts least-recently-used entries when cache exceeds maxCacheEntries", async () => {
     const relay = await boot({ limits: { maxCacheEntries: 2 } });
     const base = `http://127.0.0.1:${relay.port}`;

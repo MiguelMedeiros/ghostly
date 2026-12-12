@@ -518,8 +518,12 @@ function addressByteBuckets (bytesPerSecond, burstBytes, tracked) {
       if (buckets.size >= tracked && !buckets.has(key)) buckets.delete(dropCandidate(now))
       const prev = buckets.get(key)
       const tokens = prev ? refilled(prev, now) : burstBytes
-      if (tokens < cost) {
-        const deficit = cost - tokens
+      // A cost above the burst (a big batch under a small GHOSTLY_RELAY_BURST_BYTES_PER_IP) passes once the bucket is
+      // full and leaves it below zero, as the HyperDHT relay's byte budget does: the address pays the excess off at
+      // bytesPerSecond before its next spend, instead of a cost that never fits and a Retry-After that never comes true.
+      const need = Math.min(cost, burstBytes)
+      if (tokens < need) {
+        const deficit = need - tokens
         const rate = Math.max(1, bytesPerSecond)
         const retryAfterMs = Math.max(10, Math.ceil((deficit / rate) * 1000))
         const retryAfterSec = Math.max(1, Math.ceil(deficit / rate))
