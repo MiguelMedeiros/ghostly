@@ -1845,6 +1845,20 @@ describe("files only partly written back (the page went away while they were wri
     expect(checked, "already here: nothing new").toHaveBeenCalledTimes(1);
   });
 
+  it("files fetched back by the update check tell the pages once, with the check: not once more per app", async () => {
+    const v1 = await bundle();
+    net.put(BUNDLE_URL, v1.bytes);
+    const first = apps(net);
+    await first.preview({ url: BUNDLE_URL });
+    await first.install({ digest: v1.digest, grant: ["chat"] });
+    await (await fileBytes()).remove(`app-${v1.digest}`);
+    const checked = vi.fn();
+    const store = apps(net, { checked });
+    await store.checkUpdates();
+    expect(await bundleIds(), "its files are back").toEqual([`app-${v1.digest}`]);
+    expect(checked, "the check's own tell reads the list again, files and all").toHaveBeenCalledTimes(1);
+  });
+
   it("a whole file costs the list and the check before a run its size, no read and no hash", async () => {
     const v1 = await bundle({ data: big(2_500_000) });
     net.put(BUNDLE_URL, v1.bytes);

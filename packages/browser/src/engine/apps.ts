@@ -2371,7 +2371,7 @@ export class Apps {
    * `unreached` when none of its publisher's files answered, every read failing for a reason that may pass.
    */
   private async checkApp(listed: InstalledApp, stores: AddedAppStore[]): Promise<{ app: InstalledApp; outcome: AppCheckOutcome; unreached?: true } | null> {
-    if (!(await this.hasBundle(listed.bytes, listed.digest, listed.manifest))) await this.fetchFiles({ ref: listed.ref }).catch(() => {});
+    if (!(await this.hasBundle(listed.bytes, listed.digest, listed.manifest))) await this.filesFetch(listed.ref, false).catch(() => {});
     const first = await this.app(listed.ref);
     if (!first) return null;
     // The record as stored when this check last read or wrote it: what it writes back must still be there.
@@ -2587,23 +2587,32 @@ export class Apps {
    * answers: it stays `needs-files`, and it never runs unchecked.
    */
   async fetchFiles({ ref }: { ref: string }): Promise<AppRunStatus> {
+    return this.filesFetch(ref, true);
+  }
+
+  /**
+   * `fetchFiles`, the pages told when the files come back (`tell`) or not: the update check fetches them for each app
+   * without, as its own tell at its end has every page read the list again (one per app had each page read the whole
+   * list once more per app, its file sizes and all). An Open that joins such a fetch is told with that check.
+   */
+  private async filesFetch(ref: string, tell: boolean): Promise<AppRunStatus> {
     const app = await this.installedOrFail(ref);
     const key = `${app.ref} ${app.digest}`;
     const under = this.filesFetches.get(key);
     if (under) return under;
-    const fetching = this.fetchFilesOf(app).finally(() => { this.filesFetches.delete(key); });
+    const fetching = this.fetchFilesOf(app, tell).finally(() => { this.filesFetches.delete(key); });
     this.filesFetches.set(key, fetching);
     return fetching;
   }
 
-  private async fetchFilesOf(app: InstalledApp): Promise<AppRunStatus> {
+  private async fetchFilesOf(app: InstalledApp, tell: boolean): Promise<AppRunStatus> {
     const stores = await this.stores();
     if (await this.hasBundle(app.bytes, app.digest, app.manifest)) return this.runCheckOf(app, stores);
     // The version this build carries (a restored profile's built-in app): its files are here, no source is asked.
     const carried = this.builtIn(app.ref);
     if (carried && carried.digest === app.digest) {
       const held = await this.bundled(carried).catch(() => null);
-      if (held) return this.filesBack(app, held.bytes, stores);
+      if (held) return this.filesBack(app, held.bytes, stores, tell);
     }
     // An app installed from a store asks only that store's listing (and the URL it came from), never its sources.
     const urls = [app.from];
@@ -2625,7 +2634,7 @@ export class Apps {
       // again for that peek for an hour, as at the update check.
       if (fetched.bundle.digest !== app.digest) { this.refuseRead(url, app.digest); continue; }
       if (!bundleFits(app, fetched.bundle.manifest)) continue;
-      return this.filesBack(app, fetched.bytes, stores);
+      return this.filesBack(app, fetched.bytes, stores, tell);
     }
     return { status: "needs-files" };
   }
@@ -2635,7 +2644,7 @@ export class Apps {
    * (as Install and the update check write): one changed while the files were written (another version installed, an
    * update accepted, another tab) is read and judged again, so the older record is never put back over it.
    */
-  private async filesBack(app: InstalledApp, bytes: Uint8Array, stores: AddedAppStore[]): Promise<AppRunStatus> {
+  private async filesBack(app: InstalledApp, bytes: Uint8Array, stores: AddedAppStore[], tell: boolean): Promise<AppRunStatus> {
     const files = await this.writeBundle(app.digest, bytes);
     let now: InstalledApp | undefined;
     for (;;) {
@@ -2650,7 +2659,7 @@ export class Apps {
       // under way may be waiting on this one.
       if (now.digest !== app.digest) {
         await this.removeUnusedBundle(app.ref, files.bytes, app.digest);
-        return this.fetchFilesOf(now);
+        return this.fetchFilesOf(now, tell);
       }
       // A store pinned meanwhile (Install of this version from a store's listing) is the one written. The files' hash
       // is kept with where they are, so a device move needs not read them again.
@@ -2658,7 +2667,7 @@ export class Apps {
     }
     // Every page reads the list again, as when Open drops them: an Open from a chat's card (or another tab) fetched
     // them, and every card and row still said they were missing, its icon unread, until the next update check.
-    try { this.host.checked?.([]); } catch { /* a page's listener */ }
+    if (tell) try { this.host.checked?.([]); } catch { /* a page's listener */ }
     return this.runCheckOf({ ...now, ...files }, stores);
   }
 
