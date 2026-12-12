@@ -1,10 +1,25 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import type { Locator } from "@playwright/test";
 import { composerRow } from "../support/composer";
 import { expect, test } from "../support/fixtures";
 import { pair } from "../support/paired";
 import { testSshKey, type TestSshKey } from "../support/ssh";
 import { smallTargets } from "../support/touchTargets";
+
+/**
+ * The turned card at rest. Its back's buttons are enabled once deck/Flip.tsx's timer for the turn has run, which a
+ * loaded host can reach while the turn is still playing (the card edge-on clips a back button to a few px wide).
+ */
+async function turnedAtRest(sheet: Locator): Promise<void> {
+  await sheet.locator(".deck-flip").evaluate(async (el) => {
+    for (let i = 0; i < 20; i++) {
+      const running = el.getAnimations({ subtree: true }).filter((a) => a.playState === "running");
+      if (!running.length) return;
+      await Promise.allSettled(running.map((a) => a.finished));
+    }
+  });
+}
 
 let keys: TestSshKey[] = [];
 test.afterEach(() => {
@@ -72,6 +87,7 @@ test(
     await sheet.getByTestId("composer-identity-use").click();
     await expect(sheet.getByTestId("composer-identity-back")).toBeVisible();
     await expect(sheet.getByTestId("composer-identity-share")).toBeEnabled();
+    await turnedAtRest(sheet);
     expect(await smallTargets(page, 44, "[data-testid=composer-identity-back] button"), "SSH back buttons").toEqual([]);
 
     // Return to deck and turn the Ghostly card over to check Copy key + Cards button.
@@ -82,6 +98,7 @@ test(
     await sheet.getByTestId("composer-identity-use").click();
     await expect(sheet.getByTestId("composer-identity-back")).toBeVisible();
     await expect(sheet.getByTestId("composer-identity-copy-key")).toBeEnabled();
+    await turnedAtRest(sheet);
     expect(await smallTargets(page, 44, "[data-testid=composer-identity-back] button"), "Ghostly back buttons").toEqual([]);
   },
 );
