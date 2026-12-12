@@ -99,7 +99,9 @@ export function createTauriTransport(): PkarrTransport {
   // about when the 2 s are up, as it may be the last for a while.
   let asks = 0;
   const refresh = (read = false) => {
-    const wait = read && !status?.path ? 0 : askedAt + STATUS_EVERY_MS - Date.now();
+    // A last ask that reads as ahead (the clock was set back since) is as good as 2 s old: it held the next one as long.
+    const since = Date.now() - askedAt;
+    const wait = (read && !status?.path) || since < 0 ? 0 : STATUS_EVERY_MS - since;
     if (wait > 0) { later ??= setTimeout(() => { later = null; refresh(); }, wait); return; }
     askedAt = Date.now();
     const ask = ++asks;
