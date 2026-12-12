@@ -401,7 +401,7 @@ export interface WebLinkedFilesOptions {
   now?: () => number;
 }
 
-export function webLinkedFiles({ text, picker = browserPicker(), store = null, ask, askAgain, now = Date.now }: WebLinkedFilesOptions): LinkedFilesHost {
+export function webLinkedFiles({ text, picker = browserPicker(), store = null, ask, askAgain, now = () => performance.now() }: WebLinkedFilesOptions): LinkedFilesHost {
   const apps = new Map<string, Map<string, Link>>();
   /** Each kept pick by id, with whether the browser lets it be read now and how many of its entries are not forgotten. */
   const picks = new Map<string, { stored: StoredPick; granted: boolean; left: number }>();
