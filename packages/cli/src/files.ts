@@ -13,6 +13,7 @@ import { bool, chatOf, chatOrGroup, findChatOrGroup, groupById, groupPrefixed, k
 import { dhtOnlyOf, groupSendRefused, notHere } from "./api";
 import { writeAll } from "./backup";
 import { CliError } from "./errors";
+import { finished, underWay } from "./leftOnExit";
 import { shellWord } from "./shellWord";
 import { guardText } from "./secretGuard";
 import { endTyping } from "./typing";
@@ -777,8 +778,13 @@ export const FILE_METHODS: Record<string, Method> = {
       }
       return error;
     };
+    // Gone however the save ends, the process leaving first too (Ctrl-C, SIGTERM, SIGHUP on a one-shot; a daemon's
+    // stop), from before it is made: a signal may come while the open is answered. Before, those left the hidden part
+    // of the file in the folder for good: nothing else removes it.
+    underWay(partial);
     let out: FileHandle | null;
     try { out = await open(partial, "wx", 0o600); } catch (error) {
+      finished(partial);
       const code = (error as NodeJS.ErrnoException).code;
       // The folder it goes in is what is missing (or a file): named alone, as `listen --cursor` names its own. Before,
       // Node's whole path ("No such file or folder: <folder>/<name>") read as if the received file were gone.
@@ -829,6 +835,7 @@ export const FILE_METHODS: Record<string, Method> = {
     } finally {
       await out?.close();
       await rm(partial, { force: true });
+      finished(partial);
     }
     return { file: fileId, path: target, size: written, name: stored.metadata.name, mime: stored.metadata.mime };
   },
