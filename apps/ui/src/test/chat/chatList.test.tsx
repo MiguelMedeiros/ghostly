@@ -267,6 +267,16 @@ describe("the chat list's search", () => {
     expect(box).toBe(screen.getByPlaceholderText("Search chats..."));
   });
 
+  it("takes a tap anywhere on its drawn box, the magnifier too, and is 44 px tall on a touch screen", async () => {
+    // The box is the frame around the field: a tap on its magnifier or padding missed the field inside (31 px tall).
+    const { user } = renderApp(<UpdateProvider><Sidebar /></UpdateProvider>);
+    const box = screen.getByRole("searchbox", { name: "Search chats" });
+    const frame = box.parentElement!;
+    await user.click(frame.querySelector("svg")!);
+    expect(box).toHaveFocus();
+    expect(frame.className.split(" ")).toContain("touch:min-h-11");
+  });
+
   it("says politely how many chats it found, and that it found none", async () => {
     const { user } = renderApp(<UpdateProvider><Sidebar /></UpdateProvider>);
     const status = screen.getByTestId("chat-list-search-status");
