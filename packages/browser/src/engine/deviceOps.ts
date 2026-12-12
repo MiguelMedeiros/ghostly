@@ -7,6 +7,7 @@ import { FILE_LIMITS } from "@ghostly/core";
 import { WALLET_NETWORKS, type GroupMention } from "@ghostly/core";
 import { firstDeviceSetSecret } from "@ghostly/core";
 import { isZ32Key } from "@ghostly/core";
+import { canonicalJson } from "@ghostly/core";
 import { GROUP_WAKE_RECEIVE_LIMIT, GroupWakeLimiter, RateWindow, WAKE_CALL_INTERVAL_MS, WAKE_ONLINE_BATCH, WAKE_ONLINE_BATCH_MS, WAKE_ONLINE_DELAY_MS, WAKE_ONLINE_INTERVAL_MS, WakeLimiter, groupWakeFrame, groupWakes, parseGroupWakeFrame, checkPushEndpoint, newWakeToken, vapidKeysMatch, wakeRequest, type PushRequest, type WakeKind, type WakeTarget } from "@ghostly/core";
 import { fileMessageText, type PaymentRequest } from "@ghostly/core";
 import { utf8Encode, LIMITS, RTC_CONFIG, contactRtcConfig, type DeviceKind, fromBase64Url, type TurnNetwork, turnKeys, randomBytes, toBase64Url, type PkarrTransport } from "@ghostly/core";
@@ -1166,9 +1167,11 @@ export class DeviceOps {
     if (!window.take()) return;
     const target = parseGroupWakeFrame(frame, live.stored.group!);
     if (target === undefined) return;
+    // Said again each time the edge opens: the same target is not written again. No view shows an edge's target, so
+    // the group is not drawn again for it.
+    if (canonicalJson(target ?? null) === canonicalJson(live.stored.peerWake ?? null)) return;
     live.stored = { ...live.stored, peerWake: target ?? undefined };
     void this.node.storage.patchLink(linkId, { peerWake: target ?? undefined });
-    this.node.chatChanged(linkId);
   }
 
 
