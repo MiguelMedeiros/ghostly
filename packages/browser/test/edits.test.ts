@@ -1130,6 +1130,33 @@ describe("EditBuffer", () => {
     expect(buffer.take("l", "x0")).toBeUndefined();
     expect(buffer.take("l", "x39")?.e).toBe(1);
   });
+
+  describe("with no clock given (a 1:1 chat's), the device clock stepped", () => {
+    // The wall clock (Date) is faked and stepped; the monotonic one only moves as time passes.
+    let mono = 0;
+    const pass = (ms: number) => { mono += ms; vi.setSystemTime(Date.now() + ms); };
+    const e = (id: string): WireEdit => ({ id, e: 1, ts: 1, m: id });
+    const held = () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.UTC(2026, 11, 12, 12));
+      vi.spyOn(performance, "now").mockImplementation(() => mono);
+      const buffer = new EditBuffer();
+      buffer.hold("l", e("a")); buffer.hold("l", e("b"));
+      return buffer;
+    };
+    afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+    for (const [name, step] of [["not stepped", 0], ["set back an hour", -3_600_000], ["set forward an hour", 3_600_000]] as const) {
+      it(`keeps a held edit its minute and no longer, the clock ${name}`, () => {
+        const buffer = held();
+        vi.setSystemTime(Date.now() + step);
+        pass(EDIT_BUFFER_MS - 1);
+        expect(buffer.take("l", "a")?.m).toBe("a");
+        pass(1);
+        expect(buffer.take("l", "b")).toBeUndefined();
+      });
+    }
+  });
 });
 
 describe("what an edit keeps", () => {
