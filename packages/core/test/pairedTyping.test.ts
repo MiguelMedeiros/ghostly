@@ -180,6 +180,21 @@ describe("TypingSender", () => {
     sender.want({ kind: "thinking", status: "step 6" });
     expect(sender.resume()).toEqual(typingFrame("start", { kind: "thinking", status: "step 6" }));
   });
+
+  it("a clock set back keeps saying start while typing goes on, and holds nothing for the length of the step", () => {
+    let now = 1_800_000_000_000;
+    const sender = new TypingSender(() => now);
+    for (let i = 0; i < 4; i++) { expect(sender.typing()).toEqual(typingFrame("start")); now += TYPING_REFRESH_MS; }
+    // An NTP step back by an hour while the person keeps typing: the start standing is not an hour "ahead".
+    now -= 60 * 60_000;
+    expect(sender.typing()).toBeNull();
+    now += TYPING_REFRESH_MS; expect(sender.typing()).toEqual(typingFrame("start"));
+    // The window counts what went before the step for one window at most, not for the hour.
+    expect(sender.stopped()).toEqual(typingFrame("stop"));
+    now += TYPING_RATE_WINDOW_MS;
+    for (let i = 0; i < TYPING_SEND_LIMIT; i++) { expect(sender.typing({ kind: "thinking", status: `step ${i}` })).not.toBeNull(); now += 10; }
+    expect(sender.typing({ kind: "thinking", status: "one more" })).toBeNull();
+  });
 });
 
 describe("TypingReceiver", () => {
@@ -246,6 +261,19 @@ describe("TypingReceiver", () => {
     expect(receiver.receive(typingFrame("start"))).toBe(false);
     expect(receiver.receive(typingFrame("stop"))).toBe(false);
     expect(changes.length).toBe(flips);
+    now += TYPING_RATE_WINDOW_MS;
+    expect(receiver.receive(typingFrame("start"))).toBe(true);
+    receiver.clear();
+  });
+
+  it("a clock set back drops frames for one window at most, not for the length of the step", () => {
+    let now = 1_800_000_000_000;
+    const receiver = new TypingReceiver(() => {}, () => now);
+    for (let i = 0; i < TYPING_RATE_LIMIT; i++) expect(receiver.receive(typingFrame(i % 2 ? "stop" : "start"))).toBe(true);
+    now -= 60 * 60_000;
+    // Still full right after the step (no bypass of the limit)…
+    expect(receiver.receive(typingFrame("start"))).toBe(false);
+    // …and room again a window later, not an hour later.
     now += TYPING_RATE_WINDOW_MS;
     expect(receiver.receive(typingFrame("start"))).toBe(true);
     receiver.clear();
