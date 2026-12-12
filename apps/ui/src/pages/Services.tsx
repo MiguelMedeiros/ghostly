@@ -223,6 +223,9 @@ function ServiceCard({ service, online, contacts, accessAsked, onAccessAsked, on
   // Share on asks for the address as Allow does: a no there (or a refused turn) is said under the card while the app is
   // not yet as the switch was pressed. Dropped, the switch stayed as it was and nothing said why.
   const [notTurned, setNotTurned] = useState<{ on: boolean; problem: Problem } | null>(null);
+  // Once the app is as the switch asked (turned there from anywhere), that turn's no is done: kept, it came back when
+  // the app was turned on and off again outside this card.
+  useEffect(() => { setNotTurned(null); }, [service.enabled]);
   const accessId = useId();
   // A grant the engine refused (that contact already has as many apps as it can see): said under its switch.
   const [notGranted, setNotGranted] = useState<{ contact: string; problem: Problem } | null>(null);
