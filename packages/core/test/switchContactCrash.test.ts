@@ -110,6 +110,8 @@ it("the contact back over WebRTC after it ended mid-move: its offer from the rel
   // the Iroh session.
   await a.link.setTransportPreference("webrtc/1", true);
   expect(await until(() => dataLinkOf(b).state === "connecting", 10_000, 5)).toBeLessThan(10_000);
+  // `b` hears the dead session close a moment after it answered `a`'s new offer (2 s after, over HyperDHT on the CLI).
+  native.idleMs = 9_500;
   native.kill("a");
   killRtc("a", undefined, 30_000);
   await a.link.stop(false);

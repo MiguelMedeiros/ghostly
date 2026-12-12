@@ -5509,8 +5509,11 @@ export class GhostLink {
     // target goes too, or the chat's native listeners are held (`canReleaseEndpoint`) until the contact is back.
     // With no change under way, a WebRTC attempt beside the native session is the contact's offer answered over the
     // session it held (`rtcOverHeld`), back after a crash: it carries the chat once open. Closed with the dead session,
-    // the contact's app waited out its offer's 90 s.
-    if (!this.candidate) { this.cancelCandidate(!!this.switcher.pending || !!this.rtcCandidateWaiter); this.switcher.stop(); this.transitionTarget = this.transitionError = undefined; }
+    // the contact's app waited out its offer's 90 s. So is an answer to the offer the contact's packet carries, change
+    // or not: that offer came on the relays, from the contact's app back after it ended mid-change (`signalOut`).
+    const answering = this.dataLink.answeringOfferTs;
+    const relayAnswer = answering !== null && answering === this.peerOfferTs();
+    if (!this.candidate) { this.cancelCandidate((!!this.switcher.pending || !!this.rtcCandidateWaiter) && !relayAnswer); this.switcher.stop(); this.transitionTarget = this.transitionError = undefined; }
     this.activeBinding = undefined;
     this.paired?.stop();
     this.paired = null;
