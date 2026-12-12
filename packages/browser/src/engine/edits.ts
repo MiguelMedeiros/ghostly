@@ -270,12 +270,14 @@ export class CardEditPacer {
 
 /**
  * The contact's edits of messages not here yet (an edit that overtook its message on another path), per chat: kept
- * `EDIT_BUFFER_MS` at most, the highest number per message, `EDIT_BUFFER_MAX` messages at most.
+ * `EDIT_BUFFER_MS` at most, the highest number per message, `EDIT_BUFFER_MAX` messages at most. Held in memory only, so
+ * by default it counts on the monotonic clock: a device clock set back (an NTP step) would keep a held edit fresh, and
+ * its slot taken, for the whole step on top of `EDIT_BUFFER_MS`.
  */
 export class EditBuffer<T extends { id: string; e: number } = WireEdit> {
   private held = new Map<string, Map<string, { edit: T; until: number }>>();
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(private readonly now: () => number = () => performance.now()) {}
 
   hold(linkId: string, edit: T): void {
     const now = this.now();
