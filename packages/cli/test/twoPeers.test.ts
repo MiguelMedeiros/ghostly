@@ -1003,6 +1003,16 @@ describe("two headless peers", { timeout: 180_000 }, () => {
     expect(ok(await as(bob, "chat", "show", "alice")).pin).toMatchObject({ messageId: theirs.id, by: "peer" });
   });
 
+  it("rename a private group as a one-shot: it stays until Bob's edge took the name, and Bob shows it as the command ends", async () => {
+    // Before, it answered the new name at once, exit 0, and left before any edge was open: Bob kept "Mesh crew" until
+    // Alice's next command that opened the group. A fresh process, as the send above. Its group edge's offer waits for
+    // the relays' requests of the minute the one-shots above spent (44 s after three sends on zero): 120 s.
+    const renamed = ok(await as(alice, "group", "rename", "Mesh crew", "Mesh crew, renamed", "--timeout", "120"));
+    expect(renamed).toMatchObject({ name: "Mesh crew, renamed", sent: true });
+    expect(renamed.edges).toBeGreaterThanOrEqual(1);
+    await expect.poll(async () => ok(await as(bob, "group", "show", renamed.id as string)).name, { timeout: 10_000 }).toBe("Mesh crew, renamed");
+  });
+
   it("task send and task update as one-shots: each stays until it went out, and the contact has the card done as the update ends", async () => {
     // Before, the update answered `confirmed: false` in about a second and left with its edit unsaid: Bob's card said
     // running until a later one-shot stayed long enough. The send goes out first (`sent`: on the DHT floor its text

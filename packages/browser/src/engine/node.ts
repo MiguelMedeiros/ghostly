@@ -1031,6 +1031,7 @@ export class GhostlyNode implements EngineImplementation {
   pressButton(params: { linkId: string; messageId: string; buttonId: string }): Promise<{ error: string | null; refused?: boolean; paced?: true; messageId?: string }> { return this.chatOps.pressButton(params); }
   forwardMessages(params: { linkId: string; messageIds: string[]; to: string[] }): Promise<{ results: ForwardResult[] }> { return this.chatOps.forwardMessages(params); }
   groupTaken(arg0: { groupId: string; messageId: string; edit?: number; reaction?: number; pin?: number }): number { return this.groupOps.groupTaken(arg0); }
+  groupChangeTaken(arg0: { groupId: string; change: "meta" }): number { return this.groupOps.groupChangeTaken(arg0); }
   chatUnconfirmed(arg0: { linkId: string }): { reactions: number[]; pin: number | null } { return this.chatOps.chatUnconfirmed(arg0); }
   react(arg0: { linkId: string; messageId: string; emoji: string }): Promise<{ error: string | null; refused?: boolean; n?: number }> { return this.chatOps.react(arg0); }
   resendGroupReactions(groupId: string, linkId: string): Promise<void> { return this.groupOps.resendGroupReactions(groupId, linkId); }
