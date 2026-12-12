@@ -375,6 +375,20 @@ describe("the page tells the engine the person is there", () => {
     expect(await said()).toEqual(["active", "active", "idle", "active"]);
   });
 
+  it("after the device clock is set back, input says active again at once, not when the clock catches up", async () => {
+    renderApp(<Presence />);
+    expect(await said()).toEqual(["active"]);
+    // An hour back: the engine goes idle 10 minutes after the last word, by its own timer, while the person types.
+    vi.setSystemTime(NOW - 60 * 60_000);
+    fireEvent.keyDown(document.body, { key: "a" });
+    expect(await said()).toEqual(["active", "active"]);
+    fireEvent.keyDown(document.body, { key: "b" });
+    expect(await said(), "then once in a while again, from the new time").toEqual(["active", "active"]);
+    vi.setSystemTime(NOW - 60 * 60_000 + PRESENCE_TELL_EVERY_MS);
+    fireEvent.pointerDown(document.body);
+    expect(await said()).toEqual(["active", "active", "active"]);
+  });
+
   it("idle while the lock screen is up: typing a password is not using the app", async () => {
     const { rerender } = renderApp(<Presence />);
     rerender(<Presence locked />);
