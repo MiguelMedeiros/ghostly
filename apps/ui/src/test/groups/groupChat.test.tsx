@@ -307,6 +307,17 @@ describe("GroupChat: what the header says", () => {
     await user.click(within(screen.getByTestId("group-gone")).getByRole("button", { name: "Back" }));
     expect(await screen.findByText("Chat list")).toBeInTheDocument();
   });
+
+  it("says nothing is gone while the app is still loading its groups, and opens the group once they are in", () => {
+    // The app opened again on a group's page (a reload, Desktop started again): the engine's first state has no groups yet.
+    fakeEngine.update({ groups: [], groupsLoaded: undefined });
+    openGroup(null);
+    expect(screen.queryByTestId("group-gone")).not.toBeInTheDocument();
+    expect(screen.queryByText("This group is gone from this device.")).not.toBeInTheDocument();
+    act(() => fakeEngine.update({ groups: [active()], groupsLoaded: true }));
+    expect(screen.getByTestId("group-name")).toHaveTextContent("Friends");
+    expect(screen.queryByTestId("group-gone")).not.toBeInTheDocument();
+  });
 });
 
 describe("GroupChat: joining through a link", () => {
