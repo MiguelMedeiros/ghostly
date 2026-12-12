@@ -123,8 +123,9 @@ interface BrokerOptions {
   serving?: (on: boolean) => void;
   /** The runner answered the watchdog's ping `n` (`{pong: n}` on the port, counted with the requests). */
   pong?: (n: number) => void;
-  /** The clock of the rate windows and the pause after a cancelled pick: one that never goes back (the device clock
-   * set back would hold every call as too fast until it caught up, and then stop the app). Tests set it. */
+  /** Its seconds (the rates, the wait after a cancelled pick): a clock the device's time cannot set back. On the wall
+   * clock, set back an hour, no request aged out of its second for that hour: past 50 the app was refused everything,
+   * and past 500 stopped as a flood. */
   now?: () => number;
 }
 
