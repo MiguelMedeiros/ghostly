@@ -3,6 +3,7 @@ import { useI18n } from "../contexts/I18nContext";
 import { openAppSettings } from "../desktop/androidCameraRefusal";
 import { tabbables } from "../hooks/useDismiss";
 import { dismissStoppedInBackground, useStoppedInBackground } from "../lib/stayConnected";
+import { touchOnly } from "../lib/touchOnly";
 
 /**
  * Above the chat list once Android ended the app while "Stay connected in the background" held it (lib/stayConnected):
@@ -13,11 +14,14 @@ export function StoppedInBackgroundBanner() {
   const { t } = useI18n();
   const stopped = useStoppedInBackground();
   const banner = useRef<HTMLDivElement>(null);
-  /** Its buttons take the banner out with the focus in it: the focus goes on to what Tab would reach next, not the page. */
+  /**
+   * Its buttons take the banner out with the focus in it: the focus goes on to what Tab would reach next, not the page.
+   * On a touch screen (the Android app always is) a field would bring the keyboard up: there it goes past fields.
+   */
   const dismiss = () => {
     const box = banner.current;
     if (box?.contains(document.activeElement)) {
-      const all = tabbables(document.body).filter((el) => !box.contains(el));
+      const all = tabbables(document.body).filter((el) => !box.contains(el) && !(touchOnly() && el.matches("input, textarea, select, [contenteditable=true]")));
       const after = all.find((el) => box.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
       (after ?? all[all.length - 1])?.focus({ preventScroll: true });
     }

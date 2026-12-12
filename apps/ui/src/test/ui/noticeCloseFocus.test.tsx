@@ -72,6 +72,15 @@ describe("a notice's × from the keyboard", () => {
     expect(screen.getByRole("button", { name: "Before" })).toHaveFocus();
   });
 
+  it("Android's stopped-in-background banner tapped on a touch screen passes over a field: the keyboard would come up", async () => {
+    touch.only = true;
+    stopped.set(true);
+    const { user } = renderApp(<><StoppedInBackgroundBanner /><input type="search" aria-label="Search" /><button type="button">Tasks</button></>);
+    await user.click(screen.getByTestId("stopped-in-background-dismiss"));
+    expect(screen.queryByTestId("stopped-in-background-banner")).toBeNull();
+    expect(screen.getByRole("button", { name: "Tasks" })).toHaveFocus();
+  });
+
   it("the link-failure card going by itself leaves the focus where the person took it", () => {
     vi.useFakeTimers();
     try {
