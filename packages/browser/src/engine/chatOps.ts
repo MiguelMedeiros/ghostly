@@ -417,8 +417,8 @@ export class ChatOps {
       const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
       return groupId && !this.node.groups.isCommunityGroup(groupId) ? this.node.membership(groupId)?.me : undefined;
     },
-    // A 1:1 chat keeps it on its record, written with `reactionsOut` (`react`); a group keeps none, and is read.
-    lastMine: chat => chat.startsWith("group:") ? undefined : this.node.links.get(chat)?.stored.reactionsLast,
+    // A 1:1 chat keeps it on its record, written with `reactionsOut` (`react`); a group on its own, written with each one.
+    lastMine: chat => chat.startsWith("group:") ? this.node.groups.record(chat.slice("group:".length))?.reactionsLast : this.node.links.get(chat)?.stored.reactionsLast,
   });
 
   /** Updates `reactionNotes` (`lastReaction`) when a reaction or removal arrives over `companion-sync/1`. */
@@ -2364,6 +2364,9 @@ export class ChatOps {
       if (!this.node.membership(groupId)) return { error: this.node.groups.view(groupId)?.statusReason ?? "You are not in this group", refused: true };
       const result = await this.reactions.mine(linkId, messageId, emoji);
       if ("error" in result) return result;
+      // My highest number, kept on the group's record: the next run's first reaction here reads no history for it. A
+      // one-shot `group react` is a new run each time: 0.13 s and 25 MB more at 20,000 messages, 0.38 s and 67 MB at 50,000.
+      this.node.groups.keepReactionsLast(groupId, result.reaction.n);
       const sent = await this.node.groupOps.sendGroupReaction(groupId, result.reaction);
       return sent.error ? sent : { error: null, n: result.reaction.n };
     }
@@ -2385,12 +2388,13 @@ export class ChatOps {
 
   /**
    * A reaction of mine numbered `n` came onto a row of a chat or group from my other device (companion sync): the next
-   * one here goes past it, in this run and, in a 1:1 chat that keeps my highest number, the next. One that keeps none
+   * one here goes past it, in this run and, in a chat or group that keeps my highest number, the next. One that keeps none
    * yet is read from its history, this row in it, as before.
    */
   async mineSynced(linkId: string, n: number): Promise<void> {
     this.reactions.syncedMine(linkId, n);
-    const live = linkId.startsWith("group:") ? undefined : this.node.links.get(linkId);
+    if (linkId.startsWith("group:")) { this.node.groups.keepReactionsLast(linkId.slice("group:".length), n, true); return; }
+    const live = this.node.links.get(linkId);
     const kept = live?.stored.reactionsLast;
     if (!live || kept === undefined || n <= kept) return;
     live.stored = { ...live.stored, reactionsLast: n };
