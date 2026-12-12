@@ -113,7 +113,7 @@ describe("a 1:1 voice message that needs an answer or is on its way", () => {
     const transfer = (stage?: "asking" | "paused") => ({ state: "transferring" as const, stage, direction: "in" as const, transferred: stage === "asking" ? 0 : 34 * MB, size: 86 * MB });
     fakeEngine.update({ links: [linkView({ id: "link-1" })], transfers: { [offer.file!.id]: transfer("asking"), [moving.file!.id]: transfer(), [paused.file!.id]: transfer("paused") } });
     for (const message of [offer, moving, paused]) show(message);
-    for (const id of ["voice-download", "voice-decline", "voice-pause-transfer", "voice-resume-transfer"]) expect(screen.getByTestId(id), id).toHaveClass("max-md:min-h-11", "max-md:px-4");
-    for (const cancel of screen.getAllByTestId("voice-cancel")) expect(cancel).toHaveClass("max-md:min-h-11", "max-md:px-4");
+    for (const id of ["voice-download", "voice-decline", "voice-pause-transfer", "voice-resume-transfer"]) expect(screen.getByTestId(id), id).toHaveClass("touch:min-h-11", "touch:px-4");
+    for (const cancel of screen.getAllByTestId("voice-cancel")) expect(cancel).toHaveClass("touch:min-h-11", "touch:px-4");
   });
 });
