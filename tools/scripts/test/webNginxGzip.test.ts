@@ -31,3 +31,8 @@ it("compresses the scripts, styles and data the build writes, as the image's mim
     expect(types, type).toContain(type);
   }
 });
+
+it("compresses the built-in apps' bundles, which the image's mime.types does not name (nginx's default type)", () => {
+  // A `.ghostlyapp` is mostly HTML and script: Chess went out as 278,833 B where gzip makes it 111,611.
+  expect(directive("gzip_types") ?? []).toContain("application/octet-stream");
+});

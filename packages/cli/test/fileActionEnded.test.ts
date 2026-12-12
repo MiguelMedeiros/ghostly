@@ -49,6 +49,17 @@ describe("file actions on an ended 1:1 transfer", () => {
     expect(node.fileAction).not.toHaveBeenCalled();
   });
 
+  it("a received offer whose week ran out on the sender's side says it expired, ended by nobody, not cancelled by the contact", async () => {
+    const { ctx, node } = world({ [IN]: { ...ended("in", "The offer expired"), transferred: 0 } });
+    for (const action of ["accept", "decline", "cancel"]) {
+      await expect(callApi(ctx, "file.action", { file: IN, action })).rejects.toMatchObject({
+        code: "refused", message: "It ended: The offer expired (ask the contact to send it again)",
+        details: { file: IN, chat: "chat-one", reason: "failed", by: null },
+      });
+    }
+    expect(node.fileAction).not.toHaveBeenCalled();
+  });
+
   it("pause and resume of a sent file this side cancelled are refused naming file send; accept and decline are not for a sent file", async () => {
     const { ctx, node } = world({ [OUT]: ended("out", "You cancelled it") });
     for (const action of ["pause", "resume", "resend"]) {

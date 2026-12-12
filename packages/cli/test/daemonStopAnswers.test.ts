@@ -8,8 +8,10 @@ import { connectDaemon } from "../src/client";
 import { greeting, HELLO, newDaemonSecret, proof } from "../src/daemonProof";
 import type { CliError } from "../src/errors";
 import { serve, type Host } from "../src/host";
+import { runtimePath } from "../src/privateFolder";
 import { lockPath } from "../src/profiles";
 import { chatViewOf } from "./support/chatView";
+import { daemonSocket } from "./support/cli";
 // covers: headless.daemon
 
 /** The daemon's `chat.send --wait delivered` to a contact who is away: the message is stored and waits for them. */
@@ -41,7 +43,10 @@ function profileDir(name: string): { dir: string; socket: string } {
   const dir = join(root, name);
   mkdirSync(dir, { mode: 0o700 });
   writeFileSync(lockPath(dir), String(process.pid));
-  return { dir, socket: join(dir, "daemon.sock") };
+  // Where profiles.ts puts it: a path longer than a socket may be (under a Mac's /var/folders/… temp folder, 106 bytes
+  // for "secret-last") goes to a folder of its own, which `serve` makes owner-only before it listens.
+  const inside = join(dir, "daemon.sock");
+  return { dir, socket: Buffer.byteLength(inside) <= 100 ? inside : runtimePath("ghostly", dir, "daemon.sock") };
 }
 
 describe.skipIf(process.platform === "win32")("a daemon that stops while a call waits", () => {
@@ -86,7 +91,7 @@ describe.skipIf(process.platform === "win32")("a daemon that stops while a call 
         if (request.method === HELLO) connection.write(JSON.stringify({ id: request.id, result: { proof: proof(secret, "daemon", request.params.nonce!) } }) + "\n");
       });
     });
-    await new Promise<void>((resolve) => server.listen(address.socket, resolve));
+    await new Promise<void>((resolve) => server.listen(daemonSocket(address), resolve));
     return { address, server };
   }
 

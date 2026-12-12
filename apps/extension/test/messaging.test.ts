@@ -854,6 +854,44 @@ describe("viewer tabs", () => {
     }
   });
 
+  /**
+   * The device clock went back (an NTP step, a clock that ran ahead set right): the last link was dated after now, and
+   * every link the tab opened was dropped for as long as the clock went back.
+   */
+  it("opens a link after the device clock went back, still 2 seconds apart", async () => {
+    const tabId = await openViewer(world);
+    const windowOpen = (url: string) =>
+      fire(world.chrome.debugger.onEvent, { tabId }, "Page.windowOpen", { url, windowName: "_blank", windowFeatures: [], userGesture: true });
+    const opened = () => world.callsTo("tabs.create").slice(1).map(([url]) => url);
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      windowOpen("https://example.org/a");
+      await settle();
+      now += 1_000;
+      windowOpen("https://example.org/b");
+      await settle();
+      expect(opened()).toEqual(["https://example.org/a"]);
+
+      now -= 60 * 60_000;
+      now += 3_000;
+      windowOpen("https://example.org/c");
+      await settle();
+      expect(opened()).toEqual(["https://example.org/a", "https://example.org/c"]);
+
+      // Spaced from the link it opened after the step, as before it.
+      now += 1_000;
+      windowOpen("https://example.org/d");
+      await settle();
+      now += 2_000;
+      windowOpen("https://example.org/e");
+      await settle();
+      expect(opened()).toEqual(["https://example.org/a", "https://example.org/c", "https://example.org/e"]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("forgets the tab when the debugger leaves it, as when the person cancels Chrome's debugging bar", async () => {
     const tabId = await openViewer(world);
     fire(world.chrome.debugger.onDetach, { tabId }, "canceled_by_user");
