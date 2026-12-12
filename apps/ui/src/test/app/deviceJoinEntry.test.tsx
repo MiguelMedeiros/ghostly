@@ -22,7 +22,7 @@ import { askNameIn, nameStepPending } from "../../lib/nameStep";
 import { hashPassword } from "../../lib/settings";
 import { listSessions } from "../../lib/storage";
 import { appLinkOrigin } from "../../lib/url";
-import { fakeEngine } from "../fakeEngine";
+import { fakeEngine, groupView } from "../fakeEngine";
 import { renderApp } from "../render";
 
 // covers: devices.enroll
@@ -90,6 +90,17 @@ describe("I already use Ghostly", () => {
     expect(screen.queryByTestId("sidebar-already")).toBeNull();
     await user.click(screen.getByTestId("home-already"));
     expect(screen.getByTestId("device-join-restore")).toHaveTextContent("Restore a backup");
+  });
+
+  it("the home pane leaves it out in a profile whose only chats are groups or communities, and while its groups load", () => {
+    fakeEngine.update({ groupsLoaded: undefined, groups: [] });
+    renderApp(<Providers><Home /></Providers>);
+    expect(screen.queryByTestId("home-already")).toBeNull();
+    act(() => fakeEngine.update({ groupsLoaded: true, groups: [groupView({ id: "g1", status: "active" })] }));
+    expect(screen.queryByTestId("home-already")).toBeNull();
+    // Loaded with none: a fresh profile again.
+    act(() => fakeEngine.update({ groups: [] }));
+    expect(screen.getByTestId("home-already")).toBeInTheDocument();
   });
 
   it("the scanner reads the link, and the one screen names the profile, with the device's name and one button; a fresh profile joins here", async () => {
