@@ -1,6 +1,6 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { InstalledAppView } from "@ghostly/browser/engine/apps";
+import type { AppStorePreview, AppStoreSummary, InstalledAppView } from "@ghostly/browser/engine/apps";
 import { Apps } from "../../pages/Apps";
 import { setAppOpener } from "../../lib/apps/open";
 import { forgetAppsAvailable } from "../../lib/apps/flag";
@@ -93,5 +93,106 @@ describe("the Apps page's reads of the installed apps", () => {
     const rows = await screen.findAllByTestId("installed-app");
     await waitFor(() => expect(rows[1]).toHaveTextContent("Stopped"));
     expect(fakeEngine.callsTo("appList")).toHaveLength(2);
+  });
+});
+
+/**
+ * The stores, on a page left open: the engine's scheduled update check (or another tab's) reads every store again, and
+ * another tab's Add, Refresh or Remove changes them. The engine tells every page (`apps-checked`), and the stores are read
+ * again for that, as the installed apps are. The page's own Refresh is told the same way: read once for it, not twice.
+ */
+describe("the Apps page's reads of the stores", () => {
+  const store = (n: number): AppStoreSummary => ({
+    key: `${KEY.slice(0, -1)}${n}`, fingerprint: "yz7m oxuc bd4u 8aqt", url: `https://raw.githubusercontent.com/ana/store${n}/HEAD/ghostly-store.json`,
+    preloaded: false, name: `Store ${n}`, kind: "curated", sequence: 1, expires: 4_000_000_000, expired: false, fetchedAt: 1, apps: [], removed: [],
+  } as AppStoreSummary);
+
+  it("reads them again when the engine tells of a check or of another tab's store change", async () => {
+    let held = [store(1)];
+    fakeEngine.on("appStoreList", () => held).on("appCheckUpdates", () => []);
+    renderApp(<Apps />, { route: "/apps" });
+    expect(await screen.findAllByTestId("app-store")).toHaveLength(1);
+    await waitFor(() => expect(fakeEngine.callsTo("appCheckUpdates")).toHaveLength(1));
+    // Another tab added a store.
+    held = [store(1), store(2)];
+    await act(async () => { fakeEngine.emit({ kind: "apps-checked" }); });
+    await waitFor(() => expect(screen.getAllByTestId("app-store")).toHaveLength(2));
+    // And removed the first.
+    held = [store(2)];
+    await act(async () => { fakeEngine.emit({ kind: "apps-checked" }); });
+    await waitFor(() => expect(screen.getAllByTestId("app-store")).toHaveLength(1));
+    expect(screen.getByTestId("app-store")).toHaveAttribute("data-key", store(2).key);
+  });
+
+  it("reads them and the installed apps once after its own Refresh, which the engine tells of", async () => {
+    fakeEngine.on("appStoreList", () => [store(1)]).on("appCheckUpdates", () => [])
+      .on("appStoreRefresh", async () => { fakeEngine.emit({ kind: "apps-checked" }); return [store(1)]; });
+    renderApp(<Apps />, { route: "/apps" });
+    expect(await screen.findAllByTestId("app-store")).toHaveLength(1);
+    await waitFor(() => expect(fakeEngine.callsTo("appCheckUpdates")).toHaveLength(1));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    const [stores, lists] = [fakeEngine.callsTo("appStoreList").length, fakeEngine.callsTo("appList").length];
+    fireEvent.click(screen.getByTestId("app-store-refresh"));
+    await waitFor(() => expect(fakeEngine.callsTo("appStoreRefresh")).toHaveLength(1));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(fakeEngine.callsTo("appStoreList")).toHaveLength(stores + 1);
+    expect(fakeEngine.callsTo("appList")).toHaveLength(lists + 1);
+  });
+
+  it("reads them and the installed apps once after its own Add, which the engine tells of", async () => {
+    const url = store(2).url;
+    const preview: AppStorePreview = { url, key: store(2).key, name: "Store 2", kind: "curated", sequence: 1, apps: 0, fingerprint: "abcd efgh", expires: 9e9, expired: false };
+    let held = [store(1)];
+    fakeEngine.on("appStoreList", () => held).on("appCheckUpdates", () => []).on("appStorePreview", () => preview)
+      .on("appStoreAdd", async () => { held = [store(1), store(2)]; fakeEngine.emit({ kind: "apps-checked" }); return store(2); });
+    const { user } = renderApp(<Apps />, { route: "/apps" });
+    expect(await screen.findAllByTestId("app-store")).toHaveLength(1);
+    await waitFor(() => expect(fakeEngine.callsTo("appCheckUpdates")).toHaveLength(1));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    const [stores, lists] = [fakeEngine.callsTo("appStoreList").length, fakeEngine.callsTo("appList").length];
+    await user.click(screen.getByTestId("apps-add"));
+    await user.type(screen.getByTestId("apps-add-url"), url);
+    await user.click(screen.getByTestId("apps-add-check"));
+    await user.click(await screen.findByTestId("apps-add-store-confirm"));
+    await waitFor(() => expect(screen.getAllByTestId("app-store")).toHaveLength(2));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(fakeEngine.callsTo("appStoreList")).toHaveLength(stores + 1);
+    expect(fakeEngine.callsTo("appList")).toHaveLength(lists + 1);
+  });
+
+  it("hands the focus to Add when another tab removes the store whose block has it", async () => {
+    let held = [store(1), store(2), store(3)];
+    fakeEngine.on("appStoreList", () => held).on("appCheckUpdates", () => []);
+    renderApp(<Apps />, { route: "/apps" });
+    expect(await screen.findAllByTestId("app-store")).toHaveLength(3);
+    const refresh = screen.getAllByTestId("app-store-refresh")[1]!;
+    act(() => refresh.focus());
+    held = [store(1), store(3)];
+    await act(async () => { fakeEngine.emit({ kind: "apps-checked" }); });
+    await waitFor(() => expect(screen.getAllByTestId("app-store")).toHaveLength(2));
+    await waitFor(() => expect(screen.getByTestId("apps-add")).toHaveFocus());
+  });
+
+  it("shows the read asked last when an older one answers after it", async () => {
+    const answers: ((list: AppStoreSummary[]) => void)[] = [];
+    fakeEngine.on("appCheckUpdates", () => []).on("appStoreList", () => new Promise<AppStoreSummary[]>((resolve) => answers.push(resolve)));
+    renderApp(<Apps />, { route: "/apps" });
+    await waitFor(() => expect(answers).toHaveLength(1));
+    await act(async () => { fakeEngine.emit({ kind: "apps-checked" }); });
+    await waitFor(() => expect(answers).toHaveLength(2));
+    // The newer read (another tab added store 2) answers first, the older one (store 1 only) after it.
+    await act(async () => { answers[1]!([store(1), store(2)]); });
+    await act(async () => { answers[0]!([store(1)]); });
+    expect(screen.getAllByTestId("app-store")).toHaveLength(2);
+  });
+
+  it("still reads them after its own Refresh on an engine that tells nothing of it", async () => {
+    fakeEngine.on("appStoreList", () => [store(1)]).on("appCheckUpdates", () => []).on("appStoreRefresh", () => [store(1)]);
+    renderApp(<Apps />, { route: "/apps" });
+    expect(await screen.findAllByTestId("app-store")).toHaveLength(1);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    const stores = fakeEngine.callsTo("appStoreList").length;
+    fireEvent.click(screen.getByTestId("app-store-refresh"));
+    await waitFor(() => expect(fakeEngine.callsTo("appStoreList")).toHaveLength(stores + 1));
   });
 });
