@@ -384,6 +384,29 @@ function withEarlierSets(own: readonly EarlierDeviceSet[], bytes: Uint8Array): E
 /** Files over the taker's limit stay behind for later (WISP 06 § User experience, "Bring large files later"). */
 const isLater = (file: { size: number }, later: number | undefined): boolean => !!later && later > 0 && file.size > later;
 
+/**
+ * The monotonic clock a move's in-memory waits count on. The device clock (`now`) can step either way during a move (an
+ * NTP step, a clock set right by hand): a wait on it lasts as long as the clock went back, or ends at once when it went
+ * forward. What is written to the device record stays on the device clock, which a reload reads again.
+ */
+const elapsed = (): number => performance.now();
+
+/**
+ * A wait of `ms` that ends on its own timer: timers run on the monotonic clock, so a step of the device clock during
+ * it neither holds it for as long as the clock went back nor ends it at once. Its timer, as a sleep's, runs out.
+ */
+function timeLimit(ms: number): { readonly over: boolean; readonly reached: Promise<void> } {
+  let over = false;
+  const reached = new Promise<void>((resolve) => setTimeout(() => { over = true; resolve(); }, ms));
+  return { get over() { return over; }, reached };
+}
+
+/**
+ * How long ago a repeat stamp (`changedAt`, `saidAgainAt`) was taken, as of `now`. One dated after now was taken before
+ * the device clock went back: long ago, or progress and say-agains would stop for as long as the clock went back.
+ */
+const sinceStamp = (stamp: number, now: number): number => (stamp > now ? Infinity : now - stamp);
+
 // -- sending and receiving parts ------------------------------------------------------------------------------------
 
 export interface OutPart { name: string; size: number; read(offset: number, length: number): Promise<Uint8Array> }
@@ -707,6 +730,8 @@ export class HandoffGiver {
 
   /** When the taker last sent anything on this handoff: a frame of any kind, acknowledgements included. */
   private heardAt = 0;
+  /** The same moment on the monotonic clock (`elapsed`): what the stuck watch counts from. */
+  private heardSteady = 0;
   private stuckTimer: ReturnType<typeof setInterval> | undefined;
   /** Pass 2's parts are all confirmed: from here its own wait (`verifiedMs`) applies. */
   private passDone = false;
@@ -717,8 +742,11 @@ export class HandoffGiver {
    */
   private watchStuck(): void {
     clearInterval(this.stuckTimer);
-    this.heardAt = this.now();
+    this.heard();
     this.stuckTimer = setInterval(() => void this.exclusive(async () => {
+      // The last frame dated again from the monotonic time since: a step of the device clock either way since then
+      // neither holds this wait for as long as the clock went back nor fails the move as stalled at once.
+      this.heardAt = this.now() - (elapsed() - this.heardSteady);
       const copying = this.phase === "pass1" || (this.phase === "pass2" && !this.passDone);
       if (!copying || this.stopped) { clearInterval(this.stuckTimer); return; }
       if (this.now() - this.heardAt < HANDOFF_TIMINGS.stuckMs) return;
@@ -772,7 +800,7 @@ export class HandoffGiver {
   private async handle(from: string, frame: DeviceFrame): Promise<void> {
     if (this.stopped) return;
     // Only this handoff's own frames count as the taker being there.
-    if (from === this.peer && frame.t.startsWith("handoff-")) this.heardAt = this.now();
+    if (from === this.peer && frame.t.startsWith("handoff-")) this.heard();
     switch (frame.t) {
       case HANDOFF_HELLO: return this.onHello(from, frame);
       case HANDOFF_REQUEST: return this.onRequest(from, frame);
@@ -1040,8 +1068,8 @@ export class HandoffGiver {
     const why = reportOf(await this.ports.busy(taker));
     if (why?.why === "payment") {
       // A payment is going through: up to 30 seconds, then "A payment is still going through".
-      const deadline = this.now() + HANDOFF_TIMINGS.paymentMs;
-      while (this.now() < deadline && reportOf(await this.ports.busy(taker))?.why === "payment") await new Promise((resolve) => setTimeout(resolve, 1_000));
+      const limit = timeLimit(HANDOFF_TIMINGS.paymentMs);
+      while (!limit.over && reportOf(await this.ports.busy(taker))?.why === "payment") await new Promise((resolve) => setTimeout(resolve, 1_000));
       const still = reportOf(await this.ports.busy(taker));
       if (still) { this.out(handoffBusyFrame(wireWhy(still), 30)); this.reset(still.why === "payment" ? "payment" : this.failWith(still)); return; }
     } else if (why) { this.out(handoffBusyFrame(wireWhy(why), 30)); this.reset(this.failWith(why)); return; }
@@ -1186,11 +1214,17 @@ export class HandoffGiver {
 
   private changedAt = 0;
   private changedSoon(): void {
-    if (this.now() - this.changedAt > 250) this.changed();
+    if (sinceStamp(this.changedAt, this.now()) > 250) this.changed();
   }
   private changed(): void {
     this.changedAt = this.now();
     try { this.ports.onChange?.(this.view()); } catch { /* a listener's own trouble */ }
+  }
+
+  /** A frame of this handoff from the taker came now. */
+  private heard(): void {
+    this.heardAt = this.now();
+    this.heardSteady = elapsed();
   }
 
   private exclusive<T>(work: () => Promise<T>): Promise<T> {
@@ -1405,7 +1439,7 @@ export class HandoffTaker {
   private async handle(from: string, frame: DeviceFrame): Promise<void> {
     if (this.stopped) return;
     // Only this handoff's own frames count as the giver being there.
-    if (from === this.peer && frame.t.startsWith("handoff-")) this.heardAt = this.now();
+    if (from === this.peer && frame.t.startsWith("handoff-")) this.heard();
     switch (frame.t) {
       case HANDOFF_OFFER: {
         const offer = readHandoffTurnFrame(frame);
@@ -1603,6 +1637,8 @@ export class HandoffTaker {
   private lastDataAt = 0;
   /** When the giver last sent anything on this handoff. */
   private heardAt = 0;
+  /** The same moment on the monotonic clock (`elapsed`): what the stuck watch counts from. */
+  private heardSteady = 0;
   private idleTimer: ReturnType<typeof setInterval> | undefined;
   /**
    * Nothing has arrived for a minute while parts are still to come and the link is open: what is here is said again,
@@ -1611,8 +1647,11 @@ export class HandoffTaker {
   private watchIdle(): void {
     clearInterval(this.idleTimer);
     this.lastDataAt = this.now();
-    this.heardAt = this.now();
+    this.heard();
     this.idleTimer = setInterval(() => void this.exclusive(async () => {
+      // The last frame dated again from the monotonic time since: a step of the device clock either way since then
+      // neither holds the stuck wait for as long as the clock went back nor fails the move as stalled at once.
+      this.heardAt = this.now() - (elapsed() - this.heardSteady);
       if (this.phase !== "receiving") { clearInterval(this.idleTimer); return; }
       // Nothing from the giver for too long, the link up or not (WISP 06 § States and events): the copy stopped. The
       // giver is told when the link lets it; the staged files stay for Try again.
@@ -1783,7 +1822,7 @@ export class HandoffTaker {
   private saidAgainAt = 0;
   /** `handoff-have` again, at most every two seconds. */
   private async sayAgain(): Promise<void> {
-    if (this.now() - this.saidAgainAt < 2_000) return;
+    if (sinceStamp(this.saidAgainAt, this.now()) < 2_000) return;
     this.saidAgainAt = this.now();
     await this.sendHave();
   }
@@ -1891,13 +1930,13 @@ export class HandoffTaker {
     this.changed();
     const fromSlot = slotOf(record, handoff.peer!), toSlot = record.ownSlot!;
     const turnRelease: TurnRelease = { from: fromSlot, to: toSlot, h: fromBase64Url(release.h), signature: fromBase64Url(release.s) };
-    const deadline = this.now() + HANDOFF_TIMINGS.settleMs;
+    const limit = timeLimit(HANDOFF_TIMINGS.settleMs);
     for (;;) {
       if (this.stopped) return;
-      if (this.now() >= deadline) { this.unsettled(); return; }
+      if (limit.over) { this.unsettled(); return; }
       // A take that throws (a store or network error) is a take with no answer: tried again, never the end of it.
       const call = this.taking ??= this.ports.take(turnRelease, release.turn).catch(() => null).finally(() => { this.taking = null; });
-      const outcome = await Promise.race([call, this.sleep(deadline - this.now()).then((): typeof NO_ANSWER => NO_ANSWER)]);
+      const outcome = await Promise.race([call, limit.reached.then((): typeof NO_ANSWER => NO_ANSWER)]);
       if (outcome === NO_ANSWER) {
         this.unsettled();
         // Still the keeper's: an answer that comes later is acted on, unless a Try again already waits for it.
@@ -1908,7 +1947,7 @@ export class HandoffTaker {
       // No good read, or a settle read a source did not answer: "Finishing: waiting for the network".
       this.phase = "settling";
       this.changed();
-      await this.sleep(Math.min(5_000, Math.max(0, deadline - this.now())));
+      await Promise.race([this.sleep(5_000), limit.reached]);
     }
   }
 
@@ -2054,11 +2093,17 @@ export class HandoffTaker {
 
   private changedAt = 0;
   private changedSoon(): void {
-    if (this.now() - this.changedAt > 250) this.changed();
+    if (sinceStamp(this.changedAt, this.now()) > 250) this.changed();
   }
   private changed(): void {
     this.changedAt = this.now();
     try { this.ports.onChange?.(this.view()); } catch { /* a listener's own trouble */ }
+  }
+
+  /** A frame of this handoff from the giver came now. */
+  private heard(): void {
+    this.heardAt = this.now();
+    this.heardSteady = elapsed();
   }
 
   private exclusive<T>(work: () => Promise<T>): Promise<T> {
