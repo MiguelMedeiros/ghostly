@@ -151,6 +151,52 @@ describe("a shared app whose address this browser has not allowed", () => {
     await waitFor(() => expect(within(card).queryByRole("alert")).toBeNull());
   });
 
+  // Share refused, then Allow refused: the two notices stacked on one card with the same words.
+  it("says one no on the card, from the latest ask, when Share and then Allow are refused", async () => {
+    fakeEngine.features = { ...fakeEngine.features, shareLocalServices: true };
+    fakeEngine.localAccessAllowed = async () => false;
+    const asked = vi.spyOn(fakeEngine, "requestLocalAccess").mockResolvedValue(false);
+    const { user } = renderApp(<Services />, { route: "/services" });
+    fakeEngine.update({ services: [{ id: "notes", name: "Notes", target: "localhost:9000", enabled: false, requests: 0, createdAt: 1, sharedWith: ["p".repeat(52)] }] });
+
+    const card = await screen.findByTestId("service-item");
+    await user.click(within(card).getByTestId("service-sharing"));
+    await within(card).findByTestId("service-sharing-problem");
+    await user.click(await within(card).findByTestId("service-allow"));
+
+    await within(card).findByTestId("service-allow-problem");
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(within(card).getAllByRole("alert")).toHaveLength(1);
+    expect(within(card).queryByTestId("service-sharing-problem")).toBeNull();
+
+    // And back: Share refused again takes the place of Allow's notice.
+    await user.click(within(card).getByTestId("service-sharing"));
+    await within(card).findByTestId("service-sharing-problem");
+    expect(within(card).getAllByRole("alert")).toHaveLength(1);
+    expect(within(card).queryByTestId("service-allow-problem")).toBeNull();
+  });
+
+  // Share refused, then Allow granted: the Allow button went, but the notice still said to choose Allow.
+  it("takes the Share no away once Allow is granted", async () => {
+    fakeEngine.features = { ...fakeEngine.features, shareLocalServices: true };
+    let allowed = false;
+    fakeEngine.localAccessAllowed = async () => allowed;
+    const asked = vi.spyOn(fakeEngine, "requestLocalAccess").mockResolvedValue(false);
+    const { user } = renderApp(<Services />, { route: "/services" });
+    fakeEngine.update({ services: [{ id: "notes", name: "Notes", target: "localhost:9000", enabled: false, requests: 0, createdAt: 1, sharedWith: ["p".repeat(52)] }] });
+
+    const card = await screen.findByTestId("service-item");
+    await user.click(within(card).getByTestId("service-sharing"));
+    await within(card).findByTestId("service-sharing-problem");
+
+    asked.mockImplementation(async () => { allowed = true; return true; });
+    await user.click(await within(card).findByTestId("service-allow"));
+
+    await waitFor(() => expect(within(card).queryByTestId("service-allow")).toBeNull());
+    expect(within(card).getByText("Stopped")).toBeTruthy();
+    expect(within(card).queryByRole("alert")).toBeNull();
+  });
+
   it("shows nothing of it where the host does not ask (the web app, Desktop)", async () => {
     fakeEngine.features = { ...fakeEngine.features, shareLocalServices: true };
     renderApp(<Services />, { route: "/services" });
