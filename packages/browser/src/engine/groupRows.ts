@@ -51,9 +51,10 @@ function namesOf(state: GroupState, inRoster: boolean): Record<string, string> {
  * comes up: a member moving to a hub it never had an edge with noted it, and wrote the whole record for that. The row
  * holds the ones noted since the record was written whole, and the list only grows: at load, the record's and the
  * row's together, so none an app from before noted in the record since is lost. And the chat list's reaction
- * (`StoredGroup.reactionShown`) and my highest reaction number (`StoredGroup.reactionsLast`), which a reaction changes.
+ * (`StoredGroup.reactionShown`) and my highest reaction number (`StoredGroup.reactionsLast`), which a reaction changes,
+ * and when I joined under the member key I hold now (`StoredGroup.joinedUnder`), kept from a reaction's first read.
  */
-const LIGHT = ["pin", "removedIds", "removals", "hubs", "large", "unresolvedQuotes", "quotesIndexed", "unresolvedQuotesOverflowed", "reactionShown", "reactionsLast"] as const;
+const LIGHT = ["pin", "removedIds", "removals", "hubs", "large", "unresolvedQuotes", "quotesIndexed", "unresolvedQuotesOverflowed", "reactionShown", "reactionsLast", "joinedUnder"] as const;
 
 const topOf = (state: GroupState): string => state.chain[state.chain.length - 1]?.sig ?? "";
 
@@ -92,6 +93,7 @@ function lightOf(group: StoredGroup, kept: readonly string[]): GroupLight {
     ...(group.unresolvedQuotesOverflowed && { unresolvedQuotesOverflowed: true }),
     ...(group.reactionShown && { reactionShown: group.reactionShown }),
     ...(group.reactionsLast !== undefined && { reactionsLast: group.reactionsLast }),
+    ...(group.joinedUnder && { joinedUnder: group.joinedUnder }),
   };
 }
 
@@ -108,8 +110,11 @@ const markOf = (light: string): string => bytesToHex(sha256(utf8ToBytes(light)))
  */
 function marks(light: GroupLight, now: GroupLight, of: string): boolean {
   if (light.of === undefined || light.of === of) return true;
+  // Before when I joined was kept here.
+  const { joinedUnder: _joined, ...preJoined } = now;
+  if (!light.joinedUnder && light.of === markOf(JSON.stringify(preJoined))) return true;
   // Before my highest reaction number was kept here.
-  const { reactionsLast: _last, ...preLast } = now;
+  const { reactionsLast: _last, ...preLast } = preJoined;
   if (light.reactionsLast === undefined && light.of === markOf(JSON.stringify(preLast))) return true;
   // Before the chat list's reaction was kept here.
   const { reactionShown: _shown, ...preShown } = preLast;
@@ -200,6 +205,8 @@ export class GroupRows {
         // It only has to grow: the record's, when a row from before has none.
         group.reactionsLast = later(group.reactionsLast, fresh.reactionsLast);
         if (group.reactionsLast === undefined) delete group.reactionsLast;
+        // Absent from a row of a build from before it was kept there: the record's.
+        if (fresh.joinedUnder) group.joinedUnder = fresh.joinedUnder;
       }
       const merged = { ...state };
       for (const field of LIVE) delete (merged as Partial<GroupState>)[field];
