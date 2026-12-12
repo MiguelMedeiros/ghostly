@@ -40,9 +40,9 @@ export interface ReactionsHost {
   /** My member key in a private group's chat (none in a community or a 1:1 chat): a new one each time I am invited back. */
   memberKey?(chat: string): string | undefined;
   /**
-   * My highest reaction number in a chat as the chat keeps it (`StoredLink.reactionsLast`, written by the caller of
-   * `mine` with each one): the first reaction of mine in a run reads no history for it. Undefined where none is kept
-   * (a chat from before it was, a group): its history is read once in the run, as before.
+   * My highest reaction number in a chat or group as it keeps it (`StoredLink.reactionsLast`, `StoredGroup.reactionsLast`,
+   * written by the caller of `mine` with each one): the first reaction of mine in a run reads no history for it.
+   * Undefined where none is kept (one from before it was): its history is read once in the run, as before.
    */
   lastMine?(chat: string): number | undefined;
   now?(): number;

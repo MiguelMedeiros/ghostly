@@ -322,6 +322,12 @@ export interface StoredGroup {
   /** The group's pinned message (WISP 400 § Pinned message): the latest pin; `id` "" once unpinned. */
   pin?: StoredPin;
   /**
+   * My highest reaction number in this group, as a 1:1 chat keeps it (`StoredLink.reactionsLast`; a private group's
+   * `GroupLight`): the first reaction of a run reads no history for it. Absent on a group from before it was kept: read
+   * from the history once, then kept.
+   */
+  reactionsLast?: number;
+  /**
    * When the latest message of another member (`peer`) and the latest one that names me (`mention`) reached this
    * device, where that is later than the message's own time (`cameAt`), plus the row ids that moved the group's marks
    * (`lastId`, `peerId`, `mentionId`) so bounded boot hydration recovers marks >1,024 rows back.
@@ -391,6 +397,7 @@ export interface GroupLight {
   quotesIndexed?: true;
   unresolvedQuotesOverflowed?: true;
   reactionShown?: StoredGroup["reactionShown"];
+  reactionsLast?: StoredGroup["reactionsLast"];
   of?: string;
 }
 
