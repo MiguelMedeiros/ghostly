@@ -2393,6 +2393,40 @@ describe("a green batch landing on dev", () => {
     for (const n of [11, 12]) expect(repo.pulls.get(n)).toMatchObject({ open: true, labels: [LABEL.queue] });
   });
 
+  // 2026-12-10: GitHub refused the squash merge of two Dependabot pull requests with a 403 for 3 hours, and each run
+  // boarded them again on a new batch, with a new full CI run (21 batches). Its position comment remembers the first.
+  it("takes a pull request GitHub refuses to merge (403) in two green batches at the same head out of the line", async () => {
+    const { repo, b } = await greenBatch([11, 12, 13], { behind: true });
+    const squash = repo.gh.squash;
+    const refusal = "HTTP 403 Resource not accessible by integration";
+    repo.gh.squash = async (n: number, sha: string, title: string, message: string) => {
+      if (n !== 11) return squash(n, sha, title, message);
+      repo.merges.push(`squash #${n}`);
+      return { ok: false, status: 403, message: refusal };
+    };
+    const first = await repo.run();
+    expect(first.closed).toEqual([b]);
+    expect(first.dropped).toEqual([]);
+    expect(repo.members()).toEqual([11, 12, 13]); // once: it may be GitHub's state of the moment
+    expect(last(repo, 11)).toMatch(/in batch #\d+ into `dev`, waiting for its CI\. GitHub refused to merge it at this head \(HTTP 403 Resource not accessible by integration\) in an earlier batch; refused again, it leaves the line\./);
+
+    repo.settle();
+    const second = await repo.run();
+    expect(second.dropped).toEqual([11]);
+    expect(last(repo, second.closed[0])).toBe(
+      `Merge train: nothing landed, and the landing stopped there: GitHub refused to merge #11 (${refusal}), a second time at this head, so it left the line. #11 #12 #13 did not land; the ones still queued go back to the line.`,
+    );
+    expect(second.log).toContain(`DROP #11 (GitHub refused to merge it twice at this head: ${refusal})`);
+    expect(repo.pulls.get(11)).toMatchObject({ open: true, labels: [LABEL.failed] });
+    expect(repo.comments.get(11)!.map((c) => c.body)).toEqual([
+      `Merge train: GitHub refused to merge this pull request twice at this head, each time after its batch's CI was green (${refusal}), so it left the line: the rest of the line goes on without it. The queue app's permissions or GitHub's state of this pull request keep the app from merging it: add \`queue\` again to try once more (the train takes \`queue:failed\` off), or merge it by hand into \`dev\`.`,
+    ]);
+    expect(repo.members()).toEqual([12, 13]);
+    repo.settle();
+    await repo.run();
+    expect(repo.landed).toEqual(["#12", "#13"]);
+  });
+
   it("never blocks when only the first one could merge without a bypass: the rest go back to the line", async () => {
     const repo = fakeRepo();
     repo.rules.bypass = false;

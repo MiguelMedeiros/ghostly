@@ -232,6 +232,7 @@ const POSITION = "<!-- merge-train:position -->";
 const HEAD = /<!-- merge-train:head (\w+) -->/;
 const STATE = /<!-- merge-train:batch (\{.*?\}) -->/g;
 const ALONE = /<!-- merge-train:alone (\{.*?\}) -->/;
+const MERGE_REFUSED = /<!-- merge-train:merge-refused (\{.*?\}) -->/;
 /** The bases a train runs for; anything else never reaches a URL path, a refspec or a branch name. */
 export const BASE = /^(dev|epic\/[A-Za-z0-9._-]+)$/;
 /** A batch whose CI has not started after this long (the GITHUB_TOKEN trap, a lost event) is rebuilt. */
@@ -600,11 +601,15 @@ const LEFT_GOING = "The train leaves that run going";
  * refusal of the push of its rebase, says that. One with that label that may not go ahead (`cannot`: `canGoAlone`
  * refuses its branch) says why, and its help leaves that advice out. One with `pr.behind` ({ batch,
  * with }) merges cleanly onto the base but conflicts with `with`, aboard the batch in flight: it waits for the next.
+ * One with `pr.mergeRefused` ({ sha, message }) was refused by GitHub's squash merge (403) at this head in a green
+ * batch: the comment keeps that, and says it leaves the line if it is refused again.
  */
 export function positionText(base, pr, place, batch, head = pr.sha, alone = null, held = null, company = null, stuck = null, cannot = false, parked = null) {
-  const mark = `<!-- merge-train:head ${head} -->`;
   // GitHub's message may hold any text: escaped (JSON.parse reads it back) so none ends the mark.
-  const aloneOf = (m) => `<!-- merge-train:alone ${JSON.stringify(m).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e")} -->`;
+  const json = (m) => JSON.stringify(m).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
+  const aloneOf = (m) => `<!-- merge-train:alone ${json(m)} -->`;
+  const mark = `<!-- merge-train:head ${head} -->${pr.mergeRefused ? `<!-- merge-train:merge-refused ${json(pr.mergeRefused)} -->` : ""}`;
+  const mergeRefused = pr.mergeRefused ? ` GitHub refused to merge it at this head (${escapeMark(pr.mergeRefused.message)}) in an earlier batch; refused again, it leaves the line.` : "";
   const flake = `if that red is a flake, re-run the failed jobs of CI on \`${base}\` (${stuck?.slice(0, 12)})`;
   const help = stuck
     ? ` It has been on hold for ${Math.round(HOLD_HELP / 60_000)} minutes or more: ${cannot ? `${flake}.` : `${flake}; if \`${base}\` needs a fix, give the pull request that fixes it \`queue:priority\`, and the train lands it alone ahead of the held one.`}`
@@ -640,7 +645,7 @@ export function positionText(base, pr, place, batch, head = pr.sha, alone = null
       : goes
         ? ` Its own full CI is not needed: the batch's CI is its gate. ${LEFT_GOING}, as ${goes}; its result does not hold this pull request back, and a push would take it out of the line.`
         : ` Its own full CI is not needed: the batch's CI is its gate, so the train cancels that run if it is still going.${cancelled}`;
-    return `${POSITION}${mark}\nMerge train: in batch #${batch} into \`${base}\`${held ? "." : ", waiting for its CI."}${note}${hold}`;
+    return `${POSITION}${mark}\nMerge train: in batch #${batch} into \`${base}\`${held ? "." : ", waiting for its CI."}${mergeRefused}${note}${hold}`;
   }
   const why = waiting(pr);
   const note =
@@ -659,7 +664,7 @@ export function positionText(base, pr, place, batch, head = pr.sha, alone = null
     ? ` Waiting for company: a batch leaves once ${company.minBatch} can board (${company.count} now), or at the train's first run after ${new Date(company.leavesAt).toISOString().slice(11, 16)} UTC. It keeps its place.`
     : "";
   // A lone one parked in line (`parked`, its mark) keeps the mark, so the run after its hold or draft picks it up again.
-  return `${POSITION}${mark}${parked ? aloneOf(parked) : ""}\nMerge train: in line for \`${base}\`: **${ordinal(place)}**.${why ? ` Waiting: ${why}.${why.includes(AT_BACK) || why.includes(NEVER) ? "" : " It keeps its place."}` : `${after}${wait}${note}`}${hold}`;
+  return `${POSITION}${mark}${parked ? aloneOf(parked) : ""}\nMerge train: in line for \`${base}\`: **${ordinal(place)}**.${why ? ` Waiting: ${why}.${why.includes(AT_BACK) || why.includes(NEVER) ? "" : " It keeps its place."}` : `${after}${wait}${note}`}${mergeRefused}${hold}`;
 }
 
 /** The head a pull request had when the train first saw it queued (the reviewed one), from its position comment. */
@@ -679,6 +684,16 @@ export const aloneMark = (sticky) => {
   try {
     const m = JSON.parse(sticky?.body?.match(ALONE)?.[1] ?? "null");
     return typeof m?.sha === "string" && typeof m.baseSha === "string" ? m : null;
+  } catch {
+    return null;
+  }
+};
+
+/** GitHub's 403 refusal of a pull request's squash merge in a green batch, from its position comment, at its head `sha` only. */
+export const mergeRefusedMark = (sticky, sha) => {
+  try {
+    const m = JSON.parse(sticky?.body?.match(MERGE_REFUSED)?.[1] ?? "null");
+    return m?.sha === sha && typeof m.message === "string" ? m : null;
   } catch {
     return null;
   }
@@ -753,6 +768,8 @@ const workflowText = (base, workflows) =>
   } (the train takes \`${LABEL.handMerge}\` off).`;
 const pushRefusedText = (base, message) =>
   `Merge train: GitHub refused the push of its rebase onto \`${base}\` twice (${escapeMark(message)}), so it left the line: the rest of the line goes on without it. A rule on its branch or the queue app's permissions keep the app from pushing it: once that is fixed, add \`queue\` again (the train takes \`queue:failed\` off); or land it by hand into \`${base}\`.`;
+const mergeRefusedText = (base, message) =>
+  `Merge train: GitHub refused to merge this pull request twice at this head, each time after its batch's CI was green (${escapeMark(message)}), so it left the line: the rest of the line goes on without it. The queue app's permissions or GitHub's state of this pull request keep the app from merging it: add \`queue\` again to try once more (the train takes \`queue:failed\` off), or merge it by hand into \`${base}\`.`;
 
 const conflictText = (base, reason) =>
   reason === "empty"
@@ -928,6 +945,7 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
     const relabeled = vouchedAt(events, p.labels, null);
     if (p.sticky && relabeled && Date.parse(p.sticky.updated_at ?? p.sticky.created_at) < Date.parse(relabeled)) [p.stale, p.sticky] = [p.sticky, undefined];
     p.alone = aloneMark(p.sticky);
+    p.mergeRefused = mergeRefusedMark(p.sticky, p.sha);
     // No position comment records the queued head yet: tell it by time, when the branch became this head against the
     // label. A force push the pull request logged counts too, whatever head it left (one put back reads as old).
     if (!p.sticky && inLine(p.labels)) {
@@ -1382,6 +1400,18 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
         }
         if (!r.ok) {
           why = r.status === 409 ? `#${s.number} got new commits since this batch was built` : `GitHub refused to merge #${s.number} (${r.message})`;
+          // A 403 ("Resource not accessible by integration") came back at every run for hours (2026-12-10), with
+          // nothing changed on the pull request: each run boarded it again, a full batch CI each time. Its position
+          // comment keeps the first; refused again at the same head, it leaves the line and the rest lands.
+          const p = byNumber.get(s.number);
+          if (r.status === 403 && p) {
+            if (p.mergeRefused) {
+              say(`DROP #${s.number} (GitHub refused to merge it twice at this head: ${r.message})`);
+              done.dropped.push(s.number);
+              await leave(p, LABEL.failed, mergeRefusedText(base, r.message));
+              why += `, a second time at this head, so it left the line`;
+            } else p.mergeRefused = { sha: s.sha, message: r.message };
+          }
           break;
         }
         say(`MERGED #${s.number} (batch #${batch.number}, squash)`);
