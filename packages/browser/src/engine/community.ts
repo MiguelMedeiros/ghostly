@@ -281,6 +281,12 @@ const LEFT_FOLLOW_MS = 10 * 60_000;
  */
 const LEAVE_AGAIN_MS = 30_000;
 /**
+ * How long ago something last went at `at` (a leave said, a look, a farewell). One later than `now` went before the
+ * device clock was set back (an automatic time correction, a wrong date put right): long ago. Read as "not yet", what
+ * waits on it stayed shut for as long as the clock went back.
+ */
+const sinceLast = (at: number, now: number): number => at <= now ? now - at : Infinity;
+/**
  * A role that reached my leave goes on this long after: the leave its giver said right after its `role` commit (an
  * admin's leave does) is heard first, so the role does not go back to a leaver.
  */
@@ -980,7 +986,7 @@ export class Communities {
       else if (now >= left.handOnAt) await this.handOn(groupId, now);
     }
     // Still in, and following: no commit took my leave yet, so it is said again to the members I am connected to.
-    if (this.leftBehind.get(groupId) !== left || !rosterHas(s.roster, s.myKey) || now - left.saidAt < LEAVE_AGAIN_MS) return;
+    if (this.leftBehind.get(groupId) !== left || !rosterHas(s.roster, s.myKey) || sinceLast(left.saidAt, now) < LEAVE_AGAIN_MS) return;
     left.saidAt = now;
     for (const [key, linkId] of this.host.edges(groupId)) if (key !== s.myKey && rosterHas(s.roster, key) && this.host.linkReady(linkId, 2)) this.sendTo(linkId, left.frame);
   }
@@ -1505,7 +1511,7 @@ export class Communities {
    * a poll the budget refuses costs nothing.
    */
   private async keepLooking(groupId: string, live: Live, now: number): Promise<void> {
-    if (!this.host.expectPeer || now - live.lastRearm < REARM_MS) return;
+    if (!this.host.expectPeer || sinceLast(live.lastRearm, now) < REARM_MS) return;
     live.lastRearm = now;
     const edges = this.host.edges(groupId), entries = this.host.entries(groupId);
     for (const [key, since] of live.awaited) {
@@ -1551,7 +1557,7 @@ export class Communities {
     const missing = live.hubMissing ?? [];
     const ahead = live.aheadSince !== undefined && now - live.aheadSince >= TIP_AHEAD_MS;
     if (!kept.length || !(ahead || (missing.length >= 2 && missing[missing.length - 1] - missing[0] >= HUB_MISSING_MS))) return;
-    if (now - (live.tipCheckedAt ?? -Infinity) < TIP_CHECK_EVERY_MS) return;
+    if (sinceLast(live.tipCheckedAt ?? -Infinity, now) < TIP_CHECK_EVERY_MS) return;
     // An edge up with another hub already: the catch-up asks it as well.
     if ([...edges].some(([key, id]) => !kept.includes(key) && this.host.linkReady(id, 2) && !this.gone(live, key))) return;
     const [key] = pickHubs(s.myKey, others, now, new Set([...kept, ...live.hubsAvoided.keys()]));
@@ -1836,7 +1842,7 @@ export class Communities {
       if (!back) live.farewellQuiet.set(key, now + (f.told ? FAREWELL_TOLD_MS : FAREWELL_RETRY_MS));
     }
     for (const [key, until] of live.farewellQuiet) if (until <= now) live.farewellQuiet.delete(key);
-    for (const [key, at] of live.farewellSaid) if (now - at >= FAREWELL_SAY_MS) live.farewellSaid.delete(key);
+    for (const [key, at] of live.farewellSaid) if (sinceLast(at, now) >= FAREWELL_SAY_MS) live.farewellSaid.delete(key);
   }
 
   /**
@@ -1875,7 +1881,7 @@ export class Communities {
    */
   private sayFarewell(groupId: string, live: Live, key: string, sync: Record<string, unknown>): void {
     const now = this.now(), linkId = this.host.edges(groupId).get(key);
-    if (!linkId || now - (live.farewellSaid.get(key) ?? -Infinity) < FAREWELL_SAY_MS) return;
+    if (!linkId || sinceLast(live.farewellSaid.get(key) ?? -Infinity, now) < FAREWELL_SAY_MS) return;
     const frames = live.session.farewell(key, sync);
     if (!frames.length) return;
     live.farewellSaid.set(key, now);
