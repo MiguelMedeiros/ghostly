@@ -238,8 +238,13 @@ let clearing: Promise<void> | null = null;
  * data" stopped is not stopped again: nothing it held is written over the emptied database. One clearing stops once
  * its clear is over: a switch in another tab no longer leaves its database half emptied.
  */
-/** Stopping, cleared, or its start failed a while ago (`FAILED_KEPT_MS`): the worker replaces this document. */
-const stoppedForGood = () => cleared || stopping !== null || (failedAt !== null && Date.now() - failedAt >= FAILED_KEPT_MS);
+/**
+ * Stopping, cleared, or its start failed a while ago (`FAILED_KEPT_MS`): the worker replaces this document. A failure
+ * dated after now (the device clock went back since) is long ago: kept, the failed peer would stay for as long as the
+ * clock went back, and Try again would get it again.
+ */
+const stoppedForGood = () => cleared || stopping !== null || (failedAt !== null && !failedJustNow(Date.now() - failedAt));
+const failedJustNow = (since: number) => since >= 0 && since < FAILED_KEPT_MS;
 
 const stopPeer = () => (stopping ??= cleared ? Promise.resolve() : clearing ?? (running ? running.stop() : server.then((s) => s.stop())).catch(() => {}));
 
