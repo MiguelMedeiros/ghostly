@@ -7,6 +7,28 @@ import { WebSocketServer } from 'ws'
 // rate windows, cache TTLs, or circuit-breaker cooldowns.
 const monotonicNow = () => performance.now()
 
+/**
+ * A wall clock (ms) for packet dates that never runs back while the relay runs: the host's clock, or the latest time
+ * it read carried forward by the monotonic clock when the host's is now behind that. The far-ahead rule
+ * (`comparePacketSeq`) needs wall time, and a host clock set back (by hand, a restored VM, a step after a resume) would
+ * make every packet dated by a right clock look far ahead and lose to the older one the relay holds.
+ */
+export function forwardWallClock (wallNow = () => Date.now(), monoNow = monotonicNow) {
+  let wall = wallNow()
+  let mono = monoNow()
+  return () => {
+    const nowWall = wallNow()
+    const nowMono = monoNow()
+    const carried = wall + Math.max(0, nowMono - mono)
+    if (nowWall >= carried) {
+      wall = nowWall
+      mono = nowMono
+      return nowWall
+    }
+    return Math.floor(carried)
+  }
+}
+
 /** Mainline DHT (BEP44) caps the value of a mutable item at 1000 bytes. */
 export const MAX_DNS_PACKET_BYTES = 1000
 /** Minimum valid DNS header length (12 bytes). */
@@ -802,6 +824,9 @@ export function startRelay ({
       ? Math.max(limits.maxCacheEntries * 16, limits.maxCacheEntries)
       : Math.max(limits.maxHighWaterEntries, limits.maxCacheEntries)
   const highWater = createSegmentedLru(highWaterMax)
+  // The wall time every packet-order check reads (forwardWallClock): a host clock set back never turns this relay's
+  // packets dated now into far-ahead ones.
+  const wallNow = forwardWallClock()
   const validKeys = createSegmentedLru(VALID_Z32_CACHE_MAX)
   const negativeCache = createNegativeCache(limits.maxCacheEntries, limits.negativeCacheTtlMs)
   const reqCounts = minuteCounts(limits.requestsPerMinute, limits.trackedIps)
@@ -1006,7 +1031,7 @@ export function startRelay ({
    * any negative 404 cache entry, and fans out to subscribers when newer.
    * Returns `{ status: 'newer' | 'same' | 'stale', seq }`.
    */
-  function storeAndFanout (key, verified, nowMono = monotonicNow(), nowWall = Date.now()) {
+  function storeAndFanout (key, verified, nowMono = monotonicNow(), nowWall = wallNow()) {
     const existing = knownGuard(key)
     const cmp = comparePacketSeq(existing, verified, nowWall)
     if (cmp === 'stale') return { status: 'stale', seq: existing.seq }
@@ -1073,7 +1098,7 @@ export function startRelay ({
   function retainedFallback (key) {
     const retained = cache.peek(key)
     const guard = highWater.get(key)
-    if (retained && (!guard || comparePacketSeq(guard, retained) !== 'stale')) {
+    if (retained && (!guard || comparePacketSeq(guard, retained, wallNow()) !== 'stale')) {
       return { status: 'ok', payload: retained.payload, seq: retained.seq }
     }
     return null
@@ -1812,7 +1837,7 @@ export function startRelay ({
     if (breakers.length === 0 && !checkIfMatch(ifMatch, cache.peek(key))) {
       return refuse('precondition', 412, { error: 'Precondition failed' })
     }
-    const cmp = comparePacketSeq(existing, verified)
+    const cmp = comparePacketSeq(existing, verified, wallNow())
     if (cmp === 'stale') {
       return refuse('stale', 409, { error: 'Stale packet' })
     }
@@ -2118,7 +2143,7 @@ export function startRelay ({
         results[key] = { status: 'precondition_failed' }
         continue
       }
-      const cmp = comparePacketSeq(existing, verified)
+      const cmp = comparePacketSeq(existing, verified, wallNow())
       if (cmp === 'stale') {
         results[key] = { status: 'stale' }
         continue
