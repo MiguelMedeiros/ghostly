@@ -125,6 +125,32 @@ describe("a shared app whose address this browser has not allowed", () => {
     expect(within(card).queryByRole("alert")).toBeNull();
   });
 
+  // Share on asks for the address as Allow does, and a no there was dropped: the switch stayed off, nothing said.
+  it("says a no to the address Share on asked for, on its card, and the app stays off", async () => {
+    fakeEngine.features = { ...fakeEngine.features, shareLocalServices: true };
+    fakeEngine.localAccessAllowed = async () => false;
+    const asked = vi.spyOn(fakeEngine, "requestLocalAccess").mockResolvedValue(false);
+    const { user } = renderApp(<Services />, { route: "/services" });
+    fakeEngine.update({ services: [{ id: "notes", name: "Notes", target: "localhost:9000", enabled: false, requests: 0, createdAt: 1, sharedWith: ["p".repeat(52)] }] });
+
+    const card = await screen.findByTestId("service-item");
+    await user.click(within(card).getByTestId("service-sharing"));
+
+    expect(asked).toHaveBeenCalledWith("http://localhost/*", "http://localhost:9000");
+    const refused = await within(card).findByRole("alert");
+    expect(refused.textContent).toContain("Ghostly needs your permission to reach that local address");
+    expect(refused.textContent).toContain("Try again, and choose Allow when you're asked.");
+    expect(within(card).getByTestId("service-sharing")).toHaveAttribute("aria-checked", "false");
+    expect(fakeEngine.callsTo("setServiceEnabled")).toEqual([]);
+
+    // Allowed on the second try: the app is on, and the notice goes.
+    asked.mockResolvedValue(true);
+    fakeEngine.localAccessAllowed = async () => true;
+    await user.click(within(card).getByTestId("service-sharing"));
+    fakeEngine.update({ services: [{ id: "notes", name: "Notes", target: "localhost:9000", enabled: true, requests: 0, createdAt: 1, sharedWith: ["p".repeat(52)] }] });
+    await waitFor(() => expect(within(card).queryByRole("alert")).toBeNull());
+  });
+
   it("shows nothing of it where the host does not ask (the web app, Desktop)", async () => {
     fakeEngine.features = { ...fakeEngine.features, shareLocalServices: true };
     renderApp(<Services />, { route: "/services" });
