@@ -1511,12 +1511,13 @@ export class Apps {
 
   /**
    * Apps running at once do not push each other's bundle out, which every `file` read would then read and check again
-   * whole; one closed (or only drawn as an icon) goes once two newer ones are kept, at the next bundle read or hit.
+   * whole; one closed (or only drawn as an icon) goes once two newer ones are kept, at the next bundle read or hit. A
+   * use ahead of the clock (set back since) is no recent use: its bundle would stay until the clock caught up.
    */
   private dropUnusedBundles(): void {
     for (const digest of this.verified.keys()) {
       if (this.verified.size <= BUNDLES_KEPT.min) break;
-      if (this.now() - (this.runUsed.get(digest) ?? -Infinity) < BUNDLES_KEPT.ms) continue;
+      if (this.checkedWithin(this.runUsed.get(digest), BUNDLES_KEPT.ms)) continue;
       this.verified.delete(digest);
       this.runUsed.delete(digest);
     }
