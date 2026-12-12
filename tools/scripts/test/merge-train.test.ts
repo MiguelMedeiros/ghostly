@@ -2101,6 +2101,52 @@ describe("a pull request a person takes out of the line", () => {
   });
 });
 
+describe("a batch that closes without landing", () => {
+  /** A batch of #11-#13 on dev whose CI run (900) is still going. */
+  const going = async () => {
+    const repo = fakeRepo();
+    for (const n of [11, 12, 13]) repo.add(n, { behind: true });
+    const b = (await repo.run()).inFlight as number;
+    const sha = repo.pulls.get(b)!.sha;
+    repo.runs.set(sha, running);
+    repo.going.set(sha, [900]);
+    return { repo, b, sha };
+  };
+
+  it("cancels the batch's CI run when one of its pull requests leaves the line: nobody lands what it tests", async () => {
+    const { repo, b, sha } = await going();
+    repo.pulls.get(12)!.draft = true;
+    const r = await repo.run();
+    expect(r.closed).toEqual([b]);
+    expect(repo.cancelled).toEqual([900]);
+    expect(repo.going.has(sha)).toBe(false);
+    expect(r.log).toContain(`CANCEL batch #${b}: its CI run 900 (it closed without landing)`);
+  });
+
+  it("cancels the old batch's CI run when dev moves and the batch is rebuilt, and leaves the members' own runs be", async () => {
+    const { repo, b } = await going();
+    repo.going.set("h11", [111]); // #11's own run, on its own branch
+    repo.runBranch.set(111, "fix-11");
+    repo.tips.dev = "dev1";
+    const r = await repo.run();
+    expect(r.closed).toEqual([b]);
+    expect(repo.cancelled).toEqual([900]);
+    expect(repo.going.get("h11")).toEqual([111]);
+    expect(repo.batch()!.number).not.toBe(b);
+    expect(repo.members()).toEqual([11, 12, 13]);
+  });
+
+  it("says once that it may not cancel, and closes the batch all the same", async () => {
+    const { repo, b } = await going();
+    repo.cancelAccess.denied = "HTTP 403 Resource not accessible by integration";
+    repo.pulls.get(12)!.draft = true;
+    const r = await repo.run();
+    expect(r.closed).toEqual([b]);
+    expect(repo.cancelled).toEqual([]);
+    expect(r.log.filter((l: string) => l.includes("may not cancel workflow runs"))).toHaveLength(1);
+  });
+});
+
 describe("a green batch landing on dev", () => {
   /** A batch of `numbers`, built on dev's tip and green. `behind`: their heads do not sit on that tip (the usual case). */
   const greenBatch = async (numbers = [11, 12, 13], opts: { behind?: boolean } = {}) => {

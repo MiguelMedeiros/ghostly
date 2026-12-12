@@ -34,7 +34,8 @@
 //   `batch/<base>-<stamp>`; CI runs on it once, and that full run is the gate: a pull request boards on its fast tier
 //   alone, and its own full CI run still going is cancelled (when the token may cancel runs; else one log line), which
 //   frees runners for the batch. So is the run of one still waiting in line on a green fast tier whose head is behind
-//   the base: it never lands on that run. Its position comment says the cancelled checks are not failures.
+//   the base: it never lands on that run. Its position comment says the cancelled checks are not failures. A batch
+//   that closes without landing (one aboard left the line, the base moved, a rebuild) has its CI run cancelled too.
 // - Green on `dev`: the batch's pull requests are merged one at a time, in the batch's order, each with GitHub's squash
 //   merge at the head the batch holds and with the message of the batch's commit of it. So each shows as merged, with
 //   a commit GitHub wrote and signed. Before the first merge dev's tip must be the batch's base. After each one, dev's
@@ -1011,7 +1012,13 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   const retire = async (batch, text) => {
     await w.comment(batch.number, text);
     await w.closePull(batch.number);
-    if (batch.branch.startsWith("batch/")) await w.deleteBranch(batch.branch);
+    if (batch.branch.startsWith("batch/")) {
+      // Closing it cancels nothing: its CI ran on to the end (about an hour of runners, minutes of them on macOS) beside
+      // the next batch's, for commits nobody lands, and a job that started after the close went red on its gone merge
+      // ref. In the week to 2026-12-12, 2,238 runner-minutes ran after 119 batches closed this way.
+      if (mayCancel) await cancelRuns(batch, { ci: `batch #${batch.number}'s CI`, cancelled: `batch #${batch.number}: its CI run` }, "it closed without landing");
+      await w.deleteBranch(batch.branch);
+    }
     done.closed.push(batch.number);
     // Its pull requests no longer in line (`queue` taken off by a person, closed) are not read again: the place it gave
     // them ("in batch #N, waiting for its CI") would stay for good. The ones in line get a new place in this run.
@@ -1051,6 +1058,22 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
    * heads, or whose list is cut or unread, nothing is cancelled: that one's run would be cancelled too.
    */
   let mayCancel = true;
+  /**
+   * Cancels pull request `p`'s CI runs still going on its head. The log names them by `ci` ("#11's own CI") when that
+   * fails, and by `cancelled` ("#11: its own CI run") with the run ids and `why` when it does.
+   */
+  const cancelRuns = async (p, { ci, cancelled }, why) => {
+    try {
+      const r = await w.cancelCi(p.sha, p.branch, p.author);
+      if (r.denied) {
+        mayCancel = false;
+        say(`Not cancelling the boarded pull requests' own CI: this token may not cancel workflow runs (${r.denied}); it needs "Actions: write".`);
+      } else if (r.cancelled.length) say(`CANCEL ${cancelled} ${r.cancelled.join(" ")} (${why})`);
+    } catch (e) {
+      if (e instanceof BudgetLow) throw e;
+      say(`::warning::Could not cancel ${ci}: ${e.message}`);
+    }
+  };
   const cancelOwnCi = async (p, why = "the batch's CI is its gate") => {
     if (!mayCancel || p.ci === "success") return;
     const shared = await sharedHead(p);
@@ -1058,16 +1081,7 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
       say(`Not cancelling #${p.number}'s own CI: ${shared.why}, and a run on its head may be that one's.`);
       return;
     }
-    try {
-      const r = await w.cancelCi(p.sha, p.branch, p.author);
-      if (r.denied) {
-        mayCancel = false;
-        say(`Not cancelling the boarded pull requests' own CI: this token may not cancel workflow runs (${r.denied}); it needs "Actions: write".`);
-      } else if (r.cancelled.length) say(`CANCEL #${p.number}: its own CI run ${r.cancelled.join(" ")} (${why})`);
-    } catch (e) {
-      if (e instanceof BudgetLow) throw e;
-      say(`::warning::Could not cancel #${p.number}'s own CI: ${e.message}`);
-    }
+    await cancelRuns(p, { ci: `#${p.number}'s own CI`, cancelled: `#${p.number}: its own CI run` }, why);
   };
   /**
    * A pull request waiting in line lands on its own CI only alone, at a head that holds the base's tip (`goAlone`).
