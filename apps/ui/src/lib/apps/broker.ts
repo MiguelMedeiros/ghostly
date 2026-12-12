@@ -123,6 +123,9 @@ interface BrokerOptions {
   serving?: (on: boolean) => void;
   /** The runner answered the watchdog's ping `n` (`{pong: n}` on the port, counted with the requests). */
   pong?: (n: number) => void;
+  /** Its seconds (the rates, the wait after a cancelled pick): a clock the device's time cannot set back. On the wall
+   * clock, set back an hour, no request aged out of its second for that hour: past 50 the app was refused everything,
+   * and past 500 stopped as a flood. */
   now?: () => number;
 }
 
@@ -344,7 +347,7 @@ function storageKey(value: unknown): string {
   return value as string;
 }
 
-export function createBroker({ host: platform, launch, view, post: postToApp, stopped, byReference = false, shown = () => true, inUse = () => false, onInput, serving: onServing, pong, now = Date.now }: BrokerOptions): Broker {
+export function createBroker({ host: platform, launch, view, post: postToApp, stopped, byReference = false, shown = () => true, inUse = () => false, onInput, serving: onServing, pong, now = () => performance.now() }: BrokerOptions): Broker {
   // Every answer and event alike, on both runners: a lone surrogate becomes U+FFFD (withoutLoneSurrogates).
   const post = (message: unknown, transfer?: Transferable[]) => postToApp(withoutLoneSurrogates(message), transfer);
   const host = platform.running?.(launch.digest) ?? platform;
