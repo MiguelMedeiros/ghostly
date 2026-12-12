@@ -1234,8 +1234,8 @@ export class GhostLink {
   private leaving = false;
   /** `resume` still to act on: the first dial after the start goes to it, and a native one is knocked on. */
   private resuming: PairedTransport | undefined;
-  /** Until then, a dial waits for the native endpoint `resuming` names to start (it is knocked on as it does). */
-  private resumeWaitUntil = 0;
+  /** From then, for `RESUME_WAIT_MS`, a dial waits for the native endpoint `resuming` names to start (`resumeWaits`). */
+  private resumeWaitFrom = 0;
   /** The contact's other native transports were knocked on while this resume waited (`knockWhileResuming`). */
   private resumeKnocked = false;
   /** The resume's knock found nothing (`knock`): the next dial is still the resume's, made whatever the key. */
@@ -1964,7 +1964,7 @@ export class GhostLink {
     // its offer is looked for fast rather than at the background pace, from the first read on.
     if (this.resuming && this.deliveryMode !== "dht") {
       this.session.expectPeer();
-      this.resumeWaitUntil = Date.now() + RESUME_WAIT_MS;
+      this.resumeWaitFrom = Date.now();
     }
     if (this.deliveryMode !== "dht" && !this.quietForTaken) this.session.start();
     // A joiner has just opened the invite: the inviter is there, and its first-contact envelope is worth reading
@@ -3478,7 +3478,7 @@ export class GhostLink {
     // A pin over the DHT alone changes nothing here: the joiner still knocks and the inviter still answers.
     // Back after a restart on a native transport whose endpoint is still starting: it is knocked on once it has, and a
     // WebRTC offer meanwhile would hold the data link for as long as the contact takes to read it. A knock holds none.
-    if (this.resuming && this.resuming !== "webrtc/1" && !this.endpoints.has(this.resuming) && Date.now() < this.resumeWaitUntil) {
+    if (this.resumeWaits()) {
       this.knockWhileResuming(); return;
     }
     // The contact said it was going: its old packet says nothing about whether it is back. Its next one does.
@@ -5360,7 +5360,7 @@ export class GhostLink {
       if (!this.session.publishedRecently(RECENTLY_PUBLISHED_MS)) void this.session.refreshAdvertisement();
       if (params.reconnect && this.canReconnectOnWake()) this.autoDial();
       else {
-        if (params.reconnect && this.resuming && this.resuming !== "webrtc/1" && !this.endpoints.has(this.resuming) && Date.now() < this.resumeWaitUntil) {
+        if (params.reconnect && this.resumeWaits()) {
           this.reconnectAfterKnock = true;
         }
         this.maybeAutoConnect(this.presence);
@@ -5375,8 +5375,19 @@ export class GhostLink {
     const lastPacketAt = this.session.peerPresence.lastPacketAt, now = Date.now();
     if (this.departed && lastPacketAt === this.departed.packet && now < this.departed.until) return false;
     if (this.yielded && lastPacketAt === this.yielded.packet && now < this.yielded.until) return false;
-    if (this.resuming && this.resuming !== "webrtc/1" && !this.endpoints.has(this.resuming) && now < this.resumeWaitUntil) return false;
+    if (this.resumeWaits()) return false;
     return true;
+  }
+
+  /**
+   * A dial still waits for the native endpoint the resume names to start: `RESUME_WAIT_MS` from the start. A clock set
+   * back since ends the wait: counted to a time saved before the step, it held the chat's dial for as long as the
+   * clock went back, the offer 398 s after a restart whose clock was set five minutes back (bug hunt, 2026-12-12).
+   */
+  private resumeWaits(): boolean {
+    if (!this.resuming || this.resuming === "webrtc/1" || this.endpoints.has(this.resuming)) return false;
+    const since = Date.now() - this.resumeWaitFrom;
+    return since >= 0 && since < RESUME_WAIT_MS;
   }
 
   /**
@@ -5397,7 +5408,7 @@ export class GhostLink {
     // as it was: the knock of an earlier return would count for this one, and none went from the second on.
     this.knockedEarly = -1;
     traceLink(this.myPubKeyZ32, "wake-resume", { transport });
-    if (transport !== "webrtc/1") { this.resumeWaitUntil = Date.now() + RESUME_WAIT_MS; this.resumeKnocked = false; return; }
+    if (transport !== "webrtc/1") { this.resumeWaitFrom = Date.now(); this.resumeKnocked = false; return; }
     // The session's close was heard just before the wake, and this side answers the contact's offer already: it knocks
     // meanwhile, as an app back after a restart does.
     if (this.dataLink.state === "answering" && this.answeringEpoch === this.connectionEpoch) {
