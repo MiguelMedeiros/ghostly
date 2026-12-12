@@ -1246,6 +1246,17 @@ export class Groups {
     this.saveSoon(group);
   }
 
+  /**
+   * Keeps when I joined a private group under my member key `key` (`StoredGroup.joinedUnder`), read from its history,
+   * written with the next save. Not when I hold another key by now (invited back while it was read).
+   */
+  keepJoined(groupId: string, key: string, at: number): void {
+    const group = this.stored.get(groupId);
+    if (!group || this.sessions.get(groupId)?.myKey !== key || (group.joinedUnder?.key === key && group.joinedUnder.at === at)) return;
+    group.joinedUnder = { key, at };
+    this.saveSoon(group);
+  }
+
   saveGroupLight(groupId: string): void {
     const group = this.record(groupId);
     if (group) this.saveSoon(group);
@@ -2996,6 +3007,10 @@ export class Groups {
         this.stored.set(g, member);
         this.acceptSaid.delete(g);
         this.attach(joined.state);
+        // When I joined under this key, on the record before anything awaits: a change to a reaction of mine tells one from
+        // before I was invited back without reading the history (`Reactions.mine`), even before the line below is stored.
+        const joinedAt = Date.now();
+        member.joinedUnder = { key: this.sessions.get(g)!.myKey, at: joinedAt };
         // The entry session stays a moment: until my edge to the admin is up, the admin says over it what it commits
         // next (see `welcomed`), so what I write meanwhile is sealed for the group as it is, not as it was when I got in.
         // Noted before anything awaits: the next joiner's commit may be the very next frame.
@@ -3006,7 +3021,7 @@ export class Groups {
         const session = this.sessions.get(g)!;
         for (const [key, nick] of Object.entries(group.formerNames ?? {})) if (!session.state.nicks[key]) await session.setNick(key, nick);
         // Back in a group I kept (its chain checked above): the read note was said when I first joined, as in a community.
-        await this.event(g, "joined", group.invitation.genesis ? "You joined again" : `You joined. ${GROUP_READ_NOTE}`, Date.now(), joined.state.chain.length - 1);
+        await this.event(g, "joined", group.invitation.genesis ? "You joined again" : `You joined. ${GROUP_READ_NOTE}`, joinedAt, joined.state.chain.length - 1);
         if (viaLink) traceJoin(g, "welcome.received");
         if (viaLink) {
           if (this.lastKnock.has(g)) void this.unknock({ g, host: group.invitation.entry! }, group.invitation.seedB64).catch(() => {});

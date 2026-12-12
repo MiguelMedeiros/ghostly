@@ -135,3 +135,37 @@ it("a private group's GroupLight row keeps my highest reaction number, and one f
   // Not in that row: the record's stands, as it only has to grow.
   expect(back[0].reactionsLast).toBe(9);
 });
+
+it("a private group's GroupLight row keeps when I joined under my key, and one from a build before it was kept there is still read", async () => {
+  const groups = new Map<string, StoredGroup>(), live = new Map<string, GroupLive>(), light = new Map<string, GroupLight>();
+  const store: GroupStore = {
+    getGroups: async () => [...groups.values()].map(g => structuredClone(g)),
+    putGroup: async (g, row) => { groups.set(g.id, structuredClone(g)); if (row !== undefined) light.delete(g.id); if (row) live.set(g.id, structuredClone(row)); },
+    deleteGroup: async id => { groups.delete(id); },
+    getMessages: async () => [],
+    getGroupLive: async () => structuredClone(live),
+    putGroupLive: async (id, row) => { live.set(id, structuredClone(row)); },
+    getGroupLight: async () => structuredClone(light),
+    putGroupLight: async (id, row) => { light.set(id, structuredClone(row)); },
+  };
+  const state = { seq: 3, seqEpoch: 1, seen: {}, sent: [], nicks: {}, chain: [{ sig: "top" }], secrets: {} } as unknown as GroupState;
+  const rows = new GroupRows(store);
+  const group = { id: "g", name: "Plaza", state, reactionsLast: 9, joinedUnder: { key: "me-1", at: 100 } } as unknown as StoredGroup;
+  await rows.store.putGroup(group);
+  // Read from the history at a reaction's change: the small row keeps it, the record is not written again for it.
+  group.joinedUnder = { key: "me-2", at: 300 };
+  await rows.store.putGroup(group);
+  expect([groups.get("g")?.joinedUnder, light.get("g")?.joinedUnder]).toEqual([{ key: "me-1", at: 100 }, { key: "me-2", at: 300 }]);
+  let back = await store.getGroups();
+  await new GroupRows(store).load(back);
+  expect(back[0].joinedUnder).toEqual({ key: "me-2", at: 300 });
+
+  // A pin's row a build from before wrote: its mark over the record's fields as it knew them, with no join time.
+  const of = bytesToHex(sha256(utf8ToBytes(JSON.stringify({ removedIds: [], removals: [], relayEdits: [], reactionsLast: 9 })))).slice(0, 32);
+  light.set("g", { pin: { id: "ana:7" } as unknown as GroupLight["pin"], removedIds: [], removals: [], relayEdits: [], reactionsLast: 9, of });
+  back = await store.getGroups();
+  await new GroupRows(store).load(back);
+  expect(back[0].pin).toEqual({ id: "ana:7" });
+  // Not in that row: the record's stands (`Reactions.mine` reads the history again when its key is not mine now).
+  expect(back[0].joinedUnder).toEqual({ key: "me-1", at: 100 });
+});
