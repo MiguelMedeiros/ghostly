@@ -1111,6 +1111,39 @@ describe("an app installed from a store updates only to the version that store l
     expect(await pinnedTo()).toBe(keyOf(STORE_KEY));
   });
 
+  it("Install from a store's listing the store no longer lists is `unlisted`, as Update is: new or over a store-tied app", async () => {
+    const v1 = await bundle({ sources: [HEAD] });
+    const v2 = await bundle({ sequence: 2, sources: [HEAD] });
+    const pinned2 = `https://cdn.jsdelivr.net/gh/ana/chess@${"b".repeat(40)}/app.ghostlyapp`;
+    net.put(PINNED_URL, v1.bytes);
+    net.put(pinned2, v2.bytes);
+    for (const tied of [false, true]) {
+      await emptyProfile();
+      await net.putStore(await storeFiles({ apps: [listing(tied ? v1 : v2, [tied ? PINNED_URL : pinned2])] }));
+      const store = apps(net);
+      await store.addStore({ url: STORE_URL, key: keyOf(STORE_KEY) });
+      if (tied) {
+        await store.preview({ store: keyOf(STORE_KEY), ref: v1.ref });
+        await store.install({ digest: v1.digest, grant: ["chat"] });
+        await net.putStore(await storeFiles({ sequence: 2, apps: [listing(v2, [pinned2])] }));
+        await store.refreshStores();
+      }
+      // The screen of the listed 2 is open; the store's next index lists 1 again (no removal entry for 2).
+      const screen = await store.preview({ store: keyOf(STORE_KEY), ref: v1.ref });
+      expect(screen).toMatchObject({ digest: v2.digest, install: tied ? "update" : "new" });
+      await net.putStore(await storeFiles({ sequence: 3, apps: [listing(v1, [PINNED_URL])] }));
+      await store.refreshStores();
+      await expect(store.install({ stage: screen.stage, digest: v2.digest, grant: ["chat"] })).rejects.toThrow(/^unlisted: /);
+      if (tied) {
+        expect((await store.list())[0]).toMatchObject({ sequence: 1, digest: v1.digest });
+        expect(await bundleIds()).toEqual([`app-${v1.digest}`]);
+      } else {
+        expect(await appRows()).toEqual([]);
+        expect(await bundleIds()).toEqual([]);
+      }
+    }
+  });
+
   it("a restored app installed from a store fetches its files only from that store's listing, never its sources", async () => {
     const { v1 } = await fromStore();
     await (await fileBytes()).remove(`app-${v1.digest}`);

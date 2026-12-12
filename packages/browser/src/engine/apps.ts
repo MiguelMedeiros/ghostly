@@ -2149,6 +2149,9 @@ export class Apps {
           if (!(await this.putAppIfUnchanged({ ...installed!, equivocation: { sequence: version.sequence, digest, at: this.now() } }, installed, "kept"))) continue;
           fail("equivocation", `Two different versions ${version.sequence} exist. Ghostly kept the one you have.`);
         }
+        // From a store's listing: only what that store lists now, as Update takes (`acceptUpdate`). Its next index dropping
+        // this version, or the store removed, since the screen was drawn: it is not installed and tied to that store.
+        if (fromStore !== undefined && stores.find((s) => s.key === fromStore)?.index?.apps.find((a) => a.ref === version.ref)?.digest !== digest) fail("unlisted", "The store no longer lists this version");
         // It grants only what the screen showed, worked out against the record read now: one opened before the app was
         // uninstalled, or before the check installed a version that dropped a permission, is shown again first.
         const added = installed ? addedAppPermissions(installed.permissions, manifest.permissions) : [...manifest.permissions];
