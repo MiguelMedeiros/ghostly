@@ -112,13 +112,13 @@ export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice
         {lookup.status === "ok" && (
           <dl data-testid="entity-identity-facts" className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
             {lookup.facts.map(f => <div key={f.label} className="contents">
-              <dt className="text-text-primary/65">{f.label}</dt>
+              <dt className="text-text-primary/80">{f.label}</dt>
               <dd className={`m-0 min-w-0 [overflow-wrap:anywhere] text-text-primary ${/\s/.test(f.value) ? "" : "font-mono"}`}>{f.value}</dd>
             </div>)}
           </dl>
         )}
         {lookup.status === "error" && <p role="alert" data-testid="entity-identity-error" className="m-0 text-danger-ink">{t("chat.entity.resolveFailed", { error: lookup.error })}</p>}
-        <p className="m-0 chat-text-card-label text-text-primary/65" data-testid="entity-identity-where">
+        <p className="m-0 chat-text-card-label text-text-primary/80" data-testid="entity-identity-where">
           {where} {standing.kind === "none" ? t("chat.entity.resolveNoteNone") : t("chat.entity.resolveNote")}
         </p>
         {/* Not `disabled` while it runs (as the Nostr card's Load): a disabled button drops the keyboard's focus to the page. */}
