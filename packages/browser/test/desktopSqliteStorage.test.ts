@@ -580,7 +580,7 @@ function createMockTauriSqliteBridge(baseDir: string): {
             if (messageMatchesSearch(words, norm)) matches.push(row);
           }
         }
-        return stopped && lastInspected ? { messages: matches, nextCursor: lastInspected } : { messages: matches };
+        return stopped && lastInspected ? { messages: matches, nextCursor: lastInspected, scanned } : { messages: matches, scanned };
       }
       if (op === "searchChats") {
         const norm = normalizeSearchQuery(String(q.query));
@@ -875,6 +875,36 @@ describeSqlite("DesktopSqliteStoragePort contract, migration, sealing and fallba
     expect([alone.newestRow?.id, alone.lastMessage, alone.lastPeerMessage]).toEqual(["peer_escrow", undefined, undefined]);
   });
 
+  it("keeps one search call within maxScan rows when hidden escrow lines fill its pages", async () => {
+    let scanned = 0;
+    const port = desktopSqlite.createDesktopSqliteStoragePort({
+      invoke: async (cmd, args) => {
+        const out = await bridge.invoke(cmd, args);
+        if ((args?.query as { op?: string } | undefined)?.op === "searchMessages") scanned += (out as { scanned: number }).scanned;
+        return out;
+      },
+    });
+    const id = "esc_valid01abcde";
+    const line = formatPlsEscrowBlock(
+      { t: "escrow", v: 1, op: "escrow.cancel", id, ts: 1_760_000_000_000, by: "buyer" },
+      `🚫 Cancelled Taproot escrow ${id}`,
+    );
+    // Newest first: 30 rows that don't match, a hidden escrow line, 30 more, another hidden line, 30 more, then the answer.
+    const rows = [msg("chat-1", { id: "me_said", text: "cancelled the call", sender: "me" })];
+    for (const block of [0, 1, 2]) {
+      for (let i = 0; i < 30; i++) rows.push(msg("chat-1", { id: `filler_${block}_${i}`, text: "see you" }));
+      if (block < 2) rows.push(msg("chat-1", { id: `peer_escrow_${block}`, text: line, escrowProtocol: true }));
+    }
+    await port.messageStore.putMessages(rows);
+
+    const page = await port.searchMessages("cancelled", { linkId: "chat-1", limit: 1, maxScan: 50 });
+    expect(page.messages).toEqual([]);
+    expect(scanned).toBe(50);
+    // The rest is reached on the next cursor step, so results don't change.
+    expect((await port.searchMessages("cancelled", { linkId: "chat-1", limit: 1, cursor: page.nextCursor! })).messages.map((m) => m.id)).toEqual([
+      "me_said",
+    ]);
+  });
   it("migrates existing IndexedDB STORES.messages idempotently in batches on first boot and scrubs IDB once committed", async () => {
     // Seed 25 legacy messages directly into WebView IndexedDB before Desktop SQLite has ever opened.
     for (let i = 1; i <= 20; i++) {
