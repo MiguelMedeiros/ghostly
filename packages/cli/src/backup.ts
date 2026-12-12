@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { identityFromSeedB64 } from "@ghostly/core";
 import { link, mkdir, open, readdir, readFile, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -10,6 +10,7 @@ import { LIGHT_FILE_BYTES, LIGHT_VOICE_BYTES, keptInLight, type LightMark } from
 import { fileStore } from "@ghostly/browser/shared/idb";
 import { bool, str, type Method } from "./apiKit";
 import { CliError, localFileError } from "./errors";
+import { finished, leftOnExit, underWay } from "./leftOnExit";
 import { RESTORED_MARK, acquireLock, listProfiles, profileExists, profilePaths, removeStoppedRestores, type ProfilePaths } from "./profiles";
 import { peekStores } from "./runtime/storage";
 
@@ -81,36 +82,6 @@ function parseHolds(text: string | undefined): Record<string, unknown> {
  * daemon goes on while a backup runs, and such a file is left out of it, as one the profile no longer has.
  */
 const unlessGone = (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return null; throw error; };
-
-/**
- * The files a backup under way writes (the store in the clear, the backup not complete yet), removed if the process
- * leaves before the backup's own cleanup: Ctrl-C on a one-shot exits once the profile closed, the backup still running.
- * A restore's folder too (the profile in the clear), for a second Ctrl-C that leaves at once.
- */
-const leftOnExit = new Set<string>();
-const removeLeft = () => { for (const path of leftOnExit) try { rmSync(path, { recursive: true, force: true }); } catch { /* the others still go */ } };
-process.on("exit", removeLeft);
-
-/**
- * SIGTERM and SIGHUP (a service manager's stop, `timeout`, an SSH session that drops) end a one-shot with no exit at
- * all: only Ctrl-C is its own, and the daemon handles all three. While a backup runs, either removes its files, then
- * ends the process by that signal as it would have. The daemon (another handler) stops as it does, the exit removing them.
- */
-const LEAVING = ["SIGTERM", "SIGHUP"] as const;
-const onLeave = (signal: NodeJS.Signals) => {
-  if (process.listenerCount(signal) > 1) return;
-  removeLeft();
-  for (const name of LEAVING) process.off(name, onLeave);
-  process.kill(process.pid, signal);
-};
-const underWay = (...paths: string[]) => {
-  if (!leftOnExit.size) for (const name of LEAVING) process.on(name, onLeave);
-  for (const path of paths) leftOnExit.add(path);
-};
-const finished = (...paths: string[]) => {
-  for (const path of paths) leftOnExit.delete(path);
-  if (!leftOnExit.size) for (const name of LEAVING) process.off(name, onLeave);
-};
 
 /**
  * The name a backup is written under in `folder` until it is whole: hidden, and of one length whatever --out is. It was
