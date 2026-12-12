@@ -333,6 +333,13 @@ export interface StoredGroup {
    */
   reactionsLast?: number;
   /**
+   * A private group: when I joined it under the member key I hold now (`key`), the time of its "You joined" line (0 in
+   * one I created). A change or take-back of a reaction of mine from before that time is refused (`Reactions.mine`):
+   * removed and invited back, the members keep it under my old key. Set when I join; absent on a group from before it
+   * was kept, read from the history once, then kept. One under another key is from before I was invited back: read again.
+   */
+  joinedUnder?: { key: string; at: number };
+  /**
    * When the latest message of another member (`peer`) and the latest one that names me (`mention`) reached this
    * device, where that is later than the message's own time (`cameAt`), plus the row ids that moved the group's marks
    * (`lastId`, `peerId`, `mentionId`) so bounded boot hydration recovers marks >1,024 rows back.
@@ -411,6 +418,7 @@ export interface GroupLight {
   unresolvedQuotesOverflowed?: true;
   reactionShown?: StoredGroup["reactionShown"];
   reactionsLast?: StoredGroup["reactionsLast"];
+  joinedUnder?: StoredGroup["joinedUnder"];
   of?: string;
 }
 

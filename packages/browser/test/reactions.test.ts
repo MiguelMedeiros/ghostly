@@ -547,6 +547,43 @@ describe.each(["mesh", "community"] as const)("reacting in a %s group", (profile
     await stop(node);
     expect(await kept()).toBe((await db.getMessage(chat, there.messageId!))?.reactions?.me?.n);
   });
+
+  it("a change and a take-back of my reaction read no history in the next run: a private group keeps when I joined", async () => {
+    // Each one-shot `group react <g> <msg> ""` is a new run, and read the whole group for when I joined under my key.
+    let node = await started();
+    const { groupId } = await node.createGroup({ name: "Plaza", profile });
+    const chat = `group:${groupId}`;
+    const [hi, there] = [await node.sendGroupMessage({ groupId, text: "hi" }), await node.sendGroupMessage({ groupId, text: "there" })];
+    expect(await node.react({ linkId: chat, messageId: hi.messageId!, emoji: "👍" })).toMatchObject({ error: null });
+    expect(await node.react({ linkId: chat, messageId: there.messageId!, emoji: "👀" })).toMatchObject({ error: null });
+    const me = node.groups.view(groupId)?.myKey;
+    await stop(node);
+
+    // The first change ever in a group from before it was kept reads it once (none in a community, which takes no
+    // reaction of mine from a former key); after it, the group keeps the time (a private group in its small row).
+    node = await started();
+    let whole = readsForMine(chat);
+    try {
+      expect(await node.react({ linkId: chat, messageId: hi.messageId!, emoji: "🎉" })).toMatchObject({ error: null });
+      expect(whole.reads).toHaveLength(profile === "mesh" ? 1 : 0);
+    } finally {
+      whole.restore();
+    }
+    await stop(node);
+
+    node = await started();
+    expect(node.groups.record(groupId)?.joinedUnder).toEqual(profile === "mesh" ? { key: me, at: 0 } : undefined);
+    whole = readsForMine(chat);
+    try {
+      expect(await node.react({ linkId: chat, messageId: hi.messageId!, emoji: "❤️" })).toMatchObject({ error: null });
+      expect(await node.react({ linkId: chat, messageId: there.messageId!, emoji: "" })).toMatchObject({ error: null });
+      expect(whole.reads).toHaveLength(0);
+    } finally {
+      whole.restore();
+    }
+    expect((await db.getMessage(chat, hi.messageId!))?.reactions?.me?.e).toBe("❤️");
+    expect((await db.getMessage(chat, there.messageId!))?.reactions?.me?.e).toBe("");
+  });
 });
 
 describe("the reactions store", () => {
@@ -1111,6 +1148,69 @@ describe("the reactions store", () => {
     key = "me-3";
     expect(await mine("a:1:1", "")).toBe(refusal);
     expect(whole).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps when I joined under my member key: the next run changes and takes back a reaction reading no history, and still refuses one from before", async () => {
+    // Each one-shot `group react` is a new run: each change or take-back read the whole group for when I joined, 0.13 s
+    // and 25 MB more at 20,000 messages. A run here is a new `Reactions` on the same rows and the same group record.
+    const rows = [
+      row({ id: "event:1:joined:100", event: "joined", text: "You joined.", timestamp: 100 }),
+      row({ id: "a:1:0", member: "a", text: "before", reactions: { me: { e: "👍", n: 200, at: 200 } } }),
+      row({ id: "event:4:joined:300", event: "joined", text: "You joined again", timestamp: 300 }),
+      row({ id: "a:4:0", member: "a", text: "after", reactions: { me: { e: "🎉", n: 400, at: 400 } } }),
+      row({ id: "a:4:1", member: "a", text: "after too", reactions: { me: { e: "👀", n: 450, at: 450 } } }),
+    ];
+    const { host } = memory(rows);
+    // The group's record: my highest number (`reactionsLast`) and when I joined under which key (`joinedUnder`).
+    const record: { last?: number; joined?: { key: string; at: number } } = {};
+    let key = "me-2";
+    Object.assign(host, {
+      message: async (chat: string, id: string) => rows.find(r => r.linkId === chat && r.id === id),
+      memberKey: () => key,
+      lastMine: () => record.last,
+      joinedKept: (_chat: string, k: string) => record.joined?.key === k ? record.joined.at : undefined,
+      keepJoined: (_chat: string, k: string, at: number) => { record.joined = { key: k, at }; },
+    });
+    const whole = vi.spyOn(host, "messages");
+    const refusal = "Your reaction to this message is from before you were removed and invited back, and stays as it is";
+    const run = () => {
+      const reactions = new Reactions(host);
+      return async (id: string, emoji: string) => {
+        const out = await reactions.mine("group:g", id, emoji);
+        if ("error" in out) return out.error;
+        record.last = Math.max(record.last ?? 0, out.reaction.n);
+        return out.reaction.e;
+      };
+    };
+
+    // A group from before it was kept: the first change reads the history once, and the group keeps the time.
+    let mine = run();
+    expect(await mine("a:4:0", "❤️")).toBe("❤️");
+    expect(whole).toHaveBeenCalledOnce();
+    expect(record.joined).toEqual({ key: "me-2", at: 300 });
+
+    // The next runs: a change, a take-back and a refusal read none.
+    whole.mockClear();
+    mine = run();
+    expect(await mine("a:4:1", "🙏")).toBe("🙏");
+    mine = run();
+    expect(await mine("a:4:1", "")).toBe("");
+    mine = run();
+    expect(await mine("a:1:0", "")).toBe(refusal);
+    expect(await mine("a:1:0", "❤️")).toBe(refusal);
+    expect(whole).not.toHaveBeenCalled();
+    expect(rows[1].reactions?.me).toEqual({ e: "👍", n: 200, at: 200 });
+
+    // Removed and invited back once more: the time kept under the old key counts for nothing, and is read again.
+    rows.push(row({ id: "event:7:joined:9000", event: "joined", text: "You joined again", timestamp: 9_000 }));
+    key = "me-3";
+    mine = run();
+    expect(await mine("a:4:0", "")).toBe(refusal);
+    expect(whole).toHaveBeenCalledOnce();
+    expect(record.joined).toEqual({ key: "me-3", at: 9_000 });
+    mine = run();
+    expect(await mine("a:4:0", "👍")).toBe(refusal);
+    expect(whole).toHaveBeenCalledOnce();
   });
 });
 
