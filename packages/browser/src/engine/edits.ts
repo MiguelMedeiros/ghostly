@@ -249,8 +249,11 @@ export class CardEditPacer {
   async take(key: string, e: number, apply: () => Promise<void>): Promise<void> {
     const slot = this.slots.get(key) ?? { last: 0 };
     this.slots.set(key, slot);
-    const due = slot.last + this.gapMs - this.now();
-    if (due <= 0 && !slot.timer) { slot.last = this.now(); await apply(); return; }
+    const now = this.now();
+    // The last one ahead of now (the clock set back): counted from now, or the card would wait until the clock caught up.
+    if (slot.last > now) slot.last = now;
+    const due = slot.last + this.gapMs - now;
+    if (due <= 0 && !slot.timer) { slot.last = now; await apply(); return; }
     if (slot.e !== undefined && slot.e >= e) return;
     slot.e = e; slot.apply = apply;
     slot.timer ??= setTimeout(() => {

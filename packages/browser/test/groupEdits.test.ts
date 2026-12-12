@@ -79,6 +79,21 @@ describe("GroupEdits on its own", () => {
     expect(messages[0].card).toBeUndefined();
   });
 
+  it("takes a member's card update within a second after the device clock is set back an hour, not when it catches up", async () => {
+    vi.useFakeTimers();
+    const card = (progress: number) => ({ kind: "task" as const, id: "t1", title: "Build", status: "running" as const, progress });
+    const { edits, messages, tick } = setup([{ ...bobs(0, "🔄 Build"), card: card(0) }]);
+    const id = bobs(0).id;
+    expect(await edits.receive("g1", bob, { id, e: 1, ts: 1, m: "🔄 Build 10%", sc: card(10) })).toBe("applied");
+    // The clock set back an hour: the card's last update reads an hour ahead, and its pace counted from it held the next
+    // one for that hour.
+    tick(-3_600_000);
+    expect(await edits.receive("g1", bob, { id, e: 2, ts: 2, m: "🔄 Build 50%", sc: card(50) })).toBe("applied");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(messages[0]).toMatchObject({ card: { progress: 50 }, edit: { seq: 2 } });
+    edits.stop();
+  });
+
   it("shows mine at once, says it to the group, and keeps what it replaces", async () => {
     const { edits, sent, messages } = setup([mine(0, "Working: 0 of 3")]);
     expect(await edits.edit("g1", mine(0).id, "  Working: 1 of 3 ")).toEqual({ error: null, messageId: mine(0).id });
