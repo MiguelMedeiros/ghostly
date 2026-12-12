@@ -2420,8 +2420,9 @@ export class ChatOps {
     const now = Date.now();
     let wait = REACTION_RESEND_MS;
     for (const reaction of pending) {
+      // A send dated later than now (the device clock went back) is due again, not an hour away.
       const at = sent.get(reaction.n);
-      if (at !== undefined && now - at < REACTION_RESEND_MS) { wait = Math.min(wait, at + REACTION_RESEND_MS - now); continue; }
+      if (at !== undefined && at <= now && now - at < REACTION_RESEND_MS) { wait = Math.min(wait, at + REACTION_RESEND_MS - now); continue; }
       if (!pace.take()) { wait = Math.min(wait, pace.wait()); break; }
       if (link.sendReaction(reaction)) return;
       sent.set(reaction.n, now);
