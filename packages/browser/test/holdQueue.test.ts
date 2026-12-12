@@ -147,10 +147,10 @@ describe("the sender's queue", () => {
     expect(a.stored.hold!.outbox.map((e) => [e.seq, e.state])).toEqual([[1, "failed"], [2, "failed"], [3, "failed"]]);
     expect(a.delivery.get("f")).toMatchObject({ state: "failed", error: "The file is gone" });
     expect(a.engine.view("link-a")).toMatchObject({ outstanding: 0, error: "The payment request is gone" });
-    // Back again: the retry holds it under its first sequence.
+    // Back again: the retry holds it under the next sequence, behind the two that came after it.
     a.texts.set("t", "now here");
     expect(await a.engine.retry("link-a", "t")).toBe(true);
-    expect(a.stored.hold!.outbox[0]).toMatchObject({ seq: 1, state: "held" });
+    expect(a.stored.hold!.outbox.map((e) => [e.messageId, e.seq, e.state])).toEqual([["f", 2, "failed"], ["p", 3, "failed"], ["t", 4, "held"]]);
     expect(a.engine.view("link-a")!.error).toBeUndefined();
   });
 
