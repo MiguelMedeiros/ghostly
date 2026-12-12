@@ -21,7 +21,7 @@ interface App { name: string; link: GhostLink; state: PairingState }
 let pkarr: MemoryPkarr, native: NativeWorld;
 const apps: App[] = [];
 
-function startApp(name: string, side: Side, contact: { side: Side; name: string }, resume?: PairedTransport): App {
+function startApp(name: string, side: Side, contact: { side: Side; name: string }, resume?: PairedTransport, nativeUp = true): App {
   const app = { name, state: { status: "connecting" } } as App;
   app.link = new GhostLink({
     params: side.params,
@@ -38,7 +38,7 @@ function startApp(name: string, side: Side, contact: { side: Side; name: string 
   });
   apps.push(app);
   app.link.start();
-  app.link.registerEndpoint(native.endpoint("iroh/1", name));
+  if (nativeUp) app.link.registerEndpoint(native.endpoint("iroh/1", name));
   if (app.link.myPubKeyZ32 < side.params.peerPubKeyZ32) void app.link.connect().catch(() => {});
   return app;
 }
@@ -94,4 +94,33 @@ it("the contact back on the native transport after it ended mid-move: on WebRTC 
   console.log(`CONTACT_CRASH_MID_MOVE: on WebRTC again ${took / 1000} s after the contact was back`);
   // The next try, 20 s after the move landed on Iroh, connects. Before: 68 s.
   expect(took).toBeLessThan(25_000);
+}, 240_000);
+
+it("the contact back over WebRTC after it ended mid-move: its offer from the relays is answered on the relays, not over the dead session", async () => {
+  const { inviter, joiner } = invitationWhere("inviter");
+  const a = startApp("a", inviter, { side: joiner, name: "b" });
+  const b = startApp("b", joiner, { side: inviter, name: "a" });
+  expect(await until(on("webrtc/1"), 60_000)).toBeLessThan(60_000);
+  await run(5_000);
+  await a.link.setTransportPreference("iroh/1", true);
+  expect(await until(on("iroh/1"), 30_000)).toBeLessThan(30_000);
+  await run(10_000);
+
+  // `a`, which offers the move back to WebRTC, ends with nothing said while `b` answers it: `b` still holds the move and
+  // the Iroh session.
+  await a.link.setTransportPreference("webrtc/1", true);
+  expect(await until(() => dataLinkOf(b).state === "connecting", 10_000, 5)).toBeLessThan(10_000);
+  native.kill("a");
+  killRtc("a", undefined, 30_000);
+  await a.link.stop(false);
+  apps.splice(apps.indexOf(a), 1);
+  await run(3_000);
+
+  // Back with no native endpoint up (its Iroh relay out of reach): its offer goes on the relays, where `b` reads it when
+  // its ping goes unanswered. Answered over the dead session, the answer never got to `a`, which waited out its offer's
+  // whole attempt (90 s) before it offered again: 94 s.
+  startApp("a", inviter, { side: joiner, name: "b" }, "webrtc/1", false);
+  const took = await until(on("webrtc/1"), 120_000);
+  console.log(`CONTACT_CRASH_RELAY_OFFER: on WebRTC again ${took / 1000} s after the contact was back`);
+  expect(took).toBeLessThan(20_000);
 }, 240_000);

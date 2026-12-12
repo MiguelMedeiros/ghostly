@@ -1215,11 +1215,18 @@ export class GhostLink {
       events.onPeerKeyRefused();
     }
   }
-  /** A signal ready to go: on the live session during a switch to WebRTC, in this side's packet otherwise. */
-  private signalOut(signed: string | null, report: (error: unknown) => void): void {
+  /**
+   * A signal ready to go: on the live session during a switch to WebRTC, in this side's packet otherwise. `answers`: the
+   * time of the offer an answer is for. An answer to the offer the contact's packet carries goes in this side's packet
+   * whatever switch is pending: that offer came on the relays, from a run of the contact's app that holds no session
+   * here (the contact ended mid-switch and came back), and sent on the old session it never got there. The contact
+   * waited out its offer's whole attempt (90 s) before it offered again (two CLI daemons restarted 3 s apart, 2026-12-12).
+   */
+  private signalOut(signed: string | null, report: (error: unknown) => void, answers?: number): void {
     // During migration the authenticated channel already reaches the peer.
     // Carry signed ICE signaling there instead of waiting for DHT polling.
-    if (this.switcher?.pending?.choices.includes("webrtc/1") && this.channel && this.paired?.state.status === "ready") {
+    if (this.switcher?.pending?.choices.includes("webrtc/1") && this.channel && this.paired?.state.status === "ready"
+      && (answers === undefined || answers !== this.peerOfferTs())) {
       if (signed) { this.channel.send(JSON.stringify({ t: "paired-rtc", signal: signed })); this.rtcViaChannel = true; }
       return;
     }
@@ -1451,8 +1458,8 @@ export class GhostLink {
             error: publishFailure(error) });
         };
         try {
-          if (signal && this.tracker) {
-            const kind = (JSON.parse(signal) as { t?: string }).t;
+          const { t: kind, o: answers } = signal ? JSON.parse(signal) as { t?: string; o?: number } : {};
+          if (this.tracker) {
             if (kind === "o") this.tracker.offerSent(); else if (kind === "a") this.tracker.answerSent();
           }
           const signer = options.params.profile ? options.pairing?.credentials.signer : undefined;
@@ -1462,7 +1469,7 @@ export class GhostLink {
             const turn = ++this.signalTurn;
             if (signal) {
               void fitSignedPairedSignalWith(signal, signer, this.myPubKeyZ32, options.params.peerPubKeyZ32, candidate => this.session.fitsRtcSignal(candidate))
-                .then(signed => { if (turn === this.signalTurn && !this.stopped) this.signalOut(signed, report); })
+                .then(signed => { if (turn === this.signalTurn && !this.stopped) this.signalOut(signed, report, answers); })
                 // What the seed's path throws to the data link: the attempt ends, and the next one starts afresh.
                 .catch(error => { report(error); if (turn === this.signalTurn && !this.stopped) this.dataLink.close(); });
               return;
@@ -1471,7 +1478,7 @@ export class GhostLink {
           const signed = signal && options.params.profile && options.pairing
             ? fitSignedPairedSignal(signal, options.pairing.credentials.seedB64, this.myPubKeyZ32,
               options.params.peerPubKeyZ32, candidate => this.session.fitsRtcSignal(candidate)) : signal;
-          this.signalOut(signed, report);
+          this.signalOut(signed, report, answers);
         } catch (error) { report(error); throw error; }
       },
       // An offer to a saved contact: its answer may be a while (the contact may still hold this app's old session),
