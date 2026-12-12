@@ -4,6 +4,66 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.17.10
+
+### Fixed
+
+**Apps**
+
+- Apps: a running app keeps working when the device's clock is set back. Before, for as long as the clock had gone back (an hour set back: an hour), the app's requests were refused as too fast after its first 50, the app was stopped as a flood after 500, and a file picker it had cancelled could not be opened again.
+
+**Groups**
+
+- A contact's or group member's status card, such as a bot's task card, keeps updating after your device's clock is set back. Before, the next update waited until the clock caught up again, so the card showed an old status for as long as the clock was moved (an hour, say).
+- In a group, two updates of one of your messages made at the same moment, such as two task updates of a bot's card, are both sent. Before, the second shared the first's edit number and never went out: members kept the older status (say, Running) while your own copy showed the newer one (Done).
+- Reacting in a group no longer reads the group's whole history for your last reaction number the first time in each run of the app or the CLI: the group keeps that number now, as a 1:1 chat does. Each one-shot `ghostly group react` is a new run: in a group of 20,000 messages it read them all, 0.13 s and 25 MB more, and 0.38 s and 67 MB at 50,000; a running app or daemon paid it once after each start. A group from an older version is read once, then keeps it.
+
+**Chat**
+
+- A bot's task card no longer stays on an older status, such as Running after the bot marked it Done, when the bot updated the card just as its card was being sent again after a reconnect. The contact's app took the update as one it already had, and the bot was still told the update had arrived.
+- In a 1:1 chat, a contact's edit that arrives before its message is kept for its usual minute after the device's clock is set back or forward. Before, a clock set back an hour kept it, and its place among the held edits, for an hour more, and a clock set forward dropped it at once.
+- On a touch screen, a tap anywhere on the chat list's search box, its magnifier included, now puts the cursor in it, and the box is 44 px tall. Before, only the field inside it (31 px tall) took the tap, and a tap on the magnifier did nothing.
+- A chat on screen that is not connected goes on trying to connect after its usual wait when the device's clock was set back, instead of waiting until the clock caught up again (as long as an hour for an hour's change).
+- A chat's search keeps the keyboard's focus on ↑ or ↓ when its last match goes (the contact deletes it for everyone,
+  or edits it so it no longer matches): the button was turned off at once, which sent the focus to the page, so a
+  screen reader lost its place and the keys had to find the search again. It now looks off and does nothing until
+  the focus moves on.
+- A Pubky key's or a DID's card in a chat keeps the keyboard's focus on Look up while it looks the identity up, as
+  a Nostr card's Load does: the button was turned off while it ran, which sent the focus to the page, so the next
+  Tab started again from the top and a screen reader lost its place.
+- In a chat or a group, sending a message with the keyboard on Send (Tab to it, then Enter or Space) keeps the focus in the message field. Before, the focus fell to the page once the microphone took Send's place, so the next Tab started again from the top of the page and a screen reader lost its place.
+
+**Wallets**
+
+- Ecash from a contact whose redeem the mint keeps pending is still let go after its hour when the device's clock is set back (a time sync correcting a clock that ran ahead, or a manual change): before, the redeem and the request it pays stayed open, and the chat was not told, for as long as the clock went back.
+
+**CLI**
+
+- A one-shot `ghostly file wait`, `file save`, `file accept|decline|cancel|pause|resume|request` given a group's file by its id alone starts only that group, as it does with the group named. It started every saved chat and group first: with 13 chats and seven groups saved, each asked the relay about 33 keys instead of 3, and on a relay minute already spent the file's group waited behind them.
+- The npm package of the CLI is about a quarter smaller (tarball 13.4 to 9.9 MB, 42.7 to 29.9 MB installed): its source maps no longer carry a copy of every source file. `node --enable-source-maps` still names the src/ file and line of each stack frame.
+
+**Devices**
+
+- On a phone with a larger text size, the device dialogs' titles (Add a device, Remove, Rename, Take over and the rest)
+  no longer break inside a word ("dispositiv / o" at 200 %): the × goes above the title when the two do not fit side by
+  side, as in Join.
+
+**Everywhere**
+
+- In the Desktop and Android apps, the connection panel keeps showing how the DHT and the Pkarr relays are doing after the device's clock was set back. Before, it stopped updating for as long as the clock went back, and chats did not hear that a failing relay answered again.
+- On the Linux Desktop app, saving a file opens the save dialog in your Downloads folder (or your home folder), not in the folder the app was started from.
+- Accessibility: closing Android's "stopped in the background" notice (its × or Open settings) moves the keyboard's focus on to what comes after it, and closing the "link could not be opened" card gives it back to the link. Before, both left the focus on the page and the next Tab started from the top.
+
+**Extension**
+
+- In the browser extension, a link an app opens in a new tab (a tap on a link to another site) opens even when the device clock went back since the last one. Before, every such link was dropped with no word for as long as the clock went back, an hour's step back an hour long, or until the extension restarted.
+- In the browser extension, Try again after Ghostly could not start (the device was full) starts it again even when the device clock went back since. Before, the failed start was kept for as long as the clock went back, an hour's step back an hour long, and Try again showed the same error.
+
+**Files**
+
+- A file offer nobody answered for a week, which the sender's app ended first, now reads "The offer expired" on the receiving side instead of "Cancelled by the sender" (one that reached the receiver only later, after it was away, still reads cancelled). The CLI says so too: `ghostly file accept`, `ghostly file decline` and `ghostly file cancel` on it answer "It ended: The offer expired", with `reason: "failed"` and `by: null` in `--json` where they said the contact cancelled it (`reason: "cancelled"`, `by: "contact"`). When the sender's app offers it again, it is now refused as not accepted in time, no longer as cancelled by the contact.
+- On Linux, the system's Save dialog (a file, a voice message, a profile backup) is titled in the app's language, "Salvar" in Portuguese, instead of "Save File" in English.
+
 ## 1.17.9
 
 ### Security
