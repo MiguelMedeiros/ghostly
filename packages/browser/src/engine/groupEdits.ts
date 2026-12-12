@@ -59,6 +59,11 @@ export interface GroupEditsHost {
    */
   keptPending?(groupId: string): readonly string[] | undefined;
   /**
+   * The chat's newest rows (one page, `GROUP_BOOT_WINDOW`), with my removals on their way: read once a run with a kept
+   * list, for a row of mine an app from before left waiting without noting it there.
+   */
+  newest?(chat: string): Promise<StoredMessage[]>;
+  /**
    * Keeps those ids (`keptPending`); undefined: past what the group keeps, its history is read once the next run. A list
    * that gains an id (or goes undefined) is written before this settles: the row it names is written after it.
    */
@@ -131,6 +136,8 @@ export class GroupEdits {
    * rows alone are read (`host.message`). An edit costs what it does in a short group, however long this one is.
    */
   private readonly learnt = new Set<string>();
+  /** The groups whose newest rows were read this run for one of mine an app from before left waiting (`pending`). */
+  private readonly healed = new Set<string>();
   /** Per group: my rows kept by the group (`note`) whose write as waiting has not settled yet. */
   private readonly noted = new Map<string, Set<string>>();
   private stopped = false;
@@ -260,17 +267,26 @@ export class GroupEdits {
       if (!read) return rows;
       for (const m of rows) if (!this.told(groupId).has(m.id)) this.told(groupId).set(m.id, this.tick);
       this.learnt.add(groupId);
+      this.healed.add(groupId);
       await this.keep(groupId);
       return rows;
     }
-    const known = this.told(groupId), asOf = this.tick, ids = [...known.keys()];
+    const known = this.told(groupId);
+    let found = false;
+    // Taken from the list kept: the newest rows too, once a run. An app from before edits a row of mine without noting it
+    // in the list, and writes nothing else the list is checked by; this finds such an edit among my latest lines.
+    if (!this.healed.has(groupId) && this.host.newest) {
+      this.healed.add(groupId);
+      for (const m of await this.host.newest(chat)) if (waits(m) && !known.has(m.id)) { known.set(m.id, this.tick); found = true; }
+    }
+    const asOf = this.tick, ids = [...known.keys()];
     const rows = await Promise.all(ids.map(id => read(chat, id)));
     const due = rows.filter((m, i): m is StoredMessage => {
       if (m && waits(m)) return true;
       if ((known.get(ids[i]) ?? 0) <= asOf) known.delete(ids[i]);
       return false;
     });
-    if (known.size !== ids.length) await this.keep(groupId);
+    if (found || known.size !== ids.length) await this.keep(groupId);
     return due;
   }
 
@@ -535,6 +551,7 @@ export class GroupEdits {
     this.timers.delete(groupId);
     this.known.delete(groupId);
     this.learnt.delete(groupId);
+    this.healed.delete(groupId);
     this.sendPace.delete(groupId);
     for (const key of this.receivePace.keys()) if (key.startsWith(`${groupId}\n`)) this.receivePace.delete(key);
     this.dropResends(groupId);

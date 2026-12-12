@@ -345,6 +345,26 @@ describe("GroupEdits on its own", () => {
       edits.stop();
     });
 
+    it("an edit of mine an app from before left unsaid, not in the list kept: found among the newest rows and said", async () => {
+      vi.useFakeTimers();
+      const messages = [mine(0), mine(1)];
+      let kept: readonly string[] | undefined = [];
+      const newest = async (chat: string) => messages.filter(m => m.linkId === chat).slice(-256);
+      // An app from before edits mine(1) and cannot say it: its row waits, the list it never heard of stays [].
+      messages[1] = { ...messages[1], text: "from before", edit: { seq: 1, at: 999_000, history: [], pending: true } };
+      const { edits, sent, reads } = byId(messages, { host: { keptPending: () => kept, keepPending: (_g, ids) => { kept = ids; }, newest } });
+      await edits.edit("g1", mine(0).id, "now");
+      expect([sent.map(e => [e.id, e.m]), reads.n]).toEqual([[[mine(1).id, "from before"], [mine(0).id, "now"]], 0]);
+      edits.stop();
+      // Found and still unsaid (no key yet): kept from then on, so a run that is not this build's first still says it.
+      messages[1] = { ...messages[1], edit: { seq: 2, at: 999_500, history: [], pending: true } };
+      kept = [];
+      const again = byId(messages, { host: { keptPending: () => kept, keepPending: (_g, ids) => { kept = ids; }, newest, send: async () => "no key yet" } });
+      await again.edits.flush("g1");
+      expect(kept).toEqual([mine(1).id]);
+      again.edits.stop();
+    });
+
     it("past what the group keeps, the list goes unknown, written at once: the next run reads the history", async () => {
       vi.useFakeTimers();
       const messages = [mine(0)];
