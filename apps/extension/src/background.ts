@@ -540,6 +540,11 @@ async function viewerAnswer(headers: [string, string][], bodyB64: string, resour
 const LINK_SPACING_MS = 2_000;
 const LINKS_PER_TAB = 20;
 const linksOpened = new Map<number, { count: number; last: number }>();
+/**
+ * Whether the last link went out too short a while ago (`since` ms). One dated after now (the device clock went back
+ * since) is long ago: kept, every link the tab opens would be dropped for as long as the clock went back.
+ */
+const openedJustNow = (since: number) => since >= 0 && since < LINK_SPACING_MS;
 
 /**
  * Where a link the app opens in a new window goes, as on the web and Desktop: a plain http(s) link to another site, in
@@ -567,7 +572,7 @@ async function openOutside(tabId: number, url: unknown, userGesture: unknown): P
   if (userGesture !== true || !link) return;
   const now = Date.now();
   const opened = linksOpened.get(tabId) ?? { count: 0, last: -Infinity };
-  if (opened.count >= LINKS_PER_TAB || now - opened.last < LINK_SPACING_MS) return;
+  if (opened.count >= LINKS_PER_TAB || openedJustNow(now - opened.last)) return;
   // Counted before the read below, so a second ask meanwhile is spaced from this one.
   linksOpened.set(tabId, { count: opened.count + 1, last: now });
   if (!(await bindingOf(tabId))) return;
