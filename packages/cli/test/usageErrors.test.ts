@@ -48,6 +48,14 @@ describe("a usage error", { timeout: 120_000 }, () => {
     expect((await ghostly(["help", ...command])).stdout).toContain(`Usage: ghostly ${usage}\n`);
   });
 
+  it("for engine parameters that are JSON but not an object is said before the profile opens", async () => {
+    const dir = home("usage-errors");
+    for (const params of ["[]", "\"hi\"", "null", "42"]) {
+      const result = await ghostly(["--home", dir, "engine", "sendMessage", params]);
+      expect(error(result, "usage", 2).message, params).toBe("The parameters must be JSON (an object)");
+    }
+  });
+
   it("for an empty command name shows the empty name", async () => {
     for (const args of [[""], ["help", ""], ["", "--help"]]) {
       expect(error(await ghostly(args), "usage", 2).message, JSON.stringify(args)).toBe("Unknown command: \"\" (ghostly help)");

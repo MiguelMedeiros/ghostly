@@ -1805,6 +1805,9 @@ async function engineCommand(argv: string[]): Promise<void> {
   const text = raw === "-" ? await readStdin() : raw;
   if (text !== undefined && text.trim()) {
     try { params = JSON.parse(text); } catch { throw new CliError("usage", "The parameters must be JSON (an object)"); }
+    // JSON of another kind (`[]`, `"hi"`, `null`) as well, before the profile opens: the API refused it once it had
+    // ("params must be an object", bad_request, exit 1), a one-shot of a call that writes online first.
+    if (params === null || typeof params !== "object" || Array.isArray(params)) throw new CliError("usage", "The parameters must be JSON (an object)");
   }
   const confirmReal = parsed.options["confirm-real"] === true;
   if (confirmReal && params && typeof params === "object") (params as Record<string, unknown>).confirmedReal = true;
