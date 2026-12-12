@@ -42,9 +42,10 @@ export function SearchIcon({ className }: { className?: string }) {
   return <svg {...icon} className={className}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>;
 }
 
-// On a phone a thumb's 44 px, as every other control there: px, not rem, so a larger text size leaves them that size
-// (at 2.75rem, four of them took 352 px of a 375 px phone at 32 px text, and the field kept 55 px).
-const button = "shrink-0 grid place-items-center w-8 h-8 max-md:w-[44px] max-md:h-[44px] rounded-full text-text-secondary enabled:hover:text-accent enabled:hover:bg-surface-hover disabled:opacity-40 transition-colors cursor-pointer disabled:cursor-default";
+// On a touch screen a thumb's 44 px, as every other control there (a phone on its side and a tablet too): px, not rem,
+// so a larger text size leaves them that size (at 2.75rem, four of them took 352 px of a 375 px phone at 32 px text,
+// and the field kept 55 px).
+const button = "shrink-0 grid place-items-center w-8 h-8 touch:w-[44px] touch:h-[44px] rounded-full text-text-secondary enabled:hover:text-accent enabled:hover:bg-surface-hover disabled:opacity-40 transition-colors cursor-pointer disabled:cursor-default";
 
 /**
  * The bar under a chat's header while its search is open (useChatSearch): the words, how many messages hold them and
@@ -74,10 +75,14 @@ export function ChatSearchBar({ search, nameOf, appCards = false, noteLine }: {
       {/* On a phone the buttons' own 44 px keep them apart: the gaps go to the words, on the narrowest phone too. There
           (under md, where they are 44 px) and under 28rem (a phone held upright) the count takes its own line under the
           field, which keeps the field's width for the words in every language ("Nenhum resultado" left it 12 px at
-          320 px); under 20rem the magnifier gives its room too. Two panes keep one line: their 32 px buttons leave the
-          words room, and a phone on its side has 162 px above the keyboard, where a taller bar hid the message found. */}
-      <div role="search" className="flex items-center gap-1 max-md:gap-0 max-md:@max-[28rem]:flex-wrap">
-        <SearchIcon className="shrink-0 text-text-muted max-md:@max-[20rem]:hidden" />
+          320 px); under 20rem the magnifier gives its room too. Two panes keep one line, and the bar's height: a phone
+          on its side has 162 px above the keyboard, where a taller bar hid the message found. With a mouse the buttons
+          are 32 px; on a touch screen 44 px, the line taking the bar's padding (`-my-1.5`), so the bar is as tall, and
+          the gaps go to the words as on a phone. In a column under 22rem there (a 768 px tablet upright, 324 px) the
+          count takes its line ("Nenhum resultado" left the field 20 px); under 20rem (an iPad on its side with the
+          identities docked, 244 px, where the field kept 0 px and ✕ ran out of the bar) the magnifier gives its room. */}
+      <div role="search" className="flex items-center gap-1 max-md:gap-0 max-md:@max-[28rem]:flex-wrap md:pointer-coarse:-my-1.5 md:pointer-coarse:gap-0 md:pointer-coarse:@max-[22rem]:flex-wrap">
+        <SearchIcon className="shrink-0 text-text-muted max-md:@max-[20rem]:hidden md:pointer-coarse:@max-[20rem]:hidden" />
         <input
           ref={search.inputRef}
           autoFocus
@@ -97,7 +102,7 @@ export function ChatSearchBar({ search, nameOf, appCards = false, noteLine }: {
           className="min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-1 text-sm text-text-primary placeholder:text-text-muted outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring [&::-webkit-search-cancel-button]:hidden"
         />
         {/* The count as it is seen; a screen reader reads the line under it, the same count with the match. */}
-        <span data-testid="chat-search-count" aria-hidden="true" className="shrink-0 px-1 text-xs tabular-nums text-text-muted max-md:@max-[28rem]:order-last max-md:@max-[28rem]:basis-full max-md:@max-[28rem]:ps-5.5 max-md:@max-[20rem]:ps-1.5">
+        <span data-testid="chat-search-count" aria-hidden="true" className="shrink-0 px-1 text-xs tabular-nums text-text-muted max-md:@max-[28rem]:order-last max-md:@max-[28rem]:basis-full max-md:@max-[28rem]:ps-5.5 max-md:@max-[20rem]:ps-1.5 md:pointer-coarse:@max-[22rem]:order-last md:pointer-coarse:@max-[22rem]:basis-full md:pointer-coarse:@max-[22rem]:ps-5.5 md:pointer-coarse:@max-[20rem]:ps-1.5">
           {count}
         </span>
         <span data-testid="chat-search-said" role="status" aria-live="polite" className="sr-only">{said}</span>
