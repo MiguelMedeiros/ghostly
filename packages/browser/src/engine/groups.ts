@@ -1246,6 +1246,17 @@ export class Groups {
     this.saveSoon(group);
   }
 
+  /** My rows with an edit to say in a private group, as it keeps them (`StoredGroup.pendingEdits`); none in a community. */
+  pendingEdits(groupId: string): readonly string[] | undefined { return this.stored.get(groupId)?.pendingEdits; }
+
+  /** Keeps them (undefined: none kept, read whole the next run), written with the next save: their row alone (`GroupRows`). */
+  keepPendingEdits(groupId: string, ids: readonly string[] | undefined): void {
+    const group = this.stored.get(groupId);
+    if (!group || JSON.stringify(group.pendingEdits) === JSON.stringify(ids)) return;
+    if (ids) group.pendingEdits = [...ids]; else delete group.pendingEdits;
+    this.saveSoon(group);
+  }
+
   saveGroupLight(groupId: string): void {
     const group = this.record(groupId);
     if (group) this.saveSoon(group);

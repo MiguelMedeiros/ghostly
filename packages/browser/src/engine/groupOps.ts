@@ -250,6 +250,8 @@ export class GroupOps {
     // Removed, say: an edit or a removal is refused with the reason the group shows, as a reaction or a pin is.
     notMember: groupId => this.groups.view(groupId)?.statusReason,
     send: (groupId, edit, to) => this.groups.sendEdit(groupId, edit, to),
+    keptPending: groupId => this.groups.pendingEdits(groupId),
+    keepPending: (groupId, ids) => this.groups.keepPendingEdits(groupId, ids),
     remove: (chat, id) => this.node.forgetGroupMessage(chat, id),
     removeMine: async (chat, message, removal) => {
       const groupId = chat.slice("group:".length);

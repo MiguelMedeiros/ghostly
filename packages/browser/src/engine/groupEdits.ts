@@ -52,8 +52,19 @@ export interface GroupEditsHost {
    * down. `resend` says nothing to an edge that is down and goes on only while it is the same. Not given: always up.
    */
   edge?(groupId: string, member: string): unknown;
+  /**
+   * The ids of my rows with an edit to say, as the group keeps them across runs (`StoredGroup.pendingEdits`): a run's
+   * first edit reads those rows alone, not the group's whole history. Undefined where it keeps none (a group from before,
+   * a community): read whole once, as before.
+   */
+  keptPending?(groupId: string): readonly string[] | undefined;
+  /** Keeps those ids (`keptPending`); undefined: past what the group keeps, its history is read once the next run. */
+  keepPending?(groupId: string, ids: readonly string[] | undefined): void;
   now?(): number;
 }
+
+/** The rows with an edit to say a group keeps across runs (`GroupEditsHost.keepPending`), as many as a 1:1 chat. */
+const PENDING_KEPT = 500;
 
 /**
  * What `edit` answers: `refused` when it is not something to edit (the page says so and keeps the edit open). `e`: a
@@ -161,7 +172,7 @@ export class GroupEdits {
     });
     if (over) return refuse(`This message was edited ${most} times, the most one takes.`);
     // Told once the row says so: a look that read it as said meanwhile must not forget it.
-    if (this.host.message) this.told(groupId).set(messageId, ++this.tick);
+    if (this.host.message) { this.told(groupId).set(messageId, ++this.tick); this.keep(groupId); }
     await this.host.changed(chat, messageId);
     // One pass: said now when the pace allows (then it is no longer pending), else a timer says it later.
     await this.flush(groupId).catch(() => {});
@@ -184,7 +195,7 @@ export class GroupEdits {
     if (!canRemove(message)) return refuse("A payment, a request or a notice cannot be deleted for everyone");
     const e = removalNumber(message.edit?.seq);
     await this.host.removeMine(chat, message, { id: message.id, e, at: this.now(), pending: true });
-    if (this.host.message) this.told(groupId).set(messageId, ++this.tick);
+    if (this.host.message) { this.told(groupId).set(messageId, ++this.tick); this.keep(groupId); }
     await this.flush(groupId).catch(() => {});
     return { error: null, messageId, e };
   }
@@ -232,20 +243,43 @@ export class GroupEdits {
   private async pending(groupId: string): Promise<StoredMessage[]> {
     const waits = (m: StoredMessage) => m.sender === "me" && !!m.edit?.pending;
     const chat = chatOf(groupId), read = this.host.message;
-    if (!read || !this.learnt.has(groupId)) {
+    if (!read || !this.kept(groupId)) {
       const rows = (await this.host.messages(chat)).filter(waits);
       if (!read) return rows;
       for (const m of rows) if (!this.told(groupId).has(m.id)) this.told(groupId).set(m.id, this.tick);
       this.learnt.add(groupId);
+      this.keep(groupId);
       return rows;
     }
     const known = this.told(groupId), asOf = this.tick, ids = [...known.keys()];
     const rows = await Promise.all(ids.map(id => read(chat, id)));
-    return rows.filter((m, i): m is StoredMessage => {
+    const due = rows.filter((m, i): m is StoredMessage => {
       if (m && waits(m)) return true;
       if ((known.get(ids[i]) ?? 0) <= asOf) known.delete(ids[i]);
       return false;
     });
+    if (known.size !== ids.length) this.keep(groupId);
+    return due;
+  }
+
+  /**
+   * Whether `known` has all my rows of the group with an edit to say: read from its history once this run, or taken
+   * from what the group keeps of them (`GroupEditsHost.keptPending`) the first time it is asked.
+   */
+  private kept(groupId: string): boolean {
+    if (this.learnt.has(groupId)) return true;
+    const ids = this.host.keptPending?.(groupId);
+    if (!ids) return false;
+    for (const id of ids) if (!this.told(groupId).has(id)) this.told(groupId).set(id, this.tick);
+    this.learnt.add(groupId);
+    return true;
+  }
+
+  /** What `known` holds, for the group to keep (`GroupEditsHost.keepPending`); nothing while it may miss some. */
+  private keep(groupId: string): void {
+    if (!this.host.keepPending || !this.kept(groupId)) return;
+    const ids = [...this.told(groupId).keys()];
+    this.host.keepPending(groupId, ids.length > PENDING_KEPT ? undefined : ids);
   }
 
   private told(groupId: string): Map<string, number> {

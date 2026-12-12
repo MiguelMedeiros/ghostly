@@ -258,7 +258,7 @@ describe("GroupEdits on its own", () => {
 
   describe("with rows read by their id", () => {
     /** As the engine hosts it (`db.getMessage`): one row by its id, and the reads of the whole history counted. */
-    function byId(messages: StoredMessage[], hooks: { row?: (id: string) => Promise<void> | void; changed?: () => void } = {}) {
+    function byId(messages: StoredMessage[], hooks: { row?: (id: string) => Promise<void> | void; changed?: () => void; host?: Partial<GroupEditsHost> } = {}) {
       const sent: GroupEdit[] = [], reads = { n: 0 }, now = { t: 1_000_000 }, store = rows(messages);
       const edits = new GroupEdits({
         ...store,
@@ -268,6 +268,7 @@ describe("GroupEdits on its own", () => {
         membership: () => ({ me, members: new Set([me, bob, carol]), community: false, admin: true }),
         send: async (_g, edit) => { sent.push(edit); return null; },
         now: () => now.t,
+        ...hooks.host,
       });
       return { edits, sent, reads, now };
     }
@@ -291,6 +292,39 @@ describe("GroupEdits on its own", () => {
       edits.forget("g1");
       await edits.edit("g1", mine(1).id, "once more");
       expect([sent.at(-1)!.m, reads.n]).toEqual(["once more", 2]);
+      edits.stop();
+    });
+
+    it("a group that keeps my rows with an edit to say: a new run's first edit reads no history, and says the one a run before left", async () => {
+      vi.useFakeTimers();
+      const messages = [mine(0, "Working: 0 of 20"), mine(1)];
+      // As the group's record keeps it (`StoredGroup.pendingEdits`), across runs.
+      let kept: readonly string[] | undefined = [];
+      const host = { keptPending: () => kept, keepPending: (_g: string, ids: readonly string[] | undefined) => { kept = ids; } };
+      // A run whose edit could not go (no epoch key yet): its row stays pending, and the group keeps its id.
+      const first = byId(messages, { host: { ...host, send: async () => "no key yet" } });
+      await first.edits.edit("g1", mine(1).id, "left pending");
+      first.edits.stop();
+      expect([messages[1].edit?.pending, kept, first.reads.n]).toEqual([true, [mine(1).id], 0]);
+      // The next run (a one-shot `group edit`, a card update): its first edit reads that row by its id, not the history.
+      const next = byId(messages, { host });
+      next.now.t += 60_000;
+      await next.edits.edit("g1", mine(0).id, "Working: 1 of 20");
+      expect([next.sent.map(e => [e.id, e.m]), next.reads.n]).toEqual([[[mine(1).id, "left pending"], [mine(0).id, "Working: 1 of 20"]], 0]);
+      expect(messages.map(m => m.edit?.pending)).toEqual([undefined, undefined]);
+      // Said: the next look lets them go from what the group keeps.
+      await next.edits.flush("g1");
+      expect(kept).toEqual([]);
+      next.edits.stop();
+    });
+
+    it("a group that keeps none yet (from before, or past what it keeps) reads its history once, then keeps them", async () => {
+      vi.useFakeTimers();
+      const messages = [mine(0), { ...mine(1), edit: { seq: 1, at: 999_000, history: [], pending: true as const } }];
+      let kept: readonly string[] | undefined;
+      const { edits, sent, reads } = byId(messages, { host: { keptPending: () => kept, keepPending: (_g, ids) => { kept = ids; }, send: async () => "no key yet" } });
+      await edits.edit("g1", mine(0).id, "v1");
+      expect([reads.n, sent.length, [...kept ?? []].sort()]).toEqual([1, 0, [mine(0).id, mine(1).id].sort()]);
       edits.stop();
     });
 
