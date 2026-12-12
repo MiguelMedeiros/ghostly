@@ -318,6 +318,46 @@ describe("GroupEdits on its own", () => {
       next.edits.stop();
     });
 
+    it("keeps a row's id before the row says it waits, an edit's and a removal's: an app stopped in between still finds it", async () => {
+      vi.useFakeTimers();
+      const messages = [mine(0), mine(1)], order: string[] = [];
+      let kept: readonly string[] | undefined = [];
+      // The list as written, and a look reading the group meanwhile (another edit's flush): neither drops the one on its way.
+      const { edits } = byId(messages, { host: {
+        keptPending: () => kept,
+        keepPending: async (_g, ids) => { kept = ids; order.push(`list ${[...ids ?? []].sort().join(",")}`); },
+        send: async () => "no key yet",
+      } });
+      const store = rows(messages);
+      const host = (edits as unknown as { host: GroupEditsHost }).host;
+      host.patch = async (chat, id, change) => { order.push(`row ${id}`); await edits.flush("g1"); return store.patch(chat, id, change); };
+      host.removeMine = async (chat, message, removal) => { order.push(`row ${message.id}`); await edits.flush("g1"); return store.removeMine(chat, message, removal); };
+      await edits.edit("g1", mine(0).id, "v1");
+      await edits.removeMine("g1", mine(1).id);
+      for (const id of [mine(0).id, mine(1).id]) {
+        const lists = order.map((e, i) => [e, i] as const).filter(([e]) => e.startsWith("list"));
+        const first = lists.find(([e]) => e.includes(id))!;
+        // Kept before its row is written, and in every list written since (it still waits: nothing took it).
+        expect(first[1]).toBeLessThan(order.indexOf(`row ${id}`));
+        expect(lists.filter(([, i]) => i > first[1]).every(([e]) => e.includes(id))).toBe(true);
+      }
+      expect([...kept ?? []].sort()).toEqual([mine(0).id, mine(1).id].sort());
+      edits.stop();
+    });
+
+    it("past what the group keeps, the list goes unknown, written at once: the next run reads the history", async () => {
+      vi.useFakeTimers();
+      const messages = [mine(0)];
+      let kept: readonly string[] | undefined = Array.from({ length: 500 }, (_, i) => `${me}:1:${1000 + i}`);
+      const written: (number | undefined)[] = [];
+      const { edits } = byId(messages, { host: { keptPending: () => kept, keepPending: (_g, ids) => { kept = ids; written.push(ids?.length); }, send: async () => "no key yet" } });
+      await edits.edit("g1", mine(0).id, "one more");
+      // The 501st: unknown. Then the look drops the 500 it read as gone, and what is left is a whole list again.
+      expect(written).toEqual([undefined, 1]);
+      expect(kept).toEqual([mine(0).id]);
+      edits.stop();
+    });
+
     it("a group that keeps none yet (from before, or past what it keeps) reads its history once, then keeps them", async () => {
       vi.useFakeTimers();
       const messages = [mine(0), { ...mine(1), edit: { seq: 1, at: 999_000, history: [], pending: true as const } }];

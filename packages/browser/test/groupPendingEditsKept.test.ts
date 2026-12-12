@@ -5,6 +5,7 @@ import type { GroupState } from "@ghostly/core";
 import type { GroupStore } from "../src/engine/groups";
 import { GroupRows } from "../src/engine/groupRows";
 import type { GroupLight, GroupLive, StoredGroup } from "../src/shared/types";
+import { CommunityWorld } from "./communityWorld";
 // covers: groups.edit
 
 /**
@@ -71,8 +72,46 @@ it("from a build before, or a record an app from before wrote since: none kept, 
   let back = await loaded(store);
   expect([back.pin, back.pendingEdits]).toEqual([{ id: "ana:7" }, undefined]);
   // The record written by an app from before the small rows: its list is the one it read, not what it edited since.
+  const row = live.get("g")!;
   live.delete("g");
   light.set("g", { removedIds: [], removals: [], relayEdits: [], reactionShown, pendingEdits: ["me:1:4"] });
   back = await loaded(store);
   expect(back.pendingEdits).toBeUndefined();
+  // Or by an app from before that knew the small rows, sending since: its counter is past the one reserved.
+  live.set("g", row);
+  groups.set("g", { ...groups.get("g")!, state: { ...groups.get("g")!.state!, seq: groups.get("g")!.state!.seq + 1 } });
+  back = await loaded(store);
+  expect(back.pendingEdits).toBeUndefined();
+});
+
+it("a light row of the build that kept my highest reaction number, but no list: the row stands, the list is unknown", async () => {
+  const { store, groups, light } = memory();
+  const rows = new GroupRows(store);
+  const group = { id: "g", name: "Plaza", state: state(), reactionsLast: 9, pendingEdits: ["me:1:4"] } as unknown as StoredGroup;
+  await rows.store.putGroup(group);
+  const of = bytesToHex(sha256(utf8ToBytes(JSON.stringify({ removedIds: [], removals: [], relayEdits: [], reactionsLast: 9 })))).slice(0, 32);
+  light.set("g", { pin: { id: "ana:7" } as unknown as GroupLight["pin"], removedIds: [], removals: [], relayEdits: [], reactionsLast: 12, of });
+  expect(groups.get("g")?.pendingEdits).toEqual(["me:1:4"]);
+  const back = await loaded(store);
+  expect([back.pin, back.reactionsLast, back.pendingEdits]).toEqual([{ id: "ana:7" }, 12, undefined]);
+});
+
+it("Groups writes the list at once when it gains an id or goes unknown, and with the next save when ids only go", async () => {
+  const world = new CommunityWorld();
+  const alice = world.add("alice");
+  const id = await alice.groups.create("Mesh crew", "mesh");
+  await world.run(2_000);
+  const lightOf = async () => (await alice.store.getGroupLight!()).get(id)?.pendingEdits;
+  await alice.groups.keepPendingEdits(id, ["a"]);
+  expect(await lightOf()).toEqual(["a"]);
+  await alice.groups.keepPendingEdits(id, ["a", "b"]);
+  expect(await lightOf()).toEqual(["a", "b"]);
+  await alice.groups.keepPendingEdits(id, ["b"]);
+  expect(await lightOf()).toEqual(["a", "b"]);
+  // The next save (within a second, or the stop's).
+  await alice.groups.flush();
+  expect(await lightOf()).toEqual(["b"]);
+  await alice.groups.keepPendingEdits(id, undefined);
+  expect(await lightOf()).toBeUndefined();
+  expect(alice.groups.pendingEdits(id)).toBeUndefined();
 });

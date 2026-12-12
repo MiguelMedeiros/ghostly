@@ -58,8 +58,11 @@ export interface GroupEditsHost {
    * a community): read whole once, as before.
    */
   keptPending?(groupId: string): readonly string[] | undefined;
-  /** Keeps those ids (`keptPending`); undefined: past what the group keeps, its history is read once the next run. */
-  keepPending?(groupId: string, ids: readonly string[] | undefined): void;
+  /**
+   * Keeps those ids (`keptPending`); undefined: past what the group keeps, its history is read once the next run. A list
+   * that gains an id (or goes undefined) is written before this settles: the row it names is written after it.
+   */
+  keepPending?(groupId: string, ids: readonly string[] | undefined): Promise<void> | void;
   now?(): number;
 }
 
@@ -128,6 +131,8 @@ export class GroupEdits {
    * rows alone are read (`host.message`). An edit costs what it does in a short group, however long this one is.
    */
   private readonly learnt = new Set<string>();
+  /** Per group: my rows kept by the group (`note`) whose write as waiting has not settled yet. */
+  private readonly noted = new Map<string, Set<string>>();
   private stopped = false;
 
   constructor(private readonly host: GroupEditsHost) {
@@ -164,15 +169,19 @@ export class GroupEdits {
     // Numbered on the row as it is now: another edit of it made at the same time (two task updates of one card) may have
     // taken the next number since it was read, and the second under that number would never be said.
     let over = false;
-    await this.host.patch(chat, messageId, current => {
-      const seq = (current.edit?.seq ?? 0) + 1;
-      if (seq > most) { over = true; return null; }
-      const next = withEdit(current, { seq, at, text, card, pending: true });
-      return { text: next.text, edit: next.edit, card: next.card, mentions: mentions.length ? mentions : undefined };
-    });
+    // Kept before the row says it waits: an app that stops in between still finds it the next run.
+    const done = await this.note(groupId, messageId);
+    try {
+      await this.host.patch(chat, messageId, current => {
+        const seq = (current.edit?.seq ?? 0) + 1;
+        if (seq > most) { over = true; return null; }
+        const next = withEdit(current, { seq, at, text, card, pending: true });
+        return { text: next.text, edit: next.edit, card: next.card, mentions: mentions.length ? mentions : undefined };
+      });
+      // Told once the row says so: a look that read it as said meanwhile must not forget it.
+      if (this.host.message && !over) this.told(groupId).set(messageId, ++this.tick);
+    } finally { done(); }
     if (over) return refuse(`This message was edited ${most} times, the most one takes.`);
-    // Told once the row says so: a look that read it as said meanwhile must not forget it.
-    if (this.host.message) { this.told(groupId).set(messageId, ++this.tick); this.keep(groupId); }
     await this.host.changed(chat, messageId);
     // One pass: said now when the pace allows (then it is no longer pending), else a timer says it later.
     await this.flush(groupId).catch(() => {});
@@ -194,8 +203,11 @@ export class GroupEdits {
     if (underOldKey(message, membership)) return refuse("This message is from before you were removed and invited back, and can't be deleted for everyone now");
     if (!canRemove(message)) return refuse("A payment, a request or a notice cannot be deleted for everyone");
     const e = removalNumber(message.edit?.seq);
-    await this.host.removeMine(chat, message, { id: message.id, e, at: this.now(), pending: true });
-    if (this.host.message) { this.told(groupId).set(messageId, ++this.tick); this.keep(groupId); }
+    const done = await this.note(groupId, messageId);
+    try {
+      await this.host.removeMine(chat, message, { id: message.id, e, at: this.now(), pending: true });
+      if (this.host.message) this.told(groupId).set(messageId, ++this.tick);
+    } finally { done(); }
     await this.flush(groupId).catch(() => {});
     return { error: null, messageId, e };
   }
@@ -248,7 +260,7 @@ export class GroupEdits {
       if (!read) return rows;
       for (const m of rows) if (!this.told(groupId).has(m.id)) this.told(groupId).set(m.id, this.tick);
       this.learnt.add(groupId);
-      this.keep(groupId);
+      await this.keep(groupId);
       return rows;
     }
     const known = this.told(groupId), asOf = this.tick, ids = [...known.keys()];
@@ -258,7 +270,7 @@ export class GroupEdits {
       if ((known.get(ids[i]) ?? 0) <= asOf) known.delete(ids[i]);
       return false;
     });
-    if (known.size !== ids.length) this.keep(groupId);
+    if (known.size !== ids.length) await this.keep(groupId);
     return due;
   }
 
@@ -275,11 +287,27 @@ export class GroupEdits {
     return true;
   }
 
-  /** What `known` holds, for the group to keep (`GroupEditsHost.keepPending`); nothing while it may miss some. */
-  private keep(groupId: string): void {
+  /** What `known` holds (and `also`), for the group to keep (`GroupEditsHost.keepPending`); nothing while it may miss some. */
+  private keep(groupId: string): Promise<void> | void {
     if (!this.host.keepPending || !this.kept(groupId)) return;
-    const ids = [...this.told(groupId).keys()];
-    this.host.keepPending(groupId, ids.length > PENDING_KEPT ? undefined : ids);
+    const ids = [...new Set([...this.told(groupId).keys(), ...this.noted.get(groupId) ?? []])];
+    return this.host.keepPending(groupId, ids.length > PENDING_KEPT ? undefined : ids);
+  }
+
+  /**
+   * A row of mine about to wait to be said (an edit, a removal), kept by the group before it is written: one kept after
+   * would be lost by an app that stops in between, and the next run, believing the list, would never say it. In `noted`
+   * until `done` (once the row is written and `known` has it): not in `known` before, as a look that read the row before
+   * it was written would forget it, yet in every list kept meanwhile.
+   */
+  private async note(groupId: string, id: string): Promise<() => void> {
+    if (!this.host.message) return () => {};
+    let ids = this.noted.get(groupId);
+    if (!ids) this.noted.set(groupId, ids = new Set());
+    ids.add(id);
+    const done = () => { ids.delete(id); if (!ids.size && this.noted.get(groupId) === ids) this.noted.delete(groupId); };
+    try { await this.keep(groupId); } catch (error) { done(); throw error; }
+    return done;
   }
 
   private told(groupId: string): Map<string, number> {
