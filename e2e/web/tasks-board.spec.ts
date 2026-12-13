@@ -6,6 +6,7 @@ import { chat, expect, test, type Peer, type PeerOptions } from "../support/fixt
 import { HeadlessBot } from "../support/headless";
 import { budget } from "../support/perfBudget";
 import type { LocalRelay } from "../support/relay";
+import { smallTargets } from "../support/touchTargets";
 
 /**
  * The Tasks board (WISP 405 · Status Cards § The Tasks board): a headless bot posts tasks in two chats with a person on
@@ -98,14 +99,14 @@ async function board(peer: (name: string, options?: PeerOptions) => Promise<Peer
 
     // A card: its bot and chat, its pull request's link, its progress.
     const ci = board.locator('[data-testid="board-card"][data-card-id="ci"]');
-    await expect(ci.getByTestId("board-card-open")).toHaveAccessibleName(/^Fix the flaky large-file spec, Running, 60%, Coordinator in Sala de Máquinas, PR #612, updated /);
+    await expect(ci.getByTestId("board-card-open")).toHaveAccessibleName(/^Fix the flaky large-file spec, Running, 60%, ⁨Coordinator⁩ in ⁨Sala de Máquinas⁩, PR #612, updated /);
     await expect(ci.getByTestId("board-card-bot")).toHaveText(/Coordinator$/);
     await expect(ci.getByTestId("board-card-chat")).toHaveText(/Sala de Máquinas$/);
     await expect(ci.getByTestId("board-card-pr")).toHaveAttribute("href", "https://github.com/MiguelMedeiros/ghostly/pull/612");
     await expect(ci.getByTestId("board-card-pr")).toHaveText("PR #612github.com+123−45");
     await expect(ci.getByTestId("board-card-progress")).toHaveAttribute("aria-valuenow", "60");
     const relayCard = board.locator('[data-testid="board-card"][data-card-id="relay"]');
-    await expect(relayCard.getByTestId("board-card-open")).toHaveAccessibleName(/^Fix relay rotation, Running, 1 of 4, in Coordinator, updated /);
+    await expect(relayCard.getByTestId("board-card-open")).toHaveAccessibleName(/^Fix relay rotation, Running, 1 of 4, in ⁨Coordinator⁩, updated /);
     // Nothing on the board loops: a running task is a still dot and a bar.
     expect(await board.evaluate((el) => el.getAnimations({ subtree: true }).filter((a) => a.effect?.getComputedTiming().iterations === Infinity).length)).toBe(0);
 
@@ -401,6 +402,14 @@ test("richer task cards: a Review column for an open pull request, its checks, t
     await page.setViewportSize({ width: 375, height: 740 });
     await page.goto("/#/tasks");
     await expect(page.getByTestId("tasks-tab")).toHaveText(["Queued0", "Running2", "Blocked1", "Review0", "Done1", "Stopped0"]);
+    // Group by, the tag filters, Clear finished and the tabs were 36-37 px tall: each in view, where a tap lands on it.
+    const small: string[] = [];
+    for (const control of await page.locator("[data-testid^=tasks-group-], [data-testid=tasks-tag], [data-testid=tasks-clear-finished], [data-testid=tasks-tab]").all()) {
+      await control.evaluate((el) => { el.scrollIntoView({ block: "nearest", inline: "center" }); el.setAttribute("data-measured", ""); });
+      for (const target of await smallTargets(page, 44, "[data-measured]")) small.push(`${target.name} ${target.width}×${target.height} (${target.stops})`);
+      await control.evaluate((el) => el.removeAttribute("data-measured"));
+    }
+    expect(small, "the board's controls under 44 × 44 px on a phone").toEqual([]);
     await page.getByTestId("tasks-tab").nth(1).click();
     await page.locator('[data-testid="board-card"][data-card-id="rework"]').getByTestId("board-card-stack-toggle").click();
     await page.waitForTimeout(500);

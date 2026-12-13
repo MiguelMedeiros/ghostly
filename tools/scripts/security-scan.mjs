@@ -37,15 +37,22 @@ export const LOCKFILES = [
   { ecosystem: "npm", file: "native/transports/hyperdht/package-lock.json" },
   // The HyperDHT relay for browsers, as its image installs it.
   { ecosystem: "npm", file: "infra/services/hyperdht-relay/package-lock.json" },
+  // The self-hostable Pkarr relay proxy (Batch GET/PUT + WS/SSE push), as its image installs it.
+  { ecosystem: "npm", file: "infra/services/pkarr-relay/package-lock.json" },
   // Iroh for browsers: packages/iroh-web/pkg, which the web app loads, is built from it.
   { ecosystem: "crates.io", file: "native/transports/iroh-web/Cargo.lock" },
   // The translation runtime: its node_modules go into the archive the Desktop downloads with a first language model.
   { ecosystem: "npm", file: "native/translation/package-lock.json" },
+  // The Android app's Gradle build has no lockfile: the scan reads the Maven coordinates its build files write out.
+  { ecosystem: "Maven", file: "apps/desktop/gen/android/build.gradle.kts" },
+  { ecosystem: "Maven", file: "apps/desktop/gen/android/app/build.gradle.kts" },
+  { ecosystem: "Maven", file: "apps/desktop/gen/android/buildSrc/build.gradle.kts" },
 ];
 
 /** Lockfiles the scan leaves out, each with why: nothing of them reaches a person who runs Ghostly. */
 export const NOT_SHIPPED = {
   "e2e/infra/atproto/package-lock.json": "The end-to-end suite's AT Protocol network: it runs on the test machine only. Dependabot keeps it current.",
+  "e2e/infra/sfu-token/package-lock.json": "The end-to-end suite's group-call token mock: it runs on the test machine only. Dependabot keeps it current.",
 };
 
 export function npmPackages(lockfile) {
@@ -70,6 +77,28 @@ export function cargoPackages(lockfile) {
     out.push({ ecosystem: "crates.io", name, version, dev: false, lockfile });
   }
   return out;
+}
+
+/**
+ * Each literal "group:artifact:version" of a Gradle build file, named `group:artifact` as OSV's Maven ecosystem does.
+ * One a build file puts together at build time ("org.rustls:rustls-platform-verifier:$version") is not read: its
+ * version is the one Cargo.lock gives the rustls-platform-verifier-android crate, which the crates.io scan asks about.
+ */
+export function gradlePackages(file) {
+  const text = readFileSync(join(root, file), "utf8");
+  const out = new Map();
+  for (const [, call, group, artifact, version] of text.matchAll(/(?:(\w+)\(\s*)?"([\w.-]+):([\w.-]+):([\w.+-]+)(?:@\w+)?"/g)) {
+    const name = `${group}:${artifact}`;
+    // What only the app's tests build with (testImplementation, androidTestImplementation) is a dev dependency.
+    out.set(`${name}@${version}`, { ecosystem: "Maven", name, version, dev: /^(test|androidTest)[A-Z]/.test(call ?? ""), lockfile: file });
+  }
+  return [...out.values()];
+}
+
+/** The packages of one entry of LOCKFILES. */
+export function packagesOf({ ecosystem, file }) {
+  if (ecosystem === "npm") return npmPackages(file);
+  return ecosystem === "Maven" ? gradlePackages(file) : cargoPackages(file);
 }
 
 /** A real calendar day written YYYY-MM-DD, the only `until` the scan compares (as text) with today. */
@@ -171,7 +200,7 @@ export function textReport({ scanned, lockfiles, findings, unused, expired, warn
 async function main() {
   const asJson = process.argv.includes("--json");
   const warnUnused = process.argv.includes("--warn-unused");
-  const packages = LOCKFILES.flatMap(({ ecosystem, file }) => (ecosystem === "npm" ? npmPackages(file) : cargoPackages(file)));
+  const packages = LOCKFILES.flatMap(packagesOf);
   const findings = await findingsFor(packages);
 
   const allowlist = JSON.parse(readFileSync(join(root, ".github/security-allowlist.json"), "utf8")).accepted;

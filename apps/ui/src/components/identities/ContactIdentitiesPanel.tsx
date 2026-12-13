@@ -14,6 +14,7 @@ import { hasIdentityActivity } from "./activityNetworks";
 import { contactBadges } from "./contactBadges";
 import { ContactFacePicker } from "./ContactFacePicker";
 import { useContactFace } from "./contactFace";
+import { chipLinks } from "./contactLinks";
 import { PeerAvatar } from "../Avatar";
 import { PeerPresenceLine } from "../PresenceMarks";
 import { AvatarOpener } from "../AvatarViewer";
@@ -23,6 +24,7 @@ import { IdentityActivity, type ChipLink } from "./IdentityActivity";
 import { contactGhostlyCard, GHOSTLY, idCardTone, machineLine, receivedIdCard, type IdCardContent } from "./idCard";
 import { ProviderMark } from "./ProviderMark";
 import { PublicProfileDetails } from "./PublicProfileDetails";
+import "./composer-identities.css";
 import "./contact-panel.css";
 import { deckArrows } from "../deck/arrows";
 import { ownDirection } from "../../lib/ownDirection";
@@ -65,7 +67,7 @@ export function ContactIdentitiesPanel({ peerKey, name, card, onClose }: {
   // activity's chips show): not the whole state, nor the chat's whole view (their typing, presence, round trip time),
   // each of which drew the panel and every card again while it stayed open.
   const link = useEngineValue(state => panelLink(linkOfPeer(state?.links, peerKey)));
-  const links = useEngineValue(state => (state?.links ?? []).map((l): ChipLink => ({ id: l.id, peerPubKeyZ32: l.peerPubKeyZ32, identities: l.identities && { received: l.identities.received } })));
+  const links = useEngineValue(state => chipLinks(state?.links));
   const { t, language } = useI18n();
   const ref = useRef<HTMLDivElement>(null), backdrop = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -78,7 +80,8 @@ export function ContactIdentitiesPanel({ peerKey, name, card, onClose }: {
   }, [beside]);
   const face = useContactFace(peerKey), sent = usePeerAvatar(peerKey);
   const photo = face?.photo ?? sent;
-  const now = Math.floor(Date.now() / 1000);
+  // Not cut to the second: the proof clock ticks a millisecond past a proof's line, and the card must be past it too.
+  const now = Date.now() / 1000;
   // Every identity with a mark, in the header's order (contactBadges.ts), then the ones no longer shared.
   const received = link?.identities?.received ?? [];
   const order = contactBadges(received, { now, t, language }).map(b => b.id);
@@ -197,7 +200,7 @@ function TheirCards({ t, entries, link, links, name, nostr, initial }: { t: Tran
  * chat in full, to copy, whether it is verified (codes compared), and since when the chat exists.
  */
 function TheirGhostlyBack({ t, card, link, name, turning, onCards }: { t: Translate; card: IdCardContent; link: PanelLink; name: string; turning: boolean; onCards: () => void }) {
-  const { copied, failed, copy } = useCopyKey(card.subject);
+  const { copied, failed, copy, status } = useCopyKey(card.subject);
   return (
     <div className="id-card-back contact-card-back" data-testid="chat-identity-back" data-provider={GHOSTLY} data-status={card.status}>
       <div className="id-card-back-band">
@@ -222,6 +225,7 @@ function TheirGhostlyBack({ t, card, link, name, turning, onCards }: { t: Transl
           {card.issued && <><dt>{t("identities.contact.since")}</dt><dd>{card.validity}</dd></>}
         </dl>
         <div className="flex flex-wrap gap-2">
+          {status}
           <FocusSafeButton type="button" className="contact-card-action" data-testid="chat-identity-copy-key" disabled={turning} onClick={copy}>{copied ? t("identities.ghostly.copied") : t("identities.ghostly.copyKey")}</FocusSafeButton>
         </div>
         {failed && <p role="alert" className="id-card-back-note" data-testid="chat-identity-copy-error">{t("identities.add.copyError")}</p>}
@@ -240,9 +244,21 @@ function TheirCardBack({ t, entry, linkId, name, nostr, turning, onCards }: { t:
   const { r, card } = entry;
   const provider = providerOf(r.provider);
   const [busy, setBusy] = useState(""), [error, setError] = useState("");
-  const act = (key: string, work: () => Promise<unknown>) => { setBusy(key); setError(""); void work().catch(e => setError(problemLine(e, t))).finally(() => setBusy("")); };
+  /** Check again answered (not thrown), with the record as it was at the press: the reply comes before the new state
+   *  (50 ms or more), so the check counts as done once the record differs, or a second after the reply (a check in the
+   *  same second as the last, with the same result, leaves the record as it was). */
+  const [rechecked, setRechecked] = useState<{ checkedAt: number; status: string; error?: string; settled?: boolean } | null>(null);
+  const act = (key: string, work: () => Promise<unknown>) => { setBusy(key); setError(""); setRechecked(null); void work().catch(e => setError(problemLine(e, t))).finally(() => setBusy("")); };
+  const recheckIn = !!rechecked && (!!rechecked.settled || r.checkedAt !== rechecked.checkedAt || r.status !== rechecked.status || r.error !== rechecked.error);
+  useEffect(() => {
+    if (!rechecked || rechecked.settled) return;
+    const timer = setTimeout(() => setRechecked(x => x && { ...x, settled: true }), 1000);
+    return () => clearTimeout(timer);
+  }, [rechecked]);
   const ok = card.status === "verified" || card.status === "expiring";
   const canCheck = r.status !== "withdrawn" && r.status !== "revoked" && r.status !== "previous-key";
+  const status = r.status === "unconfirmed" ? (r.error ? fillNames(t("identities.contact.unconfirmedWhy", { status: card.statusLabel }), { error: receivedRefusal(r.error, t) }) : t("identities.contact.unconfirmed", { status: card.statusLabel }))
+    : r.status === "revoked" ? t("identities.contact.revoked", { status: card.statusLabel }) : card.statusLabel;
   return (
     <div className="id-card-back contact-card-back" data-testid="chat-identity-back" data-provider={r.provider} data-status={card.status}>
       <div className="id-card-back-band">
@@ -274,18 +290,23 @@ function TheirCardBack({ t, entry, linkId, name, nostr, turning, onCards }: { t:
           <dt>{t("identities.contact.validity")}</dt>
           <dd>{card.validity}</dd>
           <dt>{t("identities.contact.status")}</dt>
-          <dd data-testid="chat-identity-received-status" data-status={card.status}>{r.status === "unconfirmed" ? (r.error ? fillNames(t("identities.contact.unconfirmedWhy", { status: card.statusLabel }), { error: receivedRefusal(r.error, t) }) : t("identities.contact.unconfirmed", { status: card.statusLabel }))
-            : r.status === "revoked" ? t("identities.contact.revoked", { status: card.statusLabel }) : card.statusLabel}</dd>
+          <dd data-testid="chat-identity-received-status" data-status={card.status}>{status}</dd>
         </dl>
+        {/* Check again said out loud (it runs over the network, seconds): Checking…, then what it found, confirmed or
+            not; a thrown error is the alert's below. Always there, so its first words are heard, also when the check
+            finds a revocation (Check again is gone then). */}
+        <p role="status" data-testid="chat-identity-recheck-live" className="sr-only">
+          {busy === "recheck" || (rechecked && !recheckIn) ? t("identities.contact.checking") : recheckIn ? (ok ? t("identities.contact.rechecked", { status: card.statusLabel }) : status) : ""}
+        </p>
         <div className="flex flex-wrap gap-2">
           {canCheck && <FocusSafeButton type="button" className="contact-card-action" data-testid="chat-identity-recheck" disabled={turning} aria-disabled={!!busy || undefined}
-            onClick={() => { if (!busy) act("recheck", () => engine.call("recheckIdentityProof", { linkId, id: r.id })); }}>{busy === "recheck" ? t("identities.contact.checking") : t("identities.contact.recheck")}</FocusSafeButton>}
+            onClick={() => { if (!busy) act("recheck", () => engine.call("recheckIdentityProof", { linkId, id: r.id }).then(() => setRechecked({ checkedAt: r.checkedAt, status: r.status, error: r.error }))); }}>{busy === "recheck" ? t("identities.contact.checking") : t("identities.contact.recheck")}</FocusSafeButton>}
           {provider?.lookupDisplay && ok && <FocusSafeButton type="button" className="contact-card-action" data-testid="chat-identity-lookup" disabled={turning} aria-disabled={!!busy || undefined}
             onClick={() => { if (!busy) act("lookup", () => engine.call("lookupIdentityDisplay", { linkId, id: r.id })); }}>{busy === "lookup" ? t("identities.contact.lookingUp") : r.provider === "openpgp" ? t("identities.contact.lookupOpenpgp") : provider.lookupLabel ?? t("identities.contact.showProfile")}</FocusSafeButton>}
         </div>
         {/* What Check again does, only where there is one: a withdrawn or revoked card is not checked again. */}
         {canCheck && <p className="id-card-back-note">{provider?.recheck ? t("identities.contact.recheckNoteRepeat") : t("identities.contact.recheckNote")}{provider?.lookupDisplay && ok ? ` ${t("identities.contact.lookupNote")}` : ""}</p>}
-        {error && <p role="alert" dir={ownDirection(error)} className="m-0 text-xs text-danger" data-testid="chat-identities-error">{error}</p>}
+        {error && <p role="alert" dir={ownDirection(error)} className="m-0 text-xs id-card-back-bad" data-testid="chat-identities-error">{error}</p>}
         {r.provider === "nostr" && ok && nostr && <div className="contact-card-nostr"><NostrContactCard linkId={linkId} view={nostr} name={name} compact turning={turning} /></div>}
       </div>
       <span className="id-card-mrz id-card-back-mrz" aria-hidden="true">{machineLine(card.label, card.subject)}</span>

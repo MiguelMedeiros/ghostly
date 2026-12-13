@@ -258,7 +258,11 @@ export function encodeControl(frame: ControlFrame): string {
   return json;
 }
 
-function isHeaderList(value: unknown): value is HeaderList {
+/**
+ * A `req` or `res` header list the link takes: at most `maxHeaderCount` headers, names of 256 characters and values of
+ * `maxHeaderValueBytes` at most. A frame past it is dropped by the receiver, so a sender checks first.
+ */
+export function isHeaderList(value: unknown): value is HeaderList {
   if (!Array.isArray(value) || value.length > LIMITS.maxHeaderCount) return false;
   return value.every(
     (h) =>
@@ -410,8 +414,8 @@ export interface FrameChannel {
    */
   readonly sendBudget?: number;
   /**
-   * It carries binary messages as well as text (WISP 100 § Text and binary messages): a WebRTC data channel does.
-   * Absent: text only, as the Iroh channels are, and nothing binary is offered or sent on it.
+   * It carries binary messages as well as text (WISP 100 § Text and binary messages): a WebRTC data channel does, and
+   * the HyperDHT and Iroh channels. Absent: text only, and nothing binary is offered or sent on it.
    */
   readonly binary?: boolean;
   /**

@@ -22,9 +22,13 @@ export type ConnectionChoice = PairedTransport | "auto" | "dht";
  * closes). The option is off and says so on screen, at every width.
  *
  * `relayOnly`: "Hide my IP from contacts" is on, which is why the Desktop's own Iroh and HyperDHT are off.
+ *
+ * `live`: the chat is live as its connection says (the device online, an extension tab's peer there, the link open).
+ * Only then is a row "In use": from the link alone, a session the network had not dropped yet, or a tab that lost its
+ * peer, kept "In use · 40 ms" under a panel that said Offline or Connecting.
  */
-export function TransportOptions({ link, disabled = false, dhtBlocked, relayOnly = false, onChoose }: {
-  link: LinkView; disabled?: boolean; dhtBlocked?: string; relayOnly?: boolean; onChoose(choice: ConnectionChoice): void;
+export function TransportOptions({ link, live, disabled = false, dhtBlocked, relayOnly = false, onChoose }: {
+  link: LinkView; live: boolean; disabled?: boolean; dhtBlocked?: string; relayOnly?: boolean; onChoose(choice: ConnectionChoice): void;
 }) {
   const { t } = useI18n();
   const group = useRef<HTMLDivElement>(null), dhtRow = useRef<HTMLButtonElement>(null), dhtFocused = useRef(false), autoFocused = useRef(false);
@@ -79,7 +83,7 @@ export function TransportOptions({ link, disabled = false, dhtBlocked, relayOnly
         hint={automaticHint} label={t("connection.option.automatic")} />}
       {/* Every transport, what this app lacks too: off, and why. */}
       {options.map((o, i) => {
-        const inUse = current === o.transport && o.available, waiting = link.transportWait?.transport === o.transport && !dht;
+        const inUse = live && current === o.transport && o.available, waiting = link.transportWait?.transport === o.transport && !dht;
         const using = [t("connection.option.inUse"), ...(o.relayed ? [t("connection.relayed")] : []), ...(link.transportRttMs !== undefined ? [t("connection.ms", { ms: link.transportRttMs })] : [])].join(" · ");
         return <Option key={o.transport} testId={`connection-option-${o.transport.replace("/1", "")}`} icon={<TransportIcon transport={o.transport} />}
           {...rows[offset + i]} tabIndex={tabIndex(offset + i)} inUse={inUse}
@@ -109,12 +113,14 @@ function Option({ ref, label, hint, off, offShown = false, mark, icon, checked, 
       title={hint ? namedReason(label, hint) : undefined}
       className={`flex min-h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-1 text-start text-xs transition-colors enabled:hover:bg-surface-hover focus-visible:bg-surface-hover ${focus} disabled:cursor-default max-md:min-h-11 ${checked ? "text-text-primary" : "text-text-secondary"} ${disabled && !checked ? "opacity-60" : ""}`}>
       <span aria-hidden="true" className={`flex shrink-0 ${checked ? "text-accent" : ""}`}>{icon}</span>
-      <span className="flex min-w-0 flex-1 flex-col">
+      {/* With a mark the name keeps its width and the mark takes the rest, onto a second line when it must (a long
+          "In use · 34 ms" in Arabic at a larger text size): one line for both cut the name to "W…". */}
+      <span className={`flex min-w-0 flex-col ${mark ? "flex-[0_1_auto]" : "flex-1"}`}>
         <span className="truncate">{label}</span>
         {off && <span aria-hidden="true" className={`text-[11px] text-text-muted ${offShown ? "" : "md:hidden"}`}>{off}</span>}
       </span>
-      {mark && <span className={`flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] ${inUse ? "text-accent" : "text-text-muted"}`}>
-        {inUse && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent" />}{mark}
+      {mark && <span data-testid={`${testId}-mark`} className={`flex flex-1 basis-0 items-center justify-end gap-1 text-end text-[11px] ${inUse ? "text-accent" : "text-text-muted"}`}>
+        {inUse && <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}{mark}
       </span>}
       <span aria-hidden="true" className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${checked ? "border-accent" : "border-border"}`}>
         {checked && <span className="h-2 w-2 rounded-full bg-accent forced-colors:forced-color-adjust-none forced-colors:bg-[color:Highlight]" />}

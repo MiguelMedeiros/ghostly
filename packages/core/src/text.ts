@@ -83,6 +83,30 @@ export function sanitizeNick(nick: unknown): string | undefined {
   return typeof nick === "string" ? sanitizeDisplayText(nick, MAX_NICK_LENGTH) : undefined;
 }
 
+type Segmenter = { segment(input: string): Iterable<{ segment: string }> };
+let segmenter: Segmenter | null | undefined;
+
+/**
+ * `text` cut to at most `maxBytes` of UTF-8, at a grapheme boundary so no emoji family or combining stack is split
+ * (at a code point where the runtime has no `Intl.Segmenter`).
+ */
+export function cutToUtf8Bytes(text: string, maxBytes: number): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(text).length <= maxBytes) return text;
+  if (segmenter === undefined) {
+    const Ctor = (globalThis as { Intl?: { Segmenter?: new (locale?: string, options?: { granularity: string }) => Segmenter } }).Intl?.Segmenter;
+    segmenter = Ctor ? new Ctor(undefined, { granularity: "grapheme" }) : null;
+  }
+  const parts = segmenter ? Array.from(segmenter.segment(text), s => s.segment) : Array.from(text);
+  let out = "", used = 0;
+  for (const part of parts) {
+    used += encoder.encode(part).length;
+    if (used > maxBytes) break;
+    out += part;
+  }
+  return out;
+}
+
 /**
  * `text` without the characters of `chars` it ends with, in one pass from the end. A `/[…]+$/` replace would retry
  * from every character of a run that does not reach the end.
@@ -93,10 +117,15 @@ export function trimEndOf(text: string, chars: string): string {
   return end === text.length ? text : text.slice(0, end);
 }
 
-/** What a token is copied with before it: quotes, guillemets, brackets, a backtick. */
-const PASTE_OPENERS = "\"'“‘«‹<[({`";
-/** What a token is copied with after it: those closed, and a sentence's marks. */
-const PASTE_CLOSERS = "\"'”’»›>])}`.,!?;:…";
+/** What a token is copied with before it: quotes and guillemets (German "„", "‚" and "»" too), brackets, a backtick, "¿" and "¡". */
+const PASTE_OPENERS = "\"'“‘«‹„‚»›<[({`¿¡";
+/** What a token is copied with after it: those closed ("“", "‘", "«", "‹" in German), and a sentence's marks (Arabic too). */
+const PASTE_CLOSERS = "\"'”’»›“‘«‹>])}`.,!?;:…،؛؟۔";
+/**
+ * What ends a word with no space: Japanese and Chinese punctuation and full-width marks ("参加：…", "「…」。"), the
+ * ideographic space, and the bidi marks and isolates a right-to-left chat copies with a link. A token holds none.
+ */
+const PASTE_BREAKS = /[\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]+/g;
 const PASTE_SPACES = " \t\n\r\u00a0\u202f";
 
 /**
@@ -108,7 +137,7 @@ const PASTE_SPACES = " \t\n\r\u00a0\u202f";
  * as `inviteRouteCode` drops it from an invite's route; a bare address keeps its own (`https://ghostly.tools/`).
  */
 export function unwrapPasted(text: string): string {
-  const words = trimEndOf(text.trim(), PASTE_CLOSERS + PASTE_SPACES).split(/\s+/);
+  const words = trimEndOf(text.replace(PASTE_BREAKS, " ").trim(), PASTE_CLOSERS + PASTE_SPACES).split(/\s+/);
   const last = words[words.length - 1] ?? "";
   let start = 0;
   while (start < last.length && PASTE_OPENERS.includes(last[start])) start++;

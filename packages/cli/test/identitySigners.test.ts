@@ -116,7 +116,7 @@ describe("identity signers on Node", () => {
   it("asks for a missing subject in the provider's words, and where it goes", async () => {
     const { ctx, node } = fake();
     await expect(callApi(ctx, "identity.add", { provider: "domain" })).rejects.toMatchObject({
-      code: "bad_request", message: "Domain takes a subject, its domain (example.com): ghostly identity add domain <subject>",
+      code: "usage", message: "Domain takes a subject, its domain (example.com): ghostly identity add domain <subject>",
     });
     expect(node.beginIdentityProof).not.toHaveBeenCalled();
   });
@@ -222,15 +222,16 @@ describe("identity signers on Node", () => {
     const heard: GhostlyEvent[] = [];
     hub.onEvent((e) => heard.push(e));
     const pubky = IDENTITY_PROVIDERS.find((p) => p.id === "pubky")!.signers.find((s) => s.kind === "in-app") as InAppSigner<unknown>;
+    const whos = ["A", "B"];
     const run = vi.spyOn(pubky, "run").mockImplementation(async (sctx) => {
-      const who = (sctx.values as Record<string, string> | undefined)?.who ?? "?";
+      const who = whos.shift() ?? "?";
       sctx.onProgress(`${who}: approve in Pubky Ring.`);
       sctx.onApproval?.({ qr: { value: `pubkyauth://signin?secret=${who}`, label: "Or scan with Pubky Ring" }, notes: ["The code is your request: scan it yourself, and do not share it."] });
       throw new Error("stopped here");
     });
     try {
-      await expect(callApi(ctx, "identity.add", { provider: "pubky", fields: { who: "A" }, request: "call-a" })).rejects.toThrow("stopped here");
-      await expect(callApi(ctx, "identity.add", { provider: "pubky", fields: { who: "B" }, request: "call-b" })).rejects.toThrow("stopped here");
+      await expect(callApi(ctx, "identity.add", { provider: "pubky", request: "call-a" })).rejects.toThrow("stopped here");
+      await expect(callApi(ctx, "identity.add", { provider: "pubky", request: "call-b" })).rejects.toThrow("stopped here");
     } finally { run.mockRestore(); }
     const said = (request: string, terminal: boolean) => heard.map((e) => identityWaitLines(e, request, terminal)).join("");
     expect(said("call-a", true)).toBe([
@@ -346,7 +347,8 @@ describe("identity signers on Node", () => {
           throw new IdentityCheckUnavailable("example.com could not be reached");
         });
         expect(outcome).toBeInstanceOf(IdentityCheckUnavailable);
-        expect(asCliError(outcome).toJSON()).toEqual({ code: "engine", message: "example.com could not be reached" });
+        // Try again later, as any check that could not run: not a Ghostly failure.
+        expect(asCliError(outcome).toJSON()).toEqual({ code: "unavailable", message: "example.com could not be reached" });
       } finally { await fixture.close(); }
     });
 
@@ -475,7 +477,8 @@ describe("identity signers on Node", () => {
       const SUBJECTS: Record<string, string[]> = {
         ssh: [`SHA256:${"A".repeat(43)}`], "ssh-github": ["octocat"], "ssh-gitlab": ["someone"], openpgp: ["A".repeat(40)], domain: ["example.com"],
         did: ["did:web:example.com", "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"],
-        bitcoin: ["bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "1BvBMSEYstWetqTFn5Au4m4GBg7xJaNVN2"],
+        // A legacy 1… address too: Bitcoin Core, Electrum and Trezor Suite sign only those.
+        bitcoin: ["bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"],
       };
       const seen: string[] = [];
       for (const p of IDENTITY_PROVIDERS) for (const s of p.signers) {
@@ -492,6 +495,46 @@ describe("identity signers on Node", () => {
       }
       expect(new Set(seen)).toEqual(new Set(["ssh/ssh-keygen", "ssh-github/ssh-keygen", "ssh-gitlab/ssh-keygen", "openpgp/gpg", "openpgp/gpg-keys-openpgp-org", "domain/dns", "domain/https",
         "did/sign", "did/file", "did/service", "bitcoin/sparrow", "bitcoin/bitcoin-core", "bitcoin/electrum", "bitcoin/coldcard", "bitcoin/trezor", "bitcoin/other"]));
+    });
+
+    /**
+     * A wallet that cannot sign for the address (Bitcoin Core, Electrum or Trezor Suite and a bc1q… one) answered a draft, exit 0,
+     * whose last step said to finish it with "what you kept": there was nothing to sign, and the draft held one of the
+     * daemon's four places. The app shows the wallet's reason beside its picker; the CLI has none, so it refuses, with the
+     * signers that can.
+     */
+    it("a wallet that cannot sign for the address is refused before any draft, naming the signers that can", async () => {
+      const { ctx, node } = fake();
+      node.beginIdentityProof.mockImplementation(async ({ provider, subject }: { provider: string; subject: string }) => ({
+        draftId: "cannot", binding: { v: 1, provider, subject, key: "y".repeat(52), issuedAt: 1_800_000_000, expiresAt: 1_800_086_400, nonce: "A".repeat(22) },
+      }));
+      for (const [signer, name] of [["bitcoin-core", "Bitcoin Core"], ["electrum", "Electrum"], ["trezor", "Trezor Suite"]]) {
+        node.cancelIdentityProof.mockClear();
+        await expect(callApi(ctx, "identity.add", { provider: "bitcoin", subject: "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", signer })).rejects.toMatchObject({
+          code: "unavailable",
+          message: `${name} cannot sign for a native SegWit (bc1q…) address in a format Ghostly accepts. Try Sparrow Wallet or COLDCARD, or another wallet that signs BIP-322 (here: --signer sparrow or coldcard or other)`,
+        });
+        expect(node.cancelIdentityProof, signer).toHaveBeenCalledWith({ draftId: "cannot" });
+      }
+      // The same wallet with an address it signs for goes on as before.
+      await expect(callApi(ctx, "identity.add", { provider: "bitcoin", subject: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", signer: "bitcoin-core" })).resolves.toMatchObject({ done: false, signer: "bitcoin-core" });
+      // Its copy stays a copy: the CLI's words ran from "copy" to "into Ghostly" across the "and".
+      const electrum = await callApi(ctx, "identity.add", { provider: "bitcoin", subject: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", signer: "electrum" }) as { instructions: { steps: { text: string }[] } };
+      expect(electrum.instructions.steps.map((s) => s.text)).toContain("Paste the statement into Message, click Sign, copy the Signature and keep it for the last step.");
+    });
+
+    /** The refused add began a draft first, and the engine dropped its oldest one then: the CLI forgets that one too. */
+    it("a refused add still lets go of the draft the engine dropped as it began", async () => {
+      const { ctx, node } = fake();
+      let n = 0;
+      node.beginIdentityProof.mockImplementation(async ({ provider, subject }: { provider: string; subject: string }) => ({
+        draftId: `room${++n}`, binding: { v: 1, provider, subject, key: "y".repeat(52), issuedAt: 1_800_000_000, expiresAt: 1_800_086_400, nonce: "A".repeat(22) },
+      }));
+      const added = [];
+      for (let i = 0; i < 4; i++) added.push(await callApi(ctx, "identity.add", { provider: "domain", subject: "example.com", signer: "dns" }) as { draft: string });
+      await expect(callApi(ctx, "identity.add", { provider: "bitcoin", subject: "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", signer: "bitcoin-core" })).rejects.toMatchObject({ code: "unavailable" });
+      await expect(callApi(ctx, "identity.cancel", { draft: added[0].draft })).rejects.toMatchObject({ code: "not_found" });
+      await expect(callApi(ctx, "identity.cancel", { draft: added[1].draft })).resolves.toMatchObject({ cancelled: added[1].draft });
     });
   });
 

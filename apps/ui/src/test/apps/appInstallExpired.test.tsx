@@ -1,6 +1,7 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppPreview, InstalledAppView } from "@ghostly/browser/engine/apps";
+import { DEFAULT_STORE_KEY } from "@ghostly/browser/engine/appDefaults";
 import { AppInstallDialog } from "../../components/apps/AppInstallDialog";
 import { forgetInstalledApps } from "../../lib/apps/installed";
 import { fakeEngine } from "../fakeEngine";
@@ -86,6 +87,25 @@ describe("Install on a screen whose fetched app the engine no longer holds", () 
     expect(fakeEngine.callsTo("appInstall")[1]).toEqual({ stage: `${NEXT}\nscreen-2`, digest: NEXT, grant: ["chat"], asks: ["chat"] });
   });
 
+  // The app installed again from a store meanwhile (another tab): this version now ends that store's hold on its
+  // updates, a line the screen never showed. It installed at once, the hold gone without a word.
+  it("shows a store's hold this Install now ends, and installs only on the next press", async () => {
+    read = () => preview(`${DIGEST}\nscreen-${reads}`, { install: "update" });
+    const onInstalled = vi.fn();
+    const { user } = renderApp(<AppInstallDialog source={{ url: URL_ }} onClose={() => {}} onInstalled={onInstalled} />);
+    const confirm = await screen.findByTestId("app-install-confirm");
+    expect(screen.queryByTestId("app-install-leaves-store")).toBeNull();
+    held.clear();
+    read = () => preview(`${DIGEST}\nscreen-${reads}`, { install: "update", leavesStore: { key: DEFAULT_STORE_KEY, name: "Ghostly Store" } });
+    await user.click(confirm);
+    expect(await screen.findByTestId("app-install-error")).toHaveTextContent("That took too long. Check the app again.");
+    expect(screen.getByTestId("app-install-leaves-store")).toHaveTextContent("Chess now takes updates only once Ghostly Store lists them.");
+    expect(onInstalled).not.toHaveBeenCalled();
+    expect(fakeEngine.callsTo("appInstall")).toHaveLength(1);
+    await user.click(screen.getByTestId("app-install-confirm"));
+    await waitFor(() => expect(onInstalled).toHaveBeenCalledTimes(1));
+  });
+
   it("whose read again fails says why, and Install waits for Try again", async () => {
     const onInstalled = vi.fn();
     const { user } = renderApp(<AppInstallDialog source={{ url: URL_ }} onClose={() => {}} onInstalled={onInstalled} />);
@@ -100,5 +120,26 @@ describe("Install on a screen whose fetched app the engine no longer holds", () 
     await waitFor(() => expect(screen.getByTestId("app-install-confirm")).toBeEnabled());
     await user.click(screen.getByTestId("app-install-confirm"));
     await waitFor(() => expect(onInstalled).toHaveBeenCalledTimes(1));
+  });
+
+  // Revoked by its publisher while the screen sat, or installed meanwhile in another tab: the screen said "Check the app
+  // again" (or "look at it again before you install it") next to the line saying it cannot be installed, with only Cancel.
+  it.each([
+    ["the engine no longer holds it", null, { run: { status: "revoked" as const, reason: "malware" } }, "revoked this version"],
+    ["what it asks changed", "permissions-changed: chat", { run: { status: "revoked" as const, reason: "malware" } }, "revoked this version"],
+    ["a store's hold changed", "store-changed: hold", { install: "same" as const }, "Already installed"],
+  ])("whose read again, after %s, cannot be installed says only why", async (_, refused, patch, line) => {
+    if (refused) fakeEngine.on("appInstall", () => { throw new Error(refused); });
+    const onInstalled = vi.fn();
+    const { user } = renderApp(<AppInstallDialog source={{ url: URL_ }} onClose={() => {}} onInstalled={onInstalled} />);
+    const confirm = await screen.findByTestId("app-install-confirm");
+    held.clear();
+    read = () => preview(`${DIGEST}\nscreen-${reads}`, patch);
+    await user.click(confirm);
+    const dialog = screen.getByTestId("app-install");
+    expect(await within(dialog).findByTestId("app-install-blocked")).toHaveTextContent(line);
+    expect(within(dialog).queryByTestId("app-install-error")).toBeNull();
+    expect(within(dialog).queryByTestId("app-install-confirm")).toBeNull();
+    expect(onInstalled).not.toHaveBeenCalled();
   });
 });
