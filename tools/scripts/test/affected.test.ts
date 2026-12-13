@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { codeFiles as repoCode, knownFiles, workspacePackages } from "../affected/files.mjs";
-import { braceAlternatives, bundleReaches, checkPaths, featureGrep, globToRegExp, integrationReached, namedPaths, packageImports, parseUnitGroup, plan, specsImporting, testsReaching, throughCoreBarrel, TYPECHECK_WHOLE, TYPECHECKS, UNIT_ALONE, UNIT_HALVED, UNIT_HALVED_FROM, UNIT_PROJECTS, UNIT_START_SECONDS, unitEstimate, unitGroupOf, unitLoads, unitPartsOf, withoutTypeImports, workspaceExports } from "../affected/select.mjs";
+import { braceAlternatives, bundleReaches, checkPaths, featureGrep, globToRegExp, integrationReached, namedPaths, packageImports, parseUnitGroup, plan, specsImporting, testsReaching, testsReading, throughCoreBarrel, TYPECHECK_WHOLE, TYPECHECKS, UNIT_ALONE, UNIT_HALVED, UNIT_HALVED_FROM, UNIT_PROJECTS, UNIT_START_SECONDS, unitEstimate, unitGroupOf, unitLoads, unitPartsOf, withoutTypeImports, workspaceExports } from "../affected/select.mjs";
 import { shardByTime, TimedShards } from "../../vitest.shards.ts";
 
 // A small repository: a few features, a paths map, specs tagged with them, and core modules behind a barrel.
@@ -830,6 +830,19 @@ for (const doc of [...DOCS, "docs/CLI.md"]) readFileSync(resolve(ROOT, doc), "ut
     expect(run("apps/web/nginx.conf").ui).toBeUndefined();
   });
 
+  it("looks up each folder a test names once, however many files the change has", () => {
+    // Each folder a test named was compared with every changed file: 4.2 s of a 6.4 s plan over an 852-file diff.
+    let reads = 0;
+    const list = [...Array.from({ length: 400 }, (_, i) => `apps/ui/src/c${i}/f.ts`), "apps/web/public/icons/icon-512.png"];
+    const changedFiles = new Proxy(list, { get: (t, k, r) => ((typeof k === "string" && /^\d+$/.test(k) && reads++), Reflect.get(t, k, r)) });
+    const files = {
+      "apps/ui/src/test/pwa/icons.test.ts": [...Array.from({ length: 400 }, (_, i) => `read("docs/d${i}");`), `read("apps/web/public");`].join("\n"),
+      "apps/ui/src/test/pwa/other.test.ts": `read("apps/web/private");`,
+    };
+    expect(testsReading(changedFiles, files)).toEqual(["apps/ui/src/test/pwa/icons.test.ts"]);
+    expect(reads).toBeLessThan(list.length * 5);
+  });
+
   it("a UI locale file runs the tests of the code that uses its strings, and the tests that read the locales", () => {
     // The UI's test config reads the locale files with readFileSync (localesAtOnce), so they are in no import graph:
     // a draft changing only en/chat.json ran 2 of the 806 UI tests, none that checks a chat string.
@@ -1102,16 +1115,16 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
     const r = affected("--list", "--no-e2e", "--unit-group", "1/4", "--files", "packages/core/src/http.ts");
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("unit (vitest): group 1 of 4 (--unit-group)");
-    expect(r.stdout).toMatch(/\n {2}related ui {8}/);
-    expect(r.stdout).toMatch(/\n {2}other {3}browser {3}group 2 runs it \(related: /);
-    expect(r.stdout).toMatch(/\n {2}other {3}core {6}group 4 runs it \(related: /);
+    expect(r.stdout).toMatch(/\n {2}related ui +/);
+    expect(r.stdout).toMatch(/\n {2}other {3}browser +group 2 runs it \(related: /);
+    expect(r.stdout).toMatch(/\n {2}other {3}core +group 4 runs it \(related: /);
   }, 60_000);
 
   it("says a project nothing reaches is skipped, never that another group runs it", () => {
     // Group 1 of 4 told the author that group 4 runs core's tests, and group 4 skipped them: they ran nowhere.
     const r = affected("--no-e2e", "--no-rust", "--no-lint", "--no-typecheck", "--unit-group", "1/4", "--files", "docs/TESTING.md");
     expect(r.status).toBe(0);
-    expect(r.stdout).toMatch(/\n {2}skip {4}core {6}nothing it imports changed\n/);
+    expect(r.stdout).toMatch(/\n {2}skip {4}core +nothing it imports changed\n/);
     expect(r.stdout).toContain("· skipped unit core: nothing it imports changed");
     expect(r.stdout).not.toContain("runs it");
   }, 60_000);
@@ -1120,15 +1133,15 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
     const list = (group: string, file: string) => affected("--list", "--no-e2e", "--no-rust", "--no-lint", "--no-typecheck", "--unit-group", group, "--files", file);
     const [g1, g3, g4] = ["1/4", "3/4", "4/4"].map((g) => list(g, "packages/cli/src/args.ts"));
     for (const r of [g1, g3, g4]) expect(r.status).toBe(0);
-    expect(g3.stdout).toMatch(/\n {2}related cli {7}half 1\/2 \(vitest --shard; group 4 runs 2\/2\): /);
-    expect(g4.stdout).toMatch(/\n {2}related cli {7}half 2\/2 \(vitest --shard; group 3 runs 1\/2\): /);
-    expect(g1.stdout).toMatch(/\n {2}other {3}cli {7}groups 3 and 4 run it in halves \(related: /);
+    expect(g3.stdout).toMatch(/\n {2}related cli +half 1\/2 \(vitest --shard; group 4 runs 2\/2\): /);
+    expect(g4.stdout).toMatch(/\n {2}related cli +half 2\/2 \(vitest --shard; group 3 runs 1\/2\): /);
+    expect(g1.stdout).toMatch(/\n {2}other {3}cli +groups 3 and 4 run it in halves \(related: /);
     // A change the cli never sees plans as before: no half anywhere, and a skipped cli says so in every group (a leaf
     // of the UI, which reaches too few UI tests to cut them).
     const [u3, u4] = ["3/4", "4/4"].map((g) => list(g, "apps/ui/src/desktop/lnurlFetch.ts"));
     for (const r of [u3, u4]) {
       expect(r.status).toBe(0);
-      expect(r.stdout).toMatch(/\n {2}skip {4}cli {7}nothing it imports changed\n/);
+      expect(r.stdout).toMatch(/\n {2}skip {4}cli +nothing it imports changed\n/);
       expect(r.stdout).not.toContain("half");
     }
   }, 120_000);
@@ -1138,10 +1151,10 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
     const list = (group: string, file: string) => affected("--list", "--no-e2e", "--no-rust", "--no-lint", "--no-typecheck", "--unit-group", group, "--files", file);
     const out = ["1/4", "2/4", "3/4", "4/4"].map((g) => list(g, "packages/core/src/text.ts"));
     for (const r of out) expect(r.status).toBe(0);
-    const second = Number(/\n {2}related ui {8}half 1\/2 \(vitest --shard; group (\d) runs 2\/2\): /.exec(out[0].stdout)?.[1]);
+    const second = Number(/\n {2}related ui +half 1\/2 \(vitest --shard; group (\d) runs 2\/2\): /.exec(out[0].stdout)?.[1]);
     expect([2, 3, 4]).toContain(second);
-    expect(out[second - 1].stdout).toMatch(/\n {2}related ui {8}half 2\/2 \(vitest --shard; group 1 runs 1\/2\): /);
-    for (const [i, r] of out.entries()) if (i !== 0 && i !== second - 1) expect(r.stdout).toMatch(new RegExp(`\\n {2}other {3}ui {8}groups 1 and ${second} run it in halves \\(related: `));
+    expect(out[second - 1].stdout).toMatch(/\n {2}related ui +half 2\/2 \(vitest --shard; group 1 runs 1\/2\): /);
+    for (const [i, r] of out.entries()) if (i !== 0 && i !== second - 1) expect(r.stdout).toMatch(new RegExp(`\\n {2}other {3}ui +groups 1 and ${second} run it in halves \\(related: `));
     // Every runner predicts the same, and the half went where the others' load was least.
     const predicted = out.map((r) => /\n {2}groups {2}predicted (.*) \(recorded seconds/.exec(r.stdout)?.[1]);
     expect(new Set(predicted).size).toBe(1);
@@ -1150,7 +1163,7 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
     const without = loads.map((l, i) => (i === second - 1 ? l - loads[0] : l));
     for (const g of [2, 3, 4]) expect(without[second - 1]).toBeLessThanOrEqual(without[g - 1] + 2);
     // The cli's halves stay on groups 3 and 4.
-    expect(out[2].stdout).toMatch(/\n {2}related cli {7}half 1\/2 \(vitest --shard; group 4 runs 2\/2\): /);
+    expect(out[2].stdout).toMatch(/\n {2}related cli +half 1\/2 \(vitest --shard; group 4 runs 2\/2\): /);
   }, 120_000);
 
   it("estimates a run by the imports left at run time: a test reached only through `import type` is not counted", () => {
@@ -1206,6 +1219,40 @@ describe("--unit-group: the draft tier's unit projects over a few runners", () =
       expect(run({ GITHUB_ACTIONS: "" }).stdout).not.toContain("::error::");
     } finally {
       rmSync(bin, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("reads a changed or new file whose name has a non-ASCII character or a space as it is, and plans its project", () => {
+    // Git quotes such a name in a plain list ("caf\303\251"): no file on disk by that name, so it read as deleted and
+    // the UI's tests were skipped. A throwaway repository with the script and what it reads.
+    const repo = join(import.meta.dirname, "..", "..", "..");
+    const dir = mkdtempSync(join(tmpdir(), "affected-names-"));
+    try {
+      const copied = ["tools/scripts/test-affected.mjs", "tools/scripts/affected", "e2e/infra/env.mjs", "e2e/features.json", "tools/scripts/integration-tests.json", "tools/scripts/test-durations.json", "package.json"];
+      for (const path of copied) cpSync(join(repo, path), join(dir, path), { recursive: true });
+      mkdirSync(join(dir, "apps/ui/src/test"), { recursive: true });
+      writeFileSync(join(dir, "apps/ui/src/naïve.ts"), "export const a = 1;\n");
+      const git = (...args: string[]) => {
+        const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" });
+        expect(r.status, r.stderr).toBe(0);
+      };
+      git("init", "-q", "-b", "dev");
+      git("add", "-A");
+      git("commit", "-qm", "base");
+      // A tracked file changed, and a test file not added yet.
+      writeFileSync(join(dir, "apps/ui/src/naïve.ts"), "export const a = 2;\n");
+      writeFileSync(join(dir, "apps/ui/src/test/café plan.test.ts"), "it('runs', () => {});\n");
+      const r = spawnSync(process.execPath, ["tools/scripts/test-affected.mjs", "--base", "HEAD", "--list", "--no-e2e", "--no-rust", "--no-lint", "--no-typecheck", "--no-stack"], {
+        cwd: dir,
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain("2 changed file(s)");
+      expect(r.stdout).toContain("\n    apps/ui/src/naïve.ts\n    apps/ui/src/test/café plan.test.ts\n");
+      expect(r.stdout).toMatch(/\n {2}related ui +vitest related over 2 changed file\(s\) \(1 test file\(s\) among them\)\n/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
 });

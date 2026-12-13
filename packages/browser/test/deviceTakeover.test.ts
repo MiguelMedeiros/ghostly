@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { identityFromSeed, readSetUpdate, readTurnPacket, seedSigner, sign, signTurnPacket, signTurnRelease, toBase64Url, turnInstance, turnKeys, turnStatedVerifier, turnVerifierMark, TURN_SETTLE_MS, type Identity, type TurnRecord } from "@ghostly/core";
+import { fromBase64Url, identityFromSeed, readSetUpdate, readTurnPacket, seedSigner, sign, signTombstone, signTurnPacket, signTurnRelease, toBase64Url, turnInstance, turnKeys, turnStatedVerifier, turnVerifierMark, TURN_SETTLE_MS, type Identity, type TurnRecord } from "@ghostly/core";
 import { amend, firstRecord, transition, type DevicePatch, type DeviceRecord, type StoredDeviceState } from "../src/devices/state";
 import { TurnKeeper, takeoverTurn, type TurnStore } from "../src/devices/turn";
 import { TakeoverRefusal, canTakeOver, forceTakeover, takeoverTarget, verifierStands } from "../src/devices/takeover";
@@ -169,6 +169,8 @@ describe("a forced takeover through the turn keeper", () => {
       expect(phone.store.record).toMatchObject({ state: "standby", d: toBase64Url(newD) });
       expect(phone.store.record.turnPacket).toBeUndefined();
       expect(phone.store.record.handoff).toBeUndefined();
+      // Nor the old address's mark: above the new address's records, it would leave them all below what was seen.
+      expect(phone.store.record.seenSequence).toBe(0);
       await expect(phone.keeper.read()).resolves.toBeTruthy();
     };
 
@@ -217,6 +219,66 @@ describe("a forced takeover through the turn keeper", () => {
       expect(pending).toBeNull();
       await expectStandbyOfNewSecret(phone);
       await expect(phone.keeper.check(false)).resolves.toBeTruthy();
+    });
+
+    it("the set-update moves it to standby before the keeper's own settle write: the record its standby screen reads at the old address is not kept on the new secret", async () => {
+      const phone = await device(network, 1, "standby");
+      network.seed(phone.stored);
+      const won = await rival();
+      let pending: DevicePatch | null = update;
+      const { amend: amendRecord, move: moveRecord } = phone.store;
+      // The store checks the secret inside each write, as the device store does.
+      phone.store.amend = async (profile, patch, ifSecret) => {
+        if (pending && patch.settle && patch.settle.at !== null) {
+          // While the put is out, the laptop's later record lands at the old address, and the set-update (`links.ts`)
+          // moves the device to standby with the new secret, just ahead of the write that ends the put.
+          network.seed(won);
+          await phone.store.move(profile, "standby", pending);
+          pending = null;
+        }
+        return ifSecret !== undefined && phone.store.record.d !== ifSecret ? phone.store.record : amendRecord(profile, patch);
+      };
+      phone.store.move = async (profile, to, patch, ifSecret) => (ifSecret !== undefined && phone.store.record.d !== ifSecret ? phone.store.record : moveRecord(profile, to, patch));
+      expect((await phone.keeper.raise())?.kind).toBe("wait");
+      expect(pending).toBeNull();
+      // The laptop's record is of the old address, and lists the removed laptop as active: none of it is kept.
+      expect(phone.store.record).toMatchObject({ state: "standby", d: toBase64Url(newD), activeSlot: 0, seenSequence: 0 });
+      expect(phone.store.record.turnPacket).toBeUndefined();
+      expect(phone.store.record.deviceSet.filter(Boolean)).toHaveLength(2);
+      await expect(phone.keeper.read()).resolves.toBeTruthy();
+      // The next check reads the new address, and keeps the desktop's record of the new set there.
+      const newKeys = turnKeys(newD);
+      const next = await signTurnPacket(newKeys, { turn: N, rev: 1, author: 0, active: 0, slots: [...slots().slice(0, 2), null, null], instance: new Uint8Array(8).fill(1) }, (bytes) => sign(bytes, devices[0].seed));
+      network.seed(next);
+      await expect(phone.keeper.check(false)).resolves.toMatchObject({ kind: "show", device: "Desktop" });
+      expect(phone.store.record).toMatchObject({ state: "standby", d: toBase64Url(newD), turnPacket: toBase64Url(next), activeSlot: 0 });
+      expect(readTurnPacket(newKeys, fromBase64Url(phone.store.record.turnPacket!)).kind).toBe("valid");
+    });
+
+    it("the set-update lands before the keeper's own settle write and the old address holds the remover's tombstone: the new address stays open to this device", async () => {
+      const phone = await device(network, 1, "standby");
+      network.seed(phone.stored);
+      // The desktop removed the laptop: its tombstone closes the old address, and the set-update carries the new secret.
+      const tomb = await signTombstone(keys, 0, [...slots().slice(0, 2), null, null], (bytes) => sign(bytes, devices[0].seed));
+      clock.onSleep = async () => { network.seed(tomb); };
+      let pending: DevicePatch | null = update;
+      const amendRecord = phone.store.amend;
+      phone.store.amend = async (profile, patch, ifSecret) => {
+        if (pending && patch.settle && patch.settle.at !== null) { await amendRecord(profile, pending); pending = null; }
+        return ifSecret !== undefined && phone.store.record.d !== ifSecret ? phone.store.record : amendRecord(profile, patch);
+      };
+      expect((await phone.keeper.raise())?.kind).toBe("wait");
+      // The desktop's record of the new set, at the new address.
+      const newKeys = turnKeys(newD);
+      const next = await signTurnPacket(newKeys, { turn: N, rev: 1, author: 0, active: 0, slots: [...slots().slice(0, 2), null, null], instance: new Uint8Array(8).fill(1) }, (bytes) => sign(bytes, devices[0].seed));
+      network.seed(next);
+      expect((await phone.keeper.check(false)).kind).toBe("show");
+      expect(phone.store.record).toMatchObject({ state: "standby", d: toBase64Url(newD), turnPacket: toBase64Url(next), activeSlot: 0 });
+      // The old address's tombstone is no mark here: a takeover at the new address can still write above the desktop's.
+      clock.onSleep = undefined;
+      const outcome = await phone.keeper.raise();
+      expect(outcome).toMatchObject({ kind: "start" });
+      expect(readTurnPacket(newKeys, network.source("dht").held!)).toMatchObject({ kind: "valid", record: { turn: N + 1, author: 1 } });
     });
   });
 

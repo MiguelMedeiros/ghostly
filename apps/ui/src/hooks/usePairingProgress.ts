@@ -89,14 +89,17 @@ export function usePairingProgress(peerKey: string | undefined, { inviter, enabl
   const aside = useRef(false);
   /** The furthest step shown: the scene and the icon never step back. */
   const reached = useRef(-1);
-  /** Since when texts have gone over the DHT with no live attempt under way; `on` once that is the chat's state. */
-  const floor = useRef<{ since: number | null; on: boolean }>({ since: null, on: false });
+  /**
+   * Since when texts have gone over the DHT with no live attempt under way; `waited`, the `since` whose wait's timer
+   * ran out; `on` once that is the chat's state.
+   */
+  const floor = useRef<{ since: number | null; waited: number | null; on: boolean }>({ since: null, waited: null, on: false });
   if (owner.current !== peerKey) {
     owner.current = peerKey;
     role.current = first.current = since.current = wasLive.current = celebrateUntil.current = null;
     shown.current = celebrated.current = soundOwed.current = aside.current = false;
     reached.current = -1;
-    floor.current = { since: null, on: false };
+    floor.current = { since: null, waited: null, on: false };
   }
 
   // The role is what this device did first; the invite code is forgotten once the contact shows up.
@@ -126,14 +129,19 @@ export function usePairingProgress(peerKey: string | undefined, { inviter, enabl
   const contactChoseDht = link?.dhtDelivery?.peerMode === "dht";
   const onFloor = !!link && link.textDelivery === "dht" && (contactChoseDht || link.dataLink === "idle")
     && engineStage !== "live" && engineStage !== "failed" && engineStage !== "on-dht";
-  if (!onFloor) floor.current.since = null;
+  if (!onFloor) floor.current.since = floor.current.waited = null;
   else if (floor.current.since === null) floor.current.since = Date.now();
-  if (onFloor && (contactChoseDht || Date.now() - floor.current.since! >= DHT_FLOOR_MS)) floor.current.on = true;
-  const floorWait = onFloor && !floor.current.on ? floor.current.since! + DHT_FLOOR_MS : null;
+  // The wait ends by its timer, not by a reading of the clock: a clock set back during it (the system's time corrected)
+  // kept the steps up for as long, over a chat whose texts already went over the DHT.
+  if (onFloor && (contactChoseDht || floor.current.waited === floor.current.since)) floor.current.on = true;
+  const floorWait = onFloor && !floor.current.on ? floor.current.since : null;
   const [, setFloorTick] = useState(0);
   useEffect(() => {
     if (floorWait === null) return;
-    const timer = window.setTimeout(() => setFloorTick(n => n + 1), Math.max(0, floorWait - Date.now()) + 1);
+    const timer = window.setTimeout(() => {
+      floor.current.waited = floorWait;
+      setFloorTick(n => n + 1);
+    }, DHT_FLOOR_MS);
     return () => window.clearTimeout(timer);
   }, [floorWait]);
   const onDhtNow = floor.current.on && engineStage !== "live" && engineStage !== "failed";
