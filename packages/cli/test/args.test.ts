@@ -576,10 +576,11 @@ describe("the argument parser", () => {
       if (name !== "escrow fund") usage(name, [...argv, "--max-fee-percent", "20"], "--max-fee-percent takes a percent from 0.1 to 10, not 20");
     }
     usage("escrow fund", ["e1", "--amount", "0"], "--amount takes a whole number of sats from 1 up, not 0");
+    usage("escrow fund", ["e1", "--max-fee", "0.5"], "--max-fee takes a whole number of sats from 0 up, not 0.5");
     const propose = ["bob", "1000", "--title", "Logo"];
     usage("escrow propose", [...propose, "--seller-bond", "1.5"], "--seller-bond takes a whole number of sats from 0 up, not 1.5");
-    usage("escrow propose", [...propose, "--min-confirmations", "145"], "--min-confirmations takes a whole number from 0 to 144, not 145");
-    usage("escrow propose", [...propose, "--timelock-blocks", "65536"], "--timelock-blocks takes a number of blocks from 0 to 65535, not 65536");
+    usage("escrow propose", [...propose, "--min-confirmations", "0"], "--min-confirmations takes a whole number from 1 to 144, not 0");
+    usage("escrow propose", [...propose, "--timelock-blocks", "52561"], "--timelock-blocks takes a number of blocks from 0 to 52560, not 52561");
     usage("escrow propose", [...propose, "--deadline-at", "-1"], "--deadline-at takes a time in milliseconds from 0 up, not -1");
     usage("escrow market post", ["bob", "--type", "offer", "--title", "Logo", "--price-sats", "-5"], "--price-sats takes a whole number of sats from 0 up, not -5");
     usage("escrow list", ["--state", "funded"], "--state takes proposed, joined, funded_mempool, funded_confirmed, settling, disputed, settled or cancelled, not \"funded\"");

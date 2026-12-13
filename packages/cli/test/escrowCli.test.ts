@@ -476,11 +476,11 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
 
     it("refuses a timelock past 52560 blocks and confirmations outside 1 to 144 with that range, and takes the ends", { timeout: 60_000 }, async () => {
       for (const [flag, value, said] of [
-        ["--timelock-blocks", "52561", "timelockBlocks must be a whole number from 0 to 52560"],
-        ["--min-confirmations", "0", "minConfirmations must be a whole number from 1 to 144"],
-        ["--min-confirmations", "145", "minConfirmations must be a whole number from 1 to 144"],
+        ["--timelock-blocks", "52561", "--timelock-blocks takes a number of blocks from 0 to 52560, not 52561"],
+        ["--min-confirmations", "0", "--min-confirmations takes a whole number from 1 to 144, not 0"],
+        ["--min-confirmations", "145", "--min-confirmations takes a whole number from 1 to 144, not 145"],
       ] as const) {
-        expect(error(await propose(`Refused ${value}`, flag, value), "bad_request", 1).message, `${flag} ${value}`).toBe(said);
+        expect(error(await propose(`Refused ${value}`, flag, value), "usage", 2).message, `${flag} ${value}`).toBe(said);
       }
       const csv = ok(await propose("Longest timelock", "--timelock-blocks", "52560")) as { escrow: { collateralType: string; timelockBlocks: number } };
       expect(csv.escrow).toMatchObject({ collateralType: "taproot-csv-v1", timelockBlocks: 52_560 });
