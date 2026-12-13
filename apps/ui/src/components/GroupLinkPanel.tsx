@@ -34,12 +34,17 @@ export function GroupLinkPanel({ group, large = false }: { group: GroupView; lar
   // swapped to its "off" line, and nothing read either. The admin hears their New link; a member, what the admin did.
   // The admin's own Turn off and Turn on say themselves: the focus moves to the button in the pressed one's place.
   const url = groupLinkUrl(group), urlWas = useRef(url);
+  // Emptied first and said a moment later, so a second New link (the same words) is said again.
   const [changed, setChanged] = useState("");
+  const sayTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(sayTimer.current), []);
   useEffect(() => {
     const was = urlWas.current;
     urlWas.current = url;
     if (was === url) return;
-    setChanged(group.isAdmin ? (was && url ? t("group.link.resetDone") : "") : url ? t("group.link.madeNew") : t("group.link.turnedOff"));
+    const text = group.isAdmin ? (was && url ? t("group.link.resetDone") : "") : url ? t("group.link.madeNew") : t("group.link.turnedOff");
+    setChanged(""); clearTimeout(sayTimer.current);
+    if (text) sayTimer.current = setTimeout(() => setChanged(text), 0);
   }, [url, group.isAdmin, t]);
   return <>
     <LinkPanel group={group} large={large} />

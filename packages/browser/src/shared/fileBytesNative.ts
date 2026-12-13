@@ -109,7 +109,12 @@ export class NativeFileBytes implements FileBytes {
     await this.invoke("file_bytes_remove_where", { space, prefix: "" });
   }
 
+  /**
+   * The system's save dialog. The page names the language it is shown in (`<html lang>`), never the words: Rust titles
+   * the dialog itself, where the system would not (GTK says "Save File" in English).
+   */
   async save(id: string, name: string): Promise<boolean> {
-    return (await this.invoke("file_bytes_save", this.args(id, { name }))) as boolean;
+    const lang = typeof document === "undefined" ? "" : document.documentElement.lang;
+    return (await this.invoke("file_bytes_save", this.args(id, { name, lang }))) as boolean;
   }
 }

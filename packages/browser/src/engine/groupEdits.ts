@@ -149,14 +149,17 @@ export class GroupEdits {
     // Everyone: a private group's admin only (the group checks it against the admin of the message's epoch again).
     const mentions = carryMentions(message, text, Array.isArray(added) ? added : [], !membership.community && !!membership.admin);
     if (text === message.text && JSON.stringify(mentions) === JSON.stringify(message.mentions ?? []) && JSON.stringify(card ?? null) === JSON.stringify(message.card ?? null)) return { error: null, messageId };
-    const seq = (message.edit?.seq ?? 0) + 1, most = card ? STATUS_CARD_LIMITS.edits : MAX_EDITS_PER_MESSAGE;
-    if (seq > most) return refuse(`This message was edited ${most} times, the most one takes.`);
-    const at = this.now();
+    const most = card ? STATUS_CARD_LIMITS.edits : MAX_EDITS_PER_MESSAGE, at = this.now();
+    // Numbered on the row as it is now: another edit of it made at the same time (two task updates of one card) may have
+    // taken the next number since it was read, and the second under that number would never be said.
+    let over = false;
     await this.host.patch(chat, messageId, current => {
+      const seq = (current.edit?.seq ?? 0) + 1;
+      if (seq > most) { over = true; return null; }
       const next = withEdit(current, { seq, at, text, card, pending: true });
       return { text: next.text, edit: next.edit, card: next.card, mentions: mentions.length ? mentions : undefined };
     });
-    // Told once the row says so: a look that read it as said meanwhile must not forget it.
+    if (over) return refuse(`This message was edited ${most} times, the most one takes.`);
     // Told once the row says so: a look that read it as said meanwhile must not forget it.
     if (this.host.message) this.told(groupId).set(messageId, ++this.tick);
     await this.host.changed(chat, messageId);
