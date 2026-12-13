@@ -630,8 +630,9 @@ export const FILE_METHODS: Record<string, Method> = {
     const message = fileId.startsWith(`${linkId}-out-`) && action !== "accept" && action !== "decline" && action !== "request" && (!shown || (shown.state === "transferring" && !shown.direction))
       && (await fileStore.get(fileId).catch(() => undefined))?.transfer?.state === "transferring"
       ? (await node(ctx).fileMessages(linkId).catch(() => [])).find((m) => m.file?.id === fileId) ?? null : undefined;
-    const held = message?.via === "hold";
-    if (message !== undefined && (!shown || held)) {
+    // Only while storage is still taking it: one it holds, or the contact picked up, can keep a `transferring` record.
+    const held = message?.via === "hold" && message.delivery === "sending";
+    if (message !== undefined && (message?.via === "hold" ? held : !shown)) {
       const messageId = message?.id;
       const cancels = `ghostly message delete ${shellWord(typeof params.chat === "string" ? params.chat : linkId, linkId)} ${messageId ? shellWord(messageId, "<message>") : "<message>"}`;
       const why = held ? "your storage is taking it for the contact" : "it waits for the contact";

@@ -23,6 +23,8 @@ const OUT = "chat-one-out-w";
 const MOVING = "chat-one-out-moving", PAUSED = "chat-one-out-paused", DONE = "chat-one-out-done", IN = "chat-one-in-coming";
 // Sent while the contact was away, with this profile's storage holding for them.
 const HELD = "chat-one-out-held";
+// Being sent over the live link (files/2): the engine's view of it has no direction.
+const LIVE = "chat-one-out-live";
 const transfers = {
   [MOVING]: { state: "transferring", transferred: 1000, size: 1_048_576, direction: "out" },
   [PAUSED]: { state: "transferring", transferred: 1000, size: 1_048_576, direction: "out", stage: "paused", pausedBy: "me" },
@@ -41,6 +43,7 @@ beforeAll(async () => {
   await record(IN, "in", "transferring");
   await record(DONE, "out", "done");
   await record(HELD, "out", "transferring");
+  await record(LIVE, "out", "transferring");
 });
 
 function world(more: Record<string, FileTransferView> = {}) {
@@ -105,6 +108,28 @@ describe("file actions on a sent file waiting for the contact", () => {
       });
     }
     expect(node.fileAction).not.toHaveBeenCalled();
+  });
+
+  // Storage has it, or the contact picked it up, while its record still says `transferring` (kept before the delivery
+  // wrote the record): it is not "not sent yet", and the actions answer as for any other file.
+  it("one storage already has, or the contact picked up, is not refused as not sent", async () => {
+    for (const delivery of ["held", "delivered"]) {
+      const { ctx, node } = world();
+      node.fileMessages.mockResolvedValue([{ id: "me_7", file: { id: HELD }, via: "hold", delivery }] as never);
+      await expect(callApi(ctx, "file.action", { file: HELD, action: "resend" })).rejects.toMatchObject({ code: "refused", message: "Nothing to send again: it arrived whole" });
+      await expect(callApi(ctx, "file.action", { file: HELD, action: "cancel" })).rejects.toThrow("No such file transfer");
+      expect(node.fileAction).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  // A files/2 send under way over a live link: the engine's view has no direction either, and the message no hold.
+  it("a directionless send under way over the live link still reaches the engine", async () => {
+    const { ctx, node } = world({ [LIVE]: { state: "transferring", transferred: 0, size: 1_048_576 } as FileTransferView });
+    node.fileMessages.mockResolvedValue([{ id: "me_8", file: { id: LIVE }, via: "datalink", delivery: "sending" }] as never);
+    for (const action of ["cancel", "pause", "resume", "resend"]) {
+      await expect(callApi(ctx, "file.action", { file: LIVE, action })).resolves.toMatchObject({ file: LIVE, action });
+    }
+    expect(node.fileAction).toHaveBeenCalledTimes(4);
   });
 
   it("request of a waiting sent file and pause of a received one answer as before", async () => {
