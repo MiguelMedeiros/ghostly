@@ -124,7 +124,9 @@ const PARTIAL = /^\.ghostly-backup-(\d+)-[0-9a-f]{12}\.partial$/;
 
 /**
  * The half-written backups beside `path` that a process gone since left (killed, or older than the handling above):
- * nothing else removes them, and one with no passphrase starts with the store in the clear. A live process's stays.
+ * nothing else removes them, and one with no passphrase starts with the store in the clear. A live process's stays, and
+ * one it cannot remove (another account's in a folder others write to, /tmp: EPERM; a folder: EISDIR) stays too: that
+ * failed the backup.
  */
 async function removeDeadPartials(path: string): Promise<void> {
   const prefix = `${basename(path)}.partial-`;
@@ -134,7 +136,7 @@ async function removeDeadPartials(path: string): Promise<void> {
     if (!pid || pid === process.pid) continue;
     let alive = true;
     try { process.kill(pid, 0); } catch (error) { alive = (error as NodeJS.ErrnoException).code === "EPERM"; }
-    if (!alive) await rm(join(dirname(path), entry), { force: true });
+    if (!alive) await rm(join(dirname(path), entry), { force: true }).catch(() => {});
   }
 }
 

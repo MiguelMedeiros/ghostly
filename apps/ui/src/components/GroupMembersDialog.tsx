@@ -202,7 +202,8 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
     wasOn.current = linkOn;
     if (focusLost() || document.activeElement === dialog.current) list.current?.focus();
   }, [linkOn]);
-  return createPortal(<dialog ref={dialog} {...backdrop} onCancel={e => { e.preventDefault(); onClose(); }} aria-labelledby={`${id}-title`} data-testid="group-members-dialog"
+  // Only the dialog's own cancel (Escape): the picture's picker closed with nothing picked sends one too, and it bubbles.
+  return createPortal(<dialog ref={dialog} {...backdrop} onCancel={e => { e.preventDefault(); if (e.target === e.currentTarget) onClose(); }} aria-labelledby={`${id}-title`} data-testid="group-members-dialog"
     className="m-auto w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))] max-w-md max-h-[min(90dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
     <div className="flex items-start justify-between gap-3">
       <div className="flex min-w-0 items-center gap-3">
@@ -341,8 +342,9 @@ const MemberRow = memo(function MemberRow({ member: m, focused, out, viaHub, pho
   // Never mine (my row has none): a member named "You" is quoted.
   const whose = tools ? isolate(othersName(memberName(m, t, sameName ? new Set([m.key]) : undefined), t)) : "";
   const hubLabels = { auto: t("group.hubs.auto"), pin: t("group.hubs.pin"), exclude: t("group.hubs.exclude") };
+  // The member the chat opened the list for: forced colors drop its background and ring, an outline stays.
   return <li data-testid="group-member" data-key={m.key} data-role={m.role} data-focused={focused || undefined}
-    className={`flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-2 py-1.5 hover:bg-surface-hover ${focused ? "bg-surface-hover ring-1 ring-accent/60" : ""}`}>
+    className={`flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-2 py-1.5 hover:bg-surface-hover ${focused ? "bg-surface-hover ring-1 ring-accent/60 forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[color:Highlight]" : ""}`}>
     {/* A community member my app holds no edge with is reached through the hubs: not "not reachable", and nothing says whether their app is open. */}
     {out ? null : viaHub ? <span role="img" aria-label={t("group.member.viaHub")} className={`h-2 w-2 shrink-0 rounded-full ${reachDot("bg-text-muted/50")}`} />
       : <span role="img" aria-label={m.online ? t("group.members.reachable") : t("group.members.notReachable")} className={`h-2 w-2 shrink-0 rounded-full ${reachDot(m.edge || m.me ? edgeDot(m) : m.online ? "bg-accent" : "bg-text-muted")}`} />}

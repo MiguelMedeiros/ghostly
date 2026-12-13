@@ -218,6 +218,10 @@ ghostly listen --from alice --from bob --group k3x9q2abcdefghijklmnop --exec ./b
 - With either flag, an event of any other chat or group never reaches `--exec`, `--webhook` or stdout. The message
   itself is kept in the chat as always, and the cursor moves past it. Events of the profile itself
   (`daemon.started`, `events.gap`, `identity.approval`) still pass.
+- A contact key in `--from` is matched to a chat by asking the daemon whose chat it is. When that lookup fails (the
+  daemon restarting or busy), the event is held, not dropped: the cursor stays before it, later events wait behind it,
+  and the lookup is tried again (up to a minute apart) until it answers. stderr says so once, naming the chat and the
+  event. Only a chat with no contact key, or one that is gone, is dropped.
 - `--group` alone lets no 1:1 chat through, and `--from` alone no group.
 - It is a flag, not profile state. Several listeners can run on one profile, each for its own agent with its own
   allowlist, and the allowlist is in plain sight in the command that wakes the agent. Nothing stored in the profile

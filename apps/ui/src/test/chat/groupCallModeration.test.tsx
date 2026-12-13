@@ -145,14 +145,14 @@ describe("the admin's menu on a member's tile", () => {
     await waitFor(() => expect(screen.queryByTestId("group-call-removed")).toBeNull());
   });
 
-  it("keeps the \"Removed\" chip 12 px after the top's ⓘ on a phone, the side the ⓘ's hit area grows by", async () => {
+  it("keeps the \"Removed\" chip 12 px after the top's ⓘ on a touch screen, the side the ⓘ's hit area grows by", async () => {
     answerModerate(({ act }) => ({ ok: true, state: act === "state" ? { muted: {}, banned: [BO] } : EMPTY }));
     adminView();
     const chip = await screen.findByTestId("group-call-removed");
     const row = screen.getByTestId("group-call-info").parentElement!;
     // happy-dom lays nothing out: e2e/web/group-call-targets-phone.spec.ts measures the ⓘ.
     expect(row.contains(chip)).toBe(true);
-    expect(row).toHaveClass("max-md:gap-3");
+    expect(row).toHaveClass("touch:gap-3");
   });
 
   // Over a shared screen in the theme's grey it was 2.3:1 on black in the light theme, as the ⓘ beside it was.

@@ -110,6 +110,8 @@ const LOCALIZED_ERROR_CODES = new Set<keyof EscrowCardDict["errors"]>([
   "mainnet_disabled",
   "mismatched_outputs",
   "network_mismatch",
+  "no_wallet",
+  "no_wallet_mainnet",
   "unknown_network",
 ]);
 
@@ -136,6 +138,7 @@ export function localizeEscrowError(err: unknown, e: EscrowCardTranslate, t?: Tr
       : err && typeof err === "object" && typeof (err as { reason?: unknown }).reason === "string"
         ? String((err as { reason: string }).reason)
         : String(err);
+  if (/No Mainnet on-chain Bitcoin source connected/i.test(msg)) return e("errors.no_wallet_mainnet");
   if (/No Testnet on-chain Bitcoin source connected/i.test(msg)) return e("errors.no_wallet");
   const otherChain = /Your Bitcoin source is on \S+, not (\w+)/i.exec(msg)?.[1];
   if (otherChain) {
