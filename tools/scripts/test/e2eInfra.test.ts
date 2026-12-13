@@ -260,6 +260,40 @@ describe("the Fedimint federation (e2e/support/fedimint-regtest/regtest.mjs)", (
   });
 });
 
+describe("the Bark server's chain view (e2e/support/bark-regtest/regtest.mjs)", () => {
+  it("boards only once captaind follows bitcoind's tip, restarting a captaind whose sync stalled, once", async () => {
+    const { captaindSynced } = await import("../../../e2e/support/bark-regtest/regtest.mjs");
+    // The nightly's stall: captaind 113 blocks behind until it is restarted, then still booting (no answer), then caught up.
+    let restarts = 0, reads = 0;
+    const tip = () => {
+      reads++;
+      if (restarts === 0) return 202;
+      if (reads % 2) throw new Error("psql: connection refused");
+      return 315;
+    };
+    await expect(captaindSynced({ tip, chain: () => 315, restart: () => { restarts++; }, tries: 10, stuck: 3, every: 0 })).resolves.toBe(315);
+    expect(restarts).toBe(1);
+
+    // Following, or a block behind (one just mined): nothing to restart.
+    for (const own of [315, 314]) {
+      await expect(captaindSynced({ tip: () => own, chain: () => 315, restart: () => { restarts++; }, tries: 3, stuck: 1, every: 0 })).resolves.toBe(own);
+    }
+    expect(restarts).toBe(1);
+  });
+
+  it("says how far behind captaind stayed, or that it never answered, when it gives up", async () => {
+    const { captaindSynced } = await import("../../../e2e/support/bark-regtest/regtest.mjs");
+    let restarts = 0;
+    const stalled = captaindSynced({ tip: () => 202, chain: () => 315, restart: () => { restarts++; }, tries: 6, stuck: 3, every: 0 });
+    await expect(stalled).rejects.toThrow("Timed out waiting for captaind to follow the chain: at block 202, bitcoind at 315, even after a restart");
+    expect(restarts).toBe(1);
+
+    const down = captaindSynced({ tip: () => { throw new Error("container is not running"); }, chain: () => 315, restart: () => { restarts++; }, tries: 3, every: 0 });
+    await expect(down).rejects.toThrow("Timed out waiting for captaind to follow the chain: it never answered");
+    expect(restarts).toBe(1);
+  });
+});
+
 describe("the NWC hubs (e2e/support/nwc-regtest/regtest.mjs)", () => {
   const RELAY = "ws://nwc-relay:7777";
   const state = (online: boolean) => ({ running: true, network: "regtest", relays: [{ url: RELAY, online }] });

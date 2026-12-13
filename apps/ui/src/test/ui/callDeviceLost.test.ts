@@ -134,4 +134,132 @@ describe("a call's device unplugged mid-call", () => {
     await act(async () => {});
     expect(result.current?.notice).toBeNull();
   });
+
+  it("says nothing in a call placed again before the fall back of the last one failed", async () => {
+    const { webrtc, camera } = call(false);
+    camera.readyState = "ended";
+    // The Linux Desktop opens the default camera natively, slowly: the call ends, and the next one starts, before it says it can't.
+    let refuse = () => {};
+    webrtc.switchCamera = vi.fn(() => new Promise<void>((_, reject) => { refuse = () => reject(Object.assign(new Error("Requested device not found"), { name: "NotFoundError" })); }));
+    const { result, rerender } = await unplug(webrtc, devices(["c1"], ["m1"]), devices([], ["m1"]));
+    expect(webrtc.switchCamera).toHaveBeenCalledWith(null);
+
+    webrtc.callState = "idle";
+    webrtc.localStream = null as unknown as MediaStream;
+    rerender();
+    await act(async () => {});
+
+    // Called again at once, on the microphone alone.
+    webrtc.callState = "offering";
+    webrtc.localStream = { getAudioTracks: () => [track("m1", "Mic m1")], getVideoTracks: () => [] } as unknown as MediaStream;
+    webrtc.isVideoOff = true;
+    rerender();
+    await act(async () => {});
+    await act(async () => refuse());
+    expect(result.current?.notice).toBeNull();
+  });
+
+  it("says nothing in the next call when the devices an ended track asked for came after the call ended", async () => {
+    localStorage.setItem("ghostly_media_devices", JSON.stringify({ audioinput: { id: "m1", label: "Mic m1" } }));
+    try {
+      const { webrtc, mic } = call(false);
+      webrtc.isVideoOff = true;
+      vi.mocked(watchDevices).mockImplementation(() => () => {});
+      vi.mocked(listDevices).mockResolvedValue(devices([], ["m1"]));
+      const { result, rerender } = renderHook(() => useCallDevices(webrtc));
+      await act(async () => {});
+      const ended = vi.mocked(mic.addEventListener).mock.calls.find(([type]) => type === "ended")?.[1] as () => void;
+
+      // The chosen microphone is unplugged as the call ends: its track's device list comes after the hang-up.
+      mic.readyState = "ended";
+      let listed = (_: DeviceList) => {};
+      vi.mocked(listDevices).mockReturnValue(new Promise((resolve) => { listed = resolve; }));
+      act(() => ended());
+      webrtc.callState = "idle";
+      webrtc.localStream = null as unknown as MediaStream;
+      rerender();
+      await act(async () => {});
+      await act(async () => listed(devices([], ["m2"])));
+
+      // Plugged back, and the next call, within the notice's 10 s, captures from it.
+      vi.mocked(listDevices).mockResolvedValue(devices([], ["m1", "m2"]));
+      webrtc.callState = "connected";
+      webrtc.localStream = { getAudioTracks: () => [track("m1", "Mic m1")], getVideoTracks: () => [] } as unknown as MediaStream;
+      rerender();
+      await act(async () => {});
+      expect(result.current?.notice).toBeNull();
+    } finally {
+      localStorage.clear();
+    }
+  });
+
+  it("says the default took over when a track ended and the camera was turned on before its devices came", async () => {
+    const { webrtc, mic, camera } = call(false);
+    webrtc.isVideoOff = true;
+    webrtc.localStream = { getAudioTracks: () => [mic], getVideoTracks: () => [] } as unknown as MediaStream;
+    vi.mocked(watchDevices).mockImplementation(() => () => {});
+    vi.mocked(listDevices).mockResolvedValue(devices(["c1"], ["m1", "m2"]));
+    const { result, rerender } = renderHook(() => useCallDevices(webrtc));
+    await act(async () => {});
+    const ended = vi.mocked(mic.addEventListener).mock.calls.find(([type]) => type === "ended")?.[1] as () => void;
+
+    // The microphone's track ends with no devicechange after it, and the camera goes on before its list comes.
+    mic.readyState = "ended";
+    let listed = (_: DeviceList) => {};
+    vi.mocked(listDevices).mockReturnValue(new Promise((resolve) => { listed = resolve; }));
+    act(() => ended());
+    webrtc.isVideoOff = false;
+    webrtc.localStream = { getAudioTracks: () => [mic], getVideoTracks: () => [camera] } as unknown as MediaStream;
+    rerender();
+    await act(async () => {});
+    await act(async () => listed(devices(["c1"], ["m2"])));
+    await act(async () => {});
+
+    expect(webrtc.switchMicrophone).toHaveBeenCalledWith(null);
+    expect(result.current?.notice).toMatchObject({ kind: "audioinput", type: "lost", name: "Mic m1" });
+  });
+});
+
+describe("a device chosen in the call's menu", () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+  });
+
+  it("says nothing in a call placed again before the switch to it in the last one was refused", async () => {
+    const { webrtc } = call(false);
+    // The Linux Desktop opens the camera natively, slowly: the call ends, and the next one starts, before it says it can't.
+    let refuse = () => {};
+    webrtc.switchCamera = vi.fn(() => new Promise<void>((_, reject) => { refuse = () => reject(Object.assign(new Error("Could not start video source"), { name: "NotReadableError" })); }));
+    vi.mocked(watchDevices).mockImplementation(() => () => {});
+    vi.mocked(listDevices).mockResolvedValue(devices(["c1", "c2"], ["m1"]));
+    const { result, rerender } = renderHook(() => useCallDevices(webrtc));
+    await act(async () => {});
+    act(() => result.current!.choose("videoinput", "c2"));
+    expect(webrtc.switchCamera).toHaveBeenCalledWith("c2");
+
+    webrtc.callState = "idle";
+    webrtc.localStream = null as unknown as MediaStream;
+    rerender();
+    await act(async () => {});
+
+    // Called again at once.
+    webrtc.callState = "offering";
+    webrtc.localStream = { getAudioTracks: () => [track("m1", "Mic m1")], getVideoTracks: () => [track("c1", "Camera c1")] } as unknown as MediaStream;
+    rerender();
+    await act(async () => {});
+    await act(async () => refuse());
+    expect(result.current?.notice).toBeNull();
+  });
+
+  it("says it could not be opened when the switch is refused in the same call", async () => {
+    const { webrtc } = call(false);
+    webrtc.switchCamera = vi.fn(() => Promise.reject(Object.assign(new Error("Could not start video source"), { name: "NotReadableError" })));
+    vi.mocked(watchDevices).mockImplementation(() => () => {});
+    vi.mocked(listDevices).mockResolvedValue(devices(["c1", "c2"], ["m1"]));
+    const { result } = renderHook(() => useCallDevices(webrtc));
+    await act(async () => {});
+    await act(async () => result.current!.choose("videoinput", "c2"));
+    expect(result.current?.notice).toEqual({ kind: "videoinput", type: "failed", name: "Camera c2" });
+  });
 });
