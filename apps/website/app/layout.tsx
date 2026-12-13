@@ -4,6 +4,7 @@ import "./globals.css";
 import "./site.css";
 import { OG_IMAGE, X_HANDLE } from "@/lib/pageMeta";
 import { JoinLanding } from "@/components/site/JoinLanding";
+import { OPERATING_SYSTEMS } from "@/lib/release";
 
 const inter = Inter({
   variable: "--font-inter",
@@ -100,7 +101,7 @@ const jsonLd = {
   description: siteConfig.description,
   url: siteConfig.url,
   applicationCategory: "CommunicationApplication",
-  operatingSystem: "macOS, Windows, Linux, Web",
+  operatingSystem: OPERATING_SYSTEMS,
   offers: {
     "@type": "Offer",
     price: "0",

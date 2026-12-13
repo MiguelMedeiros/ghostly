@@ -4,6 +4,7 @@ import type { PaymentRefusedNotice } from "@ghostly/browser/shared/types";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { errorText } from "../../lib/errorText";
+import { timeLeft } from "../../lib/fileStatus";
 import { refusedLine } from "../../lib/refusedLine";
 import { transportLineDetails, type TransportEntry } from "../../lib/transportEvents";
 import { saveSession } from "../../lib/storage";
@@ -15,6 +16,8 @@ import { profileCounts } from "../../components/identities/profileWords";
 import { fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
 import { windowIs } from "../viewport";
+import { formatAmount } from "../../lib/amount";
+import { formatBytes } from "../../lib/messageDetails";
 import { LANGUAGES, LOCALES, appSources, lookup } from "./locales";
 
 // covers: services.open, chats.list.delete-all, transport.timeline, proofs.public-profile, proofs.public-activity
@@ -45,6 +48,10 @@ const ONE = {
     it: "1 nascosto dalla tua lista di silenziati.", pt: "1 oculta pela sua lista de silenciados.", ar: "منشور واحد مخفي بسبب قائمة الكتم لديك.",
     ja: "1 件がミュートリストにより非表示です。", zh: "1 条被你的屏蔽列表隐藏。",
   },
+  // A BOLT 12 offer's amount in millisats (MoneyFormatsBubble), the unit borrowed in every language as `wallet.sats` is.
+  "payments.formats.millisats": {
+    en: "1 millisat", es: "1 millisat", fr: "1 millisat", it: "1 millisat", pt: "1 millisat", ar: "1 millisat", ja: "1 millisat", zh: "1 millisat",
+  },
 } as const;
 
 /** Languages whose counted nouns and adjectives change at 1, where a key said for any count needs its `_one` form. */
@@ -68,6 +75,14 @@ describe("a counted string said for 1, in every language", () => {
     const t = translateWith(LOCALES[language], language);
     expect(profileCounts({ following: 1 }, t)).toBe(ONE["identities.profile.following"][language]);
     expect(t("identities.activity.hidden", { count: 1 })).toBe(ONE["identities.activity.hidden"][language]);
+  });
+
+  // The amount comes written in the language ("1.001" in Portuguese, "1 001" in French): one number, a thousand and one.
+  it.each(LANGUAGES)("%s: a BOLT 12 offer for 1 millisat in the singular, for 1,001 in the plural", (language) => {
+    const t = translateWith(LOCALES[language], language);
+    expect(t("payments.formats.millisats", { amount: "1" })).toBe(ONE["payments.formats.millisats"][language]);
+    const thousandAndOne = formatAmount(1001, language);
+    expect(t("payments.formats.millisats", { amount: thousandAndOne })).toBe(lookup(language, "payments.formats.millisats")!.replace("{{amount}}", thousandAndOne));
   });
 
   it.each([
@@ -119,6 +134,19 @@ describe("a counted string said for 1, in every language", () => {
     const t = translateWith(LOCALES[language], language);
     const said = SAID_FOR_ONE.map(([key, params]) => t(key as "chat.jump.count", params));
     expect(said).toEqual(SAID_FOR_ONE.map(([, , one]) => one[language]));
+  });
+
+  // A file, video or voice note on its way (fileStatus.ts timeLeft): 60-89 s left round to a minute, an hour left is 1 h.
+  const LEFT_FOR_ONE: Record<(typeof SINGULAR_AT_ONE)[number], readonly [minute: string, hour: string, two: string]> = {
+    es: ["queda 1 min", "queda 1 h", "quedan 2 min"],
+    fr: ["1 min restante", "1 h restante", "2 min restantes"],
+    it: ["1 min rimanente", "1 h rimanente", "2 min rimanenti"],
+    pt: ["1 min restante", "1 h restante", "2 min restantes"],
+  };
+
+  it.each(SINGULAR_AT_ONE)("%s: a file with a minute or an hour left says it in the singular, 2 minutes in the plural", (language) => {
+    const t = translateWith(LOCALES[language], language);
+    expect([timeLeft(75, t), timeLeft(3600, t), timeLeft(120, t)]).toEqual(LEFT_FOR_ONE[language]);
   });
 
   it("French still says each of them for 2 in the plural", () => {
@@ -173,6 +201,16 @@ describe("a counted string said for 1, in every language", () => {
       ja: "d.example はちょうど 1 sat を求めています", zh: "d.example 要求正好 1 sat",
     }],
   ];
+
+  // Message details' Text size for a one-character message: "1 bytes", "1 octets" in English, es, fr and pt.
+  it.each([
+    ["en", "1 byte", "2 bytes"], ["es", "1 byte", "2 bytes"], ["fr", "1 octet", "2 octets"], ["it", "1 byte", "2 byte"],
+    ["pt", "1 byte", "2 bytes"], ["ar", "1 بايت", "2 بايت"], ["ja", "1 バイト", "2 バイト"], ["zh", "1 字节", "2 字节"],
+  ] as const)("%s: a message 1 byte long in the singular, 2 bytes in the plural", (language, one, two) => {
+    const t = translateWith(LOCALES[language], language);
+    expect(formatBytes(1, t)).toBe(one);
+    expect(formatBytes(2, t)).toBe(two);
+  });
 
   it.each(LANGUAGES)("%s: a refused payment of 1 sat and a wallet error short by 1 sat say sat, not sats", (language) => {
     const t = translateWith(LOCALES[language], language);

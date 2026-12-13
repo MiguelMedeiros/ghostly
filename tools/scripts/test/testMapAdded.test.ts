@@ -71,6 +71,12 @@ describe("test-map --base: a new test file declares what it covers", () => {
     expect(map(dir).status).toBe(0);
   });
 
+  it("names a new test file with a non-ASCII character and a space in its name as it is", () => {
+    const result = map(branch({ "packages/x/test/café plan.test.ts": "it('declares nothing');\n" }), "--base=base");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("packages/x/test/café plan.test.ts: a new test file declares nothing");
+  });
+
   it("fails on a new e2e spec with no @feature tag", () => {
     const result = map(branch({ "e2e/web/new.spec.ts": spec(`"@slow"`) }), "--base=base");
     expect(result.status).toBe(1);

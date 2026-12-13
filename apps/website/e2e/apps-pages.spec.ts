@@ -149,7 +149,7 @@ test.describe("once the released Ghostly has Apps", () => {
     // Removed, revoked, another version than listed, and a host the app never reads from.
     for (const title of ["Removed App", "Revoked App", "Older App", "Elsewhere App"]) await expect(page.locator("main")).not.toContainText(title);
     await expect(page.locator(".ap-count")).toHaveText("2 apps");
-    await expect(page.locator(".ap-store")).toContainText(`Test Store. Signed by the store key ${fixture.key.slice(0, 16).match(/.{4}/g)!.join(" ")}.`);
+    await expect(page.locator(".ap-store")).toContainText(`\u2068Test Store\u2069. Signed by the store key ${fixture.key.slice(0, 16).match(/.{4}/g)!.join(" ")}.`);
     const icon = page.locator(".ap-card img");
     await expect(icon).toHaveCount(1);
     // A card waits to be near the screen: the store may list 200 apps.
@@ -164,7 +164,7 @@ test.describe("once the released Ghostly has Apps", () => {
     await page.goto(`${LIVE}/apps`);
     await page.locator(".ap-card", { hasText: "Test Chess" }).click();
     await expect(page).toHaveURL(`${LIVE}/apps/${CHESS}`);
-    await expect(page).toHaveTitle("Test Chess: Ghostly app | Ghostly");
+    await expect(page).toHaveTitle("\u2068Test Chess\u2069: Ghostly app | Ghostly");
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Test Chess");
     const main = page.locator("main");
     await expect(main).toContainText("Two players, one board, moves sent over the chat.");
@@ -246,7 +246,12 @@ test.describe("once the released Ghostly has Apps", () => {
     await expect(card.locator(".ap-card-title")).toHaveAttribute("dir", "auto");
     await expect(card.locator(".ap-card-tagline")).toHaveAttribute("dir", "auto");
     await expect(card.locator(".ap-card-meta bdi")).toHaveText(["Games", "Ghostly fixtures"]);
+    expect(await page.locator(".ap-store").textContent()).toMatch(/^\u2068Test Store\u2069\. Signed by the store key /);
     await page.goto(`${LIVE}/apps/${CHESS}`);
+    // The tab and the share card read the title in the site's sentence too.
+    expect(await page.title()).toBe("\u2068Test Chess\u2069: Ghostly app | Ghostly");
+    for (const meta of ['meta[property="og:title"]', 'meta[name="twitter:title"]'])
+      await expect(page.locator(meta), meta).toHaveAttribute("content", "\u2068Test Chess\u2069: Ghostly app | Ghostly");
     const main = page.locator("main");
     await expect(main.getByRole("heading", { level: 1 })).toHaveAttribute("dir", "auto");
     await expect(main.locator(".ap-head .lead")).toHaveAttribute("dir", "auto");

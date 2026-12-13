@@ -78,7 +78,7 @@ function marketTab(entries: readonly unknown[]) {
       onSelectArbitrator={() => {}}
       canSendToChat={false}
       sendingToChat={false}
-      onCopyBlock={() => {}}
+      onCopyBlock={async () => true}
       onSendBlockToChat={() => {}}
       s={studioTranslatorFor("en")}
       language="en"

@@ -271,8 +271,20 @@ if (!('encodeInto' in cachedTextEncoder)) {
 
 let WASM_VECTOR_LEN = 0;
 
+function __wasm_bindgen_func_elem_1699(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_1699(arg0, arg1, addHeapObject(arg2));
+}
+
+function __wasm_bindgen_func_elem_4228(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_4228(arg0, arg1, addHeapObject(arg2));
+}
+
 function __wasm_bindgen_func_elem_3687(arg0, arg1) {
     wasm.__wasm_bindgen_func_elem_3687(arg0, arg1);
+}
+
+function __wasm_bindgen_func_elem_8961(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_8961(arg0, arg1, addHeapObject(arg2));
 }
 
 function __wasm_bindgen_func_elem_3361(arg0, arg1) {
@@ -281,18 +293,6 @@ function __wasm_bindgen_func_elem_3361(arg0, arg1) {
 
 function __wasm_bindgen_func_elem_8906(arg0, arg1) {
     wasm.__wasm_bindgen_func_elem_8906(arg0, arg1);
-}
-
-function __wasm_bindgen_func_elem_1699(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_1699(arg0, arg1, addHeapObject(arg2));
-}
-
-function __wasm_bindgen_func_elem_8961(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_8961(arg0, arg1, addHeapObject(arg2));
-}
-
-function __wasm_bindgen_func_elem_4228(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_4228(arg0, arg1, addHeapObject(arg2));
 }
 
 function __wasm_bindgen_func_elem_9044(arg0, arg1, arg2, arg3) {

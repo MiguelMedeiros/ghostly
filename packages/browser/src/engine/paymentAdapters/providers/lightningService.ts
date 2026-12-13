@@ -186,7 +186,7 @@ export class LightningService {
       kind: "lightning", network, descriptors, host, defaultId, key: options.key,
       changed: () => { this.schedule(0); events.changed(); },
       refuseReplacing: (providerId, mode) => this.refusal(providerId, mode),
-      refresh: async (provider) => (provider.capabilities.balance ? { balance: (await provider.info()).balance } : {}),
+      refresh: async (provider) => (provider.capabilities.balance ? { balance: provider.readBalance ? await provider.readBalance() : (await provider.info()).balance } : {}),
     });
   }
 
