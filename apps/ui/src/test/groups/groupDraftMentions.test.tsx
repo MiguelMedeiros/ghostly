@@ -57,16 +57,17 @@ describe("a group draft's picked members", () => {
     const slow = vi.fn(() => new Promise<string | null>((resolve) => { fail = resolve; }));
     const first = renderApp(<MessageInput draftId={DRAFT} mentions={mentions} onSend={slow} />);
     const field = screen.getByPlaceholderText<HTMLTextAreaElement>("Message…");
-    await first.user.type(field, "first{Enter}@Bo");
+    // The emoji is two UTF-16 units: the picks' stored `at` counts units, so a shift counted in code points misses Bob.
+    await first.user.type(field, "🎉 first{Enter}@Bo");
     await first.user.click(await screen.findByTestId("mention-option"));
     await first.user.type(field, "look");
     first.unmount();
     await act(async () => { fail("Not connected"); });
 
     const again = composer();
-    expect(again.field).toHaveValue("first\n@Bob look");
+    expect(again.field).toHaveValue("🎉 first\n@Bob look");
     await again.user.type(again.field, "{Enter}");
-    expect(again.onSend).toHaveBeenCalledWith("first\n@Bob look", [{ k: "bobkey", o: 6, l: 4 }]);
+    expect(again.onSend).toHaveBeenCalledWith("🎉 first\n@Bob look", [{ k: "bobkey", o: 8, l: 4 }]);
   });
 
   it("go with the draft when the group is left", async () => {
