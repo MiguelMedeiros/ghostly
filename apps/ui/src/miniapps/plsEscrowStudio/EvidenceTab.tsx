@@ -16,6 +16,7 @@ import {
 } from "./codec";
 import type { BuilderOutcome } from "./BuilderTab";
 import type { StudioTranslate } from "./i18n";
+import { CopyButton } from "./CopyButton";
 
 export function EvidenceTab({
   outcome,
@@ -23,7 +24,7 @@ export function EvidenceTab({
   s,
 }: {
   outcome: BuilderOutcome;
-  onCopyText: (text: string) => void;
+  onCopyText: (text: string) => Promise<boolean>;
   s: StudioTranslate;
 }) {
   const { t } = useI18n();
@@ -379,9 +380,9 @@ export function EvidenceTab({
 
         {disputePreview.ok ? (
           <div className="space-y-2 min-w-0">
-            <Button data-testid="pls-copy-dispute-frame" onClick={() => onCopyText(disputePreview.encoded)}>
+            <CopyButton data-testid="pls-copy-dispute-frame" onCopy={() => onCopyText(disputePreview.encoded)}>
               {s("evidence.copyDisputeFrame")}
-            </Button>
+            </CopyButton>
           </div>
         ) : (
           <Notice

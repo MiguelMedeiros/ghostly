@@ -1,9 +1,10 @@
 // covers: devices.screens
-import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeviceSetView } from "@ghostly/browser/devices/links";
 import type { HandoffView } from "@ghostly/browser/devices/handoff";
 import { DevicesSection } from "../../components/devices/DevicesSection";
+import { DEVICE_SET_EVERY_MS } from "../../lib/devices";
 import { renderApp } from "../render";
 
 /*
@@ -30,14 +31,23 @@ async function shown() {
   app.engine.on("deviceSet", () => set());
   app.engine.on("deviceHandoffView", () => handoff);
   const [self, phone] = await screen.findAllByTestId("device-row");
-  return { self, phone, useHere: () => { handoff = started; } };
+  // The section reads the move again on its next poll: that poll, now, not 3 s of the test's time later.
+  const useHere = async () => {
+    handoff = started;
+    await act(() => vi.advanceTimersByTimeAsync(DEVICE_SET_EVERY_MS));
+  };
+  return { self, phone, useHere };
 }
 
 describe("Profile, Devices: a move the other device started", () => {
+  // The polls' intervals only: the rest of the page, and the test's own waits, keep the real clock.
+  beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setInterval", "clearInterval"] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
   it("the keyboard on Move to iPhone: once the move's steps show, the focus is on them, not on the page", async () => {
     const { phone, useHere } = await shown();
     within(phone).getByTestId("device-move").focus();
-    useHere();
+    await useHere();
     const running = await screen.findByTestId("handoff-running", {}, { timeout: 5_000 });
     expect(screen.queryByTestId("device-move")).toBeNull();
     await waitFor(() => expect(running).toHaveFocus());
@@ -46,7 +56,7 @@ describe("Profile, Devices: a move the other device started", () => {
   it("the keyboard on this device's own ⋮: once the move's steps show, the focus is on them, not on the page", async () => {
     const { self, useHere } = await shown();
     within(self).getByTestId("device-menu-self").focus();
-    useHere();
+    await useHere();
     const running = await screen.findByTestId("handoff-running", {}, { timeout: 5_000 });
     // No Rename while a move runs: the ⋮ holds nothing else on this device's own row.
     expect(screen.queryByTestId("device-menu-self")).toBeNull();
@@ -57,7 +67,7 @@ describe("Profile, Devices: a move the other device started", () => {
     const { useHere } = await shown();
     const field = screen.getByRole("textbox", { name: "Display name" });
     field.focus();
-    useHere();
+    await useHere();
     const running = await screen.findByTestId("handoff-running", {}, { timeout: 5_000 });
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(running).not.toHaveFocus();
@@ -68,7 +78,7 @@ describe("Profile, Devices: a move the other device started", () => {
     const { phone, useHere } = await shown();
     const menu = within(phone).getByTestId("device-menu");
     menu.focus();
-    useHere();
+    await useHere();
     await screen.findByTestId("handoff-running", {}, { timeout: 5_000 });
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(menu).toHaveFocus();

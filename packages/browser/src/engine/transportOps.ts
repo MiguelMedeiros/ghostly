@@ -202,6 +202,8 @@ export class TransportOps {
       const leaving = this.leavingDhtOnly.get(linkId) ?? { had: live.stored.preferredTransport, waiting: 0 };
       leaving.waiting++;
       this.leavingDhtOnly.set(linkId, leaving);
+      const since = Date.now();
+      let applied = false;
       try {
         const preferredTransport = transport === "auto" ? undefined : transport, had = leaving.had;
         const native = transport === "auto" ? (live.link?.availableTransports.includes("webrtc/1") ? undefined : "all")
@@ -232,7 +234,11 @@ export class TransportOps {
           this.node.chatChanged(linkId);
           throw new Error("Transport unavailable");
         }
-      } finally { if (--leaving.waiting === 0 && this.leavingDhtOnly.get(linkId) === leaving) this.leavingDhtOnly.delete(linkId); }
+        applied = true;
+      } finally {
+        if (!applied && transport !== "auto") this.pickNotApplied(linkId, transport, leaving.had, since);
+        if (--leaving.waiting === 0 && this.leavingDhtOnly.get(linkId) === leaving) this.leavingDhtOnly.delete(linkId);
+      }
     } else if (transport !== "auto" && transport !== "webrtc/1" && live?.link && !live.link.availableTransports.includes(transport)
       && transport in this.nativeFactories) {
       // Just started (it waited its turn): its listeners come up behind it, HyperDHT's in 1 to 6 s. The one it names
@@ -346,6 +352,17 @@ export class TransportOps {
     }
     // The chat's own story: its view alone is built again.
     this.node.chatChanged(live.stored.id);
+  }
+
+
+  /**
+   * A transport picked out of DHT only did not apply (`setChatTransport`: refused, or another choice came first): the
+   * line it wrote as the chat left DHT only names what the chat kept (`had`), unless the chat is set to it after all.
+   */
+  private pickNotApplied(linkId: string, transport: PairedTransport, had: PairedTransport | undefined, since: number): void {
+    const live = this.node.links.get(linkId), log = live && this.transportLogOf(live);
+    if (!live || !log || live.stored.preferredTransport === transport) return;
+    if (log.notApplied(transport, had, since)) this.saveTransportLog(live, log);
   }
 
 
