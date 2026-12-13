@@ -183,7 +183,9 @@ describe("the frames of a device link", () => {
     expect(deviceFrameCapability("set-ack")).toBe("devices/1");
     expect(deviceFrameCapability("handoff-hello")).toBe("handoff/1");
     expect(deviceFrameCapability("enroll-grant")).toBe("enroll/1");
-    for (const other of ["paired-message", "group-msg", "device-", "set-", "devices", "", 7, null, undefined]) expect(deviceFrameCapability(other)).toBeNull();
+    expect(deviceFrameCapability("companion-frame")).toBe("companion-sync/1");
+    expect(deviceFrameCapability("companion-auth-init")).toBe("companion-sync/1");
+    for (const other of ["paired-message", "group-msg", "device-", "set-", "companion-", "devices", "", 7, null, undefined]) expect(deviceFrameCapability(other)).toBeNull();
   });
 
   it("a ping is echoed with its nonce, and nothing else is", () => {

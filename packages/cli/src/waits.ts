@@ -48,11 +48,14 @@ export async function waitForEdit(ctx: ApiContext, chat: string, messageId: stri
   }
 }
 
-/** Waits until the contact confirmed my removal of a message, which is already gone here. */
-export async function waitForRemoval(ctx: ApiContext, chat: string, messageId: string, ms: number): Promise<void> {
+/**
+ * Waits until the contact confirmed my removal of a message, which is already gone here. `waitsLive`, read at the
+ * timeout: why it does not go by itself (a chat on the DHT only), said in place of "it still goes".
+ */
+export async function waitForRemoval(ctx: ApiContext, chat: string, messageId: string, ms: number, waitsLive?: () => string | undefined): Promise<void> {
   const until = performance.now() + ms;
   while (node(ctx).removalPending({ linkId: chat, messageId })) {
-    if (performance.now() >= until || stopped(ctx)) throw new CliError("timeout", `${ended(ctx, ms)}: the message is gone here and the contact has not confirmed yet. Its removal ${goesOn(ctx, chat)}`, known(ctx, { messageId }));
+    if (performance.now() >= until || stopped(ctx)) throw new CliError("timeout", `${ended(ctx, ms)}: the message is gone here and the contact has not confirmed yet. ${waitsLive?.() ?? `Its removal ${goesOn(ctx, chat)}`}`, known(ctx, { messageId }));
     await new Promise((resolve) => setTimeout(resolve, 250));
     if (callGone()?.aborted) throw connectionClosed();
   }
@@ -78,7 +81,8 @@ export async function purgeMessage(ctx: ApiContext, message: StoredMessage): Pro
     gone = !(await node(ctx).getMessage(chat, messageId));
   }
   if (gone) await node(ctx).forgetQuotesOf(message);
-  await ctx.runtime.store.compact({ scrub: true });
+  ctx.companion?.noteMessageDeleted(chat.startsWith("group:") ? chat : `chat:${chat}`, messageId);
+  await Promise.all([ctx.runtime.store.compact({ scrub: true }), ctx.companion?.flush()]);
   if (!gone) throw new CliError("timeout", `Timed out after ${PURGE_WAIT_MS / 1000} s: the message is deleted, but what it said may stay in the profile's store until its next fold (within the hour)`, { messageId, deleted: messageId });
 }
 
@@ -93,7 +97,7 @@ export function foldsAnyway(method: Method): Method {
   return async (ctx, params, call) => {
     try { return await method(ctx, params, call); } catch (error) {
       if (params.purge !== true || !(error instanceof CliError) || (error.code !== "not_found" && error.code !== "refused")) throw error;
-      await ctx.runtime.store.compact({ scrub: true });
+      await Promise.all([ctx.runtime.store.compact({ scrub: true }), ctx.companion?.reconcileAndFlush()]);
       // Said first: a refusal may end in a command to paste (`... is a group, not a chat: ghostly message delete ...`).
       throw new CliError(error.code, `The store was folded anyway, so a deleted copy of it is gone from the profile's folder. ${error.message}`, { ...error.details, purged: true });
     }
@@ -202,7 +206,8 @@ async function waitForDelivery(ctx: ApiContext, chat: string, messageId: string,
       try {
         const done = look(message);
         if (done) finish(null, done);
-        else if (last) finish(new CliError("timeout", `${ended(ctx, ms)}: the message is ${message?.delivery ?? "not sent yet"} and ${goesOn(ctx, chat)}`, known(ctx, { messageId, delivery: message?.delivery ?? null })));
+        // A message that waits says why (no relay took it, one before it waits): the timeout read as a slow network.
+        else if (last) finish(new CliError("timeout", `${ended(ctx, ms)}: the message is ${message?.delivery ?? "not sent yet"} and ${goesOn(ctx, chat)}${message?.delivery === "waiting" && message.deliveryError ? `. ${message.deliveryError}` : ""}`, known(ctx, { messageId, delivery: message?.delivery ?? null })));
       } catch (error) { finish(error); }
     }, finish);
     const giveUp = () => check(true);
