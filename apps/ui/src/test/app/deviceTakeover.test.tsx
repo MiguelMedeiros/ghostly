@@ -88,7 +88,7 @@ describe("restoring a backup where a device set exists (WISP 06)", () => {
     expect(await screen.findByTestId("restore-guard-title")).toHaveTextContent("This profile is active on another device");
     expect(screen.getByTestId("restore-guard-title")).not.toHaveTextContent("Desktop");
     await user.click(screen.getByTestId("restore-add-instead"));
-    expect(await screen.findByText(/On your other device, open Profile, then Add a device/)).toBeInTheDocument();
+    expect(await screen.findByTestId("backup-done")).toHaveTextContent(/On your other device, open Profile, then Add a device/);
   });
 
   it("Add this device instead says where to start, and restores nothing", async () => {
@@ -96,7 +96,8 @@ describe("restoring a backup where a device set exists (WISP 06)", () => {
     engine.on("deviceTurnPeek", () => ({ result: "other", record: { turn: 501, active: 0, slots: [{ key: KEY, name: "MacBook" }, null, null, null] } }));
     await user.click(screen.getByTestId("restore-go"));
     await user.click(await screen.findByTestId("restore-add-instead"));
-    expect(await screen.findByText(/On MacBook, open Profile, then Add a device/)).toBeInTheDocument();
+    // The name isolated, as the guard's title says it: "MacBook (old)" kept its brackets apart in an Arabic line.
+    expect(await screen.findByTestId("backup-done")).toHaveTextContent(/On ⁨MacBook⁩, open Profile, then Add a device/);
     expect(restoreOpenedBackup).not.toHaveBeenCalled();
   });
 
@@ -236,6 +237,25 @@ describe("a replaced device (WISP 06 § User experience: \"Use here\", \"It wasn
     expect(engine.callsTo("deviceForkDiscard")).toEqual([]);
     expect(screen.getByTestId("settings-fork")).toHaveTextContent("Discard this copy for good?");
   });
+
+  it("while a copy is being discarded, another copy's Discard waits, so a failure is said on the copy that failed", async () => {
+    const a = Date.UTC(2026, 9, 2, 9, 30), b = Date.UTC(2026, 10, 1, 18, 5);
+    const { user, engine } = renderApp(<ForkRows forks={["ghostly_a", "ghostly_b"]} keptAt={{ ghostly_a: a, ghostly_b: b }} />);
+    let fail: (e: Error) => void = () => undefined;
+    engine.on("deviceForkDiscard", () => new Promise((_, reject) => { fail = reject; }));
+    await user.click(screen.getAllByTestId("settings-fork-discard")[0]);
+    await waitFor(() => expect(screen.getByTestId("settings-fork-discard-confirm")).toBeEnabled());
+    await user.click(screen.getByTestId("settings-fork-discard-confirm"));
+    const other = screen.getByTestId("settings-fork-discard");
+    expect(other).toBeDisabled();
+    await user.click(other);
+    act(() => fail(new Error("The copy could not be removed")));
+    const [first, second] = screen.getAllByTestId("settings-fork");
+    await waitFor(() => expect(first).toHaveTextContent("The copy could not be removed"));
+    expect(second).not.toHaveTextContent("The copy could not be removed");
+    expect(second).not.toHaveTextContent("Discard this copy for good?");
+    expect(engine.callsTo("deviceForkDiscard")).toEqual([{ database: "ghostly_a" }]);
+  });
 });
 
 describe("the forced takeover on the standby screen", () => {
@@ -316,6 +336,24 @@ describe("the forced takeover on the standby screen", () => {
     expect(engine.callsTo("deviceHandoffPull")).toHaveLength(1);
   });
 
+  it("Use here's Escape and × do nothing while the pull starts, so a refusal is still said in its dialog", async () => {
+    const { user, engine } = renderApp(<DeviceStandby gate={{ state: "standby", activeDevice: "MacBook" }} />);
+    let refuse = () => {};
+    engine.on("deviceTakeoverInfo", () => ({ offered: false }));
+    engine.on("deviceHandoffPull", () => new Promise((_, reject) => { refuse = () => reject(new Error("handoff-unreachable: Can't reach the active device.")); }));
+    await user.click(await screen.findByTestId("handoff-use-here"));
+    await user.type(screen.getByTestId("handoff-password"), "a long lock password");
+    await user.click(screen.getByTestId("handoff-start"));
+    screen.getByTestId("handoff-use-here-dialog").dispatchEvent(new Event("cancel", { cancelable: true }));
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByTestId("handoff-use-here-dialog")).toBeInTheDocument();
+    act(() => refuse());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach MacBook.");
+    // Once it answered, the × closes it again.
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByTestId("handoff-use-here-dialog")).toBeNull());
+  });
+
   it("a standby with a frozen copy offers My other device is lost or broken; one without a copy offers nothing", async () => {
     const first = renderApp(<DeviceStandby gate={{ state: "standby", activeDevice: "MacBook" }} />);
     first.engine.on("deviceTakeoverInfo", () => ({ offered: true, device: "MacBook", copy: "frozen", password: true }));
@@ -388,6 +426,43 @@ describe("Manage groups from this device", () => {
     expect(confirm).toHaveFocus();
   });
 
+  it("turned on, the line goes with the Confirm that had the focus: the focus goes to the group's name, not the page", async () => {
+    fakeEngine.update({ groups: [adminGroup({ adminOff: true })] });
+    const { user, engine } = renderApp(<Routes><Route path="/group/:groupId" element={<GroupChat />} /></Routes>, { route: "/group/group-1" });
+    engine.on("setGroupManage", () => { fakeEngine.update({ groups: [adminGroup()] }); });
+    await user.click(await screen.findByTestId("group-manage-open"));
+    await user.click(screen.getByTestId("group-manage-confirm"));
+    await waitFor(() => expect(screen.queryByTestId("group-manage-off")).toBeNull());
+    expect(screen.getByTestId("group-name")).toHaveFocus();
+  });
+
+  it("turned on while the focus went elsewhere, the line's going leaves it there", async () => {
+    fakeEngine.update({ groups: [adminGroup({ adminOff: true })] });
+    const { user, engine } = renderApp(<Routes><Route path="/group/:groupId" element={<GroupChat />} /></Routes>, { route: "/group/group-1" });
+    let done!: () => void;
+    engine.on("setGroupManage", () => new Promise<void>(resolve => { done = resolve; }));
+    await user.click(await screen.findByTestId("group-manage-open"));
+    await user.click(screen.getByTestId("group-manage-confirm"));
+    screen.getByTestId("group-options").focus();
+    await act(async () => { fakeEngine.update({ groups: [adminGroup()] }); done(); });
+    expect(screen.queryByTestId("group-manage-off")).toBeNull();
+    expect(screen.getByTestId("group-options")).toHaveFocus();
+  });
+
+  it("turned on from another device while its warning is open, and off here again later: the line starts from Turn on", async () => {
+    fakeEngine.update({ groups: [adminGroup({ adminOff: true })] });
+    const { user } = renderApp(<Routes><Route path="/group/:groupId" element={<GroupChat />} /></Routes>, { route: "/group/group-1" });
+    await user.click(await screen.findByTestId("group-manage-open"));
+    expect(screen.getByTestId("group-manage-warning")).toBeInTheDocument();
+    act(() => fakeEngine.update({ groups: [adminGroup()] }));
+    expect(screen.queryByTestId("group-manage-off")).toBeNull();
+    // The focus was on Cancel, which went with the line: nothing here was confirmed, so the line does not move it.
+    expect(screen.getByTestId("group-name")).not.toHaveFocus();
+    act(() => fakeEngine.update({ groups: [adminGroup({ adminOff: true })] }));
+    expect(screen.getByTestId("group-manage-open")).toBeInTheDocument();
+    expect(screen.queryByTestId("group-manage-warning")).toBeNull();
+  });
+
   it("Turn on hands the focus to the warning's Cancel, and Cancel hands it back to Turn on", async () => {
     fakeEngine.update({ groups: [adminGroup({ adminOff: true })] });
     const { user } = renderApp(<Routes><Route path="/group/:groupId" element={<GroupChat />} /></Routes>, { route: "/group/group-1" });
@@ -397,12 +472,12 @@ describe("Manage groups from this device", () => {
     expect(screen.getByTestId("group-manage-open")).toHaveFocus();
   });
 
-  it("Turn on, Confirm and Cancel are thumb-sized on a phone", async () => {
+  it("Turn on, Confirm and Cancel are thumb-sized on a phone (including >= 768 px phones on their side)", async () => {
     fakeEngine.update({ groups: [adminGroup({ adminOff: true })] });
     const { user } = renderApp(<Routes><Route path="/group/:groupId" element={<GroupChat />} /></Routes>, { route: "/group/group-1" });
-    expect(await screen.findByTestId("group-manage-open")).toHaveClass("max-md:min-h-11", "max-md:px-3");
+    expect(await screen.findByTestId("group-manage-open")).toHaveClass("touch:min-h-11", "touch:px-3");
     await user.click(screen.getByTestId("group-manage-open"));
-    for (const id of ["group-manage-confirm", "group-manage-cancel"]) expect(screen.getByTestId(id)).toHaveClass("max-md:min-h-11", "max-md:px-3");
+    for (const id of ["group-manage-confirm", "group-manage-cancel"]) expect(screen.getByTestId(id)).toHaveClass("touch:min-h-11", "touch:px-3");
   });
 
   it("is not shown where admin work is on", async () => {

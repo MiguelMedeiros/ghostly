@@ -151,6 +151,8 @@ export function parseMessage(text: string, ctx: ParseContext = {}, detectors: re
     const close = text.indexOf("```", start);
     // No closing fence anywhere after this one: none of the later ones closes either.
     if (close < 0) break;
+    // Closed on its own line, it is inline code too, with more lines after it: the line stays text.
+    if (close < lineEnd) { fence.lastIndex = lineEnd; continue; }
     let code = text.slice(start, close);
     if (code.endsWith("\n")) code = code.slice(0, -1);
     if (!code.trim()) { fence.lastIndex = close; continue; }
