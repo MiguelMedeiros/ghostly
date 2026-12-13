@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import packageJson from "../package.json" with { type: "json" };
 import { greeting, HELLO, newDaemonSecret, proof, removeDaemonSecret } from "../src/daemonProof";
 import { createProfile, profilePaths } from "../src/profiles";
-import { error, ghostly, home, hyperdhtTestnet, localRelay, ok, type Result } from "./support/cli";
+import { daemonSocket, error, ghostly, home, hyperdhtTestnet, localRelay, ok, type Result } from "./support/cli";
 // covers: headless.daemon, headless.cli
 
 /**
@@ -53,7 +53,7 @@ describe.skipIf(process.platform === "win32")("a read the daemon left unanswered
         connection.write(JSON.stringify({ id, result }) + "\n");
       });
     });
-    await new Promise<void>((resolve) => server.listen(paths.socket, resolve));
+    await new Promise<void>((resolve) => server.listen(daemonSocket(paths), resolve));
     cleanups.push(() => { server.close(); rmSync(paths.socket, { force: true }); });
     return { dir, methods, asked };
   }
@@ -162,7 +162,10 @@ describe.skipIf(process.platform === "win32")("a read the daemon left unanswered
     /** `chat list`s started with `daemon <sub>`, `at` ms after it: each answers (exit 0), as one started later does. */
     async function race(dir: string, sub: "stop" | "restart", at: number[]): Promise<Result[]> {
       const stopping = ghostly(["--home", dir, "daemon", sub], { env });
-      const reads = at.map((ms) => new Promise<Result>((resolve) => setTimeout(() => resolve(ghostly(["--home", dir, "chat", "list"], { env })), ms)));
+      // What is waited for, not how long (oneShotBusy's): once the daemon is gone the reads take the profile in turn, and
+      // on a loaded CI runner one held it past 5 s, so the one behind it failed busy.
+      const waits = { ...env, GHOSTLY_TEST_HOLDER_WAIT_MS: "30000" };
+      const reads = at.map((ms) => new Promise<Result>((resolve) => setTimeout(() => resolve(ghostly(["--home", dir, "chat", "list"], { env: waits })), ms)));
       ok(await stopping);
       return Promise.all(reads);
     }

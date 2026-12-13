@@ -10,5 +10,5 @@ const openpgp = join(createRequire(import.meta.url).resolve("openpgp"), "../../l
 export default defineConfig({
   resolve: { alias: [{ find: /^openpgp\/lightweight$/, replacement: openpgp }] },
   // `--shard` by time (CI's draft tier runs the CLI in two halves); without --shard, Vitest's own order.
-  test: { maxWorkers, reporters, exclude: quarantined(), testTimeout: 30_000, globalSetup: ["test/support/build.ts"], sequence: { sequencer: TimedShards } },
+  test: { maxWorkers, reporters, exclude: quarantined(import.meta.dirname), testTimeout: 30_000, globalSetup: ["test/support/build.ts"], sequence: { sequencer: TimedShards } },
 });

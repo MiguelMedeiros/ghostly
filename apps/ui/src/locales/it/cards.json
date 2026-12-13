@@ -80,6 +80,7 @@
     "close": "Chiudi",
     "empty": "Nessuna attività in corso",
     "failedCount": "{{count}} non riuscite",
+    "failedCount_one": "{{count}} non riuscita",
     "finishedCount": "Concluse ({{count}})",
     "idle": "Niente in corso",
     "info": "I bot pubblicano queste schede e le tengono aggiornate. Tocca una scheda per andarci nella chat.",

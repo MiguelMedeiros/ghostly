@@ -5,7 +5,7 @@ import type { RoutineCard, TaskCard } from "@ghostly/core";
 import { useI18n } from "../contexts/I18nContext";
 import { faceCandidates, faceChoice, shownContactName, useFaceChoices, type ContactFace } from "../components/identities/contactFace";
 import type { MemberFaceOf } from "../components/chat/SenderAvatar";
-import { authorName, groupPath, memberPhoto } from "../lib/groups";
+import { authorName, groupPath, memberPhoto, othersName } from "../lib/groups";
 import { contactTag } from "../lib/publicKeyLabel";
 import { sameValue } from "../lib/sameValue";
 import { listShownSessions } from "../lib/storage";
@@ -264,7 +264,7 @@ export function useTaskBoard(): TaskBoardData {
   return useMemo(() => {
     const groupOf = new Map(groups.map((g) => [`group:${g.id}`, g]));
     /** A 1:1 chat's contact as its chat names and shows them, per chat. */
-    const peerOf = new Map<string, { session: BoardSession; key: string; name: string; picture?: string }>();
+    const peerOf = new Map<string, { session: BoardSession; key: string; name: string; faceName: string; picture?: string }>();
     const face = (link: BoardLink) => {
       const choice = faceChoice(link.peerPubKeyZ32);
       return choice && choice !== "none" ? link.faces.find((f) => f.provider === choice.provider && f.subject === choice.subject) : undefined;
@@ -273,8 +273,10 @@ export function useTaskBoard(): TaskBoardData {
       const session = sessions.find((s) => s.peerPubKeyB64 === link.peerPubKeyZ32);
       if (!session) continue;
       const shown = face(link);
-      const name = shownContactName({ nickname: session.label, face: shown, nick: session.nick ?? link.peerNick, fallback: t("common.unnamedContact", { key: contactTag(session.peerPubKeyB64) }) }).name;
-      peerOf.set(link.id, { session, key: session.peerPubKeyB64, name, picture: shown?.photo ?? link.peerAvatar });
+      const faceName = shownContactName({ nickname: session.label, face: shown, nick: session.nick ?? link.peerNick, fallback: t("common.unnamedContact", { key: contactTag(session.peerPubKeyB64) }) }).name;
+      // A contact who calls themselves "You" is quoted, as a group member is (`authorName`): their cards never read as mine.
+      // Their face's initial is still their name's own first letter, not the quote mark.
+      peerOf.set(link.id, { session, key: session.peerPubKeyB64, name: othersName(faceName, t), faceName, picture: shown?.photo ?? link.peerAvatar });
     }
     const known = new Set([...peerOf.keys(), ...groupOf.keys()]);
     const senderOf = cardSenders(links, groups);
@@ -315,7 +317,7 @@ export function useTaskBoard(): TaskBoardData {
           return { key: entry.author, name: member?.nick || group.formerNames?.[entry.author] || "", ...(picture && { picture }) };
         }
         const peer = peerOf.get(entry.linkId);
-        return peer && { key: peer.key, name: peer.name, ...(peer.picture && { picture: peer.picture }) };
+        return peer && { key: peer.key, name: peer.faceName, ...(peer.picture && { picture: peer.picture }) };
       },
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `choices` counts the changes of how a contact is shown

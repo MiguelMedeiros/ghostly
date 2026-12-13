@@ -53,6 +53,7 @@ export function mentionedMembers(mentions: readonly GroupMention[] | undefined, 
 export class GroupWakeLimiter {
   private readonly members = new Map<string, number>();
   private readonly groups = new Map<string, number[]>();
+  private latest = -Infinity;
   constructor(
     private readonly memberInterval = GROUP_WAKE_MEMBER_INTERVAL_MS,
     private readonly groupLimit = GROUP_WAKE_GROUP_LIMIT,
@@ -60,6 +61,12 @@ export class GroupWakeLimiter {
   ) {}
   /** Whether a wake-up to `member` for `group` may go now; if so, it counts against both. */
   take(group: string, member: string, now = Date.now()): boolean {
+    if (now < this.latest) {
+      const step = this.latest - now;
+      for (const [key, at] of this.members) this.members.set(key, Math.min(at - step, now));
+      for (const [key, list] of this.groups) this.groups.set(key, list.map(at => Math.min(at - step, now)));
+    }
+    this.latest = now;
     const before = this.members.get(member);
     if (before !== undefined && now - before < this.memberInterval) return false;
     const recent = (this.groups.get(group) ?? []).filter(at => now - at < this.groupWindow);

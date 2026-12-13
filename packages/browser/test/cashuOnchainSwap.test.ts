@@ -30,6 +30,8 @@ const BOLTZ_REFUND_PK_HEX = bytesToHex(secp256k1.getPublicKey(BOLTZ_REFUND_SK, t
 
 const mintControl = vi.hoisted(() => ({
   nut05Onchain: false,
+  /** The mints that pay out on-chain, when not every mint does as `nut05Onchain` says. */
+  nut05OnchainMints: null as Set<string> | null,
   inputFeePerProof: 0,
   mintRequest: vi.fn(async (opts: unknown) => opts),
   createMeltQuoteBolt11: vi.fn(),
@@ -53,7 +55,7 @@ vi.mock("@cashu/cashu-ts", async (importOriginal) => {
       getMintInfo = () => {
         const methods = [
           { method: "bolt11", unit: "sat", min_amount: 1, max_amount: 1_000_000 },
-          ...(mintControl.nut05Onchain
+          ...((mintControl.nut05OnchainMints ? mintControl.nut05OnchainMints.has(this.url) : mintControl.nut05Onchain)
             ? [{ method: "onchain", unit: "sat", min_amount: 1_000, max_amount: 500_000 }]
             : []),
         ];
@@ -221,11 +223,23 @@ function textResponse(body: string, status = 200): Response {
   });
 }
 
+const SIGNET_GENESIS = "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6";
+
+/** Block 0 of the chain a test Esplora serves (`/block-height/0`): local ones are regtest, public ones by host and path. */
+function blockZero(url: string): Response {
+  const base = url.slice(0, -"/block-height/0".length);
+  if (base.startsWith("http://127.0.0.1")) return textResponse("0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206");
+  if (base.includes("mutinynet") || base.includes("/signet")) return textResponse(SIGNET_GENESIS);
+  if (base.includes("/testnet")) return textResponse("000000000933ea01ad0ee984209779baaec3ced90fa3f408719526f8d77f4943");
+  return textResponse("000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f");
+}
+
 describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     dropDataKey();
     mintControl.nut05Onchain = false;
+    mintControl.nut05OnchainMints = null;
     mintControl.inputFeePerProof = 0;
     await transact(
       [STORES.proofs, STORES.payments, STORES.walletTx, STORES.swaps, STORES.melts, STORES.quotes, STORES.settings],
@@ -277,6 +291,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url.endsWith("/fee-estimates")) {
         return jsonResponse({ "3": 2 });
       }
@@ -427,6 +442,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse("500");
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -477,7 +493,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
         if (!lockupUtxo) return jsonResponse([]);
         return jsonResponse([
-          { txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats },
+          { txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } },
         ]);
       }
       if (url === `${boltzUrl}/v2/chain/BTC/transaction` && init?.method === "POST") {
@@ -610,6 +626,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse("510");
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -659,7 +676,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       }
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
         if (!lockupVisibleInMempool || !lockupUtxo) return jsonResponse([]);
-        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats }]);
+        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } }]);
       }
       if (url.includes("/v2/swap/") && !url.endsWith("/reverse")) {
         return jsonResponse({ status: "invoice.set" });
@@ -776,6 +793,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse("500");
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -924,6 +942,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse(swapExpiredOnBoltz ? "700" : "500");
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -1039,6 +1058,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 3 });
       if (url === `${TEST_MINT}/v1/melt/quote/onchain`) {
         return jsonResponse({
@@ -1155,6 +1175,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse(String(tipHeight));
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -1204,7 +1225,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       }
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
         if (!lockupUtxo) return jsonResponse([]);
-        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats }]);
+        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } }]);
       }
       if (url === `${esploraUrl}/tx` && init?.method === "POST") {
         const txHex = String(init.body);
@@ -1329,6 +1350,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 2 });
       if (url === `${mintA}/v1/melt/quote/onchain` || url === `${mintB}/v1/melt/quote/onchain`) {
         return jsonResponse({
@@ -1420,6 +1442,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse("500");
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -1469,7 +1492,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       }
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
         if (!lockupUtxo) return jsonResponse([]);
-        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats }]);
+        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } }]);
       }
       if (url === `${esploraUrl}/tx` && init?.method === "POST") {
         esploraPostAttempts += 1;
@@ -1571,6 +1594,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse("500");
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -1689,11 +1713,12 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     const boltzUrl = "http://127.0.0.1:9001";
     const esploraUrl = "http://127.0.0.1:47002";
 
-    // 11a. SSRF & query/fragment filtering on custom boltzUrl / esploraUrls.
+    // 11a. SSRF & query/fragment filtering on custom boltzUrl / esploraUrls (offline: nothing here may reach the network).
     const baseWallet = new CashuWallet(
       () => [TEST_MINT],
       { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
       () => [TEST_MINT],
+      { fetch: vi.fn(async () => Promise.reject(new TypeError("offline"))) as unknown as typeof fetch },
     );
     for (const badUrl of [
       "https://10.0.0.1/api",
@@ -1714,7 +1739,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
         }),
       ).rejects.toMatchObject({ code: "invalid_input" });
     }
-    // Signet without explicit boltzUrl refuses Boltz reverse swap rather than mixing Mutinynet Boltz + Signet Esplora.
+    // Signet without explicit boltzUrl refuses the Boltz route: no public network has a default swap service.
     await expect(
       baseWallet.quoteCashuToOnchain({
         amountSats: 5_000,
@@ -1723,7 +1748,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
         bitcoinNetwork: "signet",
         route: "boltz_reverse_swap",
       }),
-    ).rejects.toMatchObject({ code: "invalid_input" });
+    ).rejects.toMatchObject({ code: "unsupported_onchain_melt" });
     await baseWallet.stop();
 
     // 11b. Esplora-only tip height check (fails closed if Esplora tip fails) + 36-block non-regtest headroom!
@@ -1731,6 +1756,8 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     let boltzTimeoutHeight = 1_020; // delta = 20 < 36 when tip = 1000!
     const tipCheckFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      // This local Esplora stands for a Mutinynet one: a signet's block 0.
+      if (url.endsWith("/block-height/0")) return textResponse(SIGNET_GENESIS);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) {
         return esploraTipOk ? textResponse("1000") : textResponse("down", 503);
@@ -1822,6 +1849,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     const sendBudget = 10_000;
     const sendFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 2 });
       if (url === `${TEST_MINT}/v1/melt/quote/onchain`) {
         const req = JSON.parse(String(init?.body)) as { amount: number };
@@ -1905,6 +1933,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     let boltzSendSwapCounter = 0;
     const boltzSendFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse("500");
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -2085,6 +2114,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const r3Fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse(String(tipHeight));
       if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
@@ -2137,7 +2167,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
       }
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
         if (!lockupUtxo || tx1MinedBeforeBumpPost) return jsonResponse([]);
-        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats }]);
+        return jsonResponse([{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } }]);
       }
       if (url === `${esploraUrl}/tx` && init?.method === "POST") {
         const txHex = String(init.body);
@@ -2288,6 +2318,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     let outspendMode: "our_claim" | "boltz_refund" = "our_claim";
     const outspendFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === `${esploraUrl}/blocks/tip/height`) return textResponse("555");
       if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) return jsonResponse([]);
       if (url === `${esploraUrl}/tx/${lockupUtxo!.txid}/outspend/${lockupUtxo!.vout}`) {
@@ -2378,6 +2409,7 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
 
     const umbrelFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
       const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
       if (url === "https://blockstream.info/api/fee-estimates") return jsonResponse({ "3": 4 });
       if (url === "https://mutinynet.com/api/fee-estimates") return jsonResponse({ "3": 2 });
       if (url === `${MAINNET_MINT}/v1/melt/quote/onchain`) {
@@ -2477,5 +2509,387 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     expect((mintControl.mintRequest.mock.calls[2]![0] as { requestTimeout?: number }).requestTimeout).toBe(30_000);
 
     await umbrelWallet.stop();
+  });
+
+  it("13. keeps sending a claim whose preimage is already out after the timeout block, while the lockup is unspent", async () => {
+    await seedProofs(TEST_MINT, [[25_000, "late-25000"]]);
+    const destAddress = fakeAddress();
+    const boltzUrl = "http://127.0.0.1:9001";
+    const esploraUrl = "http://127.0.0.1:47002";
+
+    let tipHeight = 500;
+    let verifiedTreeFromServer: ReturnType<typeof buildBoltzReverseSwapTree> extends { ok: true; tree: infer T } | { ok: false } ? T : never;
+    let lockupUtxo: { txid: string; vout: number; amountSats: number } | undefined;
+    const broadcastedTxs: { txid: string; payoutSats: number }[] = [];
+    let statusMode: "unconfirmed" | "evicted" = "unconfirmed";
+
+    mintControl.createMeltQuoteBolt11.mockImplementation(async (invoice: string) => {
+      const match = /^lnbcrt(\d+)n1/i.exec(invoice);
+      return {
+        quote: "late_melt_q1",
+        request: invoice,
+        amount: Amount.from(match ? Number(match[1]) / 10 : 0),
+        fee_reserve: Amount.from(100),
+        state: "UNPAID",
+        expiry: Math.floor(Date.now() / 1000) + 3600,
+      };
+    });
+    mintControl.completeMelt.mockImplementation(async () => ({
+      quote: { quote: "late_melt_q1", state: "PAID" },
+      change: [],
+      outputData: [],
+    }));
+    mintControl.checkMeltQuoteBolt11.mockResolvedValue({ quote: "late_melt_q1", state: "PAID", change: [] });
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
+      if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
+      if (url === `${esploraUrl}/blocks/tip/height`) return textResponse(String(tipHeight));
+      if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
+        return jsonResponse({
+          BTC: {
+            BTC: {
+              hash: "pair_late",
+              limits: { minimal: 1_000, maximal: 10_000_000 },
+              fees: { percentage: 0.5, minerFees: { lockup: 150, claim: 140 } },
+            },
+          },
+        });
+      }
+      if (url === `${boltzUrl}/v2/swap/reverse` && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { invoiceAmount: number; preimageHash: string; claimPublicKey: string };
+        const builtTree = buildBoltzReverseSwapTree({
+          preimageHash: body.preimageHash,
+          claimPublicKey: body.claimPublicKey,
+          refundPublicKey: BOLTZ_REFUND_PK_HEX,
+          timeoutBlockHeight: 550,
+          bitcoinNetwork: "regtest",
+        });
+        if (!builtTree.ok) throw new Error(builtTree.reason);
+        verifiedTreeFromServer = builtTree.tree;
+        const onchainAmount = body.invoiceAmount - Math.ceil(body.invoiceAmount * 0.005) - 150;
+        const lockup = buildLockupRawTx(builtTree.tree.scriptPubKey, onchainAmount);
+        lockupUtxo = { txid: lockup.txid, vout: lockup.vout, amountSats: onchainAmount };
+        return jsonResponse(
+          {
+            id: "boltz_late_swap",
+            invoice: fakeInvoice(body.invoiceAmount, hexToBytes(body.preimageHash)),
+            onchainAmount,
+            timeoutBlockHeight: 550,
+            lockupAddress: builtTree.tree.lockupAddress,
+            refundPublicKey: BOLTZ_REFUND_PK_HEX,
+            swapTree: {
+              claimLeaf: { version: 0xc0, output: builtTree.tree.claimLeaf.scriptHex },
+              refundLeaf: { version: 0xc0, output: builtTree.tree.refundLeaf.scriptHex },
+            },
+          },
+          201,
+        );
+      }
+      if (url.startsWith(`${esploraUrl}/address/`) && url.endsWith("/utxo")) {
+        return jsonResponse(
+          lockupUtxo
+            ? [{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } }]
+            : [],
+        );
+      }
+      if (lockupUtxo && url === `${esploraUrl}/tx/${lockupUtxo.txid}/outspend/${lockupUtxo.vout}`) {
+        return jsonResponse({ spent: false });
+      }
+      if (url === `${esploraUrl}/tx` && init?.method === "POST") {
+        const verified = verifyBoltzReverseClaimTx({
+          txHex: String(init.body),
+          verifiedTree: verifiedTreeFromServer!,
+          utxo: { ...lockupUtxo!, scriptPubKeyHex: verifiedTreeFromServer!.scriptPubKeyHex },
+          expectedDestinationAddress: destAddress,
+        });
+        if (!verified.ok) return textResponse("invalid", 400);
+        broadcastedTxs.push({ txid: verified.txid, payoutSats: verified.payoutSats });
+        return textResponse(verified.txid);
+      }
+      if (url === `${boltzUrl}/v2/chain/BTC/transaction` && init?.method === "POST") {
+        return jsonResponse({ id: "relayed" }, 201);
+      }
+      if (url.startsWith(`${esploraUrl}/tx/`) && url.endsWith("/status")) {
+        if (statusMode === "evicted") return textResponse("Transaction not found", 404);
+        return jsonResponse({ confirmed: false });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+
+    const wallet = new CashuWallet(
+      () => [TEST_MINT],
+      { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
+      () => [TEST_MINT],
+      { fetch: mockFetch as unknown as typeof fetch, pollIntervalMs: 20, watchTimeoutMs: 5_000, recoveryIntervalMs: 60_000 },
+    );
+
+    const firstView = await wallet.withdrawCashuToOnchain({
+      amountSats: 10_000,
+      destination: destAddress,
+      network: "testnet",
+      bitcoinNetwork: "regtest",
+      boltzUrl,
+      esploraUrls: [esploraUrl],
+      feeRateSatPerVb: 2,
+    });
+    expect(firstView.state).toBe("claim_pending");
+    expect(broadcastedTxs).toHaveLength(1);
+
+    // The claim (and with it the preimage, so the melt is paid) left the mempool while the app was closed, and the app
+    // opens again past the timeout block with the lockup still unspent: the claim is the only way to the coins, so it
+    // goes out again, with a higher fee, before Boltz's refund can take them.
+    statusMode = "evicted";
+    tipHeight = 555;
+    const afterTimeout = await wallet.recoverPendingOnchainSwaps({ network: "testnet" });
+    const view = afterTimeout.find((s) => s.id === "boltz-boltz_late_swap");
+    expect(broadcastedTxs).toHaveLength(2);
+    expect(broadcastedTxs[1]!.payoutSats).toBeLessThan(broadcastedTxs[0]!.payoutSats);
+    expect(view?.state).toBe("claim_pending");
+    expect(view?.txid).toBe(broadcastedTxs[1]!.txid);
+
+    // Still in the mempool past the timeout block: bumped again, as Boltz's refund now competes with it.
+    statusMode = "unconfirmed";
+    tipHeight = 556;
+    const afterBump = await wallet.recoverPendingOnchainSwaps({ network: "testnet" });
+    expect(broadcastedTxs).toHaveLength(3);
+    expect(broadcastedTxs[2]!.payoutSats).toBeLessThan(broadcastedTxs[1]!.payoutSats);
+    expect(afterBump.find((s) => s.id === "boltz-boltz_late_swap")?.txid).toBe(broadcastedTxs[2]!.txid);
+
+    // A claim only signed (`claiming`: its first broadcast was refused) and a melt not settled: the preimage never went
+    // out, so past the timeout block it stays in.
+    const stored = await wrap<StoredOnchainSwap | undefined>(
+      (await store(STORES.settings, "readonly")).get(swapStorageKey("boltz-boltz_late_swap")),
+    );
+    expect(stored?.txid).toBeTruthy();
+    await transact([STORES.settings], (stores) => {
+      stores[STORES.settings].put(
+        { ...stored!, state: "claiming", cashuSettledSpentSats: undefined },
+        swapStorageKey("boltz-boltz_late_swap"),
+      );
+    });
+    statusMode = "evicted";
+    await wallet.recoverPendingOnchainSwaps({ network: "testnet" });
+    expect(broadcastedTxs).toHaveLength(3);
+
+    // The same `claiming` row once the melt settled paid (the broadcast's answer was lost, but Boltz got the preimage):
+    // the claim goes out.
+    await transact([STORES.settings], (stores) => {
+      stores[STORES.settings].put(
+        { ...stored!, state: "claiming", cashuSettledSpentSats: 10_300 },
+        swapStorageKey("boltz-boltz_late_swap"),
+      );
+    });
+    await wallet.recoverPendingOnchainSwaps({ network: "testnet" });
+    expect(broadcastedTxs).toHaveLength(4);
+    await wallet.stop();
+  });
+
+  it("14. refuses a mint without NUT-05 onchain on every public network when no swap service is given, asking no Boltz", async () => {
+    mintControl.nut05Onchain = false;
+    await seedProofs(TEST_MINT, [[20_000, "t-20000"]]);
+    await seedProofs(MAINNET_MINT, [[20_000, "m-20000"]]);
+    const asked: string[] = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const url = String(input);
+      asked.push(url);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
+      if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 2 });
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    const wallet = new CashuWallet(
+      (net) => (net === "mainnet" ? [MAINNET_MINT] : [TEST_MINT]),
+      { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
+      () => [TEST_MINT, MAINNET_MINT],
+      { fetch: mockFetch as unknown as typeof fetch },
+    );
+    const refusal = {
+      name: "CashuOnchainSwapError",
+      code: "unsupported_onchain_melt",
+      message: expect.stringMatching(/can't pay out to Bitcoin Layer 1 directly/),
+    };
+    const cases = [
+      { network: "mainnet", destination: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" },
+      { network: "testnet", destination: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx" },
+      { network: "testnet", destination: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", bitcoinNetwork: "mutinynet" },
+      { network: "testnet", destination: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", bitcoinNetwork: "testnet" },
+      { network: "testnet", destination: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", bitcoinNetwork: "signet" },
+    ] as const;
+    for (const c of cases) {
+      await expect(wallet.quoteCashuToOnchain({ amountSats: 5_000, ...c })).rejects.toMatchObject(refusal);
+      await expect(
+        wallet.withdrawCashuToOnchain({ amountSats: 5_000, ...c, confirmedReal: c.network === "mainnet" }),
+      ).rejects.toMatchObject(refusal);
+    }
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.filter((url) => /boltz/i.test(url))).toEqual([]);
+    expect(await allRows<StoredProof>(STORES.proofs)).toEqual(
+      expect.not.arrayContaining([expect.objectContaining({ reserved: true })]),
+    );
+    await wallet.stop();
+  });
+  it("15. with several mints, says no one mint that pays out on-chain holds enough, over a later mint that can't pay out on-chain", async () => {
+    const mintA = "https://mint-a.example";
+    const mintB = "https://mint-b.example";
+    const mintC = "https://mint-c.example";
+    mintControl.nut05OnchainMints = new Set([mintA, mintC]);
+    await seedProofs(mintA, [[40_000, "ma-40000"]]);
+    await seedProofs(mintB, [[90_000, "mb-90000"]]);
+    const destination = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
+      if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 2 });
+      if (url === `${mintA}/v1/melt/quote/onchain` || url === `${mintC}/v1/melt/quote/onchain`) {
+        const asked = JSON.parse(String(init?.body)) as { amount: number };
+        return jsonResponse({
+          quote: `q_${asked.amount}`,
+          amount: asked.amount,
+          unit: "sat",
+          state: "UNPAID",
+          expiry: Math.floor(Date.now() / 1000) + 1800,
+          address: destination,
+          fee_reserve: 500,
+        });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    let mints = [mintA, mintB];
+    const wallet = new CashuWallet(
+      () => mints,
+      { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
+      () => [mintA, mintB, mintC],
+      { fetch: mockFetch as unknown as typeof fetch },
+    );
+
+    expect((await wallet.quoteCashuToOnchain({ amountSats: 30_000, destination, network: "mainnet" })).mint).toBe(mintA);
+
+    const short = { name: "CashuOnchainSwapError", code: "insufficient_funds", message: expect.stringMatching(/have 40000 sats/) };
+    await expect(wallet.quoteCashuToOnchain({ amountSats: 50_000, destination, network: "mainnet" })).rejects.toMatchObject(short);
+    await expect(
+      wallet.withdrawCashuToOnchain({ amountSats: 50_000, destination, network: "mainnet", confirmedReal: true }),
+    ).rejects.toMatchObject(short);
+
+    // Two mints that pay out on-chain, both short: one error naming the fullest.
+    await seedProofs(mintC, [[45_000, "mc-45000"]]);
+    mints = [mintA, mintC, mintB];
+    const fullest = {
+      name: "CashuOnchainSwapError",
+      code: "insufficient_funds",
+      message: expect.stringMatching(/No one Cashu mint that pays out on-chain holds enough .*the fullest has 45000 sats/),
+    };
+    await expect(wallet.quoteCashuToOnchain({ amountSats: 50_000, destination, network: "mainnet" })).rejects.toMatchObject(fullest);
+    await expect(
+      wallet.withdrawCashuToOnchain({ amountSats: 50_000, destination, network: "mainnet", confirmedReal: true }),
+    ).rejects.toMatchObject(fullest);
+    expect(await allRows<StoredProof>(STORES.proofs)).toEqual(
+      expect.not.arrayContaining([expect.objectContaining({ reserved: true })]),
+    );
+    await wallet.stop();
+  });
+
+  it("16. an amount outside a mint's on-chain limits says so when no swap service is given, not that the mint can't pay out on-chain", async () => {
+    mintControl.nut05Onchain = true;
+    await seedProofs(MAINNET_MINT, [[700_000, "m-700000"]]);
+    const asked: string[] = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const url = String(input);
+      asked.push(url);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
+      if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 2 });
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    const wallet = new CashuWallet(
+      () => [MAINNET_MINT],
+      { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
+      () => [MAINNET_MINT],
+      { fetch: mockFetch as unknown as typeof fetch },
+    );
+    const destination = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+    const below = { code: "amount_below_minimum", message: expect.stringMatching(/minimum \(1000 sats\)/) };
+    const above = { code: "amount_above_maximum", message: expect.stringMatching(/maximum \(500000 sats\)/) };
+    const cases = [
+      { amountSats: 800, amountMode: "receive", refusal: below },
+      { amountSats: 800, amountMode: "send", refusal: below },
+      { amountSats: 600_000, amountMode: "receive", refusal: above },
+    ] as const;
+    for (const { refusal, ...c } of cases) {
+      await expect(wallet.quoteCashuToOnchain({ ...c, destination, network: "mainnet" })).rejects.toMatchObject(refusal);
+      await expect(
+        wallet.withdrawCashuToOnchain({ ...c, destination, network: "mainnet", confirmedReal: true }),
+      ).rejects.toMatchObject(refusal);
+    }
+    expect(asked.filter((url) => /boltz/i.test(url))).toEqual([]);
+    expect(await allRows<StoredProof>(STORES.proofs)).toEqual(
+      expect.not.arrayContaining([expect.objectContaining({ reserved: true })]),
+    );
+    await wallet.stop();
+  });
+
+  it("17. with several mints, asks no on-chain quote of a mint holding less than the amount", async () => {
+    const mintA = "https://mint-a.example";
+    const mintB = "https://mint-b.example";
+    mintControl.nut05Onchain = true;
+    await seedProofs(mintA, [[2_000, "ma-2000"]]);
+    await seedProofs(mintB, [[90_000, "mb-90000"]]);
+    const destination = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+    const quoted: string[] = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
+      if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 2 });
+      if (url === `${mintA}/v1/melt/quote/onchain` || url === `${mintB}/v1/melt/quote/onchain`) {
+        quoted.push(new URL(url).host);
+        const asked = JSON.parse(String(init?.body)) as { amount: number };
+        return jsonResponse({
+          quote: `q_${quoted.length}`,
+          amount: asked.amount,
+          unit: "sat",
+          state: "UNPAID",
+          expiry: Math.floor(Date.now() / 1000) + 1800,
+          address: destination,
+          fee_reserve: 500,
+        });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    const wallet = new CashuWallet(
+      () => [mintA, mintB],
+      { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
+      () => [mintA, mintB],
+      { fetch: mockFetch as unknown as typeof fetch },
+    );
+
+    expect((await wallet.quoteCashuToOnchain({ amountSats: 50_000, destination, network: "mainnet" })).mint).toBe(mintB);
+    expect(quoted).toEqual(["mint-b.example"]);
+
+    // A send budget can be quoted below itself (a mint's maximum), so a mint holding less is still asked.
+    quoted.length = 0;
+    const sent = await wallet.quoteCashuToOnchain({ amountSats: 50_000, amountMode: "send", destination, network: "mainnet" });
+    expect(sent.mint).toBe(mintB);
+    expect(quoted).toContain("mint-a.example");
+
+    // Short everywhere: still one error naming the fullest, and still no quote asked of either mint.
+    quoted.length = 0;
+    const fullest = { code: "insufficient_funds", message: expect.stringMatching(/the fullest has 90000 sats/) };
+    await expect(wallet.quoteCashuToOnchain({ amountSats: 95_000, destination, network: "mainnet" })).rejects.toMatchObject(
+      fullest,
+    );
+    await expect(
+      wallet.withdrawCashuToOnchain({ amountSats: 95_000, destination, network: "mainnet", confirmedReal: true }),
+    ).rejects.toMatchObject(fullest);
+    expect(quoted).toEqual([]);
+    await wallet.stop();
+
+    // One mint: its quote still comes back past its balance, as before, for the sheet to say what is missing.
+    const oneMint = new CashuWallet(
+      () => [mintA],
+      { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
+      () => [mintA],
+      { fetch: mockFetch as unknown as typeof fetch },
+    );
+    expect((await oneMint.quoteCashuToOnchain({ amountSats: 50_000, destination, network: "mainnet" })).mint).toBe(mintA);
+    await oneMint.stop();
   });
 });

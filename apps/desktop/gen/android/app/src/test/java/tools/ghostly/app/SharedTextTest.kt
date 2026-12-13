@@ -32,4 +32,21 @@ class SharedTextTest {
     assertEquals("", SharedText.of(7))
     assertEquals("", SharedText.of(arrayOf("a", "b")))
   }
+
+  // An app that puts an EditText's text as the subject sends an Editable, which arrives as a SpannableString:
+  // `getStringExtra` read it as nothing.
+  @Test
+  fun aTitleThatIsNotAString() {
+    assertEquals("Trip notes", SharedText.title(StringBuilder("Trip notes"), null))
+    assertEquals("Trip notes", SharedText.title(null, StringBuilder("Trip notes")))
+    assertEquals("Trip notes", SharedText.title(7, StringBuilder("Trip notes")))
+  }
+
+  @Test
+  fun theSubjectBeforeTheTitle() {
+    assertEquals("subject", SharedText.title("subject", "title"))
+    assertEquals("title", SharedText.title(null, "title"))
+    assertEquals("", SharedText.title(null, null))
+    assertEquals("", SharedText.title(arrayListOf("a"), 7))
+  }
 }

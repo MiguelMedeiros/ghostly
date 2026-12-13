@@ -306,7 +306,7 @@ records a run as the last one (the card keeps 10); `--next` takes a date or mill
 ## Traps
 
 - **No daemon, and `listen` takes the profile.** With no daemon running, `listen` opens the profile itself and serves
-  its socket, so it becomes the daemon: `daemon --detach` then fails ("A daemon already runs profile …"), and when
+  its socket, so it becomes the daemon: `daemon --detach` then fails ("… is run by a ghostly listen …"), and when
   that listener stops, the profile goes offline with it. `daemon stop` and `daemon restart` (the advice after an
   upgrade) end such a listener: it exits 1 with a line on stderr, and the restarted daemon has no reader. Start
   `ghostly daemon --detach` first, so `listen` only subscribes and follows a restart. Any other command with no daemon runs the profile for that one command and exits.
@@ -383,8 +383,8 @@ A complete payment bot: the package's `examples/payment-bot.mjs`.
 
 ```bash
 ghostly settings set escrowOwnerChat '"owner"'     # WISP 406 owner approval chat (escrowAutoApproveSats defaults to 0)
-ghostly escrow propose alice 50000 --title "Logo milestone" --network mutinynet --terms "Deliver SVG logo"
-ghostly escrow join esc_0123456789abcdef --chat alice --role seller
+ghostly escrow propose crew 50000 --title "Logo milestone" --network mutinynet --terms "Deliver SVG logo"   # in a group with the seller and the arbitrator; a 1:1 chat is refused
+ghostly escrow join esc_0123456789abcdef --chat crew --role seller
 ghostly escrow status esc_0123456789abcdef --refresh
 ghostly escrow fund esc_0123456789abcdef --wait-approval --timeout 120
 ghostly escrow release esc_0123456789abcdef --wait-approval --timeout 120

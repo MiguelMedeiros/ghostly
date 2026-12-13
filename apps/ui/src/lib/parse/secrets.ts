@@ -43,7 +43,16 @@ const englishWords = (text: string) => text.toLowerCase().match(/[a-z]+/g);
  * list are the same once read this way.
  */
 const fold = (text: string) => text.normalize("NFKD").toLowerCase().replace(/\p{M}/gu, "");
-const foldedWords = (text: string) => fold(text).match(/\p{L}+/gu);
+/**
+ * The words of a folded text, split at what is not a letter: `match(/\p{L}+/gu)` kept a place to come back to for every
+ * letter it read in text that is not all Latin-1, and a 6 MiB word ran out of stack with a RangeError. The split reads
+ * at most 1024 of the characters between two words at a time: a longer run of them leaves empty strings, dropped.
+ */
+const NOT_LETTERS = /[^\p{L}]{1,1024}/u;
+function foldedWords(text: string): string[] | null {
+  const words = fold(text).split(NOT_LETTERS).filter((word) => word);
+  return words.length ? words : null;
+}
 
 /** Built the first time a message is read: most messages never get past English. */
 function lazyIndex(list: readonly string[], spell: (word: string) => string): () => Map<string, number> {
@@ -119,8 +128,15 @@ const CHECKSUM_BUDGET = 4096;
  */
 const SLOW_CHECKSUM_BUDGET = 256;
 
+/*
+ * The patterns below that read a run of any length say its least length as a lookahead and then read the run with a
+ * plain `+`: V8 reads a `+` on one character class in a loop that keeps nothing per character, while a `{n,}` keeps a
+ * place to come back to for every character it reads, and a 6 MiB run of hex or base64 (an escrow's terms file) ran out
+ * of stack with a RangeError. A run's least length is still asked of it: a Cashu token or a macaroon of any length is
+ * read whole, as before.
+ */
 const NSEC = /\bnsec1[02-9ac-hj-np-z]{58}(?![02-9ac-hj-np-z])/i;
-const EXTENDED_PRIVATE = /\b[xtyzuvYZUV]prv[1-9A-HJ-NP-Za-km-z]{100,}/;
+const EXTENDED_PRIVATE = /\b[xtyzuvYZUV]prv[1-9A-HJ-NP-Za-km-z]{100}/;
 const WIF = /\b[59KLc][1-9A-HJ-NP-Za-km-z]{50,51}\b/g;
 const HEX_SECRET = /\b(?:0x)?(?:[0-9a-fA-F]{128}|[0-9a-fA-F]{64})\b/g;
 /**
@@ -133,10 +149,10 @@ const NODE_CONTEXT = /__cookie__|rpc[\s_-]*pass(?:word)?|\bcookie\b/i;
 /** How far from a 64-hex string a word like "seed" still counts as saying what it is. */
 const CONTEXT_REACH = 48;
 /** A macaroon (version 2) with a location, as LND writes it: `02 01 <length> lnd …`, in hex or base64. */
-const MACAROON_HEX = /\b0201[0-9a-fA-F]{96,}\b/g;
-const MACAROON_BASE64 = /(?<![\w+/-])AgE[\w+/-]{60,}={0,2}/g;
+const MACAROON_HEX = /\b0201(?=[0-9a-fA-F]{96})[0-9a-fA-F]+\b/g;
+const MACAROON_BASE64 = /(?<![\w+/-])AgE(?=[\w+/-]{60})[\w+/-]+={0,2}/g;
 /** A Core Lightning rune: base64url of a 32-byte authcode and the restrictions. */
-const RUNE = /(?<![\w-])[\w-]{43,}={0,2}(?![\w=-])/g;
+const RUNE = /(?<![\w-])(?=[\w-]{43})[\w-]+={0,2}(?![\w=-])/g;
 /** The restrictions of a rune that `createrune` made: its unique id first (`=0`, `=3&method=…`). */
 const RUNE_RESTRICTIONS = /^=\d+(?:[&|][ -~]*)?$/;
 const RUNE_WORD = /\brunes?\b/i;
@@ -144,7 +160,7 @@ const RUNE_WORD = /\brunes?\b/i;
 const SIGNER_LINK = /\b(?:bunker|nostrconnect)(?::|%3A)(?:\/\/|%2F%2F)/i;
 /** Its `secret` parameter, with a value: the token the signer takes a new session with. */
 const SIGNER_SECRET = /(?:[?&]|%3F|%26)secret(?:=|%3D)(?![&#]|%26|$)/i;
-const CASHU_TOKEN =/\bcashu([AB])([A-Za-z0-9_\-+/]{20,}={0,2})/g;
+const CASHU_TOKEN = /\bcashu([AB])((?=[A-Za-z0-9_\-+/]{20})[A-Za-z0-9_\-+/]+={0,2})/g;
 
 /**
  * Characters that take no room on screen: format characters (zero-width space, soft hyphen, word joiner, the joiners,
@@ -210,6 +226,11 @@ function hasMnemonic(tokens: string[] | null, seed: SeedWords): boolean {
   const shortest = Math.min(...seed.lengths);
   if (!tokens || tokens.length < shortest) return false;
   const index = seed.index();
+  // Each distinct word is looked up once per list, and a text with none of the list's words is done with at once: a
+  // text's words are read against 17 lists, and 3 million words looked up one by one in each took about 0.6 s.
+  const { ids, distinct } = distinctWords(tokens);
+  const places = Int32Array.from(distinct, (word) => index.get(word) ?? -1);
+  if (places.every((at) => at < 0)) return false;
   let budget = CHECKSUM_BUDGET, slowBudget = SLOW_CHECKSUM_BUDGET;
   let run: number[] = [];
   const slow = seed.slowChecksum;
@@ -249,12 +270,28 @@ function hasMnemonic(tokens: string[] | null, seed: SeedWords): boolean {
     run = [];
     return false;
   };
-  for (const token of tokens) {
-    const at = index.get(token);
-    if (at !== undefined) run.push(at);
+  for (const id of ids) {
+    const at = places[id];
+    if (at >= 0) run.push(at);
     else if (check()) return true;
   }
   return check() || inner.some((window) => slowBudget-- > 0 && slow!.holds(window));
+}
+
+/** A text's words as numbers, one to each distinct word: worked out once per text, for every list that reads it. */
+const numberedWords = new WeakMap<string[], { ids: Int32Array; distinct: string[] }>();
+function distinctWords(tokens: string[]): { ids: Int32Array; distinct: string[] } {
+  let found = numberedWords.get(tokens);
+  if (!found) {
+    const seen = new Map<string, number>(), distinct: string[] = [], ids = new Int32Array(tokens.length);
+    tokens.forEach((token, i) => {
+      let id = seen.get(token);
+      if (id === undefined) { id = distinct.push(token) - 1; seen.set(token, id); }
+      ids[i] = id;
+    });
+    numberedWords.set(tokens, (found = { ids, distinct }));
+  }
+  return found;
 }
 
 /**
@@ -267,12 +304,21 @@ function hasMnemonic(tokens: string[] | null, seed: SeedWords): boolean {
  * As people write such a list too: "1 – word" (a phone's smart dash), markdown ("**1.** word", "| 1 | word |"), the
  * word in quotes or with a period, a bullet or a "|" between the columns, the number after the word ("word (1)"), and
  * any script's digits, and the fullwidth "１．word" a Japanese or Chinese keyboard writes.
+ *
+ * A word of the list is read up to 256 letters (no list's is longer than 16): a `\p{L}+` kept a place to come back to
+ * for every letter, and one word of 6 MiB after a number ran out of stack with a RangeError.
  */
 const BETWEEN = String.raw`[^\S\r\n]*(?:[,;.|*_"'“”‘’«»」』•·\-–—，；．｜、。][^\S\r\n]*){0,6}`;
-const NUMBERED = new RegExp(String.raw`(?<![\p{L}\p{N}.,])(?:word\s*)?[#＃]?(\p{Nd}{1,2})\s*(?:[*_]{0,2}[.:)|\-–—．：）｜][*_]{0,2}\s*|[*_]{1,2}\s*)?["'“‘«「『*_]{0,2}(\p{L}+)(?=${BETWEEN}(?:$|\r?\n|(?:word\s*)?[#＃]?\p{Nd}))`, "gimu");
-const NUMBER_AFTER = new RegExp(String.raw`(?<![\p{L}\p{N}])(\p{L}+)[^\S\r\n]*[(\[（](\p{Nd}{1,2})[)\]）](?=${BETWEEN}(?:$|\r?\n|\p{L}+[^\S\r\n]*[(\[（]\p{Nd}))`, "gmu");
+const LISTED_WORD = String.raw`\p{L}{1,256}`;
+const NUMBERED = new RegExp(String.raw`(?<![\p{L}\p{N}.,])(?:word\s*)?[#＃]?(\p{Nd}{1,2})\s*(?:[*_]{0,2}[.:)|\-–—．：）｜][*_]{0,2}\s*|[*_]{1,2}\s*)?["'“‘«「『*_]{0,2}(${LISTED_WORD})(?=${BETWEEN}(?:$|\r?\n|(?:word\s*)?[#＃]?\p{Nd}))`, "gimu");
+const NUMBER_AFTER = new RegExp(String.raw`(?<![\p{L}\p{N}])(${LISTED_WORD})[^\S\r\n]*[(\[（](\p{Nd}{1,2})[)\]）](?=${BETWEEN}(?:$|\r?\n|${LISTED_WORD}[^\S\r\n]*[(\[（]\p{Nd}))`, "gmu");
+
+/** Each pair has a digit of its own: a text with fewer than 12 has no list, and is not read for one. */
+const DIGIT = /\p{Nd}/gu;
 
 function numbered(text: string): { numbers: number[]; words: string[] } | null {
+  DIGIT.lastIndex = 0;
+  for (let seen = 0; seen < 12; seen++) if (!DIGIT.test(text)) return null;
   let pairs = [...text.matchAll(NUMBERED)].map(([, number, word]) => [number, word]);
   if (pairs.length < 12) pairs = [...text.matchAll(NUMBER_AFTER)].map(([, word, number]) => [number, word]);
   return pairs.length < 12 ? null : { numbers: pairs.map(([number]) => digits(number)), words: pairs.map(([, word]) => word) };
@@ -468,12 +514,16 @@ function keySpans(text: string): [number, number][] {
 
 /**
  * A `bunker://` or `nostrconnect://` link with its secret: whoever reads it can open a session with the person's remote
- * signer. Read one string at a time, from its first scheme on, so a long string of schemes is read once.
+ * signer. Read one string at a time, from its first scheme on, so a long string of schemes is read once. Only the
+ * strings with a scheme in them are cut out: cutting every string of a 6 MiB text took a quarter of a second.
  */
 function hasSignerLink(text: string): boolean {
-  for (const [word] of text.matchAll(/\S+/g)) {
-    const at = word.search(SIGNER_LINK);
-    if (at >= 0 && SIGNER_SECRET.test(word.slice(at))) return true;
+  const links = new RegExp(SIGNER_LINK.source, "gi"), space = /\s/g;
+  for (let link = links.exec(text); link; link = links.exec(text)) {
+    space.lastIndex = link.index;
+    const end = space.exec(text)?.index ?? text.length;
+    if (SIGNER_SECRET.test(text.slice(link.index, end))) return true;
+    links.lastIndex = end;
   }
   return false;
 }
@@ -481,7 +531,7 @@ function hasSignerLink(text: string): boolean {
 /** A login to a node: a macaroon, a rune, or 64 hex digits that bitcoind's cookie or `rpcpassword` names. */
 function hasNodeLogin(text: string): boolean {
   if (hexBeside(text, NODE_CONTEXT)) return true;
-  for (const [hex] of text.matchAll(MACAROON_HEX)) if (hex.length % 2 === 0 && isMacaroon(Uint8Array.from(hex.match(/../g)!, (b) => parseInt(b, 16)))) return true;
+  for (const [hex] of text.matchAll(MACAROON_HEX)) if (hex.length % 2 === 0 && isMacaroon(fromHex(hex))) return true;
   for (const [text64] of text.matchAll(MACAROON_BASE64)) if (isMacaroon(tryBase64(text64))) return true;
   for (const match of text.matchAll(RUNE)) if (isRune(text, match)) return true;
   return false;
@@ -567,7 +617,19 @@ function total(amounts: unknown[] | undefined, unit: unknown): { amount: number;
 function fromBase64(text: string): Uint8Array {
   const standard = text.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
   const binary = atob(standard + "=".repeat((4 - (standard.length % 4)) % 4));
-  return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+  // A loop, not `Uint8Array.from(binary, …)`: a call per byte took 0.2 s on a 6 MiB token.
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** Hex digits two to a byte, `hex` of an even length. */
+function fromHex(hex: string): Uint8Array {
+  // A digit's low four bits are its value, and a letter's (either case) nine short of it.
+  const digit = (at: number) => (hex.charCodeAt(at) & 0xf) + (hex.charCodeAt(at) > 0x39 ? 9 : 0);
+  const bytes = new Uint8Array(hex.length >> 1);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = (digit(2 * i) << 4) | digit(2 * i + 1);
+  return bytes;
 }
 
 /** Enough CBOR (RFC 8949) for a cashuB token: definite lengths, integers, bytes, text, arrays, maps, tags, simple values. */

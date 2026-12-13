@@ -103,6 +103,9 @@ describe("ChatConnection: what the header says", () => {
     expect(screen.queryByText(/Pkarr|relay/)).not.toBeInTheDocument();
     // Ghostly's own switch is on: the transport stays a choice to make for when the network is back.
     expect(screen.getByRole("radio", { name: "Automatic" })).toBeEnabled();
+    // No row is "In use · N ms" beside Offline, not even while the session is still open.
+    expect(screen.getByTestId("transport-options").querySelector("[data-in-use]")).toBeNull();
+    expect(screen.queryByText(/In use/)).not.toBeInTheDocument();
   });
 
   // The contact chose DHT only: its app closes the live link, and this side learns the choice from its DHT envelope, one
@@ -204,9 +207,11 @@ describe("ChatConnection: what the header says", () => {
     const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     banner({ pairing: ready() });
     expect(header()).toMatchObject({ kind: "offline", name: "Offline" });
+    expect(screen.getByRole("radio", { name: "WebRTC" })).not.toHaveAttribute("data-in-use");
     onLine.mockReturnValue(true);
     act(() => { window.dispatchEvent(new Event("online")); });
     expect(header()).toMatchObject({ kind: "connected", name: "Connected · WebRTC" });
+    expect(screen.getByRole("radio", { name: "WebRTC" })).toHaveAttribute("data-in-use", "");
   });
 
   it("ignores a discovery error once the chat is connected", () => {
@@ -577,6 +582,26 @@ describe("ChatConnection: what the panel does", () => {
     expect(engine.callsTo("setTransportPreference")).toEqual([{ linkId: "link-1", preferred: "iroh/1", fallback: false }]);
   });
 
+  it("turns Fallback on while the chosen Iroh's listener is down, with no connection issue", async () => {
+    // "On DHT · waiting for Iroh": Iroh runs here but its relay is out of reach. The engine takes the switch now
+    // (it refused it, "Transport unavailable"); the fake answers as it does.
+    const waiting = { textDelivery: "dht", dataLink: "idle", pairing: { status: "connecting" } as Pairing, availableTransports: ["webrtc/1"],
+      runnableTransports: ["webrtc/1", "iroh/1"], preferredTransport: "iroh/1", transportAutomatic: false, transportFallback: false } as Partial<LinkView>;
+    const { user, engine } = banner(waiting);
+    engine.on("setTransportPreference", ({ fallback }) => {
+      engine.update({ links: [linkView({ ...waiting, transportFallback: fallback })] });
+    });
+    await user.click(screen.getByTestId("connection-options"));
+    const fallback = screen.getByRole("switch", { name: "Fallback" });
+    expect(fallback).toBeEnabled();
+    expect(fallback).not.toBeChecked();
+    await user.click(fallback);
+    expect(engine.callsTo("setTransportPreference")).toEqual([{ linkId: "link-1", preferred: "iroh/1", fallback: true }]);
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Fallback" })).toBeChecked());
+    expect(screen.queryByTestId("connection-failure")).not.toBeInTheDocument();
+    expect(header().kind).not.toBe("failure");
+  });
+
   it("shows what the engine refused, as a connection issue, and stays open", async () => {
     const { user, engine } = banner({ pairing: ready() });
     engine.on("setChatTransport", () => { throw new Error("The contact's app cannot do DHT-only"); });
@@ -799,6 +824,41 @@ describe("ChatConnection: the connection history", () => {
     expect(screen.getAllByTestId("connection-history-event")).toHaveLength(20);
     await user.click(screen.getByTestId("connection-history-more"));
     expect(screen.getAllByTestId("connection-history-event")).toHaveLength(25);
+  });
+
+  it("Show all hands the focus to the first entry it shows, so Escape still closes the panel", async () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ at: t0 + i * 1_000, kind: i % 2 ? "down" as const : "live" as const, transport: "webrtc/1" as const }));
+    const { user } = banner({ pairing: ready(), transportHistory: many });
+    const menu = screen.getByTestId("connection-menu") as HTMLDetailsElement;
+    await user.click(screen.getByTestId("connection-options"));
+    await user.click(screen.getByText("Connection history (25)"));
+    screen.getByTestId("connection-history-more").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("connection-history-more")).toBeNull();
+    const entry = screen.getAllByTestId("connection-history-event")[20];
+    expect(entry).toHaveFocus();
+    expect(entry).toHaveAttribute("tabindex", "-1");
+    await user.keyboard("{Escape}");
+    expect(menu.open).toBe(false);
+    expect(screen.getByTestId("connection-options")).toHaveFocus();
+  });
+
+  it("keeps the focus on the entry Show all showed when a new event comes in", async () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ at: t0 + i * 1_000, kind: i % 2 ? "down" as const : "live" as const, transport: "webrtc/1" as const }));
+    const view = banner({ pairing: ready(), transportHistory: many });
+    const menu = screen.getByTestId("connection-menu") as HTMLDetailsElement;
+    await view.user.click(screen.getByTestId("connection-options"));
+    await view.user.click(screen.getByText("Connection history (25)"));
+    screen.getByTestId("connection-history-more").focus();
+    await view.user.keyboard("{Enter}");
+    const entry = screen.getAllByTestId("connection-history-event")[20];
+    expect(entry).toHaveFocus();
+    act(() => view.engine.update({ links: [linkView({ availableTransports: all, pairing: ready(),
+      transportHistory: [...many, { at: t0 + 25_000, kind: "live", transport: "webrtc/1" }] })] }));
+    expect(screen.getAllByTestId("connection-history-event")).toHaveLength(26);
+    expect(entry).toHaveFocus();
+    await view.user.keyboard("{Escape}");
+    expect(menu.open).toBe(false);
   });
 
   it("is not there before the chat has any", () => {
@@ -1645,8 +1705,8 @@ describe("the connection Details of a contact with no name", () => {
 // On a phone the panel's own buttons kept the desktop's 36 px (Details 53 × 36, Verify 40-44 × 36, Connection history
 // 127 × 36) and the keys 40 px, while its transport rows are 44 px. happy-dom lays nothing out, so these pin the phone
 // floors, in px as phoneTargetsPx wants (#8056); e2e/web/phone-touch-targets.spec.ts measures them in Chromium.
-describe("ChatConnection on a phone: every button of the panel is a 44 px target", () => {
-  const TALL = "max-md:min-h-[44px]", WIDE = "max-md:min-w-[44px]";
+describe("ChatConnection on a phone or tablet: every button of the panel is a 44 px target", () => {
+  const TALL = "touch:min-h-[44px]", WIDE = "touch:min-w-[44px]";
 
   it("Reconnect", () => {
     banner({ dataLink: "idle", peerOnline: false, peerParticipationKey: "saved" });
@@ -1657,9 +1717,9 @@ describe("ChatConnection on a phone: every button of the panel is a 44 px target
     const many = Array.from({ length: 25 }, (_, i) => ({ at: Date.now() - (25 - i) * 1_000, kind: i % 2 ? "down" as const : "live" as const, transport: "webrtc/1" as const }));
     const { user } = banner({ pairing: ready(), transportHistory: many });
     // A <summary> is a block: the 12 px above and below keep its words in the middle of the 44.
-    expect(screen.getByTestId("connection-details-summary")).toHaveClass(TALL, WIDE, "max-md:py-[12px]");
+    expect(screen.getByTestId("connection-details-summary")).toHaveClass(TALL, WIDE, "touch:py-[12px]");
     const history = screen.getByTestId("connection-history");
-    expect(history.querySelector("summary")).toHaveClass(TALL, "max-md:py-[12px]");
+    expect(history.querySelector("summary")).toHaveClass(TALL, "touch:py-[12px]");
     await user.click(within(history).getByText("Connection history (25)"));
     expect(screen.getByTestId("connection-history-more")).toHaveClass(TALL);
   });
@@ -1669,7 +1729,7 @@ describe("ChatConnection on a phone: every button of the panel is a 44 px target
     // 56 × 43 in Arabic (e2e/web/phone-touch-targets.spec.ts). A margin may grow with the text size: rem is fine.
     banner({ dataLink: "idle", peerOnline: false, peerParticipationKey: "saved" });
     expect(screen.getByTestId("connection-reconnect")).toBeInTheDocument();
-    expect(screen.getByTestId("connection-details-summary")).toHaveClass("max-md:my-1");
+    expect(screen.getByTestId("connection-details-summary")).toHaveClass("touch:my-1");
   });
 
   it("Verify, 40 px wide in Arabic and 2 characters in ja/zh, then The codes match", async () => {
