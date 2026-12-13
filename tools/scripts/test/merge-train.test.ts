@@ -2761,6 +2761,25 @@ describe("one pull request alone", () => {
       expect(repo.landed).toContain("#11");
     });
 
+    it("does not push the second rebase of one with changes needed on its queued (reviewed) head", async () => {
+      const { repo, first, pushes } = await unpushed();
+      const now = Date.now();
+      repo.comments.get(11)!.push({ id: 779, body: "Review: changes needed (head h11)", user: { login: "MiguelMedeiros" }, created_at: new Date(now - 60_000).toISOString(), author_association: "OWNER" });
+      await repo.run({ now });
+      expect(repo.pulls.get(11)!.sha).toBe(first);
+      expect(repo.pushes).toHaveLength(pushes);
+    });
+
+    it("does not land the pushed second rebase of one with changes needed on the train's first rebase", async () => {
+      const { repo, first, pushes } = await unpushed();
+      await pushedAfter(repo, first, pushes);
+      const now = Date.now();
+      repo.comments.get(11)!.push({ id: 780, body: `Review: changes needed (head ${first.slice(0, 7)})`, user: { login: "MiguelMedeiros" }, created_at: new Date(now - 60_000).toISOString(), author_association: "OWNER" });
+      repo.settle();
+      await repo.run({ now });
+      expect(repo.landed).not.toContain("#11");
+    });
+
     it("keeps the mark of one whose rebase was pushed, held while its CI ran: red after the hold, it gets its second run", async () => {
       const repo = fakeRepo();
       repo.add(11, { behind: true });
