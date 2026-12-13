@@ -85,7 +85,55 @@ test("search a long chat: case and accents, a file's name, next and previous lan
   await expect(page.locator("[data-search-match]")).toHaveCount(0);
 });
 
-test("search a group from its ⋮", { tag: ["@feature:groups.search"] }, async ({ peer }) => {
+test("↑ keeps the keyboard's focus when the search's last match goes, and the keys go on from there",{ tag: ["@feature:chat.search"] }, async ({ peer }) => {
+  test.setTimeout(2 * 60_000);
+  const alice = await peer("search-focus-alice");
+  const page = alice.page;
+  const mine = createLink().mine;
+  const id = await page.evaluate(({ mine }) => {
+    const id = crypto.randomUUID().replaceAll("-", "");
+    const start = Date.now() - 3_600_000;
+    const messages = [
+      { id: "a", sender: "me", timestamp: start, delivery: "delivered", text: "hello there" },
+      { id: "b", sender: "peer", timestamp: start + 60_000, text: "the only banana" },
+      { id: "c", sender: "me", timestamp: start + 120_000, delivery: "delivered", text: "bye" },
+    ];
+    localStorage.setItem(`ghostly_${id}`, JSON.stringify({ id, mySeedB64: mine.seedB64, peerPubKeyB64: mine.peerPubKeyZ32, encKeyB64: mine.encKeyB64, messages, createdAt: start }));
+    localStorage.setItem(`ghostly_join_${id}`, "true");
+    window.dispatchEvent(new Event("session-updated"));
+    location.hash = `/chat/${id}`;
+    return id;
+  }, { mine });
+  await expect(row(page, "c")).toBeVisible();
+  await chat(alice).click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press("ControlOrMeta+f");
+  await field(page).fill("banana");
+  await expect(count(page)).toHaveText("1 of 1");
+  // The field, ⓘ, then ↑.
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  const older = page.getByTestId("chat-search-older");
+  await expect(older).toBeFocused();
+
+  // The contact deletes it for everyone: its row leaves this side's storage. Disabled under the focus, ↑ dropped it to
+  // the page.
+  await page.evaluate((id) => {
+    const session = JSON.parse(localStorage.getItem(`ghostly_${id}`)!);
+    session.messages = session.messages.filter((m: { id: string }) => m.id !== "b");
+    localStorage.setItem(`ghostly_${id}`, JSON.stringify(session));
+    window.dispatchEvent(new Event("session-updated"));
+  }, id);
+  await expect(count(page)).toHaveText("No results");
+  await expect(older).toBeFocused();
+  await expect(older).toHaveAttribute("aria-disabled", "true");
+  // On past ↓ (off, out of the Tab order) to ✕, which puts the search away.
+  await page.keyboard.press("Tab");
+  await expect(page.getByTestId("chat-search-close")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(bar(page)).toHaveCount(0);
+});
+
+test("search a group from its ⋮",{ tag: ["@feature:groups.search"] }, async ({ peer }) => {
   test.setTimeout(3 * 60_000);
   const alice = await peer("search-group-alice");
   const page = alice.page;
@@ -143,4 +191,40 @@ test("a Portuguese profile finds a voice message by \"voz\", though its file is 
   // English always: the same message by its English words.
   await field(page).fill("voice message");
   await expect(count(page)).toHaveText("1 de 1");
+});
+
+test("on a 375px phone at a larger text size the search field keeps room for the words, on one line with its buttons", { tag: ["@feature:chat.search", "@feature:app.mobile-layout"] }, async ({ peer }) => {
+  test.setTimeout(3 * 60_000);
+  const alice = await peer("search-phone-alice", { mobile: true, viewport: { width: 375, height: 667 } });
+  const page = alice.page;
+  await seedChat(alice);
+  // The browser's text size (Android Chrome's text scaling): rem grows, the screen stays 375px.
+  const cdp = await page.context().newCDPSession(page);
+  for (const [language, px] of [["ar", 24], ["pt", 32]] as const) {
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: px, fixed: Math.round(px * 13 / 16) } });
+    await page.evaluate((language) => {
+      const settings = JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}");
+      localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...settings, language }));
+    }, language);
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("lang", new RegExp(`^${language}`));
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe(`${px}px`);
+    await page.getByTestId("chat-options").click();
+    await page.getByTestId("chat-search-open").click();
+    await field(page).fill("Message 19");
+    await expect(count(page)).toBeVisible();
+
+    // The buttons were 2.75rem each (88px at 32px): four of them left the field 55px ("ssage 19") and put ✕ on a
+    // row of its own. They are 44px taps at any text size; the field holds what was typed.
+    const input = await field(page).evaluate((el) => ({ shown: el.clientWidth, whole: el.scrollWidth }));
+    expect.soft(input.whole, `${language} ${px}px field ${JSON.stringify(input)}`).toBeLessThanOrEqual(input.shown);
+    const fieldBox = (await field(page).boundingBox())!;
+    for (const id of ["chat-search-info", "chat-search-older", "chat-search-newer", "chat-search-close"]) {
+      const box = (await page.getByTestId(id).boundingBox())!;
+      expect.soft(Math.min(box.width, box.height), `${language} ${px}px ${id}`).toBeGreaterThanOrEqual(44);
+      expect.soft(Math.abs(box.y + box.height / 2 - (fieldBox.y + fieldBox.height / 2)), `${language} ${px}px ${id} beside the field`).toBeLessThan(2);
+    }
+    await field(page).press("Escape");
+    await expect(bar(page)).toHaveCount(0);
+  }
 });

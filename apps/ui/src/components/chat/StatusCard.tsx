@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type ReactNode } from "react";
-import { cardLinkHost, taskProgress, type TaskCard, type ItemState } from "@ghostly/core";
+import { cardLinkHost, taskProgress, type EscrowCard, type TaskCard, type ItemState } from "@ghostly/core";
 import { useI18n } from "../../contexts/I18nContext";
 import { useMinuteClock } from "../../hooks/useMinuteClock";
 import { externalLinkProps } from "../../lib/externalLink";
@@ -27,8 +27,8 @@ export function ProgressBar({ card, className = "" }: { card: TaskCard; classNam
   return (
     <div role="progressbar" aria-label={t("cards.task.progress")} aria-valuemin={0} aria-valuemax={100} {...(progress !== undefined && { "aria-valuenow": progress })}
       data-testid="status-card-progress" data-progress={progress ?? ""}
-      className={`h-1 w-full overflow-hidden rounded-full bg-text-primary/10 ${className}`}>
-      <div className={`h-full rounded-full ${STATUS_TONE[card.status].bar} transition-[width] duration-300 motion-reduce:transition-none`} style={{ width: `${shown}%` }} />
+      className={`progress-track h-1 w-full overflow-hidden rounded-full bg-text-primary/10 ${className}`}>
+      <div className={`progress-fill h-full rounded-full ${STATUS_TONE[card.status].bar} transition-[width] duration-300 motion-reduce:transition-none`} style={{ width: `${shown}%` }} />
     </div>
   );
 }
@@ -91,7 +91,7 @@ function TaskView({ card, time, marks, end }: { card: TaskCard; time?: ReactNode
       </button>
       {open && (
         <div id={detailsId} data-testid="status-card-details" className="mx-3.5 mt-1 flex flex-col gap-2 border-t border-text-primary/10 pb-1 pt-2 chat-text-card-small leading-snug text-text-primary/85">
-          {card.step && !isFinished(card.status) && <p className="m-0"><span className="font-semibold">{t("cards.task.now")}</span> <bdi data-testid="status-card-step">{card.step}</bdi></p>}
+          {card.step && !isFinished(card.status) && <p className="m-0 min-w-0 [overflow-wrap:anywhere]"><span className="font-semibold">{t("cards.task.now")}</span> <bdi data-testid="status-card-step">{card.step}</bdi></p>}
           {card.items && (
             <ol className="m-0 list-none space-y-1 p-0" data-testid="status-card-items">
               {card.items.map((item, i) => (
@@ -103,13 +103,13 @@ function TaskView({ card, time, marks, end }: { card: TaskCard; time?: ReactNode
               ))}
             </ol>
           )}
-          {card.branch && <p className="m-0"><span className="font-semibold">{t("cards.task.branch")}</span> <bdi className="font-mono">{card.branch}</bdi></p>}
+          {card.branch && <p className="m-0 min-w-0 [overflow-wrap:anywhere]"><span className="font-semibold">{t("cards.task.branch")}</span> <bdi className="font-mono">{card.branch}</bdi></p>}
           {/* When it started; when it was last updated is the card's foot. */}
           {card.startedAt && <p data-testid="status-card-started" className="m-0 text-text-primary/65">{t("cards.task.started", { ago: ago(card.startedAt / 1000) })}</p>}
           {links.length > 0 && (
             <ul className="m-0 list-none space-y-1 p-0">
               {links.map((link, i) => (
-                <li key={i}>
+                <li key={i} className="min-w-0 [overflow-wrap:anywhere]">
                   <a data-testid="status-card-link" {...externalLinkProps(link.url)} className="text-link underline decoration-dotted" dir="ltr">
                     <bdi>{link.label ?? cardLinkHost(link.url)}</bdi>
                   </a>
@@ -135,7 +135,7 @@ function TaskView({ card, time, marks, end }: { card: TaskCard; time?: ReactNode
  * its delivery marks when it is mine: a task's foot has both, a routine's line its marks and its opened foot the time.
  * `end` the message's last change, for how long a finished task took.
  */
-export function StatusCardView({ card, time, marks, end }: { card: ShownCard; time?: ReactNode; marks?: ReactNode; end?: number }) {
+export function StatusCardView({ card, time, marks, end }: { card: Exclude<ShownCard, EscrowCard>; time?: ReactNode; marks?: ReactNode; end?: number }) {
   if (card.kind === "usage") return <UsageView card={card} at={end ?? 0} time={time} marks={marks} />;
   return card.kind === "task" ? <TaskView card={card} time={time} marks={marks} end={end} /> : <RoutineView card={card} time={time} marks={marks} />;
 }

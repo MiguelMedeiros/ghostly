@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { Profiler } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readStatusCard, type TaskCard } from "@ghostly/core";
@@ -25,6 +26,16 @@ const chat = (id: string, over: Partial<ChatSession> = {}): ChatSession =>
 const stored = () => JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}").chatListCollapsed;
 function Where() { return <p data-testid="where">{useLocation().pathname}</p>; }
 const list = () => renderApp(<UpdateProvider><Sidebar /><Routes><Route path="*" element={<Where />} /></Routes></UpdateProvider>);
+/** What each of the list's commits shows, from the commit it is called after: the rail's pictures and the list's rows. */
+const commits: { rail: number | null; rows: number }[] = [];
+const draws = () => commits.splice(0);
+const listDrawn = () => renderApp(<UpdateProvider>
+  <Profiler id="sidebar" onRender={() => commits.push({
+    rail: document.querySelector("[data-testid=chat-rail]")?.querySelectorAll("[data-chat]").length ?? null,
+    rows: document.querySelectorAll("[data-testid=chat-row]").length,
+  })}><Sidebar /></Profiler>
+  <Routes><Route path="*" element={<Where />} /></Routes>
+</UpdateProvider>);
 const rail = () => screen.getByTestId("chat-rail");
 
 afterEach(() => vi.restoreAllMocks());
@@ -69,7 +80,7 @@ describe("the rail", () => {
     expect(screen.queryByTestId("sidebar-resize")).not.toBeInTheDocument();
     const items = within(rail()).getAllByRole("button");
     expect(items.map(b => b.getAttribute("data-chat"))).toEqual(listOrder);
-    expect(rail()).toHaveAccessibleName("Chats");
+    expect(screen.getByRole("navigation", { name: "Chats" })).toContainElement(rail());
 
     const ana = items.find(b => b.getAttribute("data-chat") === "a")!;
     expect(ana).toHaveAttribute("title", "Ana");
@@ -136,6 +147,54 @@ describe("the rail", () => {
     expect(screen.queryByTestId("chat-rail")).not.toBeInTheDocument();
     expect(field).toHaveFocus();
     field.remove();
+  });
+
+  it("folded with a search typed, shows every chat from its first draw, and unfolds to every row (the fold let the search go)", async () => {
+    saveSession(chat("a", { nick: "Ana" }));
+    saveSession(chat("b", { nick: "Bea" }));
+    saveSession(chat("c", { nick: "Cid" }));
+    const { user } = listDrawn();
+    await user.type(screen.getByRole("searchbox", { name: "Search chats" }), "ana");
+    await waitFor(() => expect(screen.getAllByTestId("chat-row")).toHaveLength(1));
+    draws();
+    // The search's rows follow what is typed a draw later; the rail is not a search, and never shows its last rows.
+    fireEvent.keyDown(window, { code: "KeyL", key: "L", altKey: true, shiftKey: true });
+    await waitFor(() => expect(within(rail()).getAllByRole("button").filter(b => b.dataset.chat)).toHaveLength(3));
+    const folded = draws();
+    expect(folded.length).toBeGreaterThan(0);
+    expect(folded.map(d => d.rail)).toEqual(folded.map(() => 3));
+    fireEvent.keyDown(window, { code: "KeyL", key: "L", altKey: true, shiftKey: true });
+    await waitFor(() => expect(screen.getAllByTestId("chat-row")).toHaveLength(3));
+    expect(screen.getByRole("searchbox", { name: "Search chats" })).toHaveValue("");
+    const unfolded = draws();
+    expect(unfolded.length).toBeGreaterThan(0);
+    expect(unfolded).toEqual(unfolded.map(() => ({ rail: null, rows: 3 })));
+  });
+
+  it("folds once while Alt+Shift+L is held down, as Ctrl+N does", () => {
+    saveSession(chat("a", { nick: "Ana" }));
+    list();
+    fireEvent.keyDown(window, { code: "KeyL", key: "L", altKey: true, shiftKey: true });
+    for (let i = 0; i < 3; i++) {
+      expect(fireEvent.keyDown(window, { code: "KeyL", key: "L", altKey: true, shiftKey: true, repeat: true })).toBe(false);
+    }
+    expect(screen.getByTestId("chat-rail")).toBeInTheDocument();
+  });
+
+  it("folds with the key that types L on any keyboard, as Ctrl+N and Ctrl+F do", () => {
+    saveSession(chat("a", { nick: "Ana" }));
+    list();
+    // Dvorak: L is at a US keyboard's P, and the key at L's place types N.
+    fireEvent.keyDown(window, { code: "KeyL", key: "N", altKey: true, shiftKey: true });
+    expect(screen.queryByTestId("chat-rail")).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { code: "KeyP", key: "L", altKey: true, shiftKey: true });
+    expect(screen.getByTestId("chat-rail")).toBeInTheDocument();
+    // A keyboard with no Latin letters (Arabic): the key at L's place.
+    fireEvent.keyDown(window, { code: "KeyL", key: "م", altKey: true, shiftKey: true });
+    expect(screen.queryByTestId("chat-rail")).not.toBeInTheDocument();
+    // A French Mac: ⌥⇧L types |, still L's key.
+    fireEvent.keyDown(window, { code: "KeyL", key: "|", altKey: true, shiftKey: true });
+    expect(screen.getByTestId("chat-rail")).toBeInTheDocument();
   });
 
   it("stays as it is with Alt+Shift+L while a dialog is open, so the dialog gives the focus back to its opener", async () => {
@@ -262,7 +321,7 @@ describe("a group on the rail", () => {
 
   it("marks an invitation, and says what it waits for as its row does", () => {
     const view = folded([groupView({ id: "g1", name: "Climbing", canSend: false, invitation: { linkId: "link-1", contact: "Alice", admin: "a".padEnd(52, "y"), members: 3, accepted: false } })]);
-    expect(group()).toHaveAccessibleName("Climbing, Invited by Alice · 3 members");
+    expect(group()).toHaveAccessibleName("Climbing, Invited by \u2068Alice\u2069 · 3 members");
     expect(within(group()).getByTestId("chat-rail-invitation")).not.toHaveAttribute("data-muted");
     view.unmount();
     // Accepted, the admin's app not answered yet: nothing for me to do, so the mark is grey.
@@ -299,14 +358,22 @@ describe("on a phone", () => {
     localStorage.setItem("ghostly_app_settings", JSON.stringify({ chatListCollapsed: true }));
     saveSession(chat("a", { nick: "Ana" }));
     saveSession(chat("b", { nick: "Bea" }));
-    const { user } = list();
+    const { user } = listDrawn();
     await user.type(screen.getByRole("searchbox", { name: "Search chats" }), "zzz");
-    expect(screen.queryAllByTestId("chat-row")).toHaveLength(0);
+    await waitFor(() => expect(screen.queryAllByTestId("chat-row")).toHaveLength(0));
+    draws();
 
+    // Every draw of the rail shows every chat, the first one too; and back, no draw mounts the rows the search hides.
     turn(false);
     expect(within(rail()).getAllByRole("button").map(b => b.getAttribute("data-chat")).sort()).toEqual(["a", "b"]);
+    const side = draws();
+    expect(side.length).toBeGreaterThan(0);
+    expect(side.map(d => d.rail)).toEqual(side.map(() => 2));
     turn(true);
     expect(screen.getByRole("searchbox", { name: "Search chats" })).toHaveValue("zzz");
     expect(screen.queryAllByTestId("chat-row")).toHaveLength(0);
+    const back = draws();
+    expect(back.length).toBeGreaterThan(0);
+    expect(back).toEqual(back.map(() => ({ rail: null, rows: 0 })));
   });
 });

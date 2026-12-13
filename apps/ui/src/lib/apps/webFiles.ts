@@ -39,14 +39,20 @@ export interface PickSheetText {
   notNow: string;
 }
 
+/**
+ * The app's title and a picked folder's name, isolated in the sentence: in another direction than the person's language
+ * (a Hebrew title in English), a title starting the sentence turned the whole of Ghostly's words around.
+ */
+const isolate = (text: string) => `\u2068${text}\u2069`;
+
 /** The sheets' words from the person's translator. */
 export function pickSheetText(t: Translate): PickSheetText {
   return {
-    ask: (app, folder) => t(folder ? "apps.files.askFolder" : "apps.files.askFiles", { app }),
+    ask: (app, folder) => t(folder ? "apps.files.askFolder" : "apps.files.askFiles", { app: isolate(app) }),
     choose: (folder) => t(folder ? "apps.files.chooseFolder" : "apps.files.chooseFiles"),
-    note: (app) => t("apps.files.note", { app }),
+    note: (app) => t("apps.files.note", { app: isolate(app) }),
     cancel: t("common.cancel"),
-    askAgain: (app, name, more) => (more ? t("apps.files.askAgainMore", { app, name, count: more }) : t("apps.files.askAgain", { app, name })),
+    askAgain: (app, name, more) => (more ? t("apps.files.askAgainMore", { app: isolate(app), name: isolate(name), count: more }) : t("apps.files.askAgain", { app: isolate(app), name: isolate(name) })),
     allow: t("apps.files.allow"),
     notNow: t("apps.files.notNow"),
   };
@@ -240,8 +246,8 @@ export const handlePicker: BrowserPicker = async (folder, accept) => {
 /** The picker this browser has: the handles' where it can keep them. */
 export const browserPicker = (): BrowserPicker => (typeof (globalThis as Pickers).showDirectoryPicker === "function" ? handlePicker : inputPicker);
 
-/** The database a profile keeps its apps' picks in, beside its peer database, deleted with it (`deleteProfile`). */
-export const linkedFilesDatabase = (profileDatabase: string) => `${profileDatabase}-files`;
+import { linkedFilesDatabase } from "./linkedFilesDb";
+export { linkedFilesDatabase };
 
 /** Keys of one app's records, or of one pick's ("<ref> <pick> <entry>"): a ref and a pick id hold no space. */
 const under = (...parts: string[]) => IDBKeyRange.bound(`${parts.join(" ")} `, `${parts.join(" ")} \uffff`);
@@ -313,8 +319,8 @@ export function sheet(parts: { title: string; note?: string; secondary: string; 
     // No taller than the window, with its own scroll: its buttons are always within reach.
     box.className = "max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-lg border border-border bg-sidebar-bg p-4 text-text-primary shadow-lg";
     const title = document.createElement("h2");
+    // Ghostly's words, in the page's direction: `dir="auto"` took it from the app's title when the sentence starts with it.
     title.className = "m-0 text-base font-semibold [overflow-wrap:anywhere]";
-    title.dir = "auto";
     title.id = `app-files-${randomId()}`;
     title.textContent = parts.title;
     box.setAttribute("aria-labelledby", title.id);
@@ -322,8 +328,10 @@ export function sheet(parts: { title: string; note?: string; secondary: string; 
     if (parts.note) {
       const note = document.createElement("p");
       note.className = "mt-2 text-sm text-text-secondary [overflow-wrap:anywhere]";
-      note.dir = "auto";
       note.textContent = parts.note;
+      // Read with the title as the sheet takes the focus: it says what the first button does with the person's files.
+      note.id = `app-files-${randomId()}`;
+      box.setAttribute("aria-describedby", note.id);
       box.append(note);
     }
     const row = document.createElement("div");
@@ -335,7 +343,9 @@ export function sheet(parts: { title: string; note?: string; secondary: string; 
     secondary.setAttribute("data-testid", "app-files-cancel");
     const primary = document.createElement("button");
     primary.type = "button";
-    primary.className = "rounded bg-accent px-3 py-1.5 text-sm font-medium text-on-accent hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
+    // The sheet is on Ghostly's own page, so its classes are the app's: in forced colors the accent fill is gone, and
+    // the first button keeps a ButtonText edge (GrayText while it is off) so it doesn't read as bare text beside Cancel.
+    primary.className = "rounded bg-accent px-3 py-1.5 text-sm font-medium text-on-accent hover:opacity-90 forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
     primary.textContent = parts.primary;
     primary.setAttribute("data-testid", "app-files-choose");
     row.append(secondary, primary);
@@ -488,6 +498,27 @@ export function webLinkedFiles({ text, picker = browserPicker(), store = null, a
     return file;
   };
 
+  /** Kept picks the browser asks about again (after a restart): the person is asked once on this page, by an app on screen. */
+  const askKept = async (ref: string, title: string, signal?: AbortSignal): Promise<void> => {
+    await load(ref);
+    const waiting = [...picks.values()].filter((p) => p.stored.ref === ref && !p.granted);
+    if (!waiting.length || askedAgain.has(ref)) return;
+    askedAgain.add(ref);
+    // The first of them by name and a count of the rest: a title of every name pushes the buttons off the window.
+    const names = waiting.flatMap((p) => keptNames(p.stored.keep));
+    await askPersonAgain(title, names[0] ?? "", Math.max(0, names.length - 1), async () => {
+      let any = false;
+      for (const p of waiting) {
+        p.granted = await permitted(p.stored.keep, true);
+        setAvailable(ref, p.stored.id, p.granted);
+        any ||= p.granted;
+      }
+      return any;
+    }, signal).catch(() => false);
+    // Its app stopped before the person answered: the app opened again asks again.
+    if (signal?.aborted) askedAgain.delete(ref);
+  };
+
   return {
     async pick(ref, title, { folder, accept }, signal) {
       if (signal?.aborted) throw refusal("cancelled", "The app stopped");
@@ -533,28 +564,11 @@ export function webLinkedFiles({ text, picker = browserPicker(), store = null, a
       }
       return added.map(({ entry }) => entry);
     },
-    async list(ref, title, signal) {
-      await load(ref);
-      // Kept picks the browser asks about again (after a restart): the person is asked once on this page.
-      const waiting = [...picks.values()].filter((p) => p.stored.ref === ref && !p.granted);
-      if (waiting.length && !askedAgain.has(ref)) {
-        askedAgain.add(ref);
-        // The first of them by name and a count of the rest: a title of every name pushes the buttons off the window.
-        const names = waiting.flatMap((p) => keptNames(p.stored.keep));
-        await askPersonAgain(title, names[0] ?? "", Math.max(0, names.length - 1), async () => {
-          let any = false;
-          for (const p of waiting) {
-            p.granted = await permitted(p.stored.keep, true);
-            setAvailable(ref, p.stored.id, p.granted);
-            any ||= p.granted;
-          }
-          return any;
-        }, signal).catch(() => false);
-        // Its app stopped before the person answered: the app opened again asks again.
-        if (signal?.aborted) askedAgain.delete(ref);
-      }
+    async list(ref, title, signal, ask = true) {
+      await (ask ? askKept(ref, title, signal) : load(ref));
       return [...linksOf(ref).values()].map((link) => link.entry);
     },
+    askKept,
     async entry(ref, id) {
       await load(ref);
       return linksOf(ref).get(id)?.entry ?? null;

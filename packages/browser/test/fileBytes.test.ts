@@ -1,6 +1,8 @@
 import "fake-indexeddb/auto";
 import { fromBase64Url } from "@ghostly/core";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FILE_BYTES_STEP, NO_ROOM_TO_PLAY, blobDigest, checkFileId, digestText, dropFileSpace, fileBytes, fileBytesOf, registerFileBytes, removeFileBytes, resetFileBytes, type FileBytes } from "../src/shared/fileBytes";
 import { IdbFileBytes } from "../src/shared/fileBytesIdb";
@@ -100,6 +102,38 @@ describe("files in IndexedDB pieces (no file system)", () => {
     expect(await bytes.blob("chatB-in-3", "")).toBeNull();
   });
 
+  it("keeps a 0-byte file appended or staged so size, blob and digest find it after close", async () => {
+    const bytes = new IdbFileBytes();
+    const emptyDigest = await blobDigest(new Blob([]));
+
+    await bytes.append("chat-in-empty", 0, new Uint8Array(0));
+    await bytes.close("chat-in-empty");
+    expect(await bytes.size("chat-in-empty")).toBe(0);
+    expect(await bytes.digest("chat-in-empty")).toBe(emptyDigest);
+    expect(await bytes.read("chat-in-empty", 0, 16)).toEqual(new Uint8Array(0));
+    const appendedBlob = await bytes.blob("chat-in-empty", "text/plain");
+    expect(appendedBlob?.size).toBe(0);
+    expect(appendedBlob?.type).toBe("text/plain");
+    // Survives restart (fresh instance reads IndexedDB).
+    const afterRestart = new IdbFileBytes();
+    expect(await afterRestart.size("chat-in-empty")).toBe(0);
+    expect((await afterRestart.blob("chat-in-empty", "text/plain"))?.size).toBe(0);
+    await afterRestart.remove("chat-in-empty");
+    expect(await afterRestart.size("chat-in-empty")).toBeNull();
+
+    expect(await bytes.stage("chat-out-empty", new Blob([]))).toBe(emptyDigest);
+    expect(await bytes.size("chat-out-empty")).toBe(0);
+    expect((await bytes.blob("chat-out-empty", "text/plain"))?.size).toBe(0);
+
+    // Writing real bytes after an initial empty append still lands at offset 0.
+    await bytes.append("chat-in-grow", 0, new Uint8Array(0));
+    await bytes.flush("chat-in-grow");
+    await bytes.append("chat-in-grow", 0, pattern(0, 12));
+    await bytes.close("chat-in-grow");
+    expect(await bytes.size("chat-in-grow")).toBe(12);
+    expectBytes(await bytes.read("chat-in-grow", 0, 12), pattern(0, 12));
+  });
+
   it("ids are plain names", () => {
     for (const id of ["../x", "a/b", "", "a.b", "x".repeat(201)]) expect(() => checkFileId(id)).toThrow("Invalid file id");
     expect(checkFileId("abc-in-XYZ_1")).toBe("abc-in-XYZ_1");
@@ -120,6 +154,17 @@ describe("choosing where files go", () => {
     expect(invoke).toHaveBeenCalledWith("file_bytes_remove_where", { space: "ghostly_work", prefix: "" });
     await expect(dropFileSpace("../x")).rejects.toThrow("Invalid profile space");
     registerFileBytes("native", async () => null);
+  });
+
+  it("a Desktop file is linked from another space by name, never by path; the others have no links", async () => {
+    // covers: devices.handoff
+    const invoke = vi.fn(async () => null);
+    const staged = new NativeFileBytes(invoke as unknown as NativeInvoke).forSpace("ghostly_staged");
+    await staged.link("ghostly", "chat-in-v", "chat-in-w");
+    expect(invoke).toHaveBeenCalledWith("file_bytes_link", { space: "ghostly_staged", id: "chat-in-w", fromSpace: "ghostly", fromId: "chat-in-v" });
+    await expect(staged.link("ghostly", "../x", "chat-in-w")).rejects.toThrow("Invalid file id");
+    resetFileBytes();
+    expect((await fileBytes()).link).toBeUndefined();
   });
 });
 
@@ -190,6 +235,21 @@ describe("files on Desktop (Rust commands)", () => {
     expect(invoke).toHaveBeenCalledWith("file_bytes_usage", { space: expect.any(String) });
     expect(await bytes.save("c-out-1", "keep.bin")).toBe(true);
     expect(await bytes.save("c-out-1", "other")).toBe(false);
+  });
+
+  // covers: files.download
+  it("a save names the page's language, so Rust titles the system's Save dialog in it", async () => {
+    const { invoke, bytes } = fakeRust();
+    vi.stubGlobal("document", { documentElement: { lang: "pt" } });
+    try {
+      await bytes.save("c-out-1", "keep.bin");
+      expect(invoke).toHaveBeenLastCalledWith("file_bytes_save", { space: "ghostly", id: "c-out-1", name: "keep.bin", lang: "pt" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // Where there is no page (a worker, a test in Node), the name of no language: Rust words it in English.
+    await bytes.save("c-out-1", "keep.bin");
+    expect(invoke).toHaveBeenLastCalledWith("file_bytes_save", { space: "ghostly", id: "c-out-1", name: "keep.bin", lang: "" });
   });
 
   it("a received file too large to show is only saved, never read into memory", async () => {
@@ -270,6 +330,38 @@ describe("stored files, wherever their bytes are", () => {
     await appender.flush();
     expect(appended).toEqual([16 * 16384, 4 * 16384, 300 * 1024]);
     expect(storage.flush).toHaveBeenCalledWith("x-in-1");
+  });
+
+  it("holds no gathering memory before its first small write or once flushed: a contact's paused files hold none", async () => {
+    let file = new Uint8Array(0);
+    const storage = {
+      append: vi.fn(async (_id: string, offset: number, bytes: Uint8Array) => {
+        const grown = new Uint8Array(offset + bytes.length);
+        grown.set(file); grown.set(bytes, offset);
+        file = grown;
+      }),
+      flush: vi.fn(async () => {}), close: vi.fn(async () => {}),
+    } as unknown as FileBytes;
+    // A contact's 256 small files offered and paused, half of them after their first bytes: made, flushed, and kept.
+    // Each held a 256 KiB buffer: 64 MiB until a restart.
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    const held = () => { gc(); gc(); return process.memoryUsage().arrayBuffers; };
+    const before = held();
+    const paused = Array.from({ length: 256 }, (_, i) => new FileAppender(storage, `x-paused-${i}`));
+    for (const [i, appender] of paused.entries()) {
+      if (i % 2) await appender.append(new Uint8Array(1024));
+      await appender.flush();
+    }
+    expect(held() - before).toBeLessThan(8 * 1024 * 1024);
+    expect(paused).toHaveLength(256);
+    // Paused after its first bytes, then resumed: it gathers again, from where it was.
+    const appender = new FileAppender(storage, "x-in-3");
+    await appender.append(pattern(0, 1024));
+    await appender.flush();
+    for (let i = 0; i < 3; i++) await appender.append(pattern(1024 + i * 16384, 16384));
+    await appender.close();
+    expectBytes(file, pattern(0, 1024 + 3 * 16384));
   });
 
   it("a close while a flush still writes stores the gathered part once, so a resumed file goes on from its true size", async () => {

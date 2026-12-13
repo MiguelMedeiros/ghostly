@@ -7,10 +7,29 @@
    every keystroke in proportion to the chat's length. */
 @source not "./test";
 
-/* A short window: a phone on its side (320-500px high), where rows that stay put leave a list no room. */
-@custom-variant short (@media (max-height: 500px));
+/* A short window: a phone on its side (320-500px high), where rows that stay put leave a list no room. In em, which a
+   media query takes from the browser's text size: those rows grow with it, and at 200% a 667px phone held them and left
+   the Tasks board 31px. 500px at the default 16px. */
+@custom-variant short (@media (max-height: 31.25em));
+
+/* Under a thumb: a phone, and a touch screen of any width (a phone on its side is 768px wide or more, as is a tablet).
+   For a thumb's 44px where `max-md` alone left those at the mouse's 40. A block: the one-line form takes the comma
+   as a list of two variants, and wrote `(pointer: coarse)` into the selector. */
+@custom-variant touch {
+  @media (max-width: 767px), (pointer: coarse) {
+    @slot;
+  }
+}
 
 @theme {
+  /* Tailwind's breakpoints in px, as the app's own media queries and its JS layout queries are (`MOBILE_QUERY` is
+     767px, hooks/useIsMobile.ts). In rem they followed the browser's font size: at Very large (24px) a 1024px window was
+     under `md` but not a phone to JS, and showed the list and the chat side by side with the phone's CSS on both. */
+  --breakpoint-sm: 640px;
+  --breakpoint-md: 768px;
+  --breakpoint-lg: 1024px;
+  --breakpoint-xl: 1280px;
+  --breakpoint-2xl: 1536px;
   /* Tailwind's spinner and pulse, which never end by themselves: here they do. A dot that pulses while a contact is
      being reached rests after half a minute, a spinner after two (whatever it waits for is not coming), so a chat
      left open on a contact who is away does not keep the window drawing. They start again when their state does. */
@@ -31,7 +50,6 @@
      1.4.11). The border tokens are 1.0-1.7:1 there, so a field's fill alone, close to the panel's, left it no edge. */
   --color-field-border: var(--theme-text-muted);
   --color-accent: var(--theme-accent);
-  --color-accent-dim: var(--theme-accent-dim);
   --color-accent-hover: var(--theme-accent-hover);
   /* The keyboard focus's ring around a field: the accent, 3:1 or more on what is around it (WCAG 2.4.13). */
   --color-focus-ring: var(--theme-accent);
@@ -72,8 +90,6 @@
   --color-member-11: var(--theme-member-11);
   --color-input-bg: var(--theme-input-bg);
   --color-search-bg: var(--theme-search-bg);
-  --color-unread: var(--theme-accent);
-  --color-chat-pattern: var(--theme-chat-pattern);
 }
 
 /* ============================================
@@ -99,12 +115,10 @@
   --theme-received-bg: #202c33;
   --theme-input-bg: #2a3942;
   --theme-search-bg: #202c33;
-  --theme-chat-pattern: #0d1418;
   --theme-scrollbar: #374151;
   --theme-scrollbar-hover: #4b5563;
   /* Its words (Join, a link, a chosen tab) read at 4.5:1 on every surface, a chosen row and its own tints (a pill at 15 %). */
   --theme-accent: #15c099;
-  --theme-accent-dim: #005c4b;
   --theme-accent-hover: #06cf9c;
   --theme-sent-bg: #005c4b;
   /* Shared by every dark theme: at least 4.5:1 (link) and 3:1 (danger) on each one's bubbles. */
@@ -146,13 +160,11 @@
   --theme-received-bg: #ffffff;
   --theme-input-bg: #f0f2f5;
   --theme-search-bg: #f0f2f5;
-  --theme-chat-pattern: #d9dbd5;
   --theme-scrollbar: #c5c6c8;
   --theme-scrollbar-hover: #9a9b9d;
   /* Words in the accent (links, section titles, a chosen tab, Real money) read at 4.5:1 on white, the greys, the
      chat's beige and the accent's own tints, and white words on it as well. */
   --theme-accent: #006954;
-  --theme-accent-dim: #dcf8c6;
   --theme-accent-hover: #005c4b;
   --theme-sent-bg: #d9fdd3;
   /* Shared by every light theme, as for dark. */
@@ -200,11 +212,9 @@
   --theme-received-bg: #1a1a1a;
   --theme-input-bg: #2a2a2a;
   --theme-search-bg: #1a1a1a;
-  --theme-chat-pattern: #121212;
   --theme-scrollbar: #3a3a3a;
   --theme-scrollbar-hover: #4a4a4a;
   --theme-accent: #ffffff;
-  --theme-accent-dim: #404040;
   --theme-accent-hover: #e0e0e0;
   --theme-sent-bg: #333333;
 }
@@ -226,11 +236,9 @@
   --theme-received-bg: #ffffff;
   --theme-input-bg: #f5f5f5;
   --theme-search-bg: #f5f5f5;
-  --theme-chat-pattern: #eeeeee;
   --theme-scrollbar: #d0d0d0;
   --theme-scrollbar-hover: #b0b0b0;
   --theme-accent: #0a0a0a;
-  --theme-accent-dim: #e8e8e8;
   --theme-accent-hover: #2a2a2a;
   --theme-sent-bg: #e8e8e8;
   --theme-on-accent: #ffffff;
@@ -257,11 +265,9 @@
   --theme-received-bg: #0c1929;
   --theme-input-bg: #142840;
   --theme-search-bg: #0c1929;
-  --theme-chat-pattern: #08121c;
   --theme-scrollbar: #1a3050;
   --theme-scrollbar-hover: #264060;
   --theme-accent: #22d3ee;
-  --theme-accent-dim: #0e5c6b;
   --theme-accent-hover: #67e8f9;
   --theme-sent-bg: #0e4d5a;
 }
@@ -282,13 +288,11 @@
   --theme-received-bg: #ffffff;
   --theme-input-bg: #ecfeff;
   --theme-search-bg: #ecfeff;
-  --theme-chat-pattern: #d5f5f8;
   --theme-scrollbar: #a5f3fc;
   --theme-scrollbar-hover: #67e8f9;
   /* Words in the accent (links, section titles, a chosen tab) read at 4.5:1 on white, on the cyan panels and on the
      accent's own tints (a pill at 10-20 %), and white words on it as well. */
   --theme-accent: #0b6680;
-  --theme-accent-dim: #cffafe;
   --theme-accent-hover: #155e75;
   --theme-sent-bg: #cffafe;
   --theme-on-accent: #ffffff;
@@ -315,11 +319,9 @@
   --theme-received-bg: #1a1625;
   --theme-input-bg: #2a2438;
   --theme-search-bg: #1a1625;
-  --theme-chat-pattern: #120f1a;
   --theme-scrollbar: #3d3455;
   --theme-scrollbar-hover: #4d4465;
   --theme-accent: #a78bfa;
-  --theme-accent-dim: #4c3a70;
   --theme-accent-hover: #c4b5fd;
   --theme-sent-bg: #3b2d5c;
 }
@@ -340,12 +342,10 @@
   --theme-received-bg: #ffffff;
   --theme-input-bg: #faf5ff;
   --theme-search-bg: #faf5ff;
-  --theme-chat-pattern: #f0e5f8;
   --theme-scrollbar: #e9d5ff;
   --theme-scrollbar-hover: #d8b4fe;
   /* 4.5:1 or more on its own tints too (a pill at 10-15 %). */
   --theme-accent: #6d28d9;
-  --theme-accent-dim: #f3e8ff;
   --theme-accent-hover: #5b21b6;
   --theme-sent-bg: #f3e8ff;
   --theme-on-accent: #ffffff;
@@ -374,6 +374,19 @@ body {
   box-sizing: border-box;
   padding-left: env(safe-area-inset-left);
   padding-right: env(safe-area-inset-right);
+}
+
+/* Locked (components/LockScreen.tsx): a print of the page (Ctrl+P, Save as PDF) is the lock screen only. On screen the
+   app kept under it is out of sight; on paper the whole document is laid out, its text with it. Hidden, not removed:
+   `!important` over an element that makes itself `visible`. */
+@media print {
+  html[data-locked] body,
+  html[data-locked] body :not([data-lock-screen], [data-lock-screen] *) {
+    visibility: hidden !important;
+  }
+  html[data-locked] [data-lock-screen] {
+    visibility: visible !important;
+  }
 }
 
 /* An app opened from the iPhone home screen (iOS 26): with nothing in the page's flow (the body is fixed on
@@ -527,6 +540,15 @@ html[data-standalone="true"] {
   left: calc(1rem + env(safe-area-inset-left));
 }
 
+/* The group call's tiles (its grid, or the faces over a shared screen): 1rem from the sides past the notch
+   or Dynamic Island of a phone on its side, where the window is the wide layout and 16 px put a tile's muted mark under
+   it. They end 1rem above the controls, which a phone lifts over its home bar (see below). */
+.call-tiles {
+  padding-left: calc(1rem + env(safe-area-inset-left));
+  padding-right: calc(1rem + env(safe-area-inset-right));
+  padding-bottom: 8rem;
+}
+
 .call-mini .call-resize {
   top: 8px;
   left: 8px;
@@ -565,6 +587,14 @@ html[data-standalone="true"] {
   overflow: hidden;
   font-size: 12px;
   line-height: 20px;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.8);
+}
+
+/* Over the contact's picture, the state line (the clock, "Reconnecting...") is white with a shadow, as the buttons
+   there are. In the theme's muted grey it was dark in a light theme (#5a6a74): 1.1:1 on a green picture, under 2:1 on
+   a dim room. */
+.call-top p[data-over-picture] {
+  color: #fff;
   text-shadow: 0 1px 3px rgb(0 0 0 / 0.8);
 }
 
@@ -671,6 +701,27 @@ html[data-standalone="true"] {
   bottom: 78px;
   padding: 4px 8px;
   font-size: 11px;
+}
+
+/* A group call's mic or camera that did not come on (GroupCallView), in the small window: its title on three lines at
+   most, just above the controls as the share notice, after the corner button (30 px at 8 px), and the next step only
+   said. Centred over the whole width with that step, a phone's 190 × 136 window began it above its top, the title cut
+   off ("…desligado"), the corner button over it. */
+.call-mini .call-group-error {
+  bottom: 54px;
+  left: 46px;
+  right: 8px;
+  width: auto;
+  max-width: none;
+  translate: none;
+}
+
+.call-mini .call-group-error > :first-child {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
 }
 
 /* The whole window lets a notice's words run onto a second line; the small one has room for one, cut short. */
@@ -795,6 +846,12 @@ html[data-standalone="true"] {
   .call-mini .call-share-error {
     bottom: 100px;
   }
+
+  /* After the 44 px corner button at 4 px. */
+  .call-mini .call-group-error {
+    bottom: 76px;
+    left: 56px;
+  }
 }
 
 /* A low small window (a phone opens it 136 px high, a pulled corner stops at 128): the band is 48 to 56 px, and an
@@ -839,12 +896,87 @@ html[data-standalone="true"] {
   }
 }
 
+/* The small window with a phone's keyboard up and no room for it between the chat's header and the message field (a
+   phone on its side: 175px visible at 667×375, hooks/useFloatingBox.ts): a one-line bar over the header, with who,
+   Mute and End call on 44px (a one-to-one call adds its clock; a group's small window has none, and its button is
+   Leave call). The rest only steps aside, nothing is unmounted: the call's sound goes on, and the window is back as
+   it was when the keyboard goes down. At 168px it covered the field's end and its Send, and its End call stood
+   behind the keyboard. */
+.call-mini[data-compact] {
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 8px;
+  padding-inline: 12px 2px;
+}
+
+.call-mini[data-compact] > .call-resize,
+.call-mini[data-compact] > .call-sides,
+.call-mini[data-compact] > .call-share-notice,
+.call-mini[data-compact] > .call-share-error,
+.call-mini[data-compact] > .call-mini-tile,
+.call-mini[data-compact] .call-controls > :not(.call-compact-keep) {
+  display: none;
+}
+
+/* The one-to-one window's own pictures: hidden, not removed, or a picture could stop and not play again. The group's
+   tile (its video inside) is in .call-mini-tile above, display: none but still mounted; its sound is outside it. */
+.call-mini[data-compact] > video,
+.call-mini[data-compact] > .call-preview {
+  visibility: hidden;
+}
+
+.call-mini[data-compact] .call-compact-name {
+  flex: 0 1 auto;
+}
+
+.call-mini[data-compact] .call-top {
+  position: static;
+  flex: 0 1 auto;
+  min-width: 3rem;
+}
+
+.call-mini[data-compact] .call-top p {
+  flex-flow: row nowrap;
+}
+
+/* The words ("Audio call") have no room beside the name: the clock stays. */
+.call-mini[data-compact] .call-top p > span:not(:last-child) {
+  display: none;
+}
+
+.call-mini[data-compact] .call-controls,
+.call-mini[data-compact] .call-controls:has(> :nth-child(5)) {
+  position: static;
+  flex: none;
+  margin-inline-start: auto;
+  gap: 8px;
+}
+
+.call-mini[data-compact] .call-controls button,
+.call-mini[data-compact] .call-controls:has(> :nth-child(5)) button {
+  width: 44px;
+  height: 44px;
+}
+
+.call-mini[data-compact] .call-controls > button:last-child {
+  margin-inline-start: 4px;
+}
+
 /* The header of a right-column page (components/layout/Page.tsx): one 3.5rem line, or two when its
    controls wrap under the title in a narrow column. The inset is 0 everywhere but under a phone's notch. */
 .page-header {
   min-height: calc(3.5rem + env(safe-area-inset-top));
   padding-top: calc(0.5rem + env(safe-area-inset-top));
   padding-bottom: 0.5rem;
+}
+
+/* A chat's, a group's and the chat list's header (`h-14`): one 3.5rem line at least, taller when its text needs it.
+   Android's font size reaches the WebView as textZoom (MainActivity.kt), which grows every font, px ones too, but no
+   rem box: at its two largest sizes a group's name and members line took 70px of a 56px header, the name cut by the
+   top of the screen and the line run over the header's edge. */
+.header-safe {
+  height: auto;
+  min-height: 3.5rem;
 }
 
 @keyframes sheet-up {
@@ -882,7 +1014,7 @@ html[data-standalone="true"] {
   }
 
   .header-safe {
-    height: calc(3.5rem + env(safe-area-inset-top));
+    min-height: calc(3.5rem + env(safe-area-inset-top));
     padding-top: env(safe-area-inset-top);
   }
 
@@ -892,7 +1024,7 @@ html[data-standalone="true"] {
     padding-top: calc(0.375rem + env(safe-area-inset-top));
   }
   .now-playing-top ~ main .header-safe {
-    height: 3.5rem;
+    min-height: 3.5rem;
     padding-top: 0;
   }
 
@@ -951,14 +1083,16 @@ html[data-standalone="true"] {
     background: var(--color-border, rgb(255 255 255 / 0.25));
   }
 
+  /* Above the home bar at rest (on a phone on its side a full one ended on it), on the keyboard while it is up. */
   dialog:modal:not([data-testid="avatar-viewer"]) {
     top: env(safe-area-inset-top);
-    bottom: calc(100% - var(--app-height, 100%));
-    max-height: calc(var(--app-height, 100dvh) - env(safe-area-inset-top) - 2rem);
+    bottom: max(env(safe-area-inset-bottom), calc(100% - var(--app-height, 100%)));
+    max-height: min(calc(var(--app-height, 100dvh) - env(safe-area-inset-top) - 2rem), calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 2rem));
   }
 
+  /* Across the whole screen, on a phone on its side its words and buttons keep clear of the notch at either end. */
   .sheet-padded {
-    padding: 0 16px calc(16px + env(safe-area-inset-bottom));
+    padding: 0 max(16px, env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   }
 
   .call-top {
@@ -971,6 +1105,12 @@ html[data-standalone="true"] {
 
   .call-controls {
     bottom: calc(2.5rem + env(safe-area-inset-bottom));
+  }
+
+  /* The group call's tiles end 1rem above those controls (72 px, hang up's height). A fixed 8rem left a home bar's
+     34 px under them: the muted mark and "You" sat on the microphone button. */
+  .call-tiles {
+    padding-bottom: calc(2.5rem + 72px + 1rem + env(safe-area-inset-bottom));
   }
 
   /* An incoming call takes the whole screen, answer buttons within thumb reach. */
@@ -1000,6 +1140,12 @@ html[data-standalone="true"] {
     padding-top: calc(1.5rem + env(safe-area-inset-top));
     padding-bottom: calc(1.5rem + env(safe-area-inset-bottom));
     overflow-y: auto;
+  }
+
+  /* Delete chat goes beside the answers, not under them: under End and answer's words it was 48 px below a 320 px screen. */
+  .incoming-call-answers {
+    flex-direction: row;
+    justify-content: center;
   }
 }
 
@@ -1048,9 +1194,12 @@ html[data-standalone="true"] {
 
 /* A phone on its side with the keyboard up leaves 150-175px: a pinned message's bar and a reply or edit bar between the
    chat's header and the field took it all, and the field went under the keyboard. The pinned bar goes behind the
-   keyboard, as the tab bar does, and the reply or edit bar says who and what on one line. */
+   keyboard, as the tab bar does, and the reply or edit bar says who and what on one line. So does the offline or
+   reconnecting line under the header (`chat-banner`): with a reply the list was 0px tall and the field 6px under the
+   keyboard at 667×375. A call's "couldn't connect" note is one too: alone it put the field 28-48px under. */
 @media (pointer: coarse) and (max-height: 500px) {
-  html[data-keyboard="true"] .pinned-bar { display: none; }
+  html[data-keyboard="true"] .pinned-bar,
+  html[data-keyboard="true"] .chat-banner { display: none; }
   html[data-keyboard="true"] .composer-quote { margin-bottom: 4px; }
   html[data-keyboard="true"] .composer-quote .quote-body { flex-direction: row; align-items: baseline; gap: 6px; padding-block: 2px; }
   html[data-keyboard="true"] .composer-quote .quote-body > :first-child:not(:last-child) { flex-shrink: 0; max-width: 50%; }
@@ -1060,11 +1209,6 @@ html[data-standalone="true"] {
 @keyframes fade-in {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes pulse-dot {
-  0%, 100% { opacity: 0.4; }
-  50% { opacity: 1; }
 }
 
 .animate-fade-in {
@@ -1132,6 +1276,21 @@ html[data-standalone="true"] {
   }
 }
 
+/* The same on a phone held upright, below the notch as a <dialog> is: Set status, Delete profile and Nostr publish
+   open with a field, and centred on the whole screen their Save, Delete and Sign and publish were under the keyboard.
+   A sheet (Apps → Add, Add identity, New wallet) stands on the keyboard by its own rule and is left out: it is fixed,
+   so `max-height: 100%` would be the whole screen's and lift its cap. */
+@media (pointer: coarse) and (max-width: 767px) {
+  html[data-keyboard="true"] .fixed.inset-0:has(> [aria-modal="true"]:not(.sheet)) {
+    bottom: calc(100% - var(--app-height, 100%));
+    padding-top: max(0.5rem, env(safe-area-inset-top));
+  }
+
+  html[data-keyboard="true"] .fixed.inset-0 > [aria-modal="true"]:not(.sheet) {
+    max-height: 100%;
+  }
+}
+
 /* Send files (components/composer/AttachmentSheet.tsx): a layer over the whole screen with its panel centred, which
    opens with the focus in its caption, so on a phone the keyboard comes up at once. As the rule above, but on a phone
    held upright too: centred on the whole screen, the caption and Cancel/Send were under the keyboard. The layer ends
@@ -1152,6 +1311,26 @@ html[data-standalone="true"] {
     padding-top: max(0.5rem, env(safe-area-inset-top));
     padding-bottom: 0.5rem;
   }
+}
+
+/* A menu's sheet with a field in it (the reaction picker's search, components/chat/Reactions.tsx): a tap in the field
+   brings the keyboard up over the sheet, the field and every emoji found under it. While the field has the focus the
+   sheet stands on the keyboard, as `.sheet` does, and the picker is no taller than what is left below the notch. Only
+   a sheet that holds a field: one of rows alone takes the keyboard down as it opens (components/Menu.tsx), and would
+   jump up and back where its first row gets the focus before the keyboard has gone.
+   `--keyboard-room` passes the visible height down to the picker: `--app-height` itself is not inherited. */
+.menu-sheet {
+  --keyboard-room: var(--app-height, 100dvh);
+}
+
+html[data-keyboard="true"] .menu-sheet:has(input):focus-within {
+  bottom: calc(100% - var(--app-height, 100%));
+  max-height: calc(var(--app-height, 100dvh) - env(safe-area-inset-top) - 0.5rem);
+  padding-bottom: 0.25rem;
+}
+
+html[data-keyboard="true"] .menu-sheet:has(input):focus-within .reaction-picker {
+  max-height: calc(var(--keyboard-room, 100dvh) - env(safe-area-inset-top) - 2.5rem);
 }
 
 /* In a chat's header (`toast-place-header`, the call buttons' why): just under the header, over the top of the chat's
@@ -1185,10 +1364,6 @@ html .toast-place.toast-place-page[data-at="top"] {
   z-index: 60;
   width: max-content;
   max-width: calc(100% - 2rem);
-}
-
-.animate-pulse-dot {
-  animation: pulse-dot 1.5s ease-in-out infinite;
 }
 
 /*
@@ -1230,6 +1405,17 @@ html .toast-place.toast-place-page[data-at="top"] {
   background-image: url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%23c5c6c8' fill-opacity='0.4'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E");
 }
 
+/* Forced colors (Windows Contrast themes) replace a bubble's background with the page's, and it was all that drew the
+   bubble: the wallpaper's pattern ran under the words, and the tail (an SVG fill, kept in the theme's colour) hung on
+   its own. There the wallpaper is plain, the tail is not drawn and the bubble has an edge in the theme's text colour,
+   an outline inside its box so nothing moves. Message details' accent outline (`outline-2`) stays as it is. Settings'
+   Text size preview draws its messages the same way (`data-preview-bubble`). */
+@media (forced-colors: active) {
+  .chat-wallpaper, [data-theme] .chat-wallpaper { background-image: none; }
+  .bubble-tail { display: none; }
+  [data-message-bubble]:not([class~="outline-2"]), [data-preview-bubble] { outline: 1px solid CanvasText; outline-offset: -1px; }
+}
+
 /*
  * A chat's message list on a layer of its own. In WebKit (Desktop on the Mac), a long chat left open froze for 300 to
  * 450 ms every half second or so with no script running (nothing drawn by React, nothing changed in the page), and the
@@ -1247,7 +1433,7 @@ html .toast-place.toast-place-page[data-at="top"] {
  * squeezed its bubbles to a third of it, and a video into a tall black box.
  */
 .message-row-x { padding-inline: 63px; }
-@media (width < 48rem) { .message-row-x { padding-inline: 10px; } }
+@media (width < 768px) { .message-row-x { padding-inline: 10px; } }
 @container message-list (width < 36rem) { .message-row-x { padding-inline: 10px; } }
 
 /*
@@ -1256,7 +1442,7 @@ html .toast-place.toast-place-page[data-at="top"] {
  * line long enough to wrap pushed it against the screen's edge, which cut the 44px a thumb needs to 33. The row keeps
  * those 22px on both sides (the line stays centred, and in Arabic the ⋮ is on the left with the same room).
  */
-@media (width < 48rem) { .message-row-x.system-row-x { padding-inline: 22px; } }
+@media (width < 768px) { .message-row-x.system-row-x { padding-inline: 22px; } }
 @container message-list (width < 36rem) { .message-row-x.system-row-x { padding-inline: 22px; } }
 
 /*
@@ -1265,7 +1451,7 @@ html .toast-place.toast-place-page[data-at="top"] {
  * the room and the name's colour alone tells who wrote.
  */
 .sender-avatar { width: 28px; height: 28px; flex-shrink: 0; align-self: flex-end; margin-inline-end: 2px; }
-@media (width < 48rem) { .sender-avatar { width: 24px; height: 24px; } }
+@media (width < 768px) { .sender-avatar { width: 24px; height: 24px; } }
 @container message-list (width < 36rem) { .sender-avatar { width: 24px; height: 24px; } }
 @media (width < 22rem) { .sender-avatar { display: none; } }
 @container message-list (width < 22rem) { .sender-avatar { display: none; } }
@@ -1441,9 +1627,9 @@ html .toast-place.toast-place-page[data-at="top"] {
  * Motion that rests (lib/windowAway.ts). The loops below say something is under way; while the window is away
  * (hidden, or not the focused one: behind others, on another workspace) nobody is looking, so they hold still and go
  * on when it is back. Only loops are listed: a finite animation (a bubble coming in) must finish, or it would leave
- * its element half shown. A new loop goes here too (test/idleMotion.test.ts checks the stylesheets).
+ * its element half shown. A new loop goes here too (test/app/idleMotion.test.tsx checks the stylesheets).
  */
-:root[data-away] :is(.animate-spin, .animate-pulse, .animate-pulse-dot, .typing-dots > span, .profile-switch-badge,
+:root[data-away] :is(.animate-spin, .animate-pulse, .typing-dots > span, .profile-switch-badge,
   .voice-bar-dot, .voice-slide-arrow, .new-wallet-spinner, .pi-packet),
 :root[data-away] .new-wallet-shimmer::after { animation-play-state: paused !important; }
 
@@ -1485,13 +1671,6 @@ html .toast-place.toast-place-page[data-at="top"] {
   background-repeat: no-repeat;
   animation: sats-shine 0.9s ease-out 0.1s both;
 }
-
-@keyframes bolt-pop {
-  0% { transform: scale(0.4) rotate(-20deg); opacity: 0; }
-  60% { transform: scale(1.35) rotate(6deg); opacity: 1; }
-  100% { transform: none; }
-}
-.animate-bolt-pop { display: inline-block; animation: bolt-pop 0.5s cubic-bezier(0.3, 1.5, 0.5, 1) both; }
 
 @keyframes nudge {
   0%, 100% { transform: none; }
@@ -1663,6 +1842,8 @@ input[type="checkbox"]:not(:disabled), input[type="radio"]:not(:disabled), selec
 [role="button"]:not(:disabled):not([aria-disabled="true"]), [role="switch"]:not(:disabled):not([aria-disabled="true"]) { cursor: pointer; }
 button:disabled, button[aria-disabled="true"], input[type="checkbox"]:disabled, input[type="radio"]:disabled, select:disabled,
 [role="button"][aria-disabled="true"], [role="switch"][aria-disabled="true"] { cursor: not-allowed; }
+/* Disabled while it has the focus (FocusSafeButton): looks as a disabled button does, and keeps the focus. */
+button[data-held] { opacity: 0.4; }
 
 /* Shared desktop baseline; the composer can still grow with multiline text. */
 @media (min-width: 768px) {
@@ -1694,9 +1875,12 @@ button:disabled, button[aria-disabled="true"], input[type="checkbox"]:disabled, 
 }
 /* A chat's search with the keyboard up on a short screen (a phone on its side): the chat's header, the search bar and
    the composer took all the keyboard leaves, and "1 of 8" showed no message. While the search has the focus, the
-   composer goes behind the keyboard and the bar keeps only its buttons' height. */
+   composer goes behind the keyboard and the bar keeps only its buttons' height. The other way round, a reply or an edit
+   written while the search is open: the search bar goes behind the keyboard, as the pinned bar does, or the list was
+   0px tall and the field 30px under the keyboard. */
 @media (pointer: coarse) and (max-height: 500px) {
   html[data-keyboard="true"]:has(.chat-search-bar:focus-within) [data-composer] { display: none; }
+  html[data-keyboard="true"]:has([data-composer]:focus-within) .chat-search-bar { display: none; }
   html[data-keyboard="true"] .chat-search-bar:focus-within { padding-block: 0; }
 }
 
@@ -1706,6 +1890,8 @@ button:disabled, button[aria-disabled="true"], input[type="checkbox"]:disabled, 
    between them there; wherever the row has room, it spreads them further apart. */
 .sidebar-desktop .sidebar-header { container: chat-sidebar / inline-size; gap: 8px; }
 .sidebar-desktop .sidebar-home { min-width: 40px; min-height: 40px; flex-shrink: 0; }
+/* On a touch screen (a phone on its side, a tablet) the logo takes a thumb's 44px, as the buttons beside it (`touch:`). */
+@media (pointer: coarse) { .sidebar-desktop .sidebar-home { min-height: 44px; } }
 /* Connection controls keep native checkbox behavior with an explicit WebKit-safe visual. */
 .connection-switch-row { cursor: pointer; }
 .connection-switch-row:has(input:disabled) { cursor: not-allowed; }
@@ -1722,10 +1908,20 @@ button:disabled, button[aria-disabled="true"], input[type="checkbox"]:disabled, 
 @media (prefers-reduced-motion: reduce) {
   .connection-switch-track, .connection-switch-track::after { transition: none; }
 }
-/* A thumb's 44px on a phone, for a control drawn smaller there: where a tap lands grows past its box, centred on it, and
-   it looks the same. Its own box must not clip (no overflow-hidden, no ::after of its own), nor what holds it. One
-   placed with `absolute` (a × in a tile's corner) stays where it is: it already holds its ::after. */
-@media (width < 48rem) {
+/* Forced colors replace the track's and the knob's backgrounds with the page's: an empty outline, on and off alike. In
+   system colours instead, as Settings' switches (wallet/ui.tsx): off a ButtonText knob, on a Highlight track. */
+@media (forced-colors: active) {
+  .connection-switch-track { forced-color-adjust: none; border-color: ButtonText; background: Canvas; }
+  .connection-switch-track::after { background: ButtonText; }
+  .connection-switch input:checked + .connection-switch-track { border-color: Highlight; background: Highlight; }
+  .connection-switch input:checked + .connection-switch-track::after { background: HighlightText; }
+  .connection-switch input:focus-visible + .connection-switch-track { outline-color: Highlight; }
+}
+/* A thumb's 44px on a touch screen, for a control drawn smaller there: where a tap lands grows past its box, centred on
+   it, and it looks the same. Its own box must not clip (no overflow-hidden, no ::after of its own), nor what holds it.
+   One placed with `absolute` (a × in a tile's corner) stays where it is: it already holds its ::after. Under 768px or a
+   coarse pointer, as `touch:`: a phone on its side and a tablet are 768px or wider, and took taps on 20-28px. */
+@media (width < 768px), (pointer: coarse) {
   .tap-target:not(.absolute) { position: relative; }
   .tap-target::after { content: ""; position: absolute; top: 50%; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
 }
@@ -1748,6 +1944,11 @@ button:disabled, button[aria-disabled="true"], input[type="checkbox"]:disabled, 
 .sidebar-header[data-labels="off"] .sidebar-header-action { width: 40px; gap: 0; }
 .sidebar-header[data-labels="off"] .sidebar-new-split > .sidebar-header-action { width: auto; }
 .sidebar-header[data-labels="off"] [data-testid="sidebar-chat-actions"] > .sidebar-header-action { width: 100%; }
+/* Still too wide without them (a phone at a large text size): the wordmark goes, the ghost stays; then Join takes only
+   its own width, not New's. */
+.sidebar-header[data-wordmark="off"] .sidebar-wordmark { display: none; }
+.sidebar-header[data-join="own"] [data-testid="sidebar-chat-actions"] { grid-template-columns: auto auto; }
+.sidebar-header[data-join="own"] [data-testid="sidebar-chat-actions"] > .sidebar-header-action { width: auto; }
 
 /* Which money: "Test money" or "Real money", wherever money moves. Words first; the colour only echoes them. */
 .network-tag{display:inline-block;padding:0 6px;border:1px solid currentColor;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.04em;line-height:1.7;text-transform:uppercase;vertical-align:middle;white-space:nowrap}
@@ -1766,7 +1967,7 @@ button:disabled, button[aria-disabled="true"], input[type="checkbox"]:disabled, 
   padding-left: max(1rem, env(safe-area-inset-left));
   padding-right: max(1rem, env(safe-area-inset-right));
 }
-@media (width < 48rem) {
+@media (width < 768px) {
   .picture-viewer-area { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
 }
 .picture-viewer-close {
@@ -1775,11 +1976,39 @@ button:disabled, button[aria-disabled="true"], input[type="checkbox"]:disabled, 
 }
 [dir="rtl"] .picture-viewer-close { right: auto; left: max(0.75rem, env(safe-area-inset-left)); }
 
-/* An app opened alone covers the whole screen: its bar keeps clear of a phone's status bar and notch (webOpener.ts). */
+/* A panel from the end edge on a wide screen (a message's details, a wallet total's breakdown) is a portal on the body
+   too: an iPhone on its side or an installed iPad keeps its close button and its last row clear of the notch, the
+   status bar and the home indicator. The end inset is added to its width, so the content keeps its 400px. */
+.end-panel {
+  width: min(calc(400px + env(safe-area-inset-right)), 100vw);
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-inline-end: env(safe-area-inset-right);
+}
+[dir="rtl"] .end-panel {
+  width: min(calc(400px + env(safe-area-inset-left)), 100vw);
+  padding-inline-end: env(safe-area-inset-left);
+}
+
+/* The chat page's outer container (Chat.tsx): lays the chat column beside a mini-app (chat-app-panel.css) and the
+   contact's identities panel (contact-panel.css). Kept in the initial stylesheet because the panels load lazily. */
+.chat-pane {
+  container: chat-pane / inline-size;
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+/* An app opened alone covers the whole screen: its bar keeps clear of a phone's status bar, and the layer keeps the bar,
+   the app's frame and any stopped notice clear of a phone's side cutouts and home indicator (webOpener.ts). Physical
+   left and right, never inline-start/end: in Arabic inline-end is the left edge, which put Close under a left notch. */
+.app-alone {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+  padding-bottom: env(safe-area-inset-bottom);
+}
 .alone-bar {
   padding-top: max(0.5rem, env(safe-area-inset-top));
-  padding-inline-start: max(0.75rem, env(safe-area-inset-left));
-  padding-inline-end: max(0.75rem, env(safe-area-inset-right));
 }
 
 /* With the keyboard up it ends where the keyboard starts: iOS keeps the page's height, and the field the person types
@@ -1788,6 +2017,10 @@ button:disabled, button[aria-disabled="true"], input[type="checkbox"]:disabled, 
 @media (pointer: coarse) {
   html[data-keyboard="true"] .fixed.inset-0.app-alone {
     bottom: calc(100% - var(--app-height, 100%));
+    padding-bottom: 0;
+  }
+  html[data-keyboard="true"] .chat-app-panel {
+    padding-bottom: 0;
   }
 }
 @media (pointer: coarse) and (max-width: 767px) {
@@ -1795,8 +2028,14 @@ button:disabled, button[aria-disabled="true"], input[type="checkbox"]:disabled, 
   html[data-keyboard="true"] .chat-app-panel {
     bottom: calc(100% - var(--app-height, 100%));
     height: auto;
+    padding-bottom: 0;
   }
 }
+
+/* A control that is off but keeps the keyboard focus (`aria-disabled`, so its reason is still heard) is faded with
+   `opacity`, and the opacity fades its focus mark with it: the chat header's call buttons' ring read 2:1 at 30%. While
+   it has the keyboard focus it shows whole; its title, its cursor and what a press says still tell it is off. */
+[aria-disabled="true"]:focus-visible { opacity: 1 !important; }
 
 /* Forced colors (Windows Contrast themes, Edge and Chrome's forced colors): the keyboard focus's mark. Most controls
    show the focus with a Tailwind ring alone (`focus-visible:outline-none focus-visible:ring-2`), a box-shadow, which
@@ -1809,4 +2048,48 @@ button:disabled, button[aria-disabled="true"], input[type="checkbox"]:disabled, 
   /* A field whose frame draws the focus (the chat list's search, `has-[input:focus-visible]:outline-2`): one mark, the frame's. */
   :has(> input:focus-visible)[class~="has-[input:focus-visible]:outline-2"] { outline: 2px solid Highlight !important; }
   [class~="has-[input:focus-visible]:outline-2"] > input:focus-visible { outline: none !important; }
+  /* A field hidden for its label's sake (`sr-only`: Join's and Profile's pictures, a status choice): `sr-only` clips its
+     outline to nothing, so the label that holds it draws the mark. */
+  :has(> .sr-only:focus-visible:not([tabindex="-1"])) { outline: 2px solid Highlight !important; }
+}
+
+/* Forced colors: the place you are on (`aria-current`) in the chat list, on the rail, Saved and Tasks above the list,
+   the account bar and the phone's tab bar. Its background and accent colour were all that marked it, and forced colors
+   replace both, so it looked like every other place. One mark for all of them: a bar in Highlight, the bar the rail
+   already draws in the accent beside its open chat. At the start side of a place stacked in a column; under a place in
+   a row (`current-mark-under`: the tab bars), where a start-side bar would sit between two neighbours. Not a Highlight
+   fill (it needs `forced-color-adjust: none`, which keeps a row's muted line in its theme colour on Highlight), nor an
+   outline (the keyboard focus's mark). A ::before inside the place (which is positioned), so nothing moves; only the
+   bar itself keeps its colour. Logical sides: the start is the right in Arabic. Only the place's mark here. */
+@media (forced-colors: active) {
+  .current-mark[aria-current]:not([aria-current="false"])::before {
+    content: "";
+    position: absolute;
+    inset-block: 0.5rem;
+    inset-inline-start: 0;
+    inline-size: 0.25rem;
+    border-start-end-radius: 9999px;
+    border-end-end-radius: 9999px;
+    background: Highlight;
+    forced-color-adjust: none;
+    pointer-events: none;
+  }
+  .current-mark.current-mark-under[aria-current]:not([aria-current="false"])::before {
+    inset-block: auto 0;
+    inset-inline: 25%;
+    inline-size: auto;
+    block-size: 0.25rem;
+    border-start-start-radius: 9999px;
+    border-start-end-radius: 9999px;
+    border-end-end-radius: 0;
+  }
+}
+
+/* Forced colors: a progress bar (a file on its way, a backup or a restore, a task card). Its track and its fill were
+   backgrounds alone, which forced colors replace with the page's: an empty strip. A CanvasText frame on the page's
+   colour and a Highlight fill instead, both kept as drawn; at least 6px tall, so the frame leaves the fill room. Only
+   the bars here. */
+@media (forced-colors: active) {
+  .progress-track { forced-color-adjust: none; border: 1px solid CanvasText; background: Canvas; min-block-size: 6px; }
+  .progress-fill { forced-color-adjust: none; background: Highlight; }
 }

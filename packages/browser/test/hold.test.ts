@@ -120,6 +120,28 @@ const engines: HoldEngine[] = [];
 afterEach(async () => { for (const e of engines.splice(0)) await e.stop(); vi.useRealTimers(); });
 
 describe("store-and-forward engine", () => {
+  // The engine builds again only the chat a change names: the contact's word on each session and a read of its pointer
+  // that failed (each hold chat's, every poll, while the relays are out of reach) named none and built every chat's view.
+  it("names the chat each change it tells is about, and none for a storage change every chat's hold reads", async () => {
+    const { a, b, transport } = setup();
+    engines.push(a.engine, b.engine);
+    const toldA: (string | undefined)[] = [], toldB: (string | undefined)[] = [];
+    a.host.changed = (linkId) => { toldA.push(linkId); };
+    b.host.changed = (linkId) => { toldB.push(linkId); };
+    a.messages.set("me_n1", { text: "named", timestamp: 1000 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-named-1", messageId: "me_n1", bytes: 5, timestamp: 1000 });
+    await a.engine.peerSaid("link-a", { peerAllows: true });
+    transport.resolve = async () => { throw new Error("relays out of reach"); };
+    b.engine.start();
+    await vi.waitFor(() => expect(b.engine.view("link-b")?.error).toMatch(/Could not read the contact's pointer/));
+    expect(toldA.length).toBeGreaterThan(1);
+    expect(new Set(toldA)).toEqual(new Set(["link-a"]));
+    expect(toldB.length).toBeGreaterThan(0);
+    expect(new Set(toldB)).toEqual(new Set(["link-b"]));
+    a.engine.storageChanged();
+    expect(toldA.at(-1)).toBeUndefined();
+  });
+
   it("a held text that replies carries the reply in its sealed header, and the contact gets it beside the text", async () => {
     const { a, b, buckets } = setup();
     engines.push(a.engine, b.engine);
@@ -265,6 +287,22 @@ describe("store-and-forward engine", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(b.received).toHaveLength(3);
     expect(transport.puts).toBe(puts);
+  });
+
+  it("a message deleted here takes its held item out, and asks for a state once the chat's count no longer has it", async () => {
+    const { a } = setup();
+    engines.push(a.engine);
+    a.messages.set("me_d1", { text: "deleted before it was picked up", timestamp: 1000 });
+    a.messages.set("me_d2", { text: "still waiting", timestamp: 2000 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-del-1", messageId: "me_d1", bytes: 31, timestamp: 1000 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-del-2", messageId: "me_d2", bytes: 13, timestamp: 2000 });
+    expect(a.engine.view("link-a").outstanding).toBe(2);
+    // What a state built at each ask would show: a pushed state rebuilds only the chats a change named.
+    const seen: number[] = [];
+    a.host.changed = () => { seen.push(a.engine.view("link-a").outstanding); };
+    await a.engine.forget("link-a", "me_d1");
+    expect(a.engine.view("link-a").outstanding).toBe(1);
+    expect(seen.at(-1), "a state asked for after the item left the outbox").toBe(1);
   });
 
   it("with ratchet/1 on both sides every held item is a ratcheted bundle, picked up in order; an app without it gets plain ones", async () => {

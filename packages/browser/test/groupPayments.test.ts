@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GroupPayments, WAITING, authoredNote, mayAuthor, mergeGroupPay, parseGroupPay, type GroupPaymentsHost, type Placement } from "../src/engine/groupPayments";
+import { paymentWireId } from "../src/shared/paymentIds";
 import type { GroupPayFrame, GroupPayNote, PaymentView, StoredMessage } from "../src/shared/types";
 // covers: groups.payments.member, groups.payments.group-request, groups.payments.notes
 
@@ -112,6 +113,27 @@ describe("mergeGroupPay: forward only, the initiator describes it", () => {
     expect(merge(described, note({ to: B, f: A }), B), "another payee for the same id").toBeUndefined();
   });
 
+  it("a request to one member is claimed by that member alone; nobody changes who pays", () => {
+    const toB = merge(undefined, note(), A)!;
+    expect(merge(toB, note({ f: "*", st: "sent", by: C }), C), "a claim on a request made to B").toBeUndefined();
+    expect(merge(toB, note({ f: "*" }), A), "the request made to the group later").toBeUndefined();
+    expect(merge(toB, note({ f: B, st: "sent", by: B }), B)).toMatchObject({ claims: [B] });
+    // A claim that arrived before the payee's note keeps waiting, but the request to B leaves only B's.
+    const early = merge(merge(undefined, note({ f: "*", st: "sent", by: C }), C), note({ st: "sent", by: B }), B)!;
+    expect(early.claims).toEqual([B, C].sort());
+    const described = merge(early, note(), A)!;
+    expect(described).toMatchObject({ from: B, claims: [B] });
+    expect(described.undescribed).toBeUndefined();
+    expect(merge(merge(undefined, note({ f: "*", st: "sent", by: C }), C), note(), A)!.claims, "C's claim alone").toBeUndefined();
+    // A member who did not know the request was to the group says it paid it as itself.
+    expect(merge(merge(undefined, note({ f: "*" }), A), note({ f: C, st: "sent", by: C }), C)).toMatchObject({ from: "*", claims: [C] });
+    // A payment's payer is its own: another member does not take it over.
+    const sent = merge(undefined, note({ k: "pay", f: B, to: A, st: "sent", id: "pay-00001" }), B)!;
+    expect(merge(sent, note({ k: "pay", f: C, to: A, st: "sent", id: "pay-00001" }), C), "another payer for the same id").toBeUndefined();
+    const paidFirst = merge(undefined, note({ k: "pay", f: B, to: A, st: "paid", id: "pay-00001" }), A)!;
+    expect(merge(paidFirst, note({ k: "pay", f: C, to: A, st: "sent", id: "pay-00001" }), C), "nor before the payer's note arrives").toBeUndefined();
+  });
+
   it("a direct payment: sent, then paid by the payee's word", () => {
     const sent = merge(undefined, note({ k: "pay", f: B, to: A, st: "sent", id: "pay-00001" }), B)!;
     expect(sent).toMatchObject({ kind: "payment", state: "sent" });
@@ -159,6 +181,12 @@ describe("authoredNote: what this device says about its own payments", () => {
     const r = pay({ id: "req-00001", linkId: "group:g1", group: "g1", mints: ["https://mint.real"], state: "settled" });
     const ecash = pay({ id: "p1", kind: "payment", direction: "in", requestId: r.id, state: "settled", linkId: "AC" });
     expect(authoredNote(r, { groupId: "g1", me: A }, [r, ecash], undefined, id => id === "AC" ? C : undefined)).toMatchObject({ f: "*", to: A, st: "paid", by: C });
+    // Notes naming it (kept so by an older version), or ecash short of it, came first: neither stands for who paid it.
+    const settled = { ...r, mint: "https://mint.real" };
+    const notes = pay({ id: "p0", kind: "payment", direction: "in", requestId: r.id, state: "settled", linkId: "AD", amount: 1, federation: "fed1" });
+    const short = pay({ id: "p0b", kind: "payment", direction: "in", requestId: r.id, state: "settled", linkId: "AD", amount: 1, mint: "https://mint.real" });
+    const full = { ...ecash, mint: "https://mint.real" };
+    expect(authoredNote(settled, { groupId: "g1", me: A }, [settled, notes, short, full], undefined, id => ({ AC: C, AD: D })[id])).toMatchObject({ st: "paid", by: C });
     const invoice = { ...r, invoice: "lnbc1", mints: [] };
     const paid = authoredNote(invoice, { groupId: "g1", me: A }, [invoice], { claims: [D] } as GroupPayNote);
     expect(paid).toMatchObject({ r: "lightning", st: "paid" });
@@ -361,6 +389,35 @@ describe("GroupPayments: every member hears it, the parties say it", () => {
   });
 });
 
+describe("GroupPayments: an id another member used first", () => {
+  // A asks B for 1,000 sats; B, who learned the id from that request, says something else under it, sometimes first.
+  const request = note({ id: "req-00042", v: "1000", m: "rent" });
+  const shown = (history: Map<string, StoredMessage[]>, name: string) => (history.get(name) ?? [])
+    .flatMap(m => (m.groupPay ? [{ ...m.groupPay, id: paymentWireId(m.groupPay.id) }] : [])).sort((a, b) => a.kind.localeCompare(b.kind));
+
+  it.each<[string, GroupPayFrame]>([
+    ["B's claim on a request made to C", note({ id: "req-00042", f: B, to: C, by: B, st: "sent" })],
+    ["B's own payment to A", note({ id: "req-00042", k: "pay", f: B, to: A, v: "1", st: "sent" })],
+  ])("%s keeps neither A's request nor its paid out, in either order", async (_, other) => {
+    const seen: ReturnType<typeof shown>[][] = [];
+    for (const order of [[[B, other], [A, request]], [[A, request], [B, other]]] as [string, GroupPayFrame][][]) {
+      const { peers, history } = world({ A, B, C, D });
+      for (const [author, frame] of order) await peers.get("D")!.engine.receive("g1", author, frame);
+      const open = shown(history, "D");
+      // D restarts before A's paid arrives.
+      const d = peers.get("D")!;
+      d.engine = new GroupPayments((d.engine as unknown as { host: GroupPaymentsHost }).host);
+      await d.engine.receive("g1", A, { ...request, st: "paid", by: B });
+      seen.push([open, shown(history, "D")]);
+    }
+    const [[open, paid]] = seen;
+    expect(open).toContainEqual(expect.objectContaining({ kind: "request", from: B, to: A, amount: "1000", memo: "rent", state: "open" }));
+    expect(paid).toContainEqual(expect.objectContaining({ kind: "request", from: B, to: A, amount: "1000", memo: "rent", state: "paid", by: B }));
+    expect(paid.filter(n => n.kind === "request")).toHaveLength(1);
+    expect(seen[1], "the same history in both orders").toEqual(seen[0]);
+  });
+});
+
 describe("GroupPayments: a payer who left after paying", () => {
   // A asks the group for 100 sats; C pays and says so; C leaves before A's wallet has redeemed the ecash.
   async function paidThenLeft() {
@@ -462,6 +519,71 @@ describe("GroupPayments: what a membership said stays in it", () => {
     expect(noteOf("A", "req-new0001")).toMatchObject({ state: "open", memo: "made in this one" });
   });
 
+  it("a request I paid in an earlier membership is not said paid under my new key; one I pay in this one is", async () => {
+    // B paid A's request, left, and joined again by the link: a new key, while the pay chat with A keeps its id.
+    const { peers, since, noteOf } = world({ A, B, C });
+    const b = peers.get("B")!;
+    since.set("B", 10_000);
+    b.payments.push(
+      pay({ id: "req-old0001", linkId: "BA", direction: "in", createdAt: 1_000 }),
+      pay({ id: "pay-old0001", kind: "payment", direction: "out", state: "settled", requestId: "req-old0001", linkId: "BA", createdAt: 1_500 }),
+      // A's request dated by A's clock, behind B's: what dates it as this membership's is when B paid it, by B's clock.
+      pay({ id: "req-new0001", linkId: "BA", direction: "in", createdAt: 9_000 }),
+      pay({ id: "pay-new0001", kind: "payment", direction: "out", state: "settled", requestId: "req-new0001", linkId: "BA", createdAt: 10_500 }),
+    );
+    await b.engine.sync();
+    expect(b.sent.filter(s => s.frame.id === "req-old0001"), "said to nobody").toEqual([]);
+    expect(noteOf("B", "req-old0001")).toBeUndefined();
+    expect(b.sent.map(s => s.frame).filter(f => f.id === "req-new0001")).toEqual([expect.objectContaining({ st: "sent", f: B, by: B, to: A }), expect.objectContaining({ st: "sent" })]);
+  });
+
+  it("a request I paid over Lightning in an earlier membership is not said paid under my new key; one I pay in this one is", async () => {
+    // A request paid over Lightning has no payment record of mine: when this device paid it (`paidHereAt`, its clock) dates it.
+    const { peers, since, noteOf } = world({ A, B, C });
+    const b = peers.get("B")!;
+    since.set("B", 10_000);
+    const lightning = { linkId: "BA", direction: "in" as const, state: "settled" as const, paidHere: true, invoice: "lnbc1ptest" };
+    b.payments.push(
+      // Paid before this version kept the date: A's request is older than this membership.
+      pay({ ...lightning, id: "req-old0002", createdAt: 1_000 }),
+      pay({ ...lightning, id: "req-old0003", createdAt: 1_000, paidHereAt: 2_000 }),
+      // A's request from before (A's clock), paid only now: this membership's.
+      pay({ ...lightning, id: "req-new0002", createdAt: 1_000, paidHereAt: 10_500 }),
+      // Dated after the membership began by A's clock (ahead of B's), paid before it by B's.
+      pay({ ...lightning, id: "req-old0004", createdAt: 12_000, paidHereAt: 9_000 }),
+    );
+    await b.engine.sync();
+    for (const id of ["req-old0002", "req-old0003", "req-old0004"]) {
+      expect(b.sent.filter(s => s.frame.id === id), `${id} said to nobody`).toEqual([]);
+      expect(noteOf("B", id)).toBeUndefined();
+    }
+    expect(b.sent.map(s => s.frame).filter(f => f.id === "req-new0002")).toEqual([expect.objectContaining({ st: "sent", f: B, by: B, to: A, r: "lightning" }), expect.objectContaining({ st: "sent" })]);
+  });
+
+  it("a request paid over Lightning before the date was kept is still said in a first membership, and never taken back", async () => {
+    const { peers, since, noteOf, deliver } = world({ A, B, C });
+    const a = peers.get("A")!, b = peers.get("B")!;
+    const paid = pay({ id: "req-leg0001", linkId: "BA", direction: "in", state: "settled", paidHere: true, invoice: "lnbc1ptest", createdAt: 9_000 });
+    a.payments.push(pay({ id: "req-leg0001", linkId: "AB", invoice: "lnbc1ptest", createdAt: 9_000 }));
+    await a.engine.sync();
+    await deliver();
+    // Said under this key by the version before, with no date kept.
+    b.payments.push(paid);
+    await b.engine.sync();
+    expect(noteOf("B", "req-leg0001")?.mine).toMatchObject({ st: "sent", by: B });
+    // The membership's date as this version reads it (A's clock behind B's): what was said stays said, not taken back.
+    since.set("B", 10_000);
+    b.payments.splice(0, 1, { ...paid });
+    b.sent.length = 0;
+    await b.engine.sync();
+    expect(b.sent.filter(s => s.frame.id === "req-leg0001")).toEqual([]);
+    expect(noteOf("B", "req-leg0001")?.mine).toMatchObject({ st: "sent", by: B });
+    // One never said yet: A's request dated in this membership is said.
+    b.payments.push(pay({ id: "req-leg0002", linkId: "BA", direction: "in", state: "settled", paidHere: true, invoice: "lnbc1ptest", createdAt: 10_200 }));
+    await b.engine.sync();
+    expect(b.sent.map(s => s.frame).filter(f => f.id === "req-leg0002")).toEqual([expect.objectContaining({ st: "sent", by: B }), expect.objectContaining({ st: "sent" })]);
+  });
+
   it("forgotten, the group's notes go: an edge opening says nothing of them, and a pass under way writes none back", async () => {
     const { peers, history } = world({ A, B, C });
     const a = peers.get("A")!;
@@ -522,5 +644,20 @@ describe("GroupPayments: a pass grows with the payments kept, not with their squ
     await a.engine.sync();
     // Each record's request once (and a few for the notes said): searching every record per request read it 100,000 times.
     expect(reads).toBeLessThan(3 * a.payments.length);
+  });
+
+  it("a burst of payment changes waiting for a pass shares it: one pass, not one per change", async () => {
+    let passes = 0;
+    const engine = new GroupPayments({ payments: () => { passes++; return [pay({ id: "req-00001", linkId: "group:g1", group: "g1" })]; }, edgeOf: () => undefined, edges: () => new Map(),
+      membership: () => ({ me: A, members }), send: () => {}, messages: async () => [], putMessage: async () => {} });
+    await Promise.all(Array.from({ length: 20 }, () => engine.sync()));
+    // The first starts at once; the 19 after it wait together for one more, which reads every change they made.
+    expect(passes).toBeLessThanOrEqual(2);
+    // A change made while a pass runs is not lost: another pass follows it.
+    passes = 0;
+    const first = engine.sync();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await Promise.all([first, engine.sync()]);
+    expect(passes).toBe(2);
   });
 });

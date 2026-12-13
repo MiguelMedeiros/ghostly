@@ -76,7 +76,7 @@ describe("a row's ⓘ", () => {
     expect(screen.queryByRole("button", { name: "More info" })).toBeNull();
   });
 
-  it("works on a Field too, whose label names its field and whose trailing sits beside the label", async () => {
+  it("works on a Field too, whose label names its field and whose trailing sits beside the label, or under it when both do not fit", async () => {
     const { user } = renderApp(
       <Field label="Pkarr relays" htmlFor="relays" hint="One per line" info="What relays see." trailing={<button>Reset</button>}>
         <textarea id="relays" />
@@ -84,20 +84,30 @@ describe("a row's ⓘ", () => {
     );
     expect(screen.getByLabelText("Pkarr relays").tagName).toBe("TEXTAREA");
     expect(screen.getByRole("button", { name: "Reset" })).toBeInTheDocument();
+    const label = screen.getByText("Pkarr relays");
+    const info = screen.getByRole("button", { name: "More info" });
+    // The ⓘ shares one box with the label, so the line wraps before Reset, never between the label and its ⓘ.
+    expect(info.parentElement).toBe(label.parentElement);
+    const line = label.parentElement!.parentElement!;
+    expect(line).toHaveClass("flex", "flex-wrap");
+    const reset = screen.getByRole("button", { name: "Reset" }).parentElement!;
+    expect(reset.parentElement).toBe(line);
+    expect(reset).toHaveClass("ms-auto", "shrink-0");
     await user.click(screen.getByRole("button", { name: "More info" }));
     expect(screen.getByText("What relays see.")).toBeInTheDocument();
   });
 });
 
 describe("LinkRow", () => {
-  it("is one button for the whole line, whose long label ellipsizes and whose value never shrinks", async () => {
+  it("is one button for the whole line, whose long label wraps (a name passes its own ellipsis) and whose value never shrinks", async () => {
     const onClick = vi.fn();
-    const { user } = renderApp(<LinkRow testId="link" leading={<span>W</span>} label="A rather long profile name" hint="Name, picture" value="3 chats" onClick={onClick} />);
-    const link = screen.getByRole("button", { name: /A rather long profile name/ });
+    const { user } = renderApp(<LinkRow testId="link" leading={<span>W</span>} label="Confidentialité et sécurité" hint="Name, picture" value="3 chats" onClick={onClick} />);
+    const link = screen.getByRole("button", { name: /Confidentialité et sécurité/ });
     expect(link).toBe(screen.getByTestId("link"));
     expect(link).toHaveClass("w-full", "min-h-12");
-    expect(screen.getByText("A rather long profile name")).toHaveClass("truncate");
-    expect(screen.getByText("A rather long profile name").parentElement).toHaveClass("min-w-0", "flex-1");
+    expect(screen.getByText("Confidentialité et sécurité")).toHaveClass("break-words");
+    expect(screen.getByText("Confidentialité et sécurité")).not.toHaveClass("truncate");
+    expect(screen.getByText("Confidentialité et sécurité").parentElement).toHaveClass("min-w-0", "flex-1");
     expect(screen.getByText("Name, picture")).toHaveClass("break-words");
     expect(screen.getByText("3 chats")).toHaveClass("shrink-0", "whitespace-nowrap");
     await user.click(link);

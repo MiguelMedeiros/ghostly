@@ -1,5 +1,6 @@
 import { boundVerifiedIdentity, IdentityCheckUnavailable, IDENTITY_MAX_EVIDENCE, IDENTITY_MAX_VALIDITY, type IdentityStatement, type VerifiedIdentity } from "@ghostly/core";
 import type { IdentityFetch, IdentityProofProvider, IdentitySigner, VerifyContext } from "./contract";
+import { isOwnPkarrRelayUrl } from "./pkarrRelays";
 
 const DAY = 86_400;
 
@@ -53,21 +54,31 @@ export function availableSigners<E>(p: IdentityProofProvider<E>, platform: Ident
   return p.signers.filter(s => (s.platforms ?? p.platforms).includes(platform) && (s.available?.() ?? true));
 }
 
+/** What `boundedIdentityFetch` asks its fetcher: a `fetch` request, with the most it takes and for how long. */
+type IdentityRequestInit = RequestInit & { maxBytes: number; timeoutMs: number };
+
 /**
  * The engine's `ctx.fetch`: HTTPS GET only, no credentials or referrer, a time-out, a size cap,
  * redirects refused unless asked for.
  * `online` false refuses everything (the person turned the network off).
+ * A did:dht read of the profile's own Pkarr relays (`ownPkarrRelay`) may be http://, through `relayFetcher`: those are
+ * the relays the person chose, as the chats read them, not an address a contact named.
  */
-export function boundedIdentityFetch(options: { online: () => boolean; timeoutMs?: number; fetcher?: typeof fetch } = { online: () => true }): IdentityFetch {
-  return async (url, { headers, maxBytes = 64 * 1024, signal, redirect = "error" } = {}) => {
+export function boundedIdentityFetch(options: { online: () => boolean; timeoutMs?: number; fetcher?: typeof fetch; relayFetcher?: typeof fetch } = { online: () => true }): IdentityFetch {
+  return async (url, { headers, maxBytes = 64 * 1024, signal, redirect = "error", ownPkarrRelay } = {}) => {
     if (!options.online()) throw new IdentityCheckUnavailable("Offline: this identity cannot be checked now");
     const target = new URL(url);
-    if (target.protocol !== "https:" || target.username || target.password) throw new Error("Identity checks use HTTPS only");
-    const timeout = AbortSignal.timeout(options.timeoutMs ?? 10_000);
-    const response = await (options.fetcher ?? fetch)(target.href, {
+    const ownRelay = ownPkarrRelay === true && isOwnPkarrRelayUrl(target);
+    if (!ownRelay && (target.protocol !== "https:" || target.username || target.password)) throw new Error("Identity checks use HTTPS only");
+    const timeoutMs = options.timeoutMs ?? 10_000;
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const fetcher = (ownRelay ? options.relayFetcher : undefined) ?? options.fetcher ?? fetch;
+    // The size and time ride along for a fetcher that cannot be stopped from here (Ghostly Desktop's, from Rust).
+    const request: IdentityRequestInit = {
       headers, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store", redirect,
-    });
+      credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store", redirect, maxBytes, timeoutMs,
+    };
+    const response = await fetcher(target.href, request);
     if (Number(response.headers.get("content-length")) > maxBytes) throw new Error("Identity check response too large");
     const reader = response.body?.getReader();
     const parts: Uint8Array[] = [];

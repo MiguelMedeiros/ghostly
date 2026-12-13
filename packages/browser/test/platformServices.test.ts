@@ -92,6 +92,20 @@ describe("sharing a local web app", () => {
     expect(engine.calls).toEqual([]);
   });
 
+  // The extension turns an app's Share off when the person takes Chrome's site access to its host back: turned on
+  // again without asking, its contacts were refused until a second click on Allow.
+  it("turning an app's Share on again asks for its address first, as sharing it did; turning it off asks nothing", async () => {
+    const stopped = (id: string, target: string) => ({ id, name: id, target, enabled: false, createdAt: 0 });
+    engine.state = { services: [stopped("db", "http://127.0.0.1:5432"), stopped("notes", "http://localhost:3400")] } as unknown as EngineState;
+    await services.setServiceEnabled("db", true);
+    expect(access).toEqual(["http://127.0.0.1/*"]);
+    expect(asked).toEqual(["http://127.0.0.1:5432"]);
+    await expect(services.setServiceEnabled("notes", true)).rejects.toThrow("needs your permission");
+    await services.setServiceEnabled("notes", false);
+    expect(asked).toEqual(["http://127.0.0.1:5432", "http://localhost:3400"]);
+    expect(engine.calls).toEqual([["setServiceEnabled", { serviceId: "db", enabled: true }], ["setServiceEnabled", { serviceId: "notes", enabled: false }]]);
+  });
+
   it("refuses a target off this machine before asking for any access", async () => {
     await expect(services.shareService("Bank", "https://bank.example")).rejects.toThrow("Only services on this machine");
     await expect(services.shareService("Creds", "http://user:pw@localhost:1")).rejects.toThrow("Credentials");
@@ -246,6 +260,43 @@ describe("sending files", () => {
     expect(stored?.transfer).toEqual({ state: "transferring", transferred: 0, size: 5 });
   });
 
+  it("keeps a copy of a small file's bytes, never the File handed over, to a chat and to a group", async () => {
+    // WebKit (the macOS app): a File dropped in, and any Blob made from it or sliced off it, keeps the temporary path
+    // it was dragged from; a record kept with it reached for that path once it was gone. So it is read once, whole.
+    withLinks(chat({ id: "drop-link" }));
+    engine.answers = { groupFileCheck: {}, sendGroupFile: { messageId: "m" } };
+    const dropped = () => new File(["%PDF-1.7 dropped"], "x.pdf", { type: "application/pdf", lastModified: 1_700_000_000_000 });
+    const picked = [dropped(), dropped()];
+    const reads = picked.map(file => vi.spyOn(file, "arrayBuffer"));
+    const put = vi.spyOn(fileStore, "put");
+    const sent: { id: string }[] = [];
+    try {
+      sent.push((await services.sendFile("peer-1", picked[0])).file, (await services.sendGroupFile!("g1", picked[1])).file);
+      expect(put).toHaveBeenCalledTimes(2);
+      for (const [i, [record]] of put.mock.calls.entries()) {
+        const kept = record.blob as File;
+        expect(kept).not.toBe(picked[i]);
+        // Read whole once (its first bytes are looked at for metadata, in slices): the digest is the copy's.
+        expect(reads[i]).toHaveBeenCalledTimes(1);
+        expect(kept).toBeInstanceOf(File);
+        expect({ name: kept.name, type: kept.type, lastModified: kept.lastModified, size: kept.size })
+          .toEqual({ name: "x.pdf", type: "application/pdf", lastModified: 1_700_000_000_000, size: picked[i].size });
+        expect(await kept.text()).toBe("%PDF-1.7 dropped");
+        expect(record.digest).toBe(await blobDigest(new Blob(["%PDF-1.7 dropped"])));
+      }
+    } finally { put.mockRestore(); }
+    // Read back from storage, not from the bytes just handed over: each record holds the file, under its type.
+    await services.deleteMessage("peer-1", "me_1");
+    const [chatFile, groupFile] = sent;
+    expect((await fileStore.listForLink("drop-link")).map(file => file.id)).toEqual([chatFile.id]);
+    for (const [file, linkId] of [[chatFile, "drop-link"], [groupFile, "group:g1"]] as const) {
+      const [listed] = (await fileStore.listForLink(linkId)).filter(stored => stored.id === file.id);
+      expect(listed.blob?.type).toBe("application/pdf");
+      expect(await listed.blob?.text()).toBe("%PDF-1.7 dropped");
+      expect(await (await services.getFile(file.id))?.text()).toBe("%PDF-1.7 dropped");
+    }
+  });
+
   it("shows a file just sent from the bytes handed over, at once, until the message is deleted", async () => {
     withLinks(chat({ id: "pic-link" }));
     const png = new File([PNG], "Pasted image.png", { type: "image/png" });
@@ -260,6 +311,54 @@ describe("sending files", () => {
     await services.deleteMessage("peer-1", "me_1");
     await fileStore.delete(file.id);
     expect(await services.getFile(file.id)).toBeNull();
+  });
+
+  it("keeps in memory only what a bubble draws at once: a picture or a voice note, not any other file", async () => {
+    // The copy of a small file's bytes (above) is memory: a PDF's bubble never reads it, so it is read from the store.
+    withLinks(chat({ id: "kept-link" }));
+    engine.answers = { groupFileCheck: {}, sendGroupFile: { messageId: "m" } };
+    const pdf = () => new File(["%PDF-1.7 report"], "report.pdf", { type: "application/pdf" });
+    const sent = [
+      (await services.sendFile("peer-1", pdf())).file,
+      (await services.sendGroupFile!("g1", pdf())).file,
+      (await services.sendFile("peer-1", new File([PNG], "a.png", { type: "image/png" }))).file,
+      (await services.sendFile("peer-1", new File(["OggS voice"], "voice.ogg", { type: "audio/ogg" }), { voice: { duration: 1_000, peaks: [1, 2, 3] } })).file,
+    ];
+    const get = vi.spyOn(fileStore, "get");
+    try {
+      for (const file of sent) await services.getFile(file.id);
+      expect(get.mock.calls.map(([id]) => id)).toEqual([sent[0].id, sent[1].id]);
+    } finally { get.mockRestore(); }
+    expect(await (await services.getFile(sent[0].id))?.text()).toBe("%PDF-1.7 report");
+  });
+
+  it("keeps the last 8 pictures just sent", async () => {
+    withLinks(chat({ id: "count-link" }));
+    const sent = [];
+    for (let i = 0; i < 9; i++) sent.push((await services.sendFile("peer-1", new File([PNG], `${i}.png`, { type: "image/png" }))).file);
+    const get = vi.spyOn(fileStore, "get");
+    try {
+      for (const file of sent) await services.getFile(file.id);
+      expect(get.mock.calls.map(([id]) => id)).toEqual([sent[0].id]);
+    } finally { get.mockRestore(); }
+  });
+
+  it("keeps the pictures just sent within a budget of bytes", async () => {
+    withLinks(chat({ id: "budget-link" }));
+    // Three pictures of 12 MiB each (a PNG with a second, large IDAT, which the metadata strip keeps): over 32 MiB
+    // together, so the oldest is read back.
+    const data = 12 * 1024 * 1024;
+    const idat = new Uint8Array(12 + data);
+    new DataView(idat.buffer).setUint32(0, data);
+    idat.set(ascii("IDAT"), 4);
+    const big = (name: string) => new File([PNG.subarray(0, -12), idat, PNG.subarray(-12)], name, { type: "image/png" });
+    const sent = [];
+    for (const name of ["1.png", "2.png", "3.png"]) sent.push((await services.sendFile("peer-1", big(name))).file);
+    const get = vi.spyOn(fileStore, "get");
+    try {
+      for (const file of sent) await services.getFile(file.id);
+      expect(get.mock.calls.map(([id]) => id)).toEqual([sent[0].id]);
+    } finally { get.mockRestore(); }
   });
 
   // covers: files.image.metadata
@@ -467,6 +566,62 @@ describe("sending files", () => {
     }
   });
 
+  // A large file is copied in before its record is written. A page that went meanwhile (a reload, a closed tab, a phone
+  // ending the app) left the copy so far with no record naming it: 60 MB of a 400 MB file kept until the chat was
+  // deleted, and the chat's row read Sent and "No longer available", though the file never left.
+  it("a large file whose page went while it was copied in is not sent after a reload, and its copy goes; another page's copy under way stays", async () => {
+    const kept = new Map<string, string>();
+    /** Web Locks as a browser has them: a page's locks go with the page (`die`). */
+    const held = new Set<string>();
+    const locks = {
+      request: async (name: string, ...args: unknown[]) => {
+        const run = args.pop() as (lock: unknown) => Promise<unknown>;
+        if ((args[0] as { ifAvailable?: boolean } | undefined)?.ifAvailable && held.has(name)) return run(null);
+        held.add(name);
+        try { return await run({ name }); } finally { held.delete(name); }
+      },
+    };
+    vi.stubGlobal("localStorage", { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) });
+    vi.stubGlobal("navigator", { locks });
+    withLinks(chat({ id: "cut-link" }));
+    engine.answers = { groupFileCheck: {} };
+    const removed: string[] = [];
+    /** Copies that never end: the page goes in the middle of each. */
+    const copies = (copied: string[]) => ({
+      kind: "native",
+      stage: vi.fn((id: string) => { copied.push(id); return new Promise<string>(() => {}); }),
+      removeWhere: vi.fn(async (prefix: string) => { removed.push(prefix); }),
+    }) as unknown as FileBytes;
+    const big = () => new File([new Uint8Array(17 * 1024 * 1024)], "big.bin");
+    const copied: string[] = [];
+    registerFileBytes("native", async () => copies(copied), true);
+    try {
+      const { file } = await services.sendFile("peer-1", big());
+      void services.sendGroupFile!("g1", big()).catch(() => {});
+      await vi.waitFor(() => expect(copied).toHaveLength(2));
+      const [, groupFile] = copied;
+      // The page goes: its locks with it. A second page copies a file of its own meanwhile, and lives on.
+      held.clear();
+      const other = await services.sendFile("peer-1", big());
+      await vi.waitFor(() => expect(copied).toHaveLength(3));
+
+      vi.resetModules();
+      const reloadedBytes = await import("../src/shared/fileBytes");
+      reloadedBytes.registerFileBytes("native", async () => copies([]), true);
+      const reloaded = (await import("../src/platform/services")).servicesPlatform!;
+      reloaded.getTransfer(file.id);
+      await vi.waitFor(() => expect(reloaded.getTransfer(file.id)).toMatchObject({ state: "failed", direction: "out", retry: false, error: "The app closed before the file was copied" }));
+      await expect(reloaded.retryFile!(file.id)).rejects.toThrow("cannot be retried");
+      expect(removed.sort()).toEqual([file.id, groupFile].sort());
+      // The other page's copy is under way: kept, and not said to have failed.
+      expect(reloaded.getTransfer(other.file.id)).toBeNull();
+    } finally {
+      registerFileBytes("native", async () => null);
+      resetFileBytes();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("serves a received file as opaque bytes unless it is a previewable image", async () => {
     await fileStore.put({ id: "page", linkId: "l", blob: new Blob(["<script>"], { type: "text/html" }), createdAt: 1 });
     await fileStore.put({ id: "pic", linkId: "l", blob: new Blob(["png"], { type: "image/png" }), createdAt: 1 });
@@ -540,6 +695,81 @@ describe("wallet and settings", () => {
     } as never;
     expect(services.wallet.answerTo("ask-1")).toMatchObject({ id: "theirs" });
     expect(services.wallet.answerTo("ask-2")).toBeNull();
+  });
+
+  it("finds the contact's payment of a request of ours only while it is on its way", () => {
+    withLinks();
+    (engine.state as EngineState).payments = {
+      req: { id: "req", kind: "request", direction: "out", state: "pending" },
+      sent: { id: "sent", requestId: "req", kind: "payment", direction: "out", state: "pending" },
+      failed: { id: "failed", requestId: "req", kind: "payment", direction: "in", state: "failed" },
+      theirs: { id: "theirs", requestId: "req", kind: "payment", direction: "in", state: "pending" },
+    } as never;
+    expect(services.wallet.paymentOnItsWay("req")).toMatchObject({ id: "theirs" });
+    (engine.state as EngineState).payments = { theirs: { id: "theirs", requestId: "req", kind: "payment", direction: "in", state: "settled" } } as never;
+    expect(services.wallet.paymentOnItsWay("req")).toBeNull();
+  });
+
+  // Each of our expired requests on screen asked for the contact's payment on its way on every engine state (typing,
+  // presence, a file's progress), a pass over every stored payment each: 30 of them in a wallet of 5,000 payments took
+  // ~35 ms per state. The payments object stays the same while no payment changes.
+  it("reads a state's payments once for all the lookups of the requests and asks on screen, and again only when they change", () => {
+    withLinks();
+    const N = 1_000;
+    let reads = 0;
+    const stored: Record<string, unknown> = {};
+    for (let i = 0; i < N; i++) stored[`p${i}`] = { id: `p${i}`, requestId: `req-${i % 50}`, kind: "payment", direction: i % 3 ? "out" : "in", state: i % 7 ? "settled" : "pending" };
+    stored.answer = { id: "answer", ask: "ask-1", kind: "request", direction: "in", state: "pending" };
+    const counted = (target: Record<string, unknown>) => new Proxy(target, { get: (t, key, receiver) => { reads++; return Reflect.get(t, key, receiver); } });
+    (engine.state as EngineState).payments = counted(stored) as never;
+    const lookups = () => {
+      const found: (string | undefined)[] = [];
+      for (let i = 0; i < 30; i++) found.push(services.wallet.paymentOnItsWay(`req-${i}`)?.id);
+      found.push(services.wallet.answerTo("ask-1")?.id);
+      return found;
+    };
+    const first = lookups();
+    expect(first[0]).toBe("p0");
+    expect(first[30]).toBe("answer");
+    const once = reads;
+    expect(once).toBeLessThanOrEqual(N + 1);
+    // 20 more states with the same payments: nothing read again.
+    for (let state = 0; state < 20; state++) expect(lookups()).toEqual(first);
+    expect(reads).toBe(once);
+    // A payment changed: the new object is read once, and its answer is the new one.
+    (engine.state as EngineState).payments = counted({ ...stored, p0: { ...(stored.p0 as object), state: "settled" } }) as never;
+    expect(services.wallet.paymentOnItsWay("req-0")).toBeNull();
+    for (let state = 0; state < 20; state++) lookups();
+    expect(reads - once).toBeLessThanOrEqual(N + 1);
+  });
+
+  it("answers every request and ask with the payment a pass over the payments in their order found first", () => {
+    withLinks();
+    // The lookups as they were: the first in `Object.values` order that matches.
+    const onItsWay = (payments: Record<string, Record<string, unknown>>, requestId: string | undefined) =>
+      Object.values(payments).find((p) => p.requestId === requestId && p.kind === "payment" && p.direction === "in" && p.state === "pending") ?? null;
+    const answerTo = (payments: Record<string, Record<string, unknown>>, askId: string | undefined) =>
+      Object.values(payments).find((p) => p.ask === askId && p.kind === "request" && p.direction === "in") ?? null;
+    let seed = 9901;
+    const random = () => (seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0) / 2 ** 32;
+    const pick = <T,>(list: readonly T[]): T => list[Math.floor(random() * list.length)];
+    const ids = ["r0", "r1", "r2", "r3", "r4"], asks = ["a0", "a1", "a2"];
+    for (let round = 0; round < 200; round++) {
+      const payments: Record<string, Record<string, unknown>> = {};
+      const size = Math.floor(random() * 40);
+      for (let i = 0; i < size; i++) {
+        // Keys that look like numbers come first in `Object.values`, whatever order they were added in.
+        const key = random() < 0.3 ? String(Math.floor(random() * 100)) : `k${Math.floor(random() * 100)}`;
+        payments[key] = {
+          id: `${key}-${i}`, kind: pick(["payment", "request", "send"]), direction: pick(["in", "out"]),
+          state: pick(["pending", "settled", "failed", "reclaimed"]),
+          ...(random() < 0.8 && { requestId: pick(ids) }), ...(random() < 0.6 && { ask: pick(asks) }),
+        };
+      }
+      (engine.state as EngineState).payments = payments as never;
+      for (const id of [...ids, "none", undefined]) expect(services.wallet.paymentOnItsWay(id as string)).toBe(onItsWay(payments, id));
+      for (const ask of [...asks, "none", undefined]) expect(services.wallet.answerTo(ask as string)).toBe(answerTo(payments, ask));
+    }
   });
 
   it("reads nothing before the first state, and the peer's view after", () => {

@@ -28,7 +28,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.view.WindowCompat
 import app.tauri.PermissionState
-import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.Permission
@@ -147,8 +146,8 @@ class GhostlyHostPlugin(private val activity: Activity) : Plugin(activity) {
     private const val MAX_SHARED_BYTES = 256L * 1024 * 1024
     /**
      * The shares' numbers: an older share still copying stops, and is never handed over after a newer one with
-     * something in it. Starts at the clock, so a share's folder is newer than any a previous run left. A share never
-     * handed over (overtaken while it waited) has its copies go.
+     * something in it. Starts at the clock, but what a previous run left is told by `taken`, not by the number: the
+     * clock may have been set back since. A share never handed over (overtaken while it waited) has its copies go.
      */
     private val shareTurns =
       ShareTurns<Handover>(System.currentTimeMillis()) { thread(name = "ghostly-share-clean") { it.folder.deleteRecursively() } }
@@ -179,13 +178,10 @@ class GhostlyHostPlugin(private val activity: Activity) : Plugin(activity) {
   /** Rust (src/android.rs): `kind` is "oidc", "share", "notification", "network", "visibility", "call" or "camera". */
   private external fun received(kind: String, value: String)
 
-  private val pendingSave = SaveSlot<SaveArgs>()
-
   override fun load(webView: WebView) {
     // Copies an earlier run left (a share never read, the app stopped): only shares this run takes are kept.
     if (sharesSwept.compareAndSet(false, true)) {
-      val since = shareTurns.last()
-      thread(name = "ghostly-share-clean") { SharedCopies.stale(sharedRoot(), since).forEach { it.deleteRecursively() } }
+      thread(name = "ghostly-share-clean") { SharedCopies.stale(sharedRoot(), shareTurns::taken).forEach { it.deleteRecursively() } }
     }
     // The latest intent the activity got (MainActivity keeps a new one as its intent): one that came while the plugin
     // was not loaded yet reaches the page too. One already taken is marked handled.
@@ -283,8 +279,11 @@ class GhostlyHostPlugin(private val activity: Activity) : Plugin(activity) {
    * nothing else is still nothing for the turns: its names go with the share it lets go, or alone.
    */
   private fun shared(intent: Intent) {
-    val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: ""
-    val title = intent.getStringExtra(Intent.EXTRA_SUBJECT) ?: intent.getStringExtra(Intent.EXTRA_TITLE) ?: ""
+    val extras = intent.extras
+    @Suppress("DEPRECATION")
+    val text = SharedText.of(extras?.get(Intent.EXTRA_TEXT))
+    @Suppress("DEPRECATION")
+    val title = SharedText.title(extras?.get(Intent.EXTRA_SUBJECT), extras?.get(Intent.EXTRA_TITLE))
     val authorities = ownAuthorities()
     val all = streamsOf(intent).filter { SharedStream.takes(it.scheme, it.authority, authorities) }
     val streams = all.take(MAX_SHARED_FILES)
@@ -642,41 +641,26 @@ class GhostlyHostPlugin(private val activity: Activity) : Plugin(activity) {
   // ---- Saving a file ----
 
   /**
-   * Android's document picker, then a copy of the stored file to where the person chose. A save asked for while a
-   * picker is open (SaveSlot) opens none and answers as a cancelled one: the open picker's answer stays its own.
+   * Android's document picker (SavePicker), then a copy of the stored file to where the person chose. A save asked for
+   * while a picker is open opens none and answers as a cancelled one: the open picker's answer stays its own.
    */
   @Command
   fun saveFile(invoke: Invoke) {
     val args = invoke.parseArgs(SaveArgs::class.java)
-    if (!pendingSave.take(args)) {
-      invoke.resolve(JSObject().put("saved", false))
-      return
-    }
-    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
-      .addCategory(Intent.CATEGORY_OPENABLE)
-      .setType("*/*")
-      .putExtra(Intent.EXTRA_TITLE, args.name)
-    try {
-      startActivityForResult(invoke, intent, "saveChosen")
-    } catch (e: Exception) {
-      // No picker opened (none on this phone): no answer will free the slot.
-      pendingSave.answered()
-      throw e
-    }
+    val opened = SavePicker.open(SaveState.Save(args.path, args.name)) { save, result -> saveChosen(invoke, save, result) }
+    if (!opened) invoke.resolve(JSObject().put("saved", false))
   }
 
-  @ActivityCallback
-  private fun saveChosen(invoke: Invoke, result: ActivityResult) {
-    val args = pendingSave.answered()
+  private fun saveChosen(invoke: Invoke, save: SaveState.Save?, result: ActivityResult) {
     val target = result.data?.data
-    if (result.resultCode != Activity.RESULT_OK || target == null || args == null) {
+    if (result.resultCode != Activity.RESULT_OK || target == null || save == null) {
       invoke.resolve(JSObject().put("saved", false))
       return
     }
     thread(name = "ghostly-save") {
       val resolver = activity.contentResolver
       val saved = SaveCopy.copy(
-        File(args.path),
+        File(save.path),
         { resolver.openOutputStream(target, "wt") },
         { DocumentsContract.deleteDocument(resolver, target) },
       )

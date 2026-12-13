@@ -1,3 +1,5 @@
+import { isZ32Key } from "@ghostly/core";
+
 /**
  * What each call of the app's `EngineApi` (packages/browser/src/shared/rpc.ts) takes, as `engine --list --verbose`
  * shows it: `{ linkId, label }` an object with these keys (`?` an optional one), a type's name for an object of that
@@ -101,6 +103,7 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   deleteMessage: "{ linkId, messageId }",
   removeMessage: "{ linkId, messageId }",
   exportLinks: "",
+  noteChats: "{ linkIds }",
   sendFile: "{ linkId, file, timestamp, replyTo?, forwarded? }",
   sendGroupFile: "{ groupId, file, caption?, replyTo?, forwarded? }",
   groupFileCheck: "{ groupId }",
@@ -118,7 +121,7 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   walletTestCoins: "WalletTestCoins",
   walletSetupRetry: "{ type }",
   walletSetupDismiss: "{ type }",
-  wake: "{ network? }?",
+  wake: "{ network?, returned? }?",
   peekProfile: "{ profile, dbName }",
   walletSetPrimaryMint: "{ url }",
   walletRemoveMint: "{ url, acceptLoss? }",
@@ -129,6 +132,7 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   lnurlResolve: "{ text, network? }",
   lnurlInvoice: "{ id, amount, comment?, network? }",
   checkPayment: "{ linkId, paymentId }",
+  loadWalletProviders: "",
   lightningSetSource: "{ providerId, values, network?, card? }",
   lightningClearSource: "{ network?, card? }?",
   lightningRetrySource: "{ network?, card? }?",
@@ -145,6 +149,10 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   walletReceiveToken: "{ token }",
   walletInspectCashu: "{ text }",
   walletExport: "{ network? }?",
+  quoteCashuToOnchain: "CashuOnchainQuoteRequest",
+  withdrawCashuToOnchain: "CashuOnchainWithdrawRequest",
+  listPendingOnchainSwaps: "{ network?, includeTerminal? }?",
+  recoverPendingOnchainSwaps: "{ network? }?",
   walletBackupReminder: "{ event: \"later\"; wallet: string } | { event: \"profile\" }",
   sendPayment: "{ linkId, amount, memo?, timestamp, network?, confirmedReal? }",
   requestPayment: "{ linkId, amount, memo?, timestamp, method?, rail?, network?, card? }",
@@ -160,8 +168,11 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   setServiceShared: "{ serviceId, peerPubKeyZ32, shared }",
   updateSettings: "{ settings }",
   setCallSignal: "{ linkId, signal }",
+  callOfferHeld: "{ linkId, ts }",
   setTyping: "{ linkId, typing, kind?, status? }",
   setGroupTyping: "{ groupId, typing, kind?, status? }",
+  sendGroupP2PCallPresence: "{ groupId, presence }",
+  sendGroupP2PCallSignal: "{ groupId, signal }",
   setPresence: "{ presence }",
   setOwnStatus: "{ status }",
   clearOwnStatus: "",
@@ -169,6 +180,7 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   setWakeSubscription: "{ subscription }",
   wakeConfirm: "{ endpoint }",
   setWakeMuted: "{ linkId, muted }",
+  setContactBlocked: "{ peerPubKeyZ32, blocked }",
   setWakeOnline: "{ on }",
   wakeForCall: "{ linkId }",
   setCallOn: "{ on }",
@@ -199,6 +211,11 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   rotateGroup: "{ groupId }",
   setGroupPicture: "{ groupId, picture }",
   renameGroup: "{ groupId, name }",
+  setGroupCall: "{ groupId, sfu, e2ee? }",
+  groupCallToken: "{ groupId }",
+  groupCallKey: "{ groupId }",
+  groupCallModerate: "{ groupId, act, target?, src? }",
+  groupCallOccupancy: "{ groupId }",
   forgetGroup: "{ groupId }",
   setGroupManage: "{ groupId, on }",
   deviceEnrollInvite: "{ name }",
@@ -227,11 +244,18 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   deviceForkDiscard: "{ database }",
   deviceRestoreStartOwn: "",
   deviceRemove: "{ key }",
+  deviceFetchLeftFiles: "{ key }",
   deviceRename: "{ key, name }",
   deviceNewSecret: "",
   deviceSecretOfferDismiss: "",
   deviceTurnCheck: "",
   deviceSetNoticeSeen: "{ wrong? }",
+  companionStatus: "{ showSecret? }",
+  pairCompanion: "CompanionPairParams",
+  revokeCompanion: "{ device, rotateSecret? }",
+  companionSetEnabled: "{ enabled }",
+  syncCompanionNow: "{ device?, scopes?, timeoutSeconds? }",
+  companionMarkRead: "{ scope, upToTimestamp, messageId? }",
   appList: "",
   appBuiltIns: "",
   appStoreList: "",
@@ -255,6 +279,20 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   appStorageKeys: "{ ref, scope, digest? }",
   appDataExport: "{ ref }",
   appDataExportText: "{ ref }",
+  escrowPropose: "EscrowProposeRequest",
+  escrowJoin: "EscrowJoinRequest",
+  escrowStatus: "{ id, linkId?, refresh?, esploraUrl? }",
+  escrowList: "{ linkId?, state? }?",
+  escrowFund: "EscrowFundRequest",
+  escrowRelease: "EscrowSettleRequest",
+  escrowRefund: "EscrowSettleRequest",
+  escrowDispute: "EscrowDisputeRequest",
+  escrowArbitrate: "EscrowArbitrateRequest",
+  escrowCancel: "{ id, linkId?, reason? }",
+  escrowSweepPayout: "EscrowSweepRequest",
+  escrowMarketPost: "EscrowMarketPostRequest",
+  escrowMarketList: "{ linkId?, listingType?, search? }?",
+  escrowMarketClose: "{ linkId, id }",
 };
 
 /**
@@ -263,16 +301,29 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
  */
 export const ENGINE_METHODS: readonly string[] = Object.keys(ENGINE_PARAMS);
 
-/** Reads the hosts use outside `EngineApi`: the whole state, and one chat's stored messages. */
-export const ENGINE_READS: readonly string[] = ["getState", "getMessages"];
+/** Reads the hosts use outside `EngineApi`: the whole state, one chat's stored messages, and bounded message search. */
+export const ENGINE_READS: readonly string[] = ["getState", "getMessages", "searchMessages"];
 
-/** What the two reads take, in `ENGINE_PARAMS`' words. */
-export const READ_PARAMS: Readonly<Record<string, string>> = { getState: "", getMessages: "{ linkId }" };
+/** What the reads take, in `ENGINE_PARAMS`' words. */
+export const READ_PARAMS: Readonly<Record<string, string>> = {
+  getState: "",
+  getMessages: "{ linkId }",
+  searchMessages: "{ query, linkId?, linkIds?, limit?, cursor?, maxScan? }",
+};
+
+/**
+ * Keys whose kind is checked here too, for calls whose engine refuses any other: the CLI answers `bad_request` naming
+ * the key, as for one missing, not `engine`. `key`: a contact's key in its one spelling (`isZ32Key`).
+ */
+const PARAM_KINDS: Readonly<Record<string, Readonly<Record<string, "boolean" | "key">>>> = {
+  setContactBlocked: { peerPubKeyZ32: "key", blocked: "boolean" },
+  companionSetEnabled: { enabled: "boolean" },
+};
 
 /**
  * Why `params` is not what `method` takes: missing when it takes some, or a key it needs not there (a key holding
- * null is there: `setActiveLink { linkId: null }`). Undefined when it is, or when the shape names a type, which is not
- * looked into here.
+ * null is there: `setActiveLink { linkId: null }`), or one of `PARAM_KINDS` of another kind. Undefined when it is, or
+ * when the shape names a type, which is not looked into here.
  */
 export function engineParamsProblem(method: string, params: Record<string, unknown> | undefined): string | undefined {
   const takes = ENGINE_PARAMS[method] ?? READ_PARAMS[method];
@@ -280,7 +331,12 @@ export function engineParamsProblem(method: string, params: Record<string, unkno
   if (params === undefined) return takes.endsWith("?") ? undefined : "no parameters given";
   const keys = /^\{ ([\w?, ]*) \}\??$/.exec(takes)?.[1].split(", ") ?? [];
   const missing = keys.filter((key) => !key.endsWith("?") && params[key] === undefined);
-  return missing.length ? `${missing.join(", ")} missing` : undefined;
+  if (missing.length) return `${missing.join(", ")} missing`;
+  for (const [key, kind] of Object.entries(PARAM_KINDS[method] ?? {})) {
+    if (kind === "boolean" && typeof params[key] !== "boolean") return `${key} must be true or false`;
+    if (kind === "key" && !isZ32Key(params[key])) return `${key} must be a contact's key`;
+  }
+  return undefined;
 }
 
 /**
@@ -292,7 +348,9 @@ export const DESTRUCTIVE_CALLS: ReadonlyMap<string, string> = new Map([
   ["removeLink", "deletes a chat's keys and history on this device"],
   ["leaveGroup", "deletes a group's history and files on this device"],
   ["forgetGroup", "deletes a group's history on this device"],
+  ["switchGroup", "leaves the group held under this id and deletes its history on this device"],
   ["deviceRemove", "takes a device off this profile"],
+  ["revokeCompanion", "revokes a companion peer on this profile"],
 ]);
 
 /**
@@ -305,3 +363,31 @@ export const SECRET_RESULTS: ReadonlySet<string> = new Set([
   "usdtExportBackup", "arkExportBackup", "barkExportBackup", "sparkExportBackup", "fedimintExportBackup",
   "fedimintSpendNotes",
 ]);
+
+/**
+ * Calls whose answer holds one secret among what a script needs: the CLI prints it `<hidden>` unless `--show-secret`,
+ * as `wallet receive` leaves it out. A Cashu mint quote's id is not locked to a key: whoever holds it can mint the
+ * ecash its invoice pays for. A group call's pass (`token`) lets whoever holds it into the call as this member until
+ * it expires, and the node's TURN servers come with their passwords, as `settings get` hides them. A group's call key
+ * (`groupCallKey`) opens the group's sealed call media. `a[].b` is the `b` of each entry in the list `a`.
+ */
+const SECRET_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  walletReceiveLightning: ["quote"],
+  groupCallToken: ["token", "iceServers[].credential"],
+  groupCallKey: ["key"],
+  companionStatus: ["deviceSetSecret", "pairingCode"],
+  pairCompanion: ["deviceSetSecret", "pairingCode"],
+};
+
+export function hideSecretFields(method: string, result: unknown, showSecret = false): unknown {
+  const fields = SECRET_FIELDS[method];
+  if (!fields || showSecret || !result || typeof result !== "object") return result;
+  const shown = { ...(result as Record<string, unknown>) };
+  for (const field of fields) {
+    const [list, inner] = field.split("[].");
+    if (inner === undefined) { if (shown[field] !== undefined) shown[field] = "<hidden>"; continue; }
+    const entries = shown[list];
+    if (Array.isArray(entries)) shown[list] = entries.map((entry: unknown) => entry && typeof entry === "object" && (entry as Record<string, unknown>)[inner] !== undefined ? { ...entry, [inner]: "<hidden>" } : entry);
+  }
+  return shown;
+}

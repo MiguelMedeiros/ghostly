@@ -73,6 +73,11 @@ describe("Settings, Network: Pkarr relays", () => {
     await user.type(field, `${RELAYS.join("\n")}\nnot a url`);
     await user.click(screen.getByTestId("network-save"));
     expect(screen.getByTestId("network-error").textContent).toBe("Não é um endereço de relay: not a url");
+    // Two relays pasted on one line with a comma: one host that never resolves, the second relay lost.
+    await user.clear(field);
+    await user.type(field, `${RELAYS[0]}\nhttps://relay-a.example.org,https://relay-b.example.org`);
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe("Não é um endereço de relay: https://relay-a.example.org,https://relay-b.example.org");
     expect(screen.queryByTestId("network-saved")).toBeNull();
     expect(engine.callsTo("updateSettings")).toEqual([]);
     // Fixed, it saves.
@@ -81,6 +86,23 @@ describe("Settings, Network: Pkarr relays", () => {
     await user.click(screen.getByTestId("network-save"));
     expect(engine.callsTo("updateSettings").slice(-1)[0]).toMatchObject({ settings: { relays: [...RELAYS, "https://relay.example.org"] } });
     expect(screen.getByTestId("network-saved")).toBeInTheDocument();
+  });
+
+  // Reset is an edit of the field: the defaults it puts back are not the value refused.
+  it("Reset takes a refused relay list's error away with the value refused", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />);
+    act(() => engine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: RELAYS }, settings: { relays: RELAYS } }));
+    const field = screen.getByTestId("network-relays");
+    await user.clear(field);
+    await user.type(field, "https://relay.example.org nonsense");
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error")).toHaveTextContent("nonsense");
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
+    expect(field).not.toHaveValue("https://relay.example.org nonsense");
+    expect(screen.queryByTestId("network-error")).toBeNull();
+    expect(field).not.toHaveAttribute("aria-invalid");
+    expect(field).not.toHaveAttribute("aria-describedby");
   });
 });
 
@@ -169,6 +191,62 @@ describe("Settings, Network: Iroh relays", () => {
     expect(field).toHaveAttribute("aria-invalid", "true");
     expect(field).toHaveAccessibleDescription("Não é um endereço de relay: relay.example.org");
     expect(field).toHaveFocus();
+    // Reset puts the defaults back: no longer the value refused, so no longer said refused.
+    await user.click(screen.getByRole("button", { name: lookup("pt", "network.resetIroh")! }));
+    expect(field).toHaveValue(DEFAULTS.join("\n"));
+    expect(screen.queryByTestId("network-error")).toBeNull();
+    expect(field).not.toHaveAttribute("aria-invalid");
+  });
+
+  // A relay address past what a contact reads (`relayUrl`) is one: "not a relay address" sent the person looking for a
+  // typo in it. Said as what to do, in the app's language, for the Iroh list and the HyperDHT relay alike.
+  it("asks for a shorter address when a relay is too long for contacts, not that it is no relay address", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", ({ settings }) => {
+      const problem = (settings as { irohRelays?: string[] }).irohRelays?.map(irohRelayProblem).find(Boolean);
+      if (problem) throw new Error(problem);
+    });
+    const long = `https://${"a".repeat(60)}.example.com/${"p".repeat(60)}`;
+    const field = screen.getByTestId("network-iroh-relays");
+    await user.clear(field);
+    await user.type(field, long);
+    await user.click(screen.getByTestId("network-save"));
+    expect(field).toHaveAccessibleDescription(`Use um endereço de relay mais curto: ${long}`);
+    expect(field).toHaveFocus();
+    await user.clear(field);
+    await user.type(field, DEFAULTS.join("\n"));
+    const hyperdht = screen.getByTestId("network-hyperdht-relay");
+    const longWss = `wss://${"a".repeat(60)}.example.com/${"p".repeat(60)}`;
+    await user.type(hyperdht, longWss);
+    await user.click(screen.getByTestId("network-save"));
+    expect(hyperdht).toHaveAccessibleDescription(`Use um endereço de relay mais curto: ${longWss}`);
+  });
+
+  // Two relays pasted on one line with a comma: `new URL` takes one host with a comma, a relay that never resolves.
+  it("refuses two relays pasted with a comma in the Iroh list, the push relay or the HyperDHT relay, under that field", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", ({ settings }) => {
+      const problem = (settings as { irohRelays?: string[] }).irohRelays?.map(irohRelayProblem).find(Boolean);
+      if (problem) throw new Error(problem);
+    });
+    const push = screen.getByTestId("network-push-relay");
+    await user.type(push, "https://relay,example.org");
+    const hyperdht = screen.getByTestId("network-hyperdht-relay");
+    await user.type(hyperdht, "wss://a.example,wss://b.example");
+    await user.click(screen.getByTestId("network-save"));
+    expect(push).toHaveAccessibleDescription("Não é um endereço de relay: https://relay,example.org");
+    expect(hyperdht).toHaveAccessibleDescription("Não é um endereço de relay: wss://a.example,wss://b.example");
+    expect(engine.callsTo("updateSettings")).toEqual([]);
+    await user.clear(push);
+    await user.clear(hyperdht);
+    const field = screen.getByTestId("network-iroh-relays");
+    await user.clear(field);
+    await user.type(field, "https://a.example,https://b.example");
+    await user.click(screen.getByTestId("network-save"));
+    expect(field).toHaveAccessibleDescription("Não é um endereço de relay: https://a.example,https://b.example");
+    expect(field).toHaveFocus();
   });
 });
 
@@ -194,8 +272,10 @@ describe("Settings, Network: push relay", () => {
     expect(screen.getByTestId("network-push-relay")).toHaveValue(RELAY);
     expect(screen.queryByTestId("network-push-relay-refused")).toBeNull();
     act(() => engine.update({ pushRelayRefused: refused }));
+    // A 403 is the relay not letting this app in: the next step names this app's origin, for whoever runs the relay.
     expect(screen.getByTestId("network-push-relay-refused").textContent).toBe(
-      "The last wake-up through this relay failed: it did not answer as a push relay (HTTP 403). Contacts whose app is closed are not woken through it.The relay said: “Origin not allowed”");
+      `The last wake-up through this relay failed: the relay does not let this app in (HTTP 403). Ask whoever runs it to add ${window.location.origin} to its allowed origins (GHOSTLY_RELAY_ORIGINS). Until then, contacts whose app is closed are not woken through it.The relay said: “Origin not allowed”`);
+    expect(screen.getByTestId("network-push-relay-refused").querySelector("p bdi")?.textContent).toBe(window.location.origin);
     // The relay's words are its own: kept apart from the sentence's direction.
     expect(screen.getByTestId("network-push-relay-said").querySelector("bdi")?.textContent).toBe("Origin not allowed");
     // A web page at that address says nothing of its own.
@@ -211,11 +291,45 @@ describe("Settings, Network: push relay", () => {
     expect(screen.queryByTestId("network-push-relay-refused")).toBeNull();
   });
 
+  it("a relay at its limit (429) is said to be busy, not to answer as no push relay", () => {
+    fakeEngine.update({ transport, settings: { relays: RELAYS, pushRelay: RELAY }, pushRelayRefused: { url: RELAY, at: 1, http: 429, text: "Too many" } });
+    renderApp(<NetworkSettings />);
+    expect(screen.getByTestId("network-push-relay-refused").textContent).toBe(
+      "The last wake-up through this relay was turned away: it was at its limit (HTTP 429). It wakes contacts again once it has room.The relay said: “Too many”");
+  });
+
+  it("a working relay that cannot reach the push service (502 with its own words) is said to be the relay's side, not a wrong address", () => {
+    fakeEngine.update({ transport, settings: { relays: RELAYS, pushRelay: RELAY }, pushRelayRefused: { url: RELAY, at: 1, http: 502, text: "The push service did not answer" } });
+    renderApp(<NetworkSettings />);
+    expect(screen.getByTestId("network-push-relay-refused").textContent).toBe(
+      "The last wake-up through this relay failed: the relay answered, but could not reach the push service (HTTP 502). The problem is on the relay's side, not in this setting: ask whoever runs it. Until then, contacts whose app is closed are not woken through it.The relay said: “The push service did not answer”");
+  });
+
+  it("a 502-504 with no words of the relay's own (a proxy's page) and other statuses keep the line that it did not answer as a push relay", () => {
+    for (const [http, text] of [[503, undefined], [504, undefined], [404, "Not found"], [500, "Oops"]] as const) {
+      fakeEngine.update({ transport, settings: { relays: RELAYS, pushRelay: RELAY }, pushRelayRefused: { url: RELAY, at: 1, http, ...(text && { text }) } });
+      const { unmount } = renderApp(<NetworkSettings />);
+      expect(screen.getByTestId("network-push-relay-refused"), String(http)).toHaveTextContent(`it did not answer as a push relay (HTTP ${http})`);
+      unmount();
+    }
+    fakeEngine.update({ transport, settings: { relays: RELAYS, pushRelay: RELAY }, pushRelayRefused: { url: RELAY, at: 1, http: 503, text: "The push service did not answer" } });
+    renderApp(<NetworkSettings />);
+    expect(screen.getByTestId("network-push-relay-refused")).toHaveTextContent("could not reach the push service (HTTP 503)");
+  });
+
+  it("an address that answers without CORS (another kind of server, a proxy's error page) is said not to be a push relay this app can read", () => {
+    fakeEngine.update({ transport, settings: { relays: RELAYS, pushRelay: RELAY }, pushRelayRefused: { url: RELAY, at: 1, http: 0 } });
+    renderApp(<NetworkSettings />);
+    expect(screen.getByTestId("network-push-relay-refused").textContent).toBe(
+      "The last wake-up through this relay failed: something answers at this address, but not as a push relay this app can read (no CORS). It may be another kind of server, such as a HyperDHT relay, or a proxy's error page while the relay is down. Contacts whose app is closed are not woken through it.");
+    expect(screen.queryByTestId("network-push-relay-said")).toBeNull();
+  });
+
   it("pt: says it in the app's language, the relay's words as it gave them", () => {
     fakeEngine.update({ transport, settings: { relays: RELAYS, pushRelay: RELAY }, pushRelayRefused: refused });
     renderApp(<NetworkSettings />, { language: "pt" });
     expect(screen.getByTestId("network-push-relay-refused").textContent).toBe(
-      "O último despertar por este relay falhou: ele não respondeu como um relay de push (HTTP 403). Contatos com o app fechado não são acordados por ele.O relay disse: “Origin not allowed”");
+      `O último despertar por este relay falhou: o relay não deixa este app entrar (HTTP 403). Peça a quem o mantém para adicionar ${window.location.origin} às origens permitidas (GHOSTLY_RELAY_ORIGINS). Até lá, contatos com o app fechado não são acordados por ele.O relay disse: “Origin not allowed”`);
   });
 });
 
@@ -301,13 +415,15 @@ describe("Settings, Network: Hide my IP from contacts", () => {
   // Every connection to a contact goes through the TURN server then, and the engine keeps it: it is not optional.
   for (const language of LANGUAGES) {
     it(`${language}: while it is on, the TURN server's hint says it is required, not optional`, () => {
+      // toHaveTextContent reads the page's no-break spaces (French's before ":") as plain ones.
+      const said = (key: string) => lookup(language, key)!.replace(/\s+/g, " ");
       const { engine } = renderApp(<NetworkSettings />, { language });
       act(() => engine.update({ transport, settings: { relays: RELAYS, iceServers: [TURN], relayOnly: true } }));
       const field = screen.getByTestId("network-turn-field");
-      expect(field).not.toHaveTextContent(lookup(language, "network.turnHint")!);
-      expect(field).toHaveTextContent(lookup(language, "network.turnHintRelayOnly")!);
+      expect(field).not.toHaveTextContent(said("network.turnHint"));
+      expect(field).toHaveTextContent(said("network.turnHintRelayOnly"));
       act(() => engine.update({ settings: { relays: RELAYS, iceServers: [TURN] } }));
-      expect(screen.getByTestId("network-turn-field")).toHaveTextContent(lookup(language, "network.turnHint")!);
+      expect(screen.getByTestId("network-turn-field")).toHaveTextContent(said("network.turnHint"));
     });
   }
 
@@ -443,7 +559,7 @@ describe("Settings, Network: a refused field is said in the page's language, und
     const url = screen.getByLabelText(arNetwork.turnUrl);
     await user.type(url, "https://turn.example.org");
     await user.click(screen.getByTestId("network-save"));
-    expect(url).toHaveAccessibleDescription("ليس عنوان TURN أو STUN (مثل \u2066turn:host:port\u2069): https://turn.example.org");
+    expect(url).toHaveAccessibleDescription("ليس عنوان TURN أو STUN (مثل \u2066turn:host:port\u2069): \u2066https://turn.example.org\u2069");
     expect(marked()).toEqual(["network-turn-url"]);
     expect(url).toHaveFocus();
     await user.clear(url);

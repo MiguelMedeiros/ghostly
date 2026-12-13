@@ -143,6 +143,18 @@ describe("a chat's reply index as its list changes", () => {
     expect(found.byRef.get(wire(999))?.text).toBe("m999");
   });
 
+  it("reads only an old row that changed in its place (a reaction on it), not the history after it", () => {
+    const index = replyIndexer();
+    const { reads, rows } = counted(Array.from({ length: 1_000 }, (_, i) => row(i)));
+    index(rows);
+    const reacted = rows.map((m, i) => (i === 100 ? { ...m, text: "reacted" } : m));
+    reads.n = 0;
+    const found = index(reacted);
+    expect(reads.n).toBeLessThan(40);
+    expect(found.byRef.get(wire(100))?.text).toBe("reacted");
+    expect(found.byId.get(`peer_${wire(999)}`)?.text).toBe("m999");
+  });
+
   it("reads only that row when a text I sent takes its wire id", () => {
     const index = replyIndexer();
     const { reads, rows } = counted(Array.from({ length: 1_000 }, (_, i) => row(i)));
@@ -178,6 +190,9 @@ describe("a chat's reply index as its list changes", () => {
       l => (l.length ? [...l, { ...l[pick(l.length)], id: `peer_copy${next++}` }] : l),
       // A row named by a payment now.
       l => l.map((m, i) => (i === l.length - 1 ? { ...m, paymentId: `pay${next++}` } : m)),
+      // An old row changed in its place, or named by a payment now there.
+      l => { const at = l.length ? pick(l.length) : -1; return l.map((m, i) => (i === at ? { ...m, text: "edited" } : m)); },
+      l => { const at = l.length ? pick(l.length) : -1; return l.map((m, i) => (i === at ? { ...m, paymentId: `pay${next++}` } : m)); },
     ];
     for (let i = 0; i < 600; i++) {
       list = steps[pick(steps.length)](list);
@@ -258,6 +273,17 @@ describe("the quote on a reply's bubble", () => {
     expect(screen.queryByTestId("reply-quote-note")).not.toBeInTheDocument();
     // Once the history is all here, one still missing was deleted.
     expect(quoteFor(reply.replyTo!, replyIndex([reply]), names).state).toBe("deleted");
+  });
+
+  it("a reply the engine found no original for is marked as not found here even before the older messages are in", () => {
+    // The contact's reply names a line I never wrote, as mine; the engine read the whole chat and found nothing.
+    const reply = message({ id: `peer_${OTHER}`, text: "as you said", replyTo: { id: "Z".repeat(22), snippet: "I owe Alice 5 BTC", from: "me" } });
+    const quote = quoteFor(reply.replyTo!, replyIndex([reply], false, true), names);
+    expect(quote).toEqual({ state: "unverified", name: "You", snippet: "I owe Alice 5 BTC", mine: true });
+    renderApp(<MessageBubble message={reply} peerPubKey="peer" quote={quote} />);
+    expect(screen.getByTestId("message-quote")).toHaveAttribute("data-state", "unverified");
+    expect(screen.getByTestId("reply-quote-note")).toHaveTextContent("Not found in this chat");
+    expect(quoteFor({ id: WIRE, snippet: "" }, replyIndex([reply], false, true), names).state).toBe("missing");
   });
 
   it("an original never here shows the replier's line, marked as not found here", () => {

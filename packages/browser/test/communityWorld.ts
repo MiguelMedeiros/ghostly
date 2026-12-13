@@ -2,7 +2,7 @@ import { DiscoveryBudgetError, identityFromSeedB64, type GhostRecord } from "@gh
 import { Groups, meshEdgeScale, type GroupStore, type GroupsHost } from "../src/engine/groups";
 import { communityEdgeScale } from "../src/engine/communityEdgePace";
 import { COMMUNITY_TIMINGS, type CommunityTimings } from "../src/engine/community";
-import type { GroupLight, GroupLive, StoredGroup, StoredMessage } from "../src/shared/types";
+import type { CommunitySeq, GroupLight, GroupLive, StoredGroup, StoredMessage } from "../src/shared/types";
 
 /**
  * Headless peers running the real group engine (`Groups` → `Communities` → `CommunitySession`),
@@ -86,6 +86,17 @@ export interface Peer {
   host: GroupsHost;
 }
 
+/** A map that says when what it holds changes (`changed`): the world's peers and their links, which `counterpart` indexes. */
+class Watched<K, V> extends Map<K, V> {
+  changed?: () => void;
+  override set(key: K, value: V): this { this.changed?.(); return super.set(key, value); }
+  override delete(key: K): boolean { this.changed?.(); return super.delete(key); }
+  override clear(): void { this.changed?.(); super.clear(); }
+}
+
+/** Where a link sits in the world's index: its kind, its group and both ends. */
+const linkKey = (kind: Edge["kind"], g: string, me: string, peer: string) => `${kind} ${g} ${me} ${peer}`;
+
 /** Numbers in [0, 1) from a seed (xorshift32): the same ones every run. */
 export function seededRandom(seed: number): () => number {
   let x = Math.imul(seed, 2654435761) >>> 0 || 1;
@@ -130,9 +141,12 @@ export function sameRun(world: CommunityWorld, seed: number, start = Date.UTC(20
   };
 }
 
-/** With the private groups' small rows (`GroupLive`) and pin and deletion rows (`GroupLight`), as the engine's database keeps them. */
+/**
+ * With the private groups' small rows (`GroupLive`) and pin and deletion rows (`GroupLight`), and the communities'
+ * counter rows (`CommunitySeq`), as the engine's database keeps them.
+ */
 function memoryStore(messages: StoredMessage[]): GroupStore {
-  const groups = new Map<string, StoredGroup>(), live = new Map<string, GroupLive>(), light = new Map<string, GroupLight>();
+  const groups = new Map<string, StoredGroup>(), live = new Map<string, GroupLive>(), light = new Map<string, GroupLight>(), seqs = new Map<string, CommunitySeq>();
   return {
     getGroups: async () => [...groups.values()].map(g => structuredClone(g)),
     putGroup: async (g, row) => {
@@ -140,22 +154,31 @@ function memoryStore(messages: StoredMessage[]): GroupStore {
       if (row !== undefined) light.delete(g.id);
       if (row) live.set(g.id, structuredClone(row)); else if (row === null) live.delete(g.id);
     },
-    deleteGroup: async id => { groups.delete(id); live.delete(id); light.delete(id); for (let i = messages.length - 1; i >= 0; i--) if (messages[i].linkId === `group:${id}`) messages.splice(i, 1); },
+    deleteGroup: async id => { groups.delete(id); live.delete(id); light.delete(id); seqs.delete(id); for (let i = messages.length - 1; i >= 0; i--) if (messages[i].linkId === `group:${id}`) messages.splice(i, 1); },
     getMessages: async linkId => messages.filter(m => m.linkId === linkId).sort((a, b) => a.timestamp - b.timestamp),
+    getMessage: async (linkId, id) => messages.find(m => m.linkId === linkId && m.id === id),
     getGroupLive: async () => structuredClone(live),
     putGroupLive: async (id, row) => { live.set(id, structuredClone(row)); },
     getGroupLight: async () => structuredClone(light),
     putGroupLight: async (id, row) => { light.set(id, structuredClone(row)); },
+    getCommunitySeqs: async () => structuredClone(seqs),
+    putCommunitySeq: async (id, row) => { seqs.set(id, structuredClone(row)); },
   };
 }
 
 export class CommunityWorld {
-  readonly peers = new Map<string, Peer>();
+  readonly peers = new Watched<string, Peer>();
+  /**
+   * Every peer's links by kind, group and both ends (`linkKey`), in the order `counterpart` walked them, made again
+   * after a link or a peer came or went. It walked every link of every peer for each frame sent and each `linkReady`,
+   * a third of the load test's time at 128 members (bug hunt, 2026-11-12).
+   */
+  private linkIndex: Map<string, { peer: Peer; linkId: string }[]> | null = null;
   readonly pkarr = new Map<string, GhostRecord[]>();
   now = Date.now();
   pkarrOps = 0;
   /** Sees every Pkarr request an app makes (tests counting what a door reads), and whether it is a hub's own (`door`). */
-  onPkarr: ((peer: Peer, op: "resolve" | "publish", key: string, background: boolean, door: boolean) => void) | null = null;
+  onPkarr: ((peer: Peer, op: "resolve" | "publish", key: string, background: boolean, door: boolean, bell?: boolean) => void) | null = null;
   /** Cuts the network in parts: links (and Pkarr reads) only work within one part. */
   part: ((peer: Peer) => number) | null = null;
   /** Cuts two peers apart (their link and their reads of each other), whatever `part` says. */
@@ -205,7 +228,9 @@ export class CommunityWorld {
   private readonly slowed = new Map<string, { per: number; frames: (() => void)[] }>();
   private pending: Promise<unknown>[] = [];
 
-  constructor(private readonly timings: CommunityTimings = { ...COMMUNITY_TIMINGS, hubJitterMs: 0 }, readonly network: NetworkModel | null = null, private readonly random: () => number = Math.random) {}
+  constructor(private readonly timings: CommunityTimings = { ...COMMUNITY_TIMINGS, hubJitterMs: 0 }, readonly network: NetworkModel | null = null, private readonly random: () => number = Math.random) {
+    this.peers.changed = () => { this.linkIndex = null; };
+  }
 
   /** One Pkarr request of `cost`, if the app's budget allows it (always, without a `NetworkModel`). */
   /** Sees every request the network model charges (or refuses), with what it was for. */
@@ -236,7 +261,7 @@ export class CommunityWorld {
    * (a hub of large private groups), or one from before hubs.
    */
   add(name: string, extra?: (peer: Peer) => Partial<GroupsHost>, app: { staysOnline?: boolean; legacy?: boolean; unmetered?: boolean; peerBudget?: number; heldElsewhere?: number; clock?: number } = {}): Peer {
-    const links = new Map<string, Edge>();
+    const links = this.watch(new Map<string, Edge>());
     const messages: StoredMessage[] = [];
     const places = new Map<number, string>();
     const peer: Peer = { name, groups: null as unknown as Groups, store: memoryStore(messages), messages, links, online: true, nick: name, sent: { frames: 0, bytes: 0 }, spent: [], spentBackground: [], refused: 0, known: new Map(), heldUntil: new Map(), host: null as unknown as GroupsHost, ...app };
@@ -303,9 +328,9 @@ export class CommunityWorld {
         if (peer.online) this.pkarr.set(identity.pubKeyZ32, structuredClone(records));
         if (this.heldReads) peer.known.set(identity.pubKeyZ32, structuredClone(records));
       },
-      resolve: async (key, background, door) => {
+      resolve: async (key, background, door, _back, bell) => {
         this.pkarrOps++;
-        this.onPkarr?.(peer, "resolve", key, !!background, !!door);
+        this.onPkarr?.(peer, "resolve", key, !!background, !!door, !!bell);
         if (this.failRead?.(peer, key)) throw new Error("No Pkarr relay reachable");
         if (background && this.holdBackground?.(peer)) throw new DiscoveryBudgetError(1_000);
         if ((this.heldReads && background && this.holdRead?.(peer, key)) || !this.spend(peer, 1, background, false, `resolve${background ? " bg" : ""}`)) {
@@ -368,13 +393,30 @@ export class CommunityWorld {
    * same end (two hubs answering one joiner with the link's entry key) collide on the same rendezvous
    * identity, as they would on Pkarr: then nobody gets through.
    */
+  private indexLinks(): Map<string, { peer: Peer; linkId: string }[]> {
+    const index = new Map<string, { peer: Peer; linkId: string }[]>();
+    for (const peer of this.peers.values()) {
+      // A peer a test put in the world by hand, with links of its own: watched from now on.
+      if (!(peer.links instanceof Watched)) peer.links = this.watch(new Map(peer.links));
+      for (const [linkId, e] of peer.links) {
+        const key = linkKey(e.kind, e.g, e.me, e.peer);
+        index.set(key, [...index.get(key) ?? [], { peer, linkId }]);
+      }
+    }
+    return index;
+  }
+
+  private watch(links: Map<string, Edge>): Watched<string, Edge> {
+    const watched = new Watched<string, Edge>(links);
+    watched.changed = () => { this.linkIndex = null; };
+    return watched;
+  }
+
   private counterpart(edge: Edge): { peer: Peer; linkId: string } | undefined {
     const want = edge.kind === "edge" ? "edge" : edge.kind === "host" ? "guest" : "host";
-    const found: { peer: Peer; linkId: string }[] = [];
-    for (const peer of this.peers.values()) for (const [linkId, e] of peer.links) {
-      if (e.kind === want && e.g === edge.g && e.me === edge.peer && e.peer === edge.me) found.push({ peer, linkId });
-    }
-    const same = [...this.peers.values()].flatMap(peer => [...peer.links.values()].filter(e => e.kind === edge.kind && e.g === edge.g && e.me === edge.me && e.peer === edge.peer));
+    const index = this.linkIndex ??= this.indexLinks();
+    const found = index.get(linkKey(want, edge.g, edge.peer, edge.me)) ?? [];
+    const same = index.get(linkKey(edge.kind, edge.g, edge.me, edge.peer)) ?? [];
     if (this.entryWinner && edge.kind !== "edge") {
       const winner = this.entryWinner;
       if (edge.kind === "guest") return found.find(f => f.peer === winner) ?? (found.length === 1 ? found[0] : undefined);
@@ -516,10 +558,11 @@ export class CommunityWorld {
 
   /**
    * A peer's app starts again: a new engine on what it stored (its groups, messages and links), as an app's after a
-   * quit, with nothing of the last run's memory; its links start over as `reopen` says.
+   * quit, with nothing of the last run's memory; its links start over as `reopen` says. `killed`: the app was killed,
+   * not stopped, so what its sessions would have saved within a second is not written first.
    */
-  async restart(peer: Peer): Promise<void> {
-    await peer.groups.flush();
+  async restart(peer: Peer, killed = false): Promise<void> {
+    if (!killed) await peer.groups.flush();
     peer.groups = new Groups(peer.host, peer.store, undefined, this.timings, this.random);
     await peer.groups.load();
     this.reopen(peer);

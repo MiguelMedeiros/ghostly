@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MINI_APP_LIMITS } from "@ghostly/core/miniApp";
-import { BROKER_REQUESTS, createBroker, PICK_AFTER_CANCEL_MS, PING_EVERY_MS, STOP_REQUESTS_PER_SECOND, UNRESPONSIVE_AFTER_MS, isJsonValue, jsonValueOf, runnerFor, watchApp, type AppLaunch, type AppStopReason } from "../../lib/apps/broker";
+import { BROKER_REQUESTS, createBroker, PICK_AFTER_CANCEL_MS, PING_EVERY_MS, STOP_REQUESTS_PER_SECOND, UNRESPONSIVE_AFTER_MS, hasLoneSurrogate, jsonValueOf, keysBytes, runnerFor, watchApp, withoutLoneSurrogates, type AppLaunch, type AppStopReason } from "../../lib/apps/broker";
 import { memoryAppId, memoryHost } from "../../lib/apps/memoryHost";
 
 // covers: apps.web-sandbox
@@ -237,6 +237,8 @@ describe("the app is its port: nothing it says names it", () => {
     expect(await ask("storage.get", [""])).toMatchObject({ ok: false, error: "bad-key" });
     expect(await ask("storage.get", [7])).toMatchObject({ ok: false, error: "bad-key" });
     expect(await ask("storage.set", ["k", "x".repeat(MINI_APP_LIMITS.storageValueBytes)])).toMatchObject({ ok: false, error: "too-large" });
+    // A set with no value was answered too-large.
+    expect(await ask("storage.set", ["k"])).toMatchObject({ ok: false, error: "bad-request" });
   });
 
   it("takes a value of 64 KiB under the longest key: the request has room for both", async () => {
@@ -334,6 +336,37 @@ describe("requests", () => {
     expect(posted.slice(-requests.length).map((p) => p.message)).toEqual(requests.map(([, , error], i) => ({ id: 100 + i, ok: false, error })));
   });
 
+  it("checks each number and member of a request within the limits once, not once per walk", async () => {
+    // A storage.set of 32k zeros took 4-8 ms on the page's thread, an object of 6k members up to 12 ms: each number was
+    // asked whether it was binary data, then checked twice, and each member defined one by one.
+    const { broker, host, posted, run } = setup();
+    run();
+    const numbers = Array.from({ length: 1_000 }, (_, i) => i);
+    const members = Object.fromEntries(numbers.map((i) => [`k${i}`, i]));
+    // Counted by hand, as JSON.stringify above.
+    const { isView } = ArrayBuffer;
+    const { isFinite } = Number;
+    const { defineProperty } = Object;
+    const count = { isView: 0, isFinite: 0, defineProperty: 0 };
+    ArrayBuffer.isView = ((value: unknown) => { count.isView++; return isView(value); }) as typeof isView;
+    Number.isFinite = ((value: unknown) => { count.isFinite++; return isFinite(value); }) as typeof isFinite;
+    Object.defineProperty = ((...args: Parameters<typeof defineProperty>) => { count.defineProperty++; return defineProperty(...args); }) as typeof defineProperty;
+    try {
+      broker.message({ id: 1, type: "storage.set", args: ["numbers", numbers] });
+      broker.message({ id: 2, type: "storage.set", args: ["members", members] });
+    } finally {
+      ArrayBuffer.isView = isView;
+      Number.isFinite = isFinite;
+      Object.defineProperty = defineProperty;
+    }
+    expect(count.isView).toBeLessThan(10);
+    expect(count.isFinite).toBe(2 * numbers.length);
+    expect(count.defineProperty).toBe(0);
+    await vi.waitFor(() => expect(posted.filter((p) => p.message.id === 1 || p.message.id === 2).map((p) => p.message.ok)).toEqual([true, true]));
+    expect(host.stored.get(`${REF} ${LINK}`)?.get("numbers")).toEqual(numbers);
+    expect(host.stored.get(`${REF} ${LINK}`)?.get("members")).toEqual(members);
+  });
+
   it("answers at most 50 requests a second, malformed ones counted", async () => {
     const { broker, host, run, posted, clock } = setup();
     run();
@@ -354,7 +387,7 @@ describe("requests", () => {
     const { broker, host, run, posted, stops, clock } = setup();
     run();
     clock.t += 1_001;
-    for (let id = 1; id <= STOP_REQUESTS_PER_SECOND; id++) broker.message({ id, type: "storage.keys", args: [] });
+    for (let id = 1; id <= STOP_REQUESTS_PER_SECOND; id++) broker.message({ id, type: "storage.get", args: ["k"] });
     expect(stops).toEqual([]);
     expect(broker.phase).toBe("running");
     // The one over: read by nothing (a getter on it would throw), the app stopped, its chat closed.
@@ -363,11 +396,11 @@ describe("requests", () => {
     expect(stops).toEqual(["protocol"]);
     expect(broker.phase).toBe("stopped");
     const before = posted.length;
-    for (let id = 1_000; id < 2_000; id++) broker.message({ id, type: "storage.keys", args: [] });
+    for (let id = 1_000; id < 2_000; id++) broker.message({ id, type: "storage.get", args: ["k"] });
     await new Promise((done) => setTimeout(done, 0));
     expect(posted.length).toBe(before);
     expect(posted.filter((p) => p.message.error === "too-fast").length).toBe(STOP_REQUESTS_PER_SECOND - MINI_APP_LIMITS.requestsPerSecond);
-    expect(host.calls.filter((c) => c.op === "storage.keys").length).toBe(MINI_APP_LIMITS.requestsPerSecond);
+    expect(host.calls.filter((c) => c.op === "storage.get").length).toBe(MINI_APP_LIMITS.requestsPerSecond);
     expect(host.calls.filter((c) => c.op === "chat.close").length).toBe(1);
     expect(stops).toEqual(["protocol"]);
   });
@@ -382,6 +415,48 @@ describe("requests", () => {
     expect(stops).toEqual([]);
     clock.t += 1_001;
     expect(await ask("storage.keys")).toMatchObject({ ok: true });
+  });
+
+  it("counts its seconds on a clock the device's time cannot set back: an app at half the rate is never refused or stopped", async () => {
+    let wall = Date.parse("2026-12-12T10:00:00Z"), steady = 1_000;
+    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => wall);
+    const performanceNow = vi.spyOn(performance, "now").mockImplementation(() => steady);
+    try {
+      const host = memoryHost();
+      const posted: Record<string, unknown>[] = [];
+      const stops: AppStopReason[] = [];
+      // No `now`: the clock both clients' brokers count on.
+      const broker = createBroker({
+        host,
+        launch: { ref: REF, digest: "d", version: "1.0.0", title: "Cinema", permissions: ["files"], entry: "<p>app</p>", chat: null },
+        view: { theme: () => "dark", locale: () => "en" },
+        post: (message) => posted.push(message as Record<string, unknown>),
+        stopped: (reason) => stops.push(reason),
+      });
+      broker.load();
+      broker.message({ id: 0, type: "writing", args: [] });
+      broker.load();
+      broker.message({ id: 1, type: "files.pick", args: [] });
+      await vi.waitFor(() => expect(posted.find((p) => p.id === 1)).toMatchObject({ ok: false, error: "cancelled" }));
+      // The device's time set back an hour (a correction from the network, the person's own): seconds go on all the same.
+      wall -= 60 * 60_000;
+      let id = 2;
+      for (let second = 0; second < 12; second++) {
+        steady += 1_001;
+        wall += 1_001;
+        for (let i = 0; i < MINI_APP_LIMITS.requestsPerSecond - 5; i++) broker.message({ id: id++, type: "storage.get", args: ["k"] });
+      }
+      await vi.waitFor(() => expect(posted.filter((p) => typeof p.id === "number" && p.id >= 2)).toHaveLength(id - 2));
+      expect(stops).toEqual([]);
+      expect(posted.filter((p) => p.error === "too-fast")).toEqual([]);
+      // The wait after a cancelled pick ended with its ten seconds, not an hour later.
+      host.nextPick = [{ path: "a.mp4", bytes: new Uint8Array(1) }];
+      broker.message({ id, type: "files.pick", args: [] });
+      await vi.waitFor(() => expect(posted.find((p) => p.id === id)).toMatchObject({ ok: true }));
+    } finally {
+      dateNow.mockRestore();
+      performanceNow.mockRestore();
+    }
   });
 
   it("context: the version, the chat, the client's theme and language, the name only with its permission", async () => {
@@ -480,6 +555,57 @@ describe("requests", () => {
     await vi.waitFor(() => expect(posted.find((p) => p.message.id === 100)?.message).toMatchObject({ ok: true }));
   });
 
+  it("storage.keys answers count in the same budget, by their JSON with its escapes", async () => {
+    // A full scope of 256-byte keys of control characters: one byte each kept, six each as JSON, ~3.7 MB a list.
+    // Uncounted, 50 lists a second made the page (and on Desktop the main thread) write ~185 MB of JSON a second.
+    const { host, broker, run, posted, clock } = setup();
+    run();
+    const keys = Array.from({ length: 2_400 }, (_, i) => String(i).padStart(4, "0") + "\u0001".repeat(MINI_APP_LIMITS.storageKeyBytes - 4));
+    for (const key of keys) await host.storage.set(REF, LINK, key, 1);
+    const listJson = JSON.stringify(keys).length;
+    expect(listJson).toBeGreaterThan(3_600_000);
+    clock.t += 1_001;
+    for (let id = 1; id <= 50; id++) broker.message({ id, type: "storage.keys", args: [] });
+    await vi.waitFor(() => expect(posted.filter((p) => (p.message.id as number) >= 1).length).toBe(50));
+    const answers = posted.filter((p) => (p.message.id as number) >= 1).map((p) => p.message);
+    // Each list that starts under 16 MiB is answered whole: five, the rest refused unread.
+    const lists = Math.ceil(MINI_APP_LIMITS.fileBytesPerSecond / listJson);
+    expect(answers.filter((a) => a.ok === true).length).toBe(lists);
+    expect(answers.filter((a) => a.error === "too-fast").length).toBe(50 - lists);
+    expect(host.calls.filter((c) => c.op === "storage.keys").length).toBe(lists);
+    const written = answers.reduce((sum, a) => sum + JSON.stringify(a).length, 0);
+    expect(written).toBeLessThan(MINI_APP_LIMITS.fileBytesPerSecond + listJson + 50 * 100);
+    // A second later the budget is whole again.
+    clock.t += 1_001;
+    broker.message({ id: 100, type: "storage.keys", args: [] });
+    await vi.waitFor(() => expect(posted.find((p) => p.message.id === 100)?.message).toMatchObject({ ok: true }));
+  });
+
+  it("storage.keys answers count their UTF-8 bytes, as every answer: a CJK or emoji key is not counted low", async () => {
+    // 85 x U+4E2D is 255 bytes kept, 257 as JSON with its quotes, and the comma after it.
+    expect(keysBytes(["中".repeat(85)])).toBe(2 + 258);
+    // ASCII as before: its length, escapes included.
+    expect(keysBytes(["ab", "\u0001"])).toBe(2 + 5 + 9);
+    expect(keysBytes(["😀"])).toBe(2 + 7);
+    expect(keysBytes([])).toBe(2);
+  });
+
+  it("storage.keys: a full list of CJK keys spends the 16 MiB a second by its UTF-8 bytes, three times its UTF-16 length", async () => {
+    const { host, broker, run, posted, clock } = setup();
+    run();
+    const keys = Array.from({ length: 2_400 }, (_, i) => String.fromCodePoint(0x4e00 + i) + "中".repeat(84));
+    for (const key of keys) await host.storage.set(REF, LINK, key, 1);
+    const listBytes = new TextEncoder().encode(JSON.stringify(keys)).byteLength;
+    clock.t += 1_001;
+    for (let id = 1; id <= 50; id++) broker.message({ id, type: "storage.keys", args: [] });
+    await vi.waitFor(() => expect(posted.filter((p) => (p.message.id as number) >= 1).length).toBe(50));
+    const answers = posted.filter((p) => (p.message.id as number) >= 1).map((p) => p.message);
+    const lists = Math.ceil(MINI_APP_LIMITS.fileBytesPerSecond / listBytes);
+    expect(lists).toBeLessThan(50);
+    expect(answers.filter((a) => a.ok === true).length).toBe(lists);
+    expect(answers.filter((a) => a.error === "too-fast").length).toBe(50 - lists);
+  });
+
   it("close ends the app, and closes it in the chat", async () => {
     const { host, run, ask, stops } = setup();
     run();
@@ -541,7 +667,7 @@ describe("chat", () => {
     expect(JSON.stringify(stored.get("flat"))).toBe(JSON.stringify(flat));
     expect(JSON.stringify(host.sent[host.sent.length - 1]!.data)).toBe(JSON.stringify(nested));
     // Plain JSON still, with no prototype of the app's anywhere in it.
-    expect(isJsonValue(stored.get("dict"))).toBe(true);
+    expect(jsonValueOf(stored.get("dict"))).toEqual(stored.get("dict"));
     expect(Object.getPrototypeOf((stored.get("dict") as { words: object }).words)).toBe(Object.prototype);
   });
 
@@ -591,15 +717,8 @@ describe("chat", () => {
   });
 });
 
-it("isJsonValue takes plain JSON only", () => {
-  expect(isJsonValue({ a: [1, "x", null, true, { b: 2 }] })).toBe(true);
-  for (const bad of [undefined, Number.POSITIVE_INFINITY, () => 1, new Date(), new Map(), Symbol("x"), 1n]) expect(isJsonValue(bad)).toBe(false);
-  let deep: unknown = 1;
-  for (let i = 0; i < 100; i++) deep = [deep];
-  expect(isJsonValue(deep)).toBe(false);
-});
-
 it("jsonValueOf writes a value as JSON.stringify does, or refuses it", () => {
+  expect(jsonValueOf({ a: [1, "x", null, true, { b: 2 }] })).toEqual({ a: [1, "x", null, true, { b: 2 }] });
   expect(jsonValueOf({ a: 1, b: undefined, c: [undefined, { d: undefined }] })).toEqual({ a: 1, c: [null, {}] });
   const proto = JSON.parse('{"__proto__":{"x":1},"y":[{"__proto__":2}]}') as unknown;
   expect(JSON.stringify(jsonValueOf(proto))).toBe(JSON.stringify(proto));
@@ -1005,6 +1124,107 @@ describe("the read lane (WISP 1200 § A read lane to the contact)", () => {
     expect(said).toEqual([true, false, true, false]);
   });
 
+  /** Holds the engine's next serve answer until `release`: the serve has its id, the app not yet. */
+  function holdServe(host: ReturnType<typeof setup>["host"]) {
+    const real = host.ranges!.serve;
+    let release!: () => void, answered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const reached = new Promise<void>((resolve) => { answered = resolve; });
+    host.ranges!.serve = async (...args) => {
+      const out = await real(...args);
+      answered();
+      await gate;
+      return out;
+    };
+    return { reached, release: () => { host.ranges!.serve = real; release(); } };
+  }
+
+  // The engine answers a file served again with the id it holds; an unserve of that id that overtook the serve ended
+  // it in the engine, and the serve then handed the app an id the engine no longer held: the contact read not-served
+  // while the panel said Sharing.
+  it("an unserve sent while a serve of the same file is answered waits for it: the id stays served", async () => {
+    const said: boolean[] = [];
+    const { ask, host, id } = await cinema(undefined, (on) => said.push(on));
+    const first = (await ask("files.serve", [id])).value as string;
+    const held = holdServe(host);
+    const again = ask("files.serve", [id]);
+    await held.reached;
+    const unserved = ask("files.unserve", [first]);
+    held.release();
+    expect((await again).value).toBe(first);
+    expect(await unserved).toMatchObject({ ok: true });
+    expect(host.serves.has(first)).toBe(true);
+    expect(said).toEqual([true]);
+    expect(await ask("files.unserve", [first])).toMatchObject({ ok: true });
+    expect(host.serves.has(first)).toBe(false);
+    expect(said).toEqual([true, false]);
+  });
+
+  it("a serve answered after the app stopped or the contact closed is not kept: the panel does not say Sharing", async () => {
+    const said: boolean[] = [];
+    const { ask, host, id, app, broker } = await cinema(undefined, (on) => said.push(on));
+    host.receive(LINK, { app, o: "open", v: "1.0.0" });
+    let held = holdServe(host);
+    const closed = ask("files.serve", [id]);
+    await held.reached;
+    host.receive(LINK, { app, o: "close" });
+    held.release();
+    expect(await closed).toMatchObject({ ok: false, error: "peer-closed" });
+    expect(said).toEqual([]);
+    held = holdServe(host);
+    // Sent as it is: a stopped app is answered nothing.
+    broker.message({ id: 9_000, type: "files.serve", args: [id] });
+    await held.reached;
+    broker.stop("unresponsive");
+    held.release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(said).toEqual([]);
+  });
+
+  // A stop that came while the serve's file was looked up, or while it waited behind another app's serve, was taken
+  // as the serve's start: it went to the engine after the stop and the stopped panel said Sharing.
+  it("a serve waiting behind another serve when the app stops is not sent", async () => {
+    const said: boolean[] = [];
+    const { ask, host, id, broker, posted } = await cinema(undefined, (on) => said.push(on));
+    host.nextPick = [{ path: "Films/Brave.mp4", bytes: film }];
+    const [other] = (await ask("files.pick")).value as { id: string }[];
+    const asked: string[] = [];
+    const serve = host.ranges!.serve;
+    host.ranges!.serve = (link, ref, file) => { asked.push(file); return serve(link, ref, file); };
+    const held = holdServe(host);
+    broker.message({ id: 9_001, type: "files.serve", args: [id] });
+    await held.reached;
+    broker.message({ id: 9_002, type: "files.serve", args: [other!.id] });
+    // The second one has its file and waits for the first one's turn.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    broker.stop("unresponsive");
+    held.release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(asked).toEqual([id]);
+    expect(said).toEqual([]);
+    expect(posted.filter((p) => (p.message.id as number) >= 9_001)).toEqual([]);
+  });
+
+  it("a serve whose file is still looked up when the app stops is not sent", async () => {
+    const said: boolean[] = [];
+    const { host, id, broker } = await cinema(undefined, (on) => said.push(on));
+    const entry = host.linkedFiles!.entry!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let looking = false;
+    host.linkedFiles!.entry = async (ref, file) => { looking = true; await gate; return entry(ref, file); };
+    const asked: string[] = [];
+    const serve = host.ranges!.serve;
+    host.ranges!.serve = (link, ref, file) => { asked.push(file); return serve(link, ref, file); };
+    broker.message({ id: 9_003, type: "files.serve", args: [id] });
+    await vi.waitFor(() => expect(looking).toBe(true));
+    broker.stop("unresponsive");
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(asked).toEqual([]);
+    expect(said).toEqual([]);
+  });
+
   // Each serve kept an id in the broker (and a serve in the engine) until unserve or close, and every id it was ever
   // given stayed for as long as the app ran: an app that served on each play grew by one a call.
   it("an app that serves the same file on each play holds one serve: each serve needs its own unserve, and only the last ids ended are still answered", async () => {
@@ -1108,5 +1328,75 @@ describe("the read lane (WISP 1200 § A read lane to the contact)", () => {
     expect(await ask("files.list")).toMatchObject({ ok: true });
     expect(await ask("files.serve", [id])).toMatchObject({ ok: true });
     expect(reads).toBe(2);
+  });
+});
+
+// WISP 1200 § The broker's messages: Desktop's IPC is read with serde_json, which refuses half a surrogate pair, so one
+// rule on both runners. The web took a request holding one, Desktop answered it `failed`; an answer holding one never
+// reached a Desktop app, which waited a minute. Desktop's runner and opener: desktopRunner.test.ts, desktopOpener.test.ts.
+describe("a lone surrogate (half an emoji)", () => {
+  const half = "\u{1F600}".slice(0, 1);
+  const low = "\u{1F600}".slice(1);
+
+  it("refuses a request holding one in a value or a member name as bad-request, and passes a whole emoji", async () => {
+    const { host, run, ask } = setup();
+    run();
+    await vi.waitFor(() => expect(host.calls).toContainEqual({ op: "chat.open", ref: REF, linkId: LINK }));
+    host.receive(LINK, { app: memoryAppId(LINK, REF), o: "open", v: "1.2.0" });
+    for (const args of [[`k${half}`, "v"], ["k", `v${half}`], ["k", { [`m${half}`]: 1 }], ["k", { a: [{ b: low }] }]]) {
+      expect(await ask("storage.set", args), JSON.stringify(args)).toMatchObject({ ok: false, error: "bad-request" });
+    }
+    expect(await ask("storage.get", [`k${half}`])).toMatchObject({ ok: false, error: "bad-request" });
+    expect(await ask("chat.send", [{ text: `hi ${half}` }])).toMatchObject({ ok: false, error: "bad-request" });
+    expect(host.calls.filter((c) => c.op === "storage.set" || c.op === "storage.get")).toEqual([]);
+    expect(host.sent).toEqual([]);
+    // A member left out (undefined) is not sent, so its name is not read.
+    expect(await ask("storage.set", ["k", { [`m${half}`]: undefined, n: 1 }])).toMatchObject({ ok: true });
+    expect(await ask("storage.set", ["\u{1F600}", { "\u{1F600}": "\u{1F600}" }])).toMatchObject({ ok: true });
+    expect(await ask("chat.send", ["\u{1F600}"])).toMatchObject({ ok: true });
+    expect(host.sent).toEqual([{ linkId: LINK, ref: REF, data: "\u{1F600}" }]);
+  });
+
+  it("answers a stored value holding one at once, with U+FFFD in its place", async () => {
+    // Stored before this rule (a restored backup, a web client that took it): it cannot be refused now.
+    const { host, run, ask } = setup();
+    host.stored.set(`${REF} ${LINK}`, new Map<string, unknown>([["game", { [`m${half}`]: [`v${low}`, "\u{1F600}"] }], [`k${half}`, 1]]) as never);
+    run();
+    expect((await ask("storage.get", ["game"])).value).toEqual({ "m\uFFFD": ["v\uFFFD", "\u{1F600}"] });
+    expect((await ask("storage.keys")).value).toEqual(["game", "k\uFFFD"]);
+  });
+
+  it("hands the app a contact's message holding one with U+FFFD in its place", async () => {
+    const { host, run, posted } = setup();
+    run();
+    await vi.waitFor(() => expect(host.calls).toContainEqual({ op: "chat.open", ref: REF, linkId: LINK }));
+    await Promise.resolve();
+    host.receive(LINK, { app: memoryAppId(LINK, REF), o: "open", v: "1.2.0" });
+    host.receive(LINK, { app: memoryAppId(LINK, REF), d: { move: `e4${half}`, [`${low}`]: true } });
+    await vi.waitFor(() => expect(posted.map((p) => p.message).filter((m) => m.event === "chat.message")).toEqual([
+      { event: "chat.message", data: { move: "e4\uFFFD", "\uFFFD": true } },
+    ]));
+  });
+
+  it("is found in strings and member names, nested, and replaced only there", () => {
+    expect(hasLoneSurrogate(half)).toBe(true);
+    expect(hasLoneSurrogate({ a: [{ [low]: 1 }] })).toBe(true);
+    expect(hasLoneSurrogate([1, null, true, { a: `x${low}${half}` }])).toBe(true);
+    for (const fine of ["\u{1F600}", `${half}${low}`, { "\u{1F600}": ["\u{1F600}"] }, 1, null, new Uint8Array([0xd8, 0x3d])]) expect(hasLoneSurrogate(fine)).toBe(false);
+    expect(typeof jsonValueOf({ a: half })).toBe("symbol");
+    expect(typeof jsonValueOf({ [half]: 1 })).toBe("symbol");
+    expect(typeof jsonValueOf([low])).toBe("symbol");
+    expect(typeof jsonValueOf({ [low]: 1 })).toBe("symbol");
+    expect(jsonValueOf({ a: "\u{1F600}" })).toEqual({ a: "\u{1F600}" });
+    // Nothing to replace: the very same value, its bytes and transfer list untouched.
+    const bytes = new ArrayBuffer(4);
+    const answer = { id: 1, ok: true, value: bytes };
+    expect(withoutLoneSurrogates(answer)).toBe(answer);
+    const fixed = withoutLoneSurrogates({ id: 2, ok: true, value: { [`${half}x`]: [half, bytes, "\u{1F600}"] } });
+    expect(fixed).toEqual({ id: 2, ok: true, value: { "\uFFFDx": ["\uFFFD", bytes, "\u{1F600}"] } });
+    expect(fixed.value["\uFFFDx"]![1]).toBe(bytes);
+    const proto = withoutLoneSurrogates(JSON.parse(`{"__proto__":{"a":"\\ud83d"}}`) as Record<string, unknown>);
+    expect(Object.keys(proto)).toEqual(["__proto__"]);
+    expect(Object.getOwnPropertyDescriptor(proto, "__proto__")!.value).toEqual({ a: "\uFFFD" });
   });
 });

@@ -1,6 +1,7 @@
-import { REACTION_LIMITS, ReactionWindow, nextReactionNumber, reactionEmoji, reactionIsNewer, replySnippet, type WireReaction } from "@ghostly/core";
+import { REACTION_LIMITS, ReactionWindow, nextReactionNumber, reactionEmoji, reactionIsNewer, replySnippet, withoutAppLink, type WireReaction } from "@ghostly/core";
 import { replyRef } from "../shared/replies";
-import type { ReactionNote, StoredMessage, WaitingReaction } from "../shared/types";
+import { isSystemLine } from "../shared/systemLines";
+import type { ReactionNote, ReactionNoteKind, StoredMessage, WaitingReaction } from "../shared/types";
 
 /*
  * Reactions to messages (WISP 400 § Reactions), as the engine keeps them: on the message's row, one per person, the
@@ -17,6 +18,12 @@ export interface ReactionsHost {
    * of mine and a payment go by their time here, and by their own id on the wire.
    */
   rows?(chat: string, id: string): Promise<string[]>;
+  /**
+   * The rows of a 1:1 chat that go by another id than their own, by that id, read once in a run (as `PinsHost.unkeyed`);
+   * undefined when the host keeps none for that chat. With them, a reaction of mine naming an id no row goes by reads
+   * no history.
+   */
+  unkeyed?(chat: string): Promise<ReadonlyMap<string, string>> | undefined;
   /** Changes one row in place (`db.patchMessage`); undefined when the row is gone. */
   patch(chat: string, id: string, change: (message: StoredMessage) => Partial<StoredMessage> | null): Promise<StoredMessage | undefined>;
   /** Row `id` of the chat changed: the pages hear it. `note`: its latest reaction, when this one is it. */
@@ -31,6 +38,14 @@ export interface ReactionsHost {
   keep?(chat: string, waiting: WaitingReaction[]): Promise<void>;
   /** Whether `by` is still someone this group takes reactions from, asked again for one that waited (absent: yes). */
   believed?(chat: string, by: string): boolean;
+  /** My member key in a private group's chat (none in a community or a 1:1 chat): a new one each time I am invited back. */
+  memberKey?(chat: string): string | undefined;
+  /**
+   * My highest reaction number in a chat or group as it keeps it (`StoredLink.reactionsLast`, `StoredGroup.reactionsLast`,
+   * written by the caller of `mine` with each one): the first reaction of mine in a run reads no history for it.
+   * Undefined where none is kept (one from before it was): its history is read once in the run, as before.
+   */
+  lastMine?(chat: string): number | undefined;
   now?(): number;
 }
 
@@ -41,6 +56,9 @@ export type ReactionRefusal = string;
 export type ReactionOutcome = "applied" | "stale" | "waiting" | "dropped";
 
 const isGroup = (chat: string) => chat.startsWith("group:");
+
+/** Messages per group member whose highest reaction number `Reactions.receive` remembers, to know a copy without a read. */
+const SEEN_PER_MEMBER = 64;
 
 /** How often a 1:1 chat is read whole for received reactions its rows' ids did not find (`Reactions.find`). */
 export const REACTION_LOOKUP_MS = 10_000;
@@ -59,14 +77,44 @@ export function latestReaction(messages: readonly StoredMessage[]): ReactionNote
   return best;
 }
 
+/** Every reaction that stands in `messages` but `shown`, oldest first: those a running engine showed before it, one after another. */
+export function reactionsBefore(messages: readonly StoredMessage[], shown: ReactionNote): ReactionNote[] {
+  const before: ReactionNote[] = [];
+  for (const message of messages) for (const [by, r] of Object.entries(message.reactions ?? {})) {
+    if (r.e && !(message.id === shown.message && by === shown.by)) before.push(note(message, by, r.e, r.at));
+  }
+  return before.sort((a, b) => a.at - b.at);
+}
+
 function note(message: StoredMessage, by: string, emoji: string, at: number): ReactionNote {
-  return { at, by, emoji, snippet: replySnippet(message.text), mine: message.sender === "me", message: message.id };
+  const kind = noteKind(message);
+  return { at, by, emoji, snippet: noteSnippet(message), mine: message.sender === "me", message: message.id, ...(kind && { kind }) };
+}
+
+export const reactionNote = note;
+
+/** A note's line of its message: its text's, an app card's without its bundle's link. */
+const noteSnippet = (message: StoredMessage) => replySnippet(withoutAppLink(message.text, message.card));
+
+/**
+ * What a note's message is where its text is only an English fallback (`ReactionNote.kind`), for the chat list: a group's,
+ * whose rows the list never holds, and a 1:1 chat's, whose rows past its newest page it holds only once the chat opens.
+ */
+function noteKind(message: StoredMessage): ReactionNoteKind | undefined {
+  const { card, file } = message;
+  if (card?.kind === "app") return { app: { ref: card.ref, title: card.title, ...(card.version && { version: card.version }) } };
+  if (file?.voice) return { voice: file.voice.duration };
+  if (file?.video) return { video: file.video.duration };
+  return undefined;
 }
 
 /** The note again after its message changed (an edit): its line is the message's text now. Undefined when nothing changed. */
 export function noteAfterChange(current: ReactionNote, message: StoredMessage): ReactionNote | undefined {
-  const snippet = replySnippet(message.text);
-  return snippet === current.snippet ? undefined : { ...current, snippet };
+  const snippet = noteSnippet(message), kind = noteKind(message);
+  if (snippet === current.snippet && JSON.stringify(kind) === JSON.stringify(current.kind)) return undefined;
+  const next: ReactionNote = { ...current, snippet };
+  if (kind) next.kind = kind; else delete next.kind;
+  return next;
 }
 
 /** The note as its message's row has it now, when that reaction still stands there (not replaced, not taken back). */
@@ -82,12 +130,18 @@ export function noteIfStanding(current: ReactionNote, message: StoredMessage): R
  * the new one, and every member would show it twice.
  */
 export function groupReactionsToResend(messages: readonly StoredMessage[], limit: number): WireReaction[] {
-  let joinedAt = 0;
-  for (const m of messages) if (m.event === "joined" && !m.member) joinedAt = Math.max(joinedAt, m.timestamp);
+  const joinedAt = lastJoined(messages);
   return messages.flatMap(m => {
     const r = m.reactions?.me, id = replyRef(m, true);
     return r && id && r.at >= joinedAt ? [{ id, e: r.e, n: r.n }] : [];
   }).sort((a, b) => b.n - a.n).slice(0, limit);
+}
+
+/** When I last joined a group (its "You joined" line): my reactions from before went out under a member key I may hold no more. */
+export function lastJoined(messages: readonly StoredMessage[]): number {
+  let at = 0;
+  for (const m of messages) if (m.event === "joined" && !m.member) at = Math.max(at, m.timestamp);
+  return at;
 }
 
 /** This side's highest number in a chat's history: the next one goes past it. */
@@ -104,15 +158,23 @@ export class Reactions {
   private queue = Promise.resolve();
   /** A group member's reactions taken per window (chat and member key), as a paired chat's session limits them. */
   private readonly memberPace = new Map<string, ReactionWindow>();
+  /**
+   * Per group chat and member: the highest number taken per message, the newest `SEEN_PER_MEMBER`. On hubs a member's
+   * reaction comes once from each hub it has an edge with: the copy is stale before it spends a place in the window.
+   */
+  private readonly seen = new Map<string, Map<string, number>>();
   /** Per group chat, per member: its reactions past the window, by message, waiting for room (`hold`). */
   private readonly held = new Map<string, Map<string, Map<string, WireReaction>>>();
   private readonly heldTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private stopped = false;
   /**
-   * This side's highest number per chat: read from its history the first time I react in it, then each number given
-   * out. It only has to grow, so a row deleted since leaves it too high and nothing is wrong.
+   * This side's highest number per chat: what the chat keeps of it (`ReactionsHost.lastMine`), else read from its
+   * history, the first time I react in it in a run, then each number given out. It only has to grow, so a row deleted
+   * since leaves it too high and nothing is wrong.
    */
   private readonly last = new Map<string, number>();
+  /** Per private group's chat: my member key and when I joined under it (`joinedAt`). */
+  private readonly joined = new Map<string, { key: string; at: number }>();
   /** Per 1:1 chat: when it was last read whole for a received reaction, and the read of those that waited meanwhile. */
   private readonly lookups = new Map<string, { at: number; timer?: ReturnType<typeof setTimeout> }>();
 
@@ -138,16 +200,49 @@ export class Reactions {
       if (e === null) return { error: "A reaction is one emoji" };
       const target = await this.named(chat, messageId);
       const group = isGroup(chat), id = target && replyRef(target, group);
-      if (!target || !id) return { error: `That message is not in this ${group ? "group" : "chat"}, or takes no reaction` };
+      // A line the chat draws as the app's own (its joined line) takes none, as the app offers none on it (`replyTarget`);
+      // one said before it was refused can still be taken back.
+      if (!target || !id || (e && isSystemLine(target))) return { error: `That message is not in this ${group ? "group" : "chat"}, or takes no reaction` };
       const current = target.reactions?.me;
       if (!e && !current?.e) return { error: "No reaction of yours to take back" };
-      let last = this.last.get(chat) ?? lastMine(await this.host.messages(chat));
+      let history: StoredMessage[] | undefined;
+      const read = async () => history ??= await this.host.messages(chat);
+      if (group && current?.e && current.at < await this.joinedAt(chat, read)) return { error: "Your reaction to this message is from before you were removed and invited back, and stays as it is" };
+      let last = this.last.get(chat) ?? this.host.lastMine?.(chat) ?? lastMine(await read());
       for (const p of pending) last = Math.max(last, p.n);
+      // And the row's own: one of mine on it from my other device, synced here, goes past it on that message whatever.
+      if (current) last = Math.max(last, current.n);
       const reaction: WireReaction = { id, e, n: nextReactionNumber(last, this.now()) };
       this.last.set(chat, reaction.n);
       const message = await this.write(chat, target, "me", reaction) ?? target;
       return { reaction, message };
     });
+  }
+
+  /**
+   * A reaction of mine numbered `n` came onto a row of `chat` from my other device (companion sync): the next one here
+   * goes past it. Raised only where my highest number is known in this run already; else it is read as `mine` reads it.
+   */
+  syncedMine(chat: string, n: number): void {
+    const known = this.last.get(chat);
+    if (known !== undefined && n > known) this.last.set(chat, n);
+  }
+
+  /**
+   * When I joined a private group under the member key I hold now: removed and invited back, I hold a new one, and the
+   * members keep a reaction of mine from before under the old one. Said again under the new key, a change or a take
+   * back left it standing for them, beside the new one. Read from the history once per key.
+   */
+  private async joinedAt(chat: string, read: () => Promise<StoredMessage[]>): Promise<number> {
+    const key = this.host.memberKey?.(chat);
+    if (!key) return 0;
+    const known = this.joined.get(chat);
+    if (known?.key === key) return known.at;
+    const messages = await read(), at = lastJoined(messages);
+    this.joined.set(chat, { key, at });
+    // Read whole already: my highest number in it is not read again.
+    if (!this.last.has(chat)) this.last.set(chat, lastMine(messages));
+    return at;
   }
 
   /**
@@ -162,7 +257,23 @@ export class Reactions {
       let pace = this.memberPace.get(key);
       if (!pace) this.memberPace.set(key, pace = new ReactionWindow(REACTION_LIMITS.receive, REACTION_LIMITS.windowMs, () => this.now()));
       // Behind those that wait already, so a member's reactions are taken in the order they came.
-      if (this.held.get(chat)?.has(by) || !pace.take()) return Promise.resolve(this.hold(chat, by, reaction, pace));
+      if (this.held.get(chat)?.has(by)) return Promise.resolve(this.hold(chat, by, reaction, pace));
+      let seen = this.seen.get(key);
+      if (!seen) this.seen.set(key, seen = new Map());
+      if (!reactionIsNewer(seen.has(reaction.id) ? { n: seen.get(reaction.id)! } : undefined, reaction.n)) return Promise.resolve("stale");
+      if (!pace.take()) return Promise.resolve(this.hold(chat, by, reaction, pace));
+      seen.delete(reaction.id);
+      seen.set(reaction.id, reaction.n);
+      if (seen.size > SEEN_PER_MEMBER) seen.delete(seen.keys().next().value!);
+      // One already shown (a copy the newest above no longer holds) gives its place back. One that waits for its
+      // message, or found no room to, is not shown: said again once its wait is over, it is taken, not called stale.
+      // Nor is a copy of one that waits still (`wait` calls it stale): that one too may be let go unshown.
+      return this.take(chat, by, reaction).then(outcome => {
+        if (outcome === "stale") pace.giveBack();
+        const unshown = outcome === "stale" ? this.waits(chat, by, reaction) : outcome !== "applied";
+        if (unshown && seen.get(reaction.id) === reaction.n) seen.delete(reaction.id);
+        return outcome;
+      });
     }
     return this.take(chat, by, reaction);
   }
@@ -220,7 +331,7 @@ export class Reactions {
       // Unless a higher one took its place while the last was applied.
       if (waiting.get(id) !== reaction) continue;
       waiting.delete(id);
-      await this.take(chat, by, reaction).catch(() => {});
+      if (await this.take(chat, by, reaction).catch(() => null) === "stale") pace.giveBack();
     }
     if (waiting.size) { this.takeLater(chat, by, pace); return; }
     if (group.get(by) === waiting) group.delete(by);
@@ -267,11 +378,12 @@ export class Reactions {
 
   /**
    * The row a received reaction names. Most often the row of that id (a group's), or of `peer_` or `me_` and that id (a
-   * chat's), else a row the host knows that id names (a file of mine, a payment): those are read alone. Any other (one
-   * not here yet) is looked for in the whole chat; in a group there is no other, since a row that takes a reaction goes
-   * by its own id there. A `received` one is looked for so at most once a `REACTION_LOOKUP_MS` per chat, since the
-   * contact can name ids that never were: one that comes meanwhile waits, and the next read finds what waited
-   * (`lookUpWaiting`).
+   * chat's), else a row the host knows that id names (a file of mine, a payment): those are read alone. Mine (the CLI's
+   * typo, a message gone) then looks only among the rows the host knows by another id (`unkeyed`), when it keeps them:
+   * each one read the whole chat, 0.7 s at 100,000 messages. Any other (one not here yet) is looked for in the whole
+   * chat; in a group there is no other, since a row that takes a reaction goes by its own id there. A `received` one is
+   * looked for so at most once a `REACTION_LOOKUP_MS` per chat, since the contact can name ids that never were: one
+   * that comes meanwhile waits, and the next read finds what waited (`lookUpWaiting`).
    */
   private async find(chat: string, id: string, received = false): Promise<StoredMessage | undefined> {
     const group = isGroup(chat);
@@ -284,6 +396,11 @@ export class Reactions {
       for (const rowId of await this.host.rows?.(chat, id) ?? []) {
         const row = await this.host.message(chat, rowId);
         if (row && replyRef(row, false) === id) return row;
+      }
+      const unkeyed = received ? undefined : this.host.unkeyed?.(chat);
+      if (unkeyed) {
+        const rowId = (await unkeyed).get(id), row = rowId === undefined ? undefined : await this.host.message(chat, rowId);
+        return row && replyRef(row, false) === id ? row : undefined;
       }
       if (received && !this.lookupDue(chat)) return undefined;
     }
@@ -339,13 +456,39 @@ export class Reactions {
     return isGroup(chat) || !this.host.keep ? Promise.resolve() : this.host.keep(chat, [...waiting]);
   }
 
-  /** A chat is gone: nothing waits for it any more, and my highest number in it is read again if it comes back. */
+  /**
+   * A chat is gone: nothing waits for it any more, and my highest number in it is read again if it comes back. Its
+   * members' windows go too: else every member heard from stayed in memory for the rest of the run.
+   */
   forget(chat: string): void {
     this.dropHeld(chat);
+    for (const key of this.seen.keys()) if (key.startsWith(`${chat}\n`)) this.seen.delete(key);
+    for (const key of this.memberPace.keys()) if (key.startsWith(`${chat}\n`)) this.memberPace.delete(key);
     this.waiting.delete(chat);
     this.last.delete(chat);
+    this.joined.delete(chat);
     clearTimeout(this.lookups.get(chat)?.timer);
     this.lookups.delete(chat);
+  }
+
+  /**
+   * `receive` for a group member's reaction, as the group's hubs count it taken or not (`MeshHubs.tookReaction`): a
+   * copy of one that still waits, for its message or for room, is `waiting` too, since the one it copies may yet be let
+   * go unshown.
+   */
+  async receiveInGroup(chat: string, by: string, reaction: WireReaction): Promise<ReactionOutcome> {
+    const outcome = await this.receive(chat, by, reaction);
+    return outcome === "stale" && this.waits(chat, by, reaction) ? "waiting" : outcome;
+  }
+
+  /**
+   * Whether `by`'s reaction to that message, numbered `reaction.n` or higher, still waits here (`receiveInGroup`); a
+   * hub's copy of it changes nothing until that wait ends (`GroupsHost.groupReactionWaits`).
+   */
+  waits(chat: string, by: string, reaction: WireReaction): boolean {
+    const now = this.now(), held = this.held.get(chat)?.get(by)?.get(reaction.id);
+    if (held && held.n >= reaction.n) return true;
+    return (this.waiting.get(chat) ?? []).some(w => w.by === by && w.reaction.id === reaction.id && w.reaction.n >= reaction.n && w.until > now);
   }
 
   /** A reaction to a message not here yet waits for it: in a 1:1 chat, on disk before it is confirmed (`keep`). */

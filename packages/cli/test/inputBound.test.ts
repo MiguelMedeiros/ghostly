@@ -7,7 +7,7 @@ import { connectDaemon } from "../src/client";
 import { greeting, HELLO, newDaemonSecret, proof } from "../src/daemonProof";
 import { CliError } from "../src/errors";
 import { createProfile, profilePaths } from "../src/profiles";
-import { ghostly, home } from "./support/cli";
+import { daemonSocket, ghostly, home } from "./support/cli";
 // covers: headless.cli, headless.daemon
 
 const MOST = 16 * 1024 * 1024;
@@ -68,7 +68,7 @@ describe("input past a daemon's request line", () => {
       }).on("error", () => {});
       connection.on("data", (chunk) => { buffered += chunk.length; if (buffered > MOST) connection.destroy(); });
     });
-    await new Promise<void>((resolve) => server.listen(paths.socket, resolve));
+    await new Promise<void>((resolve) => server.listen(daemonSocket(paths), resolve));
     cleanups.push(() => { server.close(); rmSync(paths.socket, { force: true }); });
     const client = (await connectDaemon(paths))!;
     cleanups.push(() => client.destroy());

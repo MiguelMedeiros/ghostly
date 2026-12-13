@@ -15,6 +15,14 @@ describe('domain names', () => {
     expect(normalizeDomain(' Example.COM. ')).toBe('example.com');
     expect(normalizeDomain('https://Sub.Example.com/')).toBe('sub.example.com');
     expect(normalizeDomain('bücher.de')).toBe('xn--bcher-kva.de');
+    // NIP-05's root identifier names the domain itself; a web address is taken over http too, or with its slash.
+    expect(normalizeDomain('_@Example.com')).toBe('example.com');
+    expect(normalizeDomain('_@bücher.de')).toBe('xn--bcher-kva.de');
+    expect(normalizeDomain('_@xn--bcher-kva.de')).toBe('xn--bcher-kva.de');
+    expect(normalizeDomain('http://Sub.Example.com')).toBe('sub.example.com');
+    expect(normalizeDomain('HTTP://example.com/')).toBe('example.com');
+    expect(normalizeDomain('example.com/')).toBe('example.com');
+    expect(normalizeDomain('_@example.com.')).toBe('example.com');
     expect(dnsProofName('Example.com')).toBe('_ghostly.example.com');
     expect(wellKnownUrl('example.com')).toBe('https://example.com/.well-known/ghostly.json');
     expect(wellKnownUrl('example.com', 'nip05')).toBe('https://example.com/.well-known/nostr.json?name=_');
@@ -24,8 +32,11 @@ describe('domain names', () => {
     ['', /Enter a domain/], ['example', /full domain/], ['127.0.0.1', /IP address/], ['0x7f.1', /IP address/], ['[::1]', /without a path/],
     ['localhost', /full domain/], ['app.localhost', /private networks/], ['printer.local', /private networks/], ['nas.home.arpa', /private networks/],
     ['x.internal', /private networks/], ['a.onion', /private networks/], ['example.com:8443', /without a path/],
-    ['example.com/path', /without a path/], ['http://example.com', /without a path/], ['https://example.com/x', /without a path/],
-    ['user@example.com', /without a path/], ['-bad.com', /not a valid/], ['a_b.com', /not a valid/], [`${'a'.repeat(64)}.com`, /not a valid|too long/],
+    ['example.com/path', /without a path/], ['http://example.com/x', /without a path/], ['https://example.com/x', /without a path/],
+    ['user@example.com', /without a path/], ['_@_@example.com', /without a path/], ['_@example.com/x', /without a path/],
+    ['_@https://example.com', /without a path/], ['https://_@example.com', /without a path/], ['http://example.com:8080', /without a path/],
+    ['ftp://example.com', /without a path/], ['example.com//', /without a path/], ['_ @example.com', /without a path/], ['_@', /Enter a domain/],
+    ['/', /Enter a domain/], ['_@printer.local', /private networks/], ['-bad.com', /not a valid/], ['a_b.com', /not a valid/], [`${'a'.repeat(64)}.com`, /not a valid|too long/],
     [`${'abcdefgh.'.repeat(28)}com`, /too long/],
   ])('refuses %j', (input, message) => {
     expect(() => normalizeDomain(input)).toThrow(message);
@@ -97,10 +108,12 @@ describe('record formats', () => {
 });
 
 describe('DNS over HTTPS messages', () => {
-  const reply = (question: Uint8Array, answers: Uint8Array, count: number, flags = 0x8180) => {
+  // The query's header and question, then the answers; the query's 19-byte OPT record is left out, as ARCOUNT 0 says.
+  const reply = (query: Uint8Array, answers: Uint8Array, count: number, flags = 0x8180) => {
+    const question = query.subarray(0, query.length - 19);
     const out = new Uint8Array(question.length + answers.length);
     out.set(question); out.set(answers, question.length);
-    out[2] = flags >> 8; out[3] = flags & 0xff; out[6] = 0; out[7] = count;
+    out[2] = flags >> 8; out[3] = flags & 0xff; out[6] = 0; out[7] = count; out[11] = 0;
     return out;
   };
   const name = (n: string) => n.split('.').flatMap(l => [l.length, ...new TextEncoder().encode(l)]).concat(0);
@@ -112,7 +125,7 @@ describe('DNS over HTTPS messages', () => {
 
   it('encodes a recursive query asking for DNSSEC status', () => {
     const q = encodeDnsQuery('_ghostly.example.com', 'TXT');
-    expect(hex(q.subarray(0, 12))).toBe('000001200001000000000000');
+    expect(hex(q.subarray(0, 12))).toBe('000001200001000000000001');
     expect(decodeDnsResponse(reply(q, new Uint8Array(), 0, 0x81a0), '_ghostly.example.com', 'TXT')).toEqual({ rcode: 0, authenticated: true, answers: [] });
   });
 
@@ -164,6 +177,14 @@ describe('public addresses only', () => {
     expect(isPublicAddress(v6(a))).toBe(false);
   });
   it.each(['2606:4700:4700::1111', '2001:4860:4860::8888', '::ffff:808:808', '64:ff9b::808:808'])('allows %s', a => {
+    expect(isPublicAddress(v6(a))).toBe(true);
+  });
+  // 6to4 and Teredo carry an IPv4 address a gateway may reach (2002:7f00:1:: is 6to4 of 127.0.0.1), and
+  // documentation addresses are no one's: all refused whole, as Desktop's link preview and the app's host check do.
+  it.each(['2002:7f00:1::', '2002:808:808::1', '2001::1', '2001:0:4136:e378:8000:63bf:3fff:fdd2', '2001:db8::1', '2001:db8:ffff::1'])('refuses %s', a => {
+    expect(isPublicAddress(v6(a))).toBe(false);
+  });
+  it.each(['2001:1::1', '2001:db9::1', '2003::1', '2001:470::1'])('allows %s', a => {
     expect(isPublicAddress(v6(a))).toBe(true);
   });
   it('refuses anything that is not an address', () => expect(isPublicAddress(new Uint8Array(5))).toBe(false));

@@ -23,6 +23,7 @@ import type { AppFileAt } from "@ghostly/browser/engine/apps";
 import { MINI_APP_LIMITS, type MiniAppContext, type MiniAppErrorCode, type MiniAppJson, type MiniAppLinkedFile, type MiniAppPeerEvent, type MiniAppRequestType } from "@ghostly/core/miniApp";
 import type { AppsPlatform } from "../platform";
 import { appInput } from "./open";
+import { relayedChannel } from "./relayedChannel";
 
 /** An app to run: its checked entry (the engine's `appEntry`), what the person granted it, and where it opens. */
 export interface AppLaunch {
@@ -106,7 +107,8 @@ interface BrokerOptions {
    * Whether the app is on screen now. A `files.pick` from one that is not (its chat's panel hidden, another chat or
    * page showing) is refused (`too-fast`): its sheet would come up over what the person is doing, take the focus from
    * the box they type in, and name an app they cannot see. On Desktop the sheet is in the Ghostly window, so an app
-   * whose own window does not have the focus would pull that window over what the person is doing.
+   * whose own window does not have the focus would pull that window over what the person is doing. A `files.list` from
+   * one that is not answers the links without asking the person again about kept picks.
    */
   shown?: () => boolean | Promise<boolean>;
   /**
@@ -121,6 +123,9 @@ interface BrokerOptions {
   serving?: (on: boolean) => void;
   /** The runner answered the watchdog's ping `n` (`{pong: n}` on the port, counted with the requests). */
   pong?: (n: number) => void;
+  /** Its seconds (the rates, the wait after a cancelled pick): a clock the device's time cannot set back. On the wall
+   * clock, set back an hour, no request aged out of its second for that hour: past 50 the app was refused everything,
+   * and past 500 stopped as a flood. */
   now?: () => number;
 }
 
@@ -137,16 +142,57 @@ export interface Broker {
 const encoder = new TextEncoder();
 const utf8Bytes = (text: string) => encoder.encode(text).byteLength;
 
-/** Whether `value` is plain JSON (what a request may carry), no deeper than MAX_DEPTH. */
-export function isJsonValue(value: unknown, depth = 0): value is MiniAppJson {
-  if (depth > MAX_DEPTH) return false;
-  if (value === null || typeof value === "boolean" || typeof value === "string") return true;
-  if (typeof value === "number") return Number.isFinite(value);
-  if (Array.isArray(value)) return value.every((item) => isJsonValue(item, depth + 1));
-  if (typeof value !== "object") return false;
+/**
+ * Half of a surrogate pair standing alone (`"😀".slice(0, 1)`). With the `u` flag a whole pair is one code point, so
+ * only a lone half matches. Desktop's IPC is read with serde_json, which refuses one, so neither runner carries it
+ * (WISP 1200 § The broker's messages): a request holding one is `bad-request`, and an answer or event holding one gets
+ * U+FFFD in its place. A pattern, not `String.prototype.isWellFormed`: older WebKit and this code's ES2020 lib lack it.
+ */
+const LONE_SURROGATE = /\p{Cs}/u;
+const LONE_SURROGATES = /\p{Cs}/gu;
+const wellFormedText = (text: string) => !LONE_SURROGATE.test(text);
+
+/** How deep `hasLoneSurrogate` and `withoutLoneSurrogates` walk an answer: deeper than any JSON Desktop can carry. */
+const WALK_DEPTH = 256;
+
+const isPlainObject = (value: object) => {
   const proto = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) return false;
-  return Object.values(value).every((item) => isJsonValue(item, depth + 1));
+  return proto === Object.prototype || proto === null;
+};
+
+/**
+ * Whether a string, or any string or member name in a JSON value (arrays and plain objects, nested), holds a lone
+ * surrogate. Anything else (an ArrayBuffer, a typed array) holds none.
+ */
+export function hasLoneSurrogate(value: unknown, depth = 0): boolean {
+  if (typeof value === "string") return !wellFormedText(value);
+  if (value === null || typeof value !== "object" || depth > WALK_DEPTH) return false;
+  if (Array.isArray(value)) return value.some((item) => hasLoneSurrogate(item, depth + 1));
+  if (!isPlainObject(value)) return false;
+  for (const [key, item] of Object.entries(value)) if (!wellFormedText(key) || hasLoneSurrogate(item, depth + 1)) return true;
+  return false;
+}
+
+/**
+ * `value` with every lone surrogate in its strings and member names replaced by U+FFFD, as a decoder does: what the
+ * broker posts to an app. A value already stored (a restored backup, a contact's older client) cannot be refused
+ * after the fact, and on Desktop an answer holding one never reached the app, which waited a minute for `failed`.
+ * The same value comes back when there is nothing to replace; binary data and the transfer list are kept as they are.
+ */
+export function withoutLoneSurrogates<T>(value: T): T {
+  const fix = (item: unknown, depth: number): unknown => {
+    if (typeof item === "string") return item.replace(LONE_SURROGATES, "\uFFFD");
+    if (item === null || typeof item !== "object" || depth > WALK_DEPTH) return item;
+    if (Array.isArray(item)) return item.map((inside) => fix(inside, depth + 1));
+    if (!isPlainObject(item)) return item;
+    const out: Record<string, unknown> = {};
+    for (const [key, inside] of Object.entries(item)) {
+      // Defined, not assigned: a member named `__proto__` stays a member (jsonValueOf).
+      Object.defineProperty(out, fix(key, depth) as string, { value: fix(inside, depth + 1), enumerable: true, writable: true, configurable: true });
+    }
+    return out;
+  };
+  return hasLoneSurrogate(value) ? (fix(value, 0) as T) : value;
 }
 
 const NOT_JSON: unique symbol = Symbol("not JSON");
@@ -154,12 +200,14 @@ const NOT_JSON: unique symbol = Symbol("not JSON");
 /**
  * A request's value as JSON.stringify writes it (WISP 1200 § The app API): an object member that is `undefined` is left
  * out, and `undefined` in an array is null; anything else that is not plain JSON (a function, a Map, a Date, a number
- * that is not finite, a value deeper than MAX_DEPTH) makes it NOT_JSON. Apps written in JavaScript spread records with
- * `field: undefined` all the time; refusing those refused Chess's every move.
+ * that is not finite, a value deeper than MAX_DEPTH, a string or member name with a lone surrogate) makes it NOT_JSON.
+ * Apps written in JavaScript spread records with `field: undefined` all the time; refusing those refused Chess's every
+ * move.
  */
 export function jsonValueOf(value: unknown, depth = 0): MiniAppJson | typeof NOT_JSON {
   if (depth > MAX_DEPTH) return NOT_JSON;
-  if (value === null || typeof value === "boolean" || typeof value === "string") return value;
+  if (value === null || typeof value === "boolean") return value;
+  if (typeof value === "string") return wellFormedText(value) ? value : NOT_JSON;
   if (typeof value === "number") return Number.isFinite(value) ? value : NOT_JSON;
   if (Array.isArray(value)) {
     const out: MiniAppJson[] = [];
@@ -176,11 +224,13 @@ export function jsonValueOf(value: unknown, depth = 0): MiniAppJson | typeof NOT
   const out: Record<string, MiniAppJson> = {};
   for (const [key, item] of Object.entries(value)) {
     if (item === undefined) continue;
+    if (!wellFormedText(key)) return NOT_JSON;
     const next = jsonValueOf(item, depth + 1);
     if (next === NOT_JSON) return NOT_JSON;
-    // Defined, not assigned: a member named `__proto__` (a word a person typed) is kept as JSON.stringify keeps it,
-    // where an assignment would set the copy's prototype and lose it.
-    Object.defineProperty(out, key, { value: next, enumerable: true, writable: true, configurable: true });
+    // A member named `__proto__` (a word a person typed) is defined, not assigned, and kept as JSON.stringify keeps it,
+    // where an assignment would set the copy's prototype and lose it. Defining every member took twice what assigning did.
+    if (key === "__proto__") Object.defineProperty(out, key, { value: next, enumerable: true, writable: true, configurable: true });
+    else out[key] = next;
   }
   return out;
 }
@@ -195,12 +245,15 @@ function jsonBytesAtLeast(value: unknown, budget: number): number | typeof NOT_J
   let bytes = 0;
   const walk = (item: unknown, depth: number): boolean => {
     // MAX_DEPTH within the args, one level below the request.
-    if (depth > MAX_DEPTH + 1 || item instanceof ArrayBuffer || ArrayBuffer.isView(item)) return false;
+    if (depth > MAX_DEPTH + 1) return false;
     if (typeof item === "string") bytes += item.length + 2;
+    // Binary data is an object: asking every number whether it was one took 10 times what JSON.stringify did.
+    else if (item === null || typeof item !== "object") bytes += 1;
+    else if (item instanceof ArrayBuffer || ArrayBuffer.isView(item)) return false;
     else if (Array.isArray(item)) {
       bytes += item.length + 1;
       for (let i = 0; i < item.length && bytes <= budget; i++) if (!walk(item[i], depth + 1)) return false;
-    } else if (item !== null && typeof item === "object") {
+    } else {
       // Only a plain object is JSON (jsonValueOf): anything else is refused before `for...in` lists its keys, which for
       // a String object of 10 million characters took 1.5 s on the page's thread and from 30 million threw.
       const proto = Object.getPrototypeOf(item);
@@ -213,7 +266,7 @@ function jsonBytesAtLeast(value: unknown, budget: number): number | typeof NOT_J
         bytes += key.length + 2;
         if (!walk(member, depth + 1)) return false;
       }
-    } else bytes += 1;
+    }
     return true;
   };
   try { return walk(value, 0) ? bytes : NOT_JSON; } catch { return NOT_JSON; }
@@ -278,12 +331,25 @@ function readRange(value: unknown): { offset: number; length: number } {
   return { offset: offset as number, length: length as number };
 }
 
+/**
+ * How many bytes a `storage.keys` answer takes as JSON, escapes included, in UTF-8 as every answer is counted: a key is
+ * bounded by its UTF-8 bytes, but a control character, one byte kept, is six as JSON (`\u0001`), so a full scope's list
+ * reaches about 3.7 MB.
+ */
+export function keysBytes(keys: readonly string[]): number {
+  let bytes = 2;
+  for (const key of keys) bytes += utf8Bytes(JSON.stringify(key)) + 1;
+  return bytes;
+}
+
 function storageKey(value: unknown): string {
   if (typeof value !== "string" || value.length === 0 || utf8Bytes(value) > MINI_APP_LIMITS.storageKeyBytes) refuse("bad-key");
   return value as string;
 }
 
-export function createBroker({ host: platform, launch, view, post, stopped, byReference = false, shown = () => true, inUse = () => false, onInput, serving: onServing, pong, now = Date.now }: BrokerOptions): Broker {
+export function createBroker({ host: platform, launch, view, post: postToApp, stopped, byReference = false, shown = () => true, inUse = () => false, onInput, serving: onServing, pong, now = () => performance.now() }: BrokerOptions): Broker {
+  // Every answer and event alike, on both runners: a lone surrogate becomes U+FFFD (withoutLoneSurrogates).
+  const post = (message: unknown, transfer?: Transferable[]) => postToApp(withoutLoneSurrogates(message), transfer);
   const host = platform.running?.(launch.digest) ?? platform;
   let phase: AppPhase = "loading";
   const recent: number[] = [];
@@ -297,6 +363,8 @@ export function createBroker({ host: platform, launch, view, post, stopped, byRe
    * the Desktop's one writing lock in turn on threads of their own, holding off every other app's pick for seconds.
    */
   let forgetting: Promise<unknown> = Promise.resolve();
+  /** The `files.list` asking the person about kept picks, one at a time and apart from `reading`. */
+  let askingKept: Promise<unknown> = Promise.resolve();
   const scope = launch.chat?.linkId ?? "alone";
   const chatAllowed = !!launch.chat && launch.permissions.includes("chat");
   /** Linked files: only for an app granted `files`, in a client that keeps them. Not a version's: the outer platform's. */
@@ -308,6 +376,13 @@ export function createBroker({ host: platform, launch, view, post, stopped, byRe
    * unserved yet. The engine answers the same id for a file served again, so each serve needs its own unserve.
    */
   const serving = new Map<string, { file: string; size: number; count: number }>();
+  /**
+   * The app's serves and unserves, one at a time and in order: an unserve that overtook a serve of the same file ended
+   * the id that serve was then answered with, and the app was handed a serve the engine no longer held.
+   */
+  let serveTurn: Promise<unknown> = Promise.resolve();
+  /** Counts the times every serve ended at once (the contact's close, the app's stop): a serve answered across one is gone. */
+  let servesCleared = 0;
   /** The last serve ids this app ended: an ask under one that was on its way is still answered, so its place frees at once. */
   const ended: string[] = [];
   /** Says when the app starts or stops serving anything. */
@@ -341,7 +416,7 @@ export function createBroker({ host: platform, launch, view, post, stopped, byRe
       if ("d" in frame) { if (peer) event("chat.message", frame.d as MiniAppJson); return; }
       if (frame.o === "open") { peer = { version: frame.v }; event("chat.peer", { open: true, version: frame.v }); }
       // The contact's side closed (or the session went): every serve ended with it.
-      else { peer = null; servingChange(() => serving.clear()); ended.length = 0; event("chat.peer", { open: false }); }
+      else { peer = null; servesCleared++; servingChange(() => serving.clear()); ended.length = 0; event("chat.peer", { open: false }); }
     });
     const lane = ranges(), files = linkedFiles();
     const asks = lane && files ? lane.onAsk((askLink, ask) => {
@@ -370,6 +445,7 @@ export function createBroker({ host: platform, launch, view, post, stopped, byRe
     if (phase === "stopped") return;
     phase = "stopped";
     alive.abort();
+    servesCleared++;
     servingChange(() => serving.clear());
     ended.length = 0;
     unsubscribe?.();
@@ -379,8 +455,8 @@ export function createBroker({ host: platform, launch, view, post, stopped, byRe
   };
 
   /**
-   * Counted against `fileBytesPerSecond` with every other read, one at a time: `file`, `files.read` and `files.list`
-   * share the chain, so an app cannot double its bytes a second by mixing them.
+   * Counted against `fileBytesPerSecond` with every other read, one at a time: `file`, `files.read`, `files.list` and
+   * `storage.keys` share the chain, so an app cannot double its bytes a second by mixing them.
    */
   const counted = <T>(load: () => Promise<T>, size: (answer: T) => number): Promise<T> => {
     const read = reading.then(async () => {
@@ -465,7 +541,10 @@ export function createBroker({ host: platform, launch, view, post, stopped, byRe
       case "storage.set": {
         const key = storageKey(args[0]);
         const value = args[1];
-        if (!isJsonValue(value) || utf8Bytes(JSON.stringify(value)) > MINI_APP_LIMITS.storageValueBytes) refuse("too-large");
+        // No value is a request the call does not take, not one too large (`storage.delete` removes a key). Any other
+        // value is JSON already (jsonValueOf): walking it again cost as much as the rest of the request.
+        if (value === undefined) refuse("bad-request");
+        if (utf8Bytes(JSON.stringify(value)) > MINI_APP_LIMITS.storageValueBytes) refuse("too-large");
         await host.storage.set(launch.ref, scope, key, value as MiniAppJson);
         return {};
       }
@@ -473,7 +552,9 @@ export function createBroker({ host: platform, launch, view, post, stopped, byRe
         await host.storage.delete(launch.ref, scope, storageKey(args[0]));
         return {};
       case "storage.keys":
-        return { value: await host.storage.keys(launch.ref, scope) };
+        // Counted with the file reads: the app sets the size of each list, and 50 lists a second of a full scope
+        // were ~185 MB of JSON a second for the page to write (and on Desktop, the main thread to read again).
+        return { value: await counted(() => host.storage.keys(launch.ref, scope), keysBytes) };
       case "chat.send": {
         if (!chatAllowed || !launch.chat) refuse("not-allowed");
         if (args.length !== 1 || utf8Bytes(JSON.stringify(args[0])) > MINI_APP_LIMITS.chatDataBytes) refuse("too-large");
@@ -500,8 +581,18 @@ export function createBroker({ host: platform, launch, view, post, stopped, byRe
       case "files.list": {
         const files = linkedFiles();
         if (!files) return refuse("not-allowed");
+        // Asking the person again about kept picks is a sheet, as a pick's: only for an app on screen.
+        const ask = await shown();
+        // Their answer is waited for apart from the chain, where a sheet left open held the app's own `file`,
+        // `storage.keys`, `files.read` and `files.serve` until it was answered: those answer as the files read now.
+        // Lists ask one at a time, so a second one waits for the first one's sheet, as it did on the chain.
+        if (ask && files.askKept) {
+          const asked = askingKept.then(() => files.askKept!(launch.ref, launch.title, alive.signal));
+          askingKept = asked.catch(() => {});
+          await asked;
+        }
         // Counted as file bytes: 100 000 links answered 15 MB, and 50 lists a second made the page copy 758 MB a second.
-        return { value: await counted(() => files.list(launch.ref, launch.title, alive.signal), listBytes) as unknown as MiniAppJson };
+        return { value: await counted(() => files.list(launch.ref, launch.title, alive.signal, ask && !files.askKept), listBytes) as unknown as MiniAppJson };
       }
       case "files.read": {
         const files = linkedFiles();
@@ -522,33 +613,48 @@ export function createBroker({ host: platform, launch, view, post, stopped, byRe
         if (!files || !lane || !launch.chat) return refuse("not-allowed");
         const id = args[0];
         if (typeof id !== "string" || !LINK_ID.test(id)) refuse("bad-request");
+        // A stop or the contact's close from here on ends what this serve would be answered with.
+        const cleared = servesCleared;
         // Its size, as the contact's reads tell it: an id this app does not keep, or cannot read now, is gone.
         // The one link where the host can look it up: a library's whole list per serve spent the app's second on it.
         const entry = files.entry
           ? await counted(() => files.entry!(launch.ref, id as string), (link) => (link ? listBytes([link]) : 0))
           : (await counted(() => files.list(launch.ref, launch.title, alive.signal), listBytes)).find((link) => link.id === id);
         if (!entry?.available) refuse("gone");
-        const answer = await lane.serve(launch.chat!.linkId, launch.ref, id as string);
-        if ("error" in answer) refuse(answer.error);
-        const { serve } = answer as { serve: string };
-        const held = serving.get(serve);
-        const count = (held && held.file === id ? held.count : 0) + 1;
-        servingChange(() => serving.set(serve, { file: id as string, size: entry!.size, count }));
-        return { value: serve };
+        const stillServing = () => { if (servesCleared !== cleared) refuse(phase === "stopped" ? "stopped" : "peer-closed"); };
+        const turn = serveTurn.then(async () => {
+          // Ended while its file was looked up or a serve before it was answered: the engine is not asked.
+          stillServing();
+          const answer = await lane.serve(launch.chat!.linkId, launch.ref, id as string);
+          if ("error" in answer) refuse(answer.error);
+          // The contact closed or the app stopped while the engine answered: that ended the serve it answered with.
+          stillServing();
+          const { serve } = answer as { serve: string };
+          const held = serving.get(serve);
+          const count = (held && held.file === id ? held.count : 0) + 1;
+          servingChange(() => serving.set(serve, { file: id as string, size: entry!.size, count }));
+          return serve;
+        });
+        serveTurn = turn.catch(() => {});
+        return { value: await turn };
       }
       case "files.unserve": {
         const lane = ranges();
         if (!linkedFiles() || !lane || !launch.chat) return refuse("not-allowed");
         const serve = args[0];
         if (typeof serve !== "string" || !LINK_ID.test(serve)) refuse("bad-request");
-        const held = serving.get(serve as string);
-        if (held && held.count > 1) held.count--;
-        else if (held) {
-          servingChange(() => serving.delete(serve as string));
-          ended.push(serve as string);
-          if (ended.length > ENDED_SERVES_KEPT) ended.shift();
-          await lane.unserve(launch.chat!.linkId, serve as string);
-        }
+        const turn = serveTurn.then(async () => {
+          const held = serving.get(serve as string);
+          if (held && held.count > 1) held.count--;
+          else if (held) {
+            servingChange(() => serving.delete(serve as string));
+            ended.push(serve as string);
+            if (ended.length > ENDED_SERVES_KEPT) ended.shift();
+            await lane.unserve(launch.chat!.linkId, serve as string);
+          }
+        });
+        serveTurn = turn.catch(() => {});
+        await turn;
         return {};
       }
       case "remote.read":
@@ -681,10 +787,15 @@ export interface RunningApp {
 
 /**
  * Whether an app's frame is on screen: in the page, in a tab that shows, and not under anything hidden (a chat kept
- * loaded behind another one, a panel Back hid).
+ * loaded behind another one, a panel Back hid), nor inert under a layer over it (an app open alone, a dialog): a frame
+ * covered that way still counts as visible to `checkVisibility`. The client's own dialogs (the chat's Apps, Forward, a
+ * payment's review) make nothing inert: one that shows, holds no part of the app and is not itself under a layer (another
+ * app open alone, under this one) covers it too, or the app's file sheet came up over it and took the focus from its field.
  */
 export function onScreen(frame: HTMLIFrameElement): boolean {
-  return frame.isConnected && document.visibilityState !== "hidden" && (frame.checkVisibility?.() ?? true);
+  return frame.isConnected && document.visibilityState !== "hidden" && !frame.closest("[inert]") && (frame.checkVisibility?.() ?? true)
+    && ![...document.querySelectorAll<HTMLElement>("[aria-modal='true'], dialog[open]")]
+      .some((layer) => !layer.contains(frame) && !layer.closest("[inert]") && (layer.checkVisibility?.() ?? true));
 }
 
 export interface AppWatch {
@@ -730,6 +841,35 @@ export function watchApp({ ping, hung, boundMs = UNRESPONSIVE_AFTER_MS, now = ()
     },
     pong(n) { if (asked?.n === n) asked = null; },
     hidden() { excused = true; },
+  };
+}
+
+/**
+ * How long, in any one second, the page may spend reading a running app's messages (`event.data`, the structured clone
+ * of what the app posted) before the app is stopped. The clone runs on the page's thread before any check of the broker:
+ * 21k empty objects a message at 450 a second held it 98% of the time (gaps of 2 s), and 20 messages of 4M numbers each
+ * 2.5 s, all short of the watchdog's bound. A request within 66 KiB clones in well under a millisecond.
+ */
+export const READ_MS_PER_SECOND = 200;
+
+/** Returned by `readWithin`'s reader once the reads of the last second took more than the budget. */
+export const OVER_BUDGET: unique symbol = Symbol("over budget");
+
+/**
+ * Times each read of an app's message and keeps a one-second sliding total: past `budgetMs` the reader answers
+ * `OVER_BUDGET`, and stopping the app closes its port, which drops the messages still queued without cloning them.
+ */
+export function readWithin(budgetMs = READ_MS_PER_SECOND, now = () => performance.now()): (read: () => unknown) => unknown {
+  const reads: { at: number; ms: number }[] = [];
+  let total = 0;
+  return (read) => {
+    const start = now();
+    const data = read();
+    const at = now();
+    reads.push({ at, ms: at - start });
+    total += at - start;
+    while (reads.length && reads[0]!.at <= at - 1000) total -= reads.shift()!.ms;
+    return total > budgetMs ? OVER_BUDGET : data;
   };
 }
 
@@ -818,6 +958,7 @@ export function startApp({ container, host, launch, view, onStop, onServing, sta
   frame.setAttribute("allow", "");
   frame.title = launch.title;
   let port: MessagePort | null = null;
+  let relay: ReturnType<typeof relayedChannel> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let watch: AppWatch | null = null;
   let watching: ReturnType<typeof setInterval> | null = null;
@@ -844,6 +985,7 @@ export function startApp({ container, host, launch, view, onStop, onServing, sta
       frame.removeEventListener("load", loaded);
       port?.close();
       port = null;
+      relay?.end();
       frame.remove();
       onStop?.(reason);
     },
@@ -863,9 +1005,14 @@ export function startApp({ container, host, launch, view, onStop, onServing, sta
       watch.tick();
     }
     if (broker.phase !== "starting" || port) return;
-    const channel = new MessageChannel();
+    const channel = (relay = relayedChannel(STOP_REQUESTS_PER_SECOND, () => broker.stop("protocol")));
     port = channel.port1;
-    port.onmessage = (event) => broker.message(event.data);
+    const reading = readWithin();
+    port.onmessage = (event) => {
+      const data = reading(() => event.data);
+      if (data === OVER_BUDGET) return broker.stop("protocol");
+      broker.message(data);
+    };
     port.onmessageerror = () => broker.message(null);
     frame.contentWindow?.postMessage({ ghostly: "port" }, "*", [channel.port2]);
     port.postMessage({ event: "start", data: launch.entry });

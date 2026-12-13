@@ -1,7 +1,8 @@
-import { CliError } from "../errors";
+import { CliError, shownValue } from "../errors";
 import { commands as apps } from "./apps";
 import { commands as calls } from "./calls";
 import { commands as chats } from "./chats";
+import { commands as escrow } from "./escrow";
 import { commands as files } from "./files";
 import { commands as general } from "./general";
 import { commands as groups } from "./groups";
@@ -9,7 +10,7 @@ import { commands as identities } from "./identities";
 import { commands as payments } from "./payments";
 import { commands as services } from "./services";
 import { type Command, wait, groupWait, force, reply, buttonOptions, listed } from "./shared";
-import type { OptionSpec } from "../args";
+import { strayValue, type OptionSpec } from "../args";
 
 export type { Command };
 
@@ -24,6 +25,7 @@ export const COMMANDS: Record<string, Command> = {
   ...groups,
   ...files,
   ...payments,
+  ...escrow,
   ...identities,
   ...services,
   ...calls,
@@ -57,7 +59,7 @@ export const TEXT_COMMANDS: Record<string, { method: string; target: "chat" | "g
  * in these a word that starts with a dash is the value. A mistyped flag there names nothing and fails as not found;
  * text, names and paths stay strict.
  */
-const ID_ARGS = new Set(["chat", "message", "group", "member", "payment", "file", "draft", "id", "card", "service", "call"]);
+const ID_ARGS = new Set(["chat", "message", "group", "member", "payment", "file", "draft", "id", "card", "service", "call", "device", "escrow"]);
 
 /**
  * The positionals that may be left out ahead of a required one (`chat?` in `[<chat>] <file>`): left out, they shift the
@@ -117,9 +119,10 @@ function usageNames(usage: string): (string | undefined)[] {
  * unset variable in a script), before the profile opens. A leading `name?` is optional: it is given only when every
  * required one is there too (`file accept [<chat>] <file>`). A trailing `name...` takes the rest and needs at least
  * one word that is not ""; `name...?` may take none (text from stdin, `chat rename`'s name back to the contact's).
- * One that takes a few words (`words`) is refused any other the same way, named as the usage shows it (`<type>`).
+ * One that takes a few words (`words`) is refused any other the same way, named as the usage shows it (`<type>`),
+ * with what to do instead when the command says (`wordHints`).
  */
-export function positionals(command: { usage: string; args?: string[]; words?: Record<string, readonly string[]> }, values: readonly string[]): Record<string, string | undefined> {
+export function positionals(command: Pick<Command, "usage" | "args" | "words" | "wordHints">, values: readonly string[]): Record<string, string | undefined> {
   let names = command.args ?? [];
   const optional = leadingOptionals(names);
   let skip = 0;
@@ -145,7 +148,8 @@ export function positionals(command: { usage: string; args?: string[]; words?: R
     if (words && !words.includes(values[i])) {
       // A usage that spells the words out (`<auto|dht|...>`) names the argument by its own name.
       const placeholder = shown[i + skip] && !shown[i + skip]!.includes("|") ? shown[i + skip] : name;
-      throw new CliError("usage", `<${placeholder}> takes ${listed(words)}, not ${JSON.stringify(values[i])}`);
+      const hint = command.wordHints?.[name]?.(values[i]);
+      throw new CliError("usage", `<${placeholder}> takes ${listed(words)}, not ${shownValue(values[i])}${hint ? `: ${hint}` : ""}`);
     }
     out[name] = values[i];
   }
@@ -153,7 +157,10 @@ export function positionals(command: { usage: string; args?: string[]; words?: R
   return out;
 }
 
-/** Words past a usage's arguments are refused, never dropped: `profile use my bot` would select `my`. */
+/**
+ * Words past a usage's arguments are refused, never dropped: `profile use my bot` would select `my`. One of them right
+ * after an option that stood alone (`file send bob v.wav --voice 2s`) is refused as that option's value.
+ */
 export function noMoreThan(count: number, values: readonly string[], usage: string): void {
-  if (values.length > count) throw new CliError("usage", `Too many arguments: ghostly ${usage}`);
+  if (values.length > count) throw strayValue(values) ?? new CliError("usage", `Too many arguments: ghostly ${usage}`);
 }

@@ -1,13 +1,16 @@
-import { useEffect, useState } from "react";
-import { fileBytesOf, type FileUsage } from "@ghostly/browser/shared/fileBytes";
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from "react";
+import { fileBytesOf, fileSpace, type FileUsage } from "@ghostly/browser/shared/fileBytes";
+import { androidApp } from "./touchOnly";
 
 /**
  * "Storage used" on the Desktop. A browser's `navigator.storage.estimate()` counts every database and file of the
- * site, so the web app shows it; the Desktop keeps a profile's files as real files in its data folder
- * (`files/<space>/`, apps/desktop/src/file_store.rs), which no estimate of the WebView sees. So the Desktop adds up:
+ * site, so the web app shows it; the Desktop keeps messages in native SQLite (`messages/<space>/messages.sqlite`,
+ * apps/desktop/src/message_store.rs) and files as real files in its data folder (`files/<space>/`,
+ * apps/desktop/src/file_store.rs), neither of which any estimate of the WebView sees. So the Desktop adds up:
  *
- * - `app`: the WebView's own storage (IndexedDB, where messages and keys are), as its estimate says, when it says.
- *   That is the app's, every profile on this device together: the WebView cannot tell one profile's share.
+ * - `app`: the WebView's own storage (IndexedDB, where keys and links are), as its estimate says, plus the SQLite
+ *   message stores on disk across every profile on this device.
  * - `local`: the app's small settings (localStorage), counted as before.
  * - `files`: this profile's files, from Rust, and how many.
  * - `staged`: copies staged for a save, from Rust: a backup being made, a file on its way through the save dialog.
@@ -45,6 +48,20 @@ async function webViewUsage(): Promise<number | null> {
   }
 }
 
+/** What every profile's SQLite message store on this computer takes on disk, or null outside Desktop. */
+async function messagesUsage(): Promise<number | null> {
+  if (androidApp()) return null;
+  try {
+    const bytes = await invoke<unknown>("message_store_query", {
+      space: fileSpace(),
+      query: { op: "getDiskUsage" },
+    });
+    return typeof bytes === "number" && Number.isFinite(bytes) && bytes >= 0 ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
 /** What the active profile's files take, or null when Rust could not say. */
 async function filesUsage(): Promise<FileUsage | null> {
   try {
@@ -56,18 +73,31 @@ async function filesUsage(): Promise<FileUsage | null> {
 }
 
 export async function readDesktopStorage(local: number): Promise<DesktopStorage> {
-  const [app, files] = await Promise.all([webViewUsage(), filesUsage()]);
+  const [webView, messages, files] = await Promise.all([webViewUsage(), messagesUsage(), filesUsage()]);
+  const app = webView === null && messages === null ? null : (webView ?? 0) + (messages ?? 0);
   return { app, local, files };
 }
 
-/** The Desktop's storage, read when Settings opens and again when `local` changes (chats deleted); null elsewhere. */
+/**
+ * When the count is read again after `local` changed (chats deleted): at once, and then for a minute more. The engine
+ * deletes a chat's files and rows after the page let the chat go, and says nothing once they are gone, so a read in the
+ * same moment still counted every one of them, and "Storage used" kept the deleted files until Settings was opened
+ * again. A chat's files go only after its messages: in the Linux WebView, 100,000 messages took 7 s to delete, and
+ * 200,000 across 50 chats 15 s.
+ */
+export const RECOUNT_AFTER_MS = [0, 1_000, 5_000, 15_000, 30_000, 60_000];
+
+/** The Desktop's storage, read when Settings opens and again when `local` changes (chats deleted, `RECOUNT_AFTER_MS`); null elsewhere. */
 export function useDesktopStorage(desktop: boolean, local: number): DesktopStorage | null {
   const [storage, setStorage] = useState<DesktopStorage | null>(null);
+  const opened = useRef(false);
   useEffect(() => {
     if (!desktop) return;
     let live = true;
-    void readDesktopStorage(local).then((read) => { if (live) setStorage(read); });
-    return () => { live = false; };
+    // Opened once a read went: Settings sets `local` from its first 0 as it opens, before any, and that is no deletion.
+    const read = () => { opened.current = true; void readDesktopStorage(local).then((read) => { if (live) setStorage(read); }); };
+    const timers = (opened.current ? RECOUNT_AFTER_MS : [0]).map((ms) => setTimeout(read, ms));
+    return () => { live = false; timers.forEach(clearTimeout); };
   }, [desktop, local]);
   return desktop ? storage : null;
 }

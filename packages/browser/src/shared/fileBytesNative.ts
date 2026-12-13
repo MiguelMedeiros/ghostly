@@ -58,6 +58,9 @@ export class NativeFileBytes implements FileBytes {
     return bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : new Uint8Array(bytes as number[]);
   }
   async digest(id: string): Promise<string> { return (await this.invoke("file_bytes_digest", this.args(id))) as string; }
+  async link(fromSpace: string, fromId: string, id: string): Promise<void> {
+    await this.invoke("file_bytes_link", this.args(id, { fromSpace, fromId: checkFileId(fromId) }));
+  }
   async remove(id: string): Promise<void> { await this.invoke("file_bytes_remove", this.args(id)); }
   async removeWhere(prefix: string): Promise<void> {
     if (prefix && !/^[A-Za-z0-9_-]{1,200}$/.test(prefix)) throw new Error("Invalid file id");
@@ -106,7 +109,12 @@ export class NativeFileBytes implements FileBytes {
     await this.invoke("file_bytes_remove_where", { space, prefix: "" });
   }
 
+  /**
+   * The system's save dialog. The page names the language it is shown in (`<html lang>`), never the words: Rust titles
+   * the dialog itself, where the system would not (GTK says "Save File" in English).
+   */
   async save(id: string, name: string): Promise<boolean> {
-    return (await this.invoke("file_bytes_save", this.args(id, { name }))) as boolean;
+    const lang = typeof document === "undefined" ? "" : document.documentElement.lang;
+    return (await this.invoke("file_bytes_save", this.args(id, { name, lang }))) as boolean;
   }
 }

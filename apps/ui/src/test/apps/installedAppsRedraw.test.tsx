@@ -1,16 +1,18 @@
 import { Profiler } from "react";
 import { act, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { appCardId, statusCardText, type AppCard } from "@ghostly/core";
 import type { InstalledAppView } from "@ghostly/browser/engine/apps";
 import { MessageBubble } from "../../components/MessageBubble";
 import { Sidebar } from "../../components/Sidebar";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { forgetInstalledApps, refreshInstalledApps } from "../../lib/apps/installed";
+import { isolate } from "../../lib/ownStatus";
 import { saveSession } from "../../lib/storage";
 import type { ChatMessage, ChatSession } from "../../lib/types";
 import { fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
+import { hideApps, showApps } from "./showApps";
 
 // covers: apps.chat.card
 
@@ -70,13 +72,16 @@ describe("the installed apps read again", () => {
   });
 
   it("still names an app that changed in a row with its card", async () => {
+    // A 1:1 chat where Apps shows, as its bubble draws the card there.
+    showApps();
+    onTestFinished(hideApps);
     const message = { id: "m1", text: statusCardText(CARD), card: CARD, sender: "peer", timestamp: NOW } as ChatMessage;
     saveSession(session("ana", [message]));
     renderApp(<UpdateProvider><Sidebar /></UpdateProvider>);
     const row = screen.getAllByTestId("chat-row").find((r) => within(r).getByTestId("chat-row-name").textContent === "ana")!;
-    await waitFor(() => expect(within(row).getByTestId("chat-row-preview")).toHaveTextContent(/^🧩 App: Private Notes 3\.1\.0$/));
+    await waitFor(() => expect(within(row).getByTestId("chat-row-preview").textContent).toBe(`🧩 App: ${isolate("Private Notes")} ${isolate("3.1.0")}`));
     fakeEngine.on("appList", () => [{ ...NOTES, version: "3.2.0" }]);
     await readAgain();
-    expect(within(row).getByTestId("chat-row-preview")).toHaveTextContent(/^🧩 App: Private Notes 3\.2\.0$/);
+    expect(within(row).getByTestId("chat-row-preview").textContent).toBe(`🧩 App: ${isolate("Private Notes")} ${isolate("3.2.0")}`);
   });
 });

@@ -198,11 +198,14 @@ export class ProviderSources<P extends Connectable> {
 
   async start() { await this.load(this.mode); this.view = this.idle(); }
 
-  /** One saved secret of the source (a handoff asks whether an LND card pins its certificate, and a Breez phrase), or undefined. */
+  /**
+   * One saved secret of the source (a handoff asks whether an LND card pins its certificate, and a Breez phrase), or
+   * undefined. A connected source reads the secrets it connected with, as `holds` does; one that is not unseals them.
+   */
   async secret(name: string): Promise<string | undefined> {
     const stored = this.stored;
     if (!stored?.secrets) return undefined;
-    const secrets = JSON.parse(await unsealSeed(stored.secrets, stored.deviceKey ?? "")) as Record<string, unknown>;
+    const secrets = (this.provider ? this.secrets : JSON.parse(await unsealSeed(stored.secrets, stored.deviceKey ?? ""))) as Record<string, unknown>;
     const value = secrets[name];
     return typeof value === "string" && value ? value : undefined;
   }
@@ -221,22 +224,28 @@ export class ProviderSources<P extends Connectable> {
 
   /**
    * Retry, now: the wait before the next attempt is skipped (a connected source reads its balance now, whatever
-   * the wait its failed reads earned). Resolves when the attempt ends.
+   * the wait its failed reads earned). Resolves when the attempt ends. A read already under way may have started
+   * before what Retry is for: one more comes right after it (this resolves at once), never two at once.
    */
   retryNow(): Promise<void> {
     if (this.stopped) return Promise.resolve();
-    if (this.provider) { this.reads.forget("balance"); return this.refresh(); }
+    if (this.provider) {
+      this.reads.forget("balance");
+      if (this.reading) { this.changedMeanwhile = true; return Promise.resolve(); }
+      return this.refresh();
+    }
     clearTimeout(this.retry);
     return this.ensureReady(true);
   }
 
   /**
    * The app is back (in front, online, the computer woke): a source that is not connected is tried now, and
-   * a connected one reads its balance now.
+   * a connected one reads its balance now, unless a read is under way: a slow source got one more read each time
+   * the window came back to the front (every 5 s at most), up to three at once on a source taking 15 s.
    */
   wake() {
     if (this.stopped) return;
-    if (this.provider) { this.reads.forget("balance"); void this.refresh(); return; }
+    if (this.provider) { this.reads.forget("balance"); if (!this.reading) void this.refresh(); return; }
     if (this.failures && !this.connecting) void this.retryNow();
   }
 
@@ -345,12 +354,14 @@ export class ProviderSources<P extends Connectable> {
   /**
    * Whether the saved source is this provider reaching the same wallet (the same wallet added twice): the provider's
    * `wallet` says which one (an NWC URI spelled another way, or another app connection to it, is the same), else these
-   * very settings. Its secrets are unsealed here to compare, and never leave.
+   * very settings. A connected source compares the secrets it connected with; one that is not unseals them here (a
+   * 600,000-iteration key: once per card of the kind, each new card took 320 ms more). They never leave.
    */
   async holds(providerId: string, settings: ProviderSettings): Promise<boolean> {
     const stored = this.stored;
     if (!stored || stored.providerId !== providerId) return false;
-    const unseal = async () => stored.secrets ? JSON.parse(await unsealSeed(stored.secrets, stored.deviceKey ?? "")) as Record<string, string> : {};
+    const connected = this.provider ? this.secrets : undefined;
+    const unseal = async () => connected ?? (stored.secrets ? JSON.parse(await unsealSeed(stored.secrets, stored.deviceKey ?? "")) as Record<string, string> : {});
     const wallet = this.find(providerId)?.wallet;
     if (wallet) {
       const secrets = await unseal();
