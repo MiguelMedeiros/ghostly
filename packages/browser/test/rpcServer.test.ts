@@ -32,6 +32,8 @@ vi.mock("../src/engine/node", () => ({
     start() { return fake.start(); }
     getState() { return this.state; }
     async getMessages(linkId: string) { return [{ id: `${linkId}-1` }]; }
+    // A page attaches for each chat's newest page (`ATTACH_NEWEST`): its start reads that page, not the whole history.
+    async messagePage({ linkId }: { linkId: string }) { return { messages: [{ id: `${linkId}-1` }], more: false }; }
     deletedIdsOf() { return []; }
     echo(params: unknown) { return { params, self: this === fake.nodes.at(-1) }; }
     async fail() { throw new Error("That payment was refused"); }

@@ -1,5 +1,6 @@
 import type { AttentionEvent } from "@ghostly/browser/shared/rpc";
 import { attentionOutcome, callRings, chatOfLink, mutedFor } from "../../ui/src/lib/chatMute";
+import { firstMentionOfBurst, firstOfBurst } from "../../ui/src/lib/cues";
 import type { NotificationSettings } from "../../ui/src/lib/settings";
 import { getPrefix } from "../../ui/src/lib/storage";
 import { profileWords } from "./viewerWords";
@@ -29,10 +30,14 @@ export async function noticeUnheard(event: AttentionEvent, chatView: (linkId: st
   if (!attentionOutcome(event.type, false, settings, true).notice) return;
   const view = event.linkId && !event.linkId.startsWith("group:") ? chatView(event.linkId) : undefined;
   const chat = chatOfLink(event.linkId, view ? [view] : []);
-  if (!attentionOutcome(event.type, mutedFor(chat, !!event.mention), settings, true).notice) return;
+  const outcome = attentionOutcome(event.type, mutedFor(chat, !!event.mention), settings, true);
+  if (!outcome.notice) return;
+  // No tab plays the message's sound (AttentionFeedback): the notification asks for the system's, under the same rules,
+  // once a burst. A reaction stays quiet, as in a tab.
+  const sound = outcome.sound && event.type !== "reaction" && (event.mention ? firstMentionOfBurst : firstOfBurst)(chat ?? event.linkId ?? "");
   const { t } = await profileWords();
   const body = event.type === "reaction" ? t("chat.reactions.notice") : t("settings.privateNotice");
-  await chrome.runtime.sendMessage({ target: "background", type: "notify", body, ...(chat ? { chat } : {}) } satisfies RuntimeMessage);
+  await chrome.runtime.sendMessage({ target: "background", type: "notify", body, ...(chat ? { chat } : {}), ...(sound ? { sound } : {}) } satisfies RuntimeMessage);
 }
 
 /**
@@ -64,9 +69,12 @@ export function noticeUnheardCall(linkId: string, signal: string | null, chatVie
     return;
   }
   const id = ring?.id ?? crypto.randomUUID();
+  // No tab rings (Chat.tsx `startRinging`): a new ring asks for the system's sound when sounds are on; a newer offer of
+  // the same call does not sound again.
+  const sound = !ring && notificationSettings().soundEnabled;
   const shown = (ring?.shown ?? Promise.resolve())
     .then(() => profileWords())
-    .then(({ t }) => chrome.runtime.sendMessage({ target: "background", type: "notify", body: t("pwa.wakeCall"), chat, id } satisfies RuntimeMessage))
+    .then(({ t }) => chrome.runtime.sendMessage({ target: "background", type: "notify", body: t("pwa.wakeCall"), chat, id, ...(sound ? { sound } : {}) } satisfies RuntimeMessage))
     .catch(() => {});
   rings.set(linkId, { id, shown, timer: setTimeout(() => noticeUnheardCall(linkId, null, chatView), CALL_RING_MS) });
 }

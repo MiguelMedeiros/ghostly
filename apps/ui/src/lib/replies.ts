@@ -1,10 +1,12 @@
 import { replySnippet, type StatusCard } from "@ghostly/core";
 import { replyRef, replyTo, type ReplyTarget } from "@ghostly/browser/shared/replies";
 import type { MessageReply } from "@ghostly/browser/shared/types";
+import type { InstalledAppView } from "@ghostly/browser/engine/apps";
+import { sharedRows, sharedTail } from "./chatRows";
 import { revealMessage } from "../hooks/useRowWindow";
 import { reducedMotion } from "./motion";
 import { filePreview, previewText } from "./chatList";
-import { appCardLine, cardLine, showsCard } from "./statusCards";
+import { appCardLine, cardLine, plsEscrowPreviewLine, showsCard } from "./statusCards";
 import type { ChatFile, ChatMessage } from "./types";
 import { englishT, type Translate } from "../locales/translate";
 
@@ -37,16 +39,21 @@ export interface QuoteView {
 }
 
 /** What a quote needs of a message: the UI's copy of a paired chat's, or a group's row as the engine keeps it. */
-export type Quotable = ReplyTarget & { sender: string; text: string; member?: string; card?: StatusCard; file?: ChatFile };
+export type Quotable = ReplyTarget & { sender: string; text: string; member?: string; card?: StatusCard; file?: ChatFile } & Partial<Pick<ChatMessage, "escrowProtocol" | "edit" | "timestamp">>;
 
 /**
  * A message's line where it is quoted or pinned: its text's, a bot's card's title (the text is only its fallback), or
  * a voice message's or a video's line in the reader's language (its text is kept in English, `fileMessageText`). An
  * app card's line only where the chat's bubbles draw it as a card (`appCards`: `appCardsShown`), its text elsewhere.
+ * `installed`: the installed apps as a page that subscribes to them has them (`useInstalledApps`), so the line changes
+ * when the card's does; none, the list as last read. An escrow's protocol line, which the chat hides, by the chat list's
+ * name for it (`plsEscrowPreviewLine`), never its frame: a contact's pin or reply may name one.
  */
-export function messageSnippet(message: { text: string; card?: StatusCard; file?: ChatFile }, t: Translate = englishT, appCards = false): string {
+export function messageSnippet(message: { text: string; card?: StatusCard; file?: ChatFile } & Partial<Pick<ChatMessage, "escrowProtocol" | "edit" | "timestamp">>, t: Translate = englishT, appCards = false, installed?: readonly InstalledAppView[] | null): string {
+  const escrow = plsEscrowPreviewLine(message, t("chat.preview.escrow"));
+  if (escrow) return replySnippet(escrow);
   if (showsCard(message.card)) return replySnippet(cardLine(message.card));
-  return replySnippet(appCardLine(message.card, appCards, t) ?? filePreview(message.file, t) ?? plainLine(message.text, t));
+  return replySnippet(appCardLine(message.card, appCards, t, installed) ?? filePreview(message.file, t) ?? plainLine(message.text, t));
 }
 
 /** A picture sent inline: `replySnippet` names it, its data is no line to read. */
@@ -83,22 +90,24 @@ export function replyIndex(messages: readonly Quotable[], group = false, partial
  * rows keep their objects from one list to the next, but for the newest ones (`withWhole` in lib/storage), so only the
  * rows from the first that differs are read: a message arriving in a chat of thousands costs what it does in a short
  * one. So does a text I just sent taking its wire id in its row's place (`me_<time>`, which no reply can name, becomes
- * `me_<wire id>`). Any other list with a row gone, moved or named otherwise is read whole. An index it gave before
+ * `me_<wire id>`), and a row of a list as long changing (a reaction on an old message): the rows after it, the same, are
+ * not read either. Any other list with a row gone, moved or named otherwise is read whole. An index it gave before
  * shares its maps and sees the rows that came since: it is for the list being drawn.
  */
 export function replyIndexer(group = false): (messages: readonly Quotable[], partial?: boolean) => ReplyIndex {
   let list: readonly Quotable[] = [];
   let maps: ReplyIndex = { byId: new Map(), byRef: new Map() };
   return (messages, partial = false) => {
-    let same = 0;
-    while (same < list.length && list[same] === messages[same]) same++;
+    const same = sharedRows(list, messages);
+    // A list as long as the one before: the rows after the last that differs are in their place, as indexed.
+    const end = messages.length === list.length ? list.length - sharedTail(list, messages) : list.length;
     let kept = messages.length >= list.length;
-    for (let i = same; kept && i < list.length; i++) {
+    for (let i = same; kept && i < end; i++) {
       const was = list[i], now = messages[i], ref = replyRef(now, group);
       kept = was.id === now.id ? replyRef(was, group) === ref : !replyRef(was, group) && !maps.byId.has(now.id) && !(ref && maps.byRef.has(ref));
     }
     if (kept) {
-      for (let i = same; i < messages.length; i++) {
+      for (let i = same; i < end + messages.length - list.length; i++) {
         const message = messages[i], was = list[i], ref = replyRef(message, group), inPlace = was?.id === message.id;
         if (was && !inPlace) maps.byId.delete(was.id);
         maps.byId.set(message.id, message);
@@ -140,9 +149,10 @@ export type NameOf = (from: "me" | "peer" | undefined, member?: string) => strin
 
 /**
  * The quote a reply shows. The original found here wins over what the wire said about it. `appCards`: the chat draws
- * an app card as a card (`appCardsShown`), so its quote reads as one too.
+ * an app card as a card (`appCardsShown`), so its quote reads as one too, naming an installed app from `installed`
+ * (`messageSnippet`).
  */
-export function quoteFor(reply: MessageReply, index: ReplyIndex, nameOf: NameOf, t: Translate = englishT, appCards = false): QuoteView {
+export function quoteFor(reply: MessageReply, index: ReplyIndex, nameOf: NameOf, t: Translate = englishT, appCards = false, installed?: readonly InstalledAppView[] | null): QuoteView {
   const original = (reply.messageId ? index.byId.get(reply.messageId) : undefined) ?? index.byRef.get(reply.id);
   if (original) {
     const from = original.sender === "me" ? "me" : "peer";
@@ -150,7 +160,7 @@ export function quoteFor(reply: MessageReply, index: ReplyIndex, nameOf: NameOf,
     // A button press quotes the question as the presser answered it, even if its bot changed it after (WISP 406 · Message Buttons):
     // only when the engine found the question as the press came (`messageId`), so that line is its own. One that came
     // before its original kept the wire's line, which is only what the replier said: the original here wins.
-    const snippet = reply.button && reply.messageId && reply.snippet ? wireLine(reply.snippet, t) : messageSnippet(original, t, appCards);
+    const snippet = reply.button && reply.messageId && reply.snippet ? wireLine(reply.snippet, t) : messageSnippet(original, t, appCards, installed);
     return { state: "found", name: nameOf(from, original.member ?? reply.member), snippet, mine: from === "me", targetId: original.id, ...(member && { member }) };
   }
   const name = reply.from ? nameOf(reply.from, reply.member) : undefined;

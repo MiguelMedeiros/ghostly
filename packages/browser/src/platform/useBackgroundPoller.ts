@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type * as Desktop from "../../../../apps/ui/src/hooks/useBackgroundPoller";
+import type { UseBackgroundPollerHook } from "../../../../apps/ui/src/hooks/useBackgroundPoller";
 import { sessionIdsByPeer } from "../../../../apps/ui/src/lib/storage";
 import { engine } from "./engine";
 import { startSessionSync } from "./sync";
@@ -23,14 +23,13 @@ function syncingIds(activeSessionId: string | null): string {
 }
 
 /**
- * Stands in for Desktop's background poller. Nothing is polled from the page:
- * the peer does that for every link, all the time, and `sync.ts` files what
- * it receives. This only reports which chats are mid-sync.
+ * Browser peer `useBackgroundPoller` implementation. Polling runs in the peer
+ * for every link and `sync.ts` files what it receives; this reports which chats are mid-sync.
  *
  * Only that is read of the engine's state: it sends its whole state anew on every change (up to 20 a second while a
  * file moves), and the whole of it drew the chat list, always on screen, on each.
  */
-export const useBackgroundPoller: typeof Desktop.useBackgroundPoller = (activeSessionId) => {
+export const useBackgroundPoller: UseBackgroundPollerHook = (activeSessionId) => {
   const ready = useSyncExternalStore(subscribe, hasState);
   const syncing = useSyncExternalStore(subscribe, () => syncingIds(activeSessionId));
   const [initialSyncComplete, setInitialSyncComplete] = useState(false);
