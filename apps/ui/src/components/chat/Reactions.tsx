@@ -26,9 +26,10 @@ const isReaction = (emoji: string) => reactionEmoji(emoji) !== null;
  * the quick bar's chosen emoji is, or it looked like everyone else's. Not adjusted there, or the browser draws a square
  * of the page's colour behind the emoji (its backplate for text on a fill) and hides it. Its keyboard focus (a Highlight
  * outline, index.css) stands 2px off the fill there, or the two were one; a hover keeps the fill.
- * On a phone a chip is a thumb's 44 × 44 px where a tap lands (`.tap-target`, centred on a 36 × 32 px chip at least)
- * and those areas only meet: 8 px between chips, 12 px between wrapped rows, and the row 6 px under the bubble instead
- * of over its edge, so a tap aimed at one chip never toggles its neighbour, nor one a few px low the bubble's.
+ * Under a thumb (`touch:`, where `.tap-target` grows: a phone, a tablet) a chip is a thumb's 44 × 44 px where a tap
+ * lands (centred on a 36 × 32 px chip at least) and those areas only meet: 8 px between chips, 12 px between wrapped
+ * rows, and the row 8 px under the bubble instead of over its edge (6 px left the areas' top on the bubble's last
+ * pixel), so a tap aimed at one chip never toggles its neighbour, nor one a few px low the bubble's.
  */
 export function ReactionChips({ chips, onReact, align }: { chips: ReactionChip[]; onReact?: (emoji: string) => void; align: "start" | "end" }) {
   const { t } = useI18n();
@@ -40,7 +41,7 @@ export function ReactionChips({ chips, onReact, align }: { chips: ReactionChip[]
   const later = (emoji: string, ms: number, then?: () => void) => { clearTimeout(timer.current); timer.current = setTimeout(() => { then?.(); setWho(emoji); }, ms); };
   const hide = () => { clearTimeout(timer.current); setWho(null); };
   return (
-    <div data-testid="reaction-chips" className={`relative flex flex-wrap gap-1 mt-[-6px] mb-1 z-[1] max-md:gap-x-2 max-md:gap-y-3 max-md:mt-1.5 max-md:mb-1.5 ${align === "end" ? "justify-end" : "justify-start"}`}>
+    <div data-testid="reaction-chips" className={`relative flex flex-wrap gap-1 mt-[-6px] mb-1 z-[1] touch:gap-x-2 touch:gap-y-3 touch:mt-2 touch:mb-1.5 ${align === "end" ? "justify-end" : "justify-start"}`}>
       {chips.map(chip => {
         const label = t("chat.reactions.chipLabel", { emoji: chip.emoji, names: listText(chip.who, t) });
         return (
@@ -60,7 +61,7 @@ export function ReactionChips({ chips, onReact, align }: { chips: ReactionChip[]
                 hide();
                 onReact?.(chip.mine ? "" : chip.emoji);
               }}
-              className={`tap-target inline-flex items-center gap-1 h-6 px-1.5 max-md:h-8 max-md:min-w-9 max-md:justify-center rounded-full border text-[13px] leading-none shadow-sm transition-colors cursor-pointer disabled:cursor-default ${
+              className={`tap-target inline-flex items-center gap-1 h-6 px-1.5 touch:h-8 touch:min-w-9 touch:justify-center rounded-full border text-[13px] leading-none shadow-sm transition-colors cursor-pointer disabled:cursor-default ${
                 chip.mine ? "border-accent bg-accent/20 text-text-primary forced-colors:forced-color-adjust-none forced-colors:border-[color:Highlight] forced-colors:bg-[color:Highlight] forced-colors:text-[color:HighlightText] forced-colors:focus-visible:outline-offset-2" : "border-border bg-surface-alt text-text-secondary hover:bg-surface-hover"}`}>
               <span aria-hidden="true">{chip.emoji}</span>
               {chip.count > 1 && <span data-testid="reaction-count" aria-hidden="true" className="chat-text-tag tabular-nums">{chip.count}</span>}

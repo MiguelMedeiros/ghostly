@@ -18,7 +18,7 @@ import { renderApp } from "../render";
  * contact sees: a thumb a few px off took back mine or added the neighbour's.
  *
  * No browser here: the chips' phone boxes are laid out from the classes the app renders (Tailwind's 4 px unit, the
- * `max-md:` value over the base one, `.tap-target`'s centred `max(box, 44px)` from index.css), as flex-wrap places
+ * `touch:` value over the base one, `.tap-target`'s centred `max(box, 44px)` from index.css), as flex-wrap places
  * them in a bubble's column, for 1 to 12 chips at 320, 375 and 390 px. Each chip must take a tap on 44 × 44 px, no
  * chip's area may cover another's (across or between wrapped rows), and none may reach above the row's top (into the
  * bubble) or past its bottom margin (into the next message). The e2e (phone-touch-targets.spec.ts) measures the real one.
@@ -39,10 +39,14 @@ function reacted(n: number): ChatMessage {
   return { id: `peer_${WIRE}`, text: "lunch at noon?", sender: "peer", timestamp: 1_700_000_000_000, reactions };
 }
 
-/** The width and height where a tap lands on a `.tap-target` under 768 px, read from index.css's rule. */
+/**
+ * The width and height where a tap lands on a `.tap-target` under a thumb, read from index.css's rule. It grows under
+ * 768 px or on a coarse pointer, as the `touch:` variant the chips' room is given with, or the two would part ways.
+ */
 function tapTarget(): { w: number; h: number } {
-  const rule = /@media \(width < 768px\) \{[^@]*?\.tap-target::after \{([^}]*)\}/.exec(CSS);
-  expect(rule, ".tap-target's phone rule in index.css").not.toBeNull();
+  expect(/@custom-variant touch \{\s*@media \(max-width: 767px\), \(pointer: coarse\) \{/.test(CSS), "the touch variant in index.css").toBe(true);
+  const rule = /@media \(width < 768px\), \(pointer: coarse\) \{[^@]*?\.tap-target::after \{([^}]*)\}/.exec(CSS);
+  expect(rule, ".tap-target's rule in index.css, under 768 px or a coarse pointer").not.toBeNull();
   const px = (prop: string) => Number(new RegExp(`(?:^|;|\\s)${prop}:\\s*max\\(100%,\\s*(\\d+)px\\)`).exec(rule![1])![1]);
   return { w: px("width"), h: px("height") };
 }
@@ -54,7 +58,7 @@ const length = (value: string): number | undefined => {
   return /^[\d.]+$/.test(value) ? Number(value) * 4 : undefined;
 };
 
-/** What `utility` comes to on a phone: its `max-md:` value over the base one (undefined when neither is set). */
+/** What `utility` comes to on a phone: its `touch:` value over the base one (undefined when neither is set). */
 function phone(className: string, utility: string): number | undefined {
   const tokens = className.split(/\s+/);
   const pick = (prefix: string) => {
@@ -67,7 +71,7 @@ function phone(className: string, utility: string): number | undefined {
     }
     return undefined;
   };
-  return pick("max-md:") ?? pick("");
+  return pick("touch:") ?? pick("");
 }
 
 type Rect = { x: number; y: number; w: number; h: number; name: string };
@@ -131,7 +135,8 @@ function problems(row: HTMLElement, vw: number, align: "start" | "end"): string[
   const out: string[] = [];
   for (const [i, a] of hits.entries()) {
     if (a.w < 44 || a.h < 44) out.push(`${a.name}: ${a.w}×${a.h}`);
-    if (a.y < 0) out.push(`${a.name}: ${-a.y} px into the bubble`);
+    // A px clear of it at least: an area whose top met the bubble's edge took taps on its last pixel row (the e2e).
+    if (a.y < 1) out.push(`${a.name}: ${-a.y} px into the bubble`);
     if (a.y + a.h > end) out.push(`${a.name}: ${a.y + a.h - end} px past the row into the next message`);
     for (const b of hits.slice(i + 1)) { const o = overlap(a, b); if (o > 0) out.push(`${a.name} and ${b.name}: ${o} px² shared`); }
   }
@@ -144,10 +149,11 @@ const chipsOf = (n: number) => {
 };
 
 describe("on a phone, a message's reaction chips", () => {
-  it("are 32 px tall and 36 px wide at least, with .tap-target, 8 px apart and 12 px between rows, 6 px under the bubble; a desktop keeps its 24 px chips", () => {
+  it("are 32 px tall and 36 px wide at least, with .tap-target, 8 px apart and 12 px between rows, 8 px under the bubble; a desktop keeps its 24 px chips", () => {
     const { row } = chipsOf(2);
-    expect(row).toHaveClass("max-md:gap-x-2", "max-md:gap-y-3", "max-md:mt-1.5", "max-md:mb-1.5");
-    for (const chip of within(row).getAllByTestId("reaction-chip")) expect(chip).toHaveClass("tap-target", "max-md:h-8", "max-md:min-w-9", "max-md:justify-center");
+    // `touch:`, where `.tap-target` grows: a tablet's chips got 44 px areas too, so they need the same room.
+    expect(row).toHaveClass("touch:gap-x-2", "touch:gap-y-3", "touch:mt-2", "touch:mb-1.5");
+    for (const chip of within(row).getAllByTestId("reaction-chip")) expect(chip).toHaveClass("tap-target", "touch:h-8", "touch:min-w-9", "touch:justify-center");
     // A desktop's, as before: a pointer is precise.
     expect(row).toHaveClass("gap-1", "mt-[-6px]", "mb-1");
     expect(within(row).getAllByTestId("reaction-chip")[0]).toHaveClass("h-6", "px-1.5");
