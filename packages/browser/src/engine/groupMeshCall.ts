@@ -155,8 +155,10 @@ export class GroupMeshCalls {
       this.own.delete(groupId);
       group.toAll(this.message({ action: "leave", ...own }, own));
     } else if (message.kind === "presence") {
-      // Someone new came in while this side is in the call: it hears who is here at once, not at the next heartbeat.
-      if (own && message.action === "join" && known !== message.sessionId) group.toOne(from, this.message({ action: "heartbeat", ...own }, own));
+      // Someone new came in while this side is in the call (a join, or a heartbeat of a session not held here: back after
+      // 30 s asleep, or its engine started again): it hears who is here at once, not at the next heartbeat. Each side
+      // answers the other at most once: after the answer, both hold each other's session. A leave gets no answer.
+      if (own && message.action !== "leave" && known !== message.sessionId) group.toOne(from, this.message({ action: "heartbeat", ...own }, own));
     } else {
       // The other side's SDP goes into this device's peer connection: checked as it came, whatever its app checked.
       const checked = cleaned(message, false);
