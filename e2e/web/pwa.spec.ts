@@ -512,6 +512,25 @@ test.describe("installing the app", () => {
     await expect(steps).toBeHidden();
   });
 
+  test("on a phone the hint says all of what installing gives, in the longer languages too", { tag: ["@feature:app.pwa.install-entry", "@feature:app.mobile-layout"] }, async ({ peer }) => {
+    const ana = await peer("Ana", { mobile: true, userAgent: IPHONE_SAFARI });
+    await openAgain(ana);
+    const page = ana.page;
+    // Beside Not now and Install the words get about 150 px: three lines in these languages at these widths.
+    for (const language of ["pt", "es", "it"]) {
+      await page.evaluate((language) => localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}"), language })), language);
+      for (const width of [360, 375]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.reload();
+        // In that language, not English: a settings change that drops the language would pass in two lines.
+        await expect(page.locator("html")).toHaveAttribute("lang", new RegExp(`^${language}`));
+        const words = page.getByTestId("install-hint").locator("p").last();
+        await expect(words).toBeVisible();
+        expect(await words.evaluate((el) => el.scrollHeight - el.clientHeight), `${language} at ${width} px`).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+
   test("Safari on a Mac: Install app shows File, Add to Dock; Firefox offers nothing", { tag: ["@feature:app.pwa.install-entry"] }, async ({ peer }) => {
     const ana = await peer("Ana", { userAgent: MAC_SAFARI });
     await ana.page.getByTestId("account-profile").click();
