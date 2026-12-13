@@ -2,9 +2,12 @@ import { act, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IncomingCallNotification } from "../../components/IncomingCallNotification";
 import { memoryHost } from "../../lib/apps/memoryHost";
+import { appErrorText } from "../../lib/apps/errors";
 import { stopRunningApps } from "../../lib/apps/open";
 import { webOpener } from "../../lib/apps/webOpener";
 import type { AppEntry } from "../../lib/platform";
+import { translateWith } from "../../locales/translate";
+import { LOCALES as locales } from "../i18n/locales";
 import { renderApp } from "../render";
 
 // covers: apps.view, calls.audio
@@ -30,9 +33,9 @@ vi.mock("../../lib/apps/broker", async (actual) => ({
 const CHESS = "pubkeyalpha/chess";
 const entry: AppEntry = { ref: CHESS, digest: "c", version: "1.0.0", title: "Chess", permissions: [], entry: "<p>chess</p>", view: "full" };
 
-function opener() {
+function opener(read: () => Promise<AppEntry> = async () => entry) {
   const host = memoryHost("ghostly-app://localhost/", "ghostly-app://localhost/");
-  host.entry = async () => entry;
+  host.entry = read;
   return webOpener({ apps: () => host, nameIn: () => undefined, closeLabel: () => "Close" });
 }
 
@@ -100,5 +103,36 @@ describe("an app open alone when a call rings (web)", () => {
     expect(layers()).toEqual([]);
     expect(inert(callLayer)).toBe(false);
     await act(async () => ringing.unmount());
+  });
+
+  // Open pressed before the call came, its files still being read when it rings: drawn after, it covered the card.
+  it("one still opening when the call rings is not drawn over it, and says why", async () => {
+    let release = () => {};
+    const opening = opener(() => new Promise<AppEntry>((done) => { release = () => done(entry); }))(CHESS, null);
+    const ringing = renderApp(
+      <IncomingCallNotification peerName="Casper" hasVideo={false} onAcceptAudio={vi.fn()} onAcceptVideo={vi.fn()} onReject={vi.fn()} />,
+      { container: callLayer },
+    );
+    release();
+    const refused = await opening.then(() => null, (e: unknown) => e);
+    expect(layers()).toEqual([]);
+    expect(stops).toEqual([]);
+    expect(inert(screen.getByTestId("incoming-call"))).toBe(false);
+    expect(appErrorText(refused, translateWith(locales.pt, "pt"))).toBe("Há uma chamada em andamento. Encerre-a para abrir o app.");
+    await act(async () => ringing.unmount());
+  });
+
+  it("one opened while a call is on screen is not drawn over it", async () => {
+    const ringing = renderApp(
+      <IncomingCallNotification peerName="Casper" hasVideo={false} onAcceptAudio={vi.fn()} onAcceptVideo={vi.fn()} onReject={vi.fn()} />,
+      { container: callLayer },
+    );
+    await expect(opener()(CHESS, null)).rejects.toThrow(/^call-on: /);
+    expect(layers()).toEqual([]);
+    expect(inert(callLayer)).toBe(false);
+    await act(async () => ringing.unmount());
+    // The call gone, it opens.
+    await opener()(CHESS, null);
+    expect(layers()).toHaveLength(1);
   });
 });
