@@ -30,14 +30,16 @@ describe("a community's fleeting frames write its counter's row, not the record"
     const raw = alice.store as Required<GroupStore>;
     const records = vi.spyOn(raw, "putGroup"), counters = vi.spyOn(raw, "putCommunitySeq");
     const before = alice.groups.communities.session(id)!.state.seq;
+    const recorded = (await raw.getGroups()).find(g => g.id === id)!.community!;
     for (let i = 0; i < 50; i++) await alice.groups.communities.sendApp(id, { t: GROUP_HAVE_FRAME, ids: [`photo-${i}`] });
     expect(records.mock.calls.filter(([g]) => g.id === id).length).toBeLessThanOrEqual(1);
     expect(counters.mock.calls.filter(([g]) => g === id).length).toBeGreaterThanOrEqual(49);
     const spent = alice.groups.communities.session(id)!.state.seq;
     expect(spent).toBe(before + 50);
     expect(counters.mock.calls.at(-1)![1].seq).toBe(spent);
-    // The record is behind: what the frames spent is in the counter's row alone.
-    expect((await raw.getGroups()).find(g => g.id === id)!.community!.seq).toBeLessThan(spent);
+    // The record is as it was (its counter the numbers it reserves, `groupRows.ts`): what the frames spent is in the
+    // counter's row alone.
+    expect((await raw.getGroups()).find(g => g.id === id)!.community!).toEqual(recorded);
 
     // Killed: nothing more is written; the next run reads the record and the row.
     await world.restart(alice, true);
