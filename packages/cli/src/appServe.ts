@@ -75,10 +75,13 @@ export function servedApp(apps: readonly ServedApp[], ref: string): ServedApp {
 const readable = (url: string | undefined): url is string => isAppFetchUrl(url) && appCardUrl(url) !== undefined;
 
 /**
- * Whether this engine offers apps/1 now: it read the list when it started, so the first app served waits for a restart,
- * and so does the end of the offer once the last one is unserved.
+ * Whether this profile offers apps/1 now. A daemon read the list when it started, so the first app served waits for a
+ * restart, and so does the end of the offer once the last one is unserved. A one-shot runs only while the profile has
+ * no daemon (a command goes through the daemon whenever one answers) and offers nothing once it exits: apps/1 is not
+ * offered, and there is no daemon to restart (the next one to start reads the list).
  */
-const offered = (ctx: ApiContext, apps: ServedApp[]) => ({ offered: ctx.runtime.apps, ...(apps.length > 0 !== ctx.runtime.apps && { restart: true }) });
+const offered = (ctx: ApiContext, apps: ServedApp[]) =>
+  ctx.mode === "one-shot" ? { offered: false } : { offered: ctx.runtime.apps, ...(apps.length > 0 !== ctx.runtime.apps && { restart: true }) };
 
 export const APP_SERVE_METHODS: Record<string, Method> = {
   async "app.serve"(ctx, params) {
