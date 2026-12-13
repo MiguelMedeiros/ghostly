@@ -1,6 +1,8 @@
 import { createLink } from "@ghostly/core";
 import type { Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
+import { serveStore } from "../support/appStore";
+import { composerRow } from "../support/composer";
 import { chat, createWallet, expect, say, test, useFakeProviders } from "../support/fixtures";
 import { iosKeyboard, keyboard } from "../support/keyboard";
 import { pair } from "../support/paired";
@@ -417,3 +419,68 @@ test("a small phone on its side with the keyboard up, offline: a reply leaves th
     await page.context().setOffline(false);
   }
 });
+
+for (const language of ["en", "ar"] as const) {
+  test(`a phone on its side with the keyboard up (${language}): a running app's Back to bar waits behind the keyboard so a reply keeps the message field in view`, { tag: ["@feature:app.mobile-layout", "@feature:apps.view", "@feature:apps.built-in", "@feature:chat.replies"] }, async ({ peer }) => {
+    const [alice, bob] = await Promise.all([
+      peer(`side-app-a-${language}`),
+      peer(`side-app-b-${language}`, { mobile: true, viewport: { width: 390, height: 844 } }),
+    ]);
+    await Promise.all([alice, bob].map(async (p) => {
+      await serveStore(p.context, { files: new Map() });
+      await p.context.addInitScript(() => { try { localStorage.setItem("ghostly-test-built-in-apps", "on"); } catch { /* opaque origin */ } });
+      await p.page.reload();
+    }));
+    await pair(alice, bob);
+    const text = language === "ar" ? "مرحبا من أليس" : "From alice 0";
+    await say(alice, text);
+    const page = bob.page;
+    const chatUrl = page.url();
+    await expect(chat(bob).getByText(text)).toBeVisible({ timeout: 30_000 });
+
+    if (language === "ar") {
+      await page.evaluate(() => {
+        const settings = JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}");
+        localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...settings, language: "ar" }));
+      });
+      await page.reload();
+      await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+    }
+    await iosKeyboard(page);
+    await page.goto(chatUrl);
+    await expect(chat(bob).getByText(text)).toBeVisible({ timeout: 30_000 });
+
+    await (await composerRow(page, "composer-apps")).click();
+    await page.getByTestId("chat-apps").getByTestId("chat-built-in-app-open").click();
+    await page.getByTestId("app-install").getByTestId("app-install-confirm").click();
+    await expect(page.getByTestId("mini-app")).toBeVisible();
+    await page.getByTestId("mini-app-back").click();
+    const resume = page.getByTestId("mini-app-resume");
+    await expect(resume).toBeVisible();
+
+    const row = page.locator(".chat-wallpaper [data-message-row]").filter({ hasText: text }).last();
+    await row.hover();
+    await row.getByTestId("message-options").click({ force: true });
+    await page.getByTestId("message-reply").click();
+
+    for (const screen of [{ width: 667, height: 375, keyboard: 200 }, { ...LANDSCAPE, keyboard: 240 }]) {
+      const visible = screen.height - screen.keyboard;
+      await page.setViewportSize({ width: screen.width, height: screen.height });
+      const input = page.locator("[data-composer] textarea");
+      await input.focus();
+      await keyboard(page, screen.keyboard);
+      await expect(page.locator("html")).toHaveAttribute("data-keyboard", "true");
+
+      await expect(resume).toBeHidden();
+      await expect.poll(async () => {
+        const box = (await page.locator("[data-composer]").boundingBox())!;
+        return box.y + box.height <= visible + 1;
+      }).toBe(true);
+      expect((await page.locator(".chat-wallpaper").boundingBox())!.height).toBeGreaterThan(0);
+
+      await keyboard(page, 0);
+      await input.blur();
+      await expect(resume).toBeVisible();
+    }
+  });
+}
