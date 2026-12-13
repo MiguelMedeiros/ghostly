@@ -1,5 +1,6 @@
 import type { DiscoveryStatus, RelayHealth } from "@ghostly/core";
 import { useI18n, type Translate } from "../contexts/I18nContext";
+import { fillNodes } from "../lib/fillNodes";
 import { clockTime } from "../lib/time";
 
 /** A relay by its host, as people know it: `pkarr.pubky.org`, not `https://pkarr.pubky.org`. */
@@ -23,7 +24,11 @@ function stateText(health: RelayHealth, t: Translate): string {
 export function DiscoveryHealth({ status }: { status: DiscoveryStatus | undefined }) {
   const { t } = useI18n();
   if (!status) return null;
-  const path = status.path?.via === "dht" ? t("connection.discovery.dhtDirect") : status.path?.via === "relay" ? t("connection.discovery.relay", { host: hostOf(status.path.relay) }) : t("connection.discovery.notRead");
+  const path = status.path?.via === "dht"
+    ? t("connection.discovery.dhtDirect")
+    : status.path?.via === "relay"
+      ? fillNodes(t("connection.discovery.relay"), { host: <bdi dir="ltr">{hostOf(status.path.relay)}</bdi> })
+      : t("connection.discovery.notRead");
   return (
     <dl data-testid="connection-discovery" className="grid grid-cols-[5.5rem_1fr] gap-x-3 gap-y-0.5">
       <dt>{t("connection.discovery.title")}</dt>
@@ -35,7 +40,7 @@ export function DiscoveryHealth({ status }: { status: DiscoveryStatus | undefine
             {status.relays.map((health) => (
               <li key={health.relay} data-testid="connection-relay" data-relay={hostOf(health.relay)} data-state={health.state}
                 title={health.reason} className="break-words">
-                <span className="text-text-primary">{hostOf(health.relay)}</span>{" "}
+                <bdi dir="ltr" className="text-text-primary">{hostOf(health.relay)}</bdi>{" "}
                 <span className={health.state === "failing" ? "text-danger" : health.state === "throttled" ? "text-text-secondary" : ""}>{stateText(health, t)}</span>
               </li>
             ))}

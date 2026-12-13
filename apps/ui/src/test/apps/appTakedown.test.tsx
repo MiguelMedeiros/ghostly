@@ -314,6 +314,27 @@ describe("an app the watchdog stopped", () => {
     expect(app).not.toBeVisible();
   });
 
+  it("in a chat: Open again that a newer open overtook leaves the focus in the app the person went into", async () => {
+    setAppOpener(open);
+    const { user } = chatPanel();
+    await act(() => open(REF, "link-1"));
+    act(() => started[0]!.stop("unresponsive"));
+    const app = screen.getByTestId("mini-app");
+    let go!: () => void;
+    entryWaits = new Promise((resolve) => { go = resolve; });
+    await user.click(within(app).getByRole("button", { name: "Open again" }));
+    // Opened from the chat's Apps meanwhile, it starts first, and the person goes into its frame.
+    entryWaits = null;
+    await act(() => open(REF, "link-1"));
+    expect(started).toHaveLength(2);
+    act(() => started[1]!.frame.focus());
+    await act(async () => { go(); await new Promise((r) => setTimeout(r, 10)); });
+    expect(started).toHaveLength(2);
+    expect(chatApp("link-1")?.running).toBeDefined();
+    expect(app).toContainElement(started[1]!.frame);
+    expect(started[1]!.frame).toHaveFocus();
+  });
+
   const en = translateWith(locales.en, "en");
   const aloneOpener = () => webOpener({ apps: () => host, nameIn: () => undefined, closeLabel: () => "Close", openAgainLabel: () => "Open again", errorText: (error) => appErrorText(error, en), stoppedLabel: (title, takedown) => takedownText(title, takedown, en) });
 
