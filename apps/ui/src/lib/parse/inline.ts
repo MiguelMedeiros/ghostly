@@ -20,10 +20,51 @@ export const SPOILER_PLAIN = "▒▒▒";
 const MARKERS: Record<string, SpanStyle> = { "*": "bold", "**": "bold", "_": "italic", "__": "italic", "~~": "strike", "||": "spoiler" };
 const MARKER_CHARS = new Set(["*", "_", "~", "|"]);
 
-/** Punctuation or a symbol: what a marker may lean on besides a space. */
-const PUNCT = /[\p{P}\p{S}]/u;
+/**
+ * A keycap emoji ("1️⃣", "#️⃣", "*️⃣"): a digit, `#` or `*`, usually a variation selector, then U+20E3. It is one
+ * emoji, not the digit or the star it is drawn around.
+ */
+const KEYCAP = /[0-9#*]\uFE0F?\u20E3/y;
+/** Punctuation or a symbol, a keycap among them: what a marker may lean on besides a space. */
+const PUNCT = /^(?:[\p{P}\p{S}]|[0-9#*]\uFE0F?\u20E3)$/u;
 const SPACE = /\s/u;
-const WORD = /[\p{L}\p{N}]/u;
+const WORD = /^[\p{L}\p{N}]$/u;
+/**
+ * A combining mark, a joiner, a variation selector or a tag (the end of a flag such as England's): part of the
+ * character before it.
+ */
+const TRAIL = /[\p{M}\u200D\u{E0020}-\u{E007F}]/u;
+
+/** The keycap that starts at `i`, if one does. */
+function keycapAt(text: string, i: number): string | undefined {
+  KEYCAP.lastIndex = i;
+  return KEYCAP.exec(text)?.[0];
+}
+
+/** The whole character that starts at `i` (an emoji is often two UTF-16 units, a keycap three), or undefined past the end. */
+function charAt(text: string, i: number): string | undefined {
+  const code = text.codePointAt(i);
+  return code === undefined ? undefined : keycapAt(text, i) ?? String.fromCodePoint(code);
+}
+
+/** The character that ends right before `i`, past any mark that belongs to it ("❤️" reads as ❤, "é" as e, "1️⃣" whole). */
+function charBefore(text: string, i: number): string | undefined {
+  let at = i;
+  for (;;) {
+    if (at <= 0) return undefined;
+    const low = text.charCodeAt(at - 1);
+    // The keycap's U+20E3 is a mark too, but what it belongs to is the keycap, not the digit under it.
+    if (low === 0x20e3) {
+      const start = at - (text.charCodeAt(at - 2) === 0xfe0f ? 3 : 2);
+      if (start >= 0 && keycapAt(text, start)?.length === at - start) return text.slice(start, at);
+    }
+    const pair = at >= 2 && low >= 0xdc00 && low <= 0xdfff && text.charCodeAt(at - 2) >= 0xd800 && text.charCodeAt(at - 2) <= 0xdbff;
+    const char = text.slice(pair ? at - 2 : at - 1, at);
+    // Stop at the text's start too: a stretch that begins with a mark leans on that mark.
+    if (!TRAIL.test(char) || (pair ? at - 2 : at - 1) === 0) return char;
+    at -= char.length;
+  }
+}
 
 const compiled = new WeakMap<RegExp, RegExp>();
 function globalOf(pattern: RegExp): RegExp {
@@ -147,15 +188,16 @@ function codeSpans(text: string): (string | Segment)[] {
 function splitMarkers(text: string, prev: string | undefined, nextChar: string | undefined, items: Item[]) {
   let from = 0;
   for (let i = 0; i < text.length; i++) {
-    if (!MARKER_CHARS.has(text[i])) continue;
+    // The star of a keycap ("*️⃣") is part of the emoji, never a marker.
+    if (!MARKER_CHARS.has(text[i]) || keycapAt(text, i)) continue;
     let j = i;
-    while (text[j] === text[i]) j++;
+    while (text[j] === text[i] && !keycapAt(text, j)) j++;
     const run = text.slice(i, j);
     if (MARKERS[run]) {
       if (i > from) items.push({ t: "text", s: text.slice(from, i) });
-      const before = i > 0 ? text[i - 1] : prev;
-      const after = j < text.length ? text[j] : nextChar;
-      const afterNext = j + 1 < text.length ? text[j + 1] : undefined;
+      const before = i > 0 ? charBefore(text, i) : prev;
+      const after = j < text.length ? charAt(text, j) : nextChar;
+      const afterNext = after !== undefined && j < text.length ? charAt(text, j + after.length) : undefined;
       const mark: Mark = {
         t: "mark",
         run,
@@ -246,7 +288,7 @@ export function tokenizeInline(text: string, detectors: readonly Detector[], ctx
   const items: Item[] = [];
   // What sits on either side of a stretch of text: an atom's or a code span's edge reads as a word character.
   const edge = (piece: string | Segment | undefined, first: boolean) =>
-    piece === undefined ? undefined : typeof piece === "string" ? piece[first ? 0 : piece.length - 1] : "a";
+    piece === undefined ? undefined : typeof piece === "string" ? (first ? charAt(piece, 0) : charBefore(piece, piece.length)) : "a";
   pieces.forEach((piece, i) => {
     if (typeof piece === "string") splitMarkers(piece, edge(pieces[i - 1], false), edge(pieces[i + 1], true), items);
     else items.push({ t: "seg", seg: piece });

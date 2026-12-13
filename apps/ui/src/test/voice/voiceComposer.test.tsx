@@ -1,4 +1,4 @@
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VOICE_LIMITS, type VoiceMeta } from "@ghostly/core";
 import { MessageInput } from "../../components/MessageInput";
@@ -461,6 +461,20 @@ describe("hands-free (locked) recording", () => {
     renderApp(<MessageInput onSend={onSend} onSendFile={onSendFile} />, { language: "pt" });
     await press();
     expect(document.querySelector(".sr-only[aria-live='polite']")).toHaveTextContent("Gravando");
+  });
+
+  // A name on a plain span is no name: screen readers read the bare "0:03", recording or paused.
+  it("reads its clock to a screen reader as how long is recorded, recording and paused", async () => {
+    await locked();
+    await wait(3_000);
+    const bar = screen.getByTestId("voice-bar");
+    expect(within(bar).getByText("Recorded 0:03")).toHaveClass("sr-only");
+    expect(screen.getByTestId("voice-timer")).toHaveAttribute("aria-hidden", "true");
+    expect(bar.querySelector("span[aria-label]:not([role])")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(within(bar).getByText("Recorded 0:03")).toHaveClass("sr-only");
+    expect(screen.getByTestId("voice-timer")).toHaveAttribute("aria-hidden", "true");
   });
 
   it("starts from the keyboard, since there is nothing to hold", async () => {

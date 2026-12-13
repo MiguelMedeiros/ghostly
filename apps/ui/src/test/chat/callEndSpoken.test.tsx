@@ -128,6 +128,66 @@ describe("a call's end, said to a screen reader", () => {
     expect(within(dialog).getByTestId("lock-call-end-spoken")).toHaveTextContent("Missed video call");
   });
 
+  it("says No answer on the lock screen when our call rang out under it: its notice is in the chat, outside the dialog", async () => {
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ lockScreen: { enabled: true, passwordHash: "x", timeoutMinutes: 5 } }));
+    const locked = () => <LockScreenProvider><LockScreen /><Chat {...props} visible={false} /></LockScreenProvider>;
+    // Locked (Lock Now) while our call rang out: the lock screen showed it, and its card goes as it ends.
+    hook.callState = "offering";
+    const view = renderApp(locked());
+    const dialog = screen.getByRole("dialog", { name: "Ghostly is locked" });
+    await act(async () => { hook.line!("call_unanswered", false); });
+    hook.noAnswer = true;
+    hook.callState = "idle";
+    view.rerender(locked());
+    await act(async () => {});
+    expect(within(dialog).getByTestId("lock-call-end-spoken")).toHaveTextContent("No answer");
+    // Gone with its notice (NO_ANSWER_SHOWN_MS): the same words after the next call are a change again.
+    hook.noAnswer = false;
+    view.rerender(locked());
+    await act(async () => {});
+    expect(within(dialog).getByTestId("lock-call-end-spoken")).toHaveTextContent("");
+  });
+
+  /** The chat under the lock screen, with the call `state` on: its card is the lock screen's. */
+  function underLock(state: string) {
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ lockScreen: { enabled: true, passwordHash: "x", timeoutMinutes: 5 } }));
+    const locked = () => <LockScreenProvider><LockScreen /><Chat {...props} visible={false} /></LockScreenProvider>;
+    hook.callState = state;
+    const view = renderApp(locked());
+    const dialog = screen.getByRole("dialog", { name: "Ghostly is locked" });
+    const end = async (type: CallEventType, hasVideo = false) => {
+      await act(async () => { hook.line!(type, hasVideo); });
+      hook.callState = "idle";
+      view.rerender(locked());
+      await act(async () => {});
+    };
+    return { end, said: () => within(dialog).getByTestId("lock-call-end-spoken") };
+  }
+
+  it("says the no-path note's words on the lock screen when a call there found no path: the note is outside its dialog", async () => {
+    // Our call, placed before Lock Now, found no path while it connected.
+    const { end, said } = underLock("connecting");
+    hook.noPath = true;
+    await end("call_failed");
+    expect(said()).toHaveTextContent("The call couldn't connect");
+  });
+
+  it("says the microphone's notice on the lock screen when a call answered there could not use it: the notice is not drawn there", async () => {
+    const { end, said } = underLock("answering");
+    hook.mediaProblem = "denied";
+    hook.mediaProblemOf = "mic";
+    await end("call_failed");
+    expect(said()).toHaveTextContent("No access to the mic");
+  });
+
+  it("still says how a call that went on without the camera ended, on the lock screen", async () => {
+    const { end, said } = underLock("connected");
+    hook.mediaProblem = "denied";
+    hook.mediaProblemOf = "camera";
+    await end("call_ended", true);
+    expect(said()).toHaveTextContent("Video call ended");
+  });
+
   it("is in the person's language", async () => {
     hook.callState = "offering";
     const view = renderApp(<Chat {...props} visible />, { language: "pt" });

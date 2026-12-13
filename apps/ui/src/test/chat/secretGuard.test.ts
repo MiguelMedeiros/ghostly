@@ -422,6 +422,19 @@ describe("what the guard asks about", () => {
     expect(findSecret(`${CASHU_B_21} ${cashuA([4], "usd")}`)).toEqual({ kind: "cashu", amount: null, unit: "sat" });
   });
 
+  // The question prints the unit after the amount: only letters, as the mints name theirs, are read as one.
+  it.each([["000 sats"], ["sat\u202e"], ["sat\nAlice"], ["satsatsatsats"], [""], [5]])("a token whose unit is %j is still found, its amount unread", (unit) => {
+    const token = "cashuA" + btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify({ token: [{ mint: "http://mint.test", proofs: [{ id: "009a1f293253e41e", amount: 21, secret: "s", C: "02" + "11".repeat(32) }] }], unit }))));
+    expect(findSecret(`for you ${token} thanks`)).toEqual({ kind: "cashu", amount: null, unit: "sat" });
+    expect(findSecret(`${CASHU_B_21} ${token}`)).toEqual({ kind: "cashu", amount: null, unit: "sat" });
+  });
+
+  it("a unit of letters is read as it is written", () => {
+    expect(findSecret(cashuA([21], "msat"))).toEqual({ kind: "cashu", amount: 21, unit: "msat" });
+    expect(findSecret(cashuA([21], "eur"))).toEqual({ kind: "cashu", amount: 21, unit: "eur" });
+    expect(findSecret(cashuA([21], "satsatsatsat"))).toEqual({ kind: "cashu", amount: 21, unit: "satsatsatsat" });
+  });
+
   it("a seed next to a token is asked about as the seed", () => {
     expect(findSecret(`${CASHU_B_21}\n${ABANDON}`)).toEqual({ kind: "mnemonic" });
   });
@@ -592,11 +605,21 @@ describe("what it lets through", () => {
 });
 
 describe("how long it takes", () => {
+  /**
+   * The thread's time one read takes, in ms: the CPU time, not the wall clock (a loaded host took the core away for
+   * most of a read's 50 ms, and the mean of 5 went past 50 with no change in the code), and the best of 5 runs, so a
+   * collection or a page fault in one of them is not counted.
+   */
   const time = (text: string) => {
     findSecret(text);
-    const start = performance.now();
-    for (let i = 0; i < 5; i++) findSecret(text);
-    return (performance.now() - start) / 5;
+    let best = Infinity;
+    for (let i = 0; i < 5; i++) {
+      const before = process.cpuUsage();
+      findSecret(text);
+      const used = process.cpuUsage(before);
+      best = Math.min(best, (used.user + used.system) / 1000);
+    }
+    return best;
   };
   const MAX = 16_384;
   it.each([
@@ -686,6 +709,64 @@ describe("how long it takes", () => {
     } finally {
       normalize.mockRestore();
     }
+  });
+});
+
+describe("a text of several MiB in one run (an escrow's terms file, read before only its hash goes)", { timeout: 60_000 }, () => {
+  const MiB = 1024 * 1024;
+  /**
+   * A bound against a hang only, not a measure of speed: a read takes ~0.3 s here and was 1.2 s on a CI runner (about
+   * 3x slower, and shared), so a bound near that fails a sound scanner, and a ratio of two sizes' times failed on
+   * parallel suites when GC paused on one of them only. What these guard is the RangeError, which no time tells.
+   */
+  const HANG = 15_000;
+  /** One read, held to the hang bound. */
+  const read = (text: string) => {
+    const start = performance.now();
+    const found = findSecret(text);
+    expect(performance.now() - start).toBeLessThan(HANG);
+    return found;
+  };
+  // Each was a RangeError ("Maximum call stack size exceeded") from a pattern that kept a place to come back to for
+  // every character of the run, or took seconds; each is one pass over the text now.
+  it.each([
+    ["hex", "ab".repeat(3 * MiB)],
+    ["base64", "QUJD".repeat(1.5 * MiB)],
+    ["short words", "a ".repeat(3 * MiB)],
+    ["hex after a macaroon's start", `0201${"ab".repeat(3 * MiB)}`],
+    ["base64 after a macaroon's start", `AgE${"QUJD".repeat(1.5 * MiB)}`],
+    ["one Japanese word", "あ".repeat(6 * MiB)],
+    ["one Latin word in text that is not all Latin-1", `${"x".repeat(6 * MiB)}あ`],
+  ])("6 MiB of %s are read without an error or a secret", (_, text) => {
+    expect(read(text)).toBeNull();
+  });
+
+  // Twelve numbers, so the text is read for a numbered list too; a word of 4 Mi letters ran a list's pattern out of stack.
+  it.each([
+    ["whose last word is", `${"1. あ\n".repeat(11)}12. ${"あ".repeat(4 * MiB)}`],
+    ["with the numbers after its words, whose first word is", `${"あ".repeat(4 * MiB)} (1)${" あ (2)".repeat(11)}`],
+  ])("a numbered list %s 4 Mi Japanese letters is read without an error or a secret", (_, text) => {
+    expect(read(text)).toBeNull();
+  });
+
+  it.each([
+    ["a seed", MNEMONICS[0], { kind: "mnemonic" }],
+    ["a Cashu token", CASHU_B_21, { kind: "cashu", amount: 21, unit: "sat" }],
+    ["an nsec", NSEC, { kind: "nsec" }],
+    ["a macaroon", MACAROON_HEX, { kind: "node-login" }],
+  ])("%s at the end of 6 MiB of hex, base64 or short words is still found", (_, secret, kind) => {
+    for (const before of ["ab".repeat(3 * MiB), "QUJD".repeat(1.5 * MiB), "a ".repeat(3 * MiB)]) {
+      expect(read(`${before} ${secret}`)).toEqual(kind);
+    }
+  });
+
+  it("a Cashu token of several MiB is read whole, its amount with it", () => {
+    // 30,000 proofs of 1 sat: a bound on the token's length would miss it, or read only its start.
+    const token = cashuA(Array<number>(30_000).fill(1));
+    expect(token.length).toBeGreaterThan(5 * MiB);
+    expect(read(`terms: ${token}`)).toEqual({ kind: "cashu", amount: 30_000, unit: "sat" });
+    // One that does not decode is still asked about, without its amount.
+    expect(read(`cashuB${"QUJD".repeat(1.5 * MiB)}`)).toEqual({ kind: "cashu", amount: null, unit: "sat" });
   });
 });
 

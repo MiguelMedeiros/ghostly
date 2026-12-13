@@ -11,8 +11,8 @@ import {
 import { APP_FETCH_HOSTS, APP_FETCH_LIMITS, isAppFetchUrl } from "@ghostly/browser/engine/appFetch";
 import { templateManifest, templatePage, templateReadme } from "./appTemplate";
 import { CliError, localFileError, shownValue } from "./errors";
-import { jsonOut } from "./jsonOut";
 import { findSecret, guardText } from "./secretGuard";
+import { shellPath } from "./shellWord";
 import { nativeEd25519 } from "./nativeEd25519";
 import { ghostlyHome, userPath } from "./profiles";
 
@@ -390,12 +390,6 @@ export async function checkedBundle(source: string): Promise<{ bundle: AppBundle
 const nameFrom = (folder: string) => folder.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 /** An app's name as a title: `my-app` is `My app`. */
 const titleFrom = (name: string) => (name[0]!.toUpperCase() + name.slice(1)).replace(/-/g, " ");
-/**
- * A path as one word of a POSIX shell line: as typed when it is plain, else single-quoted (`My App` is `'My App'`).
- * None for a path the JSON answer would print other than it is (a `"`, a backslash, a control) or holding a `'`, whose
- * quoting takes a backslash: a line copied from the answer would be another command.
- */
-const shellWord = (word: string) => /^[\w@%+=:,./~-]+$/.test(word) ? word : word.includes("'") || jsonOut(word) !== `"${word}"` ? null : `'${word}'`;
 
 /**
  * `app init <dir> [--name <name>] [--title <title>] [--force]`: a small working app in `<dir>` (made when missing),
@@ -437,9 +431,10 @@ export async function initApp(dirArg: string, what: { name?: string; title?: str
   }
   mkdirSync(dir, { recursive: true });
   for (const [path, text] of files) writeWhole(join(dir, path), new TextEncoder().encode(text));
-  // A line to paste: a folder with a space or a `$` stays one word, the folder given; one the answer cannot print as it
-  // is (a quote, a backslash) is left to the person, named in `dir`.
-  const typed = shellWord(dirArg);
+  // A line to paste: a folder with a space or a `$` stays one word, the folder given (`./` before a leading `-`, a
+  // leading `=` or a `~` quoted: see `shellPath`); one the answer cannot print as it is (a quote, a backslash) is left
+  // to the person, named in `dir`.
+  const typed = shellPath(dirArg);
   return {
     dir, name, title, files: files.map(([path]) => path), ...(held.length ? { replaced: held } : {}),
     next: typed === null ? "ghostly app publish <the folder> --key <a key file outside it>" : `ghostly app publish ${typed} --key <a key file outside ${typed}>`,
@@ -453,6 +448,12 @@ function collectFiles(dir: string, leaveOut: Set<string>): { files: { path: stri
   const files: { path: string; full: string; size: number }[] = [];
   const skipped: string[] = [];
   let bytes = 0;
+  // A file left out may sit in a folder named through a symlink and the app's folder by its real path, or the other way
+  // round (as the key check, {@link isInside}): both are compared as written and with the folders' links followed. A
+  // left-out name that is itself a link keeps its name (the file it points at is no output). The walk follows no link,
+  // so a file's real path is the folder's with the same tail.
+  const realDir = realPath(dir);
+  const left = new Set([...leaveOut].flatMap((path) => [path, join(realPath(dirname(path)), basename(path))]));
   const walk = (folder: string) => {
     if (isGhostlyData(folder)) {
       const path = relative(dir, folder).split(sep).join("/") || ".";
@@ -463,7 +464,7 @@ function collectFiles(dir: string, leaveOut: Set<string>): { files: { path: stri
     for (const { raw, name } of names.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
       const full = join(folder, name);
       const path = relative(dir, full).split(sep).join("/");
-      if (leaveOut.has(full)) continue;
+      if (left.has(full) || left.has(join(realDir, relative(dir, full)))) continue;
       if (name.startsWith(".")) { skipped.push(path); continue; }
       if (!Buffer.from(name, "utf8").equals(raw)) throw refused(`${dir} holds a name that is not UTF-8, which no bundle path may be: rename it`, { reason: "bad-path", detail: path });
       const info = lstatSync(full);
@@ -687,7 +688,7 @@ const isInside = (dir: string, path: string) => isUnder(dir, path) || isUnder(re
 
 const isFolder = (path: string) => { try { return lstatSync(path).isDirectory(); } catch { return false; } };
 /** The files of a profile's store (./runtime/storage.ts): two of them in one folder are a store, whatever it is called. */
-const STORE_FILES = ["snapshot.bin", "journal.bin", "rows.db"];
+const STORE_FILES = ["snapshot.bin", "journal.bin", "rows.db", "messages.sqlite", "profile-key.json"];
 /**
  * A Ghostly home (its `current` file beside `profiles/`), a profile's folder (`profiles/<name>/` with its store in
  * `db/`), of any home, or a store's own folder under any name: the store is not encrypted at rest, and its snapshot
@@ -773,7 +774,8 @@ export async function publishApp(dirArg: string, keyArg: string, outArg?: string
   if (previous && previous.publisher !== key.key) {
     throw refused(`${out} is ${appRef(previous.publisher, previous.name)}, signed by another key (${appFingerprint(previous.publisher)}): a version of an app is signed by its own key`, { reason: "other-app" }, { publisher: previous.publisher });
   }
-  if (previous && previous.name !== draft.name) {
+  // A source without a name is not another app: the manifest check below says the name is missing (or not valid).
+  if (previous && typeof draft.name === "string" && previous.name !== draft.name) {
     throw refused(`${out} is the app ${shownValue(previous.name)}, not ${shownValue(draft.name)}: name another --out for another app`, { reason: "other-app" });
   }
 

@@ -43,15 +43,16 @@ export function AppChatPicker({ app, options, onClose }: { app: InstalledAppView
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 sm:p-4 animate-fade-in" {...backdrop}>
       <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="app-chat-picker-title" data-testid="app-chat-picker"
-        className="focus:outline-none w-full sm:max-w-md bg-panel-header border border-border rounded-t-2xl sm:rounded-2xl shadow-2xl p-5 flex flex-col gap-4 max-h-[85dvh] overflow-y-auto pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
+        className="focus:outline-none w-full sm:max-w-md bg-panel-header border border-border rounded-t-2xl sm:rounded-2xl shadow-2xl pt-5 pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] sm:px-5 flex flex-col gap-4 max-h-[85dvh] overflow-y-auto pb-[calc(1.25rem+env(safe-area-inset-bottom))] [[data-keyboard=true]_&]:pb-5">
         <div>
           <h2 id="app-chat-picker-title" className="text-lg font-medium text-text-primary [overflow-wrap:anywhere]">{withName(t("apps.pick.title", { title: NAME }), app.title)}</h2>
           <p className="text-xs text-text-secondary mt-1">{t("apps.pick.hint")}</p>
         </div>
         {searchable && <ChatTargetSearch inputRef={search} list={list} testId="app-chat-picker-search" value={query} onChange={setQuery} />}
         {searchable && <SearchStatus testId="app-chat-picker-found" text={!query.trim() ? "" : shown.length ? t("chat.forward.found", { count: shown.length }) : t("chat.forward.noMatch")} />}
-        {/* The search stays in sight while the chats scroll under it; as tall as its rows, as in Forward. */}
-        <div className="min-h-0 flex-auto overflow-y-auto">
+        {/* The search stays in sight while the chats scroll under it; as tall as its rows, as in Forward, and at least
+            one row tall when the on-screen keyboard leaves a short screen so the dialog scrolls to the chats. */}
+        <div className={`${searchable && shown.length > 0 ? "min-h-14" : "min-h-11"} flex-auto overflow-y-auto`}>
           {!searchable
             ? <p className="text-sm text-text-muted" data-testid="app-chat-picker-none">{t("apps.pick.none")}</p>
             : shown.length === 0
