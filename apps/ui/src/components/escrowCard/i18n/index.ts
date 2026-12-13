@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { useI18n } from "../../../contexts/I18nContext";
+import { useI18n, type Translate } from "../../../contexts/I18nContext";
+import { knownErrorText } from "../../../lib/errorText";
+import { isolate } from "../../../lib/ownStatus";
 import type { Language } from "../../../lib/settings";
 import { translateWith } from "../../../locales/translate";
 import en from "./en.json";
@@ -93,19 +95,34 @@ const LOCALIZED_ERROR_CODES = new Set<keyof EscrowCardDict["errors"]>([
   "dust_amount",
   "fee_above_cap",
   "fee_below_relay_floor",
+  "foreign_utxo",
+  "incomplete_signatures",
   "invalid_address",
+  "invalid_collateral_type",
+  "invalid_frame",
   "invalid_psbt_or_tx",
+  "invalid_pubkey",
+  "invalid_quorum",
   "invalid_signature",
   "invalid_terms_hash",
   "invalid_timelock",
   "invalid_transition",
   "mainnet_disabled",
+  "mismatched_outputs",
   "network_mismatch",
+  "no_wallet",
+  "no_wallet_mainnet",
   "unknown_network",
 ]);
 
-/** Maps `PlsEscrowError` / `validateEscrowPayoutAddress` error codes (and port-serialized messages) to localized strings. */
-export function localizeEscrowError(err: unknown, e: EscrowCardTranslate): string {
+const NETWORK_NAMES = new Set<string>(Object.keys(en.network));
+
+/**
+ * Maps `PlsEscrowError` / `validateEscrowPayoutAddress` error codes (and port-serialized messages) to localized strings.
+ * `t`, the app's translator, says a wallet's own errors (not enough coins, a source gone) the way the app says them
+ * elsewhere; an error none of these know is shown as it came.
+ */
+export function localizeEscrowError(err: unknown, e: EscrowCardTranslate, t?: Translate): string {
   if (err && typeof err === "object") {
     const rawCode = (err as { code?: unknown }).code;
     if (
@@ -121,6 +138,13 @@ export function localizeEscrowError(err: unknown, e: EscrowCardTranslate): strin
       : err && typeof err === "object" && typeof (err as { reason?: unknown }).reason === "string"
         ? String((err as { reason: string }).reason)
         : String(err);
+  if (/No Mainnet on-chain Bitcoin source connected/i.test(msg)) return e("errors.no_wallet_mainnet");
+  if (/No Testnet on-chain Bitcoin source connected/i.test(msg)) return e("errors.no_wallet");
+  const otherChain = /Your Bitcoin source is on \S+, not (\w+)/i.exec(msg)?.[1];
+  if (otherChain) {
+    const name = NETWORK_NAMES.has(otherChain) ? e(`network.${otherChain as keyof EscrowCardDict["network"]}`) : otherChain;
+    return e("errors.wallet_network", { network: isolate(name) });
+  }
   if (/mainnet.+disabled|bc1/i.test(msg)) return e("errors.mainnet_disabled");
   if (/network mismatch|hrp|prefix/i.test(msg)) return e("errors.network_mismatch");
   if (/already bound as|duplicate/i.test(msg)) return e("errors.duplicate_pubkey");
@@ -128,5 +152,5 @@ export function localizeEscrowError(err: unknown, e: EscrowCardTranslate): strin
   if (/already used by escrow|address_in_use/i.test(msg)) return e("errors.address_in_use");
   if (/dust/i.test(msg)) return e("errors.dust_amount");
   if (/payout address|valid.+address|bech32/i.test(msg)) return e("errors.invalid_address");
-  return msg;
+  return (t && knownErrorText(err, t)) || msg;
 }

@@ -63,6 +63,15 @@ describe("a contact's proof at its expiry, with nothing new from the engine", ()
     expect(mark()).toHaveAttribute("data-state", "expired");
   });
 
+  it("turns a mark expiring when a proof made long ago and checked just now enters its last week", () => {
+    const { engine } = renderApp(<IdentityStack peerKey={PEER} name="Alice" onOpen={() => {}} />);
+    // A 90-day proof shared in a new chat 83 days in: checked here now, its last week starts in a minute all the same.
+    act(() => engine.update({ links: [withReceived([receivedView({ issuedAt: now() - 83 * DAY + 60, verifiedAt: now(), expiresAt: now() + 7 * DAY + 60 })])] }));
+    expect(mark()).toHaveAttribute("data-state", "verified");
+    advance(61_000);
+    expect(mark()).toHaveAttribute("data-state", "expiring");
+  });
+
   it("waits for a proof that expires in 400 days in steps setTimeout can take, drawing nothing meanwhile", () => {
     let draws = 0;
     const waits = vi.spyOn(globalThis, "setTimeout");
