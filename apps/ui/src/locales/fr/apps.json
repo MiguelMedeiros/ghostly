@@ -130,7 +130,6 @@
     "inStore": "Dans {{name}}",
     "install": "Installer",
     "installNamed": "Installer {{title}}",
-    "updateNamed": "Mettre à jour {{title}}",
     "installOpen": "Installer et ouvrir",
     "ipInfo": "Ghostly télécharge l'app depuis {{host}}, qui apprend votre adresse IP et à quel moment.",
     "ipInfoOffline": "L'app n'a pas accès à Internet, mais son éditeur peut quand même apprendre votre adresse IP et quand vous l'ouvrez.",
@@ -163,6 +162,7 @@
     "unknownPublisher": "Éditeur inconnu",
     "unknownPublisherInfo": "N'importe qui peut signer une app avec une nouvelle clé. Seule une boutique que vous avez ajoutée peut garantir son éditeur. Comparez la clé avec celle que publie l'éditeur.",
     "update": "Mettre à jour",
+    "updateNamed": "Mettre à jour {{title}}",
     "webkit": "Dans ce navigateur, une app peut quand même contacter d'autres serveurs.",
     "webkitInfo": "Safari et tout navigateur sur iPhone ou iPad laissent une app ouvrir des connexions que Ghostly ne peut pas bloquer. Ces serveurs apprennent votre adresse IP. L'app de bureau les bloque."
   },

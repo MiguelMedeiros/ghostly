@@ -129,7 +129,6 @@
     "inStore": "Em {{name}}",
     "install": "Instalar",
     "installNamed": "Instalar {{title}}",
-    "updateNamed": "Atualizar {{title}}",
     "installOpen": "Instalar e abrir",
     "ipInfo": "O Ghostly baixa o app de {{host}}, que fica sabendo do seu endereço IP e de quando.",
     "ipInfoOffline": "O app não tem acesso à internet, mas o publicador ainda pode saber seu endereço IP e quando você o abre.",
@@ -162,6 +161,7 @@
     "unknownPublisher": "Publicador desconhecido",
     "unknownPublisherInfo": "Qualquer pessoa pode assinar um app com uma chave nova. Só uma loja que você adicionou pode garantir o publicador dele. Compare a chave com a que o publicador divulga.",
     "update": "Atualizar",
+    "updateNamed": "Atualizar {{title}}",
     "webkit": "Neste navegador, um app ainda pode contatar outros servidores.",
     "webkitInfo": "O Safari e qualquer navegador no iPhone ou iPad deixam um app abrir conexões que o Ghostly não consegue bloquear. Esses servidores ficam sabendo do seu endereço IP. O app para desktop as bloqueia."
   },

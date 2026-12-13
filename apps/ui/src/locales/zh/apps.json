@@ -129,7 +129,6 @@
     "inStore": "在 {{name}} 中",
     "install": "安装",
     "installNamed": "安装 {{title}}",
-    "updateNamed": "更新 {{title}}",
     "installOpen": "安装并打开",
     "ipInfo": "Ghostly 从 {{host}} 下载应用，该主机会知道你的 IP 地址和下载时间。",
     "ipInfoOffline": "该应用无法访问互联网，但其发布者仍可能知道你的 IP 地址以及你何时打开它。",
@@ -162,6 +161,7 @@
     "unknownPublisher": "未知发布者",
     "unknownPublisherInfo": "任何人都可以用新密钥签名应用。只有你添加的商店才能为其发布者担保。请将密钥与发布者公布的密钥进行比对。",
     "update": "更新",
+    "updateNamed": "更新 {{title}}",
     "webkit": "在此浏览器中，应用仍可能连接其他服务器。",
     "webkitInfo": "Safari 以及 iPhone 和 iPad 上的所有浏览器，都允许应用建立 Ghostly 无法阻止的连接。这些服务器会知道你的 IP 地址。桌面应用会阻止这些连接。"
   },
