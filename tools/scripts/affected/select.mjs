@@ -152,6 +152,9 @@ export const UNIT_PROJECTS = [
       "apps/web/public/app-frame.html": ["webAppsTestFlag"],
       "e2e/desktop/compat.spec.ts": ["fetchCompatDesktop"],
       "e2e/infra/docker-compose.yml": ["e2eInfra"],
+      // The macOS Desktop gate's test follows what the macOS specs, their setup and support and the voice check import
+      // and name.
+      "{e2e/desktop-macos/**,e2e/playwright.desktop-macos.config.ts,e2e/support/**,e2e/matrix/**,tools/scripts/voice-media/**}": ["ci-changes"],
       "{e2e/infra/sfu-token,e2e/infra/atproto,infra/services/hyperdht-relay,infra/services/pkarr-relay}/{package.json,package-lock.json,Dockerfile}": ["sfuToken"],
       // Named through a list or a parameter, so the by-name guard can't see them.
       "{infra/docker-compose.yml,apps/website/docker-compose.yml}": ["composePorts"],
@@ -303,7 +306,8 @@ export function unitLoads(units, count) {
 
 /**
  * About how long a unit project's run takes: the test files the import graph reaches from what vitest is given
- * (testsReaching, and the test files among them), or all of the project's test files when it runs whole, and the
+ * (testsReaching by the imports left at run time, as vitest follows them, and the test files among them), or all of
+ * the project's test files when it runs whole, and the
  * seconds CI took for those (`seconds`: tools/scripts/test-durations.json; a file with no time counts as a typical one,
  * the median, as tools/vitest.shards.ts weighs it). Vitest also follows core's barrel, so it may run a few more: a
  * core change whose plan reached 735 UI test files (762 s recorded) ran 795 of them in 512 s on a draft runner.
@@ -318,7 +322,7 @@ export function unitEstimate(unit, files, seconds, packages) {
   const mine = (f) => isTest(f) && globs.some((re) => re.test(f));
   const tests = unit.mode === "whole"
     ? Object.keys(files).filter(mine)
-    : [...new Set([...(unit.files ?? []).filter(mine), ...testsReaching(unit.files ?? [], files, unit.tests, packages)])];
+    : [...new Set([...(unit.files ?? []).filter(mine), ...testsReaching(unit.files ?? [], files, unit.tests, packages, { types: false })])];
   const known = Object.values(seconds).sort((a, b) => a - b);
   const typical = known.length ? known[Math.floor(known.length / 2)] : 1;
   return { tests: tests.length, seconds: Math.round(tests.reduce((sum, f) => sum + (seconds[f] ?? typical), 0)) };
@@ -494,10 +498,12 @@ export function specsImporting(changed, e2eFiles) {
  * @param {Record<string, string>} files  path → text of the files to follow
  * @param {string[]} tests  globs of the test files wanted
  * @param {Record<string, [string, string][]>} [packages]  the workspaces' exports (workspaceExports)
+ * @param {{ types?: boolean }} [options]  types: false follows only the imports left at run time (withoutTypeImports),
+ *   as `vitest related` does; the plan's estimate counts those
  * @returns {string[]} those test files, sorted
  */
-export function testsReaching(changed, files, tests, packages) {
-  const importers = importersOf(files, packages);
+export function testsReaching(changed, files, tests, packages, { types = true } = {}) {
+  const importers = importersOf(files, packages, types);
   const wanted = tests.map(globToRegExp);
   const seen = new Set(changed);
   const queue = changed.map(stripExt);
@@ -513,26 +519,49 @@ export function testsReaching(changed, files, tests, packages) {
   return [...out].sort();
 }
 
-/** testsReaching's graphs, by `files` record and exports map: plan() asks once per unit project with the same two. */
+/** testsReaching's graphs, by `files` record, exports map and `types`: plan() asks once per unit project with the same. */
 const importerGraphs = new WeakMap();
 
-/** Module (no extension, and its `/index`) → the files that import it. `files` is read once: change none after. */
-function importersOf(files, packages) {
+/**
+ * `text` without its type-only imports and re-exports (`import type`, `export type … from`, an import whose every name
+ * is `type`): esbuild drops them, so Vitest's graph never follows them. A browser devices/store.ts change reached 571
+ * browser test files through them, 237 without; `vitest related` ran 230 (931 s recorded predicted, 387 s ran).
+ */
+export function withoutTypeImports(text) {
+  return text
+    .replace(/\b(?:import|export)\s+type\s+(?:\*(?:\s+as\s+[\w$]+)?|\{[^}]*\}|[\w$]+)\s*from\s*["'][^"']*["']/g, "")
+    .replace(/\bimport\s*\{([^}]*)\}\s*from\s*["'][^"']*["']/g, (all, names) => {
+      const list = names.split(",").map((n) => n.trim()).filter(Boolean);
+      return list.length && list.every((n) => /^type\s/.test(n)) ? "" : all;
+    });
+}
+
+/**
+ * Module (no extension, and its `/index`) → the files that import it; with `types` false, by the imports left at run
+ * time only. Both graphs are made in one pass, so `files` is read once: change none after.
+ */
+function importersOf(files, packages, types = true) {
   let graphs = importerGraphs.get(files);
   if (!graphs) importerGraphs.set(files, (graphs = new Map()));
-  let importers = graphs.get(packages);
-  if (importers) return importers;
-  importers = new Map();
-  for (const [path, text] of Object.entries(files)) {
-    for (const dep of [...relativeImports(path, text), ...packageImports(text, packages).filter((d) => d !== CORE_INDEX)]) {
-      for (const key of [dep, `${dep}/index`]) {
-        if (!importers.has(key)) importers.set(key, new Set());
-        importers.get(key).add(path);
+  let pair = graphs.get(packages);
+  if (!pair) {
+    pair = { true: new Map(), false: new Map() };
+    const add = (importers, deps, path) => {
+      for (const dep of deps) {
+        for (const key of [dep, `${dep}/index`]) {
+          if (!importers.has(key)) importers.set(key, new Set());
+          importers.get(key).add(path);
+        }
       }
+    };
+    const depsOf = (path, text) => [...relativeImports(path, text), ...packageImports(text, packages).filter((d) => d !== CORE_INDEX)];
+    for (const [path, text] of Object.entries(files)) {
+      add(pair.true, depsOf(path, text), path);
+      add(pair.false, depsOf(path, withoutTypeImports(text)), path);
     }
+    graphs.set(packages, pair);
   }
-  graphs.set(packages, importers);
-  return importers;
+  return pair[types];
 }
 
 /**
@@ -642,10 +671,12 @@ export function filesNaming(changed, files, keep, folders = true) {
   const exact = new Set(changed);
   // A file is read only when it holds the name of a changed file or of a folder one is in.
   const words = [...new Set(changed.flatMap((p) => (folders ? p.split("/") : [p.split("/").pop()])))];
+  // The folders a changed file is in, at every depth: one lookup per folder named, not one pass over `changed`.
+  const above = new Set(folders ? changed.flatMap((p) => p.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))) : []);
   const out = [];
   for (const [path, text] of Object.entries(files)) {
     if (!keep(path) || !words.some((w) => text.includes(w))) continue;
-    if (namedPaths(path, text).some((n) => exact.has(n.path) || (folders && n.dir && changed.some((c) => c.startsWith(`${n.path}/`))))) out.push(path);
+    if (namedPaths(path, text).some((n) => exact.has(n.path) || (n.dir && above.has(n.path)))) out.push(path);
   }
   return out.sort();
 }

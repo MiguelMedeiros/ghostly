@@ -1,36 +1,9 @@
 import { rmSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { error, ghostly, home, ok } from "./support/cli";
+import { error, ghostly, home, localRelay, ok, type LocalRelay } from "./support/cli";
 // @ts-expect-error Native fixture is deliberately directly executable JavaScript.
 import { startTestBunker } from "../../browser/test/helpers/nostrBunker.mjs";
 // covers: headless.identities
-
-/** A Pkarr relay on loopback that counts each request. */
-async function countingRelay() {
-  const packets = new Map<string, Buffer>();
-  const relay = { url: "", requests: [] as string[], close: () => {} };
-  const server = createServer((request, response) => {
-    const chunks: Buffer[] = [];
-    request.on("data", (c: Buffer) => chunks.push(c));
-    request.on("end", () => {
-      relay.requests.push(request.method ?? "?");
-      const key = new URL(request.url ?? "/", "http://relay").pathname.slice(1);
-      if (request.method === "PUT") {
-        packets.set(key, Buffer.concat(chunks));
-        response.writeHead(204).end();
-        return;
-      }
-      const packet = packets.get(key);
-      response.writeHead(packet ? 200 : 404).end(packet);
-    });
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  relay.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  relay.close = () => { server.closeAllConnections(); server.close(); };
-  return relay;
-}
 
 /**
  * One-shot `identity add` and `identity complete` never tell a saved chat or group anything (`identity share` does).
@@ -40,13 +13,13 @@ async function countingRelay() {
  * bad subject, or Pubky's max timeout.
  */
 describe("one-shot identity add and identity complete start no saved chat", { timeout: 120_000 }, () => {
-  let relay: Awaited<ReturnType<typeof countingRelay>>;
+  let relay: LocalRelay;
   const dir = home("identity-oneshot-no-chat-start");
   let env: NodeJS.ProcessEnv;
   const sshKey = `SHA256:${"A".repeat(43)}`;
 
   beforeAll(async () => {
-    relay = await countingRelay();
+    relay = await localRelay();
     env = { GHOSTLY_PKARR_RELAYS: relay.url };
     for (const label of ["bob", "carol", "dave", "erin"]) {
       ok(await ghostly(["--home", dir, "invite", "create", "--label", label], { env }));
