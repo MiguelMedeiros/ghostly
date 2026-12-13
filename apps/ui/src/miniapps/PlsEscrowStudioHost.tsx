@@ -1,4 +1,4 @@
-import { createElement, useEffect, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
+import { createElement, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../contexts/I18nContext";
 import { useIsLocked } from "../contexts/LockScreenContext";
@@ -6,6 +6,7 @@ import type { Language } from "../lib/settings";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { focusLost } from "../lib/focus";
 import { reloadIfServed } from "../lib/reloadIfServed";
+import { useTryAgain } from "../lib/apps/tryAgain";
 import { Button, Spinner } from "../components/wallet/ui";
 import { loadPlsEscrowStudio, studioLauncherCopy, type StudioChatContext, type StudioMode, type StudioTabId } from "./studioRegistry";
 
@@ -23,7 +24,10 @@ const subscribeStudio = (listener: () => void) => {
     studioListeners.delete(listener);
   };
 };
-let LoadedStudio: ComponentType<StudioProps> | null = null;
+/** `headingId`: the id the Studio gives its visible heading, the one that names the host's dialog. */
+type LoadedStudioProps = StudioProps & { headingId?: string };
+
+let LoadedStudio: ComponentType<LoadedStudioProps> | null = null;
 let loadLocale: ((language: Language) => Promise<void>) | null = null;
 let studioInFlight: Promise<void> | null = null;
 let studioFailures = 0;
@@ -42,7 +46,7 @@ function studioChanged(): void {
   for (const listener of studioListeners) listener();
 }
 
-function LoadedStudioView(props: StudioProps) {
+function LoadedStudioView(props: LoadedStudioProps) {
   return LoadedStudio ? createElement(LoadedStudio, props) : null;
 }
 
@@ -90,13 +94,18 @@ export function PlsEscrowStudioHost({
   const copy = studioLauncherCopy(language);
   const locked = useIsLocked();
   const dialogRef = useRef<HTMLDivElement>(null);
+  // Once loaded, the dialog is named by the heading it shows (Protected Payment, or the Studio's in Developer tools).
+  const headingId = useId();
   const backdrop = useBackdropDismiss(onClose);
   // The language it opens in: one chosen while it is open is the Studio's own to load (useStudioI18n), its page kept.
   const [openedIn] = useState(language);
   const studioReady = useSyncExternalStore(subscribeStudio, () => isStudioLoaded(openedIn));
   const [failed, setFailed] = useState(false);
-  const [busy, setBusy] = useState<"retry" | "reload" | null>(null);
   const [failedAgain, setFailedAgain] = useState(false);
+  // Try again as the Apps page's: each try that ends counted, and why it failed keyed on it, a new alert read out again.
+  const tryAgain = useTryAgain(() => requestStudio(openedIn).then(() => setFailed(false), () => setFailedAgain(true)));
+  const [reloading, setReloading] = useState(false);
+  const busy = tryAgain.busy ? "retry" : reloading ? "reload" : null;
 
   useDialogFocus(dialogRef, onClose);
 
@@ -129,30 +138,22 @@ export function PlsEscrowStudioHost({
     }
   }, [studioReady]);
 
-  const retry = async () => {
+  const retry = () => {
     if (busy) return;
-    setBusy("retry");
-    try {
-      await requestStudio(openedIn);
-      setFailed(false);
-      setBusy(null);
-    } catch {
-      setFailedAgain(true);
-      setBusy(null);
-    }
+    tryAgain.again();
   };
 
   const reload = async () => {
     if (busy) return;
-    setBusy("reload");
+    setReloading(true);
     await reloadIfServed(location.hash || undefined);
-    setBusy(null);
+    setReloading(false);
   };
 
   return createPortal(
     <div
       data-testid="pls-escrow-studio-backdrop"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-4 animate-fade-in"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 pt-[max(0.75rem,env(safe-area-inset-top))] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] sm:pt-[max(1rem,env(safe-area-inset-top))] sm:pb-[max(1rem,env(safe-area-inset-bottom))] sm:pl-[max(1rem,env(safe-area-inset-left))] sm:pr-[max(1rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:sm:pb-2 animate-fade-in"
       {...backdrop}
     >
       <div
@@ -160,18 +161,24 @@ export function PlsEscrowStudioHost({
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-label={copy.title}
-        className="flex flex-col max-h-[calc(100dvh-max(0.75rem,env(safe-area-inset-top)))] sm:max-h-[92dvh] w-full sm:max-w-2xl min-w-0 overflow-hidden rounded-t-3xl sm:rounded-2xl border border-border bg-panel-header shadow-2xl focus:outline-none pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+        aria-label={studioReady ? undefined : copy.title}
+        aria-labelledby={studioReady ? headingId : undefined}
+        className="flex flex-col max-h-[min(100%,calc(100dvh-max(0.75rem,env(safe-area-inset-top))))] sm:max-h-[min(92dvh,100%)] w-full sm:max-w-2xl min-w-0 overflow-hidden rounded-t-3xl sm:rounded-2xl border border-border bg-panel-header shadow-2xl focus:outline-none pb-[max(0.75rem,env(safe-area-inset-bottom))] [[data-keyboard=true]_&]:pb-2"
       >
         {studioReady ? (
-          <LoadedStudioView chat={chat} initialTab={initialTab} initialMode={initialMode} onClose={onClose} />
+          <LoadedStudioView
+            chat={chat}
+            initialTab={initialTab}
+            initialMode={initialMode}
+            headingId={headingId}
+            onClose={onClose}
+          />
         ) : failed ? (
           <div
-            role="alert"
             data-testid="pls-studio-not-loaded"
             className="p-5 space-y-3 text-start min-w-0 overflow-y-auto"
           >
-            <div className="space-y-1 min-w-0">
+            <div key={tryAgain.tries} role="alert" data-testid="pls-studio-not-loaded-why" className="space-y-1 min-w-0">
               <p className="text-sm font-semibold text-text-primary break-words">{t("errors.app.partNotLoaded")}</p>
               <p className="text-xs text-text-secondary break-words">{t("app.pageNotLoaded.hint")}</p>
             </div>
@@ -181,7 +188,7 @@ export function PlsEscrowStudioHost({
                 data-testid="pls-studio-retry"
                 loading={busy === "retry"}
                 disabled={busy !== null}
-                onClick={() => void retry()}
+                onClick={retry}
               >
                 {t("app.pageNotLoaded.tryAgain")}
               </Button>

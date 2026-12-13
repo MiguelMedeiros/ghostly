@@ -5,6 +5,7 @@ import { AvatarOpener } from "../components/AvatarViewer";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { useComposition } from "../hooks/useComposition";
 import { useOpenedHeading } from "../hooks/useOpenedHeading";
+import { useCopyKey } from "../hooks/useCopyKey";
 import { draftDirection } from "../lib/documentLanguage";
 import { DeleteChatDialog } from "../components/DeleteChatDialog";
 import { isolate } from "../lib/ownStatus";
@@ -27,6 +28,7 @@ import { ChatServicesDialog } from "../components/ChatServicesDialog";
 const ChatAppsDialog = lazy(() => import("../components/apps/ChatAppsDialog").then((m) => ({ default: m.ChatAppsDialog })));
 const LazyPlsEscrowStudioHost = lazy(() => import("../miniapps/PlsEscrowStudioHost").then((m) => ({ default: m.PlsEscrowStudioHost })));
 import { ChatAppResumeSlot, ChatAppSlot } from "../components/apps/ChatAppSlot";
+import { StudioLoading } from "../components/apps/StudioLoading";
 import { appWithContact, chatAppOver, takeOpenRequest, useChatAppCovers, useOpenRequested } from "../lib/apps/running";
 import { useToast } from "../hooks/useToast";
 import { Toast } from "../components/ui/Toast";
@@ -121,6 +123,7 @@ import { useIncomingCallNotice } from "../hooks/useIncomingCallNotice";
 import { useChatLink } from "../hooks/useChatLink";
 import { useSameValue } from "../hooks/useSameValue";
 import { useHandler } from "../hooks/useHandler";
+import { Notice } from "../components/ui/Notice";
 import { useEngineValue } from "../lib/engineState";
 import { useTypingSender } from "../hooks/useTyping";
 import { ChatSubtitle } from "../components/TypingIndicator";
@@ -521,15 +524,17 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
    * Nothing is sent — the contact keeps what it has.
    *
    * A message of mine still waiting to be sent (Cancel sending) is the engine's to send: it goes from the chat only
-   * once the engine took the delete. One refused (limited mode) stays, and the rejection says why under it.
+   * once the engine took the delete. One refused (limited mode) stays, and the rejection says why under it. So does any
+   * message the engine keeps while it is in limited mode, which refuses every delete (`kept`: not a line of the page's
+   * own, as a call's): gone here only, the engine's row stayed, found by the chat list's search and kept in an export.
    *
    * This and the other actions of a message row are one function each for the page's life, doing what the page says when
    * pressed: a row is drawn again only when what it shows changes (`MessageRow`), so it holds them from an earlier draw.
    */
-  const forgetMessage = useHandler(async (messageId: string, waiting = false): Promise<void> => {
+  const forgetMessage = useHandler(async (messageId: string, waiting = false, kept = false): Promise<void> => {
     // What plays from it stops with it, before its bubble leaves the screen and would hand it to the bar.
     stopPlayingMessages([messageId]);
-    if (waiting) {
+    if (waiting || (kept && engine.state?.limited)) {
       if (peerKey && platform) await platform.deleteMessage(peerKey, messageId);
       deleteMessage(messageId);
       forgetSentOriginal(sessionId, messageId);
@@ -641,7 +646,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const appCovers = useChatAppCovers(appHere);
   // An app the person opened here from the Apps page (its chat picker): opened once this chat shows, as + → Apps opens
   // one. What went wrong shows in + → Apps; while an app covers the chat (+ → Apps with it), on a card over that app.
-  const [appsError, setAppsError] = useState<string | null>(null);
+  // Each failure is its own object: + → Apps, open meanwhile, says the same reason again for another open that failed.
+  const [appsError, setAppsError] = useState<{ why: string } | null>(null);
   const { toast: appWhy, show: showAppWhy, dismiss: dismissAppWhy } = useToast();
   const sayAppWhy = useCallback((why: string, title: string) => {
     if (appHere) showAppWhy(why, { title: appWithContact(title, appHere, t) });
@@ -661,7 +667,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       const { appErrorText } = await import("../lib/apps/errors");
       const why = appErrorText(e, t);
       if (chatAppOver(appHere)) sayAppWhy(why, request.app.title);
-      else { setAppsError(why); setShowApps(true); }
+      else { setAppsError({ why }); setShowApps(true); }
     });
   }, [visible, appHere, openRequested, chatLink?.blocked, t, sayAppWhy]);
   /**
@@ -849,6 +855,16 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     setChatOnCall(sessionId, callHoldsChat);
   }, [onCallChange, sessionId, onCall, callHoldsChat]);
   useEffect(() => { setChatRingsIn(sessionId, ringsIn ? rejectCall : null); }, [sessionId, ringsIn, rejectCall]);
+  // Blocked during a call: nothing of the contact is heard any more (its hang-up included), so the call ends here. One
+  // that rings in stops with nothing sent, no decline and no line in the chat, as if this app were closed; one that is
+  // on, or rings on their side, ends as a hang-up does. Nor is a call that waits for the contact's app to wake placed.
+  const endCallOfBlocked = useHandler(() => {
+    if (webrtc.callState !== "idle") webrtc.hangUp(!ringsIn, !ringsIn);
+    wakeCall.cancel();
+  });
+  // So also when the block comes from elsewhere: another tab of the extension (one engine), an engine client.
+  const blockedOnCall = !!chatLink?.blocked && onCall;
+  useEffect(() => { if (blockedOnCall) endCallOfBlocked(); }, [blockedOnCall, endCallOfBlocked]);
 
   // What the contact last said on the session wins over a name read out of an older message.
   const contactNick = profileNick !== undefined ? profileNick : peerNick;
@@ -917,15 +933,26 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const cardRows = useMemo(() => pickCardRow(messages), [pickCardRow, messages]);
   const goingCards = useMemo(() => goingCardCount(cardEntries(cardRows)), [cardRows]);
   useEffect(() => { setTasksOpen(false); setShowMore(false); }, [sessionId]);
+  // A reaction or a pin the engine refuses (limited mode, a compatibility chat) shows nothing on the row: why is said
+  // in the chat's notice, as a group's, for the chat it was about (another chat opened on this page shows none).
+  const [refused, setRefused] = useState<{ sessionId: string; problem: Problem } | null>(null);
+  const refusal = refused?.sessionId === sessionId ? refused.problem : null;
+  // Gone once the chat is left, as a group's: the page stays for each chat opened, and said it again hours later.
+  useEffect(() => { if (!visible) setRefused(null); }, [visible]);
+  const sayRefusal = (call: Promise<{ error?: string | null }>) => {
+    const about = sessionId;
+    setRefused(null);
+    void call.then(result => { if (result.error) throw new Error(result.error); }).catch(e => setRefused({ sessionId: about, problem: problemText(e, t) }));
+  };
   // Reactions (WISP 400 § Reactions): the engine keeps them and tells the contact; a failure leaves the chips as they were.
   const react = useHandler((messageId: string, emoji: string) => {
-    if (chatLink?.id) void engine.call("react", { linkId: chatLink.id, messageId, emoji }).catch(() => {});
+    if (chatLink?.id) sayRefusal(engine.call("react", { linkId: chatLink.id, messageId, emoji }));
   });
   const reactionName = useCallback((by: string) => by === "peer" ? lineName : by.slice(0, 8), [lineName]);
   // The pinned message (WISP 400 § Pinned message): one per chat; the engine keeps it and tells the contact.
   const pin = paired ? chatLink?.pin : undefined;
   const pinMessage = useHandler((messageId: string | undefined, remove: boolean = false) => {
-    if (chatLink?.id) void engine.call("pinMessage", { linkId: chatLink.id, messageId, remove }).catch(() => {});
+    if (chatLink?.id) sayRefusal(engine.call("pinMessage", { linkId: chatLink.id, messageId, remove }));
   });
   const pinRow = useHandler((message: ChatMessage) => pinMessage(message.id, replyTarget(message) === pin?.id));
   const saveRow = useHandler((messageId: string) => {
@@ -965,12 +992,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const setBlocked = (blocked: boolean) => {
     setConfirmBlock(false);
     if (!blockKey) return;
-    // Blocked during a call (⋮, or the ringing card's Block contact): nothing of the contact is heard any more (its
-    // hang-up included), so the call ends here. One that rings in stops with nothing sent, no decline and no line in the
-    // chat, as if this app were closed; one that is on, or rings on their side, ends as a hang-up does.
-    if (blocked && webrtc.callState !== "idle") webrtc.hangUp(!ringsIn, !ringsIn);
-    // Nor is a call that waits for the contact's app to wake placed once it does.
-    if (blocked) wakeCall.cancel();
+    // Blocked during a call (⋮, or the ringing card's Block contact): it ends at once, before the engine says so.
+    if (blocked) endCallOfBlocked();
     void engine.call("setContactBlocked", { peerPubKeyZ32: blockKey, blocked }).catch(() => {});
   };
 
@@ -1321,6 +1344,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       <ChatSearchBar search={search} nameOf={m => nameOf(m.sender === "me" ? "me" : "peer") ?? shownName} appCards={appCards} />
       {appHere && <ChatAppResumeSlot linkId={appHere} />}
       <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards} installed={installed} />
+      {refusal && <div role="status" data-testid="chat-notice" className="px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border">
+        <Notice problem={refusal} className="text-xs" />
+      </div>}
       <EscrowBarSlot linkId={paired ? chatLink?.id : undefined} returnFocus={optionsRef} />
 
       <PeerServices peerPubKey={params.peerPubKeyB64} showLink={!paired} onManage={() => setShowServices(true)} />
@@ -1352,7 +1378,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
             <PairingScene id={pairingSceneId} progress={pairing.progress} contact={shownName}
               retry={() => void pairing.retry()} retrying={pairing.retrying} retryError={pairing.retryError} />
           )}
-          {inviteCode && (
+          {/* Only once the chat's history was read too (`loaded`, as the empty-chat hint below): a chat whose first
+              message went out before the contact came had no rows for a moment after a reload, and showed the card. */}
+          {inviteCode && loaded && (
             <InviteCard code={inviteCode} shown={!pairedReady && !invitePast && rawMessages.length === 0} />
           )}
           </div></div>
@@ -1386,7 +1414,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
                 peerPubKey={params.peerPubKeyB64}
                 peerNick={contactNick}
                 contactName={isAnonymous ? "" : lineName}
-                onDelete={() => forgetMessage(row.message.id, row.message.sender === "me" && row.message.delivery === "waiting")}
+                onDelete={() => forgetMessage(row.message.id, row.message.sender === "me" && row.message.delivery === "waiting", row.message.sender !== "system")}
                 onDeleteForEveryone={paired && chatLink && removableForEveryone(row.message) ? () => removeForEveryone(row.message.id) : undefined}
                 // Only a paired chat carries replies; a compatibility chat's contact would see the text alone.
                 onReply={paired && replyTarget(row.message) ? () => { setEditing(null); setReplyingTo(row.message); } : undefined}
@@ -1558,7 +1586,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         </Suspense>
       )}
       {showEscrowStudio && paired && chatLink && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<StudioLoading onClose={() => setShowEscrowStudio(false)} />}>
           <LazyPlsEscrowStudioHost
             chat={{ linkId: chatLink.id, contactName: shownName, blocked: !!chatLink.blocked }}
             onClose={() => setShowEscrowStudio(false)}
@@ -1703,29 +1731,25 @@ function LastSyncRow({ peerKey }: { peerKey: string }) {
   return <TechInfoRow label={t("chat.tech.lastSync")} value={lastSync ? formatAt(lastSync, { timeStyle: "medium" }, language) : "—"} />;
 }
 
+/** A copyable row says Copied only once the key is copied, and Not copied when refused: `status` says it too. */
 function TechInfoRow({ label, value, mono, copyable }: { label: string; value: string; mono?: boolean; copyable?: boolean }) {
-  const [copied, setCopied] = useState(false);
+  const { copied, failed, copy, status } = useCopyKey(value, { sayFailed: true });
   const { t } = useI18n();
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(value);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
 
   return (
     <div className="flex justify-between gap-3 text-xs">
       <span className="text-text-muted shrink-0">{label}</span>
-      {copyable ? (
+      {copyable ? (<>
+        {status}
         <button
           type="button"
-          onClick={handleCopy}
+          onClick={copy}
           className={`text-end break-all bg-transparent border-none p-0 cursor-pointer hover:text-accent transition-colors max-md:min-h-6 ${mono ? "font-mono" : ""} ${copied ? "text-accent" : "text-text-secondary"}`}
           title={t("chat.message.copyHint")}
         >
-          {copied ? t("common.copied") : value}
+          {copied ? t("common.copied") : failed ? t("common.notCopied") : value}
         </button>
-      ) : (
+      </>) : (
         <span className={`text-text-secondary text-end break-all ${mono ? "font-mono" : ""}`}>
           {value}
         </span>

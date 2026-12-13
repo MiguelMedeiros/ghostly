@@ -1,7 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { readAppStore } from "./store-core/appStore";
 import { toBase64Url } from "./store-core/bytes";
-import { APP_ICON_PATH, APP_PERMISSIONS, appViewOf, readAppBundle, type AppBundle, type AppPermission, type AppViewMode } from "./store-core/appBundle";
+import { APP_ICON_PATH, APP_PERMISSIONS, appViewOf, isAppUrl, readAppBundle, type AppBundle, type AppPermission, type AppViewMode } from "./store-core/appBundle";
 import { readCanonicalJson } from "./store-core/canonicalJson";
 import {
   APP_STATEMENT_LIMITS, appFingerprint, appRef, appRefPublisher, appRevocationId, readAppRevocationShape, readAppRevocations, type SignedAppRevocation,
@@ -40,12 +40,13 @@ export function isStoreFetchUrl(value: string): boolean {
 /**
  * Whether Apps, Add reads this URL, pasted, as it is (packages/browser/src/engine/appFetch.ts `appPasteUrl`, apps.ts
  * `refusePrivateLink`): no query or fragment, which it refuses as a private repository's link, and a last segment naming
- * a `.ghostlyapp` or `.json` file, where it would read `app.ghostlyapp` inside a folder of that name.
+ * a `.ghostlyapp` or `.json` file, where it would read `app.ghostlyapp` inside a folder of that name. It checks the
+ * parsed `href`, percent-encoded, against the URL bound (`isAppUrl`), which a listing short as written can pass over.
  */
 export function pastedAsIs(value: string): boolean {
   if (!isStoreFetchUrl(value)) return false;
   const url = new URL(value);
-  return !/[?#]/.test(url.href) && /\.(ghostlyapp|json)$/.test(url.pathname.split("/").pop() ?? "");
+  return isAppUrl(url.href) && !/[?#]/.test(url.href) && /\.(ghostlyapp|json)$/.test(url.pathname.split("/").pop() ?? "");
 }
 
 /** A file beside another, as the app names it (packages/browser/src/engine/appFetch.ts): `ghostly-revoke.json` beside a bundle. */

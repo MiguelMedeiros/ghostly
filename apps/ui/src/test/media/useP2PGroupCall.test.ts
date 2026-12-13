@@ -7,7 +7,9 @@ import {
   cameraBitrate,
   HEARTBEAT_MS,
   MAX_P2P_GROUP_CALL_PEERS,
+  MAX_RESENDS,
   meshPeers,
+  RESEND_MS,
   RESTART_AFTER_MS,
   useP2PGroupCall,
   type P2PGroupCallInboundSignal,
@@ -17,6 +19,20 @@ import {
   type P2PGroupCallSignal,
 } from "../../hooks/useP2PGroupCall";
 import { FakeMediaDevices, FakeMediaStream, FakeTrack } from "../../../../../packages/react/test/fakes";
+
+/** Who offers on a pair is core's rule (WISP 603): one test turns it around, and the mesh must follow. */
+const offererRule = vi.hoisted(() => ({ turned: false }));
+vi.mock("@ghostly/core", async (load) => {
+  const real = await load<typeof import("@ghostly/core")>();
+  return { ...real, isP2PCallOfferer: (mine: string, theirs: string) => (offererRule.turned ? real.isP2PCallOfferer(theirs, mine) : real.isP2PCallOfferer(mine, theirs)) };
+});
+
+/** Whether the lock screen covers the app: one test locks it over the call. */
+const lock = vi.hoisted(() => ({ on: false }));
+vi.mock("../../contexts/LockScreenContext", async (load) => ({
+  ...(await load<typeof import("../../contexts/LockScreenContext")>()),
+  useIsLocked: () => lock.on,
+}));
 
 /**
  * `useP2PGroupCall` over fake connections: the test DOM has no WebRTC. Each hook gets a port on one in-memory group
@@ -55,6 +71,7 @@ class FakePC extends EventTarget {
   readonly candidates: RTCIceCandidateInit[] = [];
   iceConnectionState: RTCIceConnectionState = "new";
   iceGatheringState: RTCIceGatheringState = "new";
+  signalingState: RTCSignalingState = "stable";
   localDescription: RTCSessionDescriptionInit | null = null;
   remoteDescription: RTCSessionDescriptionInit | null = null;
   onicecandidate: ((event: { candidate: { candidate: string } | null }) => void) | null = null;
@@ -75,10 +92,14 @@ class FakePC extends EventTarget {
   async createAnswer() { return { type: "answer" as const, sdp: this.sdp("answer") }; }
   async setLocalDescription(d: RTCSessionDescriptionInit) {
     this.localDescription = d;
+    this.signalingState = d.type === "offer" ? "have-local-offer" : "stable";
     this.iceGatheringState = "complete";
   }
   async setRemoteDescription(d: RTCSessionDescriptionInit) {
+    // As in browsers: an answer only to an offer of this side's that is out.
+    if (d.type === "answer" && this.signalingState !== "have-local-offer") throw new DOMException(`Called in wrong state: ${this.signalingState}`, "InvalidStateError");
     this.remoteDescription = d;
+    this.signalingState = d.type === "offer" ? "have-remote-offer" : "stable";
     // As in browsers: each offered section gets a receive-only transceiver, in the offer's order.
     if (d.type === "offer" && !this.transceivers.length) {
       for (const [, kind] of d.sdp!.matchAll(/m=(audio|video)/g)) this.addTransceiver(kind as "audio" | "video", { direction: "recvonly" });
@@ -106,6 +127,9 @@ class Group {
   /** Signals held back from delivery while true. */
   hold = false;
   readonly held: Array<() => void> = [];
+  /** Signals lost on the way (sent, never delivered) while this says so. */
+  dropIf: ((s: P2PGroupCallSignal & { from: string }) => boolean) | null = null;
+  readonly dropped: Array<P2PGroupCallSignal & { from: string }> = [];
 
   port(key: string, more: Partial<P2PGroupCallPort> = {}): P2PGroupCallPort {
     return {
@@ -120,6 +144,10 @@ class Group {
       },
       sendSignal: ({ to, ...rest }) => {
         this.signals.push({ to, ...rest, from: key });
+        if (this.dropIf?.({ to, ...rest, from: key })) {
+          this.dropped.push({ to, ...rest, from: key });
+          return;
+        }
         const deliver = () => this.handlers.get(to)?.({ ...rest, from: key });
         if (this.hold) this.held.push(deliver);
         else queueMicrotask(deliver);
@@ -174,6 +202,9 @@ beforeEach(() => {
 const mountedViews: Array<{ unmount: () => void }> = [];
 
 afterEach(() => {
+  offererRule.turned = false;
+  lock.on = false;
+  Reflect.deleteProperty(document, "visibilityState");
   for (const view of mountedViews.splice(0)) view.unmount();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -221,6 +252,13 @@ describe("useP2PGroupCall", () => {
       expect(b.result.current.participants.every((p) => p.mic && p.tracks.audio)).toBe(true);
     });
     expect(a.result.current.micTrack).toBe(group.pcs.find((pc) => pc.owner === "aaa")!.sending(0));
+  });
+
+  it("offers by core's rule of who offers on a pair, so the rule its tests pin is the one the call runs", async () => {
+    offererRule.turned = true;
+    const { group } = await threeInCall();
+    const offers = group.signals.filter((s) => s.signalType === "offer").map((s) => `${s.from}>${s.to}`).sort();
+    expect(offers).toEqual(["bbb>aaa", "ccc>aaa", "ccc>bbb"]);
   });
 
   it("takes an offer that comes before its sender's presence once the presence comes", async () => {
@@ -430,6 +468,90 @@ describe("useP2PGroupCall", () => {
     expect(devices.liveTracks()).toEqual([]);
   });
 
+  it("turns the camera off when the only camera is unplugged and none opens in its place, as a 1:1 call does", async () => {
+    const { group, a } = await threeInCall();
+    await act(() => { void a.result.current.toggleCamera(); });
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.camera).toBe(true));
+    const [cam] = devices.liveTracks().filter((t) => t.kind === "video");
+    cam.stop();
+    let switched!: Promise<void>;
+    await act(async () => {
+      switched = a.result.current.switchCamera(null);
+      switched.catch(() => {});
+      await waitFor(() => expect(devices.userMedia).toHaveLength(1));
+      devices.userMedia.splice(0)[0].deny(new DOMException("no camera", "NotFoundError"));
+    });
+    // Still told to the caller: the device checks say the camera is gone.
+    await expect(switched).rejects.toMatchObject({ name: "NotFoundError" });
+    expect(a.result.current.local.camera).toBe(false);
+    expect(last(group.presences.filter((p) => p.from === "aaa"))).toMatchObject({ camera: false });
+    for (const pc of [group.pc("aaa", "bbb"), group.pc("aaa", "ccc")]) expect(pc.sending(1)).toBeNull();
+    // One press turns it on again.
+    await act(() => { void a.result.current.toggleCamera(); });
+    expect(devices.userMedia).toHaveLength(1);
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.camera).toBe(true));
+  });
+
+  it("keeps the camera on with the one it had when another camera will not open", async () => {
+    const { group, a } = await threeInCall();
+    await act(() => { void a.result.current.toggleCamera(); });
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.camera).toBe(true));
+    const [cam] = devices.liveTracks().filter((t) => t.kind === "video");
+    const told = group.presences.filter((p) => p.from === "aaa").length;
+    let switched!: Promise<void>;
+    await act(async () => {
+      switched = a.result.current.switchCamera("other");
+      switched.catch(() => {});
+      await waitFor(() => expect(devices.userMedia).toHaveLength(1));
+      devices.userMedia.splice(0)[0].deny(new DOMException("denied", "NotAllowedError"));
+    });
+    await expect(switched).rejects.toMatchObject({ name: "NotAllowedError" });
+    expect(a.result.current.local.camera).toBe(true);
+    expect(cam.readyState).toBe("live");
+    for (const pc of [group.pc("aaa", "bbb"), group.pc("aaa", "ccc")]) expect(pc.sending(1)).toBe(cam);
+    expect(group.presences.filter((p) => p.from === "aaa")).toHaveLength(told);
+  });
+
+  it("turns an unplugged camera off once for two switches that fail, and leaves off one turned off meanwhile", async () => {
+    const { group, a } = await threeInCall();
+    await act(() => { void a.result.current.toggleCamera(); });
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.camera).toBe(true));
+    devices.liveTracks().filter((t) => t.kind === "video")[0].stop();
+    let told = group.presences.filter((p) => p.from === "aaa").length;
+    const switches: Promise<void>[] = [];
+    await act(async () => {
+      switches.push(a.result.current.switchCamera(null), a.result.current.switchCamera(null));
+      for (const s of switches) s.catch(() => {});
+      await waitFor(() => expect(devices.userMedia).toHaveLength(2));
+      for (const req of devices.userMedia.splice(0)) req.deny(new DOMException("no camera", "NotFoundError"));
+    });
+    for (const s of switches) await expect(s).rejects.toMatchObject({ name: "NotFoundError" });
+    expect(a.result.current.local.camera).toBe(false);
+    expect(group.presences.filter((p) => p.from === "aaa").slice(told)).toEqual([expect.objectContaining({ camera: false })]);
+
+    // On again, unplugged, and turned off with its button while the switch waits.
+    await act(() => { void a.result.current.toggleCamera(); });
+    await grantAll();
+    await waitFor(() => expect(a.result.current.local.camera).toBe(true));
+    devices.liveTracks().filter((t) => t.kind === "video")[0].stop();
+    told = group.presences.filter((p) => p.from === "aaa").length;
+    let switched!: Promise<void>;
+    await act(async () => {
+      switched = a.result.current.switchCamera(null);
+      switched.catch(() => {});
+      await waitFor(() => expect(devices.userMedia).toHaveLength(1));
+      await a.result.current.toggleCamera();
+      devices.userMedia.splice(0)[0].deny(new DOMException("no camera", "NotFoundError"));
+    });
+    await expect(switched).rejects.toMatchObject({ name: "NotFoundError" });
+    expect(a.result.current.local.camera).toBe(false);
+    expect(group.presences.filter((p) => p.from === "aaa").slice(told)).toEqual([expect.objectContaining({ camera: false })]);
+  });
+
   it("stops its captures when unmounted", async () => {
     const group = new Group();
     const a = group.join("aaa");
@@ -438,6 +560,23 @@ describe("useP2PGroupCall", () => {
     a.unmount();
     expect(mic.readyState).toBe("ended");
     expect(last(group.presences)).toMatchObject({ from: "aaa", action: "leave" });
+  });
+
+  it("leaves when its page is reloaded or closed, which runs no unmount", async () => {
+    const group = new Group();
+    const a = group.join("aaa");
+    const b = group.join("bbb");
+    await grantAll();
+    await waitFor(() => expect(group.signals.filter((s) => s.signalType === "answer")).toHaveLength(1));
+    const mics = devices.liveTracks();
+    // One window holds both hooks here: both pages go.
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(group.presences.filter((p) => p.action === "leave").map((p) => p.from).sort()).toEqual(["aaa", "bbb"]);
+    expect(group.signals.filter((s) => s.signalType === "bye").map((s) => `${s.from}>${s.to}`).sort()).toEqual(["aaa>bbb", "bbb>aaa"]);
+    for (const mic of mics) expect(mic.readyState).toBe("ended");
+    for (const pc of group.pcs) expect(pc.close).toHaveBeenCalled();
+    expect(a.result.current.status).toBe("left");
+    expect(b.result.current.status).toBe("left");
   });
 
   it("restarts ICE from the offerer after 3 s disconnected, and at once when failed", async () => {
@@ -461,6 +600,78 @@ describe("useP2PGroupCall", () => {
     expect(answerer.offers).toHaveLength(0);
     expect(group.signals.some((s) => s.signalType === "restart" && s.from === "ccc" && !s.sdp)).toBe(true);
     expect(group.pc("aaa", "ccc").offers.filter((o) => o.iceRestart)).toHaveLength(1);
+  });
+
+  it("connects again when the answerer lost the offerer for a while and the offerer kept its connection", async () => {
+    const group = new Group();
+    const a = group.join("aaa");
+    const b = group.join("bbb");
+    await grantAll();
+    await waitFor(() => expect(group.signals.filter((s) => s.signalType === "answer")).toHaveLength(1));
+    const before = group.pc("bbb", "aaa");
+    const offerer = group.pc("aaa", "bbb");
+    // bbb heard nothing from aaa for 30 s (its heartbeats were lost one way): aaa leaves bbb's call, not bbb aaa's.
+    act(() => b.rerender({ port: { ...group.port("bbb"), peers: [] } }));
+    expect(before.close).toHaveBeenCalled();
+    expect(b.result.current.participants).toEqual([]);
+    // aaa's next heartbeat gets through: the same session is back in bbb's call, and they connect again.
+    b.update();
+    await waitFor(() => expect(group.signals.filter((s) => s.from === "bbb" && s.signalType === "answer")).toHaveLength(2));
+    const after = group.pc("bbb", "aaa");
+    expect(after).not.toBe(before);
+    expect(offerer.offers.filter((o) => o.iceRestart)).toHaveLength(1);
+    expect(offerer.remoteDescription?.sdp).toBe(after.localDescription?.sdp);
+    await waitFor(() => expect(b.result.current.participants).toMatchObject([{ identity: "aaa", tracks: { audio: after.transceivers[0].receiver.track } }]));
+    expect(a.result.current.participants.map((p) => p.identity)).toEqual(["bbb"]);
+  });
+
+  it("answers the offerer's ICE restart with a new connection when it has none to it", async () => {
+    const group = new Group();
+    group.join("aaa");
+    const b = group.join("bbb");
+    await grantAll();
+    await waitFor(() => expect(group.signals.filter((s) => s.signalType === "answer")).toHaveLength(1));
+    const offerer = group.pc("aaa", "bbb");
+    group.hold = true;
+    act(() => b.rerender({ port: { ...group.port("bbb"), peers: [] } }));
+    b.update();
+    // aaa mutes and unmutes while the ask is unanswered: bbb asks once, not at each new presence.
+    const muted = group.port("bbb").peers.map((p) => ({ ...p, mic: !p.mic }));
+    act(() => b.rerender({ port: { ...group.port("bbb"), peers: muted } }));
+    b.update();
+    expect(group.signals.filter((s) => s.signalType === "restart" && s.from === "bbb" && !s.sdp)).toHaveLength(1);
+    // bbb's ask is lost; aaa's ICE fails on its own and its restart offer reaches bbb, which has no connection to it.
+    group.held.splice(0);
+    group.hold = false;
+    act(() => offerer.setIce("failed"));
+    await waitFor(() => expect(group.signals.filter((s) => s.from === "bbb" && s.signalType === "answer")).toHaveLength(2));
+    expect(offerer.remoteDescription?.sdp).toBe(group.pc("bbb", "aaa").localDescription?.sdp);
+  });
+
+  it("makes one restart offer when both sides of a connection go down together, and takes its answer", async () => {
+    const { group } = await threeInCall();
+    vi.useFakeTimers();
+    const offerer = group.pc("aaa", "bbb");
+    const answerer = group.pc("bbb", "aaa");
+    // A phone's network switch: both ends see it, and the offerer's restart offer and the answerer's ask cross.
+    group.hold = true;
+    act(() => {
+      offerer.setIce("disconnected");
+      answerer.setIce("disconnected");
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(RESTART_AFTER_MS + 10); });
+    expect(group.signals.filter((s) => s.signalType === "restart" && s.from === "bbb" && !s.sdp)).toHaveLength(1);
+    group.hold = false;
+    await act(async () => {
+      for (const deliver of group.held.splice(0)) deliver();
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(offerer.offers.filter((o) => o.iceRestart)).toHaveLength(1);
+    // Both ends on the same restart: the offerer holds the answer the answerer gave last.
+    const answers = group.signals.filter((s) => s.signalType === "answer" && s.from === "bbb" && s.to === "aaa");
+    expect(offerer.signalingState).toBe("stable");
+    expect(offerer.remoteDescription?.sdp).toBe(last(answers)?.sdp);
+    expect(answerer.remoteDescription?.sdp).toBe(offerer.localDescription?.sdp);
   });
 
   it("says it is still there every 10 s, and what it sends as soon as it changes", async () => {
@@ -493,20 +704,27 @@ describe("useP2PGroupCall", () => {
     expect(b.result.current.participants).toHaveLength(2);
   });
 
-  it("marks who speaks from an analyser on each voice, and closes the analysers at leave", async () => {
-    const contexts: Array<{ close: ReturnType<typeof vi.fn>; level: number }> = [];
+  /** Every audio context the call opens (one per voice it measures), each giving its own `level`. */
+  function audioContexts() {
+    const contexts: Array<{ close: ReturnType<typeof vi.fn>; level: number; reads: number }> = [];
     class FakeAudioContext {
       state = "running";
       level = 0;
+      reads = 0;
       readonly close = vi.fn(async () => {});
       constructor() { contexts.push(this); }
       createAnalyser() {
-        return { fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(this.level) };
+        return { fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => { this.reads++; samples.fill(this.level); } };
       }
       createMediaStreamSource() { return { connect: () => {} }; }
       async resume() {}
     }
     vi.stubGlobal("AudioContext", FakeAudioContext);
+    return contexts;
+  }
+
+  it("marks who speaks from an analyser on each voice, and closes the analysers at leave", async () => {
+    const contexts = audioContexts();
     const group = new Group();
     const a = group.join("aaa");
     const b = group.join("bbb");
@@ -522,6 +740,49 @@ describe("useP2PGroupCall", () => {
     });
     await act(() => a.result.current.leave());
     expect(contexts.filter((c) => c.close.mock.calls.length)).toHaveLength(2);
+  });
+
+  /** Waits past a few of the meters' reads: nothing measured meanwhile opens or reads a context. */
+  const pastReads = () => act(() => new Promise((done) => setTimeout(done, 700)));
+
+  it.each([
+    ["the page is hidden", (hidden: boolean) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }],
+    ["the app is locked over the call", (locked: boolean) => {
+      lock.on = locked;
+    }],
+  ] as const)("measures nobody's voice while %s, and again once the call is in sight", async (_, hide) => {
+    // Nobody sees the speaking marks then: each voice kept its own audio context read 5 times a second, and every
+    // change of who speaks drew the call's window again, for the whole call.
+    const contexts = audioContexts();
+    const group = new Group();
+    const a = group.join("aaa");
+    const b = group.join("bbb");
+    await grantAll();
+    await waitFor(() => expect(contexts).toHaveLength(4));
+    for (const c of contexts) c.level = 0.5;
+    await waitFor(() => expect(a.result.current.activeSpeaker).not.toBeNull());
+    act(() => hide(true));
+    a.update();
+    b.update();
+    // Every meter closed, and nobody is marked as speaking any more.
+    await waitFor(() => expect(contexts.every((c) => c.close.mock.calls.length === 1)).toBe(true));
+    expect(a.result.current.activeSpeaker).toBeNull();
+    expect(a.result.current.local.speaking).toBe(false);
+    expect(a.result.current.participants[0].speaking).toBe(false);
+    const reads = contexts.map((c) => c.reads);
+    await pastReads();
+    expect(contexts).toHaveLength(4);
+    expect(contexts.map((c) => c.reads)).toEqual(reads);
+    act(() => hide(false));
+    a.update();
+    b.update();
+    // In sight again: each voice is measured anew.
+    await waitFor(() => expect(contexts).toHaveLength(8));
+    for (const c of contexts) c.level = 0.5;
+    await waitFor(() => expect(a.result.current.participants[0].speaking).toBe(true));
   });
 
   it("connects to the first seven others by key at most", () => {
@@ -661,5 +922,363 @@ describe("useP2PGroupCall", () => {
     expect(chosen[1]).toEqual({ kind: "video", codecs: [videoCodecs[1], videoCodecs[3], videoCodecs[4]] });
     expect(chosen[2]).toEqual({ kind: "video", codecs: [videoCodecs[1], videoCodecs[3], videoCodecs[4]] });
     expect(chosen[3]).toEqual({ kind: "audio", codecs: [audioCodecs[0]] });
+  });
+
+  describe("an offer or answer that does not get through", () => {
+    const sigs = (group: Group, from: string, to: string, type: P2PGroupCallSignal["signalType"]) =>
+      group.signals.filter((s) => s.from === from && s.to === to && s.signalType === type);
+    const tick = async (ms = 10) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+    const until = async (check: () => boolean) => {
+      for (let i = 0; i < 100 && !check(); i++) await tick(5);
+      expect(check()).toBe(true);
+    };
+    const restartOffers = (group: Group) => group.signals.filter((s) => s.from === "aaa" && s.to === "bbb" && s.signalType === "restart" && s.sdp);
+
+    async function pair(group: Group) {
+      vi.useFakeTimers();
+      const a = group.join("aaa");
+      const b = group.join("bbb");
+      await grantAll();
+      return { a, b };
+    }
+
+    it("sends the offer again until its answer comes, and the answerer the same answer again, when the answer was lost", async () => {
+      const answers = vi.spyOn(FakePC.prototype, "createAnswer");
+      const group = new Group();
+      let lost = 0;
+      group.dropIf = (s) => s.signalType === "answer" && lost++ === 0;
+      await pair(group);
+      await until(() => group.dropped.length === 1);
+      const offerer = group.pcs.find((pc) => pc.owner === "aaa")!;
+      expect(offerer.signalingState).toBe("have-local-offer");
+      await tick(RESEND_MS - 100);
+      expect(sigs(group, "aaa", "bbb", "offer")).toHaveLength(1);
+      await tick(200);
+      await until(() => offerer.signalingState === "stable");
+      const offers = sigs(group, "aaa", "bbb", "offer");
+      expect(offers).toHaveLength(2);
+      expect(offers[1].sdp).toBe(offers[0].sdp);
+      // The same connection and the same answer: nothing made again on the answering side.
+      expect(group.pcs.filter((pc) => pc.owner === "bbb")).toHaveLength(1);
+      expect(answers).toHaveBeenCalledTimes(1);
+      const sent = sigs(group, "bbb", "aaa", "answer");
+      expect(sent).toHaveLength(2);
+      expect(sent[1].sdp).toBe(sent[0].sdp);
+      expect(offerer.remoteDescription?.sdp).toBe(sent[0].sdp);
+      // Answered: it goes no more.
+      await tick(2 * 60_000);
+      expect(sigs(group, "aaa", "bbb", "offer")).toHaveLength(2);
+      answers.mockRestore();
+    });
+
+    it("sends the offer again when the offer was lost", async () => {
+      const group = new Group();
+      let lost = 0;
+      group.dropIf = (s) => s.signalType === "offer" && lost++ === 0;
+      const { a, b } = await pair(group);
+      await until(() => group.dropped.length === 1);
+      expect(group.pcs.filter((pc) => pc.owner === "bbb")).toHaveLength(0);
+      await tick(RESEND_MS + 10);
+      const offerer = group.pcs.find((pc) => pc.owner === "aaa")!;
+      await until(() => offerer.signalingState === "stable");
+      expect(sigs(group, "aaa", "bbb", "offer")).toHaveLength(2);
+      expect(group.pcs.filter((pc) => pc.owner === "bbb")).toHaveLength(1);
+      expect(sigs(group, "bbb", "aaa", "answer")).toHaveLength(1);
+      expect(a.result.current.participants.map((p) => p.identity)).toEqual(["bbb"]);
+      expect(b.result.current.participants.map((p) => p.identity)).toEqual(["aaa"]);
+    });
+
+    it("sends a lost restart offer again, and at once when the other side asks for a restart meanwhile", async () => {
+      const group = new Group();
+      await pair(group);
+      await until(() => sigs(group, "bbb", "aaa", "answer").length === 1);
+      const offerer = group.pc("aaa", "bbb");
+      const answerer = group.pc("bbb", "aaa");
+      await until(() => offerer.signalingState === "stable");
+      group.dropIf = (s) => s.signalType === "restart" && !!s.sdp;
+      act(() => offerer.setIce("failed"));
+      await tick();
+      expect(restartOffers(group)).toHaveLength(1);
+      // Still failed, no new state comes: the timer sends it again (lost again here).
+      await tick(RESEND_MS);
+      expect(restartOffers(group)).toHaveLength(2);
+      expect(offerer.signalingState).toBe("have-local-offer");
+      // The answering side asks for a restart: the restart offer that is out goes at once, no second one is made.
+      group.dropIf = null;
+      act(() => answerer.setIce("failed"));
+      await tick();
+      expect(group.signals.filter((s) => s.from === "bbb" && s.signalType === "restart" && !s.sdp)).toHaveLength(1);
+      expect(restartOffers(group)).toHaveLength(3);
+      expect(new Set(restartOffers(group).map((s) => s.sdp)).size).toBe(1);
+      expect(offerer.offers.filter((o) => o.iceRestart)).toHaveLength(1);
+      await until(() => offerer.signalingState === "stable");
+      expect(answerer.remoteDescription?.sdp).toBe(offerer.localDescription?.sdp);
+      await tick(2 * 60_000);
+      expect(restartOffers(group)).toHaveLength(3);
+    });
+
+    it("sends again an answer the group said did not go, and answers the same offer with the same answer", async () => {
+      vi.useFakeTimers();
+      const answers = vi.spyOn(FakePC.prototype, "createAnswer");
+      const group = new Group();
+      const base = group.port("bbb");
+      let handler!: (msg: P2PGroupCallInboundSignal) => void;
+      const tries: Array<boolean | undefined> = [false];
+      const sent: P2PGroupCallSignal[] = [];
+      const port: P2PGroupCallPort = {
+        ...base,
+        peers: [{ key: "aa0", name: "AA0", sessionId: "sess-aa0", mic: true, camera: false, screen: false }],
+        // The engine's answer: false while the edge to that member is not up.
+        sendSignal: (msg) => {
+          sent.push(msg);
+          return Promise.resolve(msg.signalType === "answer" ? tries.shift() ?? true : true);
+        },
+        subscribeSignals: (h) => {
+          handler = h;
+          return () => {};
+        },
+      };
+      const view = renderHook(() => useP2PGroupCall(port));
+      mountedViews.push({ unmount: () => view.unmount() });
+      await grantAll();
+      const sdp = "v=0 pc99 offer m=audio m=video m=video m=audio\r\na=ice-ufrag:first1\r\n";
+      const offer = (text: string) => act(() => handler({ from: "aa0", fromSessionId: "sess-aa0", signalType: "offer", sdp: text }));
+      const answered = () => sent.filter((s) => s.signalType === "answer");
+      offer(sdp);
+      await until(() => answered().length === 1);
+      await tick(RESEND_MS - 100);
+      expect(answered()).toHaveLength(1);
+      await tick(200);
+      expect(answered()).toHaveLength(2);
+      expect(answered()[1].sdp).toBe(answered()[0].sdp);
+      // The same offer again, with a candidate found since: the same answer, and the candidate taken.
+      offer(`${sdp}a=candidate:1 1 udp 1 192.0.2.7 5000 typ host\r\n`);
+      await until(() => answered().length === 3);
+      const pc = group.pcs.find((p) => p.owner === "bbb")!;
+      expect(pc.candidates).toEqual([{ candidate: "candidate:1 1 udp 1 192.0.2.7 5000 typ host", sdpMLineIndex: 0 }]);
+      expect(answers).toHaveBeenCalledTimes(1);
+      // A restart offer has new credentials: answered anew.
+      act(() => handler({ from: "aa0", fromSessionId: "sess-aa0", signalType: "restart", sdp: "v=0 pc99 restart m=audio m=video m=video m=audio\r\na=ice-ufrag:second2\r\n" }));
+      await until(() => answered().length === 4);
+      expect(answers).toHaveBeenCalledTimes(2);
+      await tick(2 * 60_000);
+      expect(answered()).toHaveLength(4);
+      answers.mockRestore();
+    });
+
+    it(`stops sending an offer again after ${MAX_RESENDS} times, and as soon as the other side leaves`, async () => {
+      const group = new Group();
+      group.dropIf = (s) => s.signalType === "offer";
+      await pair(group);
+      await until(() => group.dropped.length === 1);
+      await tick(10 * 60_000);
+      expect(sigs(group, "aaa", "bbb", "offer")).toHaveLength(1 + MAX_RESENDS);
+
+      const again = new Group();
+      again.dropIf = (s) => s.signalType === "offer";
+      const second = await pair(again);
+      await until(() => again.dropped.length === 1);
+      await tick(RESEND_MS + 10);
+      expect(sigs(again, "aaa", "bbb", "offer")).toHaveLength(2);
+      await act(() => second.b.result.current.leave());
+      await tick();
+      await tick(10 * 60_000);
+      expect(sigs(again, "aaa", "bbb", "offer")).toHaveLength(2);
+    });
+  });
+
+  /**
+   * In a community a call's signals go to every member, and each member takes 10 frames a second from each other one
+   * (WISP 603 § Rate). A member saying join after join with a new session each time had every other member make a new
+   * connection to each, an offer and its candidates (or an answer to each new offer), with no pause: their own rate
+   * was spent on it, and their real signals refused.
+   */
+  describe("a member who joins again and again with a new session", () => {
+    const CHURN_MS = 30_000;
+    const WINDOW_MS = 10_000;
+    // 2 connections at most every 10 s, the first window's included.
+    const BOUND = 2 * (CHURN_MS / WINDOW_MS + 1);
+    const tick = async (ms = 10) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+    const churner = (key: string, n: number): P2PGroupCallPeer => ({ key, name: key.toUpperCase(), sessionId: `${key}-session-${n}`, mic: true, camera: false, screen: false });
+
+    it("costs this side at most 2 offers to them every 10 s, and the others' connections go on", async () => {
+      vi.useFakeTimers();
+      const group = new Group();
+      let n = 0;
+      // aaa offers to both: bbb says a new session every 100 ms, ccc is in the call as anyone is.
+      const portOf = () => {
+        const base = group.port("aaa");
+        return { ...base, peers: [...base.peers, churner("bbb", n)] };
+      };
+      const view = renderHook(({ port }) => useP2PGroupCall(port), { initialProps: { port: portOf() } });
+      mountedViews.push({ unmount: () => view.unmount() });
+      group.join("ccc");
+      await grantAll();
+      for (let t = 0; t < CHURN_MS; t += 100) {
+        n++;
+        act(() => view.rerender({ port: portOf() }));
+        await tick(100);
+      }
+      const toB = group.signals.filter((s) => s.from === "aaa" && s.to === "bbb");
+      expect(toB.filter((s) => s.signalType === "offer").length).toBeLessThanOrEqual(BOUND);
+      // ccc was offered once, and answered: nothing of bbb's churn reached that connection.
+      expect(group.signals.filter((s) => s.from === "aaa" && s.to === "ccc" && s.signalType === "offer")).toHaveLength(1);
+      expect(group.pc("aaa", "ccc").signalingState).toBe("stable");
+      expect(group.pc("aaa", "ccc").close).not.toHaveBeenCalled();
+      // bbb's churn over, its last session is offered within the window.
+      await tick(WINDOW_MS);
+      expect(last(group.signals.filter((s) => s.from === "aaa" && s.to === "bbb" && s.signalType === "offer"))?.toSessionId).toBe(`bbb-session-${n}`);
+    });
+
+    it("connects a rejoin at once after the clock is set back", async () => {
+      vi.useFakeTimers();
+      const group = new Group();
+      let n = 1;
+      const portOf = () => ({ ...group.port("aaa"), peers: [churner("bbb", n)] });
+      const view = renderHook(({ port }) => useP2PGroupCall(port), { initialProps: { port: portOf() } });
+      mountedViews.push({ unmount: () => view.unmount() });
+      await grantAll();
+      await tick();
+      // bbb rejoins once 20 minutes later: the second connection, at once.
+      await tick(20 * 60_000);
+      n = 2;
+      act(() => view.rerender({ port: portOf() }));
+      await tick();
+      expect(last(group.signals.filter((s) => s.to === "bbb" && s.signalType === "offer"))?.toSessionId).toBe("bbb-session-2");
+      // The clock goes back an hour (NTP after it ran ahead), and bbb rejoins again.
+      vi.setSystemTime(Date.now() - 3_600_000);
+      n = 3;
+      act(() => view.rerender({ port: portOf() }));
+      await tick();
+      expect(last(group.signals.filter((s) => s.to === "bbb" && s.signalType === "offer"))?.toSessionId).toBe("bbb-session-3");
+    });
+
+    it("answers at most 2 of their new offers every 10 s, and their last one once they stop", async () => {
+      vi.useFakeTimers();
+      const group = new Group();
+      let n = 0;
+      let handler!: (msg: P2PGroupCallInboundSignal) => void;
+      const portOf = (): P2PGroupCallPort => ({
+        ...group.port("bbb"),
+        // aa0 sorts first: it offers, bbb answers.
+        peers: [churner("aa0", n)],
+        subscribeSignals: (h) => {
+          handler = h;
+          return () => {};
+        },
+      });
+      const view = renderHook(({ port }) => useP2PGroupCall(port), { initialProps: { port: portOf() } });
+      mountedViews.push({ unmount: () => view.unmount() });
+      await grantAll();
+      const sdp = (i: number) => `v=0 pc${1000 + i} offer m=audio m=video m=video m=audio\r\na=ice-ufrag:churn${i}\r\n`;
+      for (let t = 0; t < CHURN_MS; t += 100) {
+        n++;
+        act(() => view.rerender({ port: portOf() }));
+        act(() => handler({ from: "aa0", fromSessionId: `aa0-session-${n}`, signalType: "offer", sdp: sdp(n) }));
+        await tick(100);
+      }
+      const answers = () => group.signals.filter((s) => s.from === "bbb" && s.to === "aa0" && s.signalType === "answer");
+      expect(answers().length).toBeLessThanOrEqual(BOUND);
+      await tick(WINDOW_MS);
+      expect(last(answers())?.toSessionId).toBe(`aa0-session-${n}`);
+    });
+  });
+
+  describe("a microphone or camera switch that something else overtakes", () => {
+    const device = (kind: MediaDeviceKind, deviceId: string) => ({ kind, deviceId, label: deviceId, groupId: "", toJSON: () => ({}) }) as MediaDeviceInfo;
+    const videos = () => devices.liveTracks().filter((t) => t.kind === "video");
+    const mics = () => devices.liveTracks().filter((t) => t.kind === "audio");
+
+    beforeEach(() => {
+      devices.devices = [device("videoinput", "cam2"), device("audioinput", "m1"), device("audioinput", "m2")];
+    });
+
+    it("keeps the camera off when it is turned off while another camera opens", async () => {
+      const group = new Group();
+      const a = group.join("aaa");
+      await grantAll();
+      await act(() => { void a.result.current.toggleCamera(); });
+      await grantAll();
+      let switched!: Promise<void>;
+      await act(async () => { switched = a.result.current.switchCamera("cam2"); });
+      await act(() => a.result.current.toggleCamera());
+      await grantAll();
+      await act(() => switched);
+      expect(a.result.current.local.camera).toBe(false);
+      expect(videos()).toEqual([]);
+    });
+
+    it("keeps the camera turned off and on again, and stops the one the switch opened", async () => {
+      const group = new Group();
+      const a = group.join("aaa");
+      await grantAll();
+      await act(() => { void a.result.current.toggleCamera(); });
+      await grantAll();
+      let switched!: Promise<void>;
+      await act(async () => { switched = a.result.current.switchCamera("cam2"); });
+      const [toCam2] = devices.userMedia.splice(0);
+      await act(() => a.result.current.toggleCamera());
+      await act(async () => { void a.result.current.toggleCamera(); });
+      await grantAll();
+      await act(async () => {
+        toCam2.grant();
+        await switched;
+      });
+      expect(a.result.current.local.camera).toBe(true);
+      expect(videos()).toHaveLength(1);
+      expect(videos()[0].deviceId).toBe("default");
+      await act(() => a.result.current.leave());
+      expect(devices.liveTracks()).toEqual([]);
+    });
+
+    it("keeps the camera picked last on when the unplugged one's earlier switch fails", async () => {
+      const group = new Group();
+      const a = group.join("aaa");
+      await grantAll();
+      await act(() => { void a.result.current.toggleCamera(); });
+      await grantAll();
+      videos()[0].stop();
+      let first!: Promise<void>;
+      let second!: Promise<void>;
+      await act(async () => {
+        first = a.result.current.switchCamera(null);
+        first.catch(() => {});
+        second = a.result.current.switchCamera("cam2");
+      });
+      const [toDefault, toCam2] = devices.userMedia.splice(0);
+      await act(async () => {
+        toDefault.deny(new DOMException("no camera", "NotFoundError"));
+        await expect(first).rejects.toMatchObject({ name: "NotFoundError" });
+      });
+      await act(async () => {
+        toCam2.grant();
+        await second;
+      });
+      expect(a.result.current.local.camera).toBe(true);
+      expect(videos().map((t) => t.deviceId)).toEqual(["cam2"]);
+    });
+
+    it("uses the microphone picked last of two quick picks, whichever opens first, and leaves none open", async () => {
+      for (const order of [[0, 1], [1, 0]]) {
+        const group = new Group();
+        const a = group.join("aaa");
+        await grantAll();
+        let first!: Promise<void>;
+        let second!: Promise<void>;
+        await act(async () => {
+          first = a.result.current.switchMicrophone("m1");
+          second = a.result.current.switchMicrophone("m2");
+        });
+        const asked = devices.userMedia.splice(0);
+        await act(async () => {
+          for (const i of order) asked[i].grant();
+          await Promise.all([first, second]);
+        });
+        expect(mics().map((t) => t.deviceId)).toEqual(["m2"]);
+        expect(a.result.current.micTrack).toBe(mics()[0]);
+        await act(() => a.result.current.leave());
+        expect(devices.liveTracks()).toEqual([]);
+      }
+    });
   });
 });

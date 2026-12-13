@@ -43,6 +43,40 @@ function gradleFiles(dir = root, folder = ""): string[] {
 /** A Maven coordinate written out in a build file, `"group:artifact:version"`, with or without an `@aar`. */
 const COORDINATE = /"[\w.-]+:[\w.-]+:[\w.+-]+(@\w+)?"/;
 
+/** Every Gradle version catalog of the tree (Gradle reads gradle/libs.versions.toml by itself), as a path from the root. */
+function versionCatalogs(dir = root, folder = ""): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.isDirectory()) return MADE.has(entry.name) || entry.name.startsWith(".") ? [] : versionCatalogs(join(dir, entry.name), `${folder}${entry.name}/`);
+    return entry.name.endsWith(".versions.toml") ? [`${folder}${entry.name}`] : [];
+  });
+}
+
+/** What a build file declares a dependency with whose coordinate the scan finds elsewhere, each with where. */
+const READ_ELSEWHERE: Record<string, string> = {
+  rustlsPlatformVerifierAar: "its version is the one Cargo.lock gives the rustls-platform-verifier-android crate, which the crates.io scan asks about",
+};
+
+/** A dependency in a Gradle configuration, `implementation("…")`, `classpath "…"`, `androidTestImplementation(…)`... */
+const DECLARATION =
+  /(?<![\w.])(implementation|api|compileOnly|runtimeOnly|classpath|kapt|ksp|annotationProcessor|coreLibraryDesugaring|lintChecks|\w+Implementation|\w+Api|\w+CompileOnly|\w+RuntimeOnly)(?:\s*\(\s*([^)]*?)\s*\)|[ \t]+([^\n]*?)[ \t]*$)/gm;
+
+/**
+ * The dependencies of a Gradle build file the scan's reader never asks OSV about: only a literal `"group:artifact:version"`
+ * is read, so a version catalog (`libs.x`), a plugin's `version "…"`, named arguments, a classifier or a variable leave
+ * the scan green over whatever they name. Another project of the build, the Gradle API and READ_ELSEWHERE are known.
+ */
+function unreadDeclarations(text: string): string[] {
+  const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");
+  const out: string[] = [];
+  for (const [, configuration, inParens, bare] of code.matchAll(DECLARATION)) {
+    const what = (inParens ?? bare ?? "").replace(/\s+/g, " ");
+    if (!what || /^(project|gradleApi|localGroovy)\(/.test(what) || READ_ELSEWHERE[what]) continue;
+    if (!new RegExp(`^${COORDINATE.source}$`).test(what)) out.push(`${configuration} ${what}`);
+  }
+  for (const [plugin] of code.matchAll(/\bid\(\s*"[^"]+"\s*\)\s*version\b[^\n]*|\balias\([^)]*\)/g)) out.push(plugin);
+  return out;
+}
+
 describe("The dependency scan's lockfiles", () => {
   const scanned: string[] = LOCKFILES.map((l: { ecosystem: string; file: string }) => `${l.ecosystem} ${l.file}`);
   const left: string[] = Object.keys(NOT_SHIPPED);
@@ -86,6 +120,26 @@ describe("The dependency scan's lockfiles", () => {
       expect(names).toContain(name);
     }
     for (const p of maven) expect(p.version, p.name).toMatch(/^\d[\w.+-]*$/);
+  });
+
+  // The reader asks OSV only about a literal "group:artifact:version": anything else a build file declares a dependency
+  // with is never asked about, and the scan stays green over it. Write it out as a literal, or teach the reader first.
+  it("reads every dependency the Gradle build declares: no catalog, plugin version or variable it skips", () => {
+    expect(gradleFiles().flatMap((file) => unreadDeclarations(readFileSync(join(root, file), "utf8")).map((d) => `${file}: ${d}`))).toEqual([]);
+    expect(versionCatalogs()).toEqual([]);
+  });
+
+  it("finds what the reader skips in a build file", () => {
+    const text = readFileSync(join(root, "tools/scripts/test/fixtures/build-unread.gradle.kts.txt"), "utf8");
+    expect(unreadDeclarations(text)).toEqual([
+      "implementation libs.androidx.core.ktx",
+      'implementation group = "com.squareup.okhttp3", name = "okhttp", version = "3.12.0"',
+      'implementation "com.google.protobuf:protobuf-java:3.16.0:sources"',
+      "api coordinate",
+      "testImplementation 'junit:junit:4.12'",
+      'id("com.android.application") version "8.0.0"',
+      "alias(libs.plugins.kotlin.android)",
+    ]);
   });
 
   it("lists only lockfiles the repository has", () => {

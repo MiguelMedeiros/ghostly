@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { callRtcConfig, MAX_P2P_CALL_CANDIDATES } from "@ghostly/core";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { callRtcConfig, isP2PCallOfferer, MAX_P2P_CALL_CANDIDATES } from "@ghostly/core";
 import { captureScreen, screenShareErrorMessage } from "@ghostly/react";
 import { preferredDevice } from "../lib/mediaDevices";
 import type { GroupCallParticipant, GroupCallState } from "../components/GroupCallView";
+import { useIsLocked } from "../contexts/LockScreenContext";
 import { NO_RELAY, type GroupCall, type GroupCallError, type GroupCallStatus } from "./useGroupCall";
+import { usePageShown } from "./usePageShown";
 import { analysed, SPEAKING } from "./useVoiceRing";
 
 /*
@@ -52,7 +54,8 @@ export interface P2PGroupCallPort {
   myName: string;
   peers: ReadonlyArray<P2PGroupCallPeer>;
   sendPresence(state: P2PGroupCallPresence): void;
-  sendSignal(msg: P2PGroupCallSignal): void;
+  /** False, or a promise of false (or one that fails): the signal did not go, and the hook sends it again later. */
+  sendSignal(msg: P2PGroupCallSignal): void | boolean | Promise<boolean | void>;
   /**
    * Hands every signal for this device to `handler`; what it returns stops that. The hook gives a signal's SDP to
    * `setRemoteDescription` as it is: the port checks and cleans it first (the group call SDP sanitizer).
@@ -71,10 +74,24 @@ export const MAX_P2P_GROUP_CALL_PEERS = 8;
 export const HEARTBEAT_MS = 10_000;
 /** How long a connection may stay "disconnected" before its offerer restarts ICE. */
 export const RESTART_AFTER_MS = 3_000;
+/** How long an offer waits for its answer before it goes again, doubled each time up to `MAX_RESEND_GAP_MS`. */
+export const RESEND_MS = 5_000;
+const MAX_RESEND_GAP_MS = 20_000;
+/** How many times an offer (or an answer that did not go) goes again: about 95 s, past the 30 s an unheard member stays in the call. */
+export const MAX_RESENDS = 6;
 /** How long trickled ICE candidates wait to share one frame, unless end-of-candidates or the batch bound comes first. */
 const CANDIDATE_FLUSH_MS = 25;
 const MAX_BUFFERED_CANDIDATES = 64;
 const MAX_EARLY_PEERS = 16;
+/**
+ * How many new connections this side makes to one person within `REOPEN_MS` (an offer and its candidates, or an
+ * answer to their new offer): a rejoin, or their return after they went unheard, connects at once. A new session past
+ * that waits for the window, and only their last one is connected then: someone saying join after join with a new
+ * session each time costs each of the others two offers or answers each 10 s, not one each, which in a community
+ * would spend their own rate on it and get their real signals refused (WISP 603 § Rate).
+ */
+const REOPENS = 2;
+const REOPEN_MS = 10_000;
 const LISTEN_MS = 200;
 /** The speaking mark stays this long after the last loud moment, so it does not blink between words. */
 const HOLD_MS = 400;
@@ -116,6 +133,16 @@ interface Link {
   /** Signals are handled one after the other. */
   queue: Promise<void>;
   downTimer?: ReturnType<typeof setTimeout>;
+  /** This side's last offer, restart offer or answer, which may go again (`resend`), and how many times it went again. */
+  out?: Outgoing;
+  /** What names the offer this side answered last (`offerId`): the same offer again gets the same answer again. */
+  answered?: string;
+}
+
+interface Outgoing {
+  signalType: "offer" | "answer" | "restart";
+  tries: number;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 type Meter = { read: () => number; stop: () => void } | null;
@@ -133,6 +160,15 @@ interface Session {
   offers: Map<string, P2PGroupCallInboundSignal>;
   /** Trickled candidates from an offerer whose presence or offer is not here yet. */
   earlyCandidates: Map<string, { fromSessionId: string; candidates: string[] }>;
+  /** When this side made its last `REOPENS` connections to each person, oldest first (`waitToOpen`). */
+  opened: Map<string, number[]>;
+  /** A `reconcile` waiting for someone's `REOPEN_MS` to pass, and when it runs. */
+  reopen: { at: number; timer: ReturnType<typeof setTimeout> } | null;
+  /**
+   * Offerers whose connection this side closed when they went out of its call (unheard for 30 s), by session: theirs
+   * may still be open, so they restart it rather than offer again. Back in the call, they are asked for that restart.
+   */
+  lost: Map<string, string>;
   meters: Map<MediaStreamTrack, Meter>;
   heardAt: Map<string, number>;
   speaking: Set<string>;
@@ -143,6 +179,8 @@ interface Session {
   cameraAsking: boolean;
   /** The microphone capture being asked for: the join and the button share one prompt and one track. */
   micAsking: Promise<MediaStreamTrack> | null;
+  /** Counts each kind's device switches: only the last one asked for takes the track it opened. */
+  switches: { audio: number; video: number };
   port: () => P2PGroupCallPort;
   refresh: () => void;
 }
@@ -265,13 +303,75 @@ function scheduleFlush(s: Session, link: Link, immediate = false): void {
   link.flushTimer ??= setTimeout(() => flushCandidates(s, link), CANDIDATE_FLUSH_MS);
 }
 
-function sendDescription(s: Session, link: Link, signalType: "offer" | "answer" | "restart", fallbackSdp?: string): void {
+function sendDescription(s: Session, link: Link, signalType: "offer" | "answer" | "restart", fallbackSdp?: string): ReturnType<P2PGroupCallPort["sendSignal"]> {
   if (s.ended || s.links.get(link.key) !== link) return;
   const sdp = link.pc.localDescription?.sdp ?? fallbackSdp;
   if (!sdp) return;
-  s.port().sendSignal({ to: link.key, fromSessionId: s.id, toSessionId: link.sessionId, signalType, sdp });
+  const went = s.port().sendSignal({ to: link.key, fromSessionId: s.id, toSessionId: link.sessionId, signalType, sdp });
   link.sent = true;
   scheduleFlush(s, link, link.pc.iceGatheringState === "complete");
+  return went;
+}
+
+/** Runs `then` when what `sendSignal` answered says the signal did not go. */
+function whenNotSent(went: ReturnType<P2PGroupCallPort["sendSignal"]>, then: () => void): void {
+  if (went === false) then();
+  else if (typeof went === "object") went.then((ok) => { if (ok === false) then(); }, then);
+}
+
+function clearResend(link: Link): void {
+  if (link.out?.timer !== undefined) clearTimeout(link.out.timer);
+  link.out = undefined;
+}
+
+/**
+ * Sends this side's new offer, restart offer or answer, and keeps it going: an offer goes again until its answer comes
+ * (the offer or the answer was lost), an answer when it did not go (and whenever its offer comes again, `handle`).
+ */
+function sendNew(s: Session, link: Link, signalType: Outgoing["signalType"], sdp: string | undefined): void {
+  clearResend(link);
+  const out: Outgoing = { signalType, tries: 0 };
+  link.out = out;
+  sendOut(s, link, out, sdp);
+}
+
+function sendOut(s: Session, link: Link, out: Outgoing, sdp?: string): void {
+  const went = sendDescription(s, link, out.signalType, sdp);
+  if (out.signalType === "answer") whenNotSent(went, () => scheduleResend(s, link, out));
+  else scheduleResend(s, link, out);
+}
+
+/** The description as the connection holds it now (its candidates found since in it), at most `MAX_RESENDS` times. */
+function scheduleResend(s: Session, link: Link, out: Outgoing): void {
+  if (s.ended || link.out !== out || out.timer !== undefined || out.tries >= MAX_RESENDS) return;
+  out.timer = setTimeout(() => {
+    out.timer = undefined;
+    if (s.ended || s.links.get(link.key) !== link || link.out !== out) return;
+    if (link.pc.signalingState !== (out.signalType === "answer" ? "stable" : "have-local-offer")) return;
+    out.tries++;
+    sendOut(s, link, out);
+  }, Math.min(RESEND_MS * 2 ** out.tries, MAX_RESEND_GAP_MS));
+}
+
+/** This side's offer or answer once more now, asked for by the other side (outside the `MAX_RESENDS` of its own). */
+function resend(s: Session, link: Link): void {
+  const out = link.out;
+  if (!out) return;
+  const went = sendDescription(s, link, out.signalType);
+  if (out.signalType !== "answer") return;
+  // The answer went once more: its own try waits only if this one did not go either.
+  clearTimeout(out.timer);
+  out.timer = undefined;
+  whenNotSent(went, () => scheduleResend(s, link, out));
+}
+
+/**
+ * What names an offer: its ICE credentials (a restart offer has new ones; a connection here never renegotiates
+ * otherwise), so the same offer sent again with the candidates found since is still the same; else the whole SDP.
+ */
+function offerId(sdp: string): string {
+  const ufrags = [...sdp.matchAll(/a=ice-ufrag:(\S+)/g)].map((m) => m[1]);
+  return ufrags.length ? ufrags.join(" ") : sdp;
 }
 
 /** Puts this device's tracks on the first four transceivers, sending and receiving. */
@@ -296,7 +396,7 @@ async function offer(s: Session, link: Link, restart = false): Promise<void> {
   link.localCandidates.length = 0;
   const desc = await link.pc.createOffer(restart ? { iceRestart: true } : undefined);
   await link.pc.setLocalDescription(desc);
-  sendDescription(s, link, restart ? "restart" : "offer", desc.sdp);
+  sendNew(s, link, restart ? "restart" : "offer", desc.sdp);
 }
 
 function watch(s: Session, link: Link): void {
@@ -326,6 +426,8 @@ const run = (link: Link, step: () => Promise<void>) => {
 function openLink(s: Session, peer: Pick<P2PGroupCallPeer, "key" | "sessionId">, offerer: boolean): Link {
   const port = s.port();
   const pc = (port.createPeerConnection ?? ((config) => new RTCPeerConnection(config)))(s.config);
+  s.opened.set(peer.key, [...(s.opened.get(peer.key) ?? []), Date.now()].slice(-REOPENS));
+  s.lost.delete(peer.key);
   const early = !offerer ? s.earlyCandidates.get(peer.key) : undefined;
   if (early?.fromSessionId === peer.sessionId) s.earlyCandidates.delete(peer.key);
   const remoteCandidates = early?.fromSessionId === peer.sessionId ? [...early.candidates] : [];
@@ -351,8 +453,44 @@ function openLink(s: Session, peer: Pick<P2PGroupCallPeer, "key" | "sessionId">,
   return link;
 }
 
+/**
+ * How long until this side may make a new connection to `key` (`REOPENS` within `REOPEN_MS`): 0, now. A connection
+ * made "later than now" (the clock was set back since) does not count, so a clock change never holds one back.
+ */
+function waitToOpen(s: Session, key: string): number {
+  const times = s.opened.get(key);
+  const since = times && times.length >= REOPENS ? Date.now() - times[0] : REOPEN_MS;
+  return since < 0 || since >= REOPEN_MS ? 0 : REOPEN_MS - since;
+}
+
+/** Runs `reconcile` again in `ms`, unless it already runs sooner: whoever waited (`waitToOpen`) is connected then. */
+function reconcileIn(s: Session, ms: number): void {
+  const at = Date.now() + ms;
+  if (s.ended || (s.reopen && s.reopen.at <= at)) return;
+  if (s.reopen) clearTimeout(s.reopen.timer);
+  s.reopen = {
+    at,
+    timer: setTimeout(() => {
+      s.reopen = null;
+      reconcile(s);
+      s.refresh();
+    }, ms),
+  };
+}
+
+/** An offer kept until its sender's presence comes (`reconcile` takes it), the oldest one going past `MAX_EARLY_PEERS`. */
+function keepOffer(s: Session, msg: P2PGroupCallInboundSignal): void {
+  if (!s.offers.has(msg.from) && s.offers.size >= MAX_EARLY_PEERS) {
+    const oldest = s.offers.keys().next().value;
+    if (oldest !== undefined) s.offers.delete(oldest);
+  }
+  s.offers.set(msg.from, msg);
+  if (s.earlyCandidates.get(msg.from)?.fromSessionId !== msg.fromSessionId) s.earlyCandidates.delete(msg.from);
+}
+
 function drop(s: Session, link: Link): void {
   clearTimeout(link.downTimer);
+  clearResend(link);
   clearFlush(link);
   link.localCandidates.length = 0;
   link.remoteCandidates.length = 0;
@@ -379,15 +517,31 @@ async function handle(s: Session, link: Link, msg: P2PGroupCallInboundSignal): P
     return;
   }
   if (msg.signalType === "answer") {
-    if (link.offerer && msg.sdp) {
+    // Only to the offer that is out: an answer to an offer sent again comes twice.
+    if (link.offerer && msg.sdp && pc.signalingState === "have-local-offer") {
       await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+      clearResend(link);
       await drainRemoteCandidates(link);
     }
   } else if (link.offerer) {
-    if (msg.signalType === "restart") await offer(s, link, true);
+    // An ask that crosses this side's own offer (both ends lost the path together, or that offer or its answer was
+    // lost) gets that offer again: a second one would take the first one's answer, and leave each end on the other's
+    // old ICE credentials.
+    if (msg.signalType === "restart") {
+      if (pc.signalingState === "have-local-offer") resend(s, link);
+      else await offer(s, link, true);
+    }
     return;
   } else {
     if (!msg.sdp) return;
+    const id = offerId(msg.sdp);
+    if (id === link.answered && link.out?.signalType === "answer" && pc.signalingState === "stable") {
+      // The offer this side answered, sent again: its answer was lost (or is late). The same answer goes again, and
+      // the candidates the offer carries now are added.
+      for (const [, candidate] of msg.sdp.matchAll(/a=(candidate:[^\r\n]+)/g)) await pc.addIceCandidate({ candidate, sdpMLineIndex: 0 }).catch(() => {});
+      resend(s, link);
+      return;
+    }
     await pc.setRemoteDescription({ type: "offer", sdp: msg.sdp });
     await drainRemoteCandidates(link);
     await attach(s, link);
@@ -396,7 +550,8 @@ async function handle(s: Session, link: Link, msg: P2PGroupCallInboundSignal): P
     link.localCandidates.length = 0;
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    sendDescription(s, link, "answer", answer.sdp);
+    sendNew(s, link, "answer", answer.sdp);
+    link.answered = id;
   }
   await scaleCamera(s);
   s.refresh();
@@ -425,31 +580,35 @@ function onSignal(s: Session, msg: P2PGroupCallInboundSignal): void {
     if (link?.sessionId === msg.fromSessionId) drop(s, link);
     if (s.offers.get(msg.from)?.fromSessionId === msg.fromSessionId) s.offers.delete(msg.from);
     if (s.earlyCandidates.get(msg.from)?.fromSessionId === msg.fromSessionId) s.earlyCandidates.delete(msg.from);
+    if (s.lost.get(msg.from) === msg.fromSessionId) s.lost.delete(msg.from);
     s.refresh();
     return;
   }
   if (link && link.sessionId !== msg.fromSessionId) {
     // Another session of theirs (a rejoin): only its offer replaces the connection; early candidates wait for it.
-    if (msg.signalType === "candidates" && port.myKey > msg.from) bufferEarlyCandidates(s, msg.from, msg.fromSessionId, msg.candidates);
+    if (msg.signalType === "candidates" && !isP2PCallOfferer(port.myKey, msg.from)) bufferEarlyCandidates(s, msg.from, msg.fromSessionId, msg.candidates);
     if (msg.signalType !== "offer") return;
     drop(s, link);
     link = undefined;
   }
   if (!link) {
-    if (port.myKey < msg.from) return;
+    if (isP2PCallOfferer(port.myKey, msg.from)) return;
     if (msg.signalType === "candidates") {
       bufferEarlyCandidates(s, msg.from, msg.fromSessionId, msg.candidates);
       return;
     }
-    if (msg.signalType !== "offer") return;
+    // An offerer that kept its connection while this side closed its own restarts it: a new connection answers that.
+    if (msg.signalType !== "offer" && !(msg.signalType === "restart" && msg.sdp)) return;
     const peer = meshPeers(port).find((p) => p.key === msg.from && p.sessionId === msg.fromSessionId);
     if (!peer) {
-      if (!s.offers.has(msg.from) && s.offers.size >= MAX_EARLY_PEERS) {
-        const oldest = s.offers.keys().next().value;
-        if (oldest !== undefined) s.offers.delete(oldest);
-      }
-      s.offers.set(msg.from, msg);
-      if (s.earlyCandidates.get(msg.from)?.fromSessionId !== msg.fromSessionId) s.earlyCandidates.delete(msg.from);
+      keepOffer(s, msg);
+      return;
+    }
+    // Their new connection, too soon after the last ones: answered once the window passes, if still their last.
+    const wait = waitToOpen(s, msg.from);
+    if (wait) {
+      keepOffer(s, msg);
+      reconcileIn(s, wait);
       return;
     }
     link = openLink(s, peer, false);
@@ -464,18 +623,29 @@ function reconcile(s: Session): void {
   const port = s.port();
   const wanted = meshPeers(port);
   for (const link of [...s.links.values()]) {
-    if (!wanted.some((p) => p.key === link.key && p.sessionId === link.sessionId)) drop(s, link);
+    if (wanted.some((p) => p.key === link.key && p.sessionId === link.sessionId)) continue;
+    if (!link.offerer) s.lost.set(link.key, link.sessionId);
+    drop(s, link);
   }
   for (const peer of wanted) {
     if (s.links.has(peer.key)) continue;
-    if (port.myKey < peer.key) {
-      openLink(s, peer, true);
+    if (isP2PCallOfferer(port.myKey, peer.key)) {
+      const wait = waitToOpen(s, peer.key);
+      if (wait) reconcileIn(s, wait);
+      else openLink(s, peer, true);
       continue;
     }
     const early = s.offers.get(peer.key);
-    if (early?.fromSessionId !== peer.sessionId) continue;
-    s.offers.delete(peer.key);
-    onSignal(s, early);
+    if (early?.fromSessionId === peer.sessionId) {
+      s.offers.delete(peer.key);
+      onSignal(s, early);
+      continue;
+    }
+    const lost = s.lost.get(peer.key);
+    if (lost === undefined) continue;
+    s.lost.delete(peer.key);
+    // The same session back: its connection to this side may still be open, so it is asked to restart that (once).
+    if (lost === peer.sessionId) port.sendSignal({ to: peer.key, fromSessionId: s.id, toSessionId: peer.sessionId, signalType: "restart" });
   }
   void scaleCamera(s);
 }
@@ -511,6 +681,17 @@ function listen(s: Session): void {
   if (active === s.activeSpeaker && speaking.size === s.speaking.size && [...speaking].every((k) => s.speaking.has(k))) return;
   s.speaking = speaking;
   s.activeSpeaker = active;
+  s.refresh();
+}
+
+/** Stops measuring: every analyser closed, and nobody marked as speaking until `listen` hears them again. */
+function deaf(s: Session): void {
+  for (const meter of s.meters.values()) meter?.stop();
+  s.meters.clear();
+  s.heardAt.clear();
+  if (!s.speaking.size && !s.activeSpeaker) return;
+  s.speaking = new Set();
+  s.activeSpeaker = null;
   s.refresh();
 }
 
@@ -569,11 +750,14 @@ function endSession(s: Session): void {
   }
   s.offers.clear();
   s.earlyCandidates.clear();
+  s.lost.clear();
   port.sendPresence({ action: "leave", ...presenceOf(s) });
   if (s.local[SCREEN] && s.screenEnded) s.local[SCREEN].removeEventListener("ended", s.screenEnded);
   for (const track of new Set([...s.local, s.micTrack])) track?.stop();
   for (const meter of s.meters.values()) meter?.stop();
   s.meters.clear();
+  if (s.reopen) clearTimeout(s.reopen.timer);
+  s.reopen = null;
 }
 
 /**
@@ -596,6 +780,9 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
   const relayOnly = port?.relayOnly === true;
   // Who is in the call and what they send: a new presence connects, drops or redraws.
   const roster = port ? JSON.stringify(port.peers) : "";
+  const shown = usePageShown();
+  const locked = useIsLocked();
+  const inSight = shown && !locked;
 
   useEffect(() => {
     if (!joined) return;
@@ -603,8 +790,8 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     const first = latest.current!;
     const s: Session = {
       id: sessionId(), config: callRtcConfig(first.iceServers ?? [], { relayOnly: first.relayOnly === true }), ended: false,
-      local: [null, null, null, null], micTrack: null, links: new Map(), offers: new Map(), earlyCandidates: new Map(), meters: new Map(), heardAt: new Map(),
-      speaking: new Set(), activeSpeaker: null, screenEnded: null, screenAsking: false, cameraAsking: false, micAsking: null, port: () => latest.current!, refresh: () => {},
+      local: [null, null, null, null], micTrack: null, links: new Map(), offers: new Map(), earlyCandidates: new Map(), opened: new Map(), reopen: null, lost: new Map(), meters: new Map(), heardAt: new Map(),
+      speaking: new Set(), activeSpeaker: null, screenEnded: null, screenAsking: false, cameraAsking: false, micAsking: null, switches: { audio: 0, video: 0 }, port: () => latest.current!, refresh: () => {},
     };
     setError(null);
     // Nothing to relay through: any connection would hand the others this device's address.
@@ -625,7 +812,14 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     reconcile(s);
     s.refresh();
     const beat = setInterval(() => announce(s), HEARTBEAT_MS);
-    const ears = setInterval(() => listen(s), LISTEN_MS);
+    // A reload or a closed tab runs no cleanup: without a leave, a shared engine (the extension's) would hold this
+    // session's place, and the others would see it, until it times out.
+    const gone = () => {
+      endSession(s);
+      setJoinAsking(false);
+      setStatus("left");
+    };
+    window.addEventListener("pagehide", gone);
     void (async () => {
       try {
         const track = await openMic(s);
@@ -641,13 +835,26 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     })();
     return () => {
       live = false;
+      window.removeEventListener("pagehide", gone);
       stop();
       clearInterval(beat);
-      clearInterval(ears);
       endSession(s);
       if (session.current === s) session.current = null;
     };
   }, [joined, myKey, relayOnly]);
+
+  // Who speaks is measured only while someone can see it: with the page hidden (the app minimised, a tab in the
+  // background, whose timers a call's sound keeps running) or the lock screen over the call, each voice kept its own
+  // audio context read 5 times a second, and each change of who speaks drew the window again, for the whole call.
+  useEffect(() => {
+    const s = session.current;
+    if (!inSight || !s || s.ended) return;
+    const ears = setInterval(() => listen(s), LISTEN_MS);
+    return () => {
+      clearInterval(ears);
+      deaf(s);
+    };
+  }, [joined, myKey, relayOnly, inSight]);
 
   useEffect(() => {
     const s = session.current;
@@ -758,9 +965,30 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     const was = kind === "audio" ? s.micTrack : s.local[CAMERA];
     // Never on in this call: turned on, it opens the device chosen then (`preferredDevice`).
     if (!was) return;
+    const request = ++s.switches[kind];
     // Opened before the one it had stops: a device that will not open leaves the call with the old one.
-    const track = await capture(kind, deviceId ? { exact: deviceId } : DEFAULT_DEVICE);
-    if (s.ended) return track.stop();
+    let track: MediaStreamTrack;
+    try {
+      track = await capture(kind, deviceId ? { exact: deviceId } : DEFAULT_DEVICE);
+    } catch (cause) {
+      // The old camera is gone too (the only one, unplugged): off, as in a 1:1 call, not shown on as a dead picture.
+      // A device picked since or the camera turned off meanwhile is left to what came since.
+      if (
+        kind === "video" &&
+        was.readyState === "ended" &&
+        s.switches[kind] === request &&
+        s.local[CAMERA] === was &&
+        !s.ended
+      ) {
+        await setSlot(s, CAMERA, null);
+        announce(s);
+        s.refresh();
+      }
+      throw cause;
+    }
+    // Ended, another device picked since, or the camera turned off (or off and on) meanwhile: what came since stays.
+    const now = kind === "audio" ? s.micTrack : s.local[CAMERA];
+    if (s.ended || s.switches[kind] !== request || now !== was) return track.stop();
     if (kind === "audio") {
       track.enabled = was.enabled;
       s.micTrack = track;
@@ -782,5 +1010,9 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
     setStatus("left");
   }, []);
 
-  return { ...state, status, error, removedByAdmin: false, joinedElsewhere: false, joinAsking, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave };
+  // One object while nothing in it changes: the call's window (`GroupCallView`) is drawn again only when it does.
+  return useMemo(
+    () => ({ ...state, status, error, removedByAdmin: false, joinedElsewhere: false, joinAsking, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave }),
+    [state, status, error, joinAsking, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave],
+  );
 }

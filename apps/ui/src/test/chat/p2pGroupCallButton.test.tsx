@@ -110,6 +110,37 @@ describe("how full the call is", () => {
     expect(joinedWith()).toEqual([]);
   });
 
+  it("on a phone, why it is off lies clear of the side notches and scrolls above the home bar, as the SFU call's does", async () => {
+    const { user } = button({ occupants: people(8) });
+    await user.click(join());
+    const problem = screen.getByTestId("p2p-group-call-problem");
+    expect(problem).toHaveClass(
+      "max-md:left-[max(0.5rem,env(safe-area-inset-left))]",
+      "max-md:right-[max(0.5rem,env(safe-area-inset-right))]",
+      "max-h-[calc(100dvh_-_4.5rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))]",
+      "overflow-y-auto",
+    );
+    expect(problem).not.toHaveClass("max-md:inset-x-2");
+  });
+
+  // On a phone on its side (768 px wide or more) it kept the mouse's 36 px beside the header's 44 px Share and ⋮.
+  it("is a thumb's 44 px on any touch screen, as the header's Share and ⋮ are, and so are its notice's Close and Try again", async () => {
+    const { user, again } = button();
+    expect(join()).toHaveClass("min-h-9", "touch:min-h-[44px]", "touch:min-w-[44px]");
+    expect(join()).not.toHaveClass("max-md:min-h-[44px]");
+    again({ occupants: people(2) });
+    expect(join()).toHaveClass("min-h-9", "touch:min-h-[44px]", "touch:min-w-[44px]", "touch:px-[9px]");
+    expect(join()).not.toHaveClass("max-md:min-h-[44px]");
+    await user.click(join());
+    status = "failed";
+    again({ occupants: people(2) });
+    await waitFor(() => expect(screen.getByTestId("p2p-group-call-retry")).toBeInTheDocument());
+    for (const control of [screen.getByRole("button", { name: "Close" }), screen.getByTestId("p2p-group-call-retry")]) {
+      expect(control).toHaveClass("min-h-8", "touch:min-h-11");
+      expect(control).not.toHaveClass("max-md:min-h-11");
+    }
+  });
+
   it("full when the host says so, or at a lower cap it gives", () => {
     const { again } = button({ occupants: people(3), full: true });
     expect(join()).toHaveAccessibleName("Call is full (3/8)");
@@ -130,6 +161,62 @@ describe("how full the call is", () => {
     expect(screen.queryByTestId("group-call")).toBeNull();
     expect(joinedWith()).toEqual([]);
     expect(screen.getByTestId("p2p-group-call-problem")).toHaveTextContent("Call is full (8/8)");
+  });
+
+  it("in the call from another tab: says so, off, and pressed it joins nothing; in the call here, it stays in it", async () => {
+    const { user, again } = button({ occupants: people(2), elsewhere: true });
+    expect(join()).toHaveAttribute("data-call", "elsewhere");
+    expect(join()).toHaveAccessibleName("In the call in another tab");
+    expect(join()).toHaveTextContent("In the call in another tab");
+    expect(join()).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByTestId("p2p-group-call-in-call").textContent).toContain("In the call: ⁨Ana⁩");
+    await user.click(join());
+    expect(screen.queryByTestId("group-call")).toBeNull();
+    expect(joinedWith()).toEqual([]);
+
+    // That tab left: Join call here.
+    again({ occupants: people(2), elsewhere: false });
+    expect(join()).toHaveAccessibleName("Join call (2)");
+    await user.click(join());
+    expect(screen.getByTestId("group-call")).toBeInTheDocument();
+    // In the call here, whatever another tab says: this one keeps its call.
+    again({ occupants: people(2), elsewhere: true });
+    expect(join()).toHaveAttribute("data-call", "joined");
+    expect(screen.getByTestId("group-call")).toBeInTheDocument();
+    expect(left).not.toHaveBeenCalled();
+  });
+
+  it("in the call from another tab, pressed: says where the call is and what to do, and Close puts the focus back", async () => {
+    // Nobody else in it: no names to describe the button, so the notice is all a press gives.
+    const { user } = button({ occupants: [], elsewhere: true });
+    expect(join()).toHaveAttribute("data-call", "elsewhere");
+    await user.click(join());
+    const notice = screen.getByTestId("p2p-group-call-problem");
+    expect(notice).toHaveTextContent("The call is on in another tab");
+    expect(notice).toHaveTextContent("Go to that tab to use it, or leave the call there to join here.");
+    expect(join()).toHaveAccessibleDescription(/The call is on in another tab/);
+    expect(screen.queryByTestId("p2p-group-call-retry")).toBeNull();
+    expect(joinedWith()).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByTestId("p2p-group-call-problem")).toBeNull();
+    expect(join()).toHaveFocus();
+    // Pressed again, the notice opens; and once more, it closes.
+    await user.click(join());
+    expect(screen.getByTestId("p2p-group-call-problem")).toBeInTheDocument();
+    await user.click(join());
+    expect(screen.queryByTestId("p2p-group-call-problem")).toBeNull();
+  });
+
+  it("in the call from another tab, its notice open: that tab leaving the call closes it", async () => {
+    const { user, again } = button({ occupants: people(2), elsewhere: true });
+    await user.click(join());
+    expect(screen.getByTestId("p2p-group-call-problem")).toHaveTextContent("The call is on in another tab");
+    // That tab left, as the notice asked: what it said is no longer true, and Join call is not described by it.
+    again({ occupants: people(1), elsewhere: false });
+    expect(join()).toHaveAccessibleName("Join call (1)");
+    expect(screen.queryByTestId("p2p-group-call-problem")).toBeNull();
+    expect(screen.queryByTestId("p2p-group-call-retry")).toBeNull();
+    expect(join()).not.toHaveAccessibleDescription(/another tab/);
   });
 });
 
@@ -196,7 +283,7 @@ describe("Hide my IP from contacts", () => {
     expect(screen.queryByTestId("p2p-group-call-info")).toBeNull();
     await user.click(join());
     expect(screen.getByTestId("group-call")).toBeInTheDocument();
-    expect(lastJoin()).toEqual({ relayOnly: true, iceServers: [{ urls: ["turn:turn.ghostly.test:3478"], username: "ghost", credential: "secret" }] });
+    expect(lastJoin()).toEqual({ relayOnly: true, iceServers: [{ urls: ["turn:turn.ghostly.test:3478"], username: "ghost", credential: "secret" }], takenOut: expect.any(Function) });
   });
 
   it("turned on during the call with no TURN server, the call is left at once and says why", async () => {
@@ -212,7 +299,7 @@ describe("Hide my IP from contacts", () => {
     // A TURN server added: it joins again through it, with nothing kept from before.
     settings({ iceServers: [TURN] });
     await user.click(join());
-    expect(lastJoin()).toEqual({ relayOnly: true, iceServers: [{ urls: ["turn:turn.ghostly.test:3478"], username: "ghost", credential: "secret" }] });
+    expect(lastJoin()).toEqual({ relayOnly: true, iceServers: [{ urls: ["turn:turn.ghostly.test:3478"], username: "ghost", credential: "secret" }], takenOut: expect.any(Function) });
   });
 
   it("turned on during a call joined without it, with a TURN server set, the call is left at once and says why", async () => {
@@ -231,7 +318,7 @@ describe("Hide my IP from contacts", () => {
     // Joined again, through the TURN server alone.
     await user.click(screen.getByTestId("p2p-group-call-retry"));
     expect(screen.getByTestId("group-call")).toBeInTheDocument();
-    expect(lastJoin()).toEqual({ relayOnly: true, iceServers: [{ urls: ["turn:turn.ghostly.test:3478"], username: "ghost", credential: "secret" }] });
+    expect(lastJoin()).toEqual({ relayOnly: true, iceServers: [{ urls: ["turn:turn.ghostly.test:3478"], username: "ghost", credential: "secret" }], takenOut: expect.any(Function) });
     expect(left).toHaveBeenCalledTimes(1);
   });
 
@@ -268,6 +355,16 @@ describe("the call's window", () => {
     expect(lastAsk()[0]).toBe(false);
     expect(anyCallOn()).toBe(false);
     expect(join()).toHaveAccessibleName("Join call (2)");
+  });
+
+  it("its ⓘ says everyone's devices link directly, not that the call goes through a node", async () => {
+    const { user } = button({ occupants: people(2) });
+    await user.click(join());
+    await user.click(screen.getByTestId("group-call-info"));
+    const info = screen.getByTestId("group-call-info-text");
+    expect(info).toHaveTextContent("Everyone's devices link directly");
+    expect(info).toHaveTextContent("Up to 8 people.");
+    expect(info).not.toHaveTextContent(/node|muted/);
   });
 
   it("rides in its small window while the group is off screen, back to the group from it", async () => {
@@ -320,7 +417,7 @@ describe("the call's window", () => {
 
 describe("its words", () => {
   const KEYS = ["calls.group.start", "calls.group.join", "calls.group.noRelay", "calls.group.endOtherTitle", "calls.group.endOtherBody", "calls.group.endAndJoin", "calls.group.retry",
-    "calls.group.p2p.joinCount", "calls.group.p2p.full", "calls.group.p2p.fullInfo", "calls.group.p2p.inCallNames", "calls.group.p2p.noTurnInfo",
+    "calls.group.p2p.joinCount", "calls.group.p2p.full", "calls.group.p2p.fullInfo", "calls.group.p2p.inCallNames", "calls.group.p2p.info", "calls.group.p2p.noTurnInfo", "calls.group.p2p.otherTab",
     "calls.group.p2p.relayOnlyNow", "calls.group.p2p.relayOnlyNowNext", "calls.noPath"];
 
   it.each(LANGUAGES)("%s has every one", (language) => {

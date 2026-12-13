@@ -309,6 +309,47 @@ describe("granular EngineState invalidation", () => {
     expectZeroRebuilds();
   });
 
+  it("an escrow's change rebuilds 0 chat views and 0 group views, and the state lists it changed", async () => {
+    const { node, chatA } = await seedMixedWorld();
+    const engine = await node.escrowOps.engine();
+    // A contract of chatA's, still proposed: a card naming an address for it is refused as spoofed.
+    (engine as unknown as { records: Map<string, unknown> }).records.set("esc_card0001", {
+      id: "esc_card0001",
+      linkId: chatA.id,
+      cardOwnerIsMe: false,
+      addressMismatch: false,
+      explorerUrls: [],
+      rejectedFrames: 0,
+      pollFailures: 0,
+      machine: {
+        id: "esc_card0001",
+        state: "proposed",
+        roles: { buyer: { peer: "p1", label: "Alice" }, seller: { peer: "*:seller" }, arbitrator: { peer: "*:arbitrator" } },
+        verifiedUtxos: [],
+        updatedAt: 1_700_000_000_000,
+      },
+    });
+    node.metaChanged();
+    const prev = flushScheduled(node);
+    expect(prev.escrows?.[0]).toMatchObject({ id: "esc_card0001", addressMismatch: false });
+
+    const fullEmit = vi.spyOn(node as unknown as { emitState(): void }, "emitState");
+    const viewOfSpy = vi.spyOn(node as unknown as { viewOf(live: unknown): unknown }, "viewOf");
+    const groupViewSpy = vi.spyOn(node as unknown as { groupStateView(...args: unknown[]): unknown }, "groupStateView");
+    const scheduleSpy = vi.spyOn(node as unknown as { scheduleState(ms: number): void }, "scheduleState");
+
+    await node.escrowOps.onPeerCardObserved(chatA.id, { kind: "escrow", id: "esc_card0001", state: "proposed", address: "tb1pspoofed" });
+    expect(fullEmit).not.toHaveBeenCalled();
+    expect(scheduleSpy).toHaveBeenCalled();
+    const next = flushScheduled(node);
+    expect(viewOfSpy).not.toHaveBeenCalled();
+    expect(groupViewSpy).not.toHaveBeenCalled();
+    for (let i = 0; i < prev.links.length; i++) expect(next.links[i]).toBe(prev.links[i]);
+    for (let j = 0; j < prev.groups.length; j++) expect(next.groups[j]).toBe(prev.groups[j]);
+    expect(next.escrows?.[0]).toMatchObject({ id: "esc_card0001", addressMismatch: true });
+    assertMatchesFreshState(node, next);
+  });
+
   it("per-chat mutations rebuild only the affected LinkView and 0 group views while matching getState()", async () => {
     const { node, baseline, chatA, chatB, chatC } = await seedMixedWorld();
     let prev = baseline;

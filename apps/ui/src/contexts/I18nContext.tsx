@@ -25,6 +25,11 @@ interface I18nContextValue {
   dir: "ltr" | "rtl";
   /** The chosen language's file did not arrive: the app stays in `language`, the one shown before. */
   languageNotLoaded: boolean;
+  /**
+   * It did not arrive when asked for again either: a browser that keeps a failed import for as long as the page lives
+   * (older Chromium builds) cannot bring it without a reload.
+   */
+  languageFailedAgain: boolean;
   /** Asks for the chosen language again. */
   retryLanguage: () => void;
 }
@@ -39,7 +44,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const [shown, setShown] = useState<Language>(() => (loadedLocale(chosen) ? chosen : "en"));
   // A language's file may not arrive (the network dropped, a deploy replaced the files): it is said (Settings, on the
   // Language row) and asked for again there, and by itself when the network is back or the window is shown again.
-  const [failed, setFailed] = useState<Language | null>(null);
+  const [failed, setFailed] = useState<{ language: Language; times: number } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const retryLanguage = useCallback(() => setAttempt((n) => n + 1), []);
   useEffect(() => {
@@ -47,11 +52,12 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     void loadLocale(chosen).then(() => {
       if (!live) return;
       if (loadedLocale(chosen)) setShown(chosen);
-      setFailed(loadedLocale(chosen) ? null : chosen);
+      setFailed((before) => (loadedLocale(chosen) ? null : { language: chosen, times: before?.language === chosen ? before.times + 1 : 1 }));
     });
     return () => { live = false; };
   }, [chosen, attempt]);
-  const languageNotLoaded = failed === chosen && !loadedLocale(chosen);
+  const languageNotLoaded = failed?.language === chosen && !loadedLocale(chosen);
+  const languageFailedAgain = languageNotLoaded && failed.times > 1;
   useEffect(() => {
     if (!languageNotLoaded) return;
     const shownAgain = () => { if (document.visibilityState !== "hidden") retryLanguage(); };
@@ -83,7 +89,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 
   // The same object while none of it changes: this draws on every setting, and a fresh one drew everything that
   // translates (every message on screen) again with it.
-  const value = useMemo(() => ({ t, language, dir, languageNotLoaded, retryLanguage }), [t, language, dir, languageNotLoaded, retryLanguage]);
+  const value = useMemo(() => ({ t, language, dir, languageNotLoaded, languageFailedAgain, retryLanguage }), [t, language, dir, languageNotLoaded, languageFailedAgain, retryLanguage]);
 
   return (
     <I18nContext.Provider value={value}>

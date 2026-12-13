@@ -5,6 +5,8 @@ import { hyperdhtRelayProblem } from "@ghostly/browser/shared/hyperdhtRelay";
 import { pushRelayProblem } from "@ghostly/browser/shared/pushRelay";
 import { usePlatformValue } from "../hooks/useServicesPlatform";
 import { servicesPlatform } from "../lib/platform";
+import { offersHyperdhtRelay } from "../lib/settingsSections";
+import { TURN_FIELD } from "../lib/networkTurnField";
 import { useI18n } from "../contexts/I18nContext";
 import { Block, Field, FieldGrid, Row, Section } from "./layout";
 import { Switch } from "./wallet/ui";
@@ -26,8 +28,6 @@ const FIELDS = {
   turnUrl: "network-turn-url", turnUsername: "network-turn-username", turnCredential: "network-turn-credential",
 } as const;
 type FieldName = keyof typeof FIELDS;
-/** The TURN server's block, which a link to Settings can name to open Network at it (the call note's). */
-export const TURN_FIELD = "network-turn";
 /** What is wrong with each field, said in the page's language. */
 type Problems = Partial<Record<FieldName, string>>;
 
@@ -128,9 +128,7 @@ export function NetworkSettings() {
   const edited = (...names: FieldName[]) => {
     if (names.some((name) => problems[name])) setProblems((now) => Object.fromEntries(Object.entries(now).filter(([name]) => !names.includes(name as FieldName))));
   };
-  // The Desktop runs HyperDHT itself and ignores the relay, except while "Hide my IP from contacts" is on: its
-  // HyperDHT then goes through the relay, as a browser's does.
-  const relaysHyperdht = !direct || network.relayOnly === true;
+  const relaysHyperdht = offersHyperdhtRelay(network);
 
   const save = async () => {
     setError("");

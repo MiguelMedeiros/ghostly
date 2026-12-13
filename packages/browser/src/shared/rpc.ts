@@ -613,9 +613,11 @@ export interface EngineApi {
   /**
    * "My other device is lost or broken" (and "It wasn't me"), with the lock password and the name of the device that
    * stops. Errors start with `takeover-<reason>:`; nothing is written to the turn on one. `kind` is `start` when this
-   * device is the active one now (the pages start again into the gate).
+   * device is the active one now (the pages start again into the gate). Otherwise `screen` is a standby's screen
+   * (`cannot-check`: the turn read got no good answer, nothing was written), `result` the read's result, `state` the
+   * device's state after a `gated`, and `exhausted` marks an address that takes no further record.
    */
-  deviceTakeover(params: { password: string; name: string; lost?: boolean }): { kind: string; result?: string; state?: string };
+  deviceTakeover(params: { password: string; name: string; lost?: boolean }): { kind: string; screen?: string; result?: string; state?: string; exhausted?: true };
   /**
    * Reads the turn at the address of a device-set secret, as a device that holds no record of it (WISP 06 § A backup
    * restored where a device set exists): what a restore asks before it registers a bundle's profile. `d` is base64url.
@@ -896,8 +898,9 @@ export interface KeptPayments { gone: string[] }
 /**
  * A state as a client across a copying boundary gets it (`copyingSink`, the extension's port): `payments` and `wallet`
  * are left out when they are the ones that client was sent last, and so is each payment that is (`keptPayments`), each
- * picture (`keptPictures`) and each chat's, group edge's and group's view (`keptViews`); the page keeps those.
+ * picture (`keptPictures`) and each chat's, group edge's and group's view (`keptViews`); the page keeps those. So are
+ * the escrows when they are the ones that client was sent last (`keptEscrows`: an absent `escrows` alone means none).
  */
-export type PostedState = Omit<EngineState, "payments" | "wallet"> & Partial<Pick<EngineState, "payments" | "wallet">> & { keptPictures?: KeptPictures; keptViews?: KeptViews; keptPayments?: KeptPayments };
+export type PostedState = Omit<EngineState, "payments" | "wallet"> & Partial<Pick<EngineState, "payments" | "wallet">> & { keptPictures?: KeptPictures; keptViews?: KeptViews; keptPayments?: KeptPayments; keptEscrows?: true };
 /** What a page hears from the peer: an event, a state that may leave out what it already has, or an answer. */
 export type PostedEvent = Exclude<EngineEvent, { kind: "state" }> | { kind: "state"; state: PostedState } | RpcResponse;
