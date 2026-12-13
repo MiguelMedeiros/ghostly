@@ -72,6 +72,13 @@ describe("the lock password a device set needs (WISP 06 § Adding a device)", ()
     await waitFor(() => expect(JSON.parse(localStorage.getItem("ghostly_app_settings")!).lockScreen).toMatchObject({ enabled: true }));
   });
 
+  it("the dialog's body breaks a word longer than its line, so a one-word device name wraps inside it", () => {
+    // At 200 % text on a 320 px phone "WWWWWWWWWWWWWWWW added. It is on standby." and Lost or stolen's "Remove
+    // WWWWWWWWWWWWWWWW" ran past the dialog's edge, cut, and the dialog scrolled sideways (e2e: devices-dialog-long-name-phone).
+    renderApp(<AddDeviceDialog onClose={() => {}} />);
+    expect(screen.getByTestId("device-add-password-ask").parentElement).toHaveClass("[overflow-wrap:anywhere]");
+  });
+
   it("a restored profile's code names it without the word for restored, so the new device's profile is not marked restored", async () => {
     localStorage.setItem("ghostly_profiles", JSON.stringify({ version: 1, active: "abcdefghij", profiles: [{ id: "", name: "Personal", createdAt: 0 }, { id: "abcdefghij", name: "Work", createdAt: 1, restored: true }] }));
     const { user, engine } = renderApp(<AddDeviceDialog onClose={() => {}} />);
@@ -153,7 +160,9 @@ describe("the lock password a device set needs (WISP 06 § Adding a device)", ()
     expect(await screen.findByTestId("device-add-digits", {}, { timeout: 3_000 })).toHaveTextContent("482 913");
     // The name is the new device's own claim; the digits are the check.
     expect(screen.getByTestId("device-add-status")).toHaveTextContent("Found Phone. Check that it shows the same digits.");
-    expect(screen.getByTestId("device-add-refused")).toHaveTextContent("Another device tried to use this code. It got nothing.");
+    // Either device may be the one that got nothing, the person's own one too: the new device itself is the check.
+    expect(screen.getByTestId("device-add-refused")).toHaveTextContent("Two devices used this code. Choose They match only if your new device shows these same digits. If it shows none, choose They don't match.");
+    expect(screen.getByTestId("device-add")).not.toHaveTextContent("It got nothing");
     await user.click(screen.getByTestId("device-add-match"));
     expect(engine.callsTo("deviceEnrollConfirm")).toEqual([{ match: true }]);
   }, 20_000);
@@ -199,10 +208,12 @@ describe("the lock password a device set needs (WISP 06 § Adding a device)", ()
     // Urgent, the code step's one warning: an alert, said over whatever else is being read.
     expect(saying.map((region) => region.getAttribute("role"))).toEqual(["alert"]);
     expect(before).toContain(saying[0]);
-    // Still said once the other device is found, in the same line (no second announcement of it).
+    // Once a device is found, the same line says what to check on the new device (no second alert line).
     view = { role: "inviter", step: "confirm", digits: "482913", device: "Phone", kind: "web", refused: 1 };
     await screen.findByTestId("device-add-digits", {}, { timeout: 3_000 });
-    expect(live().filter((region) => region.textContent?.includes(refused))).toEqual(saying);
+    const check = "Two devices used this code. Choose They match only if your new device shows these same digits. If it shows none, choose They don't match.";
+    expect(live().filter((region) => region.textContent?.includes(check))).toEqual(saying);
+    expect(screen.getByTestId("device-add-refused")).toHaveTextContent(check);
   }, 20_000);
 
   it("the focus stays in the dialog when Next and They match go away with their step", async () => {

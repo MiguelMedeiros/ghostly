@@ -143,6 +143,8 @@ function usesIn(file: string, name: string, seen: Set<string>): Element[] {
 function owners(node: ts.Node, file: string, seen = new Set<string>()): Element[] {
   for (let up = node.parent; up; up = up.parent) {
     if (ts.isJsxAttribute(up)) return [up.parent.parent];
+    // A JSX child (`{tone.mark}`) is shown as words, never a class: its component's own users are not its elements.
+    if (ts.isJsxExpression(up) && !ts.isJsxAttribute(up.parent)) return [];
     if ((ts.isVariableDeclaration(up) || ts.isFunctionDeclaration(up)) && up.name && ts.isIdentifier(up.name)) {
       const name = up.name.text;
       const key = `${file}:${name}`;
