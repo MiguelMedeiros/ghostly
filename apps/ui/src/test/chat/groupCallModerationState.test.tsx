@@ -89,6 +89,16 @@ describe("the admin's read of the room's state", () => {
     expect(screen.getByTestId("group-call-removed")).toBeInTheDocument();
   });
 
+  it("waits at least the 15 s floor after a 429 whose Retry-After is 0", async () => {
+    // A Retry-After of 0, or an HTTP-date already past, would otherwise ask again on every reply.
+    answerModerate(({ act }) => (act === "state" ? { ok: false, code: "rate_limited", retryAfter: 0 } : { ok: true, state: EMPTY }));
+    adminView();
+    await elapse(14_999);
+    expect(stateReads()).toBe(1);
+    await elapse(1);
+    expect(stateReads()).toBe(2);
+  });
+
   it("asks again after no answer on a backoff: 15 s, then twice as long each time, ten minutes at most", async () => {
     let fail = true;
     answerModerate(({ act }) => (act === "state" && fail ? { ok: false, code: "unreachable" } : { ok: true, state: ROOM }));

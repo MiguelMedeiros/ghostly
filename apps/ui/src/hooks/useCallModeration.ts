@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { SCREEN_SHARE_ERROR_MS } from "@ghostly/react";
 import { useI18n } from "../contexts/I18nContext";
 import { moderateGroupCall, moderationProblemText, type GroupCallModerationAct, type GroupCallModerationResult, type GroupCallRoomState, type GroupCallSource } from "../lib/groupCallModeration";
-import { OCCUPANCY_RETRY_AFTER_MS, occupancyBackoffMs } from "./useGroupCallOccupancy";
+import { OCCUPANCY_FLOOR_MS, OCCUPANCY_RETRY_AFTER_MS, occupancyBackoffMs } from "./useGroupCallOccupancy";
 
 /** The group whose admin you are, and who in the call is one of its members (Remove from group is only for them). */
 export interface GroupCallModerator {
@@ -40,12 +40,12 @@ function stateFromTiles(people: readonly ModeratedPerson[]): GroupCallRoomState 
 
 /**
  * When to read the room's state again after a read that did nothing (WISP 602 § Occupancy's client rule): a 429 after
- * its Retry-After (a minute when it says none), no answer after the floor and twice as long each time in a row, up to
+ * its Retry-After (a minute when it says none, never sooner than the floor), no answer after the floor and twice as long each time in a row, up to
  * ten minutes. Null: not asked again while connected (the node has no route, refuses the admin, or I am not the admin).
  */
 function stateRetryMs(result: Extract<GroupCallModerationResult, { ok: false }>, noAnswers: number): number | null {
   if (result.code === "rate_limited")
-    return typeof result.retryAfter === "number" && Number.isFinite(result.retryAfter) && result.retryAfter >= 0 ? result.retryAfter * 1000 : OCCUPANCY_RETRY_AFTER_MS;
+    return typeof result.retryAfter === "number" && Number.isFinite(result.retryAfter) && result.retryAfter >= 0 ? Math.max(OCCUPANCY_FLOOR_MS, result.retryAfter * 1000) : OCCUPANCY_RETRY_AFTER_MS;
   if (result.code === "unreachable") return occupancyBackoffMs(noAnswers);
   return null;
 }
