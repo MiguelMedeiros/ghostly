@@ -550,6 +550,63 @@ function extractLockupUtxoFromRawTxHex(
   return undefined;
 }
 
+/**
+ * Whether a run over several mints passes a mint without asking it for an on-chain quote: when the amount is what
+ * arrives on-chain, the mint's fees come on top, so a mint holding less than the amount is short whatever it quotes.
+ * A send budget can be quoted below itself (a mint's maximum), so that mint is still asked.
+ */
+function shortBeforeQuote(
+  mintCount: number,
+  amountMode: "receive" | "send",
+  freeBalance: number,
+  amountSats: number,
+): boolean {
+  return mintCount > 1 && amountMode === "receive" && freeBalance < amountSats;
+}
+
+/**
+ * The error a withdrawal's run over several mints ends with, by what it says rather than by which mint was tried last.
+ * A failure at a mint that could have paid (unreachable, a minimum, fees) comes first, then "not enough sats at that
+ * mint", then what a mint that could never pay said ("can't pay out on-chain", or anything at a mint holding less than
+ * the amount). Two or more mints that pay out on-chain short of sats end with one error naming the most one holds.
+ */
+class MintRunErrors {
+  private kept: unknown;
+  private keptRank = -1;
+  private readonly short: { host: string; have: number }[] = [];
+
+  /** A mint that pays out on-chain, holding `have` sats: fewer than this withdrawal needs there (`message`). */
+  shortAt(mint: string, have: number, message: string): void {
+    this.short.push({ host: new URL(mint).host, have });
+    this.keep(1, new CashuOnchainSwapError("insufficient_funds", message));
+  }
+
+  /** `error` at a mint holding `freeBalance` sats (undefined: not read), for a withdrawal of `amountSats`. */
+  failedAt(error: unknown, freeBalance: number | undefined, amountSats: number): void {
+    const code = error instanceof CashuOnchainSwapError ? error.code : undefined;
+    const couldPay = freeBalance === undefined || freeBalance >= amountSats;
+    this.keep(code === "unsupported_onchain_melt" || !couldPay ? 0 : code === "insufficient_funds" ? 1 : 2, error);
+  }
+
+  /** The error to throw, or `fallback` when no mint said anything. */
+  final(fallback: CashuOnchainSwapError): Error {
+    if (this.keptRank === 1 && this.short.length > 1) {
+      const have = Math.max(...this.short.map((s) => s.have));
+      return new CashuOnchainSwapError(
+        "insufficient_funds",
+        `No one Cashu mint that pays out on-chain holds enough for this withdrawal: the fullest has ${have} sats (${this.short.map((s) => `${s.host} ${s.have}`).join(", ")})`,
+      );
+    }
+    return this.kept instanceof Error ? this.kept : fallback;
+  }
+
+  private keep(rank: number, error: unknown): void {
+    if (rank < this.keptRank) return;
+    this.kept = error;
+    this.keptRank = rank;
+  }
+}
+
 const BOLTZ_FAILED_STATUSES = new Set([
   "swap.expired",
   "invoice.expired",
@@ -935,9 +992,12 @@ export class CashuOnchainManager {
     wallet: Wallet,
     amountSats: number,
     amountMode: "receive" | "send",
-    requestedRoute?: CashuOnchainRoute,
+    requestedRoute: CashuOnchainRoute | undefined,
+    canSwap: boolean,
   ): boolean {
     if (requestedRoute === "boltz_reverse_swap") return false;
+    // An amount outside the mint's on-chain limits says so when no swap service could take it instead.
+    const refuseLimits = requestedRoute === "nut05_onchain" || !canSwap;
     const info = wallet.getMintInfo() as unknown as { cache?: unknown };
     const rawInfo = info?.cache ?? info;
     const support = detectMintOnchainMeltSupport(rawInfo, "sat");
@@ -949,7 +1009,7 @@ export class CashuOnchainManager {
     }
     if (amountMode === "receive") {
       if (support.minAmountSats !== null && amountSats < support.minAmountSats) {
-        if (requestedRoute === "nut05_onchain") {
+        if (refuseLimits) {
           throw new CashuOnchainSwapError(
             "amount_below_minimum",
             `Amount (${amountSats} sats) is below mint on-chain minimum (${support.minAmountSats} sats)`,
@@ -958,7 +1018,7 @@ export class CashuOnchainManager {
         return false;
       }
       if (support.maxAmountSats !== null && amountSats > support.maxAmountSats) {
-        if (requestedRoute === "nut05_onchain") {
+        if (refuseLimits) {
           throw new CashuOnchainSwapError(
             "amount_above_maximum",
             `Amount (${amountSats} sats) exceeds mint on-chain maximum (${support.maxAmountSats} sats)`,
@@ -967,7 +1027,7 @@ export class CashuOnchainManager {
         return false;
       }
     } else if (support.minAmountSats !== null && amountSats < support.minAmountSats) {
-      if (requestedRoute === "nut05_onchain") {
+      if (refuseLimits) {
         throw new CashuOnchainSwapError(
           "amount_below_minimum",
           `Send budget (${amountSats} sats) is below mint on-chain minimum (${support.minAmountSats} sats)`,
@@ -1248,16 +1308,21 @@ export class CashuOnchainManager {
     const mints = this.resolveCandidateMints(network, request.mint);
     const feeRateSatPerVb = await this.estimateFeeRate(request.feeRateSatPerVb, boltzUrl, esploraUrls, bitcoinNetwork);
 
-    let lastError: unknown;
+    const errors = new MintRunErrors();
     let cachedPair: BoltzReversePairInfo | undefined;
 
     for (const mint of mints) {
+      let freeBalance: number | undefined;
       try {
         const wallet = await this.host.loadMintWallet(mint);
         const proofs = await this.host.freeProofsAt(mint);
-        const freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
+        freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
 
-        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route)) {
+        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route, Boolean(boltzUrl))) {
+          if (shortBeforeQuote(mints.length, amountMode, freeBalance, request.amountSats)) {
+            errors.shortAt(mint, freeBalance, `Need more than ${request.amountSats} sats at ${new URL(mint).host}, have ${freeBalance} sats`);
+            continue;
+          }
           const { parsedQuote, feeIndex, withdrawalQuote } = await this.quoteNut05AtMint({
             mint,
             wallet,
@@ -1269,8 +1334,9 @@ export class CashuOnchainManager {
             feeRateSatPerVb,
           });
           if (freeBalance < withdrawalQuote.totalCashuSats && mints.length > 1) {
-            lastError = new CashuOnchainSwapError(
-              "insufficient_funds",
+            errors.shortAt(
+              mint,
+              freeBalance,
               `Need ${withdrawalQuote.totalCashuSats} sats at ${new URL(mint).host}, have ${freeBalance} sats`,
             );
             continue;
@@ -1305,10 +1371,7 @@ export class CashuOnchainManager {
           claimMinerFeeSats,
         });
         if (freeBalance < quote.totalCashuSats && mints.length > 1) {
-          lastError = new CashuOnchainSwapError(
-            "insufficient_funds",
-            `Need ${quote.totalCashuSats} sats at ${new URL(mint).host}, have ${freeBalance} sats`,
-          );
+          errors.shortAt(mint, freeBalance, `Need ${quote.totalCashuSats} sats at ${new URL(mint).host}, have ${freeBalance} sats`);
           continue;
         }
         return {
@@ -1326,13 +1389,11 @@ export class CashuOnchainManager {
           requiresConfirmation: network === "mainnet",
         };
       } catch (error) {
-        lastError = error;
+        errors.failedAt(error, freeBalance, request.amountSats);
       }
     }
 
-    throw lastError instanceof Error
-      ? lastError
-      : new CashuOnchainSwapError("swap_failed", "Unable to quote Cashu to Bitcoin Layer 1 withdrawal");
+    throw errors.final(new CashuOnchainSwapError("swap_failed", "Unable to quote Cashu to Bitcoin Layer 1 withdrawal"));
   }
 
   async withdrawCashuToOnchain(request: CashuOnchainWithdrawRequest): Promise<CashuOnchainSwapView> {
@@ -1368,15 +1429,24 @@ export class CashuOnchainManager {
       | { parsedQuote: ParsedCashuMeltQuoteOnchain; feeIndex: number; withdrawalQuote: CashuL1WithdrawalQuote }
       | undefined;
     let cachedPair: BoltzReversePairInfo | undefined;
-    let lastError: unknown;
+    const errors = new MintRunErrors();
 
     for (const mint of mints) {
+      let freeBalance: number | undefined;
       try {
         const wallet = await this.host.loadMintWallet(mint);
         const proofs = await this.host.freeProofsAt(mint);
-        const freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
+        freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
 
-        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route)) {
+        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route, Boolean(boltzUrl))) {
+          if (shortBeforeQuote(mints.length, amountMode, freeBalance, request.amountSats)) {
+            errors.shortAt(
+              mint,
+              freeBalance,
+              `Not enough spendable Cashu sats at ${new URL(mint).host} (need more than ${request.amountSats} sats, have ${freeBalance} sats)`,
+            );
+            continue;
+          }
           const quotedNut05 = await this.quoteNut05AtMint({
             mint,
             wallet,
@@ -1391,8 +1461,9 @@ export class CashuOnchainManager {
             quotedNut05.parsedQuote.amountSats + quotedNut05.parsedQuote.feeReserveSats;
           const outlay = await this.host.estimateOutlay(mint, wallet, proofs, neededBeforeInputFee);
           if (freeBalance < quotedNut05.withdrawalQuote.totalCashuSats || outlay === undefined) {
-            lastError = new CashuOnchainSwapError(
-              "insufficient_funds",
+            errors.shortAt(
+              mint,
+              freeBalance,
               `Not enough spendable Cashu sats at ${new URL(mint).host} (need ${quotedNut05.withdrawalQuote.totalCashuSats} sats, have ${freeBalance} sats)`,
             );
             continue;
@@ -1421,8 +1492,9 @@ export class CashuOnchainManager {
           boltzQuote.invoiceAmountSats + boltzQuote.cashuMeltFeeReserveSats;
         const outlay = await this.host.estimateOutlay(mint, wallet, proofs, neededInvoicePlusReserve);
         if (freeBalance < boltzQuote.totalCashuSats || outlay === undefined) {
-          lastError = new CashuOnchainSwapError(
-            "insufficient_funds",
+          errors.shortAt(
+            mint,
+            freeBalance,
             `Not enough spendable Cashu sats at ${new URL(mint).host} (need ${boltzQuote.totalCashuSats} sats, have ${freeBalance} sats)`,
           );
           continue;
@@ -1432,14 +1504,12 @@ export class CashuOnchainManager {
         chosenRoute = "boltz_reverse_swap";
         break;
       } catch (error) {
-        lastError = error;
+        errors.failedAt(error, freeBalance, request.amountSats);
       }
     }
 
     if (!chosenMint || !chosenWallet || !chosenRoute) {
-      throw lastError instanceof Error
-        ? lastError
-        : new CashuOnchainSwapError("insufficient_funds", "Not enough spendable Cashu sats for withdrawal");
+      throw errors.final(new CashuOnchainSwapError("insufficient_funds", "Not enough spendable Cashu sats for withdrawal"));
     }
 
     if (chosenRoute === "nut05_onchain") {

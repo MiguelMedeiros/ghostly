@@ -406,7 +406,8 @@ describe("the argument parser", () => {
     const refused = (name: string, values: string[], message: string) =>
       expect(() => positionals(COMMANDS[name], values), `${name} ${values.join(" ")}`).toThrow(new CliError("usage", message));
     const types = "cashu, lightning, arkade, bark, spark, bitcoin, fedimint or usdt";
-    for (const name of ["wallet create", "wallet remove", "wallet faucet"]) refused(name, ["weird"], `<type> takes ${types}, not "weird"`);
+    for (const name of ["wallet create", "wallet remove"]) refused(name, ["weird"], `<type> takes ${types}, not "weird"`);
+    refused("wallet faucet", ["weird"], "<type> takes cashu, lightning or usdt, not \"weird\"");
     refused("wallet create", ["Cashu"], `<type> takes ${types}, not "Cashu"`);
     refused("wallet address", ["cashu"], "<type> takes bitcoin, arkade, spark or usdt, not \"cashu\"");
     refused("chat accept", ["bob", "weird"], "<method> takes cashu, lightning, arkade, usdt, bark, bitcoin, fedimint or spark, not \"weird\"");
@@ -521,8 +522,11 @@ describe("the argument parser", () => {
     usage("group create", ["--mesh"], "Missing <name>: ghostly group create <name...> [--mesh] [--force]");
     usage("group rename", ["g1"], "Missing <name>: ghostly group rename <group> <name...> [--force] [--show-secret]");
     usage("lightning rename", ["c1"], "Missing <name>: ghostly lightning rename <card> <name...> [--network testnet]");
-    usage("profile picture", [], "Missing <jpeg>: ghostly profile picture <jpeg> | --clear");
-    usage("group picture", ["g1"], "Missing <jpeg>: ghostly group picture <group> <jpeg> | --clear");
+    usage("profile picture", [], `Missing <jpeg>: ghostly ${COMMANDS["profile picture"].usage}`);
+    usage("group picture", ["g1"], `Missing <jpeg>: ghostly ${COMMANDS["group picture"].usage}`);
+    // app send's own check of its message sits behind the positional one (which prints the same line): called directly.
+    expect(() => COMMANDS["app send"].params!(parseArgs([], {}), { chat: "bob", ref: "chess", data: undefined }))
+      .toThrow(new CliError("usage", `The message is needed, as JSON or - for stdin: ghostly ${COMMANDS["app send"].usage}`));
     usage("forward", ["g1"], `Missing <message>: ghostly ${COMMANDS.forward.usage}`);
     usage("forward", ["g1", "m1"], `Missing --to: ghostly ${COMMANDS.forward.usage}`);
     // Auto-answer's chats and rate are only kept when it goes on: elsewhere they would be dropped without a word.
@@ -565,8 +569,8 @@ describe("the argument parser", () => {
     };
     usage("button update", ["alice", "m1"], `Give --chosen, --close or --text: ghostly ${COMMANDS["button update"].usage}`);
     usage("button update", ["alice", "m1", "--wait", "confirmed", "--text", ""], `Give --chosen, --close or --text: ghostly ${COMMANDS["button update"].usage}`);
-    usage("chat verify", ["alice"], "--code is needed: ghostly chat verify <chat> --code <code>");
-    usage("chat verify", ["alice", "--code", " "], "--code is needed: ghostly chat verify <chat> --code <code>");
+    usage("chat verify", ["alice"], `--code is needed: ghostly ${COMMANDS["chat verify"].usage}`);
+    usage("chat verify", ["alice", "--code", " "], `--code is needed: ghostly ${COMMANDS["chat verify"].usage}`);
     for (const [name, target] of [["typing", "alice"], ["group typing", "g1"]] as const) {
       usage(name, [target, "--for", "9999"], "--for takes a number of seconds from 1 to 600, not 9999");
       usage(name, [target, "--for", "0"], "--for takes a number of seconds from 1 to 600, not 0");

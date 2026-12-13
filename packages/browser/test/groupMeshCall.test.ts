@@ -49,7 +49,7 @@ describe("P2P group calls on headless peers", { timeout: 120_000 }, () => {
     expect(wire.length).toBe(2);
     expect(JSON.stringify(wire)).not.toContain("alice-session-1");
     for (const m of [bob, carol]) expect(call(m)).toEqual({ occupants: [{ key: key(alice), sessionId: "alice-session-1", mic: true, camera: false, screen: false }], full: false });
-    expect(call(alice)).toEqual({ occupants: [], full: false });
+    expect(call(alice)).toEqual({ occupants: [], full: false, here: { sessionId: "alice-session-1" } });
 
     // Bob joins: Alice answers his join with a heartbeat at once, so he sees her without waiting 10 s.
     wire.length = 0;
@@ -101,7 +101,7 @@ describe("P2P group calls on headless peers", { timeout: 120_000 }, () => {
     await alice.groups.remove(id, key(bob));
     await world.until(() => !world.view(carol, id)!.members.some(m => m.key === key(bob)), 5 * 60_000);
     expect(call(carol)!.occupants.map(o => o.key)).toEqual([key(alice)]);
-    expect(call(alice)).toEqual({ occupants: [], full: false });
+    expect(call(alice)).toEqual({ occupants: [], full: false, here: { sessionId: "alice-session-1" } });
 
     // Alice leaves: nobody is in the call.
     alice.groups.sendP2PCallPresence(id, presence("leave", "alice-session-1"));
@@ -130,8 +130,14 @@ describe("P2P group calls on headless peers", { timeout: 120_000 }, () => {
     await world.settle();
     expect(world.view(alice, id)!.p2pCall!.occupants.map(o => o.key)).toEqual([key(bob)]);
 
-    // A leave of her first session said late (out of order with the join): her second session stays hers.
+    // A leave of her first session said late (out of order with the join): her second session stays hers, and Bob,
+    // who does not hold that session, sends nothing back (a leave gets no answer). A second later, so its seq is new.
+    await world.run(1_000);
+    const fromBob: unknown[] = [];
+    world.drop = (from, _to, frame) => { if (from === bob && frame.t === GROUP_CALL_P2P_FRAME) fromBob.push(frame); return false; };
     alice.groups.sendP2PCallPresence(id, presence("leave", "alice-session-1"));
+    await world.settle();
+    expect(fromBob).toEqual([]);
     expect(alice.groups.sendP2PCallSignal(id, { to: key(bob), fromSessionId: "alice-session-2", toSessionId: "bob-session-1", signalType: "offer", sdp: offer() })).toBe(true);
   });
 
@@ -210,19 +216,51 @@ describe("P2P group calls on headless peers", { timeout: 120_000 }, () => {
     // Alice's page joins, then goes without a leave (the extension's tab closed: its engine runs on without it).
     alice.groups.sendP2PCallPresence(id, presence("join", "alice-session-1"));
     await world.settle();
-    expect(world.view(alice, id)!.p2pCall).toEqual({ occupants: [], full: false });
+    expect(world.view(alice, id)!.p2pCall).toEqual({ occupants: [], full: false, here: { sessionId: "alice-session-1" } });
     await world.run(31_000);
     expect(world.view(alice, id)!.p2pCall).toBeUndefined();
 
     // Bob comes in later: Alice's engine no longer answers for a call nobody on her side is in.
     bob.groups.sendP2PCallPresence(id, presence("join", "bob-session-1"));
     await world.settle();
-    expect(world.view(bob, id)!.p2pCall).toEqual({ occupants: [], full: false });
+    expect(world.view(bob, id)!.p2pCall).toEqual({ occupants: [], full: false, here: { sessionId: "bob-session-1" } });
     expect(alice.groups.sendP2PCallSignal(id, { to: world.view(bob, id)!.myKey!, fromSessionId: "alice-session-1", toSessionId: "bob-session-1", signalType: "bye" })).toBe(false);
 
     // Her page heard again (a heartbeat of that session) takes the place back.
     expect(alice.groups.sendP2PCallPresence(id, presence("heartbeat", "alice-session-1"))).toBe(true);
     await world.settle();
     expect(world.view(bob, id)!.p2pCall!.occupants.map(o => o.sessionId)).toEqual(["alice-session-1"]);
+  });
+
+  it("tells a member back on a heartbeat after 30 s asleep who is in the call at once", async () => {
+    const world = new CommunityWorld();
+    const alice = world.add("alice"), bob = world.add("bob");
+    const id = await alice.groups.create("Asleep", "mesh");
+    await bob.groups.joinByLink(await alice.groups.enableLink(id));
+    await world.until(() => world.member(bob, id) && [alice, bob].every(p => world.view(p, id)!.members.filter(x => !x.me).every(x => x.online)), 10 * 60_000);
+    const key = (p: typeof alice) => world.view(p, id)!.myKey!;
+    alice.groups.sendP2PCallPresence(id, presence("join", "alice-session-1"));
+    bob.groups.sendP2PCallPresence(id, presence("join", "bob-session-1"));
+    await world.settle();
+    expect(world.view(bob, id)!.p2pCall!.occupants.map(o => o.key)).toEqual([key(alice)]);
+
+    // Bob's device sleeps 35 s: his page says nothing and hears none of the call, while Alice beats every 10 s.
+    world.drop = (from, to, frame) => frame.t === GROUP_CALL_P2P_FRAME && (from === bob || to === bob);
+    for (let beat = 0; beat < 3; beat++) {
+      await world.run(10_000);
+      expect(alice.groups.sendP2PCallPresence(id, presence("heartbeat", "alice-session-1"))).toBe(true);
+    }
+    await world.run(5_000);
+    await world.settle();
+    expect(world.view(alice, id)!.p2pCall!.occupants).toEqual([]);
+    expect(world.view(bob, id)!.p2pCall).toBeUndefined();
+
+    // He wakes and his page beats again for the same session: Alice takes him back and answers at once, so he sees her
+    // before her next heartbeat.
+    world.drop = null;
+    expect(bob.groups.sendP2PCallPresence(id, presence("heartbeat", "bob-session-1"))).toBe(true);
+    await world.settle();
+    expect(world.view(alice, id)!.p2pCall!.occupants.map(o => o.key)).toEqual([key(bob)]);
+    expect(world.view(bob, id)!.p2pCall!.occupants.map(o => o.key)).toEqual([key(alice)]);
   });
 });

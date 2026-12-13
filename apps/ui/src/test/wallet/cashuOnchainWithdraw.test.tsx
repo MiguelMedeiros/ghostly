@@ -186,6 +186,41 @@ describe("Cashu Layer 1 Bitcoin address & BIP-21 detection", () => {
     expect(detectCashuOnchainInput("hello world", "testnet").kind).toBe("none");
   });
 
+  it("calls a mistyped legacy base58 address of either network an invalid address, never a Lightning one", () => {
+    // The last character changed: the shape of a base58 address, with a checksum that fails.
+    const typo = (addr: string) => `${addr.slice(0, -1)}${addr.endsWith("2") ? "3" : "2"}`;
+    for (const addr of [TESTNET_P2PKH, TESTNET_P2SH, MAINNET_P2PKH, MAINNET_P2SH]) {
+      for (const mode of ["testnet", "mainnet"] as const) {
+        expect(detectCashuOnchainInput(typo(addr), mode), `${addr} on ${mode}`).toMatchObject({ kind: "invalid-address" });
+      }
+    }
+    // An `n…` test-network P2PKH address too (the fixture is an `m…` one).
+    const nTypo = typo(TESTNET_P2PKH.replace(/^m/, "n"));
+    expect(detectCashuOnchainInput(nTypo, "testnet")).toMatchObject({ kind: "invalid-address" });
+    // The intact addresses still open the Layer 1 form.
+    expect(detectCashuOnchainInput(TESTNET_P2PKH, "testnet")).toMatchObject({ kind: "onchain", address: TESTNET_P2PKH });
+    expect(detectCashuOnchainInput(TESTNET_P2SH, "testnet")).toMatchObject({ kind: "onchain", address: TESTNET_P2SH });
+
+    // What `routeSend` owns is left to it: Lightning invoices, Lightning addresses, LNURLs, ecash tokens, Nostr keys, words.
+    for (const text of [
+      "lntb10u1pjqqqqqpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5xysxxatsyp3k7enxv4jsxqzpusp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygs9qyyssq",
+      "lnbc1pvjluezsp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygspp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdpl2pkx2ctnv5sxxmmwwd5kgetjypeh2ursdae8g6twvus8g6rfwvs8qun0dfjkxaq9qrsgq357wnc5r2ueh7ck6q93dj32dlqnls087fxdwk8qakdyafkq3yap9us6v52vjjsrvywa6rt52cm9r9zqt8r2t7mlcwspyetp5h2tztugp9lfyql",
+      "LNURL1DP68GURN8GHJ7UM9WFMXJCM99E3K7MF0V9CXJ0M385EKVCENXC6R2C35XVUKXEFCV5MKVV34X5EKZD3EV56NYD3HXQURZEPEXEJXXEPNXSCRVWFNV9NXZCN9XQ6XYEFHVGCXXCMYXYMNSERXFQ5FNS",
+      "lnurl1dp68gurn8ghj7um9wfmxjcm99e3k7mf0v9cxj0m385ekvcenxc6r2c35xvukxefcv5mkvv34x5ekzd3ev56nyd3hxqurzepexejxxepnxscrvwfnv9nxzcn9xq6xyefhvgcxxcmyxymnserxfq5fns",
+      "alice@getalby.com",
+      "mypayment@example.com",
+      "cashuAeyJ0b2tlbiI6W3sibWludCI6Imh0dHBzOi8vbWludC5leGFtcGxlLmNvbSIsInByb29mcyI6W119XX0",
+      "cashuBo2FteBpodHRwczovL21pbnQuZXhhbXBsZS5jb21hdWNzYXQ",
+      "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6",
+      "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5",
+      "mypayment",
+      "my payment for the coffee shop",
+    ]) {
+      expect(detectCashuOnchainInput(text, "testnet").kind, text).toBe("none");
+      expect(detectCashuOnchainInput(text, "mainnet").kind, text).toBe("none");
+    }
+  });
+
   it("maps explorer URLs per Bitcoin network and omits public web links on local regtest", () => {
     expect(onchainExplorerTxUrl(SAMPLE_TXID, "mainnet", "bitcoin")).toBe(`https://mempool.space/tx/${SAMPLE_TXID}`);
     expect(onchainExplorerTxUrl(SAMPLE_TXID, "testnet", "signet")).toBe(`https://mempool.space/signet/tx/${SAMPLE_TXID}`);
@@ -358,6 +393,123 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
     }
   });
 
+  it("says a quote that expired after 90 s went, in a live region, until the withdrawal is reviewed again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const quoteSpy = vi.fn(async () => makeBoltzQuote("testnet", TESTNET_BECH32, "explicit", 30_000));
+      const { user } = renderCashuCard("testnet", { quoteCashuToOnchain: quoteSpy });
+      await user.click(screen.getByRole("tab", { name: "Send" }));
+      fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: TESTNET_BECH32 } });
+      await user.type(screen.getByTestId("cashu-onchain-amount"), "30000");
+      await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+      expect(await screen.findByTestId("cashu-onchain-quote")).toBeInTheDocument();
+      expect(screen.queryByTestId("cashu-onchain-quote-expired")).toBeNull();
+      // The empty live region is already on the page and in the accessibility tree: sr-only, never display: none
+      // (jsdom applies no Tailwind, so pin the classes).
+      const region = screen.getByTestId("cashu-onchain-quote-expired-region");
+      expect(region).toHaveAttribute("role", "status");
+      expect(region).toHaveClass("sr-only");
+      expect(region.className).not.toMatch(/(^|\s)(empty:)?hidden(\s|$)/);
+
+      act(() => {
+        vi.advanceTimersByTime(90_000);
+      });
+      expect(screen.queryByTestId("cashu-onchain-quote")).toBeNull();
+      const notice = screen.getByTestId("cashu-onchain-quote-expired");
+      expect(notice).toHaveTextContent("That quote expired: fees and rates move.");
+      expect(notice).toHaveTextContent("Review the withdrawal again for a new one.");
+      // Inside a live region that was already on the page, so a screen reader says it as it appears.
+      expect(notice.closest("[role=status]")).toBe(region);
+      expect(region).not.toHaveClass("sr-only");
+
+      await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+      expect(await screen.findByTestId("cashu-onchain-quote")).toBeInTheDocument();
+      expect(screen.queryByTestId("cashu-onchain-quote-expired")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["typing a new amount", "cashu-onchain-amount"],
+    ["pressing Max", "cashu-onchain-max"],
+  ] as const)("clears the expired-quote notice on %s", async (how, testId) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const quoteSpy = vi.fn(async () => makeBoltzQuote("testnet", TESTNET_BECH32, "explicit", 30_000));
+      const { user } = renderCashuCard("testnet", { quoteCashuToOnchain: quoteSpy });
+      await user.click(screen.getByRole("tab", { name: "Send" }));
+      fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: TESTNET_BECH32 } });
+      await user.type(screen.getByTestId("cashu-onchain-amount"), "30000");
+      await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+      expect(await screen.findByTestId("cashu-onchain-quote")).toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(90_000);
+      });
+      expect(screen.getByTestId("cashu-onchain-quote-expired")).toBeInTheDocument();
+
+      if (how === "typing a new amount") await user.type(screen.getByTestId(testId), "1");
+      else await user.click(screen.getByTestId(testId));
+      expect(screen.queryByTestId("cashu-onchain-quote-expired")).toBeNull();
+      expect(screen.getByTestId("cashu-onchain-quote-expired-region")).toHaveClass("sr-only");
+      expect(quoteSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says no expiry over a withdrawal that is sending past the 90 s, and keeps its quote", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const quoteSpy = vi.fn(async () => makeBoltzQuote("testnet", TESTNET_BECH32, "explicit", 30_000));
+      let finish!: (swap: PendingOnchainSwapView) => void;
+      const withdrawSpy = vi.fn(() => new Promise<PendingOnchainSwapView>((resolve) => (finish = resolve)));
+      const { user } = renderCashuCard("testnet", {
+        quoteCashuToOnchain: quoteSpy,
+        withdrawCashuToOnchain: withdrawSpy,
+      });
+      await user.click(screen.getByRole("tab", { name: "Send" }));
+      fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: TESTNET_BECH32 } });
+      await user.type(screen.getByTestId("cashu-onchain-amount"), "30000");
+      await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+      expect(await screen.findByTestId("cashu-onchain-quote")).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(89_000);
+      });
+      await user.click(screen.getByTestId("cashu-onchain-submit"));
+      await waitFor(() => expect(withdrawSpy).toHaveBeenCalledTimes(1));
+      act(() => {
+        vi.advanceTimersByTime(91_000);
+      });
+      expect(screen.queryByTestId("cashu-onchain-quote-expired")).toBeNull();
+      expect(screen.getByTestId("cashu-onchain-quote")).toBeInTheDocument();
+
+      await act(async () => {
+        finish({
+          id: "boltz-sending-1",
+          route: "boltz_reverse_swap",
+          state: "melting",
+          network: "testnet",
+          bitcoinNetwork: "signet",
+          mint: TEST_MINTS[0]!,
+          destinationAddress: TESTNET_BECH32,
+          destinationSource: "explicit",
+          invoiceAmountSats: 30_000,
+          expectedOnchainAmountSats: 29_400,
+          totalCashuSats: 30_200,
+          feeRateSatPerVb: 4,
+          meltQuoteId: "mq-sending-1",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+      });
+      expect(await screen.findByTestId("cashu-onchain-settled")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("enforces dust-floor, Boltz route minimum (including Max send-mode), fee_above_cap, BIP-21 bad checksum, and network mismatch guards", async () => {
     const quoteSpy = vi.fn(
       async ({ amountSats, amountMode }: { amountSats: number; amountMode?: "receive" | "send" }) => {
@@ -391,6 +543,13 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
       target: { value: "bitcoin:tb1qw508d6qejxtdg4y5r3zarvary0c5xw7k000000" },
     });
     expect(screen.getByTestId("cashu-onchain-invalid-address")).toBeInTheDocument();
+
+    // 2b. A legacy base58 address with its last character changed says the same, not "not a Lightning invoice"
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), {
+      target: { value: `${TESTNET_P2PKH.slice(0, -1)}2` },
+    });
+    expect(screen.getByTestId("cashu-onchain-invalid-address")).toHaveTextContent("Not a valid Bitcoin on-chain address.");
+    expect(screen.queryByText("That is not a Lightning invoice or a Lightning address.")).not.toBeInTheDocument();
 
     // 3. bitcoin:<addr>?req-ark=... is refused
     fireEvent.change(screen.getByTestId("wallet-pay-input"), {
@@ -448,6 +607,50 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
     expect(notice).not.toHaveTextContent("Could not prepare Bitcoin withdrawal.");
     expect(quoteSpy).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("cashu-onchain-quote")).toBeNull();
+  });
+
+  it.each([
+    ["testnet", [mint(TEST_MINTS[0]!, 30_000), mint("http://127.0.0.1:3338", 40_000)], TESTNET_BECH32],
+    // A Mainnet card leaves the test mint's sats out, however many it holds.
+    ["mainnet", [mint(REAL_MINT, 30_000), mint("https://mint.second.example", 40_000), mint(TEST_MINTS[0]!, 90_000)], MAINNET_BECH32],
+  ] as const)("on %s, Max asks for what one mint holds: a withdrawal is paid from a single mint", async (network, mints, address) => {
+    const quoteSpy = vi.fn(async () => makeNut05Quote(network, address, 39_000));
+    const balance = mints.reduce((sum, m) => sum + m.balance, 0);
+    const { user } = renderCashuCard(network, { quoteCashuToOnchain: quoteSpy }, { mints: [...mints], balance });
+    await user.click(screen.getByRole("tab", { name: "Send" }));
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: address } });
+    expect(screen.getByTestId("cashu-onchain-balance")).toHaveTextContent("70,000");
+
+    await user.click(screen.getByTestId("cashu-onchain-max"));
+    expect(screen.getByTestId("cashu-onchain-amount")).toHaveValue("40000");
+    await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+    await waitFor(() => expect(quoteSpy).toHaveBeenCalledTimes(1));
+    expect(quoteSpy).toHaveBeenCalledWith(expect.objectContaining({ amountSats: 40_000, amountMode: "send" }));
+  });
+
+  it.each([
+    ["one mint", "Not enough spendable Cashu sats at mint-c.example (need 50620 sats, have 45000 sats)"],
+    [
+      "several mints",
+      "No one Cashu mint that pays out on-chain holds enough for this withdrawal: the fullest has 45000 sats (mint-a.example 40000, mint-c.example 45000)",
+    ],
+  ])("says not enough sats at one mint (%s), naming the most one that can pay holds, instead of the generic failure", async (_case, message) => {
+    const quoteSpy = vi.fn(async () => {
+      throw Object.assign(
+        new Error(message),
+        { name: "CashuOnchainSwapError", code: "insufficient_funds" },
+      );
+    });
+    const { user } = renderCashuCard("testnet", { quoteCashuToOnchain: quoteSpy });
+    await user.click(screen.getByRole("tab", { name: "Send" }));
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: TESTNET_BECH32 } });
+    await user.type(screen.getByTestId("cashu-onchain-amount"), "50000");
+    await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+    const notice = await screen.findByTestId("cashu-onchain-error");
+    expect(notice).toHaveTextContent("Not enough sats at one mint for this withdrawal.");
+    expect(notice).toHaveTextContent(/the most one that can pay it holds is 45,000 (test )?sats/i);
+    expect(notice).not.toHaveTextContent("Could not prepare Bitcoin withdrawal.");
+    expect(notice).not.toHaveTextContent("This mint can't pay out to Bitcoin directly.");
   });
 
   it("preserves continuous keyboard focus across BDK pill, Review withdrawal, Cancel, Withdraw, and Done without dropping to BODY", async () => {
@@ -524,6 +727,59 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
     // 5. Enter on Done -> focus lands back on Send's pay textarea
     await user.keyboard("{Enter}");
     expect(document.activeElement).toBe(screen.getByTestId("wallet-pay-input"));
+  });
+
+  it.each([
+    ["claimed", "Withdrawal broadcast to Bitcoin Layer 1."],
+    ["melting", "Melting ecash at mint…"],
+  ] as const)("says a %s withdrawal once, in a status that was there empty before it, while Done takes the keys", async (swapState, line) => {
+    const quoteSpy = vi.fn(async () => makeNut05Quote("testnet", TESTNET_BECH32, 30_000));
+    const withdrawSpy = vi.fn(
+      async (): Promise<PendingOnchainSwapView> => ({
+        id: `nut05-said-${swapState}`,
+        route: "nut05_onchain",
+        state: swapState,
+        network: "testnet",
+        bitcoinNetwork: "signet",
+        mint: TEST_MINTS[0]!,
+        destinationAddress: TESTNET_BECH32,
+        destinationSource: "explicit",
+        invoiceAmountSats: 30_000,
+        expectedOnchainAmountSats: 30_000,
+        totalCashuSats: 30_310,
+        feeRateSatPerVb: 2,
+        meltQuoteId: `mq-said-${swapState}`,
+        ...(swapState === "claimed" ? { payoutSats: 30_000, txid: SAMPLE_TXID, settledAt: Date.now() } : {}),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }),
+    );
+    const { user } = renderCashuCard("testnet", { quoteCashuToOnchain: quoteSpy, withdrawCashuToOnchain: withdrawSpy });
+    await user.click(screen.getByRole("tab", { name: "Send" }));
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: TESTNET_BECH32 } });
+    await user.type(screen.getByTestId("cashu-onchain-amount"), "30000");
+    await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
+    expect(await screen.findByTestId("cashu-onchain-submit")).toBeInTheDocument();
+
+    // On the page, empty, before the withdrawal: a region that appears with its text is often not read.
+    const status = within(screen.getByTestId("cashu-onchain-panel")).getByTestId("cashu-onchain-settled-status");
+    expect(status).toHaveAttribute("role", "status");
+    expect(status).toHaveTextContent(/^$/);
+
+    screen.getByTestId("cashu-onchain-submit").focus();
+    await user.keyboard("{Enter}");
+    const notice = await screen.findByTestId("cashu-onchain-settled-notice");
+    expect(notice).toHaveTextContent(line);
+    expect(document.activeElement).toBe(screen.getByTestId("cashu-onchain-done"));
+
+    // The same node, now holding the line; the drawn Notice is not live, so nothing says it a second time.
+    expect(status.isConnected).toBe(true);
+    expect(status).toHaveTextContent(line);
+    const saying = [...document.querySelectorAll("[role=status], [role=alert], [aria-live]")].filter((el) =>
+      el.textContent?.includes(line),
+    );
+    expect(saying).toEqual([status]);
+    expect(notice.closest("[role=status], [role=alert], [aria-live]")).toBeNull();
   });
 
   it("renders live pending swap states, picks newer updatedAt across networks, supports Retry / Recover, and renders History txid links", async () => {
