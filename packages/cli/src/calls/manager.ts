@@ -797,10 +797,12 @@ export class CallManager {
       } else if (silentMs >= afterMs && call.stalledFrom === null) {
         call.stalledFrom = heardAt;
         call.stalls++;
-        process.stderr.write(`ghostly: call ${call.id}: stalled, nothing heard from the contact for ${silentMs} ms\n`);
-        this.host.emit("call.stalled", `call.stalled:${call.id}:${call.stalls}`, { ...fields, silentMs });
+        // Whole ms, like `duration`: the audio's clock reads fractions.
+        const wholeMs = Math.round(silentMs);
+        process.stderr.write(`ghostly: call ${call.id}: stalled, nothing heard from the contact for ${wholeMs} ms\n`);
+        this.host.emit("call.stalled", `call.stalled:${call.id}:${call.stalls}`, { ...fields, silentMs: wholeMs });
       } else if (silentMs < afterMs && call.stalledFrom !== null) {
-        const gapMs = heardAt - call.stalledFrom;
+        const gapMs = Math.round(heardAt - call.stalledFrom);
         call.stalledFrom = null;
         process.stderr.write(`ghostly: call ${call.id}: resumed after ${gapMs} ms\n`);
         this.host.emit("call.resumed", `call.resumed:${call.id}:${call.stalls}`, { ...fields, silentMs: gapMs });
@@ -996,9 +998,10 @@ export class CallManager {
   /**
    * Refuses a ref that names no call and no chat, as `find` does, before a one-shot starts its chats (api.ts
    * `startOnceFound`): a chat's call may still ring once they start, so one named by its chat is not looked for here.
+   * The chat's id, when the ref names a chat and no call: the one chat to start, where that call rings.
    */
-  named(ref: string): void {
-    if (!this.calls.has(ref)) this.chatOfCall(ref);
+  named(ref: string): string | undefined {
+    return this.calls.has(ref) ? undefined : this.chatOfCall(ref).id;
   }
 
   private link(chat: string): LinkView | undefined {

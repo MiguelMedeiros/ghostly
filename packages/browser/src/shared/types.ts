@@ -327,6 +327,18 @@ export interface StoredGroup {
   /** The group's pinned message (WISP 400 § Pinned message): the latest pin; `id` "" once unpinned. */
   pin?: StoredPin;
   /**
+   * My highest reaction number in this group, as a 1:1 chat keeps it (`StoredLink.reactionsLast`; a private group's
+   * `GroupLight`): the first reaction of a run reads no history for it. Absent on a group from before it was kept: read
+   * from the history once, then kept.
+   */
+  reactionsLast?: number;
+  /**
+   * A private group's: the ids of my rows with an edit (or a deletion for everyone) not said to the group yet, as a 1:1
+   * chat keeps them (`StoredLink.pendingEdits`), in its `GroupLight` row: a run's first edit reads those rows, not the
+   * group's whole history. Absent where it keeps none (from before, past 500, a community): read whole once.
+   */
+  pendingEdits?: string[];
+  /**
    * When the latest message of another member (`peer`) and the latest one that names me (`mention`) reached this
    * device, where that is later than the message's own time (`cameAt`), plus the row ids that moved the group's marks
    * (`lastId`, `peerId`, `mentionId`) so bounded boot hydration recovers marks >1,024 rows back.
@@ -404,6 +416,8 @@ export interface GroupLight {
   quotesIndexed?: true;
   unresolvedQuotesOverflowed?: true;
   reactionShown?: StoredGroup["reactionShown"];
+  reactionsLast?: StoredGroup["reactionsLast"];
+  pendingEdits?: StoredGroup["pendingEdits"];
   of?: string;
 }
 
@@ -1746,6 +1760,8 @@ export interface Settings {
   escrowAutoApproveSats?: number;
   /** Private owner chat (`linkId`, contact key/name, or `group:<id>`) where WISP 406 approval prompts are posted for PLS escrow actions above `escrowAutoApproveSats`. */
   escrowOwnerChat?: string;
+  /** Per-profile opt-in for Protected Payments on Bitcoin Mainnet (Beta). Absent or false restricts Protected Payments to test networks. */
+  escrowMainnetBeta?: boolean;
 }
 
 /** A browser push subscription and the VAPID key pair it was made with. */
