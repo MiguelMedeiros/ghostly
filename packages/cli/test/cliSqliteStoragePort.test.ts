@@ -1,5 +1,5 @@
 import type { Server } from "node:http";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deserialize } from "node:v8";
 import { createIdentity } from "@ghostly/core";
@@ -461,5 +461,125 @@ describe("CLI daemon runtime wired to SqliteStoragePort + FTS5", { timeout: 240_
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("refuses to open a migrated profile when messages.sqlite is missing or 0 bytes (preserving recovery), while allowing 0-message legacy upgrades", async () => {
+    const dir = home("sqlite-missing-refusal");
+    const paths = createProfile(dir, "default", { existing: true });
+    const link = makePairedLink("chat-37", "HistoryPeer");
+
+    // 1. Seed a legacy Format 3 profile (as v1.14.0 wrote it) with 37 messages.
+    const legacy = await openPersistentIndexedDb(paths.db);
+    const idb = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = idb.transaction([STORES.links, STORES.settings, STORES.messages], "readwrite");
+      tx.objectStore(STORES.links).put(link);
+      tx.objectStore(STORES.settings).put({ online: false, nick: "Mig37", relays: [], iceServers: [], mints: [], mintsInitialized: true }, "settings");
+      const m = tx.objectStore(STORES.messages);
+      for (let i = 1; i <= 37; i++) {
+        m.put({
+          linkId: link.id,
+          id: `msg_${String(i).padStart(2, "0")}`,
+          text: `Legacy preserved line #${i}`,
+          sender: i % 2 === 0 ? "me" : "peer",
+          ...(i % 2 === 0 ? { delivery: "delivered" as const } : {}),
+          timestamp: 10_000 + i * 100,
+          via: "datalink",
+        } satisfies StoredMessage);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = tx.onabort = () => reject(tx.error);
+    });
+    await legacy.compact();
+    idb.close();
+    await legacy.close();
+
+    // 2. First open on v1.15 migrates all 37 messages into messages.sqlite and records the SQLite marker in snapshot.bin.
+    const histOk = ok(await ghostly(["--home", dir, "chat", "history", "HistoryPeer"], { env: netEnv })) as {
+      messages: { id: string }[];
+    };
+    expect(histOk.messages).toHaveLength(37);
+
+    const sqlitePath = join(paths.db, MESSAGES_SQLITE);
+    const savedSqliteCopy = join(dir, "saved-messages.sqlite");
+    copyFileSync(sqlitePath, savedSqliteCopy);
+
+    // Also capture a real WAL sidecar by leaving an uncheckpointed write copy before restoring.
+    const { DatabaseSync } = await import("node:sqlite");
+    const sidecarProbe = new DatabaseSync(sqlitePath, { readBigInts: true });
+    sidecarProbe.exec("PRAGMA journal_mode = WAL; INSERT OR REPLACE INTO meta (name, value) VALUES ('migrated_from_legacy', 1);");
+    const savedWalCopy = join(dir, "saved-messages.sqlite-wal");
+    const hasWalSample = existsSync(`${sqlitePath}-wal`);
+    if (hasWalSample) copyFileSync(`${sqlitePath}-wal`, savedWalCopy);
+    sidecarProbe.close();
+    copyFileSync(savedSqliteCopy, sqlitePath);
+
+    // 3a. Deleted messages.sqlite (and sidecars): refused on both 1st and 2nd open; no fake empty messages.sqlite created.
+    for (const f of [sqlitePath, `${sqlitePath}-wal`, `${sqlitePath}-shm`]) rmSync(f, { force: true });
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const res = await ghostly(["--home", dir, "chat", "history", "HistoryPeer"], { env: netEnv });
+      expect(error(res, "engine", 1).message).toMatch(/missing messages\.sqlite .*Restore the profile from a backup/);
+      expect(existsSync(sqlitePath)).toBe(false);
+    }
+
+    // 3b. Deleted messages.sqlite with leftover -wal sidecar: still refused on both 1st and 2nd open.
+    if (hasWalSample) copyFileSync(savedWalCopy, `${sqlitePath}-wal`);
+    else writeFileSync(`${sqlitePath}-wal`, "stale-wal-bytes", { mode: 0o600 });
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const res = await ghostly(["--home", dir, "chat", "history", "HistoryPeer"], { env: netEnv });
+      expect(error(res, "engine", 1).message).toMatch(/missing messages\.sqlite .*Restore the profile from a backup/);
+      expect(existsSync(sqlitePath)).toBe(false);
+    }
+    rmSync(`${sqlitePath}-wal`, { force: true });
+
+    // 3c. Truncated to 0 bytes (without sidecars, then with -wal sidecar): refused on both 1st and 2nd open, stays 0 bytes.
+    copyFileSync(savedSqliteCopy, sqlitePath);
+    truncateSync(sqlitePath, 0);
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const res = await ghostly(["--home", dir, "chat", "history", "HistoryPeer"], { env: netEnv });
+      expect(error(res, "engine", 1).message).toMatch(/missing messages\.sqlite .*Restore the profile from a backup/);
+      expect(statSync(sqlitePath).size).toBe(0);
+    }
+    if (hasWalSample) copyFileSync(savedWalCopy, `${sqlitePath}-wal`);
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const res = await ghostly(["--home", dir, "chat", "history", "HistoryPeer"], { env: netEnv });
+      expect(error(res, "engine", 1).message).toMatch(/missing messages\.sqlite .*Restore the profile from a backup/);
+      expect(statSync(sqlitePath).size).toBe(0);
+    }
+    for (const f of [`${sqlitePath}-wal`, `${sqlitePath}-shm`]) rmSync(f, { force: true });
+
+    // 3d. Putting back the real messages.sqlite recovers all 37 messages intact.
+    copyFileSync(savedSqliteCopy, sqlitePath);
+    const recovered = ok(await ghostly(["--home", dir, "chat", "history", "HistoryPeer"], { env: netEnv })) as {
+      messages: { id: string }[];
+    };
+    expect(recovered.messages).toHaveLength(37);
+
+    // 4. A legacy v1.14 profile with 0 messages still upgrades cleanly on first open, then refuses if messages.sqlite is removed.
+    const emptyLegacyDir = home("sqlite-empty-legacy-upgrade");
+    const emptyPaths = createProfile(emptyLegacyDir, "default", { existing: true });
+    const emptyLegacy = await openPersistentIndexedDb(emptyPaths.db);
+    const emptyIdb = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = emptyIdb.transaction([STORES.links, STORES.settings], "readwrite");
+      tx.objectStore(STORES.links).put(link);
+      tx.objectStore(STORES.settings).put({ online: false, nick: "ZeroMsgLegacy", relays: [], iceServers: [], mints: [], mintsInitialized: true }, "settings");
+      tx.oncomplete = () => resolve();
+      tx.onerror = tx.onabort = () => reject(tx.error);
+    });
+    await emptyLegacy.compact();
+    emptyIdb.close();
+    await emptyLegacy.close();
+    expect(existsSync(join(emptyPaths.db, MESSAGES_SQLITE))).toBe(false);
+
+    const upgradedZero = ok(await ghostly(["--home", emptyLegacyDir, "chat", "history", "HistoryPeer"], { env: netEnv })) as {
+      messages: unknown[];
+    };
+    expect(upgradedZero.messages).toEqual([]);
+    expect(existsSync(join(emptyPaths.db, MESSAGES_SQLITE))).toBe(true);
+
+    rmSync(join(emptyPaths.db, MESSAGES_SQLITE), { force: true });
+    const refusedZeroAfterDelete = await ghostly(["--home", emptyLegacyDir, "chat", "history", "HistoryPeer"], { env: netEnv });
+    expect(error(refusedZeroAfterDelete, "engine", 1).message).toMatch(/missing messages\.sqlite/);
   });
 });

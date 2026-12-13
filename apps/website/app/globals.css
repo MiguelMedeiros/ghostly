@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+@custom-variant touch {
+  @media (max-width: 767px), (pointer: coarse) {
+    @slot;
+  }
+}
+
 @theme inline {
   --color-background: #060a10;
   --color-foreground: #e8edf5;

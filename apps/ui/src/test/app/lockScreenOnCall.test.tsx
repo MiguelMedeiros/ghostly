@@ -125,6 +125,18 @@ describe("locked during a call", () => {
     expect(call.end).toHaveBeenCalledOnce();
   });
 
+  it("in a group's call the admin muted me on, Mute says so and does nothing, as the call window's button", async () => {
+    const call = onCall({ id: "group-1", name: "Ghost Crew", group: true, peerPubKey: undefined, muted: true, mutedByAdmin: true });
+    const { user } = renderApp(<Screen call={call} />);
+    const mute = screen.getByTestId("lock-on-call-mute");
+    expect(mute).toHaveAccessibleName("Muted by the admin");
+    expect(mute).toHaveAttribute("title", "Muted by the admin");
+    expect(mute).toHaveAttribute("aria-disabled", "true");
+    await user.click(mute);
+    expect(call.toggleMute).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Unmute" })).toBeNull();
+  });
+
   it("a call ringing meanwhile shows instead, as it would with no call on", () => {
     lock.ringing = [{ id: "chat-2", name: "Wraith", named: true, hasVideo: false, onCall: true, answer: vi.fn(), decline: vi.fn() }];
     renderApp(<Screen call={onCall()} />);

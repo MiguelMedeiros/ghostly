@@ -1677,6 +1677,30 @@ describe("text in a chat", () => {
   });
 
   /**
+   * A one-shot CLI ends with its answer. `deleteMessage` answers before its work is done, and a waiting file's delete
+   * withdraws its offer from the floor before its row goes: the one-shot left in between, so the message stayed and its
+   * offer went when the contact came back. `deleteMessageNow` answers once the row is gone.
+   */
+  it("deleteMessageNow answers once a waiting file said on the DHT floor is gone and withdrawn", async () => {
+    const chat = row();
+    const { node, linkOf } = await started(chat);
+    const link = linkOf(chat.id), wireId = "floorslow", messageId = "me_5";
+    let withdraw = () => {};
+    link.withdrawDht.mockImplementation(() => new Promise<void>((resolve) => { withdraw = resolve; }));
+    await db.addMessage({ linkId: chat.id, id: messageId, text: "📎 a.txt", sender: "me", timestamp: 5, via: "datalink", delivery: "waiting", fileOnFloor: "sent",
+      file: { id: `${chat.id}-out-${wireId}`, name: "a.txt", size: 1, mime: "text/plain" } });
+    let answered = false;
+    const answer = node.deleteMessageNow({ linkId: chat.id, messageId }).then((result) => { answered = true; return result; });
+    await vi.waitFor(() => expect(link.withdrawDht).toHaveBeenCalledWith(dhtFileId(wireId)));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(answered).toBe(false);
+    withdraw();
+    expect(await answer).toEqual({ everyone: false });
+    expect(await db.getMessage(chat.id, messageId)).toBeUndefined();
+    expect((await saved(chat.id))?.withdrawnFiles).toEqual([wireId]);
+  });
+
+  /**
    * Delete for everyone while a waiting file's offer is being said on the DHT floor (its publication takes seconds, the
    * moment right after sending a wrong file): the delete read a row with no `fileOnFloor` yet and took the file for one
    * that never left, so no removal went, and the contact's chat kept its bubble and name as "Cancelled by the sender".

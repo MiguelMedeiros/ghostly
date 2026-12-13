@@ -13,6 +13,8 @@ The relay holds no user accounts, no private keys, and never decrypts DNS TXT pa
 
 Requires Node.js 20 or later (the Docker image runs Node 22 LTS).
 
+A standalone relay (no `GHOSTLY_PKARR_UPSTREAMS`) keeps packets in its own memory and never writes them to the Mainline DHT: clients that read the DHT, or other relays, don't see a packet put only there, and a restart forgets every packet. To reach the DHT, put it in front of upstream Pkarr relays that write through to it.
+
 ```bash
 # Standalone local relay (in-memory LRU cache + push fan-out)
 npm ci --omit=dev
@@ -146,7 +148,7 @@ Streams Server-Sent Events (`text/event-stream`) with `X-Accel-Buffering: no`. A
   id: 1732800000000000
   data: {"key":"<z32>","seq":"1732800000000000","packet":"<base64>"}
   ```
-- Periodic keepalive comment: `: ping`
+- Periodic keepalive comment: `: ping`, at least every 30 s whatever `GHOSTLY_RELAY_PING_MS` (the app reopens an SSE stream silent for longer)
 
 ## Configuration
 
@@ -157,7 +159,7 @@ All environment variables are optional. Invalid or empty numeric/flag/URL settin
 | `PORT` | `49490` | Listening TCP port (`1` to `65535`). |
 | `HOST` | `0.0.0.0` (`127.0.0.1` behind proxy/Cloudflare) | Bind address. Defaults to loopback when `GHOSTLY_RELAY_PROXIES` or `GHOSTLY_RELAY_CLOUDFLARE` is set. |
 | `GHOSTLY_PKARR_UPSTREAMS` | empty (standalone) | Comma-separated upstream HTTP/HTTPS Pkarr relay URLs. |
-| `GHOSTLY_RELAY_ORIGINS` | empty (any origin) | Comma-separated allowed browser origins (`scheme://host[:port]`). |
+| `GHOSTLY_RELAY_ORIGINS` | empty (any origin) | Comma-separated allowed browser origins (`scheme://host[:port]`): the web app's, and the extension's (`chrome-extension://<id>`). A page of another origin gets 403. A request without an `Origin` header always gets in: the Desktop and Android (Rust) and the CLI send none. It keeps other websites from using the relay; it is no defence against other programs. |
 | `GHOSTLY_RELAY_PROXIES` | `0` | Number of trusted reverse proxies writing `X-Forwarded-For`. Cannot be combined with `GHOSTLY_RELAY_CLOUDFLARE=1`. |
 | `GHOSTLY_RELAY_CLOUDFLARE` | `0` | Set `1` behind Cloudflare to count clients by `CF-Connecting-IP`. Cannot be combined with `GHOSTLY_RELAY_PROXIES`. |
 
@@ -171,13 +173,14 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_MAX_BATCH_BODY_BYTES` | `131072` (128 KiB) | Max HTTP body bytes for batch requests. |
 | `GHOSTLY_RELAY_REQUESTS_PER_MINUTE` | `120` | Max HTTP requests per minute per IP (IPv6 counted by `/64`). |
 | `GHOSTLY_RELAY_CONNECTS_PER_MINUTE_PER_IP` | `30` | Max WS/SSE subscribe opens per minute per IP. |
-| `GHOSTLY_RELAY_MAX_CONNECTIONS` | `1024` | Max concurrent push connections (WS + SSE) globally. |
+| `GHOSTLY_RELAY_MAX_CONNECTIONS` | `1024` | Max concurrent push connections (WS + SSE) globally; when full, an address with fewer connections than the heaviest holder evicts that holder's oldest connection to get a fair share. |
 | `GHOSTLY_RELAY_MAX_CONNECTIONS_PER_IP` | `16` | Max concurrent push connections per IP. |
 | `GHOSTLY_RELAY_MAX_KEYS_PER_CONNECTION` | `256` | Max subscribed keys per connection. |
 | `GHOSTLY_RELAY_MAX_KEYS_PER_IP` | `512` | Max subscribed keys across all connections from one IP. |
 | `GHOSTLY_RELAY_BYTES_PER_SECOND_PER_IP` | `131072` (128 KiB/s) | Sustained per-IP byte budget for inbound traffic and (separately) outbound GET/batch/snapshot traffic (persists across reconnects). |
 | `GHOSTLY_RELAY_BURST_BYTES_PER_IP` | `262144` (256 KiB) | Burst per-IP byte budget for inbound and outbound traffic (never reset on reconnect). |
 | `GHOSTLY_RELAY_NEW_KEYS_PER_MINUTE_PER_IP` | `128` | Max unseen (new) keys one IP may introduce per minute via `PUT` or `PUT /batch`. |
+| `GHOSTLY_RELAY_KEY_CHECKS_PER_MINUTE_PER_IP` | `1024` | Max uncached Ed25519 curve checks one IP may trigger per minute across HTTP, WS, and SSE (syntax and key-count caps run before curve math). |
 | `GHOSTLY_RELAY_MAX_CACHE_ENTRIES` | `10000` | Max cached packets held in Segmented LRU memory (20% one-shot probation, 80% established protected). |
 | `GHOSTLY_RELAY_MAX_HIGH_WATER_ENTRIES` | `160000` | Max per-key monotonic high-water marks held in Segmented LRU memory (scales to `16x` `maxCacheEntries` when only cache size is overridden). |
 | `GHOSTLY_RELAY_CACHE_TTL_MS` | `300000` (5 min) | Cache TTL before refreshing from upstream (unused in standalone mode, where records stay until SLRU eviction). |
@@ -186,7 +189,8 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_WS_OPS_PER_MINUTE` | `120` | Max `subscribe` operations per minute on one WebSocket connection (`unsubscribe` and `ping` are never limited). |
 | `GHOSTLY_RELAY_TRACKED_IPS` | `10000` | Max IPs kept in rate and byte-budget tables. |
 | `GHOSTLY_RELAY_REQUEST_MS` | `15000` | HTTP header/body read timeout. |
-| `GHOSTLY_RELAY_PING_MS` | `30000` | WS ping and SSE keepalive interval (also how long an unread cached snapshot may wait before the subscriber is dropped). |
+| `GHOSTLY_RELAY_PING_MS` | `30000` | WS ping and SSE keepalive interval (also how long an unread cached snapshot may wait before the subscriber is dropped). Above 30000, SSE streams still get a keepalive every 30 s. |
+| `GHOSTLY_RELAY_UNSUBSCRIBED_IDLE_MS` | `15000` | Grace window before closing a WebSocket connection that holds zero subscribed keys, including after a refused `subscribe` behind a shared NAT (`0` disables). |
 | `GHOSTLY_RELAY_WS_MAX_PAYLOAD_BYTES` | `32768` (32 KiB) | Max incoming WebSocket frame size. |
 | `GHOSTLY_RELAY_WS_QUEUED_BYTES` | `262144` (256 KiB) | Max buffered outbound bytes per subscriber before dropping slow consumers (live updates; cached snapshots are written with backpressure). |
 | `GHOSTLY_RELAY_UPSTREAM_TIMEOUT_MS` | `5000` | Timeout per upstream HTTP call. |
@@ -194,7 +198,7 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_UPSTREAM_QUEUE_MAX` | `64` | Max queued upstream requests waiting for a slot (`503` + `Retry-After` past this). |
 | `GHOSTLY_RELAY_UPSTREAM_FETCHES_PER_MINUTE_PER_IP` | `120` | Max interactive cache-miss / `NetworkOnly` upstream lookups or writes per minute per IP. |
 | `GHOSTLY_RELAY_UPSTREAM_REFRESH_PER_MINUTE_PER_IP` | `512` | Max background upstream refreshes per minute charged to one subscriber IP (separate from interactive HTTP budget). |
-| `GHOSTLY_RELAY_UPSTREAM_BREAKER_THRESHOLD` | `5` | Consecutive upstream failures to open circuit breaker. |
+| `GHOSTLY_RELAY_UPSTREAM_BREAKER_THRESHOLD` | `5` | Consecutive upstream health failures (`5xx`, `408`, `429`, timeouts, network errors; never client `4xx` refusals) to open circuit breaker. |
 | `GHOSTLY_RELAY_UPSTREAM_BREAKER_COOLDOWN_MS` | `30000` | Circuit breaker cooldown before half-open probe. |
 | `GHOSTLY_RELAY_UPSTREAM_REFRESH_MS` | `30000` | Background upstream refresh interval for subscribed keys (`0` disables). |
 | `GHOSTLY_RELAY_UPSTREAM_REFRESH_MAX_KEYS_PER_CYCLE` | `1024` | Max due subscribed keys refreshed per `upstreamRefreshMs` cycle (fair per-IP round-robin, bounded by `upstreamConcurrency` and per-IP refresh budgets). |

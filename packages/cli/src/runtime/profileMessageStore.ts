@@ -1,12 +1,13 @@
 import { createDecipheriv, pbkdf2Sync } from "node:crypto";
-import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { deserialize } from "node:v8";
 import { fromBase64Url } from "@ghostly/core";
 import { dropDataKey, setDataKey, whenDataKeyDropped } from "@ghostly/browser/engine/dataKey";
 import type { ProfileKeyRecord } from "@ghostly/browser/shared/profileKey";
 import { CliError } from "../errors";
-import { DEFAULT_PROFILE } from "../profiles";
+import { DEFAULT_PROFILE, RESTORED_MARK } from "../profiles";
 import { importLegacyCliMessages } from "./messageStoreLegacy";
 import { LOCKED_ERROR, SEAL_KEY_BYTES } from "./messageStoreSeal";
 import { openSqliteMessageStoreSync, type SqliteMessageStore } from "./messageStoreSqlite";
@@ -14,6 +15,8 @@ import { loadSqlite } from "./rows";
 
 export const MESSAGES_SQLITE = "messages.sqlite";
 export const PROFILE_KEY_FILE = "profile-key.json";
+export const MISSING_MESSAGES_SQLITE_ERROR =
+  "This profile's store is missing messages.sqlite (beside snapshot.bin): its messages cannot be read. Restore the profile from a backup.";
 
 const MIN_PBKDF2_ITERATIONS = 600_000;
 const MAX_PBKDF2_ITERATIONS = 10_000_000;
@@ -134,18 +137,65 @@ async function openProfileKeyMaterial(
   return { sealed: false };
 }
 
-function peekExistingSqliteSealed(sqlite: typeof import("node:sqlite"), sqlitePath: string): 0 | 1 | undefined {
-  if (!existsSync(sqlitePath)) return undefined;
-  const db = new sqlite.DatabaseSync(sqlitePath, { readOnly: true, readBigInts: true });
+function readOnlyLocation(sqlitePath: string): string | URL {
+  if (existsSync(`${sqlitePath}-wal`)) return sqlitePath;
+  const url = pathToFileURL(sqlitePath);
+  url.searchParams.set("immutable", "1");
+  return url;
+}
+
+function peekExistingSqliteState(
+  sqlite: typeof import("node:sqlite"),
+  sqlitePath: string,
+): { sealed?: 0 | 1; migrated: boolean } | null {
+  const found = statSync(sqlitePath, { throwIfNoEntry: false });
+  if (!found || found.size === 0) return null;
+  const db = new sqlite.DatabaseSync(readOnlyLocation(sqlitePath), { readOnly: true, readBigInts: true });
   try {
     const hasMeta = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get() !== undefined;
-    if (!hasMeta) return undefined;
-    const row = db.prepare("SELECT value FROM meta WHERE name = 'sealed'").get() as { value: number | bigint } | undefined;
-    if (row === undefined) return undefined;
-    return Number(row.value) === 1 ? 1 : 0;
+    if (!hasMeta) return { migrated: false };
+    const sealedRow = db.prepare("SELECT value FROM meta WHERE name = 'sealed'").get() as { value: number | bigint } | undefined;
+    const migratedRow = db.prepare("SELECT value FROM meta WHERE name = 'migrated_from_legacy'").get() as { value: number | bigint } | undefined;
+    return {
+      ...(sealedRow !== undefined ? { sealed: Number(sealedRow.value) === 1 ? 1 : 0 } : {}),
+      migrated: migratedRow !== undefined && Number(migratedRow.value) === 1,
+    };
   } finally {
     db.close();
   }
+}
+
+function readActiveSnapshotMeta(
+  sqlite: typeof import("node:sqlite") | null,
+  dbDir: string,
+): { format: 1 | 2 | 3; messagesSqlite: boolean } | null {
+  const snapshotPath = join(dbDir, "snapshot.bin");
+  const temporaryPath = `${snapshotPath}.tmp`;
+  const rowsPath = join(dbDir, "rows.db");
+  let activePath: string | null = existsSync(snapshotPath) ? snapshotPath : null;
+  if (sqlite && existsSync(temporaryPath) && existsSync(rowsPath)) {
+    try {
+      const rowsDb = new sqlite.DatabaseSync(readOnlyLocation(rowsPath), { readOnly: true, readBigInts: true });
+      try {
+        const hasMeta = rowsDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get() !== undefined;
+        const snapRow = hasMeta
+          ? (rowsDb.prepare("SELECT value FROM meta WHERE name = 'snapshot'").get() as { value: string } | undefined)
+          : undefined;
+        const tempJournal = (deserialize(readFileSync(temporaryPath)) as { journal?: unknown } | null)?.journal;
+        if (snapRow !== undefined && tempJournal === String(snapRow.value)) activePath = temporaryPath;
+      } finally {
+        rowsDb.close();
+      }
+    } catch {
+      /* `importLegacyCliMessages` or `openPersistentIndexedDb` surfaces any `rows.db` error */
+    }
+  }
+  if (!activePath) return null;
+  const saved = deserialize(readFileSync(activePath)) as { format?: unknown; messagesSqlite?: unknown } | null;
+  if (saved?.format !== 1 && saved?.format !== 2 && saved?.format !== 3) {
+    throw new Error("This profile was last used by a newer version of ghostly (its store has a format this version does not read). Update ghostly to open it.");
+  }
+  return { format: saved.format, messagesSqlite: saved.messagesSqlite === true };
 }
 
 /**
@@ -179,15 +229,6 @@ function resealExistingMessageStore(sqlite: typeof import("node:sqlite"), sqlite
   }
 }
 
-function checkLegacySnapshotReadable(dbDir: string): void {
-  const snapshotPath = join(dbDir, "snapshot.bin");
-  if (!existsSync(snapshotPath)) return;
-  const saved = deserialize(readFileSync(snapshotPath)) as { format?: unknown } | null;
-  if (saved?.format !== 1 && saved?.format !== 2 && saved?.format !== 3) {
-    throw new Error("This profile was last used by a newer version of ghostly (its store has a format this version does not read). Update ghostly to open it.");
-  }
-}
-
 /**
  * Opens the profile's native SQLite + FTS5 message store (`<profile>/db/messages.sqlite`), runs an automatic one-time
  * idempotent migration from legacy `snapshot.bin` / `rows.db` / `journal.bin` when needed, and binds passphrase-sealed
@@ -200,9 +241,11 @@ export async function openCliMessageStore(
 ): Promise<OpenedCliMessageStore> {
   const sqlite = await loadSqlite();
   const sqlitePath = join(paths.db, MESSAGES_SQLITE);
+  const freshlyRestored = existsSync(join(paths.dir, RESTORED_MARK));
 
   if (!sqlite) {
-    if (existsSync(sqlitePath)) {
+    const snapMeta = readActiveSnapshotMeta(null, paths.db);
+    if (existsSync(sqlitePath) || (!freshlyRestored && snapMeta?.messagesSqlite)) {
       throw new Error(`This profile keeps its messages in messages.sqlite, which needs Node 22.13 or newer (this is ${process.version}). Update Node to open it.`);
     }
     const { cryptoKey, rawKey } = await openProfileKeyMaterial(paths, options);
@@ -215,11 +258,17 @@ export async function openCliMessageStore(
   const existedBefore = existsSync(sqlitePath);
   const { sealed, rawKey, cryptoKey } = await openProfileKeyMaterial(paths, options);
   try {
-    const existingSealed = peekExistingSqliteSealed(sqlite, sqlitePath);
-    if (existingSealed === 1 && !sealed) {
+    const snapMeta = readActiveSnapshotMeta(sqlite, paths.db);
+    const expectsSqlite = !freshlyRestored && snapMeta?.messagesSqlite === true;
+    const existing = peekExistingSqliteState(sqlite, sqlitePath);
+
+    if (expectsSqlite && (!existing || !existing.migrated)) {
+      throw new Error(MISSING_MESSAGES_SQLITE_ERROR);
+    }
+    if (existing?.sealed === 1 && !sealed) {
       throw new CliError("refused", LOCKED_ERROR);
     }
-    if (existingSealed === 0 && sealed && rawKey) {
+    if (existing?.sealed === 0 && sealed && rawKey) {
       resealExistingMessageStore(sqlite, sqlitePath, rawKey);
     }
 
@@ -230,8 +279,7 @@ export async function openCliMessageStore(
 
     try {
       if (!sqliteStore.isMigratedFromLegacy()) {
-        checkLegacySnapshotReadable(paths.db);
-        const imported = await importLegacyCliMessages(paths.db, sqliteStore).catch((error: unknown) => {
+        await importLegacyCliMessages(paths.db, sqliteStore).catch((error: unknown) => {
           const msg = error instanceof Error ? error.message : String(error);
           if (/requires rows\.db beside snapshot\.bin/.test(msg)) {
             throw new Error("This profile's store is missing rows.db (beside snapshot.bin): its messages cannot be read. Restore the profile from a backup.");
@@ -239,7 +287,7 @@ export async function openCliMessageStore(
           throw error;
         });
         sqliteStore.markMigratedFromLegacy();
-        if (imported.imported > 0 || sealed) sqliteStore.sync();
+        sqliteStore.sync();
       }
     } catch (error) {
       sqliteStore.close();

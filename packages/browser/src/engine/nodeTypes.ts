@@ -19,7 +19,7 @@ import { type StoredFile } from "../shared/idb";
 import { type DeviceGateView } from "../devices/gate";
 import { isRefusalId } from "../shared/refusals";
 import { storedSize } from "../shared/storedFiles";
-import type { EngineState, LinkView, MessageDetails, MessageFile, GroupView, Settings, StoredLink, StoredMessage, StoredPin } from "../shared/types";
+import type { EngineState, LinkView, MessageDetails, MessageFile, GroupP2PCallSignalIn, GroupView, Settings, StoredLink, StoredMessage, StoredPin } from "../shared/types";
 import { type MessageChanges } from "../shared/messageChanges";
 import { pairedWireReply } from "../shared/replies";
 import { isJoinNotice } from "../shared/edits";
@@ -257,6 +257,12 @@ export const FEEDBACK_KEPT = 4096;
 
 /** A second press of one message's buttons waits this long (WISP 406 · Message Buttons). */
 export const BUTTON_PRESS_MS = 1_000;
+
+/**
+ * The most cards of mine whose `once` presses are kept (`ChatOps.cardPresses`), as many as the presses paced
+ * (`pressedAt`): past it the card pressed longest ago goes, read again from the history at its next press.
+ */
+export const CARD_PRESSES_MAX = 500;
 
 
 export interface LiveLink {
@@ -522,6 +528,50 @@ export function lossRefusal(label: string, removal: WalletRemoval): string {
 }
 
 
+/**
+ * The engine's links by id, with each group's (edges and entry sessions) kept apart: finding one group's walks only
+ * its own, not every chat and every other group's edge (a community frame passed on, typing, each hub pick, each view).
+ * A link's group is set when it is made and never changes; the lists keep the order the links came in.
+ */
+export class LinkMap extends Map<string, LiveLink> {
+  private readonly byGroup = new Map<string, Map<string, LiveLink>>();
+
+  override set(id: string, live: LiveLink): this {
+    // `stored?`: a test's stand-in link may have none.
+    const before = super.get(id)?.stored?.group, groupId = live.stored?.group;
+    if (before && before !== groupId) this.unindex(before, id);
+    super.set(id, live);
+    if (groupId) {
+      const group = this.byGroup.get(groupId);
+      if (group) group.set(id, live);
+      else this.byGroup.set(groupId, new Map([[id, live]]));
+    }
+    return this;
+  }
+
+  override delete(id: string): boolean {
+    const group = super.get(id)?.stored?.group;
+    if (group) this.unindex(group, id);
+    return super.delete(id);
+  }
+
+  override clear(): void {
+    this.byGroup.clear();
+    super.clear();
+  }
+
+  /** One group's links, edges and entry sessions, in the order they came. */
+  ofGroup(groupId: string): Iterable<LiveLink> {
+    return this.byGroup.get(groupId)?.values() ?? [];
+  }
+
+  private unindex(groupId: string, id: string): void {
+    const group = this.byGroup.get(groupId);
+    if (group?.delete(id) && !group.size) this.byGroup.delete(groupId);
+  }
+}
+
+
 export function newLiveLink(stored: StoredLink, lastMessageAt: number, files = emptyLinkFiles()): LiveLink {
   return {
     stored,
@@ -576,6 +626,12 @@ export interface NodeOptions {
   irohPublicRelay?: (relay: string) => Promise<boolean>;
   /** Reactions on 1:1 chats (`react/1`, WISP 401 § Reactions). Default on; off only stands in for an older app in tests. */
   reactions?: boolean;
+  /**
+   * Whether the app-side `companion-sync/1` peer (`deviceOps.companion`) runs inside `GhostlyNode`. Default `true` on
+   * browser, Desktop, and extension clients; `false` in the CLI daemon, where `ghostly companion` is the single CLI
+   * companion runtime.
+   */
+  enableAppCompanion?: boolean;
   /**
    * Mini-apps in 1:1 chats (`apps/1`, WISP 1200 § In a chat): offered on paired sessions, and the `app*` calls. Default:
    * `APPS_ENABLED` (on from release 1.2). A host that runs no mini-app (the CLI, the extension, the Android app) pins it to false
@@ -762,6 +818,8 @@ export interface NodeEvents {
   /** Only what changed in a chat's or group's history; without it, `onMessages` gets the whole history on each change. */
   onMessageChanges?(linkId: string, changes: MessageChanges): void;
   onCallSignal(linkId: string, signal: string): void;
+  /** A member's WebRTC signal for this side's session in a private group's call (WISP 603), checked; never stored. */
+  onGroupP2PCallSignal?(groupId: string, signal: GroupP2PCallSignalIn): void;
   /** A contact's mini-app frame in a 1:1 chat, already checked (`apps/1`, WISP 1200 § In a chat); never stored. */
   onAppFrame?(linkId: string, event: AppFrameEvent): void;
   /** The contact's app asks for a range of a file this side's app serves (`app-ranges/1`): a page answers with `appRangeAnswer`. */
@@ -838,6 +896,7 @@ export const LIMITED_MODE_METHODS: ReadonlySet<string> = new Set<keyof EngineApi
   "savedMessages", "saveMessage",
   // A restored copy whose read found a tombstone: only the person can start it as a profile of its own.
   "deviceRestoreStartOwn",
+  "companionStatus",
 ]);
 
 
