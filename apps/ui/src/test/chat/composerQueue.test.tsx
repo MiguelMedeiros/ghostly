@@ -86,6 +86,22 @@ describe("one Enter, one message", () => {
     expect(getSessionDraft("queue")).toBe("look\ndraft!");
   });
 
+  it("with two composers of the chat open, the last opened takes the failure back, and only it", async () => {
+    const { user, rerender } = composer();
+    await user.click(field());
+    await user.keyboard("look{Enter}");
+    rerender(
+      <LockScreenProvider>
+        <MessageInput key="first" draftId="queue" onSend={onSend} />
+        <MessageInput key="last" draftId="queue" onSend={onSend} />
+      </LockScreenProvider>,
+    );
+    await finish("Too many messages");
+    const [first, last] = screen.getAllByPlaceholderText<HTMLTextAreaElement>("Message…");
+    await waitFor(() => expect(last).toHaveValue("look"));
+    expect(first).toHaveValue("");
+  });
+
   it("in a group, the members it named and those picked in the field open now come back in their places", async () => {
     const mentions = { candidates: [{ key: "bobkey", name: "Bob", tag: "bobk" }] };
     const { user, rerender } = composer({ mentions });
