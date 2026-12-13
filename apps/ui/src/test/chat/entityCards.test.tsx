@@ -622,6 +622,47 @@ describe("EntityCardFrame: the label and the subtitle", () => {
         expect(contrast(over(rgb(text), alpha(line, "text"), back), back), `${line.textContent} on ${bubble}`).toBeGreaterThanOrEqual(4.5);
     }
   });
+
+  /**
+   * The cards' own small lines under the frame: where a lookup goes, what it found, where a Nostr profile or note came
+   * from and how old it is. At 65% they read 3.5:1 on classic dark's sent bubble and 4.1-4.4:1 on both of cyan light's.
+   */
+  it("so do the identity and Nostr cards' lines under them, on every theme's bubbles", async () => {
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(private fire: IntersectionObserverCallback) {}
+      observe() { queueMicrotask(() => this.fire([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver)); }
+      disconnect() {}
+    });
+    const tinted: Element[] = [];
+    const keep = (card: HTMLElement) => tinted.push(...[...card.querySelectorAll("*")].filter(el => /(?:^|\s)text-text-primary\/\d+(?:\s|$)/.test(el.getAttribute("class") ?? "")));
+    const now = Math.floor(Date.now() / 1000), id = hex(), author = hex();
+    try {
+      const did = bubble(DID_KEY);
+      const identity = screen.getByTestId("entity-identity");
+      await within(identity).findByTestId("entity-identity-facts");
+      keep(identity);
+      did.unmount();
+      const where = bubble(npubEncode(hex()));
+      keep(screen.getByTestId("entity-nostr"));
+      where.engine.on("nostrLookup", () => ({ fetchedAt: now, relays: ["wss://relay.one.example"], found: true, profile: { name: "Alice", nip05: "_@example.com", hasPicture: false, eventAt: 0, eventId: "e" } }));
+      await where.user.click(screen.getByTestId("entity-nostr-load"));
+      await screen.findByTestId("entity-nostr-source");
+      keep(screen.getByTestId("entity-nostr"));
+      where.unmount();
+      const note = bubble(neventEncode({ id, author }));
+      note.engine.on("nostrLookup", () => ({ fetchedAt: now, relays: ["wss://relay.one.example"], found: true, note: { id, author, createdAt: now - 60, reply: false, content: "hi", muted: false } }));
+      await note.user.click(screen.getByTestId("entity-nostr-load"));
+      await screen.findByTestId("entity-nostr-age");
+      keep(screen.getByTestId("entity-nostr"));
+    } finally { vi.unstubAllGlobals(); }
+    // The identity card's facts and where, the Nostr card's where, source, NIP-05 and age: each tinted line once at least.
+    expect(new Set(tinted.map(el => el.textContent)).size).toBeGreaterThanOrEqual(6);
+    for (const [name, { text, received, sent }] of themes()) for (const bubbleBg of [received, sent]) {
+      const back = over(rgb(text), alpha(card, "bg"), rgb(bubbleBg));
+      for (const line of tinted)
+        expect(contrast(over(rgb(text), alpha(line, "text"), back), back), `"${line.textContent}" on ${name} ${bubbleBg}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
 });
 
 // covers: chat.cards.identity, app.i18n
