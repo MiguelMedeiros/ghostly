@@ -422,6 +422,7 @@
   },
   "takeover": {
     "checking": "Checking which device is active · about 30 seconds",
+    "closed": "Something else closed your device set.",
     "confirm": "Type {{device}} to confirm",
     "fail": {
       "changed": "The lock password was changed after this device last had the profile",

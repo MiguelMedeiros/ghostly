@@ -2826,4 +2826,70 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     );
     await wallet.stop();
   });
+
+  it("17. with several mints, asks no on-chain quote of a mint holding less than the amount", async () => {
+    const mintA = "https://mint-a.example";
+    const mintB = "https://mint-b.example";
+    mintControl.nut05Onchain = true;
+    await seedProofs(mintA, [[2_000, "ma-2000"]]);
+    await seedProofs(mintB, [[90_000, "mb-90000"]]);
+    const destination = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+    const quoted: string[] = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
+      if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 2 });
+      if (url === `${mintA}/v1/melt/quote/onchain` || url === `${mintB}/v1/melt/quote/onchain`) {
+        quoted.push(new URL(url).host);
+        const asked = JSON.parse(String(init?.body)) as { amount: number };
+        return jsonResponse({
+          quote: `q_${quoted.length}`,
+          amount: asked.amount,
+          unit: "sat",
+          state: "UNPAID",
+          expiry: Math.floor(Date.now() / 1000) + 1800,
+          address: destination,
+          fee_reserve: 500,
+        });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    const wallet = new CashuWallet(
+      () => [mintA, mintB],
+      { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
+      () => [mintA, mintB],
+      { fetch: mockFetch as unknown as typeof fetch },
+    );
+
+    expect((await wallet.quoteCashuToOnchain({ amountSats: 50_000, destination, network: "mainnet" })).mint).toBe(mintB);
+    expect(quoted).toEqual(["mint-b.example"]);
+
+    // A send budget can be quoted below itself (a mint's maximum), so a mint holding less is still asked.
+    quoted.length = 0;
+    const sent = await wallet.quoteCashuToOnchain({ amountSats: 50_000, amountMode: "send", destination, network: "mainnet" });
+    expect(sent.mint).toBe(mintB);
+    expect(quoted).toContain("mint-a.example");
+
+    // Short everywhere: still one error naming the fullest, and still no quote asked of either mint.
+    quoted.length = 0;
+    const fullest = { code: "insufficient_funds", message: expect.stringMatching(/the fullest has 90000 sats/) };
+    await expect(wallet.quoteCashuToOnchain({ amountSats: 95_000, destination, network: "mainnet" })).rejects.toMatchObject(
+      fullest,
+    );
+    await expect(
+      wallet.withdrawCashuToOnchain({ amountSats: 95_000, destination, network: "mainnet", confirmedReal: true }),
+    ).rejects.toMatchObject(fullest);
+    expect(quoted).toEqual([]);
+    await wallet.stop();
+
+    // One mint: its quote still comes back past its balance, as before, for the sheet to say what is missing.
+    const oneMint = new CashuWallet(
+      () => [mintA],
+      { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
+      () => [mintA],
+      { fetch: mockFetch as unknown as typeof fetch },
+    );
+    expect((await oneMint.quoteCashuToOnchain({ amountSats: 50_000, destination, network: "mainnet" })).mint).toBe(mintA);
+    await oneMint.stop();
+  });
 });

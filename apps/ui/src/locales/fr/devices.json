@@ -422,6 +422,7 @@
   },
   "takeover": {
     "checking": "Vérification de l'appareil actif · environ 30 secondes",
+    "closed": "Autre chose a fermé votre ensemble d’appareils.",
     "confirm": "Tapez {{device}} pour confirmer",
     "fail": {
       "changed": "Le mot de passe de verrouillage a changé depuis que cet appareil a eu le profil",

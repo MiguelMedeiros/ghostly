@@ -360,8 +360,10 @@ export class GhostlyNode implements EngineImplementation {
       else if (!row.groupEntry) this.deferredGroups.add(row.group);
     }
     for (const row of links) if (row.group) this.links.set(row.id, newLiveLink(row, 0, linkFilesFrom(row.id, [], [])));
-    for (const group of await this.storage.getGroups()) await this.chatOps.settleHistory(`group:${group.id}`);
-    await this.groups.load(this.limitedMode, !!this.options.offline || !!this.options.deferGroups);
+    // Read and opened once (decrypted on an encrypted profile): settling a history writes its messages, not the record.
+    const groups = await this.storage.getGroups();
+    for (const group of groups) await this.chatOps.settleHistory(`group:${group.id}`);
+    await this.groups.load(this.limitedMode, !!this.options.offline || !!this.options.deferGroups, groups);
     if (!this.limitedMode) await this.deviceOps.dropUnheldGroupMutes();
     this.groupsLoaded = true;
     this.groupsLoadedNow();
@@ -387,7 +389,8 @@ export class GhostlyNode implements EngineImplementation {
     if (this.shuttingDown) return;
     this.emitState();
     if (this.networkOn) { this.hold.start(); this.startGroupEntries(); this.prepareSpare(STARTUP_QUIET_MS); this.announceOnline(); }
-    if (!this.limitedMode) this.openStartedWallets(fresh);
+    // Off the network (`NodeOptions.offline`): no payment asked about, no source, SDK or first-run wallet opened.
+    if (!this.limitedMode && !this.options.offline) this.openStartedWallets(fresh);
     if (this.appOps.appsOn && !this.appOps.appsWireOnly) void this.appStore.start().catch(() => {});
     if (!this.options.singleDevice && this.networkOn && knownDeviceGate()?.state === "active") void this.startDeviceSet().catch(() => {});
     if (this.options.startCheck) void this.deviceOps.afterStartCheck(this.options.startCheck);
@@ -682,6 +685,10 @@ export class GhostlyNode implements EngineImplementation {
     if (settings.escrowOwnerChat !== undefined) {
       this.settings.escrowOwnerChat = this.settings.escrowOwnerChat?.trim();
       if (!this.settings.escrowOwnerChat) delete this.settings.escrowOwnerChat;
+      await this.storage.putSettings(this.settings);
+    }
+    if (settings.escrowMainnetBeta !== undefined) {
+      if (settings.escrowMainnetBeta !== true) delete this.settings.escrowMainnetBeta;
       await this.storage.putSettings(this.settings);
     }
     if (settings.holdStorage !== undefined) {
@@ -982,6 +989,7 @@ export class GhostlyNode implements EngineImplementation {
   noteFileEnd(linkId: string, fileId: string, error?: string, again?: boolean): Promise<void> { return this.fileOps.noteFileEnd(linkId, fileId, error, again); }
   notePaymentReceipt(linkId: string, paymentId: string): Promise<void> { return this.chatOps.notePaymentReceipt(linkId, paymentId); }
   deleteMessage(arg0: { linkId: string; messageId: string }): { everyone: boolean } { return this.chatOps.deleteMessage(arg0); }
+  deleteMessageNow(arg0: { linkId: string; messageId: string }): Promise<{ everyone: boolean }> { return this.chatOps.deleteMessageNow(arg0); }
   removeMessage(arg0: { linkId: string; messageId: string }): Promise<{ error: string | null; refused?: boolean; e?: number }> { return this.chatOps.removeMessage(arg0); }
   removalPending(arg0: { linkId: string; messageId: string }): boolean { return this.chatOps.removalPending(arg0); }
   removalsPending(arg0: { linkId: string }): string[] { return this.chatOps.removalsPending(arg0); }
@@ -1028,6 +1036,7 @@ export class GhostlyNode implements EngineImplementation {
   resendGroupReactions(groupId: string, linkId: string): Promise<void> { return this.groupOps.resendGroupReactions(groupId, linkId); }
   pinMessage(arg0: { linkId: string; messageId?: string; remove?: boolean }): Promise<{ error: string | null; refused?: boolean; n?: number }> { return this.chatOps.pinMessage(arg0); }
   appId(arg0: { linkId: string; ref: string }): { app: string } { return this.appOps.appId(arg0); }
+  appIsOpen(arg0: { linkId: string; ref: string }): boolean { return this.appOps.appIsOpen(arg0); }
   appOpen(arg0: { linkId: string; ref: string; version: string; digest?: string }): Promise<{ app: string }> { return this.appOps.appOpen(arg0); }
   appClose(arg0: { linkId: string; ref: string }): void { return this.appOps.appClose(arg0); }
   appSend(arg0: { linkId: string; ref: string; data: unknown; digest?: string }): Promise<{ error: AppSendError | null }> { return this.appOps.appSend(arg0); }

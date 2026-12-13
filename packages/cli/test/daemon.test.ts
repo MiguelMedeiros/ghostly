@@ -9,7 +9,7 @@ import packageJson from "../package.json" with { type: "json" };
 import { greeting, newDaemonSecret, proof } from "../src/daemonProof";
 import { privateFolder } from "../src/privateFolder";
 import { createProfile, lockOwner, profilePaths } from "../src/profiles";
-import { error, ghostly, home, hyperdhtTestnet, localRelay, ok, Running } from "./support/cli";
+import { daemonSocket, error, ghostly, home, hyperdhtTestnet, localRelay, ok, Running } from "./support/cli";
 // covers: headless.daemon, headless.cli
 
 /** A daemon started before an upgrade: commands say so, and `daemon restart` runs the new code. */
@@ -49,7 +49,9 @@ describe("the daemon's version", { timeout: 120_000 }, () => {
         const { id, method, params } = JSON.parse(line) as { id: number; method: string; params: { nonce?: string } };
         methods.push(method);
         if (method === "daemon.hello") { connection.write(JSON.stringify({ id, result: { proof: proof(secret, "daemon", params.nonce!) } }) + "\n"); return; }
-        connection.write(JSON.stringify({ id, result: method === "status" ? { version: "0.0.1", profile: "default" } : { chats: [] } }) + "\n");
+        // Its clock off too: `daemon status` says the note on stderr and keeps it out of the JSON.
+        const status = { version: "0.0.1", profile: "default", clockOffMs: 1_800_000, warning: "the clock note" };
+        connection.write(JSON.stringify({ id, result: method === "status" ? status : { chats: [] } }) + "\n");
       });
     });
     await new Promise<void>((listening, failed) => { server.once("error", failed); server.listen(socket, listening); });
@@ -59,6 +61,10 @@ describe("the daemon's version", { timeout: 120_000 }, () => {
       expect(listed.stderr).toContain(`the daemon runs 0.0.1 and this command is ${packageJson.version}`);
       expect(listed.stderr).toContain("ghostly daemon restart");
       expect(methods).toEqual(["daemon.hello", "status", "chat.list"]);
+      const status = await ghostly(["--home", other, "daemon", "status"]);
+      expect(ok(status)).toMatchObject({ running: true, clockOffMs: 1_800_000 });
+      expect(status.json).not.toHaveProperty("warning");
+      expect(status.stderr).toContain("ghostly: the clock note");
     } finally {
       server.close();
       rmSync(outside ? dirname(socket) : socket, { recursive: true, force: true });
@@ -88,7 +94,7 @@ describe("the daemon's version", { timeout: 120_000 }, () => {
     const paths = profilePaths(wedged, "default");
     // A daemon whose event loop wedged: its socket accepts and never answers, and it holds the profile; one that
     // ignores SIGTERM, as a loop that runs no handler does. The version probe ahead of the stop gets no answer either.
-    const stuck = spawn(process.execPath, ["-e", 'process.on("SIGTERM", () => {}); require("node:net").createServer(() => {}).listen(process.argv[1], () => process.stdout.write("ready\\n"))', paths.socket], { stdio: ["ignore", "pipe", "ignore"] });
+    const stuck = spawn(process.execPath, ["-e", 'process.on("SIGTERM", () => {}); require("node:net").createServer(() => {}).listen(process.argv[1], () => process.stdout.write("ready\\n"))', daemonSocket(paths)], { stdio: ["ignore", "pipe", "ignore"] });
     try {
       await new Promise<void>((resolve) => stuck.stdout!.once("data", () => resolve()));
       writeFileSync(paths.lock, String(stuck.pid));

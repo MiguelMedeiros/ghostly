@@ -11,6 +11,7 @@ import {
   txHash,
   type EscrowCard,
 } from "@ghostly/core";
+import { DEFAULT_ESCROW_ESPLORA_URLS } from "../../packages/browser/src/engine/escrowEsplora";
 import { chat, expect, openProfilePage, say, test, type Peer } from "../support/fixtures";
 
 interface ChainUtxo {
@@ -42,8 +43,10 @@ class MockSignetChain {
       }
     });
 
+    // Every explorer the app reads a Signet or Mutinynet escrow from, in any order: none of them is reached.
+    const explorers = [...DEFAULT_ESCROW_ESPLORA_URLS.signet, ...DEFAULT_ESCROW_ESPLORA_URLS.mutinynet];
     await context.route(
-      /^https:\/\/(mempool\.space\/signet\/api|mutinynet\.com\/api)\//u,
+      (url) => explorers.some((base) => url.href.startsWith(`${base}/`)),
       async (route) => {
         const req = route.request();
         const url = req.url();
@@ -838,6 +841,15 @@ test(
     await buyer.page.setViewportSize({ width: 1280, height: 880 });
     await buyer.page.goto(`/#/group/${groupId}`);
     await expect(barById(buyer, escrowCoopId)).toBeVisible({ timeout: 60_000 });
+
+    // The bar above is the Buyer's own state: the four reloads left its group links to come back. A line both
+    // members see proves the Buyer reaches them again before the tamper proposal's 60 s waits start.
+    await say(buyer, "Back after the appearance checks, proposing the tamper test.");
+    for (const p of [seller, arbitrator]) {
+      await expect(
+        chat(p).getByText("Back after the appearance checks, proposing the tamper test."),
+      ).toBeVisible({ timeout: 120_000 });
+    }
 
     // -------------------------------------------------------------------------
     // Scenario D: Tampered card.address auto-expands hard red Security Block Shield!
