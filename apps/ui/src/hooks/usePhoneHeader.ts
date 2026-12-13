@@ -45,16 +45,17 @@ function remProbe(): HTMLElement {
  * an iPhone's safe areas) left the chat or group a 330 px column beside the list with every button in its header, and
  * the name cut short; upright at 390 px it showed whole. The column, not the chat's pane: a docked mini-app or
  * identities narrow the column inside the pane (an iPad on its side: a 604 px pane, a 244 px column). A column not laid
- * out (0: a chat kept loaded off screen, or under a full-width app) keeps its last. In px on a touch screen; with a
- * mouse in rem (`PHONE_HEADER_COLUMN_REM`): a Desktop window at its default 900x700 leaves the column 479 px too, and
- * keeps the desktop's header there, its video call in the row.
+ * out (0: a chat kept loaded off screen, or under a full-width app) keeps its last. In px on a touch screen. With a
+ * mouse only where the header asks for it (`mouse`: a 1:1 chat's), in rem (`PHONE_HEADER_COLUMN_REM`): a Desktop window
+ * at its default 900x700 leaves the column 479 px too, and keeps the desktop's header there, its video call in the row.
  */
-export function usePhoneHeader(column?: HTMLElement | null): boolean {
+export function usePhoneHeader(column?: HTMLElement | null, { mouse = false }: { mouse?: boolean } = {}): boolean {
   const phone = useMedia(PHONE_HEADER_QUERY);
   const [narrowColumn, setNarrowColumn] = useState(false);
   useLayoutEffect(() => {
     if (!column) return;
     const touch = touchOnly();
+    if (!touch && !mouse) return;
     const measure = () => {
       if (column.clientWidth > 0) setNarrowColumn(column.clientWidth <= (touch ? PHONE_HEADER_COLUMN : PHONE_HEADER_COLUMN_REM * remPx()));
     };
@@ -69,6 +70,6 @@ export function usePhoneHeader(column?: HTMLElement | null): boolean {
       observer.disconnect();
       rem?.remove();
     };
-  }, [column]);
+  }, [column, mouse]);
   return phone || narrowColumn;
 }

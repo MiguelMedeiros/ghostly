@@ -578,7 +578,8 @@ export function GroupChat() {
   const shareBack = useMemo(() => ({ get current() { return shareRef.current ?? noticeRef.current ?? optionsRef.current; } }), []);
   // On a phone held upright (or in a column as narrow on a touch screen, as Chat.tsx does), Back, the picture, the
   // connection, the call and ⋮ stay in the row and Share link is a row of ⋮, so the name keeps its room even at 150%
-  // browser text size.
+  // browser text size. With a mouse it stays in the row in any column (a chat's header, not a group's, takes the
+  // phone's with a mouse in a column of 20 rem or less: usePhoneHeader's `mouse`).
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const phoneHeader = usePhoneHeader(column);
   const { settings } = useSettings();

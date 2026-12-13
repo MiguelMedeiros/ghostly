@@ -926,8 +926,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   // The connection stays in the row: it is the one mark that changes by itself, and a failure has to be seen.
   // So is a chat's column as narrow on a touch screen: beside the chat list (a phone on its side, a tablet upright), or
   // beside a docked mini-app or the identities (a tablet on its side). The column, not the pane: they dock in the pane.
+  // With a mouse too, in a column of 20 rem or less (a 768-880 px window at a 24 px browser font).
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
-  const phoneHeader = usePhoneHeader(column);
+  const phoneHeader = usePhoneHeader(column, { mouse: true });
   // The tasks still going and the routines not paused: a phone's ⋮ counts them, and has Tasks while there is one.
   const [pickCardRow] = useState(() => rowPicker<ChatMessage, ChatMessage>(m => panelCard(m.card) ? m : undefined));
   const cardRows = useMemo(() => pickCardRow(messages), [pickCardRow, messages]);
