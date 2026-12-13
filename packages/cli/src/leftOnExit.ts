@@ -11,10 +11,10 @@ const removeLeft = () => { for (const path of leftOnExit) try { rmSync(path, { r
 process.on("exit", removeLeft);
 
 /**
- * SIGTERM and SIGHUP (a service manager's stop, `timeout`, an SSH session that drops) end a one-shot with no exit at
- * all: only Ctrl-C is its own, and the daemon handles all three. While a command's files are under way, either removes
- * them, then ends the process by that signal as it would have. The daemon (another handler) stops as it does, the exit
- * removing them.
+ * SIGTERM and SIGHUP (a service manager's stop, `timeout`, an SSH session that drops) end a process that has no handler
+ * of its own for them with no exit at all. A one-shot's command (it answers `interrupted`) and the daemon handle all
+ * three and stop as they do, the exit removing these files. With no such handler, while a command's files are under
+ * way, either signal removes them, then ends the process by that signal as it would have.
  */
 const LEAVING = ["SIGTERM", "SIGHUP"] as const;
 const onLeave = (signal: NodeJS.Signals) => {
