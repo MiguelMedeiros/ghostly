@@ -14,7 +14,7 @@ import { fetchGroupCallOccupancy, fetchGroupCallToken, groupCallSfu, groupCallSt
 import type { GroupP2PCallPresence, GroupP2PCallSignal, MessageFile, Settings, StoredLink, StoredMessage } from "../shared/types";
 import { withoutFrame } from "../shared/messageChanges";
 import { patchRemoval, removalRow, withRemoval } from "./removals";
-import { Groups, otherEndSeen, pinKey, reactionKey } from "./groups";
+import { GROUP_BOOT_WINDOW, Groups, otherEndSeen, pinKey, reactionKey } from "./groups";
 import { GroupPayments, paymentsMembership } from "./groupPayments";
 import { groupReactionsToResend, latestReaction, type ReactionOutcome } from "./reactions";
 import { GroupEdits } from "./groupEdits";
@@ -250,6 +250,9 @@ export class GroupOps {
     // Removed, say: an edit or a removal is refused with the reason the group shows, as a reaction or a pin is.
     notMember: groupId => this.groups.view(groupId)?.statusReason,
     send: (groupId, edit, to) => this.groups.sendEdit(groupId, edit, to),
+    keptPending: groupId => this.groups.pendingEdits(groupId),
+    newest: async chat => [...(await this.node.storage.getMessagePage(chat, { limit: GROUP_BOOT_WINDOW })).messages, ...this.groupRemovalRows(chat)],
+    keepPending: (groupId, ids) => this.groups.keepPendingEdits(groupId, ids),
     remove: (chat, id) => this.node.forgetGroupMessage(chat, id),
     removeMine: async (chat, message, removal) => {
       const groupId = chat.slice("group:".length);
@@ -343,7 +346,8 @@ export class GroupOps {
       if (!link) throw new Error("You are offline");
       link.sendGroupFrame(frame);
     },
-    messages: groupId => this.node.storage.getMessages(`group:${groupId}`),
+    // Read first when an edge opens, as my reactions there are: one read of the whole history for both.
+    messages: groupId => this.edgeOpenHistory(`group:${groupId}`),
     putMessage: async message => {
       // A note is written again as its payment moves on: it keeps the place it took when it first came here, and a
       // member's takes that place as any received row does, never the time the member's clock said.

@@ -196,7 +196,7 @@ export class IdentityProofs {
   private drafts = new Map<string, { binding: IdentityBinding; seed: Uint8Array; at: number }>();
   private exchanges = new Map<string, IdentityExchange>();
   private saving: Promise<void> = Promise.resolve();
-  /** Each proof's share or removal under way, by proof id: `inTurn`. */
+  /** Each proof's share, withdrawal or removal under way, by proof id: `inTurn`. */
   private turns = new Map<string, Promise<void>>();
   private errors = new Map<string, string>();
   /**
@@ -444,12 +444,17 @@ export class IdentityProofs {
   remove({ id }: { id: string }): Promise<void> {
     return this.inTurn(id, () => this.removeNow(id));
   }
+  /** The chats a proof is shared in and not withdrawn from yet: the ones its removal tells. */
+  sharedIn(id: string): string[] {
+    return this.host.linkIds().filter(linkId => {
+      const shared = this.host.ledger(linkId)?.shared.find(s => s.id === id);
+      return !!shared && shared.status !== "withdrawn";
+    });
+  }
   private async removeNow(id: string): Promise<void> {
     const proof = this.proofs.find(p => proofId(p.binding) === id);
     if (!proof) return;
-    for (const linkId of this.host.linkIds()) {
-      const shared = this.host.ledger(linkId)?.shared.find(s => s.id === id);
-      if (!shared || shared.status === "withdrawn") continue;
+    for (const linkId of this.sharedIn(id)) {
       try {
         await this.exchange(linkId)?.withdraw(id, !!this.host.channel(linkId));
       } catch (error) {
@@ -788,8 +793,9 @@ export class IdentityProofs {
     if (!p.shared) await this.save((proofs, revocations) => [proofs.map(q => proofId(q.binding) === id ? { ...q, shared: true as const } : q), revocations]);
     await x.share(id, !!this.host.channel(linkId));
   }
-  async withdraw({ linkId, id }: { linkId: string; id: string }): Promise<void> {
-    await this.exchange(linkId)?.withdraw(id, !!this.host.channel(linkId));
+  /** In the proof's turn: a share still under way had not named it in the chat yet, and went out after this found nothing. */
+  withdraw({ linkId, id }: { linkId: string; id: string }): Promise<void> {
+    return this.inTurn(id, async () => { await this.exchange(linkId)?.withdraw(id, !!this.host.channel(linkId)); });
   }
   /** The contact's proof, checked again: its revocation record, then the provider's own check. */
   async recheck({ linkId, id }: { linkId: string; id: string }): Promise<void> {

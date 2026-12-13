@@ -72,6 +72,24 @@ describe("the screen of a tab that waits behind the open one", () => {
     expect(turned.size).toBe(0);
   });
 
+  it("still waits and follows saved settings when the browser has no matchMedia", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(window, "matchMedia");
+    Object.defineProperty(window, "matchMedia", { value: undefined, configurable: true, writable: true });
+    const redraw = vi.fn();
+    let stop: (() => void) | undefined;
+    try {
+      stop = followSettingsWhileWaiting(redraw);
+      otherTabSaves({ language: "pt", colorScheme: "system", theme: "system", colorTheme: "purple" });
+      expect([html.getAttribute("data-theme"), html.getAttribute("data-color-theme")]).toEqual(["light", "purple"]);
+      await vi.waitFor(() => expect(redraw).toHaveBeenCalledOnce());
+      expect([html.lang, html.dir]).toEqual(["pt-BR", "ltr"]);
+    } finally {
+      stop?.();
+      if (descriptor) Object.defineProperty(window, "matchMedia", descriptor);
+      else Reflect.deleteProperty(window, "matchMedia");
+    }
+  });
+
   it("follows nothing once the tab took the lock", async () => {
     const redraw = vi.fn();
     followSettingsWhileWaiting(redraw)();

@@ -12,7 +12,7 @@ import { isSettingsStorageEvent, loadSettings } from "./settings";
  */
 export function followSettingsWhileWaiting(redraw: () => void): () => void {
   let stopped = false;
-  const deviceDark = matchMedia("(prefers-color-scheme: dark)");
+  const deviceDark = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
   const stored = (event: StorageEvent) => {
     if (!isSettingsStorageEvent(event)) return;
     const { language } = loadSettings();
@@ -25,10 +25,10 @@ export function followSettingsWhileWaiting(redraw: () => void): () => void {
     });
   };
   addEventListener("storage", stored);
-  deviceDark.addEventListener("change", paintSavedTheme);
+  deviceDark?.addEventListener?.("change", paintSavedTheme);
   return () => {
     stopped = true;
     removeEventListener("storage", stored);
-    deviceDark.removeEventListener("change", paintSavedTheme);
+    deviceDark?.removeEventListener?.("change", paintSavedTheme);
   };
 }
