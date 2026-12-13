@@ -144,6 +144,21 @@ describe("a community's group-have is relayed, never kept for whoever was away",
     expect(bob.apps).toHaveLength(2);
   });
 
+  it("a fleeting frame may be as large as a text (a call's SDP, WISP 603); a kept one stays within appBytes", async () => {
+    const net = new Net();
+    const alice = net.create("Alice");
+    const bob = await net.admit(alice, "Bob");
+    await net.settle();
+    const pad = "a".repeat(COMMUNITY_LIMITS.appBytes + 1024);
+    const live = await alice.session.sendApp({ t: GROUP_HAVE_FRAME, ids: [pad] }, "Alice", 1_000);
+    expect(live).not.toHaveProperty("error");
+    expect(await alice.session.sendApp({ t: "pay-note", x: pad }, "Alice", 1_001)).toEqual({ error: "Too large for the group" });
+    expect(await alice.session.sendApp({ t: GROUP_HAVE_FRAME, ids: ["a".repeat(COMMUNITY_LIMITS.textBytes)] }, "Alice", 1_002)).toEqual({ error: "Too large for the group" });
+    await net.settle();
+    expect(bob.apps).toEqual([{ t: GROUP_HAVE_FRAME, ids: [pad] }]);
+    expect(alice.session.state.store).toHaveLength(0);
+  });
+
   it("without the hook each group-have is kept like text: the member back from away loses the oldest lines (the bug)", async () => {
     const { dave } = await away(16, 200, 6, false);
     expect(COMMUNITY_LIMITS.store).toBe(256);

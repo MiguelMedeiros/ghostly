@@ -163,6 +163,11 @@ describe("Join call in a group's header", () => {
     await user.click(screen.getByTestId("group-call-join"));
     expect(await screen.findByTestId("group-call-problem-notice-title")).toHaveTextContent("You're not let into this call yet");
     expect(screen.queryByTestId("group-call")).toBeNull();
+    // A thumb's height on any touch screen, a phone on its side (768 px wide or more) too.
+    for (const control of [screen.getByRole("button", { name: "Close" }), screen.getByTestId("group-call-retry")]) {
+      expect(control).toHaveClass("min-h-8", "touch:min-h-11");
+      expect(control).not.toHaveClass("max-md:min-h-11");
+    }
     answerPass(() => pass());
     await user.click(screen.getByTestId("group-call-retry"));
     expect(await screen.findByTestId("group-call")).toBeInTheDocument();
@@ -401,6 +406,37 @@ describe("a group call in the Android app", () => {
     expect(serviceTold()).toHaveLength(2);
   });
 
+  // Android takes one permission ask at a time: the microphone's, asked as the room was joined while the notifications
+  // dialog was up, was cancelled, the WebView took that for a grant, and the call began muted with a device error.
+  it("asks for notifications only once the join's own microphone ask is over", async () => {
+    (window as unknown as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__ = {};
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(ANDROID);
+    tauri.invoke.mockImplementation(async (command: string, args?: unknown) =>
+      (command === "native_notification_permission" ? ((args as { request: boolean }).request ? "granted" : "default") : tauri.answer(command)));
+    const noticesAsked = () => tauri.invoke.mock.calls.filter(([command, args]) => command === "native_notification_permission" && (args as { request: boolean }).request).length;
+    let connected!: () => void;
+    FakeRoom.connecting = new Promise((done) => { connected = done; });
+    answerPass(() => pass());
+    const { user } = joinButton();
+    await user.click(screen.getByTestId("group-call-join"));
+    await waitFor(() => expect(FakeRoom.rooms[0]?.connect).toHaveBeenCalled());
+    let micAnswered!: () => void;
+    FakeRoom.rooms[0].localParticipant.setMicrophoneEnabled.mockImplementationOnce(async function (this: { isMicrophoneEnabled: boolean }) {
+      await new Promise<void>((done) => { micAnswered = done; });
+      this.isMicrophoneEnabled = true;
+    });
+    await new Promise((done) => setTimeout(done, 20));
+    expect(noticesAsked()).toBe(0);
+
+    await act(async () => connected());
+    await waitFor(() => expect(FakeRoom.rooms[0].localParticipant.setMicrophoneEnabled).toHaveBeenCalledWith(true, expect.anything()));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(noticesAsked()).toBe(0);
+
+    await act(async () => micAnswered());
+    await waitFor(() => expect(noticesAsked()).toBe(1));
+  });
+
   it("holds nothing outside the Android app", async () => {
     answerPass(() => pass());
     const { user } = joinButton();
@@ -531,6 +567,26 @@ describe("Join call after the admin removed you from the call (WISP 602 § Moder
     expect(screen.queryByTestId("group-call")).toBeNull();
     expect(screen.queryByTestId("group-call-problem")).toBeNull();
     expect(screen.getByTestId("group-call-join")).not.toHaveAttribute("aria-disabled");
+  });
+});
+
+describe("Join call after this profile joined the call from another device", () => {
+  /** LiveKit's `DisconnectReason.DUPLICATE_IDENTITY`: a participant with your key came into the room from elsewhere. */
+  const DUPLICATE_IDENTITY = 2;
+
+  it("says the call went on on the other device, and Try again takes it back here", async () => {
+    answerPass(() => pass());
+    const { user } = joinButton();
+    await user.click(screen.getByTestId("group-call-join"));
+    await waitFor(() => expect(FakeRoom.rooms[0]?.connect).toHaveBeenCalled());
+    await act(async () => FakeRoom.rooms[0].drop(DUPLICATE_IDENTITY));
+    expect(screen.queryByTestId("group-call")).toBeNull();
+    expect(screen.getByTestId("group-call-problem-notice-title")).toHaveTextContent("You're in this call on another device");
+    expect(screen.getByTestId("group-call-join")).not.toHaveAttribute("aria-disabled");
+
+    await user.click(screen.getByTestId("group-call-retry"));
+    await waitFor(() => expect(FakeRoom.rooms[1]?.connect).toHaveBeenCalledWith("wss://sfu.ghostly.test", "pass-1", undefined));
+    expect(screen.queryByTestId("group-call-problem")).toBeNull();
   });
 });
 
