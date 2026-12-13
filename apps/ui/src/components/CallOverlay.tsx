@@ -7,7 +7,9 @@ import { applySpeaker, type DeviceKind } from "../lib/mediaDevices";
 import { useI18n } from "../contexts/I18nContext";
 import { useIsLocked } from "../contexts/LockScreenContext";
 import { useBackCloses, useTabTrap } from "../hooks/useDismiss";
+import { useFocusCameFrom } from "../hooks/useFocusCameFrom";
 import { useFocusKept } from "../hooks/useFocusKept";
+import { canTakeFocus } from "../lib/focus";
 import { useVoiceRing } from "../hooks/useVoiceRing";
 import { callLevels } from "../lib/voiceLevels";
 import { Menu, MenuItem } from "./Menu";
@@ -154,11 +156,13 @@ export function CallOverlay({
   // the small window: the chat beside it is in use. Either way, what had the focus (the button that started the call)
   // has it back when the call ends with the focus gone with it: a call ended from the small window's own End call, or
   // by the contact while the focus was on its Mute, left it on the page body. With no such button left (End and
-  // answer), the chat's own call button has it, as after a call started from there.
+  // answer), the chat's own call button has it, as after a call started from there. With another chat open, both are in
+  // its hidden chat and take nothing: the place the focus came into the small window from (that chat's message field).
   const box = miniWindow.boxProps.ref;
   const opener = useRef<HTMLElement | null>(null);
   const fallback = useRef(returnFocus);
   fallback.current = returnFocus;
+  const cameFrom = useFocusCameFrom(box);
   // Over a contact's app too (the web draws it over everything): it closes first, so Mute and End call are in reach.
   useEffect(callWindowShown, []);
   // A video made to fill the window after it (Desktop on Linux) is drawn over everything: the small window stays over
@@ -177,10 +181,10 @@ export function CallOverlay({
       if (!mini) box.current.focus({ preventScroll: true });
     }
     return () => {
-      const before = opener.current?.isConnected ? opener.current : fallback.current?.();
-      if (before?.isConnected && (!document.activeElement || document.activeElement === document.body)) before.focus({ preventScroll: true });
+      const before = [opener.current, fallback.current?.(), cameFrom.current].find(canTakeFocus);
+      if (before && (!document.activeElement || document.activeElement === document.body)) before.focus({ preventScroll: true });
     };
-  }, [mini, box]);
+  }, [mini, box, cameFrom]);
   // The device notice goes by its Switch back, its close or its time, maybe with the focus on it: the focus goes to
   // the Devices button it is about, not to the page's body.
   useFocusKept(box, () => box.current?.querySelector<HTMLElement>("[data-testid=call-devices]") ?? null);
@@ -605,8 +609,9 @@ const NOTICE_TEXT = { lost: "calls.devices.lost", gone: "calls.devices.gone", fa
  * The call's device menu: which microphone, camera and speaker, switched without leaving the call. Over a video filling
  * the window (`overVideo`) the call is drawn over it, and so is its menu: at the menus' usual height it opened under both.
  * It hangs in the whole window (`host`), which a screen reader reads alone; on the page's body it was out of its reach.
+ * `overPicture`: its button sits on a shared screen, so on a black backing (white at 10% vanished over a bright one).
  */
-export function DeviceMenu({ devices, overVideo, host }: { devices: CallDevices; overVideo: boolean; host: RefObject<HTMLElement | null> | null }) {
+export function DeviceMenu({ devices, overVideo, overPicture = false, host }: { devices: CallDevices; overVideo: boolean; overPicture?: boolean; host: RefObject<HTMLElement | null> | null }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
@@ -621,7 +626,7 @@ export function DeviceMenu({ devices, overVideo, host }: { devices: CallDevices;
         aria-expanded={open}
         aria-haspopup="true"
         title={label}
-        className={`w-14 h-14 max-md:w-16 max-md:h-16 rounded-full flex items-center justify-center transition-colors cursor-pointer ${open ? "bg-white/25 text-white" : "bg-white/10 text-white hover:bg-white/20"}`}
+        className={`w-14 h-14 max-md:w-16 max-md:h-16 rounded-full flex items-center justify-center transition-colors cursor-pointer ${overPicture ? (open ? "bg-black/80 text-white" : "bg-black/70 text-white hover:bg-black/80") : open ? "bg-white/25 text-white" : "bg-white/10 text-white hover:bg-white/20"}`}
       >
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1" />

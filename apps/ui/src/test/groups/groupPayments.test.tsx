@@ -246,6 +246,31 @@ describe("GroupChat: payments in the timeline", () => {
     expect(screen.getByTestId("group-pay-caption")).toHaveTextContent("You asked \u2068Alice\u2069 · Paid");
   });
 
+  const long = "W".repeat(64);
+  const longAlice = () => [group({ members: members.map((m) => m.key === ALICE ? { ...m, nick: long } : m) })];
+  const wraps = (el: HTMLElement) => expect(el.className).toContain("[overflow-wrap:anywhere]");
+
+  it("a member's name of one long word breaks inside the note, not past it", async () => {
+    openGroup([line({ id: "gpay:req-1", groupPay: note({ claims: [ALICE] }) })], { groups: longAlice() });
+    const shown = await screen.findByTestId("group-pay-note");
+    expect(within(shown).getByTestId("group-pay-note-title")).toHaveTextContent(`\u2068${long}\u2069 asked \u2068Bob\u2069`);
+    wraps(within(shown).getByTestId("group-pay-note-title"));
+    expect(within(shown).getByTestId("group-pay-note-state")).toHaveTextContent(long);
+    wraps(within(shown).getByTestId("group-pay-note-state"));
+  });
+
+  it("a member's name of one long word breaks inside the caption under my bubble, not past it", async () => {
+    const groups = longAlice();
+    const payments = { "req-1": paymentView({ id: "req-1", linkId: "edge-a", kind: "request", direction: "out", amount: 21, state: "pending", mints: ["https://mint.example.com"] }) };
+    openGroup([
+      line({ id: "edge-a:me_1", sender: "me", paymentId: "req-1", text: "⚡ Requested 21 sats" }),
+      line({ id: "gpay:req-1", groupPay: note({ from: ALICE, to: ME }) }),
+    ], { payments, groups });
+    const caption = await screen.findByTestId("group-pay-caption");
+    expect(caption).toHaveTextContent(`You asked \u2068${long}\u2069`);
+    wraps(caption);
+  });
+
   it("my own request paid while the group is open is said once, as its bubble says it, not again for its hidden note", async () => {
     const request = (state: "pending" | "settled") => ({ "req-1": paymentView({ id: "req-1", linkId: "edge-a", kind: "request", direction: "out", amount: 21, state, mints: ["https://mint.example.com"] }) });
     const mine = line({ id: "edge-a:me_1", sender: "me", paymentId: "req-1", text: "⚡ Requested 21 sats" });
@@ -331,6 +356,82 @@ describe("GroupChat: payments in the timeline", () => {
     openGroup(history("edge-a"), { payments: paying("edge-a") });
     await screen.findByTestId("group-payment");
     expect(screen.queryByTestId("group-pay-note")).not.toBeInTheDocument();
+  });
+
+  // Removed and invited back, I hold a new member key: the notes from before name the one I held then (`myFormerKeys`).
+  describe("my payments from before I was invited back", () => {
+    const OLD = "old".padEnd(52, "y"), GONE = "gone".padEnd(52, "y");
+    const back = { groups: [group({ myFormerKeys: [OLD] })] };
+
+    it("my request's bubble is captioned once, in my words, and its note is not shown again", async () => {
+      const payments = { "req-1": paymentView({ id: "req-1", linkId: "edge-old", kind: "request", direction: "out", amount: 21, state: "settled", mints: ["https://mint.example.com"] }) };
+      openGroup([
+        line({ id: "edge-old:me_1", sender: "me", member: OLD, paymentId: "req-1", text: "⚡ Requested 21 sats" }),
+        line({ id: "gpay:req-1", groupPay: note({ from: ALICE, to: OLD, state: "paid", by: ALICE }) }),
+      ], { payments, ...back });
+      await screen.findByTestId("payment-bubble");
+      expect(screen.queryByTestId("group-pay-note")).not.toBeInTheDocument();
+      expect(screen.getByTestId("group-pay-caption")).toHaveTextContent("You asked ⁨Alice⁩ · Paid");
+    });
+
+    it("back before the engine kept my keys: the key my own bubble is under is mine, in its caption too", async () => {
+      const payments = { "req-1": paymentView({ id: "req-1", linkId: "edge-old", kind: "request", direction: "out", amount: 21, state: "settled", mints: ["https://mint.example.com"] }) };
+      openGroup([
+        line({ id: "edge-old:me_1", sender: "me", member: OLD, paymentId: "req-1", text: "⚡ Requested 21 sats" }),
+        line({ id: "gpay:req-1", groupPay: note({ from: ALICE, to: OLD, state: "paid", by: ALICE }) }),
+      ], { payments });
+      await screen.findByTestId("payment-bubble");
+      expect(screen.queryByTestId("group-pay-note")).not.toBeInTheDocument();
+      expect(screen.getByTestId("group-pay-caption")).toHaveTextContent(/^You asked ⁨Alice⁩ · Paid$/);
+    });
+
+    it("back before the engine kept my keys: a note about me then says you, my own line under that key saying it was mine", async () => {
+      openGroup([
+        line({ id: "old-text", sender: "me", member: OLD, text: "hi" }),
+        line({ id: "gpay:req-1", groupPay: note({ from: OLD, to: ALICE, claims: [OLD], state: "sent" }) }),
+      ]);
+      const shown = await screen.findByTestId("group-pay-note");
+      expect(within(shown).getByTestId("group-pay-note-title")).toHaveTextContent(/^⁨Alice⁩ asked you$/);
+      expect(within(shown).getByTestId("group-pay-note-state")).toHaveTextContent(/^You paid · waiting for ⁨Alice⁩'s wallet$/);
+    });
+
+    it("a member's request bubble under my old note's id is not captioned by it, nor does it hide it", async () => {
+      const payments = { "req-1": paymentView({ id: "req-1", linkId: "edge-b", kind: "request", direction: "in", amount: 21, state: "pending", mints: ["https://mint.example.com"] }) };
+      openGroup([
+        line({ id: "gpay:req-1", groupPay: note({ from: "*", to: OLD, state: "open" }) }),
+        line({ id: "edge-b:peer_1", sender: "peer", member: BOB, paymentId: "req-1", text: "⚡ Requested 21 sats" }),
+      ], { payments, ...back });
+      await screen.findByTestId("group-payment");
+      expect(screen.getByTestId("group-pay-note")).toBeInTheDocument();
+      expect(screen.queryByTestId("group-pay-caption")).not.toBeInTheDocument();
+    });
+
+    it("the words alone, with no page to name my keys, take the ones the engine kept", () => {
+      const view = group({ myFormerKeys: [OLD] });
+      expect(groupPayTitle(note({ from: ALICE, to: OLD }), view)).toBe("You asked ⁨Alice⁩");
+      expect(groupPayStatus(note({ from: OLD, to: ALICE, claims: [OLD], state: "sent" }), view).text).toBe("You paid · waiting for ⁨Alice⁩'s wallet");
+    });
+
+    it("my payment of a member's request then is said once, by its bubble", async () => {
+      const payments = { "pay-7": paymentView({ id: "pay-7", linkId: "edge-a", kind: "payment", direction: "out", amount: 21, requestId: "req-1", state: "settled" }) };
+      openGroup([
+        line({ id: "edge-a:me_3", sender: "me", member: OLD, paymentId: "pay-7", text: "⚡ 21 sats" }),
+        line({ id: "gpay:req-1", groupPay: note({ from: OLD, to: ALICE, state: "paid", by: OLD }) }),
+      ], { payments, ...back });
+      await screen.findByTestId("group-payment");
+      expect(screen.queryByTestId("group-pay-note")).not.toBeInTheDocument();
+    });
+
+    it("a note about me then says you; one about another member gone since still says a former member", async () => {
+      openGroup([
+        line({ id: "gpay:req-1", groupPay: note({ from: OLD, to: ALICE, claims: [OLD], state: "sent" }) }),
+        line({ id: "gpay:req-2", groupPay: note({ id: "req-2", from: GONE, to: ALICE }) }),
+      ], back);
+      const [mine, theirs] = await screen.findAllByTestId("group-pay-note");
+      expect(within(mine).getByTestId("group-pay-note-title")).toHaveTextContent(/^⁨Alice⁩ asked you$/);
+      expect(within(mine).getByTestId("group-pay-note-state")).toHaveTextContent(/^You paid · waiting for ⁨Alice⁩'s wallet$/);
+      expect(within(theirs).getByTestId("group-pay-note-title")).toHaveTextContent(/^⁨Alice⁩ asked a former member$/);
+    });
   });
 
   // A 1:1 chat's payment sheet takes the focus to its first card and, on Escape, gives it to the message field: the

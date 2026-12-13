@@ -72,6 +72,11 @@ export interface LightningProvider {
    */
   readonly settlesItself?: boolean;
   info(): Promise<LightningInfo>;
+  /**
+   * `info().balance` alone, when the source can read it without what `info()` asks besides (network, alias: checked at
+   * connect). The card's balance, read every 15 s, then costs one request instead of two.
+   */
+  readBalance?(): Promise<number>;
   createInvoice(amount: number, memo?: string): Promise<LightningInvoice>;
   invoiceStatus(invoice: LightningInvoice): Promise<InvoiceStatus>;
   /** The most paying this invoice may cost in fees, when the source can tell before paying. */
