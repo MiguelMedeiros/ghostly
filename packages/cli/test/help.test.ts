@@ -278,6 +278,18 @@ describe("help", () => {
     }
   });
 
+  it("help keeps its topic when a global option comes between them", async () => {
+    // `help -p ana chat` printed the whole command list, as `help chat -p ana` did not.
+    for (const args of [["help", "-p", "ana", "chat"], ["help", "--profile=ana", "chat"], ["help", "--pretty", "chat"], ["help", "--no-pretty", "--home", "/h", "chat"], ["help", "chat", "-p", "ana"], ["-p", "ana", "help", "chat"]]) {
+      const { code, stdout } = await ghostly(args);
+      expect(code, args.join(" ")).toBe(0);
+      expect(stdout, args.join(" ")).toContain("ghostly chat:");
+      expect(stdout, args.join(" ")).not.toContain("file accept");
+    }
+    const one = await ghostly(["help", "-p", "ana", "file", "--pretty", "save"]);
+    expect(one.stdout).toContain("Usage: ghostly file save [<chat>] <file>");
+  });
+
   it("version --pretty is indented, as every command's answer is", async () => {
     for (const args of [["version", "--pretty"], ["--pretty", "version"], ["--version", "--pretty"], ["--pretty", "--version"]]) {
       const { code, stdout } = await ghostly(args);
