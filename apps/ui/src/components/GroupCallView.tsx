@@ -11,6 +11,7 @@ import { listText } from "../lib/listText";
 import { useBackCloses, useTabTrap } from "../hooks/useDismiss";
 import { useFocusCameFrom } from "../hooks/useFocusCameFrom";
 import { useFocusKept } from "../hooks/useFocusKept";
+import { MOBILE_QUERY } from "../hooks/useIsMobile";
 import { canTakeFocus } from "../lib/focus";
 import { initial } from "../lib/initial";
 import { fillNames } from "../lib/fillNodes";
@@ -325,7 +326,7 @@ export const GroupCallView = memo(GroupCallWindow);
 
 function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggleScreen, onLeave, canShareScreen = false, pinned = false, onReturnToChat, layer, devices = null, connected = true, error = null, nameOf: groupNameOf, raised = 0, moderator, info: infoText }: GroupCallViewProps) {
   const { t } = useI18n();
-  const moderation = useCallModeration(moderator, connected);
+  const moderation = useCallModeration(moderator, connected, call.participants);
   // How loud each of the others plays here, kept by their key past this call (lib/groupCallVolume.ts).
   const [, setVolumesSet] = useState(0);
   const setVolume = (identity: string, volume: number) => {
@@ -361,7 +362,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
     if (raised) setMini(false);
   }, [raised]);
   // The sizes of the 1:1 call's small window (CallOverlay): on a touch screen its five buttons need 264 × 168.
-  const phone = window.innerWidth < 768;
+  const phone = window.matchMedia(MOBILE_QUERY).matches;
   const touch = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
   const miniWindow = useFloatingBox(
     "ghostly_group_call_window_box",

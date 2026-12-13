@@ -651,6 +651,12 @@ export interface HeldEntry {
    * contact moved to another device or restored), it is sealed again there. Absent: plain, or sealed by an older build.
    */
   sid?: string;
+  /**
+   * A pointer that may have landed listed it (its publish failed, but not before every relay: a timeout, a server error),
+   * or an earlier pointer still out led to the manifest that listed it: the contact may have picked it up under this
+   * sequence, so a retry keeps it. Absent: it cannot have gone out.
+   */
+  listed?: true;
 }
 
 /** Everything store-and-forward keeps per chat: the switch, what the contact said, sequences and the outbox. */
@@ -708,6 +714,11 @@ export interface FileTransferView {
   stage?: "preparing" | "waiting" | "asking" | "queued" | "paused" | "verifying";
   /** files/3: the transfer can be paused, resumed and cancelled from here. */
   direction?: "in" | "out";
+  /**
+   * Sent, `queued`: not offered yet, it waits for room in the contact's limit, which only their answers to this side's
+   * other files, or those files' ends, make. Nothing of it moves meanwhile.
+   */
+  unoffered?: true;
   pausedBy?: "me" | "peer";
   /** Bytes per second lately, while moving. */
   rate?: number;
@@ -1985,7 +1996,10 @@ export interface ReceivedIdentityView {
   checkedAt: number;
   expiresAt: number;
   error?: string;
-  /** The provider's checks can go stale and the last one is old enough to repeat. */
+  /**
+   * The app re-checks this proof on its own now (`autoRecheckDue`): its provider's checks can go stale, it reads verified or
+   * unconfirmed, and its last check is a day old (or the provider's interval, when longer). "Check again" works at any time.
+   */
   recheckDue: boolean;
   /** Its public profile, while the proof is verified and current (PUBLIC-PROFILES.md). */
   publicProfile?: PublicProfileView;
