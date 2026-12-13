@@ -9,6 +9,7 @@ import { SEARCH_STATUS_SETTLE_MS } from "../../components/ui/SearchStatus";
 import { groupChat } from "../../lib/chatMute";
 import { incomingShare, receiveShare, resetIncomingShare, sendShareTo, sharePreview, shareText, takeShareFor, type IncomingShare, peekShareFor } from "../../lib/incomingShare";
 import { saveSession, setSessionDraft } from "../../lib/storage";
+import { linkEnd, parseMessage, plainText, type Block, type Segment } from "../../lib/parse";
 import type { ChatSession } from "../../lib/types";
 import type { Language } from "../../lib/settings";
 import { engineState, fakeEngine, groupView, linkView } from "../fakeEngine";
@@ -52,10 +53,126 @@ describe("a share into the app", () => {
         .toBe("Compare with https://example.com/page2\nhttps://example.com/page");
       expect(shareText(share({ text: "See https://x.example/?u=https://a.example", url: "https://a.example" })))
         .toBe("See https://x.example/?u=https://a.example\nhttps://a.example");
+      // Nor right after a quote or bracket inside that longer address: the bubble draws only the first link there.
+      for (const text of ["https://r.example/»https://a.example/p", "See https://r.example/”https://a.example/p", "See https://r.example/(https://a.example/p)", "See HTTPS://R.EXAMPLE/«https://a.example/p"]) {
+        expect(shareText(share({ text, url: "https://a.example/p" }))).toBe(`${text}\nhttps://a.example/p`);
+      }
+      expect(shareText(share({ text: "See https://r.example/»https://a.example/Bücher", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("See https://r.example/»https://a.example/Bücher\nhttps://a.example/B%C3%BCcher");
+      // But a markdown link or a code span ends the earlier address before it: the bubble draws the link on its own.
+      for (const text of ["[docs](https://r.example/)(https://a.example/p)", "`https://r.example/`(https://a.example/p)", "See `see https://r.example/`»https://a.example/p"]) {
+        expect(shareText(share({ text, url: "https://a.example/p" }))).toBe(text);
+      }
+      // A backtick that closes no code span ends nothing.
+      expect(shareText(share({ text: "https://r.example/`(https://a.example/p)", url: "https://a.example/p" })))
+        .toBe("https://r.example/`(https://a.example/p)\nhttps://a.example/p");
+      // A link of its own after another one's sentence is still found; after a run too long to read back, it goes in once more.
+      expect(shareText(share({ text: "See https://r.example. »https://a.example/p«", url: "https://a.example/p" }))).toBe("See https://r.example. »https://a.example/p«");
+      expect(shareText(share({ text: `${"»".repeat(5000)}https://a.example/p`, url: "https://a.example/p" })))
+        .toBe(`${"»".repeat(5000)}https://a.example/p\nhttps://a.example/p`);
       // The link as the text's own, with the punctuation or bracket a sentence puts around it, is not repeated.
       expect(shareText(share({ text: "Look at https://a.example/p.", url: "https://a.example/p" }))).toBe("Look at https://a.example/p.");
       expect(shareText(share({ text: "Look (https://a.example/p)", url: "https://a.example/p" }))).toBe("Look (https://a.example/p)");
       expect(shareText(share({ text: "https://a.example/p\nvia app", url: "https://a.example/p" }))).toBe("https://a.example/p\nvia app");
+      // Nor in a language's own quotes: »…« and ›…‹ open on a closing quote.
+      for (const text of ["Lies „https://a.example/p“.", "Lies ‚https://a.example/p‘.", "Lies »https://a.example/p«.", "Lies ›https://a.example/p‹.", "Lire ‹https://a.example/p›."]) {
+        expect(shareText(share({ text, url: "https://a.example/p" }))).toBe(text);
+      }
+    });
+
+    it("its link is kept when the text only mentions it inside code or another markdown link's label", () => {
+      const url = "https://a.example/p";
+      for (const text of [
+        "Run `curl https://a.example/p --head`",
+        "`(https://a.example/p)`",
+        "`` https://a.example/p ``",
+        "`[docs](https://a.example/p)`",
+        "Example:\n```\nhttps://a.example/p\n```",
+        "Example:\n```sh\ncurl https://a.example/p\n```",
+        "```https://a.example/p\nbody\n```",
+        "[See https://a.example/p here](https://r.example/)",
+        "[https://a.example/p](https://r.example/)",
+      ]) {
+        expect(shareText(share({ text, url })), text).toBe(`${text}\n${url}`);
+      }
+      // Also when the text writes it as typed and the url is escaped.
+      expect(shareText(share({ text: "Run `curl https://a.example/Bücher`", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("Run `curl https://a.example/Bücher`\nhttps://a.example/B%C3%BCcher");
+      expect(shareText(share({ text: "[See https://a.example/Bücher](https://r.example/)", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("[See https://a.example/Bücher](https://r.example/)\nhttps://a.example/B%C3%BCcher");
+      // When the bubble does draw a link to that address (after code, as a markdown link's own target, or in an unclosed fence), it is not repeated.
+      for (const text of [
+        "See `code` and https://a.example/p",
+        "See `x` *https://a.example/p*",
+        "[Read this](https://a.example/p)",
+        "[https://a.example/p](https://a.example/p)",
+        "[See https://r.example/](https://a.example/p)",
+        "```\nhttps://a.example/p\n```\nSee https://a.example/p",
+        "```\nhttps://a.example/p",
+      ]) {
+        expect(shareText(share({ text, url })), text).toBe(text);
+      }
+      // Megabytes of fences stay bounded too (any website can post a share).
+      const started = performance.now();
+      const fenced = `${"```\na\n```\n".repeat(200_000)}${url}`;
+      expect(shareText(share({ text: fenced, url })).endsWith(`\n${url}`)).toBe(true);
+      expect(performance.now() - started).toBeLessThan(1_000);
+    });
+
+    it("its link ending in a period or ! is not added again after a markdown link to it", () => {
+      // A markdown link's target keeps its last character, which a bare link in a sentence leaves out.
+      for (const url of ["https://en.wikipedia.org/wiki/Washington,_D.C.", "https://en.wikipedia.org/wiki/Yahoo!"]) {
+        const text = `[Read this](${url})`;
+        expect(shareText(share({ text, url })), url).toBe(text);
+      }
+      // A markdown link to the address without it is another page.
+      expect(shareText(share({ text: "[Read this](https://a.example/p)", url: "https://a.example/p." })))
+        .toBe("[Read this](https://a.example/p)\nhttps://a.example/p.");
+    });
+
+    it("its link is kept when the text is JSON the bubble draws whole as one code block, with no link in it", () => {
+      const url = "https://a.example/p";
+      /** The addresses the bubble draws as links. */
+      const links = (text: string): string[] => {
+        const found: string[] = [];
+        const walk = (segments: Segment[]) => segments.forEach((segment) => {
+          if (segment.type === "span") walk(segment.children);
+          else if (segment.type === "atom" && (segment.kind === "link" || segment.kind === "md-link")) found.push((segment.data as { url: string }).url);
+        });
+        const block = (b: Block): void => {
+          if (b.type === "paragraph" || b.type === "heading") walk(b.segments);
+          else if (b.type === "quote") b.blocks.forEach(block);
+          else if (b.type === "list") b.items.forEach((item) => { walk(item.segments); item.children.forEach(block); });
+        };
+        parseMessage(text).forEach(block);
+        return found;
+      };
+      for (const text of [
+        `{"link": "${url}"}`,
+        `["${url}"]`,
+        `{\n  "title": "A page",\n  "links": ["https://r.example/", "${url}"]\n}`,
+        `[{"url": "${url}"}, 2]`,
+      ]) {
+        expect(parseMessage(text).map((b) => b.type), text).toEqual(["codeblock"]);
+        const draft = shareText(share({ text, url }));
+        expect(draft, text).toBe(`${text}\n${url}`);
+        // The bubble now draws the shared link, and the JSON as it was written.
+        expect(links(draft), text).toContain(url);
+        expect(plainText(draft), text).toContain(text.split("\n")[0]);
+      }
+      // JSON too large for the bubble to lay out is drawn as written, links and all: a link of its own there is not repeated.
+      const large = `{"pad": "${"x".repeat(5000)}", "link": "${url}"}`;
+      expect(parseMessage(large).map((b) => b.type)).not.toContain("codeblock");
+      expect(links(large)).toContain(url);
+      expect(shareText(share({ text: large, url }))).toBe(large);
+      // Nor is it in what only looks like JSON, which the bubble draws as text.
+      for (const text of [`See {"link": "${url}"}`, `{"link": "${url}"} via app`, `{link: ${url} }`]) {
+        expect(parseMessage(text).map((b) => b.type), text).not.toContain("codeblock");
+        expect(links(text), text).toContain(url);
+        expect(shareText(share({ text, url })), text).toBe(text);
+      }
+      // A JSON text shared with no url is left as it is.
+      expect(shareText(share({ text: `{"link": "${url}"}` }))).toBe(`{"link": "${url}"}`);
     });
 
     it("its link is not repeated when the text carries it between CJK or Arabic punctuation, which no address holds", () => {
@@ -66,6 +183,95 @@ describe("a share into the app", () => {
       }
       // A longer address after the punctuation still does not carry it.
       expect(shareText(share({ text: `链接：${url}2`, url }))).toBe(`链接：${url}2\n${url}`);
+    });
+
+    /** How many times the bubble draws a link to `url`'s address from `text` (the address as the browser reads it). */
+    const drawn = (text: string, url: string): number => {
+      const address = (link: string) => { try { return new URL(link).href; } catch { return link; } };
+      const own = address(linkEnd(url));
+      let count = 0;
+      const walk = (segments: Segment[]) => segments.forEach((segment) => {
+        if (segment.type === "span") walk(segment.children);
+        else if (segment.type === "atom" && (segment.kind === "link" || segment.kind === "md-link")
+          && address((segment.data as { url: string }).url) === own) count += 1;
+      });
+      const block = (b: Block): void => {
+        if (b.type === "paragraph" || b.type === "heading") walk(b.segments);
+        else if (b.type === "quote") b.blocks.forEach(block);
+        else if (b.type === "list") b.items.forEach((item) => { walk(item.segments); item.children.forEach(block); });
+      };
+      parseMessage(text).forEach(block);
+      return count;
+    };
+
+    it("its link is not repeated when the bubble draws it right after a direction mark, a colon, an arrow or other punctuation", () => {
+      const url = "https://a.example/p";
+      // A right-to-left sentence isolates a Latin link (U+2066…U+2069) or marks its direction (U+200E, U+200F, U+061C).
+      const texts = [
+        `رابط: \u2066${url}\u2069`, `رابط: \u2067${url}\u2069`, `رابط: \u2068${url}\u2069`, `اقرأ \u2066${url}\u2069 الآن`,
+        `رابط: \u200e${url}`, `رابط: \u200f${url}`, `رابط: \u061c${url}`, `رابط:\u2066${url}\u2069`,
+        `Link:${url}`, `URL:${url}`, `Read more→${url}`, `Look x/${url}`, `Look\u200b${url}`, `Look\u2060${url}`, `Look \`${url}`,
+        ...["—", "–", "•", "·", ";", ",", "!", "?", "@", "=", "+", "&", "%"].map((mark) => `See${mark}${url}`),
+      ];
+      for (const text of texts) {
+        expect(drawn(text, url), text).toBe(1);
+        expect(shareText(share({ text, url })), text).toBe(text);
+      }
+      // The same as the browser writes it, or a site's root without its "/".
+      expect(shareText(share({ text: "رابط: \u2066https://a.example/Bücher\u2069", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("رابط: \u2066https://a.example/Bücher\u2069");
+      expect(shareText(share({ text: "Link:HTTPS://A.EXAMPLE", url: "https://a.example/" }))).toBe("Link:HTTPS://A.EXAMPLE");
+      // On a line too long to read whole, too, unless a code span may run across what is read.
+      const long = `${"word ".repeat(2000)}رابط: \u2066${url}\u2069 ${"word ".repeat(2000)}`.trim();
+      expect(drawn(long, url)).toBe(1);
+      expect(shareText(share({ text: long, url }))).toBe(long);
+      const coded = `\`${"word ".repeat(2000)}Link:${url}\``;
+      expect(drawn(coded, url)).toBe(0);
+      expect(shareText(share({ text: coded, url }))).toBe(`${coded}\n${url}`);
+      // Where the bubble draws something else there, the link still goes in: inside another address, a long word of
+      // letters and digits it draws as one block, a code span or another link's label.
+      for (const text of [
+        `See https://r.example/x/${url}`, `See https://r.example/?u=\u2066${url}`, `${"A".repeat(80)}${url}`,
+        `Run \`curl\u2066${url}\``, `[See:${url}](https://r.example/)`, `\`\`\`\na\n\`\`\`x\`\`\` ${url} \`\`\``,
+      ]) {
+        expect(drawn(text, url), text).toBe(0);
+        expect(shareText(share({ text, url })), text).toBe(`${text}\n${url}`);
+      }
+    });
+
+    it("its link goes in the draft once, whatever the text around it: once from the text where the bubble draws it there, once added where not", () => {
+      // Differential: a few thousand texts built from what stands around a link, each against the bubble's own parser.
+      let seed = 10686;
+      const random = () => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return seed / 2_147_483_648; };
+      const pick = <T,>(list: readonly T[]): T => list[Math.floor(random() * list.length)]!;
+      const urls = ["https://a.example/p", "https://a.example/", "https://a.example", "https://a.example/p?q=1", "https://a.example/p_(x)"];
+      const spell = (url: string) => pick([url, url.replace("https://a.example", "HTTPS://A.EXAMPLE"), url.endsWith("/") ? url.slice(0, -1) : /^https:\/\/[^/]+$/.test(url) ? `${url}/` : url]);
+      const before = [
+        "", " ", "Look ", "رابط: ", "看：", "\u2066", "\u2067", "\u2068", "\u2069", "\u200e", "\u200f", "\u061c", "\u200b", "\u2060",
+        ":", "Link:", "→", "—", "–", "•", "·", ";", ",", "!", "?", "@", "=", "+", "&", "%", "`", "``", "[", "[x](", "[x y ", "](",
+        "*", "**", "_", "~~", "||", "<", "(", "«", "»", "„", "\"", "'", "> ", "- ", "1. ", "# ", "\n", "```\n", "```js\n", "x/", "x",
+        "https://r.example/", "https://r.example/?u=", "https://r.example ", "bitcoin:", "A".repeat(80), "。", "،", "`x` ", "12:30",
+        "```\na\n```x``` ", "```\na\n``` ",
+      ];
+      const after = [
+        "", " ", "\u2069", "\u200f", ".", ",", ")", "`", "``", "*", "**", "_", "~~", "||", ">", "](https://r.example/)", "]", "2", "/x",
+        "。", "?", "!", "»", "«", "\"", " via app", "\n", "\n```", "```", " ```", ":", "x",
+      ];
+      let carried = 0;
+      let added = 0;
+      for (let i = 0; i < 3000; i += 1) {
+        const url = pick(urls);
+        const text = `${pick(before)}${pick(before)}${spell(url)}${pick(after)}${pick(after)}`.trim();
+        const shown = drawn(text, url);
+        const draft = shareText(share({ text, url }));
+        expect(draft, JSON.stringify({ text, url })).toBe(shown ? text : `${text}\n${url}`);
+        expect(drawn(draft, url), JSON.stringify({ text, url })).toBe(Math.max(1, shown));
+        if (shown) carried += 1;
+        else added += 1;
+      }
+      // Both sides are exercised.
+      expect(carried).toBeGreaterThan(1000);
+      expect(added).toBeGreaterThan(300);
     });
 
     it("its link is not repeated when the text carries it in a bold, italic, strike or spoiler marker, or in < >", () => {
@@ -136,13 +342,43 @@ describe("a share into the app", () => {
       for (const [text, url] of other) expect(shareText(share({ text, url }))).toBe(`${text}\n${url}`);
     });
 
+    it("its link is not repeated when the text spells it as typed and the url as the browser writes it", () => {
+      // A page's share sends its url encoded: the draft read "Look …/Bücher\n…/B%C3%BCcher".
+      const same: [string, string][] = [
+        ["Look https://de.example/wiki/Bücher", "https://de.example/wiki/B%C3%BCcher"],
+        ["Look https://de.example/wiki/B%C3%BCcher.", "https://de.example/wiki/Bücher"],
+        ["Look https://bücher.example/p", "https://xn--bcher-kva.example/p"],
+        ["Look (https://a.example:443/p)", "https://a.example/p"],
+        // Some sites write escapes in small letters: the same "é".
+        ["Look https://a.example/café", "https://a.example/caf%c3%a9"],
+        ["Look https://a.example/caf%C3%A9", "https://a.example/caf%c3%a9"],
+        ["Look https://a.example/caf%c3%a9", "https://a.example/café"],
+        [`${"x/https://a.example/q ".repeat(40)}see https://a.example/Bücher`, "https://a.example/B%C3%BCcher"],
+      ];
+      for (const [text, url] of same) expect(shareText(share({ text, url })), url).toBe(text);
+      // Inside a longer address, or another page, it is not the link.
+      expect(shareText(share({ text: "Look https://a.example/Bücher2", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("Look https://a.example/Bücher2\nhttps://a.example/B%C3%BCcher");
+      expect(shareText(share({ text: "Look https://r.example/x/https://a.example/Bücher", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("Look https://r.example/x/https://a.example/Bücher\nhttps://a.example/B%C3%BCcher");
+      // After a word with no address in it, the bubble draws it as a link of its own.
+      expect(shareText(share({ text: "Look x/https://a.example/Bücher", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("Look x/https://a.example/Bücher");
+      // Only the first 64 web links are read (any website can post a share).
+      const started = performance.now();
+      const many = `${"https://a.example/x ".repeat(200_000)}https://a.example/Bücher`;
+      expect(shareText(share({ text: many, url: "https://a.example/B%C3%BCcher" })).endsWith("\nhttps://a.example/B%C3%BCcher")).toBe(true);
+      expect(shareText(share({ text: "http".repeat(1_000_000), url: "https://a.example/p" })).endsWith("\nhttps://a.example/p")).toBe(true);
+      expect(performance.now() - started).toBeLessThan(1_000);
+    });
+
     it("a text where the link turns up at every character is read at once, not once per place (any website can post one)", () => {
       const started = performance.now();
       expect(shareText(share({ text: "(".repeat(60_000), url: "(" })).startsWith("(".repeat(60_000))).toBe(true);
       expect(shareText(share({ text: '"a'.repeat(30_000), url: "a" })).startsWith('"a'.repeat(30_000))).toBe(true);
       expect(performance.now() - started).toBeLessThan(1_000);
       // Read once past many places it turns up inside other words, the link standing on its own is still found.
-      const text = `${"x/https://a.example/p ".repeat(40)}see https://a.example/p.`;
+      const text = `${"https://r.example/?u=https://a.example/p ".repeat(40)}see https://a.example/p.`;
       expect(shareText(share({ text, url: "https://a.example/p" }))).toBe(text);
     });
 

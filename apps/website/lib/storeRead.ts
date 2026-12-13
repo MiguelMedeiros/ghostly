@@ -1,7 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { readAppStore } from "./store-core/appStore";
 import { toBase64Url } from "./store-core/bytes";
-import { APP_ICON_PATH, APP_PERMISSIONS, appViewOf, readAppBundle, type AppBundle, type AppPermission, type AppViewMode } from "./store-core/appBundle";
+import { APP_ICON_PATH, APP_PERMISSIONS, appViewOf, isAppUrl, readAppBundle, type AppBundle, type AppPermission, type AppViewMode } from "./store-core/appBundle";
 import { readCanonicalJson } from "./store-core/canonicalJson";
 import {
   APP_STATEMENT_LIMITS, appFingerprint, appRef, appRefPublisher, appRevocationId, readAppRevocationShape, readAppRevocations, type SignedAppRevocation,
@@ -40,12 +40,13 @@ export function isStoreFetchUrl(value: string): boolean {
 /**
  * Whether Apps, Add reads this URL, pasted, as it is (packages/browser/src/engine/appFetch.ts `appPasteUrl`, apps.ts
  * `refusePrivateLink`): no query or fragment, which it refuses as a private repository's link, and a last segment naming
- * a `.ghostlyapp` or `.json` file, where it would read `app.ghostlyapp` inside a folder of that name.
+ * a `.ghostlyapp` or `.json` file, where it would read `app.ghostlyapp` inside a folder of that name. It checks the
+ * parsed `href`, percent-encoded, against the URL bound (`isAppUrl`), which a listing short as written can pass over.
  */
 export function pastedAsIs(value: string): boolean {
   if (!isStoreFetchUrl(value)) return false;
   const url = new URL(value);
-  return !/[?#]/.test(url.href) && /\.(ghostlyapp|json)$/.test(url.pathname.split("/").pop() ?? "");
+  return isAppUrl(url.href) && !/[?#]/.test(url.href) && /\.(ghostlyapp|json)$/.test(url.pathname.split("/").pop() ?? "");
 }
 
 /** A file beside another, as the app names it (packages/browser/src/engine/appFetch.ts): `ghostly-revoke.json` beside a bundle. */
@@ -139,6 +140,20 @@ function revokedBy(revocations: SignedAppRevocation[], ref: string, digest: stri
   return revocations.some(({ statement }) =>
     statement.app === ref && ("digests" in statement ? statement.digests.includes(digest) : sequence <= statement.upTo),
   );
+}
+
+/**
+ * Whether the index itself leaves a listing out, as the app does: a version it removed, or one its own `revoked`
+ * revokes. Such a listing takes no place among the `STORE_LIMITS.apps` a page lists; scripts/sync-store.mjs asks the
+ * same of the index it reads unchecked, so the build reads the bundles of the live listings up to that cap.
+ */
+export function leftOutByIndex(
+  index: { removed: readonly { ref: string; digest: string }[]; revoked: SignedAppRevocation[] },
+  listing: { ref: string; digest: string; sequence: number },
+): "removed" | "revoked" | undefined {
+  if (index.removed.some((r) => r.ref === listing.ref && r.digest === listing.digest)) return "removed";
+  if (revokedBy(index.revoked, listing.ref, listing.digest, listing.sequence)) return "revoked";
+  return undefined;
 }
 
 /**
@@ -286,12 +301,9 @@ export function readStore(bytes: StoreBytes, now: number, key: string): StoreVie
       skip("over-limit");
       continue;
     }
-    if (index.removed.some((r) => r.ref === listing.ref && r.digest === listing.digest)) {
-      skip("removed");
-      continue;
-    }
-    if (revokedBy(index.revoked, listing.ref, listing.digest, listing.sequence)) {
-      skip("revoked");
+    const leftOut = leftOutByIndex(index, listing);
+    if (leftOut) {
+      skip(leftOut);
       continue;
     }
     const found = listedBundle(listing, bytes.bundles);
