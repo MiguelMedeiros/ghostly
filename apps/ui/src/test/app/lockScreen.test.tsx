@@ -331,7 +331,37 @@ describe("a contact's app window open when the profile locks", () => {
     expect(close).not.toHaveBeenCalled();
     act(() => { fireEvent.click(screen.getByTestId("lock")); });
     expect(screen.getByTestId("lock").textContent).toBe("true");
-    expect(close).toHaveBeenCalledOnce();
+    // Lock Now locks every tab: the whole profile's lock.
+    expect(close).toHaveBeenCalledExactlyOnceWith("profile");
+  });
+
+  it("Lock Now heard from another tab is the whole profile's lock too", async () => {
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ lockScreen: { enabled: true, passwordHash: "x", timeoutMinutes: 5 } }));
+    handOverUnlock(activeProfileId(), "x");
+    const close = vi.fn();
+    setServiceWindowsCloser(close);
+    renderApp(<LockScreenProvider><Probe /></LockScreenProvider>);
+    expect(screen.getByTestId("lock").textContent).toBe("false");
+    const other = new BroadcastChannel("ghostly-lock");
+    other.postMessage("lock");
+    other.close();
+    await waitFor(() => expect(screen.getByTestId("lock").textContent).toBe("true"));
+    expect(close).toHaveBeenCalledExactlyOnceWith("profile");
+  });
+
+  it("a page that starts locked closes them as this page's lock only: another tab may be unlocked and using them", () => {
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ lockScreen: { enabled: true, passwordHash: "x", timeoutMinutes: 5 } }));
+    const close = vi.fn();
+    setServiceWindowsCloser(close);
+    // Past the handover the test before took (lockHandover.ts keeps its answer for 2 s): this page has none.
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5_000);
+    try {
+      renderApp(<LockScreenProvider><Probe /></LockScreenProvider>);
+    } finally {
+      now.mockRestore();
+    }
+    expect(screen.getByTestId("lock").textContent).toBe("true");
+    expect(close).toHaveBeenCalledExactlyOnceWith("page");
   });
 });
 

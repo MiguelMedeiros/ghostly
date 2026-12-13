@@ -1,6 +1,6 @@
 import {
   COMMUNITY_TOPOLOGY, MESH_HUBS, REACTION_LIMITS, ReactionWindow, beaconKeys, isDiscoveryBudgetError, beaconRecords, hubRank, lobbyKeys, lobbyRecords, mayBeHub, meshHubs, mergeBeacon, mergeLobby, pickMeshHubs, readBeacon, readLobby, rosterHas,
-  type GhostRecord, type GroupCommit, type GroupEdgeFrame, type GroupReactedFrame, type GroupSession, type Hub,
+  type GhostRecord, type GroupCommit, type GroupEdgeFrame, type GroupReactedFrame, type GroupSession, type Hub, type WireReaction,
 } from "@ghostly/core";
 import type { StoredGroup } from "../shared/types";
 import type { GroupsHost } from "./groups";
@@ -55,6 +55,8 @@ const REACH_AGAIN_MS = 60_000;
 const REACH_HEARD_MS = 1_000;
 /** Signed reactions a hub keeps to say again to a member whose edge opens. */
 const REACTIONS_KEPT = 64;
+/** Members' reactions whose number I keep, per group, so another hub's copy of one I took costs no signature check. */
+const REACTIONS_TAKEN = 256;
 /** How long the edge to a member a commit took out stays, for that commit to reach it. */
 const GONE_LINGER_MS = 15_000;
 /**
@@ -175,6 +177,11 @@ interface HubLive {
   gone: Map<string, number>;
   /** As a hub: the signed reactions I passed on, the latest per member and message, said again to a member back. */
   reactions: Map<string, GroupReactedFrame>;
+  /**
+   * The newest number of each member's reaction I took, per message (the latest `REACTIONS_TAKEN`): over that member's
+   * edge, or a hub's copy whose signature held. Nothing else goes in, so a copy no newer is one I have.
+   */
+  taken: Map<string, number>;
   /** As a hub: the reactions passed on per window from each member, as a member takes them (`REACTION_LIMITS.receive`). */
   reactionPace: Map<string, ReactionWindow>;
   /** As a hub: the edges it keeps (every other member), held for it in the budget of connections while they open. */
@@ -219,7 +226,7 @@ export class MeshHubs {
       const clocks = new HubClocks(() => live!.me, HUB_CLOCK_READ_GAP_MS);
       this.live.set(groupId, (live = { started: now, epoch: -1, beacon: [], clocks, me: "", firstRead: false, epochRead: false, lastRead: 0, lastWrite: 0, lastTry: 0, publishAfter: 0, readAt: 0, stepUpAt: 0, hub: false, hubSince: 0,
       members: new Map(), lastLobbyPoll: 0, lobbyBusyUntil: 0, myHubs: [], lobbyWrites: new Map(), hubWaits: new Map(), avoided: new Map(), hubsUp: new Set(),
-      seenHubs: new Map(), claimed: new Map(), reach: new Map(), reachVia: new Map(), reachLegacy: new Map(), reachHeard: new Map(), takesHubs: new Set(), sentReach: "", lastReach: 0, met: new Map(), expect: new Set(), wantedSize: 0, primed: false, gone: new Map(), reactions: new Map(), reactionPace: new Map(), need: 0, departed: new Set(), unreached: new Map(), reachNone: new Map(), standFor: { at: "", mine: [] } }));
+      seenHubs: new Map(), claimed: new Map(), reach: new Map(), reachVia: new Map(), reachLegacy: new Map(), reachHeard: new Map(), takesHubs: new Set(), sentReach: "", lastReach: 0, met: new Map(), expect: new Set(), wantedSize: 0, primed: false, gone: new Map(), reactions: new Map(), taken: new Map(), reactionPace: new Map(), need: 0, departed: new Set(), unreached: new Map(), reachNone: new Map(), standFor: { at: "", mine: [] } }));
     }
     return live;
   }
@@ -753,6 +760,39 @@ export class MeshHubs {
       if (id) for (const frame of live.reactions.values()) if (frame.k !== key && rosterHas(session.roster, frame.k)) { try { this.host.sendOnLink(id, frame); } catch { break; } }
     }
     return changed;
+  }
+
+  /**
+   * Whether `passReaction` would do anything with a member's reaction: as a hub, or holding a copy kept from when I was
+   * one, a number newer than the copy I hold. Asked before its signature is checked: in a group without hubs, or for a
+   * reaction I hold already, the check would be thrown away.
+   */
+  wantsReaction(groupId: string, member: string, reaction: WireReaction): boolean {
+    const live = this.live.get(groupId);
+    if (!live) return false;
+    const held = live.reactions.get(`${member} ${reaction.id}`);
+    return held ? held.n < reaction.n : live.hub;
+  }
+
+  /**
+   * Whether a hub's copy of a member's reaction is newer than any I took of that member and message. One that is not
+   * changes nothing (each hub I keep an edge with passes the same reaction on), and is dropped before its signature
+   * costs a check; one that is, is checked before anything counts it.
+   */
+  newerReaction(groupId: string, member: string, reaction: WireReaction): boolean {
+    const n = this.live.get(groupId)?.taken.get(`${member} ${reaction.id}`);
+    return n === undefined || reaction.n > n;
+  }
+
+  /** A member's reaction I took: over its own edge (pinned to its key), or a hub's copy whose signature held. */
+  tookReaction(groupId: string, member: string, reaction: WireReaction): void {
+    const live = this.live.get(groupId);
+    if (!live) return;
+    const at = `${member} ${reaction.id}`, n = live.taken.get(at);
+    if (n !== undefined && n >= reaction.n) return;
+    live.taken.delete(at);
+    live.taken.set(at, reaction.n);
+    while (live.taken.size > REACTIONS_TAKEN) live.taken.delete(live.taken.keys().next().value!);
   }
 
   /**

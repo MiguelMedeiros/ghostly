@@ -41,3 +41,24 @@ jobs:
       # nothing in the tree changed), and the next pull request fails until it is removed.
       - name: Scan lock files
         run: node tools/scripts/security-scan.mjs ${{ github.event_name == 'schedule' && '--warn-unused' || '' }}
+
+  # The released version, every morning: the job above scans the default branch (dev) only, so a new advisory against
+  # what main ships showed only at the next release's push to main. This one checks main out and runs main's own scan
+  # with main's own .github/security-allowlist.json; it fails the morning run when main has an advisory open.
+  released:
+    name: Dependency advisories (OSV, main)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Scan main's lock files
+        run: node tools/scripts/security-scan.mjs --warn-unused

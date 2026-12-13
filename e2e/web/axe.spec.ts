@@ -198,7 +198,13 @@ for (const [language, scheme] of [["en", "light"], ["ar", "dark"]] as const) {
     await pair(ana, bob);
     const page = ana.page;
     const chatUrl = new URL(page.url()).hash;
-    await Promise.all([look(page, language, scheme), look(bob.page, language, scheme)]);
+    // One page reloads into its look at a time, and the chat is live again on both sides before the next and before Ana
+    // opens the app: a card goes as a card only on the live link (on the DHT its text goes, and the card once the link
+    // is back), so Bob's would read as its text. Both pages reloading at once once left WebRTC down for over a minute.
+    for (const one of [ana, bob]) {
+      await look(one.page, language, scheme);
+      for (const p of [ana, bob]) await expect(p.page.getByTestId("connection-options")).toHaveAttribute("data-state", "connected", { timeout: 90_000 });
+    }
 
     const found: Record<string, string[]> = {};
     const check = async (screen: string, on: Page = page, options?: { frames?: boolean }) => {

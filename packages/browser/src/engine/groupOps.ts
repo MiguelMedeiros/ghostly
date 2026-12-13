@@ -11,12 +11,12 @@ import { blobDigest, fileBytesOf } from "../shared/fileBytes";
 import { storedSize } from "../shared/storedFiles";
 import { storedGroupFiles } from "./groupFiles";
 import { fetchGroupCallOccupancy, fetchGroupCallToken, groupCallSfu, groupCallStamp, sendGroupCallModeration, type GroupCallModerationResult, type GroupCallOccupancyResult, type GroupCallPass } from "./groupCall";
-import type { MessageFile, Settings, StoredLink, StoredMessage } from "../shared/types";
+import type { GroupP2PCallPresence, GroupP2PCallSignal, MessageFile, Settings, StoredLink, StoredMessage } from "../shared/types";
 import { withoutFrame } from "../shared/messageChanges";
 import { patchRemoval, removalRow, withRemoval } from "./removals";
-import { Groups, otherEndSeen, pinKey, reactionKey } from "./groups";
+import { GROUP_BOOT_WINDOW, Groups, otherEndSeen, pinKey, reactionKey } from "./groups";
 import { GroupPayments, paymentsMembership } from "./groupPayments";
-import { groupReactionsToResend, latestReaction } from "./reactions";
+import { groupReactionsToResend, latestReaction, type ReactionOutcome } from "./reactions";
 import { GroupEdits } from "./groupEdits";
 import { CommunityPay, groupLinkId, parsePayLink } from "./communityPay";
 import { BLOCKED_GROUP_SENDS, type NodeOptions, membershipOf, cardToSend } from "./nodeTypes";
@@ -84,7 +84,7 @@ export class GroupOps {
     linkHandled: linkId => this.node.links.get(linkId)?.link?.handled() ?? Promise.resolve(false),
     linkWaiting: linkId => this.node.links.get(linkId)?.link?.framesWaiting() ?? 0,
     linkOpen: linkId => !!this.node.links.get(linkId)?.link?.isDataLinkOpen,
-    loaded: (groupId, history, partial) => {
+    loaded: async (groupId, history, partial) => {
       const chat = `group:${groupId}`;
       const group = this.groups.record(groupId);
       if (group?.unresolvedQuotesOverflowed) this.node.chatOps.quotesOverflowed.add(chat);
@@ -93,7 +93,9 @@ export class GroupOps {
       for (const m of history) this.node.chatOps.trackUnresolvedQuote(m);
       if (!wasOverflowed && this.node.chatOps.quotesOverflowed.has(chat)) this.node.chatOps.persistUnresolvedQuotes(chat);
       if (!partial || group?.quotesIndexed) this.node.quotesIndexed.add(chat);
-      const note = partial ? latestReaction(history) : this.node.chatOps.noteFromHistory(chat, history);
+      const paged = partial ? latestReaction(history) : this.node.chatOps.noteFromHistory(chat, history);
+      // The newest messages read may not hold the reaction the chat list showed, to an older message: its row is read alone.
+      const note = (partial ? await this.node.chatOps.keptNote(chat, group?.reactionShown, paged) : undefined) ?? paged;
       if (note) {
         this.node.reactionNotes.set(chat, note);
         this.node.reactionNotesWhole.delete(chat);
@@ -138,7 +140,7 @@ export class GroupOps {
     // Its packet is newer than the moment the edge was last up (when this device first read it, so both times are this clock's).
     linkBack: linkId => { const live = this.node.links.get(linkId); return !!live?.lastSyncAt && !!live.presence?.online && presenceSeenAt(live.presence) > live.lastSyncAt; },
     publish: (identity, records, background, door, back) => this.node.groupTransport.publish(identity, records, { background, door, back }),
-    resolve: async (pubKeyZ32, background, door, back) => (await this.node.groupTransport.resolve(pubKeyZ32, { background, door, back }))?.records ?? null,
+    resolve: async (pubKeyZ32, background, door, back, bell) => (await this.node.groupTransport.resolve(pubKeyZ32, { background, door, back, bell }))?.records ?? null,
     readHeldBackFor: pubKeyZ32 => this.node.groupTransport.readHeldBackFor?.(pubKeyZ32),
     expectPeer: linkId => this.node.links.get(linkId)?.link?.expectPeer(),
     signalIn: (linkId, payload, direct) => !!this.node.links.get(linkId)?.carried?.accept(payload, direct),
@@ -153,6 +155,7 @@ export class GroupOps {
     },
     edgeNick: linkId => this.node.links.get(linkId)?.presence.nick || undefined,
     storeMessage: (message, live, place) => this.node.storeNewMessage(message, live, place),
+    isEscrowProtocol: (linkId, id) => this.node.escrowOps.isAcceptedProtocolMessage(linkId, id),
     completeMessage: message => this.node.completeGroupMessage(message),
     // A row of its own, small: written with no disk sync of its own (the frame is a copy others hold too).
     forgetFrame: async (linkId, id) => { await this.node.storage.patchMessage(linkId, id, stored => stored.frame ? { frame: undefined } : null, true); },
@@ -164,13 +167,17 @@ export class GroupOps {
     emit: (delayMs, groupId) => groupId === undefined ? this.node.stateSnapshot.allGroupsChanged(delayMs) : this.node.groupChanged(groupId, delayMs),
     // A group file's progress is no chat's nor group's, as a 1:1 file's (`fileProgress`): every view stays as it was.
     transfersChanged: (delayMs = 50) => this.node.scheduleState(delayMs),
-    communityApp: (groupId, sender, frame) => frame.t === COMMUNITY_REACTION_FRAME ? this.receiveGroupReaction(groupId, sender, frame)
+    communityApp: (groupId, sender, frame) => frame.t === COMMUNITY_REACTION_FRAME ? this.receiveGroupReaction(groupId, sender, frame).then(() => {})
       : frame.t === COMMUNITY_EDIT_FRAME ? this.receiveCommunityEdit(groupId, sender, frame)
       : frame.t === COMMUNITY_PIN_FRAME ? this.receiveGroupPin(groupId, sender, readPin(frame))
       : this.communityPay.receiveApp(groupId, sender, frame),
     groupEdit: async (groupId, { sender, ...edit }) => { await this.groupEdits.receive(groupId, sender, edit); },
     groupReaction: (groupId, member, reaction) => this.receiveGroupReaction(groupId, member, reaction),
+    groupReactionWaits: (groupId, member, reaction) => this.node.reactions.waits(`group:${groupId}`, member, reaction),
     groupPin: (groupId, from, { member, pin, frame }) => this.receiveGroupPin(groupId, member, pin, { from, frame }),
+    // A private group's call (WISP 603): its signals to the page in the call, and its candidates as Hide my IP lets them out.
+    groupCallSignal: (groupId, signal) => this.node.events.onGroupP2PCallSignal?.(groupId, signal),
+    relayOnly: () => this.node.settings.relayOnly === true,
     // My edits a member has not heard, to its edge that opened: a private group has no catch-up for them. The group's pin too.
     edgeUp: (groupId, peer) => { void this.groupEdits.resend(groupId, peer).catch(() => {}); this.sendGroupPinFrame(groupId, peer); },
     communityPair: (groupId, sender, payload) => this.communityPay.receivePair(groupId, sender, payload),
@@ -220,7 +227,18 @@ export class GroupOps {
     message: async (chat, id) => this.groupRemovalRow(chat, id) ?? await this.node.storage.getMessage(chat, id),
     patch: async (chat, id, change) => {
       const groupId = chat.slice("group:".length), patched = patchRemoval(this.groups.removals(groupId), id, change, chat);
-      if (!patched) return this.node.storage.patchMessage(chat, id, change);
+      if (!patched) {
+        const updated = await this.node.storage.patchMessage(chat, id, change);
+        if (updated?.sender === "peer") {
+          if (updated.card?.kind === "escrow") {
+            void this.node.escrowOps.onPeerCardObserved(chat, updated.card).catch(() => {});
+          }
+          if (typeof updated.text === "string" && updated.text.includes("```pls-escrow-card")) {
+            void this.node.escrowOps.onPeerTextCardEdited(chat, updated.text).catch(() => {});
+          }
+        }
+        return updated;
+      }
       await this.groups.setRemovals(groupId, patched.list);
       return patched.row;
     },
@@ -232,6 +250,9 @@ export class GroupOps {
     // Removed, say: an edit or a removal is refused with the reason the group shows, as a reaction or a pin is.
     notMember: groupId => this.groups.view(groupId)?.statusReason,
     send: (groupId, edit, to) => this.groups.sendEdit(groupId, edit, to),
+    keptPending: groupId => this.groups.pendingEdits(groupId),
+    newest: async chat => [...(await this.node.storage.getMessagePage(chat, { limit: GROUP_BOOT_WINDOW })).messages, ...this.groupRemovalRows(chat)],
+    keepPending: (groupId, ids) => this.groups.keepPendingEdits(groupId, ids),
     remove: (chat, id) => this.node.forgetGroupMessage(chat, id),
     removeMine: async (chat, message, removal) => {
       const groupId = chat.slice("group:".length);
@@ -325,7 +346,8 @@ export class GroupOps {
       if (!link) throw new Error("You are offline");
       link.sendGroupFrame(frame);
     },
-    messages: groupId => this.node.storage.getMessages(`group:${groupId}`),
+    // Read first when an edge opens, as my reactions there are: one read of the whole history for both.
+    messages: groupId => this.edgeOpenHistory(`group:${groupId}`),
     putMessage: async message => {
       // A note is written again as its payment moves on: it keeps the place it took when it first came here, and a
       // member's takes that place as any received row does, never the time the member's clock said.
@@ -570,13 +592,13 @@ export class GroupOps {
 
   /**
    * A reaction from a member of a group: over the edge pinned to them or signed and passed on by a hub (private, read by
-   * `Groups`), or signed by them (community).
+   * `Groups`), or signed by them (community). What became of it, for `Groups` to count it as taken or not.
    */
-  async receiveGroupReaction(groupId: string, member: string, raw: Record<string, unknown> | WireReaction): Promise<void> {
+  async receiveGroupReaction(groupId: string, member: string, raw: Record<string, unknown> | WireReaction): Promise<ReactionOutcome | undefined> {
     const membership = this.node.membership(groupId);
-    if (!membership?.members.has(member) || member === membership.me) return;
+    if (!membership?.members.has(member) || member === membership.me) return undefined;
     const reaction = readReaction(raw);
-    if (reaction) await this.node.reactions.receive(`group:${groupId}`, member, reaction);
+    return reaction ? await this.node.reactions.receiveInGroup(`group:${groupId}`, member, reaction) : undefined;
   }
 
 
@@ -590,7 +612,8 @@ export class GroupOps {
     if (!pin || !view?.myKey || view.status !== "active" || !view.members.some(m => m.key === member)) return;
     if (!mayPin(view.profile, member, view.members.find(m => m.role === "admin")?.key)) return;
     // One that would not be kept (`setPin`'s rule) reads no row.
-    if (!pinIsNewer(this.groups.pinOf(groupId), pin)) return;
+    const held = this.groups.pinOf(groupId);
+    if (!pinIsNewer(held, pin) && !(via && held?.id === pin.id && held.n === pin.n && !held.sig)) return;
     const kept = await this.node.pinCame(`group:${groupId}`, member === view.myKey ? "me" : member, pin);
     if (!await this.groups.setPin(groupId, { ...kept, ...(via && { k: via.frame.k, sig: via.frame.sig }) }) || !via) return;
     for (const key of this.memberEdges(groupId).keys()) if (key !== via.from && key !== member) this.sendGroupPinFrame(groupId, key);
@@ -675,6 +698,22 @@ export class GroupOps {
     if (typeof groupId !== "string") return;
     if (typing === true && this.node.settings.sendTyping !== false) this.groups.setTyping(groupId, true, typingActivity(kind, status));
     else this.groups.setTyping(groupId, false);
+  }
+
+
+  /** WISP 603: this side in a group's call without a call node, said on a private group's edges or through a community. */
+  sendGroupP2PCallPresence({ groupId, presence }: { groupId: string; presence: GroupP2PCallPresence }): boolean {
+    if (typeof groupId !== "string" || !presence || typeof presence !== "object") return false;
+    const { action, sessionId, mic, camera, screen, screenSound } = presence;
+    if (!(["join", "heartbeat", "leave"] as unknown[]).includes(action) || typeof sessionId !== "string") return false;
+    return this.groups.sendP2PCallPresence(groupId, { action, sessionId, mic: mic === true, camera: camera === true, screen: screen === true, ...(screen === true && screenSound === true && { screenSound: true }) });
+  }
+
+
+  /** WISP 603: a WebRTC signal for one member of that call, on the edge to it. */
+  sendGroupP2PCallSignal({ groupId, signal }: { groupId: string; signal: GroupP2PCallSignal }): boolean {
+    if (typeof groupId !== "string" || !signal || typeof signal !== "object" || typeof signal.to !== "string" || typeof signal.fromSessionId !== "string") return false;
+    return this.groups.sendP2PCallSignal(groupId, signal);
   }
 
 

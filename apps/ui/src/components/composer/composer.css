@@ -83,7 +83,10 @@
   .composer-row > .voice-bar { outline: 1px solid CanvasText; outline-offset: -1px; }
 }
 
-@media (max-width: 767px) {
+/* A phone's, and any touch screen's (a phone on its side, a tablet): the + and the smiley a thumb's 44 px, where
+   `max-width` alone left them 40 there, so the field 48 px tall and round (and the words' padding), with the send and
+   mic buttons beside it 48 (`touch:w-12 touch:h-12`). */
+@media (max-width: 767px), (pointer: coarse) {
   .composer-field { min-height: 48px; border-radius: 24px; }
   .composer-icon-button { width: 44px; height: 44px; }
   .composer-textarea { min-height: 44px; padding: 11px 4px; }
@@ -109,6 +112,7 @@
    phone's sheet ran past a 375px screen's edge with its rows. */
 .composer-menu {
   --attach-payment: #ffbc38;
+  --attach-escrow: #38bdf8;
   --attach-identity: #21c7b0;
   --attach-services: #6fd36b;
   --attach-apps: #ff8a3d;
@@ -121,6 +125,7 @@
 }
 :root[data-theme="light"] .composer-menu {
   --attach-payment: #a15f00;
+  --attach-escrow: #0369a1;
   --attach-identity: #00786a;
   --attach-services: #2c7a1f;
   --attach-apps: #b04a00;
@@ -141,6 +146,7 @@
 .composer-menu [data-menu-item]:disabled .composer-menu-icon { opacity: 0.4; filter: grayscale(0.5); }
 .composer-menu-icon { display: flex; }
 .composer-menu-icon[data-action="payment"] { color: var(--attach-payment); }
+.composer-menu-icon[data-action="escrow"] { color: var(--attach-escrow); }
 .composer-menu-icon[data-action="identity"] { color: var(--attach-identity); }
 .composer-menu-icon[data-action="services"] { color: var(--attach-services); }
 .composer-menu-icon[data-action="apps"] { color: var(--attach-apps); }

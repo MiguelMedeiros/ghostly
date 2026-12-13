@@ -38,6 +38,7 @@
   "emojiFound_one": "{{count}} 个表情",
   "emojiFound_other": "{{count}} 个表情",
   "emojiNotLoading": "无法加载表情。",
+  "escrow": "受保护付款",
   "expressions": "表情和 GIF",
   "filePreparing": "正在准备 {{name}}…",
   "gif": "GIF",

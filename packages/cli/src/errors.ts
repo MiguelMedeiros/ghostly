@@ -67,6 +67,9 @@ export function asCliError(error: unknown): CliError {
   if (error instanceof Error && (error as { code?: unknown }).code === "unreachable") return new CliError("unavailable", error.message);
   const known = engineKnown(error) ?? contactNoRail(error);
   if (known) return known;
+  // An identity check that could not run (core's IdentityCheckUnavailable: a forge, a resolver, a server not answering,
+  // no network) says nothing of the proof: try again later. Read by its name, as `profileOpenError`. Before, `engine`.
+  if (error instanceof Error && error.name === "IdentityCheckUnavailable") return new CliError("unavailable", error.message);
   const full = noRoomError(error);
   if (full) return full;
   const local = localFileError(error);
@@ -81,6 +84,10 @@ export function asCliError(error: unknown): CliError {
   if (/^Only the admin |^You are no longer in this group$|^No invitation to (accept|decline)$/.test(message)) return new CliError("refused", message);
   // `group invite` to a contact whose app is closed: try again once they are online.
   if (message === "This contact is not connected right now. Invite them when they are online.") return new CliError("unavailable", message);
+  // A community's engine says why the profile is out of the group in its own words (removed, left, not counted when two
+  // members let people in at once): not allowed, as the mesh's words above. A removal learned between the CLI's own
+  // check and the engine call was `engine`, which a bot retries.
+  if (/^You were removed from this group$|^You left this group$|^You are not in this group$|^Two members let people in at the same moment /.test(message)) return new CliError("refused", message);
   // `group invite` the group or the contact's app cannot take: one already in, a full group, an app too old for it.
   if (/^This contact is already a member$|^A group holds \d+ members at most$|^A group grows past \d+ only when |^Their app (does not take part in groups|takes groups of \d+ at most)|^This group runs through hubs, which their app /.test(message)) return new CliError("refused", message);
   // `group invite` into a community: it has no invitations, its link is how people join.

@@ -16,6 +16,7 @@ import { CHAT_CLOSED, chatDeletedSince, LOCKED, lockedSince, registerRunningApp,
 import type { AppsPlatform, LinkedFilesHost } from "../platform";
 import { openLayer } from "../layerHistory";
 import { ownDirection } from "../ownDirection";
+import { callWindowOn, onCallWindowShown } from "../serviceWindows";
 
 export interface WebOpenerOptions {
   apps: () => AppsPlatform | null | undefined;
@@ -132,9 +133,18 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
           const why = takenDown ?? warnStop(entry.title, reason);
           // Taken down, or stopped on its own: the panel stays and says why until the person closes it. One the person
           // went Back from stays behind Back (its way back says it stopped): over the chat, it took the message field's focus.
+          // It stays registered until it goes: the profile locking, its contact blocked or the app uninstalled closes it
+          // as it does a running one, or its Open again would fail there. Already stopped, a takedown changes nothing of it.
           const was = chatApp(linkId);
-          if (mine && why) setChatApp(linkId, { ref, title: entry.title, shown: was?.shown ?? true, wide: was?.wide ?? false, view: entry.view ?? "chat", running: running!, runAnyway, stopped: why });
-          else if (mine) setChatApp(linkId, null);
+          if (mine && why) {
+            const stoppedApp = running!;
+            const release = registerRunningApp({
+              ref, digest: entry.digest, runAnyway, linkId,
+              takeDown: () => {},
+              stop: () => { if (chatApp(linkId)?.running === stoppedApp) setChatApp(linkId, null); },
+            });
+            setChatApp(linkId, { ref, title: entry.title, shown: was?.shown ?? true, wide: was?.wide ?? false, view: entry.view ?? "chat", running: stoppedApp, runAnyway, stopped: why, release });
+          } else if (mine) setChatApp(linkId, null);
           onStop?.(ref, reason);
         },
         onServing: (on) => { if (chatApp(linkId)?.running === running) updateChatApp(linkId, { serving: on }); },
@@ -153,6 +163,9 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
     // Another app opened alone, pressed after this one and up while this one was on its way, is what the person wants
     // now: this one starts nothing, nor lands over it. A newer one refused meanwhile chose nothing: this one still opens.
     if (turn < aloneShown) return "superseded";
+    // Drawn over the whole app, a call's windows too: not over a call on screen, ringing or on (one that comes later
+    // hides it, below), as a contact's shared app does not. Its Open was pressed before the call came, or during it.
+    if (callWindowOn()) throw new Error("call-on: A call is on screen");
     aloneShown = turn;
     const before = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     const overlay = document.createElement("div");
@@ -196,9 +209,34 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
     close.focus({ preventScroll: true });
     // Back (Android's back gesture) closes it, as it does every dialog and sheet: without an entry of its own, Back moved
     // the page under it to the one before, the app stayed on top, and Close then left the focus nowhere.
-    const closed = openLayer(() => end());
+    let closed = openLayer(() => end());
+    // A call that rings or starts is drawn in the shell this layer made inert, under it: the app makes way for it, or
+    // the call could be neither seen nor answered. It is the person's own app, not a contact's: hidden, not stopped (an
+    // unsaved edit, a game in progress stays), with what it made inert live again, and back as it was once no call's
+    // window is on screen (the ringing declined or missed; answered, once the call ends). Hidden, Back closes nothing
+    // of it: the person cannot see it.
+    let hidden = false;
+    const hide = () => {
+      if (hidden || !overlay.isConnected) return;
+      hidden = true;
+      overlay.hidden = true;
+      for (const node of layer.under) node.inert = false;
+      closed();
+    };
+    const show = () => {
+      if (!hidden || !overlay.isConnected) return;
+      hidden = false;
+      overlay.hidden = false;
+      for (const node of layer.under) node.inert = true;
+      closed = openLayer(() => end());
+    };
+    const madeWay = onCallWindowShown(hide, show);
 
+    /** Its stopped layer, registered until it goes as a running app is (`onStop` below). */
+    let release = () => {};
     const dismiss = () => {
+      release();
+      madeWay();
       closed();
       // One that goes from under another (stopped, taken down) leaves what it made inert to the one above it.
       const at = stack.indexOf(layer);
@@ -208,6 +246,8 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
       else for (const node of layer.under) node.inert = false;
       overlay.remove();
       if (alone.get(place) === overlay) alone.delete(place);
+      // Gone while hidden (the profile locked, taken down): the focus is the call's, where it stays.
+      if (hidden) return;
       const row = document.querySelector<HTMLElement>(`[data-testid=installed-app][data-ref="${CSS.escape(ref)}"] [data-testid=installed-app-open]`);
       (before?.isConnected ? before : row)?.focus({ preventScroll: true });
     };
@@ -224,7 +264,9 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
         const stopped = takenDown ?? warnStop(entry.title, reason);
         onStop?.(ref, reason);
         if (!stopped) { dismiss(); return; }
-        // Taken down, or stopped on its own: its place says why, under the same bar, until Close.
+        // Taken down, or stopped on its own: its place says why, under the same bar, until Close. The profile locking
+        // or the app uninstalled closes it as it does a running one; already stopped, a takedown changes nothing of it.
+        release = registerRunningApp({ ref, digest: entry.digest, runAnyway: options?.runAnyway === true, takeDown: () => {}, stop: dismiss });
         const why = document.createElement("p");
         why.setAttribute("data-testid", "mini-app-stopped");
         why.className = "m-0 p-6 text-center text-sm text-text-secondary";

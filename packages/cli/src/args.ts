@@ -32,6 +32,9 @@ const notANumber = (name: string, option: OptionSpec, value: string) => new CliE
  * (`--voice 2s`, that option's value), and a word with a dash an id slot took (`chat history --limt 5 alice`, a
  * mistyped option, refused as it is after the chat).
  */
+/** A word written as an option is (`--limt`, `-limit`, `--sho-secret=true`): lowercase letters, digits and dashes. */
+const OPTION_SHAPED = /^--?[a-z][a-z0-9-]*(=|$)/;
+
 const lonelyValues = new WeakMap<readonly string[], { index: number; word: string; refusal: CliError }[]>();
 
 /** The refusal of a word taken as a positional that was an option's value (`--voice 2s`) or an option, else undefined. */
@@ -70,11 +73,13 @@ export const GLOBAL_OPTIONS: Record<string, OptionSpec> = {
  */
 export function parseArgs(argv: readonly string[], spec: Record<string, OptionSpec>, idSlot: (index: number) => boolean = () => false, parsing?: ParseFor): Parsed {
   const all = { ...GLOBAL_OPTIONS, ...spec };
+  // Own keys only: `all[name]` found `constructor`, `toString` or `__proto__` on every object, taken as options.
+  const optionNamed = (name: string): OptionSpec | undefined => (Object.hasOwn(all, name) ? all[name] : undefined);
   const byShort = new Map(Object.entries(all).filter(([, s]) => s.short).map(([name, s]) => [s.short!, name]));
   const isOption = (arg: string) => {
     if (!arg.startsWith("--")) return arg.length === 2 && byShort.has(arg.slice(1));
     const name = arg.slice(2).split("=")[0];
-    return Object.hasOwn(all, name) || (name.startsWith("no-") && all[name.slice(3)]?.type === "boolean");
+    return Object.hasOwn(all, name) || (name.startsWith("no-") && optionNamed(name.slice(3))?.type === "boolean");
   };
   const positionals: string[] = [];
   const lonely: { index: number; word: string; refusal: CliError }[] = [];
@@ -89,7 +94,8 @@ export function parseArgs(argv: readonly string[], spec: Record<string, OptionSp
     if (/^-\d/.test(arg) && parsing?.number?.(positionals.length) && !isOption(arg)) { positionals.push(arg); continue; }
     if (arg.startsWith("-") && arg.length > 2 && idSlot(positionals.length) && !isOption(arg)) {
       // An id unless the line has a word too many: then a mistyped option (`--limt 5 alice`), not "Too many arguments".
-      lonely.push({ index: positionals.length, word: arg, refusal: unknownOption(arg.startsWith("--") ? arg.split("=")[0] : arg, all, parsing) });
+      // Only a word written as an option name is: an id with capitals or `_` (`-wtTaj…`) is still too many, not an option.
+      if (OPTION_SHAPED.test(arg)) lonely.push({ index: positionals.length, word: arg, refusal: unknownOption(arg.startsWith("--") ? arg.split("=")[0] : arg, all, parsing) });
       positionals.push(arg);
       continue;
     }
@@ -104,13 +110,13 @@ export function parseArgs(argv: readonly string[], spec: Record<string, OptionSp
         if (!long) throw unknownOption(arg, all, parsing);
         name = long;
       }
-      if (name.startsWith("no-") && all[name.slice(3)]?.type === "boolean") {
+      if (name.startsWith("no-") && optionNamed(name.slice(3))?.type === "boolean") {
         // `--no-pretty=true` was an unknown option whose nearest name was `--no-pretty`, the word typed.
         if (inline !== undefined) throw new CliError("usage", `--${name} takes no value`);
         setBoolean(name.slice(3), false);
         continue;
       }
-      const option = all[name];
+      const option = optionNamed(name);
       if (!option) throw unknownOption(`--${name}`, all, parsing);
       if (option.type === "boolean") {
         if (inline !== undefined && !["true", "false"].includes(inline)) throw new CliError("usage", `--${name} takes no value`);
@@ -219,7 +225,7 @@ function distance(a: string, b: string): number {
 }
 
 /** The kind of value each key `settings set` takes has (api.ts `SETTABLE`). */
-export type SettingKind = "strings" | "string" | "boolean" | "ice";
+export type SettingKind = "strings" | "string" | "boolean" | "ice" | "number";
 const SETTINGS_SET = "ghostly settings set <key> <json-value> [--force]";
 
 /**
@@ -234,9 +240,13 @@ export function checkSettingKey(key: string, kinds: Record<string, SettingKind>)
   throw new CliError("usage", `${shownWord(key)} is not a setting the CLI changes${near ? ` (did you mean ${near}?)` : ""}: ghostly settings set takes ${Object.keys(kinds).join(", ")} (ghostly help settings set)`);
 }
 
-/** A value of another kind than its key takes (`online maybe`): a usage error too, before the profile opens. */
-export function checkSettingValue(key: string, kind: SettingKind, value: unknown, typed: string): void {
+/**
+ * A value of another kind than its key takes (`online maybe`): a usage error too, before the profile opens. A number
+ * past its setting's `max` (api.ts `SETTING_MAX`, the engine's cap) is one as well, naming the range.
+ */
+export function checkSettingValue(key: string, kind: SettingKind, value: unknown, typed: string, max?: number): void {
   if (kind === "boolean" && typeof value !== "boolean") throw new CliError("usage", `${key} takes true or false, not ${shownValue(typed)}: ${SETTINGS_SET}`);
+  if (kind === "number" && !(typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && (max === undefined || value <= max))) throw new CliError("usage", `${key} takes a whole number from 0 ${max === undefined ? "up" : `to ${max}`}, not ${shownValue(typed)}: ${SETTINGS_SET}`);
   // Not echoed: a TURN password may be in it. An example instead: a list of addresses was "a JSON list of ICE servers".
   if (kind === "strings" && !(Array.isArray(value) && value.every((v) => typeof v === "string"))) throw new CliError("usage", `${key} takes a JSON list of strings, like '["https://relay.example.org"]': ${SETTINGS_SET}`);
   if (kind === "ice" && !(Array.isArray(value) && value.every((v) => v && typeof v === "object"))) throw new CliError("usage", `${key} takes a JSON list of ICE servers, each an object, like '[{"urls":"stun:stun.example.org:3478"}]' (a TURN one also has "username" and "credential"): ${SETTINGS_SET}`);

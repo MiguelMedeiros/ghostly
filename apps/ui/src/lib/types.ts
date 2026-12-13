@@ -62,6 +62,8 @@ export interface ChatMessage {
   unconfirmed?: true;
   /** A bot's task or routine (WISP 405 · Status Cards), shown instead of `text`, its fallback. */
   card?: import("@ghostly/core").StatusCard;
+  /** Set `true` when `EscrowOps` emitted or accepted this pure WISP 208 (`pls-escrow/1`) protocol message (`false` when rejected). */
+  escrowProtocol?: boolean;
   /** A line this app wrote in the chat itself (a payment of the contact's it refused): said from these values. */
   notice?: import("@ghostly/browser/shared/types").ChatNotice;
   systemEvent?: {
