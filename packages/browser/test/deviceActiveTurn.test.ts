@@ -242,7 +242,7 @@ describe("a turn read out while the active device removes a device", () => {
     network.gate = { z32: oldKeys.identity.pubKeyZ32, wait: new Promise<void>((resolve) => { open = resolve; }) };
     const ports: SetMovePorts = {
       read: current,
-      amend: real ? (patch) => { const written = amendDevice("ghostly", patch); open(); return written; } : (patch) => fake.amend("ghostly", patch),
+      amend: real ? (patch) => { const written = amendDevice("ghostly", patch); open(); return written; } : (patch) => fake.amend("ghostly", typeof patch === "function" ? (patch(record) ?? {}) : patch),
       signer: signers[0], network,
     };
     /** Meanwhile the person removes the tablet: a new secret, and the new set's record stored. Its new `d`. */
