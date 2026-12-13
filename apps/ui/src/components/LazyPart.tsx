@@ -25,7 +25,7 @@ export type LazyPartProps<P> = P & {
 
 /**
  * A sub-surface loaded on demand (Companion Sync on Profile, the composer's identity picker, Add an identity,
- * a Lightning address's payment steps, a chat's Apps, an app's card and panel, a group's Create escrow). Once loaded, it renders immediately with no Suspense reveal delay.
+ * a Lightning address's payment steps, a chat's Apps, an app's card and panel, a group's Create escrow, a chat's escrow bar). Once loaded, it renders immediately with no Suspense reveal delay.
  *
  * When its file cannot be fetched (the connection dropped before its first use, or a deploy replaced the build's
  * files under an open tab), it catches the failure in its own place and offers Try again (plus Reload once that

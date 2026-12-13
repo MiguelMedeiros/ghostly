@@ -52,6 +52,7 @@ afterEach(() => {
   vi.doUnmock("../../components/apps/AppCardView");
   vi.doUnmock("../../components/apps/ChatAppPanel");
   vi.doUnmock("../../components/CreateEscrowModal");
+  vi.doUnmock("../../components/ActiveEscrowBar");
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   localStorage.clear();
@@ -203,5 +204,27 @@ describe("Apps and Create escrow parts whose file did not load", () => {
     await user.click(within(dialog).getByTestId("part-not-loaded-close"));
     await waitFor(() => expect(screen.queryByTestId("part-not-loaded-dialog")).not.toBeInTheDocument());
     expect(screen.getByTestId("composer-more")).toBeInTheDocument();
+  });
+
+  it("a chat's escrow bar says so where the bar goes, as soon as the chat shows, and the chat stays", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.doMock("../../components/ActiveEscrowBar", notLoaded);
+
+    const { renderApp, ErrorBoundary, fakeEngine } = await setupFreshApp();
+    const { EscrowBarSlot } = await import("../../components/chat/EscrowBarSlot");
+    fakeEngine.setState({ escrows: [{ linkId: "link-1" }] } as never);
+    renderApp(
+      <ErrorBoundary>
+        <textarea aria-label="Message" />
+        <EscrowBarSlot linkId="link-1" />
+      </ErrorBoundary>,
+    );
+
+    const notice = await screen.findByTestId("part-not-loaded");
+    expect(notice).toHaveTextContent("Part of Ghostly did not load.");
+    expect(within(notice).getByTestId("part-not-loaded-retry")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Message" })).toBeInTheDocument();
+    expect(screen.queryByTestId("app-error")).not.toBeInTheDocument();
   });
 });
