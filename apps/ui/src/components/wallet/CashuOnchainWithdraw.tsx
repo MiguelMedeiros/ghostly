@@ -344,18 +344,28 @@ export function CashuOnchainWithdrawPanel({
     }, "onchain-withdraw");
   };
 
+  const settledLine = !settledSwap
+    ? ""
+    : settledSwap.state === "claimed" || settledSwap.state === "claim_pending"
+      ? t("wallet.cashu.onchain.settledDone")
+      : swapStepText(t, settledSwap.state, Boolean(settledSwap.error));
+  // Done takes the keys when the withdrawal goes through, so only a line that was there, empty, before its text says
+  // how it went. First in both views (each a `div` root), so it stays the same node across the change; the Notice
+  // below is only drawn, so the line is said once.
+  const settledStatus = (
+    <p role="status" className="sr-only" data-testid="cashu-onchain-settled-status">
+      {settledLine}
+    </p>
+  );
+
   if (settledSwap) {
-    const broadcastOrClaimed = settledSwap.state === "claimed" || settledSwap.state === "claim_pending";
     return (
       <div className="space-y-3" data-testid="cashu-onchain-settled">
+        {settledStatus}
         <Notice
           tone={settledSwap.state === "claimed" ? "success" : "wait"}
           testId="cashu-onchain-settled-notice"
-          title={
-            broadcastOrClaimed
-              ? t("wallet.cashu.onchain.settledDone")
-              : swapStepText(t, settledSwap.state, Boolean(settledSwap.error))
-          }
+          title={settledLine}
         />
         {settledSwap.txid && (
           <TxidInlineActions
@@ -387,6 +397,7 @@ export function CashuOnchainWithdrawPanel({
 
   return (
     <div ref={panelRef} className="space-y-3" data-testid="cashu-onchain-panel">
+      {settledStatus}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-alt px-3 py-2">
         <div className="min-w-0 flex-1 space-y-0.5" data-testid="cashu-onchain-target">
           <div className="flex flex-wrap items-center gap-1.5">

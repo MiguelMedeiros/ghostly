@@ -10,7 +10,7 @@ import { knownPictureSize, MAX_EDGE, pictureBox, PLACEHOLDER_BOX, rememberPictur
 import { forgetPicture, readPicture, type HeldPicture } from "../lib/pictureReads";
 import { AvatarViewer } from "./AvatarViewer";
 import { Highlight } from "./chat/ChatSearch";
-import { FORCED_EDGE, RoundRetry, WhyButton, WhyText } from "./chat/RoundRetry";
+import { FORCED_EDGE, RefusalSaid, RoundRetry, WhyButton, WhyText } from "./chat/RoundRetry";
 import { useT } from "../contexts/I18nContext";
 import { NAME, SECOND_NAME, withNames } from "./apps/aroundName";
 import type { ChatFile } from "../lib/types";
@@ -20,8 +20,10 @@ import { FilesStillComing } from "./chat/FilesStillComing";
 /** A press this long is the message's long press (`LONG_PRESS_MS` in MessageBubble.tsx), not a tap. */
 const HELD_MS = 500;
 
-const linkButton = `text-xs px-2.5 py-0.5 max-md:min-h-11 max-md:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
-const answerButton = `text-xs px-3 py-1 max-md:min-h-11 max-md:px-4 rounded-full border-none ${FORCED_EDGE} cursor-pointer`;
+// A thumb's 44 px on any touch screen (`touch:`): a phone on its side and a tablet are 768 px or wider, and with
+// `max-md:` took taps on 21-24 px.
+const linkButton = `text-xs px-2.5 py-0.5 touch:min-h-11 touch:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
+const answerButton = `text-xs px-3 py-1 touch:min-h-11 touch:px-4 rounded-full border-none ${FORCED_EDGE} cursor-pointer`;
 
 /** A file in the chat: progress while it travels, then a preview (images) and a way to save it. */
 export function FileBubble({ file, peerName: named, highlight }: { file: ChatFile; peerName?: string; highlight?: string }) {
@@ -193,6 +195,7 @@ export function FileBubble({ file, peerName: named, highlight }: { file: ChatFil
 
   return (
     <div ref={rootRef} className="min-w-[220px] max-md:min-w-[min(220px,68vw)] max-w-[min(330px,72vw)] rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" data-testid="file-bubble" data-stage={transfer?.stage ?? transfer?.state ?? (restoring ? "restoring" : "done")}>
+      <RefusalSaid text={actionError} testId="file-refusal-said" />
       {box && (
         <div data-testid="file-picture" data-box={size ? "sized" : "placeholder"} {...(gone && { "data-gone": "" })}
           className={`rounded-[4px] overflow-hidden mb-1 ${blobUrl && loaded?.url === blobUrl ? "" : "bg-black/10"}`}

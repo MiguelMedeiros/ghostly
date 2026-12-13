@@ -74,8 +74,18 @@ export interface FileDeskDeps {
 
 interface Chat {
   files: ChatFiles;
-  /** Wire id of a received file → its local id. */
-  local: Map<string, string>;
+  /** Wire id of a received file → its local id. Changed only through `link` and `unlink`, which keep `wireOf` with it. */
+  local: ReadonlyMap<string, string>;
+  /**
+   * `local` read backwards: a received file's local id → its wire id, so an action on it finds its file at once. Walking
+   * `local` for it cost each accept, pause, cancel or delete ~9 ms at 100,000 files received in the chat.
+   */
+  wireOf: Map<string, string>;
+  /**
+   * Local ids that several wire ids in `local` name (none should: each is new, random or its stored file's), with how
+   * many: `wireOf` can't say which came first, so `local` is walked for them as before (`wireIdOf`).
+   */
+  sharedLocal: Map<string, number>;
   /** Wire id of an offer not stored yet → the place taken for its message as it came (`place`). */
   places: Map<string, number>;
   /**
@@ -100,7 +110,11 @@ interface Chat {
   rewrite?: ReturnType<typeof setTimeout>;
 }
 
-interface Speed { bytes: number; at: number; rate: number }
+/**
+ * A transfer's speed: its last sample, when its bytes last moved, the time between their moves (`speedQuietMs`), and the
+ * time its moves closer than `MOVE_GAP_MIN_MS` have run since its last gap.
+ */
+interface Speed { bytes: number; at: number; rate: number; moved: number; gap?: number; close?: number }
 
 type FileStateFields = Parameters<typeof fileStore.patch>[1];
 
@@ -130,12 +144,20 @@ const SAVE_EVERY_MS = 2_000;
 const elapsed = () => performance.now();
 
 /**
- * A file whose bytes have not moved for this long, or for four confirms at the speed it showed when that is longer,
- * shows no speed (nor time left) until they move again. Its speed is taken only when they move: a path gone quiet kept
- * the last one, "9.4 MB/s · 20 s left", until the file read as stuck a minute later.
+ * A file whose bytes have not moved for this long, or for four of the gaps it showed between their moves when that is
+ * longer (at most half the stall minute), shows no speed (nor time left) until they move again. Its speed is taken only
+ * when they move: a path gone quiet kept the last one, "9.4 MB/s · 20 s left", until the file read as stuck a minute
+ * later. The gaps are measured, not read from the speed: a slow path confirms every chunk (`FILE_LIMITS.ackWaitMs`), not
+ * every `ackEveryBytes`, and a window taken from that kept "5 kB/s · 9 min left" up to the stall minute.
  */
 const SPEED_QUIET_MS = 5_000;
-const speedQuietMs = (rate: number) => Math.max(SPEED_QUIET_MS, 4 * FILE_LIMITS.ackEveryBytes * 1_000 / rate);
+const speedQuietMs = (speed: Speed) => Math.min(FILE_LIMITS.stallMs / 2, Math.max(SPEED_QUIET_MS, 4 * (speed.gap ?? 0)));
+/**
+ * Moves closer than this are one burst: the gap after it counts, not the ones inside it. Close moves that run this long
+ * count as one gap this long: a path that sped up forgets its slow gaps (5 kB/s, then 1 MB/s, kept the speed 13 s).
+ */
+const MOVE_GAP_MIN_MS = 500;
+const moveGap = (speed: Speed, gap: number) => { speed.gap = speed.gap ? speed.gap * 0.6 + gap * 0.4 : gap; speed.close = 0; };
 
 /** A transfer's state the database refused is written again this often, until it goes (`FileDesk.save`). */
 const REWRITE_AFTER_MS = 5_000;
@@ -144,6 +166,39 @@ const REWRITE_AFTER_MS = 5_000;
 const DONE_VIEWS_KEPT = 16;
 
 export type FileDeskAction = "accept" | "decline" | "pause" | "resume" | "cancel" | "retry" | "resend" | "request";
+
+/** A received file's wire id now names this local id (`Chat.local`), and `wireOf` says so backwards. */
+function link(chat: Chat, wireId: string, localId: string): void {
+  if (chat.local.get(wireId) === localId) return;
+  unlink(chat, wireId);
+  (chat.local as Map<string, string>).set(wireId, localId);
+  if (!chat.wireOf.has(localId)) chat.wireOf.set(localId, wireId);
+  else chat.sharedLocal.set(localId, (chat.sharedLocal.get(localId) ?? 1) + 1);
+}
+
+/** This wire id names no received file any more (`Chat.local`), nor does `wireOf` backwards. */
+function unlink(chat: Chat, wireId: string): void {
+  const localId = chat.local.get(wireId);
+  if (localId === undefined) return;
+  (chat.local as Map<string, string>).delete(wireId);
+  const shared = chat.sharedLocal.get(localId);
+  if (shared === undefined) chat.wireOf.delete(localId);
+  else if (shared > 2) chat.sharedLocal.set(localId, shared - 1);
+  else {
+    // One wire id is left for it: the one walking `local` finds.
+    chat.sharedLocal.delete(localId);
+    chat.wireOf.set(localId, [...chat.local].find(([, local]) => local === localId)![0]);
+  }
+}
+
+/**
+ * The wire id of a received file, by its local id: the first that names it in `local`, as walking it finds. Walked only
+ * for a local id several name; else read from `wireOf` at once.
+ */
+function wireIdOf(chat: Chat, localId: string): string | undefined {
+  if (chat.sharedLocal.has(localId)) return [...chat.local].find(([, local]) => local === localId)?.[0];
+  return chat.wireOf.get(localId);
+}
 
 /**
  * files/3 for every chat of this profile (WISP 501 rev 0.3): each chat's `ChatFiles`, the bytes in file
@@ -174,7 +229,7 @@ export class FileDesk {
   private chat(linkId: string): Chat {
     let chat = this.chats.get(linkId);
     if (chat) return chat;
-    const made: Chat = { local: new Map(), places: new Map(), announced: new Map(), withdrawn: new Map(), saving: Promise.resolve(), lastSaved: new Map(), unsaved: new Map(), refused: new Map(), unreported: new Map(), files: undefined as unknown as ChatFiles };
+    const made: Chat = { local: new Map(), wireOf: new Map(), sharedLocal: new Map(), places: new Map(), announced: new Map(), withdrawn: new Map(), saving: Promise.resolve(), lastSaved: new Map(), unsaved: new Map(), refused: new Map(), unreported: new Map(), files: undefined as unknown as ChatFiles };
     made.files = new ChatFiles({
       send: (frame) => { this.refusedHere(made, frame); return this.deps.send(linkId, frame); },
       decide: (file, again) => this.decide(linkId, file, again),
@@ -205,12 +260,12 @@ export class FileDesk {
       // Said on the floor, its offer not come yet: its bubble waits again (one withdrawn keeps the end it was given).
       if (file.announced && !file.wire3 && file.direction === "in") {
         if (!file.transfer) this.announcedHere(chat, file.announced, file.id, file.metadata?.size ?? 0, file.createdAt);
-        else { chat.local.set(file.announced, file.id); chat.withdrawn.set(file.announced, file.id); }
+        else { link(chat, file.announced, file.id); chat.withdrawn.set(file.announced, file.id); }
         continue;
       }
       if (!file.wire3) continue;
       records.push(file.wire3);
-      if (file.wire3.direction === "in") chat.local.set(file.wire3.id, file.id);
+      if (file.wire3.direction === "in") link(chat, file.wire3.id, file.id);
       if (!transferEnded(file.wire3)) this.restored.add(file.id);
       else if (file.wire3.state !== "done" || !unsettled.has(file.id)) {
         this.ended.add(file.id);
@@ -314,13 +369,13 @@ export class FileDesk {
     const chat = this.chats.get(linkId), said = chat?.announced.get(wireId);
     if (!chat || !said) return undefined;
     chat.announced.delete(wireId);
-    chat.local.delete(wireId);
+    unlink(chat, wireId);
     this.deps.transfers.delete(said.local);
     return said.local;
   }
 
   private announcedHere(chat: Chat, wireId: string, localId: string, size: number, at: number): void {
-    chat.local.set(wireId, localId);
+    link(chat, wireId, localId);
     chat.announced.set(wireId, { local: localId, at });
     // No direction: nothing to pause or cancel here before its offer comes.
     this.deps.transfers.set(localId, { state: "transferring", stage: "waiting", transferred: 0, size });
@@ -389,7 +444,7 @@ export class FileDesk {
   act(linkId: string, fileId: string, action: FileDeskAction): boolean {
     const chat = this.chat(linkId);
     const out = fileId.startsWith(`${linkId}-out-`);
-    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : [...chat.local].find(([, local]) => local === fileId)?.[0];
+    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : wireIdOf(chat, fileId);
     const record = wireId && chat.files.get(out ? "out" : "in", wireId);
     if (!wireId || !record) throw new Error("No such file transfer");
     const direction = out ? "out" : "in";
@@ -425,7 +480,7 @@ export class FileDesk {
    */
   async accept(linkId: string, fileId: string): Promise<boolean> {
     const chat = this.chat(linkId);
-    const wireId = fileId.startsWith(`${linkId}-out-`) ? undefined : [...chat.local].find(([, local]) => local === fileId)?.[0];
+    const wireId = fileId.startsWith(`${linkId}-out-`) ? undefined : wireIdOf(chat, fileId);
     if (wireId && chat.files.get("in", wireId)?.state === "asking") {
       const room = await (await fileBytes()).room().catch(() => null);
       const record = chat.files.get("in", wireId);
@@ -449,7 +504,7 @@ export class FileDesk {
     const chat = this.chats.get(linkId);
     if (!chat) return false;
     const out = fileId.startsWith(`${linkId}-out-`);
-    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : [...chat.local].find(([, local]) => local === fileId)?.[0];
+    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : wireIdOf(chat, fileId);
     const record = wireId && chat.files.get(out ? "out" : "in", wireId);
     if (!wireId || !record) return false;
     this.show(linkId, chat, record, chat.files.transferred(record.direction, wireId));
@@ -462,7 +517,7 @@ export class FileDesk {
     const chat = this.chats.get(linkId);
     if (!chat) return false;
     const out = fileId.startsWith(`${linkId}-out-`);
-    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : [...chat.local].find(([, local]) => local === fileId)?.[0];
+    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : wireIdOf(chat, fileId);
     const record = wireId && chat.files.get(out ? "out" : "in", wireId);
     return !!record && !transferEnded(record);
   }
@@ -472,13 +527,13 @@ export class FileDesk {
     const chat = this.chats.get(linkId);
     if (!chat) return;
     const out = fileId.startsWith(`${linkId}-out-`);
-    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : [...chat.local].find(([, local]) => local === fileId)?.[0];
+    const wireId = out ? fileId.slice(`${linkId}-out-`.length) : wireIdOf(chat, fileId);
     if (!wireId) return;
     chat.files.forget(out ? "out" : "in", wireId);
     clearTimeout(chat.unsaved.get(fileId)?.timer);
     chat.unsaved.delete(fileId);
     chat.refused.delete(fileId);
-    if (!out) { chat.local.delete(wireId); chat.announced.delete(wireId); chat.withdrawn.delete(wireId); }
+    if (!out) { unlink(chat, wireId); chat.announced.delete(wireId); chat.withdrawn.delete(wireId); }
     this.speeds.delete(fileId);
     this.unwatch(fileId);
   }
@@ -698,7 +753,7 @@ export class FileDesk {
     if (record.direction === "in" && !chat.local.has(record.id)) {
       // A new offer: its file and its message, then its record.
       const id = `${linkId}-in-${toBase64Url(randomBytes(12))}`;
-      chat.local.set(record.id, id);
+      link(chat, record.id, id);
       this.deps.wireIds(linkId)?.add(record.id);
       const { file } = record;
       const message: MessageFile = { id, name: file.name, size: file.size, mime: file.mime, ...(file.voice && { voice: file.voice }), ...(file.video && { video: file.video }), ...(file.image && { image: file.image }) };
@@ -752,7 +807,7 @@ export class FileDesk {
   private unkept(linkId: string, chat: Chat, wireId: string, id: string, error: unknown, said?: { local: string; at: number }): void {
     if (said) chat.announced.set(wireId, said);
     else {
-      chat.local.delete(wireId);
+      unlink(chat, wireId);
       this.deps.wireIds(linkId)?.delete(wireId);
       this.deps.transfers.delete(id);
       clearTimeout(chat.unsaved.get(id)?.timer);
@@ -825,15 +880,26 @@ export class FileDesk {
       const now = elapsed(), last = this.speeds.get(id);
       // Its first sample counts from bytes that moved: a show while it waits (the stall check, a session saying where it
       // stands) would make that sample span the quiet time, "6.7 kB/s · ~4 h left" on a 200 kB/s link.
-      if (!last) { if (progress) this.speeds.set(id, { bytes: transferred, at: now, rate: 0 }); }
-      else if (now - last.at >= 500) {
-        const rate = Math.max(0, (transferred - last.bytes) * 1000 / (now - last.at));
-        this.speeds.set(id, { bytes: transferred, at: now, rate: last.rate ? last.rate * 0.6 + rate * 0.4 : rate });
+      if (!last) { if (progress) this.speeds.set(id, { bytes: transferred, at: now, rate: 0, moved: now }); }
+      else {
+        if (progress) {
+          const gap = now - last.moved, close = (last.close ?? 0) + gap;
+          // Longer than any window, it is a quiet spell (one confirm, then a stall), not the file's pace: it starts over.
+          if (gap > FILE_LIMITS.stallMs / 2) { delete last.gap; last.close = 0; }
+          else if (gap >= MOVE_GAP_MIN_MS) moveGap(last, gap);
+          else if (close >= MOVE_GAP_MIN_MS) moveGap(last, close);
+          else last.close = close;
+          last.moved = now;
+        }
+        if (now - last.at >= 500) {
+          const rate = Math.max(0, (transferred - last.bytes) * 1000 / (now - last.at));
+          this.speeds.set(id, { ...last, bytes: transferred, at: now, rate: last.rate ? last.rate * 0.6 + rate * 0.4 : rate });
+        }
       }
-      const rate = this.speeds.get(id)?.rate ?? 0, movedAt = this.moved.get(id)?.at ?? now;
+      const speed = this.speeds.get(id), movedAt = this.moved.get(id)?.at ?? now;
       // Gone quiet: no speed, and the next one is taken afresh once the bytes move again.
-      if (rate && now - movedAt >= speedQuietMs(rate)) this.speeds.delete(id);
-      else if (rate) { view.rate = rate; this.checkSpeed(linkId, id, movedAt + speedQuietMs(rate) - now); }
+      if (speed?.rate && now - movedAt >= speedQuietMs(speed)) this.speeds.delete(id);
+      else if (speed?.rate) { view.rate = speed.rate; this.checkSpeed(linkId, id, movedAt + speedQuietMs(speed) - now); }
     } else this.speeds.delete(id);
     if (view.stage === "asking" && record.direction === "in") { this.asking.add(id); view.room = this.deps.transfers.get(id)?.room; void this.rooms(); }
     // Taken, asked about or not (first seen under way): the offers still waiting show the room it will use.
@@ -911,9 +977,9 @@ export class FileDesk {
     clearTimeout(armed?.timer);
     const check = setTimeout(() => {
       this.speedChecks.delete(id);
-      const view = this.deps.transfers.get(id), rate = this.speeds.get(id)?.rate, movedAt = this.moved.get(id)?.at;
-      if (!view?.rate || !rate || movedAt === undefined) return;
-      const left = movedAt + speedQuietMs(rate) - elapsed();
+      const view = this.deps.transfers.get(id), speed = this.speeds.get(id), movedAt = this.moved.get(id)?.at;
+      if (!view?.rate || !speed?.rate || movedAt === undefined) return;
+      const left = movedAt + speedQuietMs(speed) - elapsed();
       if (left > 0) return this.checkSpeed(linkId, id, left);
       this.speeds.delete(id);
       const quiet = { ...view };
