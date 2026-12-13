@@ -11,7 +11,7 @@ import { roadmapCandidates } from "./roadmap-candidates.mjs";
 import { roadmapTracks } from "./roadmap-tracks.mjs";
 import { siteFields } from "./wisp-header.mjs";
 import { readChanges, withRevisions } from "./wisp-changes.mjs";
-import { missingDocLinks, privateRefs } from "./doc-links.mjs";
+import { missingDocLinks, privateRefs, publishedFiles, publishedLinks } from "./doc-links.mjs";
 import { writeLlms } from "./llms.mjs";
 import { agentPromptJson } from "./agent-prompt.mjs";
 import { README, expectedReadme } from "./wisp-index.mjs";
@@ -133,6 +133,8 @@ const wispStems = new Set(numbering.map((entry) => entry.file.replace(/\.md$/, "
 for (const stem of readdirSync(resolve(source, "changes"))) {
   if (!wispStems.has(stem)) throw new Error(`docs/wisps/changes/${stem}/: no WISP ${stem}.md in numbering.json`);
 }
+// Where each published document is served: its relative links point there (doc-links.mjs, publishedLinks).
+const published = publishedFiles(paths, numbering);
 const entries = paths.map((sourcePath) => {
   const file = basename(sourcePath);
   const stem = file.replace(/\.md$/, "");
@@ -147,7 +149,7 @@ const entries = paths.map((sourcePath) => {
   // Nor an issue of another repository named with no owner, which a reader may not be able to open.
   const unopenable = privateRefs(body);
   if (unopenable.length) throw new Error(`${sourcePath}: cites another repository's issue as <repo>#N, which a reader may not open (write owner/repo#N for an upstream one): ${unopenable.join(", ")}`);
-  writeFileSync(resolve(destination, file), body);
+  writeFileSync(resolve(destination, file), publishedLinks(body, sourcePath, published));
   return {
     file,
     sourcePath,
