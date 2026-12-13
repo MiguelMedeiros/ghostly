@@ -8,7 +8,7 @@ import type { EngineState, GroupView, LinkView, MessageFile } from "@ghostly/bro
 import { callApi, type ApiContext } from "../src/api";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
-import { chatViewOf } from "./support/chatView";
+import { chatViewOf, groupViewOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -39,7 +39,7 @@ const NOT_THERE = "That message is not in this chat, or cannot be replied to";
 /** `missing`: the engine refuses the reply; `there`: a row it refuses is in the chat (or group) all the same. */
 function fake(missing = false, there?: { id: string }) {
   const node = {
-    chatView: chatViewOf,
+    chatView: chatViewOf, groupView: groupViewOf,
     getState: () => ({ links: [link], groups: [group], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState,
     messagePage: vi.fn(async () => ({ messages: [], more: true })),
     getMessages: vi.fn(async () => []),

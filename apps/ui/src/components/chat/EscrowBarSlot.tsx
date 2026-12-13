@@ -1,9 +1,15 @@
 import { Suspense, lazy, type RefObject } from "react";
 import { useEngineValue } from "../../lib/engineState";
+import { loadSettings } from "../../lib/settings";
 
-const LazyActiveEscrowBar = lazy(() =>
-  import("../ActiveEscrowBar").then((m) => ({ default: m.ActiveEscrowBar })),
-);
+// With the app language's card strings (a chunk per language), so the bar's first frame is in them, not in English.
+const LazyActiveEscrowBar = lazy(async () => {
+  const [m] = await Promise.all([
+    import("../ActiveEscrowBar"),
+    import("../escrowCard/i18n").then((i18n) => i18n.loadEscrowCardLocale(loadSettings().language)),
+  ]);
+  return { default: m.ActiveEscrowBar };
+});
 
 /**
  * Zero-overhead lazy mount gate for `ActiveEscrowBar`:

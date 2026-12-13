@@ -1562,6 +1562,8 @@ describe("WISP / v1.17 Cashu -> Bitcoin Layer 1 Swap Core (cashuOnchainSwap)", (
         expect(exactBoltz.quote.totalCashuSats).toBe(exactBoltz.quote.invoiceAmountSats + 100 + 3);
         const summary = formatCashuL1WithdrawalSummary(exactBoltz.quote, "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx");
         expect(summary).toContain("boltz_reverse_swap");
+        // The review says the claim waits for the lockup's first confirmation.
+        expect(summary).toMatch(/claimed once Boltz's lockup has 1 confirmation$/);
       }
 
       // Mode B: Budget sweep (`sendCashuSats = 40_000`) via Boltz Reverse Swap

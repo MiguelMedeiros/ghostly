@@ -19,7 +19,7 @@ import { type StoredFile } from "../shared/idb";
 import { type DeviceGateView } from "../devices/gate";
 import { isRefusalId } from "../shared/refusals";
 import { storedSize } from "../shared/storedFiles";
-import type { EngineState, LinkView, MessageDetails, MessageFile, GroupView, Settings, StoredLink, StoredMessage, StoredPin } from "../shared/types";
+import type { EngineState, LinkView, MessageDetails, MessageFile, GroupP2PCallSignalIn, GroupView, Settings, StoredLink, StoredMessage, StoredPin } from "../shared/types";
 import { type MessageChanges } from "../shared/messageChanges";
 import { pairedWireReply } from "../shared/replies";
 import { isJoinNotice } from "../shared/edits";
@@ -818,6 +818,8 @@ export interface NodeEvents {
   /** Only what changed in a chat's or group's history; without it, `onMessages` gets the whole history on each change. */
   onMessageChanges?(linkId: string, changes: MessageChanges): void;
   onCallSignal(linkId: string, signal: string): void;
+  /** A member's WebRTC signal for this side's session in a private group's call (WISP 603), checked; never stored. */
+  onGroupP2PCallSignal?(groupId: string, signal: GroupP2PCallSignalIn): void;
   /** A contact's mini-app frame in a 1:1 chat, already checked (`apps/1`, WISP 1200 § In a chat); never stored. */
   onAppFrame?(linkId: string, event: AppFrameEvent): void;
   /** The contact's app asks for a range of a file this side's app serves (`app-ranges/1`): a page answers with `appRangeAnswer`. */

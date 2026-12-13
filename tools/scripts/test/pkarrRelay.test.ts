@@ -2292,6 +2292,27 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     expect(idleRelay.stats().subscribers).toBe(0);
   }, 20_000);
 
+  it("a subscribe the relay reads after closing an idle WebSocket holds no keys for that address", async () => {
+    const relay = await boot({ proxies: 1, limits: { unsubscribedIdleMs: 50, maxKeysPerIp: 2 } });
+    const url = `ws://127.0.0.1:${relay.port}/subscribe`;
+    const late = await openWs(url, { "X-Forwarded-For": "198.51.100.41" });
+    closers.push(async () => late.ws.close());
+    const lateClosed = new Promise<number>((done) => late.ws.once("close", (code) => done(code)));
+    // A busy relay (here, this process blocked) reads the subscribe only after its idle timer has closed the socket.
+    late.ws.send(JSON.stringify({ op: "subscribe", keys: [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32], initial: false }));
+    const until = Date.now() + 120;
+    while (Date.now() < until) { /* hold the event loop past unsubscribedIdleMs */ }
+    expect(await lateClosed).toBe(1000);
+    await waitFor(() => relay.stats().subscribers === 0, 2000, "the idle socket to go");
+    expect(relay.stats().subscribedKeys).toBe(0);
+
+    // The same address subscribes its full share again on a new connection.
+    const again = await openWs(url, { "X-Forwarded-For": "198.51.100.41" });
+    closers.push(async () => again.ws.close());
+    again.ws.send(JSON.stringify({ op: "subscribe", keys: [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32], initial: false }));
+    expect(await again.nextMessage()).toMatchObject({ op: "subscribed", count: 2 });
+  }, 10_000);
+
   it("parses settings, flags typos, formats listenProblem, and shuts down server.mjs cleanly on SIGTERM", async () => {
     expect(readSettings({})).toEqual({
       port: 49490,
