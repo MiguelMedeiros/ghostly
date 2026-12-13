@@ -113,7 +113,7 @@ export class DaemonClient {
   /** This client closed the connection: what was still unanswered is its own doing, not a daemon that stopped. */
   private leaving = false;
   private eventListener: ((event: GhostlyEvent) => void) | null = null;
-  private closedListener: (() => void) | null = null;
+  private closedListener: ((ownClose: boolean) => void) | null = null;
   /** While paused: the events of the chunk already read, given to the listener on resume. */
   private held: GhostlyEvent[] | null = null;
   private greeted = false;
@@ -170,7 +170,7 @@ export class DaemonClient {
       if (!this.verified) this.settle.reject(why);
       for (const waiting of this.pending.values()) waiting.reject(waiting.written && !this.refusal && !this.leaving ? stoppedUnanswered(waiting.method) : why);
       this.pending.clear();
-      this.closedListener?.();
+      this.closedListener?.(this.leaving);
     });
     socket.on("error", () => {});
   }
@@ -225,8 +225,11 @@ export class DaemonClient {
     });
   }
 
-  /** Events after `since` (replayed from the journal), then every new one, until the connection closes. */
-  async subscribe(since: number | undefined, listener: (event: GhostlyEvent) => void, onClosed?: () => void): Promise<{ lastSeq: number }> {
+  /**
+   * Events after `since` (replayed from the journal), then every new one, until the connection closes. `onClosed` is
+   * told whether this client closed it (`close`, `destroy`, a call that timed out) rather than the daemon.
+   */
+  async subscribe(since: number | undefined, listener: (event: GhostlyEvent) => void, onClosed?: (ownClose: boolean) => void): Promise<{ lastSeq: number }> {
     this.eventListener = listener;
     this.closedListener = onClosed ?? null;
     return this.call("events.subscribe", since === undefined ? {} : { since }) as Promise<{ lastSeq: number }>;

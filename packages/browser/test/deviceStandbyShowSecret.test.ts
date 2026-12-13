@@ -128,6 +128,32 @@ describe("a standby's turn read and a set-update", () => {
     expect(packetKind(record)).toBe("valid");
   });
 
+  it("a set-update that lands behind the read's look at the record and before its mark is stored: neither the mark nor the packet is kept on the new record", async () => {
+    const s = await setup(0x48);
+    let record = s.record;
+    let pending: DevicePatch | null = s.update;
+    const write = (next: DeviceRecord) => (record = { ...next, saved: record.saved + 1 });
+    const store: TurnStore = {
+      read: async () => record,
+      amend: async (_p, patch, ifSecret) => {
+        // The set-update's write was queued ahead of the one that stores the mark of the read.
+        if (pending && "seenSequence" in patch) { write(amend(record, pending)); pending = null; }
+        return ifSecret !== undefined && record.d !== ifSecret ? record : write(amend(record, patch));
+      },
+      move: async (p, to: StoredDeviceState, patch: DevicePatch = {}) => write(transition(record, p, to, patch)),
+    };
+    const outcome = await s.keeper(store).check(false);
+    expect(pending).toBeNull();
+    expect(outcome.kind).toBe("wait");
+    // The record is as the set-update wrote it: the new secret, no packet, the mark started again.
+    expect(record.d).toBe(toBase64Url(s.newD));
+    expect(record.turnPacket).toBeUndefined();
+    expect(record.seenSequence).toBe(0);
+    await expect(s.keeper(store).check(false)).resolves.toMatchObject({ kind: "show", screen: "active-on", device: "Desktop" });
+    expect(packetKind(record)).toBe("valid");
+    await expect(s.keeper(store).read()).resolves.toMatchObject({ good: true });
+  });
+
   it("a forced takeover whose read of the old address is out when a set-update is taken: nothing is put, it stays standby", async () => {
     const s = await setup(0x60);
     await putDeviceRecord(s.record);

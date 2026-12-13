@@ -52,7 +52,7 @@ describe("Tasks and Usage panels on a phone: 44 px targets and safe-area insets"
     safe.insets = { top: 0, right: 47, bottom: 21, left: 47 };
     const { user } = renderApp(<TasksButton rows={taskRows} />);
     const button = screen.getByTestId("chat-tasks");
-    expect(button).toHaveClass("max-md:w-[44px]", "max-md:h-[44px]");
+    expect(button).toHaveClass("touch:w-[44px]", "touch:h-[44px]");
 
     await user.click(button);
     const panel = screen.getByTestId("chat-tasks-panel");
@@ -66,7 +66,7 @@ describe("Tasks and Usage panels on a phone: 44 px targets and safe-area insets"
     const finished = within(panel).getByTestId("chat-tasks-finished-toggle");
     await user.click(finished);
     expect(finished).toHaveAttribute("aria-expanded", "true");
-    expect(finished).toHaveClass("max-md:min-h-11");
+    expect(finished).toHaveClass("touch:min-h-11");
     expect(finished).not.toHaveClass("max-md:!min-h-0");
   });
 
