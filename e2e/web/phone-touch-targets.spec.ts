@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "@playwright/test";
 import { APP_URL, STORE_URL, serveStore, testStore } from "../support/appStore";
 import { copiedBy } from "../support/clipboard";
+import { composerRow } from "../support/composer";
 import { chat, connect, expect, link, say, test, type Peer } from "../support/fixtures";
 import { pair } from "../support/paired";
 import { smallTargets } from "../support/touchTargets";
@@ -979,6 +980,66 @@ test("on a phone Show all under an app's or a store's description is a 44 px tar
     }
   }
   expect(small, "Show all under a description under 44 × 44 px on a phone").toEqual([]);
+});
+
+/**
+ * A phone on its side (874 × 402) or a tablet is 768 px wide or more: the buttons the Apps page, Add, a chat's Apps and
+ * an app's card are made of were 44 px tall under 768 px only, so there their Open, Check, Cancel, Close and Join took
+ * taps on 40-41 px. Each screen in English and in Arabic, the contact's card in English.
+ */
+test("on a phone on its side the Apps page's, Add's, a chat's Apps and an app card's buttons are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:apps.page", "@feature:apps.chat.card", "@feature:app.i18n"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(4 * 60_000);
+  const side = { width: 874, height: 402 };
+  const store = await testStore({});
+  const [alice, bob] = await Promise.all([peer("side-apps", { mobile: true, viewport: side }), peer("side-apps-bob", { mobile: true, viewport: side })]);
+  await serveStore(alice.context, store);
+  await serveStore(bob.context, store);
+  const { page } = alice;
+  const small: string[] = [];
+  const measure = async (where: string, target: Page, ...buttons: Locator[]) => {
+    for (const button of buttons) {
+      await expect(button).toBeVisible();
+      await button.evaluate((el) => { el.scrollIntoView({ block: "center" }); el.setAttribute("data-measured", ""); });
+    }
+    for (const found of await smallTargets(target, 44, "[data-measured]")) small.push(`${where}: ${found.name} ${found.width}×${found.height} (${found.stops})`);
+    await target.screenshot({ path: testInfo.outputPath(`${where.replace(/\W+/g, "-")}.png`) });
+  };
+
+  await page.goto("/#/apps");
+  await page.getByTestId("apps-add").click();
+  await page.getByTestId("apps-add-url").fill(STORE_URL);
+  await page.getByTestId("apps-add-check").click();
+  await page.getByTestId("apps-add-store-confirm").click();
+  await page.getByTestId("app-store").filter({ hasText: store.storeName }).getByTestId("app-listing-install").click();
+  await page.getByTestId("app-install").getByTestId("app-install-confirm").click();
+  await expect(page.getByTestId("installed-app")).toBeVisible();
+  await page.goto("/#/");
+  await pair(alice, bob);
+
+  for (const [language, dir] of [["en", "ltr"], ["ar", "rtl"]] as const) {
+    await page.goto("/#/apps");
+    if (language !== "en") await speak(alice, language, dir);
+    await measure(`${language} Apps page`, page, page.getByTestId("installed-app-open"), page.getByTestId("studio-app-pls-escrow-open"));
+    await page.getByTestId("apps-add").click();
+    await page.getByTestId("apps-add-url").fill(STORE_URL);
+    const check = page.getByTestId("apps-add-check");
+    // Cancel is the button before Check.
+    await measure(`${language} Add`, page, check, check.locator("xpath=preceding-sibling::button[1]"));
+    await page.keyboard.press("Escape");
+    await page.goto("/#/");
+    await page.getByTestId("chat-row").first().click();
+    await (await composerRow(page, "composer-apps")).click();
+    const sheet = page.getByTestId("chat-apps");
+    await measure(`${language} chat's Apps`, page, sheet.getByTestId("chat-app-open"), sheet.getByTestId("chat-studio-pls-escrow-open"), sheet.locator("button").last());
+    if (language === "en") {
+      await sheet.getByTestId("chat-app-open").click();
+      await expect(page.getByTestId("mini-app")).toBeVisible();
+    } else await page.keyboard.press("Escape");
+  }
+
+  await bob.page.getByTestId("chat-row").first().click();
+  await measure("en contact's app card", bob.page, chat(bob).getByTestId("app-card").getByTestId("app-card-install"));
+  expect(small, "the Apps screens' buttons under 44 × 44 px on a phone on its side").toEqual([]);
 });
 
 /**

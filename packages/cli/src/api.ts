@@ -85,7 +85,7 @@ const SETTABLE_KINDS = {
   relays: "strings", irohRelays: "strings", hyperdhtRelay: "string",
   iceServers: "ice", publicProfiles: "boolean", online: "boolean", shareProfile: "boolean", sendTyping: "boolean", nick: "string",
   autoDownloads: "boolean", serveFiles: "boolean", daemonPresence: "boolean",
-  escrowAutoApproveSats: "number", escrowOwnerChat: "string",
+  escrowAutoApproveSats: "number", escrowOwnerChat: "string", escrowMainnetBeta: "boolean",
 } as const satisfies Partial<Record<keyof Settings, "strings" | "string" | "boolean" | "ice" | "number">>;
 export const SETTABLE: Record<string, "strings" | "string" | "boolean" | "ice" | "number"> = SETTABLE_KINDS;
 /**
@@ -104,7 +104,7 @@ const SETTING_DEFAULTS: { [K in Settable as undefined extends Settings[K] ? K : 
   irohRelays: () => [...DEFAULT_IROH_RELAYS], hyperdhtRelay: () => DEFAULT_HYPERDHT_RELAY,
   publicProfiles: () => true, shareProfile: () => true, sendTyping: () => true, autoDownloads: () => true, serveFiles: () => true,
   daemonPresence: () => false,
-  escrowAutoApproveSats: () => 0, escrowOwnerChat: () => "",
+  escrowAutoApproveSats: () => 0, escrowOwnerChat: () => "", escrowMainnetBeta: () => false,
 };
 
 /**
@@ -1039,8 +1039,9 @@ const METHODS: Record<string, Method> = {
     const message = await node(ctx).getMessage(link.id, messageId);
     if (!message) throw noMessage(messageId, { group: false, ref: str(params, "chat", true) });
     // A waiting text of mine is cancelled; one the outbox already handed to the link may be out, so the engine deletes it
-    // for everyone instead, and `everyone` says so.
-    const { everyone } = node(ctx).deleteMessage({ linkId: link.id, messageId });
+    // for everyone instead, and `everyone` says so. A one-shot ends with its answer: it waits until the message is gone.
+    const at = { linkId: link.id, messageId };
+    const { everyone } = ctx.mode === "one-shot" ? await node(ctx).deleteMessageNow(at) : node(ctx).deleteMessage(at);
     ctx.companion?.noteMessageDeleted(`chat:${link.id}`, messageId);
     if (purge) await purgeMessage(ctx, message);
     return { chat: link.id, messageId, deleted: messageId, everyone, ...purged };
@@ -1951,10 +1952,18 @@ const LOOKUPS: Record<string, Lookup> = { ...IDENTITY_LOOKUPS, ...SERVICE_LOOKUP
 
 /**
  * Throws what `method` answers an id that names nothing, with no chat started; else starts every chat and group the
- * run left unstarted (main.ts `LOOKED_UP_FIRST`), as a run that left none would have.
+ * run left unstarted (main.ts `LOOKED_UP_FIRST`), as a run that left none would have. `call hangup <chat>` starts that
+ * chat alone: a call rings in its own chat. It started every saved one to say "No call in chat": with 1,000 chats,
+ * 4.1 s, 5.2 s of CPU and 29 relay requests instead of 0.5 s.
  */
 export async function startOnceFound(ctx: ApiContext, method: string, params: Params): Promise<void> {
-  if (Object.hasOwn(LOOKUPS, method)) await LOOKUPS[method](ctx, params);
+  const found: unknown = Object.hasOwn(LOOKUPS, method) ? await LOOKUPS[method](ctx, params) : undefined;
+  if (method === "call.hangup" && typeof found === "string") return node(ctx).startDeferredChat(found);
+  // `identity remove`: the chats its proof is shared in, and no group (identities.ts `removedFrom`).
+  if (method === "identity.remove" && Array.isArray(found)) {
+    for (const linkId of found) await node(ctx).startDeferredChat(linkId as string);
+    return;
+  }
   await node(ctx).startDeferredChats();
 }
 

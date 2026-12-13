@@ -77,4 +77,24 @@ describe("the Desktop's discovery status", () => {
     expect(transport.discovery!().path).toEqual({ via: "relay", relay: "http://127.0.0.1:46401" });
     expect(asked()).toBe(2);
   });
+
+  it("asks about a later read within 2 s when the phone's clock was set back meanwhile", async () => {
+    const transport = createTauriTransport();
+    await transport.resolve(key, { background: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(transport.discovery!().path).toEqual({ via: "dht" });
+
+    tauri.invoke.mockImplementation(async (command: string) => {
+      if (command === "pkarr_status") return structuredClone(rust);
+      if (command === "resolve_records") { rust.path = { via: "relay", relay: "http://127.0.0.1:46401" }; return null; }
+      return undefined;
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    // The network's time, or the user, sets the clock an hour back: the last ask now reads as an hour ahead.
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    await transport.resolve(key);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(transport.discovery!().path).toEqual({ via: "relay", relay: "http://127.0.0.1:46401" });
+    expect(asked()).toBe(2);
+  });
 });

@@ -33,7 +33,7 @@ describe("settings set", () => {
   it("refuses an unknown key or a value of the wrong kind as a usage error, before the profile opens", { timeout: 60_000 }, async () => {
     // Both opened the profile, asked the Pkarr relays, then answered bad_request (exit 1) with no "did you mean".
     const dir = home("settings-usage");
-    const keys = "relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, nick, autoDownloads, serveFiles, daemonPresence, escrowAutoApproveSats, escrowOwnerChat";
+    const keys = "relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, nick, autoDownloads, serveFiles, daemonPresence, escrowAutoApproveSats, escrowOwnerChat, escrowMainnetBeta";
     const usage = (args: string[]) => ghostly(["--home", dir, "settings", "set", ...args]);
     expect(error(await usage(["sendtyping", "false"]), "usage", 2).message).toBe(`sendtyping is not a setting the CLI changes (did you mean sendTyping?): ghostly settings set takes ${keys} (ghostly help settings set)`);
     expect(error(await usage(["SENDTYPING", "false"]), "usage", 2).message).toContain("(did you mean sendTyping?)");
