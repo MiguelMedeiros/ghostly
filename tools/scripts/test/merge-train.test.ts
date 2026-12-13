@@ -2761,6 +2761,25 @@ describe("one pull request alone", () => {
       expect(repo.landed).toContain("#11");
     });
 
+    it("does not push the second rebase of one with changes needed on its queued (reviewed) head", async () => {
+      const { repo, first, pushes } = await unpushed();
+      const now = Date.now();
+      repo.comments.get(11)!.push({ id: 779, body: "Review: changes needed (head h11)", user: { login: "MiguelMedeiros" }, created_at: new Date(now - 60_000).toISOString(), author_association: "OWNER" });
+      await repo.run({ now });
+      expect(repo.pulls.get(11)!.sha).toBe(first);
+      expect(repo.pushes).toHaveLength(pushes);
+    });
+
+    it("does not land the pushed second rebase of one with changes needed on the train's first rebase", async () => {
+      const { repo, first, pushes } = await unpushed();
+      await pushedAfter(repo, first, pushes);
+      const now = Date.now();
+      repo.comments.get(11)!.push({ id: 780, body: `Review: changes needed (head ${first.slice(0, 7)})`, user: { login: "MiguelMedeiros" }, created_at: new Date(now - 60_000).toISOString(), author_association: "OWNER" });
+      repo.settle();
+      await repo.run({ now });
+      expect(repo.landed).not.toContain("#11");
+    });
+
     it("keeps the mark of one whose rebase was pushed, held while its CI ran: red after the hold, it gets its second run", async () => {
       const repo = fakeRepo();
       repo.add(11, { behind: true });
@@ -4154,6 +4173,25 @@ describe("a pull request on hold (queue:hold)", () => {
     expect(repo.comments.get(11)!.filter((c) => c.user?.login === "train").at(-1)!.body).toMatch(/Waiting: a reviewer asked for changes on its head at 10:00 UTC/);
   });
 
+  it("never merges a lone one in flight with changes needed on its queued (reviewed) head posted right before it lands", async () => {
+    const repo = fakeRepo();
+    repo.add(11, { behind: true });
+    await repo.run();
+    repo.settle();
+    expect(repo.pulls.get(11)!.sha).not.toBe("h11"); // its head is the train's rebase; its mark keeps h11
+    // Posted after the run read the line and decided to land it: only the read right before the merge sees it.
+    const pull = repo.gh.pull;
+    repo.gh.pull = async (n) => {
+      repo.gh.pull = pull;
+      repo.comments.get(11)!.push({ id: 8000, body: "Review: changes needed (head h11)", user: { login: "MiguelMedeiros" }, created_at: "2026-10-09T10:00:00Z", author_association: "OWNER" });
+      return pull(n);
+    };
+    const r = await repo.run();
+    expect(repo.merges).toEqual([]);
+    expect(r.merged).toEqual([]);
+    expect(r.log).toContain("#11 changed or left the line since this run read it, so it does not land alone.");
+  });
+
   it("does not cancel a held one's own full CI while it waits behind the base", async () => {
     const repo = fakeRepo();
     for (const n of [11, 12]) repo.add(n);
@@ -4478,6 +4516,45 @@ describe("a pull request with a review running (Review: in progress)", () => {
     expect(r.dropped).toEqual([]);
     expect(repo.pulls.get(11)).toMatchObject({ open: true, labels: [LABEL.queue] });
     expect(said(repo, 11)).toMatch(/1st\*\*\. Waiting: a review is running on its head/);
+  });
+
+  describe("a lone one the train rebased: a verdict on the queued (reviewed) head counts on the train's rebase", () => {
+    const lone = async (body: string, priority = false) => {
+      const repo = fakeRepo();
+      repo.add(11, { behind: true, priority });
+      expect((await repo.run({ now: start - 60 * 60_000 })).inFlight).toBe(11);
+      expect(repo.pulls.get(11)!.sha).not.toBe("h11"); // its head is the train's rebase; its mark keeps h11
+      review(repo, 11, body);
+      repo.settle(); // green on the train's rebase: without the review it would land now
+      await repo.run({ now: start + 5 * 60_000 });
+      return repo;
+    };
+
+    it("holds it with changes needed on the queued head, queue:priority too", async () => {
+      for (const priority of [false, true]) {
+        const repo = await lone("Review: changes needed (head h11)", priority);
+        expect(repo.landed).toEqual([]);
+        expect(said(repo, 11)).toMatch(/Waiting: a reviewer asked for changes on its head at 19:45 UTC/);
+      }
+    });
+
+    it("holds it with a review running on the queued head, but not one with queue:priority", async () => {
+      expect((await lone("Review: in progress (head h11)")).landed).toEqual([]);
+      expect((await lone("Review: in progress (head h11)", true)).landed).toEqual(["#11"]);
+    });
+
+    it("holds it with changes needed on the train's rebase, and lets it land on an approval of the queued head", async () => {
+      const repo = fakeRepo();
+      repo.add(11, { behind: true });
+      await repo.run({ now: start - 60 * 60_000 });
+      review(repo, 11, `Review: changes needed (head ${repo.pulls.get(11)!.sha})`);
+      repo.settle();
+      await repo.run({ now: start + 5 * 60_000 });
+      expect(repo.landed).toEqual([]);
+      review(repo, 11, "Review: approved (head h11)", start + 10 * 60_000);
+      await repo.run({ now: start + 11 * 60_000 });
+      expect(repo.landed).toEqual(["#11"]);
+    });
   });
 
   it("stops a green batch's landing on dev at one whose review started since it boarded", async () => {
