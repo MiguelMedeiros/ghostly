@@ -85,6 +85,25 @@ describe("one Enter, one message", () => {
     window.dispatchEvent(new Event("pagehide"));
     expect(getSessionDraft("queue")).toBe("look\ndraft!");
   });
+
+  it("in a group, the members it named and those picked in the field open now come back in their places", async () => {
+    const mentions = { candidates: [{ key: "bobkey", name: "Bob", tag: "bobk" }] };
+    const { user, rerender } = composer({ mentions });
+    await user.type(field(), "@Bo");
+    await user.click(await screen.findByTestId("mention-option"));
+    await user.type(field(), "look{Enter}");
+    expect(sent()).toEqual(["@Bob look"]);
+    window.dispatchEvent(new Event("pagehide"));
+    rerender(<LockScreenProvider><MessageInput key="again" draftId="queue" onSend={onSend} mentions={mentions} /></LockScreenProvider>);
+    await user.type(field(), "@Bo");
+    await user.click(await screen.findByTestId("mention-option"));
+    await user.type(field(), "hi");
+    await finish("Too many messages");
+    expect(field()).toHaveValue("@Bob look\n@Bob hi");
+    await user.type(field(), "{Enter}");
+    expect(onSend).toHaveBeenLastCalledWith("@Bob look\n@Bob hi", [{ k: "bobkey", o: 0, l: 4 }, { k: "bobkey", o: 10, l: 4 }]);
+    await finish();
+  });
 });
 
 /** A keydown as the browser sends it, with the time it came at. */
