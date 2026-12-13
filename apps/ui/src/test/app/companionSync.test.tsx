@@ -5,6 +5,7 @@ import { engine } from "@ghostly/browser/platform/engine";
 import { applyCompanionReadCursors, resetCompanionReadCursors } from "@ghostly/browser/platform/sync";
 import type { CompanionStatusView, CompanionSyncResultView } from "@ghostly/browser/shared/types";
 import { Sidebar } from "../../components/Sidebar";
+import { CompanionSyncSection } from "../../components/devices/CompanionSyncSection";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { groupReadAt } from "../../lib/groups";
 import { hashPassword } from "../../lib/settings";
@@ -440,5 +441,58 @@ describe("Profile Companion Sync lazy UI", () => {
     const peerRow = await screen.findByTestId("companion-peer-row");
     expect(peerRow).toHaveTextContent("Home Pi");
     expect(document.documentElement).toHaveAttribute("dir", "rtl");
+  });
+});
+
+describe("Companion Sync errors and the 5 s background refresh", () => {
+  const later = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  it("an error one background refresh put up goes once the next refresh works", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "setTimeout"] });
+    try {
+      let calls = 0;
+      fakeEngine.on("companionStatus", () => {
+        calls += 1;
+        if (calls === 2) throw new Error("The engine is restarting");
+        return makeStatus();
+      });
+      renderApp(<CompanionSyncSection />);
+      await later(0);
+      expect(screen.getByTestId("companion-peer-row")).toHaveTextContent("Home Pi");
+      expect(screen.queryByTestId("companion-error")).toBeNull();
+      await later(5_000);
+      expect(calls).toBe(2);
+      expect(screen.getByTestId("companion-error")).toHaveTextContent("The engine is restarting");
+      await later(5_000);
+      expect(calls).toBe(3);
+      expect(screen.queryByTestId("companion-error")).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("an error Sync now put up stays through background refreshes that work, also after one that failed", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "setTimeout"] });
+    try {
+      let calls = 0;
+      fakeEngine.on("companionStatus", () => {
+        calls += 1;
+        if (calls === 2) throw new Error("The engine is restarting");
+        return makeStatus();
+      });
+      fakeEngine.on("syncCompanionNow", () => { throw new Error("Home Pi did not answer"); });
+      renderApp(<CompanionSyncSection />);
+      await later(0);
+      // A background refresh fails, then Sync now fails: the error on screen is Sync now's.
+      await later(5_000);
+      expect(screen.getByTestId("companion-error")).toHaveTextContent("The engine is restarting");
+      act(() => screen.getByTestId("companion-sync-all").click());
+      await later(0);
+      expect(fakeEngine.callsTo("syncCompanionNow")).toHaveLength(1);
+      expect(screen.getByTestId("companion-error")).toHaveTextContent("Home Pi did not answer");
+      // The refreshes after it work: Sync now's error stays.
+      await later(5_000);
+      await later(5_000);
+      expect(calls).toBe(4);
+      expect(screen.getByTestId("companion-error")).toHaveTextContent("Home Pi did not answer");
+    } finally { vi.useRealTimers(); }
   });
 });

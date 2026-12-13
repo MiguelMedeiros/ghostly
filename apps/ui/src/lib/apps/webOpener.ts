@@ -16,6 +16,7 @@ import { CHAT_CLOSED, chatDeletedSince, LOCKED, lockedSince, registerRunningApp,
 import type { AppsPlatform, LinkedFilesHost } from "../platform";
 import { openLayer } from "../layerHistory";
 import { ownDirection } from "../ownDirection";
+import { callWindowOn, onCallWindowShown } from "../serviceWindows";
 
 export interface WebOpenerOptions {
   apps: () => AppsPlatform | null | undefined;
@@ -162,6 +163,9 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
     // Another app opened alone, pressed after this one and up while this one was on its way, is what the person wants
     // now: this one starts nothing, nor lands over it. A newer one refused meanwhile chose nothing: this one still opens.
     if (turn < aloneShown) return "superseded";
+    // Drawn over the whole app, a call's windows too: not over a call on screen, ringing or on (one that comes later
+    // hides it, below), as a contact's shared app does not. Its Open was pressed before the call came, or during it.
+    if (callWindowOn()) throw new Error("call-on: A call is on screen");
     aloneShown = turn;
     const before = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     const overlay = document.createElement("div");
@@ -205,12 +209,34 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
     close.focus({ preventScroll: true });
     // Back (Android's back gesture) closes it, as it does every dialog and sheet: without an entry of its own, Back moved
     // the page under it to the one before, the app stayed on top, and Close then left the focus nowhere.
-    const closed = openLayer(() => end());
+    let closed = openLayer(() => end());
+    // A call that rings or starts is drawn in the shell this layer made inert, under it: the app makes way for it, or
+    // the call could be neither seen nor answered. It is the person's own app, not a contact's: hidden, not stopped (an
+    // unsaved edit, a game in progress stays), with what it made inert live again, and back as it was once no call's
+    // window is on screen (the ringing declined or missed; answered, once the call ends). Hidden, Back closes nothing
+    // of it: the person cannot see it.
+    let hidden = false;
+    const hide = () => {
+      if (hidden || !overlay.isConnected) return;
+      hidden = true;
+      overlay.hidden = true;
+      for (const node of layer.under) node.inert = false;
+      closed();
+    };
+    const show = () => {
+      if (!hidden || !overlay.isConnected) return;
+      hidden = false;
+      overlay.hidden = false;
+      for (const node of layer.under) node.inert = true;
+      closed = openLayer(() => end());
+    };
+    const madeWay = onCallWindowShown(hide, show);
 
     /** Its stopped layer, registered until it goes as a running app is (`onStop` below). */
     let release = () => {};
     const dismiss = () => {
       release();
+      madeWay();
       closed();
       // One that goes from under another (stopped, taken down) leaves what it made inert to the one above it.
       const at = stack.indexOf(layer);
@@ -220,6 +246,8 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
       else for (const node of layer.under) node.inert = false;
       overlay.remove();
       if (alone.get(place) === overlay) alone.delete(place);
+      // Gone while hidden (the profile locked, taken down): the focus is the call's, where it stays.
+      if (hidden) return;
       const row = document.querySelector<HTMLElement>(`[data-testid=installed-app][data-ref="${CSS.escape(ref)}"] [data-testid=installed-app-open]`);
       (before?.isConnected ? before : row)?.focus({ preventScroll: true });
     };

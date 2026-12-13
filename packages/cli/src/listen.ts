@@ -31,7 +31,7 @@ export interface ListenOptions {
   turns?: boolean;
   /** `--translate`: the event with its received message's `translation` (translate.ts), before a turn is made of it. */
   translate?: (event: GhostlyEvent) => Promise<GhostlyEvent>;
-  /** The first wait before a webhook is tried again (500 ms), doubled each time up to a minute. */
+  /** The first wait before a webhook, or a `--from` lookup that failed, is tried again (500 ms), doubled each time up to a minute. */
   retryMs?: number;
   /**
    * The cursor could not be written (a full disk): the listener stops. Run on, each event was said on stderr and the
@@ -66,7 +66,11 @@ export class Allowlist {
   /** Lookups not answered yet, one per chat. */
   private readonly asking = new Map<string, Promise<string | undefined>>();
 
-  /** `peerOf`: a chat's contact key (null when it has none yet, or the chat is gone). */
+  /**
+   * `peerOf`: a chat's contact key (null when it has none yet, or the chat is gone: a `not_found` says so too). Any
+   * other throw is a lookup that failed (the daemon restarting, a timeout), not "no key": `allows` throws it, and
+   * `listen` holds the event until a lookup answers.
+   */
   constructor(private readonly chats: ReadonlySet<string>, private readonly keys: ReadonlySet<string>, private readonly groups: ReadonlySet<string>, private readonly peerOf: (chat: string) => Promise<string | null>) {}
 
   async allows(event: GhostlyEvent): Promise<boolean> {
@@ -82,16 +86,22 @@ export class Allowlist {
    */
   decide(event: GhostlyEvent): boolean | undefined {
     const known = this.decided(event);
-    if (known === undefined) void this.keyOf(event.chat as string);
+    // A failed lookup is asked again by `allows`, in the chain.
+    if (known === undefined) void this.keyOf(event.chat as string).catch(() => {});
     return known;
   }
 
-  /** Kept once known: a chat's contact key does not change. One not paired yet is asked again next time. */
+  /**
+   * Kept once known: a chat's contact key does not change. One not paired yet is asked again next time, and so is one
+   * whose lookup failed: it rejects, never read as "no key". Before, it was, and an allowed contact's event was dropped.
+   */
   private keyOf(chat: string): Promise<string | undefined> {
     let asked = this.asking.get(chat);
     if (!asked) {
-      asked = this.peerOf(chat).catch(() => null).then((key) => {
-        this.asking.delete(chat);
+      asked = this.peerOf(chat).catch((error: unknown) => {
+        if (error instanceof CliError && error.code === "not_found") return null;
+        throw error;
+      }).finally(() => this.asking.delete(chat)).then((key) => {
         if (key) this.peers.set(chat, key);
         return key || undefined;
       });
@@ -558,6 +568,25 @@ async function post(url: URL, event: GhostlyEvent, retryMs: number): Promise<tru
   }
 }
 
+/**
+ * `allows`, asked again while a contact lookup fails, waiting as a webhook not answering is waited for (doubled up to a
+ * minute), with the cursor before the event and the events after it waiting behind it; said once on stderr. Undefined
+ * once `stopped`: the event is handed again at the next start. Before, a failed lookup read as "not on --from", and the
+ * cursor moved past an allowed contact's event with nothing said.
+ */
+async function allowedOrHeld(allow: Allowlist, event: GhostlyEvent, retryMs: number, stopped: () => boolean): Promise<boolean | undefined> {
+  let wait = retryMs;
+  for (let attempt = 0; ; attempt++) {
+    try { return await allow.allows(event); } catch (error) {
+      if (attempt === 0) process.stderr.write(`ghostly: could not look up the contact of chat ${String(event.chat)} for --from (${error instanceof Error ? error.message : String(error)}): holding event ${event.seq} (${event.type}) until it answers\n`);
+    }
+    if (stopped()) return undefined;
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    if (stopped()) return undefined;
+    wait = Math.min(wait * 2, RETRY_MAX_MS);
+  }
+}
+
 /** Events given to a handler and not handled yet: what `listen` holds in memory. */
 export interface EventHandler {
   (event: GhostlyEvent): void;
@@ -575,8 +604,9 @@ export interface EventHandler {
 }
 
 /**
- * A handler that takes events in order, one at a time. A step that throws (the output closed, the allowlist's lookup,
- * the cursor's disk) is said on stderr and passed: the cursor moves on and the next event is handled.
+ * A handler that takes events in order, one at a time. A step that throws (the output closed, the cursor's disk) is
+ * said on stderr and passed: the cursor moves on and the next event is handled. A failed `--from` lookup is not: its
+ * event is held until one answers (`allowedOrHeld`).
  */
 export function eventHandler(options: ListenOptions): EventHandler {
   const webhook = options.webhook ? checkWebhook(options.webhook) : null;
@@ -637,7 +667,9 @@ export function eventHandler(options: ListenOptions): EventHandler {
     chain = chain.then(async () => {
       if (stopped) return;
       const skip = () => keep(event.seq);
-      if (options.allow && !(await options.allow.allows(event))) return skip();
+      const allowed = options.allow ? await allowedOrHeld(options.allow, event, options.retryMs ?? 500, () => stopped) : true;
+      if (allowed === undefined) return;
+      if (!allowed) return skip();
       // What --turns drops is dropped before the translation: a contact's edits and a group's messages that name nobody
       // went through the model one by one, 16 KiB each, every turn behind them waiting, to be thrown away.
       if (options.turns && !gap && !turnOf(event)) return skip();

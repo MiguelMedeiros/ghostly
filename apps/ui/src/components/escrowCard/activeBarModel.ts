@@ -100,11 +100,11 @@ export function summaryToEscrowCard(
 ): EscrowCardModel & { addressMismatch?: boolean; addressMismatchReason?: string } {
   const links: { url: string; label: string }[] = [];
   if (summary.fundingTxid) {
-    const fundUrl = escrowExplorerTxUrl(summary.network, summary.fundingTxid);
+    const fundUrl = escrowExplorerTxUrl(summary.network, summary.fundingTxid, summary.esploraUrl);
     if (fundUrl) links.push({ url: fundUrl, label: e("card.fundingTx") });
   }
   if (summary.settlementTxid) {
-    const settleUrl = escrowExplorerTxUrl(summary.network, summary.settlementTxid);
+    const settleUrl = escrowExplorerTxUrl(summary.network, summary.settlementTxid, summary.esploraUrl);
     if (settleUrl) links.push({ url: settleUrl, label: e("card.settlementTx") });
   }
   const safeAddress =

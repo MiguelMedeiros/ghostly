@@ -1,10 +1,10 @@
+// covers: headless.wallets
 import "fake-indexeddb/auto";
 import { afterEach, expect, it, vi } from "vitest";
 import { GhostlyNode } from "@ghostly/browser/engine/node";
 import { db } from "@ghostly/browser/engine/db";
 import { STORES, transact } from "@ghostly/browser/shared/idb";
 import { callApi, type ApiContext } from "../src/api";
-// covers: headless.wallets
 
 /**
  * A one-shot waits for the federations joined before to open (`federationsOpen`, up to 30 s) before it reads a
@@ -26,6 +26,7 @@ it("an offline one-shot reads the wallets at once, a federation's balance not kn
   const began = Date.now();
   const list = await callApi(ctx, "wallet.list", { network: "testnet" }) as { wallets: { type: string; balance: unknown; status: unknown }[] };
   await callApi(ctx, "wallet.history", { network: "testnet" });
-  expect(Date.now() - began).toBeLessThan(5_000);
+  // Both waits ran their whole 30 s before: 20 s leaves CI room and still fails on the old code (60 s).
+  expect(Date.now() - began).toBeLessThan(20_000);
   expect(list.wallets.find((w) => w.type === "fedimint")).toMatchObject({ balance: null, status: "reading" });
 }, 90_000);

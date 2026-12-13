@@ -411,7 +411,7 @@ function mintNotOffered(error: unknown): CliError | undefined {
 /** The payment `payment reclaim` names, one this profile keeps. */
 function paymentToReclaim(ctx: ApiContext, params: Params): void {
   const id = str(params, "payment", true);
-  if (!paymentsOf(ctx)[id]) throw new CliError("not_found", `No payment ${shownValue(id)} (ghostly payment list)`);
+  if (!Object.hasOwn(paymentsOf(ctx), id)) throw new CliError("not_found", `No payment ${shownValue(id)} (ghostly payment list)`);
 }
 
 /** What a one-shot looks up before any chat starts (api.ts `startOnceFound`). */
@@ -557,7 +557,7 @@ const WALLETS: Record<string, Method> = {
 
   async "wallet.receive"(ctx, params) {
     takesOnly(params, "wallet.receive");
-    const amount = num(params, "amount", 0, { min: 1 });
+    const amount = num(params, "amount", 0, { min: 1, whole: true });
     if (!amount) throw new CliError("bad_request", "amount is required");
     const n = network(params);
     await federationsOpen(ctx);
@@ -656,7 +656,7 @@ const WALLETS: Record<string, Method> = {
     const n = network(params);
     if (!isInvoice(text)) {
       // A Lightning address or an LNURL (`payShape`).
-      const amount = num(params, "amount", 0, { min: 1 });
+      const amount = num(params, "amount", 0, { min: 1, whole: true });
       if (!amount) throw new CliError("bad_request", "amount is required to pay a Lightning address or LNURL");
       // Asked before the address's server hears of the payment (and its comment).
       if (n === "mainnet" && !bool(params, "confirmReal")) throw new CliError("confirm", "This pays real money (Mainnet): pass --confirm-real to confirm this payment");
@@ -669,9 +669,9 @@ const WALLETS: Record<string, Method> = {
     await federationsOpen(ctx);
     const quote =await node(ctx).walletQuoteInvoice({ invoice, network: n, ...(card ? { card } : {}) });
     // With an invoice, --amount is what the payer expects it to ask: the invoice's writer never decides past it.
-    const expected = isInvoice(text) ? num(params, "amount", 0, { min: 1 }) : 0;
+    const expected = isInvoice(text) ? num(params, "amount", 0, { min: 1, whole: true }) : 0;
     if (expected && quote.amount !== expected) throw new CliError("refused", `The invoice asks ${satsText(quote.amount)}, not the ${expected} given with --amount`);
-    const maxFee = params.maxFee === undefined ? null : num(params, "maxFee", 0);
+    const maxFee = params.maxFee === undefined ? null : num(params, "maxFee", 0, { whole: true });
     if (maxFee !== null && quote.feeReserve > maxFee) throw new CliError("refused", `The fee may reach ${satsText(quote.feeReserve)}, more than the ${maxFee} allowed`);
     const paid = await node(ctx).walletPayQuote({ quote: quote.quote, mint: quote.mint, ...(note ? { note } : {}), ...real(params), ...(chat ? { linkId: chat.id, invoice } : {}) });
     const source = (quote as { source?: string }).source ?? quote.mint;
@@ -685,7 +685,7 @@ const WALLETS: Record<string, Method> = {
     // Money moves: a contact's own name or a prefix of its id never names the chat.
     const link = ownChatOf(ctx, params);
     inviteTaken(link);
-    const amount = num(params, "amount", 0, { min: 1 });
+    const amount = num(params, "amount", 0, { min: 1, whole: true });
     if (!amount) throw new CliError("bad_request", "amount is required");
     const n = network(params);
     if (n === "mainnet" && !bool(params, "confirmReal")) throw new CliError("confirm", "This pays real money (Mainnet): pass --confirm-real to confirm this payment");
@@ -707,7 +707,7 @@ const WALLETS: Record<string, Method> = {
     const method = params.method === undefined ? undefined : oneOf(params, "method", PAY_METHODS, "cashu");
     const n = network(params);
     // The wallet's decimals without every chat's view: `state(ctx).wallet` is the engine's `walletView`.
-    const amount = method === "usdt" && typeof params.amount === "string" ? tokenUnits(params.amount, node(ctx).walletView.networks?.[n]?.usdt?.decimals ?? 6) : num(params, "amount", 0, { min: 1 });
+    const amount = method === "usdt" && typeof params.amount === "string" ? tokenUnits(params.amount, node(ctx).walletView.networks?.[n]?.usdt?.decimals ?? 6) : num(params, "amount", 0, { min: 1, whole: true });
     if (!amount) throw new CliError("bad_request", "amount is required");
     const rail = params.rail === undefined ? undefined : oneOf(params, "rail", ["cashu", "lightning"] as const, "cashu");
     await federationsOpen(ctx);
@@ -742,7 +742,7 @@ const WALLETS: Record<string, Method> = {
     if (n === "mainnet" && !bool(params, "confirmReal")) throw new CliError("confirm", "This request is for real money (Mainnet): pass --confirm-real to confirm this payment", { network: n });
     const via = params.via === undefined ? undefined : oneOf(params, "via", ["lightning"] as const, "lightning");
     await federationsOpen(ctx);
-    await node(ctx).payRequest({ linkId: link.id, paymentId, network: n, ...(via ? { via } : {}), ...(params.maxFee !== undefined ? { maxFee: num(params, "maxFee", 0) } : {}), ...(card ? { card } : {}), ...real(params) });
+    await node(ctx).payRequest({ linkId: link.id, paymentId, network: n, ...(via ? { via } : {}), ...(params.maxFee !== undefined ? { maxFee: num(params, "maxFee", 0, { whole: true }) } : {}), ...(card ? { card } : {}), ...real(params) });
     return paymentJson(paymentsOf(ctx)[paymentId] ?? request);
   },
 
