@@ -326,3 +326,128 @@ test("a build on the test store needs no network, required or not", async () => 
   assert.deepEqual(lines.error, []);
   assert.match(lines.log[0], /^The store: index, \d+ bundles and \d+ revocation files? read from the fixture\.$/);
 });
+
+const FIXTURE = JSON.parse(readFileSync(resolve(FIXTURE_DIR, "fixture.json"), "utf8"));
+
+/**
+ * The test store (e2e/fixtures/store) served as the official one: its index and `.sig` at the store's URLs, its bundles
+ * at theirs. `index` turns the index's text into what the host serves, `bundle` each bundle's bytes (or a status).
+ */
+function fixtureNetwork({ index = (text) => text, bundle = (bytes) => bytes } = {}) {
+  const files = {
+    [STORE_URL]: new TextEncoder().encode(index(readFileSync(resolve(FIXTURE_DIR, "ghostly-store.json"), "utf8"))),
+    [SIG]: readFileSync(resolve(FIXTURE_DIR, "ghostly-store.sig")),
+  };
+  for (const [url, file] of Object.entries(FIXTURE.bundles)) files[url] = bundle(readFileSync(resolve(FIXTURE_DIR, file)));
+  return async (url) => {
+    const body = files[url];
+    if (body === undefined) return new Response("Not Found", { status: 404 });
+    if (typeof body === "number") return new Response("", { status: body });
+    return new Response(body);
+  };
+}
+
+/** sync() of the test store served as the official one, checked with the test store's own key and clock. */
+const syncedFixture = (env, served, options = { key: FIXTURE.key, now: FIXTURE.now }) =>
+  syncedWith({ env, fetcher: fixtureNetwork(served), ...options });
+
+async function syncedWith(options) {
+  const dir = mkdtempSync(join(tmpdir(), "sync-store-"));
+  const lines = { error: [], warn: [], log: [] };
+  const log = Object.fromEntries(Object.keys(lines).map((k) => [k, (line) => lines[k].push(line)]));
+  try {
+    const out = join(dir, "store-snapshot.json");
+    const code = await sync({ retryDelays: [1, 1], log, out, ...options });
+    return { code, lines, snapshot: JSON.parse(readFileSync(out, "utf8")) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const REQUIRED = { GHOSTLY_STORE_REQUIRED: "1" };
+const STOPS = /, and GHOSTLY_STORE_REQUIRED is set: the build stops, so no site ships with an empty \/apps\.$/;
+
+test("a build that requires the store goes on when the store it read verifies and lists apps", async () => {
+  const { code, lines, snapshot } = await syncedFixture(REQUIRED);
+  assert.equal(code, 0, lines.error.join("\n"));
+  assert.deepEqual(lines.error, []);
+  assert.equal(snapshot.source, "store");
+  // chess, notes, older and elsewhere: `gone` is removed and `revoked` revoked by the index, so neither is read.
+  assert.ok(Object.keys(snapshot.bundles).length > 0);
+  assert.ok(!Object.keys(snapshot.bundles).some((u) => /\/(gone|revoked)\//.test(u)), Object.keys(snapshot.bundles).join("\n"));
+});
+
+test("a build that requires the store stops when none of its listings' bundles could be read", async () => {
+  const { code, lines } = await syncedFixture(REQUIRED, { bundle: () => 503 });
+  assert.equal(code, 1);
+  assert.equal(lines.error.length, 1);
+  assert.match(lines.error[0], /^The store: read, but none of the bundles of its 4 listings read, and GHOSTLY_STORE_REQUIRED/);
+  assert.match(lines.error[0], STOPS);
+});
+
+test("a build that requires the store stops when no listing's bundle verifies", async () => {
+  // Bundles of the right size and the listed manifest, with the rest of their bytes changed: read, kept, refused.
+  const { code, lines } = await syncedFixture(REQUIRED, { bundle: (bytes) => bytes.map((b, i) => (i > bytes.length - 64 ? b ^ 1 : b)) });
+  assert.equal(code, 1);
+  assert.match(lines.error[0], /^The store: read, but none of its 4 listings verifies \(file-hash, /);
+});
+
+test("a build that requires the store stops when the index and its signature do not match", async () => {
+  // The CDN serves a newer index than its `.sig` (or the other way round).
+  const skew = { index: (text) => text.replace(/"expires":(\d+)/, (_, n) => `"expires":${Number(n) + 1}`) };
+  const { code, lines } = await syncedFixture(REQUIRED, skew);
+  assert.equal(code, 1);
+  assert.equal(lines.error.length, 1);
+  assert.match(lines.error[0], /^The store: read, but the index does not verify \(bad-signature\)/);
+  assert.match(lines.error[0], STOPS);
+  // With the key the app holds, the test store's own signature does not verify either.
+  const official = await syncedFixture(REQUIRED, {}, { now: FIXTURE.now });
+  assert.equal(official.code, 1);
+  assert.match(official.lines.error[0], /^The store: read, but the index does not verify \(store-key\)/);
+});
+
+test("a build that requires the store stops when a listing has more URLs than the index reader takes", async () => {
+  const urls = Array.from({ length: LIMITS.urls + 1 }, (_, i) => `${RAW}/many${i}/a.ghostlyapp`);
+  const { code, lines } = await syncedWith({ env: REQUIRED, fetcher: network([{ urls: [`${RAW}/one/a.ghostlyapp`] }, { urls }], {}).fetcher });
+  assert.equal(code, 1);
+  assert.match(lines.error[0], /^The store: read, but the index does not verify \(/);
+  assert.ok(lines.warn.includes(`The store: a listing has no URLs or more than ${LIMITS.urls}: the index will not verify`), lines.warn.join("\n"));
+});
+
+test("a build that does not require the store goes on with a store whose pages would list nothing", async () => {
+  const skew = { index: (text) => text.replace(/"expires":(\d+)/, (_, n) => `"expires":${Number(n) + 1}`) };
+  for (const env of [{}, { GHOSTLY_STORE_REQUIRED: "0" }]) {
+    for (const served of [{ bundle: () => 503 }, skew]) {
+      const { code, lines, snapshot } = await syncedFixture(env, served);
+      assert.equal(code, 0, JSON.stringify(env));
+      assert.deepEqual(lines.error, []);
+      assert.equal(snapshot.source, "store");
+    }
+  }
+});
+
+test("listings the index removed or revokes take no place among the apps the build reads", async () => {
+  const listing = (name, sequence = 1) => ({ ref: `${"p".repeat(52)}/${name}`, digest: `d-${name}`, sequence, urls: [`${RAW}/${name}/a.ghostlyapp`] });
+  // Five left out first, then one more live listing than a page lists.
+  const out = ["r1", "r2", "r3", "upto", "removed"].map((n) => listing(n));
+  const live = Array.from({ length: LIMITS.apps + 1 }, (_, i) => listing(`live${i}`));
+  const index = {
+    apps: [...out, ...live],
+    removed: [{ ref: out[4].ref, digest: out[4].digest }],
+    revoked: [
+      { statement: { app: out[0].ref, digests: [out[0].digest] } },
+      { statement: { app: out[1].ref, digests: ["another", out[1].digest] } },
+      { statement: { app: out[2].ref, digests: [out[2].digest] } },
+      { statement: { app: out[3].ref, upTo: 1 } },
+      // Another version of a live app: it stays.
+      { statement: { app: live[0].ref, digests: ["another"] } },
+    ],
+  };
+  const files = { [STORE_URL]: new TextEncoder().encode(JSON.stringify(index)), [SIG]: new Uint8Array(64) };
+  const asked = [];
+  await fromStore(async (url) => {
+    asked.push(url);
+    return files[url] ? new Response(files[url]) : new Response("Not Found", { status: 404 });
+  });
+  assert.deepEqual(asked.filter((u) => u.endsWith(".ghostlyapp")), live.slice(0, LIMITS.apps).map((l) => l.urls[0]));
+});
