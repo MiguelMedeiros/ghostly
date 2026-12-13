@@ -1,6 +1,7 @@
 import { CliError, shownValue } from "../errors";
 import { type Command, groupWait, here, picture, refs, showSecret, secret, cursor, pageLimit, reaction, shownWord, timeout, typingFor, typingKind, typingWords } from "./shared";
 
+const GROUP_PICTURE = "group picture <group> <jpeg> | --clear";
 const nameForce = { type: "boolean", description: "Use the name even if it looks like a seed, a key or ecash" } as const;
 const forced = (options: Record<string, unknown>) => (options.force === true ? { force: true } : {});
 
@@ -84,10 +85,10 @@ export const commands: Record<string, Command> = {
   },
   "group list": { method: "group.list", usage: "group list [--show-secret]", summary: "Groups, invitations and auto-join", options: showSecret, params: ({ options }) => secret(options) },
   "group picture": {
-    method: "group.picture", usage: "group picture <group> <jpeg> | --clear", summary: "Set or clear the group's picture (admin; a square JPEG)", args: ["group", "path...?"],
+    method: "group.picture", usage: GROUP_PICTURE, summary: "Set or clear the group's picture (admin; a square JPEG)", args: ["group", "path...?"],
     options: { clear: { type: "boolean", description: "Remove the picture" } },
     params: ({ options }, a) => {
-      if (!a.path && options.clear !== true) throw new CliError("usage", "Missing <jpeg>: ghostly group picture <group> <jpeg> | --clear");
+      if (!a.path && options.clear !== true) throw new CliError("usage", `Missing <jpeg>: ghostly ${GROUP_PICTURE}`);
       if (a.path && options.clear === true) throw new CliError("usage", "--clear removes the picture: not with a <jpeg>");
       return { group: a.group, path: picture(here(a.path || undefined)), clear: options.clear === true };
     },
