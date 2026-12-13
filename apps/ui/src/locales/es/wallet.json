@@ -373,6 +373,7 @@
     "kindChat": "{{kind}} · chat",
     "leave": "Salir",
     "leaveHint": "Solo cuando no guarde nada y no haya ningún pago en curso",
+    "left": "Saliste de {{name}}.",
     "line": "{{name}} · {{network}}",
     "lineTest": "{{name}} · {{network}} · monedas de prueba, sin valor",
     "lnHint": "Hacer que la tarjeta Lightning pague y reciba a través de esta federación",

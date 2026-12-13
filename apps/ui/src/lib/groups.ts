@@ -142,6 +142,9 @@ export const authorName = (group: FormerNamesOf & { formerNames?: GroupView["for
   return former ? othersName(formerName(group, key, former), t) : t("group.member.unnamed", { key: key.slice(0, 8) });
 };
 
+/** Every member key a group's history has my lines under (shared with the CLI's `group history`). */
+export { myGroupKeys } from "@ghostly/browser/shared/groupPayNotes";
+
 /**
  * The members `authorName` reads to name `key`: `key`'s, and every other one whose name could be taken for it (its
  * name's or, out of the roster, its former name's). `authorName` over these names `key` as over the whole roster, so

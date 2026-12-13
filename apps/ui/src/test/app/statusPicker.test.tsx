@@ -226,6 +226,25 @@ describe("the status picker in the account menu", () => {
     expect(statusEndText(new Date(2026, 10, 9, 23, 0).getTime(), "en", NOW)).toMatch(/^11:00\sPM$/);
   });
 
+  it("ends This week at the next week's midnight when the clocks skip tomorrow's", async () => {
+    // Cairo's clocks go from 00:00 to 01:00 on Friday 2026-04-24; an Arabic week starts on Saturday.
+    const zone = process.env.TZ;
+    // Its own copy of the module: the formatters made here write Cairo's times, and one made once is kept.
+    vi.resetModules();
+    const { statusEnd, statusEndText } = await import("../../lib/ownStatus");
+    process.env.TZ = "Africa/Cairo";
+    try {
+      const now = new Date(2026, 3, 23, 11).getTime();
+      const until = statusEnd("week", "ar", now)!;
+      expect(until).toBe(new Date(2026, 3, 25).getTime());
+      expect(new Date(until).getHours()).toBe(0);
+      expect(statusEndText(until, "ar", now)).toMatch(/^الجمعة 11:59/);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
   it("in Arabic, keeps the day period on the time's line", () => {
     for (const until of [new Date(2026, 10, 9, 21, 5), new Date(2026, 10, 12, 21, 5), new Date(2026, 10, 30, 21, 5)]) {
       const text = statusEndText(until.getTime(), "ar", NOW);
@@ -354,6 +373,20 @@ describe("the page tells the engine the person is there", () => {
     hidden = false;
     fireEvent(document, new Event("visibilitychange"));
     expect(await said()).toEqual(["active", "active", "idle", "active"]);
+  });
+
+  it("after the device clock is set back, input says active again at once, not when the clock catches up", async () => {
+    renderApp(<Presence />);
+    expect(await said()).toEqual(["active"]);
+    // An hour back: the engine goes idle 10 minutes after the last word, by its own timer, while the person types.
+    vi.setSystemTime(NOW - 60 * 60_000);
+    fireEvent.keyDown(document.body, { key: "a" });
+    expect(await said()).toEqual(["active", "active"]);
+    fireEvent.keyDown(document.body, { key: "b" });
+    expect(await said(), "then once in a while again, from the new time").toEqual(["active", "active"]);
+    vi.setSystemTime(NOW - 60 * 60_000 + PRESENCE_TELL_EVERY_MS);
+    fireEvent.pointerDown(document.body);
+    expect(await said()).toEqual(["active", "active", "active"]);
   });
 
   it("idle while the lock screen is up: typing a password is not using the app", async () => {

@@ -3,7 +3,7 @@ import type { EngineState, LinkView, StoredMessage } from "@ghostly/browser/shar
 import { callApi, type ApiContext } from "../src/api";
 import { noFile } from "../src/apiKit";
 import { noProfile } from "../src/profiles";
-import { chatViewOf, deskOf, identitiesOf } from "./support/chatView";
+import { chatViewOf, deskOf, identitiesOf, servicesOf } from "./support/chatView";
 // covers: headless.services, headless.identities, headless.chat
 
 /**
@@ -22,13 +22,14 @@ function fake() {
   const node = {
     chatView: chatViewOf, getState: () => ({ links: [link], groups: [], settings: {}, transport: {},
       services: [{ id: "svc-1", name: "Notes", target: "http://127.0.0.1:8080", enabled: true, sharedWith: [], requests: 0 }],
-      identityProofs: [{ id: "proof-1", provider: "github", subject: "ana", verified: true, issuedAt: 1, expiresAt: 2, sharedWith: [] }],
+      identityProofs: [{ id: "proof-1", provider: "github", subject: "ana", verified: true, issuedAt: 1, expiresAt: 4_102_444_800, sharedWith: [] }],
       payments: { "pay-1": { id: "pay-1", linkId: "chat-one", kind: "request", direction: "in", state: "pending", amount: 21, createdAt: 1 },
         "sent-1": { id: "sent-1", linkId: "chat-one", kind: "payment", direction: "out", state: "settled", amount: 5, createdAt: 2 },
         "got-1": { id: "got-1", linkId: "chat-one", kind: "payment", direction: "in", state: "settled", amount: 7, createdAt: 3 },
         "elsewhere-1": { id: "elsewhere-1", linkId: "chat-two", kind: "request", direction: "in", state: "pending", amount: 9, createdAt: 4 } },
       wallet: { networks: { testnet: { lightnings: [{ card: "main", name: "Main", receive: true }] } } } }) as unknown as EngineState,
     get identities() { return identitiesOf(this); },
+    get services() { return servicesOf(this); },
     // The payments as the state lists them, read without it (`node.desk`).
     get desk() { return deskOf(this); },
     getMessage: vi.fn(async (linkId: string, id: string) => rows.find((m) => m.linkId === linkId && m.id === id)),
