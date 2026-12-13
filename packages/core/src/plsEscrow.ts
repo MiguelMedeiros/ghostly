@@ -20,7 +20,6 @@ import {
   CONTRACT_ID_RE,
   ESCROW_COLLATERAL_TYPES,
   ESCROW_LIMITS,
-  ESCROW_MAINNET_ENABLED,
   ESCROW_ROLES,
   ESCROW_SPEND_INTENTS,
   HEX128_ANY_RE,
@@ -33,6 +32,7 @@ import {
   escrowPayoutBindDigest,
   escrowRoleBindDigest,
   exceedsJsonNestingDepth,
+  isEscrowMainnetAllowed,
   exceedsObjectDepthOrNodeCap,
   extractFenceBodies,
   hasForbiddenKey,
@@ -84,6 +84,7 @@ export {
   ESCROW_ROLES,
   ESCROW_SPEND_INTENTS,
   ESCROW_STATES,
+  ESCROW_TEST_NETWORKS,
   PLS_ESCROW_PAYMENT_METHOD,
   PlsEscrowError,
   encodeEscrowFrame,
@@ -92,6 +93,7 @@ export {
   extractFenceBodies,
   hasForbiddenKey,
   isPlainObject,
+  isEscrowMainnetAllowed,
   isUnpinnedEscrowPeer,
   normalizeEscrowXonlyPubkey,
   parseEscrowFrame,
@@ -212,17 +214,17 @@ function compareBytes(a: Uint8Array, b: Uint8Array): number {
 
 function resolveEscrowNetwork(
   network: unknown,
-  _options?: EscrowPolicyOptions,
+  options?: EscrowPolicyOptions,
 ): {
-  network: EscrowNetwork | "bitcoin";
+  network: EscrowNetwork;
   plsNetwork: "bitcoin_signet" | "bitcoin_testnet" | "bitcoin_regtest" | "bitcoin";
   hrp: "tb" | "bcrt" | "bc";
 } {
   if (network === "bitcoin" || network === "mainnet") {
-    if (!ESCROW_MAINNET_ENABLED) {
+    if (!isEscrowMainnetAllowed(options)) {
       throw new PlsEscrowError(
         "mainnet_disabled",
-        "Mainnet escrow is disabled by policy (ESCROW_MAINNET_ENABLED = false); use signet, mutinynet, or testnet",
+        "Mainnet escrow is disabled by policy; enable Mainnet (Beta) or use signet, mutinynet, or testnet",
       );
     }
     return { network: "bitcoin", plsNetwork: "bitcoin", hrp: "bc" };
@@ -587,7 +589,7 @@ export function verifyEscrowAddress(
     return { ok: false, code: "invalid_address", reason: "Claimed bech32m address mixes upper and lower case" };
   }
   const lower = claimedAddress.toLowerCase();
-  if (lower.startsWith("bc1") && !ESCROW_MAINNET_ENABLED) {
+  if (lower.startsWith("bc1") && !isEscrowMainnetAllowed(options)) {
     return { ok: false, code: "mainnet_disabled", reason: "Mainnet bc1 addresses are disabled by policy" };
   }
 
@@ -825,13 +827,14 @@ export const computeEscrowPayoutBindDigest = escrowPayoutBindDigest;
 
 export function signEscrowPayoutBind(
   secretKey: Uint8Array,
-  params: { contractId: string; role: EscrowRole; payoutAddress: string; termsHash: string },
+  params: { contractId: string; role: EscrowRole; payoutAddress: string; termsHash: string; network?: EscrowNetwork },
+  options?: EscrowPolicyOptions,
 ): { xonly: string; payoutBindSig: string } {
   assertSecretKey32(secretKey);
   if (!params || typeof params !== "object") {
     throw new PlsEscrowError("invalid_frame", "Invalid payout-bind parameters");
   }
-  const addrCheck = validateEscrowPayoutAddress(params.payoutAddress);
+  const addrCheck = validateEscrowPayoutAddress(params.payoutAddress, params.network, options);
   if (!addrCheck.ok) {
     throw new PlsEscrowError(addrCheck.code, addrCheck.reason);
   }
@@ -1648,7 +1651,7 @@ export function validateEscrowSpendPlan(
       return { ok: false, code: "invalid_psbt_or_tx", reason: "Invalid leaf in derived Taproot tree" };
     }
   }
-  if (derived.network === "bitcoin" && !ESCROW_MAINNET_ENABLED) {
+  if (derived.network === "bitcoin" && !isEscrowMainnetAllowed(options)) {
     return { ok: false, code: "mainnet_disabled", reason: "Mainnet spends are disabled by policy" };
   }
   if (!Array.isArray(utxos) || utxos.length === 0 || utxos.length > ESCROW_LIMITS.maxUtxos) {
@@ -2275,7 +2278,7 @@ export function createEscrowMachineState(
   if (typeof receiverNow !== "number" || !Number.isFinite(receiverNow) || receiverNow <= 0) {
     return { ok: false, code: "invalid_frame", reason: "Invalid receiver reference timestamp" };
   }
-  const parsedRes = parseEscrowFrame(propose as unknown as Record<string, unknown>, receiverNow);
+  const parsedRes = parseEscrowFrame(propose as unknown as Record<string, unknown>, receiverNow, options);
   if (!parsedRes.ok) return parsedRes;
   if (parsedRes.frame.op !== "escrow.propose") {
     return { ok: false, code: "invalid_frame", reason: "Expected escrow.propose frame" };
@@ -2392,7 +2395,11 @@ function hashCosignProposalContents(authorRole: EscrowRole, frame: EscrowCosignF
   });
 }
 
-function hasAllJoinedPrerequisites(current: EscrowMachineState): boolean {
+/**
+ * True when all three roles signed the contract and bound their keys and the buyer and seller payout addresses: the
+ * point where verified collateral may move the escrow to funded, even out of `cancelled`.
+ */
+export function hasAllJoinedPrerequisites(current: EscrowMachineState): boolean {
   return Boolean(
     current.recomputedAddress &&
       current.roles.buyer.xonly &&
@@ -2703,7 +2710,7 @@ export function reduceEscrowState(
   if (typeof receiverNow !== "number" || !Number.isFinite(receiverNow) || receiverNow <= 0) {
     return { ok: false, code: "invalid_frame", reason: "Invalid receiver reference timestamp" };
   }
-  const parsedWire = parseEscrowFrame(event.frame as unknown as Record<string, unknown>, receiverNow);
+  const parsedWire = parseEscrowFrame(event.frame as unknown as Record<string, unknown>, receiverNow, options);
   if (!parsedWire.ok) return parsedWire;
   const frame = parsedWire.frame;
   if (frame.op === "escrow.propose") {

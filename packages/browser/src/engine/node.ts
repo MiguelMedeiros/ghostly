@@ -687,6 +687,10 @@ export class GhostlyNode implements EngineImplementation {
       if (!this.settings.escrowOwnerChat) delete this.settings.escrowOwnerChat;
       await this.storage.putSettings(this.settings);
     }
+    if (settings.escrowMainnetBeta !== undefined) {
+      if (settings.escrowMainnetBeta !== true) delete this.settings.escrowMainnetBeta;
+      await this.storage.putSettings(this.settings);
+    }
     if (settings.holdStorage !== undefined) {
       if (!this.settings.holdStorage) delete this.settings.holdStorage;
       await this.storage.putSettings(this.settings);
@@ -985,6 +989,7 @@ export class GhostlyNode implements EngineImplementation {
   noteFileEnd(linkId: string, fileId: string, error?: string, again?: boolean): Promise<void> { return this.fileOps.noteFileEnd(linkId, fileId, error, again); }
   notePaymentReceipt(linkId: string, paymentId: string): Promise<void> { return this.chatOps.notePaymentReceipt(linkId, paymentId); }
   deleteMessage(arg0: { linkId: string; messageId: string }): { everyone: boolean } { return this.chatOps.deleteMessage(arg0); }
+  deleteMessageNow(arg0: { linkId: string; messageId: string }): Promise<{ everyone: boolean }> { return this.chatOps.deleteMessageNow(arg0); }
   removeMessage(arg0: { linkId: string; messageId: string }): Promise<{ error: string | null; refused?: boolean; e?: number }> { return this.chatOps.removeMessage(arg0); }
   removalPending(arg0: { linkId: string; messageId: string }): boolean { return this.chatOps.removalPending(arg0); }
   removalsPending(arg0: { linkId: string }): string[] { return this.chatOps.removalsPending(arg0); }

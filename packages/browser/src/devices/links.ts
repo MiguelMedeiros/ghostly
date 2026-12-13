@@ -226,6 +226,11 @@ interface Running {
   name: string;
   slot?: number;
   earlier: boolean;
+  /**
+   * This device took a new secret (`setUpdate`) and the link is under the old one: it only carries the `set-ack` out
+   * until it closes (`SET_ACK_FLUSH_MS`). Not live meanwhile: a ping on it would be cut off by that close.
+   */
+  left?: boolean;
   link: GhostLink;
   /** The devices capability is agreed on the open session. */
   agreed: boolean;
@@ -462,7 +467,7 @@ export class DeviceLinks implements DeviceLinkEngine {
       // earlier set's, kept to hand that device the new one. Already live, it delivers now: no new session will come.
       const became = want.earlier && !kept.earlier;
       if (kept.earlier !== want.earlier && kept.handoff) { kept.handoff = false; this.handoffLink(kept.key, false); }
-      kept.earlier = want.earlier; kept.slot = want.slot; kept.name = want.name;
+      kept.earlier = want.earlier; kept.slot = want.slot; kept.name = want.name; kept.left = undefined;
       if (became && this.isLive(kept)) void this.linkLive(kept).catch(() => {});
     }
     if (closing.length || wanted.length) this.changed();
@@ -938,6 +943,8 @@ export class DeviceLinks implements DeviceLinkEngine {
         await this.ownSetPorts().then((ports) => supersedeOwnTombstone(ports, record, fromBase64Url(frame.tomb as string))).catch(() => false);
       }
       const now = await this.record();
+      for (const old of this.running.values()) if (now && !old.earlier && old.d !== now.d) old.left = true;
+      this.changed();
       if (now) this.host?.show(viewOf(now));
       this.later(SET_ACK_FLUSH_MS, () => void this.refresh().then(() => this.restartHandoff()).then(() => this.checkTurn()).catch(() => {}));
     });
@@ -1073,7 +1080,7 @@ export class DeviceLinks implements DeviceLinkEngine {
   }
 
   private isLive(running: Running): boolean {
-    return running.agreed && running.link.isDataLinkOpen && running.link.supportsDevice(DEVICES_CAPABILITY);
+    return !running.left && running.agreed && running.link.isDataLinkOpen && running.link.supportsDevice(DEVICES_CAPABILITY);
   }
 
   private handoff: DeviceHandoffHandler | null = null;

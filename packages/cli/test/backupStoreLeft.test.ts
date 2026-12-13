@@ -97,6 +97,15 @@ describe("a backup's start", () => {
     await backup(paths, { exportSnapshot: async (path) => writeFileSync(path, "STORE", { mode: 0o600 }) });
     expect(readdirSync(paths.dir).sort()).toEqual([`.ghostly-backup-${process.ppid}-0a1b2c3d4e5f.partial`, "db", "files", "other.partial-999999999-0a1b2c3d4e5f", `out.ghostly-backup`, `out.ghostly-backup.partial-${process.ppid}-0a1b2c3d4e5f`]);
   });
+
+  // In a folder others write to (/tmp), another account's stopped backup (its file not this account's to remove, EPERM),
+  // or a folder under that name (EISDIR), failed every backup into it, with no backup written.
+  it("writes the backup when a half-written one beside --out cannot be removed", async () => {
+    const paths = profile("backup-partial-stuck");
+    mkdirSync(join(paths.dir, ".ghostly-backup-999999999-0a1b2c3d4e5f.partial"));
+    await backup(paths, { exportSnapshot: async (path) => writeFileSync(path, "STORE", { mode: 0o600 }) });
+    expect(readdirSync(paths.dir).sort()).toEqual([".ghostly-backup-999999999-0a1b2c3d4e5f.partial", "db", "files", "out.ghostly-backup"]);
+  });
 });
 
 describe("a profile's start", { timeout: 120_000 }, () => {
