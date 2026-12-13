@@ -8,6 +8,7 @@ import { callApi, type ApiContext } from "../src/api";
 import { EXIT } from "../src/errors";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { chatViewOf, groupViewOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -26,6 +27,7 @@ beforeAll(async () => {
 
 function world(transfers: Record<string, FileTransferView>) {
   const node = {
+    chatView: chatViewOf, groupView: groupViewOf, transfers: new Map(Object.entries(transfers)),
     getState: () => ({ links: [link], groups: [], settings: {}, transport: {}, transfers }) as unknown as EngineState,
     fileAction: vi.fn(),
   };
