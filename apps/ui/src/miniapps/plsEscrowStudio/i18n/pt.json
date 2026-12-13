@@ -100,8 +100,8 @@
     "roleBuyer": "Chave x-only do comprador",
     "roleSeller": "Chave x-only do vendedor",
     "roleArbitrator": "Chave x-only do árbitro",
-    "matchesBuilderBadge": "Coincide com o Construtor",
-    "notInBuilderBadge": "Fora do Construtor",
+    "matchesBuilderBadge": "Coincide com o Criador",
+    "notInBuilderBadge": "Fora do Criador",
     "verifyCheckKeysNote": "Confira se a sua própria chave e o árbitro combinado aparecem listados antes de depositar."
   },
   "market": {

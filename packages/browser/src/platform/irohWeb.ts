@@ -1,4 +1,4 @@
-import { dialableIrohRelay, fromBase64Url, irohDescriptor, irohRelayUrl, relayUrl, relayUrlTooLong, type BoundChannel, type FrameChannel, type NativeBinding, type NativeEndpoint } from "@ghostly/core";
+import { dialableIrohRelay, fromBase64Url, irohDescriptor, irohRelayUrl, relayHostname, relayUrl, relayUrlTooLong, type BoundChannel, type FrameChannel, type NativeBinding, type NativeEndpoint } from "@ghostly/core";
 
 /**
  * Iroh (WISP 102) in a browser: the same QUIC/TLS session and binding as the
@@ -47,8 +47,17 @@ const BROWSER_SPELLING = "plain";
 /**
  * Why a relay URL cannot be used, or null. TLS, except on this machine (a local `iroh-relay --dev`): a page
  * may not open plain WebSockets elsewhere, and the relay's operator would see traffic metadata in the clear.
+ * Nor a host no DNS name has (`relayHostname`, as a Pkarr relay's): a comma, `!$&'()*+;=`.
  */
 export function irohRelayProblem(value: string): string | null {
+  return savedIrohRelayProblem(value) ?? (relayHostname(new URL(value).hostname) ? null : `Not a relay address: ${value}`);
+}
+
+/**
+ * `irohRelayProblem` but for the host, for relays read back as they were saved (a device record's copy): one saved
+ * before the host was checked still loads, so the person's relays do not turn into fewer, or the defaults, unsaid.
+ */
+export function savedIrohRelayProblem(value: string): string | null {
   let url: URL;
   try { url = new URL(value); } catch { return `Not a relay address: ${value}`; }
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);

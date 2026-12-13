@@ -403,6 +403,10 @@ describe("with the apps flag on", () => {
       ["needs-files: The update's files are gone; it is fetched again at the next check", "The update's files are gone."],
       // Installed or dropped meanwhile: said of the update, not "Ghostly won't install it" with the engine's English.
       ["no-update: This update can no longer be installed", "This update no longer waits."],
+      // Revoked or taken down by digest, the update alone: said of the update, not "this version" or "this app" under the
+      // installed version's header, which neither stopped.
+      ["revoked: Its publisher revoked this version", "Its publisher revoked this update."],
+      ["removed: Removed by Ana's store: It sends spam", "A store you added removed this update."],
     ] as const;
     function Shown() {
       const shown = useInstalledApps(true)?.find((a) => a.ref === REF);
@@ -417,7 +421,7 @@ describe("with the apps flag on", () => {
       await user.click(await screen.findByTestId("app-update-accept"));
       const error = await screen.findByTestId("app-details-error");
       expect(error).toHaveTextContent(words);
-      expect(error).not.toHaveTextContent(/link|not on this device yet|won't install/);
+      expect(error).not.toHaveTextContent(/link|not on this device yet|won't install|this version\.|this app\./);
       expect(within(error).queryByRole("button")).toBeNull();
       await waitFor(() => expect(screen.queryByTestId("app-update")).not.toBeInTheDocument());
       expect(screen.getByTestId("app-open")).toBeEnabled();

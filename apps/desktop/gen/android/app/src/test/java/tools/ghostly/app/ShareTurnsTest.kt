@@ -58,11 +58,23 @@ class ShareTurnsTest {
   @Test
   fun sharesAreNumberedAfterTheStart() {
     val turns = ShareTurns<String>(1000) {}
-    assertEquals(1000L, turns.last())
+    assertEquals(false, turns.taken(1000))
     assertEquals(false, turns.latest(1000))
     assertEquals(1001L, turns.arrive())
-    assertEquals(1001L, turns.last())
+    assertEquals(true, turns.taken(1001))
     // A share with nothing yet is not the one handed over.
     assertEquals(false, turns.latest(1001))
+  }
+
+  @Test
+  fun aNumberAfterTheLastShareWasNotTakenByThisRun() {
+    // An earlier run's folder numbered after this start: the clock was set back since that run.
+    val turns = ShareTurns<String>(1000) {}
+    assertEquals(false, turns.taken(1001))
+    assertEquals(false, turns.taken(5000))
+    turns.arrive()
+    assertEquals(true, turns.taken(1001))
+    assertEquals(false, turns.taken(1002))
+    assertEquals(false, turns.taken(5000))
   }
 }

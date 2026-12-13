@@ -133,11 +133,19 @@ export class FileOps {
     // Delete said sending stops. Its row would be refused (`deletedIds`), but it was offered, held or queued all the
     // same, and its copy stayed here. Nothing goes, and the copy goes too.
     if (live?.stored.deletedIds?.includes(`me_${timestamp}`)) { await removeStored(file.id).catch(() => {}); return; }
-    // The whole chat deleted meanwhile (`removedChats`; one not restored yet at a start is not): its files went with it,
-    // but this copy and its record were written after, under its id, and nothing would name or remove them again. They
-    // go, and the send is refused as before, with no transfer kept for a chat that is not here. Only a file of that chat:
-    // the id is checked further down, after this.
-    if (!live && this.node.removedChats.has(linkId) && file.id.startsWith(`${linkId}-out-`)) { await removeStored(file.id).catch(() => {}); throw new Error("You are offline"); }
+    // The whole chat deleted meanwhile (`removedChats`), or deleted before this engine started (the extension's engine
+    // starts again on its own, and a copy in goes on meanwhile): once the chats are restored (`transfersRestored`), every
+    // chat kept here is in `links`, so none of this id is. Before that, a chat not restored yet is not taken for gone.
+    // Its files went with it, but this copy and its record were written after, under its id, and nothing would name or
+    // remove them again. They go, and the send is refused as before, with no transfer kept for a chat that is not here.
+    // Only a file of that chat: the id is checked further down, after this, and the record must be filed under this
+    // chat (a group's file is filed under `group:<id>`, never a chat's id).
+    if (!live && file.id.startsWith(`${linkId}-out-`) && (this.node.removedChats.has(linkId)
+      || (this.node.transfersRestored && (await fileStore.get(file.id).catch(() => undefined))?.linkId === linkId))) {
+      await removeStored(file.id).catch(() => {});
+      if (this.transfers.delete(file.id)) this.node.metaChanged();
+      throw new Error("You are offline");
+    }
     const fail = (error: string) => {
       const transfer = { state: "failed" as const, transferred: 0, size: file.size, error };
       this.transfers.set(file.id, transfer);

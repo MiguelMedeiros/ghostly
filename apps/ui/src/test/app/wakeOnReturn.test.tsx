@@ -45,6 +45,21 @@ describe("Back from a sleep the window says nothing about", () => {
     act(() => { vi.advanceTimersByTime(1_000); });
     expect(wakes(call)).toHaveLength(1);
   });
+
+  it("wakes on a late tick after the clock was set back since the last wake", () => {
+    const call = vi.spyOn(engine, "call").mockResolvedValue(undefined as never);
+    setVisibility("visible");
+    renderHook(() => useWakeOnReturn());
+    vi.setSystemTime(Date.now() + 10_000);
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    expect(wakes(call)).toHaveLength(1);
+    // The device's clock goes back an hour (a time sync, a person fixing it), then the laptop sleeps three minutes.
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    act(() => { vi.advanceTimersByTime(WAKE_TICK_MS); });
+    vi.setSystemTime(Date.now() + 180_000);
+    act(() => { vi.advanceTimersByTime(WAKE_TICK_MS); });
+    expect(wakes(call)).toEqual([["wake"], ["wake", { returned: true }]]);
+  });
 });
 
 describe("Switching to another app and back", () => {
@@ -79,6 +94,36 @@ describe("Switching to another app and back", () => {
     act(() => { window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })); });
     act(() => { window.dispatchEvent(new Event("online")); });
     expect(wakes(call)).toEqual([["wake"], ["wake", { returned: true }], ["wake", { returned: true }], ["wake", { network: true }]]);
+  });
+
+  it("wakes on a focus after the clock was set back, and still skips a second focus a second later", () => {
+    const call = vi.spyOn(engine, "call").mockResolvedValue(undefined as never);
+    setVisibility("visible");
+    renderHook(() => useWakeOnReturn());
+    vi.setSystemTime(Date.now() + 10_000);
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    expect(wakes(call)).toHaveLength(1);
+    // The clock goes back an hour: the last wake is dated after now, and the next focus is not held for the hour.
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    expect(wakes(call)).toHaveLength(2);
+    vi.setSystemTime(Date.now() + 1_000);
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    expect(wakes(call)).toHaveLength(2);
+  });
+
+  it("marks a return from the page cache after the clock was set back", () => {
+    const call = vi.spyOn(engine, "call").mockResolvedValue(undefined as never);
+    setVisibility("visible");
+    renderHook(() => useWakeOnReturn());
+    vi.setSystemTime(Date.now() + 10_000);
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    // Back from the page cache. jsdom drops `persisted` from the event's init: it is set as a browser sets it.
+    const shown = new PageTransitionEvent("pageshow", { persisted: true });
+    Object.defineProperty(shown, "persisted", { value: true });
+    act(() => { window.dispatchEvent(shown); });
+    expect(wakes(call)).toEqual([["wake"], ["wake", { returned: true }]]);
   });
 
   it("clears a background Load failed warning in the chat header and reconnects on return with zero clicks", async () => {

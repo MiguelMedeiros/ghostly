@@ -111,6 +111,7 @@ describe("chat Mini-App panel phone safe areas and 44 px tap targets", () => {
 
     act(() => updateChatApp("link-phone-panel", { shown: false }));
     const resume = screen.getByTestId("mini-app-resume");
-    expect(resume).toHaveClass("min-h-11");
+    expect(resume).toHaveClass("min-h-11", "chat-banner");
+    expect(indexCss).toMatch(/@media\s*\(pointer:\s*coarse\)\s+and\s+\(max-height:\s*500px\)[\s\S]*?html\[data-keyboard="true"\]\s+\.chat-banner\s*\{\s*display:\s*none;\s*\}/);
   });
 });

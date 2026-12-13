@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { identityFromSeedB64 } from "@ghostly/core";
 import { link, mkdir, open, readdir, readFile, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -10,6 +10,7 @@ import { LIGHT_FILE_BYTES, LIGHT_VOICE_BYTES, keptInLight, type LightMark } from
 import { fileStore } from "@ghostly/browser/shared/idb";
 import { bool, str, type Method } from "./apiKit";
 import { CliError, localFileError } from "./errors";
+import { finished, leftOnExit, underWay } from "./leftOnExit";
 import { RESTORED_MARK, acquireLock, listProfiles, profileExists, profilePaths, removeStoppedRestores, type ProfilePaths } from "./profiles";
 import { peekStores } from "./runtime/storage";
 
@@ -83,36 +84,6 @@ function parseHolds(text: string | undefined): Record<string, unknown> {
 const unlessGone = (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return null; throw error; };
 
 /**
- * The files a backup under way writes (the store in the clear, the backup not complete yet), removed if the process
- * leaves before the backup's own cleanup: Ctrl-C on a one-shot exits once the profile closed, the backup still running.
- * A restore's folder too (the profile in the clear), for a second Ctrl-C that leaves at once.
- */
-const leftOnExit = new Set<string>();
-const removeLeft = () => { for (const path of leftOnExit) try { rmSync(path, { recursive: true, force: true }); } catch { /* the others still go */ } };
-process.on("exit", removeLeft);
-
-/**
- * SIGTERM and SIGHUP (a service manager's stop, `timeout`, an SSH session that drops) end a one-shot with no exit at
- * all: only Ctrl-C is its own, and the daemon handles all three. While a backup runs, either removes its files, then
- * ends the process by that signal as it would have. The daemon (another handler) stops as it does, the exit removing them.
- */
-const LEAVING = ["SIGTERM", "SIGHUP"] as const;
-const onLeave = (signal: NodeJS.Signals) => {
-  if (process.listenerCount(signal) > 1) return;
-  removeLeft();
-  for (const name of LEAVING) process.off(name, onLeave);
-  process.kill(process.pid, signal);
-};
-const underWay = (...paths: string[]) => {
-  if (!leftOnExit.size) for (const name of LEAVING) process.on(name, onLeave);
-  for (const path of paths) leftOnExit.add(path);
-};
-const finished = (...paths: string[]) => {
-  for (const path of paths) leftOnExit.delete(path);
-  if (!leftOnExit.size) for (const name of LEAVING) process.off(name, onLeave);
-};
-
-/**
  * The name a backup is written under in `folder` until it is whole: hidden, and of one length whatever --out is. It was
  * `<path>.partial-<pid>-<hex>`, ~28 bytes over --out's name, and a name of 227 to 255 bytes, which the file system
  * takes, was refused as too long. Its own name too: two backups to one path in one daemon shared `<path>.partial-<pid>`,
@@ -124,7 +95,9 @@ const PARTIAL = /^\.ghostly-backup-(\d+)-[0-9a-f]{12}\.partial$/;
 
 /**
  * The half-written backups beside `path` that a process gone since left (killed, or older than the handling above):
- * nothing else removes them, and one with no passphrase starts with the store in the clear. A live process's stays.
+ * nothing else removes them, and one with no passphrase starts with the store in the clear. A live process's stays, and
+ * one it cannot remove (another account's in a folder others write to, /tmp: EPERM; a folder: EISDIR) stays too: that
+ * failed the backup.
  */
 async function removeDeadPartials(path: string): Promise<void> {
   const prefix = `${basename(path)}.partial-`;
@@ -134,7 +107,7 @@ async function removeDeadPartials(path: string): Promise<void> {
     if (!pid || pid === process.pid) continue;
     let alive = true;
     try { process.kill(pid, 0); } catch (error) { alive = (error as NodeJS.ErrnoException).code === "EPERM"; }
-    if (!alive) await rm(join(dirname(path), entry), { force: true });
+    if (!alive) await rm(join(dirname(path), entry), { force: true }).catch(() => {});
   }
 }
 
