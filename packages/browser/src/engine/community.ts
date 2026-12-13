@@ -678,6 +678,8 @@ export class Communities {
     const former = Object.entries(s.state.nicks).filter(([key]) => !inRoster.has(key));
     // Who is in its call without a node (WISP 603), while its admin names none.
     const p2pCall = !s.call?.sfu ? this.calls?.view({ id: group.id, active: s.isMember }) : undefined;
+    // Whose signed leave I hold, until a commit takes them out: the admin role is not handed to them (`transferAdmin`).
+    const leaving = new Set(s.state.pendingLeaves.map(r => r.s));
     return [{ ...base, name: s.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), status: s.status, statusReason: s.state.statusReason, epoch: s.epoch, myKey: s.myKey, isAdmin: s.isAdmin,
       ...(s.isMember && s.entryKey ? { entryLink: encodeCommunityLink({ g: s.id, host: s.entryKey }) } : {}),
       canSend: s.canSend, ...(s.picture ? { picture: s.picture } : {}), ...(invitation ? { invitation } : {}), ...(s.call ? { call: s.call } : {}), ...(p2pCall ? { p2pCall } : {}),
@@ -685,7 +687,7 @@ export class Communities {
       community: { hub: live.hub, hubs: hubs.length, connected: [...edges.keys()].filter(key => ready(key) && !this.gone(live, key)).length, ...(s.isAdmin && live.unansweredTold && { unansweredKnocks: live.unanswered!.size }) },
       members: roster.map(([key, role]) => ({ key, role, me: key === s.myKey,
         nick: key === s.myKey ? undefined : (edges.get(key) && this.host.edgeNick(edges.get(key)!)) || s.state.nicks[key],
-        online: key === s.myKey || (ready(key) && !this.gone(live, key)), missing: s.missing(key) })) }];
+        online: key === s.myKey || (ready(key) && !this.gone(live, key)), ...(leaving.has(key) ? { leaving: true as const } : {}), missing: s.missing(key) })) }];
   }
 
   messages(groupId: string): Promise<StoredMessage[]> { return this.store.getMessages(MESSAGE_LINK(groupId)); }

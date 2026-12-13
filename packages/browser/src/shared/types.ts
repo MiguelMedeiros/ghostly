@@ -433,6 +433,8 @@ export interface GroupMemberView {
   /** A hub of the group now (listed in its beacon), and what the admin said: pinned as a hub, or never one. */
   hub?: boolean;
   hubRole?: "pin" | "exclude";
+  /** A community's member whose signed leave I hold, which no commit took in yet: gone, though still in the roster. */
+  leaving?: true;
   /** Messages of the current epoch known to be missing from this member. */
   missing: number;
   /** The pairwise edge to this member as the engine sees it: absent for me, and until the edge exists. */
