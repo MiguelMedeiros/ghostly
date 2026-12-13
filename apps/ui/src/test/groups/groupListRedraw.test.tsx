@@ -27,14 +27,16 @@ const links = () => Array.from({ length: 30 }, (_, i) => linkView({ id: `link-${
 const member = (i: number, patch: Partial<GroupMemberView> = {}): GroupMemberView =>
   ({ key: key(100 + i), role: i === 0 ? "admin" : "member", me: i === 0, nick: `Member ${i}`, online: true, missing: 0, ...patch });
 
-interface Change { typing?: boolean; offline?: boolean; edge?: "open" | "connecting"; size?: number; nick?: string; said?: boolean; otherNick?: string; admin?: boolean }
+interface Change { typing?: boolean; offline?: boolean; edge?: "open" | "connecting"; size?: number; nick?: string; said?: boolean; otherNick?: string; admin?: boolean; callMic?: boolean }
 /** Five groups of 12, every one a new object as each of the engine's states brings them; the change is on the third. */
 const groups = (change: Change = {}) => Array.from({ length: 5 }, (_, g) => {
-  const { typing, offline, edge, size = 12, nick, said, otherNick, admin } = g === 2 ? change : {};
+  const { typing, offline, edge, size = 12, nick, said, otherNick, admin, callMic = false } = g === 2 ? change : {};
   return groupView({
     id: `g-${g}`, name: `Group ${g}`, status: "active", lastMessageAt: NOW - (said ? 10_000 : 60_000), myKey: key(100),
     lastReaction: { emoji: "👍", snippet: "hi", mine: false, by: key(101), at: NOW - 30_000 },
     ...(typing && { typing: [{ key: key(101) }] }),
+    // Two members in the group's call (WISP 603), as their presence says.
+    ...(g === 2 && { p2pCall: { full: false, occupants: [1, 2].map((i) => ({ key: key(100 + i), sessionId: `s-${i}`, mic: i === 1 && callMic, camera: false, screen: false })) } }),
     members: Array.from({ length: size }, (_, i) => member(i, {
       ...(i === 1 && nick && { nick }),
       ...(i === 4 && otherNick && { nick: otherNick }),
@@ -57,6 +59,8 @@ describe("the chat list on a group change it does not show", () => {
     ["an edge reconnecting", { edge: "connecting" }],
     // The list keeps no copy of the roster (a community has hundreds): the count, and the names its reaction line says.
     ["a member made admin", { admin: true }],
+    // Nothing of a group's call is in its row: someone in it turning their microphone on draws nothing.
+    ["a member in the group's call turning their microphone on", { callMic: true }],
   ])("is not drawn again for %s", (_, change) => {
     let draws = 0;
     renderApp(<Profiler id="list" onRender={() => { draws++; }}><UpdateProvider><Sidebar /></UpdateProvider></Profiler>);

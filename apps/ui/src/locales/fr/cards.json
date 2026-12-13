@@ -74,9 +74,11 @@
   },
   "panel": {
     "activeCount": "{{count}} actives",
+    "activeCount_one": "{{count}} active",
     "allOk": "tout OK",
     "button": "Tâches",
     "buttonCount": "Tâches, {{count}} actives",
+    "buttonCount_one": "Tâches, {{count}} active",
     "close": "Fermer",
     "empty": "Aucune tâche en cours",
     "failedCount": "{{count}} en échec",

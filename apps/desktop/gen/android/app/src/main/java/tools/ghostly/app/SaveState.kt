@@ -17,9 +17,13 @@ class SaveState<A : Any> {
   private val slot = SaveSlot<Save>()
   private var waiting: A? = null
 
-  /** The save a process Android ended kept ([keep]), read back with [get] (the saved state's Bundle). */
+  /**
+   * The save a process Android ended kept ([keep]), read back with [get] (the saved state's Bundle). Nothing kept
+   * frees the slot: an activity made with no save kept (swiped away in Recents with the picker open, while a
+   * foreground service kept the process) gets no answer for the picker that went with the task.
+   */
   fun restore(get: (String) -> String?) {
-    val path = get(PATH) ?: return
+    val path = get(PATH) ?: return cancel()
     slot.take(Save(path, get(NAME).orEmpty()))
   }
 

@@ -5,6 +5,7 @@ import { chosenResolver } from "../proofs/domain";
 import { readRelays } from "../nostr/relay";
 import { httpsUrl, KIND_FOLLOWS, KIND_PROFILE, MAX_PROFILE_CONTENT, newestOf, parseFollows, parseProfile, plainText } from "../nostr/social";
 import { AVATAR_MAX_BYTES, decodeAvatar, fetchAvatar, PROFILE_AVATAR_SIDE, profileName, type AvatarResult } from "./public";
+import { hasPublicProfile } from "./proof";
 
 /**
  * Public profiles of verified identities (docs/wisps/PUBLIC-PROFILES.md): one reader per network that has a
@@ -226,4 +227,4 @@ export const PUBLIC_PROFILE_READERS: Readonly<Record<string, PublicProfileReader
   atproto: atprotoReader,
 };
 
-export const hasPublicProfile = (provider: string) => Object.prototype.hasOwnProperty.call(PUBLIC_PROFILE_READERS, provider);
+export { hasPublicProfile };

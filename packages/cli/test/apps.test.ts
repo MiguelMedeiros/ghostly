@@ -122,6 +122,25 @@ describe("app publish", () => {
     expect(readAppBundle(new Uint8Array(readFileSync(join(dir, "app.ghostlyapp"))))).toMatchObject({ ok: true, bundle: { manifest: { sequence: 2 } } });
   }, 60_000);
 
+  it("says a name missing from the source is missing, with a bundle at --out, not that it is another app", async () => {
+    const { manifest, files } = chess();
+    const dir = appFolder(manifest, files);
+    const key = vectorKey(tmp(), "publisher");
+    ok(await ghostly(["app", "publish", dir, "--key", key]));
+    for (const name of [undefined, 7]) {
+      const { name: _n, ...rest } = JSON.parse(readFileSync(join(dir, "ghostly-app.json"), "utf8")) as Record<string, unknown>;
+      writeFileSync(join(dir, "ghostly-app.json"), JSON.stringify(name === undefined ? rest : { ...rest, name }));
+      const refused = error(await ghostly(["app", "publish", dir, "--key", key]), "refused", 1) as { message: string; details?: { reason?: string; detail?: string } };
+      expect(refused.details?.reason, String(name)).toBe(name === undefined ? "missing-key" : "bad-field");
+      expect(refused.message).toMatch(/name/);
+      expect(refused.message).not.toContain("another --out");
+    }
+    // A name that is there and differs is still another app.
+    writeFileSync(join(dir, "ghostly-app.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "ghostly-app.json"), "utf8")) as object, name: "checkers" }));
+    expect((error(await ghostly(["app", "publish", dir, "--key", key]), "refused", 1) as { details?: { reason?: string } }).details?.reason).toBe("other-app");
+    expect(readAppBundle(new Uint8Array(readFileSync(join(dir, "app.ghostlyapp"))))).toMatchObject({ ok: true, bundle: { manifest: { sequence: 1 } } });
+  }, 60_000);
+
   it("publishes sources all on hosts no client reads from, and says clients find no update there", async () => {
     const { manifest, files } = chess();
     const key = vectorKey(tmp(), "publisher");
@@ -145,6 +164,26 @@ describe("app publish", () => {
     expect(made.files).toEqual([...files.keys()].sort());
     const read = readAppBundle(new Uint8Array(readFileSync(out)));
     expect(read.ok && [...read.bundle.files.keys()]).not.toContain("app.ghostlyapp");
+  }, 60_000);
+
+  it("an --out inside the folder, one named through a symlink and the other by its real path, is never bundled", async () => {
+    const { manifest, files } = chess();
+    const dir = appFolder(manifest, files);
+    const link = join(tmp(), "link");
+    symlinkSync(dir, link);
+    const key = vectorKey(tmp(), "publisher");
+    const listed = [...files.keys()].sort();
+    for (const [folder, out] of [[link, join(dir, "dist", "x.ghostlyapp")], [dir, join(link, "dist", "x.ghostlyapp")]]) {
+      mkdirSync(dirname(out), { recursive: true });
+      // Each publish reads the bundle the one before it left at --out: it is the version this one follows, not a file.
+      for (const sequence of [1, 2, 3]) expect(await publishApp(folder, key, out)).toMatchObject({ files: listed, sequence });
+      const read = readAppBundle(new Uint8Array(readFileSync(out)));
+      expect(read.ok && [...read.bundle.files.keys()].sort()).toEqual(listed);
+      // The revocation list `app revoke --bundle` writes beside that --out is left out the same way.
+      writeFileSync(join(dir, "dist", "ghostly-revoke.json"), "{}");
+      expect(await publishApp(folder, key, out)).toMatchObject({ files: listed, sequence: 4 });
+      rmSync(join(dir, "dist"), { recursive: true });
+    }
   }, 60_000);
 
   it("makes an owner-only key on first use and never prints it", async () => {
@@ -725,6 +764,12 @@ describe("app revoke", () => {
     ok(await ghostly(["app", "publish", dir, "--key", key, "--out", inner]));
     expect(ok(await ghostly(["app", "revoke", dir, "--key", key, "--bundle", inner, "--up-to", "1"]))).toMatchObject({ file: join(dir, "dist", "ghostly-revoke.json") });
     expect(ok(await ghostly(["app", "publish", dir, "--key", key, "--out", inner]))).toMatchObject({ files: ["index.html"], sequence: 2 });
+    // Its help says so: the list beside the bundle, not in <dir>.
+    for (const args of [["help", "app", "revoke"], ["app", "revoke", "--help"]]) {
+      const { stdout } = await ghostly(args);
+      expect(stdout, args.join(" ")).toContain("added to the ghostly-revoke.json beside the bundle (<dir>/app.ghostlyapp, or --bundle)");
+      expect(stdout, args.join(" ")).not.toContain("<dir>/ghostly-revoke.json");
+    }
   }, 60_000);
 });
 

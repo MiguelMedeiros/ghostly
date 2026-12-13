@@ -40,10 +40,7 @@
     "continued": "相手を新しいチャットに招待しました。",
     "hint": "このチャットは Ghostly 0.4 のコードで作成されました。テキストと通話は双方向で引き続き使えます。新しいチャットではファイル、支払い、保留メッセージも使えます。",
     "label": "互換チャット · 旧バージョンの Ghostly",
-    "open": "新しいチャットを開く",
-    "overLimit": "メッセージを公開できませんでした。DHT の上限を超えています。",
-    "sendFailed": "メッセージを送信できませんでした。接続を確認してください。",
-    "tooLarge": "DHT には長すぎます（{{bytes}} / {{max}} バイト）。短くするかリンクを送ってください。"
+    "open": "新しいチャットを開く"
   },
   "connecting": "接続中",
   "createdHere": "このチャットはあなたが作成しました",
@@ -193,6 +190,7 @@
     "preparing": "準備中… {{progress}}",
     "queuedHere": "順番待ち · {{done}} 完了",
     "queuedThere": "{{name}} 側で順番待ち · {{done}} 完了",
+    "rate": "{{size}}/s",
     "resendHint": "もう一度送ります。相手がすでに受け取った分から続けます。",
     "restoring": "読み込み中… · {{size}}",
     "resume": "再開",
@@ -241,11 +239,11 @@
     "contactOnSession": "相手: セッション開始後に表示",
     "heldMany": "{{name}} のために {{count}} 件を保管中 · {{max}} MB 中 {{used}} MB",
     "heldOne": "{{name}} のために 1 件を保管中 · {{max}} MB 中 {{used}} MB",
-    "intro": "{{name}} が不在の間、送ったものはあなた自身のストレージで最大 {{days}} 日間待機します。相手だけが開けるよう封をしています。テキスト、画像、支払い依頼のみで、ecash は対象外です。相手の許可も必要です。",
+    "intro": "{{name}} が不在の間、送ったものはあなた自身のストレージで送信から最大 {{days}} 日間待機します（オフラインのままだと短くなります）。相手だけが開けるよう封をしています。テキスト、{{size}} までのファイルとボイスメッセージ、支払い依頼のみで、ecash は対象外です。相手の許可も必要です。",
     "noStorage": "ストレージ: 未設定。メッセージを保留するには、プロフィール → バックアップで S3 を設定してください。相手の保留分を受け取るだけなら不要です。",
     "nothing": "保留中: なし",
     "off": "このチャットではオフ",
-    "privacy": "ストレージとリレーに見えるのは、封をされたアイテムとそのサイズ、移動のタイミングだけです。保留中のアイテムは、あなたが最後にオンラインだった時から 7 日後まで受け取れます。",
+    "privacy": "ストレージとリレーに見えるのは、封をされたアイテムとそのサイズ、移動のタイミングだけです。",
     "quota": "{{name}} 宛てに保留中: {{max}} 件中 {{count}} 件 · {{maxBytes}} 中 {{bytes}}",
     "refusedMany": "{{name}} からの保留 {{count}} 件を確認できず、拒否しました。",
     "refusedOne": "{{name}} からの保留 1 件を確認できず、拒否しました。",
@@ -368,6 +366,7 @@
     "arkAddress": "Ark アドレス",
     "bitcoinAddress": "₿ Bitcoin アドレス",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Taproot エスクロー",
     "invoice": "⚡ Lightning 請求書",
     "lightningAddress": "Lightning アドレス",
     "lightningOffer": "⚡ Lightning オファー",
@@ -396,8 +395,12 @@
     "payment": "支払いを受け取れませんでした：{{reason}}",
     "sats": "{{amount}} sats を受け取れませんでした：{{reason}}",
     "satsFedimint": "Fedimint で {{amount}} sats を受け取れませんでした：{{reason}}",
+    "satsFedimint_one": "Fedimint で {{amount}} sat を受け取れませんでした：{{reason}}",
+    "sats_one": "{{amount}} sat を受け取れませんでした：{{reason}}",
     "testSats": "{{amount}} テスト sats を受け取れませんでした：{{reason}}",
-    "testSatsFedimint": "Fedimint で {{amount}} テスト sats を受け取れませんでした：{{reason}}"
+    "testSatsFedimint": "Fedimint で {{amount}} テスト sats を受け取れませんでした：{{reason}}",
+    "testSatsFedimint_one": "Fedimint で {{amount}} テスト sat を受け取れませんでした：{{reason}}",
+    "testSats_one": "{{amount}} テスト sat を受け取れませんでした：{{reason}}"
   },
   "reply": {
     "cancel": "返信をキャンセル",
@@ -516,13 +519,14 @@
     "label": "未確認"
   },
   "video": {
-    "arriving": "受信中",
+    "arrivingOf": "受信中、{{progress}}",
     "cantPlay": "この端末ではこの動画（{{format}}）を再生できません。ダウンロードして観てください。",
     "exitFullScreen": "全画面を終了",
     "fullScreen": "全画面",
     "label": "動画、{{length}}",
     "play": "動画を再生",
     "save": "動画を保存",
+    "sendingOf": "送信中、{{progress}}",
     "tooLarge": "大きすぎてここでは再生できません。ダウンロードして観てください。"
   },
   "voice": {

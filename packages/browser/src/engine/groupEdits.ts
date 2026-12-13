@@ -79,10 +79,11 @@ const said = (m: StoredMessage): GroupEdit => m.removed ? { id: m.id, e: m.edit!
   : { id: m.id, e: m.edit!.seq, ts: m.edit!.at, m: m.text, ...(m.mentions?.length && { k: m.mentions }), ...(m.card && { sc: m.card }) };
 const resendKey = (groupId: string, member: string) => `${groupId}\n${member}`;
 /**
- * A row of mine in a private group written under a member key I no longer hold: removed, then invited back, I came in
- * with a new key, and the group knows my lines from before by the old one. Its session refuses their edits.
+ * A row of mine in a group written under a member key I no longer hold: removed, then invited back (a community: let
+ * back in by a link the admin replaced), I came in with a new key, and the group knows my lines from before by the old
+ * one. Its session refuses their edits, and every member drops them.
  */
-const underOldKey = (message: StoredMessage, membership: { me: string; community: boolean }) => !membership.community && !message.id.startsWith(`${membership.me}:`);
+const underOldKey = (message: StoredMessage, membership: { me: string }) => !message.id.startsWith(`${membership.me}:`);
 
 export class GroupEdits {
   private readonly now: () => number;
@@ -148,14 +149,17 @@ export class GroupEdits {
     // Everyone: a private group's admin only (the group checks it against the admin of the message's epoch again).
     const mentions = carryMentions(message, text, Array.isArray(added) ? added : [], !membership.community && !!membership.admin);
     if (text === message.text && JSON.stringify(mentions) === JSON.stringify(message.mentions ?? []) && JSON.stringify(card ?? null) === JSON.stringify(message.card ?? null)) return { error: null, messageId };
-    const seq = (message.edit?.seq ?? 0) + 1, most = card ? STATUS_CARD_LIMITS.edits : MAX_EDITS_PER_MESSAGE;
-    if (seq > most) return refuse(`This message was edited ${most} times, the most one takes.`);
-    const at = this.now();
+    const most = card ? STATUS_CARD_LIMITS.edits : MAX_EDITS_PER_MESSAGE, at = this.now();
+    // Numbered on the row as it is now: another edit of it made at the same time (two task updates of one card) may have
+    // taken the next number since it was read, and the second under that number would never be said.
+    let over = false;
     await this.host.patch(chat, messageId, current => {
+      const seq = (current.edit?.seq ?? 0) + 1;
+      if (seq > most) { over = true; return null; }
       const next = withEdit(current, { seq, at, text, card, pending: true });
       return { text: next.text, edit: next.edit, card: next.card, mentions: mentions.length ? mentions : undefined };
     });
-    // Told once the row says so: a look that read it as said meanwhile must not forget it.
+    if (over) return refuse(`This message was edited ${most} times, the most one takes.`);
     // Told once the row says so: a look that read it as said meanwhile must not forget it.
     if (this.host.message) this.told(groupId).set(messageId, ++this.tick);
     await this.host.changed(chat, messageId);
@@ -357,12 +361,12 @@ export class GroupEdits {
     return this.apply(chat, membership.me, sender, message, edit);
   }
 
-  /** A member's message was stored: an edit that came before it is shown now. */
-  async stored(message: StoredMessage): Promise<void> {
-    if (message.sender !== "peer" || !message.linkId.startsWith("group:")) return;
+  /** A member's message was stored: an edit that came before it is shown now. True when it changed the row. */
+  async stored(message: StoredMessage): Promise<boolean> {
+    if (message.sender !== "peer" || !message.linkId.startsWith("group:")) return false;
     const early = this.buffer.take(message.linkId, message.id);
     const membership = early && this.host.membership(message.linkId.slice("group:".length));
-    if (early && membership?.members.has(early.sender)) await this.apply(message.linkId, membership.me, early.sender, message, early);
+    return !!early && !!membership?.members.has(early.sender) && await this.apply(message.linkId, membership.me, early.sender, message, early) === "applied";
   }
 
   private async apply(chat: string, me: string, sender: string, message: StoredMessage, edit: GroupEdit): Promise<"applied" | "stale" | "dropped"> {
@@ -463,11 +467,14 @@ export class GroupEdits {
     for (const key of [...this.keptMine.keys()]) if (of(key)) this.keptMine.delete(key);
   }
 
+  /** A group is gone here: what was kept of it goes, its members' windows too (else kept for the rest of the run). */
   forget(groupId: string): void {
     clearTimeout(this.timers.get(groupId));
     this.timers.delete(groupId);
     this.known.delete(groupId);
     this.learnt.delete(groupId);
+    this.sendPace.delete(groupId);
+    for (const key of this.receivePace.keys()) if (key.startsWith(`${groupId}\n`)) this.receivePace.delete(key);
     this.dropResends(groupId);
     this.dropHeld(groupId);
     this.buffer.forget(chatOf(groupId));
