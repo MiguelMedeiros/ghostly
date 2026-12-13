@@ -103,7 +103,7 @@ describe("install", () => {
     await expect(store.preview({ card: { ref: v2.ref, url: "https://cdn.jsdelivr.net/gh/ana/chess@main/app.ghostlyapp" } })).rejects.toThrow(/^host/);
     expect(net.requests).toEqual([]);
     await expect(store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 3 } })).rejects.toThrow(/^rollback/);
-    await expect(store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 2, digest: "A".repeat(43) } })).rejects.toThrow(/^equivocation/);
+    await expect(store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 2, digest: "A".repeat(43) } })).rejects.toThrow(/^other-copy: /);
     await expect(store.preview({ card: { ref: `${keyOf(signer("other"))}/chess`, url: PINNED_URL } })).rejects.toThrow(/^other-app/);
     // An older card is fine: the bundle there is newer.
     expect(await store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 1 } })).toMatchObject({ digest: v2.digest, install: "new" });
@@ -1172,6 +1172,27 @@ describe("an app installed from a store updates only to the version that store l
     await net.putStore(await storeFiles({ sequence: 2, apps: [listing(v1, [HEAD])] }));
     await store.refreshStores();
     await expect(store.preview({ store: keyOf(STORE_KEY), ref: v1.ref })).rejects.toThrow(/^unlisted/);
+    expect(await appRows()).toEqual([]);
+  });
+
+  it("a link holding the named version rebuilt (same number, other bytes): a listing's is `unlisted`, a card's `other-copy`, never `equivocation`", async () => {
+    const v1 = await bundle({ sources: [HEAD] });
+    const rebuilt = await bundle({ entry: "<p>version 1 built again", sources: [HEAD] });
+    net.put(PINNED_URL, rebuilt.bytes);
+    net.put(HEAD, rebuilt.bytes);
+    // From the commit-pinned copy (read whole), and from a URL that may have moved on (peeked first).
+    for (const urls of [[PINNED_URL], [HEAD]]) {
+      await emptyProfile();
+      await net.putStore(await storeFiles({ apps: [listing(v1, urls)] }));
+      const store = apps(net);
+      await store.addStore({ url: STORE_URL });
+      await expect(store.preview({ store: keyOf(STORE_KEY), ref: v1.ref })).rejects.toThrow(/^unlisted: /);
+    }
+    const store = apps(net);
+    await expect(store.preview({ card: { ref: v1.ref, url: PINNED_URL, sequence: 1, digest: v1.digest } })).rejects.toThrow(/^other-copy: /);
+    // A card that names no digest, or the one the link holds, takes it.
+    expect(await store.preview({ card: { ref: v1.ref, url: PINNED_URL, sequence: 1 } })).toMatchObject({ digest: rebuilt.digest, install: "new" });
+    expect(await store.preview({ card: { ref: v1.ref, url: PINNED_URL, sequence: 1, digest: rebuilt.digest } })).toMatchObject({ digest: rebuilt.digest });
     expect(await appRows()).toEqual([]);
   });
 

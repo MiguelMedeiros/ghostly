@@ -646,7 +646,7 @@ A new derivation adds a row here, or to the WISP that owns it with a link here.
 
 ## The person's files through an app: linked files, a read lane and sending ahead
 
-**Accepted as the direction by the owner on 2026-10-12, and not built.** It answers what Cinema, the app that streams a person's own films and series to a contact ([ghostly-cinema](https://github.com/MiguelMedeiros/ghostly-cinema)), found missing in phase 1. Its three parts are built in the [order below](#order-of-work-files), each as its own change; the names of calls, frames and the permission are fixed when the first part is built, with vectors then ([00](00-process.md#revisions)).
+**Accepted as the direction by the owner on 2026-10-12. Linked files and the read lane are built; sending ahead is not.** It answers what Cinema, the app that streams a person's own films and series to a contact ([ghostly-cinema](https://github.com/MiguelMedeiros/ghostly-cinema)), found missing in phase 1. Its three parts are built in the [order below](#order-of-work-files), each as its own change; the names of calls, frames and the permission were fixed as the first parts were built, with vectors then ([00](00-process.md#revisions)). What ships: the `files` permission; `files.pick`, `files.list`, `files.read`, `files.forget`, `files.serve`, `files.unserve`, `remote.read` and `remote.stat` in the broker (`apps/ui/src/lib/apps/broker.ts`); `app-ranges/1` with the binary kind `0x05` (`pairedAppRanges.ts`); and their types in `@ghostlytools/sdk/app`. Not built: `files.offer` (the broker does not answer it, so an app that calls it is refused with `unknown-type`, and the SDK has no type for it) and the received files it would list to an app; of sending ahead only `app` on `pf-offer` is read and written (`chatFiles.ts`).
 
 ### What an app does with a person's files today (measured)
 
@@ -669,11 +669,11 @@ A second kind of library entry beside the copied one of [phase 2](#bigger-bundle
 - **Reading.** `ghostly.files.read(id, {offset, length})`, at most 1 MiB a call, answers bytes, counted in the app's file budget (16 MiB a second, [The runner and the broker](#the-runner-and-the-broker)). A file whose size or date changed since it was picked is refused (`changed`) until it is picked again; a file gone, with `gone`. The app cannot name a path: it reads only ids the client gave it.
 - **Per client.**
 
-  | Client | How a link is kept | After a restart |
+  | Client | How a link is kept | After a restart (on the web, a reload too) |
   |---|---|---|
   | Desktop (macOS, Linux) | The paths under the folder the person picked, in the app's record, read in ranges by the host (as the `ghostly-file` scheme reads a stored file) | Available |
-  | Web, Chromium | A `FileSystemDirectoryHandle` (or file handle) in the client's own IndexedDB, never in the frame | The browser asks again: the client shows "Allow Cinema to read Films again" with a button, whose click asks the browser; until then `available` is false |
-  | Web, Safari and Firefox | `File` objects held by the client's page | Gone with the tab: `available` is false and the app asks for a pick again |
+  | Web, Chromium | A `FileSystemDirectoryHandle` (or file handles) in the client's own IndexedDB, never in the frame | Listed, with `available` false until the browser lets them be read again, and a read refused with `gone` until then. The app's first `files.list()` on the page shows the client's sheet once ("Cinema asks to read “Films” again"), whose Allow asks the browser |
+  | Web, Safari and Firefox (any browser without `showDirectoryPicker`, which pick through a hidden file input) | `File` objects held by the client's page, stored nowhere | Gone with the page: `files.list()` answers none of them (not entries with `available` false), and an old id is refused with `gone`. The app asks for a pick again |
   | Desktop on Windows, Android | No apps yet | |
 
 ### A read lane to the contact (`app-ranges/1`)

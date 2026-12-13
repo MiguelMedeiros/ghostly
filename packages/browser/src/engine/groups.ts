@@ -110,10 +110,11 @@ export interface GroupsHost {
    * `background`: a periodic look that can wait, spending only part of the relays' budget. `door`: a community hub's
    * own records (the knock bell it reads as the door, its lobby, the beacon; its reads only while someone is coming in)
    * and a member's request in a hub's lobby (`PkarrRequestOptions.door`). `back`: a community member's way back to an
-   * edge while it has none up (`Communities.wayBack`), within its own allowance (`PkarrRequestOptions.back`).
+   * edge while it has none up (`Communities.wayBack`), within its own allowance (`PkarrRequestOptions.back`). `bell`: the
+   * door's read of its knock bell, before the other background looks (`PkarrRequestOptions.bell`).
    */
   publish(identity: Identity, records: GhostRecord[], background?: boolean, door?: boolean, back?: boolean): Promise<void>;
-  resolve(pubKeyZ32: string, background?: boolean, door?: boolean, back?: boolean): Promise<GhostRecord[] | null>;
+  resolve(pubKeyZ32: string, background?: boolean, door?: boolean, back?: boolean, bell?: boolean): Promise<GhostRecord[] | null>;
   /**
    * How long the relays' budget still holds back reads of this key (`PkarrTransport.readHeldBackFor`): then the read
    * that just ended answered the packet already known, which may be old, not a relay's. Absent: reads are not held.
@@ -1190,11 +1191,13 @@ export class Groups {
    * The pin said over an edge as it opens. One naming a message deleted for everyone goes as what it is shown as, an
    * unpin at its number, signed by me: as it was kept, a member let in after the deletion (or back after a removal)
    * never got the deletion and would show a pin its members do not; said as nothing, a member away since kept an older
-   * pin for good (its number below this one, so the others refuse it when it says it).
+   * pin for good (its number below this one, so the others refuse it when it says it). An unpin by someone no longer in
+   * the roster goes the same way, the one their pin was dropped to as much as their own: kept unsigned, or signed by a
+   * key no member takes now, it reached nobody, and a member away when they replaced the pin kept the older one.
    */
   pinToSay(groupId: string): StoredPin | undefined {
     const kept = this.pinOf(groupId);
-    if (!kept || !this.pinGone(groupId)) return kept;
+    if (!kept || !(this.pinGone(groupId) || this.formerUnpin(groupId))) return kept;
     const frame = this.pinFrame(groupId, { id: "", n: kept.n });
     return frame ? { id: "", n: kept.n, by: kept.by, at: kept.at, k: frame.k, sig: frame.sig } : undefined;
   }
@@ -1232,6 +1235,33 @@ export class Groups {
 
   record(groupId: string): StoredGroup | undefined { return this.isCommunity(groupId) ? this.communities.record(groupId) : this.stored.get(groupId); }
 
+  /**
+   * Raises my highest reaction number the group keeps (`StoredGroup.reactionsLast`) to `n`, written with the next save.
+   * `known`: only where it keeps one already (a number synced from my other device: one that keeps none is read whole).
+   */
+  keepReactionsLast(groupId: string, n: number, known = false): void {
+    const group = this.record(groupId);
+    if (!group || (known && group.reactionsLast === undefined) || n <= (group.reactionsLast ?? -Infinity)) return;
+    group.reactionsLast = n;
+    this.saveSoon(group);
+  }
+
+  /** My rows with an edit to say in a private group, as it keeps them (`StoredGroup.pendingEdits`); none in a community. */
+  pendingEdits(groupId: string): readonly string[] | undefined { return this.stored.get(groupId)?.pendingEdits; }
+
+  /**
+   * Keeps them (undefined: none kept, read whole the next run): their row alone (`GroupRows`). Written now when the list
+   * gains an id or goes undefined, as the row it names is written next and a list without it would be believed for good;
+   * with the next save when ids only go (one said already costs a read of its row).
+   */
+  async keepPendingEdits(groupId: string, ids: readonly string[] | undefined): Promise<void> {
+    const group = this.stored.get(groupId), was = group?.pendingEdits;
+    if (!group || JSON.stringify(was) === JSON.stringify(ids)) return;
+    if (ids) group.pendingEdits = [...ids]; else delete group.pendingEdits;
+    if (!ids || ids.some(id => !was?.includes(id))) await this.store.putGroup(group);
+    else this.saveSoon(group);
+  }
+
   saveGroupLight(groupId: string): void {
     const group = this.record(groupId);
     if (group) this.saveSoon(group);
@@ -1265,6 +1295,12 @@ export class Groups {
   private pinGone(groupId: string): boolean {
     const record = this.record(groupId), kept = record?.pin;
     return !!kept?.id && !!record?.removedIds?.some(id => id === kept.id || id === kept.messageId);
+  }
+
+  /** Whether the group's pin is an unpin by someone the roster no longer holds (said as mine: `pinToSay`). */
+  private formerUnpin(groupId: string): boolean {
+    const kept = this.stored.get(groupId)?.pin, session = this.sessions.get(groupId);
+    return !!kept && !kept.id && kept.by !== "me" && !!session && !rosterHas(session.roster, kept.by);
   }
 
   private meshViews(): GroupView[] {
