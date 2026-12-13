@@ -1,6 +1,10 @@
+import { createLink } from "@ghostly/core";
 import type { Locator } from "@playwright/test";
+import { serveStore } from "../support/appStore";
+import { composerRow } from "../support/composer";
 import { expect, test } from "../support/fixtures";
 import { iosKeyboard, keyboard } from "../support/keyboard";
+import { pair } from "../support/paired";
 
 /**
  * Dialogs and sheets on an iPhone with the keyboard up. iOS keeps the page's height and only shortens what is
@@ -308,3 +312,177 @@ test("on a phone, a sheet narrower than the screen stands in its middle", { tag:
   await page.getByTestId("wallet-add").click();
   await centred(page.getByTestId("new-wallet"), 667);
 });
+
+test.describe("an iPhone held upright: a dialog that is not a <dialog>", () => {
+  // From 768px its layer ends where the keyboard starts; upright it stayed centred on the whole screen, which iOS keeps
+  // under the keyboard: Set status's Save (about 690px down) and Delete profile's Delete under a keyboard from 508px.
+  const NOTCH = { top: 47, bottom: 34, left: 0, right: 0 };
+  /** Where each one is: below the notch, above the keyboard, and a tap at its middle reaches it. */
+  const reach = async (parts: Record<string, Locator>) => {
+    const out: Record<string, string> = {};
+    for (const [name, locator] of Object.entries(parts)) {
+      out[name] = await locator.evaluate((element, [top, bottom]) => {
+        const box = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        const tappable = !!hit && (hit === element || element.contains(hit));
+        return box.top >= top - 1 && box.bottom <= bottom + 1 && tappable ? "in view" : `${Math.round(box.top)}..${Math.round(box.bottom)} of ${top}..${bottom}${tappable ? "" : ", not tappable"}`;
+      }, [NOTCH.top, VISIBLE] as const);
+    }
+    return out;
+  };
+
+  test("Set status and Delete profile keep their field and their button above the keyboard", { tag: ["@feature:app.mobile-layout", "@feature:chat.status.picker", "@feature:profiles.delete"] }, async ({ peer }) => {
+    const { page } = await peer("upright-dialogs", { mobile: true, viewport: PHONE });
+    await (await page.context().newCDPSession(page)).send("Emulation.setSafeAreaInsetsOverride", { insets: NOTCH });
+    await iosKeyboard(page);
+    await expect(page.getByTitle("New Chat").first()).toBeVisible();
+
+    // Set status: Settings → Switch profile → Set status, and its text typed with the keyboard up.
+    await page.getByTestId("mobile-tab-settings").click();
+    await page.getByTestId("settings-profile-switch").click();
+    await page.getByTestId("profile-switcher-status").click();
+    const status = page.getByTestId("status-picker");
+    const words = status.getByLabel("Status text");
+    await words.focus();
+    await keyboard(page, KEYBOARD);
+    await expect(page.locator("html")).toHaveAttribute("data-keyboard", "true");
+    await words.fill("on the train");
+    const save = status.getByRole("button", { name: "Save", exact: true });
+    await save.scrollIntoViewIfNeeded();
+    await expect.poll(() => reach({ panel: status, save, cancel: status.getByRole("button", { name: "Cancel", exact: true }) })).toEqual({ panel: "in view", save: "in view", cancel: "in view" });
+    await words.scrollIntoViewIfNeeded();
+    await expect.poll(() => reach({ words })).toEqual({ words: "in view" });
+    await test.info().attach("Set status, keyboard up", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+    // Back in the middle of the screen once the keyboard goes.
+    await keyboard(page, 0);
+    await expect.poll(async () => { const box = (await status.boundingBox())!; return box.y + box.height > VISIBLE; }).toBe(true);
+    await keyboard(page, KEYBOARD);
+    await save.scrollIntoViewIfNeeded();
+    await expect.poll(() => reach({ save })).toEqual({ save: "in view" });
+    await save.click();
+    await expect(status).toHaveCount(0);
+    await keyboard(page, 0);
+
+    // Delete profile: a second profile, then back to the first, since the one in use can't be deleted.
+    await page.getByTestId("settings-profile-switch").click();
+    await page.getByTestId("profile-switcher").getByTestId("profile-switcher-add").click();
+    await page.getByTestId("profile-new-name").fill("Work");
+    await page.getByTestId("profile-create").click();
+    await expect(page.getByTestId("profile-name")).toHaveValue("Work", { timeout: 30_000 });
+    await expect(page.getByTestId("profile-switch-splash")).toHaveCount(0, { timeout: 15_000 });
+    await page.goto("/#/profile");
+    await page.getByTestId("profile-row").filter({ hasText: "Personal" }).getByTestId("profile-switch").click();
+    await expect(page.getByTestId("mobile-tab-settings")).toHaveAccessibleName(/Personal/, { timeout: 30_000 });
+    await expect(page.getByTestId("profile-switch-splash")).toHaveCount(0, { timeout: 15_000 });
+    await page.goto("/#/profile");
+    await page.getByTestId("profile-row").filter({ hasText: "Work" }).getByTestId("profile-delete").click();
+    const dialog = page.getByTestId("delete-profile");
+    const typed = dialog.getByTestId("delete-profile-confirm");
+    await typed.focus();
+    await keyboard(page, KEYBOARD);
+    await expect(page.locator("html")).toHaveAttribute("data-keyboard", "true");
+    await typed.fill("Work");
+    const go = dialog.getByTestId("delete-profile-go");
+    await expect(go).toBeEnabled();
+    await go.scrollIntoViewIfNeeded();
+    await expect.poll(() => reach({ typed, go })).toEqual({ typed: "in view", go: "in view" });
+    await test.info().attach("Delete profile, keyboard up", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+    await go.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByTestId("profile-row")).toHaveCount(1);
+  });
+});
+
+for (const language of ["en", "ar"] as const) {
+  test(`a phone on its side (${language}) with the keyboard up: Forward and Apps → Open keep their chat rows in reach and clear of side cutouts`, { tag: ["@feature:app.mobile-layout", "@feature:chat.forward", "@feature:apps.page", "@feature:apps.built-in"] }, async ({ peer }) => {
+    const [alice, bob] = await Promise.all([
+      peer(`picker-side-a-${language}`, { mobile: true, viewport: { width: 390, height: 844 } }),
+      peer(`picker-side-b-${language}`),
+    ]);
+    await Promise.all([alice, bob].map(async (p) => {
+      await serveStore(p.context, { files: new Map() });
+      await p.context.addInitScript(() => { try { localStorage.setItem("ghostly-test-built-in-apps", "on"); } catch { /* opaque origin */ } });
+      await p.page.reload();
+    }));
+    await pair(alice, bob);
+    const page = alice.page;
+    const chatUrl = page.url();
+
+    const extra = createLink().mine;
+    await page.evaluate(({ extra, language }) => {
+      const settings = JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}");
+      localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...settings, language }));
+      const id = "seedforward000000000000000000001";
+      localStorage.setItem(`ghostly_${id}`, JSON.stringify({
+        id, mySeedB64: extra.seedB64, peerPubKeyB64: extra.peerPubKeyZ32, encKeyB64: extra.encKeyB64,
+        peerNick: "Zoe", messages: [{ id: "m0", sender: "me", timestamp: Date.now() - 5_000, text: "Pass me on", delivery: "delivered" }],
+        createdAt: Date.now() - 10_000,
+      }));
+      localStorage.setItem(`ghostly_join_${id}`, "true");
+    }, { extra, language });
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("dir", language === "ar" ? "rtl" : "ltr");
+    await iosKeyboard(page);
+
+    // Install Chess once so Apps → Open brings up AppChatPicker.
+    await page.goto(chatUrl);
+    await (await composerRow(page, "composer-apps")).click();
+    await page.getByTestId("chat-apps").getByTestId("chat-built-in-app-open").click();
+    await page.getByTestId("app-install").getByTestId("app-install-confirm").click();
+    await expect(page.getByTestId("mini-app")).toBeVisible();
+    await page.getByTestId("mini-app-close").click();
+    await expect(page.getByTestId("mini-app")).toBeHidden();
+
+    const cdp = await page.context().newCDPSession(page);
+    const CUTOUTS = { top: 24, bottom: 21, left: 47, right: 62 };
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: CUTOUTS });
+
+    // On 568×320 with a 62 px side cutout, Forward stays inside both horizontal safe areas.
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.goto("/#/chat/seedforward000000000000000000001");
+    await page.getByTestId("message-options").first().click({ force: true });
+    await page.getByTestId("message-forward").click();
+    const fwd568 = (await page.getByTestId("forward-dialog").boundingBox())!;
+    expect(fwd568.x).toBeGreaterThanOrEqual(CUTOUTS.left - 0.5);
+    expect(fwd568.x + fwd568.width).toBeLessThanOrEqual(568 - CUTOUTS.right + 0.5);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("forward-dialog")).toHaveCount(0);
+
+    for (const screen of [{ width: 667, height: 375, kb: 200 }, { width: 874, height: 402, kb: 200 }]) {
+      const visible = screen.height - screen.kb;
+      await page.setViewportSize({ width: screen.width, height: screen.height });
+      await keyboard(page, 0);
+
+      await page.goto("/#/chat/seedforward000000000000000000001");
+      await page.getByTestId("message-options").first().click({ force: true });
+      await page.getByTestId("message-forward").click();
+      await expect(page.getByTestId("forward-search")).toBeFocused();
+      await keyboard(page, screen.kb);
+      await within(page.getByTestId("forward-dialog"), visible);
+      const fwdRow = page.getByTestId("forward-target").first();
+      await fwdRow.scrollIntoViewIfNeeded();
+      await within(fwdRow, visible);
+      await fwdRow.click();
+      await expect(fwdRow).toHaveAttribute("aria-checked", "true");
+      await page.getByTestId("forward-send").scrollIntoViewIfNeeded();
+      await within(page.getByTestId("forward-send"), visible);
+      await keyboard(page, 0);
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("forward-dialog")).toHaveCount(0);
+
+      await page.goto("/#/apps");
+      await page.getByTestId("installed-app-open").first().click();
+      const picker = page.getByTestId("app-chat-picker");
+      await expect(page.getByTestId("app-chat-picker-search")).toBeFocused();
+      await keyboard(page, screen.kb);
+      expect(await picker.evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom))).toBe(20);
+      await within(picker, visible);
+      const pickRow = page.getByTestId("app-chat-picker-chat").first();
+      await pickRow.scrollIntoViewIfNeeded();
+      await within(pickRow, visible);
+      await keyboard(page, 0);
+      await page.keyboard.press("Escape");
+      await expect(picker).toHaveCount(0);
+    }
+  });
+}
