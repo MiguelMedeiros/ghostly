@@ -1,9 +1,10 @@
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { chatOnly, oneChatOnly, oneGroupOnly, readsNoHistory } from "../src/main";
+import { chatOnly, groupFileOnly, newGroupOnly, oneChatOnly, oneGroupOnly, readsNoHistory } from "../src/main";
 import { ghostly, home, hyperdhtTestnet, ok, Running } from "./support/cli";
 // covers: headless.one-shot, headless.groups
 
@@ -164,6 +165,8 @@ describe("a one-shot about one chat", { timeout: 180_000 }, () => {
     for (const method of ["status", "profile.get", "settings.get", "status.get", "chat.list", "group.list", "group.get", "group.history",
       "call.list", "service.list", "identity.list", "x401.credential.list", "app.served", "wallet.list", "wallet.history", "payment.list",
       "identity.providers", "saved.list"]) expect(readsNoHistory(method), method).toBe(true);
+    // `events` reads the event journal: its start read every 1:1 chat whole, 0.6 to 1.1 s instead of 0.42 s at 50,000 messages.
+    expect(readsNoHistory("events.replay")).toBe(true);
     // `call auto` and `group auto` with no on|off say what is kept in the profile.
     for (const method of ["call.auto", "group.auto"]) {
       expect(readsNoHistory(method, {}), method).toBe(true);
@@ -174,7 +177,7 @@ describe("a one-shot about one chat", { timeout: 180_000 }, () => {
     for (const method of ["escrow.list", "escrow.market.list", "escrow.status"]) expect(readsNoHistory(method), method).toBe(true);
     expect(readsNoHistory("escrow.status", { refresh: true })).toBe(false);
     // A chat's own read restores the chat it names (`startNamedChats`); a read across chats may need what their histories say.
-    for (const method of ["chat.history", "file.list", "events.replay", "chat.send"]) expect(readsNoHistory(method), method).toBe(false);
+    for (const method of ["chat.history", "file.list", "chat.send"]) expect(readsNoHistory(method), method).toBe(false);
   });
 
   it("leaves every chat unstarted, its history unread, for a change kept here and a call only a daemon answers", () => {
@@ -188,6 +191,12 @@ describe("a one-shot about one chat", { timeout: 180_000 }, () => {
     // A wallet made, a mint added, an invoice asked for, test coins, ecash taken, a payment: the wallet and its mint
     // only. Each started every chat: with 10 saved, 32 relay requests (oneShotBadShape.test.ts counts them).
     for (const method of ["wallet.create", "wallet.mint.add", "wallet.receive", "wallet.faucet", "wallet.redeem", "pay"]) expect(readsNoHistory(method), method).toBe(true);
+    // A setting of this device only, which no contact hears of: each read every 1:1 chat whole first, with 30 chats and
+    // 30,000 messages 0.54 s and 193 MB instead of 0.35 s and 145 MB. The name and the relays are the contacts' to hear.
+    for (const key of ["sendTyping", "autoDownloads", "serveFiles", "daemonPresence", "escrowAutoApproveSats", "escrowOwnerChat", "escrowMainnetBeta"]) {
+      expect(readsNoHistory("settings.set", { [key]: false, force: true }), key).toBe(true);
+    }
+    for (const key of ["nick", "relays"]) expect(readsNoHistory("settings.set", { [key]: "x" }), key).toBe(false);
     // A change about a message reads the chat it names (`startNamedChats`).
     for (const method of ["saved.add", "saved.remove", "chat.rename"]) expect(readsNoHistory(method), method).toBe(false);
   });
@@ -293,12 +302,99 @@ describe("a one-shot about one group", { timeout: 300_000 }, () => {
     for (const [name, keys] of [["group send", send.keys], ["group react", react.keys]] as const) expect(keys, name).toBeLessThan(6);
   });
 
+  it("group forget starts the group it forgets only", async () => {
+    const { groups } = ok(await ghostly(["--home", dave, "group", "list"], { env: daveEnv })) as { groups: { id: string; name: string }[] };
+    const forgotten = groups.find((g) => g.name === "Six")!.id;
+    const forget = await counted(["group", "forget", forgotten, "--yes"]);
+    expect(ok(forget.result)).toMatchObject({ forgotten });
+    const after = ok(await ghostly(["--home", dave, "group", "list"], { env: daveEnv })) as { groups: { id: string }[] };
+    expect(after.groups.map((g) => g.id)).not.toContain(forgotten);
+    // 13 chats and seven groups' edges started asked the relay about 33 keys; the group alone about 2.
+    expect(forget.keys).toBeLessThan(6);
+  });
+
+  it("file wait and file save given a group's file's id alone start that group only", async () => {
+    // A file Dave sent to the group, then named by its id alone, as `file wait <file>` takes it.
+    const path = join(dave, "crew.txt");
+    writeFileSync(path, "a file for the crew\n");
+    const sent = ok(await ghostly(["--home", dave, "file", "send", group, path], { env: daveEnv })) as { file: { id: string } };
+    expect(sent.file.id.startsWith(`group-${group}-out-`)).toBe(true);
+    const wait = await counted(["file", "wait", sent.file.id, "--timeout", "60"]);
+    const save = await counted(["file", "save", sent.file.id, "--path", join(dave, "crew-saved.txt")]);
+    expect(ok(wait.result)).toMatchObject({ group, file: sent.file.id, state: "done" });
+    expect(ok(save.result)).toMatchObject({ file: sent.file.id, size: 20 });
+    // Read as about no chat or group, each started the 13 saved chats and the seven groups' edges: some 33 keys.
+    for (const [name, keys] of [["file wait", wait.keys], ["file save", save.keys]] as const) expect(keys, name).toBeLessThan(6);
+  });
+
+  it("a member's one-shot fetches a group's file it received, named by its id alone, over that group only", async () => {
+    // Dave's own sent file above is done once sent, with no edge needed: this one comes from Erin over the group's edges,
+    // so it arrives only if the one-shot started that group. On dev the relay minute went to the saved chats first, and
+    // `save --wait` timed out.
+    ok(await ghostly(["--home", dave, "settings", "set", "autoDownloads", "false"], { env: daveEnv }));
+    const bytes = randomBytes(200_000);
+    const path = join(erin, "from-erin.bin");
+    writeFileSync(path, bytes);
+    const sent = ok(await ghostly(["--home", erin, "file", "send", group, path], { env: erinEnv })) as { messageId: string };
+    type Listed = { messageId: string; file: { id: string } };
+    let incoming: Listed | undefined;
+    for (let i = 0; i < 15 && !incoming; i++) {
+      ok(await ghostly(["--home", dave, "group", "send", group, `ping ${i}`, "--wait", "sent"], { env: daveEnv }));
+      incoming = (ok(await ghostly(["--home", dave, "file", "list", group], { env: daveEnv })).files as Listed[]).find((f) => f.messageId === sent.messageId);
+    }
+    const id = incoming!.file.id;
+    expect(id.startsWith(`group-${group}-in-`)).toBe(true);
+    const accept = await counted(["file", "accept", id]);
+    const save = await counted(["file", "save", id, "--path", join(dave, "from-erin-saved.bin"), "--wait", "--timeout", "90"]);
+    ok(accept.result);
+    ok(save.result);
+    const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+    expect(sha(readFileSync(join(dave, "from-erin-saved.bin")))).toBe(sha(bytes));
+    for (const [name, keys] of [["file accept", accept.keys], ["file save --wait", save.keys]] as const) expect(keys, name).toBeLessThan(6);
+  });
+
+  it("group join and group create start no saved chat or group, and the new group's link opens", async () => {
+    // Joined by its link: the knock goes on the link's entry, not on a saved chat or another group's edges.
+    const made = ok(await ghostly(["--home", erin, "group", "create", "Seven", "--mesh"], { env: erinEnv })).group as string;
+    const link = ok(await ghostly(["--home", erin, "group", "link", made], { env: erinEnv })).link as string;
+    const join = await counted(["group", "join", link]);
+    expect(ok(join.result)).toMatchObject({ group: made, joined: true });
+    // Made here: nothing of it is on the relays until this profile runs, and the saved chats' and groups' were not put again.
+    const create = await counted(["group", "create", "Bots"]);
+    const created = ok(create.result) as { group: string; link: string };
+    // Started, the 13 saved chats and the seven groups' edges asked the relay about 34 to 41 keys; the join alone 6 to 9.
+    expect(join.keys, "group join").toBeLessThan(15);
+    expect(create.keys, "group create").toBeLessThan(6);
+    // Its link opens once this profile runs: Erin joins it. Not measured, so with no relay budget (see above).
+    const daemon = new Running(["--home", dave, "daemon"], { ...daveEnv, GHOSTLY_TEST_RELAY_REQUESTS_PER_MINUTE: "Infinity" });
+    running.push(daemon);
+    await daemon.waitFor((l) => l.daemon === "ready");
+    ok(await ghostly(["--home", erin, "group", "join", created.link], { env: erinEnv }));
+    for (const until = Date.now() + 120_000; ; await new Promise((r) => setTimeout(r, 1000))) {
+      const shown = ok(await ghostly(["--home", erin, "group", "show", created.group], { env: erinEnv }));
+      if (shown.status === "active") break;
+      if (Date.now() > until) throw new Error(`Erin not in Bots: ${JSON.stringify(shown)}`);
+    }
+  }, 240_000);
+
   it("leaves the 1:1 chats unstarted only for what goes over the group's edges", () => {
     for (const method of ["group.send", "group.edit", "group.react", "group.typing"]) expect(oneGroupOnly(method), method).toBe(true);
     // The admin's name, picture, hubs and fresh secret go over the edges too (a commit or the group's metadata).
     for (const method of ["group.rename", "group.picture", "group.call", "group.hub", "group.rotate"]) expect(oneGroupOnly(method), method).toBe(true);
+    // A group forgotten: its leave goes over its edges, and what a 1:1 chat carries for it is said on that chat's next session.
+    expect(oneGroupOnly("group.forget")).toBe(true);
     // An invitation goes over the contact's 1:1 chat, and an answer to one over the chat it came by. A removal tells the
     // one removed over the chat that invited them, and a new admin takes back the invitations still out, over theirs.
     for (const method of ["group.invite", "group.accept", "group.decline", "group.join", "group.remove", "group.admin", "chat.send"]) expect(oneGroupOnly(method), method).toBe(false);
+    // A group made or joined by its link needs no saved chat or group; an answer to an invitation, the chat it came by.
+    // A group's file named by its id alone comes over that group's edges only; with the group named, `oneChatOnly` says so.
+    for (const method of ["file.wait", "file.save", "file.action"]) {
+      expect(groupFileOnly(method, { file: "group-g1-in-abc" }), method).toBe(true);
+      expect(groupFileOnly(method, { file: "chat1-in-abc" }), method).toBe(false);
+      expect(groupFileOnly(method, { chat: "Crew", file: "group-g1-in-abc" }), method).toBe(false);
+    }
+    expect(groupFileOnly("file.send", { chat: "Crew", path: "group-a.txt" })).toBe(false);
+    for (const method of ["group.create", "group.join"]) expect(newGroupOnly(method), method).toBe(true);
+    for (const method of ["group.accept", "group.decline", "group.forget", "invite.join"]) expect(newGroupOnly(method), method).toBe(false);
   });
 });

@@ -165,6 +165,53 @@ describe("the app's height and the keyboard", () => {
     }
   });
 
+  it("keeps the keyboard up when focus moves to another field or an app frame after turning where the page shrinks with it", () => {
+    renderHook(() => useViewportHeight());
+    const first = document.body.appendChild(document.createElement("input"));
+    const label = document.body.appendChild(document.createElement("label"));
+    label.textContent = "Confirm ";
+    const second = label.appendChild(document.createElement("input"));
+    const frame = document.createElement("iframe");
+    try {
+      act(() => first.focus());
+      resize(471, 471);
+      expect(keyboard()).toBe("true");
+      resize(180, 180, 874);
+      expect(keyboard()).toBe("true");
+
+      // Moving directly to a second field keeps the carried keyboard state.
+      act(() => second.focus());
+      expect(appHeight()).toBe("180px");
+      expect(keyboard()).toBe("true");
+
+      // Pressing a <label> blurs the current field before click focuses the label's control.
+      act(() => first.focus());
+      act(() => {
+        label.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        first.blur();
+      });
+      expect(keyboard()).toBe("true");
+      act(() => {
+        label.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+        second.focus();
+        label.click();
+      });
+      expect(keyboard()).toBe("true");
+
+      // Moving focus to an app's iframe also keeps mayType active until focus leaves typing controls.
+      act(() => {
+        second.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: frame }));
+      });
+      expect(keyboard()).toBe("true");
+
+      act(() => second.blur());
+      expect(keyboard()).toBe("false");
+    } finally {
+      first.remove();
+      label.remove();
+    }
+  });
+
   it("turned with the keyboard up on Android, which gives the whole height first: the keyboard goes down there", () => {
     // As the API 35 emulator reports it: upright 412×842, on its side 866×364, the keyboard laid out after the turn.
     viewport.width = 412;
@@ -316,6 +363,55 @@ describe("the app's height and the keyboard", () => {
       expect(keyboard()).toBe("false");
     } finally {
       field.remove();
+    }
+  });
+
+  it("keeps the shortcut bar when focus moves between fields after the phone turns", () => {
+    renderHook(() => useViewportHeight());
+    const first = document.body.appendChild(document.createElement("input"));
+    const label = document.body.appendChild(document.createElement("label"));
+    label.textContent = "Confirm ";
+    const second = label.appendChild(document.createElement("input"));
+    try {
+      act(() => first.focus());
+      resize(806);
+      expect(appHeight()).toBe("806px");
+      // Turned on its side: iOS reports the whole height while the 68px shortcut bar stays up.
+      resize(402, 402, 874);
+      expect(appHeight()).toBe("334px");
+      expect(keyboard()).toBe("true");
+
+      // Direct field-to-field focus switch keeps the shortcut bar's 68px deduction.
+      act(() => second.focus());
+      expect(appHeight()).toBe("334px");
+      expect(keyboard()).toBe("true");
+
+      // A tap on a <label> blurs the active field on pointerdown before focusing the label's input.
+      act(() => first.focus());
+      act(() => {
+        label.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        first.blur();
+      });
+      expect(appHeight()).toBe("334px");
+      expect(keyboard()).toBe("true");
+      act(() => {
+        label.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+        second.focus();
+        label.click();
+      });
+      expect(appHeight()).toBe("334px");
+      expect(keyboard()).toBe("true");
+
+      // Leaving typing fields clears the bar synchronously, and focusing again starts clean.
+      act(() => second.blur());
+      expect(appHeight()).toBe("402px");
+      expect(keyboard()).toBe("false");
+      act(() => first.focus());
+      expect(appHeight()).toBe("402px");
+      expect(keyboard()).toBe("false");
+    } finally {
+      first.remove();
+      label.remove();
     }
   });
 

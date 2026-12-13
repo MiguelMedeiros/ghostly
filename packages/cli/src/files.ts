@@ -621,6 +621,18 @@ export const FILE_METHODS: Record<string, Method> = {
     // no record. Said as `file save` and `file wait` say it; `request` read the missing transfer as "all here" before,
     // and the other actions answered the engine's "No such file transfer".
     if (!transferOf(ctx, fileId) && !(await fileStore.get(fileId).catch(() => undefined))) throw noFile(fileId);
+    // Sent while the contact was away and nothing holds it: it waits in the chat's outbox (WISP 500), not as a transfer,
+    // so the engine has none to act on. Its Cancel sending is the message's delete. Before, cancel and pause answered the
+    // engine's "No such file transfer", and resend "it arrived whole" of a file that never left.
+    if (fileId.startsWith(`${linkId}-out-`) && action !== "accept" && action !== "decline" && action !== "request" && !transferOf(ctx, fileId)
+      && (await fileStore.get(fileId).catch(() => undefined))?.transfer?.state === "transferring") {
+      const messageId = (await node(ctx).fileMessages(linkId).catch(() => [])).find((m) => m.file?.id === fileId)?.id;
+      const cancels = `ghostly message delete ${shellWord(typeof params.chat === "string" ? params.chat : linkId, linkId)} ${messageId ? shellWord(messageId, "<message>") : "<message>"}`;
+      throw new CliError("refused", action === "cancel"
+        ? `Not sent yet: it waits for the contact. Deleting its message cancels it (${cancels})`
+        : `Not sent yet: it waits for the contact and goes when the chat is live (${cancels} cancels it)`,
+      { reason: "waiting", chat: linkId, ...(messageId ? { messageId } : {}) });
+    }
     if (action === "resend" || action === "request") {
       const outgoing = fileId.startsWith(`${linkId}-out-`);
       if (outgoing !== (action === "resend")) throw new CliError("bad_request", outgoing ? "A file sent from here is sent again: file resend" : "A received file is asked for again: file request");
