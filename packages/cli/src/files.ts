@@ -13,6 +13,7 @@ import { bool, chatOf, chatOrGroup, findChatOrGroup, groupById, groupPrefixed, k
 import { dhtOnlyOf, groupSendRefused, notHere } from "./api";
 import { writeAll } from "./backup";
 import { CliError } from "./errors";
+import { finished, underWay } from "./leftOnExit";
 import { shellWord } from "./shellWord";
 import { guardText } from "./secretGuard";
 import { endTyping } from "./typing";
@@ -621,6 +622,26 @@ export const FILE_METHODS: Record<string, Method> = {
     // no record. Said as `file save` and `file wait` say it; `request` read the missing transfer as "all here" before,
     // and the other actions answered the engine's "No such file transfer".
     if (!transferOf(ctx, fileId) && !(await fileStore.get(fileId).catch(() => undefined))) throw noFile(fileId);
+    // Sent while the contact was away and nothing holds it: it waits in the chat's outbox (WISP 500), not as a transfer,
+    // so the engine has none to act on. Its Cancel sending is the message's delete. Before, cancel and pause answered the
+    // engine's "No such file transfer", and resend "it arrived whole" of a file that never left.
+    // One this profile's storage is taking for the away contact (`via: "hold"`) is no transfer either, though the engine
+    // shows it under way (with no direction) until storage has it: the same engine error came back, so it is said too.
+    const shown = transferOf(ctx, fileId);
+    const message = fileId.startsWith(`${linkId}-out-`) && action !== "accept" && action !== "decline" && action !== "request" && (!shown || (shown.state === "transferring" && !shown.direction))
+      && (await fileStore.get(fileId).catch(() => undefined))?.transfer?.state === "transferring"
+      ? (await node(ctx).fileMessages(linkId).catch(() => [])).find((m) => m.file?.id === fileId) ?? null : undefined;
+    // Only while storage is still taking it: one it holds, or the contact picked up, can keep a `transferring` record.
+    const held = message?.via === "hold" && message.delivery === "sending";
+    if (message !== undefined && (message?.via === "hold" ? held : !shown)) {
+      const messageId = message?.id;
+      const cancels = `ghostly message delete ${shellWord(typeof params.chat === "string" ? params.chat : linkId, linkId)} ${messageId ? shellWord(messageId, "<message>") : "<message>"}`;
+      const why = held ? "your storage is taking it for the contact" : "it waits for the contact";
+      throw new CliError("refused", action === "cancel"
+        ? `Not sent yet: ${why}. Deleting its message cancels it (${cancels})`
+        : `Not sent yet: ${why}${held ? ", who gets it from there" : " and goes when the chat is live"} (${cancels} cancels it)`,
+      { reason: held ? "held" : "waiting", chat: linkId, ...(messageId ? { messageId } : {}) });
+    }
     if (action === "resend" || action === "request") {
       const outgoing = fileId.startsWith(`${linkId}-out-`);
       if (outgoing !== (action === "resend")) throw new CliError("bad_request", outgoing ? "A file sent from here is sent again: file resend" : "A received file is asked for again: file request");
@@ -765,8 +786,13 @@ export const FILE_METHODS: Record<string, Method> = {
       }
       return error;
     };
+    // Gone however the save ends, the process leaving first too (Ctrl-C, SIGTERM, SIGHUP on a one-shot; a daemon's
+    // stop), from before it is made: a signal may come while the open is answered. Before, those left the hidden part
+    // of the file in the folder for good: nothing else removes it.
+    underWay(partial);
     let out: FileHandle | null;
     try { out = await open(partial, "wx", 0o600); } catch (error) {
+      finished(partial);
       const code = (error as NodeJS.ErrnoException).code;
       // The folder it goes in is what is missing (or a file): named alone, as `listen --cursor` names its own. Before,
       // Node's whole path ("No such file or folder: <folder>/<name>") read as if the received file were gone.
@@ -817,6 +843,7 @@ export const FILE_METHODS: Record<string, Method> = {
     } finally {
       await out?.close();
       await rm(partial, { force: true });
+      finished(partial);
     }
     return { file: fileId, path: target, size: written, name: stored.metadata.name, mime: stored.metadata.mime };
   },
