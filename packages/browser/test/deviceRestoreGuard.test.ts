@@ -137,6 +137,27 @@ describe("the cases of a restore", () => {
     expect(full.activeSlot).toBeUndefined();
     expect(full.deviceSet?.[3]).toEqual({ key: toBase64Url(own), name: "Laptop" });
   });
+
+  it("a copy joins the set under a name no other device of it has, as a device added the usual way does", () => {
+    const own = new Uint8Array(32).fill(9);
+    const chrome = { key: MAC, name: "Chrome on Mac" }, iphone = { key: PHONE, name: "iPhone" };
+    // Restored on the same kind of browser as the device that runs the profile: "Chrome on Mac 2", not a second one.
+    const same = restoredStandby(undefined, new Uint8Array(32).fill(6), peek("other", { turn: 40, active: 0, slots: [chrome, iphone, null, null] }), own, "Chrome on Mac");
+    expect(same.deviceSet?.map((slot) => slot?.name)).toEqual(["Chrome on Mac", "iPhone", "Chrome on Mac 2"]);
+    expect(same).toMatchObject({ ownSlot: 2, activeSlot: 0 });
+    // The same from what the bundle lists when the record expired, and against "<name> 2" already in the set.
+    const bundle: BundleDevices = { d: D, set: [chrome, { key: PHONE, name: "Chrome on Mac 2" }], turn: 812, takeovers: 0, active: 0 };
+    expect(restoredStandby(bundle, null, peek("none"), own, "Chrome on Mac").deviceSet?.[2]?.name).toBe("Chrome on Mac 3");
+    // A name no device has is kept as it is.
+    expect(restoredStandby(bundle, null, peek("none"), own, "Laptop").deviceSet?.[2]?.name).toBe("Laptop");
+    // With all four slots used, the copy takes the slot of the device it replaces: that device's name is free again.
+    const four = [chrome, iphone, { key: toBase64Url(new Uint8Array(32).fill(3)), name: "Tablet" }, { key: toBase64Url(new Uint8Array(32).fill(4)), name: "Work" }];
+    const full = restoredStandby(undefined, new Uint8Array(32).fill(6), peek("other", { turn: 41, active: 0, slots: four }), own, "Chrome on Mac");
+    expect(full).toMatchObject({ ownSlot: 0 });
+    expect(full.deviceSet?.[0]).toEqual({ key: toBase64Url(own), name: "Chrome on Mac" });
+    const lostOther = restoredStandby(undefined, new Uint8Array(32).fill(6), peek("other", { turn: 41, active: 1, slots: four }), own, "Chrome on Mac");
+    expect(lostOther.deviceSet?.map((slot) => slot?.name)).toEqual(["Chrome on Mac", "Chrome on Mac 2", "Tablet", "Work"]);
+  });
 });
 
 /*
@@ -294,5 +315,23 @@ describe("what a restore refuses and keeps (review of part 6)", () => {
     const entry = await restoreOpenedBackup(opened, {}, async () => { listedDuring = listProfiles().length; });
     expect(listedDuring).toBe(before);
     expect(listProfiles().map((p) => p.id)).toContain(entry.id);
+  });
+
+  it("a copy restored on standby, on the same kind of browser as the device that runs the profile, joins under a name of its own", async () => {
+    const { restoreForTakeover } = await import("../../../apps/ui/src/lib/restoreGuard");
+    const { defaultDeviceName } = await import("../../../apps/ui/src/lib/devices");
+    const { readDeviceRecord } = await import("../src/devices/store");
+    const { distinctDeviceName } = await import("../src/devices/rename");
+    const here = defaultDeviceName().slice(0, 16);
+    await seed();
+    await putDeviceRecord({ v: 1, profile: "ghostly", state: "active", saved: 1, turn: 812, rev: 0, d: D, ownSlot: 0, activeSlot: 0,
+      deviceSet: [{ key: MAC, name: here }], takeovers: 0, earlierSets: [] });
+    const opened = await openProfileBackup(await createProfileBackup(PASS), PASS);
+    const entry = await restoreForTakeover(opened, { case: "active", peek: peek("none"), didSeed: null }, {});
+    const record = (await readDeviceRecord(`ghostly_${namespaceOf(entry.id)}`))!;
+    expect(record).toMatchObject({ state: "standby", ownSlot: 1, activeSlot: 0 });
+    const own = distinctDeviceName(here, [here]);
+    expect(own).toMatch(/ 2$/);
+    expect(record.deviceSet.map((slot) => slot?.name)).toEqual([here, own]);
   });
 });
