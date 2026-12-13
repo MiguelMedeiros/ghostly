@@ -34,7 +34,7 @@ export function TakeBack({ wallet, paymentId, busy, run, running, testId }: {
  */
 export function SentEcash({ wallet, network, awaiting, after }: { wallet: WalletPlatform; network: WalletNetwork; awaiting: readonly WalletAwaitingView[] | undefined; after: () => HTMLElement | null }) {
   const { t } = useI18n();
-  const { busy, running, error, run } = useRun();
+  const { busy, running, error, run } = useRun(network);
   const ref = useRef<HTMLDivElement>(null);
   useFocusKept(ref, () => {
     const next = ref.current?.querySelector<HTMLButtonElement>("[data-testid=wallet-sent-ecash-take-back]");

@@ -68,6 +68,16 @@ describe("a sign-in Android interrupted", () => {
     expect(screen.getByTestId("sign-in-interrupted")).toHaveTextContent("The sign-in was interrupted");
   });
 
+  it("gives the focus to New when the Add dialog Try again opened closes, as the notice is gone", async () => {
+    signInInterrupted();
+    const { user } = renderApp(<Identities />, { route: "/identities" });
+    await user.click(within(screen.getByTestId("sign-in-interrupted")).getByRole("button", { name: "Try again" }));
+    expect(screen.getByRole("dialog", { name: "Add an identity" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Add an identity" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("identities-new")).toHaveFocus();
+  });
+
   it("is said in the app's language", () => {
     signInInterrupted();
     renderApp(<Identities />, { route: "/identities", language: "pt" });

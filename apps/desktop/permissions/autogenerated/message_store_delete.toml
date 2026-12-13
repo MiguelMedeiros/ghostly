@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-message-store-delete"
+description = "Enables the message_store_delete command without any pre-configured scope."
+commands.allow = ["message_store_delete"]
+
+[[permission]]
+identifier = "deny-message-store-delete"
+description = "Denies the message_store_delete command without any pre-configured scope."
+commands.deny = ["message_store_delete"]
