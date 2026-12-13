@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { error, ghostly, home } from "./support/cli";
 // covers: headless.cli
 
+const APP_SEND = "app send <chat> <ref|name> <json|->";
+const CHAT_VERIFY = "chat verify <chat> --code <code>";
+const FORWARD = "forward <chat|group> <message>... --to <chat|group>... [--force] [--wait none|sent] [--timeout s]";
+const PROFILE_PICTURE = "profile picture <jpeg> | --clear";
+const GROUP_PICTURE = "group picture <group> <jpeg> | --clear";
 const CREATE = "profile create <name> [--use] [--name <shown name>] [--force]";
 const USE = "profile use <name>";
 const SET = "profile set [--name <name>] [--share-profile | --no-share-profile] [--force]";
@@ -21,6 +26,12 @@ const GROUP_SEND = "group send <group> [text...] [--mention <member>]... [--repl
  */
 describe("a usage error", { timeout: 120_000 }, () => {
   const cases: [args: string[], reason: string, usage: string, command: string[]][] = [
+    // Each of these printed a hand-written copy of its usage line (app send's own one behind the positional check).
+    [["app", "send", "bob", "chess"], "Missing <json|->", APP_SEND, ["app", "send"]],
+    [["chat", "verify", "bob"], "--code is needed", CHAT_VERIFY, ["chat", "verify"]],
+    [["forward", "bob", "m1"], "Missing --to", FORWARD, ["forward"]],
+    [["profile", "picture"], "Missing <jpeg>", PROFILE_PICTURE, ["profile", "picture"]],
+    [["group", "picture", "team"], "Missing <jpeg>", GROUP_PICTURE, ["group", "picture"]],
     [["profile", "create"], "Missing <name>", CREATE, ["profile", "create"]],
     [["profile", "create", "two", "names"], "Too many arguments", CREATE, ["profile", "create"]],
     [["profile", "use"], "Missing <name>", USE, ["profile", "use"]],

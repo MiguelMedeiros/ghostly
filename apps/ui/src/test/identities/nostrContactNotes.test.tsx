@@ -74,6 +74,117 @@ describe("a contact's Nostr posts", () => {
     expect(screen.getAllByTestId("nostr-note")[2]).toHaveFocus();
   });
 
+  // The relays had nothing older (the page before was a full one): the button went with no new note to take the focus.
+  it("the last Older notes that brings none hands the focus to the last note", async () => {
+    fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again")]);
+    const { engine, user } = await openCard(notesView({ more: true }));
+    const older = await screen.findByTestId("nostr-notes-more");
+    fakeEngine.on("nostrLoadContact", () => undefined);
+    older.focus();
+    await user.keyboard("{Enter}");
+    await act(async () => engine.update(chat({ ...notesView({ more: true }), loading: "notes" })));
+    await act(async () => engine.update(chat(notesView({ more: false, fetchedAt: fetchedAt + 30 }))));
+    expect(screen.queryByTestId("nostr-notes-more")).toBeNull();
+    await waitFor(() => expect(engine.callsTo("nostrContactNotes")).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByTestId("nostr-note")[1]).toHaveFocus());
+  });
+
+  // The load time is in whole seconds: an Older notes that ends in the same second as the last load keeps the hand.
+  it("an Older notes load in the same second still hands the focus to the first note it brought in", async () => {
+    fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again")]);
+    const { engine, user } = await openCard(notesView({ more: true }));
+    const older = await screen.findByTestId("nostr-notes-more");
+    fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again"), note("n3", "older"), note("n4", "oldest")]);
+    fakeEngine.on("nostrLoadContact", () => undefined);
+    older.focus();
+    await user.keyboard("{Enter}");
+    await act(async () => engine.update(chat({ ...notesView({ more: true }), loading: "notes" })));
+    await act(async () => engine.update(chat(notesView({ count: 4, more: false }))));
+    await waitFor(() => expect(screen.getAllByTestId("nostr-note")).toHaveLength(4));
+    await waitFor(() => expect(screen.getAllByTestId("nostr-note")[2]).toHaveFocus());
+  });
+
+  it("an Older notes load in the same second that brings none hands the focus to the last note", async () => {
+    fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again")]);
+    const { engine, user } = await openCard(notesView({ more: true }));
+    const older = await screen.findByTestId("nostr-notes-more");
+    fakeEngine.on("nostrLoadContact", () => undefined);
+    older.focus();
+    await user.keyboard("{Enter}");
+    await act(async () => engine.update(chat({ ...notesView({ more: true }), loading: "notes" })));
+    await act(async () => engine.update(chat(notesView({ more: false }))));
+    expect(screen.queryByTestId("nostr-notes-more")).toBeNull();
+    await waitFor(() => expect(screen.getAllByTestId("nostr-note")[1]).toHaveFocus());
+  });
+
+  // Every note of the first page is muted: no note is shown, so the button beside it takes the focus.
+  it("the last Older notes that brings none, with no note shown, hands the focus to Refresh notes", async () => {
+    fakeEngine.on("nostrContactNotes", () => []);
+    const { engine, user } = await openCard(notesView({ count: 0, hidden: 20, more: true }));
+    const older = await screen.findByTestId("nostr-notes-more");
+    fakeEngine.on("nostrLoadContact", () => undefined);
+    older.focus();
+    await user.keyboard("{Enter}");
+    await act(async () => engine.update(chat({ ...notesView({ count: 0, hidden: 20, more: true }), loading: "notes" })));
+    await act(async () => engine.update(chat(notesView({ count: 0, hidden: 40, more: false, fetchedAt: fetchedAt + 30 }))));
+    expect(screen.queryByTestId("nostr-notes-more")).toBeNull();
+    await waitFor(() => expect(screen.getByTestId("nostr-load-notes")).toHaveFocus());
+  });
+
+  // The person's mute list refreshes while the older notes load: the shown list changes, but it is not the load's.
+  it("a list change during the load leaves the focus for the first note the load brings in", async () => {
+    fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again")]);
+    const { engine, user } = await openCard(notesView({ more: true }));
+    const older = await screen.findByTestId("nostr-notes-more");
+    fakeEngine.on("nostrLoadContact", () => undefined);
+    older.focus();
+    await user.keyboard("{Enter}");
+    await act(async () => engine.update(chat({ ...notesView({ more: true }), loading: "notes" })));
+    await act(async () => engine.update(chat({ ...notesView({ more: true, hidden: 1 }), loading: "notes" })));
+    await waitFor(() => expect(engine.callsTo("nostrContactNotes")).toHaveLength(2));
+    await act(async () => {});
+    expect(screen.getAllByTestId("nostr-note")[1]).not.toHaveFocus();
+    fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again"), note("n3", "older")]);
+    await act(async () => engine.update(chat(notesView({ count: 3, hidden: 1, more: false, fetchedAt: fetchedAt + 30 }))));
+    await waitFor(() => expect(screen.getAllByTestId("nostr-note")).toHaveLength(3));
+    await waitFor(() => expect(screen.getAllByTestId("nostr-note")[2]).toHaveFocus());
+  });
+
+  // Another state (the profile view changing) comes before the load is seen running: it is not the load's end.
+  it("a state before the load is seen running keeps the hand", async () => {
+    fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again")]);
+    const { engine, user } = await openCard(notesView({ more: true }));
+    const older = await screen.findByTestId("nostr-notes-more");
+    fakeEngine.on("nostrLoadContact", () => undefined);
+    older.focus();
+    await user.keyboard("{Enter}");
+    await act(async () => engine.update(chat({ ...notesView({ more: true }), profile: { fetchedAt, relays, stale: false, found: false } })));
+    await act(async () => engine.update(chat({ ...notesView({ more: true }), loading: "notes" })));
+    await act(async () => engine.update(chat(notesView({ more: false, fetchedAt: fetchedAt + 30 }))));
+    expect(screen.queryByTestId("nostr-notes-more")).toBeNull();
+    await waitFor(() => expect(screen.getAllByTestId("nostr-note")[1]).toHaveFocus());
+  });
+
+  // The load failed (same load time, no new list), the focus having fallen to the page while the button was disabled:
+  // neither the failure nor a later mute-list refresh moves it.
+  it("a load that brings no new list moves no focus, then or at a later list change", async () => {
+    fakeEngine.on("nostrContactNotes", () => [note("n1", "hello"), note("n2", "again")]);
+    const { engine, user } = await openCard(notesView({ more: true }));
+    const older = await screen.findByTestId("nostr-notes-more");
+    fakeEngine.on("nostrLoadContact", () => undefined);
+    older.focus();
+    await user.keyboard("{Enter}");
+    await act(async () => engine.update(chat({ ...notesView({ more: true }), loading: "notes" })));
+    (document.activeElement as HTMLElement).blur();
+    await act(async () => engine.update(chat({ ...notesView({ more: true }), error: "Relays did not answer" })));
+    await act(async () => {});
+    expect(document.body).toHaveFocus();
+    await act(async () => engine.update(chat({ ...notesView({ more: true, hidden: 1 }), error: "Relays did not answer" })));
+    await waitFor(() => expect(engine.callsTo("nostrContactNotes")).toHaveLength(2));
+    await act(async () => {});
+    expect(document.body).toHaveFocus();
+  });
+
   it("asks nothing when none are shown, and says why the posts could not be read", async () => {
     fakeEngine.on("nostrContactNotes", () => { throw new Error("Peer is offline"); });
     const { engine } = await openCard(notesView({ count: 0 }));
