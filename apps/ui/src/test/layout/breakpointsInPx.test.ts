@@ -33,7 +33,15 @@ describe("the layout's breakpoints", () => {
   });
 
   it("put md where the JS phone layout ends", async () => {
-    expect(await mediaOf(["max-md:hidden", "md:flex"])).toEqual(expect.arrayContaining([MOBILE_QUERY, "(width >= 768px)"]));
+    const compiler = await compile(readFileSync(join(SRC, "index.css"), "utf8"), { base: SRC, onDependency() {} });
+    const built = compiler.build(["max-md:hidden", "md:flex"]);
+    // The utilities' own queries, not any @media index.css writes by hand.
+    const around = (selector: string) => {
+      const found = new RegExp(`@media ([^{]*)\\{\\s*${selector}\\s*\\{|${selector}\\s*\\{\\s*@media ([^{]*)\\{`).exec(built);
+      return (found?.[1] ?? found?.[2])?.trim();
+    };
+    expect(around("\\.max-md\\\\:hidden")).toBe(MOBILE_QUERY);
+    expect(around("\\.md\\\\:flex")).toBe("(width >= 768px)");
   });
 
   /*
