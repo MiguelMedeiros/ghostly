@@ -195,6 +195,17 @@ describe("TypingSender", () => {
     for (let i = 0; i < TYPING_SEND_LIMIT; i++) { expect(sender.typing({ kind: "thinking", status: `step ${i}` })).not.toBeNull(); now += 10; }
     expect(sender.typing({ kind: "thinking", status: "one more" })).toBeNull();
   });
+
+  it("a clock set back with the window full lets no start past the limit until a window later", () => {
+    let now = 1_800_000_000_000;
+    const sender = new TypingSender(() => now);
+    for (let i = 0; i < TYPING_SEND_LIMIT; i++) { expect(sender.typing({ kind: "thinking", status: `step ${i}` })).not.toBeNull(); now += 10; }
+    now -= 60 * 60_000;
+    // The window is still full right after the step: no burst past the reader's limit.
+    expect(sender.typing({ kind: "thinking", status: "after the step" })).toBeNull();
+    now += TYPING_RATE_WINDOW_MS;
+    expect(sender.typing({ kind: "thinking", status: "a window later" })).toEqual(typingFrame("start", { kind: "thinking", status: "a window later" }));
+  });
 });
 
 describe("TypingReceiver", () => {
