@@ -119,6 +119,15 @@ describe("an app's or a store's own description", () => {
     expect(text).toHaveClass("line-clamp-4");
   });
 
+  it("reads each of its lines in that line's own direction, at the caption's side", () => {
+    // A bilingual description: with `dir="auto"` alone the Arabic line took the English line's direction, its "!" at its
+    // start (apps-description-direction.spec.ts measures it in Chromium).
+    renderApp(<InstalledAppDialog app={installed({ description: "Chess for two.\nشطرنج لاثنين!" })} onClose={() => {}} onOpen={() => {}} />);
+    const text = within(screen.getByTestId("app-description")).getByText((_, el) => el?.tagName === "P" && el.hasAttribute("dir"));
+    expect(text).toHaveAttribute("dir", "auto");
+    expect(text).toHaveClass("[unicode-bidi:plaintext]", "text-match-parent");
+  });
+
   it("has no More when it all shows", () => {
     renderApp(<InstalledAppDialog app={installed({ description: "Chess for two." })} onClose={() => {}} onOpen={() => {}} />);
     expect(within(screen.getByTestId("app-description")).queryByTestId("app-description-more")).not.toBeInTheDocument();

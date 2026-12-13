@@ -47,8 +47,9 @@ export function AppDescription({ text, from, testId }: { text: string; from: "pu
   return (
     <div className="ps-3 border-s-2 border-border space-y-1" data-testid={testId}>
       <p className="text-xs text-text-muted">{t(from === "publisher" ? "apps.install.fromPublisher" : "apps.store.fromStore")}</p>
-      {/* In its own direction, but beside its caption and rule (`text-match-parent`): a Latin text sat at the far left in Arabic. */}
-      <p ref={ref} id={id} dir="auto" className={`text-match-parent text-sm text-text-secondary whitespace-pre-line [overflow-wrap:anywhere] ${open ? "" : "line-clamp-4"}`}>{shown}</p>
+      {/* In its own direction, but beside its caption and rule (`text-match-parent`): a Latin text sat at the far left in Arabic.
+          Each line in its own (`plaintext`): an Arabic line under an English one took the English line's, its "!" at its start. */}
+      <p ref={ref} id={id} dir="auto" className={`text-match-parent [unicode-bidi:plaintext] text-sm text-text-secondary whitespace-pre-line [overflow-wrap:anywhere] ${open ? "" : "line-clamp-4"}`}>{shown}</p>
       {/* On a phone a 44 px target, as every control there: its line of small print was 16 px tall. */}
       {(clipped || open) && (
         <button type="button" data-testid={`${testId}-more`} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}
