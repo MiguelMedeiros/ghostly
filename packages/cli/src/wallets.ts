@@ -410,7 +410,7 @@ function mintNotOffered(error: unknown): CliError | undefined {
 /** The payment `payment reclaim` names, one this profile keeps. */
 function paymentToReclaim(ctx: ApiContext, params: Params): void {
   const id = str(params, "payment", true);
-  if (!paymentsOf(ctx)[id]) throw new CliError("not_found", `No payment ${shownValue(id)} (ghostly payment list)`);
+  if (!Object.hasOwn(paymentsOf(ctx), id)) throw new CliError("not_found", `No payment ${shownValue(id)} (ghostly payment list)`);
 }
 
 /** What a one-shot looks up before any chat starts (api.ts `startOnceFound`). */
