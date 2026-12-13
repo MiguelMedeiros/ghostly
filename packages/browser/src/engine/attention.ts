@@ -78,5 +78,6 @@ export function messageAttention(type: "message" | "sent", message: StoredMessag
   if (newest !== undefined && message.timestamp < newest - CATCH_UP_SLACK_MS && now - message.timestamp > CATCH_UP_SLACK_MS) return null;
   // The rest of a catch-up: the first of it rang, the rest is quiet, mentions too (each row and the badge still say so).
   if (lateAt !== undefined && now - lateAt < CATCH_UP_GAP_MS && now - message.timestamp > CATCH_UP_SLACK_MS) return null;
-  return { type, mention: !!message.mentioned };
+  // A mention as the "@" reads one (`marksMention`): one an edit put in is no new mention, and rings as a message.
+  return { type, mention: !!message.mentioned && !message.mentionedByEdit };
 }

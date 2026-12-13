@@ -57,13 +57,23 @@ export class AppOps {
 
   appPreview(params: AppSource): Promise<AppPreview> { return this.appStore.preview(params); }
 
-  appInstall(params: { stage?: string; digest: string; grant: string[]; asks?: string[] }): Promise<InstalledAppView> { return this.appStore.install(params); }
-
-  /** Installs a waiting update; the pages are told, so another tab's screen drops its Update. */
-  async appUpdateAccept(params: { ref: string; sequence?: number; added?: string[] }): Promise<InstalledAppView> {
-    const view = await this.appStore.acceptUpdate(params);
+  /** Installs an app; the pages are told, so another tab's Apps page, built-in row and cards show it installed. */
+  async appInstall(params: { stage?: string; digest: string; grant: string[]; asks?: string[] }): Promise<InstalledAppView> {
+    const app = await this.appStore.install(params);
     this.node.events.onAppsChecked?.();
-    return view;
+    return app;
+  }
+
+  /**
+   * Installs a waiting update; the pages are told, so another tab's screen drops its Update. Refused too: a refusal may
+   * have dropped the update (its files gone, unlisted, revoked) or changed what it adds, and another tab's Update stayed.
+   */
+  async appUpdateAccept(params: { ref: string; sequence?: number; added?: string[] }): Promise<InstalledAppView> {
+    try {
+      return await this.appStore.acceptUpdate(params);
+    } finally {
+      this.node.events.onAppsChecked?.();
+    }
   }
 
   appCheckUpdates(): Promise<AppCheckResult[]> { return this.appStore.checkUpdates(); }
@@ -132,6 +142,13 @@ export class AppOps {
   /** The chat app id of an app in a paired chat: how the contact's frames name it. */
   appId({ linkId, ref }: { linkId: string; ref: string }): { app: string } {
     return { app: this.appChat(linkId, ref).app };
+  }
+
+
+  /** Whether `ref` is open on this side in a paired chat (an open still reading the store is not yet). */
+  appIsOpen({ linkId, ref }: { linkId: string; ref: string }): boolean {
+    const { live, app } = this.appChat(linkId, ref);
+    return live.appsOpen?.has(app) ?? false;
   }
 
 

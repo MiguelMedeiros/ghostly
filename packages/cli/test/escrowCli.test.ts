@@ -246,7 +246,7 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
 
         const closedArb = ok(
           await ghostly(["--home", dir, "escrow", "market", "close", groupRef, "pls-arb-cli01"]),
-        ) as { listing: { status: string } };
+        ) as { listing: { status: string }; messageId: string };
         expect(closedArb.listing.status).toBe("closed");
 
         const afterClose = ok(
@@ -263,6 +263,29 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
           ]),
         ) as { listings: unknown[] };
         expect(afterClose.listings).toEqual([]);
+
+        // 6b. Only an active listing of mine closes. A typo is not_found (exit 3) naming `escrow market list` and posts
+        // nothing; closing mine again answers as the first close did and posts nothing either.
+        const closingLines = async () =>
+          (ok(await ghostly(["--home", dir, "group", "history", createdGroup.group, "--limit", "200"])).messages as { id: string; text?: string }[])
+            .filter((m) => m.text?.startsWith("🔒 Closed marketplace listing"))
+            .map((m) => m.id);
+        const arbClosing = closedArb.messageId;
+        expect(await closingLines()).toEqual([arbClosing]);
+        ok(await ghostly(["--home", dir, "escrow", "market", "post", groupRef, "--id", "pls-icons", "--type", "offer", "--title", "Icons"]));
+        const typo = error(await ghostly(["--home", dir, "escrow", "market", "close", groupRef, "pls-icnos"]), "not_found", 3);
+        expect(typo.message).toContain("ghostly escrow market list");
+        expect(typo.message).toContain('"pls-icnos"');
+        expect(await closingLines()).toEqual([arbClosing]);
+        const closedIcons = ok(await ghostly(["--home", dir, "escrow", "market", "close", groupRef, "pls-icons"])) as {
+          listing: { id: string; title: string; status: string };
+          messageId: string;
+        };
+        expect(closedIcons.listing).toMatchObject({ id: "pls-icons", title: "Icons", status: "closed" });
+        expect(await closingLines()).toEqual([arbClosing, closedIcons.messageId]);
+        const closedAgain = ok(await ghostly(["--home", dir, "escrow", "market", "close", groupRef, "pls-icons"]));
+        expect(closedAgain).toEqual(closedIcons);
+        expect(await closingLines()).toEqual([arbClosing, closedIcons.messageId]);
       } finally {
         await daemon.stop();
       }
@@ -330,6 +353,96 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
       }
       expect(caught, method).toBeInstanceOf(CliError);
       expect((caught as CliError).code, method).toBe("confirm");
+    }
+  });
+
+  it("escrow.fund --confirm --max-fee holds the deposit to the fee shown: the engine gets it as maxFeeSats, and a higher fee asks again naming it", async () => {
+    const preview = (feeSats: number) => ({
+      escrowId: "esc_gate00002",
+      action: "fund",
+      network: "mutinynet",
+      amountSats: 40_000,
+      feeSats,
+      outputs: [{ address: "tb1p0nhum0qksu4ryzq7z03vgvf3hth0j4r8yhtgpcmma8ms704f97wq74qx9k", sats: 40_000 }],
+    });
+    // The wallet prices the deposit at 282 for the preview, then 423 at the confirm, then 141 at the next confirm.
+    const fees = [282, 423, 141];
+    const escrowFund = vi.fn(async (req: { confirmedOwner?: boolean; maxFeeSats?: number }) => {
+      const fee = fees.shift()!;
+      if (!req.confirmedOwner || (req.maxFeeSats !== undefined && fee > req.maxFeeSats)) {
+        return { status: "approval_required", escrow: { id: "esc_gate00002" }, preview: preview(fee) };
+      }
+      return { status: "completed", escrow: { id: "esc_gate00002" }, txid: "cd".repeat(32) };
+    });
+    const ctx = { runtime: { server: { node: { getState: () => baseEngineState(), escrowFund } } } } as unknown as ApiContext;
+    const fund = (params: Record<string, unknown>) =>
+      callApi(ctx, "escrow.fund", { escrow: "esc_gate00002", ...params }).catch((err: unknown) => err as CliError);
+
+    const asked = (await fund({})) as CliError;
+    expect(asked).toMatchObject({ code: "confirm", details: { preview: { feeSats: 282 } } });
+    expect(asked.message).toContain("pass --confirm --max-fee 282");
+
+    const again = (await fund({ confirm: true, maxFee: 282 })) as CliError;
+    expect(escrowFund.mock.calls[1]![0]).toMatchObject({ confirmedOwner: true, maxFeeSats: 282 });
+    expect(again).toMatchObject({ code: "confirm", details: { preview: { feeSats: 423 } } });
+    expect(again.message).toContain("pass --confirm --max-fee 423");
+
+    await expect(fund({ confirm: true, maxFee: 423 })).resolves.toMatchObject({ status: "completed" });
+    expect(escrowFund.mock.calls[2]![0]).toMatchObject({ confirmedOwner: true, maxFeeSats: 423 });
+
+    // No --max-fee: no cap, as before. A cap that is not a whole number of sats is refused before the engine is asked.
+    fees.push(500);
+    await expect(fund({ confirm: true })).resolves.toMatchObject({ status: "completed" });
+    expect(escrowFund.mock.calls[3]![0]).not.toHaveProperty("maxFeeSats", expect.anything());
+    for (const maxFee of [-1, 1.5, "lots"]) {
+      expect(await fund({ confirm: true, maxFee }), String(maxFee)).toMatchObject({ code: "bad_request" });
+    }
+    expect(escrowFund).toHaveBeenCalledTimes(4);
+  });
+
+  it("escrow.status --refresh with the explorer down answers the stored state, its refreshError and a warning naming the explorer", async () => {
+    const explorer = "http://127.0.0.1:4912";
+    const stored = { id: "esc_down00001", state: "funded_mempool", confirmations: 0 };
+    const refreshError = {
+      code: "explorer_unreachable",
+      explorer,
+      message: `Esplora endpoint ${explorer} could not be reached (fetch failed: ECONNREFUSED)`,
+      lastRefreshedAt: Date.UTC(2026, 11, 8, 12, 0, 0),
+    };
+    const escrowStatus = vi.fn(async (req: { refresh?: boolean }) => (req.refresh ? { ...stored, refreshError } : stored));
+    const ctx = { runtime: { server: { node: { getState: () => baseEngineState(), escrowStatus } } } } as unknown as ApiContext;
+
+    const refreshed = (await callApi(ctx, "escrow.status", { escrow: "esc_down00001", refresh: true })) as Record<string, unknown>;
+    expect(refreshed).toMatchObject({ ...stored, refreshError });
+    expect(refreshed.warning).toBe(
+      `Could not refresh escrow esc_down00001 from ${explorer} (${refreshError.message}): this is the state stored here, last checked 2026-12-08T12:00:00.000Z`,
+    );
+    // No refresh asked, or one that answered: no warning.
+    expect(await callApi(ctx, "escrow.status", { escrow: "esc_down00001" })).toEqual(stored);
+  });
+
+  it("escrow fund and refund with the explorer down are unavailable, naming it in details.explorer (not engine \"fetch failed\")", async () => {
+    const explorer = "http://127.0.0.1:4912";
+    // The engine's error, as `EscrowExplorerError` is (read by its name).
+    const down = (message: string) =>
+      Object.assign(new Error(message), { name: "EscrowExplorerError", code: "explorer_unreachable", explorer });
+    const fundMessage = `Esplora endpoint ${explorer} could not be reached (fetch failed: ECONNREFUSED)`;
+    const refundMessage = `Escrow esc_down00002 collateral requires >= 1 confirmation(s) before spending, 0 when last seen: could not refresh the confirmation count from ${explorer} (${fundMessage})`;
+    const fakeNode = {
+      getState: () => baseEngineState(),
+      escrowFund: vi.fn(async () => { throw down(fundMessage); }),
+      escrowRefund: vi.fn(async () => { throw down(refundMessage); }),
+    };
+    const ctx = { runtime: { server: { node: fakeNode } } } as unknown as ApiContext;
+
+    for (const [method, message] of [["escrow.fund", fundMessage], ["escrow.refund", refundMessage]] as const) {
+      const failure = await callApi(ctx, method, { escrow: "esc_down00002", confirm: true }).catch((err: unknown) => err);
+      expect(failure, method).toBeInstanceOf(CliError);
+      expect((failure as CliError).toJSON(), method).toEqual({
+        code: "unavailable",
+        message,
+        details: { reason: "explorer_unreachable", explorer },
+      });
     }
   });
 
@@ -547,4 +660,70 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
     });
     expect(toEscrowTurn(disputedTurn)?.escrowId).toBe("esc_turns0001");
   });
+
+  it(
+    "gates escrow propose --network bitcoin on settings set escrowMainnetBeta true|false",
+    { timeout: 60_000 },
+    async () => {
+      const dir = home("escrow-cli-mainnet-beta");
+      ok(await ghostly(["--home", dir, "settings", "set", "online", "false"]));
+      const daemon = new Running(["--home", dir, "daemon"]);
+      try {
+        await daemon.waitFor((line) => line.daemon === "ready");
+        const createdGroup = ok(
+          await ghostly(["--home", dir, "group", "create", "MainnetBetaDesk", "--mesh"]),
+        ) as { group: string };
+        const groupRef = `group:${createdGroup.group}`;
+
+        expect(
+          ok(await ghostly(["--home", dir, "settings", "set", "escrowMainnetBeta", "true"]))
+            .escrowMainnetBeta,
+        ).toBe(true);
+        const mainnetProposed = ok(
+          await ghostly([
+            "--home",
+            dir,
+            "escrow",
+            "propose",
+            groupRef,
+            "50000",
+            "--title",
+            "Mainnet Beta Milestone",
+            "--network",
+            "bitcoin",
+            "--terms",
+            "Unit-tested offline Mainnet Beta proposal",
+          ]),
+        ) as { escrow: { id: string; network: string } };
+        expect(mainnetProposed.escrow.network).toBe("bitcoin");
+
+        expect(
+          ok(await ghostly(["--home", dir, "settings", "set", "escrowMainnetBeta", "false"]))
+            .escrowMainnetBeta,
+        ).toBe(false);
+        expect(
+          error(
+            await ghostly([
+              "--home",
+              dir,
+              "escrow",
+              "propose",
+              groupRef,
+              "50000",
+              "--title",
+              "Mainnet attempt after disable",
+              "--network",
+              "bitcoin",
+              "--terms",
+              "Should be blocked again",
+            ]),
+            "refused",
+            1,
+          ).message,
+        ).toMatch(/Mainnet escrow is disabled/i);
+      } finally {
+        await daemon.stop();
+      }
+    },
+  );
 });

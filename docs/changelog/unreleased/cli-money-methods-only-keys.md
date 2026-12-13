@@ -1,0 +1,4 @@
+---
+section: Fixed / CLI
+---
+- Over the CLI socket, the methods that move money refuse a key they do not take (code `bad_request`, exit 1), naming it and the keys they take, before anything is asked of the wallet: `pay`, `chat.pay`, `chat.payRequest`, `chat.accept`, `payment.reclaim`, `wallet.receive`, `wallet.faucet`, `wallet.remove`, `wallet.redeem` and `escrow.propose`, `join`, `fund`, `release`, `refund`, `arbitrate`, `cancel`, `sweep`. Before, a misspelt key was dropped and the call went ahead with the default: `pay` with `max_fee` paid with no fee cap, a misspelt `card` paid from the default card, and a misspelt `feeRate`, `maxFeePercent`, `autoApproveSats` or `waitApproval` on an escrow call went on with the defaults. The `ghostly` commands send only the keys these take and work as before.
