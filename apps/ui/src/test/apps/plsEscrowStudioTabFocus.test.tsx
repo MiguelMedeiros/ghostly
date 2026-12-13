@@ -23,7 +23,7 @@ const CSS = readFileSync(join(fileURLToPath(import.meta.url), "../../..", "index
  */
 describe("PLS Escrow Studio's tabs, the keyboard focus's mark", () => {
   it("is an outline 2px off every tab, the chosen (filled) one too, not a ring on its edge", async () => {
-    const { user } = renderApp(<PlsEscrowStudio onClose={() => {}} />);
+    const { user } = renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />);
     const tab = (id: (typeof TABS)[number]) => screen.getByTestId(`pls-tab-${id}`);
     for (const id of TABS) {
       expect(classes(tab(id)), id).toEqual(expect.arrayContaining(MARK));
@@ -40,7 +40,7 @@ describe("PLS Escrow Studio's tabs, the keyboard focus's mark", () => {
   });
 
   it("sits on the tab list's surface, inside the list's padding and gaps", () => {
-    renderApp(<PlsEscrowStudio onClose={() => {}} />);
+    renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />);
     const list = classes(screen.getByRole("tablist"));
     // The 2px band and the 2px outline (4px off the tab) fit in the list's 6px padding and 6px gaps: the mark never
     // lands on a neighbouring tab or on the panel around the list.
@@ -48,7 +48,7 @@ describe("PLS Escrow Studio's tabs, the keyboard focus's mark", () => {
   });
 
   it("in forced colors, keeps its 2px band between the Highlight outline and the chosen tab's Highlight fill", () => {
-    renderApp(<PlsEscrowStudio onClose={() => {}} />);
+    renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />);
     const chosen = classes(screen.getByTestId("pls-tab-builder"));
     expect(chosen).toEqual(expect.arrayContaining(["forced-colors:bg-[color:Highlight]", "focus-visible:outline-offset-2"]));
     expect(chosen).not.toContain("focus-visible:ring-inset");
