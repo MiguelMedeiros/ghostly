@@ -195,4 +195,26 @@ describe("a listed version its store's own index refuses", () => {
     expect((await store.checkUpdates())[0]!.outcome).toBe("updated");
     expect((await store.list())[0]!.sequence).toBe(2);
   }, 30_000);
+
+  for (const how of ["revoked", "removed"] as const) {
+    it(`is still peeked for an app installed by link when ${how}: its URL may hold a newer version by now`, async () => {
+      const net = new FakeNet();
+      const store = apps(net);
+      const v1 = await bundle();
+      net.put(BUNDLE_URL, v1.bytes);
+      await store.preview({ url: BUNDLE_URL });
+      await store.install({ digest: v1.digest, grant: ["chat"] });
+      // The store lists v2 at a link whose HEAD moved on to v3 since, and refuses v2 itself.
+      const v2 = await bundle({ sequence: 2 });
+      const v3 = await bundle({ sequence: 3 });
+      net.put(MIRROR, v3.bytes);
+      await net.putStore(await storeFiles({
+        apps: [listing(v2, [MIRROR])],
+        ...(how === "revoked" ? { revoked: [await revocation(v2.ref, [v2.digest])] } : { removed: [{ ref: v2.ref, digest: v2.digest, reason: "Broken", at: 1 }] }),
+      }));
+      await store.addStore({ url: STORE_URL });
+      expect((await store.checkUpdates())[0]!.outcome).toBe("updated");
+      expect((await store.list())[0]!.sequence).toBe(3);
+    }, 30_000);
+  }
 });
