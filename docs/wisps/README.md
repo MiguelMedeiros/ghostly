@@ -13,6 +13,7 @@ A WISP (Wire Interoperability Specification Proposal) is a design document for o
 | 04 | Foundations | [Local Profiles](04-profiles.md) | Contract | Draft | Available |
 | 05 | Foundations | [Profile Backups](05-backups.md) | Contract | Draft | Available |
 | 06 | Foundations | [One Profile on Several Devices](06-devices.md) | Contract | Draft | Available |
+| 07 | Foundations | [Companion Peer Sync](07-companion-sync.md) | Contract | Draft | Planned |
 | 100 | Transports | [Transport Negotiation](100-transports.md) | Contract | Draft | Available |
 | 101 | Transports | [WebRTC](101-webrtc.md) | Adapter | Draft | Available |
 | 102 | Transports | [Iroh](102-iroh.md) | Adapter | Draft | Available |
@@ -25,6 +26,7 @@ A WISP (Wire Interoperability Specification Proposal) is a design document for o
 | 205 | Payments | [Lightning Addresses and LNURL-pay](205-lnurl.md) | Adapter | Draft | Available |
 | 206 | Payments | [Spark payments](206-spark.md) | Adapter | Draft | Available |
 | 207 | Payments | [Fedimint ecash and Lightning through a federation](207-fedimint.md) | Adapter | Draft | Available |
+| 208 | Payments | [Taproot Escrow and Agent Settlement Cards](208-pls-escrow.md) | Adapter | Draft | Planned |
 | 300 | Identity | [Identity Proofs](300-peer-proofs.md) | Contract | Draft | Available |
 | 301 | Identity | [Nostr](301-nostr.md) | Adapter | Draft | Available |
 | 3xx | Identity | [Pubky identity (approved in Pubky Ring or Pubky Passport)](302-pubky.md) | Adapter | Draft | Available |
@@ -54,6 +56,7 @@ A WISP (Wire Interoperability Specification Proposal) is a design document for o
 | 600 | Voice and video | [Voice and Video](600-media.md) | Contract | Draft | Available |
 | 601 | Voice and video | [WebRTC Media](601-webrtc-media.md) | Profile | Draft | Available |
 | 602 | Voice and video | [Group Calls through a Forwarding Node](602-group-calls.md) | Profile | Draft | Available |
+| 603 | Voice and video | [Peer-to-Peer Group Calls](603-p2p-group-calls.md) | Profile | Draft | Planned |
 | 700 | Local services | [Local Services](700-local-services.md) | Contract | Draft | Available |
 | 701 | Local services | [HTTP Local Service Profile](701-http-services.md) | Profile | Draft | Available |
 | 800 | Invites | [Invite and Join](800-invite-join.md) | Contract | Draft | Available |

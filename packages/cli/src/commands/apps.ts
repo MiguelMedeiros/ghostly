@@ -1,5 +1,5 @@
 import { CliError, shownValue } from "../errors";
-import { here, localStat, readInput, type Command } from "./shared";
+import { fileHere, here, localStat, readInput, type Command } from "./shared";
 
 /**
  * `app serve --grant`: chat or name (appServe.ts's GRANTABLE), or internet and files, which the method refuses with
@@ -15,7 +15,7 @@ function grants(values: unknown): void {
 /** The key file a command signs with: always named, never a default, never on the command line itself. */
 function keyFile(value: unknown, usage: string): string {
   if (typeof value !== "string" || !value) throw new CliError("usage", `--key <file> is needed: ghostly ${usage}`);
-  return value;
+  return fileHere(value)!;
 }
 
 /**
@@ -27,9 +27,11 @@ function bundleFile(path: string): string {
   return path;
 }
 
+const APP_SEND = "app send <chat> <ref|name> <json|->";
+
 /** `app send`'s message: JSON on the command line, or `-` for stdin. */
 function appData(value: string | undefined): unknown {
-  if (value === undefined) throw new CliError("usage", "The message is needed, as JSON or - for stdin: ghostly app send <chat> <ref|name> <json|->");
+  if (value === undefined) throw new CliError("usage", `The message is needed, as JSON or - for stdin: ghostly ${APP_SEND}`);
   const text = value.trim() === "-" ? readInput(0) : value;
   try { return JSON.parse(text) as unknown; } catch { throw new CliError("usage", "The message is not valid JSON: quote it for the shell, like '{\"k\":\"move\"}', or pass - and write it on stdin"); }
 }
@@ -75,11 +77,11 @@ export const commands: Record<string, Command> = {
       out: { type: "string", description: "Where the bundle goes (default <dir>/app.ghostlyapp); the bundle there is the version this one follows" },
       sequence: { type: "number", description: "This version's sequence, higher than the bundle at --out's (default: one more than it)" },
     },
-    run: async ({ options }, a) => (await import("../apps")).publishApp(a.dir!, keyFile(options.key, "app publish <dir> --key <file> [--out <file>] [--sequence n]"), here(options.out), options.sequence as number | undefined),
+    run: async ({ options }, a) => (await import("../apps")).publishApp(a.dir!, keyFile(options.key, "app publish <dir> --key <file> [--out <file>] [--sequence n]"), fileHere(options.out), options.sequence as number | undefined, options.home as string | undefined),
   },
   "app revoke": {
     method: "app.revoke", usage: "app revoke <dir> --key <file> (--digest <digest>... | --up-to <sequence>) [--reason <text>] [--bundle <file>] [--force]",
-    summary: "Revoke versions of your app (WISP 1200 · Revocation): a ghostly-revoke/1 statement signed with its publisher key, added to <dir>/ghostly-revoke.json",
+    summary: "Revoke versions of your app (WISP 1200 · Revocation): a ghostly-revoke/1 statement signed with its publisher key, added to the ghostly-revoke.json beside the bundle (<dir>/app.ghostlyapp, or --bundle)",
     args: ["dir"],
     options: {
       key: { type: "string", description: "The app's publisher key file (never made here)" },
@@ -95,7 +97,7 @@ export const commands: Record<string, Command> = {
     }),
   },
   "app send": {
-    method: "app.send", usage: "app send <chat> <ref|name> <json|->",
+    method: "app.send", usage: APP_SEND,
     summary: "Send one message of a served app's own protocol to the contact's app (needs the daemon, and both sides open): any JSON value up to 32 KiB, or - to read it from stdin; live only, never kept for later",
     args: ["chat", "ref", "data..."],
     params: (_, a) => ({ chat: a.chat, ref: a.ref, data: appData(a.data) }),

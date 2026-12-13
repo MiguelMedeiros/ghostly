@@ -15,6 +15,9 @@ import { problemText, type Problem } from "../../lib/problemText";
 import { Notice } from "../ui/Notice";
 import { shownUrl } from "../../lib/parse/links";
 import { FocusSafeButton } from "../ui/FocusSafeButton";
+import { providerLabel } from "./providers/providerText";
+import { SecretGuardDialog } from "../SecretGuardDialog";
+import { findSecret, type SecretFinding } from "../../lib/parse/secrets";
 
 interface Quote { quote: string; mint: string; amount: number; feeReserve: number; source?: string }
 interface Invoice { invoice: string; note: string; successAction?: { tag: "message" | "url"; message?: string; description?: string; url?: string } }
@@ -30,6 +33,12 @@ export function LightningAddressPay({ wallet, text, via, onDone, dense }: { wall
   const [info, setInfo] = useState<LightningAddressInfo | null>(null);
   const [amount, setAmount] = useState("");
   const [comment, setComment] = useState("");
+  /**
+   * The comment reaches the address's owner with the invoice request, as a chat payment's memo reaches the contact: one
+   * that looks like a seed or a private key is asked about first (`SecretGuardDialog`, as the memo and the CLI's
+   * `pay --comment` are), and Send anyway asks for the invoice.
+   */
+  const [secret, setSecret] = useState<SecretFinding | null>(null);
   const composition = useComposition();
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -59,7 +68,7 @@ export function LightningAddressPay({ wallet, text, via, onDone, dense }: { wall
     else if (follow.quote && !follow.held && setAside) setFollow({ ...follow, held: true });
   }, [follow, ended, setAside]);
   const shown = ended ? (ended.paid ? "paid" : "failed") : outcome;
-  const sourceName = (source?: string) => (via === "cashu" || !source || source === CASHU_MINT_SOURCE ? t("wallet.lightning.cashuMints") : source === ln?.providerId ? ln.alias ?? ln.label ?? source : source);
+  const sourceName = (source?: string) => (via === "cashu" || !source || source === CASHU_MINT_SOURCE ? t("wallet.lightning.cashuMints") : source === ln?.providerId ? ln.alias ?? (ln.label ? providerLabel(t, ln.providerId, ln.label) : source) : source);
 
   const run = async (task: () => Promise<void>) => {
     setError(null); setBusy(true);
@@ -77,10 +86,14 @@ export function LightningAddressPay({ wallet, text, via, onDone, dense }: { wall
   /** A payment left pending: its notice takes the keys in the step line's place. */
   const waitLine = useRef<HTMLDivElement>(null);
   const shownStep = useRef(step);
+  /** A pending payment ended while the keys were elsewhere (on Done, say): its line is said by the status, not by focus. */
+  const [sayEnd, setSayEnd] = useState(false);
   useEffect(() => {
     if (shownStep.current === step) return;
+    const was = shownStep.current;
     shownStep.current = step;
     if (!document.activeElement || document.activeElement === document.body) (stepLine.current ?? waitLine.current)?.focus();
+    else if (was === "done:pending") setSayEnd(true);
   }, [step]);
   const primary = `${dense ? "px-3 py-1.5 text-xs" : "px-4 py-2 min-h-10 text-sm"} max-md:min-h-11 rounded-lg font-bold bg-accent forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] text-on-accent hover:bg-accent-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed data-[loading]:opacity-80 data-[loading]:cursor-progress`;
   const quiet = `${dense ? "px-3 py-1.5 text-xs" : "px-4 py-2 min-h-10 text-sm"} max-md:min-h-11 rounded-lg font-bold bg-black/20 hover:bg-black/30 transition-colors cursor-pointer disabled:opacity-40`;
@@ -94,10 +107,13 @@ export function LightningAddressPay({ wallet, text, via, onDone, dense }: { wall
     const failedNext = !byMints || !ended ? undefined : ended.fee > 0
       ? t("wallet.cashu.payFailedFee", { amount: formatAmount(ended.fee, t.language), unit: satsIn(t, real ? "mainnet" : "testnet", ended.fee) })
       : t("wallet.cashu.payFailedBack");
+    const paidLine = t("wallet.lightning.paidTo", { amount: quote ? formatAmount(quote.amount, t.language) : "", unit, to: text });
     return (
       <div className="space-y-1.5" data-testid="lnurl-done">
+        {/* Mounted from the waiting line on, so its end is said once it comes even with the keys on Done. */}
+        <p role="status" className="sr-only" data-testid="lnurl-said">{sayEnd ? shown === "paid" ? paidLine : [t("wallet.cashu.payFailed"), failedNext].filter(Boolean).join(" ") : ""}</p>
         {shown === "paid"
-          ? <p ref={stepLine} tabIndex={-1} className={`${dense ? "text-xs" : "text-sm"} font-semibold text-accent m-0 focus:outline-none`} data-testid="lnurl-paid">{t("wallet.lightning.paidTo", { amount: quote ? formatAmount(quote.amount, t.language) : "", unit, to: text })}</p>
+          ? <p ref={stepLine} tabIndex={-1} className={`${dense ? "text-xs" : "text-sm"} font-semibold text-accent m-0 focus:outline-none`} data-testid="lnurl-paid">{paidLine}</p>
           : <div key={shown} ref={waitLine} tabIndex={-1} className="focus:outline-none">
             {shown === "failed"
               ? <Notice tone="warning" testId="lnurl-failed" className={dense ? "text-xs" : "text-sm"} title={t("wallet.cashu.payFailed")} next={failedNext} />
@@ -161,7 +177,12 @@ export function LightningAddressPay({ wallet, text, via, onDone, dense }: { wall
   const holds = state ? spendable(via === "cashu" ? "cashu" : "lightning", state) : undefined;
   const max = holds === undefined ? undefined : Math.min(holds, info.maxSat);
   // Not a <form>: this panel lives inside the wallet's Send form, and a form in a form submits the page.
-  const getInvoice = () => { if (!busy && Number(amount)) void run(async () => {
+  const getInvoice = () => {
+    if (busy || !Number(amount)) return;
+    const found = comment.trim() ? findSecret(comment) : null;
+    if (found) setSecret(found); else askInvoice();
+  };
+  const askInvoice = () => { if (!busy && Number(amount)) void run(async () => {
     // The fee is known only from a quote of an invoice, so a Max asks again for what it leaves: twice at most, as a fee
     // may grow a little with another invoice. What is left below the address's least is the refusal, or the review's say.
     let sats = Number(amount);
@@ -207,6 +228,7 @@ export function LightningAddressPay({ wallet, text, via, onDone, dense }: { wall
         <FocusSafeButton type="button" className={quiet} disabled={busy} onClick={() => { setError(null); setInfo(null); setAmount(""); setComment(""); }}>{t("common.back")}</FocusSafeButton>
       </div>
       {error && <Notice problem={error} testId="lnurl-error" className={`${dense ? "text-[11px]" : "text-xs"} m-0`} />}
+      {secret && <SecretGuardDialog finding={secret} recipient={info.text} onCancel={() => setSecret(null)} onConfirm={() => { setSecret(null); askInvoice(); }} />}
     </div>
   );
 }

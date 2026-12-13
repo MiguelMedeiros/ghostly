@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it } from "vitest";
 import { canonicalJsonBytes } from "@ghostly/core";
-import { BUNDLE_URL, FakeNet, REPO, STORE_URL, apps, bundle, emptyProfile, listing, revocation, storeFiles, appRows, type Built } from "./appsSupport";
+import { BUNDLE_URL, FakeNet, REPO, STORE_URL, apps, bundle, emptyProfile, iconPng, listing, revocation, storeFiles, appRows, type Built } from "./appsSupport";
 import type { Apps, InstalledApp } from "../src/engine/apps";
 // covers: apps.takedown
 
@@ -117,5 +117,26 @@ describe("an app that runs while its update is installed", () => {
     await store.preview({ url: BUNDLE_URL });
     await store.install({ digest: v2.digest, grant: ["chat"] });
     await expect(store.chatRunnable({ ref: v1.ref, digest: v1.digest })).rejects.toThrow(/^stopped: /);
+  });
+
+  it("reads its own icon, not the new version's, and none once it is stopped; the pages still read the installed one", async () => {
+    const v1 = await bundle({ sequence: 1, sources: [BUNDLE_URL], icon: iconPng(32) });
+    net.put(BUNDLE_URL, v1.bytes);
+    const store = apps(net);
+    await store.preview({ url: BUNDLE_URL });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+    await store.entry({ ref: v1.ref });
+    expect(await store.file({ ref: v1.ref, digest: v1.digest, path: "icon.png" })).toEqual(iconPng(32));
+    await expect(store.file({ ref: v1.ref, digest: "A".repeat(43), path: "icon.png" })).rejects.toThrow(/^stopped: /);
+
+    const v2 = await bundle({ sequence: 2, sources: [BUNDLE_URL], icon: iconPng(64) });
+    net.put(BUNDLE_URL, v2.bytes);
+    await store.checkUpdates();
+    await expect(store.file({ ref: v1.ref, digest: v1.digest, path: "icon.png" })).rejects.toThrow(/^no-file: /);
+
+    net.put(`${REPO}/ghostly-revoke.json`, canonicalJsonBytes([await revocation(v1.ref, [v1.digest])]));
+    await store.checkUpdates();
+    await expect(store.file({ ref: v1.ref, digest: v1.digest, path: "icon.png" })).rejects.toThrow(/^stopped: /);
+    expect(await store.file({ ref: v1.ref, path: "icon.png" })).toEqual(iconPng(64));
   });
 });

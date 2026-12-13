@@ -87,6 +87,13 @@ export function appsRunning(): boolean {
   return running.size > 0;
 }
 
+/** The digest of the version running in the chat `linkId` under `ref`, as its opener registered it, if one runs there. */
+export function runningDigest(ref: string, linkId: string): string | undefined {
+  let digest: string | undefined;
+  for (const entry of running) if (entry.ref === ref && entry.linkId === linkId) digest = entry.digest;
+  return digest;
+}
+
 /** Why an open that the profile's lock overtook did not start. */
 export const LOCKED = "The profile locked before the app started";
 
@@ -118,6 +125,7 @@ const deletions = new Map<string, number>();
 /**
  * Stops every app still running in the chat `linkId` and says nothing: the chat was deleted, and the engine refuses its
  * storage and its frames from now on. The web's panel went with the chat already; a Desktop app window has no panel.
+ * Its contact blocked, too (the session sync, at every state): the engine drops their app frames from now on.
  */
 export function stopAppsIn(linkId: string): void {
   deletions.set(linkId, (deletions.get(linkId) ?? 0) + 1);

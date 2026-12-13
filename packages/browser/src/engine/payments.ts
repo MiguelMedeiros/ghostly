@@ -330,16 +330,23 @@ const fedimintNetwork = (network: string | undefined): WalletNetwork => network 
 const distinct = <T>(each: PerNetwork<T>): T[] => [...new Set(WALLET_NETWORKS.map((n) => each[n]))];
 /**
  * Every payment this device keeps, with the copy of them the pages get. The copy is made again only after a payment
- * changed: a state about anything else (typing, a file's progress) carries the one already made.
+ * changed: a state about anything else (typing, a file's progress) carries the one already made. In it, each payment
+ * that did not change keeps its view object: the extension's port sends a page only the views that are not the ones it
+ * sent last (`copyingSink`), and one status flip sent all 5,000 payments again (1.6 MB per page).
  */
 class PaymentBook extends Map<string, StoredPayment> {
   private shown: Record<string, PaymentView> | null = null;
-  override set(id: string, payment: StoredPayment): this { this.shown = null; return super.set(id, payment); }
-  override delete(id: string): boolean { this.shown = null; return super.delete(id); }
-  override clear(): void { this.shown = null; super.clear(); }
+  private readonly viewOf = new Map<string, PaymentView>();
+  override set(id: string, payment: StoredPayment): this { this.shown = null; this.viewOf.delete(id); return super.set(id, payment); }
+  override delete(id: string): boolean { this.shown = null; this.viewOf.delete(id); return super.delete(id); }
+  override clear(): void { this.shown = null; this.viewOf.clear(); super.clear(); }
   views(): Record<string, PaymentView> {
     // The token is money: it stays with the peer and never reaches a page.
-    return this.shown ??= Object.fromEntries([...this].map(([id, { token: _token, ...view }]) => [id, view]));
+    const made = (id: string, { token: _token, ...view }: StoredPayment): PaymentView => {
+      this.viewOf.set(id, view);
+      return view;
+    };
+    return this.shown ??= Object.fromEntries([...this].map(([id, payment]) => [id, this.viewOf.get(id) ?? made(id, payment)]));
   }
 }
 /** How many looks at the wallet's invoices a chat's "I paid your invoice" frames make every 3 s (`receiveInvoicePaid`). */
@@ -679,11 +686,13 @@ export class PaymentDesk {
   }
 
   /**
-   * Why a token cannot pay a request to the group, checked before anything is redeemed: already paid, another member's
-   * ecash for it still being redeemed (the mint has not answered), or it would not settle it (too little, a mint the
-   * request did not name). Undefined when it can.
+   * Why a token cannot pay a request to the group, checked before anything is redeemed: closed (its wallet removed:
+   * nobody paid it, so said as every member's copy reads it), already paid, another member's ecash for it still being
+   * redeemed (the mint has not answered), or it would not settle it (too little, a mint the request did not name).
+   * Undefined when it can.
    */
   private async refuseForGroup(request: StoredPayment, payment: Payment): Promise<string | undefined> {
+    if (request.closed) return CLOSED_TOLD;
     if (request.state !== "pending") return "Already paid by another member of the group";
     if (await this.wallet.redeemingFor?.(request.id)) return "Another member of the group is paying it";
     const token = await this.wallet.inspect?.(payment.endpoint[1]);
@@ -714,7 +723,7 @@ export class PaymentDesk {
     const network = paymentNetwork(request);
     if (params.network && params.network !== network) throw new Error(crossNetwork(params.network, network));
     if (request.target) throw new Error("Review and explicitly approve this payment before sending");
-    if (request.state !== "pending") throw new Error("This request is no longer open");
+    if (request.state !== "pending" || request.closed) throw new Error("This request is no longer open");
     if (request.lightningPending) throw new Error("A Lightning payment for this request is still pending");
     // Ecash already sent for it is waiting on the contact's answer; paying again would pay twice. A failed payment
     // still holding its token was not taken back yet: the contact may still redeem it.
@@ -726,6 +735,8 @@ export class PaymentDesk {
     assertConfirmedReal(network, params.confirmedReal);
     const link = this.requireLink(params.linkId);
     await link.requirePaymentSupport();
+    // The chat was maybe opened for it, and the contact's app says at once what it settled or closed meanwhile.
+    if (this.current(request).state !== "pending") throw new Error("This request is no longer open");
     const lightning = !!request.invoice && link.allowsPayment("lightning");
     // The person reviewed a Lightning payment: that is what is paid, never ecash in its place.
     if (params.via === "lightning" && !lightning) throw new Error("This request cannot be paid over Lightning in this chat");
@@ -760,19 +771,23 @@ export class PaymentDesk {
     // Never above the ceiling the person approved, when they set one.
     const feeLimit = Math.min(Math.max(10, Math.ceil(request.amount * 0.03)), params.maxFee ?? Infinity);
     if (quote.feeReserve > feeLimit) throw engineError("lightningFeeTooHigh", { fee: quote.feeReserve });
+    // The contact's word may have come while the invoice was quoted: closed (its wallet is gone) or paid elsewhere.
+    const now = this.current(request);
+    if (now.state !== "pending" || now.closed) throw new Error("This request is no longer open");
     // Marked before the mint is asked to pay, so a pending payment is never paid a second time.
-    await this.save({ ...this.current(request), lightningPending: true, paidHere: true, error: undefined });
+    await this.save({ ...now, lightningPending: true, paidHere: true, paidHereAt: Date.now(), error: undefined });
     let paid: boolean;
     try {
       paid = await this.lightning[network].pay(quote, request.memo ?? "Paid a contact's request", request.id);
     } catch (error) {
-      // The wallet throws only when the sats did not go out.
-      await this.save({ ...this.current(request), lightningPending: undefined });
+      // The wallet throws only when the sats did not go out. Closed by the contact meanwhile: it does not open again.
+      const after = this.current(request);
+      await this.save({ ...after, lightningPending: undefined, ...(after.closed && { state: "failed" as const }) });
       throw error;
     }
     // Still pending (or its answer lost): the source settles it later, through onLightningResolved.
     if (paid) {
-      await this.save({ ...this.current(request), state: "settled", mint: quote.mint, lightningPending: undefined });
+      await this.save({ ...this.current(request), state: "settled", mint: quote.mint, lightningPending: undefined, closed: undefined });
       this.sayPaid(link, request);
     }
   }
@@ -882,6 +897,12 @@ export class PaymentDesk {
       const current = this.current(payment);
       if (current.state === "pending") await this.save({ ...current, state: "settled", token: undefined });
       else if (current.state === "failed" && current.token) await this.save({ ...current, state: "settled", token: undefined, error: undefined });
+      else return undefined;
+      // It paid the request, closed by the contact while this ecash was on its way included, as the payee's copy reads it.
+      const request = current.requestId ? this.payments.get(current.requestId) : undefined;
+      if (request?.kind === "request" && request.direction === "in" && request.linkId === current.linkId && (request.state === "pending" || (request.state === "failed" && request.closed))) {
+        await this.save({ ...request, state: "settled", error: undefined });
+      }
       return undefined;
     }
   }
@@ -1197,19 +1218,21 @@ export class PaymentDesk {
     const mint = record.mint!;
     await this.save(record);
     // It settles our request only in full and in ecash from a mint the request named. Anything less is
-    // received, and the request stays open.
+    // received, and the request stays open (or closed).
     const request = record.requestId ? this.payments.get(record.requestId) : undefined;
     if (
       request?.kind === "request" &&
       request.direction === "out" &&
       this.owns(request, linkId) &&
-      request.state === "pending" &&
+      // Open, or closed (`close`) while this ecash was on its way: paid after all, as the payer's copy reads it, so it
+      // is paid here too and its replays say so, not closed. Failed otherwise (`withdraw`: never sent) stays failed.
+      (request.state === "pending" || (request.state === "failed" && request.closed)) &&
       amount >= request.amount &&
       (request.mints ?? []).includes(mint) &&
       (!isWorthlessMint(mint) || (request.mints ?? []).every(isWorthlessMint))
     ) {
-      if (request.group) await this.settleRequest(request, { mint });
-      else await this.save({ ...request, state: "settled", mint });
+      if (request.group) await this.settleRequest(request, { mint, error: undefined });
+      else await this.save({ ...request, state: "settled", mint, error: undefined });
     }
     await this.host.storeMessage({
       linkId,
@@ -1281,17 +1304,21 @@ export class PaymentDesk {
     // Only the payee can declare a request paid, and only about a request it sent us. It says so once its own wallet
     // saw the money (its source, its chain, its Ark server), however the request was paid. Heard even when our copy
     // is paid already (our own payment confirmed first): our receipts for it are then not said again (`receiptOwed`).
+    // Closed here first, and paid after all (ecash on its way when the payee closed it, `creditCashu`): paid, not closed.
     if (result.ok && payment?.kind === "request" && payment.direction === "in" && payment.linkId === linkId) {
-      const settles = payment.state === "pending";
-      if (settles || !payment.payeeConfirmed) await this.save({ ...payment, ...(settles && { state: "settled" as const, lightningPending: undefined }), payeeConfirmed: true });
+      const settles = payment.state === "pending" || (payment.state === "failed" && !!payment.closed);
+      if (settles || !payment.payeeConfirmed) await this.save({ ...payment, ...(settles && { state: "settled" as const, lightningPending: undefined, closed: undefined, error: undefined }), payeeConfirmed: true });
       return;
     }
     if (!payment || payment.linkId !== linkId || payment.state !== "pending") return;
 
     if (payment.kind === "request") {
       // Or closed, said so in as many words (`closed`, never a bare refusal): the wallet it was paid through is gone, so
-      // paying it now would lose the money. A Lightning payment already in flight is left to settle; its own answer decides.
-      if (payment.direction === "in" && result.closed && !payment.lightningPending) await this.save({ ...payment, state: "failed", closed: true, error: result.error?.slice(0, 200) || "your contact closed it" });
+      // paying it now would lose the money. A Lightning payment already in flight is left to settle; its own answer decides:
+      // paid, it is paid; failed, the close kept here applies then, so the request never reads open again.
+      if (payment.direction !== "in" || !result.closed) return;
+      const closed = { ...payment, closed: true, error: result.error?.slice(0, 200) || "your contact closed it" };
+      await this.save(payment.lightningPending ? closed : { ...closed, state: "failed" });
       return;
     }
     // A payment with a target reconciles through its own adapter, never on the contact's word.
@@ -1300,7 +1327,8 @@ export class PaymentDesk {
     if (result.ok) {
       await this.save({ ...payment, state: "settled", token: undefined });
       const request = payment.requestId ? this.payments.get(payment.requestId) : undefined;
-      if (request?.state === "pending") await this.save({ ...request, state: "settled" });
+      // Closed by the contact while this ecash was on its way, and redeemed anyway: it paid the request, as the payee's copy reads it.
+      if (request?.state === "pending" || (request?.state === "failed" && request.closed)) await this.save({ ...request, state: "settled", error: undefined });
       return;
     }
     // Refused (a mint they do not use, for instance): the ecash comes straight back.
@@ -1422,9 +1450,11 @@ export class PaymentDesk {
     if (found?.kind !== "request" || found.direction !== "in") return;
     const request = { ...found, lightningPending: undefined };
     if (paid) {
-      await this.save(request.state === "pending" ? { ...request, state: "settled", mint: op.mint } : request);
+      await this.save(request.state === "pending" ? { ...request, state: "settled", mint: op.mint, closed: undefined } : request);
       this.sayPaid(this.host.getLink(request.linkId), request);
     }
+    // Closed by the contact while it was in flight: failed for good, with the contact's reason, never open again.
+    else if (request.closed && request.state === "pending") await this.save({ ...request, state: "failed" });
     else await this.save({ ...request, error: "The Lightning payment did not go through" });
   }
 
@@ -1542,6 +1572,8 @@ export class PaymentDesk {
     } finally {this.checkingUsdt=false;}
   }
   payment(id:string) { return this.payments.get(id); }
+  /** A pay-request for this request is running: its Lightning quote may be out, with nothing saved on the request yet. */
+  payingRequest(linkId: string, id: string): boolean { return this.paying.has(`${linkId}:${id}`); }
   async recordArk(review:PaymentReview):Promise<void> {
     if(review.method!=="arkade")return;
     if(!review.linkId || !review.txid || review.state!=="settled")return;
@@ -1775,11 +1807,19 @@ export class PaymentDesk {
     if(this.checkingBitcoin || !this.bitcoin)return;
     this.checkingBitcoin=true;
     try {
+      // Money that paid one request pays no other: every request's txid, read once for the pass (once per open
+      // request, 1,000 open requests among 10,000 payments took 95 ms a pass).
+      const claimers=new Map<string,number>();
+      for(const p of this.payments.values())if(p.target?.method==="bitcoin" && p.kind==="request" && p.txid)claimers.set(p.txid,(claimers.get(p.txid) ?? 0)+1);
+      const claimed=new Set(claimers.keys());
       for(const request of [...this.payments.values()]) {
         if(request.kind!=="request" || request.direction!=="out" || request.state!=="pending" || request.target?.method!=="bitcoin")continue;
-        const claimed=new Set([...this.payments.values()].filter(p=>p.target?.method==="bitcoin" && p.kind==="request" && p.id!==request.id && p.txid).map(p=>p.txid!));
-        const seen=await this.bitcoin[walletNetworkOf(request.target.network)].received(request.target,request.amount,claimed).catch(()=>undefined);
+        // The request's own txid is claimed by no other.
+        const own=request.txid && claimers.get(request.txid)===1 ? request.txid : undefined;
+        const seen=await this.bitcoin[walletNetworkOf(request.target.network)].received(request.target,request.amount,own ? new Set([...claimed].filter(t=>t!==own)) : claimed).catch(()=>undefined);
         if(!seen || seen.confirmations<1)continue;
+        if(request.txid){const left=(claimers.get(request.txid) ?? 1)-1;if(left)claimers.set(request.txid,left);else{claimers.delete(request.txid);claimed.delete(request.txid);}}
+        claimers.set(seen.txid,(claimers.get(seen.txid) ?? 0)+1);claimed.add(seen.txid);
         await this.settleRequest(request,{txid:seen.txid});
         for(const payment of this.payments.values())if(payment.kind==="payment" && payment.direction==="in" && payment.requestId===request.id && payment.state==="pending")await this.save({...payment,state:"settled",txid:seen.txid});
       }
@@ -2195,6 +2235,8 @@ export class PaymentDesk {
   }
 
   private async save(payment: StoredPayment): Promise<void> {
+    // A request paid after all (a payment out before the contact closed it confirmed since) is paid, not closed.
+    if (payment.state === "settled" && payment.closed) payment = { ...payment, closed: undefined };
     this.payments.set(payment.id, payment);
     // Its token sealed when the profile is encrypted: ecash kept for Take it back can still be spent.
     const row = await sealRow(STORES.payments, payment);
