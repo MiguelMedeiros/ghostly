@@ -322,6 +322,24 @@ function heldFilesOf(files: readonly HandoffFile[]): HeldFile[] {
   return [...byDigest.values()].sort((a, b) => b.size - a.size).slice(0, MAX_HELD_FILES);
 }
 
+/**
+ * What a `handoff-have` or `handoff-manifest` list read across frames (`more: true`) may hold before its last frame:
+ * entries (a digest, a part, a file id) and the characters of their names. Far above a profile's (some 35,000 files
+ * make about 70,000 entries); a list past either is not one this app sends, and ends the handoff as damaged.
+ */
+export const HANDOFF_LIST_MAX_ENTRIES = 500_000;
+export const HANDOFF_LIST_MAX_CHARS = 64 * 1024 * 1024;
+
+/** A list read so far: true while it stays within `HANDOFF_LIST_MAX_ENTRIES` and `HANDOFF_LIST_MAX_CHARS`. */
+function listFits(size: { entries: number; chars: number }, names: readonly string[]): boolean {
+  size.entries += names.length;
+  for (const name of names) size.chars += name.length;
+  return size.entries <= HANDOFF_LIST_MAX_ENTRIES && size.chars <= HANDOFF_LIST_MAX_CHARS;
+}
+const emptyHave = (): { d: string[]; p: Record<string, number>; size: { entries: number; chars: number } } => ({ d: [], p: {}, size: { entries: 0, chars: 0 } });
+const emptyManifest = (): { parts: HandoffPart[]; later: HandoffPart[]; ids: Record<string, string[]>; size: { entries: number; chars: number } } =>
+  ({ parts: [], later: [], ids: {}, size: { entries: 0, chars: 0 } });
+
 /** Which file ids each digest is. */
 function idsOf(files: readonly HandoffFile[]): Record<string, string[]> {
   const ids: Record<string, string[]> = {};
@@ -458,7 +476,7 @@ export class HandoffGiver {
   private secret: Uint8Array | null = null;
   private pake: PakeGiver | null = null;
   private have: { d: Set<string>; p: Record<string, number> } | null = null;
-  private haveBuffer: { d: string[]; p: Record<string, number> } = { d: [], p: {} };
+  private haveBuffer = emptyHave();
   private sender: PartSender;
   private planned: { total: number; later: number; parts: HandoffPart[] } | null = null;
   private failure: HandoffFailure | undefined;
@@ -499,7 +517,8 @@ export class HandoffGiver {
       return;
     }
     if (!record || handoff?.role !== "releasing" || !handoff.peer || !handoff.id) return;
-    this.peer = handoff.peer; this.id = handoff.id; this.turn = handoff.from ?? record.turn;
+    // The name too: pass 2's screen and "Moving to <device>" come after this reload.
+    this.peer = handoff.peer; this.id = handoff.id; this.turn = handoff.from ?? record.turn; this.deviceName = name(record, handoff.peer);
     this.secret = handoff.secret ? fromBase64Url(handoff.secret) : null;
     this.newer = handoff.newer === true;
     if (record.state === "standby" && handoff.release) { this.phase = "released"; this.changed(); return; }
@@ -613,26 +632,29 @@ export class HandoffGiver {
     return this.exclusive(async () => {
       if (this.phase === "idle" || this.phase === "released" || this.phase === "failed") return;
       if (this.peer && this.ports.links.live(this.peer)) this.out(handoffCancelFrame("cancelled"));
-      if (this.phase === "pass2") { await this.backToActive(); return; }
+      // Its note says it was cancelled after the reload, not that the connection dropped (`backToActive`'s default).
+      if (this.phase === "pass2") { this.failure = "cancelled"; await this.backToActive(); return; }
       // Quiesce came back before this ran (it holds the queue): `releasing` may be written, and goes back.
       if (this.phase === "quiescing") await this.undoQuiesce();
       this.reset("cancelled");
     });
   }
 
-  /** Cancel pressed while quiesce runs or waits to: what it hands the engine. */
+  /** Cancel pressed, or the taker's cancel received, while quiesce runs or waits to: what it hands the engine. */
   private cancelAsked = false;
+  /** The cancel came from the taker (`cancelledThere`), with what this device then says: it is not told back. */
+  private cancelThere: HandoffFailure | null = null;
 
   /**
    * Cancel at Ready: the `releasing` this handoff's quiesce wrote goes back to `active`, with a note that says
    * it was cancelled after the reload (`resume`). No release was signed (only pass 2 signs one), so the taker holds nothing
    * that takes the turn: the move stops there, as a Cancel in pass 2 stops it.
    */
-  private async undoQuiesce(): Promise<void> {
+  private async undoQuiesce(failure: HandoffFailure = "cancelled"): Promise<void> {
     const record = await this.ports.records.read();
     const handoff = record?.handoff;
     if (record?.state !== "releasing" || handoff?.role !== "releasing" || handoff.id !== this.id || !this.peer) return;
-    await this.ports.records.move("active", { handoff: { role: "releasing", step: `${STOPPED_STEP}cancelled`, peer: this.peer, at: this.now() } });
+    await this.ports.records.move("active", { handoff: { role: "releasing", step: `${STOPPED_STEP}${failure}`, peer: this.peer, at: this.now() } });
   }
 
   /**
@@ -708,7 +730,21 @@ export class HandoffGiver {
   }
 
   receive(from: string, frame: DeviceFrame): Promise<void> {
+    if (frame.t === HANDOFF_CANCEL) this.cancelledThere(from, frame);
     return this.exclusive(() => this.handle(from, frame)).catch(() => {});
+  }
+
+  /**
+   * The taker's cancel in pass 1 or at Ready is said at once, not behind the queue, as a Cancel pressed here is
+   * (`cancel`): a quiesce that runs or waits to run holds the queue, and would otherwise stop the pages, reload into the
+   * gate and go on with pass 2 for a taker that gave up. Only from this handoff's taker, on its own device link (`from`
+   * is the link's key, as `handle` checks it); the frame's own turn in the queue resets this device as before.
+   */
+  private cancelledThere(from: string, frame: DeviceFrame): void {
+    const why = readHandoffCancel(frame);
+    if (this.stopped || why === null || !this.peer || from !== this.peer || (this.phase !== "pass1" && this.phase !== "quiescing")) return;
+    this.cancelAsked = true;
+    this.cancelThere ??= why === "stalled" ? "stalled" : "cancelled";
   }
 
   /**
@@ -909,11 +945,17 @@ export class HandoffGiver {
     // An earlier attempt the taker did not see end, while this device offers a new one: the offer again.
     if (this.phase === "offered") { if (from === this.peer && !have.more) this.offer(); return; }
     if (from !== this.peer || (this.phase !== "pass1" && this.phase !== "pass2")) return;
+    if (!listFits(this.haveBuffer.size, [...have.d, ...Object.keys(have.p)])) {
+      this.haveBuffer = emptyHave();
+      this.out(handoffCancelFrame("damaged"));
+      if (this.phase === "pass2") { this.failure = "damaged"; await this.backToActive(); } else this.reset("damaged");
+      return;
+    }
     this.haveBuffer.d.push(...have.d);
     Object.assign(this.haveBuffer.p, have.p);
     if (have.more) return;
     this.have = { d: new Set(this.haveBuffer.d), p: this.haveBuffer.p };
-    this.haveBuffer = { d: [], p: {} };
+    this.haveBuffer = emptyHave();
     const session = this.sessionFor(from);
     if (!session?.key || !session.peer) return;
     void this.sendPass(session).catch(() => this.reset("failed"));
@@ -1009,13 +1051,15 @@ export class HandoffGiver {
     this.changed();
     const late = await this.ports.quiesce({
       handoff: { role: "releasing", step: "pass2", id: this.id!, peer: this.peer!, from: this.turn, secret: toBase64Url(this.secret!), at: this.now(), ...(this.newer ? { newer: true as const } : {}) },
-    }, taker, { asked: () => this.cancelAsked, undo: async () => { if (this.cancelAsked) await this.undoQuiesce(); } });
-    // Cancel pressed while it ran: the engine stopped nothing, or put the record back before the reload. The taker is
-    // told when the link is still up; otherwise its next word finds this device active and is answered with a cancel.
+    }, taker, { asked: () => this.cancelAsked, undo: async () => { if (this.cancelAsked) await this.undoQuiesce(this.cancelThere ?? "cancelled"); } });
+    // Cancel pressed here, or the taker's cancel, while it ran: the engine stopped nothing, or put the record back before
+    // the reload. A taker that did not cancel is told when the link is still up; otherwise its next word finds this
+    // device active and is answered with a cancel.
     if (this.cancelAsked) {
-      if (this.peer && this.ports.links.live(this.peer)) this.out(handoffCancelFrame("cancelled"));
-      await this.undoQuiesce().catch(() => {});
-      this.reset("cancelled");
+      const failure = this.cancelThere ?? "cancelled";
+      if (!this.cancelThere && this.peer && this.ports.links.live(this.peer)) this.out(handoffCancelFrame("cancelled"));
+      await this.undoQuiesce(failure).catch(() => {});
+      this.reset(failure);
       return;
     }
     // A call came after the check above, while the engine got ready to stop: it stopped nothing, and the move waits.
@@ -1074,9 +1118,9 @@ export class HandoffGiver {
   private begin(key: string, id: string, record: DeviceRecord): void {
     this.peer = key; this.id = id; this.turn = record.turn; this.deviceName = name(record, key);
     this.failure = undefined; this.failed = {}; this.stays = []; this.retry = undefined; this.have = null; this.planned = null; this.pake = null; this.secret = null; this.bundleMade = null;
-    this.cancelAsked = false;
+    this.cancelAsked = false; this.cancelThere = null;
     // A list cut off as an earlier handoff stopped is not part of this one's.
-    this.haveBuffer = { d: [], p: {} };
+    this.haveBuffer = emptyHave();
     this.offerHellos.clear();
     this.sender = new PartSender(this.now);
   }
@@ -1090,8 +1134,8 @@ export class HandoffGiver {
     this.phase = "idle";
     this.failure = failure;
     this.refused = refused;
-    this.cancelAsked = false;
-    this.pake = null; this.have = null; this.haveBuffer = { d: [], p: {} }; this.planned = null; this.secret = null; this.bundleMade = null;
+    this.cancelAsked = false; this.cancelThere = null;
+    this.pake = null; this.have = null; this.haveBuffer = emptyHave(); this.planned = null; this.secret = null; this.bundleMade = null;
     this.changed();
   }
 
@@ -1195,7 +1239,7 @@ export class HandoffTaker {
   private staging: HandoffStaging | null = null;
   private later = 0;
   private offerBytes = 0;
-  private manifestBuffer: { parts: HandoffPart[]; later: HandoffPart[]; ids: Record<string, string[]> } = { parts: [], later: [], ids: {} };
+  private manifestBuffer = emptyManifest();
   private pass: 1 | 2 = 1;
   private incoming = new Map<string, InPart>();
   /** Every file id of the giver, by digest, as the manifests said. */
@@ -1481,7 +1525,25 @@ export class HandoffTaker {
     }
     // The giver says hello without this handoff's id: it holds none, so it never released (a release is written into
     // its record, with the id, before it is sent) and went back to active. Nothing to wait for; staged files stay.
-    if ((this.phase === "receiving" || this.phase === "verified") && hello.id !== this.id) await this.giveUp("cancelled");
+    if ((this.phase === "receiving" || this.phase === "verified") && hello.id !== this.id) { await this.giveUp("cancelled"); return; }
+    // The giver says hello for the handoff this device gave up before any release: its cancel was lost, or reached the
+    // giver as it froze, and the giver went on with pass 2 after its reload. The cancel again, as the giver answers what
+    // a taker holds for a handoff it no longer runs: the giver is the active device at once, not after its own wait. The
+    // record decides, not this session: a page that reloaded since holds no failure, and its stopped note is enough.
+    if ((this.phase === "idle" || this.phase === "failed") && this.id && hello.id === this.id) await this.cancelAgain(hello.id);
+  }
+
+  /**
+   * `handoff-cancel` for the handoff `id` this device gave up, with why it did. Only while its record still names that
+   * handoff, stopped and holding no release: a taker that took a release never cancels (the giver would not count it).
+   * After a reload this session knows no why: `cancelled`.
+   */
+  private async cancelAgain(id: string): Promise<void> {
+    const record = await this.ports.records.read().catch(() => null);
+    const handoff = record?.handoff;
+    if (!record || !takes(record.state) || handoff?.role !== "taking" || handoff.id !== id || handoff.step !== "stopped" || handoff.release) return;
+    const failure = this.failure;
+    this.out(handoffCancelFrame(failure === "stalled" || failure === "damaged" || failure === "room" || failure === "password" ? failure : failure === "older" ? "version" : "cancelled"));
   }
 
   private async onPake(from: string, frame: DeviceFrame): Promise<void> {
@@ -1581,12 +1643,23 @@ export class HandoffTaker {
   private async onManifest(from: string, frame: DeviceFrame): Promise<void> {
     const manifest = readHandoffManifest(frame);
     if (!manifest || from !== this.peer || this.phase !== "receiving") return;
+    const names = [...manifest.parts, ...manifest.later].map((part) => part[0] + part[2]);
+    for (const [digest, list] of Object.entries(manifest.ids)) names.push(digest, ...list);
+    if (!listFits(this.manifestBuffer.size, names)) { this.out(handoffCancelFrame("damaged")); await this.giveUp("damaged"); return; }
     this.manifestBuffer.parts.push(...manifest.parts);
     this.manifestBuffer.later.push(...manifest.later);
     Object.assign(this.manifestBuffer.ids, manifest.ids);
     if (manifest.more) return;
     const { parts, later, ids } = this.manifestBuffer;
-    this.manifestBuffer = { parts: [], later: [], ids: {} };
+    this.manifestBuffer = emptyManifest();
+    // A file id is one file: one listed under two digests would have two parts written into one staged file.
+    const digestOfId = new Map<string, string>();
+    for (const [digest, list] of Object.entries(ids)) {
+      for (const id of list) {
+        if ((digestOfId.get(id) ?? digest) !== digest) { this.out(handoffCancelFrame("damaged")); await this.giveUp("damaged"); return; }
+        digestOfId.set(id, digest);
+      }
+    }
     this.copyStarted = true;
     this.pass = manifest.pass;
     this.ids = ids;
@@ -1935,7 +2008,7 @@ export class HandoffTaker {
     if (this.timer) clearTimeout(this.timer);
     clearInterval(this.idleTimer);
     this.phase = "idle";
-    this.pake = null; this.bundle = null; this.devices = null; this.incoming.clear(); this.manifestBuffer = { parts: [], later: [], ids: {} };
+    this.pake = null; this.bundle = null; this.devices = null; this.incoming.clear(); this.manifestBuffer = emptyManifest();
     await this.staging?.dropRest().catch(() => {});
     const record = await this.ports.records.read().catch(() => null);
     if (record?.handoff?.role === "taking" && takes(record.state)) await this.ports.records.amend({ handoff: { ...record.handoff, step: "stopped", secret: undefined }, fetchFiles: undefined }).catch(() => {});

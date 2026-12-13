@@ -1,11 +1,12 @@
 import type { BreezSdkModule } from "./breezSdk";
 import { isRecoveryPhrase, normalizePhrase } from "./recoveryPhrase";
+import { BREEZ_SOURCE } from "./ids";
 import type { LightningProviderDescriptor } from "./lightning";
 import type { ProviderNetwork, ProviderPlatform } from "./types";
 
 /** Breez as the source picker lists it. The client (`./breez`) and the Breez SDK load when a wallet connects, not with the app. */
 
-export const BREEZ_SOURCE = "breez";
+export { BREEZ_SOURCE };
 /**
  * Where the Breez source is offered: Mainnet ("bitcoin", with the person's Breez API key, which the form requires
  * there) and Breez and Lightspark's hosted regtest (no API key).

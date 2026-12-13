@@ -7,6 +7,8 @@ import { deserialize, serialize, setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { keyOrder, openPersistentIndexedDb, peekStores, type PersistentIndexedDb } from "../src/runtime/storage";
+import { openSqliteMessageStore } from "../src/runtime/messageStoreSqlite";
+import { loadSqlite } from "../src/runtime/rows";
 import { openTreeFile, openTreeReader, TreeFile } from "../src/runtime/sqlTree";
 // covers: headless.storage
 
@@ -286,6 +288,25 @@ describe("persistent IndexedDB", () => {
       expect(await answered).toBeLessThan(1000);
     } finally { server.close(); }
   }, 120_000);
+
+  it("runs a write queued behind reads that asked for nothing, with no other transaction to come after it", async () => {
+    // A transaction with no request ends inside its own start: it took its store for the pass first, so the write after
+    // it waited, and no end came to start it. A one-shot's engine wrote its stop so: it waited for the next transaction,
+    // and the close that came instead spun 5 s on one core for it (a `chat history` of 0.6 s took 5.8 s).
+    const dir = folder();
+    const store = await openPersistentIndexedDb(dir);
+    opened.push(store);
+    const d = await db(store.factory);
+    d.transaction("settings");
+    d.transaction("settings");
+    const write = tx(d, ["settings"], (s) => { s.settings.put({ at: 1 }, "departedAtStop"); });
+    const stuck = new Promise<string>((resolve) => setTimeout(() => resolve("stuck"), 1000));
+    expect(await Promise.race([write.then(() => "written"), stuck])).toBe("written");
+    await store.close();
+
+    const again = await db(await open(dir));
+    expect(await read(again.transaction("settings").objectStore("settings").get("departedAtStop"))).toEqual({ at: 1 });
+  });
 
   it("replays clears and range deletes, and keeps the key generator", async () => {
     const dir = folder();
@@ -1345,6 +1366,202 @@ describe("messages kept in rows.db", () => {
     for (const name of readdirSync(dir)) expect(readFileSync(join(dir, name)).includes("deleted-secret"), name).toBe(false);
   });
 
+  it("with SqliteMessageStore attached, edited and deleted messages leave zero FTS trigrams in db/ after the fold and once an hour old", async () => {
+    const sqlite = (await loadSqlite())!;
+    // Each trigram starts with a distinct 3-byte or 4-byte NFKD-invariant UTF-8 lead byte (0xE0..0xEA, 0xED, 0xEF, 0xF0),
+    // so FTS5 never prefix-compresses them and every 3-codepoint trigram is 9-10 UTF-8 bytes (72-80 bits), avoiding 3-byte
+    // ASCII false positives against SQLite page headers, WAL checksums, and B-tree pointers.
+    const EDIT_SECRET = "\u0915\u10d0\u2200\u3042\u4e00\u9900\u9a00";
+    const DEL_SECRET = "\u5200\u6000\u7000\u8000\u9000\u9b00\u9c00";
+    const LINK_SECRET = "\ua000\ud7b0\ufa0e\u{1f680}\u9d00\u9e00";
+    const HOURLY_SECRET = "\u0915\u10d0\u2200\u3042\u4e00\u5200\u6000\u7000\u8000\u9000\ua000\ud7b0\ufa0e\u{1f680}\u9f00\u9f10";
+
+    const trigramsOf = (secret: string): string[] => {
+      const chars = [...secret];
+      return Array.from({ length: chars.length - 2 }, (_, i) => chars.slice(i, i + 3).join(""));
+    };
+    const ftsTermsInDb = (targetDir: string, secret: string): string[] => {
+      const ro = new sqlite.DatabaseSync(join(targetDir, "messages.sqlite"), { readOnly: true });
+      try {
+        ro.exec("CREATE VIRTUAL TABLE temp.fts_terms USING fts5vocab(main, 'messages_fts', 'row')");
+        const terms = new Set((ro.prepare("SELECT term FROM temp.fts_terms").all() as { term: string }[]).map((r) => r.term));
+        return trigramsOf(secret).filter((tri) => terms.has(tri));
+      } finally {
+        ro.close();
+      }
+    };
+    const trigramsInDir = (targetDir: string, secret: string): string[] => {
+      const files = readdirSync(targetDir).map((name) => readFileSync(join(targetDir, name)));
+      return trigramsOf(secret).filter((tri) => {
+        const u8 = Buffer.from(tri, "utf8");
+        return files.some((bytes) => bytes.includes(u8));
+      });
+    };
+    const hasSecretInDir = (targetDir: string, secret: string): boolean => {
+      const u8 = Buffer.from(secret, "utf8");
+      const u16 = Buffer.from(secret, "utf16le");
+      return readdirSync(targetDir).some((name) => {
+        const bytes = readFileSync(join(targetDir, name));
+        return bytes.includes(u8) || bytes.includes(u16);
+      });
+    };
+
+    // 1. Explicit fold (`compact`) after edit + single delete + whole-chat delete across 600 filler rows.
+    const dir = folder();
+    const ms = await openSqliteMessageStore(join(dir, "messages.sqlite"));
+    const store = await openPersistentIndexedDb(dir, { messageStore: ms });
+    ms.putMessages(
+      Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-0", id: `f_${i}`, text: `ordinary line ${i}`, sender: "peer" as const, timestamp: i + 1, via: "datalink" as const })),
+    );
+    ms.putMessage({ linkId: "chat-0", id: "m_edit", text: EDIT_SECRET, sender: "me", delivery: "sent", timestamp: 400, via: "datalink" });
+    ms.putMessage({ linkId: "chat-0", id: "m_del", text: DEL_SECRET, sender: "peer", timestamp: 401, via: "datalink" });
+    ms.putMessage({ linkId: "chat-gone", id: "m_link", text: LINK_SECRET, sender: "peer", timestamp: 402, via: "datalink" });
+    ms.sync();
+
+    expect(ftsTermsInDb(dir, EDIT_SECRET)).toHaveLength(5);
+    expect(ftsTermsInDb(dir, DEL_SECRET)).toHaveLength(5);
+    expect(ftsTermsInDb(dir, LINK_SECRET)).toHaveLength(4);
+    expect(trigramsInDir(dir, EDIT_SECRET)).toHaveLength(5);
+    expect(trigramsInDir(dir, DEL_SECRET)).toHaveLength(5);
+    expect(trigramsInDir(dir, LINK_SECRET)).toHaveLength(4);
+    expect(hasSecretInDir(dir, EDIT_SECRET)).toBe(true);
+    expect(hasSecretInDir(dir, DEL_SECRET)).toBe(true);
+    expect(hasSecretInDir(dir, LINK_SECRET)).toBe(true);
+    expect(ms.deletedTextSince()).toBeUndefined();
+
+    // Delivery update alone does not mark deleted FTS text.
+    ms.updateDelivery("chat-0", "m_edit", "delivered");
+    expect(ms.deletedTextSince()).toBeUndefined();
+
+    ms.patchMessage("chat-0", "m_edit", () => ({ text: "ordinary replacement" }));
+    ms.deleteMessage("chat-0", "m_del");
+    ms.deleteMessagesForLink("chat-gone");
+    ms.putMessages(
+      Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-0", id: `f_${300 + i}`, text: `ordinary line ${300 + i}`, sender: "peer" as const, timestamp: 800 + i, via: "datalink" as const })),
+    );
+    ms.sync();
+
+    expect(ms.deletedTextSince()).toBeTypeOf("number");
+    // Before the fold, contentless_delete FTS5 segments still hold all trigrams of the edited and deleted secrets.
+    expect(trigramsInDir(dir, EDIT_SECRET)).toHaveLength(5);
+    expect(trigramsInDir(dir, DEL_SECRET)).toHaveLength(5);
+    expect(trigramsInDir(dir, LINK_SECRET)).toHaveLength(4);
+
+    await store.compact();
+    expect(ms.deletedTextSince()).toBeUndefined();
+    expect(ftsTermsInDb(dir, EDIT_SECRET)).toEqual([]);
+    expect(ftsTermsInDb(dir, DEL_SECRET)).toEqual([]);
+    expect(ftsTermsInDb(dir, LINK_SECRET)).toEqual([]);
+    expect(trigramsInDir(dir, EDIT_SECRET)).toEqual([]);
+    expect(trigramsInDir(dir, DEL_SECRET)).toEqual([]);
+    expect(trigramsInDir(dir, LINK_SECRET)).toEqual([]);
+    expect(hasSecretInDir(dir, EDIT_SECRET)).toBe(false);
+    expect(hasSecretInDir(dir, DEL_SECRET)).toBe(false);
+    expect(hasSecretInDir(dir, LINK_SECRET)).toBe(false);
+    await store.close();
+
+    // 2. Automatic 1-hour fold (`DELETE_FOLD_MS`) across restart, write, and close, persisted in SQLite `meta`.
+    const realNow = Date.now();
+    const makeDirty = async () => {
+      const sub = folder();
+      const subMs = await openSqliteMessageStore(join(sub, "messages.sqlite"));
+      const subStore = await openPersistentIndexedDb(sub, { messageStore: subMs });
+      const subDb = await db(subStore.factory);
+      await subStore.compact();
+      subMs.putMessages(
+        Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-h", id: `h_${i}`, text: `ordinary line ${i}`, sender: "peer" as const, timestamp: i + 1, via: "datalink" as const })),
+      );
+      subMs.putMessage({ linkId: "chat-h", id: "h_sec", text: HOURLY_SECRET, sender: "peer", timestamp: 500, via: "datalink" });
+      subMs.sync();
+      expect(ftsTermsInDb(sub, HOURLY_SECRET)).toHaveLength(14);
+      subMs.patchMessage("chat-h", "h_sec", () => ({ text: "ordinary replacement" }));
+      subMs.putMessages(
+        Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-h", id: `h_${300 + i}`, text: `ordinary line ${300 + i}`, sender: "peer" as const, timestamp: 600 + i, via: "datalink" as const })),
+      );
+      subDb.close();
+      await subStore.close();
+      return sub;
+    };
+
+    // Younger than an hour: `deletedTextSince` survives restart in `meta` without folding prematurely.
+    const freshDir = await makeDirty();
+    expect(trigramsInDir(freshDir, HOURLY_SECRET)).toHaveLength(14);
+    const freshMs = await openSqliteMessageStore(join(freshDir, "messages.sqlite"));
+    expect(freshMs.deletedTextSince()).toBeTypeOf("number");
+    const freshStore = await openPersistentIndexedDb(freshDir, { messageStore: freshMs });
+    expect(freshMs.deletedTextSince()).toBeTypeOf("number");
+    expect(trigramsInDir(freshDir, HOURLY_SECRET)).toHaveLength(14);
+    await freshStore.close();
+
+    const startDir = await makeDirty();
+    const writeDir = await makeDirty();
+    const closeDir = await makeDirty();
+
+    const writeMs = await openSqliteMessageStore(join(writeDir, "messages.sqlite"));
+    const writeStore = await openPersistentIndexedDb(writeDir, { messageStore: writeMs });
+    const writeDb = await db(writeStore.factory);
+
+    const closeMs = await openSqliteMessageStore(join(closeDir, "messages.sqlite"));
+    const closeStore = await openPersistentIndexedDb(closeDir, { messageStore: closeMs });
+
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(realNow + 2 * 60 * 60_000);
+    try {
+      // At start (even with no journal.bin).
+      const startMs = await openSqliteMessageStore(join(startDir, "messages.sqlite"));
+      const startStore = await openPersistentIndexedDb(startDir, { messageStore: startMs });
+      expect(startMs.deletedTextSince()).toBeUndefined();
+      expect(ftsTermsInDb(startDir, HOURLY_SECRET)).toEqual([]);
+      expect(trigramsInDir(startDir, HOURLY_SECRET)).toEqual([]);
+      await startStore.close();
+
+      // At the next IndexedDB write.
+      await tx(writeDb, ["settings"], (s) => { s.settings.put("v", "k"); });
+      await writeStore.flush();
+      expect(writeMs.deletedTextSince()).toBeUndefined();
+      expect(ftsTermsInDb(writeDir, HOURLY_SECRET)).toEqual([]);
+      expect(trigramsInDir(writeDir, HOURLY_SECRET)).toEqual([]);
+      writeDb.close();
+      await writeStore.close();
+
+      // At close.
+      await closeStore.close();
+      expect(ftsTermsInDb(closeDir, HOURLY_SECRET)).toEqual([]);
+      expect(trigramsInDir(closeDir, HOURLY_SECRET)).toEqual([]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    // Idle daemon with zero IndexedDB writes: the scheduled DELETE_FOLD_MS timer folds and optimizes messages_fts.
+    const idleDir = folder();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const idleMs = await openSqliteMessageStore(join(idleDir, "messages.sqlite"));
+      const idleStore = await openPersistentIndexedDb(idleDir, { messageStore: idleMs });
+      idleMs.putMessages(
+        Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-i", id: `i_${i}`, text: `ordinary line ${i}`, sender: "peer" as const, timestamp: i + 1, via: "datalink" as const })),
+      );
+      idleMs.putMessage({ linkId: "chat-i", id: "i_sec", text: HOURLY_SECRET, sender: "peer", timestamp: 500, via: "datalink" });
+      idleMs.sync();
+      expect(ftsTermsInDb(idleDir, HOURLY_SECRET)).toHaveLength(14);
+      idleMs.deleteMessage("chat-i", "i_sec");
+      idleMs.putMessages(
+        Array.from({ length: 300 }, (_, i) => ({ linkId: "chat-i", id: `i_${300 + i}`, text: `ordinary line ${300 + i}`, sender: "peer" as const, timestamp: 600 + i, via: "datalink" as const })),
+      );
+      idleMs.sync();
+      expect(trigramsInDir(idleDir, HOURLY_SECRET)).toHaveLength(14);
+
+      vi.advanceTimersByTime(60 * 60_000 + 100);
+      vi.useRealTimers();
+      await idleStore.flush();
+      expect(idleMs.deletedTextSince()).toBeUndefined();
+      expect(ftsTermsInDb(idleDir, HOURLY_SECRET)).toEqual([]);
+      expect(trigramsInDir(idleDir, HOURLY_SECRET)).toEqual([]);
+      await idleStore.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a fold that scrubs (`message delete --purge`) leaves no copy of a message written over or deleted in rows.db's pages", async () => {
     // `secure_delete` zeroes the cell a delete frees, but not every copy a page's rebalancing left in its unused space:
     // after a few thousand writes, one text gone from every row was still in a page of the file (agents#5946).
@@ -1818,6 +2035,33 @@ describe("messages kept in rows.db", () => {
     expect(await read(again.transaction("messages").objectStore("messages").getAllKeys())).toEqual(["a", "c"]);
   });
 
+  for (const [how, first] of [
+    ["its first put refused by a unique index", (s: IDBObjectStore) => { s.put({ u: 1 }, "b"); }],
+    ["abort() in its first request's success", (s: IDBObjectStore) => { s.put({ u: 3 }, "b").onsuccess = () => s.transaction.abort(); }],
+  ] as const) {
+    it(`a write queued behind one that aborts inside its start (${how}) on a store kept on disk waits for that abort and commits`, async () => {
+      // The aborted one's layer on the store goes with its `abort` event, a task later: started before it, the write
+      // after it met that layer and was aborted ("Two transactions wrote one store kept on disk at once").
+      const dir = folder();
+      const factory = await open(dir);
+      const d = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = factory.open("ghostly", 1);
+        request.onupgradeneeded = () => { request.result.createObjectStore("messages").createIndex("byU", "u", { unique: true }); };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      await tx(d, ["messages"], (s) => { s.messages.put({ u: 1 }, "a"); });
+      const aborted = d.transaction("messages", "readwrite");
+      first(aborted.objectStore("messages"));
+      const after = tx(d, ["messages"], (s) => { s.messages.put({ u: 2 }, "c"); });
+      await new Promise<void>((resolve) => { aborted.onabort = () => resolve(); });
+      await after;
+
+      const again = await db(await open(dir));
+      expect(await read(again.transaction("messages").objectStore("messages").getAllKeys())).toEqual(["a", "c"]);
+    });
+  }
+
   it("an index added by an upgrade to a store that holds messages is built in rows.db, and kept across a restart", async () => {
     const dir = folder();
     const store = await openPersistentIndexedDb(dir);
@@ -2287,6 +2531,30 @@ describe("messages kept in rows.db", () => {
     // An empty one (as a half-failed attempt would leave): the same.
     writeFileSync(join(dir, "rows.db"), "");
     await expect(openPersistentIndexedDb(dir)).rejects.toThrow(/missing rows\.db/);
+  });
+
+  it("records messagesSqlite in snapshot.bin once delegated and refuses an unmigrated replacement messageStore", async () => {
+    const dir = folder();
+    const sqlitePath = join(dir, "messages.sqlite");
+    const msgStore = await openSqliteMessageStore(sqlitePath);
+    msgStore.putMessage({ linkId: "chat-1", id: "m1", text: "stored in sqlite", sender: "peer", timestamp: 100, via: "datalink" });
+    msgStore.markMigratedFromLegacy();
+    msgStore.sync();
+
+    const first = await openPersistentIndexedDb(dir, { messageStore: msgStore });
+    await db(first.factory).then((d) => d.close());
+    await first.compact();
+    await first.close();
+    expect((deserialize(readFileSync(join(dir, "snapshot.bin"))) as { messagesSqlite?: boolean }).messagesSqlite).toBe(true);
+
+    // Replacing messages.sqlite with a brand-new unmigrated SqliteMessageStore is refused by openPersistentIndexedDb too.
+    rmSync(sqlitePath, { force: true });
+    const replacement = await openSqliteMessageStore(sqlitePath);
+    try {
+      await expect(openPersistentIndexedDb(dir, { messageStore: replacement })).rejects.toThrow(/missing messages\.sqlite/);
+    } finally {
+      replacement.close();
+    }
   });
 
   it("restores every index of a store kept on disk, cursors both ways", async () => {

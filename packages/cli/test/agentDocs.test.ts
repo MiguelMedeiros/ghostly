@@ -100,3 +100,15 @@ describe("a ready voice agent", () => {
       expect(links, `${doc} has no link to ${VOICE_AGENT}`).toContain(VOICE_AGENT);
     });
 });
+
+/*
+ * A link to OpenClaw goes to its own site: openclaw.dev is a parked domain (a registrar's parking page, and anyone's
+ * once it changes hands), and llms-full.txt copies docs/AI-AGENTS.md for every agent that reads it.
+ */
+describe("the OpenClaw link", () => {
+  for (const doc of POINT_TO_VOICE)
+    it(`${doc} links to openclaw.ai`, () => {
+      const links = readFileSync(resolve(ROOT, doc), "utf8").match(/https?:\/\/[^\s)"'`<>]*openclaw[^\s)"'`<>]*/gi) ?? [];
+      for (const link of links) expect(link, `${doc} links OpenClaw at ${link}`).toMatch(/^https:\/\/(docs\.)?openclaw\.ai(\/|$)/);
+    });
+});

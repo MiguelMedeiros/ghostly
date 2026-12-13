@@ -65,6 +65,22 @@ async function connectedCall() {
   return { call, mic, audio };
 }
 
+/**
+ * Holds the sender's next `replaceTrack` until the test calls the returned release. The track goes on at once, as a
+ * browser's operations chain orders swaps by call; only the promise waits.
+ */
+function holdNextSwap(sender: Awaited<ReturnType<typeof connectedCall>>["audio"]) {
+  let release!: () => void;
+  sender.replaceTrack.mockImplementationOnce((track) => {
+    sender.track = track;
+    return new Promise<void>((resolve) => { release = resolve; });
+  });
+  return async () => {
+    release();
+    await settle();
+  };
+}
+
 /** Presses the share button and answers the picker with a screen, and its sound when the constraints ask for it. */
 async function share(call: ReturnType<typeof renderCall>) {
   act(() => { void call.result.current.toggleScreenShare(); });
@@ -162,6 +178,70 @@ describe("a shared screen's sound in a 1:1 call", () => {
     expect(call.result.current).toMatchObject({ isScreenSharing: true, screenSound: false });
     expect(sound.readyState).toBe("ended");
     expect(audio.track).toBe(mic);
+    expect(call.onError).not.toHaveBeenCalled();
+  });
+
+  // Each of these lands inside one swap of the share's setup, held here until the test lets it finish.
+
+  it("another microphone whose swap is still on its way when the sound is mixed reaches the mix", async () => {
+    const { call, mic, audio } = await connectedCall();
+    const swapped = holdNextSwap(audio);
+    act(() => { void call.result.current.switchMicrophone(null); });
+    const next = devices.userMedia[devices.userMedia.length - 1].grant().getAudioTracks()[0];
+    await settle();
+    // The share mixes the microphone the call still has: the old one.
+    const { sound } = await share(call);
+    const [context] = FakeAudioContext.contexts;
+    expect(context.heard()).toEqual([mic, sound]);
+
+    await swapped();
+
+    expect(context.heard()).toEqual([sound, next]);
+    expect(next.readyState).toBe("live");
+    expect(mic.readyState).toBe("ended");
+    expect(audio.track).toBe(context.out);
+    expect(call.result.current).toMatchObject({ isScreenSharing: true, screenSound: true });
+    expect(call.result.current.localStream!.getAudioTracks()).toEqual([next]);
+  });
+
+  it("the camera turned on while the sound goes onto the sender wins: the screen and its mix go, the camera stays", async () => {
+    const { call, mic, audio } = await connectedCall();
+    const video = FakePeerConnection.instances[0].getTransceivers().find((t) => t.receiver.track.kind === "video")!.sender;
+    const swapped = holdNextSwap(audio);
+    const { screen, sound } = await share(call);
+    const [context] = FakeAudioContext.contexts;
+    act(() => { void call.result.current.toggleVideo(); });
+    const camera = devices.userMedia[devices.userMedia.length - 1].grant().getVideoTracks()[0];
+    await settle();
+
+    await swapped();
+
+    expect(camera.stop).not.toHaveBeenCalled();
+    expect(video.track).toBe(camera);
+    expect(call.result.current).toMatchObject({ isScreenSharing: false, isVideoOff: false, screenSound: false });
+    expect(call.result.current.localStream!.getTracks()).toEqual([mic, camera]);
+    expect(screen.readyState).toBe("ended");
+    expect(sound.readyState).toBe("ended");
+    expect(context.close).toHaveBeenCalledOnce();
+    expect(audio.track).toBe(mic);
+    expect(devices.liveTracks()).toEqual([mic, camera]);
+  });
+
+  it("the browser's Stop sharing pressed while the share is set up ends it", async () => {
+    const { call, mic, audio } = await connectedCall();
+    const swapped = holdNextSwap(audio);
+    const { screen, sound } = await share(call);
+    const [context] = FakeAudioContext.contexts;
+    // The track ends, and says so, before the share listens for it.
+    act(() => screen.unplug());
+
+    await swapped();
+
+    expect(call.result.current).toMatchObject({ isScreenSharing: false, screenSound: false });
+    expect(sound.readyState).toBe("ended");
+    expect(context.close).toHaveBeenCalledOnce();
+    expect(audio.track).toBe(mic);
+    expect(devices.liveTracks()).toEqual([mic]);
     expect(call.onError).not.toHaveBeenCalled();
   });
 });

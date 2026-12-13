@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { LIMITS, createIdentity, createLink, dhtFileId, type FileSink, type GhostLinkOptions } from "@ghostly/core";
+import { LIMITS, createIdentity, createLink, cutToUtf8Bytes, dhtFileId, sanitizeNick, type FileSink, type GhostLinkOptions } from "@ghostly/core";
 import { GROUP_ANCHOR_ANSWER_MS, GROUP_IROH_WEB_SLOTS, GROUP_NATIVE_SLOTS, GhostlyNode, NATIVE_HOLD_MS, RESUME_SPENT_MS, type NodeOptions } from "../src/engine/node";
 import { db } from "../src/engine/db";
 import { setJoinTraceSink } from "../src/engine/joinTrace";
@@ -214,6 +214,20 @@ describe("a chat as the contact drives it", () => {
     expect(unnamed).not.toHaveBeenCalled();
     expect(named.mock.calls).toEqual([[b.id]]);
     expect(node.getState().links.find((link) => link.id === b.id)!.liveAttempt).toEqual(attempt);
+  });
+
+  it("a wait for the chosen transport that changed names its chat, and builds no other chat's view", async () => {
+    const a = row(), b = row();
+    const { node, linkOf } = await started(a, b);
+    const unnamed = vi.spyOn(node as never as { emitState(): void }, "emitState");
+    const named = vi.spyOn(node as never as { chatChanged(linkId: string): void }, "chatChanged");
+    // Iroh chosen with no fallback, the contact not reached on it: each attempt that fails says so, at every dial.
+    const wait = { transport: "iroh/1" as const, reason: "unreachable" as const, failures: 3, retryAt: Date.now() + 20_000 };
+    (linkOf(b.id) as never as { transportWait: unknown }).transportWait = wait;
+    linkOf(b.id).options.events.onTransportWait!(wait);
+    expect(unnamed).not.toHaveBeenCalled();
+    expect(new Set(named.mock.calls.map(([id]) => id))).toEqual(new Set([b.id]));
+    expect(node.getState().links.find((link) => link.id === b.id)!.transportWait).toEqual(wait);
   });
 
   it("a waiting invite's pairing progress and a failed read of the contact name their chat, and build no other chat's view", async () => {
@@ -1150,6 +1164,43 @@ describe("the capability record of a chat (WISP 03)", () => {
     node["peerCapsChanged"](chat.id, { ...record, rev: 4, name: "Mallory" });
     expect(node.getState().links[0].peerNick).toBe("Bob");
   });
+
+  it("keeps the whole name a session gave over the record's cut of it (64 bytes), and takes a new one", async () => {
+    // 30 characters of CJK: 90 bytes, a name the name step takes (64 characters) but the record carries only 21 of.
+    const whole = "山田花子".repeat(7) + "山田";
+    const chat = row({ peerNick: whole });
+    const { node, linkOf } = await started(chat);
+    linkOf(chat.id).isDataLinkOpen = false;
+    // The name as the record reader returns it (`CapsExchange.open` cleans it).
+    const record = { rev: 3, issued: 1, author: createIdentity().pubKeyZ32, versions: [1], transports: ["webrtc/1"], extensions: [], descriptors: {},
+      capabilities: ["chat/1", "dht-text/1"], name: sanitizeNick(cutToUtf8Bytes(whole, 64)) ?? "" };
+    node["peerCapsChanged"](chat.id, record);
+    expect(node.getState().links[0].peerNick).toBe(whole);
+    expect((await saved(chat.id))?.peerNick).toBe(whole);
+    // An app before 1.14 cut it by code points; the same name.
+    node["peerCapsChanged"](chat.id, { ...record, rev: 4, name: sanitizeNick([...whole].slice(0, 21).join("")) ?? "" });
+    expect(node.getState().links[0].peerNick).toBe(whole);
+    // A name the contact changed while away is taken, a shorter start of the old one too.
+    node["peerCapsChanged"](chat.id, { ...record, rev: 5, name: "山田" });
+    expect(node.getState().links[0].peerNick).toBe("山田");
+  });
+
+  it("keeps the whole name when the record's cut of it ends at a space the reader trims", async () => {
+    // 20 characters, an ideographic space, then the given name: the 64-byte cut ends at the space (63 bytes).
+    const whole = "山田花子".repeat(5) + "　太郎さん";
+    const chat = row({ peerNick: whole });
+    const { node, linkOf } = await started(chat);
+    linkOf(chat.id).isDataLinkOpen = false;
+    const record = { rev: 3, issued: 1, author: createIdentity().pubKeyZ32, versions: [1], transports: ["webrtc/1"], extensions: [], descriptors: {},
+      capabilities: ["chat/1", "dht-text/1"], name: sanitizeNick(cutToUtf8Bytes(whole, 64)) ?? "" };
+    expect(record.name).toBe("山田花子".repeat(5));
+    node["peerCapsChanged"](chat.id, record);
+    expect(node.getState().links[0].peerNick).toBe(whole);
+    expect((await saved(chat.id))?.peerNick).toBe(whole);
+    // The code-point cut of an app before 1.14, as read.
+    node["peerCapsChanged"](chat.id, { ...record, rev: 4, name: sanitizeNick([...whole].slice(0, 21).join("")) ?? "" });
+    expect(node.getState().links[0].peerNick).toBe(whole);
+  });
 });
 
 describe("files a contact sends", () => {
@@ -1500,15 +1551,20 @@ describe("text in a chat", () => {
     await db.patchMessage(chat.id, sent.id, () => ({ edit: { seq: 1, at: 5, pending: true } }));
     const { events } = linkOf(chat.id).options;
     const history = vi.spyOn(db, "getMessages");
+    const fileReads = vi.spyOn(db, "getFileMessages");
     const flush = vi.spyOn(EditQueue.prototype, "flush").mockResolvedValue();
     await events.onMessageReceipt(sent.wireId!);
     expect((await db.getMessage(chat.id, sent.id))?.delivery).toBe("delivered");
     expect(history).not.toHaveBeenCalled();
+    expect(fileReads).not.toHaveBeenCalled();
     // Its edit waited for this receipt: it goes now.
     expect(flush).toHaveBeenCalledOnce();
-    // An id no message of mine has (a file's offer or an edit said on the DHT floor) is still looked for.
+    // An id no message of mine has (a file's offer or an edit said on the DHT floor) is looked up via the file index, never whole history.
     await events.onMessageReceipt("floor-id");
-    expect(history).toHaveBeenCalled();
+    expect(history).not.toHaveBeenCalled();
+    expect(fileReads).toHaveBeenCalledWith(chat.id);
+    fileReads.mockRestore();
+    history.mockRestore();
   });
 
   it("forty texts asked for at once, as a bot's workers do, read the rows on their way, not the chat's whole history", async () => {
@@ -1618,6 +1674,30 @@ describe("text in a chat", () => {
 
   it("Cancel sending once a waiting file's offer was said on the DHT floor withdraws it", async () => {
     await cancelOnFloor("said before the cancel");
+  });
+
+  /**
+   * A one-shot CLI ends with its answer. `deleteMessage` answers before its work is done, and a waiting file's delete
+   * withdraws its offer from the floor before its row goes: the one-shot left in between, so the message stayed and its
+   * offer went when the contact came back. `deleteMessageNow` answers once the row is gone.
+   */
+  it("deleteMessageNow answers once a waiting file said on the DHT floor is gone and withdrawn", async () => {
+    const chat = row();
+    const { node, linkOf } = await started(chat);
+    const link = linkOf(chat.id), wireId = "floorslow", messageId = "me_5";
+    let withdraw = () => {};
+    link.withdrawDht.mockImplementation(() => new Promise<void>((resolve) => { withdraw = resolve; }));
+    await db.addMessage({ linkId: chat.id, id: messageId, text: "📎 a.txt", sender: "me", timestamp: 5, via: "datalink", delivery: "waiting", fileOnFloor: "sent",
+      file: { id: `${chat.id}-out-${wireId}`, name: "a.txt", size: 1, mime: "text/plain" } });
+    let answered = false;
+    const answer = node.deleteMessageNow({ linkId: chat.id, messageId }).then((result) => { answered = true; return result; });
+    await vi.waitFor(() => expect(link.withdrawDht).toHaveBeenCalledWith(dhtFileId(wireId)));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(answered).toBe(false);
+    withdraw();
+    expect(await answer).toEqual({ everyone: false });
+    expect(await db.getMessage(chat.id, messageId)).toBeUndefined();
+    expect((await saved(chat.id))?.withdrawnFiles).toEqual([wireId]);
   });
 
   /**
@@ -1976,16 +2056,20 @@ describe("a 1:1 session that opens", () => {
     expect.soft(await historyReads(chat.id, () => opens(back)), "whole-history reads at the next open").toBe(0);
   });
 
-  it("from the start to its first session open, the chat's history is read whole once: by the start", async () => {
+  it("from the start to its first session open, the chat's history is hydrated via bounded pages with zero whole-history reads", async () => {
     const chat = await chatWithHistory();
     const whole = vi.spyOn(db, "getMessages");
+    const pages = vi.spyOn(db, "getMessagePage");
     try {
       const { linkOf } = await hosted(chat);
+      const startPages = pages.mock.calls.filter(([id]) => id === chat.id).length;
+      expect(startPages).toBeGreaterThan(0);
       opens(linkOf(chat.id));
       await settle();
-      // The start's read seeds what a session open needs: what waits to go, cards due, and my edits on their way.
-      expect(whole.mock.calls.filter(([id]) => id === chat.id)).toHaveLength(1);
-    } finally { whole.mockRestore(); }
+      // The start's bounded read seeds what a session open needs: what waits to go, cards due, and my edits on their way.
+      expect(whole.mock.calls.filter(([id]) => id === chat.id)).toHaveLength(0);
+      expect(pages.mock.calls.filter(([id]) => id === chat.id)).toHaveLength(startPages);
+    } finally { pages.mockRestore(); whole.mockRestore(); }
   });
 
   it("after a restart, my edit and my removal on their way go when the session opens, found from the start's read", async () => {
@@ -2010,7 +2094,7 @@ describe("a 1:1 session that opens", () => {
       await vi.waitFor(() => expect(sendEdit).toHaveBeenCalledWith(expect.objectContaining({ id: WIRE_OLD, m: "old, edited" }), expect.anything()));
       await vi.waitFor(() => expect(sendEdit).toHaveBeenCalledWith(expect.objectContaining({ id: WIRE_GONE, rm: true }), expect.anything()));
       await settle();
-      expect(whole.mock.calls.filter(([id]) => id === chat.id), "whole-history reads from the start to the session open").toHaveLength(1);
+      expect(whole.mock.calls.filter(([id]) => id === chat.id), "whole-history reads from the start to the session open").toHaveLength(0);
     } finally { whole.mockRestore(); }
   });
 
@@ -2027,7 +2111,7 @@ describe("a 1:1 session that opens", () => {
       opens(link);
       await vi.waitFor(() => expect(sendEdit).toHaveBeenCalledWith(expect.objectContaining({ id: WIRE_OLD, m: "edited before the session" }), expect.anything()));
       await settle();
-      expect(whole.mock.calls.filter(([id]) => id === chat.id)).toHaveLength(1);
+      expect(whole.mock.calls.filter(([id]) => id === chat.id)).toHaveLength(0);
     } finally { whole.mockRestore(); }
   });
 

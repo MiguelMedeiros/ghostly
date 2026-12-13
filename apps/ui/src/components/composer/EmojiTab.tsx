@@ -2,7 +2,8 @@ import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type Mo
 import { useI18n } from "../../contexts/I18nContext";
 import { ReloadButton } from "../ui/ReloadButton";
 import { SearchStatus } from "../ui/SearchStatus";
-import { emojiCategories, emojiFailedAgain, emojiLoaded, emojiOf, loadEmoji, recentEmoji, rememberEmoji, searchEmoji, setSkinTone, skinTone, withSkin } from "../../lib/emoji";
+import { emojiCategories, emojiFailedAgain, emojiLoaded, emojiName, emojiNamesLoaded, emojiOf, loadEmoji, loadEmojiNames, recentEmoji, rememberEmoji, searchEmoji, setSkinTone, skinTone, withSkin, type Emoji } from "../../lib/emoji";
+import type { Language } from "../../lib/settings";
 import { radioGroupKeys } from "../../lib/radioGroup";
 import { EMOJI_CATEGORY_ICONS } from "./icons";
 import { CategoryBar, PanelSearch, type TabPanel } from "./PanelParts";
@@ -18,7 +19,35 @@ function scrollToSection(box: HTMLElement | null, id: string) {
 
 const TONES = ["✋", "✋🏻", "✋🏼", "✋🏽", "✋🏾", "✋🏿"];
 
-type EmojiTabProps = { onPick: (emoji: string) => void; autoFocus?: boolean; panel?: TabPanel };
+/** An emoji in the chosen tone, or in its default form where that does not fit. */
+const fitting = (emoji: Emoji, skin: number, fits?: (emoji: string) => boolean) => {
+  const native = withSkin(emoji, skin);
+  return !fits || fits(native) ? native : emoji.skins[0];
+};
+
+type EmojiTabProps = {
+  onPick: (emoji: string) => void; autoFocus?: boolean; panel?: TabPanel;
+  /**
+   * What the pick may be, where not every emoji goes (a reaction's 32 bytes, WISP 400 § Reactions): an emoji whose chosen
+   * tone does not fit is offered in its default form, a recent one that does not fit is left out.
+   */
+  fits?: (emoji: string) => boolean;
+};
+
+/**
+ * The language the emoji are named and found in: the app's once its names are here (`loadEmojiNames`, fetched with the
+ * panel, and again when the app's language changes), English meanwhile or where they could not be fetched.
+ */
+function useEmojiNames(language: Language): Language {
+  const [, arrived] = useState(0);
+  useEffect(() => {
+    if (emojiNamesLoaded(language)) return;
+    let live = true;
+    void loadEmojiNames(language).then(() => { if (live) arrived((n) => n + 1); });
+    return () => { live = false; };
+  }, [language]);
+  return emojiNamesLoaded(language) ? language : "en";
+}
 
 /**
  * The panel's emoji, once their data set is here (`loadEmoji`: the first panel shown loads it, not the first screen).
@@ -26,7 +55,8 @@ type EmojiTabProps = { onPick: (emoji: string) => void; autoFocus?: boolean; pan
  * Try again keeps that notice up, busy, while it loads, so a focused Try again keeps the focus.
  */
 export function EmojiTab(props: EmojiTabProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const names = useEmojiNames(language);
   const [state, setState] = useState<"ready" | "loading" | "failed" | "retrying">(() => (emojiLoaded() ? "ready" : "loading"));
   useEffect(() => {
     if (state !== "loading" && state !== "retrying") return;
@@ -34,7 +64,7 @@ export function EmojiTab(props: EmojiTabProps) {
     loadEmoji().then(() => { if (live) setState("ready"); }, () => { if (live) setState("failed"); });
     return () => { live = false; };
   }, [state]);
-  if (state === "ready") return <LoadedEmojiTab {...props} />;
+  if (state === "ready") return <LoadedEmojiTab {...props} names={names} />;
   const busy = state === "loading" || state === "retrying";
   return (
     <div className="expression-tab" data-testid="emoji-tab" aria-busy={busy || undefined} {...props.panel}>
@@ -51,26 +81,30 @@ export function EmojiTab(props: EmojiTabProps) {
 /**
  * The panel's emoji: category icons over a search field, then this profile's recent emoji and every category
  * in one scrolling grid. The icons jump to their category and follow the scroll. The recent row is the one the
- * panel opened with, so the grid does not move under a pointer while picking several.
+ * panel opened with, so the grid does not move under a pointer while picking several. Each emoji's tooltip is its name in
+ * `names`, the language its words are loaded in, which the search also reads.
  */
-function LoadedEmojiTab({ onPick, autoFocus, panel }: EmojiTabProps) {
+function LoadedEmojiTab({ onPick, autoFocus, panel, fits, names }: EmojiTabProps & { names: Language }) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [skin, setSkin] = useState(skinTone);
   const [choosingSkin, setChoosingSkin] = useState(false);
-  const [recent] = useState(recentEmoji);
+  const [recent] = useState(() => fits ? recentEmoji().filter(fits) : recentEmoji());
   const scroller = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const skinButton = useRef<HTMLButtonElement>(null);
   const jumpTo = useRef<string | null>(null);
 
   const sections = useMemo<Section[]>(() => [
-    ...(recent.length ? [{ id: "recent", title: t("composer.category.recent"), cells: recent.map((native) => ({ native, name: emojiOf(native)?.name ?? native })) }] : []),
-    ...emojiCategories().map((c) => ({ id: c.id, title: t(`composer.category.${c.id}` as Parameters<typeof t>[0]), cells: c.emojis.map((e) => ({ native: withSkin(e, skin), name: e.name })) })),
-  ], [recent, skin, t]);
+    ...(recent.length ? [{ id: "recent", title: t("composer.category.recent"), cells: recent.map((native) => {
+      const emoji = emojiOf(native);
+      return { native, name: emoji ? emojiName(emoji, names) : native };
+    }) }] : []),
+    ...emojiCategories().map((c) => ({ id: c.id, title: t(`composer.category.${c.id}` as Parameters<typeof t>[0]), cells: c.emojis.map((e) => ({ native: fitting(e, skin, fits), name: emojiName(e, names) })) })),
+  ], [recent, skin, fits, t, names]);
   const results = useMemo<Section | null>(() => query.trim()
-    ? { id: "search", title: t("composer.searchResults"), cells: searchEmoji(query).map((e) => ({ native: withSkin(e, skin), name: e.name })) }
-    : null, [query, skin, t]);
+    ? { id: "search", title: t("composer.searchResults"), cells: searchEmoji(query, names).map((e) => ({ native: fitting(e, skin, fits), name: emojiName(e, names) })) }
+    : null, [query, skin, fits, t, names]);
   const [active, setActive] = useState(sections[0]?.id ?? null);
 
   useEffect(() => { if (autoFocus) search.current?.focus({ preventScroll: true }); }, [autoFocus]);

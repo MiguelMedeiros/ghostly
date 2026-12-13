@@ -109,7 +109,7 @@ describe("a group whose admin or member is named as the app calls me", () => {
     expect(authorName(group, ADMIN)).toBe("“you”");
     expect(authorName(group, ME)).toBe("You");
     expect(authorName({ ...group, formerNames: { [BOB]: "You" } }, BOB)).toBe("“You”");
-    expect(groupPayTitle({ kind: "payment", id: "p", from: ADMIN, to: OTHER } as never, group)).toBe("“you” sent Carol");
+    expect(groupPayTitle({ kind: "payment", id: "p", from: ADMIN, to: OTHER } as never, group)).toBe("\u2068“you”\u2069 sent \u2068Carol\u2069");
   });
 });
 
