@@ -96,7 +96,7 @@ function TaskView({ card, time, marks, end }: { card: TaskCard; time?: ReactNode
             <ol className="m-0 list-none space-y-1 p-0" data-testid="status-card-items">
               {card.items.map((item, i) => (
                 <li key={i} data-testid="status-card-item" data-state={item.state} className="flex items-start gap-1.5">
-                  <span aria-hidden="true" className={`w-3 shrink-0 text-center ${item.state === "done" ? "text-accent" : item.state === "failed" ? "text-danger-ink" : "text-text-primary/50"}`}>{ITEM_MARK[item.state]}</span>
+                  <span aria-hidden="true" className={`w-3 shrink-0 text-center ${item.state === "done" ? "text-accent" : item.state === "failed" ? "text-danger-ink" : "text-text-primary/80"}`}>{ITEM_MARK[item.state]}</span>
                   <span className="sr-only">{t(`cards.task.item.${item.state}`)}: </span>
                   <bdi className={`min-w-0 [overflow-wrap:anywhere] ${item.state === "skipped" ? "line-through opacity-60" : ""}`}>{item.text}</bdi>
                 </li>
@@ -105,7 +105,7 @@ function TaskView({ card, time, marks, end }: { card: TaskCard; time?: ReactNode
           )}
           {card.branch && <p className="m-0 min-w-0 [overflow-wrap:anywhere]"><span className="font-semibold">{t("cards.task.branch")}</span> <bdi className="font-mono">{card.branch}</bdi></p>}
           {/* When it started; when it was last updated is the card's foot. */}
-          {card.startedAt && <p data-testid="status-card-started" className="m-0 text-text-primary/65">{t("cards.task.started", { ago: ago(card.startedAt / 1000) })}</p>}
+          {card.startedAt && <p data-testid="status-card-started" className="m-0 text-text-primary/80">{t("cards.task.started", { ago: ago(card.startedAt / 1000) })}</p>}
           {links.length > 0 && (
             <ul className="m-0 list-none space-y-1 p-0">
               {links.map((link, i) => (
@@ -113,7 +113,7 @@ function TaskView({ card, time, marks, end }: { card: TaskCard; time?: ReactNode
                   <a data-testid="status-card-link" {...externalLinkProps(link.url)} className="text-link underline decoration-dotted" dir="ltr">
                     <bdi>{link.label ?? cardLinkHost(link.url)}</bdi>
                   </a>
-                  <span className="text-text-primary/50"> {cardLinkHost(link.url)}</span>
+                  <span className="text-text-primary/80"> {cardLinkHost(link.url)}</span>
                 </li>
               ))}
             </ul>
