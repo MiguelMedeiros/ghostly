@@ -24,6 +24,11 @@ import { useFocusKept } from "../../hooks/useFocusKept";
 const WALLET_REFUSALS = new Set<string>(["wallet", "loading", "mainnet", "expiry", "call"]);
 /** A move that stopped on the way, with the profile still here: Try again moves it. */
 const STOPPED = new Set<string>(["stalled", "dropped", "damaged"]);
+/**
+ * A row's mark, gone when the page is under 10rem wide (a phone at 200 % text): it left the text a column narrower than
+ * one word of the link's state ("● Connected"), which does not wrap and ran past the card. The name says the kind.
+ */
+const MARK = "@max-[10rem]/page:hidden";
 
 type Device = DeviceSetView["devices"][number];
 /** Whether this platform keeps several profiles: joining another device's profile adds one. */
@@ -185,12 +190,12 @@ export function DevicesSection() {
           onRemove={() => { setRemoved(null); setRemoving({ key: device.key, name: device.name }); }} />
       ))}
       {view?.unfinishedGrants?.map((grant) => (
-        <Row key={grant.key} testId="device-row-unfinished" leading={<DeviceGlyph name={grant.name} />} label={<bdi>{grant.name}</bdi>}
+        <Row key={grant.key} testId="device-row-unfinished" leading={<DeviceGlyph name={grant.name} />} leadingClassName={MARK} label={<bdi>{grant.name}</bdi>}
           hint={t("devices.section.unfinished")} info={t("devices.section.unfinishedInfo")} />
       ))}
       {removed && (
         <div ref={removedBox} tabIndex={-1} data-testid="device-removed" className="focus:outline-none">
-          <Row leading={<DeviceGlyph name={removed} />} label={<bdi>{removed}</bdi>} hint={t("devices.section.removed")} info={t("devices.remove.doneInfo")} />
+          <Row leading={<DeviceGlyph name={removed} />} leadingClassName={MARK} label={<bdi>{removed}</bdi>} hint={t("devices.section.removed")} info={t("devices.remove.doneInfo")} />
         </div>
       )}
       {view?.waiting?.length ? <Row testId="device-waiting" label={fillNames(t("devices.section.waiting", { devices: waiting[0] }), waiting[1])} /> : null}
@@ -298,7 +303,7 @@ function DeviceRow({ device, thisActive, busy, checked, focus, onFocused, onMove
   }, [focus, busy, onFocused]);
   const menuLabel = t("devices.section.menu", { device: name });
   return (
-    <Row testId="device-row" leading={<DeviceGlyph name={name} active={device.active} />} label={<bdi>{name}</bdi>}
+    <Row testId="device-row" leading={<DeviceGlyph name={name} active={device.active} />} leadingClassName={MARK} label={<bdi>{name}</bdi>}
       hint={<>
         <span data-testid="device-state">{state}</span>
         {!device.self && <>
