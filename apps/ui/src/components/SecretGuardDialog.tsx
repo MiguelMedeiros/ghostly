@@ -4,6 +4,7 @@ import { useI18n } from "../contexts/I18nContext";
 import { useBackCloses } from "../hooks/useDismiss";
 import type { SecretFinding } from "../lib/parse/secrets";
 import { formatAmount } from "../lib/amount";
+import { isolate } from "../lib/ownStatus";
 
 /**
  * Asked before the composer sends text that looks like a secret (`findSecret`): a seed, a private key or a login to a
@@ -26,11 +27,14 @@ export function SecretGuardDialog({ finding, recipient, onCancel, onConfirm }: {
     return () => { element.close(); if (previous?.isConnected) previous.focus(); };
   }, []);
 
-  const contact = recipient || t("secretGuard.thisChat");
+  // The contact's or the group's name in its own direction: in Arabic "Bob!" read "!Bob".
+  const contact = recipient ? isolate(recipient) : t("secretGuard.thisChat");
   let title: string, body: string;
   if (finding.kind === "cashu") {
     const { amount, unit } = finding;
-    const worth = amount === null ? null : unit === "sat" ? t(amount === 1 ? "secretGuard.sat" : "secretGuard.sats", { count: formatAmount(amount, t.language) }) : `${formatAmount(amount, t.language)} ${unit.toUpperCase()}`;
+    // Another unit counts its own cents (NUT-00: 21 usd is $0.21), so its amount is left out, as the token's card does.
+    const worth = amount === null ? null : unit === "sat" ? t(amount === 1 ? "secretGuard.sat" : "secretGuard.sats", { count: formatAmount(amount, t.language) })
+      : unit === "msat" ? `${formatAmount(amount, t.language)} MSAT` : null;
     title = worth === null ? t("secretGuard.cashuUnknownTitle", { contact }) : t("secretGuard.cashuTitle", { amount: worth, contact });
     body = t("secretGuard.cashu");
   } else {
@@ -47,7 +51,7 @@ export function SecretGuardDialog({ finding, recipient, onCancel, onConfirm }: {
     className="m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
     <h2 id={`${id}-title`} className="text-base font-semibold">{title}</h2>
     <p id={`${id}-body`} className="mt-2 text-sm text-text-muted">{body}</p>
-    <div className="mt-5 flex justify-end gap-2">
+    <div className="mt-5 flex flex-wrap justify-end gap-2">
       <button ref={cancel} type="button" data-testid="secret-guard-cancel" onClick={onCancel}
         className="min-h-11 rounded-lg px-4 text-sm hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">{t("common.cancel")}</button>
       <button ref={confirm} type="button" data-testid="secret-guard-send" onClick={onConfirm}
