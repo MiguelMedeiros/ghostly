@@ -119,10 +119,10 @@ export function startInstall(): void {
 
 export const installStepsOpen = () => stepsOpen;
 
+/** The steps close; the hint stays away (`startInstall`), here too where storage remembers nothing. */
 export function closeInstallSteps(): void {
   if (!stepsOpen) return;
   stepsOpen = false;
-  hintAway = false;
   emit();
 }
 

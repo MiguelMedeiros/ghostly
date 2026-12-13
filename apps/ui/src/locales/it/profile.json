@@ -113,6 +113,8 @@
     "confirmPlaceholder": "Digita {{name}}",
     "deleting": "Eliminazione…",
     "downloaded": "Backup scaricato ✓",
+    "escrowCount": "{{count}} depositi a garanzia aperti",
+    "escrowCount_one": "1 deposito a garanzia aperto",
     "lockPassword": "La sua password di blocco",
     "lockPasswordLabel": "Password di blocco di {{name}}",
     "reading": "Lettura…",
@@ -120,7 +122,9 @@
     "serviceOne": "1 app",
     "title": "Eliminare “{{name}}”?",
     "wallet": "Portafoglio {{name}}",
-    "warning": "Non si può annullare. I suoi portafogli se ne vanno con lui."
+    "warning": "Non si può annullare. I suoi portafogli se ne vanno con lui.",
+    "withdrawalSats": "{{amount}} sats in prelievo su Bitcoin Layer 1",
+    "withdrawalSats_one": "{{amount}} sat in prelievo su Bitcoin Layer 1"
   },
   "deleteNamed": "Elimina {{name}}",
   "inThisProfile": "In questo profilo",

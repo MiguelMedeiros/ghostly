@@ -184,11 +184,26 @@ describe("the voice bubble's layout", () => {
 
     await clickPlay();
     expect(within(meta).getByTestId("voice-speed")).toHaveTextContent("1×");
-    // As tall as its line, drawn; on a phone a tap lands on 44 px of height around it (18 + 2 × 13), and from its start
-    // past its end (its 34 px + 12): not back over the play button's own area. The measure is a browser's
+    // As tall as its line, drawn; on a touch screen a tap lands on 44 px of height around it (18 + 2 × 13), and from its
+    // start past its end (its 34 px + 12): not back over the play button's own area. The measure is a browser's
     // (e2e/web/phone-touch-targets.spec.ts).
-    expect(within(meta).getByTestId("voice-speed")).toHaveClass("max-md:before:-inset-y-[13px]", "max-md:before:start-0", "max-md:before:-end-3");
+    expect(within(meta).getByTestId("voice-speed")).toHaveClass("touch:before:-inset-y-[13px]", "touch:before:start-0", "touch:before:-end-3");
     expect(row.children).toHaveLength(2);
+  });
+
+  it("wraps a long status under its time instead of cutting it with …", () => {
+    // On a 375 px phone "Paused by your contact · 0% of 44.8 KB" was cut before its progress (in French before its 0%).
+    const message = voice({ sender: "me" });
+    const id = message.file!.id;
+    fakeEngine.update({ links: [linkView({ id: "link-1" })], transfers: { [id]: { state: "transferring", direction: "out", stage: "paused", pausedBy: "peer", transferred: 0, size: 2048 } } });
+    show(message);
+    const status = screen.getByTestId("voice-status");
+    expect(status).toHaveTextContent("Paused by your contact · 0% of 2.0 KB");
+    expect(status).not.toHaveClass("truncate");
+    expect(status).toHaveClass("min-w-0", "[overflow-wrap:anywhere]");
+    // The time stays whole beside it, and the line grows to hold the wrapped status.
+    expect(screen.getByTestId("voice-time")).toHaveClass("shrink-0", "whitespace-nowrap");
+    expect(screen.getByTestId("voice-meta")).toHaveClass("min-h-[18px]");
   });
 
   it("marks the mic until a received one is played; a sent one has a plain mic", async () => {

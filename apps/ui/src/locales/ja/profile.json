@@ -113,6 +113,8 @@
     "confirmPlaceholder": "{{name}} と入力",
     "deleting": "削除中…",
     "downloaded": "バックアップをダウンロードしました ✓",
+    "escrowCount": "進行中のエスクロー {{count}} 件",
+    "escrowCount_one": "進行中のエスクロー 1 件",
     "lockPassword": "そのロックパスワード",
     "lockPasswordLabel": "{{name}} のロックパスワード",
     "reading": "読み込み中…",
@@ -120,7 +122,9 @@
     "serviceOne": "1 個のアプリ",
     "title": "「{{name}}」を削除しますか？",
     "wallet": "{{name}} ウォレット",
-    "warning": "元に戻せません。ウォレットも一緒に削除されます。"
+    "warning": "元に戻せません。ウォレットも一緒に削除されます。",
+    "withdrawalSats": "Bitcoin レイヤー1 へ出金中の {{amount}} sats",
+    "withdrawalSats_one": "Bitcoin レイヤー1 へ出金中の {{amount}} sat"
   },
   "deleteNamed": "{{name}} を削除",
   "inThisProfile": "このプロフィール",
