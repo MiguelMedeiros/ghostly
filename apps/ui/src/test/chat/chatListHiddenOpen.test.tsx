@@ -5,7 +5,8 @@ import { Sidebar } from "../../components/Sidebar";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { saveSession } from "../../lib/storage";
 import type { ChatSession } from "../../lib/types";
-import { fakeEngine } from "../fakeEngine";
+import { rowAfter } from "../../components/GroupInvitation";
+import { fakeEngine, groupView } from "../fakeEngine";
 import { renderApp } from "../render";
 import { windowIs } from "../viewport";
 
@@ -63,6 +64,20 @@ describe("a phone's chat list of 300 chats", () => {
     await settle();
     expect(drawn.rows, "rows drawn once the list shows again").toBeGreaterThanOrEqual(CHATS);
     expect(row("c-150").querySelector('[data-testid="chat-row-open"]')).not.toHaveAttribute("aria-current");
+  });
+
+  // A group made from the list opens over it at once, and its row comes after: Leave and Delete look for the row after
+  // the group's in the hidden list (LeaveGroupDialog), and found none, so the focus went to New, not to the next row.
+  it("draws a row that comes while it is hidden, in its place", async () => {
+    fakeEngine.update({ groups: [groupView({ id: "g-old", name: "Older club", lastMessageAt: NOW - 30 * 60_000 })] });
+    renderApp(<UpdateProvider><Back /><Sidebar /></UpdateProvider>);
+    await settle();
+    fireEvent.click(row("c-150"));
+    await settle();
+
+    fakeEngine.update({ groups: [groupView({ id: "g-new", name: "Newer club", lastMessageAt: NOW + 60_000 }), groupView({ id: "g-old", name: "Older club", lastMessageAt: NOW - 30 * 60_000 })] });
+    await settle();
+    expect(rowAfter("g-new")?.closest('[data-testid="group-row"]')).toHaveTextContent("Older club");
   });
 
   it("a chat opened before the list was ever drawn has every row once the list shows", async () => {
