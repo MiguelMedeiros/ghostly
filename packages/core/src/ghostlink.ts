@@ -267,7 +267,8 @@ const QUIET_FRAMES = new Set(["paired-ping", "paired-pong", "paired-bye", "paire
 /**
  * What a session a move replaced still reads while its channel retires (`SWITCH_RETIRE_MS`): the contact's texts,
  * reactions, pins and edits, and its receipts of this side's, which it sends on that session until its own side moves.
- * Its files/3 frames too (a cancel, a pause, a file's check): `ChatFiles` answers them on the session now.
+ * Its files/3 frames too (a cancel, a pause, a file's check): `ChatFiles` answers them on the session now. And its
+ * `group-*` frames (WISP 900), still only while both said groups: `Groups` takes each once, whichever session it came on.
  */
 const RETIRING_FRAMES = new Set(["paired-message", "paired-received", REACTION_FRAME, REACTED_FRAME, PIN_FRAME, PINNED_FRAME, EDIT_FRAME, EDITED_FRAME, ...FILE_FRAMES]);
 /**
@@ -1136,6 +1137,9 @@ export class GhostLink {
   /** Set while a dial waits for its WebRTC offer to be made: ends that wait, the contact's offer being answered instead. */
   private offerReplaced?: () => void;
   private lastAutoConnectAt = 0;
+  /** The latest wall-clock reading the waits between automatic dials saw, and the monotonic one with it (`dialClock`). */
+  private dialClockAt = -Infinity;
+  private dialClockMono = 0;
   private autoConnectFailures = 0;
   /** The wait (dial and count of failures) whose `dial-backoff` line is written: the looks during it write none. */
   private backoffTraced = "";
@@ -1574,6 +1578,16 @@ export class GhostLink {
         if (!this.dialing) { this.attemptEnded(); this.lookAtRetry(); }
         this.rejectWaiters(new GhostlyHttpError("unreachable", "Could not connect to the peer"));
         if (unanswerable && this.dialsPastRtc()) this.redial();
+        // Nothing else to dial, and this side's answer could not be made, or its own offer (which the contact's crossing
+        // one gave way to) never went out: the contact's offer, if it still stands, is answered (`DataLink.answerAgain`),
+        // once this turn is over (the data link went idle from inside its own attempt). Left alone, it stood unanswered
+        // until the contact's attempt ended, or until this side's next dial.
+        else if (unanswerable || this.dialUnseen) {
+          const epoch = this.connectionEpoch;
+          setTimeout(() => {
+            if (epoch === this.connectionEpoch && !this.channel && !this.stopped && !this.leaving && !this.streamBlocked && !this.dialing) this.dataLink.answerAgain();
+          }, 0);
+        }
       },
       // Asked as each attempt starts: once the first pairing is over, the contact reads at its chat's pace (30 s in the
       // background), and a short offer would be withdrawn before it looked.
@@ -2226,8 +2240,9 @@ export class GhostLink {
    * dial, Rust work on a Desktop (a Linux Desktop's idle CPU, 2026-10-01). The failures keep counting.
    */
   private dialOnNews(): void {
-    if (Date.now() - this.lastNewsDialAt < this.dialWait()) return;
-    this.lastNewsDialAt = Date.now();
+    const now = this.dialClock();
+    if (now - this.lastNewsDialAt < this.dialWait()) return;
+    this.lastNewsDialAt = now;
     this.lastAutoConnectAt = 0;
   }
 
@@ -3300,7 +3315,7 @@ export class GhostLink {
       if (frame.length > SESSION_FRAME_MAX) return PAIRED_FRAME_TOO_LARGE;
       if (!this.paceRoom()) return MESSAGE_PACED;
       this.pairedPending.set(id, timestamp);
-      try { this.channel.send(frame); this.messagesSent.took(id); return null; }
+      try { this.channel.send(frame); this.messagesSent.took(id); this.pingAfterText(this.channel); return null; }
       catch { this.pairedPending.delete(id); return "The connection closed before sending. Reconnect and retry."; }
     }
     if (this.channel && trimmed.length <= LIMITS.maxChatMessageBytes / 4) {
@@ -3517,13 +3532,13 @@ export class GhostLink {
       }
       return;
     }
-    const wait = this.dialWait();
-    if (Date.now() - this.lastAutoConnectAt < wait) {
+    const wait = this.dialWait(), now = this.dialClock();
+    if (now - this.lastAutoConnectAt < wait) {
       // Once per wait: the Desktop writes each line to its log, and a look every few seconds only changed `left`.
       const backoff = `${this.lastAutoConnectAt}:${this.autoConnectFailures}`;
       if (backoff !== this.backoffTraced) {
         this.backoffTraced = backoff;
-        traceLink(this.myPubKeyZ32, "dial-backoff", { failures: this.autoConnectFailures, left: wait - (Date.now() - this.lastAutoConnectAt) });
+        traceLink(this.myPubKeyZ32, "dial-backoff", { failures: this.autoConnectFailures, left: wait - (now - this.lastAutoConnectAt) });
       }
       // The contact waits for this side's dial (the higher key, not lost from a live session, where it may come back and
       // offer): a read before the wait is over can only end here again. The look at its end is armed (`lookAtRetry`),
@@ -3638,6 +3653,24 @@ export class GhostLink {
     if (progress.stage !== "on-dht") return true;
     if (progress.retryable === false || Date.now() - progress.startedAt > FIRST_PAIRING_PACE_MS) return false;
     return !!(this.attempt ?? this.lastAttempt)?.failed.some(f => f.transport !== "webrtc/1");
+  }
+
+  /**
+   * Now, for the waits between automatic dials. A device clock set back (an NTP step, automatic date and time turned on
+   * after the panel's clock hint) moves the last dials back with it: a wait is a span of time, and a 1 h step held the
+   * next dial for the hour, the chat on the DHT all along. The step is read against the monotonic clock: the looks that
+   * read it are up to minutes apart, and the time between them is no step. Under a second is the two clocks' drift.
+   */
+  private dialClock(): number {
+    const now = Date.now(), mono = performance.now();
+    const step = this.dialClockAt + (mono - this.dialClockMono) - now;
+    if (step >= 1_000) {
+      if (this.lastAutoConnectAt) this.lastAutoConnectAt = Math.min(this.lastAutoConnectAt - step, now);
+      this.lastNewsDialAt = Math.min(this.lastNewsDialAt - step, now);
+    }
+    this.dialClockAt = now;
+    this.dialClockMono = mono;
+    return now;
   }
 
   /** How long after the last automatic dial the next one may go. A first pairing tries again sooner: the contact just read the invite and is waiting. */
@@ -4798,7 +4831,7 @@ export class GhostLink {
           if (replaced) { this.options.events?.onDataLinkState?.("open"); this.emitFilesSession(true); }
         },
         onApplication: async data => {
-          // A session a move replaced, while its channel retires: only what `RETIRING_FRAMES` names is read on it.
+          // A session a move replaced, while its channel retires: only what `RETIRING_FRAMES` names (and `group-*`) is read on it.
           const retired = this.channel !== channel;
           if (retired && !this.retiring.has(channel)) return;
           // Anything from the peer shows the session is alive.
@@ -4823,7 +4856,7 @@ export class GhostLink {
           if (data.length > 60 * 1024) return;
           let frame: Record<string, unknown>;
           try { frame = JSON.parse(data); } catch { return; }
-          if (retired && !RETIRING_FRAMES.has(String(frame?.t))) return;
+          if (retired && !RETIRING_FRAMES.has(String(frame?.t)) && !String(frame?.t).startsWith("group-")) return;
           // What the two people do (texts, receipts, typing, files, calls, payments...), not the session's upkeep.
           if (frame && typeof frame === "object" && !QUIET_FRAMES.has(String(frame.t))) this.activityAt = Date.now();
           if (frame?.t === "paired-ping") { try { channel.send(JSON.stringify({ t: "paired-pong" })); } catch { /* closing */ } return; }
@@ -5132,15 +5165,7 @@ export class GhostLink {
     // One ping at the open, not counted as missed: the round trip is known at once, not 15 s later.
     const ping = () => {
       this.sendPing(channel, true);
-      // An app that never answers pings (an older one) would cost a read of the relays at each.
-      if (!this.peerAnswersPings || this.pongWait) return;
-      this.pongWait = setTimeout(() => {
-        this.pongWait = null;
-        if (this.channel !== channel || this.stopped) return;
-        traceLink(this.myPubKeyZ32, "pong-late", { unanswered: this.unansweredPings });
-        this.pongLate = true;
-        this.session.pollNow();
-      }, PONG_WAIT_MS);
+      this.awaitPong(channel);
     };
     if (peerAnswersPings) try { ping(); } catch { /* closing: the timer below finds out */ }
     this.livenessTimer = setInterval(() => {
@@ -5162,6 +5187,29 @@ export class GhostLink {
     this.appInFlight = [];
     this.appUnmarked = 0;
     for (const waiter of [...this.handledWaiters]) waiter.done(false);
+  }
+  /** Waits `PONG_WAIT_MS` for anything back on the session; with nothing, the contact's link packet is read now. */
+  private awaitPong(channel: FrameChannel): void {
+    // An app that never answers pings (an older one) would cost a read of the relays at each.
+    if (!this.peerAnswersPings || this.pongWait) return;
+    this.pongWait = setTimeout(() => {
+      this.pongWait = null;
+      if (this.channel !== channel || this.stopped) return;
+      traceLink(this.myPubKeyZ32, "pong-late", { unanswered: this.unansweredPings });
+      this.pongLate = true;
+      this.session.pollNow();
+    }, PONG_WAIT_MS);
+  }
+  /**
+   * A text just went on the session: a ping follows it, and nothing back within `PONG_WAIT_MS` reads the relays now, as
+   * for a liveness ping. The contact's app may have started again with this session left half-open here (an extension's
+   * peer whose document went): the text went nowhere, and the contact's new packet was read only at the next liveness
+   * ping, up to `LIVENESS_PING_MS` later, and 4 s after that (7-20 s from the send in process; 19-41 s in the extension).
+   */
+  private pingAfterText(channel: FrameChannel): void {
+    if (!this.peerAnswersPings || this.pongWait) return;
+    try { this.sendPing(channel, false); } catch { return; }
+    this.awaitPong(channel);
   }
   /** `live`: a liveness ping, whose pong measures the round trip. */
   private sendPing(channel: FrameChannel, live: boolean): void {

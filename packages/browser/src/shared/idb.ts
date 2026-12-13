@@ -410,7 +410,11 @@ const SPENDABLE_ESCROW_STATES: ReadonlySet<string> = new Set([
   "disputed",
 ]);
 
-function isSpendableEscrowRecord(rec: unknown): rec is Record<string, unknown> {
+/**
+ * Whether an escrow record may still hold coins this profile's escrow keys spend: what "Clear all data" keeps, and what
+ * Delete profile names as going with the profile.
+ */
+export function isSpendableEscrowRecord(rec: unknown): rec is Record<string, unknown> {
   if (!rec || typeof rec !== "object") return false;
   const machine = (rec as { machine?: unknown }).machine;
   if (!machine || typeof machine !== "object") return false;
