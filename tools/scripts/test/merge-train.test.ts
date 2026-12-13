@@ -627,6 +627,25 @@ describe("a run of the train", () => {
     });
   });
 
+  it("tells a queue:priority pull request it drops that queue:priority came off too, to add it again with queue", async () => {
+    const repo = fakeRepo();
+    for (const n of [11, 13]) repo.add(n);
+    repo.add(12, { priority: true });
+    repo.add(14, { priority: true });
+    repo.add(15);
+    for (const n of [12, 15]) repo.conflicts.add(n);
+    repo.missing.add(14);
+    const r = await repo.run();
+    expect(r.dropped).toEqual([12, 14, 15]);
+    expect(repo.members()).toEqual([11, 13]);
+    // Taken off with `queue`: back with `queue` alone, the fix for a red `dev` waits behind the batch held for that red.
+    expect(repo.pulls.get(12)!.labels).toEqual([LABEL.conflict]);
+    expect(repo.pulls.get(14)!.labels).toEqual([LABEL.failed]);
+    for (const n of [12, 14]) expect(repo.comments.get(n)![0].body).toMatch(/ It had `queue:priority`, which the train took off with `queue`: add both again, or only `queue` if it no longer goes first\.$/);
+    // One without it is told nothing about it.
+    expect(repo.comments.get(15)![0].body).not.toMatch(/priority/);
+  });
+
   const conflictSaid = /Waiting: it conflicts with `dev`, and GitHub runs no CI on a pull request until its conflict with the base is resolved; merge `origin\/dev` into it\. It keeps its place until then; after that push it leaves the line and joins it again at the back once it is reviewed and queued\.$/;
 
   it("says first that a queued pull request that waits conflicts with its base, which GitHub runs no CI on, and keeps it in line", async () => {
@@ -4718,8 +4737,9 @@ describe("CI on a commit", () => {
 describe("a green CI run planned for other files", () => {
   it("names the gate of every job ci.yml's plan may leave out", () => {
     const yml = readFileSync(resolve(import.meta.dirname, "../../../.github/workflows/ci.yml"), "utf8");
-    // Each job's name and condition: `  <id>:`, then `    name: ...` and, within its first lines, `    if: needs.changes.outputs.<gate> == 'true'`.
-    const gated = [...yml.matchAll(/^ {2}[\w-]+:\n {4}name: (.+)\n(?: {4}.+\n){0,3}? {4}if: needs\.changes\.outputs\.(\w+) == 'true'$/gm)].map((m) => ({ name: m[1], gate: m[2] }));
+    // Each job's name and condition: `  <id>:`, then `    name: ...` and, within its first lines, `    if: needs.changes.outputs.<gate> == 'true'`
+    // (Frontend lint and types adds `|| <a push to dev>`: a pull request's run still skips it by its gate alone).
+    const gated = [...yml.matchAll(/^ {2}[\w-]+:\n {4}name: (.+)\n(?: {4}.+\n){0,3}? {4}if: needs\.changes\.outputs\.(\w+) == 'true'(?: \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/dev'\))?$/gm)].map((m) => ({ name: m[1], gate: m[2] }));
     expect(gated.map((j) => j.gate).sort()).toEqual(["affected", "app", "app", "full", "full", "lint", "packages", "packages", "packages", "rust", "website", "website_e2e"]);
     // The draft tier's job is skipped in every full run: it is no path gate.
     for (const { name, gate } of gated) expect([name, gateOf(name)]).toEqual([name, gate === "affected" ? undefined : gate]);

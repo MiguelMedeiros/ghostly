@@ -66,6 +66,7 @@
     "title": "Apps with {{name}}"
   },
   "errors": {
+    "callOn": "A call is on. End it to open the app.",
     "damaged": "Its files on this device are damaged. Get its files again.",
     "equivocation": "This link holds a different copy of a version you have. Ghostly kept yours.",
     "expired": "That took too long. Check the app again.",
