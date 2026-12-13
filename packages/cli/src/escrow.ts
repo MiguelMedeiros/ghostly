@@ -10,6 +10,7 @@ import {
 import { CliError, shownValue } from "./errors";
 import { PROPOSE_LIMITS } from "./escrowLimits";
 import { guardText } from "./secretGuard";
+import { shellWord } from "./shellWord";
 import {
   bool,
   chatOrGroup,
@@ -59,6 +60,15 @@ function toEscrowCliError(error: unknown): never {
   }
   if (error instanceof Error && /^Escrow .+ not found$/u.test(error.message)) {
     throw new CliError("not_found", `${error.message} (ghostly escrow list)`);
+  }
+  // An explorer that did not answer, or answered an error (the engine's `EscrowExplorerError`, read by its name): try
+  // again later, with the explorer named. Before, a refused connection was `engine` "fetch failed".
+  if (error instanceof Error && error.name === "EscrowExplorerError") {
+    const { code, explorer } = error as Error & { code?: unknown; explorer?: unknown };
+    throw new CliError("unavailable", error.message, {
+      reason: code,
+      ...(typeof explorer === "string" && { explorer }),
+    });
   }
   throw error;
 }
@@ -137,7 +147,18 @@ function checkApprovalOutcome<T extends { status: string; preview?: { feeSats?: 
 export const ESCROW_METHODS: Record<string, Method> = {
   async "escrow.propose"(ctx, params) {
     takesOnly(params, "escrow.propose");
-    const linkId = requiredScopeLinkId(ctx, params);
+    const ref = str(params, "chat", true);
+    const scope = chatOrGroup(ctx, ref);
+    // A 2-of-3 escrow needs its arbitrator in the chat it is proposed in. A 1:1 chat holds its two people only: the
+    // arbitrator's `escrow join` could never find the escrow, and it stayed proposed on both sides for good.
+    if (!scope.group) {
+      throw new CliError(
+        "bad_request",
+        `No arbitrator can join an escrow proposed in a 1:1 chat: create a group with the seller and the arbitrator (ghostly group create <name> --mesh, then ghostly group invite <group> ${shellWord(ref, scope.id)} and the arbitrator's chat) and propose there (ghostly escrow propose group:<group> <sats> --title <text>)`,
+        { chat: scope.id, reason: "needs_group" },
+      );
+    }
+    const linkId = scope.linkId;
     const title = str(params, "title", true);
     const force = bool(params, "force");
     guardText(title, force, "title", "propose it");
@@ -212,12 +233,20 @@ export const ESCROW_METHODS: Record<string, Method> = {
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     try {
-      return await node(ctx).escrowStatus({
+      const view = await node(ctx).escrowStatus({
         id,
         linkId,
         refresh: bool(params, "refresh"),
         esploraUrl: str(params, "esplora"),
       });
+      // A refresh that reached no explorer: the stored state with its `refreshError`, and a line on stderr saying so.
+      const failed = view.refreshError;
+      if (!failed) return view;
+      const at = failed.lastRefreshedAt !== undefined ? `last checked ${new Date(failed.lastRefreshedAt).toISOString()}` : "never checked on chain here";
+      return {
+        ...view,
+        warning: `Could not refresh escrow ${view.id} from ${failed.explorer ?? "the explorer"} (${failed.message}): this is the state stored here, ${at}`,
+      };
     } catch (error) {
       toEscrowCliError(error);
     }

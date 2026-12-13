@@ -163,6 +163,11 @@ describe("Join call in a group's header", () => {
     await user.click(screen.getByTestId("group-call-join"));
     expect(await screen.findByTestId("group-call-problem-notice-title")).toHaveTextContent("You're not let into this call yet");
     expect(screen.queryByTestId("group-call")).toBeNull();
+    // A thumb's height on any touch screen, a phone on its side (768 px wide or more) too.
+    for (const control of [screen.getByRole("button", { name: "Close" }), screen.getByTestId("group-call-retry")]) {
+      expect(control).toHaveClass("min-h-8", "touch:min-h-11");
+      expect(control).not.toHaveClass("max-md:min-h-11");
+    }
     answerPass(() => pass());
     await user.click(screen.getByTestId("group-call-retry"));
     expect(await screen.findByTestId("group-call")).toBeInTheDocument();
