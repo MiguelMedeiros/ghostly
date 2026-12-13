@@ -13,7 +13,7 @@ import { renderApp } from "../render";
  * A 1:1 chat on a touch screen 768 px wide or more (a phone on its side, 874 × 402; a tablet, 1024 × 768): what a thumb
  * presses is 44 px, as on a phone held upright. Sized with `max-md:` alone, the Delete question's Cancel and Delete were
  * 22 px tall there, the header's calls and ⋮ 34 px, the select bar's Forward and Forward to…'s buttons 41, the menus'
- * rows 36 and the composer's + and smiley 40. `touch:` is `(max-width: 767px), (pointer: coarse)` (index.css). happy-dom
+ * rows 36 and the composer's + and smiley 40. `touch:` is `(width < 768px), (pointer: coarse)` (index.css). happy-dom
  * lays nothing out, so these pin the classes and rules; the measure is a browser's (e2e `smallTargets`).
  */
 const SRC = join(fileURLToPath(import.meta.url), "../../..");
@@ -74,7 +74,7 @@ describe("a 1:1 chat's controls on a wide touch screen", () => {
   it("the composer's + and smiley are 44 px on any touch screen", () => {
     const css = read("components/composer/composer.css").replace(/\/\*[\s\S]*?\*\//g, "");
     const block = [...css.matchAll(/@media ([^{]+)\{([\s\S]*?)\n\}/g)].find(m => /\.composer-icon-button \{ width: 44px; height: 44px; \}/.test(m[2]!));
-    expect(block?.[1]?.trim()).toBe("(max-width: 767px), (pointer: coarse)");
+    expect(block?.[1]?.trim()).toBe("(width < 768px), (pointer: coarse)");
     // That field is 48 px tall there: the send and mic buttons beside it are 48 too, not 4 px shorter.
     for (const [file, marker] of [["components/MessageInput.tsx", "composer-send "], ["components/voice/VoiceRecorderButton.tsx", "voice-record-button "]] as const) {
       const classes = read(file).match(new RegExp(`${marker}[^"\`]*`))?.[0] ?? "";
