@@ -13,6 +13,9 @@ const ownerGateOptions: Record<string, OptionSpec> = {
   "wait-approval": { type: "boolean", description: "Wait in-place for the owner's WISP 406 Approve/Reject tap" },
   timeout: { type: "number", description: "Seconds --wait-approval waits (default 60)" },
 };
+const JOIN = "escrow join <escrow> --chat <chat|group> --role <buyer|seller|arbitrator> [--payout-address <addr>] [--allow-shared-address] [--esplora <url>]";
+const MARKET_POST = "escrow market post <chat|group> --type <arbitrator|offer|request> --title <text> [--id <id>] [--summary <text>] [--description <text>] [--stdin] [--price-sats n] [--force]";
+const PROPOSE = "escrow propose <group> <sats> --title <text> [--id <id>] [--network mutinynet|signet|testnet4|testnet|regtest|bitcoin] [--collateral-type taproot-v0|taproot-csv-v1] [--seller-bond <sats>] [--min-confirmations n] [--timelock-blocks n] [--deadline-at ms] [--terms <text>] [--terms-file <path>] [--terms-hash <hex>] [--terms-file-id <id>] [--stdin] [--role buyer] [--seller <peer>] [--arbitrator <peer>] [--payout-address <addr>] [--allow-shared-address] [--esplora <url>] [--force]";
 
 function nonEmptyFlag(options: Record<string, unknown>, flag: string, label: string): string | undefined {
   const v = options[flag];
@@ -139,7 +142,7 @@ export const commands: Record<string, Command> = {
   "escrow join": {
     method: "escrow.join",
     args: ["escrow"],
-    usage: "escrow join <escrow> --chat <chat|group> --role <buyer|seller|arbitrator> [--payout-address <addr>] [--allow-shared-address] [--esplora <url>]",
+    usage: JOIN,
     summary: "Bind your x-only Schnorr key to buyer, seller or arbitrator and independently verify the Taproot lockbox",
     options: {
       chat: chatOpt,
@@ -151,8 +154,8 @@ export const commands: Record<string, Command> = {
     params: ({ options }, a) => {
       const chat = nonEmptyFlag(options, "chat", "a chat or group");
       const role = nonEmptyFlag(options, "role", "buyer, seller or arbitrator");
-      if (!chat) throw new CliError("usage", "Missing --chat: ghostly escrow join <escrow> --chat <chat|group> --role <buyer|seller|arbitrator>");
-      if (!role) throw new CliError("usage", "Missing --role: ghostly escrow join <escrow> --chat <chat|group> --role <buyer|seller|arbitrator>");
+      if (!chat) throw new CliError("usage", `Missing --chat: ghostly ${JOIN}`);
+      if (!role) throw new CliError("usage", `Missing --role: ghostly ${JOIN}`);
       return {
         escrow: a.escrow,
         chat,
@@ -205,7 +208,7 @@ export const commands: Record<string, Command> = {
   "escrow market post": {
     method: "escrow.market.post",
     args: ["chat"],
-    usage: "escrow market post <chat|group> --type <arbitrator|offer|request> --title <text> [--id <id>] [--summary <text>] [--description <text>] [--stdin] [--price-sats n] [--force]",
+    usage: MARKET_POST,
     summary: "Post a BIP-340 Schnorr-signed pls-market/1 arbitrator, offer or request listing in a chat or group",
     options: {
       type: { type: "string", choices: ["arbitrator", "offer", "request"], description: "arbitrator, offer or request" },
@@ -220,8 +223,8 @@ export const commands: Record<string, Command> = {
     params: ({ options }, a) => {
       const type = nonEmptyFlag(options, "type", "arbitrator, offer or request");
       const title = nonEmptyFlag(options, "title", "a title");
-      if (!type) throw new CliError("usage", "Missing --type: ghostly escrow market post <chat|group> --type <arbitrator|offer|request> --title <text>");
-      if (!title) throw new CliError("usage", "Missing --title: ghostly escrow market post <chat|group> --type <arbitrator|offer|request> --title <text>");
+      if (!type) throw new CliError("usage", `Missing --type: ghostly ${MARKET_POST}`);
+      if (!title) throw new CliError("usage", `Missing --title: ghostly ${MARKET_POST}`);
       return {
         chat: a.chat,
         type,
@@ -239,7 +242,7 @@ export const commands: Record<string, Command> = {
   "escrow propose": {
     method: "escrow.propose",
     args: ["chat", "amount"],
-    usage: "escrow propose <group> <sats> --title <text> [--id <id>] [--network mutinynet|signet|testnet4|testnet|regtest|bitcoin] [--collateral-type taproot-v0|taproot-csv-v1] [--seller-bond <sats>] [--min-confirmations n] [--timelock-blocks n] [--deadline-at ms] [--terms <text>] [--terms-file <path>] [--terms-hash <hex>] [--terms-file-id <id>] [--stdin] [--role buyer] [--seller <peer>] [--arbitrator <peer>] [--payout-address <addr>] [--allow-shared-address] [--esplora <url>] [--force]",
+    usage: PROPOSE,
     summary: "Propose a 3-party 2-of-3 Taproot script-path escrow as buyer (WISP 208; --network bitcoin requires escrowMainnetBeta true) with a live status card",
     options: {
       title: { type: "string", description: "Contract title (1 to 140 characters)" },
@@ -265,7 +268,7 @@ export const commands: Record<string, Command> = {
     },
     params: ({ options }, a) => {
       const title = nonEmptyFlag(options, "title", "a title");
-      if (!title) throw new CliError("usage", "Missing --title: ghostly escrow propose <group> <sats> --title <text>");
+      if (!title) throw new CliError("usage", `Missing --title: ghostly ${PROPOSE}`);
       return {
         chat: a.chat,
         amount: sats(a.amount),

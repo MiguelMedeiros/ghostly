@@ -1959,6 +1959,11 @@ const LOOKUPS: Record<string, Lookup> = { ...IDENTITY_LOOKUPS, ...SERVICE_LOOKUP
 export async function startOnceFound(ctx: ApiContext, method: string, params: Params): Promise<void> {
   const found: unknown = Object.hasOwn(LOOKUPS, method) ? await LOOKUPS[method](ctx, params) : undefined;
   if (method === "call.hangup" && typeof found === "string") return node(ctx).startDeferredChat(found);
+  // `identity remove`: the chats its proof is shared in, and no group (identities.ts `removedFrom`).
+  if (method === "identity.remove" && Array.isArray(found)) {
+    for (const linkId of found) await node(ctx).startDeferredChat(linkId as string);
+    return;
+  }
   await node(ctx).startDeferredChats();
 }
 
