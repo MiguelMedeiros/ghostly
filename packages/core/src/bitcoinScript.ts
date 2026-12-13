@@ -119,6 +119,7 @@ export class ByteReader {
   private at = 0;
   constructor(private bytes: Uint8Array) {}
   get done() { return this.at === this.bytes.length; }
+  get remaining() { return this.bytes.length - this.at; }
   take(n: number): Uint8Array {
     if (!Number.isSafeInteger(n) || n < 0 || this.at + n > this.bytes.length) throw new Error("Truncated data");
     const out = this.bytes.slice(this.at, this.at + n);
@@ -148,6 +149,7 @@ export function decodeWitness(bytes: Uint8Array): Uint8Array[] {
 }
 function readWitness(r: ByteReader): Uint8Array[] {
   const n = r.compactSize();
+  if (n > r.remaining) throw new Error("Truncated data");
   return Array.from({ length: n }, () => r.varBytes());
 }
 
@@ -160,8 +162,12 @@ export function decodeTx(bytes: Uint8Array): Tx {
     if (r.take(1)[0] !== 0x01) throw new Error("Unknown transaction flag");
     segwit = true;
   }
-  const inputs: TxInput[] = Array.from({ length: r.compactSize() }, () => ({ txid: r.take(32), vout: r.u32(), scriptSig: r.varBytes(), sequence: r.u32(), witness: [] }));
-  const outputs: TxOutput[] = Array.from({ length: r.compactSize() }, () => ({ value: r.u64(), script: r.varBytes() }));
+  const inCount = r.compactSize();
+  if (inCount * 41 + 4 > r.remaining) throw new Error("Truncated data");
+  const inputs: TxInput[] = Array.from({ length: inCount }, () => ({ txid: r.take(32), vout: r.u32(), scriptSig: r.varBytes(), sequence: r.u32(), witness: [] }));
+  const outCount = r.compactSize();
+  if (outCount * 9 + 4 > r.remaining) throw new Error("Truncated data");
+  const outputs: TxOutput[] = Array.from({ length: outCount }, () => ({ value: r.u64(), script: r.varBytes() }));
   if (segwit) {
     for (const input of inputs) input.witness = readWitness(r);
     // A witness flag with nothing in it is a non-canonical serialisation (Bitcoin Core refuses it).
