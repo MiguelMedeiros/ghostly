@@ -24,6 +24,9 @@ import { renderApp } from "../render";
  * goes where the last one taken for this profile was refused too.
  */
 
+/** The right password is checked for real (PBKDF2, 600,000 rounds): more than findBy's 1 s on a busy runner. */
+const UNLOCK_WAIT = { timeout: 10_000 };
+
 // covers: settings.lock.idle
 describe("Escape on the lock screen", () => {
   /** A dialog of the app's own (Send files, a new wallet, Add identity...): a plain modal that Escape closes. */
@@ -72,7 +75,7 @@ describe("Escape on the lock screen", () => {
 
     fireEvent.change(lockField(), { target: { value: "pw" } });
     await act(async () => { fireEvent.submit(lockField().closest("form")!); });
-    await screen.findByText("false");
+    await screen.findByText("false", undefined, UNLOCK_WAIT);
     expect(screen.getByRole("dialog", { name: "Send files" })).toBeInTheDocument();
     expect(screen.getByLabelText("Caption")).toHaveValue("for you");
   });
@@ -90,7 +93,7 @@ describe("Escape on the lock screen", () => {
 
     fireEvent.change(lockField(), { target: { value: "pw" } });
     await act(async () => { fireEvent.submit(lockField().closest("form")!); });
-    await screen.findByText("false");
+    await screen.findByText("false", undefined, UNLOCK_WAIT);
     expect(screen.getByLabelText("Caption")).toHaveValue("for you");
   });
 
@@ -328,7 +331,37 @@ describe("a contact's app window open when the profile locks", () => {
     expect(close).not.toHaveBeenCalled();
     act(() => { fireEvent.click(screen.getByTestId("lock")); });
     expect(screen.getByTestId("lock").textContent).toBe("true");
-    expect(close).toHaveBeenCalledOnce();
+    // Lock Now locks every tab: the whole profile's lock.
+    expect(close).toHaveBeenCalledExactlyOnceWith("profile");
+  });
+
+  it("Lock Now heard from another tab is the whole profile's lock too", async () => {
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ lockScreen: { enabled: true, passwordHash: "x", timeoutMinutes: 5 } }));
+    handOverUnlock(activeProfileId(), "x");
+    const close = vi.fn();
+    setServiceWindowsCloser(close);
+    renderApp(<LockScreenProvider><Probe /></LockScreenProvider>);
+    expect(screen.getByTestId("lock").textContent).toBe("false");
+    const other = new BroadcastChannel("ghostly-lock");
+    other.postMessage("lock");
+    other.close();
+    await waitFor(() => expect(screen.getByTestId("lock").textContent).toBe("true"));
+    expect(close).toHaveBeenCalledExactlyOnceWith("profile");
+  });
+
+  it("a page that starts locked closes them as this page's lock only: another tab may be unlocked and using them", () => {
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ lockScreen: { enabled: true, passwordHash: "x", timeoutMinutes: 5 } }));
+    const close = vi.fn();
+    setServiceWindowsCloser(close);
+    // Past the handover the test before took (lockHandover.ts keeps its answer for 2 s): this page has none.
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5_000);
+    try {
+      renderApp(<LockScreenProvider><Probe /></LockScreenProvider>);
+    } finally {
+      now.mockRestore();
+    }
+    expect(screen.getByTestId("lock").textContent).toBe("true");
+    expect(close).toHaveBeenCalledExactlyOnceWith("page");
   });
 });
 
@@ -512,7 +545,7 @@ describe("the lock screen goes over every layer of the app, and only the passwor
     const field = lockScreen().querySelector("input[type=password]")!;
     fireEvent.change(field, { target: { value: "pw" } });
     await act(async () => { fireEvent.submit(field.closest("form")!); });
-    await screen.findByText("false");
+    await screen.findByText("false", undefined, UNLOCK_WAIT);
     expect(screen.queryByLabelText(LOCKED)).not.toBeInTheDocument();
     expect(top()).toBe(other);
   });
