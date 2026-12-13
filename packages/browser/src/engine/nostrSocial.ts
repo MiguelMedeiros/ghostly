@@ -69,6 +69,8 @@ export class NostrSocial {
   async load(): Promise<void> {
     const settings = await store(STORES.settings, "readonly");
     this.own = (await wrap<Record<string, NostrOwnCache> | undefined>(settings.get(OWN_KEY))) ?? {};
+    // The parsed list is cached: parse it again from the cached event, so a parser fix reaches a list loaded before it.
+    for (const c of Object.values(this.own)) if (c.mute?.event) c.mute.list = parseMuteList(c.mute.event, c.subject);
   }
   private async saveOwn(): Promise<void> {
     await transact([STORES.settings], stores => { stores[STORES.settings].put(this.own, OWN_KEY); });

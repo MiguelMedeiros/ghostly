@@ -7,6 +7,7 @@ import { rawError } from "../lib/errorText";
 import { problemText, type Problem } from "../lib/problemText";
 import { Notice } from "./ui/Notice";
 import { FocusSafeButton } from "./ui/FocusSafeButton";
+import { CopiedStatus } from "./ui/CopiedStatus";
 
 /**
  * Paying, or being paid, with a wallet that is not Ghostly: the invoice or address as a QR code, as text
@@ -41,7 +42,7 @@ export function PayExternally({ uri, value, testId, note, onPaid, size = 144, ac
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const copy = async () => {
-    setError(null);
+    setError(null); setCopied(false);
     try {
       await navigator.clipboard.writeText(value);
       setCopied(true);
@@ -63,6 +64,10 @@ export function PayExternally({ uri, value, testId, note, onPaid, size = 144, ac
             iPhone app, the Desktop app's WebView) never takes Tab into a scrolling box by itself, Chromium does. */}
         <code tabIndex={0} className="block break-all select-all bg-black/20 rounded-lg p-2 text-[10px] text-inherit opacity-80 font-mono max-h-20 overflow-y-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" data-testid={testId}>{value}</code>
         <div className="flex flex-wrap gap-1.5">
+          {/* A screen reader says neither button's new label: Copied, and the checking after "I paid", are said here.
+              A refused copy is said by its error's alert. */}
+          <CopiedStatus copied={copied} />
+          <span role="status" className="sr-only">{checked ? t("payments.external.checkingNote") : ""}</span>
           <button type="button" className={`${button} bg-accent forced-colors:border forced-colors:border-[color:ButtonText] text-on-accent hover:bg-accent-hover`} data-testid={`${testId}-copy`} onClick={() => void copy()}>{copied ? t("payments.external.copied") : t("common.copy")}</button>
           {/* Only a URI a wallet can open (`lightning:`, `bitcoin:`): a Spark address has no scheme wallets agree on. */}
           {/^[a-z][a-z0-9+.-]*:/i.test(uri) && <a

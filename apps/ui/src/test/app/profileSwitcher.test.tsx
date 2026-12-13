@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HashRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -9,7 +12,7 @@ import { I18nProvider } from "../../contexts/I18nContext";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
 import { SettingsProvider } from "../../contexts/SettingsContext";
 import { openProfileSwitcher } from "../../hooks/useProfileSwitcher";
-import { activeProfileId, createProfile, lastRouteOf, pendingSwitch, prefixOf, renameProfile, settingsKeyFor, type ProfileEntry } from "../../lib/profiles";
+import { activeProfileId, createProfile, lastRouteOf, pendingSwitch, prefixOf, renameProfile, ROUTE_RETURNS, settingsKeyFor, switchProfile, type ProfileEntry } from "../../lib/profiles";
 import { fakeEngine } from "../fakeEngine";
 import { shownInName } from "../labelInName";
 import { renderApp } from "../render";
@@ -160,6 +163,21 @@ describe("the account switcher on the account bar", () => {
     expect(before).toHaveFocus();
   });
 
+  it("Tab closes it and goes on from Profile, Shift+Tab gives Profile the focus back, as from a menu's button", async () => {
+    createProfile("Work");
+    const { user } = renderBar();
+    const opener = screen.getByTestId("account-profile");
+    const next = within(screen.getByRole("navigation")).getAllByRole("button")[1];
+    for (const [keys, lands] of [["{Tab}", next], ["{Shift>}{Tab}{/Shift}", opener]] as const) {
+      opener.focus();
+      await user.keyboard("{Enter}");
+      expect(menu()).toContainElement(document.activeElement as HTMLElement);
+      await user.keyboard(keys);
+      expect(screen.queryByRole("menu"), keys).not.toBeInTheDocument();
+      expect(lands, keys).toHaveFocus();
+    }
+  });
+
   it("opens with the key that types P on any keyboard, as Ctrl+N and Ctrl+F do", () => {
     createProfile("Work");
     renderBar();
@@ -306,6 +324,32 @@ describe("the account switcher on a phone", () => {
     await act(async () => { window.history.back(); });
     await waitFor(() => expect(screen.getByTestId("landed")).toHaveTextContent(/^\/$/));
   });
+
+  // The sheet comes last on the page: closed before the focus moved, Tab started from where it was, after every control,
+  // and the focus left the page (Chromium's body). The menu button pattern: Tab goes on from the opener, Shift+Tab to it.
+  it("Tab closes the sheet and goes on from what opened it, Shift+Tab gives it the focus back: never the page's body", async () => {
+    createProfile("Work");
+    window.history.replaceState(null, "", "#/settings");
+    const user = userEvent.setup();
+    render(
+      <HashRouter><SettingsProvider><I18nProvider>
+        <Routes>
+          <Route path="/settings" element={<><button>Before</button><button onClick={openProfileSwitcher}>Profiles</button><button>After</button></>} />
+        </Routes>
+        <MobileTabBar />
+      </I18nProvider></SettingsProvider></HashRouter>,
+    );
+    const opener = screen.getByRole("button", { name: "Profiles" });
+    for (const [keys, lands] of [["{Tab}", screen.getByRole("button", { name: "After" })], ["{Shift>}{Tab}{/Shift}", opener]] as const) {
+      opener.focus();
+      await user.keyboard("{Enter}");
+      expect(menu()).toHaveClass("profile-switcher-sheet");
+      expect(menu()).toContainElement(document.activeElement as HTMLElement);
+      await user.keyboard(keys);
+      expect(screen.queryByRole("menu"), keys).not.toBeInTheDocument();
+      expect(lands, keys).toHaveFocus();
+    }
+  });
 });
 
 describe("the switch overlay after the reload", () => {
@@ -337,5 +381,33 @@ describe("where a profile reopens", () => {
     expect(lastRouteOf("")).toBe("/");
     localStorage.setItem(`${prefixOf("")}last_route`, "/join/group1/secret");
     expect(lastRouteOf("")).toBe("/");
+  });
+
+  // Settings' sections, Saved, Tasks and Apps were dropped when left: switching back opened the chat list.
+  it.each(["/settings/appearance", "/settings/advanced", "/settings/gone", "/settings", "/saved", "/tasks", "/apps", "/wallet", "/chat/abc123"])("is %s when it was left there", (route) => {
+    const work = createProfile("Work");
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    window.history.replaceState(null, "", `#${route}?from=test`);
+    switchProfile(work.id);
+    vi.clearAllTimers();
+    expect(lastRouteOf("")).toBe(route);
+  });
+
+  it.each(["/shared", "/new", "/scan", "/chat/abc123/key", "/settings/appearance/more", "/join/group1/secret"])("is the chat list when it was left on %s", (route) => {
+    const work = createProfile("Work");
+    localStorage.setItem(`${prefixOf("")}last_route`, "/wallet");
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    window.history.replaceState(null, "", `#${route}`);
+    switchProfile(work.id);
+    vi.clearAllTimers();
+    expect(lastRouteOf("")).toBe("/");
+  });
+
+  // A route added to the router without a word on it here would be dropped again, or kept when it carries keys.
+  it("is decided for every route of the router", () => {
+    const router = readFileSync(join(fileURLToPath(import.meta.url), "../../../Root.tsx"), "utf8");
+    const routes = [...router.matchAll(/<Route\s+path="([^"]+)"/g)].map((match) => match[1]).filter((path) => path !== "*");
+    expect(routes.length).toBeGreaterThan(10);
+    expect([...routes].sort()).toEqual(Object.keys(ROUTE_RETURNS).sort());
   });
 });
