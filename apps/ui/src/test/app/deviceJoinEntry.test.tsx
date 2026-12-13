@@ -22,7 +22,7 @@ import { askNameIn, nameStepPending } from "../../lib/nameStep";
 import { hashPassword } from "../../lib/settings";
 import { listSessions } from "../../lib/storage";
 import { appLinkOrigin } from "../../lib/url";
-import { fakeEngine } from "../fakeEngine";
+import { fakeEngine, groupView } from "../fakeEngine";
 import { renderApp } from "../render";
 
 // covers: devices.enroll
@@ -90,6 +90,17 @@ describe("I already use Ghostly", () => {
     expect(screen.queryByTestId("sidebar-already")).toBeNull();
     await user.click(screen.getByTestId("home-already"));
     expect(screen.getByTestId("device-join-restore")).toHaveTextContent("Restore a backup");
+  });
+
+  it("the home pane leaves it out in a profile whose only chats are groups or communities, and while its groups load", () => {
+    fakeEngine.update({ groupsLoaded: undefined, groups: [] });
+    renderApp(<Providers><Home /></Providers>);
+    expect(screen.queryByTestId("home-already")).toBeNull();
+    act(() => fakeEngine.update({ groupsLoaded: true, groups: [groupView({ id: "g1", status: "active" })] }));
+    expect(screen.queryByTestId("home-already")).toBeNull();
+    // Loaded with none: a fresh profile again.
+    act(() => fakeEngine.update({ groups: [] }));
+    expect(screen.getByTestId("home-already")).toBeInTheDocument();
   });
 
   it("the scanner reads the link, and the one screen names the profile, with the device's name and one button; a fresh profile joins here", async () => {
@@ -169,6 +180,15 @@ describe("in a profile that holds something", () => {
     expect(JSON.parse(sessionStorage.getItem(JOIN_REQUEST)!)).toMatchObject({ id: added.id, code: device, start: "go" });
     expect(screen.queryByRole("alert")).toBeNull();
     await waitFor(() => expect(reload).toHaveBeenCalled());
+  });
+
+  it("keeps the profile's own direction in the one screen's title, in Arabic", async () => {
+    fakeEngine.on("deviceEnrollReady", () => "ready");
+    renderApp(<JoinProfileDialog request={{ code: code(), profile: "Work (2)" }} onClose={() => {}} onRestore={() => {}} />, { language: "ar" });
+    await oneScreen();
+    const title = screen.getByTestId("device-join").querySelector("h2")!;
+    expect([...title.querySelectorAll("bdi")].map((bdi) => bdi.textContent)).toEqual(["Work (2)"]);
+    expect(title).toHaveTextContent("أضف هذا الكمبيوتر إلى «Work (2)»");
   });
 
   it("an app with one profile only says the profile is in use: there is nowhere else to put the code", async () => {
@@ -283,7 +303,7 @@ describe("every route lands on the one screen", () => {
     const { user } = renderApp(<DevicesSection />);
     const row = await screen.findByTestId("device-add-full");
     expect(row).toHaveTextContent("This profile has 4 devices, the most it can have.");
-    expect(within(row).getByTestId("device-add-open")).toBeDisabled();
+    expect(within(row).getByTestId("device-add-open")).toHaveAttribute("aria-disabled", "true");
     await user.click(within(row).getByRole("button", { name: "More info" }));
     expect(row).toHaveTextContent("To add another, remove one first: open its menu below and choose Remove.");
   });

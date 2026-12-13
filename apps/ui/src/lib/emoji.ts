@@ -211,8 +211,19 @@ const nameTier = (label: string, typed: string, tier: number, english = false) =
  * finds 🥳 first and "flag" 🎏 with the countries' flags. Not any word that starts with them: "carrot" and "large"
  * must not come before a whole word of the app's language ("car", a coach in French, or "lar", home in Portuguese).
  */
-const englishTier = (emoji: Emoji, typed: string, tier: number) =>
-  Math.min(nameTier(fold(emoji.name), typed, tier, true), nameTier(fold(emoji.id.replace(/[-_]/g, " ")), typed, tier, true));
+const englishTier = (emoji: Emoji, typed: string, tier: number) => {
+  const [name, id] = englishLabels(emoji);
+  return Math.min(nameTier(name, typed, tier, true), nameTier(id, typed, tier, true));
+};
+
+const labelsById = new Map<string, [name: string, id: string]>();
+
+/** An emoji's English name and id in search's form, folded once: a search letter matches most emoji, each key typed. */
+function englishLabels(emoji: Emoji): [name: string, id: string] {
+  let labels = labelsById.get(emoji.id);
+  if (!labels) labelsById.set(emoji.id, labels = [fold(emoji.name), fold(emoji.id.replace(/[-_]/g, " "))]);
+  return labels;
+}
 
 /**
  * Emoji whose name, keywords or emoticons contain every word typed, in `language` (once its names are loaded,

@@ -21,9 +21,10 @@ import { renderApp } from "../render";
 /**
  * Each ⓘ takes a tap in 44 px on a phone, as `InfoButton` (layout/Section.tsx) does: the connection panel's notes, an
  * unavailable profile's line and the wallet's set-aside and unconfirmed lines had hand-made copies of it that grew only
- * to 40 px, and the Tasks panel's ⓘ was a 32 px box that did not grow at all.
+ * to 40 px, and the Tasks panel's ⓘ was a 32 px box that did not grow at all. On any touch screen (`touch:`), a phone on
+ * its side and a tablet too.
  */
-const PHONE_44 = "max-md:before:-inset-3";
+const PHONE_44 = "touch:before:-inset-3";
 
 describe("an ⓘ on a phone", () => {
   it("the connection panel's notes: a tap lands in 44 px", () => {

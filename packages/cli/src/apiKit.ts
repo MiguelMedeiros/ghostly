@@ -463,6 +463,9 @@ export async function startNamedChats(ctx: ApiContext, method: string, params: P
   const ofFile = file === undefined ? undefined : links.find((l) => file.startsWith(`${l.id}-in-`) || file.startsWith(`${l.id}-out-`));
   if (ofFile) await (read ? node(ctx).readDeferredChat(ofFile.id) : node(ctx).startDeferredChat(ofFile.id));
   if (read) return;
+  // A group's file named by its id alone (main.ts `groupFileOnly`): the group whose id it starts with.
+  const ofGroup = file === undefined ? undefined : groups.find((g) => file.startsWith(`group-${g.id}-in-`) || file.startsWith(`group-${g.id}-out-`));
+  if (ofGroup) node(ctx).startDeferredGroup(ofGroup.id);
   if (typeof params.group === "string") {
     try { node(ctx).startDeferredGroup(findGroup(groups, params.group).id); } catch { /* the call says so itself */ }
   }
@@ -568,10 +571,14 @@ const TRANSPORT_TITLES: Record<PairedTransport, string> = { "webrtc/1": "WebRTC"
  * "Transport unavailable". Refused instead, saying whose app lacks it (`details.reason`, as a chat's wait says it).
  * This app's lack names the way out, as the contact's does: the transports both apps run, `auto`, and for an Iroh
  * whose relays did not answer, where they are set. It read "This app has no Iroh running", with no next step.
+ * One this app runs whose listener has not started yet, and has not failed to, is offered: the engine starts it for
+ * the choice (`setChatTransport`). A one-shot has just opened the chat, its HyperDHT listening 1 to 6 s later, and
+ * `chat transport <chat> hyperdht` was refused there every time as one this app has no HyperDHT for.
  */
 export function transportOffered(link: LinkView, transport: PairedTransport): void {
-  const mine = (link.deliveryMode === "dht" ? link.runnableTransports : undefined) ?? link.availableTransports;
   const title = TRANSPORT_TITLES[transport], error = link.transportErrors?.[transport];
+  const starts = !error && !!link.runnableTransports?.includes(transport);
+  const mine = (link.deliveryMode === "dht" || starts ? link.runnableTransports : undefined) ?? link.availableTransports;
   if (mine && !mine.includes(transport)) {
     const both = mine.filter((t) => !link.peerTransports?.length || link.peerTransports.includes(t)).map((t) => t.split("/")[0]);
     const choose = both.length ? `choose another (${both.join(", ")}), or auto` : "choose auto";
