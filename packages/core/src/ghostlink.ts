@@ -316,7 +316,7 @@ export interface IncomingMessage {
 }
 
 /** Frames the contact says of itself and this side saves when they change, each read within its own window. */
-type PeerSaidKind = "paired-nick" | "paired-avatar" | "paired-hold" | "paired-payments" | "paired-adapters" | "svc" | "paired-capabilities";
+type PeerSaidKind = "paired-nick" | "paired-avatar" | "paired-hold" | "paired-payments" | "paired-adapters" | "paired-services" | "svc" | "paired-capabilities";
 function peerSaidWindow() {
   return { window: new RateWindow(6, 60_000), read: null as (() => void | Promise<void>) | null, timer: null as ReturnType<typeof setTimeout> | null };
 }
@@ -1050,10 +1050,11 @@ export class GhostLink {
   /** Said once a session by the requester's app: a few a minute at most. */
   private readonly askerReceived = new RateWindow(4, 60_000);
   /**
-   * The contact's name and picture, its word on held items, its ways of paying and its transport descriptors, each saved
-   * on this side when it changes: said once a session and when changed, so a handful a minute each. Past that only the
-   * newest waits, read once the window has room again. A legacy chat's shared apps (`hello`/`svc`) are read the same way,
-   * and so is what the contact offers on the session once it has said it (`paired-capabilities`).
+   * The contact's name and picture, its word on held items, its ways of paying, its transport descriptors and its shared
+   * apps, each saved or shown on this side when it changes: said once a session and when changed, so a handful a minute
+   * each. Past that only the newest waits, read once the window has room again. A legacy chat's shared apps
+   * (`hello`/`svc`) are read the same way, and so is what the contact offers on the session once it has said it
+   * (`paired-capabilities`).
    */
   private readonly peerSaid = {
     "paired-nick": peerSaidWindow(),
@@ -1061,6 +1062,7 @@ export class GhostLink {
     "paired-hold": peerSaidWindow(),
     "paired-payments": peerSaidWindow(),
     "paired-adapters": peerSaidWindow(),
+    "paired-services": peerSaidWindow(),
     svc: peerSaidWindow(),
     "paired-capabilities": peerSaidWindow(),
   };
@@ -1213,11 +1215,18 @@ export class GhostLink {
       events.onPeerKeyRefused();
     }
   }
-  /** A signal ready to go: on the live session during a switch to WebRTC, in this side's packet otherwise. */
-  private signalOut(signed: string | null, report: (error: unknown) => void): void {
+  /**
+   * A signal ready to go: on the live session during a switch to WebRTC, in this side's packet otherwise. `answers`: the
+   * time of the offer an answer is for. An answer to the offer the contact's packet carries goes in this side's packet
+   * whatever switch is pending: that offer came on the relays, from a run of the contact's app that holds no session
+   * here (the contact ended mid-switch and came back), and sent on the old session it never got there. The contact
+   * waited out its offer's whole attempt (90 s) before it offered again (two CLI daemons restarted 3 s apart, 2026-12-12).
+   */
+  private signalOut(signed: string | null, report: (error: unknown) => void, answers?: number): void {
     // During migration the authenticated channel already reaches the peer.
     // Carry signed ICE signaling there instead of waiting for DHT polling.
-    if (this.switcher?.pending?.choices.includes("webrtc/1") && this.channel && this.paired?.state.status === "ready") {
+    if (this.switcher?.pending?.choices.includes("webrtc/1") && this.channel && this.paired?.state.status === "ready"
+      && (answers === undefined || answers !== this.peerOfferTs())) {
       if (signed) { this.channel.send(JSON.stringify({ t: "paired-rtc", signal: signed })); this.rtcViaChannel = true; }
       return;
     }
@@ -1449,8 +1458,8 @@ export class GhostLink {
             error: publishFailure(error) });
         };
         try {
-          if (signal && this.tracker) {
-            const kind = (JSON.parse(signal) as { t?: string }).t;
+          const { t: kind, o: answers } = signal ? JSON.parse(signal) as { t?: string; o?: number } : {};
+          if (this.tracker) {
             if (kind === "o") this.tracker.offerSent(); else if (kind === "a") this.tracker.answerSent();
           }
           const signer = options.params.profile ? options.pairing?.credentials.signer : undefined;
@@ -1460,7 +1469,7 @@ export class GhostLink {
             const turn = ++this.signalTurn;
             if (signal) {
               void fitSignedPairedSignalWith(signal, signer, this.myPubKeyZ32, options.params.peerPubKeyZ32, candidate => this.session.fitsRtcSignal(candidate))
-                .then(signed => { if (turn === this.signalTurn && !this.stopped) this.signalOut(signed, report); })
+                .then(signed => { if (turn === this.signalTurn && !this.stopped) this.signalOut(signed, report, answers); })
                 // What the seed's path throws to the data link: the attempt ends, and the next one starts afresh.
                 .catch(error => { report(error); if (turn === this.signalTurn && !this.stopped) this.dataLink.close(); });
               return;
@@ -1469,7 +1478,7 @@ export class GhostLink {
           const signed = signal && options.params.profile && options.pairing
             ? fitSignedPairedSignal(signal, options.pairing.credentials.seedB64, this.myPubKeyZ32,
               options.params.peerPubKeyZ32, candidate => this.session.fitsRtcSignal(candidate)) : signal;
-          this.signalOut(signed, report);
+          this.signalOut(signed, report, answers);
         } catch (error) { report(error); throw error; }
       },
       // An offer to a saved contact: its answer may be a while (the contact may still hold this app's old session),
@@ -2686,9 +2695,12 @@ export class GhostLink {
    * `automatic`: back to the app's rule (no choice of this side's). `choice` false: the same transport with another
    * fallback (the Fallback switch), a policy change that raises no switch intent. A choice of the transport this side
    * already chose raises none either while that choice stands (see `TransportSwitch.chose`).
+   * The Fallback switch on the transport this side chose is taken while that one's endpoint is down (Iroh's relay out
+   * of reach): the chat waits for it (WISP 100), and Fallback on lets another carry the chat meanwhile.
    */
   async setTransportPreference(preferred: PairedTransport, fallback: boolean, automatic = false, choice = true): Promise<void> {
-    if (!this.options.params.profile || !this.availableTransports.includes(preferred)) throw new Error("Transport unavailable in this runtime");
+    const waitedFor = !automatic && !choice && !this.automatic && preferred === this.preferred;
+    if (!this.options.params.profile || (!this.availableTransports.includes(preferred) && !waitedFor)) throw new Error("Transport unavailable in this runtime");
     const again = this.preferred === preferred;
     this.preferred = preferred; this.fallback = fallback; this.automatic = automatic;
     // Someone chose: a wait from before starts over (its failures, its retry, the row a failure gets).
@@ -4978,7 +4990,7 @@ export class GhostLink {
           if (frame?.t === "paired-services") {
             if (!this.supportsServices) return;
             const services = servicesFromWire(frame.s);
-            if (services) { this.peerServicesOverride = services; this.options.events?.onPresence?.(this.presence); }
+            if (services) this.peerSays(channel, "paired-services", () => { if (!this.supportsServices) return; this.peerServicesOverride = services; this.options.events?.onPresence?.(this.presence); });
             return;
           }
           if (frame?.t === "paired-payments") {
@@ -5497,8 +5509,11 @@ export class GhostLink {
     // target goes too, or the chat's native listeners are held (`canReleaseEndpoint`) until the contact is back.
     // With no change under way, a WebRTC attempt beside the native session is the contact's offer answered over the
     // session it held (`rtcOverHeld`), back after a crash: it carries the chat once open. Closed with the dead session,
-    // the contact's app waited out its offer's 90 s.
-    if (!this.candidate) { this.cancelCandidate(!!this.switcher.pending || !!this.rtcCandidateWaiter); this.switcher.stop(); this.transitionTarget = this.transitionError = undefined; }
+    // the contact's app waited out its offer's 90 s. So is an answer to the offer the contact's packet carries, change
+    // or not: that offer came on the relays, from the contact's app back after it ended mid-change (`signalOut`).
+    const answering = this.dataLink.answeringOfferTs;
+    const relayAnswer = answering !== null && answering === this.peerOfferTs();
+    if (!this.candidate) { this.cancelCandidate((!!this.switcher.pending || !!this.rtcCandidateWaiter) && !relayAnswer); this.switcher.stop(); this.transitionTarget = this.transitionError = undefined; }
     this.activeBinding = undefined;
     this.paired?.stop();
     this.paired = null;

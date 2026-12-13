@@ -41,9 +41,9 @@ export interface ReactionsHost {
   /** My member key in a private group's chat (none in a community or a 1:1 chat): a new one each time I am invited back. */
   memberKey?(chat: string): string | undefined;
   /**
-   * My highest reaction number in a chat as the chat keeps it (`StoredLink.reactionsLast`, written by the caller of
-   * `mine` with each one): the first reaction of mine in a run reads no history for it. Undefined where none is kept
-   * (a chat from before it was, a group): its history is read once in the run, as before.
+   * My highest reaction number in a chat or group as it keeps it (`StoredLink.reactionsLast`, `StoredGroup.reactionsLast`,
+   * written by the caller of `mine` with each one): the first reaction of mine in a run reads no history for it.
+   * Undefined where none is kept (one from before it was): its history is read once in the run, as before.
    */
   lastMine?(chat: string): number | undefined;
   now?(): number;
@@ -97,11 +97,10 @@ export const reactionNote = note;
 const noteSnippet = (message: StoredMessage) => replySnippet(withoutAppLink(message.text, message.card));
 
 /**
- * What a note's message is where its text is only an English fallback (`ReactionNote.kind`), for the chat list. A
- * group's only: the list holds a 1:1 chat's rows and reads it there, and a 1:1 chat's note is kept on its saved session.
+ * What a note's message is where its text is only an English fallback (`ReactionNote.kind`), for the chat list: a group's,
+ * whose rows the list never holds, and a 1:1 chat's, whose rows past its newest page it holds only once the chat opens.
  */
 function noteKind(message: StoredMessage): ReactionNoteKind | undefined {
-  if (!isGroup(message.linkId)) return undefined;
   const { card, file } = message;
   if (card?.kind === "app") return { app: { ref: card.ref, title: card.title, ...(card.version && { version: card.version }) } };
   if (file?.voice) return { voice: file.voice.duration };
@@ -457,10 +456,14 @@ export class Reactions {
     return isGroup(chat) || !this.host.keep ? Promise.resolve() : this.host.keep(chat, [...waiting]);
   }
 
-  /** A chat is gone: nothing waits for it any more, and my highest number in it is read again if it comes back. */
+  /**
+   * A chat is gone: nothing waits for it any more, and my highest number in it is read again if it comes back. Its
+   * members' windows go too: else every member heard from stayed in memory for the rest of the run.
+   */
   forget(chat: string): void {
     this.dropHeld(chat);
     for (const key of this.seen.keys()) if (key.startsWith(`${chat}\n`)) this.seen.delete(key);
+    for (const key of this.memberPace.keys()) if (key.startsWith(`${chat}\n`)) this.memberPace.delete(key);
     this.waiting.delete(chat);
     this.last.delete(chat);
     this.joined.delete(chat);
