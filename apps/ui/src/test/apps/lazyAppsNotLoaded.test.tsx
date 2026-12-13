@@ -169,6 +169,13 @@ describe("Apps and Create escrow parts whose file did not load", () => {
     expect(panel).toHaveAttribute("aria-modal", "true");
     expect(column.inert).toBe(true);
     expect(panel).toHaveFocus();
+    // Tab and Shift+Tab go round the notice's own buttons, never out to the chat under it.
+    await user.tab({ shift: true });
+    expect(within(notice).getByTestId("part-not-loaded-close")).toHaveFocus();
+    await user.tab();
+    expect(within(notice).getByTestId("part-not-loaded-retry")).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(within(notice).getByTestId("part-not-loaded-close")).toHaveFocus();
 
     await user.click(within(notice).getByTestId("part-not-loaded-close"));
     expect(stop).toHaveBeenCalledOnce();
