@@ -16,7 +16,7 @@ import { CHAT_CLOSED, chatDeletedSince, LOCKED, lockedSince, registerRunningApp,
 import type { AppsPlatform, LinkedFilesHost } from "../platform";
 import { openLayer } from "../layerHistory";
 import { ownDirection } from "../ownDirection";
-import { onCallWindowShown } from "../serviceWindows";
+import { callWindowOn, onCallWindowShown } from "../serviceWindows";
 
 export interface WebOpenerOptions {
   apps: () => AppsPlatform | null | undefined;
@@ -163,6 +163,9 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
     // Another app opened alone, pressed after this one and up while this one was on its way, is what the person wants
     // now: this one starts nothing, nor lands over it. A newer one refused meanwhile chose nothing: this one still opens.
     if (turn < aloneShown) return "superseded";
+    // Drawn over the whole app, a call's windows too: not over a call on screen, ringing or on (one that comes later
+    // closes it, below), as a contact's shared app does not. Its Open was pressed before the call came, or during it.
+    if (callWindowOn()) throw new Error("call-on: A call is on screen");
     aloneShown = turn;
     const before = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     const overlay = document.createElement("div");

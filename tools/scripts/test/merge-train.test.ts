@@ -2101,6 +2101,52 @@ describe("a pull request a person takes out of the line", () => {
   });
 });
 
+describe("a batch that closes without landing", () => {
+  /** A batch of #11-#13 on dev whose CI run (900) is still going. */
+  const going = async () => {
+    const repo = fakeRepo();
+    for (const n of [11, 12, 13]) repo.add(n, { behind: true });
+    const b = (await repo.run()).inFlight as number;
+    const sha = repo.pulls.get(b)!.sha;
+    repo.runs.set(sha, running);
+    repo.going.set(sha, [900]);
+    return { repo, b, sha };
+  };
+
+  it("cancels the batch's CI run when one of its pull requests leaves the line: nobody lands what it tests", async () => {
+    const { repo, b, sha } = await going();
+    repo.pulls.get(12)!.draft = true;
+    const r = await repo.run();
+    expect(r.closed).toEqual([b]);
+    expect(repo.cancelled).toEqual([900]);
+    expect(repo.going.has(sha)).toBe(false);
+    expect(r.log).toContain(`CANCEL batch #${b}: its CI run 900 (it closed without landing)`);
+  });
+
+  it("cancels the old batch's CI run when dev moves and the batch is rebuilt, and leaves the members' own runs be", async () => {
+    const { repo, b } = await going();
+    repo.going.set("h11", [111]); // #11's own run, on its own branch
+    repo.runBranch.set(111, "fix-11");
+    repo.tips.dev = "dev1";
+    const r = await repo.run();
+    expect(r.closed).toEqual([b]);
+    expect(repo.cancelled).toEqual([900]);
+    expect(repo.going.get("h11")).toEqual([111]);
+    expect(repo.batch()!.number).not.toBe(b);
+    expect(repo.members()).toEqual([11, 12, 13]);
+  });
+
+  it("says once that it may not cancel, and closes the batch all the same", async () => {
+    const { repo, b } = await going();
+    repo.cancelAccess.denied = "HTTP 403 Resource not accessible by integration";
+    repo.pulls.get(12)!.draft = true;
+    const r = await repo.run();
+    expect(r.closed).toEqual([b]);
+    expect(repo.cancelled).toEqual([]);
+    expect(r.log.filter((l: string) => l.includes("may not cancel workflow runs"))).toHaveLength(1);
+  });
+});
+
 describe("a green batch landing on dev", () => {
   /** A batch of `numbers`, built on dev's tip and green. `behind`: their heads do not sit on that tip (the usual case). */
   const greenBatch = async (numbers = [11, 12, 13], opts: { behind?: boolean } = {}) => {
@@ -2391,6 +2437,40 @@ describe("a green batch landing on dev", () => {
     expect(r.closed).toContain(b);
     expect(last(repo, b)).toBe("Merge train: nothing landed, and the landing stopped there: GitHub refused to merge #11 (HTTP 405 Pull Request is not mergeable). #11 #12 did not land; the ones still queued go back to the line.");
     for (const n of [11, 12]) expect(repo.pulls.get(n)).toMatchObject({ open: true, labels: [LABEL.queue] });
+  });
+
+  // 2026-12-10: GitHub refused the squash merge of two Dependabot pull requests with a 403 for 3 hours, and each run
+  // boarded them again on a new batch, with a new full CI run (21 batches). Its position comment remembers the first.
+  it("takes a pull request GitHub refuses to merge (403) in two green batches at the same head out of the line", async () => {
+    const { repo, b } = await greenBatch([11, 12, 13], { behind: true });
+    const squash = repo.gh.squash;
+    const refusal = "HTTP 403 Resource not accessible by integration";
+    repo.gh.squash = async (n: number, sha: string, title: string, message: string) => {
+      if (n !== 11) return squash(n, sha, title, message);
+      repo.merges.push(`squash #${n}`);
+      return { ok: false, status: 403, message: refusal };
+    };
+    const first = await repo.run();
+    expect(first.closed).toEqual([b]);
+    expect(first.dropped).toEqual([]);
+    expect(repo.members()).toEqual([11, 12, 13]); // once: it may be GitHub's state of the moment
+    expect(last(repo, 11)).toMatch(/in batch #\d+ into `dev`, waiting for its CI\. GitHub refused to merge it at this head \(HTTP 403 Resource not accessible by integration\) in an earlier batch; refused again, it leaves the line\./);
+
+    repo.settle();
+    const second = await repo.run();
+    expect(second.dropped).toEqual([11]);
+    expect(last(repo, second.closed[0])).toBe(
+      `Merge train: nothing landed, and the landing stopped there: GitHub refused to merge #11 (${refusal}), a second time at this head, so it left the line. #11 #12 #13 did not land; the ones still queued go back to the line.`,
+    );
+    expect(second.log).toContain(`DROP #11 (GitHub refused to merge it twice at this head: ${refusal})`);
+    expect(repo.pulls.get(11)).toMatchObject({ open: true, labels: [LABEL.failed] });
+    expect(repo.comments.get(11)!.map((c) => c.body)).toEqual([
+      `Merge train: GitHub refused to merge this pull request twice at this head, each time after its batch's CI was green (${refusal}), so it left the line: the rest of the line goes on without it. The queue app's permissions or GitHub's state of this pull request keep the app from merging it: add \`queue\` again to try once more (the train takes \`queue:failed\` off), or merge it by hand into \`dev\`.`,
+    ]);
+    expect(repo.members()).toEqual([12, 13]);
+    repo.settle();
+    await repo.run();
+    expect(repo.landed).toEqual(["#12", "#13"]);
   });
 
   it("never blocks when only the first one could merge without a bypass: the rest go back to the line", async () => {
@@ -4580,8 +4660,9 @@ describe("CI on a commit", () => {
 describe("a green CI run planned for other files", () => {
   it("names the gate of every job ci.yml's plan may leave out", () => {
     const yml = readFileSync(resolve(import.meta.dirname, "../../../.github/workflows/ci.yml"), "utf8");
-    // Each job's name and condition: `  <id>:`, then `    name: ...` and, within its first lines, `    if: needs.changes.outputs.<gate> == 'true'`.
-    const gated = [...yml.matchAll(/^ {2}[\w-]+:\n {4}name: (.+)\n(?: {4}.+\n){0,3}? {4}if: needs\.changes\.outputs\.(\w+) == 'true'$/gm)].map((m) => ({ name: m[1], gate: m[2] }));
+    // Each job's name and condition: `  <id>:`, then `    name: ...` and, within its first lines, `    if: needs.changes.outputs.<gate> == 'true'`
+    // (Frontend lint and types adds `|| <a push to dev>`: a pull request's run still skips it by its gate alone).
+    const gated = [...yml.matchAll(/^ {2}[\w-]+:\n {4}name: (.+)\n(?: {4}.+\n){0,3}? {4}if: needs\.changes\.outputs\.(\w+) == 'true'(?: \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/dev'\))?$/gm)].map((m) => ({ name: m[1], gate: m[2] }));
     expect(gated.map((j) => j.gate).sort()).toEqual(["affected", "app", "app", "full", "full", "lint", "packages", "packages", "packages", "rust", "website", "website_e2e"]);
     // The draft tier's job is skipped in every full run: it is no path gate.
     for (const { name, gate } of gated) expect([name, gateOf(name)]).toEqual([name, gate === "affected" ? undefined : gate]);
