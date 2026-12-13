@@ -810,8 +810,11 @@ export function GroupChat() {
     adminWas.current = { id: groupId, admin: isAdmin };
     setRoleSaid(said => was?.id !== groupId || !isAdmin ? "" : !was.admin ? t("group.event.adminYou") : said);
   }, [known, groupId, isAdmin, t]);
-  if (!started) return null;
-  const back = <button onClick={nav.up} className="md:hidden w-[44px] h-[44px] flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0" title={t("common.back")} aria-label={t("common.back")} data-testid="chat-back">
+  // The engine's first states come before it loaded its groups: a group missing then is not gone yet (EngineState
+  // groupsLoaded). The page opened again as the app starts (a reload, Desktop opened again) said "This group is gone".
+  const groupsLoaded = useEngineValue(state => !!state?.groupsLoaded);
+  if (!started || (!group && !groupsLoaded)) return null;
+  const back =<button onClick={nav.up} className="md:hidden w-[44px] h-[44px] flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0" title={t("common.back")} aria-label={t("common.back")} data-testid="chat-back">
     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="rtl:-scale-x-100"><path d="M15 19l-7-7 7-7" /></svg>
   </button>;
   // Deleted on another device, or an address kept from before: the header keeps its way back (the group page hides the tabs).

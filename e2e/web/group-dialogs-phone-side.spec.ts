@@ -70,7 +70,9 @@ test("on a phone on its side a group's Share and members dialogs keep inside the
   await share.getByTestId("group-share-done").click();
   await expect(page.getByTestId("group-chat")).toHaveAttribute("data-status", "active");
 
-  for (const target of await smallTargets(page, 44, "[data-testid=group-members], [data-testid=group-options]")) small.push(`group header: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+  // The call button beside them too (a group with no call node calls directly, WISP 603): it kept the mouse's 36 px.
+  await expect(page.getByTestId("p2p-group-call-join")).toBeVisible();
+  for (const target of await smallTargets(page, 44, "[data-testid=group-members], [data-testid=group-options], [data-testid=p2p-group-call-join]")) small.push(`group header: ${target.name} ${target.width}×${target.height} (${target.stops})`);
 
   for (const screen of [{ width: 844, height: 390 }, { width: 568, height: 320 }]) {
     const at = `${screen.width}×${screen.height}`;

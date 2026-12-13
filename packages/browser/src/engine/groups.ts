@@ -1235,6 +1235,17 @@ export class Groups {
 
   record(groupId: string): StoredGroup | undefined { return this.isCommunity(groupId) ? this.communities.record(groupId) : this.stored.get(groupId); }
 
+  /**
+   * Raises my highest reaction number the group keeps (`StoredGroup.reactionsLast`) to `n`, written with the next save.
+   * `known`: only where it keeps one already (a number synced from my other device: one that keeps none is read whole).
+   */
+  keepReactionsLast(groupId: string, n: number, known = false): void {
+    const group = this.record(groupId);
+    if (!group || (known && group.reactionsLast === undefined) || n <= (group.reactionsLast ?? -Infinity)) return;
+    group.reactionsLast = n;
+    this.saveSoon(group);
+  }
+
   saveGroupLight(groupId: string): void {
     const group = this.record(groupId);
     if (group) this.saveSoon(group);
