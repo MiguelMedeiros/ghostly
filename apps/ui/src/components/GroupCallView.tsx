@@ -403,6 +403,8 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
   // Everyone else by the group's own name for their key (WISP 602 § The reply): the node's name is not theirs to vouch for.
   const shown = (p: GroupCallParticipant) => (p === local || !groupNameOf ? p.name : groupNameOf(p.identity));
   const nameOf = (p: GroupCallParticipant) => (p === local ? t("calls.you") : shown(p));
+  // Your own screen has a name of its own: "You" in the others' template reads "You's screen".
+  const screenName = (p: GroupCallParticipant) => (p === local ? t("calls.group.yourScreen") : fillNames(t("calls.group.screenOf"), { name: shown(p) }));
   const order = useShareOrder(everyone.filter((p) => p.screen && p.tracks.screen).map((p) => p.identity));
   // The screen picked from the side stays large while others start and stop; once it stops, the latest is again.
   const [picked, setPicked] = useState<string | null>(null);
@@ -439,7 +441,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
       <button type="button" onClick={() => show(p.identity)} data-testid="group-call-show-screen" data-identity={p.identity} aria-label={label} title={label}
         className="absolute inset-0 z-10 cursor-pointer rounded-xl hover:bg-white/10 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-accent" />
     );
-    return <Tile key={`${p.identity}-screen`} person={p} you={p === local} kind="screen" speaking={false} name={fillNames(t("calls.group.screenOf"), { name: nameOf(p) })} face={shown(p)} menu={button} />;
+    return <Tile key={`${p.identity}-screen`} person={p} you={p === local} kind="screen" speaking={false} name={screenName(p)} face={shown(p)} menu={button} />;
   });
   // The small window shows one tile: the screen being shared, or else whoever speaks.
   const focus = presenter ?? everyone.find((p) => p.identity === activeSpeaker) ?? participants[0] ?? local;
@@ -486,7 +488,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
       {mini ? (
         <div className="call-mini-tile absolute inset-0 grid">
           {focus === presenter ? (
-            <Tile person={focus} you={focus === local} kind="screen" speaking={false} name={fillNames(t("calls.group.screenOf"), { name: nameOf(focus) })} face={shown(focus)} />
+            <Tile person={focus} you={focus === local} kind="screen" speaking={false} name={screenName(focus)} face={shown(focus)} />
           ) : (
             <Tile person={focus} you={focus === local} kind="face" speaking={focus.identity === activeSpeaker} name={nameOf(focus)} face={shown(focus)} />
           )}
@@ -511,7 +513,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
           {presenter ? (
             <>
               <div data-testid="group-call-stage" className="absolute inset-0 -z-10 grid">
-                <Tile person={presenter} you={presenter === local} kind="screen" speaking={false} name={fillNames(t("calls.group.screenOf"), { name: nameOf(presenter) })} face={shown(presenter)} whole />
+                <Tile person={presenter} you={presenter === local} kind="screen" speaking={false} name={screenName(presenter)} face={shown(presenter)} whole />
               </div>
               <div data-testid="group-call-faces" className="call-tiles absolute inset-0 pt-[calc(3.5rem+env(safe-area-inset-top))] z-10 pointer-events-none flex md:justify-end max-md:items-end">
                 <div data-testid="group-call-side" className="pointer-events-auto md:w-48 max-md:h-28 max-md:w-full shrink-0 flex md:flex-col gap-2 overflow-auto">
