@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CallOverlay } from "../../components/CallOverlay";
 import { GroupCallView, type GroupCallParticipant } from "../../components/GroupCallView";
+import { MOBILE_QUERY } from "../../hooks/useIsMobile";
 import { useViewportHeight } from "../../hooks/useViewportHeight";
 import { renderApp } from "../render";
 
@@ -76,7 +77,7 @@ beforeEach(() => {
   Object.defineProperty(window, "innerHeight", { configurable: true, get: () => inner.h });
   Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, get: () => (touch ? 5 : 0) });
   vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
-    matches: query === "(pointer: coarse)" ? touch : query === "(pointer: fine)" ? !touch : false,
+    matches: query === "(pointer: coarse)" ? touch : query === "(pointer: fine)" ? !touch : query === MOBILE_QUERY ? inner.w < 768 : false,
     media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
   }) as MediaQueryList);
   const rect = HTMLElement.prototype.getBoundingClientRect;
