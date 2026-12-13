@@ -1917,6 +1917,7 @@ export class Groups {
     this.welcomed.delete(groupId);
     this.lingering.delete(groupId);
     dropMarks(this.marks, groupId);
+    this.eventTimes.delete(groupId);
     this.authorOrder.forget(groupId);
     this.lineOrder.forget(MESSAGE_LINK(groupId));
     await this.store.deleteGroup(groupId);
@@ -2326,6 +2327,7 @@ export class Groups {
     this.signals.forget(groupId);
     // The history goes, so its unread, "@" and list time go too, as Leave's do: a later join under the id starts clean.
     dropMarks(this.marks, groupId);
+    this.eventTimes.delete(groupId);
     this.authorOrder.forget(groupId);
     this.lineOrder.forget(MESSAGE_LINK(groupId));
     for (const linkId of [...this.host.edges(groupId).values(), ...this.host.entries(groupId).values()]) await this.host.closeEdge(linkId);
