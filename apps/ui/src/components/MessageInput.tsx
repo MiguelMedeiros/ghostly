@@ -32,7 +32,7 @@ import { useLinkPreviewDraft } from "../hooks/useLinkPreviewDraft";
 import { useEngineValue } from "../lib/engineState";
 import { AttachmentSheet } from "./composer/AttachmentSheet";
 import { dragCarriesFiles, droppedFiles, pastedFiles, pasteIsPictureOnly, pasteKeepsFiles, pasteNamesFiles, pasteShowsNothing, PLATFORM_PASTE_FILES, platformDroppedFiles, platformPastedFiles, someNames, type PlatformFiles } from "../lib/pastedFiles";
-import { keepEditWords, keptEditWords } from "../lib/keptEdits";
+import { keepEditWords, keptEditPicks, keptEditWords } from "../lib/keptEdits";
 import { keepShareFor, onShareChange, peekShareFor, shareFiles, shareText, takeShareFor, type IncomingShare } from "../lib/incomingShare";
 import { fitFieldHeight, useFieldFitsView } from "./composer/fieldHeight";
 import { useKeptOnScreen } from "./composer/keptOnScreen";
@@ -48,6 +48,7 @@ import { TranslatePreview } from "./composer/TranslatePreview";
 import { translationStale, useDraftTranslation, type ComposerTranslation, type DraftTranslationFailure } from "../hooks/useDraftTranslation";
 import { draftDirection, languageName } from "../lib/documentLanguage";
 import { carryMentions } from "../lib/translateDraft";
+import { chosenIn, type ChosenMention } from "../lib/parse/mentions";
 import { translateEnabled } from "../lib/translateFlag";
 import { isConvertibleVideo, prepareVideo, type PreparedVideo } from "../lib/videoSend";
 import { cancelConverting, claimFiles, converted, endConverting, endPreparing, releaseFiles, sayInChat, startConverting, startPreparing, useFilesOnTheirWay } from "../lib/filesOnTheirWay";
@@ -152,7 +153,8 @@ interface MessageInputProps {
 export interface SentTranslation { to: string; original: string }
 
 /** A message sent from the field, waiting for the one before it to go. */
-interface Outgoing { words: string; named: GroupMention[]; preview?: LinkPreview; translated?: SentTranslation }
+/** `originalNamed`: with a translation, the mentions of the draft it was made from, which is what comes back if refused. */
+interface Outgoing { words: string; named: GroupMention[]; preview?: LinkPreview; translated?: SentTranslation; originalNamed?: GroupMention[] }
 
 const DEFAULT_MAX = 500;
 const TOAST_DURATION = 5_000;
@@ -278,7 +280,9 @@ export function MessageInput({
   const draftPicker = useMentionPicker({ mentions, text: draftAside.current ?? text, setText, textareaRef, caretRef, kept: () => draftId ? getSessionDraftMentions(draftId) : [] });
   const editPicker = useMentionPicker({ mentions, text, setText, textareaRef, caretRef });
   const editPickerRef = useRef(editPicker); editPickerRef.current = editPicker;
+  const editPicks = editPicker.picked;
   const picker = edit ? editPicker : draftPicker;
+  const pickerRef = useRef(picker); pickerRef.current = picker;
   const pickedNow = draftPicker.chosen;
   // Translate what I send, this chat's choice on this device (the Translation sheet).
   const translatesSend = useTranslatesWhatISend(draftId);
@@ -317,6 +321,28 @@ export function MessageInput({
     if (!locked && (!active || active === document.body)) (touchOnly() ? plusRef : textareaRef).current?.focus({ preventScroll: true });
   });
 
+  // Send pressed from the keyboard (a click never takes the focus from the field): the field empties, so the mic takes
+  // Send's place, or Send is disabled where nothing records, and the focus fell to the page. It goes back to the field;
+  // one disabled for the send gets it once it is enabled again. On a touch screen the field would bring up the
+  // keyboard: the +. A send refused with its words kept leaves Send as it was, with the focus.
+  const sendButtonRef = useRef<HTMLButtonElement | null>(null);
+  const sendHadFocus = useRef(false);
+  const sendRef = useCallback((button: HTMLButtonElement) => {
+    sendButtonRef.current = button;
+    return () => { sendHadFocus.current = document.activeElement === button; sendButtonRef.current = null; };
+  }, []);
+  useLayoutEffect(() => {
+    const gone = sendHadFocus.current;
+    sendHadFocus.current = false;
+    const active = document.activeElement, send = sendButtonRef.current;
+    const lost = gone ? !active || active === document.body || !active.isConnected : !!send && active === send && send.disabled;
+    if (!lost || locked) return;
+    const input = textareaRef.current;
+    if (touchOnly()) plusRef.current?.focus({ preventScroll: true });
+    else if (input?.disabled) focusedWhenDisabled.current = true;
+    else input?.focus({ preventScroll: true });
+  });
+
   // Answering a message: the words go in the field at once, as in WhatsApp.
   const replyKey = reply?.key;
   useEffect(() => {
@@ -325,7 +351,8 @@ export function MessageInput({
 
   // Editing: the message's words in the field, the caret at their end; the draft is kept aside until the edit ends.
   // An edit open as this composer went (the chat left for the Share to… picker) comes back with the words typed into it
-  // (lib/keptEdits.ts); the draft set aside is the one in storage, the field's as the composer opens.
+  // and the members picked in them (lib/keptEdits.ts); the draft set aside is the one in storage, the field's as the
+  // composer opens.
   const editKey = edit?.key, editText = edit?.text;
   /** The words an edit opened with, until the field shows them: before that, the field still holds the draft. */
   const editOpening = useRef<string | null>(null);
@@ -335,6 +362,8 @@ export function MessageInput({
     const words = (draftId && keptEditWords(draftId, editKey)) ?? editText;
     editOpening.current = words;
     caretRef.current = words.length;
+    // Placed in these words: another message's edit opened over this one names none of its members.
+    editPickerRef.current.restore(words, draftId ? keptEditPicks(draftId, editKey) : []);
     setText(words);
     textareaRef.current?.focus({ preventScroll: true });
   }, [draftId, editKey, editText]);
@@ -344,8 +373,8 @@ export function MessageInput({
       if (text !== editOpening.current) return;
       editOpening.current = null;
     }
-    keepEditWords(draftId, editKey, text);
-  }, [draftId, editKey, text]);
+    keepEditWords(draftId, editKey, text, editPicks);
+  }, [draftId, editKey, text, editPicks]);
   /** `typed`: what the person wrote while the edit was being saved, which is not the edit: it joins the draft set aside. */
   const endEdit = (typed = "") => {
     const aside = draftAside.current ?? "";
@@ -476,13 +505,43 @@ export function MessageInput({
 
   /**
    * What could not go comes back to the field, before what is typed there now: the failed words, then those that waited
-   * behind them. Nothing is dropped. With the chat left meanwhile, it is its draft that gets them.
+   * behind them. Nothing is dropped. With the chat left meanwhile, it is its draft that gets them. With an edit open, the
+   * field holds the edit: they go to the draft set aside (and to storage, as the chat may be left before the edit ends).
+   * The members each named come back with them, in their places, and so do those picked in what is there now.
    */
-  const giveBack = (words: string[]) => {
-    const back = (now: string) => [...words, now].filter((part) => part.trim()).join("\n");
-    if (mounted.current) { setText(back); return; }
+  const giveBack = (failed: { words: string; named: GroupMention[] }[]) => {
+    const back = (now: string, kept: ChosenMention[]) => {
+      const parts = [...failed, { words: now, named: [] }].filter((part) => part.words.trim());
+      const picks: ChosenMention[] = [];
+      let at = 0;
+      for (const part of parts) {
+        picks.push(...chosenIn(part.words, part.named).map((pick) => ({ ...pick, at: pick.at! + at })));
+        at += part.words.length + 1;
+      }
+      // What is there now was not sent: its picks are kept as they are, moved along by the words put before it.
+      const before = at - now.length - 1;
+      if (now.trim()) picks.push(...kept.map((pick) => pick.at === undefined ? pick : { ...pick, at: pick.at + before }));
+      return { text: parts.map((part) => part.words).join("\n"), picks };
+    };
+    const aside = draftAside.current;
+    if (mounted.current && aside !== null) {
+      const { text: draft, picks } = back(aside, draftPicker.chosen());
+      draftAside.current = draft;
+      draftPicker.restore(draft, picks);
+      const id = draftIdRef.current;
+      if (id) setSessionDraftLater(id, () => { const found = findSecret(draft); setSessionDraft(id, found && found.kind !== "cashu" ? "" : draft, picks); });
+      return;
+    }
+    if (mounted.current) {
+      const { text: words, picks } = back(textRef.current, pickerRef.current.chosen());
+      pickerRef.current.restore(words, picks);
+      setText(words);
+      return;
+    }
     const id = draftIdRef.current;
-    if (id) setSessionDraft(id, back(getSessionDraft(id)));
+    if (!id) return;
+    const { text: words, picks } = back(getSessionDraft(id), getSessionDraftMentions(id));
+    setSessionDraft(id, words, picks);
   };
 
   /**
@@ -505,7 +564,7 @@ export function MessageInput({
         }
         if (err) {
           // A translation comes back as the draft it was made from: sent from the field again, it would go as plain text.
-          const failed = outbox.current.splice(0).map((o) => o.translated?.original ?? o.words);
+          const failed = outbox.current.splice(0).map((o) => o.translated ? { words: o.translated.original, named: o.originalNamed ?? [] } : { words: o.words, named: o.named });
           if (mounted.current) showToast(err);
           giveBack(failed);
           return;
@@ -562,7 +621,9 @@ export function MessageInput({
     drafting.close();
     picker.reset();
     linkPreview.reset();
+    // Empty at once: a refusal that answers before the field renders again gives back the words, not them twice.
     setText("");
+    textRef.current = "";
     onTyping?.(false);
     if (draftId) setSessionDraft(draftId, "");
     if (textareaRef.current) textareaRef.current.style.height = "auto";
@@ -586,7 +647,8 @@ export function MessageInput({
     const named = carryMentions(text, picker.compose(text), words);
     // Already in that language: it goes as typed, with nothing to keep beside it. A draft holding a seed or a key is
     // not kept either, as it is not kept as a draft: only ecash is.
-    await queue({ words, named, preview: linkPreview.preview ?? undefined, ...(!shown.same && keepsOriginal(shown.source) && { translated: { to: shown.to, original: shown.source } }) });
+    await queue({ words, named, preview: linkPreview.preview ?? undefined, ...(!shown.same && keepsOriginal(shown.source) && {
+      translated: { to: shown.to, original: shown.source }, originalNamed: carryMentions(text, picker.compose(text), shown.source) }) });
   };
 
   /** Whether a draft sent translated keeps its original: not one holding a seed or a key (ecash is kept, as drafts keep it). */
@@ -623,7 +685,7 @@ export function MessageInput({
       const bytes = new TextEncoder().encode(words.trim()).length;
       if ((maxBytes && bytes > maxBytes) || (textBytes && bytes > textBytes)) return false;
       void queue({ words: words.trim(), named: carryMentions(source, named, words.trim()), preview: linkPreview.preview ?? undefined,
-        ...(keepsOriginal(source) && { translated: { to, original: source } }) });
+        ...(keepsOriginal(source) && { translated: { to, original: source }, originalNamed: named }) });
       return true;
     });
     return true;
@@ -1116,7 +1178,7 @@ export function MessageInput({
       </span>
       {toastAction && (
         <button type="button" data-testid="composer-toast-action" onClick={() => { toastAction.run(); hideToast(); }}
-          className="-my-1.5 min-h-8 max-md:min-h-[44px] shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
+          className="-my-1.5 min-h-8 touch:min-h-[44px] shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
           {toastAction.label}
         </button>
       )}
@@ -1160,7 +1222,7 @@ export function MessageInput({
       )}
       {shownConverting && (
         <button ref={cancelRef} type="button" data-testid="video-convert-cancel" onClick={() => cancelConverting(filesId, shown)}
-          className="min-h-6 max-md:min-h-[44px] shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
+          className="min-h-6 touch:min-h-[44px] shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
           {t("common.cancel")}
         </button>
       )}
@@ -1189,7 +1251,7 @@ export function MessageInput({
         onChoose={(code) => guardThen(() => void drafting.translateInto(code, text, picker.compose(text)))} onAgain={translateAgain}
         onSendTranslation={() => void sendTranslation()} onSendOriginal={() => void handleSubmit()}
         onCancel={() => { drafting.close(); textareaRef.current?.focus({ preventScroll: true }); }} />}
-      {linkPreview.draft && <LinkPreviewDraftCard draft={linkPreview.draft} onRemove={linkPreview.remove} />}
+      {linkPreview.draft && <LinkPreviewDraftCard draft={linkPreview.draft} onRemove={() => { linkPreview.remove(); textareaRef.current?.focus({ preventScroll: true }); }} />}
       <div className="composer-row flex items-end gap-2 relative">
         {/* One rounded field: the +, the emoji/GIF panel's smiley and the message. */}
         <div ref={fieldRef} className="composer-field" data-disabled={disabled || undefined}>
@@ -1262,6 +1324,7 @@ export function MessageInput({
             onRecordingChange={(taking) => onTyping?.(taking, "recording")}
           />
         ) : <button
+          ref={sendRef}
           aria-label={sendsTranslated && translation?.language ? t("composer.translate.sendTranslated", { language: languageName(translation.language, language) }) : t("composer.sendMessage")}
           // The field keeps the focus: a tap on Send would take it (and on a phone close the keyboard) mid-conversation.
           onMouseDown={(e) => e.preventDefault()}

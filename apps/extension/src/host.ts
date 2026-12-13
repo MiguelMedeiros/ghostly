@@ -9,7 +9,7 @@ import { loadSettings } from "../../ui/src/lib/settings";
 import { languageTag, textDirection } from "../../ui/src/lib/documentLanguage";
 import { translatorFor } from "../../ui/src/locales";
 import { activeNamespace, markEngineRestart, pageNamespace, pageProfileIsCurrent, startAsProfileInUse } from "./profile";
-import { setServiceWindowsCloser } from "../../ui/src/lib/serviceWindows";
+import { otherPageUnlocked, setServiceWindowsCloser } from "../../ui/src/lib/serviceWindows";
 import { allowLocalAccess, forgetLocalAccess, localAccessPatterns, releaseUnusedLocalAccess, withLocalAccess } from "./localAccess";
 import { localOriginAllowed } from "./localAllowList";
 import { activeProfileId } from "../../ui/src/lib/profiles";
@@ -60,8 +60,13 @@ engine.subscribe(() => {
   if (listed.length) openedViewers.noteUpTo(MAX_SERVICES, ...listed);
 });
 
-// A contact's app tabs close when the profile locks, as Desktop's windows do: the worker serves them, page or not.
-setServiceWindowsCloser(() => void chrome.runtime.sendMessage({ target: "background", type: "close-services" } satisfies RuntimeMessage).catch(() => {}));
+// A contact's app tabs close when the profile locks, as Desktop's windows do: the worker serves them, page or not. A
+// tab that locks alone (it started locked, or its own time away was up) leaves them to another tab still unlocked:
+// that one may have opened them, and is in use.
+setServiceWindowsCloser((why) => void (async () => {
+  if (why === "page" && (await otherPageUnlocked())) return;
+  await chrome.runtime.sendMessage({ target: "background", type: "close-services" } satisfies RuntimeMessage);
+})().catch(() => {}));
 
 /** The viewer tab's error page in the profile's language, as it is now, and the app's name as the chat lists it. */
 export function viewerPage(app?: string): ViewerPage {

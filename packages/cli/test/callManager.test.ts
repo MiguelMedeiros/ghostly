@@ -837,11 +837,14 @@ describe("two call managers", { timeout: 60_000 }, () => {
     expect(Date.now() - cut).toBeLessThan(2000);
     expect(stalled).toMatchObject({ chat: "chat-ab", direction: "out", silentMs: expect.any(Number) });
     expect(stalled.silentMs).toBeGreaterThanOrEqual(800);
+    // Whole ms, like `call.ended`'s `duration`: the audio's clock reads fractions.
+    expect(Number.isInteger(stalled.silentMs)).toBe(true);
     expect(a.calls.get(undefined)).toMatchObject({ state: "connected", stalled: true });
 
     stack.deaf(false);
     const resumed = await until(() => a.events.find((e) => e.type === "call.resumed"));
     expect(resumed.silentMs).toBeGreaterThanOrEqual(800);
+    expect(Number.isInteger(resumed.silentMs)).toBe(true);
     expect(a.calls.get(undefined)).toMatchObject({ state: "connected", stalled: false });
 
     stack.deaf(true);
@@ -1398,6 +1401,30 @@ describe("two call managers", { timeout: 60_000 }, () => {
     await b.calls.stopAll();
   });
 
+  // As the apps do (#9659): the contact answered, and their app died before the connection came up.
+  it("a contact whose app died after answering and who calls again while the call placed here connects: it ends, sends no hang-up, and their call rings", async () => {
+    const { a, b } = pairOfManagers();
+    b.calls.setAuto({ on: true, from: [], rate: 16000 });
+    // Their new call comes right behind their answer, before the connection is up here.
+    const heard = a.calls.onSignal.bind(a.calls);
+    a.calls.onSignal = (chat, json) => {
+      heard(chat, json);
+      const signal = parseCallSignal(json, Date.now());
+      if (signal?.t !== "a") return;
+      expect(a.calls.list()).toMatchObject([{ direction: "out", state: "connecting" }]);
+      heard(chat, heardCallSignal(JSON.stringify({ ...signal, t: "o", ts: signal.ts + 1000, o: undefined }), Date.now()));
+    };
+    await a.calls.start("chat-ab", {});
+    await until(() => a.events.find((e) => e.type === "call.incoming")).catch(diagnose(a, b));
+    expect(a.events.map((e) => e.type)).toEqual(["call.outgoing", "call.ended", "call.incoming"]);
+    expect(a.events.find((e) => e.type === "call.ended")).toMatchObject({ direction: "out", reason: "remote-hangup" });
+    // A hang-up would end their new call there as declined.
+    expect(signalsOf(a, "h")).toEqual([]);
+    expect(a.calls.list()).toMatchObject([{ direction: "in", state: "ringing" }]);
+    await a.calls.stopAll();
+    await b.calls.stopAll();
+  });
+
   it("a caller whose app died and who calls again starts over: the call answered here ends, sends no hang-up, and their call rings", async () => {
     const { a, b } = pairOfManagers();
     b.calls.setAuto({ on: true, from: [], rate: 16000 });
@@ -1566,6 +1593,25 @@ describe("two call managers", { timeout: 60_000 }, () => {
     expect(a.calls.list()).toEqual([]);
     expect(a.events.find((e) => e.type === "call.ended")).toMatchObject({ direction: "out", reason: "hangup" });
     expect(await until(() => b.events.find((e) => e.type === "call.ended"))).toMatchObject({ reason: "remote-hangup" });
+    await a.calls.stopAll();
+    await b.calls.stopAll();
+  });
+
+  // The contact blocked while call start loaded the media stack: endBlocked ran before the call was there to end, and
+  // the call rang at the blocked contact's side until it went unanswered.
+  it("a contact blocked while call start loads the media stack is not called", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const { a, b } = pairOfManagers({ a: async () => { await gate; return loadCallStack(); } });
+    const started = a.calls.start("chat-ab", {});
+    a.link.blocked = true;
+    a.link.callsUnavailable = "You blocked this contact. Unblock them to call";
+    await a.calls.endBlocked();
+    release();
+    await expect(started).rejects.toMatchObject({ code: "unavailable", message: "You blocked this contact. Unblock them to call" });
+    expect(a.calls.list()).toEqual([]);
+    expect(a.signals).toEqual([]);
+    expect(a.events).toEqual([]);
     await a.calls.stopAll();
     await b.calls.stopAll();
   });
@@ -1826,6 +1872,29 @@ describe("two call managers", { timeout: 60_000 }, () => {
       });
     });
 
+    // The contact's call held back while call start loaded the media stack: checked only before the load, ours was
+    // placed over theirs, which wins on their side, and neither call was ever answered.
+    it("a contact's call held back while call start loads the media stack rings here, and ours is not placed", async () => {
+      const at = Date.now();
+      const { caller, offer, hangUp } = await offered();
+      let gated = false, release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const callee = lone("chat-ba", { now: () => at, stack: async () => { if (gated) await gate; return loadCallStack(); } });
+      // A call that barely rang: the next one that comes right after it is held back.
+      callee.side.calls.onSignal("chat-ba", offer());
+      callee.side.calls.onSignal("chat-ba", hangUp());
+      await settled();
+      gated = true;
+      const started = callee.side.calls.start("chat-ba", {});
+      callee.side.calls.onSignal("chat-ba", offer());
+      release();
+      await expect(started).rejects.toMatchObject({ code: "busy", message: "The contact is calling: their call rings here (ghostly call answer chat-ba)" });
+      expect(callee.side.calls.list()).toMatchObject([{ direction: "in", state: "ringing" }]);
+      expect(signalsOf(callee.side, "o")).toEqual([]);
+      await caller.side.calls.stopAll();
+      await callee.side.calls.stopAll();
+    });
+
     // The daemon's log (daemon.log) only grows: a line per call a contact's loop places would fill the disk at its pace.
     it("a contact ringing and hanging up over and over writes one line to the daemon's log for the burst, not one per call", async () => {
       const at = Date.now();
@@ -1900,6 +1969,36 @@ describe("two call managers", { timeout: 60_000 }, () => {
     await a.calls.hangup(undefined);
     await Promise.all([alice.ended, bob.ended]);
     expect(await until(() => b.events.find((e) => e.type === "call.ended"))).toMatchObject({ reason: "remote-hangup" });
+  });
+
+  it("a contact who offers again while the answered call makes its new connection: the newer offer is answered, not dropped", async () => {
+    // The contact's app restarted as this side answered its second offer: the old connection is closed by then and the
+    // new one not made yet. The answer to the second offer would be ignored there, and the call fail on both sides.
+    let codecs = 0;
+    let offerAgain: (() => void) | null = null;
+    // A connection's audio takes two codecs, its encoder then its decoder: the 4th is the second answer's decoder.
+    const hooked = async () => {
+      const real = await loadCallStack();
+      if (typeof real === "string") return real;
+      return { ...real, opus: (rate: Parameters<CallStack["opus"]>[0]) => { if (++codecs === 4) offerAgain?.(); return real.opus(rate); } };
+    };
+    const { a, b } = pairOfManagers({ a: refusingStack(1), b: hooked, maxRedials: 1 + MAX_REDIALS });
+    b.calls.setAuto({ on: true });
+    let newer = 0;
+    offerAgain = () => {
+      const last = signalsOf(a, "o").map((s) => JSON.parse(s!)).at(-1);
+      newer = last.ts + 1000;
+      b.calls.onSignal("chat-ba", heardCallSignal(JSON.stringify({ ...last, ts: newer }), Date.now()));
+    };
+    await a.calls.start("chat-ab", {});
+    await until(() => newer && signalsOf(b, "a").length >= 2, 20_000).catch(diagnose(a, b));
+    const offers = signalsOf(a, "o").map((s) => JSON.parse(s!).ts);
+    expect(offers).toHaveLength(2);
+    // The second offer's connection is closed unanswered: only the first offer and the newest are answered.
+    expect(signalsOf(b, "a").map((s) => JSON.parse(s!).o)).toEqual([offers[0], newer]);
+    expect(signalsOf(b, "h")).toEqual([]);
+    await a.calls.stopAll();
+    await b.calls.stopAll();
   });
 
   // Linux arm64 runners saw the race twice in a row (CI run 36667046330): one start-over was not enough.

@@ -3,7 +3,7 @@ import { wordlist } from "@scure/bip39/wordlists/english.js";
 import { parsePaymentAmount, type WalletNetwork } from "@ghostly/core";
 import type { EngineState, NetworkWalletsView, PaymentView, PendingOnchainSwapView, WalletInstanceView, WalletOffer, WalletType } from "@ghostly/browser/shared/types";
 import { isTerminalOnchainSwapState } from "@ghostly/browser/engine/cashuOnchainRows";
-import { bool, chatOf, inviteTaken, node, num, oneOf, onlyKeys, ownChatOf, sentAt, state, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
+import { bool, chatOf, inviteTaken, node, num, oneOf, onlyKeys, ownChatOf, paymentsOf, sentAt, state, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { paymentNetwork } from "@ghostly/browser/engine/paymentAdapters/walletInstances";
 import { CASHU_MINT_SOURCE } from "@ghostly/browser/engine/paymentAdapters/providers/cashuMint";
 import { normalizeMintUrl } from "@ghostly/browser/engine/wallet";
@@ -410,7 +410,7 @@ function mintNotOffered(error: unknown): CliError | undefined {
 /** The payment `payment reclaim` names, one this profile keeps. */
 function paymentToReclaim(ctx: ApiContext, params: Params): void {
   const id = str(params, "payment", true);
-  if (!state(ctx).payments[id]) throw new CliError("not_found", `No payment ${shownValue(id)} (ghostly payment list)`);
+  if (!Object.hasOwn(paymentsOf(ctx), id)) throw new CliError("not_found", `No payment ${shownValue(id)} (ghostly payment list)`);
 }
 
 /** What a one-shot looks up before any chat starts (api.ts `startOnceFound`). */
@@ -556,7 +556,7 @@ const WALLETS: Record<string, Method> = {
 
   async "wallet.receive"(ctx, params) {
     takesOnly(params, "wallet.receive");
-    const amount = num(params, "amount", 0, { min: 1 });
+    const amount = num(params, "amount", 0, { min: 1, whole: true });
     if (!amount) throw new CliError("bad_request", "amount is required");
     const n = network(params);
     await federationsOpen(ctx);
@@ -655,7 +655,7 @@ const WALLETS: Record<string, Method> = {
     const n = network(params);
     if (!isInvoice(text)) {
       // A Lightning address or an LNURL (`payShape`).
-      const amount = num(params, "amount", 0, { min: 1 });
+      const amount = num(params, "amount", 0, { min: 1, whole: true });
       if (!amount) throw new CliError("bad_request", "amount is required to pay a Lightning address or LNURL");
       // Asked before the address's server hears of the payment (and its comment).
       if (n === "mainnet" && !bool(params, "confirmReal")) throw new CliError("confirm", "This pays real money (Mainnet): pass --confirm-real to confirm this payment");
@@ -668,9 +668,9 @@ const WALLETS: Record<string, Method> = {
     await federationsOpen(ctx);
     const quote =await node(ctx).walletQuoteInvoice({ invoice, network: n, ...(card ? { card } : {}) });
     // With an invoice, --amount is what the payer expects it to ask: the invoice's writer never decides past it.
-    const expected = isInvoice(text) ? num(params, "amount", 0, { min: 1 }) : 0;
+    const expected = isInvoice(text) ? num(params, "amount", 0, { min: 1, whole: true }) : 0;
     if (expected && quote.amount !== expected) throw new CliError("refused", `The invoice asks ${satsText(quote.amount)}, not the ${expected} given with --amount`);
-    const maxFee = params.maxFee === undefined ? null : num(params, "maxFee", 0);
+    const maxFee = params.maxFee === undefined ? null : num(params, "maxFee", 0, { whole: true });
     if (maxFee !== null && quote.feeReserve > maxFee) throw new CliError("refused", `The fee may reach ${satsText(quote.feeReserve)}, more than the ${maxFee} allowed`);
     const paid = await node(ctx).walletPayQuote({ quote: quote.quote, mint: quote.mint, ...(note ? { note } : {}), ...real(params), ...(chat ? { linkId: chat.id, invoice } : {}) });
     const source = (quote as { source?: string }).source ?? quote.mint;
@@ -684,7 +684,7 @@ const WALLETS: Record<string, Method> = {
     // Money moves: a contact's own name or a prefix of its id never names the chat.
     const link = ownChatOf(ctx, params);
     inviteTaken(link);
-    const amount = num(params, "amount", 0, { min: 1 });
+    const amount = num(params, "amount", 0, { min: 1, whole: true });
     if (!amount) throw new CliError("bad_request", "amount is required");
     const n = network(params);
     if (n === "mainnet" && !bool(params, "confirmReal")) throw new CliError("confirm", "This pays real money (Mainnet): pass --confirm-real to confirm this payment");
@@ -705,7 +705,8 @@ const WALLETS: Record<string, Method> = {
     const link = chatOf(ctx, params);
     const method = params.method === undefined ? undefined : oneOf(params, "method", PAY_METHODS, "cashu");
     const n = network(params);
-    const amount = method === "usdt" && typeof params.amount === "string" ? tokenUnits(params.amount, netView(state(ctx), n)?.usdt?.decimals ?? 6) : num(params, "amount", 0, { min: 1 });
+    // The wallet's decimals without every chat's view: `state(ctx).wallet` is the engine's `walletView`.
+    const amount = method === "usdt" && typeof params.amount === "string" ? tokenUnits(params.amount, node(ctx).walletView.networks?.[n]?.usdt?.decimals ?? 6) : num(params, "amount", 0, { min: 1, whole: true });
     if (!amount) throw new CliError("bad_request", "amount is required");
     const rail = params.rail === undefined ? undefined : oneOf(params, "rail", ["cashu", "lightning"] as const, "cashu");
     await federationsOpen(ctx);
@@ -713,19 +714,19 @@ const WALLETS: Record<string, Method> = {
       linkId: link.id, amount, timestamp: sentAt(), network: n,
       ...(memo ? { memo } : {}), ...(method ? { method } : {}), ...(rail ? { rail } : {}), ...(card ? { card } : {}),
     }).catch((error: unknown) => { throw (!method || method === "cashu") && error instanceof Error && NO_MINT.test(error.message) ? noWalletOf(ctx, n, error) : error; });
-    const asked = state(ctx).payments[paymentId];
+    const asked = paymentsOf(ctx)[paymentId];
     return { chat: link.id, paymentId, ...(asked ? { amount: asked.amount, unit: asked.unit, ...tokenDecimals(asked) } : {}) };
   },
 
   /** Pays a request the contact made in a chat. */
   async "chat.payRequest"(ctx, params) {
     takesOnly(params, "chat.payRequest");
-    // Money moves: a contact's own name or a prefix of its id never names the chat.
-    const s = state(ctx);
-    const link = ownChatOf(ctx, params, s);
+    // Money moves: a contact's own name or a prefix of its id never names the chat. The chat named by its id, and the
+    // payment, are read alone (`paymentsOf`): every chat's view was built for them, twice when it paid.
+    const link = ownChatOf(ctx, params);
     const paymentId = str(params, "payment", true);
     const card = cardParam(params);
-    const request = s.payments[paymentId];
+    const request = paymentsOf(ctx)[paymentId];
     // Said as `payment check` says it: the id quoted, where this chat's payments are listed, and a payment of this chat
     // that is no request named as what it is (it read "No request", as if nothing had that id).
     const listed = `(ghostly payment list --chat ${link.id})`;
@@ -740,8 +741,8 @@ const WALLETS: Record<string, Method> = {
     if (n === "mainnet" && !bool(params, "confirmReal")) throw new CliError("confirm", "This request is for real money (Mainnet): pass --confirm-real to confirm this payment", { network: n });
     const via = params.via === undefined ? undefined : oneOf(params, "via", ["lightning"] as const, "lightning");
     await federationsOpen(ctx);
-    await node(ctx).payRequest({ linkId: link.id, paymentId, network: n, ...(via ? { via } : {}), ...(params.maxFee !== undefined ? { maxFee: num(params, "maxFee", 0) } : {}), ...(card ? { card } : {}), ...real(params) });
-    return paymentJson(state(ctx).payments[paymentId] ?? request);
+    await node(ctx).payRequest({ linkId: link.id, paymentId, network: n, ...(via ? { via } : {}), ...(params.maxFee !== undefined ? { maxFee: num(params, "maxFee", 0, { whole: true }) } : {}), ...(card ? { card } : {}), ...real(params) });
+    return paymentJson(paymentsOf(ctx)[paymentId] ?? request);
   },
 
   /** Which ways of paying this chat takes, per network (the chat's Accept switches). */
@@ -764,21 +765,24 @@ const WALLETS: Record<string, Method> = {
       return value as WalletNetwork[];
     })();
     await node(ctx).setChatPaymentMethods({ linkId: link.id, methods: { [method]: on }, ...(nets ? { networks: { [method]: nets } } : {}) });
-    const now = state(ctx).links.find((l) => l.id === link.id);
+    const now = node(ctx).chatView(link.id);
     return { chat: link.id, methods: now?.paymentMethods ?? null, networks: now?.paymentNetworks ?? null };
   },
 
+  /**
+   * Every payment, newest first, or one chat's. The payments alone (`paymentsOf`), and a chat named by its id read
+   * alone (`chatOf`): it built every chat's view for them, 30-80 ms at 2,000 chats.
+   */
   async "payment.list"(ctx, params) {
-    const s = state(ctx);
-    const chat = params.chat === undefined ? null : chatOf(ctx, params, s).id;
-    const payments = Object.values(s.payments).filter((p) => !chat || p.linkId === chat).sort((a, b) => b.createdAt - a.createdAt).map(paymentJson);
+    const chat = params.chat === undefined ? null : chatOf(ctx, params).id;
+    const payments = Object.values(paymentsOf(ctx)).filter((p) => !chat || p.linkId === chat).sort((a, b) => b.createdAt - a.createdAt).map(paymentJson);
     return { payments };
   },
 
+  /** The chat named by its id and the payment read alone, as `payment list` reads them. */
   async "payment.check"(ctx, params) {
-    const s = state(ctx);
-    const link = chatOf(ctx, params, s);
-    const p = s.payments[str(params, "payment", true)];
+    const link = chatOf(ctx, params);
+    const p = paymentsOf(ctx)[str(params, "payment", true)];
     if (p?.linkId !== link.id) throw new CliError("not_found", `No payment ${shownValue(str(params, "payment", true))} in this chat (ghostly payment list --chat ${link.id})`);
     // The contact's app is asked to look for a request it made: one of mine, or a payment, has nothing to look for.
     if (p.kind !== "request" || p.direction !== "in") throw new CliError("bad_request", `${JSON.stringify(p.id)} is ${p.kind === "request" ? "your own request" : p.direction === "out" ? "a payment you sent" : "a payment you received"}: payment check is for a request the contact made of you`);
@@ -790,7 +794,7 @@ const WALLETS: Record<string, Method> = {
     takesOnly(params, "payment.reclaim");
     paymentToReclaim(ctx, params);
     await node(ctx).reclaimPayment({ paymentId: str(params, "payment", true) });
-    const p = state(ctx).payments[str(params, "payment", true)];
+    const p = paymentsOf(ctx)[str(params, "payment", true)];
     return p ? paymentJson(p) : { paymentId: str(params, "payment", true) };
   },
 };

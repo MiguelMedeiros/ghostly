@@ -10,6 +10,7 @@ import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import type { Removal } from "./removals";
 import { groupReply } from "../shared/replies";
 import { droppedPin, pinOfFormerMember, pinView } from "./pins";
+import type { ReactionOutcome } from "./reactions";
 import { db, type ChatMessageSummary, type MessageSummaryOptions } from "./db";
 import { GroupRows } from "./groupRows";
 import { traceJoin } from "./joinTrace";
@@ -69,7 +70,7 @@ export interface GroupsHost {
   /** Whether the link's connection is open, whatever the other app announces on it. Absent: not known. */
   linkOpen?(linkId: string): boolean;
   /** A group's history (or newest window when `partial` is true) as its load read it at start. */
-  loaded?(groupId: string, history: StoredMessage[], partial?: boolean): void;
+  loaded?(groupId: string, history: StoredMessage[], partial?: boolean): void | Promise<void>;
   /** A name for a contact chat, for the invitation. */
   contactName(linkId: string): string | undefined;
   /** Member key → edge link id, for the edges of this group that exist. */
@@ -109,10 +110,11 @@ export interface GroupsHost {
    * `background`: a periodic look that can wait, spending only part of the relays' budget. `door`: a community hub's
    * own records (the knock bell it reads as the door, its lobby, the beacon; its reads only while someone is coming in)
    * and a member's request in a hub's lobby (`PkarrRequestOptions.door`). `back`: a community member's way back to an
-   * edge while it has none up (`Communities.wayBack`), within its own allowance (`PkarrRequestOptions.back`).
+   * edge while it has none up (`Communities.wayBack`), within its own allowance (`PkarrRequestOptions.back`). `bell`: the
+   * door's read of its knock bell, before the other background looks (`PkarrRequestOptions.bell`).
    */
   publish(identity: Identity, records: GhostRecord[], background?: boolean, door?: boolean, back?: boolean): Promise<void>;
-  resolve(pubKeyZ32: string, background?: boolean, door?: boolean, back?: boolean): Promise<GhostRecord[] | null>;
+  resolve(pubKeyZ32: string, background?: boolean, door?: boolean, back?: boolean, bell?: boolean): Promise<GhostRecord[] | null>;
   /**
    * How long the relays' budget still holds back reads of this key (`PkarrTransport.readHeldBackFor`): then the read
    * that just ended answered the packet already known, which may be old, not a relay's. Absent: reads are not held.
@@ -187,8 +189,13 @@ export interface GroupsHost {
   groupEdit?(groupId: string, edit: GroupIncomingEdit): Promise<void> | void;
   /** A private group's edge to `peerKey` came up and both sides said where they are: what is said again on it goes now. */
   edgeUp?(groupId: string, peerKey: string): void;
-  /** A member's reaction in a private group: over its own edge, or signed and passed on by a hub. */
-  groupReaction?(groupId: string, member: string, reaction: WireReaction): Promise<void> | void;
+  /**
+   * A member's reaction in a private group: over its own edge, or signed and passed on by a hub. What became of it: one
+   * `waiting` (for its message, or for room) or `dropped` is not counted as taken (`MeshHubs.tookReaction`).
+   */
+  groupReaction?(groupId: string, member: string, reaction: WireReaction): Promise<ReactionOutcome | void> | ReactionOutcome | void;
+  /** Whether a member's reaction to that message, with that number or a higher one, still waits (for its message, or for room). */
+  groupReactionWaits?(groupId: string, member: string, reaction: WireReaction): boolean;
   /** A signal for this side's session in a group's call without a call node (WISP 603), from a member in it, its SDP checked. */
   groupCallSignal?(groupId: string, signal: GroupP2PCallSignalIn): void;
   /** "Hide my IP from contacts": a group call's signals carry relay candidates alone. Absent: off. */
@@ -357,9 +364,37 @@ export interface GroupMarks {
   lastMessageAt: Map<string, number>; lastPeerMessageAt: Map<string, number>; lastMentionAt: Map<string, number>;
   /** Per group, the message each mark was last moved by (`markedBy`): only a removal of one of them reads the history. */
   by: Map<string, MarkedBy>;
+  /**
+   * Per group, the "@"s the mark goes back to as each is taken back, known without reading (`MentionsBack`). A group's
+   * engine keeps it; without it, every "@" taken back reads the history again.
+   */
+  mentions?: Map<string, MentionsBack>;
 }
 /** The messages a group's marks were last moved by. */
 export interface MarkedBy { last?: string; peer?: string; mention?: string }
+/**
+ * A group's newest "@"s, newest first (`ids[0]` holds the mark), as `unmark` read them and `markCame` moved the mark on
+ * from one to the next; `all`: there is none older. Taking back the newest goes to the next one here, checked by its
+ * row, with no read: in a long group with no other "@" in its last 256 rows, each one taken back read the whole history.
+ */
+export interface MentionsBack { ids: string[]; all: boolean }
+/** The "@"s `MentionsBack` keeps: past them, the history is read again. */
+export const MENTIONS_BACK = 8;
+
+/**
+ * What `MentionsBack` knows of a group no longer holds: the next take-back reads. A fresh list, not none, so that a
+ * take-back reading meanwhile sees it changed (`unmark`) and does not keep what it read.
+ */
+export function forgetMentions(marks: GroupMarks, groupId: string): void { marks.mentions?.set(groupId, { ids: [], all: false }); }
+
+/** The mark moved to `id`, a new "@": the one it held before is the one it goes back to. */
+function mentionCame(marks: GroupMarks, groupId: string, was: string | undefined, id: string): void {
+  const known = marks.mentions?.get(groupId);
+  if (!known || known.ids[0] !== was) { forgetMentions(marks, groupId); return; }
+  if (was === id) return;
+  const ids = [id, ...known.ids];
+  marks.mentions!.set(groupId, { ids: ids.slice(0, MENTIONS_BACK), all: known.all && ids.length <= MENTIONS_BACK });
+}
 
 /**
  * A message came at `came`: the marks move to it (never back), and it is noted as the one that moved them (`unmark`
@@ -369,7 +404,8 @@ export function markCame(marks: GroupMarks, groupId: string, id: string, came: n
   const by = { ...marks.by.get(groupId) };
   const move = (map: Map<string, number>) => { if (came < (map.get(groupId) ?? 0)) return false; map.set(groupId, came); return true; };
   if (move(marks.lastMessageAt)) by.last = id;
-  if (mentioned && move(marks.lastMentionAt)) by.mention = id;
+  // An "@" that does not move the mark is one `MentionsBack` does not know of.
+  if (mentioned) { const was = by.mention; if (move(marks.lastMentionAt)) { by.mention = id; mentionCame(marks, groupId, was, id); } else forgetMentions(marks, groupId); }
   if (peer && move(marks.lastPeerMessageAt)) by.peer = id;
   marks.by.set(groupId, by);
 }
@@ -393,6 +429,8 @@ export async function noteSyncedGroupMessage(
     if (previous.mentioned && !previous.mentionedByEdit && !marksMention(message)) {
       await unmarkFn(previous, true);
     }
+    // A row that names me now as it came, and did not before: an "@" no mark moved to.
+    else if (marksMention(message) && !marksMention(previous)) forgetMentions(marks, groupId);
     return;
   }
   if (isHiddenPlsEscrowProtocolMessage(message)) return;
@@ -410,6 +448,8 @@ export async function noteSyncedGroupMessage(
   const moveMention =
     mentioned &&
     (by?.mention === by?.last ? moveLast : by?.mention === by?.peer && peer ? movePeer : await newerThanHeld(by?.mention));
+  // An "@" older than the mark's: one `MentionsBack` does not know of.
+  if (mentioned && !moveMention) forgetMentions(marks, groupId);
   if (!moveLast && !movePeer && !moveMention) return;
 
   const came = arrivalNow(now);
@@ -420,7 +460,8 @@ export async function noteSyncedGroupMessage(
     return true;
   };
   if (moveLast && advance(marks.lastMessageAt)) nextBy.last = message.id;
-  if (moveMention && advance(marks.lastMentionAt)) nextBy.mention = message.id;
+  if (moveMention && advance(marks.lastMentionAt)) { nextBy.mention = message.id; mentionCame(marks, groupId, by?.mention, message.id); }
+  else if (mentioned) forgetMentions(marks, groupId);
   if (movePeer && advance(marks.lastPeerMessageAt)) nextBy.peer = message.id;
   marks.by.set(groupId, nextBy);
 
@@ -443,6 +484,7 @@ export function loadMarks(marks: GroupMarks, group: Pick<StoredGroup, "id" | "ca
   const mentionAt = cameOrWritten(mention?.timestamp, mention ? group.came?.mention : undefined);
   if (mentionAt) marks.lastMentionAt.set(group.id, mentionAt);
   marks.by.set(group.id, { last: last?.id, peer: peer?.id, mention: mention?.id });
+  marks.mentions?.delete(group.id);
 }
 
 /** Populates `marks` directly from a `ChatMessageSummary` without loading full group history. */
@@ -454,6 +496,7 @@ export function loadMarksFromSummary(marks: GroupMarks, group: Pick<StoredGroup,
   const mentionAt = cameOrWritten(mention?.timestamp, mention ? group.came?.mention : undefined);
   if (mentionAt) marks.lastMentionAt.set(group.id, mentionAt);
   marks.by.set(group.id, { last: last?.id, peer: peer?.id, mention: mention?.id });
+  marks.mentions?.delete(group.id);
 }
 
 /**
@@ -554,11 +597,13 @@ export async function loadNewest(marks: GroupMarks, store: Pick<GroupStore, "get
   const { last } = await newestMarkedOf(store, MESSAGE_LINK(groupId), "", { last: true, peer: false, mention: false });
   if (last) marks.lastMessageAt.set(groupId, last.timestamp);
   marks.by.set(groupId, { last: last?.id });
+  marks.mentions?.delete(groupId);
 }
 
 /** A group gone from this engine: its marks too. */
 export function dropMarks(marks: GroupMarks, groupId: string): void {
   marks.lastMessageAt.delete(groupId); marks.lastPeerMessageAt.delete(groupId); marks.lastMentionAt.delete(groupId); marks.by.delete(groupId);
+  marks.mentions?.delete(groupId);
 }
 
 const countsInGroupMarks = (m: StoredMessage): boolean =>
@@ -613,12 +658,32 @@ export async function newestMarkedOf(store: Pick<GroupStore, "getMessages" | "ge
  * (`markedBy`): removals go at the pace of edits. `history`: where the group's rows are, read from the newest back
  * until each mark to move is found (`newestMarkedOf`). True when `came` changed (the record is to be saved).
  * `mentionOnly`: an edit took my mention out of it: the message is still there, so only the "@" goes back.
+ * The "@" goes back to the next one `marks.mentions` knows, still one on its row, with no read (`MentionsBack`).
  */
-export async function unmark(marks: GroupMarks, group: Pick<StoredGroup, "came"> | undefined, groupId: string, history: Pick<GroupStore, "getMessages" | "getMessagePage">, removed: StoredMessage, mentionOnly = false): Promise<boolean> {
+export async function unmark(marks: GroupMarks, group: Pick<StoredGroup, "came"> | undefined, groupId: string, history: Pick<GroupStore, "getMessages" | "getMessagePage" | "getMessage">, removed: StoredMessage, mentionOnly = false): Promise<boolean> {
   const by = marks.by.get(groupId);
   const last = !mentionOnly && by?.last === removed.id, peer = !mentionOnly && by?.peer === removed.id, mention = by?.mention === removed.id;
   if (!by || !(last || peer || mention)) return false;
-  const newest = await newestMarkedOf(history, MESSAGE_LINK(groupId), removed.id, { last, peer, mention });
+  // The "@" it goes back to, known: a row, null for none; undefined, to be read.
+  const known = mention ? marks.mentions?.get(groupId) : undefined;
+  let kept: StoredMessage | null | undefined;
+  if (known?.ids[0] === removed.id && history.getMessage) {
+    const next = known.ids[1];
+    if (next === undefined) kept = known.all ? null : undefined;
+    else {
+      const row = await history.getMessage(MESSAGE_LINK(groupId), next).catch(() => undefined);
+      if (row && row.id !== removed.id && marksMention(row)) kept = row;
+    }
+  }
+  const read = last || peer || kept === undefined ? await newestMarkedOf(history, MESSAGE_LINK(groupId), removed.id, { last, peer, mention: mention && kept === undefined }) : {};
+  const newest = kept === undefined ? read : { ...read, mention: kept ?? undefined };
+  // One that came while it was read: what was read may not be the newest, and the next take-back reads again.
+  if (mention && marks.mentions?.get(groupId) !== known) forgetMentions(marks, groupId);
+  else if (mention && marks.mentions) {
+    // What was read is the newest "@" there is, or that there is none (`newestMarkedOf` read to the oldest row).
+    marks.mentions.set(groupId, kept !== undefined ? { ids: known!.ids.slice(1), all: known!.all }
+      : newest.mention ? { ids: [newest.mention.id], all: false } : { ids: [], all: true });
+  }
   const back = (map: Map<string, number>, row: StoredMessage | undefined) => { if (row) map.set(groupId, row.timestamp); else map.delete(groupId); };
   let came = false;
   if (last) back(marks.lastMessageAt, newest.last);
@@ -799,6 +864,13 @@ const keptAdminChat = (kept?: StoredGroup): string | undefined => {
   const admin = kept?.state && rosterAdmin(kept.state.chain[kept.state.chain.length - 1].m);
   return admin ? kept.contacts?.[admin] : undefined;
 };
+/**
+ * Removed and invited back, I come in under a new member key: the keys I held in the group I kept (`kept`), each time
+ * I was in it, so the apps still read the lines its history has under them as mine.
+ */
+function myFormerKeys(kept: StoredGroup | undefined): string[] {
+  return kept?.state ? [...new Set([...kept.myFormerKeys ?? [], identityFromSeedB64(kept.state.seedB64).pubKeyZ32])] : [];
+}
 /** What an invitation says of its group, kept as a claim within what a group can be: an epoch from 0, a roster of 1 to the most a group holds. */
 function invitationClaims(frame: Record<string, unknown>): { e: number; n: number } {
   const e = Number.isSafeInteger(frame.e) ? frame.e as number : 0, n = Number.isSafeInteger(frame.n) ? frame.n as number : 1;
@@ -910,8 +982,8 @@ export class Groups {
   private readonly lastPeerMessageAt = new Map<string, number>();
   /** The latest message that names me, per group (the chat list's "@" while it is unread). */
   private readonly lastMentionAt = new Map<string, number>();
-  /** The maps above, and what moved them last (`markCame`, `unmark`). */
-  private readonly marks: GroupMarks = { lastMessageAt: this.lastMessageAt, lastPeerMessageAt: this.lastPeerMessageAt, lastMentionAt: this.lastMentionAt, by: new Map() };
+  /** The maps above, what moved them last (`markCame`, `unmark`), and the "@"s the mark goes back to. */
+  private readonly marks: GroupMarks = { lastMessageAt: this.lastMessageAt, lastPeerMessageAt: this.lastPeerMessageAt, lastMentionAt: this.lastMentionAt, by: new Map(), mentions: new Map() };
   private reconciling = Promise.resolve();
   /** Admin side: joiners with an entry session open, per group: member key → since when. */
   private readonly pendingEntries = new Map<string, Map<string, number>>();
@@ -1048,15 +1120,19 @@ export class Groups {
     this.typings = new GroupTypings(host);
     this.meshCalls = new GroupMeshCalls(host, () => this.now());
     this.communities.calls = this.meshCalls;
+    // Rows placed again: the "@"s `MentionsBack` keeps may no longer go newest first.
+    const placedAgain = host.placeAgain && (async (linkId: string, ids: readonly string[]) => {
+      try { await host.placeAgain!(linkId, ids); } finally { forgetMentions(this.marks, linkId.slice(MESSAGE_LINK("").length)); }
+    });
     // A member some of whose messages are still on their way (and not known gone): its rows wait for them.
-    this.lineOrder = new GroupLineOrder(host, linkId => {
+    this.lineOrder = new GroupLineOrder({ placeAgain: placedAgain }, linkId => {
       const groupId = linkId.slice(MESSAGE_LINK("").length), session = this.sessions.get(groupId);
       // Only messages of an epoch before the current one go above a line.
       return !!session && [...session.lacking().keys()].some(sender => this.onTheirWay(groupId, sender, session.epoch));
     });
     // What it places again, the line order follows: the places are taken before anything is awaited.
-    const placeAgain = host.placeAgain && (async (linkId: string, ids: readonly string[]) => {
-      const done = host.placeAgain!(linkId, ids);
+    const placeAgain = placedAgain && (async (linkId: string, ids: readonly string[]) => {
+      const done = placedAgain(linkId, ids);
       this.lineOrder.moved(linkId, ids, this.now());
       await done;
     });
@@ -1109,9 +1185,11 @@ export class Groups {
    * `newestOnly`: a run that starts no group (`NodeOptions.offline`, `deferGroups`) reads each history's newest message
    * alone (`loadNewest`): read whole, 50,000 rows in a group cost every `status`, `chat history` or `chat send` 0.4 s
    * and 80 MB.
+   * `read`: every record as the caller just read it from this store (the engine's start), so none is read and opened
+   * twice; this takes them over and changes them.
    */
-  async load(asItIs = false, newestOnly = false): Promise<void> {
-    const all = await this.store.getGroups();
+  async load(asItIs = false, newestOnly = false, read?: StoredGroup[]): Promise<void> {
+    const all = read ?? await this.store.getGroups();
     await this.rows.load(all);
     await this.communities.load(all.filter(g => g.community || g.joining), newestOnly);
     for (const group of all.filter(g => !g.community && !g.joining)) {
@@ -1135,7 +1213,7 @@ export class Groups {
         if (group.invited) this.invited.set(group.id, new Set(Object.keys(group.invited)));
         const resolvedSummary = await resolveSummaryMarks(this.store, link, group, summary);
         loadMarksFromSummary(this.marks, group, resolvedSummary);
-        this.host.loaded?.(group.id, recent.messages, recent.more);
+        await this.host.loaded?.(group.id, recent.messages, recent.more);
         continue;
       }
       // Messages only, as while the app runs: a membership line or a payment's note moves neither the list nor unread.
@@ -1149,7 +1227,7 @@ export class Groups {
       if (!this.sessions.get(group.id)?.rowsRead) this.ownRows(group.id, history);
       if (group.invited) this.invited.set(group.id, new Set(Object.keys(group.invited)));
       loadMarks(this.marks, group, history);
-      this.host.loaded?.(group.id, history);
+      await this.host.loaded?.(group.id, history);
     }
     for (const id of this.sessions.keys()) this.reconcileEdges(id);
     await this.files?.load(all.map(g => g.id));
@@ -1175,11 +1253,13 @@ export class Groups {
    * The pin said over an edge as it opens. One naming a message deleted for everyone goes as what it is shown as, an
    * unpin at its number, signed by me: as it was kept, a member let in after the deletion (or back after a removal)
    * never got the deletion and would show a pin its members do not; said as nothing, a member away since kept an older
-   * pin for good (its number below this one, so the others refuse it when it says it).
+   * pin for good (its number below this one, so the others refuse it when it says it). An unpin by someone no longer in
+   * the roster goes the same way, the one their pin was dropped to as much as their own: kept unsigned, or signed by a
+   * key no member takes now, it reached nobody, and a member away when they replaced the pin kept the older one.
    */
   pinToSay(groupId: string): StoredPin | undefined {
     const kept = this.pinOf(groupId);
-    if (!kept || !this.pinGone(groupId)) return kept;
+    if (!kept || !(this.pinGone(groupId) || this.formerUnpin(groupId))) return kept;
     const frame = this.pinFrame(groupId, { id: "", n: kept.n });
     return frame ? { id: "", n: kept.n, by: kept.by, at: kept.at, k: frame.k, sig: frame.sig } : undefined;
   }
@@ -1217,6 +1297,33 @@ export class Groups {
 
   record(groupId: string): StoredGroup | undefined { return this.isCommunity(groupId) ? this.communities.record(groupId) : this.stored.get(groupId); }
 
+  /**
+   * Raises my highest reaction number the group keeps (`StoredGroup.reactionsLast`) to `n`, written with the next save.
+   * `known`: only where it keeps one already (a number synced from my other device: one that keeps none is read whole).
+   */
+  keepReactionsLast(groupId: string, n: number, known = false): void {
+    const group = this.record(groupId);
+    if (!group || (known && group.reactionsLast === undefined) || n <= (group.reactionsLast ?? -Infinity)) return;
+    group.reactionsLast = n;
+    this.saveSoon(group);
+  }
+
+  /** My rows with an edit to say in a private group, as it keeps them (`StoredGroup.pendingEdits`); none in a community. */
+  pendingEdits(groupId: string): readonly string[] | undefined { return this.stored.get(groupId)?.pendingEdits; }
+
+  /**
+   * Keeps them (undefined: none kept, read whole the next run): their row alone (`GroupRows`). Written now when the list
+   * gains an id or goes undefined, as the row it names is written next and a list without it would be believed for good;
+   * with the next save when ids only go (one said already costs a read of its row).
+   */
+  async keepPendingEdits(groupId: string, ids: readonly string[] | undefined): Promise<void> {
+    const group = this.stored.get(groupId), was = group?.pendingEdits;
+    if (!group || JSON.stringify(was) === JSON.stringify(ids)) return;
+    if (ids) group.pendingEdits = [...ids]; else delete group.pendingEdits;
+    if (!ids || ids.some(id => !was?.includes(id))) await this.store.putGroup(group);
+    else this.saveSoon(group);
+  }
+
   saveGroupLight(groupId: string): void {
     const group = this.record(groupId);
     if (group) this.saveSoon(group);
@@ -1252,6 +1359,12 @@ export class Groups {
     return !!kept?.id && !!record?.removedIds?.some(id => id === kept.id || id === kept.messageId);
   }
 
+  /** Whether the group's pin is an unpin by someone the roster no longer holds (said as mine: `pinToSay`). */
+  private formerUnpin(groupId: string): boolean {
+    const kept = this.stored.get(groupId)?.pin, session = this.sessions.get(groupId);
+    return !!kept && !kept.id && kept.by !== "me" && !!session && !rosterHas(session.roster, kept.by);
+  }
+
   private meshViews(): GroupView[] {
     return [...this.stored.values()].flatMap(group => this.meshView(group) ?? []);
   }
@@ -1282,7 +1395,7 @@ export class Groups {
     const typing = this.typings.view(session), p2pCall = this.meshCalls.view({ id: session.id, active: session.status === "active" });
     // A name outlives its member's place in the roster: the messages stay, and are still theirs.
     const former = Object.entries(nicks).filter(([key]) => !rosterHas(session.roster, key));
-    return { ...base, name: session.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), status: session.status, statusReason: session.state.statusReason, epoch: session.epoch, myKey: session.myKey, isAdmin: session.isAdmin,
+    return { ...base, name: session.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), ...(group.myFormerKeys?.length ? { myFormerKeys: group.myFormerKeys } : {}), status: session.status, statusReason: session.state.statusReason, epoch: session.epoch, myKey: session.myKey, isAdmin: session.isAdmin,
       ...(entry ? { entryLink: encodeGroupEntryLink(entry.link) } : {}), ...(entry && (this.unansweredEntries.get(group.id)?.length ?? 0) >= JAMMED_ENTRIES ? { entryJammed: true as const } : {}), ...(session.picture ? { picture: session.picture } : {}),
       canSend: session.status === "active" && session.readableEpochs.includes(session.epoch),
       ...(onHubs ? { hubs: { hub: this.hubs.isHub(group.id) } } : {}), ...(typing ? { typing } : {}), ...(p2pCall ? { p2pCall } : {}),
@@ -2952,9 +3065,11 @@ export class Groups {
         }
         const viaLink = !!group.invitation.entry;
         this.meet(g, group.invitation.admin);
+        const formerKeys = myFormerKeys(group.previous);
         // An entry session is not a contact chat: once in, the edges carry everything.
         const member: StoredGroup = { id: g, createdAt: group.createdAt, state: joined.state, contacts: viaLink ? {} : { [group.invitation.admin]: linkId },
-          ...(group.owedBye ? { owedBye: group.owedBye } : {}), ...(group.declined ? { declined: group.declined } : {}), ...(group.others ? { others: group.others } : {}) };
+          ...(group.owedBye ? { owedBye: group.owedBye } : {}), ...(group.declined ? { declined: group.declined } : {}), ...(group.others ? { others: group.others } : {}),
+          ...(formerKeys.length ? { myFormerKeys: formerKeys } : {}) };
         // Attached before anything awaits: the list must never see a member row without its session.
         this.stored.set(g, member);
         this.acceptSaid.delete(g);
@@ -3089,6 +3204,9 @@ export class Groups {
     if (taken.length) this.hubs.passOn(groupId, session, peerKey, taken);
   }
 
+  /** Per group, member and message (`${groupId} ${member} ${id}`): the number of the reaction being taken now. */
+  private readonly reactionsTaking = new Map<string, number>();
+
   /**
    * A reaction: from the member whose edge it came on (`group-react`), or signed by a member and passed on by a hub
    * (`group-reacted`). As a hub, a signed one goes on to the other edges (WISP 902 · Group Mesh § Hubs).
@@ -3100,15 +3218,37 @@ export class Groups {
       const direct = readReaction(raw);
       if (!direct || !rosterHas(session.roster, from) || from === session.myKey) return;
       member = from; reaction = direct;
-      const signed = session.signedReaction(raw);
-      if (signed?.member === from) this.hubs.passReaction(groupId, session, from, signed.frame);
+      // The edge is pinned to that member's key, so the reaction is its own without the signature: that is read only
+      // when a hub passes it on (`wantsReaction`). Read in every group, it was thrown away in all but those on hubs.
+      if (this.hubs.wantsReaction(groupId, from, direct)) {
+        const signed = session.signedReaction(raw);
+        if (signed?.member === from) this.hubs.passReaction(groupId, session, from, signed.frame);
+      }
     } else {
+      if (!this.hubs.enabled) return;
+      // Each hub I keep an edge with passes the same reaction on: a copy no newer than what I took of that member and
+      // message, or than one being taken now or still waiting, changes nothing, and is dropped before its signature
+      // costs a check. Any other is checked first.
+      const said = readReaction(raw);
+      if (!said || typeof raw.k !== "string" || !this.hubs.newerReaction(groupId, raw.k, said)) return;
+      if ((this.reactionsTaking.get(`${groupId} ${raw.k} ${said.id}`) ?? -Infinity) >= said.n) return;
+      if (this.host.groupReactionWaits?.(groupId, raw.k, said)) return;
       const signed = session.signedReaction(raw);
-      if (!signed || !this.hubs.enabled) return;
+      if (!signed) return;
       member = signed.member; reaction = signed.reaction;
       this.hubs.passReaction(groupId, session, from, signed.frame);
     }
-    await this.host.groupReaction?.(groupId, member, reaction);
+    // Taken once it is shown, or found as a copy. One that waits for its message, or found no room, may never show: a
+    // hub's later copy of it (said again when an edge opens) is what shows it then, so it is not dropped unchecked.
+    const at = `${groupId} ${member} ${reaction.id}`;
+    if ((this.reactionsTaking.get(at) ?? -Infinity) < reaction.n) this.reactionsTaking.set(at, reaction.n);
+    let outcome: ReactionOutcome | void;
+    try {
+      outcome = await this.host.groupReaction?.(groupId, member, reaction);
+    } finally {
+      if (this.reactionsTaking.get(at) === reaction.n) this.reactionsTaking.delete(at);
+    }
+    if (outcome !== "waiting" && outcome !== "dropped") this.hubs.tookReaction(groupId, member, reaction);
   }
 
   /** My pin in a private group, signed for every edge; null when I am not an active member. */
@@ -3887,6 +4027,8 @@ export class Groups {
           markCame(this.marks, state.id, m.id, came, m.sender !== session.myKey, marked);
           noteCame(this.stored.get(state.id), came, m.sender !== session.myKey, marked, this.marks.by.get(state.id));
         }
+        // Placed above a row already here, not at the end: the "@"s `MentionsBack` keeps may no longer go newest first.
+        if (placedAbove !== undefined) forgetMentions(this.marks, state.id);
         // A new row's marks (the list's order, unread) moved after its state was asked for: this group's view, named again.
         if (stored !== false) this.host.emit(undefined, state.id);
         // What the member was typing arrived: it is not typing any more.
