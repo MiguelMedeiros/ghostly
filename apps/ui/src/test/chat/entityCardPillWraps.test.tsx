@@ -60,6 +60,10 @@ describe("a chat card's status pill wraps inside the card", () => {
     expect(pill).toHaveTextContent(name);
     expect(pill).toHaveTextContent(lookup("pt", "chat.entity.provedBy")!.replace("{{who}}", ""));
     expectWraps(pill);
+    // The words and the name are one flex item: as two, "Comprovado por" was squeezed into its own narrow column.
+    const words = pill.querySelector(":scope > span");
+    expect(words).toHaveTextContent(name);
+    expect(words).toHaveTextContent(lookup("pt", "chat.entity.provedBy")!.replace("{{who}}", "").trim());
   });
 });
 
