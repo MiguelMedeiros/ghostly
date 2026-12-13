@@ -67,6 +67,9 @@ export function asCliError(error: unknown): CliError {
   if (error instanceof Error && (error as { code?: unknown }).code === "unreachable") return new CliError("unavailable", error.message);
   const known = engineKnown(error) ?? contactNoRail(error);
   if (known) return known;
+  // An identity check that could not run (core's IdentityCheckUnavailable: a forge, a resolver, a server not answering,
+  // no network) says nothing of the proof: try again later. Read by its name, as `profileOpenError`. Before, `engine`.
+  if (error instanceof Error && error.name === "IdentityCheckUnavailable") return new CliError("unavailable", error.message);
   const full = noRoomError(error);
   if (full) return full;
   const local = localFileError(error);
@@ -81,10 +84,17 @@ export function asCliError(error: unknown): CliError {
   if (/^Only the admin |^You are no longer in this group$|^No invitation to (accept|decline)$/.test(message)) return new CliError("refused", message);
   // `group invite` to a contact whose app is closed: try again once they are online.
   if (message === "This contact is not connected right now. Invite them when they are online.") return new CliError("unavailable", message);
+  // A community's engine says why the profile is out of the group in its own words (removed, left, not counted when two
+  // members let people in at once): not allowed, as the mesh's words above. A removal learned between the CLI's own
+  // check and the engine call was `engine`, which a bot retries.
+  if (/^You were removed from this group$|^You left this group$|^You are not in this group$|^Two members let people in at the same moment /.test(message)) return new CliError("refused", message);
   // `group invite` the group or the contact's app cannot take: one already in, a full group, an app too old for it.
   if (/^This contact is already a member$|^A group holds \d+ members at most$|^A group grows past \d+ only when |^Their app (does not take part in groups|takes groups of \d+ at most)|^This group runs through hubs, which their app /.test(message)) return new CliError("refused", message);
   // `group invite` into a community: it has no invitations, its link is how people join.
   if (message === "Share the group's link with them: anyone who opens it joins") return new CliError("bad_request", message);
+  // `engine groupCallModerate` given an act, a target or sources the engine does not take (node.ts `groupCallModerate`
+  // throws these words, and nothing is sent): the values given, not the engine failing. Before, `engine`.
+  if (/^act must be one of [a-z_, ]+$|^target must be the key of another member$|^src must list one or more of [a-z_, ]+$/.test(message)) return new CliError("bad_request", message);
   return new CliError("engine", message);
 }
 
@@ -92,10 +102,14 @@ export function asCliError(error: unknown): CliError {
  * The engine's known errors (`EngineError`, packages/core engineErrors.ts) a bot branches on, by their `engineCode`: a
  * host or the network not answering is `unavailable` (try again later), one too slow `timeout`, a value the person gave
  * `bad_request`, money that is not there `refused`, a contact that offers no way of paying `refused` with its reason in
- * `details.reason`. Any other keeps `engine`. Read by its shape, as `profileOpenError`.
+ * `details.reason`. A group call's pass (`groupCallToken`): not a member, no call node, or the node not letting me in
+ * (its 403 after the retries) `refused`, asking again does not help; the node busy (429) or answering no pass
+ * `unavailable`, try again later. Any other keeps `engine`. Read by its shape, as `profileOpenError`.
  */
 const ENGINE_CODES: Record<string, ErrorCode> = {
   mintUnreachable: "unavailable", lnurlUnreachable: "unavailable", hostUnreachable: "unavailable", networkUnreachable: "unavailable", usdtRpcUnavailable: "unavailable", mintFailedInvoice: "unavailable",
+  groupCallBusy: "unavailable", groupCallFailed: "unavailable",
+  groupCallNotMember: "refused", groupNoCall: "refused", groupCallRefused: "refused",
   hostTimedOut: "timeout", networkTimedOut: "timeout",
   invalidMintUrl: "bad_request", mintNotHttps: "bad_request", invalidMaxFee: "bad_request",
   notEnoughSats: "refused", notEnoughForFee: "refused", mintsNoAnyAmount: "refused", ecashAlreadySpent: "refused", ecashFeeTakesAll: "refused", lightningRefused: "refused", contactNoWallet: "refused", contactNoPayments: "refused",

@@ -7,6 +7,7 @@ import { GhostlyNode } from "@ghostly/browser/engine/node";
 import type { EngineState, LinkView, StoredMessage } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { chatViewOf, groupViewOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -38,6 +39,9 @@ function fake() {
   } as unknown as EngineState;
   const node = {
     getState: () => s,
+    chatView: chatViewOf,
+    groupView: groupViewOf,
+    transfers: new Map(),
     getMessages: vi.fn((linkId: string) => GhostlyNode.prototype.getMessages.call(null as never, linkId)),
     groupMessages: vi.fn(({ groupId }: { groupId: string }) => GhostlyNode.prototype.getMessages.call(null as never, `group:${groupId}`)),
     fileMessages: (linkId: string) => GhostlyNode.prototype.fileMessages.call(null as never, linkId),

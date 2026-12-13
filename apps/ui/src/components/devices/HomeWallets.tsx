@@ -9,10 +9,11 @@ export interface HomeWalletOf { type: WalletType; network: WalletNetwork }
 /**
  * What a wallet loses when it leaves the database on its home device, by kind: the losses of the WISP 06 § Wallets
  * table's rows for a forced takeover or restore. Ark, Spark, the on-chain source and Lightning cards name none there.
+ * USDT names none either: nothing holds its sends where it opens; each send checks the account's nonce on chain.
  */
 const LOSS = {
-  remove: { bark: "devices.remove.home.bark", fedimint: "devices.remove.home.fedimint", usdt: "devices.remove.home.usdt" },
-  here: { bark: "devices.standby.removeHere.home.bark", fedimint: "devices.standby.removeHere.home.fedimint", usdt: "devices.standby.removeHere.home.usdt" },
+  remove: { bark: "devices.remove.home.bark", fedimint: "devices.remove.home.fedimint" },
+  here: { bark: "devices.standby.removeHere.home.bark", fedimint: "devices.standby.removeHere.home.fedimint" },
 } satisfies Record<string, Partial<Record<WalletType, TranslationKey>>>;
 
 /** Each wallet by its kind and network ("Mainnet Bark", "Testnet Lightning"), as the deck's headings say them. */
