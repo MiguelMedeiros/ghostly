@@ -8,7 +8,7 @@ import { greeting, HELLO, newDaemonSecret, proof } from "../src/daemonProof";
 import { CliError } from "../src/errors";
 import { answerWithin } from "../src/main";
 import { createProfile, profilePaths } from "../src/profiles";
-import { error, home, Running, type Result } from "./support/cli";
+import { daemonSocket, error, home, Running, type Result } from "./support/cli";
 // covers: headless.daemon, headless.cli
 
 describe("a daemon that accepts the socket but never answers", () => {
@@ -21,7 +21,7 @@ describe("a daemon that accepts the socket but never answers", () => {
     createProfile(dir, "default");
     const paths = profilePaths(dir, "default");
     const server: Server = createServer(() => {});
-    await new Promise<void>((resolve) => server.listen(paths.socket, resolve));
+    await new Promise<void>((resolve) => server.listen(daemonSocket(paths), resolve));
     cleanups.push(() => { server.close(); rmSync(paths.socket, { force: true }); });
     return { dir, paths };
   }
@@ -47,7 +47,7 @@ describe("a daemon that accepts the socket but never answers", () => {
         if (method === HELLO) connection.write(JSON.stringify({ id, result: { proof: proof(secret, "daemon", params.nonce!) } }) + "\n");
       });
     });
-    await new Promise<void>((resolve) => server.listen(paths.socket, resolve));
+    await new Promise<void>((resolve) => server.listen(daemonSocket(paths), resolve));
     cleanups.push(() => { server.close(); rmSync(paths.socket, { force: true }); });
     return { dir, methods };
   }
@@ -120,7 +120,7 @@ describe("a daemon that accepts the socket but never answers", () => {
     const paths = profilePaths(dir, "default");
     // Reads nothing, and closes once the hello is in: a daemon that stops (a listen whose reader left) under a client.
     const server: Server = createServer({ pauseOnConnect: true }, (socket) => { setTimeout(() => socket.destroy(), 200); });
-    await new Promise<void>((resolve) => server.listen(paths.socket, resolve));
+    await new Promise<void>((resolve) => server.listen(daemonSocket(paths), resolve));
     cleanups.push(() => { server.close(); rmSync(paths.socket, { force: true }); });
     const result = await within(8_000, ["--home", dir, "status"]);
     // A read is asked once more; this daemon goes away again.

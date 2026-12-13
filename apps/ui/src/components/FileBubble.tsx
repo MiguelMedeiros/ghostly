@@ -20,8 +20,10 @@ import { FilesStillComing } from "./chat/FilesStillComing";
 /** A press this long is the message's long press (`LONG_PRESS_MS` in MessageBubble.tsx), not a tap. */
 const HELD_MS = 500;
 
-const linkButton = `text-xs px-2.5 py-0.5 max-md:min-h-11 max-md:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
-const answerButton = `text-xs px-3 py-1 max-md:min-h-11 max-md:px-4 rounded-full border-none ${FORCED_EDGE} cursor-pointer`;
+// A thumb's 44 px on any touch screen (`touch:`): a phone on its side and a tablet are 768 px or wider, and with
+// `max-md:` took taps on 21-24 px.
+const linkButton = `text-xs px-2.5 py-0.5 touch:min-h-11 touch:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
+const answerButton = `text-xs px-3 py-1 touch:min-h-11 touch:px-4 rounded-full border-none ${FORCED_EDGE} cursor-pointer`;
 
 /** A file in the chat: progress while it travels, then a preview (images) and a way to save it. */
 export function FileBubble({ file, peerName: named, highlight }: { file: ChatFile; peerName?: string; highlight?: string }) {
