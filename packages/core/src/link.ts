@@ -13,7 +13,7 @@ import { PKARR_FUTURE_SKEW_MS } from "./pkarr";
 import type { ServiceAd } from "./services";
 import type { SignalSight } from "./signal";
 import { RelaysFailedError } from "./relay";
-import { budgetRetryMs, isDiscoveryBudgetError, type PkarrTransport } from "./transport";
+import { budgetRetryMs, isDiscoveryBudgetError, publishAskedAgainIn, type PkarrTransport } from "./transport";
 import { traceLink } from "./linkTrace";
 
 /**
@@ -202,6 +202,15 @@ export function unusedInviteWait(age: number, interval: number, readers: number)
 export const TRANSPORTS_GONE_MS = 2 * 60_000;
 const PUBLISH_RETRY_MS = 4_000;
 /**
+ * The longest a publish that failed waits to go again (not for the relays' budget, `retryDelay`): when the relays
+ * refuse it here without being asked, it goes when one is asked again (the probe, every 15 s, while every one is left
+ * alone for failing); when they were asked and failed it, twice as long at each failure in a row from
+ * `PUBLISH_RETRY_MS`. Every 4 s for good, an idle daemon with 400 chats and its relays out of reach tried 6,000
+ * publishes a minute, each refused without a request (3.5% of a core). A relay that answers again, the network back, and
+ * anything new to say go at once all the same (`discoveryRecovered`, `networkBack`, `publish`).
+ */
+const PUBLISH_RETRY_MAX_MS = 60_000;
+/**
  * A packet the relays' request budget held back goes again when the budget frees a request, and at least this often
  * meanwhile: each refusal keeps it first in line for that request (`WRITE_FIRST_MS`), and costs no request itself.
  */
@@ -369,6 +378,8 @@ export class LinkSession {
   private upkeepOnly = false;
   /** The last write this link asked for was a background one (`retryDelay`). */
   private wroteInBackground = false;
+  /** Publishes that failed in a row since the last one went out or the network came back, the budget's waits aside (`retryDelay`). */
+  private publishFailures = 0;
   /** The records built for a packet that did not go out, and what they say: a try again of the same reuses them (`publishOnce`). */
   private unsent: { says: string; built: ReturnType<typeof buildLinkRecords> } | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -744,6 +755,8 @@ export class LinkSession {
    */
   networkBack(): void {
     this.networkBackAt = Date.now();
+    // What failed on the network before is no reason to wait now.
+    this.publishFailures = 0;
     const hadPublish = !!this.discoveryErrors.publish;
     if (this.discoveryErrors.read || hadPublish) {
       this.discoveryErrors = {};
@@ -922,6 +935,7 @@ export class LinkSession {
       keptMessages = built.keptMessages;
       await this.transport.publish(this.identity, built.records, options);
       this.unsent = null;
+      this.publishFailures = 0;
     } catch (error) {
       const ms = Date.now() - started, waiting = isDiscoveryBudgetError(error);
       traceLink(this.identity.pubKeyZ32, "publish", { ms, rtc: !!rtcSignal, error: String(error), ...(waiting && { waiting, retryInMs: error.retryInMs }) });
@@ -954,9 +968,15 @@ export class LinkSession {
   /**
    * When a publish that failed goes again: when the relays' budget frees a request, if that held it back; a chat's or a
    * group's write within `PUBLISH_RETRY_MS` meanwhile, which keeps it first in line, a background one when its share frees.
+   * Any other failure: when the relays, each refusing it here now, ask one again (`publishAskedAgainIn`: a try before is
+   * refused the same way, and that one is the request that finds them back), else after `PUBLISH_RETRY_MS`, twice as
+   * long at each failure in a row; within `PUBLISH_RETRY_MAX_MS` either way.
    */
   private retryDelay(error: unknown): number {
-    if (!isDiscoveryBudgetError(error)) return PUBLISH_RETRY_MS;
+    if (!isDiscoveryBudgetError(error)) {
+      const backoff = PUBLISH_RETRY_MS * 2 ** Math.min(this.publishFailures++, 8);
+      return Math.min(PUBLISH_RETRY_MAX_MS, Math.max(PUBLISH_RETRY_MS, publishAskedAgainIn(error) || backoff));
+    }
     return budgetRetryMs(error, BUDGET_RETRY_MIN_MS, this.wroteInBackground ? BACKGROUND_RETRY_MAX_MS : PUBLISH_RETRY_MS);
   }
 

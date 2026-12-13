@@ -7,7 +7,7 @@ import {
 } from "@ghostly/core";
 import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupView, StoredGroup, StoredMessage } from "../shared/types";
 import { groupReply } from "../shared/replies";
-import { FramesTaken, GROUP_BOOT_WINDOW, GROUP_SUMMARY_SCAN, arrivalNow, cameAt, countWaitingJoin, editKey, dropMarks, eventTime, JOIN_GIVE_UP_MS, joinKnockWait, loadMarks, loadMarksFromSummary, loadNewest, markCame, mentionAt, mentionFields, noteCame, noteSyncedGroupMessage, peerMessageAt, resolveSummaryMarks, unmark, type GroupMarks, type GroupStore, type MarkedBy, type GroupsHost } from "./groups";
+import { FramesTaken, GROUP_BOOT_WINDOW, GROUP_SUMMARY_SCAN, arrivalNow, cameAt, countWaitingJoin, editKey, dropMarks, eventTime, forgetMentions, JOIN_GIVE_UP_MS, joinKnockWait, loadMarks, loadMarksFromSummary, loadNewest, markCame, marksMoved, mentionAt, mentionFields, noteCame, noteSyncedGroupMessage, peerMessageAt, resolveSummaryMarks, unmark, type GroupMarks, type GroupStore, type GroupsHost } from "./groups";
 import { GroupLineOrder } from "./groupLineOrder";
 import { HubClocks } from "./hubClocks";
 import { traceJoin } from "./joinTrace";
@@ -459,8 +459,8 @@ export class Communities {
   /** The latest message from another member, per group: what makes it unread in the list. */
   private readonly lastPeerMessageAt = new Map<string, number>();
   private readonly lastMentionAt = new Map<string, number>();
-  /** The maps above, and what moved them last (`markCame`, `unmark`). */
-  private readonly marks: GroupMarks = { lastMessageAt: this.lastMessageAt, lastPeerMessageAt: this.lastPeerMessageAt, lastMentionAt: this.lastMentionAt, by: new Map() };
+  /** The maps above, what moved them last (`markCame`, `unmark`), and the "@"s the mark goes back to. */
+  private readonly marks: GroupMarks = { lastMessageAt: this.lastMessageAt, lastPeerMessageAt: this.lastPeerMessageAt, lastMentionAt: this.lastMentionAt, by: new Map(), mentions: new Map() };
   private readonly refused = new Map<string, number>();
   private readonly lastKnock = new Map<string, number>();
   /** Joiners: groups whose knock is out (published), and the knock record it is in. */
@@ -487,7 +487,12 @@ export class Communities {
   private readonly lineOrder: GroupLineOrder;
 
   constructor(private readonly host: GroupsHost, private readonly store: GroupStore, private readonly timings: CommunityTimings = COMMUNITY_TIMINGS, private readonly random: () => number = Math.random) {
-    this.lineOrder = new GroupLineOrder(host);
+    // Rows placed again: the "@"s `MentionsBack` keeps may no longer go newest first.
+    this.lineOrder = new GroupLineOrder({
+      placeAgain: host.placeAgain && (async (linkId, ids) => {
+        try { await host.placeAgain!(linkId, ids); } finally { forgetMentions(this.marks, linkId.slice(MESSAGE_LINK("").length)); }
+      }),
+    });
   }
 
   /** Application frames and pair payloads handed to the engine, one after the other per group. */
@@ -599,8 +604,8 @@ export class Communities {
   /** A community as kept here, to change in place and save (`Groups.setPin`). */
   record(groupId: string): StoredGroup | undefined { return this.stored.get(groupId); }
 
-  /** What moved this group's marks last (`markCame`). */
-  markedBy(groupId: string): MarkedBy | undefined { return this.marks.by.get(groupId); }
+  /** Whether `unmark` has something to do for this message (`marksMoved`). */
+  movedMarks(groupId: string, messageId: string): boolean { return marksMoved(this.marks, groupId, messageId); }
 
   /** A message deleted for everyone left this device: the marks it set go back (`unmark` in groups.ts); `mentionOnly`, its "@" alone. */
   async unmark(groupId: string, removed: StoredMessage, mentionOnly = false): Promise<void> {
@@ -1116,6 +1121,7 @@ export class Communities {
     this.live.delete(groupId);
     this.stored.delete(groupId);
     dropMarks(this.marks, groupId);
+    this.eventTimes.delete(groupId);
     this.knockingWith.delete(groupId);
     this.knockRead.delete(groupId);
     this.knockingSince.delete(groupId);
@@ -2672,7 +2678,7 @@ export class Communities {
         const early = mentioned && stored !== false ? await this.store.getMessage?.(MESSAGE_LINK(id), m.id) : undefined;
         const marked = mentioned && (!early || (!!early.mentioned && !early.mentionedByEdit));
         if (!this.host.isEscrowProtocol?.(MESSAGE_LINK(id), m.id)) {
-          markCame(this.marks, id, m.id, came, m.sender !== session.myKey, marked);
+          markCame(this.marks, id, m.id, came, m.sender !== session.myKey, marked, stored !== false);
           noteCame(this.stored.get(id), came, m.sender !== session.myKey, marked, this.marks.by.get(id));
         }
         // A new row's marks (the list's order, unread) moved after its state was asked for: this group's view, named again.

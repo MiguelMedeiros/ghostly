@@ -383,8 +383,10 @@ describe("CompanionPeerManager group edits, quote sweeps, reactions, and group p
     companion.pushToClient();
     await node.syncCompanionNow({ timeoutSeconds: 5 });
 
-    // Leave group UNREAD: editing @me out of gm2 rolls lastMentionAt back to gm1's timestamp (2000), then editing gm1 clears it completely.
-    expect(node.getState().groups.find((g) => g.id === groupId)?.lastMentionAt).toBeGreaterThan(3_000);
+    // Leave group UNREAD: editing @me out of gm2 rolls lastMentionAt back to when gm1 came here (synced with gm2, after
+    // its own time 2000), then editing gm1 clears it completely.
+    const mentionBeforeEdit = node.getState().groups.find((g) => g.id === groupId)?.lastMentionAt;
+    expect(mentionBeforeEdit).toBeGreaterThan(3_000);
     expect(
       companion.engine.appendDelta({
         scope: groupScope,
@@ -397,7 +399,9 @@ describe("CompanionPeerManager group edits, quote sweeps, reactions, and group p
     ).toBe(true);
     companion.pushToClient();
     await node.syncCompanionNow({ timeoutSeconds: 5 });
-    expect(node.getState().groups.find((g) => g.id === groupId)?.lastMentionAt).toBe(2_000);
+    const mentionAfterEdit = node.getState().groups.find((g) => g.id === groupId)?.lastMentionAt;
+    expect(mentionAfterEdit).toBeGreaterThan(3_000);
+    expect(mentionAfterEdit).toBeLessThanOrEqual(mentionBeforeEdit!);
 
     // Mark group read up to gm2, then edit @me out of gm1 AND edit newest message gm2: group stays read, readMessageId stays gm2, and lastMentionAt clears.
     const peerAtBeforeEdit = node.getState().groups.find((g) => g.id === groupId)!.lastPeerMessageAt!;
