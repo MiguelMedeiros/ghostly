@@ -59,7 +59,8 @@ test("on a phone at a doubled text size, a message's Delete question and its Det
     await page.getByTestId("message-menu").getByTestId(item).click();
   };
 
-  for (const language of ["en", "fr", "ar"]) {
+  // pt ran the copy button furthest past the end edge (to x 424), es put Cancelar 1 px past the start edge.
+  for (const language of ["en", "fr", "pt", "es", "ar"]) {
     await useLanguage(page, language);
     await expect(chat(bob).getByText(text)).toBeVisible();
 
