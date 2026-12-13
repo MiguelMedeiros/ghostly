@@ -801,6 +801,25 @@ describe("the standby screen", () => {
     expect(settle).toHaveBeenCalledTimes(1);
   });
 
+  it("a forced takeover that could not check which device is active within its bound: the line read out, and Try again checks again", async () => {
+    fakeEngine.on("deviceSet", () => set({ state: "standby", devices: set().devices.map((device) => ({ ...device, self: device.key === PHONE, active: device.key === DESKTOP })) }));
+    fakeEngine.on("deviceHandoffView", () => null);
+    fakeEngine.on("deviceTakeoverInfo", () => ({ offered: false }));
+    fakeEngine.on("deviceTurnCheck", () => ({ kind: "wait" }));
+    // Within the bound: the half minute it waits, and nothing to press.
+    const { user, rerender } = renderApp(<DeviceStandby gate={{ state: "taking", activeDevice: "MacBook" }} />);
+    expect(screen.getByTestId("handoff-line")).toHaveTextContent("Checking which device is active · about 30 seconds");
+    expect(screen.queryByTestId("takeover-settle-retry")).toBeNull();
+    // Past it: what the handoff says when its settle wait runs out, with Try again, and no Use here or Take over.
+    rerender(<DeviceStandby gate={{ state: "taking", activeDevice: "MacBook", unsettled: true }} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Can't check which device is active. Check your connection, then try again.");
+    expect(screen.getByTestId("device-standby-title")).toHaveTextContent("Finishing");
+    expect(screen.queryByTestId("handoff-use-here")).toBeNull();
+    expect(screen.queryByTestId("takeover-open")).toBeNull();
+    await user.click(screen.getByTestId("takeover-settle-retry"));
+    await waitFor(() => expect(fakeEngine.callsTo("deviceTurnCheck")).toContainEqual({ again: true }));
+  });
+
   it("fills the window, and offers no Use here while the new device list waits for an answer", async () => {
     fakeEngine.on("deviceSet", () => set({ state: "standby" }));
     fakeEngine.on("deviceHandoffView", () => null);

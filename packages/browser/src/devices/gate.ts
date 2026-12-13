@@ -36,6 +36,11 @@ export interface DeviceGateView {
   notice?: string[];
   /** `moving` or `removed`: nothing this device can accept brings it back; it is added again by enrollment. */
   reenroll?: true;
+  /**
+   * `taking`, a forced takeover: no settle read within 2 minutes of the end of its put or of Try again (a source that
+   * took the put does not answer). "Can't check which device is active", with Try again; the device stays `taking`.
+   */
+  unsettled?: true;
 }
 
 export interface DeviceGate {
