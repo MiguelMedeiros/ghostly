@@ -156,12 +156,15 @@
   overflow-wrap: anywhere;
 }
 /* The store's words read in their own direction (dir="auto") but line up with the page, beside the icon: aligned to
-   their own start, an Arabic title sat at the far edge. Chromium takes the prefixed value only (apps/ui .text-match-parent). */
+   their own start, an Arabic title sat at the far edge, and an Arabic description or release notes away from their
+   heading. Chromium takes the prefixed value only (apps/ui .text-match-parent). */
 .ap-card-title,
 .ap-card-tagline,
 .ap-app-title,
 .ap-head-copy .lead,
-.ap-meta dd {
+.ap-meta dd,
+.ap-description p,
+.ap-facts dd {
   text-align: match-parent;
   text-align: -webkit-match-parent;
 }
