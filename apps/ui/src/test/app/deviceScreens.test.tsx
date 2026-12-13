@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLink, encodeInviteCode } from "@ghostly/core";
@@ -15,6 +16,8 @@ import { RemoveHereDialog } from "../../components/devices/RemoveHereDialog";
 import { TakeoverDialog } from "../../components/devices/TakeoverDialog";
 import { Settings } from "../../pages/Settings";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
+import { useSettings } from "../../contexts/SettingsContext";
+import type { Language } from "../../lib/settings";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { activeProfileId, createProfile, namespaceOf, renameProfile } from "../../lib/profiles";
 import { defaultDeviceName } from "../../lib/devices";
@@ -243,6 +246,87 @@ describe("Profile, Devices", () => {
     await waitFor(() => expect(move).toHaveFocus());
   });
 
+  it("the move's steps in the section stop on their own: the stop is said, and the keyboard focus on Cancel goes to its row, not to the page", async () => {
+    const { engine } = renderApp(<DevicesSection />);
+    engine.on("deviceSet", () => set());
+    let handoff: HandoffView = { role: "giver", device: "iPhone", key: PHONE, step: "copying", bytes: 1, total: 2 };
+    engine.on("deviceHandoffView", () => handoff);
+    const running = await screen.findByTestId("handoff-running");
+    within(running).getByTestId("handoff-cancel").focus();
+    handoff = { role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "dropped" };
+    const row = await screen.findByTestId("handoff-stopped", {}, { timeout: 3_000 });
+    expect(screen.queryByTestId("handoff-running")).toBeNull();
+    await waitFor(() => expect(row).toHaveFocus());
+    expect(screen.getByTestId("handoff-stopped-said")).toHaveTextContent("The connection dropped. Nothing changed.");
+  });
+
+  it("a stopped move shown when the section opens is not said again, and takes no focus", async () => {
+    const { engine } = renderApp(<DevicesSection />);
+    engine.on("deviceSet", () => set());
+    engine.on("deviceHandoffView", () => ({ role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "dropped" }) satisfies HandoffView);
+    const row = await screen.findByTestId("handoff-stopped");
+    expect(row).not.toHaveFocus();
+    expect(screen.getByTestId("handoff-stopped-said")).toBeEmptyDOMElement();
+  });
+
+  it("the move's steps in the section stop while the keyboard focus is on Add a device: the stop is said, and the focus stays there", async () => {
+    const { engine } = renderApp(<DevicesSection />);
+    engine.on("deviceSet", () => set());
+    let handoff: HandoffView = { role: "giver", device: "iPhone", key: PHONE, step: "copying", bytes: 1, total: 2 };
+    engine.on("deviceHandoffView", () => handoff);
+    await screen.findByTestId("handoff-running");
+    const add = screen.getByTestId("device-add-open");
+    add.focus();
+    handoff = { role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "dropped" };
+    const row = await screen.findByTestId("handoff-stopped", {}, { timeout: 3_000 });
+    await waitFor(() => expect(screen.getByTestId("handoff-stopped-said")).toHaveTextContent("The connection dropped. Nothing changed."));
+    expect(add).toHaveFocus();
+    expect(row).not.toHaveFocus();
+  });
+
+  it("Try again on a stopped move that fails again in its dialog: the dialog says it, and the section does not say it a second time once the dialog closes", async () => {
+    const { user, engine } = renderApp(<DevicesSection />);
+    engine.on("deviceSet", () => set());
+    let handoff: HandoffView = { role: "giver", device: "iPhone", key: PHONE, step: "copying", bytes: 1, total: 2 };
+    engine.on("deviceHandoffView", () => handoff);
+    engine.on("deviceHandoffPush", () => (handoff = { role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "stalled" }));
+    await screen.findByTestId("handoff-running");
+    handoff = { role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "dropped" };
+    const row = await screen.findByTestId("handoff-stopped", {}, { timeout: 3_000 });
+    await waitFor(() => expect(screen.getByTestId("handoff-stopped-said")).toHaveTextContent("The connection dropped."));
+    await user.click(within(row).getByTestId("handoff-try-again"));
+    const dialog = await screen.findByTestId("handoff-move-dialog");
+    await waitFor(() => expect(within(dialog).getByTestId("handoff-progress")).toHaveAttribute("data-failure", "stalled"), { timeout: 3_000 });
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByTestId("handoff-move-dialog")).toBeNull());
+    // The row shows the new failure; the dialog already said it.
+    await waitFor(() => expect(screen.getByTestId("handoff-stopped")).toHaveTextContent("The move stopped"), { timeout: 3_000 });
+    expect(screen.getByTestId("handoff-stopped-said")).toBeEmptyDOMElement();
+  });
+
+  it("Try again whose dialog was closed while the move runs: a stop in the section after that is said", async () => {
+    const { user, engine } = renderApp(<DevicesSection />);
+    engine.on("deviceSet", () => set());
+    let handoff: HandoffView = { role: "giver", device: "iPhone", key: PHONE, step: "copying", bytes: 1, total: 2 };
+    engine.on("deviceHandoffView", () => handoff);
+    engine.on("deviceHandoffPush", () => (handoff = { role: "giver", device: "iPhone", key: PHONE, step: "copying", bytes: 1, total: 2 }));
+    await screen.findByTestId("handoff-running");
+    handoff = { role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "dropped" };
+    const row = await screen.findByTestId("handoff-stopped", {}, { timeout: 3_000 });
+    await waitFor(() => expect(screen.getByTestId("handoff-stopped-said")).toHaveTextContent("The connection dropped."));
+    await user.click(within(row).getByTestId("handoff-try-again"));
+    const dialog = await screen.findByTestId("handoff-move-dialog");
+    await within(dialog).findByTestId("handoff-line", {}, { timeout: 3_000 });
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    const running = await screen.findByTestId("handoff-running", {}, { timeout: 3_000 });
+    await waitFor(() => expect(running).toHaveFocus());
+    expect(screen.getByTestId("handoff-stopped-said")).toBeEmptyDOMElement();
+    handoff = { role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "stalled" };
+    const again = await screen.findByTestId("handoff-stopped", {}, { timeout: 3_000 });
+    await waitFor(() => expect(screen.getByTestId("handoff-stopped-said")).toHaveTextContent("The move stopped"));
+    await waitFor(() => expect(again).toHaveFocus());
+  });
+
   it("the move's dialog closed while it runs: the keyboard focus goes to the move's steps in the section, not to the page", async () => {
     const { user, engine } = renderApp(<DevicesSection />);
     engine.on("deviceSet", () => set());
@@ -259,6 +343,89 @@ describe("Profile, Devices", () => {
     const running = await screen.findByTestId("handoff-running", {}, { timeout: 3_000 });
     expect(screen.queryByTestId("device-move")).toBeNull();
     await waitFor(() => expect(running).toHaveFocus());
+  });
+
+  it("Move to's Escape and × do nothing until the push is refused, so the refusal is said in its dialog; then × closes it", async () => {
+    const { user, engine } = renderApp(<DevicesSection />);
+    engine.on("deviceSet", () => set());
+    engine.on("deviceHandoffView", () => null);
+    let refuse = () => {};
+    engine.on("deviceHandoffPush", () => new Promise((_, reject) => { refuse = () => reject(new Error("handoff-unreachable: That device must be on, with Ghostly open.")); }));
+    const [, phone] = await screen.findAllByTestId("device-row");
+    await user.click(within(phone).getByTestId("device-move"));
+    const dialog = await screen.findByTestId("handoff-move-dialog");
+    await waitFor(() => expect(engine.callsTo("deviceHandoffPush")).toHaveLength(1));
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await user.keyboard("{Escape}");
+    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(screen.getByTestId("handoff-move-dialog")).toBe(dialog);
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    act(() => refuse());
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Can't reach iPhone. It must be on, with Ghostly open.");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    // Once it answered, the × closes it again (the second Close is the one under the refusal).
+    await user.click(within(dialog).getAllByRole("button", { name: "Close" })[0]);
+    await waitFor(() => expect(screen.queryByTestId("handoff-move-dialog")).toBeNull());
+  });
+
+  it("Move to's Escape waits for the push; once the other device has the offer it closes, and the move goes on in the section", async () => {
+    const { user, engine } = renderApp(<DevicesSection />);
+    engine.on("deviceSet", () => set());
+    let handoff: HandoffView | null = null;
+    engine.on("deviceHandoffView", () => handoff);
+    let accept = () => {};
+    engine.on("deviceHandoffPush", () => new Promise((resolve) => {
+      accept = () => resolve(handoff = { role: "giver", device: "iPhone", key: PHONE, step: "connecting", bytes: 0, total: 0 });
+    }));
+    const [, phone] = await screen.findAllByTestId("device-row");
+    await user.click(within(phone).getByTestId("device-move"));
+    const dialog = await screen.findByTestId("handoff-move-dialog");
+    await waitFor(() => expect(engine.callsTo("deviceHandoffPush")).toHaveLength(1));
+    within(dialog).getByRole("button", { name: "Close" }).focus();
+    await user.keyboard("{Escape}");
+    expect(screen.getByTestId("handoff-move-dialog")).toBe(dialog);
+    await act(async () => { accept(); await Promise.resolve(); });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("handoff-move-dialog")).toBeNull());
+    expect(await screen.findByTestId("handoff-running", {}, { timeout: 3_000 })).toHaveTextContent("Moving your profile");
+    expect(engine.callsTo("deviceHandoffPush")).toEqual([{ key: PHONE }]);
+  });
+
+  it("Move to sends one push per opening: a language chosen while it is open sends none", async () => {
+    await loadLocale("pt");
+    let choose: (language: Language) => void = () => {};
+    function Chooser() {
+      choose = useSettings().updateLanguage;
+      return null;
+    }
+    const { user, engine } = renderApp(<><Chooser /><DevicesSection /></>);
+    engine.on("deviceSet", () => set());
+    engine.on("deviceHandoffView", () => null);
+    let refuse = () => {};
+    engine.on("deviceHandoffPush", () => new Promise((_, reject) => { refuse = () => reject(new Error("handoff-unreachable: That device must be on, with Ghostly open.")); }));
+    const [, phone] = await screen.findAllByTestId("device-row");
+    await user.click(within(phone).getByTestId("device-move"));
+    const dialog = await screen.findByTestId("handoff-move-dialog");
+    await waitFor(() => expect(engine.callsTo("deviceHandoffPush")).toHaveLength(1));
+    await act(async () => { choose("pt"); await Promise.resolve(); });
+    await waitFor(() => expect(within(dialog).getByRole("heading")).toHaveTextContent("Mover para iPhone"));
+    expect(engine.callsTo("deviceHandoffPush")).toEqual([{ key: PHONE }]);
+    // The refusal is said in the language shown when it comes.
+    act(() => refuse());
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Não foi possível alcançar iPhone.");
+  });
+
+  it("Move to sends one push per opening under strict mode too, whose effects run twice", async () => {
+    const { user, engine } = renderApp(<StrictMode><DevicesSection /></StrictMode>);
+    engine.on("deviceSet", () => set());
+    engine.on("deviceHandoffView", () => null);
+    engine.on("deviceHandoffPush", () => new Promise(() => {}));
+    const [, phone] = await screen.findAllByTestId("device-row");
+    await user.click(within(phone).getByTestId("device-move"));
+    await screen.findByTestId("handoff-move-dialog");
+    await waitFor(() => expect(engine.callsTo("deviceHandoffPush")).toHaveLength(1));
+    await act(async () => { await Promise.resolve(); });
+    expect(engine.callsTo("deviceHandoffPush")).toEqual([{ key: PHONE }]);
   });
 
   it("a move the other device started with Use here: the section shows it on the active device too", async () => {
@@ -372,13 +539,12 @@ describe("the handoff's progress", () => {
   it("reads the step aloud once while files are copied: the bytes are beside the live line and on the bar, not in it", () => {
     const copying = (bytes: number) => <HandoffProgress view={view({ step: "copying", bytes, total: 480 * 1024 ** 2 })} onCancel={() => {}} />;
     const { rerender } = renderApp(copying(120 * 1024 ** 2));
-    const line = screen.getByTestId("handoff-line");
-    expect(line).toHaveAttribute("role", "status");
+    const line = screen.getByRole("status");
     expect(line.textContent).toBe("Copying files");
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "120 MB of 480 MB");
     rerender(copying(240 * 1024 ** 2));
     // The next read of the copy: the same element with the same words, so a screen reader has nothing new to say.
-    expect(screen.getByTestId("handoff-line")).toBe(line);
+    expect(screen.getByRole("status")).toBe(line);
     expect(line.textContent).toBe("Copying files");
     expect(screen.getByTestId("handoff-amount")).toHaveTextContent("240 MB of 480 MB");
     expect(liveRegionAround(screen.getByTestId("handoff-amount"))).toBeNull();
@@ -722,6 +888,26 @@ describe("a limited start (WISP 06 § When a device checks)", () => {
     act(() => fakeEngine.setState({ limited: true }));
     await act(async () => { vi.advanceTimersByTime(2_500); });
     expect(screen.getByTestId("limited-banner")).toHaveTextContent("Messages you write wait until then.");
+  });
+
+  it("says the line in a live region that was there before it showed: one added with its text is often not read", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    renderApp(<LimitedBanner />);
+    const before = screen.queryAllByRole("status");
+    act(() => fakeEngine.setState({ limited: true }));
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    // A moment's check while going online is not said either: the region is there, still empty.
+    for (const region of screen.queryAllByRole("status")) expect(region).not.toHaveTextContent("Offline until Ghostly can check which device is active");
+    await act(async () => { vi.advanceTimersByTime(1_500); });
+    const said = screen.getAllByRole("status").find((region) => region.textContent?.includes("Offline until Ghostly can check which device is active"));
+    expect(said).toHaveTextContent("Messages you write wait until then.");
+    expect(before).toContain(said);
+    // The line on screen is not a second region saying it again.
+    expect(screen.getByTestId("limited-banner")).not.toHaveAttribute("role");
+    expect(screen.getByTestId("limited-banner")).toHaveAttribute("aria-hidden", "true");
+    // Online again: the region empties, so the line is said again the next time it shows.
+    act(() => fakeEngine.setState({}));
+    expect(said).toBeEmptyDOMElement();
   });
 
   it("while the read at start is out the app opens and asks nothing; if no source answered, the app stays, the line shows at once and the focus stays", async () => {

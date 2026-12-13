@@ -1,0 +1,1 @@
+§ The call, "One session": an app whose windows share one connection to the group (browser tabs on one engine) sends one session at a time. While a window's session is heard, another window's `join` or `heartbeat` does not go, and a `leave` lets the next session in at once, so the other members never see the member's session change at each heartbeat.
