@@ -1,6 +1,7 @@
 import {
   addMessages,
   advanceSessionReadTo,
+  anchorReadMark,
   deleteMessages,
   flushEngineUnreadCounts,
   getLastReadCount,
@@ -386,6 +387,9 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
     }
     if (session.messages.length !== before || (partial && whole)) changed = true;
   }
+  // The chat whole on this page for the first time: a read message deleted for everyone where no page held it (with no
+  // tab of the extension open) still had its place counted in the read mark, and a message after it read as read.
+  if ((firstHydration || partial) && whole && anchorReadMark(session)) changed = true;
   if (mirrorPeerNick(session, link)) changed = true;
   if (mirrorIdentityShare(session, link)) changed = true;
   if (dirty || added.length || changed) forget(session.id);
