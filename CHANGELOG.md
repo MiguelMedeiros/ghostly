@@ -4,6 +4,141 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.17.10
+
+### Fixed
+
+**Apps**
+
+- Apps: a running app keeps working when the device's clock is set back. Before, for as long as the clock had gone back (an hour set back: an hour), the app's requests were refused as too fast after its first 50, the app was stopped as a flood after 500, and a file picker it had cancelled could not be opened again.
+
+**Groups**
+
+- A contact's or group member's status card, such as a bot's task card, keeps updating after your device's clock is set back. Before, the next update waited until the clock caught up again, so the card showed an old status for as long as the clock was moved (an hour, say).
+- In a group, two updates of one of your messages made at the same moment, such as two task updates of a bot's card, are both sent. Before, the second shared the first's edit number and never went out: members kept the older status (say, Running) while your own copy showed the newer one (Done).
+- Reacting in a group no longer reads the group's whole history for your last reaction number the first time in each run of the app or the CLI: the group keeps that number now, as a 1:1 chat does. Each one-shot `ghostly group react` is a new run: in a group of 20,000 messages it read them all, 0.13 s and 25 MB more, and 0.38 s and 67 MB at 50,000; a running app or daemon paid it once after each start. A group from an older version is read once, then keeps it.
+
+**Chat**
+
+- A bot's task card no longer stays on an older status, such as Running after the bot marked it Done, when the bot updated the card just as its card was being sent again after a reconnect. The contact's app took the update as one it already had, and the bot was still told the update had arrived.
+- In a 1:1 chat, a contact's edit that arrives before its message is kept for its usual minute after the device's clock is set back or forward. Before, a clock set back an hour kept it, and its place among the held edits, for an hour more, and a clock set forward dropped it at once.
+- On a touch screen, a tap anywhere on the chat list's search box, its magnifier included, now puts the cursor in it, and the box is 44 px tall. Before, only the field inside it (31 px tall) took the tap, and a tap on the magnifier did nothing.
+- A chat on screen that is not connected goes on trying to connect after its usual wait when the device's clock was set back, instead of waiting until the clock caught up again (as long as an hour for an hour's change).
+- A chat's search keeps the keyboard's focus on ↑ or ↓ when its last match goes (the contact deletes it for everyone,
+  or edits it so it no longer matches): the button was turned off at once, which sent the focus to the page, so a
+  screen reader lost its place and the keys had to find the search again. It now looks off and does nothing until
+  the focus moves on.
+- A Pubky key's or a DID's card in a chat keeps the keyboard's focus on Look up while it looks the identity up, as
+  a Nostr card's Load does: the button was turned off while it ran, which sent the focus to the page, so the next
+  Tab started again from the top and a screen reader lost its place.
+- In a chat or a group, sending a message with the keyboard on Send (Tab to it, then Enter or Space) keeps the focus in the message field. Before, the focus fell to the page once the microphone took Send's place, so the next Tab started again from the top of the page and a screen reader lost its place.
+
+**Wallets**
+
+- Ecash from a contact whose redeem the mint keeps pending is still let go after its hour when the device's clock is set back (a time sync correcting a clock that ran ahead, or a manual change): before, the redeem and the request it pays stayed open, and the chat was not told, for as long as the clock went back.
+
+**CLI**
+
+- A one-shot `ghostly file wait`, `file save`, `file accept|decline|cancel|pause|resume|request` given a group's file by its id alone starts only that group, as it does with the group named. It started every saved chat and group first: with 13 chats and seven groups saved, each asked the relay about 33 keys instead of 3, and on a relay minute already spent the file's group waited behind them.
+- The npm package of the CLI is about a quarter smaller (tarball 13.4 to 9.9 MB, 42.7 to 29.9 MB installed): its source maps no longer carry a copy of every source file. `node --enable-source-maps` still names the src/ file and line of each stack frame.
+
+**Devices**
+
+- On a phone with a larger text size, the device dialogs' titles (Add a device, Remove, Rename, Take over and the rest)
+  no longer break inside a word ("dispositiv / o" at 200 %): the × goes above the title when the two do not fit side by
+  side, as in Join.
+
+**Everywhere**
+
+- In the Desktop and Android apps, the connection panel keeps showing how the DHT and the Pkarr relays are doing after the device's clock was set back. Before, it stopped updating for as long as the clock went back, and chats did not hear that a failing relay answered again.
+- On the Linux Desktop app, saving a file opens the save dialog in your Downloads folder (or your home folder), not in the folder the app was started from.
+- Accessibility: closing Android's "stopped in the background" notice (its × or Open settings) moves the keyboard's focus on to what comes after it, and closing the "link could not be opened" card gives it back to the link. Before, both left the focus on the page and the next Tab started from the top.
+
+**Extension**
+
+- In the browser extension, a link an app opens in a new tab (a tap on a link to another site) opens even when the device clock went back since the last one. Before, every such link was dropped with no word for as long as the clock went back, an hour's step back an hour long, or until the extension restarted.
+- In the browser extension, Try again after Ghostly could not start (the device was full) starts it again even when the device clock went back since. Before, the failed start was kept for as long as the clock went back, an hour's step back an hour long, and Try again showed the same error.
+
+**Files**
+
+- A file offer nobody answered for a week, which the sender's app ended first, now reads "The offer expired" on the receiving side instead of "Cancelled by the sender" (one that reached the receiver only later, after it was away, still reads cancelled). The CLI says so too: `ghostly file accept`, `ghostly file decline` and `ghostly file cancel` on it answer "It ended: The offer expired", with `reason: "failed"` and `by: null` in `--json` where they said the contact cancelled it (`reason: "cancelled"`, `by: "contact"`). When the sender's app offers it again, it is now refused as not accepted in time, no longer as cancelled by the contact.
+- On Linux, the system's Save dialog (a file, a voice message, a profile backup) is titled in the app's language, "Salvar" in Portuguese, instead of "Save File" in English.
+
+## 1.17.9
+
+### Security
+
+**Everywhere**
+
+- Desktop, Android and Iroh for browsers move `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659), and the CLI moves `ws` to 8.23.0 (GHSA-37g9-w4hg-h9qr).
+
+### Fixed
+
+**Identities**
+
+- Adding an identity: an SSH key, Bitcoin address, domain or other subject refused on Continue now marks its field as invalid and names why on it, and the refusal goes once the field is changed.
+- On Identities → Nostr with two or more of your own Nostr keys, a screen reader now says which key each Refresh (or
+  Load my profile and follows), Post a note and Update profile button acts on: each is described by its key's name
+  and short npub. A key whose profile failed to load is now named in the error line, so "The relays did not answer"
+  says for which key.
+- A Stop sharing sent while a share of the same identity in that chat is still on its way (from another tab, or a CLI `identity withdraw` next to an `identity share`) now takes it back, where it was dropped and the contact read the identity verified.
+
+**Android**
+
+- The Android app removes, as it starts, the copies of files shared to Ghostly that an earlier run left (the app ended before they were sent), also when the phone's clock was set back since that run; before, those copies stayed in the app's storage until the clock passed the time they were made.
+
+**Apps**
+
+- Apps (phone): when an app hidden behind "Back to <app>" goes while that bar has the keyboard focus (uninstalled in another tab, or its contact blocked on another device), the focus moves to the chat's message field. Before, it was lost to the page.
+- An app open in a chat, like Chess, keeps hearing the contact and sending to them after the device's clock is set back: before, after some 50 more messages it went silent both ways until the clock caught up again, an hour for a clock set back an hour.
+- In a chat's app panel, Open again on an app that stopped responding no longer pulls the focus out of another app
+  opened in that chat while it was on its way: the newer app runs, and the focus stays in it.
+
+**Chat**
+
+- Typing in the chat list's search no longer reads a long chat down to an old message again at every letter. When a shorter word was found in a chat, the longer words that hold it start where it was found, since nothing newer can hold them. With a 3,000-message chat whose only match is its oldest message, typing five letters read 15,000 messages; it now reads 3,000.
+- A contact whose list of shared services changes without end no longer redraws the chat and every open tab each time: the list is read a handful of times a minute, and its newest version still shows.
+- Held messages: after the device clock is set back, an app left in the background or the CLI keeps reading what a
+  contact held for this side every few minutes, keeps repeating its own pointer hourly, and signs the addresses of what
+  it holds again on time. Before, all three waited for as long as the clock went back (an hour back: nothing picked up
+  for about an hour; more than about three days back: the addresses of what this side held lapsed before they were
+  signed again, and the contact could not pick it up).
+- After Join said "This is your own invite", a picture opened, pasted or dropped on it (or a file that is no picture) now takes that notice's place, as a second paste or Scan does: the picture's result is no longer shown beside the old notice and its Open that chat.
+- When you type your own invite into Join's field and press Join chat from the keyboard, the focus now moves to "Open that chat" in the "This is your own invite" notice. Before, the field went away and took the focus with it, so the keyboard and screen readers were left on the page.
+- After Join's camera reads your own invite and says "This is your own invite", the camera now stops, as it does after a join: a code it would read next (one with a typo, say) no longer shows its error beside that notice with a second Cancel. A refused code read after the notice in any other way also takes the notice's place.
+- On a phone with a larger text size, Join's title no longer breaks inside its words ("gro / up", "discuss / ion"): when it has no room beside the ×, the × goes above it and the title takes the whole width.
+- New chats: when texts already go over the DHT and no live connection is being tried (the Desktop app before its
+  native link is up, for one), the pairing steps give the chat back after their short wait even if the device clock is
+  set back during it. Before, they stayed over the chat for as long as the clock went back.
+
+**Devices**
+
+- On a narrow phone with a large text size, Profile, Devices no longer runs another device's "Connected" or "Not connected" past the edge of its card: the rows leave out the device's picture there, and the name and state get the whole width.
+
+**Groups**
+
+- With Windows Contrast themes (forced colors), the member whose name or picture opened a group's Members list is
+  outlined there again; their row's highlight was dropped and looked like every other row.
+
+**Everywhere**
+
+- When a language chosen in Settings that did not load arrives (after Try again or Reload, or asked for again by itself once the network is back), the keyboard focus goes to the Language menu instead of falling to the page, so a screen reader keeps its place.
+
+**Files**
+
+- In a chat added from an old invite (one without a chat profile), a file whose connection drops while it is being sent now says "Connection lost", as other chats do, instead of "The peer refused the file". A contact who really refuses the file is still said to have refused it.
+
+**Website**
+
+- On ghostly.tools/brand, the long boilerplate (also in the press kit's boilerplate.txt) now names the Android app among the ways Ghostly runs, next to the browser, the desktop app for macOS, Windows and Linux, the Chrome extension and the command line tool.
+- On ghostly.tools, the links inside the WISPs' and the protocol's Markdown files (ghostly.tools/reference/…, which llms.txt points AI readers to) and in llms-full.txt open what they name. They were written for the repository's folders, so from the site about 180 of them, to the code, the tests and the documents kept on GitHub, opened a page that does not exist; they now go to the file on GitHub, or to the site's own copy of a document it publishes. The WISP pages themselves are unchanged.
+
+### For developers
+
+**Tests**
+
+- `npm run test:affected` and the draft tier's runners read a changed or new file whose name has a non-ASCII character (`café.test.ts`) by its real name, and run the tests it reaches. Git printed such a name in quotes, with each of its bytes as an octal escape, so it was taken as deleted and its project's tests were skipped. `npm run test:map -- --base=<ref>` holds such a new test file to declaring what it covers, as any other.
+
 ## 1.17.8
 
 ### Fixed

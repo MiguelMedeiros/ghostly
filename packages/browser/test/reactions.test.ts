@@ -465,6 +465,90 @@ describe("reacting over the live link", () => {
   });
 });
 
+/**
+ * A group keeps my highest reaction number on its record too, as a 1:1 chat does: a one-shot `group react` is a new run
+ * of the engine each time, and each read the group's whole history for it, 0.13 s and 25 MB more at 20,000 messages,
+ * 0.38 s and 67 MB at 50,000. A run here is a node started on the store the last one stopped.
+ */
+describe.each(["mesh", "community"] as const)("reacting in a %s group", (profile) => {
+  const run = async () => {
+    await db.putSettings({ online: true, nick: "", relays: [], iceServers: [], mints: [], mintsInitialized: true });
+    const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "in-process", relays: [] }) };
+    // The pages take changed rows (`onMessageChanges`), as the CLI's and the app's do: no whole history for them.
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn(), onAttention: vi.fn(), onMessageChanges: vi.fn() }, { transport, automaticWallets: false });
+    await node.start();
+    return node;
+  };
+  const up = new Set<GhostlyNode>();
+  const started = async () => { const node = await run(); up.add(node); cleanup.push(async () => { if (up.delete(node)) await node.shutdown(); }); return node; };
+  const stop = async (node: GhostlyNode) => { up.delete(node); await node.shutdown(); };
+  /** The group's history read whole for my number (`Reactions.mine`): a start's own reads of it are not counted. */
+  const readsForMine = (chat: string) => {
+    const reads: string[] = [];
+    const getMessages = db.getMessages.bind(db);
+    const spy = vi.spyOn(db, "getMessages").mockImplementation(id => {
+      if (id === chat && /engine\/reactions\.ts/.test(new Error().stack ?? "")) reads.push(id);
+      return getMessages(id);
+    });
+    return { reads, restore: () => spy.mockRestore() };
+  };
+
+  it("keeps my highest number on the group's record: the next run's first reaction reads no history for it", async () => {
+    let node = await started();
+    const { groupId } = await node.createGroup({ name: "Plaza", profile });
+    const chat = `group:${groupId}`;
+    const [hi, there] = [await node.sendGroupMessage({ groupId, text: "hi" }), await node.sendGroupMessage({ groupId, text: "there" })];
+    const mine = async (sent: { messageId?: string }) => (await db.getMessage(chat, sent.messageId!))?.reactions?.me?.n;
+    expect(await node.react({ linkId: chat, messageId: hi.messageId!, emoji: "👍" })).toMatchObject({ error: null });
+    const first = await mine(hi);
+    await stop(node);
+    // As the next run reads it: a private group keeps it in its record's small row (`GroupLight`), a community in its record.
+    const kept = async () => { const next = await started(); const n = next.groups.record(groupId)?.reactionsLast; await stop(next); return n; };
+    expect(await kept()).toBe(first);
+
+    node = await started();
+    const whole = readsForMine(chat);
+    try {
+      expect(await node.react({ linkId: chat, messageId: there.messageId!, emoji: "🎉" })).toMatchObject({ error: null });
+      expect(whole.reads).toHaveLength(0);
+    } finally {
+      whole.restore();
+    }
+    const second = await mine(there);
+    expect(second).toBeGreaterThan(first!);
+    // One of mine from my other device, synced with a higher number, raises it; a lower one does not.
+    await node.chatOps.mineSynced(chat, second! + 1_000);
+    await node.chatOps.mineSynced(chat, second!);
+    await stop(node);
+    expect(await kept()).toBe(second! + 1_000);
+  });
+
+  it("a group from before keeps no number of mine: its history is read once, and the number kept from then on", async () => {
+    let node = await started();
+    const { groupId } = await node.createGroup({ name: "Plaza", profile });
+    const chat = `group:${groupId}`;
+    const [hi, there] = [await node.sendGroupMessage({ groupId, text: "hi" }), await node.sendGroupMessage({ groupId, text: "there" })];
+    await stop(node);
+    // As the next run reads it: a private group keeps it in its record's small row (`GroupLight`), a community in its record.
+    const kept = async () => { const next = await started(); const n = next.groups.record(groupId)?.reactionsLast; await stop(next); return n; };
+    expect(await kept()).toBeUndefined();
+
+    node = await started();
+    // Synced before any is kept: nothing kept from it, the history says it.
+    await node.chatOps.mineSynced(chat, 5);
+    const whole = readsForMine(chat);
+    try {
+      await node.react({ linkId: chat, messageId: hi.messageId!, emoji: "👍" });
+      await node.react({ linkId: chat, messageId: there.messageId!, emoji: "🎉" });
+      expect(whole.reads).toHaveLength(1);
+    } finally {
+      whole.restore();
+    }
+    await stop(node);
+    expect(await kept()).toBe((await db.getMessage(chat, there.messageId!))?.reactions?.me?.n);
+  });
+});
+
 describe("the reactions store", () => {
   const row = (fields: Partial<StoredMessage>): StoredMessage => ({ linkId: "group:g", id: "x", text: "", sender: "peer", timestamp: 1, via: "datalink", ...fields });
   function memory(rows: StoredMessage[]) {

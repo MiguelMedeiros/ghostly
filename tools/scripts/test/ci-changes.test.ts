@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { type Dirent, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { type Dirent, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -1175,6 +1175,49 @@ describe("the notice of a green fast tier", () => {
       "::notice::Queued and behind its base: the fast tier passed. The merge train boards it on this run, and its batch's full run is the check that counts (alone, the train rebases it onto the tip, where it gets the full tier).",
     ]);
     expect(notices.join()).not.toContain("gh pr ready");
+  });
+});
+
+// A merge group's plan lists what the group changes with git: a name git would quote ("caf\303\251") is no path
+// ci-changes.mjs knows, so it turned the wrong gates.
+describe("the changed files of a merge group", () => {
+  const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
+  const job = ci.match(/^ {2}changes:\n[\s\S]*?(?=^ {2}[\w-]+:\n|(?![\s\S]))/m)?.[0] ?? "";
+  const body = job.split("      - name: Which jobs this change needs\n")[1]?.split(/^ {8}run: \|\n/m)[1] ?? "";
+  const script = body.split(/\n(?! {10}| *\n)/)[0].replace(/^ {10}/gm, "");
+  /** What `node` got (its arguments, then its stdin) when git lists these two names, or fails after the first. */
+  const planned = (fail: boolean) => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-merge-group-"));
+    try {
+      // A git that prints names as git does: quoted on separate lines, or as they are with NUL after each under -z.
+      writeFileSync(
+        join(dir, "git"),
+        [
+          "#!/bin/sh",
+          '[ "$1" = fetch ] && exit 0',
+          '[ "$1" = diff ] || exit 1',
+          'case " $* " in *" -z "*) z=1;; esac',
+          `if [ -n "${fail ? 1 : ""}" ]; then printf 'docs/a.md\\0'; exit 1; fi`,
+          `if [ -n "$z" ]; then printf 'apps/ui/src/caf\\303\\251.ts\\0docs/a "b".md\\0'; else printf '%s\\n' '"apps/ui/src/caf\\303\\251.ts"' '"docs/a \\"b\\".md"'; fi`,
+        ].join("\n") + "\n",
+        { mode: 0o755 },
+      );
+      writeFileSync(join(dir, "node"), `#!/bin/sh\necho "$*" >> "${dir}/node.txt"\ncat >> "${dir}/node.txt"\n`, { mode: 0o755 });
+      const env = { PATH: `${dir}:${process.env.PATH ?? ""}`, EVENT: "merge_group", BASE_SHA: "b".repeat(40), HEAD_SHA: "h".repeat(40), GITHUB_OUTPUT: join(dir, "output") };
+      const run = spawnSync("bash", ["-e", "-c", script], { encoding: "utf8", env });
+      expect(run.status, run.stderr).toBe(0);
+      return readFileSync(join(dir, "node.txt"), "utf8");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("gives ci-changes.mjs each name as it is, one per line, not in git's quotes", () => {
+    expect(planned(false)).toBe('tools/scripts/ci-changes.mjs --draft=false\napps/ui/src/café.ts\ndocs/a "b".md\n');
+  });
+
+  it("runs everything when git fails after listing part of the change", () => {
+    expect(planned(true)).toBe("tools/scripts/ci-changes.mjs --draft=false --all\n");
   });
 });
 

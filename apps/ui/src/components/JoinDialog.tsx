@@ -48,10 +48,12 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
   const [input, setInput] = useState("");
   const [error, setError] = useState<Problem | null>(null);
   const [own, setOwn] = useState<string | null>(null);
-  const openChat = useRef<HTMLButtonElement>(null), ownFocused = useRef(false);
+  const openChat = useRef<HTMLButtonElement>(null), ownFocused = useRef(false), formFocused = useRef(false);
   // What was read next takes the notice's place; the keys on its Open that chat go to Paste, not to the page.
   const clearOwn = () => { if (document.activeElement === openChat.current) ownFocused.current = true; setOwn(null); };
   useEffect(() => {
+    // The notice takes the field's place: the keys on its Join go to Open that chat.
+    if (own && formFocused.current) { formFocused.current = false; openChat.current?.focus(); return; }
     if (own || !ownFocused.current) return;
     ownFocused.current = false;
     primary.current?.focus();
@@ -147,7 +149,11 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
     if (!reading.ok) { setOwn(null); setError({ tone: "error", title: t(INVITE_REFUSAL_MESSAGE[reading.reason]) }); setManual(true); return; }
     const outcome = classifyInvite(reading.keys);
     // The camera stops here as on a join, so no later frame's refusal shows beside the notice; keys on its Cancel go to Scan.
-    if (outcome.kind === "own") { if (document.activeElement === cancelButton.current) focusSwap.current = "scan"; stop(); setError(null); setManual(false); setOwn(outcome.sessionId); return; }
+    if (outcome.kind === "own") {
+      if (document.activeElement === cancelButton.current) focusSwap.current = "scan";
+      else if (manualInput.current?.form?.contains(document.activeElement)) formFocused.current = true;
+      stop(); setError(null); setManual(false); setOwn(outcome.sessionId); return;
+    }
     joined.current = true; stop();
     if (outcome.kind === "joined") { showJoinNotice("join.alreadyIn"); (onOpenChat ?? (() => onJoin?.(reading.keys)))(outcome.sessionId); return; }
     // A chat that could not be stored (no room left) is said here, the dialog still open: the invite was good.
@@ -274,9 +280,11 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }}
     aria-labelledby="join-title" className="m-auto w-[calc(100%_-_2rem)] max-w-sm max-h-[85dvh] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
-    <div className="mb-4 flex items-center justify-between gap-3">
-      <h2 id="join-title" className="min-w-0 break-words font-semibold">{onDevice ? t("devices.join.addThis") : t("join.title")}</h2>
-      <button onClick={close} aria-label={t(onDevice ? "common.close" : "join.close")} className="tap-target h-10 w-10 shrink-0 cursor-pointer rounded-lg text-xl hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">×</button>
+    {/* The title beside the × while it has room for its longest word ("dispositivo"); at a larger text size on a phone
+        the × goes above it, and the title takes the whole width instead of breaking inside its words. */}
+    <div className="mb-4 flex flex-wrap-reverse items-center justify-between gap-3">
+      <h2 id="join-title" className="min-w-0 grow basis-[6.5em] break-words font-semibold">{onDevice ? t("devices.join.addThis") : t("join.title")}</h2>
+      <button onClick={close} aria-label={t(onDevice ? "common.close" : "join.close")} className="tap-target ms-auto h-10 w-10 shrink-0 cursor-pointer rounded-lg text-xl hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">×</button>
     </div>
     <video ref={video} muted playsInline aria-label={t("join.cameraPreview")} className={`${scanning ? "block" : "hidden"} mb-3 aspect-square w-full rounded-xl bg-black object-cover`} />
     {camera ? <button ref={cancelButton} onClick={() => { focusSwap.current = document.activeElement === cancelButton.current ? "scan" : null; stop(); }} className={`${button} mb-3 w-full border border-border`}>{t("common.cancel")}</button> : <>
