@@ -2063,7 +2063,7 @@ export class RelayTransport implements PkarrTransport {
     };
 
     let status = 0;
-    let rawBody: Uint8Array | undefined;
+    let rawBody: Uint8Array | undefined, said: Uint8Array | undefined;
     try {
       const response = await this.request(
         `${relay}/batch`,
@@ -2078,11 +2078,12 @@ export class RelayTransport implements PkarrTransport {
           if (r.ok) rawBody = await readRelayBody(r, signal, batchResponseMaxBytes(keys.length));
           else if (r.status === 400 || r.status === 413) {
             rawBody = await readRelayBody(r, signal, BATCH_RESPONSE_OVERHEAD_BYTES).catch(() => undefined);
-          }
+          } else if (r.status === 403) said = await readRelayBody(r, signal, REFUSAL_MAX_BYTES).catch(() => undefined);
         },
         fetchController.signal,
       );
       status = response.status;
+      this.originAnswer(relay, status, said);
       detach();
       this.releaseBatchProbe(batch);
 

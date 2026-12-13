@@ -506,6 +506,36 @@ describe("RelayTransport batch capability detection & HTTP fallback", () => {
       expect(relay.discovery().relays[0].state, c.name).toBe("ok");
     }
   });
+
+  it("a relay known to batch that refuses this app's origin on POST /batch is said as such, until a batch is answered", async () => {
+    const ids = Array.from({ length: 2 }, () => createIdentity());
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const packets = new Map(ids.map((id, i) => [id.pubKeyZ32, makePacket(id, BigInt(30 + i))]));
+    let refusing = false;
+    const relay = new RelayTransport({
+      freshReadMs: 0,
+      relays: ["https://self.test"],
+      fetch: batchRelayFetch({
+        packets,
+        onRequest: (r) => {
+          if (r.method === "POST" && refusing) return new Response(JSON.stringify({ error: "Origin not allowed" }), { status: 403 });
+        },
+      }),
+      log: () => {},
+    });
+    await Promise.all(ids.map((id) => relay.resolve(id.pubKeyZ32)));
+    expect(relay.batchSupport("https://self.test")).toBe("supported");
+
+    refusing = true;
+    await Promise.allSettled(ids.map((id) => relay.resolve(id.pubKeyZ32)));
+    expect(relay.discovery().relays[0].refused).toBe("origin");
+
+    // Its origins fixed, past the cooldown the refusal earned it: the next batch answered takes the note away.
+    refusing = false;
+    vi.setSystemTime(Date.now() + 60_000);
+    expect(await Promise.all(ids.map((id) => relay.resolve(id.pubKeyZ32)))).toHaveLength(2);
+    expect(relay.discovery().relays[0].refused).toBeUndefined();
+  });
 });
 
 describe("RelayTransport batch security, budget, errors, and hedging", () => {
