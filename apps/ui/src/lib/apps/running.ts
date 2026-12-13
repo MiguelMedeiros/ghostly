@@ -35,6 +35,8 @@ export interface ChatApp {
   stopped?: AppTakedown;
   /** It lets the contact's app read a file now (WISP 1200 § A read lane to the contact): the header says so. */
   serving?: boolean;
+  /** Called once it leaves the chat (closed, or another app or Open again in its place): a stopped one's opener lets it go. */
+  release?: () => void;
 }
 
 /** The chat's contact as its header shows them. */
@@ -93,8 +95,10 @@ export function chatApp(linkId: string): ChatApp | undefined {
 }
 
 export function setChatApp(linkId: string, app: ChatApp | null): void {
+  const was = apps.get(linkId);
   if (app) apps.set(linkId, app);
   else if (!apps.delete(linkId)) return;
+  if (was?.release && was.release !== app?.release) was.release();
   changed();
 }
 

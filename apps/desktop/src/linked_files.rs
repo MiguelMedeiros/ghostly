@@ -901,6 +901,14 @@ fn state<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<LinkedFiles, St
         .ok_or_else(|| "Linked files unavailable".into())
 }
 
+/// Where Linux's pick dialog starts: the person's home, while it is a folder. GTK given none starts in the app's working
+/// folder (the AppImage's own folder, a build's sources), as the save dialog did (`file_store::save_folder`); Windows
+/// and macOS pick their own.
+#[cfg(target_os = "linux")]
+fn pick_start(home: Option<PathBuf>) -> Option<PathBuf> {
+    home.filter(|dir| dir.is_dir())
+}
+
 /// Asks the person in the system's dialog, titled by the client ("Cinema asks to read a folder"), and keeps links to
 /// what was picked.
 #[tauri::command]
@@ -930,6 +938,13 @@ pub async fn linked_files_pick<R: tauri::Runtime>(
             .dialog()
             .file()
             .set_title(title.chars().take(200).collect::<String>());
+        #[cfg(target_os = "linux")]
+        {
+            use tauri::Manager;
+            if let Some(home) = pick_start(app.path().home_dir().ok()) {
+                dialog = dialog.set_directory(home);
+            }
+        }
         if !folder && !accept.is_empty() {
             let extensions: Vec<&str> = accept.iter().map(String::as_str).collect();
             dialog = dialog.add_filter("", &extensions);
@@ -1057,6 +1072,19 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The issue: Linux's pick dialog opened in the app's working folder (a build's sources, the AppImage's own folder),
+    /// not in the person's home. Home gone: GTK's own choice.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_linux_pick_dialog_starts_at_home() {
+        let home = folder();
+        let gone = home.join("Gone");
+        assert_eq!(pick_start(Some(home.clone())), Some(home.clone()));
+        assert_eq!(pick_start(Some(gone)), None);
+        assert_eq!(pick_start(None), None);
+        let _ = fs::remove_dir_all(&home);
     }
 
     /// A pick begun and landed at once.

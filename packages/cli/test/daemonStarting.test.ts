@@ -81,8 +81,65 @@ describe.skipIf(process.platform === "win32")("a command run while the profile's
     const stop = ghostly(["--home", dir, "daemon", "stop"], { env });
     await new Promise((r) => setTimeout(r, 1_500));
     resume();
-    expect(ok(await stop)).toEqual({ stopped: true, pid: daemon.child.pid });
+    const stopped = await stop;
+    expect(ok(stopped)).toEqual({ stopped: true, pid: daemon.child.pid });
+    // On a pipe (a script's, a bot's) stderr stays clean.
+    expect(stopped.stderr).toBe("");
     expect(await daemon.exited()).toBe(0);
+  });
+
+  /** A file that makes the CLI take its stderr for a terminal's: it reads `process.stderr.isTTY`, which a test's pipe never is. */
+  function onTerminal(dir: string): NodeJS.ProcessEnv {
+    const tty = `${dir}/tty-stderr.cjs`;
+    writeFileSync(tty, "Object.defineProperty(process.stderr, \"isTTY\", { value: true });\n");
+    return { ...env, NODE_OPTIONS: `--require "${tty}"` };
+  }
+
+  /** Waits until `run` has written a whole line on stderr, or 5 s. */
+  async function saidLine(run: Running): Promise<string> {
+    const until = Date.now() + 5_000;
+    while (!run.stderr.includes("\n") && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+    return run.stderr;
+  }
+
+  it("on a terminal, daemon stop says it waits for the start", async () => {
+    const { dir, daemon, resume } = await daemonStopped("stop-daemon-starting-tty");
+    const stop = new Running(["--home", dir, "daemon", "stop"], onTerminal(dir));
+    running.push(stop);
+    // Before: nothing on the terminal for the whole start (12 s at 2,000 chats), then the answer.
+    expect(await saidLine(stop)).toBe(`ghostly: the daemon (process ${daemon.child.pid}) is starting: waiting for it to be up to stop it (up to 20 s; Ctrl-C stops waiting, the daemon goes on starting)\n`);
+    resume();
+    expect(await stop.exited(30_000)).toBe(0);
+    expect(stop.lines).toEqual([{ stopped: true, pid: daemon.child.pid }]);
+  });
+
+  it("on a terminal, daemon --detach says it waits for the daemon it started; on a pipe nothing", async () => {
+    for (const terminal of [true, false]) {
+      const dir = home(`detach-starting-${terminal ? "tty" : "pipe"}`);
+      ok(await ghostly(["--home", dir, "settings", "get"], { env }));
+      const paths = profilePaths(dir, "default");
+      const detach = new Running(["--home", dir, "daemon", "--detach"], terminal ? onTerminal(dir) : env);
+      running.push(detach);
+      // Its child stopped between the lock it took and the socket it listens on.
+      const marked = () => { try { const pid = readFileSync(startingPath(paths.dir), "utf8").trim(); return pid !== "" && readFileSync(paths.lock, "utf8").trim() === pid ? Number(pid) : null; } catch { return null; } };
+      const until = Date.now() + 30_000;
+      let child: number | null;
+      while ((child = marked()) === null) {
+        if (Date.now() > until) throw new Error(`the daemon never marked its start: ${detach.stderr}`);
+        await new Promise((r) => setTimeout(r, 2));
+      }
+      process.kill(child, "SIGSTOP");
+      try {
+        if (terminal) {
+          // Before: nothing on the terminal for the whole start, then the answer.
+          expect(await saidLine(detach)).toBe(`ghostly: the daemon (process ${child}) is starting: waiting for its socket to answer (up to 60 s; Ctrl-C stops waiting, the daemon goes on starting)\n`);
+        } else await new Promise((r) => setTimeout(r, 1_500));
+      } finally { process.kill(child, "SIGCONT"); }
+      expect(await detach.exited(30_000)).toBe(0);
+      expect(detach.lines).toEqual([expect.objectContaining({ daemon: "started", pid: child })]);
+      if (!terminal) expect(detach.stderr).toBe("");
+      ok(await ghostly(["--home", dir, "daemon", "stop"], { env }));
+    }
   });
 
   it("daemon stop still starting at --timeout is answered timeout with its pid, and the daemon is left as it is", async () => {
