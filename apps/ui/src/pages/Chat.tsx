@@ -5,6 +5,7 @@ import { AvatarOpener } from "../components/AvatarViewer";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { useComposition } from "../hooks/useComposition";
 import { useOpenedHeading } from "../hooks/useOpenedHeading";
+import { useCopyKey } from "../hooks/useCopyKey";
 import { draftDirection } from "../lib/documentLanguage";
 import { DeleteChatDialog } from "../components/DeleteChatDialog";
 import { isolate } from "../lib/ownStatus";
@@ -1730,29 +1731,25 @@ function LastSyncRow({ peerKey }: { peerKey: string }) {
   return <TechInfoRow label={t("chat.tech.lastSync")} value={lastSync ? formatAt(lastSync, { timeStyle: "medium" }, language) : "—"} />;
 }
 
+/** A copyable row says Copied only once the key is copied, and Not copied when refused: `status` says it too. */
 function TechInfoRow({ label, value, mono, copyable }: { label: string; value: string; mono?: boolean; copyable?: boolean }) {
-  const [copied, setCopied] = useState(false);
+  const { copied, failed, copy, status } = useCopyKey(value, { sayFailed: true });
   const { t } = useI18n();
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(value);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
 
   return (
     <div className="flex justify-between gap-3 text-xs">
       <span className="text-text-muted shrink-0">{label}</span>
-      {copyable ? (
+      {copyable ? (<>
+        {status}
         <button
           type="button"
-          onClick={handleCopy}
+          onClick={copy}
           className={`text-end break-all bg-transparent border-none p-0 cursor-pointer hover:text-accent transition-colors max-md:min-h-6 ${mono ? "font-mono" : ""} ${copied ? "text-accent" : "text-text-secondary"}`}
           title={t("chat.message.copyHint")}
         >
-          {copied ? t("common.copied") : value}
+          {copied ? t("common.copied") : failed ? t("common.notCopied") : value}
         </button>
-      ) : (
+      </>) : (
         <span className={`text-text-secondary text-end break-all ${mono ? "font-mono" : ""}`}>
           {value}
         </span>

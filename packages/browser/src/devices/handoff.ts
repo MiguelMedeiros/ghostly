@@ -517,7 +517,8 @@ export class HandoffGiver {
       return;
     }
     if (!record || handoff?.role !== "releasing" || !handoff.peer || !handoff.id) return;
-    this.peer = handoff.peer; this.id = handoff.id; this.turn = handoff.from ?? record.turn;
+    // The name too: pass 2's screen and "Moving to <device>" come after this reload.
+    this.peer = handoff.peer; this.id = handoff.id; this.turn = handoff.from ?? record.turn; this.deviceName = name(record, handoff.peer);
     this.secret = handoff.secret ? fromBase64Url(handoff.secret) : null;
     this.newer = handoff.newer === true;
     if (record.state === "standby" && handoff.release) { this.phase = "released"; this.changed(); return; }

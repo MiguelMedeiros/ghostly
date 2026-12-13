@@ -526,6 +526,45 @@ describe("what a paired peer says about itself", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("the contact's shared apps changing without end are read a handful of times a minute, and the newest still counts", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
+    try {
+      const onPresence = vi.fn();
+      const t = linkedPair([{}, { events: { onPresence } }]);
+      await t.ready();
+      await t.settle("b");
+      const said = () => onPresence.mock.calls.filter(([p]) => (p as { services?: { id: string }[] }).services?.some(s => s.id === "x" || s.id === "y" || s.id === "z")).length;
+      for (let i = 0; i < 200; i++) t.toB({ t: "paired-services", s: { v: 1, s: [i % 2 ? "y" : "x"] } });
+      // The last list is one no earlier frame sent, so only the newest held list can show it.
+      t.toB({ t: "paired-services", s: { v: 1, s: ["z"] } });
+      await t.settle("b");
+      // Each a new list to show (the chat redraws, every tab is told): six a minute at most, the rest wait as one.
+      expect(said()).toBeLessThanOrEqual(6);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(said()).toBeLessThanOrEqual(7);
+      expect(t.b.presence.services?.map(s => s.id)).toEqual(["z"]);
+      const settled = said();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(said()).toBe(settled);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("a shared-apps list still waiting is dropped once the contact stops offering apps", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
+    try {
+      const t = linkedPair([{}, {}]);
+      await t.ready();
+      await t.settle("b");
+      for (let i = 0; i < 20; i++) t.toB({ t: "paired-services", s: { v: 1, s: [i % 2 ? "y" : "x"] } });
+      await t.settle("b");
+      t.toB({ t: "paired-capabilities", c: ["calls/1"] });
+      await t.settle("b");
+      expect(t.b.presence.services ?? []).toEqual([]);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(t.b.presence.services ?? []).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("what the contact offers changing without end is read a handful of times a minute, and the newest still counts", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
     try {
@@ -1096,6 +1135,24 @@ describe("paired connecting", () => {
     await expect(t.a.setDeliveryMode("dht")).rejects.toThrow(/DHT delivery is unavailable/);
   });
 
+  it("takes the Fallback switch on the chosen transport while its endpoint is down, and still refuses choosing it", async () => {
+    // Iroh chosen with Fallback off, its endpoint down (its relay out of reach): the chat waits for it, on the DHT
+    // (WISP 100). Fallback on was refused, so no other transport could carry the chat meanwhile.
+    const link = makeLink(createLink().mine, { native: { preferred: "iroh/1", fallback: false } });
+    const offer = () => (link as unknown as { transportOffer(): string[] }).transportOffer();
+    expect(link.availableTransports).toEqual(["webrtc/1"]);
+    expect(offer()).toEqual([]);
+    await link.setTransportPreference("iroh/1", true, false, false);
+    expect(offer()).toEqual(["webrtc/1"]);
+    await link.setTransportPreference("iroh/1", false, false, false);
+    expect(offer()).toEqual([]);
+    // A choice of it, another transport, or Automatic naming it: refused as before.
+    await expect(link.setTransportPreference("iroh/1", true)).rejects.toThrow("Transport unavailable in this runtime");
+    await expect(link.setTransportPreference("hyperdht/1", true, false, false)).rejects.toThrow("Transport unavailable in this runtime");
+    await expect(link.setTransportPreference("iroh/1", true, true, false)).rejects.toThrow("Transport unavailable in this runtime");
+    expect(offer()).toEqual([]);
+  });
+
   it("a native endpoint is refused by a legacy chat and by a stopped one", async () => {
     const legacy = makeLink(createLink().mine, { profile: false });
     const close = vi.fn(async () => {});
@@ -1263,6 +1320,28 @@ describe("legacy data link frames", () => {
     await t.a.sendFile({ id: "abcdefgh12345678", name: "a.txt", mime: "text/plain", size: 5, timestamp: 1 }, bytesOf(utf8Encode("abcde")));
     await vi.waitFor(() => expect(onFileComplete).toHaveBeenCalledWith("abcdefgh12345678", "out"));
     expect(text()).toBe("abcde");
+  });
+
+  it("a file the receiver refuses is refused, and one whose link drops mid-send says the connection was lost", async () => {
+    const onFileFailed = vi.fn();
+    const t = legacyPair([{ events: { onFileFailed } }, { events: { onFileIncoming: (file) => file.id === "abcdefgh12345678" ? null : memorySink().sink } }]);
+    t.attach();
+    await expect(t.a.sendFile({ id: "abcdefgh12345678", name: "a.txt", mime: "text/plain", size: 5, timestamp: 1 }, bytesOf(utf8Encode("abcde"))))
+      .rejects.toThrow("The peer refused the file");
+    expect(onFileFailed).toHaveBeenLastCalledWith("abcdefgh12345678", "The peer refused the file", "out");
+
+    let release!: () => void;
+    const sending = t.a.sendFile({ id: "abcdefgh87654321", name: "b.txt", mime: "text/plain", size: 5, timestamp: 2 }, (async function* () {
+      await new Promise<void>((resolve) => (release = resolve));
+      yield utf8Encode("abcde");
+    })());
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    // The connection drops: the channel closes and the data link's close detaches the link, as a WebRTC close does.
+    t.ca.close();
+    (t.a as unknown as { detach(): void }).detach();
+    release();
+    await expect(sending).rejects.toThrow("Connection lost");
+    expect(onFileFailed).toHaveBeenLastCalledWith("abcdefgh87654321", "Connection lost", "out");
   });
 
   it("re-announces services on the link and in Pkarr, and a hang-up closes everything", async () => {

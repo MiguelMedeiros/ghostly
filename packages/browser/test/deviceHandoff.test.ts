@@ -356,6 +356,26 @@ describe("a pull with the right password", () => {
     expect(w.giverRecords.record.handoff).toBeUndefined();
   });
 
+  it("after its reload the giver still names the device it moves to: in pass 2, once released, and after a restart", async () => {
+    const w = world();
+    w.profile.add("chat-in", bytesOf(1_000));
+    await w.taker.pull(PASSWORD);
+    await until(() => w.quiesced.length === 1);
+    expect(w.giver.view()).toMatchObject({ step: "ready", device: "Phone" });
+    // Device-link-only mode after the freeze: pass 2's screen, then "Moving to Phone. Waiting for it to finish."
+    w.giver.stop(); w.link.drop();
+    w.giver = w.makeGiver("gated");
+    await w.giver.resume();
+    expect(w.giver.view()).toMatchObject({ step: "rest", device: "Phone" });
+    w.link.reconnect();
+    await until(() => w.reloads === 1);
+    expect(w.giver.view()).toMatchObject({ step: "switching", device: "Phone" });
+    w.giver.stop();
+    w.giver = w.makeGiver("gated");
+    await w.giver.resume();
+    expect(w.giver.view()).toMatchObject({ step: "switching", device: "Phone" });
+  });
+
   it("the files of a pass begin together: one call to the staging for the whole manifest, not one round trip per file", async () => {
     const w = world();
     for (let n = 0; n < 30; n++) w.profile.add(`chat-in-${String(n).padStart(3, "0")}`, bytesOf(100 + n));
