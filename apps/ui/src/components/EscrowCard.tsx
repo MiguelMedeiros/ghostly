@@ -9,7 +9,7 @@ import {
   type ChangeEvent,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import {
   validateEscrowPayoutAddress,
   type EscrowCollateralType,
@@ -122,6 +122,9 @@ function isOpenRolePeer(peer: string | undefined): boolean {
   const trimmed = peer.trim();
   return trimmed === "*" || trimmed.startsWith("open:");
 }
+
+/** The dispute sheet's evidence fields' own labels (a placeholder goes away once typed in, and names nothing). */
+const EVIDENCE_FIELD_LABEL = "block text-[11px] font-medium text-text-secondary";
 
 function EscrowModalFrame({
   testId,
@@ -315,6 +318,21 @@ export function EscrowCard({
   const [manualSha256, setManualSha256] = useState("");
   const [stagedEvidence, setStagedEvidence] = useState<EscrowEvidenceWire[]>([]);
   const [disputeError, setDisputeError] = useState<string | null>(null);
+  // The sheets' fields, named by their labels; the confirm's error line, read with its disabled button.
+  const fieldId = useId();
+  const evidenceBoxRef = useRef<HTMLDivElement>(null);
+  // Remove keeps the focus in the sheet: on the next item's Remove, else the previous one's, else on Add.
+  const removeStagedEvidence = (idx: number) => {
+    const left = stagedEvidence.length - 1;
+    flushSync(() => setStagedEvidence((prev) => prev.filter((_, i) => i !== idx)));
+    evidenceBoxRef.current
+      ?.querySelector<HTMLElement>(
+        left > 0
+          ? `[data-testid="escrow-dispute-staged-remove-${Math.min(idx, left - 1)}"]`
+          : '[data-testid="escrow-dispute-hash-add"]',
+      )
+      ?.focus();
+  };
 
   const [pendingOwnerApproval, setPendingOwnerApproval] = useState<
     NonNullable<EscrowActionResult["pendingApproval"]> | null
@@ -2099,10 +2117,14 @@ export function EscrowCard({
 
           {/* Optional Raw Signed Tx Hex Input */}
           <div className="mt-3 space-y-1">
-            <label className="block text-xs font-medium text-text-secondary">
+            <label
+              htmlFor={`${fieldId}-raw-tx`}
+              className="block text-xs font-medium text-text-secondary"
+            >
               {e("fund.rawTxLabel")}
             </label>
             <textarea
+              id={`${fieldId}-raw-tx`}
               dir="ltr"
               translate="no"
               rows={2}
@@ -2251,6 +2273,8 @@ export function EscrowCard({
             </div>
           )}
 
+          {/* What the confirm's disabled button points to when its preview failed. */}
+          <div id={`${fieldId}-confirm-error`}>
           {confirmError && (
             <p
               role="alert"
@@ -2260,6 +2284,7 @@ export function EscrowCard({
               {confirmError}
             </p>
           )}
+          </div>
 
           <div className="mt-4 flex flex-wrap justify-end gap-2">
             <Button
@@ -2275,6 +2300,9 @@ export function EscrowCard({
               variant="primary"
               data-testid="escrow-confirm-submit"
               disabled={!confirmPreview}
+              aria-describedby={
+                !confirmPreview && confirmError ? `${fieldId}-confirm-error` : undefined
+              }
               loading={busyAction === "confirm" || busyAction === "preview"}
               onClick={() => void executeConfirmedAction()}
             >
@@ -2302,10 +2330,14 @@ export function EscrowCard({
           </p>
 
           <div className="mt-3 space-y-1.5">
-            <label className="block text-xs font-medium text-text-primary">
+            <label
+              htmlFor={`${fieldId}-reason`}
+              className="block text-xs font-medium text-text-primary"
+            >
               {e("dispute.reasonLabel")}
             </label>
             <textarea
+              id={`${fieldId}-reason`}
               rows={3}
               data-testid="escrow-dispute-reason"
               value={disputeReason}
@@ -2316,7 +2348,10 @@ export function EscrowCard({
           </div>
 
           {/* Local File SHA-256 + Statement SHA-256 + WISP 501/503 Ref */}
-          <div className="mt-3 space-y-2 rounded-xl border border-border bg-surface-alt/60 p-3 text-xs">
+          <div
+            ref={evidenceBoxRef}
+            className="mt-3 space-y-2 rounded-xl border border-border bg-surface-alt/60 p-3 text-xs"
+          >
             <div className="font-semibold text-text-primary">
               {e("dispute.evidenceHeading")}
             </div>
@@ -2333,15 +2368,21 @@ export function EscrowCard({
               </label>
             </div>
 
-            <div className="flex min-w-0 flex-wrap gap-1.5">
-              <input
-                type="text"
-                data-testid="escrow-dispute-statement-input"
-                value={disputeStatement}
-                onChange={(ev) => setDisputeStatement(ev.target.value)}
-                placeholder={e("dispute.statementPlaceholder")}
-                className={`${fieldInput} flex-1 min-w-[160px] text-xs`}
-              />
+            <div className="flex min-w-0 flex-wrap items-end gap-1.5">
+              <div className="flex-1 min-w-[160px] space-y-1">
+                <label htmlFor={`${fieldId}-statement`} className={EVIDENCE_FIELD_LABEL}>
+                  {e("labels.disputeStatement")}
+                </label>
+                <input
+                  id={`${fieldId}-statement`}
+                  type="text"
+                  data-testid="escrow-dispute-statement-input"
+                  value={disputeStatement}
+                  onChange={(ev) => setDisputeStatement(ev.target.value)}
+                  placeholder={e("dispute.statementPlaceholder")}
+                  className={`${fieldInput} text-xs`}
+                />
+              </div>
               <Button
                 variant="secondary"
                 data-testid="escrow-dispute-statement-add"
@@ -2353,36 +2394,54 @@ export function EscrowCard({
 
             <div className="space-y-1.5 border-t border-border/70 pt-2">
               <div className="flex min-w-0 flex-wrap gap-1.5">
-                <input
-                  type="text"
-                  dir="ltr"
-                  translate="no"
-                  data-testid="escrow-dispute-fileid-input"
-                  value={manualFileId}
-                  onChange={(ev) => setManualFileId(ev.target.value)}
-                  placeholder={e("dispute.evidenceFileIdPlaceholder")}
-                  className={`${fieldInput} flex-1 min-w-[130px] font-mono text-xs`}
-                />
-                <input
-                  type="text"
-                  data-testid="escrow-dispute-filename-input"
-                  value={manualFileName}
-                  onChange={(ev) => setManualFileName(ev.target.value)}
-                  placeholder={e("dispute.evidenceNamePlaceholder")}
-                  className={`${fieldInput} flex-1 min-w-[130px] text-xs`}
-                />
+                <div className="flex-1 min-w-[130px] space-y-1">
+                  <label htmlFor={`${fieldId}-file-id`} className={EVIDENCE_FIELD_LABEL}>
+                    {e("labels.disputeFileId")}
+                  </label>
+                  <input
+                    id={`${fieldId}-file-id`}
+                    type="text"
+                    dir="ltr"
+                    translate="no"
+                    data-testid="escrow-dispute-fileid-input"
+                    value={manualFileId}
+                    onChange={(ev) => setManualFileId(ev.target.value)}
+                    placeholder={e("dispute.evidenceFileIdPlaceholder")}
+                    className={`${fieldInput} font-mono text-xs`}
+                  />
+                </div>
+                <div className="flex-1 min-w-[130px] space-y-1">
+                  <label htmlFor={`${fieldId}-file-name`} className={EVIDENCE_FIELD_LABEL}>
+                    {e("labels.disputeFileName")}
+                  </label>
+                  <input
+                    id={`${fieldId}-file-name`}
+                    type="text"
+                    data-testid="escrow-dispute-filename-input"
+                    value={manualFileName}
+                    onChange={(ev) => setManualFileName(ev.target.value)}
+                    placeholder={e("dispute.evidenceNamePlaceholder")}
+                    className={`${fieldInput} text-xs`}
+                  />
+                </div>
               </div>
-              <div className="flex min-w-0 flex-wrap gap-1.5">
-                <input
-                  type="text"
-                  dir="ltr"
-                  translate="no"
-                  data-testid="escrow-dispute-hash-input"
-                  value={manualSha256}
-                  onChange={(ev) => setManualSha256(ev.target.value)}
-                  placeholder={e("dispute.evidenceHashPlaceholder")}
-                  className={`${fieldInput} flex-1 min-w-[180px] font-mono text-xs`}
-                />
+              <div className="flex min-w-0 flex-wrap items-end gap-1.5">
+                <div className="flex-1 min-w-[180px] space-y-1">
+                  <label htmlFor={`${fieldId}-hash`} className={EVIDENCE_FIELD_LABEL}>
+                    {e("labels.disputeHash")}
+                  </label>
+                  <input
+                    id={`${fieldId}-hash`}
+                    type="text"
+                    dir="ltr"
+                    translate="no"
+                    data-testid="escrow-dispute-hash-input"
+                    value={manualSha256}
+                    onChange={(ev) => setManualSha256(ev.target.value)}
+                    placeholder={e("dispute.evidenceHashPlaceholder")}
+                    className={`${fieldInput} font-mono text-xs`}
+                  />
+                </div>
                 <Button
                   variant="secondary"
                   data-testid="escrow-dispute-hash-add"
@@ -2418,12 +2477,10 @@ export function EscrowCard({
                     </div>
                     <button
                       type="button"
-                      onClick={() =>
-                        setStagedEvidence((prev) =>
-                          prev.filter((_, i) => i !== idx),
-                        )
-                      }
-                      className="shrink-0 text-[11px] font-medium text-danger-ink hover:underline cursor-pointer"
+                      data-testid={`escrow-dispute-staged-remove-${idx}`}
+                      aria-label={e("labels.removeEvidence", { name: item.name })}
+                      onClick={() => removeStagedEvidence(idx)}
+                      className="shrink-0 rounded text-[11px] font-medium text-danger-ink hover:underline cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
                     >
                       {e("dispute.removeEvidence")}
                     </button>
