@@ -4,8 +4,9 @@ import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { GhostlyHttpError, LIMITS, parseLocalTarget, VIEWER_PERMISSIONS_POLICY, type ClientRequest, type ClientResponse, type LocalFetch } from "@ghostly/core";
-import { bool, chatOf, nameKey, node, num, ownChatOf, settingsOf, shownName, state, str, type ApiContext, type Method, type Params } from "./apiKit";
-import { CliError } from "./errors";
+import { bool, chatOf, nameKey, node, num, ownChatOf, settingsOf, shownName, state, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
+import { CliError, shownValue } from "./errors";
+import { guardText } from "./secretGuard";
 import { isLive } from "./views";
 import { CLIPBOARD_GUARD_HASH, CLIPBOARD_GUARD_SCRIPT, guardViewerAnswer, type PageGuard } from "@ghostly/core";
 
@@ -307,11 +308,13 @@ async function proxy(request: IncomingMessage, response: ServerResponse, chunks:
  * The service a command names, by its id: one of this profile's. The engine changes nothing for an id it does not
  * know and says nothing, so a mistyped id read as done ("shared": true, with a contact). Or by its name, when no other
  * service has that name (`service add "My App"` makes `my-app`): before, the name was refused as "No service" while
- * `service list` showed it. An id comes first; a name several services share is refused with their ids.
+ * `service list` showed it. An id comes first; a name several services share is refused with their ids. Read from the
+ * engine's services in the order a state lists them (the oldest first), not from a state: each built every chat's view
+ * for it (~10 ms at 1,000 chats).
  */
 function serviceOf(ctx: ApiContext, params: Params): string {
   const given = str(params, "service", true);
-  const { services } = state(ctx);
+  const services = [...node(ctx).services].sort((a, b) => a.createdAt - b.createdAt);
   if (services.some((s) => s.id === given)) return given;
   const named = servicesNamed(services, given);
   if (named.length === 1) return named[0];
@@ -326,7 +329,7 @@ function servicesNamed(services: readonly { id: string; name: string }[], given:
 
 /** No service of that id or name, or a name several services share: which ids it names. Same code and exit either way. */
 function noService(given: string, named: readonly string[]): CliError {
-  const quoted = JSON.stringify(given);
+  const quoted = shownValue(given);
   if (!named.length) return new CliError("not_found", `No service ${quoted} (ghostly service list)`);
   const which = `${named.length} services, ${named.slice(0, -1).join(", ")} and ${named.at(-1)}: use one of their ids`;
   return new CliError("not_found", `No service with id ${quoted}. ${quoted} is the name of ${which} (ghostly service list)`);
@@ -387,6 +390,8 @@ export function serviceShape(params: Params): { name: string; target: string } {
     } catch { /* Not a URL: not repeated. */ }
     throw new CliError(/^Only services on this machine/.test(said) ? "refused" : "bad_request", `${said}${shown}`);
   }
+  // Every contact it is shared with reads its name, as a group's members read the group's.
+  guardText(name, bool(params, "force"), "service's name", "add it");
   return { name, target };
 }
 
@@ -396,6 +401,12 @@ function portError(error: unknown, port: number): unknown {
   if (port && (code === "EACCES" || code === "EPERM")) return new CliError("refused", `Port ${port} is not allowed for this user: choose another, or leave out --port`);
   return error;
 }
+
+/** What a one-shot looks up before any chat starts (api.ts `startOnceFound`): the service, and `enable`'s on or off first, as it reads them. */
+export const SERVICE_LOOKUPS: Record<string, Lookup> = {
+  "service.remove": serviceOf,
+  "service.enable": (ctx, params) => { onUnlessOff(params, "enabled"); return serviceOf(ctx, params); },
+};
 
 export const SERVICE_METHODS: Record<string, Method> = {
   async "service.list"(ctx) {

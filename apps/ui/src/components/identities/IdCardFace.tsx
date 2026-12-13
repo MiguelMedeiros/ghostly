@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { useI18n, useOptionalI18n } from "../../contexts/I18nContext";
+import { textDirection } from "../../lib/documentLanguage";
 import { english } from "../../lib/english";
 import { usePublicProfileRequest } from "../../hooks/usePublicProfileRequest";
 import { providerIcon } from "./ProviderIcons";
@@ -42,14 +43,17 @@ export function IdCardMark({ provider, subject }: { provider?: string; subject?:
  */
 export function IdCardFace({ card, after, shared }: { card: IdCardContent; after?: boolean; shared?: boolean }) {
   const ref = useRef<HTMLSpanElement>(null);
-  // Also drawn on its own (a test of the card): English then.
-  const t = useOptionalI18n()?.t ?? english;
+  // Also drawn on its own (a test of the card): English then. The deck itself is dir="ltr", so lines in the app's
+  // language carry its direction explicitly (even when a translated label starts with a Latin brand like "GitHub (…)").
+  const i18n = useOptionalI18n();
+  const t = i18n?.t ?? english;
+  const dir = textDirection(i18n?.language ?? "en");
   usePublicProfileRequest(ref, card.lookup);
   return (
     <span ref={ref} className="id-card-face" data-deck="face" data-profile={card.profile?.found ? "found" : undefined} data-after={after || undefined} data-status={card.status} data-shared={shared || undefined}>
       <span className="id-card-band">
-        <span className="id-card-issuer">Ghostly<span className="id-card-issuer-kind"> · {t("identities.card.kind")}</span></span>
-        <span className="id-card-status" data-testid={card.status === "expiring" ? "identity-proof-expiring" : undefined}><StatusIcon status={card.status} /><span className="id-card-status-text">{card.statusLabel}</span></span>
+        <span className="id-card-issuer">Ghostly<span className="id-card-issuer-kind"> · <bdi dir={dir}>{t("identities.card.kind")}</bdi></span></span>
+        <span className="id-card-status" data-testid={card.status === "expiring" ? "identity-proof-expiring" : undefined}><StatusIcon status={card.status} /><span className="id-card-status-text"><bdi dir={dir}>{card.statusLabel}</bdi></span></span>
         <span className="id-card-mark-end" aria-hidden="true">{shared && <span className="id-card-check id-card-check-small">{CHECK}</span>}<ProviderMark provider={card.provider} subject={card.bound} small /></span>
       </span>
       <span className="id-card-photo" aria-hidden="true">
@@ -60,12 +64,12 @@ export function IdCardFace({ card, after, shared }: { card: IdCardContent; after
         {shared && <span className="id-card-check" data-testid="id-card-shared" title={t("identities.card.shared")}>{CHECK}</span>}
       </span>
       <span className="id-card-fields">
-        <span className="id-card-provider">{card.label}</span>
+        <span className="id-card-provider"><bdi dir={dir}>{card.label}</bdi></span>
         {card.name && <span className="id-card-name" data-testid="id-card-name"><bdi>{card.name}</bdi></span>}
-        <span className="id-card-subject" data-testid="identity-proof-subject" data-words={card.subjectWords ? "" : undefined} title={card.subject}><bdi dir="ltr">{card.short}</bdi></span>
-        <span className="id-card-field id-card-field-category">{card.category}</span>
-        <span className="id-card-field id-card-field-validity">{card.validity}</span>
-        <span className="id-card-field id-card-field-shared">{card.shared}</span>
+        <span className="id-card-subject" data-testid="identity-proof-subject" data-words={card.subjectWords ? "" : undefined} title={card.subject}><bdi dir={card.subjectWords ? dir : "ltr"}>{card.short}</bdi></span>
+        <span className="id-card-field id-card-field-category"><bdi dir={dir}>{card.category}</bdi></span>
+        <span className="id-card-field id-card-field-validity"><bdi dir={dir}>{card.validity}</bdi></span>
+        <span className="id-card-field id-card-field-shared"><bdi dir={dir}>{card.shared}</bdi></span>
       </span>
       <span className="id-card-mrz" aria-hidden="true">{card.mrz ?? machineLine(card.label, card.subject)}</span>
       <span className="id-card-seal" data-deck="ghost" aria-hidden="true">{GHOST}</span>
@@ -80,15 +84,16 @@ export function IdCardFace({ card, after, shared }: { card: IdCardContent; after
  * "Add another identity".
  */
 export function AddIdCardFace({ first, providers = [] }: { first: boolean; providers?: string[] }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const dir = textDirection(language);
   return (
     <span className="id-card-face id-card-blank" data-deck="face">
-      <span className="id-card-band"><span className="id-card-issuer">Ghostly<span className="id-card-issuer-kind"> · {t("identities.card.kind")}</span></span></span>
+      <span className="id-card-band"><span className="id-card-issuer">Ghostly<span className="id-card-issuer-kind"> · <bdi dir={dir}>{t("identities.card.kind")}</bdi></span></span></span>
       <span className="id-card-photo" aria-hidden="true"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg></span>
       <span className="id-card-fields">
-        <span className="id-card-provider">{first ? t("identities.ghostly.addOne") : t("identities.ghostly.addAnother")}</span>
+        <span className="id-card-provider"><bdi dir={dir}>{first ? t("identities.ghostly.addOne") : t("identities.ghostly.addAnother")}</bdi></span>
         {providers.length > 0 && <span className="id-card-providers" aria-hidden="true" data-testid="id-card-providers">{providers.map(p => <IdCardMark key={p} provider={p} />)}</span>}
-        <span className="id-card-field id-card-field-shared">{t("identities.ghostly.chosenChats")}</span>
+        <span className="id-card-field id-card-field-shared"><bdi dir={dir}>{t("identities.ghostly.chosenChats")}</bdi></span>
       </span>
       <span className="id-card-mrz" aria-hidden="true">{"ID<GHOSTLY<<".padEnd(44, "<")}</span>
       <span className="id-card-seal" data-deck="ghost" aria-hidden="true">{GHOST}</span>

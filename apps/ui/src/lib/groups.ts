@@ -1,16 +1,19 @@
 import { MAX_GROUP_NAME_BYTES, MAX_GROUP_NAME_LENGTH, decodeCommunityLink, decodeGroupEntryLink, groupEntryUrl, type PairedTransport } from "@ghostly/core";
+import { engine } from "@ghostly/browser/platform/engine";
 import { utf8Bytes } from "./fitText";
 import { getPrefix, setSessionDraft } from "./storage";
 import { appLinkOrigin, decodePart } from "./url";
 import { setChatFolder } from "./chatFolders";
 import { forgetChatLanguage } from "./chatLanguage";
 import { forgetChatMute, groupChat } from "./chatMute";
-import { clearExtensionNotices } from "./notifications";
+import { forgetChatNotices } from "./chatNotices";
 import { forgetChatTranslate } from "./chatTranslate";
 import { forgetSentOriginals } from "./sentOriginals";
 import { forgetTranslateSend } from "./chatTranslateSend";
 import type { GroupEdgeView, GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
 import { publicKeyLabel } from "./publicKeyLabel";
+import { forgetKeptReply } from "./keptReplies";
+import { forgetKeptEdit } from "./keptEdits";
 import { transportName } from "./connection";
 import { ago } from "./time";
 import { english } from "./english";
@@ -46,7 +49,7 @@ const lookalikeForm = (s: string) => foldLookalikes(foldLookalikes(s.normalize("
  * (…k1p0aa)" are all "Alice". Look-alikes are folded both before NFKC (which turns Greek Ϲ into Σ) and after it (which
  * turns 𝚨 into Α). Only the comparison: the name is shown as chosen.
  */
-const sameNameForm = (nick: string) => lookalikeForm(
+export const sameNameForm = (nick: string) => lookalikeForm(
   lookalikeForm(nick).normalize("NFKC").replace(DRAWS_NOTHING, "").replace(/\s*\(\s*\.\.\.[^()]*\)\s*$/u, "").replace(/\s+/gu, " ").trim(),
 ).normalize("NFC");
 
@@ -139,6 +142,9 @@ export const authorName = (group: FormerNamesOf & { formerNames?: GroupView["for
   return former ? othersName(formerName(group, key, former), t) : t("group.member.unnamed", { key: key.slice(0, 8) });
 };
 
+/** Every member key a group's history has my lines under (shared with the CLI's `group history`). */
+export { myGroupKeys } from "@ghostly/browser/shared/groupPayNotes";
+
 /**
  * The members `authorName` reads to name `key`: `key`'s, and every other one whose name could be taken for it (its
  * name's or, out of the roster, its former name's). `authorName` over these names `key` as over the whole roster, so
@@ -173,6 +179,18 @@ export function formerName(group: FormerNamesOf, key: string, name: string): str
   if (group.profile !== "community") return name;
   const form = sameNameForm(name);
   return group.members.some(m => !m.me && m.key !== key && m.nick && sameNameForm(m.nick) === form) ? withKeyEnd(name, key) : name;
+}
+
+/**
+ * A group without who is typing in it and who is in its call, for what draws neither: the open group's page and its
+ * members panel. Both change all the time (each start and stop, each mic toggled), and only the header's typing line
+ * (`GroupTypingLine`) and the call's button (`P2PGroupCallHost`) show them. With `useEngineValue`, which compares by
+ * content, what reads the group this way is drawn again only when the rest of it changes.
+ */
+export function withoutTypingOrCall(group: GroupView | undefined): GroupView | undefined {
+  if (!group?.typing && !group?.p2pCall) return group;
+  const { typing: _typing, p2pCall: _p2pCall, ...rest } = group;
+  return rest;
 }
 
 /**
@@ -290,19 +308,25 @@ export function groupUnreadAt(group: { lastMessageAt: number; lastPeerMessageAt?
 export function groupReadAt(groupId: string): number {
   try { return Number(localStorage.getItem(`${getPrefix()}group_read_${groupId}`) ?? 0) || 0; } catch { return 0; }
 }
-export function markGroupRead(groupId: string, at = Date.now()): void {
-  try { localStorage.setItem(`${getPrefix()}group_read_${groupId}`, String(at)); } catch { /* private mode: nothing is remembered */ }
+export function markGroupRead(groupId: string, at = Date.now(), syncCompanion = true): void {
+  let prev = 0;
+  try { prev = Number(localStorage.getItem(`${getPrefix()}group_read_${groupId}`) ?? 0) || 0; } catch { /* ignore */ }
+  const next = Math.max(prev, at);
+  try { localStorage.setItem(`${getPrefix()}group_read_${groupId}`, String(next)); } catch { /* private mode: nothing is remembered */ }
+  if (syncCompanion && next > prev && engine.state?.companion?.enabled) {
+    void engine.call("companionMarkRead", { scope: `group:${groupId}`, upToTimestamp: next }).catch(() => {});
+  }
 }
 
 /**
  * What this device keeps of a group beside the engine goes with it (left, deleted here, a join called off): what was
  * typed and not sent, the read mark, the mute, the translation choice, the language and the folder, as a chat's go with the chat (storage.ts deleteSession).
- * A community keeps its id, so a draft left behind was in the field again after joining it again. Its notifications in
- * the extension go too: Chrome keeps them past the page, and a click on one opened a group that is not there.
+ * A community keeps its id, so a draft left behind was in the field again after joining it again. Its notifications go
+ * too (the extension's, the Android and Linux apps', the web app's wake-up ones): a tap on one opened a group not there.
  */
 export function forgetGroupLocal(groupId: string): void {
   setSessionDraft(`group:${groupId}`, "");
-  void clearExtensionNotices(groupChat(groupId));
+  forgetChatNotices(groupChat(groupId), groupPath(groupId));
   try { localStorage.removeItem(`${getPrefix()}group_read_${groupId}`); } catch { /* storage unavailable */ }
   forgetTranslateSend(groupChat(groupId));
   forgetChatMute(groupChat(groupId));
@@ -310,6 +334,10 @@ export function forgetGroupLocal(groupId: string): void {
   forgetSentOriginals(groupChat(groupId));
   forgetChatLanguage(groupChat(groupId));
   setChatFolder(groupChat(groupId), undefined);
+  // The message its composer answered, and the one of mine it edited, go with the draft (lib/keptReplies.ts,
+  // lib/keptEdits.ts): never a bar over the group joined again.
+  forgetKeptReply(groupChat(groupId));
+  forgetKeptEdit(groupChat(groupId));
 }
 
 /**

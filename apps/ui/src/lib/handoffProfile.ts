@@ -2,17 +2,17 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import type { AppManifest, DeviceKind } from "@ghostly/core";
 import type { HandoffFile, HandoffSource, HandoffStaging, HandoffStagingHost } from "@ghostly/browser/devices/handoff";
 import type { HandoffProfileHost } from "@ghostly/browser/devices/handoffHost";
-import { memorySink } from "@ghostly/browser/backup/stream";
 import { databaseExists } from "@ghostly/browser/backup/database";
-import { databaseName, wrap, type StoredFile } from "@ghostly/browser/shared/idb";
+import { databaseName, dropMessageSpace, wrap, type StoredFile } from "@ghostly/browser/shared/idb";
 import { bundleLength } from "@ghostly/browser/shared/appBundleLength";
 import { FILE_BYTES_STEP, SMALL_FILE_BYTES, digestText, dropFileSpace, fileBytes, fileBytesOf, type FileBytes, type FileBytesKind } from "@ghostly/browser/shared/fileBytes";
-import { fileSource, restoreHandoffBundle, writeProfileBackup, type FileSource } from "./profileBackup";
+import type { FileSource } from "./profileBackup";
+import { atMost } from "./atMost";
 import { listDeviceRecords } from "@ghostly/browser/devices/store";
 import { databaseOfSpace, newSpace, pointProfile, profileOfDatabase, recoverProfilePointer } from "./profiles";
 import { dropWalletStorageOf, keysOfSpace } from "./profileData";
 import { MEDIA_DEVICES_SUFFIX } from "./mediaDevices";
-import { linkedFilesDatabase } from "./apps/webFiles";
+import { linkedFilesDatabase } from "./apps/linkedFilesDb";
 
 /*
  * What the handoff needs of the app (WISP 06 § The handoff): a profile's storage as the app keeps it. The giver reads
@@ -176,11 +176,20 @@ async function digestOf(source: FileSource): Promise<string> {
   return digestText(hash.digest());
 }
 
+/** Loaded when a move reads files, writes a handoff bundle or restores one, so profileBackup stays out of the first load. */
+const loadBackup = () => import("./profileBackup");
+
+/** How many files' sizes a move's listing asks file storage for at once. */
+const SIZE_READS = 16;
+
 /** A profile's files with their bytes on this device, and the rest of it as one part. */
 function profileSource(database: string): HandoffSource {
   let db: IDBDatabase | null = null;
   let files = new Map<string, { file: HandoffFile; source: FileSource }>();
-  const digests = new Map<string, string>();
+  // Hashes read here, by file id, with the size they were read at: the source lives as long as the engine, and a file
+  // cut short then written whole again (an app's files fetched back) is not offered under the short one's hash.
+  const digests = new Map<string, { size: number; sha256: string }>();
+  const hashedAt = (id: string, size: number) => { const held = digests.get(id); return held?.size === size ? held.sha256 : undefined; };
   const open = async () => (db ??= await openAsStored(database));
   async function load(): Promise<Map<string, { file: HandoffFile; source: FileSource }>> {
     const peer = await open();
@@ -188,18 +197,22 @@ function profileSource(database: string): HandoffSource {
     const [rows, states] = await Promise.all([wrap(tx.objectStore("files").getAll()), wrap(tx.objectStore("fileState").getAll())]) as [StoredFile[], Partial<StoredFile>[]];
     const state = new Map(states.map((value) => [value.id, value]));
     const found = new Map<string, { file: HandoffFile; source: FileSource }>();
-    for (const row of rows) {
-      const file = { ...row, ...state.get(row.id) } as StoredFile;
-      if (!file.blob && !file.bytes) continue;
-      const source = await fileSource(file, database, false, async () => peer).catch(() => null);
+    const withBytes = rows.map((row) => ({ ...row, ...state.get(row.id) }) as StoredFile).filter((file) => file.blob || file.bytes);
+    // Each size is a round trip to file storage (the OPFS worker, Desktop's IPC): one at a time, 1,000 files took about 2 s
+    // in Chromium at Move, at pass 1 and again at pass 2 while this device is frozen; 16 at a time, 0.35 s (bug hunt, 2026-12-04).
+    const sources = withBytes.length
+      ? await loadBackup().then(({ fileSource }) => atMost(SIZE_READS, withBytes, (file) => fileSource(file, database, false, async () => peer).catch(() => null)))
+      : [];
+    for (const [i, file] of withBytes.entries()) {
+      const source = sources[i];
       if (!source) continue;
       // The stored digest when there is one (checked when the file was received or staged), else read and hashed once. A
       // group file's digest is its author's from the announcement on, before any byte came: until its bytes passed it
       // (`done`), what is stored under it can be another file a member served whole, so it is read and hashed.
       const checked = !file.group || file.direction === "out" || file.transfer?.state === "done";
-      let sha = digests.get(file.id) ?? (checked && typeof file.digest === "string" && DIGEST.test(file.digest) ? file.digest : undefined);
+      let sha = hashedAt(file.id, source.size) ?? (checked && typeof file.digest === "string" && DIGEST.test(file.digest) ? file.digest : undefined);
       if (!sha) { sha = await digestOf(source).catch(() => undefined); if (!sha) continue; }
-      digests.set(file.id, sha);
+      digests.set(file.id, { size: source.size, sha256: sha });
       found.set(file.id, { file: { id: file.id, size: source.size, sha256: sha }, source });
     }
     // The apps' bundles, where their records say they are: one not here (it needs its files on this device too) is not.
@@ -213,13 +226,14 @@ function profileSource(database: string): HandoffSource {
       const size = store ? await store.size(id).catch(() => null) : null;
       if (!store || !size) continue;
       const kept = size === length ? sha256 : undefined;
-      let sha = digests.get(id) ?? kept;
+      // The record's own first: written again whole meanwhile, the file got it then.
+      let sha = kept ?? hashedAt(id, size);
       if (!sha) {
         sha = await store.digest(id).catch(() => undefined);
         if (sha && size === length && !sha256) await keepBundleHash(peer, ref, digest, kind, sha).catch(() => {});
       }
       if (!sha) continue;
-      digests.set(id, sha);
+      digests.set(id, { size, sha256: sha });
       found.set(id, { file: { id, size, sha256: sha }, source: { size, read: (offset, length) => store.read(id, offset, length) } });
     }
     return found;
@@ -233,6 +247,10 @@ function profileSource(database: string): HandoffSource {
     },
     async bundle() {
       if (databaseName() !== database) throw new Error("Only the profile this page runs is handed over");
+      const [{ memorySink }, { writeProfileBackup }] = await Promise.all([
+        import("@ghostly/browser/backup/stream"),
+        loadBackup(),
+      ]);
       const sink = memorySink();
       await writeProfileBackup(sink, { passphrase: null, handoff: true });
       return sink.bytes();
@@ -300,7 +318,7 @@ async function copyHeldFile(db: IDBDatabase, id: string, to: FileBytes, file: Ha
     if (await to.link(db.name, id, file.id).then(same, () => false).catch(() => false)) return false;
     await to.remove(file.id).catch(() => {});
   }
-  const source = stored ? await fileSource(stored, db.name, false, async () => db) : null;
+  const source = stored ? await (await loadBackup()).fileSource(stored, db.name, false, async () => db) : null;
   if (!source) throw new Error("The file is not on this device");
   await copyFrom(source, to, file);
   return false;
@@ -464,7 +482,7 @@ class Staging implements HandoffStaging {
 
   async restore(bundle: Uint8Array, staged: HandoffFile[]): Promise<void> {
     await this.dropRest();
-    await restoreHandoffBundle(bundle, this.ns);
+    await (await loadBackup()).restoreHandoffBundle(bundle, this.ns);
     // Each file's record points at the bytes staged for it: a small one holds them whole, a large one in file storage.
     const store = await spaceFiles(this.database);
     const kind = (await fileBytes()).kind;
@@ -540,6 +558,7 @@ class Staging implements HandoffStaging {
   }
 
   async dropRest(): Promise<void> {
+    await dropMessageSpace(this.database).catch(() => {});
     if (await databaseExists(this.database)) await dropDatabase(this.database);
     dropKeys(this.ns);
   }
