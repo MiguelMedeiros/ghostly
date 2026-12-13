@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { useI18n } from "../../contexts/I18nContext";
 import { categoryLabel, contactName, currentStatus, dateTime, providerLabel, receivedStatus, shortSubject, useEngineValue, usePeerChats } from "../../lib/identities";
 import { contactTag } from "../../lib/publicKeyLabel";
@@ -23,6 +24,8 @@ export function ContactIdentitiesSection() {
   useProofClock();
   const nav = useAppNavigation();
   const { t } = useI18n();
+  // Each row's Open chat is described by that row's contact name: a screen reader's list of buttons says whose chat.
+  const nameId = useId();
   // Each contact's name as the chat list shows it, drawn again when they rename or get a nickname (`usePeerChats`).
   const chats = usePeerChats(links.length > 0, links);
   const received = links.flatMap(link => {
@@ -32,14 +35,14 @@ export function ContactIdentitiesSection() {
   if (!received.length) return null;
   return (
     <Section title={t("identities.received.title")} testId="identities-received">
-      {received.map(({ r, status, chat, name }) => (
+      {received.map(({ r, status, chat, name }, i) => (
         <Row key={`${chat?.id}/${r.id}`} testId="identity-received" leading={<ProviderMark provider={r.provider} subject={r.subject} />}
-          label={<span className="flex flex-wrap items-center gap-2"><span>{name}</span><StatusPill ok={status === "verified"} warn={status === "revoked" || status === "unconfirmed"} testId="identity-received-status">{receivedStatus(status, t)}</StatusPill></span>}
+          label={<span className="flex flex-wrap items-center gap-2"><bdi id={`${nameId}-${i}`}>{name}</bdi><StatusPill ok={status === "verified"} warn={status === "revoked" || status === "unconfirmed"} testId="identity-received-status">{receivedStatus(status, t)}</StatusPill></span>}
           hint={<>
-            <span>{providerLabel(r.provider, t)} ·<span className="font-mono break-all" title={r.subject}>{shortSubject(r.provider, r.subject)}</span></span>
+            <span>{providerLabel(r.provider, t)} ·<bdi dir="ltr" className="font-mono break-all" title={r.subject}>{shortSubject(r.provider, r.subject)}</bdi></span>
             <span className="block">{t("identities.received.checked", { category: categoryLabel(r.provider, r.verified.attester, t), time: dateTime(r.checkedAt, t.language) })}</span>
           </>}>
-          {chat && <Button data-testid="identity-received-open" onClick={() => nav.conversation(chatPath(chat.id))}>{t("identities.openChat")}</Button>}
+          {chat && <Button data-testid="identity-received-open" aria-describedby={`${nameId}-${i}`} onClick={() => nav.conversation(chatPath(chat.id))}>{t("identities.openChat")}</Button>}
         </Row>
       ))}
     </Section>

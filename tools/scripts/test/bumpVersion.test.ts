@@ -97,6 +97,47 @@ describe("bump-version", () => {
     });
   });
 
+  // A file the bump would leave as it is (already at the new version, or a format its pattern no longer matches) stops
+  // it: before, every file ahead of it in the list (all the package.json files, the crate) was already written.
+  it("stops a bump with a file it would not change before any file changes", () => {
+    const copy = mkdtempSync(join(tmpdir(), "ghostly-bump-same-"));
+    try {
+      const files = [
+        ...versionedJson(root),
+        "apps/desktop/Cargo.toml",
+        "Cargo.lock",
+        "apps/website/lib/release.ts",
+        "docs/INSTALLATION.md",
+        "CHANGELOG.md",
+        "tools/scripts/bump-version.mjs",
+        "tools/scripts/changes.mjs",
+        "packages/browser/src/shared/features.ts",
+      ];
+      for (const file of files) {
+        mkdirSync(dirname(join(copy, file)), { recursive: true });
+        cpSync(join(root, file), join(copy, file));
+      }
+      mkdirSync(join(copy, "docs/changelog/unreleased"), { recursive: true });
+      writeFileSync(join(copy, "docs/changelog/unreleased/bump-test.md"), "---\nsection: Fixed\n---\n- A test entry.\n");
+      const next = "9.9.9";
+      const site = join(copy, "apps/website/lib/release.ts");
+      writeFileSync(site, readFileSync(site, "utf8").replace(/(export const VERSION = ")[^"]+(")/, `$1${next}$2`));
+      const before = new Map(files.map((file) => [file, readFileSync(join(copy, file), "utf8")]));
+      let error: { status?: number; stderr?: Buffer } = {};
+      try {
+        execFileSync(process.execPath, [join(copy, "tools/scripts/bump-version.mjs"), next], { cwd: copy, stdio: "pipe" });
+      } catch (e) {
+        error = e as typeof error;
+      }
+      expect(error.status).toBe(1);
+      expect(String(error.stderr)).toMatch(/apps\/website\/lib\/release\.ts: nothing to change/);
+      for (const [file, text] of before) expect(readFileSync(join(copy, file), "utf8"), file).toBe(text);
+      expect(existsSync(join(copy, "docs/changelog/unreleased/bump-test.md"))).toBe(true);
+    } finally {
+      rmSync(copy, { recursive: true, force: true });
+    }
+  });
+
   // A patch cut on a release branch and merged into main only: dev still holds its entries and its old version, so a
   // bump there would announce them again under the new version and leave the patch out of the changelog.
   describe("a release the tree has not merged", () => {
