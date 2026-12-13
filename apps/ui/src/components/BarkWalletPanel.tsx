@@ -90,7 +90,7 @@ export function BarkWalletPanel({ wallet, state, backupNow = false }: { wallet: 
     </SendScan>
    </div>}
    {review && <PaymentReview key={review.id} review={review} wallet={wallet} onClose={() => setReview(null)} />}
-   {intents.filter(i => i.id !== review?.id).map(i => <Button key={i.id} className="block w-full text-start" onClick={() => setReview(i)}>{t("wallet.panel.intent", { amount: formatAmount(i.amount, t.language), unit, state: paymentStateLabel(t, i.state) })}</Button>)}
+   {intents.filter(i => i.id !== review?.id).map(i => <Button key={i.id} className="block w-full text-start" data-review-of={i.id} onClick={() => setReview(i)}>{t("wallet.panel.intent", { amount: formatAmount(i.amount, t.language), unit, state: paymentStateLabel(t, i.state) })}</Button>)}
   </div>}
   {error && <Notice problem={error} />}
   {bark?.error && ready && <Notice tone="warning" problem={problemText(bark.error, t)} />}

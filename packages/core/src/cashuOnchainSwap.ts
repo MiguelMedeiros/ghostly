@@ -3034,5 +3034,7 @@ export function calculateCashuL1WithdrawalQuote(
 /** Encodes a deterministic UTF-8 label for swap logs without control characters. */
 export function formatCashuL1WithdrawalSummary(quote: CashuL1WithdrawalQuote, destinationAddress: string): string {
   const safeDest = utf8Encode(destinationAddress).length <= 128 ? destinationAddress.trim() : destinationAddress.slice(0, 64);
-  return `Cashu L1 withdrawal (${quote.route}): send ${quote.totalCashuSats} sats -> receive ${quote.netReceiveOnchainSats} sats at ${safeDest} (total fee ${quote.totalFeeSats} sats)`;
+  // A Boltz withdrawal is claimed once Boltz's lockup has a confirmation (the engine waits for it); the review says so.
+  const wait = quote.route === "boltz_reverse_swap" ? "; claimed once Boltz's lockup has 1 confirmation" : "";
+  return `Cashu L1 withdrawal (${quote.route}): send ${quote.totalCashuSats} sats -> receive ${quote.netReceiveOnchainSats} sats at ${safeDest} (total fee ${quote.totalFeeSats} sats)${wait}`;
 }

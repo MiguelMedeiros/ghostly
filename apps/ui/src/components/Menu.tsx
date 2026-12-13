@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { useOutsideDismiss, useTabTrap } from "../hooks/useDismiss";
+import { tabbables, useOutsideDismiss, useTabTrap } from "../hooks/useDismiss";
 import { safeAreaInsets } from "../hooks/useFloatingBox";
 import { useIsMobile } from "../hooks/useIsMobile";
 import type { MenuPoint } from "../lib/contextMenu";
@@ -216,10 +216,13 @@ function OpenMenu({ open, onClose, anchorRef, testId, id, align: edge = "end", p
     const rows = usable(ref.current);
     // Hung on the page's body, a portal's popover comes last in the Tab order: Tab past its last row went to the top of
     // the page, behind whatever layer it opened from (a whole-window call), the menu still open. It takes the place a
-    // menu beside its button has: Tab goes on from the button, Shift+Tab goes back to it, and the menu closes.
-    if (portal && !phone && (e.key === "Tab" || e.code === "Tab") && rows.length) {
+    // menu beside its button has: Tab goes on from the button, Shift+Tab goes back to it, and the menu closes. Its own
+    // stops, not only its rows: a group call's volume menu is a slider alone, and Shift+Tab from it went to Leave call.
+    const tab = portal && !phone && (e.key === "Tab" || e.code === "Tab");
+    const stops = tab && ref.current ? tabbables(ref.current) : [];
+    if (tab && stops.length) {
       const opener = openedFrom.current;
-      const leaving = e.shiftKey ? document.activeElement === rows[0] : document.activeElement === rows[rows.length - 1];
+      const leaving = e.shiftKey ? document.activeElement === stops[0] : document.activeElement === stops[stops.length - 1];
       if (!leaving || !(opener instanceof HTMLElement) || opener === document.body || !opener.isConnected) return;
       opener.focus({ preventScroll: true });
       if (e.shiftKey) e.preventDefault();
@@ -237,7 +240,7 @@ function OpenMenu({ open, onClose, anchorRef, testId, id, align: edge = "end", p
   if (phone) return createPortal(<>
     <div aria-hidden="true" data-testid="menu-backdrop" className={`fixed inset-0 ${stack} bg-black/40 animate-fade-in`} />
     <div ref={ref} id={id} data-testid={testId} data-menu="sheet" role={label ? "group" : undefined} aria-label={label} aria-describedby={describedBy} onKeyDown={keys}
-      className={`menu-sheet fixed inset-x-0 bottom-0 ${stack} max-h-[80vh] overflow-y-auto rounded-t-2xl border-t border-border bg-surface-alt px-1 pt-2 pb-safe shadow-2xl animate-fade-in ${className}`}>
+      className={`menu-sheet fixed inset-x-0 bottom-0 ${stack} max-h-[80vh] overflow-y-auto rounded-t-2xl border-t border-border bg-surface-alt pl-[max(0.25rem,env(safe-area-inset-left))] pr-[max(0.25rem,env(safe-area-inset-right))] pt-2 pb-safe shadow-2xl animate-fade-in ${className}`}>
       <div aria-hidden="true" className="mx-auto mb-2 h-1 w-9 rounded-full bg-border-bright" />
       <InSheet.Provider value>{children}</InSheet.Provider>
     </div>

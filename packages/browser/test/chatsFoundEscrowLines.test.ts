@@ -1,7 +1,8 @@
 import "fake-indexeddb/auto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ChatTextSearch } from "../src/engine/chatSearch";
 import { idbStoragePort } from "../src/engine/db";
+import { messageMatchesSearch, normalizeSearchQuery } from "../src/engine/storagePort";
 import { formatPlsEscrowBlock } from "../src/engine/escrowOps";
 import { isHiddenPlsEscrowProtocolMessage } from "../src/shared/plsEscrowFilter";
 import type { StoredMessage } from "../src/shared/types";
@@ -38,5 +39,22 @@ describe("the chat list's search and a chat's hidden escrow lines", () => {
     expect(await search.found(chats, "taproot escrow")).toEqual(["typed", "prose"]);
     // The chat's own messages still find it.
     expect(await search.found(chats, "see you")).toEqual(["hidden", "typed"]);
+  });
+
+  it("reads an escrow line's fences only when its words match the query", () => {
+    // A search reads every row of a chat it does not find: a chat of escrow lines was parsed in whole at each letter.
+    // A frame of its own: the filter checks each frame once, and the test above has checked protocolLine's.
+    const line = formatPlsEscrowBlock({ ...frame, ts: frame.ts + 1 }, `🚫 Cancelled Taproot escrow ${ID}`);
+    const lines = Array.from({ length: 200 }, (_, i) => row("lines", `peer_${i}`, line, { escrowProtocol: true }));
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      expect(lines.filter((line) => messageMatchesSearch(line, normalizeSearchQuery("see you")))).toEqual([]);
+      expect(parse).not.toHaveBeenCalled();
+      // A query its words hold still meets the hidden line's check, which leaves it out.
+      expect(lines.filter((line) => messageMatchesSearch(line, normalizeSearchQuery("cancelled")))).toEqual([]);
+      expect(parse).toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
   });
 });

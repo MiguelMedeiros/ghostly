@@ -73,6 +73,14 @@ describe("transport lines: what each change reads as", () => {
     expect(screen.queryByTestId("transport-line-details")).toBeNull();
   });
 
+  it("out of DHT only, says a transport was chosen only when the line names one", () => {
+    // The engine names one only once it applied: a pick refused on the way out leaves the line with the choice kept.
+    const why = (patch: Partial<TransportEntry>) => transportLineDetails(line({ kind: "dht-left", ...patch }), "Ana", () => "14:02").find(r => r.label === "Why")?.value;
+    expect(why({ transport: undefined })).toBe("DHT only ended for both of you. The apps choose the transport again; the live connection comes back when both apps can reach each other.");
+    expect(why({ transport: "iroh/1" })).toContain("You chose Iroh for this chat");
+    expect(transportEventText({ at: 1, kind: "dht-left" }, "Ana")).not.toContain("Iroh");
+  });
+
   it("says how long an outage lasted and what carried text meanwhile", async () => {
     const { user } = renderApp(<TransportLine entry={line({ kind: "back", transport: "iroh/1", from: "webrtc/1", downMs: 6 * 60_000, fallback: "dht" })} contact="Ana" />);
     await user.click(screen.getByRole("button"));
@@ -404,12 +412,21 @@ describe("the chat's connection control and its panel", () => {
     expect(transportEventText({ at: 1, kind: "down", from: "iroh/1", restart: true }, "Bea")).toBe("Live connection not back after this app restarted (Iroh)");
   });
 
-  it("says why a change could not be made, and stays open", async () => {
-    const { user, engine } = control({ availableTransports: all, transportAutomatic: true });
+  it.each([
+    ["en", "This transport isn't available right now", "Choose another transport, or use Automatic."],
+    ["pt", "Este transporte não está disponível agora", "Escolha outro transporte ou use o Automático."],
+    ["ar", "وسيلة النقل هذه غير متاحة الآن", "اختر وسيلة نقل أخرى، أو استخدم التلقائي."],
+  ] as const)("says why a change could not be made in the app's language, with what to do, and stays open (%s)", async (language, title, next) => {
+    // The engine's refusal (transportOps.ts) showed as "Transport unavailable" in every language.
+    const { user, engine } = renderApp(<ChatConnection peerKey="peer" />, { language });
+    act(() => engine.update({ links: [linkView({ pairing: ready(), dataLink: "open", availableTransports: all, transportAutomatic: true })] }));
     engine.on("setChatTransport", () => { throw new Error("Transport unavailable"); });
     await user.click(screen.getByTestId("connection-options"));
     await user.click(screen.getByTestId("connection-option-hyperdht"));
-    expect(await within(panel()).findByRole("alert")).toHaveTextContent("Transport unavailable");
+    const failure = await screen.findByTestId("connection-failure");
+    expect(failure).toHaveTextContent(title);
+    expect(failure).toHaveTextContent(next);
+    expect(failure).not.toHaveTextContent("Transport unavailable");
     expect((screen.getByTestId("connection-menu") as HTMLDetailsElement).open).toBe(true);
   });
 

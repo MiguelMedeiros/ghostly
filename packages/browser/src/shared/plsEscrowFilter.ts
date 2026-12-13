@@ -22,32 +22,59 @@ interface ParsedEscrowFences {
   outsideLines: string[];
 }
 
+type FenceCheck = { ok: true; id: string; op: string } | { ok: false };
+
+// A `pls-escrow` fence's check, by its body: the frame's signatures are verified once, not at every chat open, row
+// redraw or unread count (2-3 ms a proposal). The check reads the clock at no earlier than the frame's own `ts`, so
+// its answer depends on the body alone. Bounded by entries and by the characters kept.
+const MAX_CACHED_FRAMES = 4096;
+const MAX_CACHED_CHARS = 4_000_000;
+const frameChecks = new Map<string, FenceCheck>();
+let cachedChars = 0;
+
+function cachedFrameCheck(rawBody: string, refNow: number): FenceCheck {
+  const hit = frameChecks.get(rawBody);
+  if (hit) return hit;
+  const checked = checkFrameBody(rawBody, refNow);
+  frameChecks.set(rawBody, checked);
+  cachedChars += rawBody.length;
+  while (frameChecks.size > MAX_CACHED_FRAMES || cachedChars > MAX_CACHED_CHARS) {
+    const oldest = frameChecks.keys().next().value as string;
+    frameChecks.delete(oldest);
+    cachedChars -= oldest.length;
+  }
+  return checked;
+}
+
+function checkFrameBody(rawBody: string, refNow: number): FenceCheck {
+  let parsedTs = 0;
+  try {
+    const cand = JSON.parse(rawBody) as { ts?: unknown } | null;
+    if (
+      cand &&
+      typeof cand === "object" &&
+      typeof cand.ts === "number" &&
+      Number.isSafeInteger(cand.ts) &&
+      cand.ts > 0
+    ) {
+      parsedTs = cand.ts;
+    }
+  } catch {
+    return { ok: false };
+  }
+  const effectiveNow = Math.max(refNow, parsedTs);
+  // Allow Mainnet wire frames in timeline filtering so incoming proposals never leak raw JSON bubbles when Beta is off.
+  const frameRes = parseEscrowFrame(rawBody, effectiveNow, { allowMainnet: true });
+  if (!frameRes.ok) return { ok: false };
+  return { ok: true, id: frameRes.frame.id, op: frameRes.frame.op };
+}
+
 function validateFenceBody(
   tag: "pls-escrow" | "pls-escrow-card",
   rawBody: string,
   refNow: number,
-): { ok: true; id: string; op: string } | { ok: false } {
-  if (tag === "pls-escrow") {
-    let parsedTs = 0;
-    try {
-      const cand = JSON.parse(rawBody) as { ts?: unknown } | null;
-      if (
-        cand &&
-        typeof cand === "object" &&
-        typeof cand.ts === "number" &&
-        Number.isSafeInteger(cand.ts) &&
-        cand.ts > 0
-      ) {
-        parsedTs = cand.ts;
-      }
-    } catch {
-      return { ok: false };
-    }
-    const effectiveNow = Math.max(refNow, parsedTs);
-    const frameRes = parseEscrowFrame(rawBody, effectiveNow);
-    if (!frameRes.ok) return { ok: false };
-    return { ok: true, id: frameRes.frame.id, op: frameRes.frame.op };
-  }
+): FenceCheck {
+  if (tag === "pls-escrow") return cachedFrameCheck(rawBody, refNow);
 
   try {
     const parsed: unknown = JSON.parse(rawBody);
@@ -182,6 +209,32 @@ export function isHiddenPlsEscrowProtocolMessage(
     return Boolean(ingestedEscrowIds?.has(message.card.id));
   }
   return false;
+}
+
+/** The stored fields `carriesEscrowBlock` reads. */
+export interface EscrowBlockCandidate {
+  text?: unknown;
+  card?: { kind?: string } | null;
+}
+
+/**
+ * Bumped whenever `carriesEscrowBlock` changes which rows it accepts: a message store that keeps an index of those rows
+ * (`StoragePort.getEscrowBlockMessages`) stamps it with this version and rebuilds the index from its rows when the
+ * stamp differs.
+ */
+export const ESCROW_BLOCK_INDEX_VERSION = 1;
+
+/**
+ * Whether a stored row carries something the escrow engine reads when it goes through history again
+ * (`EscrowOps.onStoredMessage`): a ```` ```pls-escrow ````, ```` ```pls-escrow-card ```` or ```` ```pls-market ```` block in
+ * its text, or an escrow status card. The engine's history read and the stores' escrow index both decide with this one
+ * test, so the index holds exactly the rows a whole-history read would act on (owner approval presses, plain replies,
+ * are found through the reply index instead).
+ */
+export function carriesEscrowBlock(message: EscrowBlockCandidate): boolean {
+  const text = message.text;
+  if (typeof text === "string" && (text.includes("```pls-escrow") || text.includes("```pls-market"))) return true;
+  return message.card?.kind === "escrow";
 }
 
 /** Localized 1-line summary for sidebar previews when the newest row is an accepted WISP 208 protocol message. */

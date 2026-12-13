@@ -46,9 +46,9 @@ describe("a blocked contact's chat: the line's Unblock contact", () => {
     expect(kept).toHaveFocus();
   });
 
-  it("takes a 44 px tap on a phone, in a line no taller than that there", async () => {
+  it("takes a 44 px tap on any touch screen, in a line no taller than that there", async () => {
     await openBlocked();
-    expect(lineUnblock()).toHaveClass("max-md:min-h-11", "max-md:px-2");
-    expect(screen.getByTestId("chat-blocked")).toHaveClass("max-md:py-0");
+    expect(lineUnblock()).toHaveClass("touch:min-h-11", "touch:px-2");
+    expect(screen.getByTestId("chat-blocked")).toHaveClass("touch:py-0");
   });
 });

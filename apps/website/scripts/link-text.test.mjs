@@ -26,3 +26,15 @@ test("a link names the host it goes to, not one its text spells", () => {
   assert.equal(linkText("https://GitHub.COM/x"), "github.com/x");
   assert.equal(linkText("https://bücher.example/"), "xn--bcher-kva.example");
 });
+
+test("a link's words hold no bidi control, which would reorder them and the arrow after them", () => {
+  const controls = ["\u202A", "\u202B", "\u202C", "\u202D", "\u202E", "\u2066", "\u2067", "\u2068", "\u2069", "\u200E", "\u200F", "\u061C"];
+  for (const c of controls) {
+    // An href the parser refuses is shown as written: without the control.
+    assert.equal(linkText(`not a url ${c}gro.elpmaxe${c}`), "not a url gro.elpmaxe", JSON.stringify(c));
+    // The parser percent-encodes one in the path, query or fragment: the words show it as such, never drawn.
+    const text = linkText(`https://example.com/a${c}?b=${c}#${c}d`);
+    assert.doesNotMatch(text, /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u, JSON.stringify(c));
+    assert.ok(text.startsWith("example.com/a%"), text);
+  }
+});

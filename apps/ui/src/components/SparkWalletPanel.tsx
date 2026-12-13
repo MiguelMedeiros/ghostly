@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { SPARK_PROVIDER, sparkAddressKind, sparkInvoiceDetails, type PaymentReview as Review } from "@ghostly/core";
+import { Fragment, useState } from "react";
+import { SPARK_PROVIDER, hasVisible, sparkAddressKind, sparkInvoiceDetails, stripHidden, type PaymentReview as Review } from "@ghostly/core";
 import type { WalletPlatform, WalletState } from "../lib/platform";
 import { PaymentReview } from "./PaymentReview";
 import { paymentStateLabel } from "./paymentWords";
@@ -26,6 +26,15 @@ const statusOf = (t: Translate, status: string) => {
   case "failed": return t("wallet.spark.status.failed");
   default: return status;
  }
+};
+/**
+ * An invoice's memo, as shown: the text of whoever made the invoice, so without its invisible and direction-changing
+ * characters, on one line, and none when nothing visible is left. Shown in its own `<bdi>`, as the Cashu wallet's memos
+ * are: an Arabic memo keeps its direction, and neither it nor anything in it turns the status and fee after it around.
+ */
+const memoText = (memo: string | undefined) => {
+ const clean = memo && stripHidden(memo.replace(/\s+/g, " ")).replace(/\s+/g, " ").trim();
+ return clean && hasVisible(clean) ? clean : undefined;
 };
 
 /**
@@ -79,7 +88,7 @@ export function SparkWalletPanel({ wallet, state, backupNow = false }: { wallet:
     <SendScan onText={given} disabled={busy} scanOnOpen>
     <input aria-label={t("wallet.spark.to")} placeholder={t("wallet.spark.toPlaceholder", { prefix: mainnet ? "spark1…" : "sparkrt1…" })} {...exactText} className={`${input} font-mono text-xs`} value={to} onChange={e => setTo(e.target.value.trim())} />
     {to && (!kind || invoice?.token) && <Notice tone="warning" testId="spark-address-invalid">{invoice?.token ? t("wallet.spark.tokenInvoice") : mainnet ? t("wallet.spark.notMainnet") : t("wallet.spark.notRegtest")}</Notice>}
-    {invoice && !invoice.token && invoice.amount !== undefined ? <p className="text-sm text-text-primary" data-testid="spark-invoice-summary">{fillNodes(invoice.memo ? t("wallet.spark.invoiceForMemo", { unit: unitFor(t, unit, invoice.amount), memo: invoice.memo }) : t("wallet.spark.invoiceFor", { unit: unitFor(t, unit, invoice.amount) }), { amount: <span className="font-semibold tabular-nums">{formatAmount(invoice.amount, t.language)}</span> })}</p>
+    {invoice && !invoice.token && invoice.amount !== undefined ? <p className="text-sm text-text-primary" data-testid="spark-invoice-summary">{fillNodes(memoText(invoice.memo) ? t("wallet.spark.invoiceForMemo", { unit: unitFor(t, unit, invoice.amount) }) : t("wallet.spark.invoiceFor", { unit: unitFor(t, unit, invoice.amount) }), { amount: <span className="font-semibold tabular-nums">{formatAmount(invoice.amount, t.language)}</span>, memo: <bdi>{memoText(invoice.memo)}</bdi> })}</p>
      : <Amount value={amount} onChange={setAmount} unit={unit} testId="spark-amount" />}
     <Button variant="primary" className="w-full" data-testid="spark-review" loading={running === "review"} disabled={busy || !!review || !spark.balance || !kind || !!invoice?.token || !sats} onClick={() => void run(async () => {
      setReview(await wallet.preparePayment({ target: { method: "spark", network, provider: SPARK_PROVIDER, asset: "BTC", unit: "sat", address: to, expiresAt: Date.now() + 5 * 60 * 1000 }, amount: sats, feeCap: feeCap(sats), payee: to }));
@@ -88,12 +97,12 @@ export function SparkWalletPanel({ wallet, state, backupNow = false }: { wallet:
     </SendScan>
    </div>}
    {review && <PaymentReview key={review.id} review={review} wallet={wallet} onClose={() => { setReview(null); setTo(""); setAmount(""); }} />}
-   {intents.filter(i => i.id !== review?.id && i.state !== "settled").map(i => <Button key={i.id} className="block w-full text-start" onClick={() => setReview(i)}>{t("wallet.panel.intent", { amount: formatAmount(i.amount, t.language), unit, state: paymentStateLabel(t, i.state) })}</Button>)}
+   {intents.filter(i => i.id !== review?.id && i.state !== "settled").map(i => <Button key={i.id} className="block w-full text-start" data-review-of={i.id} onClick={() => setReview(i)}>{t("wallet.panel.intent", { amount: formatAmount(i.amount, t.language), unit, state: paymentStateLabel(t, i.state) })}</Button>)}
    {!!spark.history?.length && <Section title={t("wallet.spark.history")}>
     <ul className="divide-y divide-border" data-testid="spark-history">
      {spark.history.map(entry => <li key={entry.id} className="flex items-center gap-3 py-2 text-sm" data-testid="spark-history-row">
       <span className={entry.direction === "in" ? "text-green-500" : "text-text-primary"}><Signed sign={entry.direction === "in" ? "+" : "−"} amount={formatAmount(entry.amount, t.language)} /> <span className="text-xs text-text-muted">{unitFor(t, unit, entry.amount)}</span></span>
-      <span className="flex-1 min-w-0 truncate text-text-muted text-xs">{[entry.via === "spark" ? "Spark" : entry.via === "lightning" ? "Lightning" : entry.via === "onchain" ? t("wallet.spark.via.onchain") : t("wallet.spark.via.other"), entry.memo, statusOf(t, entry.status), entry.fee ? t("wallet.spark.fee", { fee: formatAmount(entry.fee, t.language) }) : ""].filter(Boolean).join(" · ")}</span>
+      <span className="flex-1 min-w-0 truncate text-text-muted text-xs">{[entry.via === "spark" ? "Spark" : entry.via === "lightning" ? "Lightning" : entry.via === "onchain" ? t("wallet.spark.via.onchain") : t("wallet.spark.via.other"), memoText(entry.memo) && <bdi>{memoText(entry.memo)}</bdi>, statusOf(t, entry.status), entry.fee ? t("wallet.spark.fee", { fee: formatAmount(entry.fee, t.language) }) : ""].filter(Boolean).map((part, i) => <Fragment key={i}>{i > 0 && " · "}{part}</Fragment>)}</span>
       <span className="text-text-muted text-xs tabular-nums">{formatAt(entry.at, WHEN, t.language)}</span>
      </li>)}
     </ul>

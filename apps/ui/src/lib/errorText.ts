@@ -222,6 +222,8 @@ const RULES: readonly Rule[] = [
   { match: /^Could not read the file: [\s\S]+$/, key: "errors.files.unreadable", next: "errors.files.unreadableNext", detail: true },
   // A large file this device had no room to copy before sending it (platform/services.ts): nothing was kept to send again.
   exact("Not enough space on this device to send it", "errors.files.noRoomToSend", "errors.files.noRoomToSendNext"),
+  // A large file whose page went while it was copied in (platform/services.ts `settleCutCopies`): nothing kept to send again.
+  exact("The app closed before the file was copied", "errors.files.copyCut", "errors.files.copyCutNext"),
   // A file forwarded that is still arriving here, or whose bytes are gone (engine/forwards.ts `copyForForward`).
   exact("The file has not arrived yet", "errors.files.notArrived", "errors.files.notArrivedNext"),
   exact("The file is not on this device any more", "errors.files.notHere", "errors.files.notHereNext"),
@@ -239,6 +241,9 @@ const RULES: readonly Rule[] = [
   exact("Listener given to a chat in use: this one was quiet. Open this chat to take one back; your messages and transport identity are saved.", "errors.transport.listenerGiven"),
   exact("Listener released for another chat. Open this chat to restore it; your messages and transport identity are saved.", "errors.transport.listenerReleased"),
   exact("Native adapter could not start. Reopen this chat to retry.", "errors.transport.adapterFailed"),
+  // A chat's or group's transport choice the engine refuses (packages/browser/src/engine/transportOps.ts): one this app
+  // does not run, or one whose listener is not up (Iroh's relay out of reach). It showed in English in every language.
+  exact("Transport unavailable", "errors.transport.unavailable", "errors.transport.unavailableNext"),
   // A chat's dial (packages/core ghostlink.ts), the connection panel's line: no transport in common, or none that
   // connected, or a contact whose app cannot switch. The engine's sentence stays behind the ⓘ.
   { match: /^No transport both apps allow is available yet$/, key: "errors.transport.noneInCommon", next: "errors.transport.allowAnotherNext", detail: true },
@@ -748,6 +753,21 @@ const RULES: readonly Rule[] = [
   exact("Your contact keeps a newer proof of this identity from you", "errors.proof.contactNewer"),
   exact("That identity is no longer in your profile", "errors.proof.notInProfile"),
   exact("Your contact could not verify it", "errors.proof.contactRefused"),
+  // The identity engine's own refusals (engine/identities.ts; the offline line also publicActivity.ts, nostrSocial.ts):
+  // Check again or Show profile with the network off, a provider with no public profile, a 33rd identity, a share
+  // racing the proof's expiry, a proof whose draft was dropped (too old, cancelled, a fifth begun).
+  exact("Offline: turn the network on to check again", "errors.proof.offlineRecheck"),
+  exact("Offline: turn the network on first", "errors.proof.offlineFirst"),
+  exact("No public profile for this identity", "errors.proof.noPublicProfile"),
+  exact("No public profile found", "errors.proof.publicProfileNotFound"),
+  exact("Remove an identity first", "errors.proof.profileFull", "errors.proof.profileFullNext"),
+  exact("This identity has expired. Make a new proof in your profile.", "errors.proof.identityExpired", "errors.proof.identityExpiredNext"),
+  exact("This proof was started too long ago. Start again.", "errors.proof.draftGone", "errors.proof.draftGoneNext"),
+  exact("Identities can be shared in paired chats only", "errors.proof.pairedOnly"),
+  exact("Connect to this contact first", "errors.proof.connectFirst"),
+  exact("This profile's data was cleared", "errors.proof.profileCleared"),
+  exact("Unknown kind of identity", "errors.proof.unsupportedKind"),
+  { match: /^Choose between 1 and (?<max>\d+) days$/, key: "errors.proof.validityDays" },
   // A check that could not run (IdentityCheckUnavailable: sshForges.ts, providers/atproto.ts, atproto/resolve.ts, pubky.ts,
   // did.ts, domain.ts, core didDht.ts, engine/identities.ts): a host, resolver or relay down says nothing about the proof,
   // so it reads as that and "try again later", never as the proof fallback's "couldn't be verified" (agents#3781). The
@@ -816,6 +836,67 @@ const RULES: readonly Rule[] = [
   exact("Not an AT Protocol account (did:plc or did:web)", "errors.proof.atprotoNotAccount", "errors.proof.atprotoNotAccountNext"),
   exact("Your server only offers full access to your account. Try again to approve that; Ghostly only deletes this one record.", "errors.proof.atprotoFullAccess", "errors.proof.atprotoFullAccessNext"),
   exact("This provider is not set up in this Ghostly build.", "errors.proof.oidcNotSetUp", "errors.proof.oidcNotSetUpNext"),
+  // What the OpenPGP signers say of what was pasted, the key and its signature (proofs/openpgp.ts): in English in every
+  // language until 2026-12. A date or a keyserver's status stays a value; a parser's own reason or a fingerprint goes
+  // behind the ⓘ. "When it signed" is the key's state at the signature's time, not now.
+  exact("Paste only what gpg printed: one signature and your public key.", "errors.proof.pgpOnlyGpgOutput", "errors.proof.pgpOnlyGpgOutputNext"),
+  { match: /^This is a PRIVATE key\. (?:Never paste it anywhere: )?Ghostly only needs your public key \(gpg --armor --export\)\.$/, key: "errors.proof.pgpPrivateKey", next: "errors.proof.pgpPrivateKeyNext" },
+  exact("Paste an armored public key: it starts with -----BEGIN PGP PUBLIC KEY BLOCK-----.", "errors.proof.pgpPasteArmoredKey", "errors.proof.pgpPasteArmoredKeyNext"),
+  exact("Paste the whole signed text: it starts with -----BEGIN PGP SIGNED MESSAGE----- (or -----BEGIN PGP SIGNATURE----- for a detached signature).", "errors.proof.pgpPasteSignedText", "errors.proof.pgpPasteSignedTextNext"),
+  exact("Paste only one public key.", "errors.proof.pgpOneKey"),
+  exact("Paste only one signature.", "errors.proof.pgpOneSignature"),
+  exact("Paste one public key, not a key ring.", "errors.proof.pgpKeyRing"),
+  exact("This is too large. Paste only what gpg printed.", "errors.proof.pgpTooLarge", "errors.proof.pgpTooLargeNext"),
+  exact("Paste the signed statement too: it starts with -----BEGIN PGP SIGNED MESSAGE-----.", "errors.proof.pgpPasteStatement", "errors.proof.pgpPasteStatementNext"),
+  exact("This key has been revoked. A revoked key proves nothing.", "errors.proof.pgpRevoked", "errors.proof.pgpRevokedNext"),
+  exact("This key has been revoked when it signed. A revoked key proves nothing.", "errors.proof.pgpRevokedSigning", "errors.proof.pgpRevokedNext"),
+  { match: /^This key expired on (?<date>\d{4}-\d{2}-\d{2})\. Extend its expiry \(gpg --quick-set-expire\) and export it again\.$/, key: "errors.proof.pgpExpired", next: "errors.proof.pgpExpiredNext" },
+  { match: /^This key expired on (?<date>\d{4}-\d{2}-\d{2}) when it signed\. Extend its expiry \(gpg --quick-set-expire\) and export it again\.$/, key: "errors.proof.pgpExpiredSigning", next: "errors.proof.pgpExpiredNext" },
+  { match: /^This key is not valid: [\s\S]+$/, key: "errors.proof.pgpInvalid", detail: true },
+  { match: /^This key is not valid when it signed: [\s\S]+$/, key: "errors.proof.pgpInvalidSigning", detail: true },
+  { match: /^The subkey that signed \([0-9A-F]+\) has been revoked\.$/, key: "errors.proof.pgpSubkeyRevoked", detail: true },
+  { match: /^The subkey that signed \([0-9A-F]+\) has been revoked when it signed\.$/, key: "errors.proof.pgpSubkeyRevokedSigning", detail: true },
+  { match: /^The subkey that signed expired on (?<date>\d{4}-\d{2}-\d{2})\.$/, key: "errors.proof.pgpSubkeyExpired" },
+  { match: /^The subkey that signed expired on (?<date>\d{4}-\d{2}-\d{2}) when it signed\.$/, key: "errors.proof.pgpSubkeyExpiredSigning" },
+  exact("The subkey that signed is not a valid signing subkey.", "errors.proof.pgpSubkeyInvalid"),
+  exact("The subkey that signed is not a valid signing subkey when it signed.", "errors.proof.pgpSubkeyInvalidSigning"),
+  exact("The key that signed is not a valid signing key.", "errors.proof.pgpSignerInvalid"),
+  exact("The key that signed is not a valid signing key when it signed.", "errors.proof.pgpSignerInvalidSigning"),
+  { match: /^Could not read this public key: [\s\S]+$/, key: "errors.proof.pgpUnreadableKey", detail: true },
+  { match: /^Could not read this signature: [\s\S]+$/, key: "errors.proof.pgpUnreadableSignature", detail: true },
+  { match: /^Could not read this signed text: [\s\S]+$/, key: "errors.proof.pgpUnreadableSigned", detail: true },
+  exact("Invalid OpenPGP proof", "errors.proof.pgpInvalidProof"),
+  exact("Invalid OpenPGP proof encoding", "errors.proof.pgpInvalidEncoding"),
+  exact("This key is too large to share, even without third-party certifications. Remove old user IDs or use a smaller key.", "errors.proof.pgpKeyTooLargeToShare", "errors.proof.pgpKeyTooLargeToShareNext"),
+  exact("This public key is too large. Export it with --export-options export-minimal.", "errors.proof.pgpPublicKeyTooLarge", "errors.proof.pgpPublicKeyTooLargeNext"),
+  exact("Paste a public key block (gpg --armor --export).", "errors.proof.pgpPasteKeyBlock"),
+  exact("Sign with one key only: this signature has several signers.", "errors.proof.pgpSeveralSigners", "errors.proof.pgpSeveralSignersNext"),
+  exact("This is not a signature over a text or a file.", "errors.proof.pgpNotTextSignature"),
+  exact("This signature uses a weak hash (SHA-1 or older). Sign again with gpg's default (SHA-256 or stronger): --digest-algo SHA256.", "errors.proof.pgpWeakHash", "errors.proof.pgpWeakHashNext"),
+  exact("This signature has no creation time.", "errors.proof.pgpNoCreationTime"),
+  exact("This signature is dated in the future. Check the clock of the machine that signed.", "errors.proof.pgpFuture", "errors.proof.pgpFutureNext"),
+  exact("This key is not the one the statement names.", "errors.proof.pgpOtherSubject"),
+  exact("This signature is older than the statement it should sign.", "errors.proof.pgpOlder"),
+  exact("This signature is not over the Ghostly statement (it signs other text, or it was changed).", "errors.proof.pgpNotStatement", "errors.proof.pgpNotStatementNext"),
+  exact("This signature is too large. Paste only the output of gpg --clearsign.", "errors.proof.pgpSignatureTooLarge", "errors.proof.pgpSignatureTooLargeNext"),
+  exact("This is a signed message (gpg --sign). Use gpg --clearsign, or --detach-sign --armor.", "errors.proof.pgpSignedMessage", "errors.proof.pgpSignedMessageNext"),
+  exact("This is a public key; paste it in the public key field and the signature here.", "errors.proof.pgpKeyInSignature", "errors.proof.pgpKeyInSignatureNext"),
+  exact("This signs different text. Sign exactly the statement shown, without editing it.", "errors.proof.pgpDifferentText", "errors.proof.pgpDifferentTextNext"),
+  exact("Paste the output of gpg --clearsign (or gpg --detach-sign --armor).", "errors.proof.pgpPasteClearsign"),
+  exact("This signature is too large to share.", "errors.proof.pgpSignatureTooLargeToShare"),
+  exact("Enter a full fingerprint (40 hex characters) or an email address.", "errors.proof.pgpEnterFingerprintOrEmail"),
+  exact("keys.openpgp.org has no key for this. Paste your public key instead.", "errors.proof.pgpKeyserverNoKey", "errors.proof.pgpKeyserverNext"),
+  { match: /^keys\.openpgp\.org answered (?<status>\d{3})\. Paste your public key instead\.$/, key: "errors.proof.pgpKeyserverAnswered", next: "errors.proof.pgpKeyserverNext" },
+  exact("The key from keys.openpgp.org is too large.", "errors.proof.pgpKeyserverTooLarge", "errors.proof.pgpKeyserverNext"),
+  exact("keys.openpgp.org returned a different key.", "errors.proof.pgpKeyserverOtherKey"),
+  // An in-app signer nobody answered in time (proofs/nostr.ts, proofs/pubky.ts: SignerTimeout), the AT Protocol server
+  // that refused the record's write or delete (atproto/oauth.ts), a sign-in provider's keys that could not be read
+  // (oidc/jwks.ts: its reason or status behind the ⓘ).
+  exact("Signer timed out. Your Ghostly identity is unchanged.", "errors.proof.signerTimeout", "errors.proof.signerTimeoutNext"),
+  exact("Nobody approved the request in time. Start again for a new one.", "errors.proof.pubkyTimeout", "errors.proof.pubkyTimeoutNext"),
+  exact("Your server did not let Ghostly write its record. Choose \"Your server, full access\" to try again.", "errors.proof.atprotoWrite", "errors.proof.atprotoWriteNext"),
+  exact("Your server did not let Ghostly delete its record.", "errors.proof.atprotoDelete"),
+  { match: /^Provider keys (?:could not be fetched: [\s\S]+|unavailable \(\d{3}\))$/, key: "errors.proof.oidcKeys", next: "errors.proof.laterNext", detail: true },
   { match: /^Enter at least one relay address \((?:https|wss):\/\/…\)$/, key: "errors.relays.atLeastOne" },
   // "Hide my IP from contacts" without the TURN server it needs (packages/browser/src/engine/node.ts, updateSettings).
   { match: /^Add a TURN server first$/, key: "errors.relayOnly.needsTurn", next: "errors.relayOnly.needsTurnNext" },

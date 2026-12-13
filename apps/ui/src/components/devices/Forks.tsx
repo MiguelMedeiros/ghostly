@@ -43,6 +43,7 @@ export function ForkRows({ forks, keptAt }: { forks?: readonly string[]; keptAt?
   // is not an answer. The focus goes to Cancel, and back to the row's Discard after Cancel.
   const [armed, setArmed] = useState(false);
   const [cancelled, setCancelled] = useState<string | null>(null);
+  // A discard running: every Discard waits, so its outcome (the error, or the question closing) lands on its own copy.
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Problem | null>(null);
   // A copy discarded: its row goes with the focused button. The focus goes to the next copy's Discard (the one before
@@ -91,7 +92,7 @@ export function ForkRows({ forks, keptAt }: { forks?: readonly string[]; keptAt?
           <Button key="confirm" ref={confirmButton} variant="danger" data-testid="settings-fork-discard-confirm" aria-label={named} disabled={busy || !armed} onClick={() => discard(database)}>{t("devices.fork.discard")}</Button>
           <Button key="cancel" data-testid="settings-fork-cancel" autoFocus disabled={busy} onClick={() => { setCancelled(database); setConfirming(null); }}>{t("common.cancel")}</Button>
         </> : <Button key="discard" ref={keepButton(database)} variant="danger" data-testid="settings-fork-discard" aria-label={named} autoFocus={cancelled === database}
-          onClick={() => { setError(null); setCancelled(null); setConfirming(database); }}>{t("devices.fork.discard")}</Button>}
+          disabled={busy} onClick={() => { setError(null); setCancelled(null); setConfirming(database); }}>{t("devices.fork.discard")}</Button>}
       </Row>
     );
   })}</>;
