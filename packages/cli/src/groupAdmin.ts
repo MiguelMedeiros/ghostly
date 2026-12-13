@@ -135,12 +135,15 @@ function callNode(raw: string, ref: string, groupId: string): string {
  * A group this profile administers or is in, not only an invitation: before, the engine answered `group rename`,
  * `picture`, `link`, `rotate` and `invite` on an invitation not yet joined with "Group not found" (engine, exit 1),
  * while `group show` listed it, and `remove`/`admin` said "No member" of a member list it had not received yet. Nor one
- * this profile is out of (removed, or left): refused with why, as `group send` is. Before, a community's engine said
- * "You were removed from this group" in words alone, `engine` (a bot retries it), to all but `link` and `call`.
+ * this profile is out of (removed, or left) or whose community let it in and then counted it out (`lost`, while it
+ * asks to be let in again): refused with why, as `group send`, `pin` and `group typing` are. Before, a community's
+ * engine said "You were removed from this group" in words alone, `engine` (a bot retries it), to all but `link` and
+ * `call`, and to all of them for `lost`. `outOf` lets `lost` through for its waits only.
  */
 function joined(ctx: ApiContext, params: Params, twin?: string): GroupView {
   const group = groupOf(ctx, params, twin);
-  const yet = notInYet(group, str(params, "group", true)) ?? outOf(group);
+  const lost = group.status === "lost" ? group.statusReason ?? "You are not in this group" : null;
+  const yet = notInYet(group, str(params, "group", true)) ?? outOf(group) ?? lost;
   if (yet) throw new CliError("refused", yet);
   return group;
 }

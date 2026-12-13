@@ -375,25 +375,32 @@ describe("group link", () => {
     await expect(callApi(ctx, "group.link", { group: "Crew" })).rejects.toMatchObject({ code: "refused", message: "You are not in this group" });
     expect(enableGroupLink).not.toHaveBeenCalled();
     expect(disableGroupLink).not.toHaveBeenCalled();
-    // A community member who lost its hubs is still in it: it asks to be let in again by itself.
-    out("lost");
-    expect(await callApi(ctx, "group.link", { group: "Crew" })).toEqual({ group: "g1", link: LINK, url: expect.stringMatching(/#\/join\//) });
+    // A community member counted out (`lost`: two members let people in at once and its admission did not count) is not
+    // in the roster either, and its link may be one the admin has reset since: refused with why, as `pin` is.
+    out("lost", "Two members let people in at the same moment and yours did not count. Asking to be let in again…");
+    await expect(callApi(ctx, "group.link", { group: "Crew" })).rejects.toMatchObject({ code: "refused", message: "Two members let people in at the same moment and yours did not count. Asking to be let in again…" });
+    expect(enableGroupLink).not.toHaveBeenCalled();
   });
 
-  it("refuses every admin change of a member removed from a community, as group link is, never the engine's code", async () => {
-    // Found in a bug hunt: remove, admin, hub, rename, rotate and picture went to the engine, whose community answers
-    // the group's reason in words alone: `engine` (a bot retries it), while send and link said `refused`.
-    const { ctx, node } = fake();
-    const engine = vi.fn(async () => { throw new Error("You were removed from this group"); });
-    Object.assign(node, { removeGroupMember: engine, makeGroupAdmin: engine, setGroupHub: engine, renameGroup: engine, rotateGroup: engine, setGroupPicture: engine, inviteToGroup: engine });
-    node.getState = () => ({ links: [], groups: [{ ...group, profile: "community", isAdmin: false, canSend: false, status: "removed", statusReason: "You were removed from this group" }], settings: {}, transport: {} }) as unknown as EngineState;
-    const asked: [string, Record<string, unknown>][] = [
-      ["group.remove", { member: "Ana" }], ["group.admin", { member: "Ana" }], ["group.hub", { member: "Ana", role: "pin" }],
-      ["group.rename", { name: "X" }], ["group.rotate", {}], ["group.picture", { clear: true }], ["group.invite", { chat: "Ana" }],
-    ];
-    for (const [method, params] of asked)
-      await expect(callApi(ctx, method, { group: "Crew", ...params }), method).rejects.toMatchObject({ code: "refused", message: "You were removed from this group" });
-    expect(engine).not.toHaveBeenCalled();
+  it("refuses every admin change of a member removed from a community, or counted out (lost), never the engine's code", async () => {
+    // Before, remove, admin, hub, rename, rotate, picture and invite went to the engine, whose community answers the
+    // group's reason in words alone: `engine` (a bot retries it), while send and link said `refused`. A `lost` profile
+    // (let in, then not counted when two members let people in at once) got `engine` from all of them, link and call too.
+    const lost = "Two members let people in at the same moment and yours did not count. Asking to be let in again…";
+    for (const [status, statusReason] of [["removed", "You were removed from this group"], ["left", "You left this group"], ["lost", lost]]) {
+      const { ctx, node } = fake();
+      const engine = vi.fn(async () => { throw new Error(statusReason); });
+      Object.assign(node, { removeGroupMember: engine, makeGroupAdmin: engine, setGroupHub: engine, renameGroup: engine, rotateGroup: engine, setGroupPicture: engine, inviteToGroup: engine, enableGroupLink: engine, disableGroupLink: engine, setGroupCall: engine });
+      node.getState = () => ({ links: [], groups: [{ ...group, profile: "community", isAdmin: false, canSend: false, status, statusReason }], settings: {}, transport: {} }) as unknown as EngineState;
+      const asked: [string, Record<string, unknown>][] = [
+        ["group.remove", { member: "Ana" }], ["group.admin", { member: "Ana" }], ["group.hub", { member: "Ana", role: "pin" }],
+        ["group.rename", { name: "X" }], ["group.rotate", {}], ["group.picture", { clear: true }], ["group.invite", { chat: "Ana" }],
+        ["group.link", {}], ["group.call", { sfu: "https://sfu.example" }],
+      ];
+      for (const [method, params] of asked)
+        await expect(callApi(ctx, method, { group: "Crew", ...params }), `${status} ${method}`).rejects.toMatchObject({ code: "refused", message: statusReason });
+      expect(engine, status).not.toHaveBeenCalled();
+    }
   });
 
   // Found in a bug hunt: a member asking for a community's link the admin turned off was told "Only the admin can
