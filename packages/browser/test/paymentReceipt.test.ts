@@ -61,12 +61,16 @@ describe("a payment of mine in a 1:1 chat", () => {
     // The desk keeps each payment with the time it was made: its message is `me_<that time>`.
     vi.spyOn(t.node["desk"], "payment").mockImplementation(id => ({ "pay-1": { createdAt: 1 }, "pay-2": { createdAt: 1 } })[id] as never);
     const history = vi.spyOn(db, "getMessages");
+    const byPayment = vi.spyOn(db, "findByPaymentId");
     await t.answered("pay-1");
     expect(history).not.toHaveBeenCalled();
+    expect(byPayment).not.toHaveBeenCalled();
     expect((await db.getMessage(t.id, "me_1"))?.delivery).toBe("delivered");
-    // A row at that time that carries another payment is not taken for it: the history is searched, as before.
+    // A row at that time that carries another payment is not taken for it: resolved via byLinkPayment, never whole history.
     await t.answered("pay-2");
-    expect(history).toHaveBeenCalledOnce();
+    expect(history).not.toHaveBeenCalled();
+    expect(byPayment).toHaveBeenCalledWith(t.id, "pay-2", { sender: "me" });
+    byPayment.mockRestore();
     history.mockRestore();
     expect(await t.delivery("me_2")).toBe("delivered");
   });

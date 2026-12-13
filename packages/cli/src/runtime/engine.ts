@@ -2,13 +2,14 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from "n
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ACTIVE_DHT_POLL_MS, DAEMON_WATCH_PEER_IDLE_MS, fromBase64Url, RTC_CONFIG, setLinkTraceSink, setPublicKeyFastPath, setVerifyFastPath } from "@ghostly/core";
+import { ACTIVE_DHT_POLL_MS, DAEMON_WATCH_PEER_IDLE_MS, fromBase64Url, RTC_CONFIG, setLinkTraceSink, setPublicKeyFastPath, setSharedSecretFastPath, setSignFastPath, setVerifyFastPath, type NativeEndpoint, type PkarrTransport } from "@ghostly/core";
 import { MAX_IROH_RELAYS, irohRelayProblem } from "@ghostly/browser/platform/irohWeb";
 import type { EngineServer } from "@ghostly/browser/engine/server";
+import type { StoragePort } from "@ghostly/browser/engine/storagePort";
 import { loadCallStack } from "../calls/media";
 import { CliError, shownRelay, shownValue } from "../errors";
 import { joinLogLine } from "../joinLog";
-import { nativeEd25519, nativePublicKey } from "../nativeEd25519";
+import { nativeEd25519, nativePublicKey, nativeSharedSecret, nativeSign } from "../nativeEd25519";
 import { nodeLocalFetch } from "../services";
 import { nodeFedimintSdk } from "./fedimint";
 import { installFileFetch } from "./fileFetch";
@@ -16,6 +17,8 @@ import { nodeGroupCallFetch } from "./groupCallFetch";
 import { nodeHoldFetch } from "./holdFetch";
 import { nodeLnurlFetch, nodePublicFetch } from "./publicFetch";
 import { nodePublicRelay } from "./irohRelay";
+import { createSqliteStoragePort, type SqliteMessageStore } from "./messageStoreSqlite";
+import { openCliMessageStore } from "./profileMessageStore";
 import { nodePushSend } from "./pushSend";
 import { openPersistentIndexedDb, type PersistentIndexedDb } from "./storage";
 import { RESTORED_MARK, type ProfilePaths } from "../profiles";
@@ -28,6 +31,10 @@ import { rtcThreads } from "./rtcThreads";
 setPublicKeyFastPath(nativePublicKey);
 // And every signature the engine checks (each group frame, record and packet it takes), ~17x faster; only a yes counts.
 setVerifyFastPath(nativeEd25519);
+// And every one it makes (each chat's records and envelopes, again at each start), ~5x faster: the same bytes.
+setSignFastPath(nativeSign);
+// And each chat's X25519 secret (its pinned mailboxes and envelope key, at its first mailbox read), ~5x faster.
+setSharedSecretFastPath(nativeSharedSecret);
 
 /** What runs a profile: its store, the engine and the host around it. */
 export interface Runtime {
@@ -40,6 +47,10 @@ export interface Runtime {
   readonly apps: boolean;
   readonly server: EngineServer;
   readonly store: PersistentIndexedDb;
+  readonly messageStore: SqliteMessageStore | null;
+  readonly storagePort: StoragePort;
+  readonly transport: PkarrTransport | null;
+  readonly createHyperEndpoint: ((seedB64: string) => Promise<NativeEndpoint>) | null;
   /** Says goodbye to peers, then folds the store. */
   close(): Promise<void>;
 }
@@ -275,6 +286,10 @@ export interface RuntimeOptions {
   onlineNotices?: () => boolean;
   /** The start keeps each history's newest rows that many, for the host's event check (`EngineServer.takeStartNewest`). */
   keepNewest?: number;
+  /** Passphrase for an encrypted profile (`<profile>/profile-key.json`; defaults to `GHOSTLY_PROFILE_PASSPHRASE`). */
+  passphrase?: string;
+  /** Pre-unwrapped 32-byte storage master key for programmatic callers and tests. */
+  storageKey?: Uint8Array;
 }
 
 /**
@@ -313,12 +328,33 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
   // The store a backup wrote for itself (`profile.backup`) and a killed process left: every message and key in the
   // clear, past what was deleted since. This process holds the profile now, so no backup of it is running.
   for (const name of existsSync(paths.db) ? readdirSync(paths.db) : []) if (/^backup-store-.*\.bin$/.test(name)) rmSync(join(paths.db, name), { force: true });
-  const store = await openPersistentIndexedDb(paths.db);
+  const restored = join(paths.dir, RESTORED_MARK);
+  const freshlyRestored = existsSync(restored);
+  const { sqliteStore: messageStore, releaseKeys } = await openCliMessageStore(paths, {
+    passphrase: options.passphrase,
+    storageKey: options.storageKey,
+  });
+  let store: PersistentIndexedDb;
+  try {
+    store = await openPersistentIndexedDb(paths.db, {
+      ...(messageStore ? { messageStore } : {}),
+      ...(freshlyRestored ? { restored: true } : {}),
+    });
+  } catch (error) {
+    messageStore?.close();
+    releaseKeys();
+    throw error;
+  }
+  const closeStores = async () => {
+    try { await store.close(); } finally {
+      messageStore?.close();
+      releaseKeys();
+    }
+  };
   // A profile a restore made, started for the first time: its store is the backup's, as old as the backup. Its ecash
   // is checked with the mints and its unfinished payment attempts authorize nothing, as in the app's restore. Done
   // before the engine reads any of it; the mark goes only once that is on disk, so a start cut short does it again.
-  const restored = join(paths.dir, RESTORED_MARK);
-  if (existsSync(restored)) {
+  if (freshlyRestored) {
     try {
       const rows = await import("@ghostly/browser/shared/restoredRows");
       await rows.markRestoredWallet();
@@ -328,96 +364,115 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
       await rows.forgetRatchets();
       await store.compact();
     } catch (error) {
-      await store.close().catch(() => {});
+      await closeStores().catch(() => {});
       throw error;
     }
     rmSync(restored, { force: true });
   }
-  const webrtc = await installWebRtc();
-  // Voice calls (WISP 1100 § Calls): offered to contacts (calls/1) only where their media can run.
-  const stack = webrtc ? await loadCallStack() : "Calls need WebRTC, which is off on this headless Ghostly";
-  const callsUnavailable = typeof stack === "string" ? stack : null;
-  installFileFetch();
-  // `GHOSTLY_TEST_MINTS=<url,…>`: mints on this machine that are test servers with a fake Lightning backend (a regtest
-  // or e2e stack). Only through them does a Testnet wallet pay a Bitcoin (lnbc) invoice, as through the public test mint.
-  const testMints = process.env.GHOSTLY_TEST_MINTS;
-  if (testMints) (await import("@ghostly/browser/shared/mints")).declareTestMints(testMints.split(","));
-  await installEventSource();
-  await preloadWalletModules();
-  // Loaded after IndexedDB is in place: nothing of the engine may open its database first.
-  const iroh = await import("@ghostly/iroh-web");
-  iroh.initSync({ module: irohWasmBytes() });
-  // Files sent and received are real files in the profile's folder, as on the Desktop.
-  const [{ registerFileBytes }, { NodeFileBytes }] = await Promise.all([import("@ghostly/browser/shared/fileBytes"), import("./fileBytes")]);
-  registerFileBytes("native", async () => new NodeFileBytes(paths.files), true);
-  // Files a profile took as Blobs in their records (held files, up to 1.3.0) go there too, and leave the snapshot.
-  if (await (await import("./blobFiles")).moveBlobFiles()) await store.compact();
-  const [{ EngineServer }, { createHyperEndpoint }] = await Promise.all([
-    import("@ghostly/browser/engine/server"),
-    import("../../../../native/transports/hyperdht/endpoint.mjs"),
-  ]);
-  const mainline = dht.off ? null : new (await import("./mainline")).Mainline({ bootstrap: dht.bootstrap, host: dht.host });
-  // `GHOSTLY_PKARR_RELAYS`: those relays only, in place before the engine publishes anything (the setting is not read).
-  const relayOptions = { ...(pinned ? { relays: pinned } : {}), ...relayBudgetForTests() };
-  const transport = (mainline || pinned) ? new (await import("./mainline")).RelaysAndDht(mainline, relayOptions, !!pinned) : null;
-  const apps = servedApps(paths.dir).length > 0;
-  const server = new EngineServer({
-    ...(transport ? { transport } : {}),
-    irohWeb: true,
-    // `GHOSTLY_IROH_RELAYS`: those relays only (the setting is not read).
-    ...(pinnedIroh ? { irohRelays: pinnedIroh } : {}),
-    // A contact's Iroh relay is dialled only at a name whose every address is public now (./irohRelay.ts).
-    irohPublicRelay: nodePublicRelay(),
-    // A CLI profile is one device's (WISP 06): no device state is kept for it.
-    singleDevice: true,
-    nativeTransports: { "hyperdht/1": (seedB64: string) => createHyperEndpoint(fromBase64Url(seedB64), network) },
-    // No wallet starts by itself: a bot has the wallets it made (WISP 1100 § Wallet SDKs on Node).
-    automaticWallets: false,
-    // Fedimint's client databases are files of the profile, each in a worker thread (./fedimint.ts).
-    fedimintSdk: nodeFedimintSdk(join(paths.dir, "fedimint")),
-    // Local web apps may be shared with a contact, reached on loopback only (src/services.ts).
-    servicesSupport: true,
-    // No mini-app runs here (WISP 1200 § Per client: CLI). A profile that serves an app (`app serve`, src/appServe.ts)
-    // speaks apps/1 for it as a bot, with no store; any other offers no apps/1 and refuses the app calls, whatever the
-    // build's APPS_ENABLED says.
-    apps: apps ? "wire" : false,
-    // A daemon stays online: a hub of the large private groups it is in (WISP 902 · Group Mesh § Hubs), unless GHOSTLY_HUB=0.
-    staysOnline: envSwitch("GHOSTLY_HUB", true),
-    // A contact that left (a phone that put the app to sleep) is read every 10 s for 5 minutes, not every 30 s past 2.
-    watchPeerIdleMs: DAEMON_WATCH_PEER_IDLE_MS,
-    // A bot is the chat open: a contact that chose DHT only is read every 10 s (WISP 403, poll pace), not every 30 s.
-    peerDhtPollMs: ACTIVE_DHT_POLL_MS,
-    localFetch: nodeLocalFetch,
-    // A wake-up goes to a push service only, on public addresses only (./pushSend.ts), as the Desktop's does.
-    pushSend: (request) => nodePushSend(request),
-    // Held items are read from the contact's storage on public addresses only (./holdFetch.ts).
-    holdFetch: nodeHoldFetch(),
-    // A contact's identity proof and public data are read on public addresses only, as a held item (./publicFetch.ts).
-    identityFetch: nodePublicFetch(),
-    // A group's call node is asked on public addresses only, as an identity proof is read (./groupCallFetch.ts).
-    groupCallFetch: nodeGroupCallFetch(),
-    // A Lightning address's service, each of its redirects and its callback, the same way (./publicFetch.ts).
-    lnurlFetch: nodeLnurlFetch(),
-    // libdatachannel keeps only its own candidates out of the offer under `iceTransportPolicy: "relay"`: its ICE still
-    // checks from this machine's sockets. With Hide my IP from contacts on, chats and group edges go over the relays.
-    webrtcIgnoresRelayOnly: true,
-    callsSupport: callsUnavailable === null,
-    ...(callsUnavailable ? { callsUnavailable } : {}),
-    ...(options.autoJoins ? { autoJoins: options.autoJoins } : {}),
-    // A headless profile shows no dot unless its daemon says presence: no online notice either (WISP 401 § Online notices).
-    onlineNotices: options.onlineNotices ?? (() => false),
-    ...(options.deferGroups ? { deferGroups: true } : {}),
-    ...(options.deferChats ? { deferChats: true } : {}),
-    ...(options.offline ? { offline: true } : {}),
-    ...(options.keepNewest ? { keepNewest: options.keepNewest } : {}),
-    // Tests only: group links as an app from before native ones (test/groupCompat.test.ts).
-    ...(process.env.GHOSTLY_TEST_WEBRTC_GROUP_LINKS === "1" ? { webrtcGroupLinks: true } : {}),
-  });
+  let mainline: InstanceType<typeof import("./mainline").Mainline> | null = null;
+  let transport: InstanceType<typeof import("./mainline").RelaysAndDht> | null = null;
+  let hyperFactory: ((seedB64: string) => Promise<NativeEndpoint>) | null;
+  let server: EngineServer;
+  let storagePort: StoragePort;
+  let webrtc: boolean;
+  let callsUnavailable: string | null;
+  let apps: boolean;
   try {
+    webrtc = await installWebRtc();
+    // Voice calls (WISP 1100 § Calls): offered to contacts (calls/1) only where their media can run.
+    const stack = webrtc ? await loadCallStack() : "Calls need WebRTC, which is off on this headless Ghostly";
+    callsUnavailable = typeof stack === "string" ? stack : null;
+    installFileFetch();
+    // `GHOSTLY_TEST_MINTS=<url,…>`: mints on this machine that are test servers with a fake Lightning backend (a regtest
+    // or e2e stack). Only through them does a Testnet wallet pay a Bitcoin (lnbc) invoice, as through the public test mint.
+    const testMints = process.env.GHOSTLY_TEST_MINTS;
+    if (testMints) (await import("@ghostly/browser/shared/mints")).declareTestMints(testMints.split(","));
+    await installEventSource();
+    await preloadWalletModules();
+    // Loaded after IndexedDB is in place: nothing of the engine may open its database first.
+    const iroh = await import("@ghostly/iroh-web");
+    iroh.initSync({ module: irohWasmBytes() });
+    // Files sent and received are real files in the profile's folder, as on the Desktop.
+    const [{ fileBytesOf, registerFileBytes }, { NodeFileBytes }] = await Promise.all([import("@ghostly/browser/shared/fileBytes"), import("./fileBytes")]);
+    registerFileBytes("native", () => NodeFileBytes.open(paths.files), true);
+    // Opened now, not at the first file this run touches: a copy in a killed run left goes at this start.
+    void fileBytesOf("native");
+    // Files a profile took as Blobs in their records (held files, up to 1.3.0) go there too, and leave the snapshot.
+    if (await (await import("./blobFiles")).moveBlobFiles()) await store.compact();
+    const [{ EngineServer }, { idbStoragePort }, { defaultRegistry }, { createHyperEndpoint }] = await Promise.all([
+      import("@ghostly/browser/engine/server"),
+      import("@ghostly/browser/engine/db"),
+      import("@ghostly/browser/engine/paymentAdapters/providers/registry"),
+      import("../../../../native/transports/hyperdht/endpoint.mjs"),
+    ]);
+    storagePort = messageStore ? createSqliteStoragePort(messageStore, idbStoragePort) : idbStoragePort;
+    mainline = dht.off ? null : new (await import("./mainline")).Mainline({ bootstrap: dht.bootstrap, host: dht.host });
+    // `GHOSTLY_PKARR_RELAYS`: those relays only, in place before the engine publishes anything (the setting is not read).
+    const relayOptions = { ...(pinned ? { relays: pinned } : {}), ...relayBudgetForTests() };
+    transport = (mainline || pinned) ? new (await import("./mainline")).RelaysAndDht(mainline, relayOptions, !!pinned) : null;
+    apps = servedApps(paths.dir).length > 0;
+    hyperFactory = options.offline ? null : (seedB64: string) => createHyperEndpoint(fromBase64Url(seedB64), network);
+    server = new EngineServer({
+      storage: storagePort,
+      ...(transport ? { transport } : {}),
+      irohWeb: true,
+      // `GHOSTLY_IROH_RELAYS`: those relays only (the setting is not read).
+      ...(pinnedIroh ? { irohRelays: pinnedIroh } : {}),
+      // A contact's Iroh relay is dialled only at a name whose every address is public now (./irohRelay.ts).
+      irohPublicRelay: nodePublicRelay(),
+      // A CLI profile is one device's (WISP 06): no device state is kept for it, and companion sync runs through `ghostly companion`.
+      singleDevice: true,
+      enableAppCompanion: false,
+      nativeTransports: hyperFactory ? { "hyperdht/1": hyperFactory } : {},
+      // No wallet starts by itself: a bot has the wallets it made (WISP 1100 § Wallet SDKs on Node).
+      automaticWallets: false,
+      // The headless CLI has no Wallet page to trigger lazy descriptor loading: load built-in wallet providers eagerly.
+      providers: defaultRegistry(),
+      // Fedimint's client databases are files of the profile, each in a worker thread (./fedimint.ts).
+      fedimintSdk: nodeFedimintSdk(join(paths.dir, "fedimint")),
+      // Local web apps may be shared with a contact, reached on loopback only (src/services.ts).
+      servicesSupport: true,
+      // No mini-app runs here (WISP 1200 § Per client: CLI). A profile that serves an app (`app serve`, src/appServe.ts)
+      // speaks apps/1 for it as a bot, with no store; any other offers no apps/1 and refuses the app calls, whatever the
+      // build's APPS_ENABLED says.
+      apps: apps ? "wire" : false,
+      // A daemon stays online: a hub of the large private groups it is in (WISP 902 · Group Mesh § Hubs), unless GHOSTLY_HUB=0.
+      staysOnline: envSwitch("GHOSTLY_HUB", true),
+      // A contact that left (a phone that put the app to sleep) is read every 10 s for 5 minutes, not every 30 s past 2.
+      watchPeerIdleMs: DAEMON_WATCH_PEER_IDLE_MS,
+      // A bot is the chat open: a contact that chose DHT only is read every 10 s (WISP 403, poll pace), not every 30 s.
+      peerDhtPollMs: ACTIVE_DHT_POLL_MS,
+      localFetch: nodeLocalFetch,
+      // A wake-up goes to a push service only, on public addresses only (./pushSend.ts), as the Desktop's does.
+      pushSend: (request) => nodePushSend(request),
+      // Held items are read from the contact's storage on public addresses only (./holdFetch.ts).
+      holdFetch: nodeHoldFetch(),
+      // A contact's identity proof and public data are read on public addresses only, as a held item (./publicFetch.ts).
+      identityFetch: nodePublicFetch(),
+      // A group's call node is asked on public addresses only, as an identity proof is read (./groupCallFetch.ts).
+      groupCallFetch: nodeGroupCallFetch(),
+      // A Lightning address's service, each of its redirects and its callback, the same way (./publicFetch.ts).
+      lnurlFetch: nodeLnurlFetch(),
+      // libdatachannel keeps only its own candidates out of the offer under `iceTransportPolicy: "relay"`: its ICE still
+      // checks from this machine's sockets. With Hide my IP from contacts on, chats and group edges go over the relays.
+      webrtcIgnoresRelayOnly: true,
+      callsSupport: callsUnavailable === null,
+      ...(callsUnavailable ? { callsUnavailable } : {}),
+      ...(options.autoJoins ? { autoJoins: options.autoJoins } : {}),
+      // A headless profile shows no dot unless its daemon says presence: no online notice either (WISP 401 § Online notices).
+      onlineNotices: options.onlineNotices ?? (() => false),
+      ...(options.deferGroups ? { deferGroups: true } : {}),
+      ...(options.deferChats ? { deferChats: true } : {}),
+      ...(options.offline ? { offline: true } : {}),
+      ...(options.keepNewest ? { keepNewest: options.keepNewest } : {}),
+      // Tests only: group links as an app from before native ones (test/groupCompat.test.ts).
+      ...(process.env.GHOSTLY_TEST_WEBRTC_GROUP_LINKS === "1" ? { webrtcGroupLinks: true } : {}),
+    });
     await server.ready;
   } catch (error) {
+    transport?.close();
     await mainline?.destroy().catch(() => {});
-    await store.close().catch(() => {});
+    await closeStores().catch(() => {});
     throw error;
   }
   // A machine back from sleep or on another network: the engine's wake, as a page's `visibilitychange`/`online` call it
@@ -425,12 +480,15 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
   const stopWake = options.offline ? () => {} : watchWake(() => { server.node.wake({ network: true }); });
   let closing: Promise<void> | null = null;
   return {
-    paths, server, store, webrtc, callsUnavailable, apps,
+    paths, server, store, messageStore, storagePort, webrtc, callsUnavailable, apps,
+    transport: options.offline ? null : transport,
+    createHyperEndpoint: hyperFactory,
     close: () => (closing ??= (async () => {
       stopWake();
       await server.node.shutdown({ quitting: true }).catch(() => {});
+      transport?.close();
       await mainline?.destroy().catch(() => {});
-      await store.close();
+      await closeStores();
     })()),
   };
 }
