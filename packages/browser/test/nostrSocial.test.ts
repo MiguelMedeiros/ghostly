@@ -50,6 +50,16 @@ describe("parsing kinds 0, 3, 1 and 10000", () => {
     expect(mutedBecause(note("fine"), C, mute)).toBeUndefined();
     expect(mutedBecause(note("fine"), B, undefined)).toBeUndefined();
   });
+  it("upper-case hex in a mute list or a note's mentions counts, as it does in a follow list", () => {
+    const mute = parseMuteList(signed({ kind: 10000, tags: [["p", B.toUpperCase()], ["e", "C".repeat(64)]], content: "" }), A)!;
+    expect(mute).toMatchObject({ pubkeys: [B], eventIds: ["c".repeat(64)] });
+    const byB = parseNote(signed({ kind: 1, content: "hi" }, bob), B)!;
+    expect(mutedBecause(byB, B, mute)).toBe("author");
+    const mentioning = parseNote(signed({ kind: 1, tags: [["p", B.toUpperCase()]], content: "hi" }, carol), C)!;
+    expect(mentioning.mentions).toEqual([B]);
+    expect(mutedBecause(mentioning, C, mute)).toBe("mention");
+    expect(parseNote(signed({ kind: 1, tags: [["p", B.toUpperCase()], ["p", B]], content: "hi" }, carol), C)!.mentions).toEqual([B]);
+  });
   it("newest replaceable event wins, smaller id on a tie", () => {
     const older = signed({ kind: 0, content: '{"name":"old"}', created_at: now - 10 });
     const newer = signed({ kind: 0, content: '{"name":"new"}', created_at: now });

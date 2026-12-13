@@ -20,6 +20,11 @@ vi.mock("../src/engine/paymentAdapters/persistence", async importOriginal => {
     unsealSeed: async (sealed: { ciphertext: number[] }, password: string) => new TextDecoder().decode(mix(new Uint8Array(sealed.ciphertext), password)),
   };
 });
+// Counted: a proof's statement and its hash, worked out again for every proof of the profile each time one was looked up.
+vi.mock("@ghostly/core", async importOriginal => {
+  const real = await importOriginal<typeof import("@ghostly/core")>();
+  return { ...real, identityStatement: vi.fn(real.identityStatement) };
+});
 
 /**
  * The person's own shares and stops, against the contact's per-chat limits: a paired session reads at most
@@ -34,7 +39,7 @@ const otherKey = { ...fakeKey, id: "fake-other" };
 function pair({ bVerifies = [fakeKey] as (typeof fakeKey)[] } = {}) {
   const keys = { a: createIdentity().pubKeyZ32, b: createIdentity().pubKeyZ32 };
   const ledgers: Record<Me, IdentityLedger> = { a: emptyIdentityLedger(), b: emptyIdentityLedger() };
-  const state = { connected: true, lose: (_from: Me, _frame: Record<string, unknown>) => false };
+  const state = { connected: true, session: "s".repeat(64), lose: (_from: Me, _frame: Record<string, unknown>) => false };
   // What each side reads from the other, as its GhostLink does.
   const reads = { a: new RateWindow(IDENTITY_FRAME_LIMIT, IDENTITY_FRAME_WINDOW_MS, () => Date.now()), b: new RateWindow(IDENTITY_FRAME_LIMIT, IDENTITY_FRAME_WINDOW_MS, () => Date.now()) };
   const dropped = { a: 0, b: 0 };
@@ -59,7 +64,7 @@ function pair({ bVerifies = [fakeKey] as (typeof fakeKey)[] } = {}) {
       ledger: linkId => linkId === "chat" ? ledgers[me] : undefined,
       updateLedger: async (_id, change) => (ledgers[me] = change(structuredClone(ledgers[me]))),
       channel: linkId => linkId === "chat" && state.connected ? {
-        scope: () => ({ subject: keys[me], audience: keys[them], context: "c".repeat(64), session: "s".repeat(64) }),
+        scope: () => ({ subject: keys[me], audience: keys[them], context: "c".repeat(64), session: state.session }),
         send: frame => { const f = frame as Record<string, unknown>; sent[me].push(f); wire.push(f); sentAt.set(f, Date.now()); deliver(me, f); },
       } : undefined,
       keys: () => ({ mine: keys[me], theirs: keys[them] }),
@@ -136,6 +141,24 @@ describe("sharing and stopping many identities at once", () => {
     expect(p.dropped).toEqual({ a: 0, b: 0 });
   });
 
+  it("a profile of 32 proofs answers each challenge without hashing every proof's statement to find the one asked", async () => {
+    const p = pair();
+    const ids = await proofs(p.engines.a, 32);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    p.disconnect();
+    // The last 8 made (the end of the profile's list): each lookup walked the whole list before it.
+    const shared = ids.slice(-8);
+    for (const id of shared) await p.engines.a.share({ linkId: "chat", id });
+    const statements = vi.mocked(identityStatement);
+    statements.mockClear();
+    p.connect();
+    await until(() => p.ledgers.a.shared.every(s => s.status === "accepted"), 5 * MINUTE);
+    expect(statuses(p.ledgers.b.received)).toEqual({ verified: 8 });
+    // Each challenge: the statement presented, and the contact's check of it. It was 33 a challenge at the list's end
+    // (0.45 ms beside the presentation's 0.6 ms signature), for every chat on every reconnect.
+    expect(statements.mock.calls.length).toBeLessThanOrEqual(4 * shared.length);
+  });
+
   it("a stop the contact never answered is sent again, later each time and a bounded number of times; one answered late ends withdrawn", async () => {
     const p = pair();
     const [id] = await proofs(p.engines.a, 1);
@@ -182,6 +205,41 @@ describe("sharing and stopping many identities at once", () => {
     expect(p.ledgers.b.received[0]?.status).toBe("verified");
     expect(took).toBeGreaterThanOrEqual(IDENTITY_RESEND_MS);
     expect(took).toBeLessThan(IDENTITY_RESEND_MS + 5_000);
+    p.disconnect();
+  });
+
+  it("the contact's app reloaded and its new session took the dead one's place, never seen closed: a share made meanwhile goes on the new session at once", async () => {
+    const p = pair();
+    const [id] = await proofs(p.engines.a, 1);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    p.connect();
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The contact's page reloads: this side still reads its old session as open, and what goes on it is lost.
+    p.state.lose = () => true;
+    p.engines.b.closed("chat");
+    await p.engines.a.share({ linkId: "chat", id });
+    expect(p.sent.a.filter(f => f.t === "idp-request")).toHaveLength(1);
+    // Its new session replaces the old one here: only "ready" is said (GhostLink's `replaced`), no close before it.
+    p.state.lose = () => false;
+    p.state.session = "t".repeat(64);
+    p.engines.b.ready("chat");
+    p.engines.a.ready("chat");
+    const took = await until(() => p.ledgers.a.shared[0]?.status === "accepted", 2 * IDENTITY_RESEND_MS);
+    expect(p.ledgers.b.received[0]?.status).toBe("verified");
+    expect(took, "not left for the dead session's resend a minute later").toBeLessThan(5_000);
+    p.disconnect();
+  });
+
+  it("a move to another transport (a new session, no close) keeps what the contact said it verifies: an app of 1.17.5 or older says it once a chat until a close", async () => {
+    const p = pair({ bVerifies: [fakeKey] });
+    await proofs(p.engines.a, 0);
+    p.connect();
+    await vi.waitFor(() => expect(p.engines.a.linkView("chat", true)!.contactProviders).toEqual(["fake-key"]));
+    // The move's session replaces the old one on both sides; the contact's app greets once per chat, so it says nothing.
+    p.state.session = "t".repeat(64);
+    p.engines.a.ready("chat");
+    await vi.waitFor(() => expect(p.sent.a.filter(f => f.t === "idp-hello")).toHaveLength(2));
+    expect(p.engines.a.linkView("chat", true)!.contactProviders).toEqual(["fake-key"]);
     p.disconnect();
   });
 
