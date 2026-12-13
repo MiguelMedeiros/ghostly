@@ -190,6 +190,7 @@
     "maxFee": "Comisión máxima que aceptas ({{unit}})",
     "maxFeeAria": "Comisión máxima en {{unit}}",
     "millisats": "{{amount}} millisats",
+    "millisats_one": "{{amount}} millisat",
     "moneroInfo": "Ghostly no tiene billetera Monero. Pagar abre este enlace en la billetera Monero de este dispositivo, donde lo revisas y lo envías.",
     "moneroLabel": "Monero",
     "moneroPayTitle": "Abre tu billetera Monero en este dispositivo",

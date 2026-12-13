@@ -4,7 +4,7 @@ import type { BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/
 import { appCardId, appCardUrl, statusCardText, type AppCard } from "@ghostly/core";
 import { dropAppIconsExcept } from "./icons";
 import { kept } from "./kept";
-import { appsRunning, openApp, readingApps, stopTakenDown, type OpenAppOptions } from "./open";
+import { appsRunning, openApp, readingApps, runningDigest, stopTakenDown, type OpenAppOptions } from "./open";
 
 /*
  * The apps installed in this profile, as the engine lists them (`appList`, no request), shared by every screen that
@@ -26,10 +26,12 @@ const subscribe = (listener: () => void) => { listeners.add(listener); return ()
 // version found removed or revoked shows as stopped, and a running one is stopped (`stopTakenDown`). The engine says
 // the same after an uninstall, to every page: the app's frames stop wherever they run. A first read still on its way
 // may have started before the check ended: it is read again too.
-engine.onAppsChecked(() => { if (apps !== null || loading || appsRunning()) void refreshInstalledApps(); });
+engine.onAppsChecked(() => { if (apps !== null || loading || appsRunning()) { told++; void refreshInstalledApps(); } });
 
 /** How many reads were asked: of two on their way at once, the one asked last is what shows. */
 let asked = 0;
+/** How many reads the engine's tell asked (`refreshInstalledAppsAfter`). */
+let told = 0;
 
 /** An app is the same app from one read to the next by its ref. */
 const byRef = (app: { ref: string }) => app.ref;
@@ -54,6 +56,27 @@ export function refreshInstalledApps(): Promise<void> {
   }, (e: unknown) => { if (mine !== asked) return loading ?? undefined; apps ??= []; failed = e; tell(); }).finally(() => { if (loading === read) loading = null; });
   loading = read;
   return read;
+}
+
+/**
+ * Runs `work` (an install, an uninstall, an update, files fetched again) and resolves with what it gave once the list is
+ * read after it, read once:
+ * the engine tells every page when it made such a change, before it answers, and the read that tell asked is the one
+ * awaited, not a second whole list (every installed app, its files looked for). Work the engine tells nothing of reads
+ * the list itself. `alsoRefused`: work that failed reads it too (a refused Update may have dropped it), once as well:
+ * the engine tells of a refusal too, before it answers.
+ */
+export async function refreshInstalledAppsAfter<T>(work: () => Promise<T>, alsoRefused = false): Promise<T> {
+  const before = told;
+  let done: T;
+  try {
+    done = await work();
+  } catch (e) {
+    if (alsoRefused && told === before) void refreshInstalledApps();
+    throw e;
+  }
+  await (told !== before ? loading : refreshInstalledApps());
+  return done;
 }
 
 /** For tests: forget what was read. */
@@ -159,9 +182,25 @@ const unsent = new Set<string>();
 export async function sendOpenedCard(linkId: string, app: InstalledAppView, shown: "shown" | "superseded" | void): Promise<string | null> {
   const key = `${linkId}\n${app.ref}`;
   if (shown === "superseded" || (shown === "shown" && !unsent.has(key))) return null;
-  const failed = await sendAppCard(linkId, app, true);
+  const failed = await sendAppCard(linkId, await openedVersion(app, linkId), true);
   if (failed) unsent.add(key); else unsent.delete(key);
   return failed;
+}
+
+/**
+ * The version of `app` that opened in `linkId`, as last read: `app` is what the row showed when Open was pressed, and the
+ * update check may have installed a newer one by itself since (the Apps page's chat picker left up, an open on its way).
+ * Its card named the old version then, and a contact's Join of a link pinned to a commit installed that one. The version
+ * running there (the digest its opener registered) when one does, else the one installed now; read again once when the
+ * list held is behind what runs.
+ */
+async function openedVersion(app: InstalledAppView, linkId: string): Promise<InstalledAppView> {
+  const ran = runningDigest(app.ref, linkId);
+  const find = () => apps?.find((a) => a.ref === app.ref && (ran === undefined || a.digest === ran));
+  await loading;
+  let now = find();
+  if (!now && ran !== undefined && ran !== app.digest) { await refreshInstalledApps(); now = find(); }
+  return now ?? app;
 }
 
 /**

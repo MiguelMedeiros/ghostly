@@ -62,6 +62,9 @@ export async function nodePushSend(push: PushRequest, lookup: LookupFunction = p
     });
     req.on("timeout", () => req.destroy(new Error("The push service did not answer")));
     req.on("error", reject);
+    // A 101 never reaches the callback: Node emits `upgrade` and drops the socket, so neither the timeout nor anything
+    // else would settle this (as for a held item's read, ./holdFetch.ts).
+    req.on("upgrade", (_res, socket) => { socket.destroy(); reject(new Error("The push service answered 101, not an answer")); });
     req.end(push.body);
   });
 }

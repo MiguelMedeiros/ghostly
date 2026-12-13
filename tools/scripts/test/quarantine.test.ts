@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { withoutQuarantine } from "../../../e2e/support/quarantine";
+import { quarantined } from "../../vitest.shared.ts";
 import { checkEntries, e2eSources, fileEntries, specMarks } from "../quarantine.mjs";
+import { integrationFiles, packages } from "../test-shards.mjs";
 
 const TODAY = "2026-11-14";
 
@@ -62,6 +66,14 @@ describe("quarantine marks", () => {
     ]);
   });
 
+  it("gives a quarantine line to the first tag under it only, not to a second test's tag", () => {
+    const text = ["// quarantine: #5 until 2026-11-30", 'test("flaky one @quarantine", async () => {});', "", 'test("another", { tag: "@quarantine" }, async () => {});'].join("\n");
+    expect(specMarks("e2e/web/a.spec.ts", text)).toEqual({
+      entries: [{ where: "e2e/web/a.spec.ts:2", issue: 5, until: "2026-11-30" }],
+      errors: ["e2e/web/a.spec.ts:4: @quarantine without a `// quarantine: #<issue> until <YYYY-MM-DD>` line above it"],
+    });
+  });
+
   it("counts @quarantine in a title or a describe as the tag, and refuses it without its line", () => {
     const text = ['test("a title that says @quarantine in words", async () => {});', "", "", "", "", "", 'test.describe(`slow @quarantine`, () => {});'].join("\n");
     expect(specMarks("e2e/web/a.spec.ts", text).errors).toEqual([
@@ -111,5 +123,50 @@ describe("quarantine marks", () => {
     expect(fileEntries([{ file: "a.test.ts" }], () => true).errors).toEqual([
       "tools/scripts/quarantine.json: an entry needs file, config, issue (a number) and until",
     ]);
+  });
+});
+
+// The excludes are paths from the project's root, and Vitest matches them from there wherever it was started. From the
+// folder Vitest ran in (the default before), `vitest --root packages/cli` from the repository root ran every listed
+// file: the excludes came out as packages/cli/test/x.test.ts, which matched nothing under packages/cli.
+describe("the unit test files a Vitest config leaves out", () => {
+  const repo = resolve(import.meta.dirname, "../../..");
+  const started = process.cwd();
+  afterEach(() => {
+    process.chdir(started);
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("are the same paths, from the root it is given, whatever folder Vitest runs in", () => {
+    const cli = join(repo, "packages/cli");
+    vi.stubEnv("GHOSTLY_INTEGRATION", "0");
+    const from = (cwd: string) => {
+      process.chdir(cwd);
+      return quarantined(cli);
+    };
+    const there = from(cli);
+    expect(there).toContain("test/twoPeers.test.ts");
+    expect(from(repo)).toEqual(there);
+    expect(from(tmpdir())).toEqual(there);
+  });
+
+  it("need the project's root, as an absolute path", () => {
+    expect(() => quarantined("packages/cli")).toThrow(/absolute path/);
+    expect(() => (quarantined as (root?: string) => string[])()).toThrow(/absolute path/);
+  });
+
+  // GHOSTLY_INTEGRATION=0 (CI's shards, test:affected) and integration-tests.json: quarantine.json is often empty.
+  it.each(packages().map((p: { dir: string }) => p.dir))("leave the integration tests of %s out when Vitest starts in the repository root (--root)", async (dir) => {
+    vi.stubEnv("GHOSTLY_INTEGRATION", "0");
+    process.chdir(repo);
+    const { default: config } = await import(join(repo, dir, "vitest.config.ts"));
+    const own = integrationFiles().filter((file: string) => file.startsWith(`${dir}/`)).map((file: string) => relative(dir, file));
+    expect(config.test.exclude).toEqual(expect.arrayContaining(own));
+  });
+
+  it("check some package's integration tests above, not none", () => {
+    const dirs = packages().map((p: { dir: string }) => p.dir);
+    expect(integrationFiles().filter((file: string) => dirs.some((dir: string) => file.startsWith(`${dir}/`))).length).toBeGreaterThan(0);
   });
 });

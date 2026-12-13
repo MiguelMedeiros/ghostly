@@ -589,6 +589,9 @@ export function VoiceRecorderButton({ onSend, unavailable, disabled, onError, on
   const nearLock = drag.y < -LOCK_PX / 2;
   const slideFade = Math.max(0.15, 1 - Math.abs(drag.x) / CANCEL_PX);
   const time = formatVoiceDuration(elapsed);
+  // The clock in words, for a screen reader: a name on a plain span is no name, and it read the bare "0:03". Not live:
+  // read where it is, not every second.
+  const said = <span className="sr-only">{t("chat.voice.recorded", { time })}</span>;
   const locked = mode === "locked";
   // Turned off by a call, Resume says what it waits for.
   const pauseLabel = !paused ? t("chat.file.pause") : callPaused ? t("chat.voice.resumeAfterCall") : t("chat.file.resume");
@@ -621,12 +624,14 @@ export function VoiceRecorderButton({ onSend, unavailable, disabled, onError, on
                     {preview.playing ? <PauseIcon /> : <PlayIcon />}
                   </button>
                   <Waveform ref={previewWave} peaks={preview.peaks} className="flex-1 min-w-0" data-testid="voice-preview-wave" style={{ ["--voice-fill" as string]: "var(--color-accent)" }} />
-                  <span className="text-[13px] tabular-nums text-text-secondary min-w-[36px]" data-testid="voice-timer" aria-label={t("chat.voice.recorded", { time })}>{time}</span>
+                  <span className="text-[13px] tabular-nums text-text-secondary min-w-[36px]" data-testid="voice-timer" aria-hidden="true">{time}</span>
+                  {said}
                 </>
               ) : (
                 <>
                   <span className="voice-bar-dot" aria-hidden="true" />
-                  <span className="text-[15px] tabular-nums text-text-primary min-w-[40px]" data-testid="voice-timer" aria-label={t("chat.voice.recorded", { time })}>{time}</span>
+                  <span className="text-[15px] tabular-nums text-text-primary min-w-[40px]" data-testid="voice-timer" aria-hidden="true">{time}</span>
+                  {said}
                   {mode === "hold" ? (
                     <>
                       <LiveWaveform levels={levels} bars={24} className="voice-hold-live" />

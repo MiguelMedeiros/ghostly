@@ -157,6 +157,75 @@ describe("Remove, on the active device", () => {
     expect(go).toHaveFocus();
   });
 
+  /** Remove of the Tablet, which holds 70 MB left for later; Get them now answers as `fetch` says. */
+  const toLater = async (fetch: () => Promise<DeviceSetView>) => {
+    const rendered = renderApp(<DevicesSection />);
+    const devices = activeSet().devices.map((device) => (device.key === TABLET ? { ...device, later: { count: 1, bytes: 70 * 1024 * 1024 } } : device));
+    rendered.engine.on("deviceSet", () => activeSet({ devices }));
+    rendered.engine.on("deviceFetchLeftFiles", fetch);
+    await rendered.user.click((await screen.findAllByTestId("device-menu"))[1]);
+    await rendered.user.click(screen.getByTestId("device-remove-open"));
+    const dialog = screen.getByTestId("device-remove");
+    const live = () => [...dialog.querySelectorAll<HTMLElement>("[role=status], [aria-live]")];
+    return { ...rendered, dialog, live, button: within(dialog).getByTestId("device-remove-fetch") };
+  };
+
+  it("Get them now keeps the keyboard focus while it fetches, and its line is said from a live line there before the press", async () => {
+    const { user, engine, live, button } = await toLater(() => new Promise(() => {}));
+    const before = live();
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    expect(engine.callsTo("deviceFetchLeftFiles")).toEqual([{ key: TABLET }]);
+    // Busy, not swapped for its line: gone, it would drop the focus to the page.
+    expect(button).toBeInTheDocument();
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    const fetching = await screen.findByTestId("device-remove-fetching");
+    expect(fetching).toHaveTextContent("Getting them. Keep Ghostly open on both devices.");
+    const saying = live().filter((region) => region.contains(fetching));
+    expect(saying).toHaveLength(1);
+    expect(before).toContain(saying[0]);
+    // A second press while it fetches does nothing.
+    await user.keyboard("{Enter}");
+    expect(engine.callsTo("deviceFetchLeftFiles")).toHaveLength(1);
+  });
+
+  it("Get them now refused: the button is usable again with the focus still on it, and the refusal is said once", async () => {
+    let refuse!: (error: Error) => void;
+    const { user, engine, dialog, live, button } = await toLater(() => new Promise((_, reject) => { refuse = reject; }));
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByTestId("device-remove-fetching");
+    await act(async () => { refuse(new Error("Tablet is not on.")); });
+    const notice = await screen.findByTestId("device-remove-fetch-error");
+    expect(notice).toHaveTextContent("Tablet is not on.");
+    expect(screen.queryByTestId("device-remove-fetching")).toBeNull();
+    expect(button).toHaveFocus();
+    expect(button).not.toHaveAttribute("aria-disabled");
+    expect(button).not.toHaveAttribute("aria-busy");
+    // Its own alert says it; no live line says it a second time.
+    expect(within(dialog).getAllByRole("alert")).toEqual([notice]);
+    expect(live().filter((region) => region.textContent?.includes("Tablet is not on."))).toEqual([]);
+    await user.keyboard("{Enter}");
+    expect(engine.callsTo("deviceFetchLeftFiles")).toHaveLength(2);
+  });
+
+  it("Get them now that has to wait says so from the live line, as no alert does", async () => {
+    let refuse!: (error: Error) => void;
+    const { user, dialog, live, button } = await toLater(() => new Promise((_, reject) => { refuse = reject; }));
+    const before = live();
+    await user.click(button);
+    await screen.findByTestId("device-remove-fetching");
+    await act(async () => { refuse(new Error("Timed out connecting to the peer")); });
+    const notice = await screen.findByTestId("device-remove-fetch-error");
+    expect(notice).toHaveAttribute("data-tone", "wait");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    const saying = live().filter((region) => region.contains(notice));
+    expect(saying).toHaveLength(1);
+    expect(before).toContain(saying[0]);
+    expect(button).not.toHaveAttribute("aria-disabled");
+  });
+
   it("Lost or stolen shows the checklist first, then removes the device", async () => {
     const { user, engine } = renderApp(<DevicesSection />);
     engine.on("deviceSet", () => activeSet());
@@ -317,6 +386,32 @@ describe("Remove, on the active device", () => {
     expect(screen.queryByTestId("device-remove-open")).toBeNull();
     expect(screen.queryByTestId("device-secret")).toBeNull();
   });
+
+  it("Get them now pressed from the keyboard: fetched, its warning goes and the keyboard focus goes to Remove, not to the page", async () => {
+    let fetched!: (set: DeviceSetView) => void;
+    const { user, engine, button } = await toLater(() => new Promise((resolve) => { fetched = resolve; }));
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByTestId("device-remove-fetching");
+    expect(button).toHaveFocus();
+    // Fetched: the next read of the set no longer lists them, and the warning goes with the focused button.
+    engine.on("deviceSet", () => activeSet());
+    await act(async () => { fetched(activeSet()); });
+    await waitFor(() => expect(screen.queryByTestId("device-remove-later")).toBeNull(), { timeout: 5_000 });
+    expect(screen.getByTestId("device-remove-go")).toHaveFocus();
+  });
+
+  it("Get them now clicked with the focus elsewhere: fetched, the focus is not moved to Remove", async () => {
+    const { engine, button } = await toLater(async () => activeSet());
+    // A click that leaves the focus where it was, as a button's in Safari.
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    act(() => button.click());
+    await waitFor(() => expect(engine.callsTo("deviceFetchLeftFiles")).toEqual([{ key: TABLET }]));
+    engine.on("deviceSet", () => activeSet());
+    await waitFor(() => expect(screen.queryByTestId("device-remove-later")).toBeNull(), { timeout: 5_000 });
+    expect(screen.getByTestId("device-remove-go")).not.toHaveFocus();
+    expect(document.body).toHaveFocus();
+  });
 });
 
 describe("the money checklist", () => {
@@ -350,6 +445,18 @@ describe("the money checklist", () => {
     expect([...button.childNodes].map((node) => node.nodeName)).toEqual(["SPAN"]);
     expect(button).toHaveTextContent("Remove Hunt Phone");
   });
+
+  it("isolates the names given to Lightning cards: \"Alby (old)\" keeps its brackets in an Arabic line", async () => {
+    const { engine } = renderApp(<LostChecklist onClose={() => {}} />);
+    engine.update({ wallet: { wallets: [], networks: { mainnet: { lightnings: [
+      { card: "a", name: "Alby (old)", providerId: "lnd" },
+      { card: "b", name: "Breez (new)", providerId: "breez" },
+    ] }, testnet: {} } } as unknown as WalletView });
+    const remote = await screen.findByTestId("device-lost-lightning");
+    expect(remote).toHaveTextContent("Alby (old): revoke the connection at your node");
+    expect(remote.querySelector("bdi")).toHaveTextContent(/^Alby \(old\)$/);
+    expect(screen.getAllByTestId("device-lost-phrase").map((line) => line.querySelector("bdi")?.textContent)).toEqual(["Breez (new)"]);
+  });
 });
 
 describe("the standby screen after a removal", () => {
@@ -376,6 +483,23 @@ describe("the standby screen after a removal", () => {
     window.dispatchEvent(new Event("focus"));
     window.dispatchEvent(new Event("focus"));
     await waitFor(() => expect(engine.callsTo("deviceTurnCheck")).toHaveLength(1));
+    clock.mockRestore();
+  });
+
+  it("reads the turn when the screen comes back to the front after the device clock went back, and keeps the 30 seconds after", async () => {
+    const { engine } = renderApp(<DeviceStandby gate={{ state: "standby", activeDevice: "Desktop" }} />);
+    engine.on("deviceTurnCheck", () => null);
+    engine.on("deviceTakeoverInfo", () => ({ offered: false }));
+    const now = Date.now() - 10 * 60_000 + 31_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(engine.callsTo("deviceTurnCheck")).toHaveLength(1));
+    clock.mockReturnValue(now + 5_000);
+    window.dispatchEvent(new Event("focus"));
+    expect(engine.callsTo("deviceTurnCheck")).toHaveLength(1);
+    clock.mockReturnValue(now + 31_000);
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(engine.callsTo("deviceTurnCheck")).toHaveLength(2));
     clock.mockRestore();
   });
 
