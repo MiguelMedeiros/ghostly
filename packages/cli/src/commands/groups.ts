@@ -1,8 +1,10 @@
 import { CliError, shownValue } from "../errors";
-import { type Command, groupWait, here, picture, refs, showSecret, secret, cursor, pageLimit, reaction, timeout, typingFor, typingKind, typingWords } from "./shared";
+import { type Command, groupWait, here, picture, refs, showSecret, secret, cursor, pageLimit, reaction, shownWord, timeout, typingFor, typingKind, typingWords } from "./shared";
 
+const GROUP_PICTURE = "group picture <group> <jpeg> | --clear";
 const nameForce = { type: "boolean", description: "Use the name even if it looks like a seed, a key or ecash" } as const;
 const forced = (options: Record<string, unknown>) => (options.force === true ? { force: true } : {});
+const GROUP_CALL = "group call <group> --sfu <https origin> [--e2ee | --no-e2ee] | --e2ee | --no-e2ee | --clear [--show-secret]";
 
 /** Groups: one entry per command, in alphabetical order (test/commands.test.ts checks). */
 export const commands: Record<string, Command> = {
@@ -25,7 +27,7 @@ export const commands: Record<string, Command> = {
     },
   },
   "group call": {
-    method: "group.call", usage: "group call <group> --sfu <https origin> [--e2ee | --no-e2ee] | --e2ee | --no-e2ee | --clear [--show-secret]",
+    method: "group.call", usage: GROUP_CALL,
     summary: "Name the node a community group's calls go through, turn sealed call media on or off, or --clear (admin)", args: ["group"],
     options: {
       ...showSecret, sfu: { type: "string", description: "The node's https origin, e.g. https://call.example.com" },
@@ -34,7 +36,7 @@ export const commands: Record<string, Command> = {
     },
     params: ({ options }, a) => {
       // Every form the usage line takes: before, only --sfu and --clear, though `--e2ee` alone seals the node set already.
-      if (options.sfu === undefined && options.clear !== true && options.e2ee === undefined) throw new CliError("usage", "Missing --sfu, --e2ee, --no-e2ee or --clear: ghostly group call <group> --sfu <https origin> [--e2ee | --no-e2ee] | --e2ee | --no-e2ee | --clear");
+      if (options.sfu === undefined && options.clear !== true && options.e2ee === undefined) throw new CliError("usage", `Missing --sfu, --e2ee, --no-e2ee or --clear: ghostly ${GROUP_CALL}`);
       if (options.sfu !== undefined && options.clear === true) throw new CliError("usage", "--clear removes the call node: not with --sfu");
       if (options.e2ee !== undefined && options.clear === true) throw new CliError("usage", "--clear removes the call node: not with --e2ee or --no-e2ee");
       return { group: a.group, ...(options.clear === true ? { clear: true } : options.sfu !== undefined ? { sfu: options.sfu } : {}), ...(options.e2ee !== undefined && { e2ee: options.e2ee === true }), ...secret(options) };
@@ -43,7 +45,7 @@ export const commands: Record<string, Command> = {
   "group create": {
     method: "group.create", usage: "group create <name...> [--mesh] [--force]", summary: "A community (anyone who has its link can join) or, with --mesh, a private group of up to 32",
     args: ["name..."], options: { mesh: { type: "boolean", description: "A private mesh of contacts instead of a community" }, force: nameForce },
-    params: ({ options }, { name }) => ({ name, profile: options.mesh ? "mesh" : "community", ...forced(options) }),
+    params: ({ options }, { name }) => ({ name: shownWord(name!, "<name>"), profile: options.mesh ? "mesh" : "community", ...forced(options) }),
   },
   "group decline": { method: "group.decline", usage: "group decline <group>", summary: "Decline an invitation to a group", args: ["group"], params: (_, { group }) => ({ group }) },
   "group forget": {
@@ -84,10 +86,10 @@ export const commands: Record<string, Command> = {
   },
   "group list": { method: "group.list", usage: "group list [--show-secret]", summary: "Groups, invitations and auto-join", options: showSecret, params: ({ options }) => secret(options) },
   "group picture": {
-    method: "group.picture", usage: "group picture <group> <jpeg> | --clear", summary: "Set or clear the group's picture (admin; a square JPEG)", args: ["group", "path...?"],
+    method: "group.picture", usage: GROUP_PICTURE, summary: "Set or clear the group's picture (admin; a square JPEG)", args: ["group", "path...?"],
     options: { clear: { type: "boolean", description: "Remove the picture" } },
     params: ({ options }, a) => {
-      if (!a.path && options.clear !== true) throw new CliError("usage", "Missing <jpeg>: ghostly group picture <group> <jpeg> | --clear");
+      if (!a.path && options.clear !== true) throw new CliError("usage", `Missing <jpeg>: ghostly ${GROUP_PICTURE}`);
       if (a.path && options.clear === true) throw new CliError("usage", "--clear removes the picture: not with a <jpeg>");
       return { group: a.group, path: picture(here(a.path || undefined)), clear: options.clear === true };
     },
@@ -107,7 +109,7 @@ export const commands: Record<string, Command> = {
   },
   "group rename": {
     method: "group.rename", usage: "group rename <group> <name...> [--force] [--show-secret]", summary: "Rename the group (admin; the picture stays)", args: ["group", "name..."],
-    options: { ...showSecret, force: nameForce }, params: ({ options }, a) => ({ group: a.group, name: a.name, ...forced(options), ...secret(options) }),
+    options: { ...showSecret, force: nameForce }, params: ({ options }, a) => ({ group: a.group, name: shownWord(a.name!, "<name>"), ...forced(options), ...secret(options) }),
   },
   "group rotate": {
     method: "group.rotate", usage: "group rotate <group> [--show-secret]", summary: "A fresh group secret, members unchanged (admin)", args: ["group"],

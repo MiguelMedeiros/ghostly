@@ -8,6 +8,7 @@ import type { EngineState, LinkView } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { chatViewOf, groupViewOf } from "./support/chatView";
 // covers: headless.files
 
 /** `file send` when the engine refuses before anything starts: a `refused` error with its reason, and no staged copy. */
@@ -24,6 +25,7 @@ beforeAll(async () => {
 describe("file send refused by the engine", () => {
   it("says why, as refused, and keeps nothing staged", async () => {
     const node = {
+      chatView: chatViewOf, groupView: groupViewOf,
       getState: () => ({ links: [link], groups: [], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState,
       getMessages: vi.fn(async () => []),
       getMessage: vi.fn(async () => undefined),
@@ -38,7 +40,7 @@ describe("file send refused by the engine", () => {
   });
 
   it("a chat or group nobody has is not_found, naming both", async () => {
-    const node = { getState: () => ({ links: [link], groups: [], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState, sendFile: vi.fn() };
+    const node = { chatView: chatViewOf, groupView: groupViewOf, getState: () => ({ links: [link], groups: [], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState, sendFile: vi.fn() };
     const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
     const path = join(dir, "note.txt");
     writeFileSync(path, "boo");

@@ -45,6 +45,7 @@
   },
   "card": {
     "ask": "Pide a {{name}} un enlace",
+    "blocked": "Bloqueaste a {{name}}. Desbloquéalo para usar apps juntos",
     "contactCannot": "La app de {{name}} aún no ejecuta apps",
     "installed": "Instalada",
     "join": "Unirse",
@@ -65,6 +66,7 @@
     "title": "Apps con {{name}}"
   },
   "errors": {
+    "callOn": "Hay una llamada en curso. Termínala para abrir la app.",
     "damaged": "Sus archivos en este dispositivo están dañados. Descarga sus archivos de nuevo.",
     "equivocation": "Este enlace tiene otra copia de una versión que ya tienes. Ghostly conservó la tuya.",
     "expired": "Tardó demasiado. Vuelve a comprobar la app.",
@@ -76,12 +78,15 @@
     "needsFiles": "Sus archivos aún no están en este dispositivo.",
     "network": "No se pudo conectar con el servidor.",
     "noStore": "Esta tienda ya no está añadida.",
+    "notCarried": "La copia de esta app que viene con Ghostly no se cargó. Recarga Ghostly y ábrela de nuevo.",
     "notInstalled": "Esta app ya no está instalada.",
     "notListed": "Esta tienda ya no lista esa app.",
+    "notOffered": "Esta app ya no viene con Ghostly aquí.",
     "notSigned": "Firma no válida. Ghostly no la instalará.",
     "notStore": "Ese enlace no contiene una tienda válida.",
     "offline": "Estás sin conexión.",
     "otherApp": "El enlace tiene otra app.",
+    "otherCopy": "Este enlace tiene otra copia de la versión que indicaba la tarjeta.",
     "permissionsChanged": "Esta actualización ahora añade otros permisos. Revísalos de nuevo antes de actualizar.",
     "privateLink": "Este enlace tiene una parte después de ? o #, donde va el token de un repositorio privado, y llegaría a tus contactos con la app. Publica la app en un repositorio público y pega ese enlace.",
     "refused": "Ghostly no la instalará",
@@ -93,11 +98,14 @@
     "status": "No hay nada en ese enlace.",
     "storage": "Este navegador no puede guardar apps aquí (¿navegación privada?). Prueba una ventana normal.",
     "storageInfo": "Ghostly guarda los archivos de cada app en este dispositivo. Las ventanas privadas, como la Navegación privada de Safari, no lo permiten, y un disco lleno también lo impide.",
+    "storeChanged": "Cambió de dónde recibe esta app sus actualizaciones. Revísala de nuevo antes de instalarla.",
     "storeKey": "Esa tienda está firmada con otra clave.",
     "tooLarge": "Demasiado grande.",
     "unlistedVersion": "El enlace tiene una versión que esta tienda aún no lista.",
     "updateFilesGone": "Los archivos de la actualización ya no están. Ghostly los vuelve a buscar en la próxima comprobación.",
     "updateGone": "Esta actualización ya no está pendiente. La versión instalada es la que se ve arriba.",
+    "updateRemoved": "Una tienda que añadiste retiró esta actualización. La versión instalada es la que se ve arriba.",
+    "updateRevoked": "Su editor revocó esta actualización. La versión instalada es la que se ve arriba.",
     "updateUnlisted": "Esta tienda ya no lista esta actualización. Ghostly mira lo que lista en la próxima comprobación."
   },
   "files": {
@@ -127,6 +135,8 @@
     "ipInfoOffline": "La app no tiene acceso a internet, pero su editor aún puede conocer tu dirección IP y cuándo la abres.",
     "ipLine": "Se descarga de {{host}}, que ve tu dirección IP.",
     "ipLineInstalled": "Su editor puede conocer tu dirección IP.",
+    "leavesStore": "{{title}} ahora solo recibe actualizaciones cuando {{name}} las lista. Instalar esta versión termina con eso: sus actualizaciones vendrán de los enlaces de su editor.",
+    "leavesStoreTo": "{{title}} ahora solo recibe actualizaciones cuando {{name}} las lista. Instalar esta versión desde aquí termina con eso: sus actualizaciones llegarán solo cuando esta tienda las liste.",
     "newPermissions": "Esta actualización también pide",
     "notListed": "No está en ninguna de tus tiendas",
     "perm": {
@@ -220,6 +230,7 @@
     "stoppedRemoved": "{{title}} se detuvo: {{store}} retiró esta versión",
     "stoppedRevoked": "{{title}} se detuvo: su editor revocó esta versión",
     "stoppedUnresponsive": "{{title}} dejó de responder y se cerró, para que tus chats sigan funcionando. Ábrela de nuevo o, si sigue pasando, avisa a su editor.",
+    "stoppedUnresponsiveBlocked": "{{title}} dejó de responder y se cerró, para que tus chats sigan funcionando. Bloqueaste a {{name}}: desbloquéalo para abrirla de nuevo.",
     "with": "{{title}} con {{name}}",
     "withName": "con {{name}}",
     "withSharing": "{{title}} · compartiendo un archivo con {{name}}"

@@ -6,10 +6,19 @@
 import type { Translate, TranslationKey } from "../locales/translate";
 import { contactTag } from "./publicKeyLabel";
 
-let closer: (() => void) | null = null;
+/**
+ * Why they close: the whole profile locked or went relay-only ("profile": Lock Now, which locks every page, or Hide my
+ * IP), or only this page locked ("page": it started locked, or its own time away was up).
+ */
+export type ServiceWindowsClose = "profile" | "page";
 
-/** How to close them: set by the Desktop host, the extension's (its viewer tabs) and the web's (its drawn view). */
-export function setServiceWindowsCloser(next: (() => void) | null): void {
+let closer: ((why: ServiceWindowsClose) => void) | null = null;
+
+/**
+ * How to close them: set by the Desktop host, the extension's (its viewer tabs) and the web's (its drawn view). Only
+ * the extension's are served by something other than the page that opened them (its one peer, for every tab).
+ */
+export function setServiceWindowsCloser(next: ((why: ServiceWindowsClose) => void) | null): void {
   closer = next;
 }
 
@@ -17,9 +26,44 @@ export function setServiceWindowsCloser(next: (() => void) | null): void {
 let closes = 0;
 
 /** Closes every one of them, where the app has them. */
-export function closeServiceWindows(): void {
+export function closeServiceWindows(why: ServiceWindowsClose = "profile"): void {
   closes += 1;
-  closer?.();
+  closer?.(why);
+}
+
+/*
+ * The extension runs the app in several tabs, each with its own lock (its time away is its own), and one peer serves
+ * the contact's apps for all of them: a tab that locks alone closes them only if no other tab is unlocked. An unlocked
+ * page holds a lock the other pages can see, which goes with the page; its name is its own, so a page asking never
+ * counts itself.
+ */
+const UNLOCKED = "ghostly-unlocked:";
+const page = Math.random().toString(36).slice(2);
+/** Settles once this page's lock is let go: a page that just locked asks about the others only after. */
+let letGone: Promise<unknown> = Promise.resolve();
+
+/** Holds this page's lock while it is unlocked: the returned function lets it go. */
+export function holdUnlocked(): () => void {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (typeof locks?.request !== "function") return () => {};
+  let letGo!: () => void;
+  const gone = new Promise<void>((resolve) => { letGo = resolve; });
+  letGone = locks.request(UNLOCKED + page, () => gone).catch(() => {});
+  return letGo;
+}
+
+/**
+ * Whether another page of the app is unlocked, once this page's own lock is let go: two tabs locking at once then see
+ * each other gone, and one of them closes. Where locks cannot be read, none is.
+ */
+export async function otherPageUnlocked(): Promise<boolean> {
+  await letGone;
+  try {
+    const { held = [] } = (await navigator.locks?.query()) ?? {};
+    return held.some((lock) => lock.name?.startsWith(UNLOCKED) && lock.name !== UNLOCKED + page);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -96,6 +140,12 @@ export function windowFilledNow(): boolean {
   return filling > 0;
 }
 
+/**
+ * A name the contact chose (their app's, their own) in a sentence: isolated, so a name in another direction cannot
+ * turn it around ("Notes!" read "!Notes" in Arabic).
+ */
+const isolated = (name: string) => `⁨${name}⁩`;
+
 const HOST_ERRORS: Record<string, TranslationKey> = {
   unreachable: "services.window.notAnswering",
   timeout: "services.window.tooSlow",
@@ -115,7 +165,17 @@ export function hostErrorText(headers: readonly (readonly [string, string])[], a
   if (code === undefined) return null;
   console.warn(`The contact's machine answered for ${app}: ${code}`);
   const key = HOST_ERRORS[code];
-  return key ? t(key, { app }) : t("services.window.failed");
+  return key ? t(key, { app: isolated(app) }) : t("services.window.failed");
+}
+
+/** The open view's lines that name the contact's app: what it says while the app opens, or why it cannot. */
+export function serviceAppWords(app: string, t: Translate) {
+  const named = { app: isolated(app) };
+  return {
+    loading: t("services.window.loading", named), callOn: t("services.window.callOn", named), tooSlow: t("services.window.tooSlow", named),
+    offline: t("services.window.offline", named), stillOffline: t("services.window.stillOffline", named),
+    blocked: t("services.window.blocked", named), unguarded: t("services.window.unguarded", named),
+  };
 }
 
 /**
@@ -126,6 +186,14 @@ export function hostErrorText(headers: readonly (readonly [string, string])[], a
  */
 export function serviceFraming(app: string, names: { label?: string; nick?: string } | undefined, peer: string, t: Translate): { label: string; owner: string } {
   const named = names?.label?.trim() || names?.nick?.trim() || t("common.unnamedContact", { key: contactTag(peer) });
-  const contact = `\u2068${named}\u2069`;
-  return { label: t("services.window.label", { app, contact }), owner: t("services.window.owner", { contact }) };
+  const contact = isolated(named);
+  return { label: t("services.window.label", { app: isolated(app), contact }), owner: t("services.window.owner", { contact }) };
+}
+
+/**
+ * The view's label as the contact's app may read it (the web bridge's frame of the app is on its origin): named only by
+ * what the contact already knows, their own nickname or key tag, never the chat's label this side gave them.
+ */
+export function serviceFrameTitle(app: string, names: { label?: string; nick?: string } | undefined, peer: string, t: Translate): string {
+  return serviceFraming(app, { nick: names?.nick }, peer, t).label;
 }
