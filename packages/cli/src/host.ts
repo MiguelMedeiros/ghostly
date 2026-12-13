@@ -10,6 +10,7 @@ import { callApi, type ApiContext } from "./api";
 import { sinceSeq, type Params } from "./apiKit";
 import { callSocketDir } from "./calls/audioSocket";
 import { CallManager } from "./calls/manager";
+import { CompanionManager } from "./companion";
 import { MAX_LINE } from "./client";
 import { greeting, HELLO, newDaemonSecret, proof, removeDaemonSecret } from "./daemonProof";
 import { DaemonPresence } from "./daemonPresence";
@@ -81,8 +82,10 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
   }
   const hub = new EventHub(paths.events);
   let calls!: CallManager;
+  let companion!: CompanionManager;
   try {
     const { server, store } = runtime, node = server.node;
+    companion = new CompanionManager({ engine: node, hub, runtime, profileDir: paths.dir, live: mode === "daemon" });
     // A store that was closed holds every note the hub made, and a history the engine has not touched since is as it
     // was closed: its newest messages say whether the hub is in step with it. Otherwise the whole history is read.
     // Those newest messages come from the whole histories the engine's start read, where it kept them unwritten since.
@@ -139,6 +142,7 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
     hub.onState((s) => joiner.check(s));
     server.attach(hub.sink, read);
     joiner.check(node.getState());
+    await companion.startLive();
     // Presence (`settings set daemonPresence true`): only a daemon says it, while it runs.
     if (mode === "daemon") {
       const said = new DaemonPresence(node);
@@ -147,12 +151,13 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
       said.check(node.getState());
     }
   } catch (error) {
+    await companion?.close().catch(() => {});
     hub.release();
     await runtime.close().catch(() => {});
     release();
     throw error;
   }
-  const ctx: ApiContext = { runtime, hub, mode, version, calls, groupAuto };
+  const ctx: ApiContext = { runtime, hub, mode, version, calls, groupAuto, companion };
   resumeHolds(ctx);
   let closing: Promise<void> | null = null;
   return {
@@ -168,6 +173,7 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
       runtime.server.detach(hub.sink);
       // The chats still being caught up (`EventHub.perChat`) read their histories: before the engine closes.
       await hub.caughtUp();
+      await companion.close().catch(() => {});
       // The seqs reserved past the last event go back, so the next start numbers on from it (`EventHub.release`).
       hub.release();
       await runtime.close().catch(() => {});
@@ -342,7 +348,9 @@ function connection(ctx: ApiContext, socket: Socket, secret: Buffer, answering: 
     if (request.method === HELLO) {
       const nonce = (request.params as { nonce?: unknown } | undefined)?.nonce;
       if (typeof nonce !== "string" || !NONCE.test(nonce)) { write({ id, error: new CliError("bad_request", "daemon.hello takes a nonce: 16 to 64 bytes as lowercase hex").toJSON() }); return; }
-      write({ id, result: { proof: proof(secret, "daemon", nonce) } });
+      // Its release too: a command's version check reads it here (main.ts `warnVersion`). It asked `status` ahead of
+      // every command, which built every chat's and group's view: ~11 ms of this thread per command at 500 chats.
+      write({ id, result: { proof: proof(secret, "daemon", nonce), version: ctx.version } });
       return;
     }
     if (request.method === "events.subscribe") {

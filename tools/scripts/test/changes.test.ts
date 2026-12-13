@@ -99,6 +99,79 @@ describe("changelog fragments", () => {
     expect(fragment("Fixed", "- First, with #1 and <!-- inline -->.\n  - A sub-item.").problems).toEqual([]);
   });
 
+  it("refuses a line of the text that is not in a list item: a bold group, a heading's underline", () => {
+    const x = "docs/changelog/unreleased/x.md";
+    const item = (text: string, why = 'is not in a list item: start it with "- ", or indent it two spaces (or a tab) under its item') => `${x}: the line "${text}" ${why}`;
+    const one = 'is indented one space: indent it two spaces (or a tab) under its item, or start it with "- "';
+    const nbsp = 'starts with a no-break space (U+00A0), which Markdown reads as text, not as an indent: indent it with two spaces (or a tab) under its item, or start it with "- "';
+    const rule = (text: string) => `${x}: the line "${text}" would be a heading or a rule in the changelog: write it as a list item ("- ...")`;
+    expect(fragment("For users / Chat", "- Chat part.\n\n**Calls**\n\n- Calls part.").problems).toEqual([item("**Calls**")]);
+    expect(fragment("Fixed", "- A fix.\n\nMore\n---").problems).toEqual([item("More"), rule("---")]);
+    expect(fragment("Fixed", "- A fix.\n  More\n  ===").problems).toEqual([rule("  ===")]);
+    expect(fragment("Fixed", "- A fix.\n\n- - -").problems).toEqual([rule("- - -")]);
+    // One space (or a no-break space) is not enough: after a blank line the item's text needs two columns.
+    expect(fragment("For users / Chat", "- Chat part.\n\n **Calls**\n\n- Calls part.").problems).toEqual([item(" **Calls**", one)]);
+    expect(fragment("For users / Chat", "- Chat part.\n\n **Calls**").problems).toEqual([item(" **Calls**", nbsp)]);
+    // Only spaces and tabs make a line blank: a no-break space alone is text at the margin, and it ends the list.
+    expect(fragment("For users / Chat", "- Chat part.\n\n \n\n  **Calls**").problems).toEqual([item(" ", "is blank but for a no-break space (U+00A0), which Markdown reads as text, not as a blank line: delete it")]);
+    // An item's text starts right after "- ": with "-  " a line under it needs three columns, and two leave it.
+    expect(fragment("For users / Chat", "- One.\n-  Chat part.\n\n  **Calls**").problems).toEqual([item("-  Chat part.", 'has more than one space (or a tab) after "-": an item is "-", one space, then its text')]);
+    expect(fragment("For users / Chat", "-  Chat part.\n\n  **Calls**").problems).toEqual([
+      `${x}: the text is one or more list items ("- ..."), and its first line has more than one space (or a tab) after "-": an item is "-", one space, then its text`,
+    ]);
+    expect(fragment("Fixed", "- A fix,\n  over two lines.\n\n  A second paragraph.\n\t**Bold** in it.\n- Another, with **bold** -- and = in it.").problems).toEqual([]);
+  });
+
+  it("says what is wrong with a refused line, not to do what it already does", () => {
+    const x = "docs/changelog/unreleased/x.md";
+    const problems = (section: string, body: string) => fragment(section, body).problems;
+    const spaced = `has more than one space (or a tab) after "-": an item is "-", one space, then its text`;
+    expect(problems("Fixed", "-  The app opens.")).toEqual([`${x}: the text is one or more list items ("- ..."), and its first line ${spaced}`]);
+    expect(problems("Fixed", "-\tThe app opens.")).toEqual([`${x}: the text is one or more list items ("- ..."), and its first line ${spaced}`]);
+    expect(problems("Fixed", "- A.\n-  B.")).toEqual([`${x}: the line "-  B." ${spaced}`]);
+    expect(problems("Fixed", "- A.\n-\tB.")).toEqual([`${x}: the line "-\tB." ${spaced}`]);
+    expect(problems("Fixed", "- A\n continued.")).toEqual([`${x}: the line " continued." is indented one space: indent it two spaces (or a tab) under its item, or start it with "- "`]);
+    expect(problems("Fixed", "- A\n\u00a0continued.")).toEqual([
+      `${x}: the line "\u00a0continued." starts with a no-break space (U+00A0), which Markdown reads as text, not as an indent: indent it with two spaces (or a tab) under its item, or start it with "- "`,
+    ]);
+    expect(problems("Fixed", "- A\n\u2003continued.")).toEqual([
+      `${x}: the line "\u2003continued." starts with an invisible space (U+2003), which Markdown reads as text, not as an indent: indent it with two spaces (or a tab) under its item, or start it with "- "`,
+    ]);
+    expect(problems("Fixed", "- A.\n* B.")).toEqual([`${x}: the line "* B." starts with "*": an item here starts with "- "`]);
+    expect(problems("Fixed", "* A.")).toEqual([`${x}: the text is one or more list items ("- ..."), and its first line starts with "*": an item here starts with "- "`]);
+    expect(problems("Fixed", "- A.\n-\n- B.")).toEqual([`${x}: the line "-" is an empty list item: write its text after "- ", or delete the line`]);
+    expect(problems("Fixed", "- A.\n- \n- B.")).toEqual([`${x}: the line "- " is an empty list item: write its text after "- ", or delete the line`]);
+    // Under an item's text, an indented "-" is that text's heading underline, not an empty item.
+    expect(problems("Fixed", "- A.\n  -")).toEqual([`${x}: the line "  -" would be a heading or a rule in the changelog: write it as a list item ("- ...")`]);
+    // "-" and a no-break space (Option+Space on a Mac) quotes as "- B.": the words name the character, not "- ".
+    const gap = (code: string, what = "a no-break space") => `has ${what} (${code}) after "-": an item is "-", one plain space, then its text`;
+    expect(problems("Fixed", "-\u00a0The app opens.")).toEqual([`${x}: the text is one or more list items ("- ..."), and its first line ${gap("U+00A0")}`]);
+    expect(problems("Fixed", "- A.\n-\u00a0B.")).toEqual([`${x}: the line "-\u00a0B." ${gap("U+00A0")}`]);
+    expect(problems("Fixed", "- A.\n- \u00a0B.")).toEqual([`${x}: the line "- \u00a0B." ${gap("U+00A0")}`]);
+    expect(problems("Fixed", "- A.\n-\u202fB.")).toEqual([`${x}: the line "-\u202fB." ${gap("U+202F", "an invisible space")}`]);
+    expect(problems("Fixed", "- A.\n- \tB.")).toEqual([`${x}: the line "- \tB." ${spaced}`]);
+    // Only the first line's own characters count: the line end after a bare "-" is no space.
+    expect(problems("Fixed", "-\n  The app opens.")).toEqual([`${x}: the text is one or more list items ("- ...")`]);
+    expect(problems("Fixed", "-\n- The app opens.")).toEqual([`${x}: the text is one or more list items ("- ...")`]);
+    expect(parseFragment(x, "---\r\nsection: Fixed\r\n---\r\n- \r\n  The app opens.\r\n").problems).toEqual([`${x}: the text is one or more list items ("- ...")`]);
+    // A plain space first, then a no-break space: the indent holds it, the line does not start with it.
+    expect(problems("Fixed", "- A\n \u00a0continued.")).toEqual([
+      `${x}: the line " \u00a0continued." has a no-break space (U+00A0) in its indent, which Markdown reads as text, not as an indent: indent it with two spaces (or a tab) under its item, or start it with "- "`,
+    ]);
+    // Text at the margin that no marker explains keeps the general advice.
+    expect(problems("Fixed", "- A.\n\nMore.")).toEqual([`${x}: the line "More." is not in a list item: start it with "- ", or indent it two spaces (or a tab) under its item`]);
+  });
+
+  it("reads a lone carriage return as the end of a line, as Markdown does", () => {
+    const saved = "---\rsection: For users / Chat\r---\r- Chat part.\r\r## 9.9.8\r\r- Fake release.\r";
+    expect(parseFragment("docs/changelog/unreleased/x.md", saved).problems).toEqual([
+      `docs/changelog/unreleased/x.md: the line "## 9.9.8" would be a heading or a note in the changelog: write it as a list item ("- ...")`,
+    ]);
+    expect(fragment("For users / Chat", "- Chat part.\r\r**Calls**\r\r- Calls part.").problems).toEqual([
+      `docs/changelog/unreleased/x.md: the line "**Calls**" is not in a list item: start it with "- ", or indent it two spaces (or a tab) under its item`,
+    ]);
+  });
+
   it("passes every entry waiting in docs/changelog/unreleased/", () => {
     expect(readFragments(root).flatMap((f: { problems: string[] }) => f.problems)).toEqual([]);
   });

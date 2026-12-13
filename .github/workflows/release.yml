@@ -234,11 +234,14 @@ jobs:
       # Without this the AppImage shows a blank window on Wayland desktops (issue #1). Still needed with
       # Tauri 2.12: linuxdeploy keeps bundling libwayland-cursor and libwayland-egl, and with those the
       # WebView aborts on a Wayland session ("Could not create default EGL display: EGL_BAD_PARAMETER").
+      # Also wire the FreeType COLRv1 ABI shim into bundled libwebkit2gtk so distributions with FreeType >= 2.13
+      # and COLRv1 color emoji fonts (such as Fedora's Noto-COLRv1.ttf) do not abort WebKitWebProcess on emoji.
       - name: Drop bundled libwayland from AppImage
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get install -y squashfs-tools
           tools/scripts/appimage-drop-wayland-libs.sh target/release/bundle/appimage/*.AppImage
+          tools/scripts/appimage-fix-freetype-colr.sh target/release/bundle/appimage/*.AppImage
 
       # `tauri build` signed the AppImage before the repack above changed it, so that signature no longer
       # matches and every installed Linux app would refuse the update (1.0.0 shipped that way). Sign the

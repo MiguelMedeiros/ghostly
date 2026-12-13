@@ -80,6 +80,17 @@ describe("wallets that move", () => {
     expect(why(view({ mints: [mint(0)] }, {}, { intents: [intent("submitted", "cashu", "bitcoin")] }))).toBe("mainnet");
   });
 
+  it("a Mainnet Lightning card that cannot read what it holds may hold money: it keeps the profile here, on Testnet it moves", () => {
+    // An NWC connection without get_balance, an LND macaroon without offchain:read: read, and no balance to show.
+    for (const providerId of ["nwc", "lnd", "core-lightning"]) {
+      const unread = card({ mode: "mainnet", providerId, balance: undefined });
+      expect(plan(view({ lightnings: [unread] })).refusal, providerId).toMatchObject({ why: "mainnet", network: "mainnet", wallet: "lightning", at: "networks.mainnet.lightnings[0].balance" });
+      expect(why(view({}, { lightnings: [{ ...unread, mode: "testnet" }] })), `${providerId} on Testnet`).toBeNull();
+    }
+    // One that reads 0 holds nothing: it moves as a record.
+    expect(why(view({ lightnings: [card({ mode: "mainnet", balance: 0 })] }))).toBeNull();
+  });
+
   it("an empty Mainnet wallet of a type that moves moves as a record: the default Mainnet Cashu wallet", () => {
     const v = view({ mints: [mint(0)], lightnings: [card({ card: "cashu", providerId: "cashu-mint", mode: "mainnet", read: undefined })] });
     expect(why(v)).toBeNull();
@@ -96,6 +107,14 @@ describe("wallets that move", () => {
     for (const network of cases) {
       expect(why(view({}, network)), `testnet ${JSON.stringify(network)}`).toBe("loading");
       expect(why(view(network)), `mainnet ${JSON.stringify(network)}`).toBe("loading");
+    }
+  });
+
+  it("a source whose last read said 0 and whose reads now fail is not known to be empty", () => {
+    const failed = "Could not read the balance: x";
+    for (const network of [{ lightnings: [card({ mode: "mainnet", balance: 0, error: failed })] }, { bitcoin: bitcoin({ mode: "mainnet", balance: 0, error: failed }) }]) {
+      expect(plan(view(network)).refusal, JSON.stringify(network)).toMatchObject({ why: "loading", network: "mainnet" });
+      expect(why(view({}, network)), `testnet ${JSON.stringify(network)}`).toBe("loading");
     }
   });
 
@@ -213,7 +232,7 @@ describe("the strict net under it all", () => {
   });
 
   it("every field of a network's wallets is one the check names: a new one is refused until it is handled", () => {
-    expect(Object.keys(NETWORK_FIELDS).sort()).toEqual(Object.keys({ ...net(), ark: ark(), bark: bark(), fedimint: fedimint(0), spark: spark(), usdt: usdt(), lightning: card(), lightnings: [], bitcoin: bitcoin(), setAside: 0, openSwaps: 0, swapsAmount: 0, unconfirmed: 0 } satisfies Required<NetworkWalletsView>).sort());
+    expect(Object.keys(NETWORK_FIELDS).sort()).toEqual(Object.keys({ ...net(), ark: ark(), bark: bark(), fedimint: fedimint(0), spark: spark(), usdt: usdt(), lightning: card(), lightnings: [], bitcoin: bitcoin(), setAside: 0, openSwaps: 0, swapsAmount: 0, unconfirmed: 0, pendingOnchainSwaps: [] } satisfies Required<NetworkWalletsView>).sort());
     const later = { ...view(), networks: { mainnet: net(), testnet: { ...net(), dogecoin: { balance: 0 } } } } as WalletView;
     expect(why(later)).toBe("wallet");
     const elsewhere = { ...view(), networks: { mainnet: net(), testnet: net(), signet: net() } } as unknown as WalletView;
@@ -221,7 +240,30 @@ describe("the strict net under it all", () => {
   });
 
   it("Cashu sats set aside or in a swap the mint has not finished are ecash that moves, with no mint balance left", () => {
-    for (const held of [{ setAside: 21 }, { swapsAmount: 8, openSwaps: 1 }, { unconfirmed: 5 }] as Partial<NetworkWalletsView>[]) {
+    for (const held of [
+      { setAside: 21 },
+      { swapsAmount: 8, openSwaps: 1 },
+      { unconfirmed: 5 },
+      {
+        pendingOnchainSwaps: [{
+          id: "s1",
+          route: "nut05_onchain",
+          state: "melting",
+          network: "testnet",
+          bitcoinNetwork: "signet",
+          mint: "https://mint.example",
+          destinationAddress: "tb1qexample",
+          destinationSource: "explicit",
+          invoiceAmountSats: 1000,
+          expectedOnchainAmountSats: 1000,
+          totalCashuSats: 1050,
+          feeRateSatPerVb: 2,
+          meltQuoteId: "q1",
+          createdAt: 1,
+          updatedAt: 1,
+        }],
+      },
+    ] as Partial<NetworkWalletsView>[]) {
       expect(route(view({}, held), "cashu:testnet")).toMatchObject({ route: "moves" });
     }
     expect(route(view({}, {}), "cashu:testnet")).toBeUndefined();

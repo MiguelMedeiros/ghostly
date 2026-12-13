@@ -4,7 +4,7 @@ import {
 } from "@ghostly/core";
 import { pendingRaise } from "./raise";
 import { MAX_DEVICES, MAX_EARLIER_SETS, type DevicePatch, type DeviceRecord, type DeviceSlot, type OwnSetPlan, type StoredDeviceState } from "./state";
-import { TakeoverRefusal, checkTakeoverPassword, oneTry, takeoverTarget } from "./takeover";
+import { TakeoverRefusal, checkTakeoverPassword, oneTry, sameName, takeoverTarget } from "./takeover";
 
 /*
  * When the remover is gone for good (WISP 06 § Removing a device). A device that reads a tombstone that still lists it
@@ -36,6 +36,8 @@ export interface OwnSetPorts {
   move(to: StoredDeviceState, patch?: DevicePatch): Promise<DeviceRecord>;
   /** Whether `password` is the one the verifier checks (`provesHandoffPassword`). */
   proves(verifier: NonNullable<DeviceRecord["verifier"]>, password: string): Promise<boolean>;
+  /** Loads what `proves` runs (`handoffPakeReady`); throws when it cannot. */
+  ready?(): Promise<void>;
   /** Signs with this device's signing key. */
   signer: TurnSigner;
   /** The turn record's sources; null offline. */
@@ -43,7 +45,17 @@ export interface OwnSetPorts {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   random?: (length: number) => Uint8Array;
+  /**
+   * Runs `work` alone among the device's turn changes (`DeviceLinks`' turn queue). The settle wait runs outside it, so a
+   * remover's `set-update` that comes back meanwhile is taken, and the plan given up after the wait.
+   */
+  exclusive?: <T>(work: () => Promise<T>) => Promise<T>;
 }
+
+/** Where a put of its own tombstone ends: an outcome already, or the plan with the put's end, to settle after the wait. */
+type OwnSetPut = OwnSetOutcome | { plan: OwnSetPlan; at: number; sources: string[] };
+
+const alone = (ports: OwnSetPorts) => ports.exclusive ?? (<T>(work: () => Promise<T>) => work());
 
 /**
  * `start`: this device is the active one of a set of its own now (the pages start again into the gate). `removed`:
@@ -70,6 +82,10 @@ export function canStartOwnSet(record: DeviceRecord | null): boolean {
  * settles. Throws `TakeoverRefusal` before anything is written.
  */
 export async function startOwnSet(ports: OwnSetPorts, request: { password: string; name: string }): Promise<OwnSetOutcome> {
+  return settleOwnSet(ports, await alone(ports)(() => planAndPut(ports, request)));
+}
+
+async function planAndPut(ports: OwnSetPorts, request: { password: string; name: string }): Promise<OwnSetPut> {
   const record = await oneTry(async () => {
     const record = await ports.read();
     if (!record || record.state !== "moving") throw new TakeoverRefusal("state", "Only a device that waits for its devices' new secret starts a set of its own.");
@@ -79,13 +95,12 @@ export async function startOwnSet(ports: OwnSetPorts, request: { password: strin
     if (!canStartOwnSet(record)) throw new TakeoverRefusal("state", "This device cannot start a device set of its own.");
     await checkTakeoverPassword(ports, record, request.password);
     const target = takeoverTarget(record);
-    const same = (a: string, b: string) => a.normalize("NFC").trim().toLocaleLowerCase() === b.normalize("NFC").trim().toLocaleLowerCase();
-    if (target && (typeof request.name !== "string" || !same(request.name, target))) throw new TakeoverRefusal("name", `Type ${target} to confirm.`);
+    if (target && (typeof request.name !== "string" || !sameName(request.name, target))) throw new TakeoverRefusal("name", `Type ${target} to confirm.`);
     if (!ports.network) throw new TakeoverRefusal("offline", "Go online to take over.");
     if (record.takeoverAttempts && (record.takeoverAttempts.total > 0 || record.takeoverAttempts.recent.length)) await ports.amend({ takeoverAttempts: handoffAttemptSucceeded() });
     return record;
   });
-  if (!record) return resumeOwnSet(ports);
+  if (!record) return putOwnTombstone(ports);
   if (!ports.network) throw new TakeoverRefusal("offline", "Go online to take over.");
   // What stands at the old address now: the remover's tombstone, which this one has to outrank (below).
   if (!record.d || record.ownSlot === undefined || !record.deviceSet[record.ownSlot]) throw new TakeoverRefusal("state", "This device has no device set.");
@@ -95,7 +110,7 @@ export async function startOwnSet(ports: OwnSetPorts, request: { password: strin
   // A tombstone that no longer lists this device: another device of the old set made a set of its own first.
   if (standing.result === "tombstone" && !standing.listed && yieldsTo(record)) { await ports.move("removed", {}); return "removed"; }
   await ports.amend({ ownSet: await planOwnSet(record, ports, standing.result === "tombstone" ? standing.record?.instance : undefined) });
-  return resumeOwnSet(ports);
+  return putOwnTombstone(ports);
 }
 
 /**
@@ -134,37 +149,52 @@ export async function planOwnSet(record: DeviceRecord, ports: Pick<OwnSetPorts, 
  * made again (the same bytes); the wait counts from its end.
  */
 export async function resumeOwnSet(ports: OwnSetPorts): Promise<OwnSetOutcome> {
+  return settleOwnSet(ports, await alone(ports)(() => putOwnTombstone(ports)));
+}
+
+/** Step 3: the put, made again when its end was never stored. */
+async function putOwnTombstone(ports: OwnSetPorts): Promise<OwnSetPut> {
   const now = ports.now ?? Date.now;
-  const sleep = ports.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  let record = await ports.read();
+  const record = await ports.read();
   const plan = record?.ownSet;
   // The remover's new secret reached this device after all (it is a standby of that set now): the plan is void.
   if (record && plan && record.state !== "moving") { await ports.amend({ ownSet: undefined }); return "lost"; }
   if (!record || record.state !== "moving" || !plan || !record.d || record.ownSlot === undefined) return "wait";
   if (!ports.network) return "wait";
+  if (plan.at !== null) return { plan, at: plan.at, sources: plan.sources };
   const keys = turnKeys(fromBase64Url(record.d));
-  const own = fromBase64Url(record.deviceSet[record.ownSlot]!.key);
-  const tomb = fromBase64Url(plan.tombstone);
-  const readOld = async (): Promise<TurnRead> => classifyTurnRead({ keys, ownKey: own, stored: null }, await ports.network!.turnRead(keys.identity.pubKeyZ32));
-  let at = plan.at, sources = plan.sources;
-  if (at === null) {
-    const before = await readOld();
-    if (!Object.keys(before.conditions).length) return "wait";
-    const puts = await ports.network.turnPut(keys.identity.pubKeyZ32, tomb, before.conditions);
-    at = now(); sources = puts.filter((put) => put.outcome === "stored").map((put) => put.source);
-    if (!sources.length) return "wait";
-    await ports.amend({ ownSet: { ...plan, at, sources } });
-  }
-  const due = at + TURN_SETTLE_MS;
+  const before = classifyTurnRead({ keys, ownKey: fromBase64Url(record.deviceSet[record.ownSlot]!.key), stored: null }, await ports.network.turnRead(keys.identity.pubKeyZ32));
+  if (!Object.keys(before.conditions).length) return "wait";
+  const puts = await ports.network.turnPut(keys.identity.pubKeyZ32, fromBase64Url(plan.tombstone), before.conditions);
+  const at = now(), sources = puts.filter((put) => put.outcome === "stored").map((put) => put.source);
+  if (!sources.length) return "wait";
+  await ports.amend({ ownSet: { ...plan, at, sources } });
+  return { plan, at, sources };
+}
+
+/** Steps 4 and 5: the settle wait (outside `exclusive`), then the read that counts. */
+async function settleOwnSet(ports: OwnSetPorts, put: OwnSetPut): Promise<OwnSetOutcome> {
+  if (typeof put === "string") return put;
+  const now = ports.now ?? Date.now;
+  const sleep = ports.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const due = put.at + TURN_SETTLE_MS;
   if (now() < due) await sleep(due - now());
-  // While it waited the device may have taken the remover's new secret (a `set-update`) or read another tombstone.
-  const fresh = await ports.read();
-  if (!fresh || fresh.state !== "moving" || fresh.ownSet?.d !== plan.d) {
-    if (fresh?.ownSet) await ports.amend({ ownSet: undefined });
-    return fresh?.state === "removed" ? "removed" : "lost";
+  return alone(ports)(() => countOwnSet(ports, put));
+}
+
+async function countOwnSet(ports: OwnSetPorts, { plan, sources }: Exclude<OwnSetPut, OwnSetOutcome>): Promise<OwnSetOutcome> {
+  const now = ports.now ?? Date.now;
+  // While it waited the device may have taken the remover's new secret (a `set-update`) or read another tombstone, or
+  // a second settle of the same plan (a reload's, and the screen's press) counted it first.
+  const record = await ports.read();
+  if (record?.state === "active" && record.d === plan.d) return "start";
+  if (!record || record.state !== "moving" || record.ownSet?.d !== plan.d) {
+    if (record?.ownSet) await ports.amend({ ownSet: undefined });
+    return record?.state === "removed" ? "removed" : "lost";
   }
-  record = fresh;
-  const read = await readOld();
+  const keys = turnKeys(fromBase64Url(record.d!));
+  const tomb = fromBase64Url(plan.tombstone);
+  const read: TurnRead = classifyTurnRead({ keys, ownKey: fromBase64Url(record.deviceSet[record.ownSlot!]!.key), stored: null }, await ports.network!.turnRead(keys.identity.pubKeyZ32));
   if (!sources.every((source) => read.conditions[source] !== undefined)) return "wait";
   if (read.result !== "tombstone" || !read.payload) return "wait";
   if (bytesEqual(read.payload, tomb)) { await won(ports, record, plan, now()); return "start"; }

@@ -88,6 +88,53 @@ describe("transport log: the timeline says what matters", () => {
     expect(log.history.at(-1)).toMatchObject({ kind: "live", transport: "hyperdht/1", downMs: 2 * MIN });
   });
 
+  it("adds no row for Automatic's way back (WISP 100, revision 2026-11-08): live over Iroh's relay a moment, then on WebRTC again", () => {
+    // Each start, and each short drop, came back over Iroh and moved to WebRTC a second later: two rows, a line in the chat.
+    const iroh = live("iroh/1", { relayed: true });
+    let log = new TransportLog();
+    log.observe(live("webrtc/1"), 0);
+    for (let i = 1; i <= 5; i++) {
+      log = new TransportLog(log.entries, log.history);
+      log.observe(down(), i * 7 * MIN);
+      log.observe(iroh, i * 7 * MIN + 600);
+      log.observe(live("webrtc/1"), i * 7 * MIN + 1_500);
+    }
+    log.observe(down({ text: "dht" }), 50 * MIN);
+    log.observe(iroh, 51 * MIN);
+    log.observe(live("webrtc/1"), 51 * MIN + 900);
+    expect(kinds(log)).toEqual(["connected"]);
+    // The history has each stretch over Iroh, and each move.
+    expect(log.history.filter(e => e.kind === "switched" && e.from === "iroh/1" && e.transport === "webrtc/1")).toHaveLength(6);
+    // A long outage is one row on the transport the chat is on once back, not a row for the move after it.
+    log.observe(down({ text: "dht" }), 60 * MIN);
+    log.observe(iroh, 60 * MIN + QUIET_DROP_MS + 1);
+    log.observe(live("webrtc/1"), 60 * MIN + QUIET_DROP_MS + 900);
+    expect(log.entries.slice(1)).toEqual([expect.objectContaining({ kind: "back", transport: "webrtc/1", downMs: QUIET_DROP_MS + 1 })]);
+    expect(log.entries.at(-1)!.from).toBeUndefined();
+    // On Iroh for a while (WebRTC did not connect), that stretch is news, and so is the move that ends it.
+    log.observe(down(), 90 * MIN);
+    log.observe(iroh, 90 * MIN + 1_000);
+    log.observe(live("webrtc/1"), 100 * MIN);
+    expect(log.entries.slice(2).map(e => [e.kind, e.from, e.transport])).toEqual([["switched", "webrtc/1", "iroh/1"], ["switched", "iroh/1", "webrtc/1"]]);
+  });
+
+  it("a long outage's row, moved off Iroh's relay onto direct WebRTC, says the new path and drops Iroh's round trip", () => {
+    const log = new TransportLog();
+    log.observe(live("webrtc/1"), 0);
+    log.observe(down(), MIN);
+    log.observe(live("iroh/1", { relayed: true }), MIN + QUIET_DROP_MS + 1);
+    log.rtt(180);
+    expect(log.entries.at(-1)).toMatchObject({ kind: "back", transport: "iroh/1", relayed: true, rttMs: 180 });
+    log.observe(live("webrtc/1"), MIN + QUIET_DROP_MS + 900);
+    const row = log.entries.at(-1)!;
+    expect(row).toMatchObject({ kind: "back", transport: "webrtc/1" });
+    expect(row.relayed).toBeUndefined();
+    expect(row.rttMs).toBeUndefined();
+    // Measured again on where it went.
+    log.rtt(30);
+    expect(log.entries.at(-1)!.rttMs).toBe(30);
+  });
+
   it("says a short drop that came back on another transport, in one row", () => {
     const log = new TransportLog();
     log.observe(live("webrtc/1"), 0);
@@ -223,6 +270,26 @@ describe("transport log: the timeline says what matters", () => {
     log.chose("you", "iroh/1", 21);
     log.observe(live("iroh/1"), 30);
     expect(kinds(log)).toEqual(["connected", "dht-only", "dht-left", "back"]);
+  });
+
+  it("a pick out of DHT only that did not apply: the lines since it name what the chat kept, earlier ones stay", () => {
+    const log = new TransportLog();
+    log.observe(down({ dhtOnly: true, text: "dht" }), 0);
+    log.observe(down({ preferred: "iroh/1" }), 10);
+    log.observe(down({ dhtOnly: true, text: "dht" }), 20);
+    log.observe(down({ preferred: "iroh/1" }), 30);
+    const leftFor = () => [log.entries, log.history].map(lines => lines.filter(e => e.kind === "dht-left").map(e => e.transport ?? "automatic"));
+    // Another transport than the pick, or nothing since it: no change.
+    expect(log.notApplied("hyperdht/1", undefined, 25)).toBe(false);
+    expect(log.notApplied("iroh/1", undefined, 31)).toBe(false);
+    expect(log.notApplied("iroh/1", "webrtc/1", 25)).toBe(true);
+    expect(leftFor()).toEqual([["iroh/1", "webrtc/1"], ["iroh/1", "webrtc/1"]]);
+    log.observe(down({ dhtOnly: true, text: "dht" }), 40);
+    log.observe(down({ preferred: "iroh/1" }), 50);
+    expect(log.notApplied("iroh/1", undefined, 45)).toBe(true);
+    expect(leftFor()).toEqual([["iroh/1", "webrtc/1", "automatic"], ["iroh/1", "webrtc/1", "automatic"]]);
+    expect(log.entries[log.entries.length - 1]).not.toHaveProperty("transport");
+    expect(log.history[log.history.length - 1]).not.toHaveProperty("transport");
   });
 
   it("does not repeat a DHT-only row after a restart", () => {

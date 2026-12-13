@@ -3,15 +3,16 @@ import { engine } from "@ghostly/browser/platform/engine";
 import { useI18n } from "../../contexts/I18nContext";
 import { useEngineValue } from "../../lib/engineState";
 import { focusLost } from "../../lib/focus";
+import { contactName, usePeerChats } from "../../lib/identities";
 import { isolate } from "../../lib/ownStatus";
 import { contactTag } from "../../lib/publicKeyLabel";
 import { Row, Section } from "../layout";
 import { Button } from "../wallet/ui";
 
 /**
- * Settings → Privacy, **Blocked contacts**: each contact blocked here (a chat's ⋮ → Block contact), named as its chat
- * is ("Contact · <tag>" when it has no name, or no chat is left), with Unblock. The list is the profile's settings, so it is
- * the same on the person's other devices.
+ * Settings → Privacy, **Blocked contacts**: each contact blocked here (a chat's ⋮ → Block contact), named as the chat
+ * list names its chat ("Contact · <tag>" when it has no name, or no chat is left), with Unblock. The list is the
+ * profile's settings, so it is the same on the person's other devices.
  */
 export function BlockedContacts() {
   const { t } = useI18n();
@@ -19,8 +20,16 @@ export function BlockedContacts() {
     const chat = state?.links.find((link) => link.peerPubKeyZ32 === key);
     return { key, name: chat?.label?.trim() || chat?.peerNick?.trim() || "" };
   }));
-  // Unnamed, as the chat list says it: "Contact · <tag>".
-  const lines = blocked.map((line) => ({ ...line, name: line.name || t("common.unnamedContact", { key: contactTag(line.key) }) }));
+  // A name given in the chat's header is kept in the page's stored chat, not in the engine's link: read as the chat
+  // list reads it, and again when it changes (`usePeerChats`). The link's names stay for a chat only the engine has.
+  const chats = usePeerChats(blocked.length > 0, blocked);
+  // Unnamed, as the chat list says it: "Contact · <tag>". A name the chat or the contact chose is drawn in its own <bdi>,
+  // as Devices draws a device's: "Ana (2)" in an Arabic page otherwise reads ")Ana (2". The fallback is the app's words.
+  const lines = blocked.map((line) => {
+    const own = contactName(chats.get(line.key))?.trim() || line.name;
+    const name = own || t("common.unnamedContact", { key: contactTag(line.key) });
+    return { ...line, name, shown: own ? <bdi>{own}</bdi> : name };
+  });
   const [unblocking, setUnblocking] = useState<string | null>(null);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const none = useRef<HTMLDivElement>(null);
@@ -51,7 +60,7 @@ export function BlockedContacts() {
             <Row label={t("settings.blocked.none")} hint={t("settings.blocked.hint")} testId="settings-blocked-none" />
           </div>
         : lines.map((line, i) => (
-          <Row key={line.key} label={line.name} testId="settings-blocked-contact">
+          <Row key={line.key} label={line.shown} testId="settings-blocked-contact">
             <Button ref={(button) => { if (button) buttons.current.set(line.key, button); else buttons.current.delete(line.key); }} loading={unblocking === line.key} disabled={unblocking !== null}
               aria-label={t("settings.blocked.unblockLabel", { name: isolate(line.name) })} onClick={() => void unblock(line.key, i)}>
               {t("settings.blocked.unblock")}
