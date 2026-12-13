@@ -6,6 +6,7 @@ import {
   parseCallSignal,
   answersOffer,
   BURST_RING_MS,
+  CALL_SIGNAL_MAX_AGE_MS,
   callSignalHeardAt,
   QUICK_REDIAL_MS,
   keepsToRelays,
@@ -17,9 +18,11 @@ import {
   type CallSignal,
   type CallEventType,
   type CallMedia,
+  type CallAudioMix,
   type CallIceServer,
 } from "@ghostly/core";
 import { endOtherCalls, otherCallOn as anotherCallOn, setCallOn, setRingingIn, subscribeCalls } from "./callRegistry";
+import { captureScreen, mixWithWebAudio } from "./screenCapture";
 
 /** What a peer can put on the video lane of a call. */
 export type Picture = "camera" | "screen";
@@ -32,6 +35,11 @@ interface UseWebRTCParams {
    */
   callHandledElsewhere?: number;
   publishCallSignal: (signal: string | null) => void;
+  /**
+   * The contact's offer of `ts` was kept as missed here, with no ring (QUICK_REDIAL_MS): told so that what waits on a call
+   * ringing (a handoff of the profile) does not wait on it.
+   */
+  offerHeld?: (ts: number) => void;
   setFastPoll: (fast: boolean) => void;
   /**
    * A line for the chat. `call`, on the lines a call has one of on this side (its ring, its miss): the time of the offer
@@ -56,6 +64,13 @@ interface UseWebRTCParams {
    * media that cannot keep to relays (`CallMedia.keepsToRelays`) places and answers no call (`relayOnly`).
    */
   relayOnly?: boolean;
+  /**
+   * Each request for the microphone or camera shows the system's own dialog for each device in it, whatever was
+   * answered before, and a request for both is refused whole when either is (the Android app's WebView). A video call
+   * then asks the microphone alone and the camera alone: one dialog each, and a refused microphone is never asked twice
+   * for one tap (Android's second "Don't allow" blocks it for good).
+   */
+  asksEachAlone?: boolean;
   /**
    * How many candidates a signal carries: `PAIRED_CALL_CANDIDATES` on a chat session, whose frames have room for
    * every path; a compatibility chat's DHT record keeps the default (one host, one server reflexive).
@@ -87,6 +102,7 @@ const browserMedia: CallMedia = {
   createPeerConnection: (config) => new RTCPeerConnection(config),
   getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
   getDisplayMedia: (options) => navigator.mediaDevices.getDisplayMedia(options),
+  mixAudio: mixWithWebAudio,
 };
 
 /** How long a failed screen share stays explained in the call window. */
@@ -248,6 +264,14 @@ export function screenShareErrorMessage(error: unknown, elapsedMs = Infinity): s
   }
 }
 
+/** Lets a shared screen's sound go: its mix with the voice closed, its capture stopped. Safe to call twice. */
+function letScreenSoundGo(ref: { current: { sound: MediaStreamTrack; mix: CallAudioMix } | null }): void {
+  const held = ref.current;
+  ref.current = null;
+  held?.mix.close();
+  held?.sound.stop();
+}
+
 /** The video section of the call, once the peers agreed on one. */
 function videoTransceiver(pc: RTCPeerConnection): RTCRtpTransceiver | undefined {
   return pc.getTransceivers().find((t) => t.receiver.track.kind === "video" && t.mid !== null);
@@ -288,6 +312,7 @@ export function useWebRTC({
   incomingCallSignal,
   callHandledElsewhere,
   publishCallSignal,
+  offerHeld,
   setFastPoll,
   addCallEventMessage,
   removeCallEventMessage,
@@ -295,6 +320,7 @@ export function useWebRTC({
   media,
   iceServers,
   relayOnly,
+  asksEachAlone,
   maxCandidates,
   devices,
   chatId,
@@ -303,6 +329,8 @@ export function useWebRTC({
   iceServersRef.current = iceServers;
   const relayOnlyRef = useRef(relayOnly === true);
   relayOnlyRef.current = relayOnly === true;
+  const asksEachAloneRef = useRef(asksEachAlone === true);
+  asksEachAloneRef.current = asksEachAlone === true;
   const maxCandidatesRef = useRef(maxCandidates);
   maxCandidatesRef.current = maxCandidates;
   const onErrorRef = useRef(onError);
@@ -345,6 +373,8 @@ export function useWebRTC({
   const [screenShareError, setScreenShareErrorState] = useState<string | null>(null);
   /** Our call rang out unanswered, for a few seconds (`NO_ANSWER_SHOWN_MS`). */
   const [noAnswer, setNoAnswer] = useState(false);
+  /** Our call's offer went out: it rings the contact (and RING_MS counts) from then, not while a permission prompt is open. */
+  const [offerOut, setOfferOut] = useState(false);
   /**
    * The microphone or camera a call asked for could not be used, and why, for a few seconds (`MEDIA_PROBLEM_SHOWN_MS`).
    * `id` is new at each time: a call refused again while the reason shows is a new notice, with its whole time.
@@ -387,14 +417,44 @@ export function useWebRTC({
   }, []);
 
   /**
+   * The microphone a video call holds while its camera is asked for alone (`asksEachAlone`): the call can end while
+   * Android's dialog is up (or the chat goes away), and the microphone goes then, not once the dialog is answered.
+   */
+  const askingCameraRef = useRef<MediaStream | null>(null);
+
+  /**
    * The microphone, and the camera for a video call, in one request. A camera refused or missing does not keep the call
    * from starting or being answered: the microphone is asked alone, and the call goes on as a voice call that says why
    * the camera is off (`cameraError`); the camera can still be turned on later. A microphone refused or missing fails
-   * the call, as before, and the note names it.
+   * the call, as before, and the note names it. Where each device is asked alone (`asksEachAlone`), the microphone is
+   * asked first and the camera after it, each once.
    */
   const captureForCall = useCallback(
     async (withVideo: boolean, cancelled: () => boolean): Promise<{ stream: MediaStream; cameraError?: unknown }> => {
       const audio = captureFrom("audio");
+      if (withVideo && asksEachAloneRef.current) {
+        let stream: MediaStream;
+        try {
+          stream = await mediaRef.current.getUserMedia({ audio, video: false });
+        } catch (error) {
+          setMediaProblemOf("mic");
+          throw error;
+        }
+        if (cancelled()) return { stream };
+        askingCameraRef.current = stream;
+        try {
+          const camera = await mediaRef.current.getUserMedia({ audio: false, video: captureFrom("video") });
+          camera.getVideoTracks().forEach((track) => stream.addTrack(track));
+          return { stream };
+        } catch (error) {
+          if (!cancelled() && mediaProblem(error)) return { stream, cameraError: error };
+          stream.getTracks().forEach((track) => track.stop());
+          setMediaProblemOf("both");
+          throw error;
+        } finally {
+          if (askingCameraRef.current === stream) askingCameraRef.current = null;
+        }
+      }
       try {
         return { stream: await mediaRef.current.getUserMedia({ audio, video: withVideo && captureFrom("video") }) };
       } catch (error) {
@@ -414,10 +474,14 @@ export function useWebRTC({
     [captureFrom],
   );
 
+  /** The id of the note shown last that the camera is off (`showCameraOff`): the camera coming on takes it away. */
+  const cameraOffShownRef = useRef(0);
   /** A video call went on without the camera (`captureForCall`): the person is told why it is off. */
   const showCameraOff = useCallback((error: unknown) => {
     setMediaProblemOf("camera");
+    if (!mediaProblem(error)) return;
     showMediaProblem(error);
+    cameraOffShownRef.current = mediaProblemIdRef.current;
   }, [showMediaProblem]);
 
   /**
@@ -445,6 +509,8 @@ export function useWebRTC({
   }, [chatId]);
   /** When the contact's call began to ring here, on the monotonic clock (BURST_RING_MS). */
   const ringingSinceRef = useRef(0);
+  /** The ringing call's "Incoming call" line: a newer offer of the contact's that takes the call's place takes it out. */
+  const receivedLineRef = useRef<string | null>(null);
   /**
    * The contact's last call held back here (QUICK_REDIAL_MS) until its hang-up: its offer, when it was heard (on the
    * monotonic clock), its missed line.
@@ -452,6 +518,11 @@ export function useWebRTC({
   const heldOfferRef = useRef<{ signal: CallSignal; at: number; line: string | null } | null>(null);
   const hangupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const myOfferTimestampRef = useRef<number>(0);
+  /**
+   * When our offer went out, on this device's clock. Its `ts` (`stamp`) may be a little ahead of that clock: when a
+   * contact's signal was heard here (`at`) is held against this one.
+   */
+  const myOfferAtRef = useRef<number>(0);
   /** Our published offer's DTLS fingerprint: with its timestamp, what decides who rings when both call at once. */
   const myOfferFingerprintRef = useRef<string>("");
   /** Whether a picture was on at any point, which is what the chat log calls a video call. */
@@ -462,6 +533,9 @@ export function useWebRTC({
   const pictureBeforeShareRef = useRef<Picture | null>(null);
   /** A share is being started or stopped: the picker may be open. */
   const shareBusyRef = useRef(false);
+  /** The shared screen's sound and its mix with the voice, on the audio sender while the screen is shared. */
+  const screenSoundRef = useRef<{ sound: MediaStreamTrack; mix: CallAudioMix } | null>(null);
+  const [screenSound, setScreenSound] = useState(false);
   /** Counts the picture changes asked for: one whose camera or screen opens after a later one was asked is dropped. */
   const pictureRequestRef = useRef(0);
   /** The same for the microphone switches: one that opens after a later one was picked is dropped. */
@@ -492,9 +566,20 @@ export function useWebRTC({
   /** The wait before a restart while ICE only says "disconnected", and the wait before the next restart. */
   const disconnectGraceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const restartRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** Our latest restart offer's `ts` while its answer is awaited (0: none), and the last one's, so each is later. */
+  /** Our latest restart offer's `ts` while its answer is awaited (0: none). */
   const restartOfferRef = useRef(0);
-  const lastRestartOfferRef = useRef(0);
+  /**
+   * The `ts` of what this side says next (`stamp`): now, or 1 ms after the last thing it said. The contact takes only a
+   * signal later than the last one it heard from this side (WISP 601, Time): one dated by a clock set back since was
+   * dropped there, so Cancel left the call ringing and the next call did not ring. A clock set back by more than a
+   * contact takes ahead of its own (CALL_SIGNAL_MAX_AGE_MS: a signal read from the call record carries no `at`, and is
+   * taken only that close to the reader's clock) was the wrong one: dated after it, every signal would be refused.
+   */
+  const lastSentRef = useRef(0);
+  const stamp = useCallback(() => {
+    const now = Date.now(), last = lastSentRef.current;
+    return (lastSentRef.current = last >= now && last - now < CALL_SIGNAL_MAX_AGE_MS ? last + 1 : now);
+  }, []);
   /** A restart offer is being made. */
   const restartBusyRef = useRef(false);
   /** The restart offers being answered, one after the other. */
@@ -521,7 +606,18 @@ export function useWebRTC({
   const updateCallState = useCallback((state: CallState) => {
     callStateRef.current = state;
     setCallState(state);
-    if (state === "offering" || state === "incoming") setNoPath(false);
+    if (state === "offering" || state === "incoming") {
+      setNoPath(false);
+      // So does why the last call could not use the microphone or camera: the call that rings in (the contact calling
+      // back after it failed) or is placed is not that call. Kept, it showed over the ringing call and in its window once
+      // answered, and the chat took that call's end for the failed one's (nothing said; its title under the lock screen).
+      // This call's own refusal, or its camera's, comes after (`captureForCall`) and shows.
+      setMediaProblemShownState(null);
+    }
+    // "No answer" is about our last call, for a few seconds: a call that rings in (the contact calling back) or starts
+    // meanwhile is not that call, so it goes now, its timer with it. Kept, it showed over the ringing call, and the
+    // chat took that call's end for one its notice already said (nothing said; "No answer" under the lock screen).
+    if (state !== "idle") setNoAnswer(false);
     // One call at a time (WISP 601, "On a call already"): answering a call in another chat hangs this one up, as its
     // person would, so the contact is told and both chats keep the end line.
     setCallOn(callKey, ON_A_CALL.has(state) ? () => { traceCallEnd("answered-another", { state: callStateRef.current }); hangUpRef.current(true, true); } : null);
@@ -597,6 +693,10 @@ export function useWebRTC({
       });
       localStreamRef.current = null;
     }
+    askingCameraRef.current?.getTracks().forEach((t) => t.stop());
+    askingCameraRef.current = null;
+    letScreenSoundGo(screenSoundRef);
+    setScreenSound(false);
 
     if (pcRef.current) {
       pcRef.current.close();
@@ -626,11 +726,11 @@ export function useWebRTC({
   /** Tells the peer what our picture is doing; theirs is the only way they can know. */
   const publishPicture = useCallback(
     (next: Picture | null) => {
-      const signal: CallSignal = { t: "v", ts: Date.now(), v: next ? 1 : 0 };
+      const signal: CallSignal = { t: "v", ts: stamp(), v: next ? 1 : 0 };
       if (next) signal.k = next === "screen" ? "s" : "c";
       publishCallSignal(JSON.stringify(signal));
     },
-    [publishCallSignal],
+    [publishCallSignal, stamp],
   );
 
   const applyRemotePicture = useCallback((signal: CallSignal) => {
@@ -721,7 +821,7 @@ export function useWebRTC({
       updateCallState("idle");
       // The contact is told, as a hang-up tells it: its side may still say "Reconnecting..." (or wait for a restart
       // offer) and would send restart offers to a call that is over here. One that never connected says why (`r: "u"`).
-      const signal: CallSignal = connected ? { t: "h", ts: Date.now() } : { t: "h", ts: Date.now(), r: "u" };
+      const signal: CallSignal = connected ? { t: "h", ts: stamp() } : { t: "h", ts: stamp(), r: "u" };
       publishCallSignal(JSON.stringify(signal));
       if (hangupTimerRef.current) clearTimeout(hangupTimerRef.current);
       hangupTimerRef.current = setTimeout(() => {
@@ -772,7 +872,7 @@ export function useWebRTC({
     pcRef.current = pc;
     giveUpRef.current = giveUp;
     return pc;
-  }, [updateCallState, setFastPoll, cleanupConnection, publishCallSignal, addCallEventMessage, refreshVideoLane, clearRestartGrace, restartable, clearReconnect, reconnects, callUp, assertKeepsToRelays]);
+  }, [updateCallState, setFastPoll, cleanupConnection, publishCallSignal, addCallEventMessage, refreshVideoLane, clearRestartGrace, restartable, clearReconnect, reconnects, callUp, assertKeepsToRelays, stamp]);
 
   /**
    * Makes the call's connection with `make` (its description set) and waits for its candidates (for a reflexive one
@@ -827,8 +927,8 @@ export function useWebRTC({
       // No candidate: no network yet. Nothing to send; the next try, or the browser's "online", finds one. Counted after
       // the relay filter: a restart offer left with none went out with `c: []` (agents#1601).
       if (params && (params.c?.length ?? 0) > 0) {
-        const ts = Math.max(Date.now(), lastRestartOfferRef.current + 1);
-        restartOfferRef.current = lastRestartOfferRef.current = ts;
+        const ts = stamp();
+        restartOfferRef.current = ts;
         const signal: CallSignal = { t: "r", ts, ...params, ...describeSelf() };
         traceLink("call", "call-ice-restart", { candidates: signal.c?.length ?? 0 });
         publishCallSignal(JSON.stringify(signal));
@@ -841,7 +941,7 @@ export function useWebRTC({
     if (current() && reconnectingRef.current) {
       restartRetryRef.current = setTimeout(() => { restartRetryRef.current = null; void restartIceRef.current(); }, ICE_RESTART_RETRY_MS);
     }
-  }, [reconnects, describeSelf, publishCallSignal]);
+  }, [reconnects, describeSelf, publishCallSignal, stamp]);
   restartIceRef.current = restartIce;
 
   /** The contact's answer to our restart offer: ICE goes on with its new credentials and candidates. */
@@ -873,14 +973,14 @@ export function useWebRTC({
         await waitForIceGathering(pc, ICE_RESTART_GATHER_MS, { fresh: true });
         if (!current()) return;
         const params = extractParamsFromSdp(pc.localDescription!.sdp, { maxCandidates: maxCandidatesRef.current, relayOnly: relayOnlyRef.current });
-        const signal: CallSignal = { t: "a", ts: Date.now(), ...params, ...describeSelf(), re: offer.ts };
+        const signal: CallSignal = { t: "a", ts: stamp(), ...params, ...describeSelf(), re: offer.ts };
         traceLink("call", "call-ice-restart-answer", { candidates: signal.c?.length ?? 0 });
         publishCallSignal(JSON.stringify(signal));
       } catch (error) {
         if (current()) onErrorRef.current?.(error);
       }
     });
-  }, [describeSelf, publishCallSignal]);
+  }, [describeSelf, publishCallSignal, stamp]);
 
   /** The browser has a network again: the side that restarts does so now, without waiting for ICE to notice. */
   useEffect(() => {
@@ -912,38 +1012,102 @@ export function useWebRTC({
       const request = ++pictureRequestRef.current;
 
       let track: MediaStreamTrack | null = null;
+      /** The shared screen's sound, when the browser gave one and this call's media can mix it in (`mixAudio`). */
+      let sound: MediaStreamTrack | null = null;
       try {
         if (next === "camera") {
           track = (await mediaRef.current.getUserMedia({ video: camera === undefined ? captureFrom("video") : exactly(camera) })).getVideoTracks()[0];
         } else if (next === "screen") {
-          const { getDisplayMedia } = mediaRef.current;
+          const { getDisplayMedia, mixAudio } = mediaRef.current;
           if (!getDisplayMedia) throw Object.assign(new Error("Screen sharing is not available here"), { name: "NotSupportedError" });
-          track = (await getDisplayMedia({ video: true, audio: false })).getVideoTracks()[0];
+          const shared = await captureScreen(getDisplayMedia);
+          track = shared.getVideoTracks()[0];
+          const [heard, ...more] = shared.getAudioTracks();
+          more.forEach((other) => other.stop());
+          if (heard && mixAudio) sound = heard;
+          else heard?.stop();
         }
       } catch (error) {
         yieldRequest(pictureRequestRef, request);
+        // The call ended while the prompt or the picker was open: its refusal is about no call, and nobody is told.
+        if (attemptRef.current !== attempt) return;
         throw error;
       }
+      const letGo = () => {
+        track?.stop();
+        sound?.stop();
+      };
       // The call ended while the prompt or the picker was open: what it gave is let go, and nobody is told.
       if (attemptRef.current !== attempt) {
-        track?.stop();
+        letGo();
         return;
       }
       // Something else was asked for while it opened (the camera turned off, another camera picked): that one wins.
       if (pictureRequestRef.current !== request) {
-        track?.stop();
+        letGo();
         return;
       }
 
       try {
         await sender.replaceTrack(track);
       } catch (error) {
-        track?.stop();
+        letGo();
         throw error;
+      }
+      // Hung up while the track was swapped (the Linux Desktop opens the device meanwhile): the call's tracks were stopped
+      // without this one. Or something else was asked for meanwhile (the camera turned on): that one wins.
+      if (attemptRef.current !== attempt || !localStreamRef.current || pictureRequestRef.current !== request) {
+        letGo();
+        return;
+      }
+
+      // The screen's sound of the share this picture replaces ends with it: the microphone alone goes out again.
+      if (screenSoundRef.current) {
+        const mic = localStreamRef.current.getAudioTracks()[0];
+        letScreenSoundGo(screenSoundRef);
+        setScreenSound(false);
+        await audioTransceiver(pc)?.sender.replaceTrack(mic ?? null).catch(() => {});
+      }
+      // This screen's sound goes mixed with the voice on the call's one audio section (no new offer). A mix that
+      // cannot be made, or a sender that will not take it, leaves the screen shared without its sound.
+      const voice = localStreamRef.current?.getAudioTracks()[0];
+      const audioSender = audioTransceiver(pc)?.sender;
+      const { mixAudio } = mediaRef.current;
+      if (sound && voice && audioSender && mixAudio && attemptRef.current === attempt && pictureRequestRef.current === request) {
+        let mix: CallAudioMix | null = null;
+        try {
+          mix = mixAudio(voice, sound);
+          screenSoundRef.current = { sound, mix };
+          await audioSender.replaceTrack(mix.track);
+          // Hung up meanwhile: the call's end already let it go.
+          if (screenSoundRef.current?.sound === sound) setScreenSound(true);
+        } catch {
+          if (screenSoundRef.current?.sound === sound) screenSoundRef.current = null;
+          mix?.close();
+          sound.stop();
+          await audioSender.replaceTrack(voice).catch(() => {});
+        }
+      } else {
+        sound?.stop();
+      }
+      if (attemptRef.current !== attempt || !localStreamRef.current) {
+        track?.stop();
+        return;
+      }
+      // Something else was asked for while the sound went on (the camera turned on): that one wins. This screen's
+      // mix, when the other one did not let it go already, goes here, and the microphone alone goes out again.
+      if (pictureRequestRef.current !== request) {
+        if (sound && screenSoundRef.current?.sound === sound) {
+          letScreenSoundGo(screenSoundRef);
+          setScreenSound(false);
+          await audioSender?.replaceTrack(localStreamRef.current.getAudioTracks()[0] ?? null).catch(() => {});
+        }
+        letGo();
+        return;
       }
 
       // Read after the prompt: the picture may have changed while it was open.
-      const current = localStreamRef.current!;
+      const current = localStreamRef.current;
       if (next === "screen" && track) {
         track.contentHint = "detail";
         // The browser's (or the system's) own "Stop sharing" ends the track without telling anyone else.
@@ -963,7 +1127,12 @@ export function useWebRTC({
       setLocalStream(stream);
       setPicture(next);
       if (next) callHadVideoRef.current = true;
+      // The camera is on now: a note still up that it is off would say the opposite.
+      if (next === "camera") setMediaProblemShownState((shown) => (shown?.id === cameraOffShownRef.current ? null : shown));
       publishPicture(next);
+      // The browser's "Stop sharing" pressed while the share was set up ended the track before anyone listened, and
+      // the listener would wait for this share to finish anyway (one share action at a time): it stops now.
+      if (next === "screen" && track?.readyState === "ended") await stopSharingRef.current().catch(() => {});
     },
     [setPicture, publishPicture, captureFrom],
   );
@@ -991,7 +1160,7 @@ export function useWebRTC({
     const offerHasVideo = signalHasVideo(signal);
     callHadVideoRef.current = offerHasVideo;
     callConnectedEventFiredRef.current = false;
-    addCallEventMessage?.("call_received", offerHasVideo, undefined, signal.ts);
+    receivedLineRef.current = addCallEventMessage?.("call_received", offerHasVideo, undefined, signal.ts) || null;
     ringingSinceRef.current = performance.now();
     updateCallState("incoming");
     setFastPoll(true);
@@ -1024,6 +1193,7 @@ export function useWebRTC({
       const attempt = ++attemptRef.current;
       const cancelled = () => attemptRef.current !== attempt;
       setNoAnswer(false);
+      setOfferOut(false);
       // A call that ended without a hang-up (one that found no path) left its offer's time behind: until this
       // attempt's own goes out, a contact's offer is the earlier one (WISP 601, "Both call at once").
       myOfferTimestampRef.current = 0;
@@ -1039,7 +1209,13 @@ export function useWebRTC({
         const { stream, cameraError } = await captureForCall(withVideo, cancelled);
         if (cancelled()) { stream.getTracks().forEach((track) => track.stop()); return; }
         const video = withVideo && !cameraError;
-        if (cameraError) showCameraOff(cameraError);
+        if (cameraError) {
+          showCameraOff(cameraError);
+          // Gone on as a voice call: its lines say so from the start, as the contact's chat does (the offer says voice).
+          callHadVideoRef.current = false;
+          if (startedLineRef.current) removeCallEventMessage?.(startedLineRef.current);
+          startedLineRef.current = addCallEventMessage?.("call_started", false) || null;
+        }
         localStreamRef.current = stream;
         setLocalStream(stream);
         setPicture(video ? "camera" : null);
@@ -1063,8 +1239,9 @@ export function useWebRTC({
         const sdp = pc.localDescription!.sdp;
         const params = extractParamsFromSdp(sdp, { maxCandidates: maxCandidatesRef.current, relayOnly: relayOnlyRef.current });
 
-        const offerTs = Date.now();
+        const offerTs = stamp();
         myOfferTimestampRef.current = offerTs;
+        myOfferAtRef.current = Date.now();
         myOfferFingerprintRef.current = params.f ?? "";
 
         const signal: CallSignal = {
@@ -1079,6 +1256,7 @@ export function useWebRTC({
 
         const signalStr = JSON.stringify(signal);
         publishCallSignal(signalStr);
+        setOfferOut(true);
       } catch (error) {
         // A newer attempt (or none) owns the call now: its state is not ours to reset.
         if (cancelled()) return;
@@ -1087,7 +1265,7 @@ export function useWebRTC({
         showNoPath(error);
         // The call ended before it rang anyone (no microphone, or no connection found a way out): the chat says so,
         // after its "call started" line. No offer went out, so the contact has nothing to hear.
-        addCallEventMessage?.("call_failed", withVideo);
+        addCallEventMessage?.("call_failed", callHadVideoRef.current);
         cleanupConnection();
         updateCallState("idle");
         setFastPoll(false);
@@ -1110,6 +1288,7 @@ export function useWebRTC({
       assertKeepsToRelays,
       callKey,
       ringOffer,
+      stamp,
     ],
   );
 
@@ -1137,7 +1316,7 @@ export function useWebRTC({
       if (!pc) return false;
 
       const params = extractParamsFromSdp(pc.localDescription!.sdp, { maxCandidates: maxCandidatesRef.current, relayOnly: relayOnlyRef.current });
-      const signal: CallSignal = { t: "a", ts: Date.now(), o: offer.ts, ...params, v: withVideo ? 1 : 0, ...(mediaRef.current.restartsIce ? { x: 1 as const } : {}) };
+      const signal: CallSignal = { t: "a", ts: stamp(), o: offer.ts, ...params, v: withVideo ? 1 : 0, ...(mediaRef.current.restartsIce ? { x: 1 as const } : {}) };
       if (withVideo) signal.k = "c";
       peerRestartsRef.current = offer.x === 1;
       peerFingerprintRef.current = offer.f ?? "";
@@ -1145,7 +1324,7 @@ export function useWebRTC({
       refreshVideoLane();
       return true;
     },
-    [createPeerConnection, publishCallSignal, refreshVideoLane, gathered],
+    [createPeerConnection, publishCallSignal, refreshVideoLane, gathered, stamp],
   );
 
   /**
@@ -1207,17 +1386,30 @@ export function useWebRTC({
 
         const { stream, cameraError } = await captureForCall(withVideo, cancelled);
         if (cancelled()) { stream.getTracks().forEach((track) => track.stop()); return; }
+        // The contact's newer offer, heard while the microphone or camera was asked for, is their call now (see the
+        // "answering" offer below): the answer answers it, the offer their app still has.
+        const answering = pendingOfferRef.current ?? offer;
+        if (answering !== offer) {
+          applyRemotePicture(answering);
+          callHadVideoRef.current = withVideo || signalHasVideo(answering);
+        }
         const video = withVideo && !cameraError;
-        if (cameraError) showCameraOff(cameraError);
+        if (cameraError) {
+          showCameraOff(cameraError);
+          callHadVideoRef.current = signalHasVideo(answering);
+        }
         localStreamRef.current = stream;
         setLocalStream(stream);
         setPicture(video ? "camera" : null);
 
-        if (!(await answerOffer(offer, stream, video, cancelled))) return;
-        answeredRef.current = { offer, withVideo: video };
+        if (!(await answerOffer(answering, stream, video, cancelled))) return;
+        answeredRef.current = { offer: answering, withVideo: video };
         // Read again (the check above narrowed it to "incoming"): ICE may have connected while our answer gathered.
         if ((callStateRef.current as CallState) === "answering") updateCallState("connecting");
+        const newer = pendingOfferRef.current;
         pendingOfferRef.current = null;
+        // One heard while our answer gathered: answered again on a new connection, as a caller's offer once answered.
+        if (newer && newer.ts > answering.ts) void restartAnswer(newer);
       } catch (error) {
         if (cancelled()) return;
         onErrorRef.current?.(error);
@@ -1240,8 +1432,12 @@ export function useWebRTC({
       showNoPath,
       assertKeepsToRelays,
       callKey,
+      restartAnswer,
     ],
   );
+
+  /** The call attempt whose answer came: its ring is over, while the connection is still given the answer (RING_MS). */
+  const answerTakenRef = useRef(-1);
 
   const handleAnswer = useCallback(
     async (signal: CallSignal) => {
@@ -1249,6 +1445,9 @@ export function useWebRTC({
       if (!pc) return;
       const attempt = attemptRef.current;
       const cancelled = () => attemptRef.current !== attempt;
+      // Taken as it arrives, before the wait for `setRemoteDescription`: our ring running out in that wait does not
+      // hang up the answered call as "No answer".
+      answerTakenRef.current = attempt;
 
       try {
         applyRemotePicture(signal);
@@ -1266,12 +1465,12 @@ export function useWebRTC({
       } catch (error) {
         if (cancelled()) return;
         onErrorRef.current?.(error);
-        cleanupConnection();
-        updateCallState("idle");
-        setFastPoll(false);
+        // The call could not connect: the chat says so, and the contact, who answered, is told instead of waiting on
+        // "Connecting..." for an answer this side never took.
+        couldNotConnect(true);
       }
     },
-    [applyRemotePicture, refreshVideoLane, updateCallState, cleanupConnection, setFastPoll],
+    [applyRemotePicture, refreshVideoLane, updateCallState, couldNotConnect],
   );
 
   const hangUp = useCallback(
@@ -1292,7 +1491,7 @@ export function useWebRTC({
       const duration = lastedSince(callStartedTickRef.current);
 
       if (sendSignal) {
-        const signal: CallSignal = unreachable ? { t: "h", ts: Date.now(), r: "u" } : { t: "h", ts: Date.now() };
+        const signal: CallSignal = unreachable ? { t: "h", ts: stamp(), r: "u" } : { t: "h", ts: stamp() };
         publishCallSignal(JSON.stringify(signal));
         hangupTimerRef.current = setTimeout(() => {
           publishCallSignal(null);
@@ -1317,7 +1516,7 @@ export function useWebRTC({
       callHadVideoRef.current = false;
       setFastPoll(false);
     },
-    [publishCallSignal, cleanupConnection, updateCallState, setFastPoll, addCallEventMessage],
+    [publishCallSignal, cleanupConnection, updateCallState, setFastPoll, addCallEventMessage, stamp],
   );
 
   const rejectCall = useCallback(() => {
@@ -1387,7 +1586,14 @@ export function useWebRTC({
     if (attemptRef.current !== attempt || microphoneRequestRef.current !== request) { track.stop(); return; }
     track.enabled = localStreamRef.current?.getAudioTracks()[0]?.enabled ?? true;
     try {
-      await sender.replaceTrack(track);
+      // While a screen's sound is mixed in, the mix stays on the sender and takes the new microphone in.
+      const mixed = screenSoundRef.current;
+      if (mixed) mixed.mix.setVoice(track);
+      else {
+        await sender.replaceTrack(track);
+        // A screen's sound mixed in meanwhile took the microphone the call had then, which goes below: it takes this one.
+        screenSoundRef.current?.mix.setVoice(track);
+      }
     } catch (error) {
       track.stop();
       throw error;
@@ -1461,6 +1667,19 @@ export function useWebRTC({
       return;
     }
 
+    // The contact starting over (WISP 601, "On a call already"): their app died with no hang-up and calls again, while
+    // our call is still on, connected or still connecting (they answered ours, and died before it connected). Only a
+    // later offer reaches here (`lastProcessedSignalRef` passed their answer, or their offer and restarts). On a call
+    // we answered, an offer before media came up is the caller offering again (above), and once it came up the caller
+    // restarts with `r`, never `o`. Our call ends with its line and sends nothing (a hang-up would end their new call
+    // as declined, and our connect timeout's as failed), and their offer rings.
+    if (signal.t === "o" && (callStateRef.current === "connected" || callStateRef.current === "connecting") && (!answeredRef.current || mediaUpRef.current)) {
+      lastProcessedSignalRef.current = signal.ts;
+      hangUp(false);
+      ringOffer(signal);
+      return;
+    }
+
     if (callStateRef.current === "connected") {
       if (signal.t !== "h" && signal.t !== "v") {
         return;
@@ -1492,11 +1711,30 @@ export function useWebRTC({
       lastProcessedSignalRef.current = signal.ts;
       setMissedAt(performance.now());
       heldOfferRef.current = { signal, at: performance.now(), line: addCallEventMessage?.("call_missed", signalHasVideo(signal), undefined, signal.ts) || null };
+      offerHeld?.(signal.ts);
     } else if (signal.t === "o" && (callStateRef.current === "idle" || yielded)) {
       lastProcessedSignalRef.current = signal.ts;
       ringOffer(signal);
+    } else if (signal.t === "o" && callStateRef.current === "incoming" && signal.ts > (pendingOfferRef.current?.ts ?? 0)) {
+      // The contact calls again while their call still rings here, with no hang-up between (WISP 601, "Ringing"):
+      // their app died or reloaded as it rang out, and its hang-up never came. Their newer offer is their call now and
+      // takes the ringing one's place, under one "Incoming call" line, ringing its own RING_MS (the timer below runs
+      // per offer). Answer names the offer it answers: one their app no longer has, it would ring out to "No answer"
+      // there and never connect here. An offer no newer than the ringing one never reaches here (`lastProcessedSignalRef`).
+      lastProcessedSignalRef.current = signal.ts;
+      if (receivedLineRef.current) removeCallEventMessage?.(receivedLineRef.current);
+      ringOffer(signal);
+    } else if (signal.t === "o" && callStateRef.current === "answering" && pendingOfferRef.current && signal.ts > pendingOfferRef.current.ts) {
+      // The same, once Answer was pressed and waits on the microphone or camera, or gathers: the answer answers the
+      // newer offer (`acceptCall`), under its own "Incoming call" line.
+      lastProcessedSignalRef.current = signal.ts;
+      if (receivedLineRef.current) removeCallEventMessage?.(receivedLineRef.current);
+      receivedLineRef.current = addCallEventMessage?.("call_received", signalHasVideo(signal), undefined, signal.ts) || null;
+      pendingOfferRef.current = signal;
     } else if (signal.t === "a" && (callStateRef.current === "offering" || callStateRef.current === "connecting")) {
-      if (answersOffer(signal, myOfferTimestampRef.current)) {
+      // An answer that names its offer (`o`) names its `ts`; one that does not (apps up to 1.0.2) is held by when it was
+      // heard here against when the offer went out, on this clock.
+      if (answersOffer(signal, signal.o !== undefined ? myOfferTimestampRef.current : myOfferAtRef.current)) {
         lastProcessedSignalRef.current = signal.ts;
         if (callStateRef.current === "offering") {
           handleAnswer(signal);
@@ -1513,7 +1751,7 @@ export function useWebRTC({
       if (callStateRef.current === "incoming") {
         setMissedAt(performance.now() - ringingSinceRef.current < BURST_RING_MS ? performance.now() : null);
         addCallEventMessage?.("call_missed", callHadVideoRef.current, undefined, pendingOfferRef.current?.ts);
-      } else if (callStateRef.current === "offering" && signal.r !== "u" && myOfferTimestampRef.current && callSignalHeardAt(signal) > myOfferTimestampRef.current) {
+      } else if (callStateRef.current === "offering" && signal.r !== "u" && myOfferTimestampRef.current && callSignalHeardAt(signal) > myOfferAtRef.current) {
         // Our call still rang there: the contact declined it (a side that rings sends nothing else).
         addCallEventMessage?.("call_rejected", callHadVideoRef.current);
         hangUp(false, false);
@@ -1531,10 +1769,12 @@ export function useWebRTC({
         hangUp(false);
       }
     }
-  }, [incomingCallSignal, handleAnswer, hangUp, updateCallState, setFastPoll, addCallEventMessage, applyRemotePicture, restartAnswer, restartable, cleanupConnection, removeCallEventMessage, answerIceRestart, applyIceRestartAnswer, ringOffer, setMissedAt]);
+  }, [incomingCallSignal, handleAnswer, hangUp, updateCallState, setFastPoll, addCallEventMessage, applyRemotePicture, restartAnswer, restartable, cleanupConnection, removeCallEventMessage, answerIceRestart, applyIceRestartAnswer, ringOffer, setMissedAt, offerHeld]);
 
   // An unanswered call does not ring forever (RING_MS). Ours hangs up and says "No answer". Theirs stops ringing here
   // with a missed call and sends nothing: the caller's own ring runs out too, and a hang-up would read as declined.
+  // Theirs rings RING_MS from the offer that rings (`rangOffer`): a newer one that took the call's place starts it again,
+  // as the caller's ring started again with it.
   hangUpRef.current = hangUp;
 
   // "Hide my IP from contacts" turned on during a call: its connection was made with this device's own addresses
@@ -1549,11 +1789,26 @@ export function useWebRTC({
     hangUpRef.current(true, true);
     setMediaProblemShown("relayOnlyNow");
   }, [relayOnly, setMediaProblemShown]);
+  // Ours rings from its offer: `offering` starts before the microphone or camera prompt, which may stay open a minute.
+  const offerSent = callState === "offering" && offerOut;
+  const ringing = callState === "incoming" || offerSent ? callState : null;
   useEffect(() => {
-    if (callState !== "offering" && callState !== "incoming") return;
-    const ringing = callState;
-    const timer = setTimeout(() => {
+    if (!ringing) return;
+    let timer = setTimeout(() => {
       if (callStateRef.current !== ringing) return;
+      const attempt = attemptRef.current;
+      if (ringing === "offering" && answerTakenRef.current === attempt) {
+        // The contact answered as it ran out, and the connection is still given their answer: the call connects, or
+        // ends as an answer that failed does (`handleAnswer`). An answer that is never taken in ends the call as one
+        // that could not connect, as CONNECT_TIMEOUT_MS ends one that never connects.
+        timer = setTimeout(() => {
+          if (callStateRef.current !== "offering" || attemptRef.current !== attempt) return;
+          onErrorRef.current?.(new CallUnreachableError("The call could not connect"));
+          setNoPath(true);
+          couldNotConnect(true);
+        }, CONNECT_TIMEOUT_MS);
+        return;
+      }
       if (ringing === "offering") {
         addCallEventMessageRef.current?.("call_unanswered", callHadVideoRef.current);
         hangUpRef.current(true, false);
@@ -1566,11 +1821,12 @@ export function useWebRTC({
       }
     }, RING_MS);
     return () => clearTimeout(timer);
-  }, [callState, setMissedAt]);
+  }, [ringing, rangOffer, setMissedAt, couldNotConnect]);
 
   // Another page answered or declined the call ringing here (`callHandledElsewhere`): it stops ringing here as though it
   // never had. That page wrote the call's lines into the history both show, and sent its answer; this one sends
-  // nothing, not even the `null` a hang-up clears its signal with, which would take that answer back.
+  // nothing, not even the `null` a hang-up clears its signal with, which would take that answer back. That includes the
+  // one an earlier hang-up here still has due (a call declined here, and its contact ringing right back).
   const handledSeenRef = useRef(callHandledElsewhere ?? 0);
   useEffect(() => {
     const count = callHandledElsewhere ?? 0;
@@ -1578,6 +1834,10 @@ export function useWebRTC({
     handledSeenRef.current = count;
     if (callStateRef.current !== "incoming") return;
     traceCallEnd("handled-elsewhere", { state: "incoming" });
+    if (hangupTimerRef.current) {
+      clearTimeout(hangupTimerRef.current);
+      hangupTimerRef.current = null;
+    }
     cleanupConnection();
     updateCallState("idle");
     pendingOfferRef.current = null;
@@ -1681,6 +1941,8 @@ export function useWebRTC({
         });
         localStreamRef.current = null;
       }
+      askingCameraRef.current?.getTracks().forEach((t) => t.stop());
+      letScreenSoundGo(screenSoundRef);
 
       if (pcRef.current) {
         pcRef.current.close();
@@ -1704,6 +1966,8 @@ export function useWebRTC({
     /** We are not sending any picture: an audio call, or a camera turned off. */
     isVideoOff: picture === null,
     isScreenSharing: picture === "screen",
+    /** The shared screen's sound goes with it (a tab's or the system's). False while sharing a screen without it. */
+    screenSound: picture === "screen" && screenSound,
     /** The peer is sending a picture we can show. */
     remoteHasVideo: remotePicture !== null,
     /** The picture the peer is sending is its screen. */
@@ -1733,6 +1997,11 @@ export function useWebRTC({
     screenShareError,
     /** Our last call rang out with no answer, for a few seconds. */
     noAnswer,
+    /**
+     * Our call rings the contact: it is `offering` and its offer went out. Not while the microphone or camera prompt is
+     * open, nor while the connection gathers: the caller's ringback plays from here, as `RING_MS` counts.
+     */
+    offerSent,
     mediaProblem: mediaProblemShown?.problem ?? null,
     /** New at each `mediaProblem` shown, the same reason again too: the notice is drawn (and said) anew. */
     mediaProblemId: mediaProblemShown?.id,

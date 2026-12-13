@@ -8,15 +8,17 @@ import { announceJoins } from "./announce";
 import { reportAppFrames } from "./appEvents";
 import { callApi, type ApiContext } from "./api";
 import { sinceSeq, type Params } from "./apiKit";
+import { callSocketDir } from "./calls/audioSocket";
 import { CallManager } from "./calls/manager";
+import { CompanionManager } from "./companion";
 import { MAX_LINE } from "./client";
 import { greeting, HELLO, newDaemonSecret, proof, removeDaemonSecret } from "./daemonProof";
 import { DaemonPresence } from "./daemonPresence";
 import { asCliError, CliError } from "./errors";
-import { EventHub, type GhostlyEvent } from "./events";
+import { EventHub, JOURNAL_MAX_BYTES, type GhostlyEvent } from "./events";
 import { GroupAutoJoin } from "./groupAuto";
 import { resumeHolds } from "./holds";
-import { ownFolder, ownProfile, privateFolder } from "./privateFolder";
+import { dropRuntimeFolder, ownFolder, ownProfile, privateFolder } from "./privateFolder";
 import { acquireLock, startingPath, type ProfilePaths } from "./profiles";
 import { startRuntime, type RuntimeOptions } from "./runtime/engine";
 import { flushCardUpdates } from "./statusCards";
@@ -28,6 +30,14 @@ import { flushCardUpdates } from "./statusCards";
  * took, and the journal still has the rest. A replay is the journal's size at most and does not count against it.
  */
 export const MAX_UNREAD = 8 * 1024 * 1024;
+
+/**
+ * The most every connection together may leave unread of the replays they asked for: past it, a new replay cuts the
+ * oldest connection still holding one. Each subscriber that asked `since: 0` and did not read held a whole journal (30
+ * clients: 1.3 GB, and 1.9 s without an answer). Cut, not ended: an ended connection keeps what it has not read until
+ * it reads, and `listen` reconnects after the last whole event it took. Two whole journals, so a replay never cuts itself.
+ */
+export const MAX_REPLAYS_UNREAD = 2 * JOURNAL_MAX_BYTES;
 
 /**
  * How many of a chat's newest messages the start reads to see whether the events are in step with its history: the
@@ -49,6 +59,8 @@ export interface Host {
 export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], version: string, options: RuntimeOptions = {}): Promise<Host> {
   // Before the lock, the store and the events journal are written there (WISP 1100 § Profiles and files).
   ownProfile(paths.dir);
+  // GHOSTLY_CALL_SOCKET_DIR: a wrong one is refused before the engine starts (the folder itself with the calls).
+  const socketDir = mode === "daemon" ? callSocketDir() : undefined;
   const locked = acquireLock(paths);
   // A daemon says it is starting until its socket listens (`serve`): a command that finds the profile held tells it
   // from a one-shot command (`startingDaemon`). Without it, `daemon status` said no daemon ran and `daemon stop` missed it.
@@ -59,40 +71,68 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
   // names finds room when 32 others wait (`GroupAutoJoin.autoJoins`).
   let groupAuto: GroupAutoJoin | undefined;
   const autoJoins = (chat: string): boolean => !!groupAuto?.autoJoins(chat);
+  // Online notices only from a daemon that says presence (`DaemonPresence.saysOnline`); a one-shot never says it.
+  let presence: DaemonPresence | undefined;
+  const onlineNotices = (): boolean => !!presence?.saysOnline();
   try {
-    runtime = await startRuntime(paths, { ...options, ...(mode === "daemon" ? { logJoins: true } : {}), autoJoins, keepNewest: BASELINE_NEWEST });
+    runtime = await startRuntime(paths, { ...options, ...(mode === "daemon" ? { logJoins: true } : {}), autoJoins, onlineNotices, keepNewest: BASELINE_NEWEST });
   } catch (error) {
     release();
     throw error;
   }
   const hub = new EventHub(paths.events);
   let calls!: CallManager;
-  let presence: DaemonPresence | undefined;
+  let companion!: CompanionManager;
   try {
-    await hub.open();
-    const node = runtime.server.node;
-    const now = node.getState();
-    // The histories read here are the attach's too: one that changes before the hub is attached is read again then.
-    const mark = runtime.server.historyMark;
-    const histories = new Map<string, readonly StoredMessage[]>(), newest = new Map<string, readonly StoredMessage[]>();
-    const whole = (id: string) => (id.startsWith("group:") ? node.groupMessages({ groupId: id.slice(6) }) : node.getMessages(id));
+    const { server, store } = runtime, node = server.node;
+    companion = new CompanionManager({ engine: node, hub, runtime, profileDir: paths.dir, live: mode === "daemon" });
     // A store that was closed holds every note the hub made, and a history the engine has not touched since is as it
     // was closed: its newest messages say whether the hub is in step with it. Otherwise the whole history is read.
     // Those newest messages come from the whole histories the engine's start read, where it kept them unwritten since.
-    const closed = !runtime.store.recovered;
-    const kept = runtime.server.takeStartNewest();
-    for (const id of [...now.links.map((link) => link.id), ...now.groups.map((group) => `group:${group.id}`)]) {
-      const page = closed && !runtime.server.historyChanged(id) ? kept.get(id) ?? await node.messagePage({ linkId: id, limit: BASELINE_NEWEST }) : null;
-      if (page && !page.more) histories.set(id, page.messages);
-      else if (page && hub.inStep(id, page.messages)) newest.set(id, page.messages);
-      else histories.set(id, await whole(id));
-    }
-    hub.baseline(now, histories, { newest, whole });
-    // A transfer that ended while the last run stopped has no transfer in the engine any more: its record tells its end.
-    await hub.ended((id) => fileStore.get(id));
-    announceJoins(hub, node);
+    const closed = !store.recovered;
+    // A one-shot hears a few chats at most (an offline one, only the ones it changes itself): each one's notes are read,
+    // and it is caught up, when its history's first event comes (`EventHub.perChat`). Not after a crash, which reads
+    // every history whole.
+    const oneByOne = mode === "one-shot" && closed;
+    await hub.open({ seen: !oneByOne });
+    const perChat = oneByOne && await hub.loadOwnNotes();
+    if (oneByOne && !perChat) await hub.loadSeen();
+    const kept = server.takeStartNewest();
+    const whole = (id: string) => (id.startsWith("group:") ? node.groupMessages({ groupId: id.slice(6) }) : node.getMessages(id));
+    const baseline = async () => {
+      const now = node.getState();
+      // The histories read here are the attach's too: one that changes before the hub is attached is read again then.
+      const mark = server.historyMark;
+      const histories = new Map<string, readonly StoredMessage[]>(), newest = new Map<string, readonly StoredMessage[]>();
+      for (const id of [...now.links.map((link) => link.id), ...now.groups.map((group) => `group:${group.id}`)]) {
+        const page = closed && !server.historyChanged(id) ? kept.get(id) ?? await node.messagePage({ linkId: id, limit: BASELINE_NEWEST }) : null;
+        if (page && !page.more) histories.set(id, page.messages);
+        else if (page && hub.inStep(id, page.messages)) newest.set(id, page.messages);
+        else histories.set(id, await whole(id));
+      }
+      hub.baseline(now, histories, { newest, files: (id) => node.fileMessages(id) });
+      // A transfer that ended while the last run stopped has no transfer in the engine any more: its record tells its end.
+      await hub.ended((id) => fileStore.get(id));
+      announceJoins(hub, node);
+      return { mark, ids: [...histories.keys(), ...newest.keys()] };
+    };
+    let read: { mark: number; ids: string[] };
+    if (perChat) {
+      const now = node.getState();
+      const ids = [...now.links.map((link) => link.id), ...now.groups.map((group) => `group:${group.id}`)];
+      // Each history read when it is caught up, from the attach on: one changed before it is read whole then.
+      read = { mark: server.historyMark, ids };
+      const untouched = new Set(ids.filter((id) => !server.historyChanged(id)));
+      hub.perChat(now, {
+        newest: async (id) => (untouched.has(id) ? kept.get(id) ?? await node.messagePage({ linkId: id, limit: BASELINE_NEWEST }) : null),
+        whole,
+        files: (id) => node.fileMessages(id),
+      });
+      await hub.ended((id) => fileStore.get(id));
+      announceJoins(hub, node);
+    } else read = await baseline();
     // Calls (WISP 1100 § Calls): only a daemon answers and places them; a one-shot still reports one that rings.
-    calls = new CallManager({ engine: node, emit: (type, id, fields) => hub.emit(type, id, fields), profileDir: paths.dir, answers: mode === "daemon" });
+    calls = new CallManager({ engine: node, emit: (type, id, fields) => hub.emit(type, id, fields), profileDir: paths.dir, socketDir, answers: mode === "daemon" });
     const manager = calls;
     hub.onCallSignal((chat, signal) => manager.onSignal(chat, signal));
     reportAppFrames(hub, node, paths.dir);
@@ -100,8 +140,9 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
     const joiner = new GroupAutoJoin({ engine: node, profileDir: paths.dir, joins: mode === "daemon" });
     groupAuto = joiner;
     hub.onState((s) => joiner.check(s));
-    runtime.server.attach(hub.sink, { mark, ids: [...histories.keys(), ...newest.keys()] });
+    server.attach(hub.sink, read);
     joiner.check(node.getState());
+    await companion.startLive();
     // Presence (`settings set daemonPresence true`): only a daemon says it, while it runs.
     if (mode === "daemon") {
       const said = new DaemonPresence(node);
@@ -110,12 +151,13 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
       said.check(node.getState());
     }
   } catch (error) {
+    await companion?.close().catch(() => {});
     hub.release();
     await runtime.close().catch(() => {});
     release();
     throw error;
   }
-  const ctx: ApiContext = { runtime, hub, mode, version, calls, groupAuto };
+  const ctx: ApiContext = { runtime, hub, mode, version, calls, groupAuto, companion };
   resumeHolds(ctx);
   let closing: Promise<void> | null = null;
   return {
@@ -123,8 +165,15 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
     close: () => (closing ??= (async () => {
       // Every call is hung up, and every card update still waiting for its time sent, while the engine can still tell the contact.
       await Promise.all([calls.stopAll(), flushCardUpdates(ctx)]).catch(() => {});
+      // The engine hands its state over 50 ms after a change: a one-shot's `chat rename` or `chat remove` returned
+      // before that, and its event was never said (nor by the next start, which takes the chats as they are).
+      // Before presence stops: it reads every state, and one after its stop said `active` again with a new timer.
+      hub.sink.post({ kind: "state", state: runtime.server.node.getState() });
       presence?.stop();
       runtime.server.detach(hub.sink);
+      // The chats still being caught up (`EventHub.perChat`) read their histories: before the engine closes.
+      await hub.caughtUp();
+      await companion.close().catch(() => {});
       // The seqs reserved past the last event go back, so the next start numbers on from it (`EventHub.release`).
       hub.release();
       await runtime.close().catch(() => {});
@@ -161,12 +210,13 @@ export async function serve(host: Host): Promise<Served> {
   const secret = newDaemonSecret(ctx.runtime.paths.dir);
   const sockets = new Set<Socket>();
   const answering = new Set<Promise<void>>();
+  const replays = new Set<Socket>();
   const stopping = new AbortController();
   ctx.stopping = stopping.signal;
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
-    connection(ctx, socket, secret, answering);
+    connection(ctx, socket, secret, answering, replays);
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -180,9 +230,14 @@ export async function serve(host: Host): Promise<Served> {
   return {
     server,
     close: () => (closing ??= new Promise<void>((resolve) => {
-      // First: a greeting copied from this daemon proves nothing once it has stopped.
+      // The socket first (its file goes at once), then the secret: a greeting copied from this daemon proves nothing once
+      // it has stopped. The other way round, a client that found the secret gone in between (a read whose hello's
+      // answer came just before) asked again on the socket still listening, and the close ended that connection as well:
+      // "The daemon went away before it answered chat.list, twice".
+      // The socket's file goes as the server closes; the folder made for it outside the profile goes once it has, when
+      // empty: before the profile's lock is let go, so no next daemon of the profile has a socket in it yet.
+      server.close(() => { dropRuntimeFolder(path); resolve(); });
       removeDaemonSecret(ctx.runtime.paths.dir);
-      server.close(() => resolve());
       // The waits still open answer with what they know (`waits.ts`) before their connections end: a `send --wait`
       // ended by a restart has its `messageId`, and its message goes on, where it failed as "The daemon went away".
       stopping.abort();
@@ -252,20 +307,26 @@ function ownerOnlyUmask(): (() => void) | null {
 /** A client's nonce: 16 to 64 bytes as lowercase hex, so the proof is over nothing but a nonce. */
 const NONCE = /^(?:[0-9a-f]{2}){16,64}$/;
 
-/** `answering`: the calls of every connection still open, which a stopping daemon answers before it ends them. */
-function connection(ctx: ApiContext, socket: Socket, secret: Buffer, answering: Set<Promise<void>>): void {
+/**
+ * `answering`: the calls of every connection still open, which a stopping daemon answers before it ends them.
+ * `replays`: the connections whose replay is not read yet, oldest first (`MAX_REPLAYS_UNREAD`).
+ */
+function connection(ctx: ApiContext, socket: Socket, secret: Buffer, answering: Set<Promise<void>>, replays: Set<Socket>): void {
   const unsubscribes: (() => void)[] = [];
   // A replay raises the limit by what it wrote; once the client has read everything, it is MAX_UNREAD again.
   let limit = MAX_UNREAD;
   const unsubscribe = () => { for (const off of unsubscribes.splice(0)) off(); };
+  // The client that asked the calls still open went away (Ctrl-C on the command): `CallScope.gone`.
+  const gone = new AbortController();
+  socket.on("close", () => gone.abort());
   // Ended, not destroyed: the client still reads whole lines up to the last one written, then the end.
   const write = (value: unknown, replayed = false) => {
     if (socket.destroyed || socket.writableEnded) return;
     if (!replayed && socket.writableLength > limit) { unsubscribe(); socket.end(); return; }
     socket.write(JSON.stringify(value) + "\n");
   };
-  socket.on("drain", () => { limit = MAX_UNREAD; });
-  socket.on("close", unsubscribe);
+  socket.on("drain", () => { limit = MAX_UNREAD; replays.delete(socket); });
+  socket.on("close", () => { replays.delete(socket); unsubscribe(); });
   socket.on("error", () => {});
   // Before anything is read: a client writes nothing until this proves the daemon (`provesGreeting`).
   write(greeting(secret));
@@ -279,6 +340,9 @@ function connection(ctx: ApiContext, socket: Socket, secret: Buffer, answering: 
     if (!line.trim()) return;
     let request: Request;
     try { request = JSON.parse(line) as Request; } catch { write({ id: null, error: new CliError("bad_request", "Not JSON").toJSON() }); return; }
+    // `null` threw below (an uncaught exception), and the lines that came with it in one chunk went unanswered; a list
+    // or a number was told "method is required".
+    if (typeof request !== "object" || request === null || Array.isArray(request)) { write({ id: null, error: new CliError("bad_request", 'A request is a JSON object: {"id", "method", "params"}').toJSON() }); return; }
     const id = typeof request.id === "number" || typeof request.id === "string" ? request.id : null;
     if (typeof request.method !== "string") { write({ id, error: new CliError("bad_request", "method is required").toJSON() }); return; }
     if (request.method === HELLO) {
@@ -305,11 +369,25 @@ function connection(ctx: ApiContext, socket: Socket, secret: Buffer, answering: 
       let last = since;
       for (const event of replay) { write({ event }, true); last = event.seq; }
       limit = Math.max(limit, socket.writableLength + MAX_UNREAD);
+      // Unread until it drains (a replay that fit in the socket's own buffer never waited); past the bound, the oldest
+      // others are cut, this one never.
+      if (socket.writableNeedDrain) {
+        replays.add(socket);
+        let held = 0;
+        for (const other of replays) held += other.writableLength;
+        for (const other of replays) {
+          if (held <= MAX_REPLAYS_UNREAD) break;
+          if (other === socket) continue;
+          held -= other.writableLength;
+          replays.delete(other);
+          other.destroy();
+        }
+      }
       replaying = false;
       for (const event of queued) if (event.seq > last) write({ event });
       return;
     }
-    const answered = callApi(ctx, request.method, request.params ?? {}).then(
+    const answered = callApi(ctx, request.method, request.params ?? {}, { gone: gone.signal }).then(
       (result) => write({ id, result: result ?? null }),
       (error) => write({ id, error: asCliError(error).toJSON() }),
     );

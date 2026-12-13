@@ -5,14 +5,18 @@ import { INVITE_TAKEN } from "@ghostly/core";
 import type { EngineState } from "@ghostly/browser/shared/types";
 import { normalizeMintUrl } from "@ghostly/browser/engine/wallet";
 import { callApi, type ApiContext } from "../src/api";
+import { parseArgs } from "../src/args";
+import { COMMANDS, idSlot, positionals } from "../src/commands";
+import { pairs } from "../src/commands/shared";
 import { asCliError } from "../src/errors";
-import { invoiceNetwork, paymentJson } from "../src/wallets";
+import { paymentJson } from "../src/wallets";
+import { chatViewOf, deskOf } from "./support/chatView";
 // covers: headless.wallets, headless.payments, headless.engine-passthrough
 
 /** The wallet and payment methods over a fake engine: what they refuse before the engine is asked. */
 function fake() {
   const node = {
-    getState: () => ({
+    chatView: chatViewOf, getState: () => ({
       links: [
         { id: "chat-one", label: "Alice", peerPubKeyZ32: "p", createdAt: 1, lastMessageAt: 0, profile: "paired-chat/1" },
         // An invite nobody took yet.
@@ -39,12 +43,14 @@ function fake() {
             { id: "webln", label: "Browser wallet (WebLN)", fields: [] }] },
           { type: "fedimint", network: "testnet", available: true, needs: "invite" },
           { type: "spark", network: "mainnet", available: true, needs: "apiKey" }],
-        networks: { testnet: { mints: [], balance: 42, history: [{ id: "h" }], feesPaid: 0, lightnings: [{ card: "cashu", balance: 42, status: "ready" }] }, mainnet: { mints: [], balance: 0, history: [], feesPaid: 0 } },
+        networks: { testnet: { mints: [], balance: 42, history: [{ id: "h" }], feesPaid: 0, lightnings: [{ card: "cashu", providerId: "cashu-mint", balance: 42, status: "ready" }] }, mainnet: { mints: [], balance: 0, history: [], feesPaid: 0 } },
       },
     }) as unknown as EngineState,
     walletCreate: vi.fn(async (p: { type: string; network: string }) => ({ id: `${p.type}:${p.network}`, type: p.type, network: p.network, config: {} })),
     walletRemove: vi.fn(async (_: unknown): Promise<void> => { throw new Error("This wallet still holds 42 sats on this device"); }),
     walletTestCoins: vi.fn(async () => ({ amount: 10000, unit: "test sats" })),
+    // As the engine reads the store: the newest `limit` of a long history (here, 1,000 movements).
+    walletHistory: vi.fn(async ({ limit }: { network: string; limit: number }) => Array.from({ length: Math.min(limit, 1_000) }, (_, i) => (i ? { id: `tx-${i}` } : { id: "h" }))),
     walletQuoteInvoice: vi.fn(async () => ({ quote: "q", mint: "m", amount: 10, feeReserve: 3 })),
     walletPayQuote: vi.fn(async (_: unknown) => ({ paid: true })),
     sendPayment: vi.fn(async (_: { timestamp: number }) => ({ paymentId: "p1" })),
@@ -57,6 +63,9 @@ function fake() {
     bitcoinReceiveAddress: vi.fn(async (_: unknown) => "tb1q"),
     connect: vi.fn(async (_: unknown) => undefined),
     setChatPaymentMethods: vi.fn(async (_: unknown) => undefined),
+    // The payments and the wallet as the state lists them, read without it (`node.desk`, `node.walletView`).
+    get desk() { return deskOf(this); },
+    get walletView(): EngineState["wallet"] { return this.getState().wallet; },
   };
   const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {} }, mode: "daemon", version: "t" } as unknown as ApiContext;
   return { ctx, node };
@@ -79,7 +88,7 @@ describe("wallets", () => {
       const s = engine();
       s.wallet.wallets = [...s.wallet.wallets!, { id: "lightning:testnet:nwc1", type: "lightning", network: "testnet", config: {}, card: "nwc1", name: "Hub", receive: false }];
       const networks = s.wallet.networks!;
-      networks.testnet = { ...networks.testnet, balance: 30, lightnings: [{ card: "cashu", providerId: "cashu-mint", balance: 42, status: "ready" }, { card: "nwc1", providerId: "nwc", balance: 500, status: "ready" }] } as typeof networks.testnet;
+      networks.testnet = { ...networks.testnet, balance: 30, lightnings: [{ card: "cashu", providerId: "cashu-mint", balance: 42, status: "ready" }, { card: "nwc1", providerId: "nwc", balance: 500, status: "ready", read: true }] } as typeof networks.testnet;
       return s;
     };
     const listed = await callApi(ctx, "wallet.list", {}) as { wallets: { id: string; balance: number }[] };
@@ -128,6 +137,34 @@ describe("wallets", () => {
     expect(await list()).toEqual([["1500000", null]]);
   });
 
+  it("a Lightning card's or a Bitcoin wallet's balance not read now is null with its status, never the last one read", async () => {
+    // Found in a bug hunt: a one-shot `wallet list` on a profile a daemon had run answered the balance that daemon last
+    // read (the view's `balanceAt` copy) as `connecting`, and a source connected but not read yet its 0, where the
+    // app's total says "?".
+    const { ctx, node } = fake();
+    const engine = node.getState;
+    type Source = { status: string; balance?: number; read?: true; balanceAt?: number; error?: string };
+    let source: Source = { status: "connecting", balance: 500, balanceAt: 1 };
+    node.getState = () => {
+      const s = engine();
+      s.wallet.wallets = [{ id: "bitcoin:testnet", type: "bitcoin", network: "testnet", config: {} }, { id: "lightning:testnet:nwc1", type: "lightning", network: "testnet", config: {}, card: "nwc1", name: "Hub", receive: false }];
+      const networks = s.wallet.networks!;
+      networks.testnet = { ...networks.testnet, bitcoin: { ...source }, lightnings: [{ card: "nwc1", providerId: "nwc", ...source }] } as unknown as typeof networks.testnet;
+      return s;
+    };
+    const list = async () => (await callApi(ctx, "wallet.list", {}) as { wallets: { balance: number | null; status: string | null }[] }).wallets.map((w) => [w.balance, w.status]);
+    expect(await list()).toEqual([[null, "connecting"], [null, "connecting"]]);
+    source = { status: "ready", balance: 0 };
+    expect(await list()).toEqual([[null, "reading"], [null, "reading"]]);
+    source = { status: "ready", balance: 500, read: true, error: "no answer" };
+    expect(await list()).toEqual([[null, "error"], [null, "error"]]);
+    source = { status: "ready", balance: 500, read: true };
+    expect(await list()).toEqual([[500, "ready"], [500, "ready"]]);
+    // A source read that shares no balance (NWC without get_balance) never will: ready, not reading for good.
+    source = { status: "ready", read: true };
+    expect(await list()).toEqual([[null, "ready"], [null, "ready"]]);
+  });
+
   it("refuse Bark before the engine, pass Fedimint's invite on, and draw a BDK phrase that is never answered", async () => {
     const { ctx, node } = fake();
     await expect(callApi(ctx, "wallet.create", { type: "bark" })).rejects.toMatchObject({ code: "unavailable" });
@@ -163,6 +200,20 @@ describe("wallets", () => {
     expect(node.setChatPaymentMethods.mock.calls.at(-1)![0]).toEqual({ linkId: "chat-one", methods: { cashu: true }, networks: { cashu: ["testnet"] } });
   });
 
+  it("chat.accept with a method and no on turns it on, as `chat accept <chat> <method>` does; only on: false turns it off", async () => {
+    // Found in a bug hunt: over the socket a missing `on` read as false and the chat silently stopped taking the method.
+    const { ctx, node } = fake();
+    await callApi(ctx, "chat.accept", { chat: "Alice", method: "cashu" });
+    expect(node.setChatPaymentMethods.mock.calls.at(-1)![0]).toEqual({ linkId: "chat-one", methods: { cashu: true } });
+    await callApi(ctx, "chat.accept", { chat: "Alice", method: "cashu", networks: ["testnet"] });
+    expect(node.setChatPaymentMethods.mock.calls.at(-1)![0]).toEqual({ linkId: "chat-one", methods: { cashu: true }, networks: { cashu: ["testnet"] } });
+    await callApi(ctx, "chat.accept", { chat: "Alice", method: "cashu", on: false });
+    expect(node.setChatPaymentMethods.mock.calls.at(-1)![0]).toEqual({ linkId: "chat-one", methods: { cashu: false } });
+    // An `on` that is no boolean is refused, never read as on.
+    await expect(callApi(ctx, "chat.accept", { chat: "Alice", method: "cashu", on: "false" })).rejects.toMatchObject({ code: "bad_request" });
+    expect(node.setChatPaymentMethods).toHaveBeenCalledTimes(3);
+  });
+
   it("chat.accept with no method answers what the chat takes now and changes nothing", async () => {
     // Found in a bug hunt: no command showed which ways of paying a chat takes; `chat accept bob` was a usage error.
     const { ctx, node } = fake();
@@ -195,6 +246,24 @@ describe("wallets", () => {
     expect(await callApi(ctx, "wallet.remove", { type: "lightning", card: "cashu" })).toEqual({ removed: { type: "lightning", network: "testnet", card: "cashu" } });
     expect(node.walletRemove.mock.calls.at(-1)![0]).toMatchObject({ type: "lightning", card: "cashu" });
     expect(await callApi(ctx, "wallet.faucet", { type: "lightning", card: "cashu" })).toEqual({ amount: 10000, unit: "test sats" });
+  });
+
+  it("an empty --card is a usage error, not the network's default card or the whole wallet", async () => {
+    // Found in a bug hunt: `wallet remove cashu --card "$CARD"` with CARD unset removed the whole Cashu wallet (exit 0),
+    // and `pay … --card ""` paid from the default card, as if no card had been named.
+    const { ctx, node } = fake();
+    for (const [method, params] of [
+      ["wallet.remove", { type: "cashu", card: "" }],
+      ["wallet.remove", { type: "lightning", card: "" }],
+      ["wallet.faucet", { type: "lightning", card: "" }],
+      ["wallet.receive", { amount: 10, card: "" }],
+      ["pay", { target: "lnbc1", card: "" }],
+      ["chat.request", { chat: "Alice", amount: 10, card: "" }],
+      ["chat.payRequest", { chat: "Alice", payment: "test", card: "" }],
+    ] as const) {
+      await expect(callApi(ctx, method, params), method).rejects.toMatchObject({ code: "usage", message: "--card needs a Lightning card id (ghostly wallet list)" });
+    }
+    for (const fn of [node.walletRemove, node.walletTestCoins, node.walletReceiveLightning, node.walletQuoteInvoice, node.requestPayment, node.payRequest]) expect(fn).not.toHaveBeenCalled();
   });
 
   it("the faucet is Testnet's only", async () => {
@@ -262,8 +331,11 @@ describe("wallets", () => {
       [() => {}, "payment.check", { chat: "Alice", payment: "sent" }, "bad_request", /^"sent" is a payment you sent: payment check is for a request the contact made of you$/],
       [() => {}, "payment.check", { chat: "Alice", payment: "asked" }, "bad_request", /^"asked" is your own request: /],
       [() => node.payRequest.mockRejectedValueOnce(new Error("This request is no longer open")), "chat.payRequest", { chat: "Alice", payment: "test" }, "refused"],
+      [() => {}, "chat.payRequest", { chat: "Alice", payment: "asked" }, "bad_request", /^"asked" is your own request: the contact pays it$/],
       [() => node.walletPayQuote.mockRejectedValueOnce(new Error("This invoice is already paid")), "pay", { target: "lntbs10u1pxyz" }, "refused"],
       [() => node.sendPayment.mockRejectedValueOnce(unsettled), "chat.pay", { chat: "Alice", amount: 3 }, "unavailable", /^testnut\.cashu\.space has not answered yet\. The payment was not made\./],
+      // As the engine's payment desk throws it: its NoEcashError, a plain Error that says so with `unsettled`.
+      [() => node.sendPayment.mockRejectedValueOnce(Object.assign(new Error(unsettled.message), { unsettled: true })), "chat.pay", { chat: "Alice", amount: 3 }, "unavailable", /^testnut\.cashu\.space has not answered yet\./],
     ];
     const answered = [], wanted = [];
     for (const [arrange, method, params, code, message] of cases) {
@@ -313,7 +385,11 @@ describe("wallets", () => {
     node.walletTestCoins.mockRejectedValueOnce(noMint());
     expect(await answer("wallet.faucet", { type: "cashu" })).toMatchObject({ code: "unavailable" });
     const engine = node.getState;
-    node.getState = () => { const s = engine(); s.wallet.wallets!.push(...[{ id: "arkade:testnet", type: "arkade", network: "testnet", config: {} }, { id: "bitcoin:testnet", type: "bitcoin", network: "testnet", config: {} }] as never[]); return s; };
+    node.getState = () => { const s = engine(); s.wallet.wallets!.push(...[{ id: "arkade:testnet", type: "arkade", network: "testnet", config: {} }, { id: "bitcoin:testnet", type: "bitcoin", network: "testnet", config: {} }, { id: "usdt:testnet", type: "usdt", network: "testnet", config: {} }] as never[]); return s; };
+    // A USDT wallet there but locked, or not connected yet: the engine's words are the way on (unlock it, or wait).
+    const locked = "The faucet did not pay: Unlock your USDT wallet or wait for it to connect";
+    node.walletTestCoins.mockRejectedValueOnce(new Error(locked));
+    expect(await answer("wallet.faucet", { type: "usdt" })).toEqual({ code: "engine", message: locked });
     expect(await answer("wallet.address", { type: "arkade" })).toEqual({ code: "unavailable", message: "No arkade wallet with an address on testnet" });
     node.bitcoinReceiveAddress.mockRejectedValueOnce(new Error("No Bitcoin source is set up"));
     expect(await answer("wallet.address", { type: "bitcoin" })).toEqual({ code: "unavailable", message: "No Bitcoin source is set up" });
@@ -324,6 +400,11 @@ describe("wallets", () => {
     // The faucet of a Lightning card with no source of its own is the test mint's.
     node.walletTestCoins.mockRejectedValueOnce(noMint());
     expect(await answer("wallet.faucet", { type: "lightning" })).toEqual(none("cashu", "Cashu"));
+    // Found in a bug hunt: USDT's faucet with no USDT wallet said "Unlock your USDT wallet or wait for it to connect" as
+    // `engine`. Told before the faucet is asked.
+    node.walletTestCoins.mockClear().mockRejectedValue(new Error(locked));
+    expect(await answer("wallet.faucet", { type: "usdt" })).toEqual(none("usdt", "USDT"));
+    expect(node.walletTestCoins).not.toHaveBeenCalled();
     node.walletReceiveLightning.mockRejectedValueOnce(new Error("No mint could create an invoice: No mint configured"));
     expect(await answer("wallet.receive", { amount: 100 })).toEqual(none("cashu", "Cashu"));
     node.bitcoinReceiveAddress.mockRejectedValueOnce(new Error("No Bitcoin source is set up"));
@@ -341,6 +422,17 @@ describe("wallets", () => {
     expect(node.walletCreate).toHaveBeenCalledOnce();
   });
 
+  it("a wallet connection link given as --provider is refused without its secret", async () => {
+    // Found in a bug hunt: the refusal quoted the value whole, so a NWC link typed in the wrong place printed its secret.
+    const { ctx, node } = fake();
+    const secret = "b".repeat(64);
+    const link = `nostr+walletconnect://${"a".repeat(64)}?relay=wss%3A%2F%2Frelay.example&secret=${secret}`;
+    const error = asCliError(await callApi(ctx, "wallet.create", { type: "lightning", provider: link }).catch((e: unknown) => e));
+    expect({ code: error.code, message: error.message }).toEqual({ code: "bad_request", message: "No lightning source (a wallet connection link) on testnet (ghostly wallet list)" });
+    expect(JSON.stringify(error)).not.toContain(secret);
+    expect(node.walletCreate).not.toHaveBeenCalled();
+  });
+
   it("a source or a field left out, or one the wallet does not take, is refused naming the flag, before the engine is asked", async () => {
     // Found in a bug hunt: each was `engine` (exit 1) in the app's words ("Enter connection uri", "try again"), naming
     // no flag, or the flag was dropped without a word.
@@ -351,7 +443,10 @@ describe("wallets", () => {
     };
     expect(await refusal({ type: "lightning" })).toEqual({ code: "bad_request", message: "lightning needs --provider: one of nwc (ghostly wallet list)" });
     expect(await refusal({ type: "lightning", provider: "nwc" })).toEqual({ code: "bad_request", message: "nwc needs --value uri=<nostr+walletconnect://…>" });
-    expect(await refusal({ type: "lightning", provider: "nwc", values: { bogus: "1" } })).toEqual({ code: "bad_request", message: "nwc takes no --value bogus: its fields are uri" });
+    // A secret given with no name= but with a base64 `=` (a macaroon, a rune, an API key) reads as its own name: never said.
+    const macaroon = "AgEDbG5kAvgBAwoQ3b7x9QnQyZk6Y2l8m1Z0aBIBMBoWCgdhZGRyZXNzEgRyZWFkEgV3cml0ZRoTCgRpbmZvEgRyZWFk";
+    expect(await refusal({ type: "lightning", provider: "nwc", values: pairs([`${macaroon}==`]) })).toEqual({ code: "bad_request", message: "one --value names no field of nwc: its fields are uri" });
+    expect(await refusal({ type: "lightning", provider: "nwc", values: { bogus: "1" } })).toEqual({ code: "bad_request", message: "one --value names no field of nwc: its fields are uri" });
     expect(await refusal({ type: "bitcoin", values: { network: "signet" } })).toEqual({ code: "bad_request", message: "bdk needs --value script=<bip84|bip86>" });
     expect(await refusal({ type: "fedimint" })).toEqual({ code: "bad_request", message: "fedimint needs --invite <fed11…>" });
     expect(await refusal({ type: "spark", network: "mainnet" })).toEqual({ code: "bad_request", message: "spark on mainnet needs --api-key <key> (or api-key=… on --stdin)" });
@@ -372,15 +467,62 @@ describe("wallets", () => {
     await expect(callApi(ctx, "wallet.history", { limit: 1.5 })).rejects.toMatchObject({ code: "bad_request", message: "limit must be a whole number from 1 to 10000" });
     expect(await callApi(ctx, "wallet.history", { limit: 1 })).toEqual({ network: "testnet", history: [{ id: "h" }] });
   });
+
+  it("history answers as many entries as --limit asks, past the wallet view's newest 100", async () => {
+    // Found in a performance hunt: --limit 500 sliced the view's 100 movements and printed 100, saying nothing.
+    const { ctx, node } = fake();
+    const answer = await callApi(ctx, "wallet.history", { limit: 500 }) as { network: string; history: { id: string }[] };
+    expect(node.walletHistory).toHaveBeenCalledWith({ network: "testnet", limit: 500 });
+    expect(answer.network).toBe("testnet");
+    expect(answer.history).toHaveLength(500);
+    expect(answer.history[499]).toEqual({ id: "tx-499" });
+  });
+
+  it("chat request --method usdt reads the amount in USDT, as the app's composer does, and answers the amount asked", async () => {
+    // Found in a bug hunt: "5" reached the engine as 5 base units (0.000005 USDT, plus the engine's 1-999 unit tag), and
+    // the answer was only {chat, paymentId}: nothing said the request asked about 0.0005 USDT.
+    const { ctx, node } = fake();
+    const engine = node.getState;
+    const saved: EngineState["payments"] = {};
+    node.getState = () => {
+      const s = engine();
+      s.wallet.networks!.testnet = { ...s.wallet.networks!.testnet, usdt: { configured: true, locked: false, read: true, balance: "0", gasBalance: "0", decimals: 6 } } as unknown as NonNullable<typeof s.wallet.networks>["testnet"];
+      return { ...s, payments: { ...s.payments, ...saved } };
+    };
+    // As the engine does: the amount plus a tag of 1-999 base units, saved with the wallet's target.
+    node.requestPayment.mockImplementation(async (p) => {
+      const { amount, method } = p as unknown as { amount: number; method?: string };
+      saved.r1 = method !== "usdt" ? { id: "r1", linkId: "chat-one", kind: "request", direction: "out", amount, unit: "sat", state: "pending", createdAt: 3, network: "testnet" }
+        : { id: "r1", linkId: "chat-one", kind: "request", direction: "out", amount: amount + 417, unit: "testusdt", state: "pending", createdAt: 3, network: "testnet",
+          target: { method: "usdt", network: "sepolia", provider: "p", asset: "TEST-USDT", unit: "token-base", address: "0x1", chainId: 11155111, token: "0x2", decimals: 6, expiresAt: 9 } } as EngineState["payments"][string];
+      return { paymentId: "r1" };
+    });
+    const request = (argv: string[]) => {
+      const command = COMMANDS["chat request"];
+      const parsed = parseArgs(argv, command.options ?? {}, idSlot(command));
+      return callApi(ctx, "chat.request", command.params!(parsed, positionals(command, parsed.positionals)));
+    };
+    expect(await request(["Alice", "5", "--method", "usdt"])).toEqual({ chat: "chat-one", paymentId: "r1", amount: 5_000_417, unit: "testusdt", decimals: 6 });
+    expect(node.requestPayment.mock.calls.at(-1)![0]).toMatchObject({ amount: 5_000_000, method: "usdt" });
+    await request(["Alice", "0.25", "--method", "usdt"]);
+    expect(node.requestPayment.mock.calls.at(-1)![0]).toMatchObject({ amount: 250_000 });
+    // More decimals than the token has is the person's value, refused before the engine, as the composer refuses it.
+    const calls = node.requestPayment.mock.calls.length;
+    await expect(request(["Alice", "0.0000001", "--method", "usdt"])).rejects.toMatchObject({ code: "bad_request", message: expect.stringMatching(/6 decimal places/) });
+    // Named as the usage line names it (`chat request <chat> <sats>`): before, "<amount> with --method usdt …".
+    for (const typed of ["0", "0.0", "x", "1e3", ".5"]) expect(() => request(["Alice", typed, "--method", "usdt"]), typed).toThrow(/^<sats> with --method usdt is USDT above 0/);
+    expect(node.requestPayment).toHaveBeenCalledTimes(calls);
+    // `payment list` says the decimals of a token amount; a sats one carries none.
+    const listed = await callApi(ctx, "payment.list", {}) as { payments: { id: string; amount: number; unit: string; decimals?: number }[] };
+    expect(listed.payments.find((p) => p.id === "r1")).toMatchObject({ amount: 250_417, unit: "testusdt", decimals: 6 });
+    expect(listed.payments.find((p) => p.id === "req")).not.toHaveProperty("decimals");
+    // Sats stay whole sats, and the answer says them too.
+    expect(await request(["Alice", "5"])).toEqual({ chat: "chat-one", paymentId: "r1", amount: 5, unit: "sat" });
+    expect(node.requestPayment.mock.calls.at(-1)![0]).toMatchObject({ amount: 5 });
+  });
 });
 
 describe("real money", () => {
-  it("an invoice's network comes from its prefix", () => {
-    expect(invoiceNetwork("lnbc10u1pxyz")).toBe("mainnet");
-    expect(invoiceNetwork("lightning:LNTBS1pxyz")).toBe("testnet");
-    expect(invoiceNetwork("lnbcrt500n1pxyz")).toBe("testnet");
-    expect(invoiceNetwork("hello")).toBeNull();
-  });
 
   it("a received Fedimint payment says its network and fedimint as its method", () => {
     const received = { id: "p", linkId: "l", kind: "payment", direction: "in", amount: 1_200, unit: "sat", state: "settled", createdAt: 1, federation: "f" } as const;
@@ -424,6 +566,48 @@ describe("real money", () => {
     const { ctx, node } = fake();
     await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", maxFee: 2 })).rejects.toMatchObject({ code: "refused" });
     expect(node.walletPayQuote).not.toHaveBeenCalled();
+  });
+
+  it("an invoice for another amount than --amount is refused before paying", async () => {
+    const { ctx, node } = fake();
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", amount: 5 })).rejects.toMatchObject({ code: "refused", message: expect.stringMatching(/10 sats.*5/) });
+    expect(node.walletPayQuote).not.toHaveBeenCalled();
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", amount: 10 })).resolves.toMatchObject({ amount: 10, paid: true });
+    expect(node.walletPayQuote).toHaveBeenCalledTimes(1);
+  });
+
+  it("pay's refusals say 1 sat, not 1 sats", async () => {
+    // Found in a bug hunt: "takes from 1 to 1 sats", "The invoice asks 1 sats" and "The fee may reach 1 sats" (a 1-sat
+    // fee reserve with --max-fee 0 is common).
+    const { ctx, node } = fake();
+    node.walletQuoteInvoice.mockResolvedValue({ quote: "q", mint: "m", amount: 1, feeReserve: 1 });
+    await expect(callApi(ctx, "pay", { target: "lntbs10n1pxyz", maxFee: 0 })).rejects.toMatchObject({ code: "refused", message: "The fee may reach 1 sat, more than the 0 allowed" });
+    await expect(callApi(ctx, "pay", { target: "lntbs10n1pxyz", amount: 2 })).rejects.toMatchObject({ code: "refused", message: "The invoice asks 1 sat, not the 2 given with --amount" });
+    Object.assign(node, { lnurlResolve: vi.fn(async () => ({ id: "l", domain: "example.com", minSat: 1, maxSat: 1 })) });
+    await expect(callApi(ctx, "pay", { target: "alice@example.com", amount: 2 })).rejects.toMatchObject({ code: "refused", message: "example.com takes from 1 to 1 sat" });
+    node.walletQuoteInvoice.mockResolvedValue({ quote: "q", mint: "m", amount: 10, feeReserve: 3 });
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", maxFee: 2 })).rejects.toMatchObject({ message: "The fee may reach 3 sats, more than the 2 allowed" });
+    expect(node.walletPayQuote).not.toHaveBeenCalled();
+  });
+
+  it("a fraction of a sat is refused as a bad request, as the CLI's flags refuse it", async () => {
+    // Found in a bug hunt: over the socket `chat.pay {amount: 1.5}` reached the engine with the fraction (refused there
+    // as an engine error), and `pay {maxFee: 0.5}` was taken as a cap.
+    const { ctx, node } = fake();
+    node.walletQuoteInvoice.mockResolvedValue({ quote: "q", mint: "m", amount: 10, feeReserve: 0 });
+    Object.assign(node, { lnurlResolve: vi.fn(async () => ({ id: "l", domain: "example.com", minSat: 1, maxSat: 1000 })), lnurlInvoice: vi.fn(async () => ({ invoice: "lntbs10u1pxyz" })) });
+    const whole = (name: string, min: number) => ({ code: "bad_request", message: `${name} must be a whole number from ${min} to ${Number.MAX_SAFE_INTEGER}` });
+    await expect(callApi(ctx, "chat.pay", { chat: "Alice", amount: 1.5 })).rejects.toMatchObject(whole("amount", 1));
+    await expect(callApi(ctx, "chat.request", { chat: "Alice", amount: 2.5 })).rejects.toMatchObject(whole("amount", 1));
+    await expect(callApi(ctx, "wallet.receive", { amount: 100.5 })).rejects.toMatchObject(whole("amount", 1));
+    await expect(callApi(ctx, "pay", { target: "alice@example.com", amount: 10.5 })).rejects.toMatchObject(whole("amount", 1));
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", amount: 10.5 })).rejects.toMatchObject(whole("amount", 1));
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", maxFee: 0.5 })).rejects.toMatchObject(whole("maxFee", 0));
+    await expect(callApi(ctx, "chat.payRequest", { chat: "Alice", payment: "test", maxFee: 0.5 })).rejects.toMatchObject(whole("maxFee", 0));
+    for (const spy of [node.sendPayment, node.requestPayment, node.walletReceiveLightning, node.walletPayQuote, node.payRequest]) expect(spy).not.toHaveBeenCalled();
+    // A USDT amount given as text is still USDT, turned into base units.
+    await expect(callApi(ctx, "chat.request", { chat: "Alice", amount: "0.25", method: "usdt" })).resolves.toMatchObject({ paymentId: "r1" });
+    expect(node.requestPayment.mock.calls.at(-1)![0]).toMatchObject({ amount: 250_000 });
   });
 });
 

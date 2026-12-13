@@ -1,12 +1,19 @@
-import { flushSessionDraft, getSessionDraft, setSessionDraft, setSessionDraftLater } from "../lib/storage";
+import { flushSessionDraft, getSessionDraft, getSessionDraftMentions, setSessionDraft, setSessionDraftLater } from "../lib/storage";
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, type ClipboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { PaymentComposer } from "./PaymentComposer";
-import { ComposerIdentityPicker, useSharedIdentityCount } from "./identities/ComposerIdentities";
+import { useSharedIdentityCount } from "./identities/sharedIdentityCount";
+import { lazyPart } from "./LazyPart";
+const ComposerIdentityPicker = lazyPart(
+  () => import("./identities/ComposerIdentities").then((m) => m.ComposerIdentityPicker),
+  { dialog: true, closeOf: (p) => p.onClose, fallbackOf: (p) => p.anchorRef },
+);
 import { VoiceRecorderButton } from "./voice/VoiceRecorderButton";
 import { canRecordVoice } from "../lib/voiceRecorder";
-import type { LinkPreview, TypingKind, VoiceMeta } from "@ghostly/core";
+import { sanitizeFileName, type LinkPreview, type TypingKind, type VoiceMeta } from "@ghostly/core";
 import { useI18n } from "../contexts/I18nContext";
+import { NAME, withName } from "./apps/aroundName";
+import { isolate } from "../lib/ownStatus";
 import { useIsLocked } from "../contexts/LockScreenContext";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { ComposerMenu, type ComposerAction } from "./composer/ComposerMenu";
@@ -15,16 +22,17 @@ import { findSecret, type SecretFinding } from "../lib/parse/secrets";
 import { ExpressionPanel } from "./composer/ExpressionPanel";
 import { CameraCapture, cameraByFileInput, useHasCamera } from "./composer/CameraCapture";
 import { openAppSettings, useCameraRefusal } from "../desktop/androidCameraRefusal";
-import { AppsGlyph, CameraGlyph, DocumentGlyph, IdentityGlyph, MediaGlyph, PaymentGlyph, ServicesGlyph, SmileIcon, TranslateIcon } from "./composer/icons";
+import { AppsGlyph, CameraGlyph, DocumentGlyph, EscrowGlyph, IdentityGlyph, MediaGlyph, PaymentGlyph, ServicesGlyph, SmileIcon, TranslateIcon } from "./composer/icons";
 import type { ComposerServices } from "./composer/servicesRow";
 import { useMentionPicker, type ComposerMentions } from "./composer/MentionPicker";
-import type { GroupMention } from "@ghostly/core";
+import { dhtTextBytes, type GroupMention } from "@ghostly/core";
 import { LinkPreviewDraftCard } from "./composer/LinkPreviewDraft";
 import { EditBar, ReplyBar } from "./chat/ReplyQuote";
 import { useLinkPreviewDraft } from "../hooks/useLinkPreviewDraft";
+import { useEngineValue } from "../lib/engineState";
 import { AttachmentSheet } from "./composer/AttachmentSheet";
-import { dragCarriesFiles, droppedFiles, pastedFiles, pasteIsPictureOnly, pasteKeepsFiles, pasteNamesFiles, pasteShowsNothing, platformDroppedFiles, platformPastedFiles } from "../lib/pastedFiles";
-import { keepEditWords, keptEditWords } from "../lib/keptEdits";
+import { dragCarriesFiles, droppedFiles, pastedFiles, pasteIsPictureOnly, pasteKeepsFiles, pasteNamesFiles, pasteShowsNothing, PLATFORM_PASTE_FILES, platformDroppedFiles, platformPastedFiles, someNames, type PlatformFiles } from "../lib/pastedFiles";
+import { keepEditWords, keptEditPicks, keptEditWords } from "../lib/keptEdits";
 import { keepShareFor, onShareChange, peekShareFor, shareFiles, shareText, takeShareFor, type IncomingShare } from "../lib/incomingShare";
 import { fitFieldHeight, useFieldFitsView } from "./composer/fieldHeight";
 import { useKeptOnScreen } from "./composer/keptOnScreen";
@@ -40,6 +48,7 @@ import { TranslatePreview } from "./composer/TranslatePreview";
 import { translationStale, useDraftTranslation, type ComposerTranslation, type DraftTranslationFailure } from "../hooks/useDraftTranslation";
 import { draftDirection, languageName } from "../lib/documentLanguage";
 import { carryMentions } from "../lib/translateDraft";
+import { chosenIn, type ChosenMention } from "../lib/parse/mentions";
 import { translateEnabled } from "../lib/translateFlag";
 import { isConvertibleVideo, prepareVideo, type PreparedVideo } from "../lib/videoSend";
 import { cancelConverting, claimFiles, converted, endConverting, endPreparing, releaseFiles, sayInChat, startConverting, startPreparing, useFilesOnTheirWay } from "../lib/filesOnTheirWay";
@@ -57,10 +66,12 @@ interface MessageInputProps {
   maxLength?: number;
   maxBytes?: number;
   /**
-   * What the DHT carries while the chat is not live: past it the counter turns amber and the text is still
-   * sent, waiting for a live connection (or held) instead of being refused.
+   * What the DHT carries while the chat is not live, counted as its packet counts a text (`dhtTextBytes`, escaped): past
+   * it the counter turns amber, and its title says what becomes of a text that long (`softTitle`; else that it waits
+   * for a live connection).
    */
   softBytes?: number;
+  softTitle?: string;
   /**
    * The most UTF-8 bytes a message may have (the engine's 16 KiB): the counter near the end counts bytes then, not
    * characters, and a longer text stays in the field with why. An accented letter takes two, most CJK three, an emoji four.
@@ -100,6 +111,8 @@ interface MessageInputProps {
   services?: ComposerServices;
   /** A 1:1 chat's mini-apps (WISP 1200), from the + menu where Apps shows: one to open with this contact. */
   apps?: { onOpen: () => void; hint?: string };
+  /** A 1:1 chat's or group's WISP 208 Taproot Escrow Contract creator, opened from the + menu. */
+  escrow?: { onOpen: () => void; unavailable?: string };
   /** Who reads what is sent here, for the secret guard's Cashu question (a group's name); the contact otherwise. */
   recipient?: string;
   /** A group's members: "@" opens a picker of them, and a choice names the member by key. */
@@ -108,7 +121,7 @@ interface MessageInputProps {
   linkPreviews?: boolean;
   /**
    * Typing (a paired chat): true on a keystroke that leaves text, false when the text is cleared or sent; with
-   * `"recording"` while a voice note is recorded, false when it is sent or thrown away.
+   * `"recording"` while a voice note is recorded, false when it is paused, sent or thrown away.
    */
   onTyping?: (typing: boolean, kind?: TypingKind) => void;
   /**
@@ -119,8 +132,9 @@ interface MessageInputProps {
   /**
    * A message of mine being edited (WISP 400 § Edits): its text fills the field, the draft waits and comes back after.
    * Enter saves through `onSave`; ✕ or Escape leaves it. Either way `onClose` ends it. A new `key` edits another one.
+   * `preview`: the message's link preview, which goes with the edit while its link stays and is not removed.
    */
-  edit?: { key: string; text: string; snippet: string; onSave: (text: string, extra?: { preview?: LinkPreview; mentions?: GroupMention[] }) => Promise<string | null>; onClose: () => void };
+  edit?: { key: string; text: string; snippet: string; preview?: LinkPreview; onSave: (text: string, extra?: { preview?: LinkPreview; mentions?: GroupMention[] }) => Promise<string | null>; onClose: () => void };
   /** ↑ in an empty field: edit my last message, as in Slack and Telegram. */
   onEditLast?: () => void;
   /**
@@ -139,7 +153,8 @@ interface MessageInputProps {
 export interface SentTranslation { to: string; original: string }
 
 /** A message sent from the field, waiting for the one before it to go. */
-interface Outgoing { words: string; named: GroupMention[]; preview?: LinkPreview; translated?: SentTranslation }
+/** `originalNamed`: with a translation, the mentions of the draft it was made from, which is what comes back if refused. */
+interface Outgoing { words: string; named: GroupMention[]; preview?: LinkPreview; translated?: SentTranslation; originalNamed?: GroupMention[] }
 
 const DEFAULT_MAX = 500;
 const TOAST_DURATION = 5_000;
@@ -163,6 +178,7 @@ export function MessageInput({
   maxLength = DEFAULT_MAX,
   maxBytes,
   softBytes,
+  softTitle,
   textBytes,
   onSendFile,
   payments,
@@ -170,6 +186,7 @@ export function MessageInput({
   identities,
   services,
   apps,
+  escrow,
   mentions,
   fileUnavailable,
   paymentsUnavailable,
@@ -211,9 +228,10 @@ export function MessageInput({
   const [toastAction, setToastAction] = useState<{ label: string; run: () => void } | null>(null);
   /**
    * `caption`: the guard asks about a pasted file's caption, not the draft; `translated`: about the translation shown;
-   * `translate`: about the draft, before it is translated (what Send anyway does then).
+   * `translate`: about the draft, before it is translated (what Send anyway does then); `files`: about a picked file's
+   * name; `sheet`: about a name in the sheet, which sends with this caption.
    */
-  const [secret, setSecret] = useState<{ finding: SecretFinding; caption?: string; translated?: boolean; translate?: () => void } | null>(null);
+  const [secret, setSecret] = useState<{ finding: SecretFinding; caption?: string; translated?: boolean; translate?: () => void; files?: File[]; sheet?: string } | null>(null);
   /** The draft the guard was answered Send for before Translate: its translation does not ask again. */
   const guardedDraft = useRef<string | null>(null);
   /** Files pasted or dropped here, waiting on the sheet for Send. */
@@ -254,10 +272,25 @@ export function MessageInput({
   const [recording, setRecording] = useState(false);
   const sharedIdentities = useSharedIdentityCount(identities?.peerKey);
   const hasCamera = useHasCamera();
-  const picker = useMentionPicker({ mentions, text, setText, textareaRef, caretRef });
+  // The members picked in the draft and in an edit are each kept apart: an edit opened over the draft replaces the
+  // field's words, which took the draft's picks with them. While the draft is set aside (`draftAside`, below), its
+  // picker reads the words set aside, so they come back named as the edit ends (Escape, Cancel, a save, taken away).
+  // The draft's picks are the ones stored with the draft, and taken back from it when the chat opens again.
+  const draftAside = useRef<string | null>(null);
+  const draftPicker = useMentionPicker({ mentions, text: draftAside.current ?? text, setText, textareaRef, caretRef, kept: () => draftId ? getSessionDraftMentions(draftId) : [] });
+  const editPicker = useMentionPicker({ mentions, text, setText, textareaRef, caretRef });
+  const editPickerRef = useRef(editPicker); editPickerRef.current = editPicker;
+  const editPicks = editPicker.picked;
+  const picker = edit ? editPicker : draftPicker;
+  const pickerRef = useRef(picker); pickerRef.current = picker;
+  const pickedNow = draftPicker.chosen;
   // Translate what I send, this chat's choice on this device (the Translation sheet).
   const translatesSend = useTranslatesWhatISend(draftId);
-  const linkPreview = useLinkPreviewDraft(text, linkPreviews && !disabled);
+  // Hide my IP from contacts: reading a link's page tells its site this device's address, and a pasted link may be a
+  // contact's server. With it on no preview is made; the link goes as text (a picture link someone sent is not read either).
+  // Until the engine's first state it counts as on: a kept draft's link would otherwise be read before the engine says.
+  const relayOnly = useEngineValue((state) => !state || state.settings.relayOnly === true);
+  const linkPreview = useLinkPreviewDraft(text, linkPreviews && !disabled && !relayOnly, edit?.preview);
 
   // Ready to type when the chat opens, where that costs nothing: on a touch screen the keyboard would come up over
   // the chat before the person asked for it, so there the field waits for a tap (apps/ui/src/lib/touchOnly.ts).
@@ -288,6 +321,28 @@ export function MessageInput({
     if (!locked && (!active || active === document.body)) (touchOnly() ? plusRef : textareaRef).current?.focus({ preventScroll: true });
   });
 
+  // Send pressed from the keyboard (a click never takes the focus from the field): the field empties, so the mic takes
+  // Send's place, or Send is disabled where nothing records, and the focus fell to the page. It goes back to the field;
+  // one disabled for the send gets it once it is enabled again. On a touch screen the field would bring up the
+  // keyboard: the +. A send refused with its words kept leaves Send as it was, with the focus.
+  const sendButtonRef = useRef<HTMLButtonElement | null>(null);
+  const sendHadFocus = useRef(false);
+  const sendRef = useCallback((button: HTMLButtonElement) => {
+    sendButtonRef.current = button;
+    return () => { sendHadFocus.current = document.activeElement === button; sendButtonRef.current = null; };
+  }, []);
+  useLayoutEffect(() => {
+    const gone = sendHadFocus.current;
+    sendHadFocus.current = false;
+    const active = document.activeElement, send = sendButtonRef.current;
+    const lost = gone ? !active || active === document.body || !active.isConnected : !!send && active === send && send.disabled;
+    if (!lost || locked) return;
+    const input = textareaRef.current;
+    if (touchOnly()) plusRef.current?.focus({ preventScroll: true });
+    else if (input?.disabled) focusedWhenDisabled.current = true;
+    else input?.focus({ preventScroll: true });
+  });
+
   // Answering a message: the words go in the field at once, as in WhatsApp.
   const replyKey = reply?.key;
   useEffect(() => {
@@ -296,9 +351,9 @@ export function MessageInput({
 
   // Editing: the message's words in the field, the caret at their end; the draft is kept aside until the edit ends.
   // An edit open as this composer went (the chat left for the Share to… picker) comes back with the words typed into it
-  // (lib/keptEdits.ts); the draft set aside is the one in storage, the field's as the composer opens.
+  // and the members picked in them (lib/keptEdits.ts); the draft set aside is the one in storage, the field's as the
+  // composer opens.
   const editKey = edit?.key, editText = edit?.text;
-  const draftAside = useRef<string | null>(null);
   /** The words an edit opened with, until the field shows them: before that, the field still holds the draft. */
   const editOpening = useRef<string | null>(null);
   useEffect(() => {
@@ -307,6 +362,8 @@ export function MessageInput({
     const words = (draftId && keptEditWords(draftId, editKey)) ?? editText;
     editOpening.current = words;
     caretRef.current = words.length;
+    // Placed in these words: another message's edit opened over this one names none of its members.
+    editPickerRef.current.restore(words, draftId ? keptEditPicks(draftId, editKey) : []);
     setText(words);
     textareaRef.current?.focus({ preventScroll: true });
   }, [draftId, editKey, editText]);
@@ -316,13 +373,16 @@ export function MessageInput({
       if (text !== editOpening.current) return;
       editOpening.current = null;
     }
-    keepEditWords(draftId, editKey, text);
-  }, [draftId, editKey, text]);
-  const endEdit = () => {
-    const draft = draftAside.current ?? "";
+    keepEditWords(draftId, editKey, text, editPicks);
+  }, [draftId, editKey, text, editPicks]);
+  /** `typed`: what the person wrote while the edit was being saved, which is not the edit: it joins the draft set aside. */
+  const endEdit = (typed = "") => {
+    const aside = draftAside.current ?? "";
+    const draft = aside && typed ? `${aside}${/\s$/.test(aside) ? "" : " "}${typed}` : aside || typed;
     draftAside.current = null;
     editOpening.current = null;
     if (draftId) keepEditWords(draftId, null);
+    editPicker.reset();
     setText(draft);
     edit?.onClose();
   };
@@ -333,6 +393,7 @@ export function MessageInput({
     draftAside.current = null;
     editOpening.current = null;
     if (draftId) keepEditWords(draftId, null);
+    editPickerRef.current.reset();
     setText(draft);
   }, [draftId, editKey]);
 
@@ -344,10 +405,10 @@ export function MessageInput({
     // A draft holding a seed or a key is not written to storage; ecash is, since the draft may be its only copy.
     // Not while editing: the draft is the one kept aside.
     if (!draftId) return;
-    if (!editing) setSessionDraftLater(draftId, () => { const found = findSecret(text); setSessionDraft(draftId, found && found.kind !== "cashu" ? "" : text); });
+    if (!editing) setSessionDraftLater(draftId, () => { const found = findSecret(text); setSessionDraft(draftId, found && found.kind !== "cashu" ? "" : text, pickedNow()); });
     const pause = setTimeout(() => flushSessionDraft(draftId), DRAFT_SAVE_PAUSE);
     return () => clearTimeout(pause);
-  }, [draftId,text,editing]);
+  }, [draftId,text,editing,pickedNow]);
   useEffect(() => {
     if (!draftId) return;
     const flush = () => flushSessionDraft(draftId);
@@ -382,6 +443,12 @@ export function MessageInput({
     toastHeld.current = { pointer: false, focus: false };
     setToast(null);
     setToastAction(null);
+  }, []);
+
+  // The composer goes (the chat closed): its card's wait goes with it, never to run on a page that is gone.
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = null;
   }, []);
 
   /** The card's time runs again, in full, unless it is pointed at or has the focus: it stays until it has been read. */
@@ -427,7 +494,7 @@ export function MessageInput({
   // The draft emptied (by hand, or given to an edit): nothing left to translate.
   useEffect(() => { if (!text.trim() || editKey) closeTranslation(); }, [text, editKey, closeTranslation]);
   // The chat's translation turned off, or its language changed, while a preview was open: that preview is closed, so
-  // Enter sends the draft again rather than wait on a translation nothing can make (ghostly-agents#1812).
+  // Enter sends the draft again rather than wait on a translation nothing can make.
   // A group's list is ordered by use and recomputed as messages arrive, so it is compared as a set, and an open preview
   // stays while the language it shows is still offered: a reorder or a new language must not drop a picked translation.
   const offered = translation ? (translation.language ? [translation.language] : [...(translation.languages ?? [])].sort()).join(",") : null;
@@ -438,13 +505,43 @@ export function MessageInput({
 
   /**
    * What could not go comes back to the field, before what is typed there now: the failed words, then those that waited
-   * behind them. Nothing is dropped. With the chat left meanwhile, it is its draft that gets them.
+   * behind them. Nothing is dropped. With the chat left meanwhile, it is its draft that gets them. With an edit open, the
+   * field holds the edit: they go to the draft set aside (and to storage, as the chat may be left before the edit ends).
+   * The members each named come back with them, in their places, and so do those picked in what is there now.
    */
-  const giveBack = (words: string[]) => {
-    const back = (now: string) => [...words, now].filter((part) => part.trim()).join("\n");
-    if (mounted.current) { setText(back); return; }
+  const giveBack = (failed: { words: string; named: GroupMention[] }[]) => {
+    const back = (now: string, kept: ChosenMention[]) => {
+      const parts = [...failed, { words: now, named: [] }].filter((part) => part.words.trim());
+      const picks: ChosenMention[] = [];
+      let at = 0;
+      for (const part of parts) {
+        picks.push(...chosenIn(part.words, part.named).map((pick) => ({ ...pick, at: pick.at! + at })));
+        at += part.words.length + 1;
+      }
+      // What is there now was not sent: its picks are kept as they are, moved along by the words put before it.
+      const before = at - now.length - 1;
+      if (now.trim()) picks.push(...kept.map((pick) => pick.at === undefined ? pick : { ...pick, at: pick.at + before }));
+      return { text: parts.map((part) => part.words).join("\n"), picks };
+    };
+    const aside = draftAside.current;
+    if (mounted.current && aside !== null) {
+      const { text: draft, picks } = back(aside, draftPicker.chosen());
+      draftAside.current = draft;
+      draftPicker.restore(draft, picks);
+      const id = draftIdRef.current;
+      if (id) setSessionDraftLater(id, () => { const found = findSecret(draft); setSessionDraft(id, found && found.kind !== "cashu" ? "" : draft, picks); });
+      return;
+    }
+    if (mounted.current) {
+      const { text: words, picks } = back(textRef.current, pickerRef.current.chosen());
+      pickerRef.current.restore(words, picks);
+      setText(words);
+      return;
+    }
     const id = draftIdRef.current;
-    if (id) setSessionDraft(id, back(getSessionDraft(id)));
+    if (!id) return;
+    const { text: words, picks } = back(getSessionDraft(id), getSessionDraftMentions(id));
+    setSessionDraft(id, words, picks);
   };
 
   /**
@@ -467,7 +564,7 @@ export function MessageInput({
         }
         if (err) {
           // A translation comes back as the draft it was made from: sent from the field again, it would go as plain text.
-          const failed = outbox.current.splice(0).map((o) => o.translated?.original ?? o.words);
+          const failed = outbox.current.splice(0).map((o) => o.translated ? { words: o.translated.original, named: o.originalNamed ?? [] } : { words: o.words, named: o.named });
           if (mounted.current) showToast(err);
           giveBack(failed);
           return;
@@ -495,7 +592,12 @@ export function MessageInput({
         const named = picker.compose(text);
         const extra = { ...(linkPreview.preview && { preview: linkPreview.preview }), ...(named.length && { mentions: named }) };
         const err = await edit.onSave(text, Object.keys(extra).length ? extra : undefined);
-        if (err) showToast(err); else { picker.reset(); linkPreview.reset(); endEdit(); }
+        // The field stays open while the save is on its way (a second or so while the extension's peer starts again):
+        // what was typed on after the saved words, or in their place, is kept rather than wiped.
+        const now = textRef.current;
+        const typed = now === text ? "" : (now.startsWith(text) ? now.slice(text.length) : now).trim();
+        // The edit's picks go with it (endEdit); the draft's, set aside, come back with its words.
+        if (err) showToast(err); else { linkPreview.reset(); endEdit(typed); }
       } finally {
         saving.current = false;
       }
@@ -519,7 +621,9 @@ export function MessageInput({
     drafting.close();
     picker.reset();
     linkPreview.reset();
+    // Empty at once: a refusal that answers before the field renders again gives back the words, not them twice.
     setText("");
+    textRef.current = "";
     onTyping?.(false);
     if (draftId) setSessionDraft(draftId, "");
     if (textareaRef.current) textareaRef.current.style.height = "auto";
@@ -543,7 +647,8 @@ export function MessageInput({
     const named = carryMentions(text, picker.compose(text), words);
     // Already in that language: it goes as typed, with nothing to keep beside it. A draft holding a seed or a key is
     // not kept either, as it is not kept as a draft: only ecash is.
-    await queue({ words, named, preview: linkPreview.preview ?? undefined, ...(!shown.same && keepsOriginal(shown.source) && { translated: { to: shown.to, original: shown.source } }) });
+    await queue({ words, named, preview: linkPreview.preview ?? undefined, ...(!shown.same && keepsOriginal(shown.source) && {
+      translated: { to: shown.to, original: shown.source }, originalNamed: carryMentions(text, picker.compose(text), shown.source) }) });
   };
 
   /** Whether a draft sent translated keeps its original: not one holding a seed or a key (ecash is kept, as drafts keep it). */
@@ -580,7 +685,7 @@ export function MessageInput({
       const bytes = new TextEncoder().encode(words.trim()).length;
       if ((maxBytes && bytes > maxBytes) || (textBytes && bytes > textBytes)) return false;
       void queue({ words: words.trim(), named: carryMentions(source, named, words.trim()), preview: linkPreview.preview ?? undefined,
-        ...(keepsOriginal(source) && { translated: { to, original: source } }) });
+        ...(keepsOriginal(source) && { translated: { to, original: source }, originalNamed: named }) });
       return true;
     });
     return true;
@@ -664,6 +769,7 @@ export function MessageInput({
     if (err) showToast(err);
     setShowPanel(false);
     if (!phone) textareaRef.current?.focus();
+    else if (panelByKey) panelButtonRef.current?.focus();
   };
 
   // A share of mine tapped in the chat's timeline: the picker, on that card.
@@ -683,12 +789,13 @@ export function MessageInput({
 
   /**
    * The payment sheet closed (its Close, Escape, a click outside): the focus in it goes to the message field, as a sent
-   * payment's does, not to the page. On a touch screen the field would bring the keyboard up: there it falls.
+   * payment's does, not to the page. On a touch screen the field would bring the keyboard up: there it goes to the +.
+   * A group's list of whom to pay is a sheet of its own.
    */
   const closePayment = () => {
     const at = document.activeElement;
     setShowPayment(false);
-    if (at?.closest(".composer-sheet") && !touchOnly()) textareaRef.current?.focus({ preventScroll: true });
+    if (at?.closest('.composer-sheet, [data-testid="group-pay-recipients"]')) (touchOnly() ? plusRef : textareaRef).current?.focus({ preventScroll: true });
   };
 
   /** Whatever the composer has open over it. */
@@ -744,7 +851,7 @@ export function MessageInput({
         const err = await onSendFile(prepared.file).finally(done);
         // Said in the chat, or there when it is opened again: the chat may have been left meanwhile.
         if (err) { sayInChat(id, err); return false; }
-        if (prepared.asIs) sayInChat(id, t("composer.videoSentAsIs", { name: file.name }));
+        if (prepared.asIs) sayInChat(id, t("composer.videoSentAsIs", { name: isolate(file.name) }));
       }
       return true;
     } finally {
@@ -753,14 +860,25 @@ export function MessageInput({
     }
   };
 
+  /**
+   * A file's name reaches the contact as a message's text does: the first that looks like a secret, read as it goes
+   * (`sanitizeFileName`: a key split by a `:` the name loses is whole), as the CLI's `file send` reads it.
+   */
+  const secretName = (files: File[]) => files.reduce<SecretFinding | null>((found, file) => found ?? findSecret(sanitizeFileName(file.name)), null);
+
   const sendFiles = (files: FileList | null, input: HTMLInputElement) => {
     const chosen = [...(files ?? [])];
     input.value = "";
+    const found = secretName(chosen);
+    if (found) { setSecret({ finding: found, files: chosen }); return; }
     void sendChosen(chosen);
   };
 
-  /** Files pasted or dropped: to the sheet, or the reason they cannot go. False where files have no place here. */
-  const offerFiles = (files: File[]): boolean => {
+  /**
+   * Files pasted or dropped: to the sheet, or the reason they cannot go. False where files have no place here. `left`:
+   * the paste's or drop's files the platform left out, said beside the sheet.
+   */
+  const offerFiles = (files: File[], left?: Omit<PlatformFiles, "files">): boolean => {
     // An edit is text only: files wait until it ends.
     if (disabled || !files.length || edit) return false;
     // Where files cannot go, the reason is said: also in a group, which has no way to send one at all (no
@@ -769,6 +887,11 @@ export function MessageInput({
     if (!onSendFile) return false;
     closeAll();
     setAttached((was) => [...(was ?? []), ...files]);
+    const leftOut = left && [
+      left.pastLimit.length ? t("errors.files.pastLimit", { count: String(PLATFORM_PASTE_FILES), names: someNames(left.pastLimit, t) }) : "",
+      left.leftOut.length ? t("errors.files.leftOut", { names: someNames(left.leftOut, t) }) : "",
+    ].filter(Boolean).join(" ");
+    if (leftOut) showToast(leftOut);
     return true;
   };
   const offerRef = useRef(offerFiles); offerRef.current = offerFiles;
@@ -786,14 +909,14 @@ export function MessageInput({
    * A drop's files the platform read (another app's, on Linux), as a paste's are: what could not be read is said, and so
    * is a read that ends where files cannot go any more (an edit began meanwhile).
    */
-  const offerHeld = (held: Promise<File[]>) => {
+  const offerHeld = (held: Promise<PlatformFiles>) => {
     // Up to 256 MB read in steps: the line says so until the sheet, or the reason there is none, takes its place.
     setDropsReading((was) => was + 1);
     const ended = () => setDropsReading((was) => was - 1);
-    held.then((files) => {
+    held.then(({ files, ...left }) => {
       ended();
       if (!files.length) showToast(t("errors.files.dropUnreadable"));
-      else if (!offerRef.current(files)) showToast(t("errors.files.dropLate"));
+      else if (!offerRef.current(files, left)) showToast(t("errors.files.dropLate"));
     },
       (error: unknown) => { ended(); showToast(problemLine(error, t)); });
   };
@@ -823,10 +946,10 @@ export function MessageInput({
     const ended = () => { readingRef.current = false; setReading(false); };
     // Copied files the platform could not read either are said, not dropped in silence; an empty clipboard stays quiet.
     const named = pasteNamesFiles(data);
-    read.then((found) => {
+    read.then(({ files: found, ...left }) => {
       ended();
       // Read to its end where files cannot go any more (an edit began meanwhile): said, as a paste never read is.
-      if (found.length) { if (!offerRef.current(found)) showToast(t("errors.files.pasteLate")); }
+      if (found.length) { if (!offerRef.current(found, left)) showToast(t("errors.files.pasteLate")); }
       else if (picture && plain) { if (!insertRef.current(plain)) showToast(t("errors.files.pasteUnreadable")); }
       else if (named || picture) showToast(t("errors.files.pasteUnreadable"));
     }, (error: unknown) => { ended(); showToast(problemLine(error, t)); });
@@ -860,8 +983,11 @@ export function MessageInput({
     if (err) showToast(err);
   };
 
-  const sendAttached = async (caption: string) => {
+  const sendAttached = async (caption: string, confirmed = false) => {
     const files = attached ?? [];
+    // Asked with the sheet still open: Cancel keeps its files and caption.
+    const found = confirmed ? null : secretName(files);
+    if (found) { setSecret({ finding: found, sheet: caption }); return; }
     setAttached(null);
     if (await sendChosen(files)) await sendCaption(caption);
   };
@@ -972,6 +1098,9 @@ export function MessageInput({
   const paymentsConfigurable = !paymentComposer && !!payments?.onSaveMethods;
   if (payments || paymentComposer) actions.push({ id: "payment", label: t("composer.payment"), icon: <PaymentGlyph />, testId: "payment-button",
     unavailable: paymentsConfigurable ? undefined : paymentsUnavailable, hint: paymentsConfigurable ? paymentsUnavailable : undefined, onSelect: () => setShowPayment(true) });
+  if (escrow) actions.push({ id: "escrow", label: t("composer.escrow"), icon: <EscrowGlyph />, testId: "composer-escrow",
+    unavailable: escrow.unavailable, oneLine: true,
+    onSelect: () => { plusRef.current?.focus({ preventScroll: true }); escrow.onOpen(); } });
   if (identities) actions.push({ id: "identity", label: t("composer.identity"), icon: <IdentityGlyph />, testId: "composer-identities-button",
     hint: sharedIdentities ? t("composer.identityShared", { count: String(sharedIdentities) }) : undefined, data: { "data-count": sharedIdentities },
     onSelect: () => setShowIdentities(true) });
@@ -998,9 +1127,25 @@ export function MessageInput({
 
   const bytes = maxBytes || softBytes || textBytes ? new TextEncoder().encode(text.trim()).length : 0;
   const remaining = maxBytes ? maxBytes - bytes : textBytes ? textBytes - bytes : maxLength - text.length;
-  const overSoft = !!softBytes && bytes > softBytes;
+  // The DHT's count is on what its packet carries: a new line, a quote or a backslash takes one more byte there.
+  const packetBytes = softBytes ? dhtTextBytes(text) : 0;
+  const overSoft = !!softBytes && packetBytes > softBytes;
   // Near the limit that refuses, its count wins over the DHT's (past 16 KiB is past 256 B too).
   const nearHard = remaining < 100 && (!softBytes || !!maxBytes || !!textBytes);
+  const dhtCounted = !!softBytes && !maxBytes && !nearHard && packetBytes > softBytes - 60;
+  // What the count's colour says, in words the field carries (its description) and a screen reader hears once as it
+  // changes: a `title` on the count reaches only a mouse.
+  const countState = dhtCounted ? (overSoft ? "overSoft" : null)
+    : nearHard && remaining < 50 ? (remaining < 0 ? "over" : "left") : null;
+  const countNote = countState === "overSoft" ? softTitle ?? t("composer.overSoft", { bytes: softBytes! })
+    : countState === "left" ? t(maxBytes || textBytes ? "composer.bytesLeft" : "composer.charactersLeft", { count: remaining })
+    : countState !== "over" ? undefined
+    : maxBytes ? t("composer.dhtTooLong", { bytes, max: maxBytes })
+    : textBytes ? t("composer.tooLongBytes", { bytes: formatAmount(bytes, t.language), max: formatAmount(textBytes, t.language) })
+    : t("composer.tooLong", { count: formatAmount(text.length, t.language), max: formatAmount(maxLength, t.language) });
+  const countNoteId = useId();
+  const [countSaid, setCountSaid] = useState<{ state: typeof countState; text: string }>({ state: null, text: "" });
+  if (countSaid.state !== countState) setCountSaid({ state: countState, text: countNote ?? "" });
 
   // With the sheet open the composer is behind its veil, outside the dialog: what it has to say is said on the sheet.
   const sheetOpen = !!attached && !locked;
@@ -1033,7 +1178,7 @@ export function MessageInput({
       </span>
       {toastAction && (
         <button type="button" data-testid="composer-toast-action" onClick={() => { toastAction.run(); hideToast(); }}
-          className="-my-1.5 min-h-8 max-md:min-h-11 shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
+          className="-my-1.5 min-h-8 touch:min-h-[44px] shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
           {toastAction.label}
         </button>
       )}
@@ -1041,7 +1186,7 @@ export function MessageInput({
         type="button"
         onClick={hideToast}
         aria-label={t("common.close")}
-        className="-me-2 -my-1.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg text-text-muted hover:text-text-primary transition-colors cursor-pointer bg-transparent border-none p-0 text-lg leading-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className="tap-target -me-2 -my-1.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg text-text-muted hover:text-text-primary transition-colors cursor-pointer bg-transparent border-none p-0 text-lg leading-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         &times;
       </button>
@@ -1060,10 +1205,11 @@ export function MessageInput({
     <div className="flex items-center gap-3 animate-fade-in">
       <p role="status" data-testid="file-preparing" className="m-0 flex min-w-0 items-center gap-2 text-[13px] text-text-secondary">
         <span aria-hidden="true" className="inline-block size-4 shrink-0 animate-spin rounded-full border-2 border-accent border-e-transparent motion-reduce:animate-none" />
+        {/* The file's name keeps its own direction in a line in the page's. */}
         <span className="min-w-0 truncate">
-          {shownProgress !== undefined
-            ? t("composer.videoConverting", { name: shown.name })
-            : t("composer.filePreparing", { name: shown.name })}
+          {withName(shownProgress !== undefined
+            ? t("composer.videoConverting", { name: NAME })
+            : t("composer.filePreparing", { name: NAME }), shown.name)}
         </span>
       </p>
       {/* Outside the status: a screen reader is told the conversion once, not each percent. */}
@@ -1076,7 +1222,7 @@ export function MessageInput({
       )}
       {shownConverting && (
         <button ref={cancelRef} type="button" data-testid="video-convert-cancel" onClick={() => cancelConverting(filesId, shown)}
-          className="min-h-6 max-md:min-h-11 shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
+          className="min-h-6 touch:min-h-[44px] shrink-0 cursor-pointer border-none bg-transparent px-1 py-0 text-[13px] font-medium text-accent hover:underline">
           {t("common.cancel")}
         </button>
       )}
@@ -1105,7 +1251,7 @@ export function MessageInput({
         onChoose={(code) => guardThen(() => void drafting.translateInto(code, text, picker.compose(text)))} onAgain={translateAgain}
         onSendTranslation={() => void sendTranslation()} onSendOriginal={() => void handleSubmit()}
         onCancel={() => { drafting.close(); textareaRef.current?.focus({ preventScroll: true }); }} />}
-      {linkPreview.draft && <LinkPreviewDraftCard draft={linkPreview.draft} onRemove={linkPreview.remove} />}
+      {linkPreview.draft && <LinkPreviewDraftCard draft={linkPreview.draft} onRemove={() => { linkPreview.remove(); textareaRef.current?.focus({ preventScroll: true }); }} />}
       <div className="composer-row flex items-end gap-2 relative">
         {/* One rounded field: the +, the emoji/GIF panel's smiley and the message. */}
         <div ref={fieldRef} className="composer-field" data-disabled={disabled || undefined}>
@@ -1141,12 +1287,14 @@ export function MessageInput({
               disabled={disabled}
               rows={1}
               dir={draftDirection(text)}
+              aria-describedby={countNote ? countNoteId : undefined}
               className="composer-textarea"
             />
-            {softBytes && !maxBytes && !nearHard && bytes > softBytes - 60 && (
-              <span data-testid="dht-byte-count" title={overSoft ? t("composer.overSoft", { bytes: softBytes }) : undefined}
+            {countNote && <span id={countNoteId} className="sr-only">{countNote}</span>}
+            {dhtCounted && (
+              <span data-testid="dht-byte-count" title={countNote}
                 className={`absolute end-2.5 bottom-1 text-[10px] ${overSoft ? "text-warn-ink" : "text-text-muted"}`}>
-                {bytes} / {softBytes} B
+                {packetBytes} / {softBytes} B
               </span>
             )}
             {nearHard && (
@@ -1171,18 +1319,21 @@ export function MessageInput({
             unavailable={fileUnavailable}
             disabled={disabled}
             onError={showToast}
-            // Recording: the composer's pickers close, and the contact sees "recording audio…" until it ends.
-            onActiveChange={(active) => { setRecording(active); if (active) closeAll(); onTyping?.(active, "recording"); }}
+            // Recording: the composer's pickers close, and the contact sees "recording audio…" while sound is taken.
+            onActiveChange={(active) => { setRecording(active); if (active) closeAll(); }}
+            onRecordingChange={(taking) => onTyping?.(taking, "recording")}
           />
         ) : <button
+          ref={sendRef}
           aria-label={sendsTranslated && translation?.language ? t("composer.translate.sendTranslated", { language: languageName(translation.language, language) }) : t("composer.sendMessage")}
           // The field keeps the focus: a tap on Send would take it (and on a phone close the keyboard) mid-conversation.
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => previewOpen ? submitTranslated() : handleSubmit()}
           disabled={disabled || !text.trim()}
-          className="composer-send w-11 h-11 max-md:w-12 max-md:h-12 flex items-center justify-center bg-accent rounded-full text-on-accent hover:bg-accent-hover transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer shrink-0"
+          className="composer-send w-11 h-11 max-md:w-12 max-md:h-12 flex items-center justify-center bg-accent rounded-full text-on-accent hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer shrink-0"
         >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+          {/* Points where the message goes: to the left where the app reads right to left. */}
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className="rtl:-scale-x-100">
             <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
           </svg>
         </button>}
@@ -1234,8 +1385,9 @@ export function MessageInput({
           onClose={() => {
             setShowPanel(false);
             const at = document.activeElement;
-            if (phone || (at && at !== document.body && !at.closest("[data-testid='expression-panel']"))) return;
-            if (panelByKey) panelButtonRef.current?.focus(); else textareaRef.current?.focus();
+            if (at && at !== document.body && !at.closest("[data-testid='expression-panel']")) return;
+            // Opened from the keyboard, the smiley takes it back: a button, so no on-screen keyboard on a phone either.
+            if (panelByKey) panelButtonRef.current?.focus(); else if (!phone) textareaRef.current?.focus();
           }}
         />
       )}
@@ -1243,7 +1395,9 @@ export function MessageInput({
         <SecretGuardDialog finding={secret.finding} recipient={recipient ?? payments?.contact ?? identities?.contact}
           onCancel={() => setSecret(null)} onConfirm={() => {
             setSecret(null);
-            if (secret.caption !== undefined) void sendCaption(secret.caption, true);
+            if (secret.files) void sendChosen(secret.files);
+            else if (secret.sheet !== undefined) void sendAttached(secret.sheet, true);
+            else if (secret.caption !== undefined) void sendCaption(secret.caption, true);
             else if (secret.translate) secret.translate();
             else if (secret.translated) void sendTranslation(true);
             else void handleSubmit(true);
@@ -1268,6 +1422,8 @@ export function MessageInput({
           void onSendFile(file).then((err) => { if (err) showToast(err); });
         }} />
       )}
+      {/* Said once as the count's state changes (muted, near, over), not on each key. */}
+      <span data-testid="composer-count-said" className="sr-only" aria-live="polite">{countSaid.text}</span>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { inviteLink, inviteOwnership, readInviteCode, type InviteRefusal, type LinkParams } from "@ghostly/core";
+import { inviteLink, inviteOwnership, readInviteCode, trimEndOf, type InviteRefusal, type LinkParams } from "@ghostly/core";
 import { knownChatKeys, listSessions, type SessionKeys } from "./storage";
 
 /**
@@ -54,14 +54,25 @@ export function protocolLinkCode(pathname: string): string | null {
 }
 
 /**
+ * A route with a doubled `#` before it, as the route it doubles: `#ghostly1…` or `/#/join/…` (the address `##ghostly1…`,
+ * or the app's own `#/` with a `#/join/…` typed or pasted after it) reads as `/ghostly1…`, `/join/…`. Anything else as it is.
+ */
+export function undoubledRoute(route: string): string {
+  return route.replace(/^\/?#+\/?/, "/");
+}
+
+/**
  * The invite a route carries, if it carries one: `/ghostly1…` (the hash of a shared link), `/chat/<code>`, or a
  * `web+ghostly:` link. Whatever a `web+ghostly:` link holds is read as an invite, so what is not one is refused
- * and leaves the address like a bad invite does.
+ * and leaves the address like a bad invite does. A `/` a link ends with (typed, or added by a linkifier) is not the
+ * code's; anything else after a `ghostly1…` is read with it, and refused: it is never left drawing nothing.
  */
 export function inviteRouteCode(pathname: string): string | null {
   const protocol = protocolLinkCode(pathname);
   if (protocol !== null) return protocol || "web+ghostly:";
-  return pathname.match(/^\/?(ghostly1[^/]*)$/i)?.[1] ?? pathname.match(/^\/chat\/(.+)$/)?.[1] ?? null;
+  // Its `/`s off in one pass: a lazy code before `\/*$` tried the rest from every `/` of a long run that does not end the address.
+  const code = pathname.match(/^\/?(ghostly1.*)$/i)?.[1];
+  return code !== undefined ? trimEndOf(code, "/") : pathname.match(/^\/chat\/(.+)$/)?.[1] ?? null;
 }
 
 /** What reading a pasted, scanned or opened invite gave: the keys, or the one reason the UI says. */
@@ -78,12 +89,6 @@ export function readInvite(input: string): InviteInput {
   return reading.ok ? { ok: true, keys: keysOf(reading.params) } : { ok: false, reason: reading.reason };
 }
 
-/** The keys of an invite, or null when it is refused (`readInvite` says why). */
-export function parseInvite(input: string): SessionKeys | null {
-  const reading = readInvite(input);
-  return reading.ok ? reading.keys : null;
-}
-
 /**
  * What joining these keys would do in this profile: `own` when the invite is one this profile made (its
  * chat is `sessionId`: sharing it is the contact's way in, not ours), `joined` when this profile already
@@ -93,12 +98,15 @@ export function parseInvite(input: string): SessionKeys | null {
 export type JoinOutcome = { kind: "own" | "joined"; sessionId: string } | { kind: "new" };
 
 export function classifyInvite(keys: SessionKeys): JoinOutcome {
+  // Joined only by a chat with this seed AND this contact (what `ensureSession` finds): with another contact's keys the
+  // link makes a chat of its own, so it is new.
+  const joinedBy = (c: { seedB64: string; peerPubKeyZ32: string }) => c.seedB64 !== keys.seedB64 || c.peerPubKeyZ32 === keys.peerPubKeyB64;
   // Read without any chat's messages (`knownChatKeys`); the list's order only when two chats could be the one.
-  const known = knownChatKeys();
+  const known = knownChatKeys().filter(joinedBy);
   const found = inviteOwnership({ seedB64: keys.seedB64 }, known);
   const same = found.kind === "new" ? 0 : known.filter((c) => found.kind === "joined" ? c.seedB64 === found.link.seedB64 : c.peerPubKeyZ32 === found.link.peerPubKeyZ32).length;
   const ownership = same < 2 ? found
-    : inviteOwnership({ seedB64: keys.seedB64 }, listSessions().map((session) => ({ id: session.id, seedB64: session.mySeedB64, peerPubKeyZ32: session.peerPubKeyB64 })));
+    : inviteOwnership({ seedB64: keys.seedB64 }, listSessions().map((session) => ({ id: session.id, seedB64: session.mySeedB64, peerPubKeyZ32: session.peerPubKeyB64 })).filter(joinedBy));
   return ownership.kind === "new" ? ownership : { kind: ownership.kind, sessionId: ownership.link.id };
 }
 
@@ -110,24 +118,6 @@ export const INVITE_REFUSAL_MESSAGE = {
   damaged: "join.damaged",
   device: "join.device",
 } as const satisfies Record<InviteRefusal, string>;
-
-export function buildInviteCode(
-  seedB: string,
-  pubKeyA: string,
-  encKey: string,
-): string {
-  return `${seedB}/${pubKeyA}/${encKey}`;
-}
-
-/** A link for the other person: opening it joins the chat, and the app takes the keys out of the address at once. */
-export function buildInviteUrl(
-  origin: string,
-  seedB: string,
-  pubKeyA: string,
-  encKey: string,
-): string {
-  return `${origin}/#/chat/${seedB}/${pubKeyA}/${encKey}`;
-}
 
 /**
  * The chat a `/chat/…` address points at, or null when the address is not a

@@ -1,16 +1,18 @@
 import { sha256 } from "@noble/hashes/sha2.js";
-import type { DeviceKind } from "@ghostly/core";
+import type { AppManifest, DeviceKind } from "@ghostly/core";
 import type { HandoffFile, HandoffSource, HandoffStaging, HandoffStagingHost } from "@ghostly/browser/devices/handoff";
 import type { HandoffProfileHost } from "@ghostly/browser/devices/handoffHost";
-import { memorySink } from "@ghostly/browser/backup/stream";
 import { databaseExists } from "@ghostly/browser/backup/database";
-import { databaseName, wrap, type StoredFile } from "@ghostly/browser/shared/idb";
-import { FILE_BYTES_STEP, SMALL_FILE_BYTES, digestText, dropFileSpace, fileBytes, type FileBytes } from "@ghostly/browser/shared/fileBytes";
-import { fileSource, restoreHandoffBundle, writeProfileBackup, type FileSource } from "./profileBackup";
+import { databaseName, dropMessageSpace, wrap, type StoredFile } from "@ghostly/browser/shared/idb";
+import { bundleLength } from "@ghostly/browser/shared/appBundleLength";
+import { FILE_BYTES_STEP, SMALL_FILE_BYTES, digestText, dropFileSpace, fileBytes, fileBytesOf, type FileBytes, type FileBytesKind } from "@ghostly/browser/shared/fileBytes";
+import type { FileSource } from "./profileBackup";
+import { atMost } from "./atMost";
 import { listDeviceRecords } from "@ghostly/browser/devices/store";
 import { databaseOfSpace, newSpace, pointProfile, profileOfDatabase, recoverProfilePointer } from "./profiles";
 import { dropWalletStorageOf, keysOfSpace } from "./profileData";
 import { MEDIA_DEVICES_SUFFIX } from "./mediaDevices";
+import { linkedFilesDatabase } from "./apps/linkedFilesDb";
 
 /*
  * What the handoff needs of the app (WISP 06 § The handoff): a profile's storage as the app keeps it. The giver reads
@@ -28,6 +30,78 @@ import { MEDIA_DEVICES_SUFFIX } from "./mediaDevices";
  */
 
 const DIGEST = /^[A-Za-z0-9_-]{43}$/;
+/**
+ * An installed app's bundle: kept whole in file storage as `app-<digest>`, with no `files` row (the engine's `apps.ts`).
+ * Its record names where (`bytes`), for the version installed and the one waiting. A move hands it over by digest beside
+ * the chat files (WISP 1200 § Where installed apps live): left behind, every app on the new device needed its files and
+ * fetched them again, and one whose source no longer served that version did not open there at all (bug hunt, 2026-11-06).
+ */
+type AppVersion = { digest?: unknown; bytes?: unknown; sha256?: unknown; manifest?: unknown };
+type AppRecord = AppVersion & { ref: string; pending?: AppVersion };
+const bundleId = (digest: string) => `app-${digest}`;
+const BUNDLE_ID = /^app-[A-Za-z0-9_-]{43}$/;
+/** The whole bundle's length by its record's manifest, or none when the manifest cannot say. */
+const lengthOf = (manifest: unknown): number | undefined => {
+  try { return bundleLength(manifest as AppManifest); } catch { return undefined; }
+};
+const hashOf = (version?: AppVersion): string | undefined => typeof version?.sha256 === "string" && DIGEST.test(version.sha256) ? version.sha256 : undefined;
+/**
+ * Each bundle a record names, with its whole bundle's length by its manifest and the whole file's hash where the record
+ * kept it when the file was written: the hash is the file's only while the file has that length (a rewrite cut short
+ * leaves a shorter one).
+ */
+const bundlesOf = (app: AppRecord): { id: string; ref: string; digest: string; kind: unknown; sha256?: string; length?: number }[] => [app, ...(app.pending ? [app.pending] : [])]
+  .filter((version): version is AppVersion & { digest: string } => typeof version.digest === "string" && DIGEST.test(version.digest))
+  .map((version) => {
+    const length = lengthOf(version.manifest), sha = hashOf(version);
+    return { id: bundleId(version.digest), ref: app.ref, digest: version.digest, kind: version.bytes, ...(length !== undefined && { length }), ...(sha && { sha256: sha }) };
+  });
+
+/**
+ * A bundle's whole file's hash, read here, kept on its app's record as the engine keeps it when it writes the file, for
+ * the version (installed or waiting) still held there as read: one changed since (another version installed, its files
+ * written again) is left as it is. Kept for nothing: a write that fails leaves the record as it was.
+ */
+async function keepBundleHash(db: IDBDatabase, ref: string, digest: string, kind: unknown, sha: string): Promise<void> {
+  const tx = db.transaction("apps", "readwrite"), records = tx.objectStore("apps"), read = records.get(ref);
+  read.onsuccess = () => {
+    const app = read.result as AppRecord | undefined;
+    const holds = (version?: AppVersion) => !!version && version.digest === digest && version.bytes === kind && !hashOf(version);
+    if (holds(app)) records.put({ ...app, sha256: sha });
+    else if (holds(app?.pending)) records.put({ ...app, pending: { ...app!.pending, sha256: sha } });
+  };
+  await new Promise<void>((resolve) => { tx.oncomplete = tx.onabort = tx.onerror = () => resolve(); });
+}
+const FILE_KINDS: readonly FileBytesKind[] = ["opfs", "native", "idb"];
+
+/** The installed apps' records of a profile's database, none where it has no store for them yet. */
+async function appRecords(db: IDBDatabase): Promise<AppRecord[]> {
+  if (!db.objectStoreNames.contains("apps")) return [];
+  return ((await wrap(db.transaction("apps", "readonly").objectStore("apps").getAll())) ?? []) as AppRecord[];
+}
+
+/**
+ * The staged files that are the restored apps' bundles stay in this device's file storage, whatever their size, and
+ * their records are pointed at it (the giver's says where it kept them: another kind on another platform). Resolves to
+ * the other files, the chat files `restore` points records at.
+ */
+async function pointBundles(database: string, staged: HandoffFile[], kind: FileBytesKind): Promise<HandoffFile[]> {
+  const db = await wrap(indexedDB.open(database));
+  try {
+    const apps = await appRecords(db);
+    const named = new Set(apps.flatMap(bundlesOf).map(({ id }) => id));
+    const bundles = new Set(staged.filter((file) => named.has(file.id)).map((file) => file.id));
+    if (!bundles.size) return staged;
+    const here = (version?: { digest?: unknown }) => typeof version?.digest === "string" && bundles.has(bundleId(version.digest));
+    const tx = db.transaction("apps", "readwrite"), records = tx.objectStore("apps");
+    for (const app of apps) {
+      if (!here(app) && !here(app.pending)) continue;
+      records.put({ ...app, ...(here(app) && { bytes: kind }), ...(app.pending && here(app.pending) && { pending: { ...app.pending, bytes: kind } }) });
+    }
+    await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onabort = tx.onerror = () => reject(tx.error ?? new Error("The apps' records could not be written")); });
+    return staged.filter((file) => !bundles.has(file.id));
+  } finally { db.close(); }
+}
 /** Where earlier builds kept the notes: one list under `ghostly-staging:<ns>`, then one key per file under it. */
 const stagingKey = (ns: string) => `ghostly-staging:${ns}`;
 /** A namespace and a file id hold no colon, so no key of one namespace begins as another's does. */
@@ -37,7 +111,8 @@ const stagedKeys = (ns: string): string[] => {
 };
 /** A staged file left as a Blob on a record of the frozen copy: that database, and the record's id. */
 type HeldBlob = { database: string; id: string };
-type Note = { ns: string; id: string; size: number; sha256: string; held?: HeldBlob };
+/** `loose`: staged without a forced write to disk (`Staging.finish`, a small file), checked again by a later page. */
+type Note = { ns: string; id: string; size: number; sha256: string; held?: HeldBlob; loose?: true };
 
 const NOTES_DB = "ghostly-staging", NOTES = "files";
 /** Every note of a namespace: an array key sorts after every string, so `[ns, []]` closes the range. */
@@ -81,7 +156,10 @@ const isStaged = (file: Partial<HandoffFile>): file is Pick<HandoffFile, "size" 
 const RESTORE_FILES = 200, RESTORE_BYTES = 32 * 1024 * 1024;
 const spaceOf = (database: string): string => (database === "ghostly" ? "" : database.replace(/^ghostly_/, ""));
 
-/** The peer database opened as it is stored (no version, so nothing migrates); only read-only transactions on it. */
+/**
+ * The peer database opened as it is stored (no version, so nothing migrates); only read-only transactions on it, but
+ * for the hash of an app's bundle kept on its record (`keepBundleHash`).
+ */
 async function openAsStored(database: string): Promise<IDBDatabase> {
   if (!(await databaseExists(database))) throw new Error("The profile's database is not on this device");
   return wrap(indexedDB.open(database));
@@ -98,11 +176,20 @@ async function digestOf(source: FileSource): Promise<string> {
   return digestText(hash.digest());
 }
 
+/** Loaded when a move reads files, writes a handoff bundle or restores one, so profileBackup stays out of the first load. */
+const loadBackup = () => import("./profileBackup");
+
+/** How many files' sizes a move's listing asks file storage for at once. */
+const SIZE_READS = 16;
+
 /** A profile's files with their bytes on this device, and the rest of it as one part. */
 function profileSource(database: string): HandoffSource {
   let db: IDBDatabase | null = null;
   let files = new Map<string, { file: HandoffFile; source: FileSource }>();
-  const digests = new Map<string, string>();
+  // Hashes read here, by file id, with the size they were read at: the source lives as long as the engine, and a file
+  // cut short then written whole again (an app's files fetched back) is not offered under the short one's hash.
+  const digests = new Map<string, { size: number; sha256: string }>();
+  const hashedAt = (id: string, size: number) => { const held = digests.get(id); return held?.size === size ? held.sha256 : undefined; };
   const open = async () => (db ??= await openAsStored(database));
   async function load(): Promise<Map<string, { file: HandoffFile; source: FileSource }>> {
     const peer = await open();
@@ -110,19 +197,44 @@ function profileSource(database: string): HandoffSource {
     const [rows, states] = await Promise.all([wrap(tx.objectStore("files").getAll()), wrap(tx.objectStore("fileState").getAll())]) as [StoredFile[], Partial<StoredFile>[]];
     const state = new Map(states.map((value) => [value.id, value]));
     const found = new Map<string, { file: HandoffFile; source: FileSource }>();
-    for (const row of rows) {
-      const file = { ...row, ...state.get(row.id) } as StoredFile;
-      if (!file.blob && !file.bytes) continue;
-      const source = await fileSource(file, database, false, async () => peer).catch(() => null);
+    const withBytes = rows.map((row) => ({ ...row, ...state.get(row.id) }) as StoredFile).filter((file) => file.blob || file.bytes);
+    // Each size is a round trip to file storage (the OPFS worker, Desktop's IPC): one at a time, 1,000 files took about 2 s
+    // in Chromium at Move, at pass 1 and again at pass 2 while this device is frozen; 16 at a time, 0.35 s (bug hunt, 2026-12-04).
+    const sources = withBytes.length
+      ? await loadBackup().then(({ fileSource }) => atMost(SIZE_READS, withBytes, (file) => fileSource(file, database, false, async () => peer).catch(() => null)))
+      : [];
+    for (const [i, file] of withBytes.entries()) {
+      const source = sources[i];
       if (!source) continue;
       // The stored digest when there is one (checked when the file was received or staged), else read and hashed once. A
       // group file's digest is its author's from the announcement on, before any byte came: until its bytes passed it
       // (`done`), what is stored under it can be another file a member served whole, so it is read and hashed.
       const checked = !file.group || file.direction === "out" || file.transfer?.state === "done";
-      let sha = digests.get(file.id) ?? (checked && typeof file.digest === "string" && DIGEST.test(file.digest) ? file.digest : undefined);
+      let sha = hashedAt(file.id, source.size) ?? (checked && typeof file.digest === "string" && DIGEST.test(file.digest) ? file.digest : undefined);
       if (!sha) { sha = await digestOf(source).catch(() => undefined); if (!sha) continue; }
-      digests.set(file.id, sha);
+      digests.set(file.id, { size: source.size, sha256: sha });
       found.set(file.id, { file: { id: file.id, size: source.size, sha256: sha }, source });
+    }
+    // The apps' bundles, where their records say they are: one not here (it needs its files on this device too) is not.
+    // Its hash is the one its record kept when the engine wrote and checked it (else read and hashed once): read whole
+    // here, 20 bundles of 16 MiB held the offer back 1.8 s, at every Move and again after a reload (bug hunt, 2026-11-14).
+    // One whose record has none (an app installed by a build that did not keep it, not updated since) keeps the hash read
+    // here when the file is its whole bundle's length: else it was read whole again at each Move until the app updated.
+    for (const { id, ref, digest, kind, sha256, length } of (await appRecords(peer)).flatMap(bundlesOf)) {
+      if (found.has(id) || !FILE_KINDS.includes(kind as FileBytesKind)) continue;
+      const store = (await fileBytesOf(kind as FileBytesKind).catch(() => null))?.forSpace?.(database);
+      const size = store ? await store.size(id).catch(() => null) : null;
+      if (!store || !size) continue;
+      const kept = size === length ? sha256 : undefined;
+      // The record's own first: written again whole meanwhile, the file got it then.
+      let sha = kept ?? hashedAt(id, size);
+      if (!sha) {
+        sha = await store.digest(id).catch(() => undefined);
+        if (sha && size === length && !sha256) await keepBundleHash(peer, ref, digest, kind, sha).catch(() => {});
+      }
+      if (!sha) continue;
+      digests.set(id, { size, sha256: sha });
+      found.set(id, { file: { id, size, sha256: sha }, source: { size, read: (offset, length) => store.read(id, offset, length) } });
     }
     return found;
   }
@@ -135,6 +247,10 @@ function profileSource(database: string): HandoffSource {
     },
     async bundle() {
       if (databaseName() !== database) throw new Error("Only the profile this page runs is handed over");
+      const [{ memorySink }, { writeProfileBackup }] = await Promise.all([
+        import("@ghostly/browser/backup/stream"),
+        loadBackup(),
+      ]);
       const sink = memorySink();
       await writeProfileBackup(sink, { passphrase: null, handoff: true });
       return sink.bytes();
@@ -177,7 +293,9 @@ async function copyFrom(from: FileSource, to: FileBytes, file: HandoffFile): Pro
  * one is in file storage. A Blob whose record's checked digest is the file's is not copied (WISP 06 § Installing the
  * staged state: "Files `B` already held are linked into it, not copied"): `restore` puts that Blob on the staged record.
  * Copied, every file was written twice and read back once at each move back, the device's whole media history (bug hunt,
- * 2026-11-04). Resolves to whether it was left where it is.
+ * 2026-11-04). A larger one is linked where file storage can give it a second name (Desktop): the staged profile's
+ * name is a file of its own, and the frozen copy keeps its own, so a revert or a kept fork finds it as it was.
+ * Resolves to whether its Blob was left on the frozen copy's record.
  */
 async function copyHeldFile(db: IDBDatabase, id: string, to: FileBytes, file: HandoffFile): Promise<boolean> {
   const tx = db.transaction(["files", "fileState"], "readonly");
@@ -189,7 +307,18 @@ async function copyHeldFile(db: IDBDatabase, id: string, to: FileBytes, file: Ha
     await to.remove(file.id).catch(() => {});
     return true;
   }
-  const source = stored ? await fileSource(stored, db.name, false, async () => db) : null;
+  // An app's bundle has no record: it is in the frozen copy's file storage, where this device keeps new files.
+  if (!stored && BUNDLE_ID.test(id)) { await copyFile(await spaceFiles(db.name), id, to, file); return false; }
+  // A plain file can change on disk under its record (a sync or backup tool, a bad disk): a linked one is kept only when
+  // its bytes still hash to the file's digest. `digest` reads them where they are stored (Desktop: in Rust), so nothing
+  // is written and no byte crosses into the page. A link that fails (a disk with no such names) or a file that is not
+  // the file any more is copied and checked below, which refuses the changed one.
+  if (stored && !stored.blob && stored.bytes === to.kind && to.link && checked && stored.digest === file.sha256) {
+    const same = async () => (await to.size(file.id)) === file.size && (await to.digest(file.id)) === file.sha256;
+    if (await to.link(db.name, id, file.id).then(same, () => false).catch(() => false)) return false;
+    await to.remove(file.id).catch(() => {});
+  }
+  const source = stored ? await (await loadBackup()).fileSource(stored, db.name, false, async () => db) : null;
   if (!source) throw new Error("The file is not on this device");
   await copyFrom(source, to, file);
   return false;
@@ -246,14 +375,39 @@ class Staging implements HandoffStaging {
     })().catch((error: unknown) => { this.adopted = null; throw error; });
     return this.adopted;
   }
+  /** The files this page staged without a forced write (`finish`): whole here, whatever happens to the device later. */
+  private readonly loose = new Set<string>();
+  private checked: Promise<Set<string>> | null = null;
+
+  /**
+   * Small files an earlier page staged without a forced write: whole there, but the device may have gone down since,
+   * before their bytes reached the disk. Each is read back once against its digest before its note is believed; one
+   * that is not the file goes, and the giver sends it again. It answers the ids that went, from the first notes read.
+   */
+  private check(notes: Note[]): Promise<Set<string>> {
+    this.checked ??= (async () => {
+      const loose = notes.filter((note) => note.loose && !this.loose.has(note.id));
+      if (!loose.length) return new Set<string>();
+      const store = await spaceFiles(this.database);
+      const bad = (await Promise.all(loose.map(async ({ id, sha256 }) => ((await store.digest(id).catch(() => null)) === sha256 ? null : id)))).filter((id): id is string => id !== null);
+      if (!bad.length) return new Set<string>();
+      await inNotes("readwrite", (store) => { for (const id of bad) store.delete([this.ns, id]); });
+      await Promise.all(bad.map((id) => store.remove(id).catch(() => {})));
+      return new Set(bad);
+    })().catch((error: unknown) => { this.checked = null; throw error; });
+    return this.checked;
+  }
+  /** One read of the notes: the check of the loose ones runs on it, not on a read of its own. */
   private async notes(): Promise<Note[]> {
     await this.adopt();
-    return (await inNotes("readonly", (store) => store.getAll(notesOf(this.ns))) ?? []) as Note[];
+    const notes = (await inNotes("readonly", (store) => store.getAll(notesOf(this.ns))) ?? []) as Note[];
+    const bad = await this.check(notes);
+    return bad.size ? notes.filter((note) => !bad.has(note.id) || this.loose.has(note.id)) : notes;
   }
   /** `held`: the file is not in this namespace's storage but a Blob on that record of the frozen copy. */
-  private async note(file: HandoffFile, held?: HeldBlob): Promise<void> {
+  private async note(file: HandoffFile, held?: HeldBlob, loose = false): Promise<void> {
     await this.adopt();
-    const note: Note = { ns: this.ns, id: file.id, size: file.size, sha256: file.sha256, ...(held ? { held } : {}) };
+    const note: Note = { ns: this.ns, id: file.id, size: file.size, sha256: file.sha256, ...(held ? { held } : {}), ...(loose ? { loose: true as const } : {}) };
     await inNotes("readwrite", (store) => { store.put(note); });
   }
   private async heldBlob(id: string): Promise<HeldBlob | null> {
@@ -273,20 +427,30 @@ class Staging implements HandoffStaging {
     } catch { return []; }
   }
 
-  async begin(id: string): Promise<void> {
-    await this.forget(id);
-    await (await spaceFiles(this.database)).remove(id).catch(() => {});
+  /** Their notes in one transaction, their files removed side by side: one by one, 3,000 files took 1.6 to 2.6 s. */
+  async begin(ids: readonly string[]): Promise<void> {
+    await this.adopt();
+    await inNotes("readwrite", (store) => { for (const id of ids) store.delete([this.ns, id]); });
+    const store = await spaceFiles(this.database);
+    await Promise.all(ids.map((id) => store.remove(id).catch(() => {})));
   }
 
   async append(id: string, offset: number, bytes: Uint8Array): Promise<void> {
     await (await spaceFiles(this.database)).append(id, offset, bytes);
   }
 
+  /**
+   * The size is read while the file is still open, from its handle. A small file is let go without a forced write to
+   * disk, as the restore reads it back whole into its record anyway: forced, each took 3.8 ms, 11.5 s of the 3,000 small
+   * files' pass 1 (bug hunt, 2026-11-13). Its note says so, and a later page checks it before believing it (`check`).
+   */
   async finish(file: HandoffFile): Promise<void> {
     const store = await spaceFiles(this.database);
-    await store.close(file.id);
-    if ((await store.size(file.id)) !== file.size) throw new Error("The file was not written whole");
-    await this.note(file);
+    const size = await store.size(file.id), loose = file.size <= SMALL_FILE_BYTES;
+    await store.close(file.id, !loose);
+    if (size !== file.size) throw new Error("The file was not written whole");
+    if (loose) this.loose.add(file.id);
+    await this.note(file, undefined, loose);
   }
 
   async discard(id: string): Promise<void> {
@@ -316,12 +480,13 @@ class Staging implements HandoffStaging {
     await this.note(file);
   }
 
-  async restore(bundle: Uint8Array, files: HandoffFile[]): Promise<void> {
+  async restore(bundle: Uint8Array, staged: HandoffFile[]): Promise<void> {
     await this.dropRest();
-    await restoreHandoffBundle(bundle, this.ns);
+    await (await loadBackup()).restoreHandoffBundle(bundle, this.ns);
     // Each file's record points at the bytes staged for it: a small one holds them whole, a large one in file storage.
     const store = await spaceFiles(this.database);
     const kind = (await fileBytes()).kind;
+    const files = await pointBundles(this.database, staged, kind);
     const db = await wrap(indexedDB.open(this.database));
     // The frozen copies files are left on as Blobs (`copyHeld`), opened as stored once each.
     const frozen = new Map<string, IDBDatabase>();
@@ -393,6 +558,7 @@ class Staging implements HandoffStaging {
   }
 
   async dropRest(): Promise<void> {
+    await dropMessageSpace(this.database).catch(() => {});
     if (await databaseExists(this.database)) await dropDatabase(this.database);
     dropKeys(this.ns);
   }
@@ -432,6 +598,8 @@ const staging: HandoffStagingHost = {
     // staged state): never what a listed profile, this one's current state included, still names.
     await dropWalletStorageOf(database).catch(() => {});
     if (await databaseExists(database)) await dropDatabase(database);
+    // The folders and files its apps were given (linked files: handles, never copies): nothing names them once it goes.
+    if (await databaseExists(linkedFilesDatabase(database))) await dropDatabase(linkedFilesDatabase(database));
     const files = await dropFileSpace(database).then(() => null, (error: unknown) => error);
     dropKeys(ns);
     await dropNotes(ns);

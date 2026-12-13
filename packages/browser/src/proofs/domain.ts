@@ -4,6 +4,7 @@ import {
   type DnsResponse, type DnsType, type DomainMethod, type DomainRecord,
 } from '@ghostly/core';
 import type { IdentityFetch } from './contract';
+import { joinLookup } from './sharedLookup';
 
 /**
  * Network side of domain proofs: DNS TXT through DNS over HTTPS and the
@@ -71,7 +72,8 @@ class ResolverUnavailable extends IdentityCheckUnavailable {}
  * finished, never the host, port or status seen here.
  */
 
-/** One RFC 8484 GET to one resolver. The query has ID 0 and no client subnet, so it carries only the name. */
+/** One RFC 8484 GET to one resolver. The query has ID 0 and a client subnet of 0/0, so it carries only the name and
+ * the resolver passes no part of this device's address on to the name's servers. */
 async function askResolver(resolver: DohResolver, name: string, type: DnsType, options: DomainLookupOptions): Promise<DnsResponse> {
   let response: Awaited<ReturnType<DomainFetch>>;
   try {
@@ -171,7 +173,7 @@ async function lookup(domain: string, method: DomainMethod, options: DomainLooku
   } catch { throw new DomainCheckError(`${wellKnownUrl(domain, method)} is not a valid ${method === 'nip05' ? 'NIP-05' : 'Ghostly'} file`); }
 }
 
-const cache = new Map<string, { until: number; result: Promise<DomainLookup & { ttlMs: number }> }>();
+const cache = new Map<string, { until: number; signal?: AbortSignal; result: Promise<DomainLookup & { ttlMs: number }> }>();
 /** Tests only. */
 export function clearDomainCache(): void { cache.clear(); }
 
@@ -180,9 +182,12 @@ export async function lookupDomain(domainInput: string, method: DomainMethod, op
   const domain = normalizeDomain(domainInput), now = options.now ?? Date.now, resolver = resolverById(options.resolver).id;
   const id = `${resolver}|${method}|${domain}`;
   const hit = cache.get(id);
-  if (hit && hit.until > now()) { const { ttlMs: _ttl, ...result } = await hit.result; return result; }
+  if (hit && hit.until > now()) {
+    return joinLookup(hit.result.then(({ ttlMs: _ttl, ...result }) => result), hit.signal, options.signal,
+      () => { if (cache.get(id) === hit) cache.delete(id); }, () => lookupDomain(domain, method, options));
+  }
   const started = now();
-  const entry = { until: started + CACHE_MAX_MS, result: lookup(domain, method, { ...options, resolver }) };
+  const entry = { until: started + CACHE_MAX_MS, signal: options.signal, result: lookup(domain, method, { ...options, resolver }) };
   cache.set(id, entry);
   if (cache.size > 128) cache.delete(cache.keys().next().value!);
   try {

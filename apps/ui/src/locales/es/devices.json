@@ -2,6 +2,7 @@
   "add": {
     "adding": "Añadiendo {{device}}…",
     "button": "Añadir un dispositivo",
+    "codeQr": "Código QR del código del dispositivo",
     "connecting": "Un dispositivo se está conectando…",
     "copy": "Copiar enlace",
     "done": "{{device}} añadido. Está en espera.",
@@ -12,11 +13,41 @@
     "noMatch": "No coinciden",
     "notPublished": "Tus otros dispositivos lo verán en cuanto este dispositivo llegue a la red.",
     "refused": "Otro dispositivo intentó usar este código. No recibió nada.",
+    "refusedFound": "Dos dispositivos usaron este código. Elige Coinciden solo si tu nuevo dispositivo muestra estos mismos dígitos. Si no muestra ninguno, elige No coinciden.",
     "scan": "Escanéalo con la cámara de tu teléfono.",
     "scanInfo": "En un ordenador, abre Ghostly y elige Añadir este dispositivo a otro perfil; luego escanea o pega el código. Sirve una vez, durante 10 minutos.",
     "title": "Añadir un dispositivo",
     "tryAgain": "Intentar de nuevo",
     "waiting": "Esperando a tu otro dispositivo…"
+  },
+  "companion": {
+    "cliHint": "Ejecuta esto en tu host CLI companion para registrar este dispositivo",
+    "codeLabel": "Código de vinculación o clave del companion",
+    "codePlaceholder": "ghostly-companion:v1:... o clave del dispositivo",
+    "connected": "Conectado",
+    "copyCodeFailed": "No se pudo copiar. Selecciona el código de arriba y cópialo.",
+    "hideCode": "Ocultar código",
+    "info": "Sincroniza chats, grupos, contactos y lecturas de extremo a extremo con tu daemon CLI. Las claves de billetera, ecash y gastos Mainnet nunca se sincronizan.",
+    "lead": "Par companion CLI 24/7",
+    "leadHint": "Recibe y ponte al día con mensajes mediante tu propio daemon Ghostly.",
+    "nameLabel": "Nombre (opcional)",
+    "namePlaceholder": "Pi de casa",
+    "offline": "Sin conexión",
+    "pairButton": "Vincular companion",
+    "pairSubmit": "Guardar companion",
+    "peerStats": "Cambios por enviar: {{pending}} · Sincronizados: {{scopes}}",
+    "rePairNotice": "Secreto rotado. Comparte el nuevo código con: {{devices}}",
+    "revokeButton": "Revocar",
+    "revokeConfirm": "Confirmar revocación",
+    "secretLabel": "Secreto compartido (para clave suelta)",
+    "secretPlaceholder": "Opcional con código de vinculación",
+    "showCode": "Mostrar código",
+    "summary": "Sincronizados (chats, grupos, contactos): {{scopes}} · Cambios guardados: {{buffered}}",
+    "syncDone": "Sincronización con el companion completada.",
+    "syncNow": "Sincronizar ahora",
+    "syncing": "Sincronizando…",
+    "title": "Sincronización companion",
+    "walletSafetyNote": "Las semillas de billetera, pruebas Cashu y gastos Mainnet nunca salen de este dispositivo por companion."
   },
   "defaultName": {
     "app": "App para {{os}}",
@@ -253,10 +284,18 @@
     "doneInfo": "Ya no puede tomar este perfil. Tus otros dispositivos reciben el cambio la próxima vez que abran Ghostly.",
     "fail": {
       "busy": "Otra cosa está cambiando tus dispositivos. Inténtalo de nuevo en un momento.",
-      "failed": "Algo salió mal. No se cambió nada.",
-      "offline": "Conéctate para cambiar tus dispositivos."
+      "failed": "Algo salió mal. No se cambió nada."
     },
+    "fetch": "Traerlos ahora",
+    "fetching": "Trayendo los archivos. Mantén Ghostly abierto en los dos dispositivos.",
     "go": "Quitar",
+    "home": {
+      "bark": "Una salida o un envío aún abiertos allí no se pueden terminar aquí.",
+      "fedimint": "Aquí se recupera desde su federación; esa recuperación aún no está probada.",
+      "line": "{{wallet}} vive en {{device}}. Después de quitarlo, se abre aquí."
+    },
+    "later": "{{size}} de archivos grandes siguen solo en {{device}}.",
+    "laterNext": "Llegan cuando los dos dispositivos están encendidos. Si lo quitas antes, se pierden.",
     "lost": "Perdido o robado",
     "removing": "Quitando…",
     "text": "Ya no podrá tomar este perfil.",
@@ -336,7 +375,6 @@
       "unreadable": "No se inició nada."
     },
     "info": "Solo un dispositivo envía, recibe y paga a la vez, para que tus mensajes y tu dinero nunca estén en dos lugares.",
-    "link": "{{device}}: {{status}}",
     "links": "Tus dispositivos",
     "notice": {
       "hint": "Si esta lista parece incorrecta, no uses este dispositivo.",
@@ -355,6 +393,11 @@
       "first": "Un perfil vacío ocupa su lugar aquí.",
       "go": "Quitar",
       "hint": "Sus chats, claves y billeteras se borran de este dispositivo. Tus otros dispositivos conservan el perfil.",
+      "home": {
+        "bark": "Una salida o un envío aún abiertos aquí no se pueden terminar sin ello.",
+        "fedimint": "Tus otros dispositivos la recuperan desde su federación; esa recuperación aún no está probada.",
+        "line": "{{wallet}} vive en este dispositivo. Lo que guarda aquí no está en tus otros dispositivos."
+      },
       "removing": "Quitando…",
       "title": "¿Quitar {{name}} de este dispositivo?"
     },
@@ -379,6 +422,7 @@
   },
   "takeover": {
     "checking": "Comprobando qué dispositivo está activo · unos 30 segundos",
+    "closed": "Otra cosa cerró tu conjunto de dispositivos.",
     "confirm": "Escribe {{device}} para confirmar",
     "fail": {
       "changed": "La contraseña de bloqueo cambió después de que este dispositivo tuvo el perfil",
@@ -398,6 +442,7 @@
     "hintRestored": "Esto hará que tu otro dispositivo se detenga. Este dispositivo tiene tu perfil como estaba en la copia de seguridad.",
     "info": "Los mensajes y el dinero que llegaron a {{device}} después no están aquí. Si {{device}} vuelve, se detiene, sin decir nada a tus contactos.",
     "lost": "Mi otro dispositivo se perdió o se rompió",
+    "lostFirst": "Responde primero a «¿Perdido o robado?».",
     "lostNo": "Solo roto o borrado",
     "lostNoHint": "Se detiene si alguna vez vuelve.",
     "lostQuestion": "¿Perdido o robado?",

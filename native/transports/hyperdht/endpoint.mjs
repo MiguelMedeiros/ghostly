@@ -23,6 +23,13 @@ const DRAINED_AT = 64 * 1024
  * link comes first; on a slow one this finds the queue at `DRAINED_AT` before it runs dry.
  */
 const DRAIN_POLL_MS = 10
+/** The channels dialled in whose preface came that an endpoint holds at once. */
+const MAX_CHANNELS = 2
+/**
+ * Streams dialled in that have not sent the preface yet. They hold none of the MAX_CHANNELS: a new one past this many
+ * drops the oldest of them, so streams that stall can never keep the contact's out.
+ */
+const MAX_UNPREFACED = 4
 
 /**
  * What a connection's stream still holds: secret-stream's queue and the UDX stream's under it. Both are streamx
@@ -95,6 +102,10 @@ export async function createHyperEndpoint(seed, options = {}) {
   const channels = new Set()
   /** The channels whose contact's preface came: the chat is live on them. */
   const live = new Set()
+  /** The channels dialled in whose preface came: only these count against MAX_CHANNELS. */
+  const liveIn = new Set()
+  /** The streams dialled in still waiting for their preface, oldest first. */
+  const unprefaced = new Set()
   /** Every stream this endpoint dialled that is not closed yet: the node stays when the endpoint closes, they do not. */
   const dialled = new Set()
   let quiet = false
@@ -113,15 +124,25 @@ export async function createHyperEndpoint(seed, options = {}) {
     announcing(server, !want)
   }
 
-  /** `onChannel`: hears the channel as soon as it counts against the limit (a dial that stalls is dropped from it). */
-  async function attach(socket, onChannel) {
-    if (stopped || channels.size >= 2) { socket.destroy(); throw new Error('Native connection limit reached') }
+  /**
+   * `onChannel`: hears the channel as soon as it is held (a dial that stalls is dropped from it). `incoming`: the stream
+   * was dialled in, and takes one of MAX_CHANNELS only once its preface came. This side's own dials are not counted:
+   * one always goes out.
+   */
+  async function attach(socket, onChannel, incoming = false) {
+    if (stopped || (incoming && liveIn.size >= MAX_CHANNELS)) { socket.destroy(); throw new Error('Native connection limit reached') }
+    if (incoming && unprefaced.size >= MAX_UNPREFACED) {
+      const [oldest] = unprefaced
+      unprefaced.delete(oldest); oldest.destroy()
+    }
+    if (incoming) unprefaced.add(socket)
     let reader = null
     let closeHandler = null
     let closed = false
     let ending = null
     let pending = []
-    let buffer = Buffer.alloc(0)
+    /** The partial frame's parts as they came (copies), their bytes, and how many it needs before it is read on. */
+    let parts = [], partBytes = 0, need = 4
     let preface = false
     let resolveOpen, rejectOpen
     const ready = new Promise((resolve, reject) => { resolveOpen = resolve; rejectOpen = reject })
@@ -142,6 +163,9 @@ export async function createHyperEndpoint(seed, options = {}) {
         const header = Buffer.alloc(4); header.writeUInt32BE((binary ? BINARY : 0) + payload.length)
         socket.write(Buffer.concat([header, payload]))
       },
+      // No frame comes from the contact while paused: secret-stream then pauses the UDX stream under it.
+      pause() { socket.pause() },
+      resume() { socket.resume() },
       drained() {
         if (this.bufferedAmount <= DRAINED_AT) return Promise.resolve()
         if (closed) return Promise.reject(new Error('Native channel closed'))
@@ -174,7 +198,7 @@ export async function createHyperEndpoint(seed, options = {}) {
     // The contact ended its side (its channel closed): this one ends too, so the stream closes now, not on its timer.
     socket.on('end', () => socket.end())
     socket.on('close', () => {
-      closed = true; pending = []; clearTimeout(timer); channels.delete(channel)
+      closed = true; pending = []; clearTimeout(timer); channels.delete(channel); liveIn.delete(channel); unprefaced.delete(socket)
       if (live.delete(channel)) liveChanged()
       rejectOpen(new Error('Native channel closed')); closeHandler?.()
     })
@@ -187,13 +211,22 @@ export async function createHyperEndpoint(seed, options = {}) {
     socket.on('data', chunk => {
       // Secretstream chunks are bounded by its record layer. Process all frames
       // before retaining a partial one; never allocate based on an unchecked size.
-      buffer = Buffer.concat([buffer, chunk])
+      // A frame can come in many small records: its parts are kept as they come and joined once there are as many
+      // bytes as it needs (4 for its header, then all of it), not copied again at each one.
+      let buffer = chunk
+      if (parts.length || chunk.length < need) {
+        parts.push(Buffer.from(chunk)); partBytes += chunk.length
+        if (partBytes < need) return
+        buffer = Buffer.concat(parts, partBytes)
+        parts = []; partBytes = 0
+      }
+      need = 4
       while (buffer.length >= 4) {
         const word = buffer.readUInt32BE(0)
         const binary = word >= BINARY, length = word % BINARY
         // A binary frame before the preface is another protocol.
         if (length === 0 || length > MAX_FRAME || (binary && !preface)) { socket.destroy(new Error('Invalid frame length')); return }
-        if (buffer.length < 4 + length) break
+        if (buffer.length < 4 + length) { need = 4 + length; break }
         let text
         if (binary) text = new Uint8Array(buffer.subarray(4, 4 + length))
         else {
@@ -204,6 +237,11 @@ export async function createHyperEndpoint(seed, options = {}) {
         if (!preface) {
           if (text !== PREFACE) { socket.destroy(new Error('Unexpected application protocol')); return }
           preface = true; clearTimeout(timer)
+          if (incoming) {
+            unprefaced.delete(socket)
+            if (liveIn.size >= MAX_CHANNELS) { socket.destroy(new Error('Native connection limit reached')); return }
+            liveIn.add(channel)
+          }
           live.add(channel); liveChanged()
           resolveOpen({ channel, binding: { transport: 'hyperdht/1', context: socket.handshakeHash.toString('hex'),
             identities: [socket.publicKey.toString('hex'), socket.remotePublicKey.toString('hex')].sort() } })
@@ -211,13 +249,14 @@ export async function createHyperEndpoint(seed, options = {}) {
         else if (pending.length < 64) pending.push(text)
         else { socket.destroy(new Error('Receive queue exceeded')); return }
       }
+      if (buffer.length) { parts = [Buffer.from(buffer)]; partBytes = buffer.length }
     })
     void socket.opened.then(ok => { if (ok) opened(); else rejectOpen(new Error('Noise handshake failed')) })
     return ready
   }
 
   server = node.createServer(socket => {
-    void attach(socket).then(bound => {
+    void attach(socket, null, true).then(bound => {
       if (stopped) bound.channel.close()
       else if (incomingHandler) incomingHandler(bound)
       else waiting.push(bound)
@@ -235,8 +274,8 @@ export async function createHyperEndpoint(seed, options = {}) {
     async connect(address) {
       if (stopped || !address || !/^[a-f0-9]{64}$/.test(address.publicKey)) throw new Error('Invalid HyperDHT endpoint')
       const remote = Buffer.from(address.publicKey, 'hex')
-      // A dial whose stream opened and carried nothing is made again (`redial.mjs`): it is dropped from the limit at
-      // once, so the next one has its place even while another channel is live. The wait follows the stream's RTT.
+      // A dial whose stream opened and carried nothing is made again (`redial.mjs`): it is dropped from the channels at
+      // once. The wait follows the stream's RTT.
       return redial(() => {
         const socket = node.connect(remote, { keyPair })
         dialled.add(socket)

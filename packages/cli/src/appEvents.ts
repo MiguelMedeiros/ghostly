@@ -1,5 +1,5 @@
 import type { AppFrameEvent } from "@ghostly/core";
-import { servedApps } from "./appServe";
+import { servedApps, servedStamp } from "./appServe";
 import type { EventHub } from "./events";
 
 /*
@@ -21,23 +21,52 @@ export function peerVersion(hub: object, chat: string, ref: string): string | un
   return peers.get(hub)?.get(`${chat} ${ref}`);
 }
 
+/** Drops every remembered peer open of `ref` on `hub` when the app is unserved. */
+export function forgetServedApp(hub: object, ref: string): void {
+  const open = peers.get(hub);
+  if (!open) return;
+  const suffix = ` ${ref}`;
+  for (const key of open.keys()) if (key.endsWith(suffix)) open.delete(key);
+}
+
 export function reportAppFrames(hub: Pick<EventHub, "onAppFrame" | "emitLive">, node: AppIds, profileDir: string): () => void {
   const open = new Map<string, string>();
   peers.set(hub, open);
-  /** Per chat: chat app id to reference, of the apps served when the contact last opened one there. */
-  const known = new Map<string, Map<string, string>>();
+  /**
+   * Per chat: chat app id to reference, of the apps served when they were learned there; and the list's stamp then
+   * (undefined when an id could not be derived, so the next open tries again).
+   */
+  const known = new Map<string, { ids: Map<string, string>; stamp?: string }>();
   let count = 0;
-  const learn = (chat: string): Map<string, string> => {
+  const learn = (chat: string) => {
+    // The stamp is taken before the read: a write in between makes the next frame learn again.
+    let stamp: string | undefined = servedStamp(profileDir);
     const ids = new Map<string, string>();
+    const served = new Set<string>();
     for (const { ref } of servedApps(profileDir)) {
-      try { ids.set(node.appId({ linkId: chat, ref }).app, ref); } catch { /* not a paired chat: it has no app ids */ }
+      served.add(ref);
+      try { ids.set(node.appId({ linkId: chat, ref }).app, ref); } catch { stamp = undefined; /* not a paired chat: it has no app ids */ }
     }
-    known.set(chat, ids);
-    return ids;
+    const prefix = `${chat} `;
+    for (const key of open.keys()) if (key.startsWith(prefix) && !served.has(key.slice(prefix.length))) open.delete(key);
+    const learnt = { ids, stamp };
+    known.set(chat, learnt);
+    return learnt;
+  };
+  /**
+   * Learns the served list again only when `apps.json` changed since (a stat, no read or id derivation while unchanged):
+   * an app unserved stops emitting `app.message` and `app.closed` at once and drops its peer-open state, while repeated
+   * opens or frames with an unchanged list read and derive nothing again.
+   */
+  const current = (chat: string, frame: AppFrameEvent) => {
+    const learnt = known.get(chat);
+    if (!learnt) return learn(chat);
+    if (learnt.stamp === undefined) return "o" in frame && frame.o === "open" ? learn(chat) : learnt;
+    return learnt.stamp !== servedStamp(profileDir) ? learn(chat) : learnt;
   };
   return hub.onAppFrame((chat: string, frame: AppFrameEvent) => {
-    // An open reads the served list again, so an app served or unserved since is taken or left from its next open.
-    const app = ("o" in frame && frame.o === "open" ? learn(chat) : known.get(chat) ?? learn(chat)).get(frame.app);
+    const learnt = current(chat, frame);
+    const app = learnt.ids.get(frame.app);
     if (!app) return;
     // Frames are not stored, so nothing names one but its place in this run: the id is unique, and never derived again.
     // Nor are their events: live only, never in the journal, where a contact's app would push out the other chats'.

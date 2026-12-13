@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { NostrContactView, NostrDraftRequest, NostrNoteView } from "@ghostly/browser/nostr/types";
 import { useEngineValue } from "../../lib/engineState";
@@ -9,6 +9,10 @@ import { NostrPublishDialog } from "./NostrPublishDialog";
 import { externalLinkProps } from "../../lib/externalLink";
 import { problemLine } from "../../lib/problemText";
 import { initial } from "../../lib/initial";
+import { shownUrl } from "../../lib/parse";
+import { namesText } from "../../lib/listText";
+import { isolate } from "../../lib/ownStatus";
+import { focusLost } from "../../lib/focus";
 
 
 /**
@@ -30,24 +34,47 @@ export function NostrContactCard({ linkId, view, name, compact = false, turning 
   const [publish, setPublish] = useState<NostrDraftRequest | null>(null);
   const busy = view.loading;
   const wait = !!busy || turning;
-  const load = (what: "profile" | "follows" | "notes", more = false) => { setError(""); void engine.call("nostrLoadContact", { linkId, subject: view.subject, what, more }).catch(e => setError(problemLine(e, t))); };
-  const loadOwn = (subject: string) => { setError(""); void engine.call("nostrLoadOwn", { subject }).catch(e => setError(problemLine(e, t))); };
   const p = view.profile, f = view.follows, n = view.notes;
   const notes = useShownNotes(linkId, view, own.map(o => o.mute?.fetchedAt ?? 0).join(" "));
+  // The last Older notes removes itself: the focus goes to the first note it brought in (`at`, its index here), to the
+  // last note when none came, or to Refresh notes when none is shown, not to the page. `from`: the load time before the
+  // press; `seen`: the load was seen running. The load's end is the signal, not its time (whole seconds: a load in the
+  // same second keeps it); a load that failed (its error) drops the hand.
+  const list = useRef<HTMLUListElement>(null), row = useRef<HTMLDivElement>(null);
+  const older = useRef<{ at: number; from: number; seen: boolean } | undefined>(undefined);
+  useEffect(() => {
+    const hand = older.current;
+    if (!hand || !n) return;
+    if (busy) { hand.seen = true; return; }
+    if (!hand.seen && n.fetchedAt === hand.from) return;
+    if (view.error) { older.current = undefined; return; }
+    if (n.count > 0 && !notes.fresh) return;
+    older.current = undefined;
+    const shown = list.current?.querySelectorAll<HTMLElement>("[data-testid=nostr-note]");
+    if (focusLost()) (shown?.[hand.at] ?? shown?.[shown.length - 1] ?? row.current?.querySelector<HTMLElement>("[data-testid=nostr-load-notes]"))?.focus();
+  }, [notes, busy, n, view.error]);
+  const load = (what: "profile" | "follows" | "notes", more = false) => {
+    setError("");
+    older.current = more && n ? { at: notes.list?.length ?? 0, from: n.fetchedAt, seen: false } : undefined;
+    void engine.call("nostrLoadContact", { linkId, subject: view.subject, what, more }).catch(e => { older.current = undefined; setError(problemLine(e, t)); });
+  };
+  const loadOwn = (subject: string) => { setError(""); void engine.call("nostrLoadOwn", { subject }).catch(e => setError(problemLine(e, t))); };
   const profile = p?.profile;
   const myKey = f?.hints?.myKey ?? own[0]?.subject;
   const relays = settings?.relays ?? [];
   const when = (x: { fetchedAt: number; relays: string[]; stale?: boolean }) => {
-    const from = { relays: x.relays.map(r => r.replace(/^wss?:\/\//, "")).join(", "), time: ago(x.fetchedAt) };
+    const from = { relays: namesText(x.relays.map(r => r.replace(/^wss?:\/\//, "")), t), time: ago(x.fetchedAt) };
     return x.stale ? t("identities.nostr.staleFrom", from) : t("identities.nostr.from", from);
   };
-  const relayList = relays.map(r => r.replace(/^wss?:\/\//, "")).join(", ");
+  const relayList = namesText(relays.map(r => r.replace(/^wss?:\/\//, "")), t);
+  // The contact's name in the note's sentence, isolated: "Ana (work)" keeps its brackets on its side in Arabic.
+  const named = isolate(name);
 
   return (
     <div data-testid="nostr-contact" data-subject={view.subject} className="space-y-3 text-xs text-text-muted">
       {compact
-        ? <p className="text-[11px]" data-testid="nostr-contact-note">{t("identities.nostr.contactNoteCompact", { relays: relayList, name })}</p>
-        : <p className="text-[11px]">{t("identities.nostr.contactNote", { relays: relayList, name })}</p>}
+        ? <p className="text-[11px]" data-testid="nostr-contact-note">{t("identities.nostr.contactNoteCompact", { relays: relayList, name: named })}</p>
+        : <p className="text-[11px]">{t("identities.nostr.contactNote", { relays: relayList, name: named })}</p>}
 
       {/* Profile */}
       <div className="space-y-1.5">
@@ -55,10 +82,12 @@ export function NostrContactCard({ linkId, view, name, compact = false, turning 
           <div className="flex items-start gap-3">
             {profile.avatar ? <img src={profile.avatar} alt="" data-testid="nostr-profile-avatar" className="w-12 h-12 rounded-full object-cover shrink-0" /> : <div className="w-12 h-12 rounded-full bg-surface-alt shrink-0 grid place-items-center text-text-muted" aria-hidden="true">{initial(profile.name ?? "?")}</div>}
             <div className="min-w-0 flex-1 space-y-0.5">
-              <p className="text-sm text-text-primary break-words" data-testid="nostr-profile-name">{profile.name ?? t("identities.nostr.noName")}{profile.handle && <span className="text-xs text-text-muted"> · @{profile.handle}</span>}</p>
-              {profile.nip05 && <p data-testid="nostr-profile-nip05" className="break-all">{profile.nip05} <span className="text-[11px]">{t("identities.nostr.nip05Unchecked")}</span></p>}
-              {profile.about && <p className="whitespace-pre-wrap break-words text-text-secondary" data-testid="nostr-profile-about">{profile.about}</p>}
-              {profile.website && <a {...externalLinkProps(profile.website)} rel="noopener noreferrer nofollow" className="text-accent underline break-all">{profile.website}</a>}
+              {/* What the key published, each in its own direction: in the app's, an Arabic app drew "@alice" as "alice@". */}
+              <p className="text-sm text-text-primary break-words" data-testid="nostr-profile-name">{profile.name ? <bdi>{profile.name}</bdi> : t("identities.nostr.noName")}{profile.handle && <span className="text-xs text-text-muted"> · <bdi>@{profile.handle}</bdi></span>}</p>
+              {profile.nip05 && <p data-testid="nostr-profile-nip05" className="break-all"><span dir="ltr">{profile.nip05}</span> <span className="text-[11px]">{t("identities.nostr.nip05Unchecked")}</span></p>}
+              {profile.about && <p dir="auto" className="whitespace-pre-wrap break-words text-text-secondary" data-testid="nostr-profile-about">{profile.about}</p>}
+              {/* An address, left to right as the activity panel's: in Arabic a bare host's closing "/" was drawn first. */}
+              {profile.website && <a {...externalLinkProps(profile.website)} rel="noopener noreferrer nofollow" dir="ltr" data-testid="nostr-profile-website" className="text-accent underline break-all"><bdi>{shownUrl(profile.website)}</bdi></a>}
               {profile.hasPicture && !profile.avatar && <p className="text-[11px]">{t("identities.nostr.pictureHost")}</p>}
             </div>
           </div>
@@ -95,10 +124,10 @@ export function NostrContactCard({ linkId, view, name, compact = false, turning 
           {n.authorMuted ? <Notice testId="nostr-notes-muted">{t("identities.nostr.muted")}</Notice> : n.count === 0 ? <p data-testid="nostr-notes-none">{t("identities.nostr.notesNone")}</p>
             : notes.error ? <Notice tone="error" testId="nostr-notes-error">{problemLine(notes.error, t)}</Notice>
             : !notes.list ? <p data-testid="nostr-notes-loading">{t("identities.activity.loading")}</p> : (
-            <ul className="space-y-2" data-testid="nostr-notes">
+            <ul ref={list} className="space-y-2" data-testid="nostr-notes">
               {notes.list.map(note => (
-                <li key={note.id} data-testid="nostr-note" className="rounded-lg border border-border p-2 space-y-0.5">
-                  <p className="text-text-primary whitespace-pre-wrap break-words">{note.content}</p>
+                <li key={note.id} tabIndex={-1} data-testid="nostr-note" className="rounded-lg border border-border p-2 space-y-0.5">
+                  <p dir="auto" className="text-text-primary whitespace-pre-wrap break-words">{note.content}</p>
                   <p className="text-[11px]">{ago(note.createdAt)}{note.reply ? ` · ${t("identities.nostr.aReply")}` : ""}</p>
                 </li>
               ))}
@@ -107,7 +136,7 @@ export function NostrContactCard({ linkId, view, name, compact = false, turning 
           {n.hidden > 0 && <p className="text-[11px]" data-testid="nostr-notes-hidden">{n.hidden === 1 ? t("identities.nostr.hiddenOne") : t("identities.nostr.hidden", { count: n.hidden })}</p>}
           <p className="text-[11px]">{t("identities.nostr.notesSource", { when: when(n) })}</p>
         </>}
-        <div className="flex flex-wrap gap-2">
+        <div ref={row} className="flex flex-wrap gap-2">
           <Button data-testid="nostr-load-notes" disabled={wait} onClick={() => load("notes")}>{busy === "notes" ? t("identities.activity.loading") : n ? t("identities.nostr.refreshNotes") : t("identities.nostr.loadNotes")}</Button>
           {n?.more && !n.authorMuted && <Button data-testid="nostr-notes-more" disabled={wait} onClick={() => load("notes", true)}>{t("identities.nostr.olderNotes")}</Button>}
         </div>
@@ -124,7 +153,7 @@ export function NostrContactCard({ linkId, view, name, compact = false, turning 
  * The posts the card shows, asked once per load: again when the posts are loaded anew (their time or counts change) or
  * the person's mute lists are (`mutes`), never at each engine state. The last list stays up while the next comes.
  */
-function useShownNotes(linkId: string, view: NostrContactView, mutes: string): { list?: NostrNoteView[]; error?: unknown } {
+function useShownNotes(linkId: string, view: NostrContactView, mutes: string): { list?: NostrNoteView[]; error?: unknown; fresh?: boolean } {
   const n = view.notes;
   const who = `${linkId}\n${view.subject}`;
   const ask = n && !n.authorMuted && n.count > 0 ? `${who}\n${n.fetchedAt}\n${n.count}\n${n.hidden}\n${mutes}` : "";
@@ -138,5 +167,5 @@ function useShownNotes(linkId: string, view: NostrContactView, mutes: string): {
   }, [ask, who, linkId, view.subject]);
   if (!ask || got?.who !== who) return {};
   if (got.ask !== ask) return got.list ? { list: got.list } : {};
-  return got.error !== undefined ? { error: got.error } : { list: got.list };
+  return got.error !== undefined ? { error: got.error, fresh: true } : { list: got.list, fresh: true };
 }

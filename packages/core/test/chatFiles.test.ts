@@ -3,7 +3,7 @@ import { appendFileSync } from "node:fs";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ChatFiles, FILE_LIMITS, refusalText, sentWhole, transferStalled, type ChatFilesHost, type FileTransferRecord, type IncomingTarget, type OfferDecision, type OutgoingSource } from "../src/chatFiles";
+import { ChatFiles, FILE_LIMITS, coarseRoom, refusalText, sentWhole, transferStalled, type ChatFilesHost, type FileTransferRecord, type IncomingTarget, type OfferDecision, type OutgoingSource } from "../src/chatFiles";
 import type { FileInfo } from "../src/files";
 // covers: files.video.meta, files.image.meta, files.large.offer, files.large.resume, files.large.integrity, files.large.limits, files.large.resend, files.large.request, apps.offer.wire
 
@@ -104,6 +104,8 @@ function wire(options: {
   writeMs?: number;
   /** Storage that takes this long (ms) to open a received file, as a database lookup does. */
   openMs?: number;
+  /** The free space each side's host reads (10 GiB by default). */
+  room?: number;
 } = {}) {
   let open = true;
   const queued = { a: 0, b: 0 };
@@ -165,7 +167,7 @@ function wire(options: {
       },
       openSource: async (record) => side.sources.get(record.id)!,
       changed: (record, transferred, progress) => { if (!progress) side.stateChanges++; side.records.set(`${record.direction}:${record.id}`, record); side.transferred.set(`${record.direction}:${record.id}`, transferred); },
-      room: async () => 10 * 1024 ** 3,
+      room: async () => options.room ?? 10 * 1024 ** 3,
       ...(options.budget && options.writable && {
         writable: () => queued[name] < options.budget! / 4 ? undefined
           : (async () => { while (queued[name] >= options.budget! / 4) await new Promise<void>((resolve) => drains[name].push(resolve)); })(),
@@ -369,7 +371,7 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     w.attach();
     send(w, file("room-001", 6 * 1024 ** 3));
     await until(() => state(w.a, "out", "room-001") === "failed");
-    expect(w.a.records.get("out:room-001")?.error).toBe("Not enough space on your contact's device (5.0 GB free)");
+    expect(w.a.records.get("out:room-001")?.error).toBe("Not enough space on your contact's device (4.0 GB free)");
     expect(w.b.records.has("in:room-001")).toBe(false);
     expect(refusalText("too-many").error).toContain("too many files");
   });
@@ -393,6 +395,40 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     w.a.files.resume("out", "pause-01");
     await until(() => state(w.a, "out", "pause-01") === "done");
     expect(state(w.b, "in", "pause-01")).toBe("done");
+  });
+
+  it("a sent file that stops mid-way (paused on either side, or the session gone) holds none of its read-ahead", async () => {
+    // Each file sending reads its next MiB ahead. One paused kept it until it ended: 32 files the contact paused held
+    // 32 MiB of the sender's memory, and a session gone left every file under way holding its own.
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    const held = () => { gc(); return process.memoryUsage().arrayBuffers; };
+    const w = wire();
+    w.attach();
+    const size = 3 * 1024 * 1024, count = 32;
+    const base = held();
+    // Under 4 MiB within a moment: a read of a file's next MiB under way when it paused or when the session went is let
+    // go once it comes back, and a slow runner measured one at that instant (4.4 MB). Read-ahead kept never goes under.
+    const settled = async (what: string) => {
+      await until(() => held() - base < 4 * 1024 * 1024, 5_000).catch(() => {});
+      expect(held() - base, what).toBeLessThan(4 * 1024 * 1024);
+    };
+    for (let i = 0; i < count; i++) {
+      const id = `ahead-${String(i).padStart(2, "0")}`;
+      send(w, file(id, size));
+      await until(() => (w.b.transferred.get(`in:${id}`) ?? 0) > 0);
+      (i % 2 ? w.a : w.b).files.pause(i % 2 ? "out" : "in", id);
+      await until(() => state(w.a, "out", id) === "paused" && state(w.b, "in", id) === "paused");
+    }
+    await settled("held by the paused files");
+    // Resumed, each reads again from where it stood, and arrives whole.
+    for (let i = 0; i < 3; i++) { const id = `ahead-${String(i).padStart(2, "0")}`; (i % 2 ? w.a : w.b).files.resume(i % 2 ? "out" : "in", id); }
+    await until(() => (w.b.transferred.get("in:ahead-02") ?? 0) > 1024 * 1024);
+    w.drop();
+    await settled("held once the session went");
+    w.attach();
+    await until(() => [0, 1, 2].every((i) => state(w.a, "out", `ahead-0${i}`) === "done"));
+    expect([0, 1, 2].map((i) => w.b.disks.get(`ahead-0${i}`)!.length)).toEqual([size, size, size]);
   });
 
   it("the sender pauses before the person there answers: it stays paused when they accept, and goes on resume", async () => {
@@ -521,6 +557,7 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     // While the session is open, the sender's sweep says it.
     w.a.files.sweep();
     expect(state(w.a, "out", "week-004")).toBe("failed");
+    // Six days into the week here, its `pf-abort` reads as a Cancel would: the frame says no more.
     await until(() => state(w.b, "in", "week-004") === "cancelled");
   });
 
@@ -540,6 +577,101 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     expect(state(w.a, "out", "week-006")).toBe("failed");
     w.attach();
     await until(() => state(w.b, "in", "week-006") === "cancelled");
+  });
+
+  it("an offer nobody answers whose week the sender's sweep ends first reads expired there, and sent again it is not taken", async () => {
+    let now = 1_700_000_000_000;
+    const w = wire();
+    w.b.decide = async () => "ask";
+    for (const side of [w.a, w.b]) (side.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    w.attach();
+    send(w, file("week-007", 40 * 1024 * 1024, { timestamp: now }));
+    await until(() => state(w.b, "in", "week-007") === "asking");
+    // Both online the whole week; the sender's hourly sweep comes before the receiver's.
+    now += FILE_LIMITS.offerTtlMs + 1;
+    w.a.files.sweep();
+    expect(w.a.records.get("out:week-007")?.error).toBe("Not accepted in time");
+    await until(() => state(w.b, "in", "week-007") === "failed");
+    expect(w.b.records.get("in:week-007")).toMatchObject({ state: "failed", error: "The offer expired" });
+    expect(w.b.records.get("in:week-007")?.abortedBySender).toBeUndefined();
+    // "Send again" there: nothing was agreed, so it is refused as expired, not as cancelled by the contact.
+    w.a.files.resend("week-007");
+    await until(() => state(w.a, "out", "week-007") === "failed");
+    expect(w.a.records.get("out:week-007")?.error).toBe("Not accepted in time");
+    expect(state(w.b, "in", "week-007")).toBe("failed");
+  });
+
+  it("the sender's Cancel of an offer still asked about reads cancelled by the sender, early or up to the week's last hour", async () => {
+    let now = 1_700_000_000_000;
+    const w = wire();
+    w.b.decide = async () => "ask";
+    for (const side of [w.a, w.b]) (side.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    w.attach();
+    const sent = now;
+    for (const id of ["early-001", "late-0001"]) send(w, file(id, 40 * 1024 * 1024, { timestamp: sent }));
+    await until(() => state(w.b, "in", "early-001") === "asking" && state(w.b, "in", "late-0001") === "asking");
+    now += 24 * 60 * 60 * 1000;
+    w.a.files.cancel("out", "early-001");
+    await until(() => state(w.b, "in", "early-001") === "cancelled");
+    expect(w.b.records.get("in:early-001")?.error).toBe("Cancelled by the sender");
+    // Two hours before its week ends there: still the sender's Cancel.
+    now = sent + FILE_LIMITS.offerTtlMs - 2 * FILE_LIMITS.offerLatencyMs;
+    w.a.files.cancel("out", "late-0001");
+    await until(() => state(w.b, "in", "late-0001") === "cancelled");
+    expect(w.b.records.get("in:late-0001")?.error).toBe("Cancelled by the sender");
+  });
+
+  it("an offer that first arrives more than a week after its time (sent again) reads cancelled when the sender cancels it", async () => {
+    let now = 1_700_000_000_000;
+    const w = wire();
+    w.b.decide = async () => "ask";
+    for (const side of [w.a, w.b]) (side.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    w.attach();
+    // Its message is eight days old: its week there began when it was offered again, not at its time.
+    send(w, file("again-001", 40 * 1024 * 1024, { timestamp: now - FILE_LIMITS.offerTtlMs - 24 * 60 * 60 * 1000 }));
+    await until(() => state(w.b, "in", "again-001") === "asking");
+    now += 24 * 60 * 60 * 1000;
+    w.a.files.cancel("out", "again-001");
+    await until(() => state(w.b, "in", "again-001") === "cancelled");
+    expect(w.b.records.get("in:again-001")?.error).toBe("Cancelled by the sender");
+  });
+
+  it("a file that waited three days to go, offered, then cancelled four days later reads cancelled by the sender", async () => {
+    let now = 1_700_000_000_000;
+    const w = wire();
+    w.b.decide = async () => "ask";
+    for (const side of [w.a, w.b]) (side.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    w.attach();
+    // Written while the contact was not reachable: it goes now with its message's time, three days old.
+    send(w, file("outbx-001", 40 * 1024 * 1024, { timestamp: now - 3 * 24 * 60 * 60 * 1000 }));
+    await until(() => state(w.b, "in", "outbx-001") === "asking");
+    now += 4 * 24 * 60 * 60 * 1000;
+    w.a.files.sweep();
+    // The sender's week began when it was offered: three days of it are left.
+    expect(state(w.a, "out", "outbx-001")).toBe("asking");
+    w.a.files.cancel("out", "outbx-001");
+    await until(() => ["cancelled", "failed"].includes(state(w.b, "in", "outbx-001") as string));
+    expect(w.b.records.get("in:outbx-001")?.error).toBe("Cancelled by the sender");
+  });
+
+  it("a file taken without asking that failed here, sent again and asked about, then cancelled days later reads cancelled", async () => {
+    let now = 1_700_000_000_000;
+    const w = wire();
+    for (const side of [w.a, w.b]) (side.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    w.attach();
+    send(w, file("retake-01", 2 * 1024 * 1024, { timestamp: now - 5 * 24 * 60 * 60 * 1000 }));
+    await until(() => w.b.disks.has("retake-01"));
+    w.b.disks.get("retake-01")!.failAt = 500_000;
+    await until(() => state(w.b, "in", "retake-01") === "failed" && state(w.a, "out", "retake-01") === "failed");
+    // Sent again, it is a question now; its week here and there begins with this offer.
+    w.b.decide = async () => "ask";
+    w.a.sources.set("retake-01", source(2 * 1024 * 1024));
+    w.a.files.retry("retake-01");
+    await until(() => state(w.b, "in", "retake-01") === "asking");
+    now += 4 * 24 * 60 * 60 * 1000;
+    w.a.files.cancel("out", "retake-01");
+    await until(() => ["cancelled", "failed"].includes(state(w.b, "in", "retake-01") as string));
+    expect(w.b.records.get("in:retake-01")?.error).toBe("Cancelled by the sender");
   });
 
   it("the sender pauses, then cancels while the receiver is away: back, the receiver hears it ended and drops what it had", async () => {
@@ -885,6 +1017,28 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     expect(w.a.files.resend("mine-001")).toBe(false);
   });
 
+  it("a sent file that failed after its contact had it whole ends done when sent again: the contact answers the offer that it is done", async () => {
+    let lose = true;
+    const w = wire({ drop: (frame) => lose && frame.t === "pf-done" });
+    w.attach();
+    let unreadable = false;
+    // Past the sender's read-ahead: going back to 0 reads the file again.
+    const size = FILE_LIMITS.readBytes + 50_000, src = source(size);
+    w.a.sources.set("redo-001", { read: (offset, length) => (unreadable ? Promise.reject(new Error("The object can not be found here.")) : src.read(offset, length)), digest: () => src.digest() });
+    w.a.files.offer(file("redo-001", size));
+    await until(() => state(w.b, "in", "redo-001") === "done");
+    // Its pf-done lost, an earlier ask of the receiver's (its idle nudge) comes after it, while the file cannot be read.
+    unreadable = true;
+    await w.a.files.handle({ t: "pf-accept", id: "redo-001", offset: 0 });
+    await until(() => state(w.a, "out", "redo-001") === "failed");
+    expect(state(w.b, "in", "redo-001")).toBe("done");
+    lose = unreadable = false;
+    // Send again: offered from the start, the receiver says it is done. Ignored, the file was offered every 30 s for good.
+    expect(w.a.files.resend("redo-001")).toBe(true);
+    await until(() => state(w.a, "out", "redo-001") === "done", 2_000);
+    expect(w.a.records.get("out:redo-001")).toMatchObject({ confirmed: size });
+  });
+
   it("a lost chunk (a transport switch) makes the receiver say where it stands, and the sender goes back", async () => {
     let lost = false;
     const w = wire({ keepBytes: true, drop: (frame) => {
@@ -1006,6 +1160,106 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     });
   }
 
+  it("a receiver checking the digest, offered the file again on a new session, goes on checking: no pause, no Ask again", async () => {
+    const w = wire();
+    const disk = new Disk(false);
+    let release!: () => void;
+    disk.checking = new Promise<void>((resolve) => { release = resolve; });
+    w.b.disks.set("chk-0002", disk);
+    w.attach();
+    send(w, file("chk-0002", 50_000));
+    await until(() => state(w.b, "in", "chk-0002") === "verifying");
+    // The session drops and another opens: the old one's frames still wait on the check, the new one's offer comes now.
+    w.drop();
+    w.attach();
+    const offer = w.a.sent.filter((f) => f.t === "pf-offer").at(-1)!;
+    await w.b.files.handle({ ...offer });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(state(w.b, "in", "chk-0002")).toBe("verifying");
+    // Being checked, it can no longer be paused, and it is not stuck.
+    w.b.files.pause("in", "chk-0002");
+    expect(state(w.b, "in", "chk-0002")).toBe("verifying");
+    expect(transferStalled(w.b.files.get("in", "chk-0002")!, 0, true, Date.now())).toBe(false);
+    release();
+    await until(() => state(w.a, "out", "chk-0002") === "done" && state(w.b, "in", "chk-0002") === "done");
+  });
+
+  it("a receiver that stopped while it checked the digest checks it again when the file is offered after its restart", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const records = new Map<string, FileTransferRecord>();
+    const info = file("chk-0003", 4);
+    const files = new ChatFiles({
+      send: (frame) => { sent.push(frame); return true; },
+      decide: async () => "accept",
+      openTarget: async () => ({ offset: 4, append: async () => {}, flush: async () => {}, verify: async () => true, discard: async () => {} }),
+      openSource: async () => { throw new Error("not sending"); },
+      changed: (record) => { records.set(record.id, record); },
+    });
+    // As it was kept: being checked when the app stopped.
+    files.restore([{ id: info.id, direction: "in", file: info, state: "verifying", confirmed: 4, since: 1_000, agreed: true }]);
+    files.attach();
+    const offer = { t: "pf-offer", id: info.id, name: info.name, mime: info.mime, size: info.size, ts: info.timestamp };
+    await files.handle(offer);
+    await until(() => sent.some((f) => f.t === "pf-accept"));
+    expect(sent).toContainEqual({ t: "pf-accept", id: info.id, offset: 4 });
+    await files.handle({ t: "pf-sum", id: info.id, size: 4, digest: "A".repeat(43) });
+    await until(() => records.get(info.id)?.state === "done");
+  });
+
+  it("a receiver checking a file's digest goes on handling the session's other frames: another file arrives meanwhile", async () => {
+    const w = wire();
+    const disk = new Disk(false);
+    let release!: () => void;
+    // A large file's check takes a while (a 4 GiB one about 20 s at 200 MiB/s); the session's frames come in one queue.
+    disk.checking = new Promise<void>((resolve) => { release = resolve; });
+    w.b.disks.set("chk-0004", disk);
+    w.attach();
+    send(w, file("chk-0004", 50_000));
+    await until(() => state(w.b, "in", "chk-0004") === "verifying");
+    send(w, file("next-0001", 50_000));
+    await until(() => state(w.b, "in", "next-0001") === "done" && state(w.a, "out", "next-0001") === "done", 2_000);
+    expect(state(w.b, "in", "chk-0004")).toBe("verifying");
+    release();
+    await until(() => state(w.a, "out", "chk-0004") === "done" && state(w.b, "in", "chk-0004") === "done");
+  });
+
+  it("a check the sender's abort ended has no say over the file offered again meanwhile: not done empty, its bytes kept", async () => {
+    // `read`: the check had read the whole file before the abort removed it (a file on disk is still read through the
+    // open handle), so it matches; otherwise it reads what is there then, and does not.
+    for (const read of [true, false]) {
+      const id = read ? "chk-0005" : "chk-0006", size = 50_000;
+      let cut = false;
+      const w = wire({ drop: () => cut });
+      const disk = new Disk(false);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      disk.checking = gate;
+      if (read) {
+        const open = disk.target.bind(disk);
+        disk.target = () => {
+          const target = open();
+          return { ...target, verify: async (sum) => { const digest = disk.hash.copy().digest("base64url"); await gate; return digest === sum; } };
+        };
+      }
+      w.b.disks.set(id, disk);
+      w.attach();
+      send(w, file(id, size));
+      await until(() => state(w.b, "in", id) === "verifying");
+      // From here the receiver alone, as its contact's frames reach it: the sender stops the file, then offers it again.
+      cut = true;
+      await w.b.files.handle({ t: "pf-abort", id });
+      expect(state(w.b, "in", id)).toBe("cancelled");
+      await w.b.files.handle({ t: "pf-offer", id, name: `${id}.bin`, mime: "application/octet-stream", size, ts: 1_700_000_000_000 });
+      await until(() => state(w.b, "in", id) === "active");
+      w.b.files.handle({ t: "pf-data", id, offset: 0, data: b64(pattern(0, 1_000)) });
+      await until(() => disk.length === 1_000);
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(state(w.b, "in", id)).toBe("active");
+      expect(disk.length).toBe(1_000);
+    }
+  });
+
   it("a digest that does not match deletes the file on arrival and says so on both sides", async () => {
     const w = wire();
     w.attach();
@@ -1071,6 +1325,44 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     expect(w.a.stateChanges).toBe(before + 1);
   });
 
+  it("a file its sender pauses while it arrives gives its turn here to the next one waiting", async () => {
+    // Paused here, it gave its turn (`pause`); paused by its sender, it kept it: the file behind it waited `queued` with a
+    // free turn until one of the files still arriving ended, an hour later for large ones.
+    const w = wire({ writeMs: 5 });
+    w.attach();
+    const ids = ["turn-pa-0", "turn-pa-1", "turn-pa-2", "turn-pa-3"];
+    for (const id of ids) send(w, file(id, 1024 ** 3));
+    await until(() => state(w.b, "in", ids[3]) === "queued" && ids.slice(0, 3).every((id) => state(w.b, "in", id) === "active"));
+    w.a.files.pause("out", ids[0]);
+    await until(() => state(w.b, "in", ids[0]) === "paused");
+    await until(() => state(w.b, "in", ids[3]) === "active", 3_000);
+    expect(ids.slice(1, 3).map((id) => state(w.b, "in", id)), "the others still arrive: the turn is the paused one's").toEqual(["active", "active"]);
+    // Resumed with three arriving, it waits its turn: never a fourth at once.
+    w.a.files.resume("out", ids[0]);
+    await until(() => state(w.b, "in", ids[0]) === "queued");
+    expect(ids.filter((id) => state(w.b, "in", id) === "active")).toHaveLength(FILE_LIMITS.maxActiveIncoming);
+    for (const id of ids) w.a.files.cancel("out", id);
+  });
+
+  it("a file its sender pauses while it is being opened here stays paused, and is not asked for", async () => {
+    // Only a pause here was looked at once it opened: paused by its sender meanwhile, it read as arriving and a
+    // `pf-accept` went, which the sender answered with its paused offer again.
+    const w = wire({ openMs: 200 });
+    w.attach();
+    send(w, file("open-pause", 1024 ** 3));
+    await until(() => state(w.b, "in", "open-pause") === "queued");
+    w.a.files.pause("out", "open-pause");
+    await until(() => state(w.b, "in", "open-pause") === "paused");
+    const since = w.b.sent.length;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(w.b.records.get("in:open-pause")).toMatchObject({ state: "paused", pausedBy: "peer" });
+    expect(w.b.sent.slice(since).filter((f) => f.t === "pf-accept" && f.id === "open-pause")).toEqual([]);
+    // Resumed, it is asked for and arrives.
+    w.a.files.resume("out", "open-pause");
+    await until(() => state(w.b, "in", "open-pause") === "active");
+    w.a.files.cancel("out", "open-pause");
+  });
+
   it("files sent all at once still arrive three at a time when opening where each is written takes a while", async () => {
     // Opening a received file reads the database first: the offers behind it, and the files queued behind one that
     // ended, came in meanwhile and each went, until ten sent 1 MiB windows at once and the session's receive queue
@@ -1113,14 +1405,102 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     expect(most).toBeLessThanOrEqual(FILE_LIMITS.chatWindowBytes);
   });
 
-  it("no more than 16 offers wait for an answer; the 17th is refused", async () => {
+  it("no more than 16 offers wait for an answer; the 17th is refused, waits its turn and is offered once one ends", async () => {
     const w = wire();
     w.b.decide = async () => "ask";
     w.attach();
     for (let i = 0; i < 17; i++) send(w, file(`ask-${String(i).padStart(4, "0")}`, 10));
-    await until(() => state(w.a, "out", "ask-0016") === "failed");
-    expect(w.a.records.get("out:ask-0016")?.error).toContain("too many files");
+    await until(() => w.b.sent.some((f) => f.t === "pf-refuse" && f.id === "ask-0016" && f.why === "too-many"));
+    await until(() => state(w.a, "out", "ask-0016") === "queued");
     expect([...w.b.records.values()].filter((r) => r.state === "asking")).toHaveLength(16);
+    expect(w.b.records.has("in:ask-0016")).toBe(false);
+    // Answered there and arrived: the one waiting here is offered again, and asked about there.
+    w.b.files.accept("ask-0000");
+    await until(() => state(w.a, "out", "ask-0000") === "done");
+    await until(() => state(w.b, "in", "ask-0016") === "asking");
+    expect(state(w.a, "out", "ask-0016")).toBe("asking");
+    expect([...w.a.records.values()].filter((r) => r.state === "failed")).toEqual([]);
+  });
+
+  it("a burst past a contact's limit of unfinished files waits its turn here: 300 files at once all arrive", async () => {
+    // Offered all at once, those past the receiver's 256 were refused as too many and failed for good (41 of 300 between two CLIs).
+    const w = wire();
+    w.attach();
+    const count = FILE_LIMITS.maxUnfinishedIncoming + 44;
+    for (let i = 0; i < count; i++) send(w, file(`burst-${String(i).padStart(4, "0")}`, 20_000));
+    const offers = () => w.a.sent.filter((f) => f.t === "pf-offer").length;
+    expect(offers()).toBe(FILE_LIMITS.maxUnfinishedIncoming);
+    expect(state(w.a, "out", `burst-${String(count - 1).padStart(4, "0")}`)).toBe("queued");
+    await until(() => [...w.a.records.values()].every((r) => r.state === "done" || r.state === "failed"), 30_000);
+    expect([...w.a.records.values()].filter((r) => r.state === "failed").map((r) => r.error)).toEqual([]);
+    expect([...w.b.records.values()].filter((r) => r.state === "done")).toHaveLength(count);
+    expect(w.b.sent.filter((f) => f.t === "pf-refuse")).toEqual([]);
+    expect(offers()).toBe(count);
+  });
+
+  it("refused as too many with none of this side's other files there, a file fails: nothing would make room", async () => {
+    const w = wire();
+    w.b.files.handle = async () => {};
+    w.attach();
+    send(w, file("alone-0001", 10));
+    expect(state(w.a, "out", "alone-0001")).toBe("offered");
+    await w.a.files.handle({ t: "pf-refuse", id: "alone-0001", why: "too-many" });
+    expect(state(w.a, "out", "alone-0001")).toBe("failed");
+    expect(w.a.records.get("out:alone-0001")?.error).toContain("too many files");
+  });
+
+  it("with 16 offers waiting for an answer, a file taken without asking still comes; one that would be asked about is refused and waits its turn", async () => {
+    // A few videos the person has not answered yet, then a photo: the photo was refused as one too many waiting,
+    // though nothing waited for an answer on it.
+    const w = wire();
+    w.b.decide = async (info) => (info.size > 100 ? "ask" : "accept");
+    w.attach();
+    for (let i = 0; i < 16; i++) send(w, file(`big-${String(i).padStart(4, "0")}`, 1000));
+    await until(() => [...w.b.records.values()].filter((r) => r.state === "asking").length === 16);
+    send(w, file("photo-0001", 50));
+    send(w, file("big-0016", 1000));
+    await until(() => w.b.sent.some((f) => f.t === "pf-refuse" && f.id === "big-0016" && f.why === "too-many"));
+    await until(() => ["done", "failed"].includes(state(w.a, "out", "photo-0001")!) && state(w.a, "out", "big-0016") === "queued");
+    expect(w.a.records.get("out:photo-0001")).toMatchObject({ state: "done" });
+    expect(state(w.b, "in", "photo-0001")).toBe("done");
+    expect(w.b.records.has("in:big-0016")).toBe(false);
+    expect([...w.b.records.values()].filter((r) => r.state === "asking")).toHaveLength(16);
+    // A photo after the refusal comes at once too: it does not wait for an answer on a video. The one refused is not
+    // offered again on every file that ends, only once one asked about is answered.
+    send(w, file("photo-0002", 50));
+    await until(() => state(w.a, "out", "photo-0002") === "done");
+    expect(state(w.b, "in", "photo-0002")).toBe("done");
+    const offersOf = (id: string) => w.a.sent.filter((f) => f.t === "pf-offer" && f.id === id).length;
+    expect(offersOf("big-0016")).toBe(1);
+    w.b.files.accept("big-0000");
+    await until(() => state(w.b, "in", "big-0016") === "asking");
+    expect(offersOf("big-0016")).toBe(2);
+    expect(state(w.a, "out", "big-0016")).toBe("asking");
+  });
+
+  it("past a contact's limit, pausing, resuming or sending again a file not offered yet offers nothing past the limit", async () => {
+    const w = wire();
+    w.attach();
+    const count = FILE_LIMITS.maxUnfinishedIncoming + 4;
+    const id = (i: number) => `wait-${String(i).padStart(4, "0")}`;
+    for (let i = 0; i < count; i++) send(w, file(id(i), 20_000));
+    const offers = () => w.a.sent.filter((f) => f.t === "pf-offer").length;
+    expect(offers()).toBe(FILE_LIMITS.maxUnfinishedIncoming);
+    // Paused, it was offered (paused) to a contact that never had it, and counted there.
+    w.a.files.pause("out", id(count - 1));
+    w.a.files.resume("out", id(count - 1));
+    expect(w.a.files.resend(id(count - 2))).toBe(true);
+    expect(offers()).toBe(FILE_LIMITS.maxUnfinishedIncoming);
+    expect(state(w.a, "out", id(count - 1))).toBe("queued");
+    expect(state(w.a, "out", id(count - 2))).toBe("queued");
+    // One paused before its turn stays paused, unoffered, while the others go.
+    w.a.files.pause("out", id(count - 3));
+    await until(() => [...w.a.records.values()].filter((r) => r.state === "done").length === count - 1, 30_000);
+    expect(state(w.a, "out", id(count - 3))).toBe("paused");
+    expect(w.b.records.has(`in:${id(count - 3)}`)).toBe(false);
+    w.a.files.resume("out", id(count - 3));
+    await until(() => state(w.a, "out", id(count - 3)) === "done");
+    expect(w.b.sent.filter((f) => f.t === "pf-refuse")).toEqual([]);
   });
 
   it("a contact's files not finished here are counted, not only their bytes: past the limit an offer of 0 bytes is refused", async () => {
@@ -1170,9 +1550,11 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     expect(w.b.records.get("in:stuck-003")?.error).toBe("The offer expired");
     expect(w.b.sent).toContainEqual({ t: "pf-refuse", id: "stuck-003", why: "expired" });
     expect(state(w.b, "in", "late-0001")).toBe("queued");
+    // The three under way got no byte in that week of open session either: they ended too, and gave up their turns.
+    for (let i = 0; i < 3; i++) expect(state(w.b, "in", `stuck-00${i}`)).toBe("failed");
     w.b.decide = async () => "accept";
     await offer("stuck-003");
-    expect(state(w.b, "in", "stuck-003")).toBe("queued");
+    await until(() => state(w.b, "in", "stuck-003") === "active");
   });
 
   it("an offer nobody answers ends after a week, on both sides", async () => {
@@ -1188,6 +1570,206 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     w.a.files.sweep();
     await until(() => state(w.a, "out", "week-001") === "failed");
     expect(w.b.records.get("in:week-001")?.error).toBe("The offer expired");
+  });
+
+  it("a file the contact took is not ended by the offer's week: resumed or offered again after it, it goes on", async () => {
+    let now = 1_000;
+    // While true, nothing the receiver says reaches the sender.
+    let mute = false;
+    const w = wire({ drop: (_frame, from) => mute && from === "b" });
+    for (const side of [w.a, w.b]) (side.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    w.attach();
+    send(w, file("paused-01", 4 * 1024 * 1024));
+    send(w, file("offered-1", 4 * 1024 * 1024));
+    await until(() => (w.a.records.get("out:paused-01")?.confirmed ?? 0) > 0 && (w.a.records.get("out:offered-1")?.confirmed ?? 0) > 0);
+    // One paused here; the other offered again (as after a quiet spell), and the contact went away before answering.
+    w.a.files.pause("out", "paused-01");
+    mute = true;
+    w.a.files.resend("offered-1");
+    w.drop();
+    mute = false;
+    expect(state(w.a, "out", "offered-1")).toBe("offered");
+    // A week and a day later: the paused one is resumed while the contact is still away, then they come back.
+    now += FILE_LIMITS.offerTtlMs + 24 * 60 * 60 * 1000;
+    w.a.files.resume("out", "paused-01");
+    expect(state(w.a, "out", "paused-01")).toBe("queued");
+    w.attach();
+    for (const id of ["paused-01", "offered-1"]) {
+      await until(() => state(w.a, "out", id) === "done" || state(w.a, "out", id) === "failed");
+      expect(w.a.records.get(`out:${id}`)?.error).toBeUndefined();
+      expect(state(w.b, "in", id)).toBe("done");
+    }
+  });
+
+  const DAY = 24 * 60 * 60 * 1000;
+
+  /** Two chats on a clock of the test's, the sender's bytes held back while `stalled` says so. */
+  function idleWire() {
+    let now = 1_000;
+    const clock = { now: () => now, pass: (ms: number) => { now += ms; }, stalled: true };
+    const w = wire({ drop: (frame, from) => clock.stalled && from === "a" && frame.t === "pf-data" });
+    const tick = () => { for (const side of [w.a, w.b]) (side.files as unknown as { host: ChatFilesHost }).host.now = clock.now; };
+    tick();
+    return { w, clock, tick };
+  }
+
+  it("a file taken here that gets no byte for a week while a session is open ends as expired, and its sender ends it too", async () => {
+    const { w, clock } = idleWire();
+    w.attach();
+    send(w, file("idle-0001", 4 * 1024 * 1024));
+    await until(() => state(w.b, "in", "idle-0001") === "active" && state(w.a, "out", "idle-0001") === "active");
+    clock.pass(FILE_LIMITS.offerTtlMs - 60_000);
+    w.b.files.sweep();
+    expect(state(w.b, "in", "idle-0001")).toBe("active");
+    clock.pass(60_000);
+    w.b.files.sweep();
+    expect(state(w.b, "in", "idle-0001")).toBe("failed");
+    expect(w.b.records.get("in:idle-0001")?.error).toBe("The offer expired");
+    expect(w.b.sent).toContainEqual({ t: "pf-refuse", id: "idle-0001", why: "expired" });
+    await until(() => state(w.a, "out", "idle-0001") === "failed");
+    expect(w.a.records.get("out:idle-0001")?.error).toBe("Not accepted in time");
+    await until(() => w.b.disks.get("idle-0001")?.discarded);
+  });
+
+  it("a file taken here does not count time with no session: closed for 8 days, it goes on when the session comes back", async () => {
+    const { w, clock } = idleWire();
+    w.attach();
+    send(w, file("away-0001", 4 * 1024 * 1024));
+    await until(() => state(w.b, "in", "away-0001") === "active" && state(w.a, "out", "away-0001") === "active");
+    // Six days of an open session with no byte, then 8 days with none: 14 days, of which 6 count.
+    clock.pass(6 * DAY);
+    w.b.files.sweep();
+    w.drop();
+    clock.pass(8 * DAY);
+    w.b.files.sweep();
+    expect(state(w.b, "in", "away-0001")).toBe("active");
+    w.b.sent.length = 0;
+    clock.stalled = false;
+    w.attach();
+    expect(state(w.b, "in", "away-0001")).toBe("active");
+    expect(w.b.sent.filter((f) => f.t === "pf-refuse")).toEqual([]);
+    await until(() => state(w.a, "out", "away-0001") === "done");
+    expect(state(w.b, "in", "away-0001")).toBe("done");
+    expect(w.a.records.get("out:away-0001")?.error).toBeUndefined();
+  });
+
+  it("a file paused by its sender is not ended by the week, however long the session stays open", async () => {
+    const { w, clock } = idleWire();
+    clock.stalled = false;
+    w.attach();
+    send(w, file("hold-0001", 4 * 1024 * 1024));
+    await until(() => (w.a.records.get("out:hold-0001")?.confirmed ?? 0) > 0);
+    w.a.files.pause("out", "hold-0001");
+    await until(() => state(w.b, "in", "hold-0001") === "paused");
+    expect(w.b.records.get("in:hold-0001")?.pausedBy).toBe("peer");
+    for (let day = 0; day < 8; day++) { clock.pass(DAY); w.b.files.sweep(); w.a.files.sweep(); }
+    expect(state(w.b, "in", "hold-0001")).toBe("paused");
+    expect(state(w.a, "out", "hold-0001")).toBe("paused");
+    w.a.files.resume("out", "hold-0001");
+    await until(() => state(w.a, "out", "hold-0001") === "done");
+    expect(state(w.b, "in", "hold-0001")).toBe("done");
+  });
+
+  it("a file that gets a byte every day is never ended, three weeks on", async () => {
+    // The receiver alone, driven frame by frame: what it says goes nowhere.
+    let now = 1_000;
+    const w = wire({ drop: (_frame, from) => from === "b" });
+    (w.b.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    w.attach();
+    await w.b.files.handle({ t: "pf-offer", id: "slow-0001", name: "slow.bin", mime: "application/octet-stream", size: 1024 * 1024, ts: 1_700_000_000_000 });
+    await until(() => state(w.b, "in", "slow-0001") === "active");
+    const chunk = FILE_LIMITS.chunkBytes;
+    for (let day = 0; day < 21; day++) {
+      now += DAY;
+      await w.b.files.handle({ t: "pf-data", id: "slow-0001", offset: day * chunk, data: b64(pattern(day * chunk, chunk)) });
+      await until(() => w.b.transferred.get("in:slow-0001") === (day + 1) * chunk);
+      w.b.files.sweep();
+      expect(state(w.b, "in", "slow-0001")).toBe("active");
+    }
+    expect(w.b.sent.filter((f) => f.t === "pf-refuse")).toEqual([]);
+  });
+
+  it("a sender that ignores the confirms has at most a window waiting to be written; the rest is asked for again", async () => {
+    // The receiver alone, driven frame by frame: its storage holds the first write until the whole file has arrived.
+    const w = wire({ drop: (_frame, from) => from === "b" });
+    const id = "flood-001", size = 24 * 1024 * 1024, chunk = FILE_LIMITS.chunkBytes;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const disk = new Disk(false);
+    const open = disk.target.bind(disk);
+    let appends = 0;
+    disk.target = () => {
+      const target = open();
+      return { ...target, append: async (bytes) => { appends++; await gate; return target.append(bytes); } };
+    };
+    w.b.disks.set(id, disk);
+    w.attach();
+    await w.b.files.handle({ t: "pf-offer", id, name: `${id}.bin`, mime: "application/octet-stream", size, ts: 1_700_000_000_000 });
+    await until(() => state(w.b, "in", id) === "active");
+    for (let offset = 0; offset < size; offset += chunk) await w.b.files.handle({ t: "pf-data", id, offset, data: pattern(offset, chunk) });
+    release();
+    await until(() => disk.length > 0 && w.b.transferred.get(`in:${id}`) === disk.length);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(appends * chunk).toBeLessThanOrEqual(FILE_LIMITS.chatWindowBytes + chunk);
+    expect(disk.length).toBe(appends * chunk);
+    // The dropped bytes are asked for from where the receiver stopped taking them, and taken once the store caught up.
+    expect(w.b.sent).toContainEqual({ t: "pf-accept", id, offset: disk.length });
+    const from = disk.length;
+    for (let offset = from; offset < from + 4 * chunk; offset += chunk) await w.b.files.handle({ t: "pf-data", id, offset, data: pattern(offset, chunk) });
+    await until(() => disk.length === from + 4 * chunk);
+    expect(state(w.b, "in", id)).toBe("active");
+  });
+
+  it("the idle time is kept across a restart, from what its record says; a record without it starts counting at the next session", async () => {
+    const { w, clock, tick } = idleWire();
+    w.attach();
+    send(w, file("kept-idle1", 4 * 1024 * 1024));
+    send(w, file("kept-idle2", 4 * 1024 * 1024));
+    await until(() => state(w.b, "in", "kept-idle1") === "active" && state(w.b, "in", "kept-idle2") === "active");
+    // Five days of an open session with no byte, kept by a sweep; the app then goes with no goodbye.
+    clock.pass(5 * DAY);
+    w.b.files.sweep();
+    expect(w.b.records.get("in:kept-idle1")?.idleMs).toBe(5 * DAY);
+    w.drop();
+    // One kept by an older app, with no idle time at all.
+    delete w.b.records.get("in:kept-idle2")!.idleMs;
+    clock.pass(30 * DAY);
+    w.restart("b");
+    tick();
+    clock.stalled = true;
+    w.attach();
+    const now = (id: string) => w.b.files.get("in", id)?.state;
+    expect(now("kept-idle1")).toBe("active");
+    expect(now("kept-idle2")).toBe("active");
+    // Two more days open: the first one's week is up; the older record has counted only these two.
+    clock.pass(2 * DAY);
+    w.b.files.sweep();
+    expect(now("kept-idle1")).toBe("failed");
+    expect(now("kept-idle2")).toBe("active");
+    clock.pass(5 * DAY);
+    w.b.files.sweep();
+    expect(now("kept-idle2")).toBe("failed");
+  });
+
+  it("while a session is open its files are swept every hour, and no more once it closes or the app stops", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const w = wire();
+    const sweeps = vi.spyOn(w.b.files, "sweep");
+    w.attach();
+    expect(sweeps).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(2);
+    vi.advanceTimersByTime(3 * FILE_LIMITS.sweepEveryMs);
+    expect(sweeps).toHaveBeenCalledTimes(4);
+    w.drop();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(3 * FILE_LIMITS.sweepEveryMs);
+    expect(sweeps).toHaveBeenCalledTimes(4);
+    w.attach();
+    w.attach();
+    expect(vi.getTimerCount(), "one per chat, however often it attaches").toBe(2);
+    w.a.files.stop();
+    w.b.files.stop();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("an offer that expired unanswered, offered again, is refused: never taken without asking", async () => {
@@ -1270,9 +1852,33 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
   it("each side tells the other how much it can take", async () => {
     const w = wire();
     w.attach();
-    await until(() => w.a.files.peerRoom === 10 * 1024 ** 3);
+    await until(() => w.a.files.peerRoom === 8 * 1024 ** 3);
     w.drop();
     expect(w.a.files.peerRoom).toBeNull();
+  });
+
+  it("the room told to a contact is coarse: never the exact free bytes, the same for a disk that moved a little", async () => {
+    // Free space as a disk reads it, to the byte, and the same disk a few KiB later.
+    const exact = 968_106_913_792, moved = 968_106_934_272, told = 1.5 * 2 ** 39;
+    const w = wire({ room: exact });
+    w.attach();
+    await until(() => w.a.files.peerRoom !== null);
+    expect(w.a.files.peerRoom).toBe(told);
+    expect(w.b.sent.find((frame) => frame.t === "pf-room")?.max).toBe(told);
+    // A file larger than any disk is refused with the same coarse room, whatever the room read for it.
+    w.b.decide = async () => ({ refuse: "no-room", room: moved });
+    send(w, file("huge-001", Number.MAX_SAFE_INTEGER));
+    await until(() => state(w.a, "out", "huge-001") === "failed");
+    expect(w.b.sent.find((frame) => frame.t === "pf-refuse" && frame.id === "huge-001")?.room).toBe(told);
+    expect(coarseRoom(0)).toBe(0);
+    for (const room of [1, 2, 3, 4095, 4096, 6144, 10 * 1024 ** 3, exact, Number.MAX_SAFE_INTEGER]) {
+      const coarse = coarseRoom(room)!;
+      expect(coarse).toBeLessThanOrEqual(room);
+      expect(coarse).toBeGreaterThan(room / 2);
+      expect(coarseRoom(coarse)).toBe(coarse);
+    }
+    expect(coarseRoom(-1)).toBe(0);
+    expect(coarseRoom(1.5)).toBeNull();
   });
 });
 

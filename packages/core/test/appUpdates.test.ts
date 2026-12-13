@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  addedAppPermissions, appRef, appRevocationFor, buildAppBundle, checkAppBeforeRun, planAppUpdate, signAppObject, signAppRevocation,
+  addedAppPermissions, appRef, appRevocationFor, appsListed, buildAppBundle, checkAppBeforeRun, planAppUpdate, signAppObject, signAppRevocation,
   APP_PREFIXES, type AppStoreView, type AppVersion, type SignedAppRevocation,
 } from "../src/index";
 import { DRAFT, ENTRY, appKey, appSigner } from "./appVectors";
@@ -63,6 +63,31 @@ describe("removals and revocations before a run", () => {
     expect(appRevocationFor(v(1), [otherApp])).toBeNull();
   });
 
+  it("a store's listings offered leave out the versions its index revokes, by the same check", async () => {
+    const { one, upTo } = await revocations();
+    const { signature } = await signAppObject(APP_PREFIXES.revoke, { ghostlyRevoke: 1, app: REF, upTo: 9 }, appSigner("store"));
+    const forged: SignedAppRevocation = { statement: { ghostlyRevoke: 1, app: REF, upTo: 9 }, signature };
+    const listings = [v(1), v(3), v(4)];
+    expect(appsListed(listings, [one, upTo])).toEqual([v(4)]);
+    expect(appsListed(listings, [forged])).toEqual(listings);
+    expect(appsListed(listings, [])).toBe(listings);
+  });
+
+  it("a store's listings read only the revocations that name their app: both lists reach 4096", async () => {
+    const { one } = await revocations();
+    let walked = 0;
+    const counted = (r: SignedAppRevocation): SignedAppRevocation => Object.defineProperty({ ...r }, "statement", {
+      get: () => { walked++; return r.statement; }, enumerable: true,
+    });
+    const others = Array.from({ length: 512 }, (_, i) => counted({ ...one, statement: { ghostlyRevoke: 1, app: appRef(appKey("publisher"), `app${i}`), upTo: 9 } }));
+    const listings = Array.from({ length: 512 }, (_, i) => ({ ...v(1), ref: appRef(appKey("publisher"), `listed${i}`) }));
+    expect(appsListed(listings, others)).toEqual(listings);
+    // Each revocation is read once to sort it by app (262144 reads before, every listing against every revocation).
+    expect(walked).toBe(512);
+    // What names a listed app still leaves it out.
+    expect(appsListed([...listings, v(3)], [...others, counted(one)])).toEqual(listings);
+  });
+
   it("stops a digest a store removed, and names every store that did", () => {
     const removal = { ref: REF, digest: v(3).digest, reason: "Malware", at: 1 };
     const result = checkAppBeforeRun(v(3), [view([removal]), view([{ ...removal, reason: "Steals moves" }], [], "Second")]);
@@ -78,6 +103,35 @@ describe("removals and revocations before a run", () => {
     const { one } = await revocations();
     const removal = { ref: REF, digest: v(3).digest, reason: "Malware", at: 1 };
     expect(checkAppBeforeRun(v(3), [view([removal], [one])]).status).toBe("revoked");
+  });
+
+  it("walks a store's lists once, not at every call: an app's every storage call and frame is checked", async () => {
+    const { one } = await revocations();
+    // Lists at the store caps of other apps, each entry counting the reads of what the check looks at.
+    let walked = 0;
+    const counted = <T extends object>(entry: T, field: keyof T): T => {
+      const value = entry[field];
+      return Object.defineProperty({ ...entry }, field, { get: () => { walked++; return value; }, enumerable: true });
+    };
+    const others = Array.from({ length: 4096 }, (_, i) => appRef(appKey(`publisher ${i % 4}`), `app${i}`));
+    const revoked = others.map((app) => counted({ statement: { ghostlyRevoke: 1 as const, app, upTo: 9 }, signature: one.signature }, "statement"));
+    const removed = others.map((ref) => counted({ ref, digest: v(3).digest, reason: "Malware", at: 1 }, "ref"));
+    const views = [view(removed, revoked), view(removed, revoked, "Second")];
+    const kept = [counted(one, "statement")];
+    expect(checkAppBeforeRun(v(4), views, kept)).toEqual({ status: "ok" });
+    walked = 0;
+    for (let i = 0; i < 10; i++) expect(checkAppBeforeRun(v(4), views, kept)).toEqual({ status: "ok" });
+    // Only what names this app is read: its one kept revocation, once a call (16385 a call before).
+    expect(walked).toBe(10);
+    // The same lists still stop what they name, in the order the check reads them.
+    expect(checkAppBeforeRun(v(3), views, kept)).toEqual({ status: "revoked", revocation: kept[0] });
+    expect(checkAppBeforeRun({ ...v(3), ref: others[7]! }, views).status).toBe("removed");
+    // A list grown in place is read again, not answered from what it held.
+    const grown: SignedAppRevocation[] = [...revoked];
+    expect(checkAppBeforeRun(v(2), [view([], grown)])).toEqual({ status: "ok" });
+    const upTo = await signAppRevocation({ ghostlyRevoke: 1, app: REF, upTo: 2 }, publisher);
+    grown.push(upTo);
+    expect(checkAppBeforeRun(v(2), [view([], grown)])).toEqual({ status: "revoked", revocation: upTo });
   });
 
   it("runs an app no store removed and no publisher revoked", async () => {

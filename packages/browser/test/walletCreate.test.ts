@@ -214,6 +214,7 @@ describe("each network's wallets say which ways of paying they bring", () => {
     const setPaymentNetworks = vi.fn();
     // A bare chat link: only what the announcement touches (the page's state is not built here).
     node["emitState"] = () => {};
+    node["scheduleState"] = () => {};
     node["links"].set("chat", { stored: { id: "chat" }, link: { setPaymentNetworks, allowsPayment: () => false, paymentEnabled: () => false, supportsPayments: false } } as never);
     await node.walletCreate({ type: "cashu", network: "testnet" });
     expect(setPaymentNetworks).toHaveBeenLastCalledWith({ cashu: ["testnet"], lightning: ["testnet"] });

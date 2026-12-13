@@ -1,5 +1,5 @@
 import type { FoundUpdate } from "../../../apps/ui/src/lib/updates";
-import type { ClientMessage, PostedEvent } from "./shared/rpc";
+import type { AttachMark, ClientMessage, PostedEvent } from "./shared/rpc";
 import type { OidcPlatform } from "./proofs/oidc/providers";
 import type { OidcWindow } from "./proofs/oidc/flow";
 import type { AtprotoHost } from "./proofs/atproto/oauth";
@@ -67,8 +67,11 @@ export interface BrowserHost {
    * page: reloading the page starts it again. The extension's peer outlives its pages, so it is restarted on purpose.
    */
   restartEngine?(): Promise<void>;
-  /** Reaches the peer. `onDisconnect` fires when it goes away; the client then connects again. */
-  connect(onMessage: (message: PostedEvent) => void, onDisconnect: () => void): Promise<EngineConnection>;
+  /**
+   * Reaches the peer. `onDisconnect` fires when it goes away; the client then connects again. `since`: the mark this
+   * app's pages last mirrored (`AttachMark`), for a host whose peer sends each page what changed since (the extension).
+   */
+  connect(onMessage: (message: PostedEvent) => void, onDisconnect: () => void, since?: AttachMark): Promise<EngineConnection>;
   /**
    * Asks the user for access to a local origin, where the platform has such a thing: `originPattern` is the
    * extension's host pattern (`http://localhost/*`), `origin` the exact address with its port (`http://localhost:3400`),
@@ -77,11 +80,12 @@ export interface BrowserHost {
   requestLocalAccess(originPattern: string, origin: string): Promise<boolean>;
   /**
    * Runs `task` (the share's `addService`, right after `requestLocalAccess` said yes) while no `forgetLocalAccess` or
-   * `releaseUnusedLocalAccess`, from this page or another, can give `originPattern` back. Resolves false without running
-   * it when the access went back between the two: ask again. Left out where nothing gives access back under a share
-   * (Desktop keeps one list per profile, in Rust).
+   * `releaseUnusedLocalAccess`, from this page or another, can give `originPattern` back or take `origin` off the
+   * allowed addresses; `origin` is allowed again there, next to its app. Resolves false without running it when the
+   * access went back between the two: ask again. Left out where nothing gives access back under a share (Desktop keeps
+   * one list per profile, in Rust).
    */
-  withLocalAccess?(originPattern: string, task: () => Promise<void>): Promise<boolean>;
+  withLocalAccess?(originPattern: string, origin: string, task: () => Promise<void>): Promise<boolean>;
   /**
    * May the peer reach `origin` for a contact now? The extension: only an address the person allowed in this browser
    * for this profile (not one that came with a restored or moved profile). Left out where nothing else is asked.
@@ -106,8 +110,8 @@ export interface BrowserHost {
   /**
    * Erases what the contacts' apps opened from one chat (`tag`, as `openService` was given it) or by one profile
    * (`profile`, its id) kept on this device: their origins' storage, caches and worker. The web app clears its own
-   * origins, Desktop has Rust clear its viewers' (`forget_service_origins`); left out by the extension, which names
-   * theirs apart.
+   * origins, Desktop has Rust clear its viewers' (`forget_service_origins`), the extension has Chrome clear its viewer
+   * tabs' (`chrome.browsingData`).
    */
   forgetServices?(which: { tag: string } | { profile: string }): Promise<void>;
   /**
@@ -137,7 +141,7 @@ export interface BrowserHost {
    * carried neither files nor text (a webview that hides them from the page). Left out where the page
    * sees them in the paste event (a browser, WebKit on macOS).
    */
-  readClipboardFiles?(): Promise<ClipboardFile[]>;
+  readClipboardFiles?(): Promise<ClipboardFiles>;
   /**
    * Copies a secret (an invite, a device's link, a group's link, ecash) marked as sensitive: the Android app, whose
    * system shows every copy in a preview and whose keyboards keep a history of them, but neither for a sensitive one.
@@ -173,7 +177,8 @@ export interface BrowserHost {
    */
   keepAwake?(on: boolean, files: boolean): Promise<boolean>;
   /**
-   * Keeps the app out of the system's app switcher picture while the app lock is on (`on`), or lets it be taken again:
+   * Keeps the app out of the system's app switcher picture while the app lock is on or a secret is on screen
+   * (`on`), or lets it be taken again:
    * the Android app, whose switcher takes its picture before the page hears it is going, so the lock's cover comes too
    * late for it. Left out where the page's cover is enough.
    */
@@ -242,3 +247,9 @@ export interface ClipboardFile {
   read(offset: number, length: number): Promise<Uint8Array>;
   done?(): void;
 }
+
+/**
+ * What a paste or a drop the platform read brought, and the names of the files it left out: past the most one brings
+ * (`pastLimit`), and not files or not seen (`leftOut`: a folder, one gone meanwhile).
+ */
+export type ClipboardFiles = ClipboardFile[] & { pastLimit?: string[]; leftOut?: string[] };

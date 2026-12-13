@@ -1,6 +1,9 @@
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "@playwright/test";
+import { APP_URL, STORE_URL, serveStore, testStore } from "../support/appStore";
+import { copiedBy } from "../support/clipboard";
+import { composerRow } from "../support/composer";
 import { chat, connect, expect, link, say, test, type Peer } from "../support/fixtures";
 import { pair } from "../support/paired";
 import { smallTargets } from "../support/touchTargets";
@@ -115,6 +118,26 @@ const speak = async ({ page }: Peer, language: string, dir: "ltr" | "rtl") => {
 };
 
 /**
+ * A phone on its side (874 × 402) is 768 px wide or more, as a tablet is: two panes, and the chat list's header is the
+ * desktop's. Its logo, New, New's arrow, Join and the fold toggle took taps on 40 px there (the arrow 24 px wide), the
+ * phone's 44 px rules being for a screen under 768 px only. In English and in Arabic (New's arrow then on the left).
+ */
+test("on a phone on its side the chat list's logo, New, its arrow, Join and fold toggle are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:app.i18n"] }, async ({ peer }, testInfo) => {
+  const alice = await peer("side-list-header", { mobile: true, viewport: { width: 874, height: 402 } });
+  const { page } = alice;
+  const small: string[] = [];
+  for (const [language, dir] of [["en", "ltr"], ["ar", "rtl"]] as const) {
+    if (language !== "en") await speak(alice, language, dir);
+    await expect(page.getByTestId("chat-list-toggle")).toBeVisible();
+    const header = page.locator(".sidebar-header");
+    for (const target of await smallTargets(page, 44, ".sidebar-header a[href], .sidebar-header button")) small.push(`${language}: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+    expect(await header.evaluate((el) => el.scrollWidth - el.clientWidth), `${language}: the header's controls fit in it`).toBeLessThanOrEqual(0);
+    await page.screenshot({ path: testInfo.outputPath(`list-header-874-${language}.png`) });
+  }
+  expect(small, "the chat list header's controls under 44 × 44 px on a phone on its side").toEqual([]);
+});
+
+/**
  * The narrowest phone (320 × 568): the composer's + and smiley were 36 px wide, to leave the message more room, and the
  * chat's Back 36 px, to leave the name more. They are 44 px targets as everywhere else, and the message field is still
  * wide enough to write in, in English and in Arabic.
@@ -139,6 +162,38 @@ test("on a 320 px phone the chat's Back and the composer's + and smiley are 44 p
     expect(width, `${language}: the message field keeps room to write in`).toBeGreaterThanOrEqual(150);
   }
   expect(small, "controls under 44 × 44 px on a 320 px phone").toEqual([]);
+});
+
+/**
+ * A group's link turned off, on a phone: the admin's Turn on the link, in the Share dialog and in the members panel, was
+ * 36 px tall, while Share, Copy, New link and Turn off beside it are 44 px targets.
+ */
+test("on a phone a group link's Turn on is a 44 px target", { tag: ["@feature:app.mobile-layout", "@feature:groups.link.share"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(3 * 60_000);
+  const { page } = await peer("link-off-targets", { mobile: true, viewport: { width: 375, height: 667 } });
+  const small: string[] = [];
+  const measure = async (screen: string) => {
+    for (const target of await smallTargets(page)) small.push(`${screen}: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+  };
+  await page.getByTestId("sidebar-new-more").click();
+  await page.getByTestId("new-group").click();
+  await page.getByTestId("new-group-name").fill("Link off");
+  await page.getByTestId("new-group-create").click();
+  const share = page.getByTestId("group-share-dialog");
+  await measure("Share dialog, link on");
+  await share.getByTestId("group-link-disable").click();
+  await page.getByTestId("group-link-ask-confirm").click();
+  await expect(share.getByTestId("group-link")).toHaveAttribute("data-state", "off");
+  await expect(share.getByTestId("group-link-enable")).toBeVisible();
+  await measure("Share dialog, link off");
+  await page.screenshot({ path: testInfo.outputPath("share-link-off.png") });
+  await share.getByTestId("group-share-done").click();
+  await page.getByTestId("group-members").click();
+  const members = page.getByTestId("group-members-dialog");
+  await expect(members.getByTestId("group-link-enable")).toBeVisible();
+  await measure("members panel, link off");
+  await page.screenshot({ path: testInfo.outputPath("members-link-off.png") });
+  expect(small, "controls under 44 × 44 px on a phone").toEqual([]);
 });
 
 /**
@@ -194,6 +249,175 @@ test.describe("on a phone a system line that wraps", () => {
 
     await speak(alice, "en", "ltr");
     await alice.page.screenshot({ path: testInfo.outputPath("joined-en-320.png") });
+  });
+});
+
+/**
+ * What a message's ⋮ opens shows only once it is chosen, so the screens above never reach it: the Delete question's
+ * Cancel and Delete were 40 px tall, the reply and edit bars' × 36 px wide, the pinned message 42 px tall, the details'
+ * × 28 px and its Copy as JSON 26 px tall, the select bar's Cancel 34 px and its Forward 41 px tall, the Forward dialog's
+ * Cancel and Send 41 px tall. The details' copy values stay 24 px tall rows in a dense list, so only its × and Copy as
+ * JSON are measured there. In the bubble itself, a long key's Show all and Copy and a code block's Copy were 20 px tall
+ * (Copy 26 px wide); a spoiler and a written time sit inside a sentence, as a link in text does, and are left out.
+ */
+test("on a phone a message's Delete question, reply and edit bars, pin, details, select bar and Forward are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:chat.paired.delete-message", "@feature:chat.replies", "@feature:chat.edit", "@feature:chat.pins", "@feature:chat.paired.message-details", "@feature:chat.forward"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(4 * 60_000);
+  const alice = await peer("alice", { mobile: true, viewport: { width: 375, height: 667 } });
+  const bob = await peer("bob");
+  await link(alice, bob);
+  await connect(alice, bob);
+  await say(bob, "theirs on a small screen");
+  await say(alice, "mine on a small screen");
+  await expect(chat(alice).getByText("theirs on a small screen")).toBeVisible();
+  const { page } = alice;
+  const small: string[] = [];
+  const measure = async (state: string, controls?: string) => {
+    for (const target of await smallTargets(page, 44, controls)) small.push(`${state}: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+    await page.screenshot({ path: testInfo.outputPath(`${state.replace(/\W+/g, "-")}.png`) });
+  };
+  const choose = async (text: string, item: string) => {
+    await chat(alice).locator("[data-message-row]").filter({ hasText: text }).last().getByTestId("message-options").click();
+    await page.getByTestId("message-menu").getByTestId(item).click();
+  };
+
+  await choose("theirs on a small screen", "message-delete");
+  await expect(page.getByTestId("message-delete-confirm")).toBeVisible();
+  await measure("Delete question", "[data-testid=message-delete-menu] button");
+  await page.keyboard.press("Escape");
+
+  await choose("theirs on a small screen", "message-reply");
+  await expect(page.getByTestId("composer-reply")).toBeVisible();
+  await measure("reply bar", "[data-testid=composer-reply-cancel]");
+  await page.getByTestId("composer-reply-cancel").click();
+
+  await choose("mine on a small screen", "message-edit");
+  await expect(page.getByTestId("composer-edit")).toBeVisible();
+  await measure("edit bar", "[data-testid=composer-edit-cancel]");
+  await page.getByTestId("composer-edit-cancel").click();
+
+  await choose("theirs on a small screen", "message-pin");
+  await expect(page.getByTestId("pinned-bar")).toBeVisible();
+  await measure("pinned bar", "[data-testid=pinned-bar] button");
+
+  await choose("theirs on a small screen", "message-details");
+  await expect(page.getByTestId("message-details")).toHaveAttribute("data-loaded", "yes");
+  await measure("details", "[data-testid=message-details-close], [data-testid=message-details-copy-all]");
+  await page.getByTestId("message-details-close").click();
+  await expect(page.getByTestId("message-details")).toHaveCount(0);
+
+  await choose("theirs on a small screen", "message-select-start");
+  await expect(page.getByTestId("select-forward")).toBeEnabled();
+  await measure("select bar", "[data-testid=select-bar] button");
+
+  await page.getByTestId("select-forward").click();
+  await page.getByTestId("forward-target").first().click();
+  await expect(page.getByTestId("forward-send")).toBeEnabled();
+  await measure("Forward dialog", "[data-testid=forward-dialog] button");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+
+  // In the message itself: a long key's Show all and Copy, a code block's Copy (20 px tall, Copy 26 px wide). The key has
+  // a line under it: on a message's last line the time beside its end stays on top of Copy's lower edge (a message of
+  // mine has its delivery mark there, a control of its own).
+  await say(bob, `key ${"Zm9vYmFy".repeat(16)}\nfrom the Mac`);
+  await say(bob, "```js\nconst a = 1;\n```");
+  await expect(chat(alice).getByTestId("rich-codeblock")).toBeVisible();
+  await measure("long key and code block", "[data-testid=rich-blob-toggle], [data-testid=rich-blob-copy], [data-testid=rich-codeblock-copy]");
+
+  expect(small, "a message's controls under 44 × 44 px on a phone").toEqual([]);
+});
+
+/**
+ * A key's line right above a code block, in one message: on a phone the code block's Copy took a tap 46 px tall,
+ * centred on it, which reached 10 px above the block and over the lower part of the key's Copy and Show all (and, at
+ * Huge text, of a link at the end of the line above). A tap 4 px above the bottom of the key's Copy copied the code.
+ * The code block's hit area starts at the block's top edge and grows down. In the contact's message and in one of mine,
+ * in English, in Arabic and at Huge text: every point of the key's Copy is that Copy, none of Show all is the code
+ * block's, a tap near the bottom of the key's Copy copies the key, and the code block's Copy is a 44 px target that
+ * takes no tap above its block.
+ */
+test.describe("on a phone a code block right under a key's line", () => {
+  /** The points of `control`'s box, on a 2 px grid, where a tap lands on something else: `x,y → what` (from its corner). */
+  const taken = (control: Locator) => control.evaluate((el) => {
+    const box = el.getBoundingClientRect(), out: string[] = [];
+    for (let y = box.top + 0.5; y < box.bottom; y += 2) {
+      for (let x = box.left + 0.5; x < box.right; x += 2) {
+        const hit = document.elementFromPoint(x, y);
+        if (hit && (hit === el || el.contains(hit))) continue;
+        const name = !hit ? "nothing" : hit instanceof HTMLElement && hit.dataset.testid ? hit.dataset.testid : hit.tagName.toLowerCase();
+        out.push(`${Math.floor(x - box.left)},${Math.floor(y - box.top)} → ${name}`);
+      }
+    }
+    return out;
+  });
+
+  /** The points over the 14 px above `block`, across its Copy and 12 px past each side, where a tap lands on that Copy. */
+  const aboveTakenByCopy = (block: Locator) => block.evaluate((el) => {
+    const copy = el.querySelector("[data-testid=rich-codeblock-copy]")!;
+    const top = el.getBoundingClientRect().top, box = copy.getBoundingClientRect(), out: string[] = [];
+    for (let y = top - 14; y < top; y += 1) {
+      for (let x = box.left - 12; x <= box.right + 12; x += 2) {
+        const hit = document.elementFromPoint(x, y);
+        if (hit && (hit === copy || copy.contains(hit))) out.push(`${Math.floor(x - box.left)},${Math.floor(y - top)}`);
+      }
+    }
+    return out;
+  });
+
+  test("leaves the key's Copy all of its box, and a tap near its bottom copies the key", { tag: ["@feature:app.mobile-layout", "@feature:chat.rich.code", "@feature:chat.rich.blob", "@feature:app.i18n", "@feature:settings.text-size"] }, async ({ peer }, testInfo) => {
+    test.setTimeout(4 * 60_000);
+    const [alice, bob] = await Promise.all([peer("code-under-key-alice", { mobile: true, viewport: { width: 375, height: 667 } }), peer("code-under-key-bob")]);
+    await pair(alice, bob);
+    const { page } = alice;
+    // 96 characters of base64: one line with its Show all and Copy, the code block on the very next line.
+    const messages = [
+      { whose: "theirs", key: "Zm9vYmFy".repeat(12), code: "const b = 2;", from: bob },
+      { whose: "mine", key: "cXV4cXV1".repeat(12), code: "const c = 3;", from: alice },
+    ] as const;
+    for (const { key, code, from } of messages) await say(from, `key ${key}\n\`\`\`js\n${code}\n\`\`\``);
+    const problems: string[] = [];
+
+    const check = async (place: string) => {
+      // The chat's rows slide in after a reload: measured where they come to rest.
+      await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getComputedTiming().endTime === Infinity));
+      for (const { whose, key, code } of messages) {
+        const label = `${place}, ${whose}`;
+        const bubble = chat(alice).locator("[data-message-bubble]").filter({ hasText: code }).last();
+        const block = bubble.getByTestId("rich-codeblock"), copy = bubble.getByTestId("rich-blob-copy");
+        await expect(block).toBeVisible();
+        await expect(copy).toBeVisible();
+        await bubble.evaluate((el) => el.scrollIntoView({ block: "center" }));
+
+        for (const point of await taken(copy)) problems.push(`${label}: the key's Copy at ${point}`);
+        // Show all's own edge beside Copy is Copy's (its 46 px hit area, sideways): only the code block's points count.
+        for (const point of await taken(bubble.getByTestId("rich-blob-toggle"))) if (point.endsWith("rich-codeblock-copy")) problems.push(`${label}: the key's Show all at ${point}`);
+        for (const point of await aboveTakenByCopy(block)) problems.push(`${label}: the code block's Copy takes a tap above its block at ${point}`);
+        const codeCopy = block.getByTestId("rich-codeblock-copy");
+        await codeCopy.evaluate((el) => el.setAttribute("data-measured", ""));
+        for (const target of await smallTargets(page, 44, "[data-measured]")) problems.push(`${label}: the code block's ${target.name} ${target.width}×${target.height} (${target.stops})`);
+        await codeCopy.evaluate((el) => el.removeAttribute("data-measured"));
+        await page.screenshot({ path: testInfo.outputPath(`code-under-key-${place.replace(/\W+/g, "-")}-${whose}.png`) });
+
+        // A thumb near the bottom of the key's Copy: the key, not the code.
+        const box = (await copy.boundingBox())!;
+        const copied = await copiedBy(page, () => page.touchscreen.tap(box.x + box.width / 2, box.y + box.height - 3));
+        if (copied !== key) problems.push(`${label}: a tap 3 px above the bottom of the key's Copy copied ${JSON.stringify(copied.slice(0, 24))}`);
+      }
+    };
+
+    await check("English");
+    await speak(alice, "ar", "rtl");
+    await check("Arabic");
+    await page.evaluate(() => {
+      const settings = JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}");
+      localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...settings, language: "en", textSize: "huge" }));
+    });
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("dir", "ltr");
+    await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--chat-text-scale"))).toBe("1.5");
+    await check("English at Huge text");
+
+    expect(problems, "taps the code block's Copy takes from the key's line above it, or short of 44 px").toEqual([]);
   });
 });
 
@@ -301,7 +525,8 @@ test.describe("a voice message on a phone", () => {
     await received.getByTestId("voice-play").click();
     await expect(received).toHaveAttribute("data-state", "paused");
     await expect(received.getByTestId("voice-speed")).toBeVisible();
-    await received.scrollIntoViewIfNeeded();
+    // In the middle of the list (or at its bottom, if it is short), as the audio file's below.
+    await received.evaluate((el) => el.scrollIntoView({ block: "center" }));
     await measure("a received note paused mid-way (Play, speed)");
     await page.screenshot({ path: testInfo.outputPath("voice-note-paused.png") });
 
@@ -340,11 +565,31 @@ test("on a phone a received audio file's Play, speed pill and Save are 44 px tar
   await expect(received).toHaveAttribute("data-state", "paused");
   await expect(received.getByTestId("voice-speed")).toBeVisible();
   await expect(received.getByTestId("audio-save")).toBeVisible();
-  await received.scrollIntoViewIfNeeded();
+  // In the middle of the list (or at its bottom, if it is short). A click on a bubble still sliding in is retried with
+  // the button scrolled to the list's bottom edge: the bubble is in view then, so scrollIntoViewIfNeeded left it there,
+  // and the pill's touch area reaching below it was measured cut by the composer.
+  await received.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await page.screenshot({ path: testInfo.outputPath("audio-file-paused.png") });
 
   const small = (await smallTargets(page)).filter((target) => /audio-|voice-speed/.test(target.name)).map((target) => `${target.name} ${target.width}×${target.height} (${target.stops})`);
   expect(small, "an audio file's controls under 44 × 44 px on a phone").toEqual([]);
+});
+
+/** A video in the chat, which no screen above shows either: its round Save in the corner took taps on 32 × 32 px. */
+test("on a phone a received video's Play and Save are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:files.video.play"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(3 * 60_000);
+  const [alice, bob] = await Promise.all([peer("video-phone-alice", { mobile: true, viewport: { width: 375, height: 667 } }), peer("video-phone-bob")]);
+  await pair(alice, bob);
+  const { page } = alice;
+
+  await bob.page.getByTestId("file-input").setInputFiles(fileURLToPath(new URL("../support/video-fixtures/ghosts-h264.mp4", import.meta.url)));
+  const received = chat(alice).getByTestId("video-bubble").last();
+  await expect(received.getByTestId("video-save")).toBeVisible({ timeout: 30_000 });
+  await received.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("video-received.png") });
+
+  const small = (await smallTargets(page)).filter((target) => /video-/.test(target.name)).map((target) => `${target.name} ${target.width}×${target.height} (${target.stops})`);
+  expect(small, "a video's controls under 44 × 44 px on a phone").toEqual([]);
 });
 
 /**
@@ -568,6 +813,78 @@ test("on a phone every control in Settings, Profile, Services and the first dial
 });
 
 /**
+ * Share to… (something another app shared, waiting for a chat) opens only from a share, so no walk above reaches it:
+ * its Cancel took taps on 76 × 40 px (56 × 40 in Arabic) in the Android app. A text and a file shared into the installed
+ * web app on a phone, its picker's controls measured each in view.
+ */
+test("on a phone the Share to… picker's chats and Cancel are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:app.pwa.share-target"] }, async ({ peer }) => {
+  test.skip(!!process.env.E2E_WEB_URL, "posts a form to the share target, which the deployed CSP refuses");
+  const { page } = await peer("share-targets", { mobile: true, viewport: { width: 375, height: 667 }, serviceWorkers: "allow" });
+  await page.getByTestId("sidebar-new-more").click();
+  await page.getByTestId("new-group").click();
+  await page.getByTestId("new-group-name").fill("Shared here");
+  await page.getByTestId("new-group-create").click();
+  await page.getByTestId("group-share-dialog").getByTestId("group-share-done").click();
+  await page.goto("/#/");
+  await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
+  await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL ?? "")).toMatch(/\/sw\.js$/);
+  // What the system does when a person shares into the installed app: a navigation that posts the manifest's form.
+  await page.evaluate(() => {
+    const form = Object.assign(document.createElement("form"), { method: "post", enctype: "multipart/form-data", action: "/share-target" });
+    form.append(Object.assign(document.createElement("input"), { type: "hidden", name: "text", value: "Look at this" }));
+    const files = Object.assign(document.createElement("input"), { type: "file", name: "files", multiple: true });
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["boo"], "ghost.txt", { type: "text/plain" }));
+    files.files = transfer.files;
+    form.append(files);
+    document.body.append(form);
+    form.submit();
+  });
+  const picker = page.getByTestId("share-picker");
+  await expect(picker.getByTestId("share-files")).toHaveText("ghost.txt");
+  await expect(picker.getByTestId("share-group")).toBeVisible();
+
+  const small: string[] = [];
+  const controls = await picker.locator("button, a[href], [role=button]").all();
+  for (const control of controls) {
+    if (!(await control.isVisible())) continue;
+    await control.evaluate((el) => { el.scrollIntoView({ block: "center" }); el.setAttribute("data-measured", ""); });
+    // Only a control a tap reaches is measured: the page's fade-in over it first gone.
+    await expect.poll(() => control.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    })).toBe(true);
+    for (const target of await smallTargets(page, 44, "[data-measured]")) small.push(`${target.name} ${target.width}×${target.height} (${target.stops})`);
+    await control.evaluate((el) => el.removeAttribute("data-measured"));
+  }
+  expect(controls.length, "the picker's controls").toBeGreaterThanOrEqual(2);
+  expect(small, "the Share to… picker's controls under 44 × 44 px on a phone").toEqual([]);
+});
+
+/**
+ * The banner that offers a new version shows only once the server serves one, so the screens above never reach it: its
+ * Later (×) took taps on 11 × 20 px and Reload on 29 px of height. At 375 and 320 px, in English and in Arabic.
+ */
+test("on a phone the new version banner's Reload and Later are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:app.updates.web"] }, async ({ peer }, testInfo) => {
+  const alice = await peer("update-banner-targets", { mobile: true, viewport: { width: 375, height: 667 } });
+  const { page } = alice;
+  await page.route("**/version.json", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ version: "9.9.9", build: "newer" }) }));
+  const banner = page.getByTestId("update-banner");
+  const small: string[] = [];
+  for (const [language, dir] of [["en", "ltr"], ["ar", "rtl"]] as const) {
+    await speak(alice, language, dir);
+    await expect(banner).toBeVisible();
+    for (const width of [375, 320]) {
+      await page.setViewportSize({ width, height: 667 });
+      await expect(banner.getByRole("button")).toHaveCount(2);
+      for (const target of await smallTargets(page, 44, "[data-testid=update-banner] button")) small.push(`${language} at ${width} px: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+      await page.screenshot({ path: testInfo.outputPath(`update-banner-${language}-${width}.png`) });
+    }
+  }
+  expect(small, "the new version banner's controls under 44 × 44 px on a phone").toEqual([]);
+});
+
+/**
  * The composer's emoji panel, a sheet on a phone: its category icons took taps on 45 × 40 px (38 × 40 at 320 px), the
  * skin tone on 36 × 36, Emoji and GIF on 57 × 32, and at 320 px each emoji on 43 × 40. In English and in Arabic, at 375
  * and 320 px, each in turn brought into view and measured; the grid still never scrolls sideways, seven emoji to a row
@@ -632,4 +949,128 @@ test("on a phone the emoji panel's categories, skin tone, Emoji / GIF switch and
   }
 
   expect(small, "the emoji panel's controls under 44 × 44 px on a phone").toEqual([]);
+});
+
+/**
+ * An app's or a store's own description, a few lines high until Show all, shows only when it is longer than that, so
+ * no walk above reaches it: its Show all took taps on 46 × 16 px. A store and an app with a twelve-line description,
+ * checked on Add, at 375 px in English and 320 px in Arabic.
+ */
+test("on a phone Show all under an app's or a store's description is a 44 px target", { tag: ["@feature:app.mobile-layout", "@feature:apps.page", "@feature:app.i18n"] }, async ({ peer }, testInfo) => {
+  const description = Array.from({ length: 12 }, (_, i) => `Line ${i + 1} of a description that says what this is for.`).join("\n");
+  const alice = await peer("description-targets", { mobile: true, viewport: { width: 375, height: 667 } });
+  const { page } = alice;
+  await serveStore(alice.context, await testStore({ description }));
+  const small: string[] = [];
+  for (const [language, dir, width] of [["en", "ltr", 375], ["ar", "rtl", 320]] as const) {
+    await page.setViewportSize({ width, height: 667 });
+    await page.goto("/#/apps");
+    await speak(alice, language, dir);
+    for (const [url, more] of [[STORE_URL, "apps-add-store-description-more"], [APP_URL, "app-description-more"]]) {
+      await page.getByTestId("apps-add").click();
+      await page.getByTestId("apps-add-url").fill(url);
+      await page.getByTestId("apps-add-check").click();
+      const button = page.getByTestId(more);
+      await expect(button).toBeVisible();
+      await button.evaluate((el) => { el.scrollIntoView({ block: "center" }); el.setAttribute("data-measured", ""); });
+      for (const target of await smallTargets(page, 44, "[data-measured]")) small.push(`${language} at ${width} px: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+      await page.screenshot({ path: testInfo.outputPath(`${more}-${language}-${width}.png`) });
+      await page.keyboard.press("Escape");
+      await expect(button).toHaveCount(0);
+    }
+  }
+  expect(small, "Show all under a description under 44 × 44 px on a phone").toEqual([]);
+});
+
+/**
+ * A phone on its side (874 × 402) or a tablet is 768 px wide or more: the buttons the Apps page, Add, a chat's Apps and
+ * an app's card are made of were 44 px tall under 768 px only, so there their Open, Check, Cancel, Close and Join took
+ * taps on 40-41 px. Each screen in English and in Arabic, the contact's card in English.
+ */
+test("on a phone on its side the Apps page's, Add's, a chat's Apps and an app card's buttons are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:apps.page", "@feature:apps.chat.card", "@feature:app.i18n"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(4 * 60_000);
+  const side = { width: 874, height: 402 };
+  const store = await testStore({});
+  const [alice, bob] = await Promise.all([peer("side-apps", { mobile: true, viewport: side }), peer("side-apps-bob", { mobile: true, viewport: side })]);
+  await serveStore(alice.context, store);
+  await serveStore(bob.context, store);
+  const { page } = alice;
+  const small: string[] = [];
+  const measure = async (where: string, target: Page, ...buttons: Locator[]) => {
+    for (const button of buttons) {
+      await expect(button).toBeVisible();
+      await button.evaluate((el) => { el.scrollIntoView({ block: "center" }); el.setAttribute("data-measured", ""); });
+    }
+    for (const found of await smallTargets(target, 44, "[data-measured]")) small.push(`${where}: ${found.name} ${found.width}×${found.height} (${found.stops})`);
+    await target.screenshot({ path: testInfo.outputPath(`${where.replace(/\W+/g, "-")}.png`) });
+  };
+
+  await page.goto("/#/apps");
+  await page.getByTestId("apps-add").click();
+  await page.getByTestId("apps-add-url").fill(STORE_URL);
+  await page.getByTestId("apps-add-check").click();
+  await page.getByTestId("apps-add-store-confirm").click();
+  await page.getByTestId("app-store").filter({ hasText: store.storeName }).getByTestId("app-listing-install").click();
+  await page.getByTestId("app-install").getByTestId("app-install-confirm").click();
+  await expect(page.getByTestId("installed-app")).toBeVisible();
+  await page.goto("/#/");
+  await pair(alice, bob);
+
+  for (const [language, dir] of [["en", "ltr"], ["ar", "rtl"]] as const) {
+    await page.goto("/#/apps");
+    if (language !== "en") await speak(alice, language, dir);
+    await measure(`${language} Apps page`, page, page.getByTestId("installed-app-open"), page.getByTestId("studio-app-pls-escrow-open"));
+    await page.getByTestId("apps-add").click();
+    await page.getByTestId("apps-add-url").fill(STORE_URL);
+    const check = page.getByTestId("apps-add-check");
+    // Cancel is the button before Check.
+    await measure(`${language} Add`, page, check, check.locator("xpath=preceding-sibling::button[1]"));
+    await page.keyboard.press("Escape");
+    await page.goto("/#/");
+    await page.getByTestId("chat-row").first().click();
+    await (await composerRow(page, "composer-apps")).click();
+    const sheet = page.getByTestId("chat-apps");
+    await measure(`${language} chat's Apps`, page, sheet.getByTestId("chat-app-open"), sheet.getByTestId("chat-studio-pls-escrow-open"), sheet.locator("button").last());
+    if (language === "en") {
+      await sheet.getByTestId("chat-app-open").click();
+      await expect(page.getByTestId("mini-app")).toBeVisible();
+    } else await page.keyboard.press("Escape");
+  }
+
+  await bob.page.getByTestId("chat-row").first().click();
+  await measure("en contact's app card", bob.page, chat(bob).getByTestId("app-card").getByTestId("app-card-install"));
+  expect(small, "the Apps screens' buttons under 44 × 44 px on a phone on its side").toEqual([]);
+});
+
+/**
+ * A chat's Connection options on a phone: its own buttons kept the desktop's 36 px (Details 53 × 36, Verify 44 × 36
+ * and 40 × 36 in Arabic, Connection history 127 × 36) and the keys were 40 px tall, under the transport rows' 44 px.
+ * Each one scrolled into view in the panel, Details and Connection history open, in English and in Arabic.
+ */
+test("on a phone the chat's Connection options, Details, keys and Connection history are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:transport.indicator", "@feature:chat.paired.verify", "@feature:app.i18n"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(4 * 60_000);
+  const alice = await peer("alice", { mobile: true, viewport: { width: 375, height: 667 } });
+  const bob = await peer("bob");
+  await link(alice, bob);
+  await connect(alice, bob);
+  const { page } = alice;
+  const small: string[] = [];
+  for (const [language, dir] of [["en", "ltr"], ["ar", "rtl"]] as const) {
+    if (language !== "en") await speak(alice, language, dir);
+    await page.getByTestId("connection-options").click();
+    const panel = page.getByTestId("connection-menu").getByRole("dialog");
+    await expect(panel).toBeVisible();
+    await panel.getByTestId("connection-details-summary").click();
+    const history = panel.getByTestId("connection-history").locator("summary");
+    if (await history.count()) await history.click();
+    for (const control of await panel.locator("button, summary").all()) {
+      if (!(await control.isVisible())) continue;
+      await control.evaluate((el) => { el.scrollIntoView({ block: "center" }); el.setAttribute("data-measured", ""); });
+      for (const target of await smallTargets(page, 44, "[data-measured]")) small.push(`${language}: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+      await control.evaluate((el) => el.removeAttribute("data-measured"));
+    }
+    await page.screenshot({ path: testInfo.outputPath(`connection-options-${language}.png`) });
+    await page.keyboard.press("Escape");
+  }
+  expect(small, "Connection options' controls under 44 × 44 px on a phone").toEqual([]);
 });

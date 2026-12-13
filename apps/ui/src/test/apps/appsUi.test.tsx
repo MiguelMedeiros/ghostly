@@ -19,6 +19,8 @@ import { Settings } from "../../pages/Settings";
 import { registerRunningApp, setAppOpener, setLinkedFiles } from "../../lib/apps/open";
 import { appsAvailable, forgetAppsAvailable, webKitAppLeak } from "../../lib/apps/flag";
 import { forgetInstalledApps, useInstalledApps } from "../../lib/apps/installed";
+import { webLinkedFiles } from "../../lib/apps/webFiles";
+import { isolate } from "../../lib/ownStatus";
 import type { ChatMessage } from "../../lib/types";
 import { fakeEngine, linkView } from "../fakeEngine";
 import { shownInName } from "../labelInName";
@@ -51,8 +53,8 @@ const preview = (patch: Partial<AppPreview> = {}): AppPreview => ({
     entry: "index.html", permissions: ["chat"], runtime: { host: ">=1.2", clients: ["web", "desktop"] }, license: "MIT", files: [] },
   ...patch,
 });
-/** An installed app's row: named with its title, version and line as it shows them, then "details". */
-const detailsOf = (title: string) => new RegExp(`^${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} .*: details$`);
+/** An installed app's row: named with its title, version and line as it shows them, each isolated, then "details". */
+const detailsOf = (...words: string[]) => new RegExp(`^${words.map((w) => isolate(w).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(" ")} .*: details$`);
 
 const cardMessage = (patch: Partial<ChatMessage> = {}): ChatMessage =>
   ({ id: "m1", text: statusCardText(CARD), card: CARD, sender: "peer", timestamp: 1_700_000_000_000, ...patch });
@@ -371,6 +373,62 @@ describe("with the apps flag on", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("while a waiting Update runs, Open, Keep it stopped and Run anyway do not leave the screen, and a failed update shows why", async () => {
+    const removedRun = { status: "removed" as const, by: [{ store: "k", name: "Ghostly", reason: "Malware", at: 1 }] };
+    for (const run of [undefined, removedRun]) {
+      let fail: (e: Error) => void = () => {};
+      fakeEngine.on("appList", () => []).on("appUpdateAccept", () => new Promise<InstalledAppView>((_, reject) => { fail = reject; }));
+      const onClose = vi.fn(), onOpen = vi.fn();
+      const { user, unmount } = renderApp(<InstalledAppDialog onClose={onClose} onOpen={onOpen}
+        app={installed({ pending: { sequence: 8, version: "1.3.0", added: ["name"] }, ...(run && { run }) })} />);
+      await user.click(await screen.findByTestId("app-update-accept"));
+      const leaving = run ? ["app-run-anyway", "app-keep-stopped"] : ["app-open"];
+      for (const id of leaving) await user.click(screen.getByTestId(id));
+      expect(onClose).not.toHaveBeenCalled();
+      expect(onOpen).not.toHaveBeenCalled();
+      for (const id of [...leaving, "app-uninstall-open"]) expect(screen.getByTestId(id)).toBeDisabled();
+      expect(screen.getByTestId("app-details")).toBeInTheDocument();
+      await act(async () => fail(new Error("The host answered 503")));
+      expect(await screen.findByTestId("app-details-error")).toBeInTheDocument();
+      // Once the update is over, they work again.
+      await user.click(screen.getByTestId(leaving[0]!));
+      expect(onClose).toHaveBeenCalledTimes(1);
+      unmount();
+    }
+  });
+
+  it("an Update refused as unlisted or for its gone files says it of the update, never of a link or of the app's files; the dropped update's Update goes", async () => {
+    const said = [
+      ["unlisted: The store no longer lists this update", "This store no longer lists this update."],
+      ["needs-files: The update's files are gone; it is fetched again at the next check", "The update's files are gone."],
+      // Installed or dropped meanwhile: said of the update, not "Ghostly won't install it" with the engine's English.
+      ["no-update: This update can no longer be installed", "This update no longer waits."],
+      // Revoked or taken down by digest, the update alone: said of the update, not "this version" or "this app" under the
+      // installed version's header, which neither stopped.
+      ["revoked: Its publisher revoked this version", "Its publisher revoked this update."],
+      ["removed: Removed by Ana's store: It sends spam", "A store you added removed this update."],
+    ] as const;
+    function Shown() {
+      const shown = useInstalledApps(true)?.find((a) => a.ref === REF);
+      return shown ? <InstalledAppDialog app={shown} onClose={() => {}} onOpen={() => {}} /> : null;
+    }
+    for (const [refusal, words] of said) {
+      forgetInstalledApps();
+      // As the engine does: the refused update no longer waits.
+      let list = [installed({ pending: { sequence: 8, version: "1.3.0", added: ["name"] } })];
+      fakeEngine.on("appList", () => list).on("appUpdateAccept", () => { list = [installed()]; throw new Error(refusal); });
+      const { user, unmount } = renderApp(<Shown />);
+      await user.click(await screen.findByTestId("app-update-accept"));
+      const error = await screen.findByTestId("app-details-error");
+      expect(error).toHaveTextContent(words);
+      expect(error).not.toHaveTextContent(/link|not on this device yet|won't install|this version\.|this app\./);
+      expect(within(error).queryByRole("button")).toBeNull();
+      await waitFor(() => expect(screen.queryByTestId("app-update")).not.toBeInTheDocument());
+      expect(screen.getByTestId("app-open")).toBeEnabled();
+      unmount();
+    }
+  });
+
   it("while Add store runs, the store's Cancel, Escape and the backdrop do not close Add: no Cancel the store is added after all", async () => {
     const LINK = "https://raw.githubusercontent.com/ana/store/HEAD/ghostly-store.json";
     let finish: () => void = () => {};
@@ -452,7 +510,7 @@ describe("with the apps flag on", () => {
     fakeEngine.on("appList", () => [installed()]);
     renderApp(<MessageBubble message={cardMessage()} peerPubKey="peer" contactName="Ana" linkId="link-1" />);
     act(() => fakeEngine.update({ links: [ana(false)] }));
-    expect(await screen.findByTestId("app-card-waiting")).toHaveTextContent("Chess needs you both online");
+    expect(await screen.findByTestId("app-card-waiting")).toHaveTextContent("⁨Chess⁩ needs you both online");
     expect(await screen.findByTestId("app-card-open")).toBeInTheDocument();
     expect(screen.queryByTestId("app-card-install")).not.toBeInTheDocument();
   });
@@ -471,10 +529,22 @@ describe("with the apps flag on", () => {
     expect(within(shown).getByTestId("app-card-title")).toHaveTextContent("Private Notes 3.1.0");
     expect(within(shown).getByTestId("app-card-title")).not.toHaveTextContent("Chess");
     // The card's name for a screen reader is the same app's, not Ana's word for it.
-    expect(shown.closest("[data-message-card]")).toHaveAttribute("aria-label", "App: Private Notes");
-    expect(within(shown).getByTestId("app-card-waiting")).toHaveTextContent("Private Notes needs you both online");
+    expect(shown.closest("[data-message-card]")).toHaveAttribute("aria-label", `App: ${isolate("Private Notes")}`);
+    expect(within(shown).getByTestId("app-card-waiting")).toHaveTextContent("⁨Private Notes⁩ needs you both online");
     await user.click(within(shown).getByTestId("app-card-open"));
     await waitFor(() => expect(opener).toHaveBeenCalledWith(REF, "link-1", { runAnyway: false }));
+  });
+
+  it("the card's name for a screen reader isolates the app's title, as its line in the chat list does, in Arabic and English", async () => {
+    fakeEngine.on("appList", () => []);
+    // In Arabic a raw "Chess!" read "!Chess": its "!" took the sentence's direction. An Arabic title in English, the same.
+    for (const [language, title, label] of [["ar", "Chess!", "تطبيق: "], ["en", "شطرنج!", "App: "]] as const) {
+      const card: AppCard = { ...CARD, title };
+      const view = renderApp(<MessageBubble message={cardMessage({ card, text: statusCardText(card) })} peerPubKey="peer" contactName="Ana" linkId="link-1" />, { language });
+      const shown = await screen.findByTestId("app-card");
+      expect(shown.closest("[data-message-card]")).toHaveAttribute("aria-label", `${label}${isolate(title)}`);
+      view.unmount();
+    }
   });
 
   it("keeps the card's text in a group, where apps do not run", async () => {
@@ -581,6 +651,7 @@ describe("with the apps flag on", () => {
     shown = preview({ install: "new", asks: all, manifest });
     await user.click(screen.getByTestId("app-install-confirm"));
     expect(await screen.findByTestId("app-install-error")).toHaveTextContent("What this app asks for changed. Look at it again before you install it.");
+    expect(screen.getByTestId("app-install-error").firstElementChild).toHaveClass("text-danger-ink");
     expect(onInstalled).not.toHaveBeenCalled();
     expect(screen.getByTestId("app-permissions")).toHaveTextContent("See your name in this chat");
     expect(screen.getByTestId("app-install-confirm")).toHaveTextContent("Install");
@@ -710,11 +781,70 @@ describe("with the apps flag on", () => {
     expect(screen.getByTestId("app-webkit-line-text")).toHaveTextContent("The desktop app blocks them.");
   });
 
+  it("says in Safari, on an installed app's screen too, that an app without internet can still contact other servers", async () => {
+    const safari = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+    const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(safari);
+    const { unmount } = renderApp(<InstalledAppDialog app={installed()} onClose={() => {}} onOpen={() => {}} />);
+    const details = await screen.findByTestId("app-details");
+    expect(within(details).getByTestId("app-ip-line")).toHaveTextContent("Its publisher may learn your IP address.");
+    expect(within(details).getByTestId("app-webkit-line")).toHaveTextContent("In this browser, an app can still contact other servers.");
+    unmount();
+
+    agent.mockReturnValue("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36");
+    renderApp(<InstalledAppDialog app={installed()} onClose={() => {}} onOpen={() => {}} />);
+    expect(within(await screen.findByTestId("app-details")).queryByTestId("app-webkit-line")).not.toBeInTheDocument();
+  });
+
   it("refuses to install a version a store removed or its publisher revoked", async () => {
     fakeEngine.on("appPreview", () => preview({ run: { status: "removed", by: [{ store: "k", name: "Ghostly", reason: "Malware", at: 1 }] } }));
     renderApp(<AppInstallDialog source={{ url: URL_ }} onClose={() => {}} />);
-    expect(await screen.findByTestId("app-install-blocked")).toHaveTextContent("Removed by Ghostly: Malware");
+    expect(await screen.findByTestId("app-install-blocked")).toHaveTextContent("Removed by \u2068Ghostly\u2069: \u2068Malware\u2069");
     expect(screen.queryByTestId("app-install-confirm")).not.toBeInTheDocument();
+  });
+
+  it("breaks a store's removal reason with no space anywhere on the install and details screens, each store's line in its own direction", async () => {
+    // A reason may be 200 characters on one line: "Malware build sha256:" and a digest pushed both screens 700 px sideways.
+    const reason = `Malware build sha256:${"0123456789abcdef".repeat(10)}`;
+    const by = [{ store: "k", name: "Ghostly", reason, at: 1 }, { store: "a", name: "متجر", reason: "برمجية خبيثة", at: 2 }];
+    const lines = (line: HTMLElement) => {
+      expect(line.className).toContain("[overflow-wrap:anywhere]");
+      const spans = line.querySelectorAll("span");
+      expect([...spans].map((s) => s.textContent)).toEqual([`Removed by \u2068Ghostly\u2069: \u2068${reason}\u2069`, "Removed by \u2068متجر\u2069: \u2068برمجية خبيثة\u2069"]);
+    };
+    fakeEngine.on("appPreview", () => preview({ run: { status: "removed", by } }));
+    const install = renderApp(<AppInstallDialog source={{ url: URL_ }} onClose={() => {}} />);
+    lines(await screen.findByTestId("app-install-blocked"));
+    install.unmount();
+    renderApp(<InstalledAppDialog app={installed({ run: { status: "removed", by } })} onClose={() => {}} onOpen={() => {}} />);
+    lines(await screen.findByTestId("app-run-line"));
+  });
+
+  it("a store's lines keep the page's direction whatever the store is called: a Hebrew store starts a Japanese line", async () => {
+    // The store's name and reason, isolated: with `dir="auto"` a Hebrew store's name turned the whole Japanese line
+    // right to left, and in any language a Hebrew name and reason drew the reason first.
+    const own = (text: string) => `\u2068${text}\u2069`;
+    const [store, reason] = ["חנות הדגמה", "גרסה שבורה"];
+    const by = [{ store: "s", name: store, reason, at: 1 }];
+    const said = `${own(store)} が削除：${own(reason)}`;
+    fakeEngine.on("appList", () => [installed({ run: { status: "removed", by } })]).on("appCheckUpdates", () => [])
+      .on("appStoreList", () => [{ key: "s", fingerprint: "abcd efgh ijkl mnop", url: "https://raw.githubusercontent.com/g/s/HEAD/ghostly-store.json", preloaded: false,
+        name: store, kind: "curated", sequence: 1, expires: 2_000_000_000, expired: false, fetchedAt: 1,
+        apps: [{ ref: REF, sequence: 7, digest: DIGEST, urls: [URL_], title: "Chess", tagline: "Play chess with a contact" }],
+        removed: [{ ref: REF, digest: DIGEST, reason, at: 1 }] }]);
+    const page = renderApp(<Apps />, { route: "/apps", language: "ja" });
+    const listed = await screen.findByTestId("app-listing-removed");
+    expect(listed).not.toHaveAttribute("dir");
+    expect(listed.textContent).toBe(said);
+    await page.user.click(screen.getByTestId("app-store-remove"));
+    const question = screen.getByTestId("app-store-remove-question").querySelector("p")!;
+    // The question's own `dir="auto"` skips the name, in a <bdi> of its own (withName): its direction is Japanese's.
+    expect(question.textContent).toBe(`${store} を削除しますか?`);
+    expect(question.querySelector("bdi")).toHaveTextContent(store);
+    page.unmount();
+    renderApp(<InstalledAppDialog app={installed({ run: { status: "removed", by } })} onClose={() => {}} onOpen={() => {}} />, { language: "ja" });
+    const line = (await screen.findByTestId("app-run-line")).querySelector("span")!;
+    expect(line).not.toHaveAttribute("dir");
+    expect(line.textContent).toBe(said);
   });
 
   it("a github.com page that is not an app says so, and asks for a repository or file link, never that GitHub is off the list", async () => {
@@ -855,7 +985,7 @@ describe("with the apps flag on", () => {
     const onOpen = vi.fn();
     const removed = installed({ run: { status: "removed", by: [{ store: "k", name: "Ghostly", reason: "Malware", at: 1 }] } });
     const { user } = renderApp(<InstalledAppDialog app={removed} onClose={() => {}} onOpen={onOpen} />);
-    expect(await screen.findByTestId("app-run-line")).toHaveTextContent("Removed by Ghostly: Malware");
+    expect(await screen.findByTestId("app-run-line")).toHaveTextContent("Removed by \u2068Ghostly\u2069: \u2068Malware\u2069");
     expect(screen.queryByTestId("app-open")).not.toBeInTheDocument();
     await user.click(screen.getByTestId("app-keep-stopped"));
     expect(onOpen).not.toHaveBeenCalled();
@@ -869,6 +999,18 @@ describe("with the apps flag on", () => {
     expect(screen.queryByTestId("app-run-anyway")).not.toBeInTheDocument();
     expect(screen.queryByTestId("app-open")).not.toBeInTheDocument();
     expect(screen.getByTestId("app-keep-stopped")).toBeInTheDocument();
+  });
+
+  it("a revocation's reason is said, as its publisher's text isolated from the line around it", async () => {
+    // Untrusted text: a right-to-left reason or one with its own direction marks must not reorder the line's words.
+    const reason = "‮مفتاح مسرّب";
+    const { unmount } = renderApp(<InstalledAppDialog app={installed({ run: { status: "revoked", reason } })} onClose={() => {}} onOpen={() => {}} />);
+    expect((await screen.findByTestId("app-run-line")).textContent).toBe(`Its publisher revoked this version: ⁨${reason}⁩\nIt stays stopped until its publisher releases a new version, or you can uninstall it.`);
+    unmount();
+    fakeEngine.on("appPreview", () => preview({ run: { status: "revoked", reason: "Leaked key" } }));
+    renderApp(<AppInstallDialog source={{ url: URL_ }} onClose={() => {}} />);
+    expect((await screen.findByTestId("app-install-blocked")).textContent).toBe("Its publisher revoked this version: ⁨Leaked key⁩\nIt can't be installed. Look for a newer version from its publisher.");
+    expect(screen.queryByTestId("app-install-confirm")).not.toBeInTheDocument();
   });
 
   it("the card of a removed app says so when Open is refused, and Run anyway opens it in that chat", async () => {
@@ -887,7 +1029,12 @@ describe("with the apps flag on", () => {
     expect(await screen.findByTestId("app-card-error")).toHaveTextContent("A store you added removed this app.");
     expect(screen.getByTestId("app-card-check")).toHaveTextContent(/^Stopped$/);
     expect(opener).toHaveBeenLastCalledWith(REF, "link-1", { runAnyway: false });
+    // Run anyway goes through the installed app's details screen, which says the store and its reason first.
     await user.click(screen.getByTestId("app-card-run-anyway"));
+    expect(opener).toHaveBeenCalledTimes(1);
+    const details = await screen.findByTestId("app-details");
+    expect(within(details).getByTestId("app-run-line")).toHaveTextContent("Malware");
+    await user.click(within(details).getByTestId("app-run-anyway"));
     expect(opener).toHaveBeenLastCalledWith(REF, "link-1", { runAnyway: true });
     await waitFor(() => expect(screen.queryByTestId("app-card-error")).not.toBeInTheDocument());
   });
@@ -916,6 +1063,21 @@ describe("with the apps flag on", () => {
     await user.click(await screen.findByTestId("app-card-open"));
     expect(await screen.findByTestId("app-card-error")).toHaveTextContent("Its publisher revoked this version.");
     expect(screen.queryByTestId("app-card-run-anyway")).not.toBeInTheDocument();
+  });
+
+  it("a stopped app's card with nothing to run says no one need be online; Run anyway keeps the line", async () => {
+    fakeEngine.on("appList", () => [installed({ run: { status: "revoked" } })]);
+    const { unmount } = renderApp(<MessageBubble message={cardMessage()} peerPubKey="peer" contactName="Ana" linkId="link-1" />);
+    act(() => fakeEngine.update({ links: [ana(false)] }));
+    await waitFor(() => expect(screen.getByTestId("app-card-check")).toHaveTextContent(/^Stopped$/));
+    expect(screen.queryByTestId("app-card-waiting")).not.toBeInTheDocument();
+    unmount();
+    forgetInstalledApps();
+    fakeEngine.on("appList", () => [installed({ run: { status: "removed", by: [{ store: "k", name: "Ghostly", reason: "Malware", at: 1 }] } })]);
+    renderApp(<MessageBubble message={cardMessage()} peerPubKey="peer" contactName="Ana" linkId="link-1" />);
+    act(() => fakeEngine.update({ links: [ana(false)] }));
+    expect(await screen.findByTestId("app-card-run-anyway")).toBeInTheDocument();
+    expect(screen.getByTestId("app-card-waiting")).toHaveTextContent(/needs you both online$/);
   });
 
   it("a store read again that removed an installed app stops it on the page at once", async () => {
@@ -1016,6 +1178,22 @@ describe("with the apps flag on", () => {
     expect(await screen.findByTestId("app-open")).toBeInTheDocument();
   });
 
+  it("Get its files that finds no copy says so on the screen, and offline says offline", async () => {
+    fakeEngine.on("appList", () => [installed({ view: "full", run: { status: "needs-files" } })]).on("appStoreList", () => []).on("appCheckUpdates", () => [])
+      .on("appFetchFiles", () => ({ status: "needs-files" as const }));
+    const { user } = renderApp(<Apps />, { route: "/apps" });
+    await user.click(await screen.findByRole("button", { name: detailsOf("Chess") }));
+    await user.click(await screen.findByTestId("app-fetch-files"));
+    expect(await screen.findByTestId("app-details-error")).toHaveTextContent("Couldn't get its files: none of the links it came from has this version now");
+    expect(screen.getByTestId("app-fetch-files")).toBeInTheDocument();
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    try {
+      await user.click(screen.getByTestId("app-fetch-files"));
+      await waitFor(() => expect(screen.getByTestId("app-details-error")).toHaveTextContent("You are offline."));
+    } finally { online.mockRestore(); }
+    expect(fakeEngine.callsTo("appFetchFiles")).toHaveLength(2);
+  });
+
   it("lists installed apps and stores; uninstall offers an export first", async () => {
     fakeEngine.on("appList", () => [installed({ unknownPublisher: false, listedBy: [{ key: "s", name: "Ghostly", kind: "curated" }] })])
       .on("appStoreList", () => [{ key: "s", fingerprint: "abcd efgh ijkl mnop", url: "https://raw.githubusercontent.com/g/s/HEAD/ghostly-store.json", preloaded: false,
@@ -1042,19 +1220,60 @@ describe("with the apps flag on", () => {
     expect(fetches).toEqual([]);
   });
 
+  describe("a grant of files starts with no links: what was picked under an earlier grant does not come back", () => {
+    const linked = async () => {
+      const files = webLinkedFiles({ text: () => ({}) as never, ask: async () => ({ files: [{ path: "Private/tax.pdf", file: new Blob(["1040"]) }] }) });
+      await files.pick(REF, "Chess", { folder: true, accept: [] });
+      expect(await files.list(REF, "Chess")).toHaveLength(1);
+      setLinkedFiles(files);
+      return files;
+    };
+    afterEach(() => setLinkedFiles(null));
+
+    it("an update that asks for files again: its Update drops the links picked before", async () => {
+      const files = await linked();
+      fakeEngine.on("appList", () => []).on("appUpdateAccept", () => installed({ permissions: ["chat", "files"] }));
+      const { user } = renderApp(<InstalledAppDialog onClose={() => {}} onOpen={() => {}}
+        app={installed({ pending: { sequence: 9, version: "1.4.0", added: ["files"] } })} />);
+      await user.click(await screen.findByTestId("app-update-accept"));
+      await waitFor(() => expect(fakeEngine.callsTo("appUpdateAccept")).toHaveLength(1));
+      await waitFor(async () => expect(await files.list(REF, "Chess")).toEqual([]));
+    });
+
+    it("an update installed from its link that asks for files: Update drops them too", async () => {
+      const files = await linked();
+      fakeEngine.on("appPreview", () => preview({ install: "update", asks: ["files"] })).on("appInstall", () => installed({ permissions: ["chat", "files"] }));
+      const onInstalled = vi.fn();
+      const { user } = renderApp(<AppInstallDialog source={{ url: URL_ }} onClose={() => {}} onInstalled={onInstalled} />);
+      await user.click(await screen.findByTestId("app-install-confirm"));
+      await waitFor(() => expect(onInstalled).toHaveBeenCalled());
+      expect(await files.list(REF, "Chess")).toEqual([]);
+    });
+
+    it("an update that adds another permission keeps them", async () => {
+      const files = await linked();
+      fakeEngine.on("appList", () => []).on("appUpdateAccept", () => installed({ permissions: ["chat", "files", "name"] }));
+      const { user } = renderApp(<InstalledAppDialog onClose={() => {}} onOpen={() => {}}
+        app={installed({ permissions: ["chat", "files"], pending: { sequence: 9, version: "1.4.0", added: ["name"] } })} />);
+      await user.click(await screen.findByTestId("app-update-accept"));
+      await waitFor(() => expect(fakeEngine.callsTo("appUpdateAccept")).toHaveLength(1));
+      expect(await files.list(REF, "Chess")).toHaveLength(1);
+    });
+  });
+
   it("an installed app's row is named with all it shows, then details, so a stopped app says so to a screen reader", async () => {
     const run = { status: "removed" as const, by: [{ store: "s", name: "Ghostly", reason: "Malware", at: 1 }] };
     fakeEngine.on("appList", () => [installed({ run })]).on("appStoreList", () => []).on("appCheckUpdates", () => []);
     renderApp(<Apps />, { route: "/apps" });
-    const details = within(await screen.findByTestId("installed-app")).getByRole("button", { name: "Chess 1.2.0 Stopped: details" });
+    const details = within(await screen.findByTestId("installed-app")).getByRole("button", { name: `${isolate("Chess")} ${isolate("1.2.0")} ${isolate("Stopped")}: details` });
     expect(details).toHaveAccessibleName(shownInName(details));
   });
 
   it("an installed app's row holds its title, version and line in its name, in the order it shows them (Label in Name)", async () => {
     fakeEngine.on("appList", () => [installed()]).on("appStoreList", () => []).on("appCheckUpdates", () => []);
     renderApp(<Apps />, { route: "/apps" });
-    const details = within(await screen.findByTestId("installed-app")).getByRole("button", { name: /^Chess 1\.2\.0 / });
-    expect(details).toHaveAccessibleName("Chess 1.2.0 Unknown publisher · Play chess with a contact: details");
+    const details = within(await screen.findByTestId("installed-app")).getByRole("button", { name: detailsOf("Chess", "1.2.0") });
+    expect(details).toHaveAccessibleName(`${isolate("Chess")} ${isolate("1.2.0")} Unknown publisher · ${isolate("Play chess with a contact")}: details`);
     expect(details).toHaveAccessibleName(shownInName(details));
   });
 
@@ -1066,13 +1285,32 @@ describe("with the apps flag on", () => {
         expires: 2_000_000_000, expired: false, fetchedAt: 1, apps: [{ ref: `${KEY}/snake`, sequence: 1, digest: DIGEST, urls: [URL_], title: "Snake", tagline: "Eat, grow." }], removed: [] },
     ]);
     renderApp(<Apps />, { route: "/apps" });
-    expect(await screen.findByTestId("installed-app-open")).toHaveAccessibleName("Open Chess");
+    expect(await screen.findByTestId("installed-app-open")).toHaveAccessibleName(`Open ${isolate("Chess")}`);
     const [unread, hunt] = await screen.findAllByTestId("app-store");
-    expect(within(unread!).getByTestId("app-store-refresh")).toHaveAccessibleName(`Read ${UNREAD}`);
-    expect(within(unread!).getByTestId("app-store-remove")).toHaveAccessibleName(`Remove ${UNREAD}`);
-    expect(within(hunt!).getByTestId("app-store-refresh")).toHaveAccessibleName("Refresh Hunt");
-    expect(within(hunt!).getByTestId("app-store-remove")).toHaveAccessibleName("Remove Hunt");
-    expect(within(hunt!).getByTestId("app-listing-install")).toHaveAccessibleName("Install Snake");
+    expect(within(unread!).getByTestId("app-store-refresh")).toHaveAccessibleName(`Read ${isolate(UNREAD)}`);
+    expect(within(unread!).getByTestId("app-store-remove")).toHaveAccessibleName(`Remove ${isolate(UNREAD)}`);
+    expect(within(hunt!).getByTestId("app-store-refresh")).toHaveAccessibleName(`Refresh ${isolate("Hunt")}`);
+    expect(within(hunt!).getByTestId("app-store-remove")).toHaveAccessibleName(`Remove ${isolate("Hunt")}`);
+    expect(within(hunt!).getByTestId("app-listing-install")).toHaveAccessibleName(`Install ${isolate("Snake")}`);
+  });
+
+  it("isolates each app's and store's name in its buttons' names, so in Arabic a name's end stays its own (Hunt!)", async () => {
+    const offer: BuiltInAppOffer = { ref: `${KEY}/notes`, publisher: KEY, name: "notes", fingerprint: "yz7m oxuc bd4u 8aqt", digest: DIGEST, url: URL_, title: "Notes!", tagline: "Write it down." };
+    fakeEngine.on("appList", () => [installed({ title: "Hunt!", tagline: "Find it first!", unknownPublisher: false })]).on("appCheckUpdates", () => []).on("appBuiltIns", () => [offer])
+      .on("appStoreList", () => [{ key: "s", fingerprint: "qrst uvwx yz12 3456", url: "https://example.com/hunt.json", preloaded: false, name: "Hunt Store!", kind: "curated", sequence: 1,
+        expires: 2_000_000_000, expired: false, fetchedAt: 1, apps: [{ ref: `${KEY}/go`, sequence: 1, digest: DIGEST, urls: [URL_], title: "Go!", tagline: "Play go." }], removed: [] }]);
+    renderApp(<Apps />, { route: "/apps", language: "ar" });
+    const row = await screen.findByTestId("installed-app");
+    expect(within(row).getByTestId("installed-app-open")).toHaveAccessibleName(`فتح ${isolate("Hunt!")}`);
+    expect(within(row).getByRole("button", { name: /التفاصيل$/ })).toHaveAccessibleName(`${isolate("Hunt!")} ${isolate("1.2.0")} ${isolate("Find it first!")}: التفاصيل`);
+    const builtIn = await screen.findByTestId("built-in-app");
+    expect(within(builtIn).getByTestId("built-in-app-open")).toHaveAccessibleName(`فتح ${isolate("Notes!")}`);
+    expect(within(builtIn).getByTestId("built-in-app-remove")).toHaveAccessibleName(`إزالة ${isolate("Notes!")}`);
+    const store = await screen.findByTestId("app-store");
+    expect(within(store).getByTestId("app-store-refresh")).toHaveAccessibleName(`تحديث ${isolate("Hunt Store!")}`);
+    expect(within(store).getByTestId("app-store-remove")).toHaveAccessibleName(`إزالة ${isolate("Hunt Store!")}`);
+    expect(within(store).getByTestId("app-listing-install")).toHaveAccessibleName(`تثبيت ${isolate("Go!")}`);
+    fakeEngine.on("appBuiltIns", () => []);
   });
 
   it("the focus goes to Add once an uninstalled app's row or a removed store's block is gone, not lost on the page", async () => {
@@ -1095,6 +1333,43 @@ describe("with the apps flag on", () => {
     await waitFor(() => expect(screen.getByTestId("apps-add")).toHaveFocus());
   });
 
+  it("an app uninstalled in another tab while its screen is open here closes that screen, which does not open again once it is back", async () => {
+    let apps = [installed()];
+    fakeEngine.on("appList", () => apps).on("appStoreList", () => []).on("appCheckUpdates", () => []);
+    const { user } = renderApp(<Apps />, { route: "/apps" });
+    await user.click(within(await screen.findByTestId("installed-app")).getByRole("button", { name: detailsOf("Chess") }));
+    expect(screen.getByTestId("app-details")).toBeInTheDocument();
+    // Another tab uninstalls it: the engine tells every page, and this one reads the list again.
+    apps = [];
+    act(() => fakeEngine.emit({ kind: "apps-checked" }));
+    await waitFor(() => expect(screen.queryByTestId("installed-app")).not.toBeInTheDocument());
+    expect(screen.queryByTestId("app-details")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("apps-add")).toHaveFocus());
+    // Installed again (here or in another tab): its row comes back, its screen does not open by itself.
+    apps = [installed()];
+    act(() => fakeEngine.emit({ kind: "apps-checked" }));
+    expect(await screen.findByTestId("installed-app")).toBeInTheDocument();
+    expect(screen.queryByTestId("app-details")).not.toBeInTheDocument();
+  });
+
+  it("an app uninstalled in another tab while its question of which chat is open here closes that question, and the focus goes to Add", async () => {
+    let apps = [installed()];
+    fakeEngine.on("appList", () => apps).on("appStoreList", () => []).on("appCheckUpdates", () => []);
+    const { user } = renderApp(<Apps />, { route: "/apps" });
+    await user.click(await screen.findByTestId("installed-app-open"));
+    expect(await screen.findByTestId("app-chat-picker")).toBeInTheDocument();
+    apps = [];
+    act(() => fakeEngine.emit({ kind: "apps-checked" }));
+    await waitFor(() => expect(screen.queryByTestId("installed-app")).not.toBeInTheDocument());
+    // A chat picked now would go there to open an app no longer installed: the question goes with its row.
+    expect(screen.queryByTestId("app-chat-picker")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("apps-add")).toHaveFocus());
+    apps = [installed()];
+    act(() => fakeEngine.emit({ kind: "apps-checked" }));
+    expect(await screen.findByTestId("installed-app")).toBeInTheDocument();
+    expect(screen.queryByTestId("app-chat-picker")).not.toBeInTheDocument();
+  });
+
   it("a store's Remove asks first, names the installed apps it lists, and Cancel gives the focus back to Remove", async () => {
     let stores = [{ key: "s", fingerprint: "abcd efgh ijkl mnop", url: "https://raw.githubusercontent.com/g/s/HEAD/ghostly-store.json", preloaded: false,
       name: "Hunt", kind: "curated" as const, sequence: 1, expires: 2_000_000_000, expired: false, fetchedAt: 1,
@@ -1114,6 +1389,9 @@ describe("with the apps flag on", () => {
     expect(question).toHaveTextContent("updates or takedowns");
     expect(fakeEngine.callsTo("appStoreRemove")).toEqual([]);
     expect(within(question).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    // Entered at its Cancel, a screen reader read only "Remove Hunt?": what the removal does is the question's description.
+    // (Each title is a <bdi>, which happy-dom's styles leave a space after when the description is computed.)
+    expect(question).toHaveAccessibleDescription(/^It lists an app you installed: Chess ?\. It will no longer get updates or takedowns from this store\.$/);
     await user.keyboard("{Enter}");
     expect(screen.queryByTestId("app-store-remove-question")).not.toBeInTheDocument();
     expect(screen.getByTestId("app-store-remove")).toHaveFocus();
@@ -1129,6 +1407,54 @@ describe("with the apps flag on", () => {
     await waitFor(() => expect(screen.queryByTestId("app-store")).not.toBeInTheDocument());
   });
 
+  it("a store's Remove names the installed apps it took down, listed or not, and says their takedown ends with it", async () => {
+    const store = (apps: { ref: string; sequence: number; digest: string; urls: string[]; title: string; tagline: string }[]) => ({ key: "s", fingerprint: "abcd efgh ijkl mnop",
+      url: "https://raw.githubusercontent.com/g/s/HEAD/ghostly-store.json", preloaded: false, name: "Hunt", kind: "curated" as const, sequence: 2,
+      expires: 2_000_000_000, expired: false, fetchedAt: 1, apps, removed: [{ ref: REF, digest: DIGEST, reason: "It steals your messages", at: 1 }] });
+    let stores = [store([])];
+    fakeEngine.on("appList", () => [installed({ run: { status: "removed", by: [{ store: "s", name: "Hunt", reason: "It steals your messages", at: 1 }] } })])
+      .on("appStoreList", () => stores).on("appCheckUpdates", () => []);
+    const { user, unmount } = renderApp(<Apps />, { route: "/apps" });
+    await user.click(await screen.findByTestId("app-store-remove"));
+    // No longer listed: the question named no app, and Remove gave Chess its Open back with no word.
+    let question = screen.getByTestId("app-store-remove-question");
+    expect(question).toHaveTextContent("Chess");
+    expect(question).toHaveTextContent("took down");
+    expect(question).toHaveTextContent("ends that takedown");
+    expect(question).toHaveAccessibleDescription(/^It took down an app you installed: Chess ?\. Removing the store ends that takedown\.$/);
+    unmount();
+
+    // Still listed (a newer version), it is named once, as taken down, not only as an app that gets no more takedowns.
+    stores = [store([{ ref: REF, sequence: 8, digest: "b".repeat(43), urls: [URL_], title: "Chess", tagline: "Play chess with a contact" }])];
+    renderApp(<Apps />, { route: "/apps" });
+    await user.click(await screen.findByTestId("app-store-remove"));
+    question = screen.getByTestId("app-store-remove-question");
+    expect(question).toHaveTextContent("ends that takedown");
+    expect(question).not.toHaveTextContent("updates or takedowns");
+  });
+
+  it("a store's Remove in Arabic names each installed app in its own direction: \"Chess!\" is not \"!Chess\"", async () => {
+    const listing = (ref: string, title: string) => ({ ref, sequence: 1, digest: DIGEST, urls: [URL_], title, tagline: "" });
+    fakeEngine.on("appList", () => [installed({ title: "Chess!" }), installed({ ref: `${KEY}/notes`, name: "notes", title: "Notes (beta)" }),
+      installed({ ref: `${KEY}/snake`, name: "snake", title: "Snake", run: { status: "removed", by: [{ store: "s", name: "Hunt", reason: "spam", at: 1 }] } })])
+      .on("appStoreList", () => [{ key: "s", fingerprint: "abcd efgh ijkl mnop", url: "https://raw.githubusercontent.com/g/s/HEAD/ghostly-store.json", preloaded: false,
+        name: "Hunt", kind: "curated", sequence: 1, expires: 2_000_000_000, expired: false, fetchedAt: 1,
+        apps: [listing(REF, "Chess!"), listing(`${KEY}/notes`, "Notes (beta)")], removed: [{ ref: `${KEY}/snake`, digest: DIGEST, reason: "spam", at: 1 }] }])
+      .on("appCheckUpdates", () => []);
+    const { user } = renderApp(<Apps />, { route: "/apps", language: "ar" });
+    await user.click(await screen.findByTestId("app-store-remove"));
+    const question = screen.getByTestId("app-store-remove-question");
+    const titles = (el: Element) => [...el.querySelectorAll("bdi")].map((bdi) => bdi.textContent);
+    expect(titles(screen.getByTestId("app-store-remove-taken-down"))).toEqual(["Snake"]);
+    const listed = screen.getByTestId("app-store-remove-listed");
+    expect(titles(listed)).toEqual(["Chess!", "Notes (beta)"]);
+    // The language's own "and" between them, outside the titles, and the sentence around them as it was.
+    expect(listed).toHaveTextContent(/^يضم تطبيقات ثبّتها: Chess! و ?Notes \(beta\)\. /);
+    expect(question).toHaveTextContent("Hunt");
+    // Both lines describe it, the takedown first, as shown.
+    expect(question).toHaveAccessibleDescription(/Snake.*Chess!.*Notes \(beta\)/);
+  });
+
   it("a store that lists none of the installed apps says only how to get it back", async () => {
     fakeEngine.on("appList", () => []).on("appStoreList", () => [{ key: "s", fingerprint: "abcd efgh ijkl mnop", url: "https://raw.githubusercontent.com/g/s/HEAD/ghostly-store.json",
       preloaded: false, name: "Hunt", kind: "curated", sequence: 1, expires: 2_000_000_000, expired: false, fetchedAt: 1, apps: [], removed: [] }])
@@ -1139,6 +1465,7 @@ describe("with the apps flag on", () => {
     expect(question).toHaveTextContent("Remove Hunt?");
     expect(question).not.toHaveTextContent("updates or takedowns");
     expect(question).toHaveTextContent("its link");
+    expect(question).toHaveAccessibleDescription("To add it again, you will need its link.");
   });
 
   it("the focus goes back to Add when Add closes, and to the new app's Open after Install from a pasted link", async () => {
@@ -1251,6 +1578,28 @@ describe("with the apps flag on", () => {
     wraps(within(store).getByText(`${long}6`));
   });
 
+  it("keeps a publisher's, a store's or a contact's name in its own direction inside a line, so its end stays at its end", async () => {
+    // Shared with the line's words, "Chess!" read "!Chess" in Arabic ("إلغاء تثبيت Chess!؟"), "Ana :)" read "(: Ana",
+    // and an Arabic title in English had its "!" at its other end.
+    const own = (line: HTMLElement, name: string) => {
+      expect(within(line).getByText(name)).toMatchObject({ tagName: "BDI" });
+      expect(line).toHaveTextContent(name);
+    };
+    const app = installed({ title: "Chess!" });
+    const details = renderApp(<InstalledAppDialog app={app} onClose={() => {}} onOpen={() => {}} />);
+    await details.user.click(screen.getByTestId("app-uninstall-open"));
+    own(within(screen.getByTestId("app-uninstall")).getByRole("heading"), "Chess!");
+    details.unmount();
+    const picker = renderApp(<AppChatPicker app={app} onClose={() => {}} />);
+    own(within(screen.getByTestId("app-chat-picker")).getByRole("heading"), "Chess!");
+    picker.unmount();
+    const listedBy = [{ key: "s", name: "Ana's store :)", kind: "curated" as const }];
+    fakeEngine.on("appPreview", () => preview({ listedBy, unknownPublisher: false }));
+    renderApp(<AppInstallDialog source={{ url: URL_ }} sentBy="Ana :)" onClose={() => {}} />);
+    own(await screen.findByTestId("app-sent-by"), "Ana :)");
+    own(screen.getByTestId("app-store-line"), "Ana's store :)");
+  });
+
   it("names a store not read yet by its whole link, over two lines on a phone, so the part after the host that names it shows", async () => {
     // Cut on one line, a 375 px phone showed "https://raw.githubusercontent.com/MiguelMedei…": two GitHub stores looked the same.
     const unread = "https://raw.githubusercontent.com/MiguelMedeiros/ghostly-store/main/index.json";
@@ -1301,6 +1650,21 @@ describe("with the apps flag on", () => {
     expect(within(many).getAllByTestId("app-listing")).toHaveLength(7);
     // A store not read yet opens nothing, and says nothing of opening.
     expect(within(unread).queryByTestId("app-store-chevron")).not.toBeInTheDocument();
+  });
+
+  // happy-dom draws nothing: the class is what gives each the 44 px a thumb needs under 768 px (36, 40, 35 and 36 before;
+  // e2e/web/apps-store-text-size.spec.ts measures them in a browser).
+  it("on a phone, a store's name, an installed app's row, the store's search and Show more are each 44 px tall", async () => {
+    const apps = Array.from({ length: 60 }, (_, i) => ({ ref: `${KEY}/app${i}`, sequence: 1, digest: DIGEST, urls: [URL_], title: `App ${i}`, tagline: `Tagline ${i}` }));
+    fakeEngine.on("appList", () => [installed({ ref: `${KEY}/app1` })]).on("appCheckUpdates", () => [])
+      .on("appStoreList", () => [{ key: "s", fingerprint: "abcd efgh ijkl mnop", url: "https://raw.githubusercontent.com/g/s/HEAD/ghostly-store.json", preloaded: false,
+        name: "Big", kind: "indexed", sequence: 1, expires: 2_000_000_000, expired: false, fetchedAt: 1, apps, removed: [] }]);
+    renderApp(<Apps />, { route: "/apps" });
+    const store = await screen.findByTestId("app-store");
+    for (const target of [within(store).getByRole("button", { name: /^Big/ }), within(screen.getByTestId("installed-app")).getAllByRole("button")[0]!,
+      screen.getByTestId("app-store-filter"), screen.getByTestId("app-store-more")]) {
+      expect(target).toHaveClass("max-md:min-h-11");
+    }
   });
 
   it("a store at the format's limit of 4096 listings opens with its first 50, Show more for the next, and a search over them all", async () => {
@@ -1437,7 +1801,7 @@ describe("with the apps flag on", () => {
     expect(within(row).getByText(BETA)).toHaveAttribute("dir", "ltr");
     expect(within(row).getByText(LONG)).not.toContainElement(within(row).getByText(BETA));
     // The version stays in the details button's name, right after the title, as the row shows it.
-    expect(within(row).getByRole("button", { name: detailsOf(`${LONG} ${BETA}`) })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: detailsOf(LONG, BETA) })).toBeInTheDocument();
   });
 });
 
@@ -1466,7 +1830,7 @@ describe("an app that comes with Ghostly (WISP 1200 § Built-in apps)", () => {
     // Listing it read nothing of the app: no preview, no install.
     expect(appCalls()).not.toContain("appPreview");
 
-    await user.click(within(row).getByRole("button", { name: "Open Chess" }));
+    await user.click(within(row).getByRole("button", { name: `Open ${isolate("Chess")}` }));
     const screenOf = await screen.findByTestId("app-install");
     expect(fakeEngine.callsTo("appPreview")).toEqual([{ builtIn: REF }]);
     await within(screenOf).findByTestId("app-carried-line");
@@ -1570,7 +1934,7 @@ describe("an app that comes with Ghostly (WISP 1200 § Built-in apps)", () => {
   it("Remove asks first, as a store's Remove does: Cancel and Escape keep it and give the focus back to Remove", async () => {
     engineWith({ installed: false, removed: false });
     const { user } = renderApp(<Apps />, { route: "/apps" });
-    const remove = within(await screen.findByTestId("built-in-app")).getByRole("button", { name: "Remove Chess" });
+    const remove = within(await screen.findByTestId("built-in-app")).getByRole("button", { name: `Remove ${isolate("Chess")}` });
     remove.focus();
     await user.keyboard("{Enter}");
     // One press removes nothing: the question takes the place of the buttons, and Enter again does not remove.
@@ -1580,6 +1944,8 @@ describe("an app that comes with Ghostly (WISP 1200 § Built-in apps)", () => {
     expect(question).toHaveTextContent("from a store");
     expect(screen.queryByTestId("built-in-app-open")).not.toBeInTheDocument();
     expect(within(question).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    // Entered at its Cancel, a screen reader read only "Remove Chess?": that it cannot be undone is its description.
+    expect(question).toHaveAccessibleDescription("It will not be offered again. To get it back, install it from a store.");
     await user.keyboard("{Enter}");
     expect(screen.queryByTestId("built-in-app-remove-question")).not.toBeInTheDocument();
     expect(screen.getByTestId("built-in-app-remove")).toHaveFocus();
@@ -1596,7 +1962,7 @@ describe("an app that comes with Ghostly (WISP 1200 § Built-in apps)", () => {
     engineWith({ installed: false, removed: false });
     const { user } = renderApp(<Apps />, { route: "/apps" });
     const row = await screen.findByTestId("built-in-app");
-    await user.click(within(row).getByRole("button", { name: "Remove Chess" }));
+    await user.click(within(row).getByRole("button", { name: `Remove ${isolate("Chess")}` }));
     expect(fakeEngine.callsTo("appUninstall")).toEqual([]);
     await user.click(screen.getByTestId("built-in-app-remove-confirm"));
     await waitFor(() => expect(fakeEngine.callsTo("appUninstall")).toEqual([{ ref: REF }]));

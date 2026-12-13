@@ -4,7 +4,7 @@ import {
   type DidCurve, type DidKey, type IdentityStatement,
 } from "@ghostly/core";
 import { englishSay, type ExternalToolSigner, type IdentityProofProvider, type ProviderSay, type PublishSigner, type SignerInstructions, type SubjectPreview } from "../contract";
-import { fetchDidWebFile, lastDidResolution, resolveDid, type DidResolution } from "../did";
+import { fetchDidWebFile, forgetDidDocument, lastDidResolution, resolveDid, type DidResolution } from "../did";
 import { ownDid } from "../ownDid";
 import { boundedIdentityFetch } from "../verify";
 
@@ -90,11 +90,12 @@ function nobleScript(statement: string, curve: DidCurve): string {
   ].join("\n");
 }
 
+/** OpenSSL alone: the signature comes out as one line of base64 (xxd, for hex, is missing on many Linux systems). */
 function opensslCommand(statement: string, curve: DidCurve): string {
   const save = `printf '%s' '${statement}' > statement.txt`;
   return curve === "Ed25519"
-    ? `${save} && openssl pkeyutl -sign -rawin -inkey key.pem -in statement.txt | xxd -p | tr -d '\\n'`
-    : `${save} && openssl dgst -sha256 -sign key.pem statement.txt | xxd -p | tr -d '\\n'`;
+    ? `${save} && openssl pkeyutl -sign -rawin -inkey key.pem -in statement.txt | openssl base64 -A`
+    : `${save} && openssl dgst -sha256 -sign key.pem statement.txt | openssl base64 -A`;
 }
 
 const signer: ExternalToolSigner<DidEvidence> = {
@@ -121,6 +122,9 @@ const signer: ExternalToolSigner<DidEvidence> = {
   async parse(pasted, statement) {
     const did = statement.binding.subject;
     const paste = parseDidSignaturePaste(pasted);
+    // Runs in the add dialog's realm, which resolves the DID itself (to name the key that signed), and whose cache holds
+    // the preview's read from before the key was added: read as it is now. The engine's check reads afresh on its own.
+    forgetDidDocument(did);
     const { document } = await resolveDid(did, { fetch: uiFetch });
     const messages = didSignedMessages(statement.text);
     if (paste.kind === "jws") return { method: "jws", vm: checkDidJws(paste.jws, messages, document).key.id, jws: paste.jws };
@@ -171,17 +175,16 @@ function previewOf(r: DidResolution, say: ProviderSay): SubjectPreview {
   const unusable = r.document.keys.length - keys.length + r.document.skipped;
   if (!keys.length && r.method !== "web") throw new DidError("This DID lists no Ed25519, secp256k1 or P-256 key for authentication or assertionMethod, so it cannot sign");
   const method = `did:${r.method}`;
-  const facts: { label: string; value: string }[] = [{
-    label: say("preview.method", "Method"),
-    value: r.method === "key" || r.method === "jwk" ? say("preview.keyIsIdentifier", "{{method}}, the key is the identifier", { method }) : method,
-  }];
-  if (r.host) facts.push({ label: say("preview.domain", "Domain"), value: r.host });
-  if (r.documentUrl) facts.push({ label: say("preview.document", "Document"), value: r.documentUrl });
-  if (r.relay) facts.push({ label: say("preview.relay", "Relay"), value: r.relay.replace(/^https:\/\//, "") });
-  facts.push({
-    label: keys.length === 1 ? say("preview.key", "Key") : say("preview.keys", "Keys"),
-    value: keys.length ? keys.map(k => `${fragment(k.id)} (${k.curve})`).join(", ") : say("preview.noKeys", "none that can sign: publish instead"),
-  });
+  const facts: SubjectPreview["facts"][number][] = [r.method === "key" || r.method === "jwk"
+    ? { label: say("preview.method", "Method"), value: say("preview.keyIsIdentifier", "{{method}}, the key is the identifier", { method }) }
+    : { label: say("preview.method", "Method"), value: method, code: true }];
+  if (r.host) facts.push({ label: say("preview.domain", "Domain"), value: r.host, code: true });
+  if (r.documentUrl) facts.push({ label: say("preview.document", "Document"), value: r.documentUrl, code: true });
+  if (r.relay) facts.push({ label: say("preview.relay", "Relay"), value: r.relay.replace(/^https:\/\//, ""), code: true });
+  const label = keys.length === 1 ? say("preview.key", "Key") : say("preview.keys", "Keys");
+  facts.push(keys.length
+    ? { label, value: keys.map(k => `${fragment(k.id)} (${k.curve})`).join(", "), code: true }
+    : { label, value: say("preview.noKeys", "none that can sign: publish instead") });
   if (unusable > 0) facts.push({
     label: say("preview.notUsable", "Not usable"),
     value: unusable === 1
@@ -233,6 +236,9 @@ export const did: IdentityProofProvider<DidEvidence> = {
     if (normalizeDid(subject) !== subject) throw new DidError("The DID is not in canonical form");
     if ((evidence.method === "file" || evidence.method === "service") && method !== "web") throw new DidError("Only a did:web can publish its proof");
     const options = { fetch: ctx.fetch, signal: ctx.signal, now: () => ctx.now * 1000 };
+    // The person's own Check, perhaps right after adding the service entry or the key: read here, where it is checked,
+    // as it is now. A contact's checks of one DID keep sharing one read.
+    if (ctx.own) forgetDidDocument(subject);
     const { document, host } = await resolveDid(subject, options);
     const messages = didSignedMessages(statement.text);
     if (evidence.method === "jws" || evidence.method === "sig") {

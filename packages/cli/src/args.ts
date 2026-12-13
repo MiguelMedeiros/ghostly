@@ -1,10 +1,12 @@
-import { CliError } from "./errors";
+import { CliError, secretValue, shownValue } from "./errors";
 
 export type OptionType = "string" | "number" | "boolean" | "list";
 export interface OptionSpec {
   type: OptionType; short?: string; description: string;
   /** A number option that may stand alone (then `true`): it takes the next word only when that is a number. */
   optionalValue?: boolean;
+  /** What a number option takes, as its refusal says it (`a length in milliseconds`); default "a number". */
+  takes?: string;
   /** A boolean the command takes only as `--no-<name>`: help shows it so. */
   negatedOnly?: boolean;
   /** A boolean whose usage shows `[--<name> | --no-<name>]`: both ways on one line are a usage error, not the last. */
@@ -22,6 +24,23 @@ export interface Parsed { positionals: string[]; options: Record<string, string 
  * `Number()` alone read `1e3` as 1,000, `0x10` as 16 and `" 21"` as 21: `chat pay bob 2e3`, a typo of 23, paid 2,000.
  */
 export const decimalNumber = (value: string): number => /^-?\d+(\.\d+)?$/.test(value) ? Number(value) : NaN;
+const notANumber = (name: string, option: OptionSpec, value: string) => new CliError("usage", `--${name} takes ${option.takes ?? "a number"}, not ${shownValue(value)}`);
+
+/**
+ * Words a parse took as positionals that a line with one too many shows were something else, by the positionals it
+ * returned, for `strayValue` to say so: the word right after an option that stood alone because it was no number
+ * (`--voice 2s`, that option's value), and a word with a dash an id slot took (`chat history --limt 5 alice`, a
+ * mistyped option, refused as it is after the chat).
+ */
+/** A word written as an option is (`--limt`, `-limit`, `--sho-secret=true`): lowercase letters, digits and dashes. */
+const OPTION_SHAPED = /^--?[a-z][a-z0-9-]*(=|$)/;
+
+const lonelyValues = new WeakMap<readonly string[], { index: number; word: string; refusal: CliError }[]>();
+
+/** The refusal of a word taken as a positional that was an option's value (`--voice 2s`) or an option, else undefined. */
+export function strayValue(values: readonly string[]): CliError | undefined {
+  return lonelyValues.get(values)?.find(({ index, word }) => values[index] === word)?.refusal;
+}
 /**
  * The command a line is parsed for, as its unknown options name it: `send`, whether text comes on its line, and which
  * positionals take a number (`<sats>`): there a word like `-5` is that number, refused as one, not an unknown option.
@@ -54,13 +73,16 @@ export const GLOBAL_OPTIONS: Record<string, OptionSpec> = {
  */
 export function parseArgs(argv: readonly string[], spec: Record<string, OptionSpec>, idSlot: (index: number) => boolean = () => false, parsing?: ParseFor): Parsed {
   const all = { ...GLOBAL_OPTIONS, ...spec };
+  // Own keys only: `all[name]` found `constructor`, `toString` or `__proto__` on every object, taken as options.
+  const optionNamed = (name: string): OptionSpec | undefined => (Object.hasOwn(all, name) ? all[name] : undefined);
   const byShort = new Map(Object.entries(all).filter(([, s]) => s.short).map(([name, s]) => [s.short!, name]));
   const isOption = (arg: string) => {
     if (!arg.startsWith("--")) return arg.length === 2 && byShort.has(arg.slice(1));
     const name = arg.slice(2).split("=")[0];
-    return Object.hasOwn(all, name) || (name.startsWith("no-") && all[name.slice(3)]?.type === "boolean");
+    return Object.hasOwn(all, name) || (name.startsWith("no-") && optionNamed(name.slice(3))?.type === "boolean");
   };
   const positionals: string[] = [];
+  const lonely: { index: number; word: string; refusal: CliError }[] = [];
   const options: Parsed["options"] = {};
   const setBoolean = (name: string, value: boolean) => {
     if (all[name].eitherWay && options[name] !== undefined && options[name] !== value) throw new CliError("usage", `--${name} or --no-${name}, not both`);
@@ -70,7 +92,13 @@ export function parseArgs(argv: readonly string[], spec: Record<string, OptionSp
     const arg = argv[i];
     if (arg === "--") { positionals.push(...argv.slice(i + 1)); break; }
     if (/^-\d/.test(arg) && parsing?.number?.(positionals.length) && !isOption(arg)) { positionals.push(arg); continue; }
-    if (arg.startsWith("-") && arg.length > 2 && idSlot(positionals.length) && !isOption(arg)) { positionals.push(arg); continue; }
+    if (arg.startsWith("-") && arg.length > 2 && idSlot(positionals.length) && !isOption(arg)) {
+      // An id unless the line has a word too many: then a mistyped option (`--limt 5 alice`), not "Too many arguments".
+      // Only a word written as an option name is: an id with capitals or `_` (`-wtTaj…`) is still too many, not an option.
+      if (OPTION_SHAPED.test(arg)) lonely.push({ index: positionals.length, word: arg, refusal: unknownOption(arg.startsWith("--") ? arg.split("=")[0] : arg, all, parsing) });
+      positionals.push(arg);
+      continue;
+    }
     if (arg.startsWith("--") || (arg.startsWith("-") && arg.length === 2 && arg !== "-")) {
       let name: string, inline: string | undefined;
       if (arg.startsWith("--")) {
@@ -82,13 +110,13 @@ export function parseArgs(argv: readonly string[], spec: Record<string, OptionSp
         if (!long) throw unknownOption(arg, all, parsing);
         name = long;
       }
-      if (name.startsWith("no-") && all[name.slice(3)]?.type === "boolean") {
+      if (name.startsWith("no-") && optionNamed(name.slice(3))?.type === "boolean") {
         // `--no-pretty=true` was an unknown option whose nearest name was `--no-pretty`, the word typed.
         if (inline !== undefined) throw new CliError("usage", `--${name} takes no value`);
         setBoolean(name.slice(3), false);
         continue;
       }
-      const option = all[name];
+      const option = optionNamed(name);
       if (!option) throw unknownOption(`--${name}`, all, parsing);
       if (option.type === "boolean") {
         if (inline !== undefined && !["true", "false"].includes(inline)) throw new CliError("usage", `--${name} takes no value`);
@@ -96,8 +124,12 @@ export function parseArgs(argv: readonly string[], spec: Record<string, OptionSp
         continue;
       }
       let value = inline;
-      if (value === undefined && option.optionalValue && !(i + 1 < argv.length && argv[i + 1] !== "" && Number.isFinite(Number(argv[i + 1])))) {
+      // An empty word after it is its value, refused below: `--voice "$MS"` with MS unset, not a positional ("Too many
+      // arguments", or "Missing <path>" with the path given). Number("") is 0, so it is taken here.
+      if (value === undefined && option.optionalValue && !(i + 1 < argv.length && Number.isFinite(Number(argv[i + 1])))) {
         options[name] = true;
+        const next = argv[i + 1];
+        if (next && !next.startsWith("-")) lonely.push({ index: positionals.length, word: next, refusal: notANumber(name, option, next) });
         continue;
       }
       if (value === undefined) {
@@ -107,12 +139,12 @@ export function parseArgs(argv: readonly string[], spec: Record<string, OptionSp
       if (option.type === "number") {
         // Number("") and Number(" ") are 0: an unset variable must not read as 0 and be acted on.
         const number = decimalNumber(value);
-        if (!Number.isFinite(number)) throw new CliError("usage", `--${name} takes a number, not ${JSON.stringify(value)}`);
+        if (!Number.isFinite(number)) throw notANumber(name, option, value);
         options[name] = number;
       } else if (option.type === "list") {
         options[name] = [...((options[name] as string[] | undefined) ?? []), value];
       } else {
-        if (option.choices && !option.choices.includes(value)) throw new CliError("usage", `--${name} takes ${listed(option.choices)}, not ${JSON.stringify(value)}`);
+        if (option.choices && !option.choices.includes(value)) throw new CliError("usage", `--${name} takes ${listed(option.choices)}, not ${shownValue(value)}`);
         options[name] = value;
       }
       continue;
@@ -120,6 +152,7 @@ export function parseArgs(argv: readonly string[], spec: Record<string, OptionSp
     if (arg.startsWith("-") && arg !== "-") throw unknownOption(arg, all, parsing);
     positionals.push(arg);
   }
+  if (lonely.length) lonelyValues.set(positionals, lonely);
   return { positionals, options };
 }
 
@@ -130,13 +163,28 @@ export function parseArgs(argv: readonly string[], spec: Record<string, OptionSp
 function unknownOption(arg: string, all: Record<string, OptionSpec>, parsing: ParseFor | undefined, help = parsing ? `ghostly help ${parsing.command}` : undefined): CliError {
   const names = Object.entries(all).flatMap(([name, o]) => (o.type === "boolean" ? [name, `no-${name}`] : [name]));
   const near = nearest(arg.replace(/^--?/, ""), names);
+  const privateKey = /PRIVATE KEY/.test(arg);
   const hints = [
     ...(near ? [`did you mean --${near}?`] : []),
+    ...(privateKey ? ["never paste a private key anywhere: Ghostly only needs the public key;"] : []),
     ...(parsing?.text && /^-[^-]/.test(arg) ? ["put -- before text that starts with a dash;"] : []),
     ...(help ? [help] : []),
   ];
-  return new CliError("usage", `Unknown option ${arg}${parsing ? ` for ghostly ${parsing.command}` : ""}${hints.length ? ` (${hints.join(" ")})` : ""}`);
+  return new CliError("usage", `Unknown option ${shownOption(arg, privateKey)}${parsing ? ` for ghostly ${parsing.command}` : ""}${hints.length ? ` (${hints.join(" ")})` : ""}`);
 }
+
+/**
+ * An unknown option as its refusal names it: a pasted private key (a PEM or OpenPGP block starts with dashes), a word
+ * with a line break or one longer than any option's name is described, not printed (docs/CLI.md "Secrets stay hidden").
+ * A seed, an nsec, a hex key or a Cashu token is longer than 40 characters too.
+ */
+function shownOption(arg: string, privateKey: boolean): string {
+  if (privateKey) return "(a private key)";
+  return secretValue(arg) ?? arg;
+}
+
+/** A typed word a refusal names unquoted (an unknown command, a setting's key), as an unknown option is. */
+export const shownWord = (word: string): string => shownOption(word, /PRIVATE KEY/.test(word));
 
 /**
  * A first word that starts with a dash and is no global option (`ghostly --porfile bot send …`, `ghostly -x status`):
@@ -174,6 +222,34 @@ function distance(a: string, b: string): number {
     }
   }
   return d[a.length][b.length];
+}
+
+/** The kind of value each key `settings set` takes has (api.ts `SETTABLE`). */
+export type SettingKind = "strings" | "string" | "boolean" | "ice" | "number";
+const SETTINGS_SET = "ghostly settings set <key> <json-value> [--force]";
+
+/**
+ * A key `settings set` does not take is a usage error that names the nearest one (whatever its case: `sendtyping`)
+ * and lists them, before stdin is read and the profile opens. Before, the API answered it once a one-shot was online
+ * (bad_request, exit 1), with no "did you mean". The API keeps its own check for a socket's callers.
+ */
+export function checkSettingKey(key: string, kinds: Record<string, SettingKind>): SettingKind {
+  if (Object.hasOwn(kinds, key)) return kinds[key];
+  const byLower = new Map(Object.keys(kinds).map((name) => [name.toLowerCase(), name]));
+  const near = byLower.get(nearest(key.toLowerCase(), byLower.keys()) ?? "");
+  throw new CliError("usage", `${shownWord(key)} is not a setting the CLI changes${near ? ` (did you mean ${near}?)` : ""}: ghostly settings set takes ${Object.keys(kinds).join(", ")} (ghostly help settings set)`);
+}
+
+/**
+ * A value of another kind than its key takes (`online maybe`): a usage error too, before the profile opens. A number
+ * past its setting's `max` (api.ts `SETTING_MAX`, the engine's cap) is one as well, naming the range.
+ */
+export function checkSettingValue(key: string, kind: SettingKind, value: unknown, typed: string, max?: number): void {
+  if (kind === "boolean" && typeof value !== "boolean") throw new CliError("usage", `${key} takes true or false, not ${shownValue(typed)}: ${SETTINGS_SET}`);
+  if (kind === "number" && !(typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && (max === undefined || value <= max))) throw new CliError("usage", `${key} takes a whole number from 0 ${max === undefined ? "up" : `to ${max}`}, not ${shownValue(typed)}: ${SETTINGS_SET}`);
+  // Not echoed: a TURN password may be in it. An example instead: a list of addresses was "a JSON list of ICE servers".
+  if (kind === "strings" && !(Array.isArray(value) && value.every((v) => typeof v === "string"))) throw new CliError("usage", `${key} takes a JSON list of strings, like '["https://relay.example.org"]': ${SETTINGS_SET}`);
+  if (kind === "ice" && !(Array.isArray(value) && value.every((v) => v && typeof v === "object"))) throw new CliError("usage", `${key} takes a JSON list of ICE servers, each an object, like '[{"urls":"stun:stun.example.org:3478"}]' (a TURN one also has "username" and "credential"): ${SETTINGS_SET}`);
 }
 
 /** Words as a sentence lists them: "a", "a or b", "a, b or c". */

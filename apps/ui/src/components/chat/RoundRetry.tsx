@@ -5,6 +5,13 @@ const R = 16.5;
 const AROUND = 2 * Math.PI * R;
 
 /**
+ * A media bubble's pill button (Accept, Download <size>, Pause, the speed) is drawn by its fill alone, and in forced
+ * colors (Windows Contrast themes) every fill is the page's: there it keeps a ButtonText edge. Solid, since the pills'
+ * `border-none` leaves the border style at none, under which a width alone draws nothing.
+ */
+export const FORCED_EDGE = "forced-colors:border forced-colors:border-solid forced-colors:border-[color:ButtonText]";
+
+/**
  * A ring around a round 36 px control: how much of a file has gone (`fraction`), or a turning arc while an action
  * waits for its answer (`busy`). Drawn in the text's colour, which reads on both bubbles in every theme.
  */
@@ -59,10 +66,19 @@ export function WhyButton({ open, onToggle, controls, testId, danger = false }: 
   const more = useOptionalI18n()?.t("common.moreInfo") ?? "More info";
   return (
     <button type="button" data-testid={testId} aria-expanded={open} aria-controls={controls} aria-label={more} title={more} onClick={onToggle}
-      className={`relative shrink-0 inline-grid place-items-center w-4 h-4 rounded-full border-none bg-transparent p-0 cursor-pointer before:absolute before:-inset-2 max-md:before:-inset-3.5 before:content-[''] ${danger ? "text-danger-ink" : "text-text-primary/65"} hover:opacity-80`}>
+      className={`relative shrink-0 inline-grid place-items-center w-4 h-4 rounded-full border-none bg-transparent p-0 cursor-pointer before:absolute before:-inset-2 touch:before:-inset-3.5 before:content-[''] ${danger ? "text-danger-ink" : "text-text-primary/65"} hover:opacity-80`}>
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5" /><path d="M12 11v5.5M12 7.5v.01" /></svg>
     </button>
   );
+}
+
+/**
+ * A refused action (Accept, Pause, Cancel, Save, Retry), said once: on screen it only turns the ⓘ red, whose name stays
+ * "More info", and the focus stays on the button pressed. Mounted with the bubble, so its words are read as they come
+ * (each press clears them first, so the same refusal again is said again).
+ */
+export function RefusalSaid({ text, testId }: { text: string; testId: string }) {
+  return <p role="status" className="sr-only" data-testid={testId}>{text}</p>;
 }
 
 /** The reason under a status, once its ⓘ is open. `english`: an error's own words, laid out and read as English. */

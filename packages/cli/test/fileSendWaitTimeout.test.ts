@@ -8,6 +8,7 @@ import { callApi, type ApiContext } from "../src/api";
 import { CliError } from "../src/errors";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { chatViewOf, transfersOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -28,7 +29,9 @@ beforeAll(async () => {
 function contextFor(mode: "daemon" | "one-shot", transfers: Record<string, unknown> = {}) {
   const sent: number[] = [];
   const node = {
+    chatView: chatViewOf,
     getState: () => ({ links: [link], groups: [], settings: {}, transport: {}, transfers }) as unknown as EngineState,
+    get transfers() { return transfersOf(this); },
     getMessages: vi.fn(async () => []),
     getMessage: vi.fn(async () => undefined),
     sendFile: vi.fn(async ({ timestamp }: { timestamp: number }) => { sent.push(timestamp); }),

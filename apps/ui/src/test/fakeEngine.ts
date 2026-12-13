@@ -1,6 +1,12 @@
 import { setBrowserHost, type BrowserHost } from "@ghostly/browser/host";
 import { engine } from "@ghostly/browser/platform/engine";
-import type { ClientMessage, EngineApi, EngineEvent, EngineMethod, RpcRequest, RpcResponse } from "@ghostly/browser/shared/rpc";
+import {
+  createMockPlatformHost,
+  isPlatformHostRegistered,
+  registerPlatformHost,
+  type UiPlatformAdapter,
+} from "../lib/platformHost";
+import type { AttachMark, ClientMessage, EngineApi, EngineEvent, EngineMethod, RpcRequest, RpcResponse } from "@ghostly/browser/shared/rpc";
 import type { EngineState, GroupView, LinkView, NetworkWalletsView, PaymentView, StoredMessage, WalletOffer, WalletView } from "@ghostly/browser/shared/types";
 import { WALLET_TYPES } from "@ghostly/browser/shared/types";
 import { walletInstances } from "@ghostly/browser/engine/paymentAdapters/walletInstances";
@@ -151,6 +157,8 @@ export class FakeEngine implements BrowserHost {
   readonly calls: { method: EngineMethod; params: unknown }[] = [];
   /** The chats whose whole history a page asked for (`HistoryRequest`), in order. */
   readonly historyAsks: string[] = [];
+  /** The mark each connection of the page came with (`AttachMark`), in order. */
+  readonly connectedSince: (AttachMark | undefined)[] = [];
   openPaymentLink?: BrowserHost["openPaymentLink"];
   /** The desktop host's window full screen (Linux), when a test gives one. */
   fullscreenWindow?: BrowserHost["fullscreenWindow"];
@@ -175,8 +183,9 @@ export class FakeEngine implements BrowserHost {
   /** Set by a test: the page's tries to connect fail with it, as when the peer does not start again. */
   refuse: Error | null = null;
 
-  async connect(onMessage: (message: EngineEvent | RpcResponse) => void, onDisconnect?: () => void) {
+  async connect(onMessage: (message: EngineEvent | RpcResponse) => void, onDisconnect?: () => void, since?: AttachMark) {
     if (this.refuse) throw this.refuse;
+    this.connectedSince.push(since);
     this.send = onMessage;
     this.disconnect = onDisconnect ?? null;
     onMessage({ kind: "state", state: this.state });
@@ -252,6 +261,7 @@ export class FakeEngine implements BrowserHost {
     engine.forgetHistories();
     this.calls.length = 0;
     this.historyAsks.length = 0;
+    this.connectedSince.length = 0;
     this.handlers.clear();
     this.openPaymentLink = undefined;
     this.fullscreenWindow = undefined;
@@ -273,7 +283,11 @@ export class FakeEngine implements BrowserHost {
       try {
         reply({ result: await handler(request.params as never) });
       } catch (e) {
-        reply({ error: e instanceof Error ? e.message : String(e) });
+        const code = (e as { code?: unknown } | undefined)?.code;
+        reply({
+          error: e instanceof Error ? e.message : String(e),
+          ...(typeof code === "string" && { code }),
+        });
       }
     });
   }
@@ -281,8 +295,84 @@ export class FakeEngine implements BrowserHost {
 
 export const fakeEngine = new FakeEngine();
 
+let resolvedBrowserHost: UiPlatformAdapter | null = null;
+
+/**
+ * Lightweight forwarding adapter active between `setup.ts` (or `vi.resetModules()`)
+ * and `beforeAll`'s dynamic import of `@ghostly/browser/platform/adapter`, so `setup.ts`
+ * never imports `lib/settings`, `lib/profiles`, `@tauri-apps/*`, or `platform/sync`
+ * before a test file's `vi.mock` / `vi.unmock` declarations run.
+ */
+export function registerDeferredTestPlatformHost(): void {
+  const host = fakeEngine as BrowserHost;
+  const walletFallback = {
+    testMintUrl: "",
+    testMintUrls: [] as readonly string[],
+    getState: () => engine.state?.wallet ?? null,
+    forNetwork: (): NonNullable<UiPlatformAdapter["services"]>["wallet"] => walletProxy,
+    forLightning: (): NonNullable<UiPlatformAdapter["services"]>["wallet"] => walletProxy,
+  };
+  const walletProxy = new Proxy(walletFallback as unknown as NonNullable<UiPlatformAdapter["services"]>["wallet"], {
+    get(target, prop) {
+      const wallet = resolvedBrowserHost?.services?.wallet;
+      if (!wallet) return Reflect.get(target, prop, target);
+      const value = Reflect.get(wallet, prop, wallet);
+      return typeof value === "function" ? value.bind(wallet) : value;
+    },
+  });
+  const servicesFallback = {
+    get features() {
+      return host.features;
+    },
+    get notice() {
+      return host.notice;
+    },
+    maxFileBytes: 0,
+    wallet: walletProxy,
+    subscribe: (listener: () => void) => engine.subscribe(listener),
+    isOnline: () => engine.state?.settings.online ?? false,
+    getSharedServices: () => engine.state?.services ?? [],
+    getPeer: () => null,
+    getTransfer: () => null,
+    getNetwork: () => null,
+    openPaymentLink: () => null,
+    shareText: () => null,
+    readClipboardText: () => null,
+    readClipboardFiles: () => null,
+  };
+  const servicesProxy = new Proxy(servicesFallback as unknown as NonNullable<UiPlatformAdapter["services"]>, {
+    get(target, prop) {
+      const services = resolvedBrowserHost?.services;
+      if (!services) return Reflect.get(target, prop, target);
+      const value = Reflect.get(services, prop, services);
+      return typeof value === "function" ? value.bind(services) : value;
+    },
+  });
+  registerPlatformHost(
+    createMockPlatformHost({
+      name: "test-deferred",
+      services: servicesProxy,
+      updates: {
+        get downloadUrl() {
+          return host.updates?.downloadUrl ?? "https://github.com/MiguelMedeiros/ghostly/releases";
+        },
+        check: () => host.updates?.check() ?? Promise.resolve(null),
+        install: (update, onProgress) => {
+          if (!host.updates) throw new Error("This client cannot install updates");
+          return host.updates.install(update, onProgress);
+        },
+        onBuildGone: (listener) => host.updates?.onBuildGone?.(listener) ?? (() => {}),
+      },
+    }),
+  );
+}
+
 /** Called once per test file by the setup: the UI's engine connects to the fake before anything renders. */
 export async function installFakeEngine(): Promise<void> {
+  if (!isPlatformHostRegistered()) registerDeferredTestPlatformHost();
   setBrowserHost(fakeEngine);
+  const { browserPlatformHost } = await import("@ghostly/browser/platform/adapter");
+  resolvedBrowserHost = browserPlatformHost;
+  registerPlatformHost(browserPlatformHost);
   await engine.connect();
 }

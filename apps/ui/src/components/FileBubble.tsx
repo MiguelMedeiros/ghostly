@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { PREVIEWABLE_IMAGE, previewable, readImageMeta, sanitizeFileName, type ImageMeta } from "@ghostly/core";
+import { useFileActions } from "../hooks/useFileActions";
 import { useFocusKept } from "../hooks/useFocusKept";
 import { useTransfer } from "../hooks/useServicesPlatform";
 import { formatFileSize } from "../lib/format";
@@ -7,18 +8,22 @@ import { downloadFile } from "../lib/fileDownload";
 import { canRetryFile, failedReason, fileHeld, filePercent, fileStatus, groupFileHint, isGroupFile, sentWhole, stalledAction, statusSize } from "../lib/fileStatus";
 import { knownPictureSize, MAX_EDGE, pictureBox, PLACEHOLDER_BOX, rememberPictureSize, sameShape } from "../lib/pictureBox";
 import { forgetPicture, readPicture, type HeldPicture } from "../lib/pictureReads";
-import type { FileAction } from "../lib/platform";
 import { AvatarViewer } from "./AvatarViewer";
 import { Highlight } from "./chat/ChatSearch";
-import { RoundRetry, WhyButton, WhyText } from "./chat/RoundRetry";
+import { FORCED_EDGE, RefusalSaid, RoundRetry, WhyButton, WhyText } from "./chat/RoundRetry";
 import { useT } from "../contexts/I18nContext";
+import { NAME, SECOND_NAME, withNames } from "./apps/aroundName";
 import type { ChatFile } from "../lib/types";
 import { problemLine, saveProblemLine } from "../lib/problemText";
+import { FilesStillComing } from "./chat/FilesStillComing";
 
 /** A press this long is the message's long press (`LONG_PRESS_MS` in MessageBubble.tsx), not a tap. */
 const HELD_MS = 500;
 
-const linkButton = "text-xs px-2.5 py-0.5 max-md:min-h-11 max-md:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none text-inherit cursor-pointer transition-colors";
+// A thumb's 44 px on any touch screen (`touch:`): a phone on its side and a tablet are 768 px or wider, and with
+// `max-md:` took taps on 21-24 px.
+const linkButton = `text-xs px-2.5 py-0.5 touch:min-h-11 touch:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
+const answerButton = `text-xs px-3 py-1 touch:min-h-11 touch:px-4 rounded-full border-none ${FORCED_EDGE} cursor-pointer`;
 
 /** A file in the chat: progress while it travels, then a preview (images) and a way to save it. */
 export function FileBubble({ file, peerName: named, highlight }: { file: ChatFile; peerName?: string; highlight?: string }) {
@@ -34,7 +39,8 @@ export function FileBubble({ file, peerName: named, highlight }: { file: ChatFil
   const [found, setFound] = useState<{ id: string; size: ImageMeta } | null>(null);
   /** The preview as it loaded, or that it could not be shown, for this URL. */
   const [loaded, setLoaded] = useState<{ url: string; ok: boolean } | null>(null);
-  const [actionError, setActionError] = useState("");
+  // Accept refused for the files still coming (`heldRoom`): which ones, from which chat, show under the offer.
+  const { act, actionError, setActionError, heldRoom, acceptRef } = useFileActions(platform, file.id);
   /** A resend or a request asked for, until the transfer answers by moving on. */
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState(false);
@@ -51,7 +57,8 @@ export function FileBubble({ file, peerName: named, highlight }: { file: ChatFil
   const [viewing, setViewing] = useState(false);
   const opener = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  useFocusKept(rootRef);
+  // A Cancel in the list of files still coming, or the ⓘ, gone with the refusal: the focus goes to Accept.
+  useFocusKept(rootRef, () => acceptRef.current);
   /** When a finger (or a pen) went down on the picture: held as long as a long press, its tap opens nothing. */
   const pressedAt = useRef<number | null>(null);
   useEffect(() => {
@@ -130,10 +137,6 @@ export function FileBubble({ file, peerName: named, highlight }: { file: ChatFil
   // kept for the run (lib/pictureReads.ts), so the chat opened again shows it without reading it.
   useEffect(() => () => { preview?.release(); }, [preview]);
 
-  const act = (action: FileAction) => {
-    setActionError("");
-    void platform?.fileAction?.(file.id, action).catch((error: Error) => setActionError(problemLine(error, t)));
-  };
   /** The same path as Download in the message's menu: the system's save dialog where there is one, else a download. */
   const save = () => {
     if (!platform) return;
@@ -192,6 +195,7 @@ export function FileBubble({ file, peerName: named, highlight }: { file: ChatFil
 
   return (
     <div ref={rootRef} className="min-w-[220px] max-md:min-w-[min(220px,68vw)] max-w-[min(330px,72vw)] rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" data-testid="file-bubble" data-stage={transfer?.stage ?? transfer?.state ?? (restoring ? "restoring" : "done")}>
+      <RefusalSaid text={actionError} testId="file-refusal-said" />
       {box && (
         <div data-testid="file-picture" data-box={size ? "sized" : "placeholder"} {...(gone && { "data-gone": "" })}
           className={`rounded-[4px] overflow-hidden mb-1 ${blobUrl && loaded?.url === blobUrl ? "" : "bg-black/10"}`}
@@ -232,12 +236,14 @@ export function FileBubble({ file, peerName: named, highlight }: { file: ChatFil
           </span>
         )}
         <div className="min-w-0 flex-1">
-          {/* In its own direction: an Arabic name in an English app was cut at its start, hiding what the file is. */}
-          <p dir="auto" className="chat-text-media-name leading-tight truncate m-0" title={file.name}>
+          {/* In its own direction: an Arabic name in an English app was cut at its start, hiding what the file is. Whole,
+              wrapping anywhere: cut with … at its end, a long name hid its extension on a phone (no tooltip there). */}
+          <p dir="auto" data-testid="file-name" className="chat-text-media-name leading-tight [overflow-wrap:anywhere] m-0" title={file.name}>
             <Highlight text={file.name} term={highlight} />
           </p>
-          {/* The status wraps: cut with … on a phone, it lost its end (how far the file is, its size). */}
-          <p className={`flex items-center gap-1 chat-text-media-meta m-0 ${failed || missing ? "text-danger-ink" : "text-text-primary/65"}`}>
+          {/* The status wraps: cut with … on a phone, it lost its end (how far the file is, its size). At 75 %, as words
+              (4.5:1): at 65 % it read 3.8:1 on a sent bubble in Classic dark. */}
+          <p className={`flex items-center gap-1 chat-text-media-meta m-0 ${failed || missing ? "text-danger-ink" : "text-text-primary/75"}`}>
             <span className="min-w-0 [overflow-wrap:anywhere]" data-testid="file-status">{status}</span>
             {(reason || hint) && <WhyButton open={why} onToggle={() => setWhy(!why)} controls={whyId} testId="file-why" danger={!!reason} />}
           </p>
@@ -263,32 +269,38 @@ export function FileBubble({ file, peerName: named, highlight }: { file: ChatFil
       </div>
       {offered && group && (
         <div className="px-2 pb-1.5" data-testid="file-offer">
-          <button type="button" className="text-xs px-3 py-1 max-md:min-h-11 max-md:px-4 rounded-full bg-accent text-on-accent border-none cursor-pointer"
+          <button type="button" className={`${answerButton} bg-accent text-on-accent`}
             data-testid="file-accept" onClick={() => act("accept")}>{t("chat.media.downloadSize", { size: formatFileSize(file.size, t) })}</button>
         </div>
       )}
       {offered && !group && (
         <div className="px-2 pb-1.5" data-testid="file-offer">
-          {/* A name with nothing to break at (one long word) wraps anywhere, or it runs out of the bubble. */}
+          {/* A name with nothing to break at (one long word) wraps anywhere, or it runs out of the bubble. The contact's
+              and the file's names keep their own direction in a line in the page's. */}
           <p className="chat-text-media-line m-0 mb-1 [overflow-wrap:anywhere]">
-            {t("chat.file.wantsToSend", { name: peerName, file: file.name, size: formatFileSize(file.size, t) })}
+            {withNames(t("chat.file.wantsToSend", { name: NAME, file: SECOND_NAME, size: formatFileSize(file.size, t) }), [peerName, file.name])}
           </p>
           {typeof transfer.room === "number" && (
-            <p className={`chat-text-media-meta m-0 mb-1 ${transfer.room < file.size ? "text-danger-ink" : "text-text-primary/65"}`} data-testid="file-room">
+            <p className={`chat-text-media-meta m-0 mb-1 ${transfer.room < file.size ? "text-danger-ink" : "text-text-primary/75"}`} data-testid="file-room">
               {transfer.room < file.size ? t("chat.file.noRoomDevice", { size: formatFileSize(transfer.room, t) }) : t("chat.file.roomDevice", { size: formatFileSize(transfer.room, t) })}
             </p>
           )}
-          <div className="flex gap-2">
-            <button type="button" className="text-xs px-3 py-1 max-md:min-h-11 max-md:px-4 rounded-full bg-accent text-on-accent border-none cursor-pointer disabled:opacity-50"
-              data-testid="file-accept" disabled={typeof transfer.room === "number" && transfer.room < file.size} onClick={() => act("accept")}>{t("chat.file.accept")}</button>
-            <button type="button" className="text-xs px-3 py-1 max-md:min-h-11 max-md:px-4 rounded-full bg-black/20 text-inherit border-none cursor-pointer" data-testid="file-decline" onClick={() => act("decline")}>{t("chat.file.decline")}</button>
+          {/* Wraps: at a larger text size on a phone Decline ran out of the bubble beside Accept. */}
+          <div className="flex flex-wrap gap-2">
+            {/* Not turned off when the room shown is less than its size: that room may be old, and Accept reads it again
+                (the engine refuses one that does not fit, and says so under the bubble). */}
+            <button ref={acceptRef} type="button" className={`${answerButton} bg-accent text-on-accent disabled:opacity-50`}
+              data-testid="file-accept" onClick={() => act("accept")}>{t("chat.file.accept")}</button>
+            <button type="button" className={`${answerButton} bg-black/20 text-inherit`} data-testid="file-decline" onClick={() => act("decline")}>{t("chat.file.decline")}</button>
           </div>
+          {(heldRoom || (typeof transfer.room === "number" && transfer.room < file.size)) && <FilesStillComing except={file.id} open={heldRoom} accept={acceptRef} />}
         </div>
       )}
       {(controls && !offered && !group && (canPause || pausedHere || canCancel)) && (
-        <div className="flex gap-1.5 px-2 pb-1">
-          {canPause && <button type="button" className={linkButton} data-testid="file-pause" onClick={() => act("pause")}>{t("chat.file.pause")}</button>}
-          {pausedHere && <button type="button" className={linkButton} data-testid="file-resume" onClick={() => act("resume")}>{t("chat.file.resume")}</button>}
+        <div className="flex flex-wrap gap-1.5 px-2 pb-1">
+          {/* One button that turns from Pause to Resume and back: two, the focus on the one pressed went with it. */}
+          {(canPause || pausedHere) && <button type="button" className={linkButton} data-testid={pausedHere ? "file-resume" : "file-pause"}
+            onClick={() => act(pausedHere ? "resume" : "pause")}>{t(pausedHere ? "chat.file.resume" : "chat.file.pause")}</button>}
           {canCancel && <button type="button" className={linkButton} data-testid="file-cancel" onClick={() => act("cancel")}>{t("common.cancel")}</button>}
         </div>
       )}
@@ -296,11 +308,11 @@ export function FileBubble({ file, peerName: named, highlight }: { file: ChatFil
       {moving && transfer.stage !== "asking" && (
         // A progress bar to a screen reader too, named by its file, read as the status says it ("62% of 4.2 GB").
         // Not live: what is said as it goes is each step it takes (MessageAnnouncer), never each percent.
-        <div className="h-1 mx-2 mb-1 rounded-full bg-black/20 overflow-hidden" data-testid="file-progress"
+        <div className="progress-track h-1 mx-2 mb-1 rounded-full bg-black/20 overflow-hidden" data-testid="file-progress"
           role="progressbar" aria-label={file.name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={filePercent(transfer)}
           aria-valuetext={t("chat.file.of", { done: `${filePercent(transfer)}%`, size: statusSize(file.size, t) })}>
           <div
-            className={`h-full origin-left rtl:origin-right ${transfer.stage === "paused" || transfer.stage === "waiting" ? "bg-text-primary/40" : "bg-accent"}`}
+            className={`progress-fill h-full origin-left rtl:origin-right ${transfer.stage === "paused" || transfer.stage === "waiting" ? "bg-text-primary/40" : "bg-accent"}`}
             style={{ transform: `scaleX(${Math.min(1, transfer.transferred / Math.max(1, transfer.size))})` }}
           />
         </div>

@@ -47,6 +47,24 @@ describe('DNS TXT through DNS over HTTPS', () => {
     expect(net.calls.map(c => new URL(c.url).host)).toEqual(['cloudflare-dns.com']);
   });
 
+  it("asks every resolver not to pass this device's subnet on, for the TXT record and for a host's addresses", async () => {
+    // An EDNS0 OPT record holding one Client Subnet option of family 1, source and scope prefix 0 (RFC 7871 §7.1.2).
+    const optOut = ['00', '0029', '04d0', '00000000', '0008', '0008', '0004', '0001', '00', '00'].join('');
+    for (const resolver of ['quad9', 'cloudflare', 'google'] as const) {
+      clearDomainCache();
+      const net = network({ txt: { '_ghostly.example.com': [domainTxtRecord(mine)] }, a: { 'example.com': ['93.184.216.34'] } },
+        { 'https://example.com/.well-known/ghostly.json': { body: domainWellKnownFile([mine]) } });
+      await assertDomainRecord('example.com', 'dns', mine, { fetch: net.fetch, resolver });
+      await assertDomainRecord('example.com', 'https', mine, { fetch: net.fetch, resolver });
+      const queries = net.calls.filter(c => c.url.includes('/dns-query?')).map(c => queryFromUrl(c.url));
+      expect(queries.length).toBeGreaterThanOrEqual(3);
+      for (const q of queries) {
+        expect(hex(q.subarray(10, 12))).toBe('0001');
+        expect(hex(q.subarray(-optOut.length / 2))).toBe(optOut);
+      }
+    }
+  });
+
   it('says why a record does not confirm the proof', async () => {
     const reused = { ...mine, proof: other.proof };
     const net = network({ txt: { '_ghostly.replaced.com': [domainTxtRecord(other)], '_ghostly.reused.com': [domainTxtRecord(reused)], '_ghostly.empty.com': ['v=spf1 -all'] } });
@@ -99,6 +117,54 @@ describe('DNS TXT through DNS over HTTPS', () => {
     await expect(lookupDomain('down.com', 'dns', { fetch: down })).rejects.toThrow(/Quad9 could not be reached/);
     // Each lookup asked the three resolvers in turn.
     expect(down).toHaveBeenCalledTimes(6);
+  });
+
+  /** A slow resolver: it answers when the test says, or the request ends with its caller's abort. */
+  function slowNetwork() {
+    const net = network({ txt: { '_ghostly.example.com': [domainTxtRecord(mine)] } });
+    let answer!: () => void;
+    const answered = new Promise<void>(resolve => { answer = resolve; });
+    let asked = 0;
+    const fetch: DomainFetch = async (url, options) => {
+      asked += 1;
+      await new Promise<void>((resolve, reject) => {
+        void answered.then(resolve);
+        options?.signal?.addEventListener('abort', () => reject(options.signal!.reason), { once: true });
+      });
+      return net.fetch(url, options);
+    };
+    return { fetch, answer, asked: () => asked };
+  }
+
+  it('a lookup called off by the check that started it leaves a check that joined it its own answer', async () => {
+    const slow = slowNetwork();
+    const first = new AbortController(), second = new AbortController();
+    const firstCheck = assertDomainRecord('example.com', 'dns', mine, { fetch: slow.fetch, signal: first.signal }).catch((e: unknown) => e);
+    const joined = assertDomainRecord('example.com', 'dns', mine, { fetch: slow.fetch, signal: second.signal });
+    await vi.waitFor(() => expect(slow.asked()).toBe(1));
+    // The first check ran out of time (a slow DNS failover): the other still waits for the resolver.
+    first.abort();
+    await firstCheck;
+    slow.answer();
+    await expect(joined).resolves.toMatchObject({ records: [mine], found: true });
+    expect(slow.asked()).toBe(2);
+  });
+
+  it('a check called off itself while joined to a called-off lookup fails, and the next one asks afresh', async () => {
+    const slow = slowNetwork();
+    const first = new AbortController(), second = new AbortController();
+    const firstCheck = lookupDomain('example.com', 'dns', { fetch: slow.fetch, signal: first.signal }).catch((e: unknown) => e);
+    const joined = lookupDomain('example.com', 'dns', { fetch: slow.fetch, signal: second.signal }).catch((e: unknown) => e);
+    await vi.waitFor(() => expect(slow.asked()).toBe(1));
+    second.abort();
+    first.abort();
+    expect(await firstCheck).toBeInstanceOf(Error);
+    expect(await joined).toBeInstanceOf(Error);
+    expect(slow.asked()).toBe(1);
+    // The called-off lookup is not kept: a later check asks the resolver again.
+    slow.answer();
+    await expect(lookupDomain('example.com', 'dns', { fetch: slow.fetch })).resolves.toMatchObject({ records: [mine] });
+    expect(slow.asked()).toBe(2);
   });
 
   it('asks the next resolver only when the chosen one gives no answer at all, and says who answered', async () => {

@@ -1,13 +1,15 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PersonStatus } from "@ghostly/core";
+import { personStatus, reactionEmoji, type PersonStatus } from "@ghostly/core";
 import type { Settings as EngineSettings } from "@ghostly/browser/shared/types";
 import { AccountBar } from "../../components/AccountBar";
 import { StatusPickerHost } from "../../components/StatusPicker";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { PRESENCE_TELL_EVERY_MS, usePresence } from "../../hooks/useOwnStatus";
+import { loadEmoji, rememberEmoji, setSkinTone } from "../../lib/emoji";
+import { statusEndText } from "../../lib/ownStatus";
 import { Settings } from "../../pages/Settings";
 import { axeViolations } from "../axe";
 import { fakeEngine } from "../fakeEngine";
@@ -48,6 +50,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
 });
 afterEach(() => {
+  setSkinTone(0);
   fakeEngine.features = { ...fakeEngine.features, profiles: false };
   vi.useRealTimers();
 });
@@ -97,6 +100,26 @@ describe("the status picker in the account menu", () => {
     expect(within(dialog).getByTestId("status-count")).toHaveTextContent("60/60");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(engine.callsTo("setOwnStatus")[0]?.status.text).toBe(`${"x".repeat(58)}😀😀`);
+  });
+
+  it("never keeps half a flag, and a paste past the limit keeps the text after the caret", async () => {
+    answerStatus();
+    const { user } = renderBar();
+    const dialog = await openPicker(user);
+    const field = within(dialog).getByRole<HTMLInputElement>("textbox", { name: "Status text" });
+    // One character left, a flag takes two (code points, as core counts them): none of it goes in, not 🇧 alone.
+    fireEvent.change(field, { target: { value: "x".repeat(59) } });
+    await user.click(field);
+    await user.paste("🇧🇷");
+    expect(field).toHaveValue("x".repeat(59));
+    expect(within(dialog).getByTestId("status-count")).toHaveTextContent("59/60");
+
+    // At the caret, what fits goes in and the text after it stays.
+    fireEvent.change(field, { target: { value: `${"x".repeat(55)}END` } });
+    field.setSelectionRange(55, 55);
+    await user.paste("🇧🇷🇧🇷");
+    expect(field).toHaveValue(`${"x".repeat(55)}🇧🇷END`);
+    expect(field.selectionStart).toBe(55 + "🇧🇷".length);
   });
 
   it("refuses a text that reads as a link, which the engine would drop, and saves it once changed", async () => {
@@ -181,11 +204,53 @@ describe("the status picker in the account menu", () => {
     await choose(user, within(dialog).getByTestId("status-end"), "today");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(engine.callsTo("setOwnStatus")[0]).toEqual({ status: { availability: "available", text: "Out", until: new Date(2026, 10, 10).getTime() } });
+    // Read as the end of today, not as tomorrow's weekday at midnight.
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await user.click(screen.getByTestId("account-profile"));
+    const row = await screen.findByTestId("profile-switcher-status");
+    await waitFor(() => expect(row).toHaveAccessibleName(/^Your status: Available, ⁨Out⁩, until 11:59\sPM\. Change status$/));
+    expect(row).toHaveTextContent(/until 11:59\sPM$/);
+    await user.keyboard("{Escape}");
 
     dialog = await openPicker(user);
+    expect(within(dialog).getByTestId("status-end")).toHaveTextContent(/Until 11:59\sPM/);
     await choose(user, within(dialog).getByTestId("status-end"), "never");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(engine.callsTo("setOwnStatus")[1]).toEqual({ status: { availability: "available", text: "Out" } });
+  });
+
+  it("writes an end at midnight as the last minute of the day before: This week's end is that day's", () => {
+    // Monday 10:00; a week ending as Sunday starts reads Saturday.
+    expect(statusEndText(new Date(2026, 10, 15).getTime(), "en", NOW)).toMatch(/^Sat 11:59\sPM$/);
+    expect(statusEndText(new Date(2026, 10, 10).getTime(), "ar", NOW)).not.toContain("الثلاثاء");
+    expect(statusEndText(new Date(2026, 10, 9, 23, 0).getTime(), "en", NOW)).toMatch(/^11:00\sPM$/);
+  });
+
+  it("ends This week at the next week's midnight when the clocks skip tomorrow's", async () => {
+    // Cairo's clocks go from 00:00 to 01:00 on Friday 2026-04-24; an Arabic week starts on Saturday.
+    const zone = process.env.TZ;
+    // Its own copy of the module: the formatters made here write Cairo's times, and one made once is kept.
+    vi.resetModules();
+    const { statusEnd, statusEndText } = await import("../../lib/ownStatus");
+    process.env.TZ = "Africa/Cairo";
+    try {
+      const now = new Date(2026, 3, 23, 11).getTime();
+      const until = statusEnd("week", "ar", now)!;
+      expect(until).toBe(new Date(2026, 3, 25).getTime());
+      expect(new Date(until).getHours()).toBe(0);
+      expect(statusEndText(until, "ar", now)).toMatch(/^الجمعة 11:59/);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
+  it("in Arabic, keeps the day period on the time's line", () => {
+    for (const until of [new Date(2026, 10, 9, 21, 5), new Date(2026, 10, 12, 21, 5), new Date(2026, 10, 30, 21, 5)]) {
+      const text = statusEndText(until.getTime(), "ar", NOW);
+      expect(text).toContain("م");
+      expect(text).not.toMatch(/ م/);
+    }
   });
 
   it("in Arabic, keeps the person's text isolated in the menu row and in its name", async () => {
@@ -196,9 +261,53 @@ describe("the status picker in the account menu", () => {
     await waitFor(() => expect(row.querySelector("bdi")).toHaveTextContent("At lunch"));
     expect(row.querySelector("bdi")).toHaveAttribute("dir", "auto");
     expect(row.getAttribute("aria-label")).toContain("⁨At lunch⁩");
+    // Its parts listed the way Arabic lists them, not with an English comma.
+    expect(row.getAttribute("aria-label")).toContain("مشغول و🍕 ⁨At lunch⁩");
+    expect(row.getAttribute("aria-label")).not.toContain(",");
     await user.click(row);
     const dialog = await screen.findByRole("dialog", { name: "الحالة" });
     expect(within(dialog).getByRole("textbox")).toHaveAttribute("dir", "auto");
+  });
+
+  it("gives the focus to the chosen emoji when one is picked from More emoji, not to the page", async () => {
+    answerStatus();
+    const { user, engine } = renderBar();
+    const dialog = await openPicker(user);
+    await user.click(within(dialog).getByRole("button", { name: "More emoji" }));
+    const search = await within(dialog).findByRole("searchbox");
+    await waitFor(() => expect(search).toHaveFocus());
+    await user.type(search, "rocket{Enter}");
+    expect(within(dialog).queryByTestId("emoji-tab")).not.toBeInTheDocument();
+    const chosen = within(dialog).getByRole("button", { name: "🚀" });
+    expect(chosen).toHaveAttribute("aria-pressed", "true");
+    expect(chosen).toHaveFocus();
+
+    // The keys still work in the picker: Tab goes on from there, and Save saves the emoji.
+    await user.tab();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(engine.callsTo("setOwnStatus")[0]?.status.emoji).toBe("🚀");
+  });
+
+  it("with a skin tone chosen, offers a kiss in More emoji in its default form, which Save keeps, and leaves a toned one out of recent", async () => {
+    // A status emoji is one emoji of at most 32 UTF-8 bytes, as a reaction is: a kiss with a tone is 35, and the
+    // engine dropped it on Save without a word.
+    const KISS = "👩‍❤️‍💋‍👨", KISS_TONED = "👩🏻‍❤️‍💋‍👨🏻";
+    await loadEmoji();
+    rememberEmoji(KISS_TONED);
+    setSkinTone(1);
+    answerStatus();
+    const { user, engine } = renderBar();
+    const dialog = await openPicker(user);
+    await user.click(within(dialog).getByRole("button", { name: "More emoji" }));
+    const tab = await within(dialog).findByTestId("emoji-tab");
+    const offered = within(tab).getAllByRole("button").map(b => b.dataset.emoji).filter((e): e is string => !!e);
+    expect(offered.filter(e => reactionEmoji(e) === null)).toEqual([]);
+    expect(offered).not.toContain(KISS_TONED);
+    await user.click(within(tab).getAllByRole("button").find(b => b.dataset.emoji === KISS)!);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(engine.callsTo("setOwnStatus")[0]?.status.emoji).toBe(KISS);
+    expect(personStatus(engine.callsTo("setOwnStatus")[0]?.status)?.emoji).toBe(KISS);
   });
 
   it("is clean for axe when open, and Escape closes it back to the account button", async () => {
@@ -264,6 +373,20 @@ describe("the page tells the engine the person is there", () => {
     hidden = false;
     fireEvent(document, new Event("visibilitychange"));
     expect(await said()).toEqual(["active", "active", "idle", "active"]);
+  });
+
+  it("after the device clock is set back, input says active again at once, not when the clock catches up", async () => {
+    renderApp(<Presence />);
+    expect(await said()).toEqual(["active"]);
+    // An hour back: the engine goes idle 10 minutes after the last word, by its own timer, while the person types.
+    vi.setSystemTime(NOW - 60 * 60_000);
+    fireEvent.keyDown(document.body, { key: "a" });
+    expect(await said()).toEqual(["active", "active"]);
+    fireEvent.keyDown(document.body, { key: "b" });
+    expect(await said(), "then once in a while again, from the new time").toEqual(["active", "active"]);
+    vi.setSystemTime(NOW - 60 * 60_000 + PRESENCE_TELL_EVERY_MS);
+    fireEvent.pointerDown(document.body);
+    expect(await said()).toEqual(["active", "active", "active"]);
   });
 
   it("idle while the lock screen is up: typing a password is not using the app", async () => {

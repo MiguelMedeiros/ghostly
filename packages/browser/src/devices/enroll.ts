@@ -6,11 +6,12 @@ import {
   type PkarrTransport, type PollIntervals, type Signer, type TurnNetwork, type TurnRead,
 } from "@ghostly/core";
 import { isIosBrowserTab, type InstallEnv } from "./install";
+import { distinctDeviceName } from "./rename";
 import { DeviceSetError, deviceIdentity, firstTurn, openTurnKeeper } from "./setup";
 import { createDeviceSigningKey, type DeviceSigningKey } from "./signingKey";
 import { MAX_DEVICES, MAX_UNFINISHED_GRANTS, type DeviceRecord, type DeviceSlot, type UnfinishedGrant } from "./state";
 import { amendDevice, enrollDevice, readDeviceRecord } from "./store";
-import { deviceSetOf, type TurnKeeper } from "./turn";
+import { adoptedSet, deviceSetOf, type TurnKeeper } from "./turn";
 
 /*
  * Adding a device (WISP 06 § Adding a device): `enroll/1` over a one-time session that a device code opens.
@@ -285,7 +286,8 @@ export class EnrollInviter extends Enrollment {
   private d!: Uint8Array;
   private record: DeviceRecord | null = null;
   private session: { peerKey: Uint8Array; hash: string } | null = null;
-  private joiner: { key: Uint8Array; name: string; kind: DeviceKind } | null = null;
+  /** `name` is the one it joins under (`distinctDeviceName`), `asked` the one its hello said. */
+  private joiner: { key: Uint8Array; name: string; asked: string; kind: DeviceKind } | null = null;
   private granted: { slots: EnrollSlot[]; ownSlot: number; turn: number; rev: number } | null = null;
   /** This enrollment makes the profile's first device set: its record was written, with a set of one, at the grant. */
   private first = false;
@@ -350,6 +352,12 @@ export class EnrollInviter extends Enrollment {
     return this.view;
   }
 
+  /** The names the set has besides the joiner's: this device's own alone while the profile has no set yet. */
+  private takenNames(record: DeviceRecord | null): string[] {
+    if (!record) return [turnName(this.options.name) || "Device"];
+    return record.deviceSet.flatMap((slot) => (slot ? [slot.name] : []));
+  }
+
   private async receive(frame: DeviceFrame): Promise<void> {
     if (this.over) return;
     const cancelled = enrollCancelReason(frame);
@@ -359,7 +367,8 @@ export class EnrollInviter extends Enrollment {
       const hello = readEnrollHello(frame, this.session.hash, this.key.publicKey, this.session.peerKey);
       if (!hello) { await this.fail("proof", "failed"); return; }
       // The first joiner that authenticated: the code is spent.
-      this.joiner = { key: hello.key, name: hello.name || "Device", kind: hello.kind };
+      // Under a name of its own in the set: a second "Linux app" is "Linux app 2" on every screen that names it.
+      this.joiner = { key: hello.key, name: distinctDeviceName(hello.name, this.takenNames(this.record)), asked: hello.name, kind: hello.kind };
       this.send(await enrollProofFrame(this.session.hash, this.key, hello.key));
       this.show({ role: "inviter", step: "confirm", digits: enrollDigits(this.session.hash, this.key.publicKey, hello.key), device: this.joiner.name, kind: hello.kind, ...(this.refused ? { refused: this.refused } : {}) });
       return;
@@ -400,6 +409,9 @@ export class EnrollInviter extends Enrollment {
       if (set.some((slot) => slot?.key === toBase64Url(joiner.key))) { await this.fail("failed", "failed", joiner.name); return this.view; }
       const free = set.indexOf(null);
       if (free < 0) { await this.fail("full", "full", joiner.name); return this.view; }
+      // A rename since the hello may have taken its name: the slot gets one none of the set has now.
+      joiner.name = distinctDeviceName(joiner.asked, this.takenNames(this.record));
+      note.name = joiner.name;
       slots = set.map((slot, i) => (i === free ? { key: joiner.key, name: joiner.name } : slot ? { key: fromBase64Url(slot.key), name: slot.name } : null));
       // Where the keeper will write: the next `rev` of this turn above all it saw (the turn moves on only when `rev` runs
       // out); `rev` 0 when this device never put a record (its first set's first grant did not finish).
@@ -511,6 +523,8 @@ export class EnrollJoiner extends Enrollment {
   private inviterName = "";
   /** The inviter's packet was seen on the link: a timeout with no session then means the two could not connect. */
   private seen = false;
+  /** When the code was read, on the monotonic clock: the wait for the grant counts from here. */
+  private readAt = 0;
 
   constructor(private readonly options: JoinerOptions) {
     super(options, { role: "joiner", step: "connecting" });
@@ -522,6 +536,7 @@ export class EnrollJoiner extends Enrollment {
     const reading = readDeviceInvite(code, Math.floor(this.now() / 1000));
     if (!reading.ok) throw new EnrollCodeError(reading.reason);
     this.invite = reading;
+    this.readAt = performance.now();
     if (await readDeviceRecord(this.options.profile)) throw new EnrollCodeError("set");
     this.key = await createDeviceSigningKey(this.options.profile, { forceSeed: this.options.forceSeed });
     this.crash("joiner:key-made");
@@ -558,10 +573,10 @@ export class EnrollJoiner extends Enrollment {
       if (!verifyEnrollProof(frame, this.hash, inviterKey, this.key.publicKey)) { await this.fail("proof", "failed"); return; }
       this.proven = true;
       // The person confirms on the other device within the code's ten minutes; no grant by then (and a little after),
-      // and the other device is gone: nothing was written here. The code's expiry is read on this device's clock, which
-      // may be days behind the other's (a phone with a wrong date takes the code as good for that long): the wait is
-      // never longer than a code's whole lifetime, and a timer past 2^31 - 1 ms (some 25 days) would run at once.
-      const left = Math.min(Math.max(0, this.invite.invite.expires * 1000 - this.now()), DEVICE_INVITE_LIFETIME_S * 1000);
+      // and the other device is gone: nothing was written here. The code's expiry is in the other device's clock, and
+      // this one may be days behind it or hours ahead (WISP 06: the inviter enforces the ten minutes): the wait is a
+      // code's whole lifetime from the moment this device read it, on the monotonic clock, whatever either clock says.
+      const left = Math.max(0, DEVICE_INVITE_LIFETIME_S * 1000 - (performance.now() - this.readAt));
       const grantMs = this.options.timing?.grantMs ?? left + ENROLL_DONE_TIMEOUT_MS;
       this.timer(grantMs, () => { if (!this.committed && this.view.step === "confirm") void this.fail("unanswered", "failed"); });
       this.show({ role: "joiner", step: "confirm", digits: enrollDigits(this.hash, inviterKey, this.key.publicKey) });
@@ -652,7 +667,7 @@ export async function finishEnrollment(profile: string, network: TurnNetwork, op
     if (read && read.result === "other" && read.record && read.payload && !read.record.tombstone && listsAt(read, ownKey, record.ownSlot)) {
       const seen = Number(read.record.sequence);
       await amendDevice(profile, {
-        turn: read.record.turn, rev: read.record.rev, turnPacket: toBase64Url(read.payload), activeSlot: read.record.active, deviceSet: deviceSetOf(read.record),
+        turn: read.record.turn, rev: read.record.rev, turnPacket: toBase64Url(read.payload), activeSlot: read.record.active, deviceSet: adoptedSet(record.deviceSet, null, read.record, record.activeSlot),
         ...(seen > (record.seenSequence ?? 0) ? { seenSequence: seen } : {}),
       });
       return true;

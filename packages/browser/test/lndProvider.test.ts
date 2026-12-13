@@ -6,7 +6,8 @@ import { base64, hex } from "@scure/base";
 import { decodeBolt11 } from "@ghostly/core";
 import type { CashuWallet } from "../src/engine/wallet";
 import { fakeInvoice } from "../src/engine/paymentAdapters/providers/testing";
-import { LND_BAKE, LndLightning, fetchTransport, isFinalLine, lnd, lndSettings, macaroonScope, parseCertificate, parseMacaroon, parseNodeUrl, tauriTransport, type LndTransport } from "../src/engine/paymentAdapters/providers/lnd";
+import { LndLightning, fetchTransport, isFinalLine, tauriTransport, type LndTransport } from "../src/engine/paymentAdapters/providers/lnd";
+import { LND_BAKE, lnd, lndSettings, macaroonScope, parseCertificate, parseMacaroon, parseNodeUrl } from "../src/engine/paymentAdapters/providers/lndProvider";
 import { LightningService } from "../src/engine/paymentAdapters/providers/lightningService";
 import { cashuMint, CASHU_MINT_SOURCE } from "../src/engine/paymentAdapters/providers/cashuMint";
 import { NothingSpentError, type ProviderHost } from "../src/engine/paymentAdapters/providers/types";
@@ -200,6 +201,9 @@ describe("the LND provider", () => {
     expect(await service.pay((await service.quote(invoice)).quote)).toBe(false);
     expect((await service.list()).find((op) => op.direction === "out")).toMatchObject({ state: "unknown" });
     await expect(service.quote(invoice).then((q) => service.pay(q.quote))).rejects.toThrow("already being paid");
+    // A pass a timer or a source change can start meanwhile finds it still in flight at the node: left unknown.
+    await service.reconcile(true);
+    expect((await service.list()).find((op) => op.direction === "out")).toMatchObject({ state: "unknown" });
     node.payments.set(hex.encode(hash), { status: "SUCCEEDED", fee_sat: "1" });
     await service.reconcile();
     expect((await service.list()).find((op) => op.direction === "out")).toMatchObject({ state: "paid", fee: 1 });

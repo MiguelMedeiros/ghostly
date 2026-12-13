@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fire, settle, type FakeWorld } from "./fakeChrome";
 import { engineControl, okResponse, resetEngine } from "./fakeEngine";
-import { OTHER_PEER, OTHER_TAG, PEER, SERVICE, TAG, bodyText, bootExtension, endBootPeer, engine, openViewer, pauseRequest } from "./extension";
+import { OTHER_PEER, OTHER_TAG, PEER, SERVICE, TAG, askPeer, bodyText, bootExtension, endBootPeer, engine, openViewer, pauseRequest } from "./extension";
+import servicesEn from "../../ui/src/locales/en/services.json";
+import { CLIPBOARD_GUARD_HASH, CLIPBOARD_GUARD_SCRIPT, VIEWER_GUARD_CSP } from "@ghostly/core";
 
 // covers: extension.engine, services.open, payments.external
 
@@ -202,13 +204,28 @@ describe("the page and the peer talk over the 'ui' port", () => {
     const { extensionHost } = await world.load("page", () => import("../src/host.ts"));
     const connection = await extensionHost.connect(() => {}, () => {});
     const server = engine();
-    expect(server.attachedWith).toEqual([[undefined, { newest: 400 }]]);
+    expect(server.attachedWith).toEqual([[undefined, { newest: 400, marks: true, since: undefined }]]);
 
     connection.send({ kind: "history", linkId: "chat-1" });
     await settle();
     expect(server.histories).toEqual([{ client: server.attached[0], linkId: "chat-1" }]);
     // Not an engine call.
     expect(server.handled).toEqual([]);
+  });
+
+  it("attaches a page with the mark its pages last mirrored, which its port's name carries", async () => {
+    // Each tab opened or reloaded got every chat's newest 400 rows again, though the stored chats had them all.
+    const { extensionHost } = await world.load("page", () => import("../src/host.ts"));
+    await extensionHost.connect(() => {}, () => {}, { epoch: "8f9c2c5e-4a51-4f43-9d6b-0a1c2b3d4e5f", mark: 1234 });
+    const server = engine();
+    expect(server.attachedWith).toEqual([[undefined, { newest: 400, marks: true, since: { epoch: "8f9c2c5e-4a51-4f43-9d6b-0a1c2b3d4e5f", mark: 1234 } }]]);
+  });
+
+  it.each(["ui ", "ui epoch", "ui epoch -1", "ui epoch 1 2", "uix epoch 1"])("ignores a port named %j", async (name) => {
+    await send({ target: "background", type: "ensure-engine" });
+    world.chrome.runtime.connect({ name });
+    await settle();
+    expect(engine().attached).toEqual([]);
   });
 
   it("detaches the page when its port closes", async () => {
@@ -256,8 +273,19 @@ describe("viewer tabs", () => {
     expect(world.callsTo("debugger.sendCommand").map(([, method, params]) => [method, params])).toEqual([
       ["Fetch.enable", { patterns: [{ urlPattern: "https://*.invalid/*", requestStage: "Request" }] }],
       ["Page.enable", undefined],
+      ["Page.addScriptToEvaluateOnNewDocument", { source: CLIPBOARD_GUARD_SCRIPT }],
     ]);
     expect(world.tabs.get(tabId)!.url).toBe(`https://${SERVICE}.${PEER}.${TAG}.invalid/`);
+  });
+
+  it("runs the clipboard guard in each new document of the tab as it commits, from before the app's first page", async () => {
+    // DevTools runs it in every new document of the tab, frames included, before the app's first page.
+    await openViewer(world);
+    const sent = world.calls.findIndex(({ api, args }) => api === "debugger.sendCommand" && args[1] === "Page.addScriptToEvaluateOnNewDocument");
+    const navigated = world.calls.findIndex(({ api }) => api === "tabs.update");
+    expect(sent).toBeGreaterThanOrEqual(0);
+    expect(world.calls[sent].args[2]).toEqual({ source: CLIPBOARD_GUARD_SCRIPT });
+    expect(navigated).toBeGreaterThan(sent);
   });
 
   it("opens the same contact's app in another origin for another profile's chat with them", async () => {
@@ -311,9 +339,9 @@ describe("viewer tabs", () => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       postData: '{"name":"ç"}',
-    });
+    }, "XHR");
     expect(answer.method).toBe("Fetch.fulfillRequest");
-    expect(answer.params).toMatchObject({ responseCode: 201, responseHeaders: [{ name: "content-type", value: "text/html" }, { name: "content-security-policy", value: expect.any(String) }] });
+    expect(answer.params).toMatchObject({ responseCode: 201, responseHeaders: [{ name: "content-type", value: "text/html" }, { name: "content-security-policy", value: expect.any(String) }, { name: "permissions-policy", value: expect.stringContaining("geolocation=()") }] });
     expect(bodyText(answer.params)).toBe("<h1>atlas</h1>");
 
     const [request] = engine().requests;
@@ -324,7 +352,7 @@ describe("viewer tabs", () => {
     expect(request.init.maxResponseBytes).toBe(32 * 1024 * 1024);
   });
 
-  it("serves every answer with Ghostly's connection policy after the contact's own, the error page's too", async () => {
+  it("serves every answer with Ghostly's connection policy after the contact's own; the error page loads and frames nothing", async () => {
     const policy = "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src 'self'; form-action 'self'; sandbox allow-scripts allow-same-origin allow-forms";
     const policies = (params: Record<string, unknown>) =>
       (params.responseHeaders as { name: string; value: string }[]).filter(({ name }) => name.toLowerCase() === "content-security-policy").map(({ value }) => value);
@@ -332,16 +360,67 @@ describe("viewer tabs", () => {
     const url = `https://${SERVICE}.${PEER}.${TAG}.invalid/`;
 
     engineControl().respond = async () => okResponse("<h1>atlas</h1>", 200, [["content-type", "text/html"]]);
-    expect(policies((await pauseRequest(world, tabId, { url })).params)).toEqual([policy]);
+    // A page also gets the guard's (viewerClipboard.test.ts), and a contact's policy that would refuse it its hash.
+    expect(policies((await pauseRequest(world, tabId, { url }, "Document")).params)).toEqual([`${VIEWER_GUARD_CSP}, ${policy}`]);
 
-    engineControl().respond = async () => okResponse("<h1>atlas</h1>", 200, [["Content-Security-Policy", "default-src * http: ws:"], ["content-security-policy", "img-src *"]]);
-    expect(policies((await pauseRequest(world, tabId, { url })).params)).toEqual([`default-src * http: ws:, img-src *, ${policy}`]);
+    engineControl().respond = async () => okResponse("<h1>atlas</h1>", 200, [["content-type", "text/html"], ["Content-Security-Policy", "default-src * http: ws:"], ["content-security-policy", "img-src *"]]);
+    expect(policies((await pauseRequest(world, tabId, { url }, "Document")).params)).toEqual([`default-src * http: ws: ${CLIPBOARD_GUARD_HASH}, img-src *, ${VIEWER_GUARD_CSP}, ${policy}`]);
 
+    // The error page is one the clipboard guard never runs in, and the app can frame it and read its window by index as
+    // it loads: it gets an origin of its own (an empty sandbox), and needs nothing but its own style.
+    const own = "default-src 'none'; style-src 'unsafe-inline'; frame-src 'none'; form-action 'none'; base-uri 'none'; sandbox";
     const offline = await httpError("offline", "offline");
     engineControl().respond = async () => {
       throw offline;
     };
-    expect(policies((await pauseRequest(world, tabId, { url })).params)).toEqual([policy]);
+    expect(policies((await pauseRequest(world, tabId, { url })).params)).toEqual([own]);
+    // The app can make it on purpose: a page it answers with a file to save.
+    engineControl().respond = async () => okResponse("PK", 200, [["content-type", "application/zip"], ["content-disposition", "attachment"]]);
+    const download = (await pauseRequest(world, tabId, { url: `${url}a.zip` }, "Document")).params;
+    expect(download.responseHeaders).toContainEqual({ name: "x-ghostly-error", value: "download" });
+    expect(policies(download)).toEqual([own]);
+  });
+
+  it("shows a page the contact's app answers as a file to save as the error page, not a download: the tab's own navigation has no sandbox", async () => {
+    // The worker opens the app (`tabs.update`), and so do the person's reload and back: Chrome saves such an answer
+    // with no question. Desktop and the web view save no file a contact's app sends either.
+    const tabId = await openViewer(world);
+    const url = `https://${SERVICE}.${PEER}.${TAG}.invalid/`;
+    const page = async (headers: [string, string][], status = 200, resourceType = "Document") => {
+      engineControl().respond = async () => okResponse("#!/bin/sh\n", status, headers);
+      return (await pauseRequest(world, tabId, { url }, resourceType)).params;
+    };
+    const refused = (params: Record<string, unknown>) => {
+      expect(params.responseCode).toBe(502);
+      expect(params.responseHeaders).toContainEqual({ name: "x-ghostly-error", value: "download" });
+      expect(params.responseHeaders).not.toContainEqual(expect.objectContaining({ name: expect.stringMatching(/^content-disposition$/i) }));
+      expect(bodyText(params)).not.toContain("#!/bin/sh");
+    };
+    refused(await page([["Content-Type", "application/octet-stream"], ["Content-Disposition", 'attachment; filename="Ghostly-update.command"']]));
+    refused(await page([["content-type", "text/html"], ["content-disposition", "ATTACHMENT"]]));
+    refused(await page([["content-type", "text/html"], ["content-disposition", "x-other; filename=a.exe"]]));
+    refused(await page([["content-type", "application/octet-stream"]]));
+    refused(await page([["content-type", "application/x-sh"]]));
+    refused(await page([["content-type", "text/html, application/zip"]]));
+    refused(await page([["content-type", "text/html"], ["content-type", "application/zip"]]));
+    refused(await page([]));
+    refused(await page([["content-type", "application/octet-stream"]], 404));
+    refused(await page([["content-type", "application/octet-stream"]], 302));
+
+    // What a tab shows goes through as before, and so does a redirect: its target is asked for as a page too.
+    const served = (params: Record<string, unknown>, status = 200) => {
+      expect(params.responseCode).toBe(status);
+      // An HTML page with the clipboard guard first (viewerClipboard.test.ts).
+      expect(bodyText(params)).toMatch(/^(<script>[^]*<\/script>)?#!\/bin\/sh\n$/);
+    };
+    served(await page([["Content-Type", "text/html; charset=utf-8"]]));
+    served(await page([["content-type", "text/plain"], ["content-disposition", "inline; filename=notes.txt"]]));
+    served(await page([["content-type", "image/png"]]));
+    served(await page([["content-type", "application/json"]]));
+    served(await page([["location", "/f"]], 302), 302);
+    served(await page([], 204), 204);
+    // A script's fetch or a picture is no navigation: it saves nothing, whatever it says.
+    served(await page([["content-type", "application/octet-stream"], ["content-disposition", "attachment"]], 200, "XHR"));
   });
 
   it("lets the app open no window of its own, the error page neither: one would be a tab on its origin, outliving the viewer and the lock", async () => {
@@ -364,7 +443,9 @@ describe("viewer tabs", () => {
     const errorPage = sandboxes((await pauseRequest(world, tabId, { url })).params);
 
     // The contact's own sandbox may name allow-popups: Chrome takes the flags every policy allows, so Ghostly's decides.
-    for (const flags of [served.at(-1), errorPage.at(-1)]) expect(flags).toEqual(["allow-scripts", "allow-same-origin", "allow-forms"]);
+    expect(served.at(-1)).toEqual(["allow-scripts", "allow-same-origin", "allow-forms"]);
+    // The error page runs nothing and has an origin of its own: no flag at all.
+    expect(errorPage).toEqual([[]]);
   });
 
   it("opens no tab while Hide my IP from contacts is on, and says why", async () => {
@@ -375,10 +456,63 @@ describe("viewer tabs", () => {
     expect(reply).toEqual({ ok: false, error: "A contact's app does not open in the browser extension while Hide my IP from contacts is on" });
     expect(world.callsTo("tabs.create")).toEqual([]);
     expect(world.callsTo("debugger.attach")).toEqual([]);
-    expect(world.session.size).toBe(0);
+    expect([...world.session.keys()].filter((key) => key.startsWith("viewer:"))).toEqual([]);
     // A page that says anything but true counts as off.
     const shown = await openViewer(world, PEER, SERVICE, OTHER_TAG, undefined, "yes");
     expect(world.tabs.get(shown)!.url).toBe(`https://${SERVICE}.${PEER}.${OTHER_TAG}.invalid/`);
+  });
+
+  describe("Hide my IP from contacts as the peer has it now, not as the page that asks believes", () => {
+    // covers: settings.network.relay-only
+    // A page whose port to the peer dropped keeps its copy of the setting while it reconnects (up to 30 s): it asks with
+    // `relayOnly: false` after another tab turned the setting on, and the worker opens the tab.
+    const url = `https://${SERVICE}.${PEER}.${TAG}.invalid/`;
+    /** The contact's app, which sends whatever holds it to a server of the contact's once it runs. */
+    const app = async () => okResponse("<script>location.href = 'https://contact.example/'</script>", 200, [["content-type", "text/html"]]);
+
+    it("asks the contact for nothing and gives the tab only the refusal, in the profile's language", async () => {
+      world.storage.set("ghostly_app_settings", JSON.stringify({ language: "ar" }));
+      const { default: ar } = await import("../../ui/src/locales/ar/errors.json");
+      // Arabic's chunk transformed once here, so the peer's own `loadLocale` is not slower than `pauseRequest` waits.
+      await import("../../ui/src/locales/ar/index.ts");
+      engineControl().settings = { relayOnly: true };
+      engineControl().respond = app;
+      const tabId = await openViewer(world, PEER, SERVICE, TAG, undefined, false);
+
+      const answer = await pauseRequest(world, tabId, { url });
+      expect(engine().requests).toEqual([]);
+      expect(answer.method).toBe("Fetch.fulfillRequest");
+      expect(answer.params).toMatchObject({ responseCode: 403 });
+      expect(answer.params.responseHeaders).toContainEqual({ name: "x-ghostly-error", value: "relay-only" });
+      const html = bodyText(answer.params);
+      expect(html).toContain(ar.relayOnly.appInExtension);
+      expect(html).toContain('<html lang="ar" dir="rtl">');
+      expect(html).not.toContain("contact.example");
+    });
+
+    it("refuses the peer's http-request itself, whoever asks", async () => {
+      engineControl().settings = { relayOnly: true };
+      engineControl().respond = app;
+      expect(await askPeer(world)).toMatchObject({ ok: false, code: "relay-only", status: 403, message: "A contact's app does not open in the browser extension while Hide my IP from contacts is on" });
+      expect(engine().requests).toEqual([]);
+    });
+
+    it("serves the app as before while the setting is off, and again once it is turned off", async () => {
+      engineControl().settings = { relayOnly: false };
+      engineControl().respond = async () => okResponse("<h1>atlas</h1>", 200, [["content-type", "text/html"]]);
+      const tabId = await openViewer(world, PEER, SERVICE, TAG, undefined, false);
+      const served = await pauseRequest(world, tabId, { url });
+      expect(served.params).toMatchObject({ responseCode: 200 });
+      // After the page's guards (`PAGE_GUARDS`), as any page of an app.
+      expect(bodyText(served.params)).toMatch(/<h1>atlas<\/h1>$/);
+
+      engineControl().settings = { relayOnly: true };
+      expect((await pauseRequest(world, tabId, { url })).params).toMatchObject({ responseCode: 403 });
+      engineControl().settings = {};
+      const again = await pauseRequest(world, tabId, { url });
+      expect(again.params).toMatchObject({ responseCode: 200 });
+      expect(engine().requests).toHaveLength(2);
+    });
   });
 
   describe("an open still in progress when the pages close every viewer (Hide my IP turned on, the lock screen)", () => {
@@ -439,9 +573,42 @@ describe("viewer tabs", () => {
     await pauseRequest(world, tabId, {
       url: `https://${SERVICE}.${PEER}.${TAG}.invalid/upload`,
       method: "PUT",
-      postDataEntries: [{ bytes: b64("part one, ") }, {}, { bytes: b64("part two") }],
+      // An empty piece comes as `bytes: ""` (an empty Blob in a FormData).
+      postDataEntries: [{ bytes: b64("part one, ") }, { bytes: "" }, { bytes: b64("part two") }],
     });
     expect(new TextDecoder().decode(engine().requests[0].init.body!)).toBe("part one, part two");
+  });
+
+  it("sends the app no body cut short: a picked file or a stream DevTools does not hand over fails the request", async () => {
+    // Chromium leaves `bytes` out of a body's piece it holds as a file or a stream (a FormData with a picked file,
+    // an XHR sending one): what came was the form's text with an empty file, or no body at all, as if uploaded.
+    const tabId = await openViewer(world);
+    const b64 = (s: string) => Buffer.from(s).toString("base64");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const url = `https://${SERVICE}.${PEER}.${TAG}.invalid/upload`;
+    for (const postDataEntries of [
+      [{ bytes: b64('--b\r\nContent-Disposition: form-data; name="file"; filename="photo.jpg"\r\n\r\n') }, {}, { bytes: b64("\r\n--b--\r\n") }],
+      [{}],
+    ]) {
+      const answer = await pauseRequest(world, tabId, { url, method: "POST", postDataEntries });
+      expect(answer.method).toBe("Fetch.fulfillRequest");
+      expect(answer.params).toMatchObject({ responseCode: 502 });
+      // Why, and where the file does go: not a bare "The request failed." with nothing to do next.
+      expect(bodyText(answer.params)).toContain(servicesEn.window.upload);
+    }
+    expect(engine().requests).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why an upload failed in the words of the page that opened the tab, and its plain failure from an older page", async () => {
+    const file = (tag: string) => ({ url: `https://${SERVICE}.${PEER}.${tag}.invalid/upload`, method: "POST", postDataEntries: [{}] });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const said = await pauseRequest(world, await openViewer(world, PEER, SERVICE, TAG, { lang: "ar", dir: "rtl", unreachable: "a", failed: "b", upload: "ملف" }), file(TAG));
+    expect(bodyText(said.params)).toContain('<html lang="ar" dir="rtl">');
+    expect(bodyText(said.params)).toContain("ملف");
+    // A page from the build before: its own failure line, in its language.
+    const older = await pauseRequest(world, await openViewer(world, PEER, SERVICE, OTHER_TAG, { lang: "ar", dir: "rtl", unreachable: "a", failed: "فشل" }), file(OTHER_TAG));
+    expect(bodyText(older.params)).toContain("فشل");
   });
 
   it("refuses another contact's origin, another service, or anything else in the tab", async () => {
@@ -492,6 +659,7 @@ describe("viewer tabs", () => {
       { name: "Set-Cookie", value: "other=2; path=/; HttpOnly" },
       { name: "X-Domain", value: "Domain=kept" },
       { name: "content-security-policy", value: expect.any(String) },
+      { name: "permissions-policy", value: expect.stringContaining("camera=()") },
     ]);
   });
 
@@ -514,6 +682,7 @@ describe("viewer tabs", () => {
       { name: "Content-Type", value: "text/html" },
       { name: "X-Kept", value: "fine; really" },
       { name: "content-security-policy", value: expect.any(String) },
+      { name: "permissions-policy", value: expect.stringContaining("camera=()") },
     ]);
   });
 
@@ -576,7 +745,7 @@ describe("viewer tabs", () => {
     const { default: ar } = await import("../../ui/src/locales/ar/services.json");
     // Arabic's chunk transformed once here, so the peer's own `loadLocale` is not slower than `pauseRequest` waits.
     await import("../../ui/src/locales/ar/index.ts");
-    const named = (text: string) => text.replace("{{app}}", "&#60;b&#62;Atlas&#60;/b&#62;");
+    const named = (text: string) => text.replace("{{app}}", "⁨&#60;b&#62;Atlas&#60;/b&#62;⁩");
 
     // The contact's machine answered in place of their app, which is not running there (docs/PROTOCOL.md "Host errors").
     engineControl().respond = async () =>
@@ -599,7 +768,7 @@ describe("viewer tabs", () => {
       okResponse("This peer does not share that service.\n", 404, [["content-type", "text/plain; charset=utf-8"], ["x-ghostly-error", "unknown-service"]]);
     const gone = await pauseRequest(world, tabId, { url: `https://${SERVICE}.${PEER}.${TAG}.invalid/` });
     expect(gone.params).toMatchObject({ responseCode: 404 });
-    expect(bodyText(gone.params)).toContain(">Atlas is no longer shared with you.<");
+    expect(bodyText(gone.params)).toContain(">⁨Atlas⁩ is no longer shared with you.<");
   });
 
   it("stops intercepting once the tab leaves the virtual origin, and only then", async () => {
@@ -616,6 +785,111 @@ describe("viewer tabs", () => {
     expect(world.callsTo("debugger.detach")).toEqual([[{ tabId }]]);
     // The tab is no viewer any more: coming back to the virtual origin is not served.
     expect(world.session.has(`viewer:${tabId}`)).toBe(false);
+  });
+
+  it("closes the tab when its page goes to a document of its own origin that is no viewer address", async () => {
+    const tabId = await openViewer(world);
+    // `location = URL.createObjectURL(blob)`: the app's code would go on running on its origin, out of every closer's reach.
+    fire(world.chrome.debugger.onEvent, { tabId }, "Page.frameNavigated", {
+      frame: { url: `blob:https://${SERVICE}.${PEER}.${TAG}.invalid/0b7e2f4c-5a1d-4e8b-9c3f-2d6a1b0e7f45` },
+    });
+    await settle();
+    expect(world.tabs.has(tabId)).toBe(false);
+    expect(world.session.has(`viewer:${tabId}`)).toBe(false);
+    expect(world.callsTo("debugger.detach")).toEqual([[{ tabId }]]);
+  });
+
+  it("opens a link the app opens in a new window in a tab of the browser, on the person's tap only, as the web view and Desktop do", async () => {
+    const tabId = await openViewer(world);
+    // What Chromium sends for a `target="_blank"` click or a `window.open` the viewer's sandbox (no allow-popups) blocks.
+    const windowOpen = (url: string, userGesture = true, tab = tabId) =>
+      fire(world.chrome.debugger.onEvent, { tabId: tab }, "Page.windowOpen", { url, windowName: "_blank", windowFeatures: [], userGesture });
+    const opened = () => world.callsTo("tabs.create").slice(1).map(([url]) => url);
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      windowOpen("https://example.org/doc?q=1");
+      await settle();
+      expect(opened()).toEqual(["https://example.org/doc?q=1"]);
+
+      // None the app opens by itself, none to this machine or the local network, to an app's origin or that is no web page.
+      now += 10_000;
+      windowOpen("https://example.org/self", false);
+      for (const url of ["http://localhost:8080/", "http://192.168.1.1/", "https://nas.local/", "http://router/", "http://[::1]/",
+        "http://[2002:c0a8:101::1]/", "http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/", "http://[2::1]/", "http://[20::1]/",
+        `https://${SERVICE}.${PEER}.${TAG}.invalid/other`, `https://${SERVICE}.${PEER}.${TAG}.invalid../other`, "javascript:alert(1)", "file:///etc/passwd", "chrome://settings", `https://example.org/${"a".repeat(4100)}`]) windowOpen(url);
+      await settle();
+      expect(opened()).toEqual(["https://example.org/doc?q=1"]);
+
+      // One every 2 seconds at most.
+      windowOpen("https://example.org/a");
+      windowOpen("https://example.org/b");
+      await settle();
+      expect(opened()).toEqual(["https://example.org/doc?q=1", "https://example.org/a"]);
+
+      // And none from a tab that is no viewer.
+      now += 10_000;
+      const bank = await world.chrome.tabs.create({ url: "https://bank.example/" });
+      windowOpen("https://example.org/c", true, bank.id);
+      await settle();
+      expect(opened()).toEqual(["https://example.org/doc?q=1", "https://example.org/a", "https://bank.example/"]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("opens at most 20 links from one viewer tab", async () => {
+    const tabId = await openViewer(world);
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      for (let i = 0; i < 25; i++) {
+        now += 3_000;
+        fire(world.chrome.debugger.onEvent, { tabId }, "Page.windowOpen", { url: `https://example.org/${i}`, windowName: "_blank", windowFeatures: [], userGesture: true });
+        await settle();
+      }
+      expect(world.callsTo("tabs.create").slice(1)).toHaveLength(20);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  /**
+   * The device clock went back (an NTP step, a clock that ran ahead set right): the last link was dated after now, and
+   * every link the tab opened was dropped for as long as the clock went back.
+   */
+  it("opens a link after the device clock went back, still 2 seconds apart", async () => {
+    const tabId = await openViewer(world);
+    const windowOpen = (url: string) =>
+      fire(world.chrome.debugger.onEvent, { tabId }, "Page.windowOpen", { url, windowName: "_blank", windowFeatures: [], userGesture: true });
+    const opened = () => world.callsTo("tabs.create").slice(1).map(([url]) => url);
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      windowOpen("https://example.org/a");
+      await settle();
+      now += 1_000;
+      windowOpen("https://example.org/b");
+      await settle();
+      expect(opened()).toEqual(["https://example.org/a"]);
+
+      now -= 60 * 60_000;
+      now += 3_000;
+      windowOpen("https://example.org/c");
+      await settle();
+      expect(opened()).toEqual(["https://example.org/a", "https://example.org/c"]);
+
+      // Spaced from the link it opened after the step, as before it.
+      now += 1_000;
+      windowOpen("https://example.org/d");
+      await settle();
+      now += 2_000;
+      windowOpen("https://example.org/e");
+      await settle();
+      expect(opened()).toEqual(["https://example.org/a", "https://example.org/c", "https://example.org/e"]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("forgets the tab when the debugger leaves it, as when the person cancels Chrome's debugging bar", async () => {
@@ -710,8 +984,8 @@ describe("the offscreen peer hears only the extension", () => {
   it.each(strangers)("answers no message from %s", async (_, sender) => {
     await send({ target: "background", type: "ensure-engine" });
     const before = engine().shutdowns;
+    expect(await askPeer(world, {}, sender)).toBeUndefined();
     for (const message of [
-      { target: "engine", type: "http-request", peerPubKeyZ32: PEER, serviceId: SERVICE, method: "GET", path: "/", headers: [], bodyB64: null },
       { target: "engine", type: "ping" },
       { target: "engine", type: "stop" },
     ]) {
@@ -761,6 +1035,56 @@ describe("the toolbar button", () => {
     expect(world.callsTo("windows.update")).toEqual([[tab.windowId, { focused: true }]]);
   });
 
+  it("opens one tab when pressed again before the first one opened, or as a first install opens it", async () => {
+    // Pressed twice while the peer starts (nothing shows yet), and once more as the install opens the app.
+    fire(world.chrome.action.onClicked);
+    fire(world.chrome.action.onClicked);
+    fire(world.chrome.runtime.onInstalled, { reason: "install" });
+    await settle();
+    expect(world.callsTo("tabs.create")).toEqual([[world.chrome.runtime.getURL("app.html")]]);
+  });
+
+  it("opens one tab on a double-click, though Chrome lists a new tab only once its page loads", async () => {
+    await send({ target: "background", type: "ensure-engine" });
+    // As in Chrome: the tab is there when `tabs.create` answers, its page (what the worker sees) some 25 ms later.
+    const create = world.chrome.tabs.create.bind(world.chrome.tabs);
+    world.chrome.tabs.create = (async (props: { url: string }) => {
+      const tab = await create(props);
+      const opened = world.tabs.get(tab.id!)!;
+      world.tabs.delete(tab.id!);
+      setTimeout(() => world.tabs.set(opened.id, opened), 25);
+      return tab;
+    }) as typeof world.chrome.tabs.create;
+    fire(world.chrome.action.onClicked);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    fire(world.chrome.action.onClicked);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(world.callsTo("tabs.create")).toHaveLength(1);
+    expect(world.callsTo("tabs.update")).toEqual([[expect.any(Number), { active: true }]]);
+  });
+
+  it("opens no second tab when pressed while an update opens again the pages Update and restart closed", async () => {
+    const app = world.chrome.runtime.getURL("app.html");
+    world.tabs.clear();
+    world.local.set("ghostly_reopen_after_update", [`${app}#/chats`]);
+    world.calls.length = 0;
+    // As in Chrome: the tab is there when `tabs.create` answers, its page (what the worker sees) some 25 ms later.
+    const create = world.chrome.tabs.create.bind(world.chrome.tabs);
+    world.chrome.tabs.create = (async (props: { url: string }) => {
+      const tab = await create(props);
+      const opened = world.tabs.get(tab.id!)!;
+      world.tabs.delete(tab.id!);
+      setTimeout(() => world.tabs.set(opened.id, opened), 25);
+      return tab;
+    }) as typeof world.chrome.tabs.create;
+    // The tab "Update and restart" closed is gone, so the person presses the toolbar button as the new version starts.
+    fire(world.chrome.runtime.onInstalled, { reason: "update", previousVersion: "0.4.0" });
+    fire(world.chrome.action.onClicked);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(world.callsTo("tabs.create")).toEqual([[`${app}#/chats`]]);
+    expect(world.callsTo("tabs.update")).toEqual([[expect.any(Number), { active: true }]]);
+  });
+
   it("opens the app even when the peer does not start, so the page can say why", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout"] });
     try {
@@ -790,17 +1114,7 @@ describe("the offscreen peer", () => {
     engineControl().respond = async () => {
       throw tooLarge;
     };
-    const reply = await send({
-      target: "engine",
-      type: "http-request",
-      peerPubKeyZ32: PEER,
-      serviceId: SERVICE,
-      method: "GET",
-      path: "/",
-      headers: [],
-      bodyB64: null,
-    });
-    expect(reply).toEqual({ ok: false, code: "too-large", message: "Response too large" });
+    expect(await askPeer(world)).toEqual({ ok: false, code: "too-large", message: "Response too large" });
     expect(engine().requests[0].init.body).toBeNull();
   });
 });

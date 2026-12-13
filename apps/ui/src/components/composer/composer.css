@@ -66,13 +66,22 @@
      in the empty field once the window narrowed with the chat open, and drew both scrollbars across it. */
   overflow-x: hidden;
 }
-.composer-textarea::placeholder { color: var(--color-text-muted); }
+/* The placeholder stays on the field's one line, cut at its edge: on a narrow phone at a larger browser text size it
+   wrapped, and its second line was cut through. */
+.composer-textarea::placeholder { color: var(--color-text-muted); white-space: nowrap; overflow: hidden; }
 /* The message field with the keyboard focus: the well is ringed (the field itself has no edge of its own). */
 .composer-field:has(.composer-textarea:focus-visible) { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
 .composer-textarea:disabled { opacity: 0.5; }
 
 /* Recording takes the field's place, in the field's shape. */
 .composer-row > .voice-bar { border-radius: 22px; background: var(--composer-well); box-shadow: inset 0 0 0 1px var(--composer-well-edge); }
+
+/* Forced colors (Windows Contrast themes) drop the shadow and paint the well the page's colour: the field would read
+   as loose text. An outline drawn inside it instead, so nothing moves; the focused field's ring above still wins. */
+@media (forced-colors: active) {
+  .composer-field,
+  .composer-row > .voice-bar { outline: 1px solid CanvasText; outline-offset: -1px; }
+}
 
 @media (max-width: 767px) {
   .composer-field { min-height: 48px; border-radius: 24px; }
@@ -96,21 +105,24 @@
 }
 
 /* The + menu: a coloured glyph per row, as WhatsApp's attach menu. Light themes take darker inks, so every glyph
-   keeps 3:1 on the menu. */
+   keeps 3:1 on the menu. Its floor stays inside the screen: 13rem is 416px at twice the browser's text size, and a
+   phone's sheet ran past a 375px screen's edge with its rows. */
 .composer-menu {
   --attach-payment: #ffbc38;
+  --attach-escrow: #38bdf8;
   --attach-identity: #21c7b0;
   --attach-services: #6fd36b;
   --attach-apps: #ff8a3d;
   --attach-document: #a28bff;
   --attach-media: #4fa3ff;
   --attach-camera: #ff5c8d;
-  min-width: 13rem;
+  min-width: min(13rem, calc(100vw - 1rem));
   padding-block: 6px;
   border-radius: 16px;
 }
 :root[data-theme="light"] .composer-menu {
   --attach-payment: #a15f00;
+  --attach-escrow: #0369a1;
   --attach-identity: #00786a;
   --attach-services: #2c7a1f;
   --attach-apps: #b04a00;
@@ -118,10 +130,12 @@
   --attach-media: #005fc4;
   --attach-camera: #c8124f;
 }
+/* The label follows the text size, as the hint under it (text-xs) does: at 15px it stayed put, and a larger text size
+   drew Payment's hint larger than its label. */
 .composer-menu [data-menu-item] {
   gap: 14px;
   padding: 10px 16px;
-  font-size: 15px;
+  font-size: 0.9375rem;
   color: var(--color-text-primary);
 }
 .composer-menu [data-menu-item]:focus-visible { box-shadow: inset 0 0 0 2px var(--color-accent); }
@@ -129,6 +143,7 @@
 .composer-menu [data-menu-item]:disabled .composer-menu-icon { opacity: 0.4; filter: grayscale(0.5); }
 .composer-menu-icon { display: flex; }
 .composer-menu-icon[data-action="payment"] { color: var(--attach-payment); }
+.composer-menu-icon[data-action="escrow"] { color: var(--attach-escrow); }
 .composer-menu-icon[data-action="identity"] { color: var(--attach-identity); }
 .composer-menu-icon[data-action="services"] { color: var(--attach-services); }
 .composer-menu-icon[data-action="apps"] { color: var(--attach-apps); }

@@ -27,10 +27,15 @@ const hex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, "0"
 const unhex = (s: string) => Uint8Array.from(s.match(/../g)!, x => parseInt(x, 16));
 
 function normalizeNostrKey(input: string): string {
-  const value = input.trim();
-  if (HEX64.test(value.toLowerCase())) return value.toLowerCase();
-  if (value.startsWith("npub1")) {
-    try { const decoded = nip19Decode(value); if (decoded.type === "npub") return decoded.data; } catch { /* fall through */ }
+  const trimmed = input.trim();
+  // A NIP-21 link (`nostr:npub1…`, the scheme in any case) names a key only as an npub: a profile or an event is refused.
+  const link = /^nostr:/i.test(trimmed);
+  const value = link ? trimmed.slice("nostr:".length) : trimmed;
+  if (!link && HEX64.test(value.toLowerCase())) return value.toLowerCase();
+  // bech32 is one case: all upper (a QR code's) reads as lower, mixed case stays refused.
+  const bech = value === value.toUpperCase() ? value.toLowerCase() : value;
+  if (bech.startsWith("npub1")) {
+    try { const decoded = nip19Decode(bech); if (decoded.type === "npub") return decoded.data; } catch { /* fall through */ }
   }
   throw new Error("Enter a Nostr public key: npub1… or 64 hex characters");
 }
@@ -43,7 +48,7 @@ function nostrSigner(id: "nip07" | "nip46"): InAppSigner<NostrEvent> {
     fields: id === "nip46" ? [{ name: "bunker", label: "Signer connection link", kind: "secret", placeholder: "bunker://…" }] : undefined,
     platforms: id === "nip07" ? ["web", "desktop"] : undefined,
     available: id === "nip07" ? () => !!extensionSigner() : undefined,
-    run: (ctx, work) => withNostrSigner({ bunker: id === "nip46" ? ctx.values.bunker : undefined, signal: ctx.signal, onAuth: ctx.onAuthUrl }, signer => {
+    run: (ctx, work) => withNostrSigner({ bunker: id === "nip46" ? ctx.values.bunker : undefined, signal: ctx.signal, onAuth: ctx.onAuthUrl, timeoutMs: ctx.waitMs }, signer => {
       const session: SignerSession<NostrEvent> = {
         subject: async () => normalizeNostrKey(await signer.getPublicKey()),
         sign: async statement => {

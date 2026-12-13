@@ -138,13 +138,6 @@ export async function measureVoice(path: string): Promise<{ voice: VoiceMeasure 
   return voice ? { voice } : { problem: "no sound in it", notSound: true };
 }
 
-/** The whole sound in `path`, in memory. */
-export async function decodeSound(path: string): Promise<Sound> {
-  const collector = new Collector();
-  await streamSound(path, collector);
-  return collector.sound();
-}
-
 /** Decodes the sound in `path` into `sink`, by this module's decoders or else ffmpeg. */
 export async function streamSound(path: string, sink: SoundSink): Promise<void> {
   let own: Error | undefined;
@@ -163,37 +156,40 @@ export async function streamSound(path: string, sink: SoundSink): Promise<void> 
   }
 }
 
-/** The sound in a file this module decodes itself, or null for a kind it leaves to ffmpeg. */
-export async function decodeBytes(bytes: Uint8Array): Promise<Sound | null> {
-  const collector = new Collector();
-  return (await streamBytes(bytes, collector)) ? collector.sound() : null;
-}
-
 type Kind = "wav" | "webm" | "ogg" | "mp3" | null;
+
+/**
+ * An AAC frame in ADTS (a plain .aac): MPEG audio's frame sync with the layer bits 00, which MPEG audio reserves. Read
+ * as an MP3, a 7.3 s note measured 0.3 s of noise the MP3 decoder found in it; ffmpeg reads it.
+ */
+const adts = (bytes: Uint8Array, at = 0) => bytes[at] === 0xff && (bytes[at + 1]! & 0xf6) === 0xf0;
 
 /** The kind of sound a file's first bytes say it is, of those this module decodes itself. */
 function kindOf(head: Uint8Array): Kind {
   if (ascii(head, 0, 4) === "RIFF" && ascii(head, 8, 4) === "WAVE") return "wav";
   if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return "webm";
   if (ascii(head, 0, 4) === "OggS") return "ogg";
-  if (ascii(head, 0, 3) === "ID3" || (head[0] === 0xff && (head[1]! & 0xe0) === 0xe0)) return "mp3";
+  if (ascii(head, 0, 3) === "ID3" || (head[0] === 0xff && (head[1]! & 0xe0) === 0xe0 && !adts(head))) return "mp3";
   return null;
 }
 
-/** Feeds `sink` the sound of a kind this module decodes itself; false for a kind it leaves to ffmpeg. */
-async function streamBytes(bytes: Uint8Array, sink: SoundSink): Promise<boolean> {
-  const kind = kindOf(bytes);
-  if (kind === "wav") { streamWav(bytes, sink); return true; }
-  if (kind === "mp3") { await streamMp3(slices(bytes, MP3_PIECE), sink); return true; }
-  return kind ? streamOpusOf(kind, bytes, sink) : false;
+/** Where the sound starts after an ID3v2 tag (its size is four 7-bit bytes; a footer adds 10). */
+function afterId3(head: Uint8Array): number {
+  return 10 + (((head[6]! & 0x7f) << 21) | ((head[7]! & 0x7f) << 14) | ((head[8]! & 0x7f) << 7) | (head[9]! & 0x7f)) + (head[5]! & 0x10 ? 10 : 0);
 }
 
-/** As `streamBytes`, reading the file only as far as its decoder goes; a kind left to ffmpeg is not read past its head. */
+/**
+ * Feeds `sink` the sound of a kind this module decodes itself, reading the file only as far as its decoder goes; false
+ * for a kind it leaves to ffmpeg, not read past its head.
+ */
 async function streamFile(path: string, sink: SoundSink): Promise<boolean> {
   const file = await open(path);
   try {
     const { size } = await file.stat();
-    const kind = kindOf(await readAt(file, 0, Math.min(size, 12)));
+    const head = await readAt(file, 0, Math.min(size, 12));
+    let kind = kindOf(head);
+    // An ID3 tag goes before AAC in ADTS too: what follows it says which.
+    if (kind === "mp3" && head.length >= 10 && ascii(head, 0, 3) === "ID3" && adts(await readAt(file, afterId3(head), 2))) kind = null;
     if (kind === "wav") { await streamWavFile(file, size, sink); return true; }
     if (kind === "mp3") { await streamMp3(piecesOf(file, size, MP3_PIECE), sink); return true; }
     if (!kind) return false;
@@ -222,10 +218,6 @@ async function readAt(file: FileHandle, at: number, length: number, into = Buffe
   return into.subarray(0, got);
 }
 
-function* slices(bytes: Uint8Array, piece: number): Generator<Uint8Array> {
-  for (let at = 0; at < bytes.length; at += piece) yield bytes.subarray(at, at + piece);
-}
-
 /** The file in pieces of `piece` bytes, each read into the same buffer once the one before is used. */
 async function* piecesOf(file: FileHandle, size: number, piece: number): AsyncGenerator<Uint8Array> {
   const buffer = Buffer.allocUnsafe(piece);
@@ -249,12 +241,11 @@ function mix(channels: readonly Float32Array[], length: number): Float32Array {
 
 // ---------- WAV ----------
 
-/** PCM (8, 16, 24 or 32 bit) or float (32 or 64 bit) WAV. A data chunk whose size is unknown (a pipe) runs to the end. */
-export function decodeWav(bytes: Uint8Array): Sound {
-  const collector = new Collector();
-  streamWav(bytes, collector);
-  return collector.sound();
-}
+
+/** The channels and rates a WAV's sound may have (ffmpeg's DSD at 705.6 kHz among them). */
+const WAV_MAX_CHANNELS = 255;
+const WAV_MIN_RATE = 1_000;
+const WAV_MAX_RATE = 768_000;
 
 /** The format of a WAV and where its samples are; null while its header is not all there. */
 function wavHeader(bytes: Uint8Array): { format: number; channels: number; sampleRate: number; bits: number; from: number; to: number } | null {
@@ -275,6 +266,9 @@ function wavHeader(bytes: Uint8Array): { format: number; channels: number; sampl
       if (format === 0xfffe && size >= 26) { if (body + 26 > bytes.length) return null; format = view.getUint16(body + 24, true); }
     } else if (id === "data") {
       if (!channels || !sampleRate || !bits) throw new NotSound("a WAV without its format");
+      // What is read and kept goes with the channels and the rate: a header past any sound's takes no memory.
+      if (channels > WAV_MAX_CHANNELS || sampleRate < WAV_MIN_RATE || sampleRate > WAV_MAX_RATE)
+        throw new NotSound(`a WAV with ${channels} channel${channels === 1 ? "" : "s"} at ${sampleRate} Hz, which no sound has`);
       const to = size === 0 || size === 0xffffffff ? Infinity : body + size;
       return { format, channels, sampleRate, bits, from: body, to };
     }
@@ -297,17 +291,10 @@ function sampleReader(view: DataView, format: number, bits: number): ((at: numbe
 /** Frames of a channel each pushed at a time: few enough to keep nothing large, many enough for few calls. */
 const PIECE_FRAMES = 4096;
 
-function streamWav(bytes: Uint8Array, sink: SoundSink): void {
-  const header = wavHeader(bytes);
-  if (!header) throw new NotSound("a WAV without sound");
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const read = sampleReader(view, header.format, header.bits);
-  if (!read) throw new Error(`a WAV in a format not read here (${header.format}, ${header.bits} bit)`);
-  sink.start(header.sampleRate);
-  pushWavFrames(view, header.from, Math.min(bytes.length, header.to), header.channels, header.bits / 8, read, sink);
-}
-
-/** As `streamWav`, reading the file a piece of frames at a time until the sink wants no more. */
+/**
+ * PCM (8, 16, 24 or 32 bit) or float (32 or 64 bit) WAV, read a piece of frames at a time until the sink wants no
+ * more. A data chunk whose size is unknown (a pipe) runs to the end.
+ */
 async function streamWavFile(file: FileHandle, size: number, sink: SoundSink): Promise<void> {
   let header: ReturnType<typeof wavHeader> = null;
   for (let length = HEAD_BYTES; !header; length *= 2) {
@@ -345,6 +332,13 @@ function pushWavFrames(view: DataView, from: number, to: number, channels: numbe
 
 // ---------- Opus (WebM, Ogg) ----------
 
+/**
+ * Opus packets a demuxer keeps: as many as the longest voice note read past its limit can have, at 2.5 ms (Opus's
+ * shortest packet) each. Past it a file is longer than a voice note anyway. Before, a 1 MB WebM of blocks each lacing
+ * 256 empty frames held ~8 KB of heap per byte read, and took the daemon down out of memory.
+ */
+export const MAX_OPUS_PACKETS = Math.ceil((VOICE_LIMITS.maxDurationMs + PAST_LIMIT_MS) / 2.5);
+
 export interface OpusStream {
   /** The OpusHead (RFC 7845): channels, pre-skip, channel mapping. */
   head: Uint8Array | null;
@@ -381,7 +375,7 @@ export function demuxWebm(bytes: Uint8Array): OpusStream | null {
   const tracks: Track[] = [];
   const blocks: { track: number; data: Uint8Array }[] = [];
   let at = 0;
-  while (at < bytes.length) {
+  while (at < bytes.length && blocks.length < MAX_OPUS_PACKETS) {
     const id = vint(bytes, at, true);
     if (!id) break;
     const size = vint(bytes, at + id.length, false);
@@ -402,7 +396,7 @@ export function demuxWebm(bytes: Uint8Array): OpusStream | null {
     else if (id.value === 0x9f && track) track.channels = uint(data);
     else if (id.value === 0xa3 || id.value === 0xa1) {
       const number = vint(data, 0, false);
-      if (number) for (const frame of laced(data, number.length)) blocks.push({ track: number.value, data: frame });
+      if (number) for (const frame of laced(data, number.length).slice(0, MAX_OPUS_PACKETS - blocks.length)) blocks.push({ track: number.value, data: frame });
     }
     at = end;
   }
@@ -460,7 +454,7 @@ export function demuxOgg(bytes: Uint8Array): OpusStream | null {
   let packet: Uint8Array[] = [];
   let endGranule: number | undefined;
   let at = 0;
-  while (at + 27 <= bytes.length && ascii(bytes, at, 4) === "OggS") {
+  while (at + 27 <= bytes.length && ascii(bytes, at, 4) === "OggS" && frames.length < MAX_OPUS_PACKETS) {
     const segments = bytes[at + 26]!;
     const table = bytes.subarray(at + 27, at + 27 + segments);
     let pos = at + 27 + segments;
@@ -471,6 +465,7 @@ export function demuxOgg(bytes: Uint8Array): OpusStream | null {
       serial = pageSerial;
       if (granule >= 0) endGranule = granule;
       for (const size of table) {
+        if (frames.length >= MAX_OPUS_PACKETS) break;
         packet.push(bytes.subarray(pos, pos + size));
         pos += size;
         if (size < 255) {
@@ -485,12 +480,6 @@ export function demuxOgg(bytes: Uint8Array): OpusStream | null {
   }
   if (!head) return null;
   return { head, channels: head[9] ?? 1, frames, endGranule };
-}
-
-export async function decodeOpus(stream: OpusStream): Promise<Sound> {
-  const collector = new Collector();
-  await streamOpus(stream, collector);
-  return collector.sound();
 }
 
 /** Opus frames decoded at a time: about 2 s of sound at 20 ms a frame. */
@@ -517,6 +506,8 @@ async function streamOpus(stream: OpusStream, sink: SoundSink): Promise<void> {
       const length = Math.min(decoded.samplesDecoded, left);
       left -= length;
       if (!sink.push(decoded.channelData, length)) return;
+      // The daemon's other work goes on between batches: a 14-minute note decoded in one turn held it 2.2 s.
+      await new Promise((resolve) => setImmediate(resolve));
     }
   } finally {
     decoder.free();
@@ -525,14 +516,11 @@ async function streamOpus(stream: OpusStream, sink: SoundSink): Promise<void> {
 
 // ---------- MP3 ----------
 
-export async function decodeMp3(bytes: Uint8Array): Promise<Sound> {
-  const collector = new Collector();
-  await streamMp3(slices(bytes, MP3_PIECE), collector);
-  return collector.sound();
-}
-
-/** MP3 bytes handed to the decoder at a time: about 16 s of a 128 kbit/s file. */
-const MP3_PIECE = 256 * 1024;
+/**
+ * MP3 bytes handed to the decoder at a time, each in a turn of its own (a read between them): about 1 s of a 128 kbit/s
+ * file, 16 s of a voice note's 8 kbit/s. At 256 KiB, a 8 kbit/s piece was over four minutes, decoded in one turn.
+ */
+const MP3_PIECE = 16 * 1024;
 
 /** The MP3 in `pieces`, decoded one at a time (the decoder copies each in before the next is asked for). */
 async function streamMp3(pieces: Iterable<Uint8Array> | AsyncIterable<Uint8Array>, sink: SoundSink): Promise<void> {
@@ -604,7 +592,12 @@ export function streamFfmpeg(path: string, sink: SoundSink, command = process.en
     child.stderr.on("data", (chunk: Buffer) => { if (errors.length < 2000) errors += chunk.toString(); });
     child.on("error", (error: NodeJS.ErrnoException) => {
       clearTimeout(timer);
-      reject(new Error(error.code === "ENOENT" ? "no decoder here for this kind of audio (install ffmpeg to read it)" : `ffmpeg: ${error.message}`));
+      // The ffmpeg GHOSTLY_FFMPEG names not being there is the setting's fault: installing ffmpeg would not change it.
+      const setting = process.env.GHOSTLY_FFMPEG;
+      const missing = setting && command === setting
+        ? `GHOSTLY_FFMPEG (${setting}) is not there: set it to ffmpeg's path, or unset it to use the one on the PATH`
+        : "no decoder here for this kind of audio (install ffmpeg to read it)";
+      reject(new Error(error.code === "ENOENT" ? missing : `ffmpeg: ${error.message}`));
     });
     child.on("close", (code) => {
       clearTimeout(timer);

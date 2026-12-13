@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { MessageBubble } from "../../components/MessageBubble";
@@ -79,7 +80,7 @@ describe("the Forward to… picker", () => {
   function Where() {
     return <p data-testid="where">{useLocation().pathname}</p>;
   }
-  const open = (messages: ChatMessage[], from = "link-bo", language?: "pt" | "ar") => renderApp(<Routes>
+  const open = (messages: ChatMessage[], from = "link-bo", language?: "pt" | "ar" | "ja") => renderApp(<Routes>
     <Route path="/here" element={<ForwardDialog from={from} messages={messages} onClose={() => {}} />} />
     <Route path="*" element={<Where />} />
   </Routes>, { route: "/here", language });
@@ -342,6 +343,24 @@ describe("the Forward to… picker", () => {
     expect(screen.queryByTestId("forward-error")).toBeNull();
   });
 
+  // A refusal's brackets and colon were English ones glued around the translated parts: "Ana (2 件中 1 件送信済み): …".
+  it("says how much a chat got with the language's own brackets and colon, its name still isolated", async () => {
+    const all = [message({ id: "a", timestamp: 1 }), message({ id: "b", timestamp: 2 })];
+    fakeEngine.on("forwardMessages", ({ to, messageIds }: { to: string[]; messageIds: string[] }) => ({ results: to.map(t => {
+      const sent = t === "link-ana" ? ["a"] : t === "link-bo" ? [] : messageIds;
+      return { to: t, messageIds: sent.map(id => `me_${id}`), sent, error: sent.length < messageIds.length ? "You are offline" : null };
+    }) }));
+    const { user } = open(all, "link-1", "ja");
+    const rows = screen.getAllByTestId("forward-target");
+    await user.click(rows[0]!);
+    await user.click(rows[2]!);
+    await user.click(screen.getByTestId("forward-send"));
+    const [ana, bo] = within(screen.getByTestId("forward-error")).getAllByRole("listitem");
+    expect(ana).toHaveTextContent(/^Ana（2 件中 1 件送信済み）：\S/);
+    expect(bo).toHaveTextContent(/^Bo：\S/);
+    expect(ana!.querySelector("bdi")).toHaveTextContent(/^Ana$/);
+  });
+
   // In one Arabic string a Latin name's end punctuation went to the line's side: "Ana!" read "!Ana", and the chosen names
   // ran in English order. Each name is isolated, as in the rows above.
   it("keeps each chat's name in its own direction in an Arabic line", async () => {
@@ -474,6 +493,22 @@ describe("the Forward to… picker", () => {
     expect(fakeEngine.callsTo("forwardMessages")).toHaveLength(1);
   });
 
+  it("asks before forwarding a file whose name or type looks like a key, as sending it from the composer would", async () => {
+    const NSEC = "nsec1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqstywftw";
+    expect(forwardSecret([message({ text: "", file: { ...PICTURE, name: `${NSEC}.txt`, mime: "text/plain" } })])).toMatchObject({ kind: "nsec" });
+    expect(forwardSecret([message({ text: "", file: { ...PICTURE, name: `nsec1:${NSEC.slice(5)}.txt` } })])).toMatchObject({ kind: "nsec" });
+    expect(forwardSecret([message({ text: "", file: { ...PICTURE, mime: `text/${NSEC}` } })])).toMatchObject({ kind: "nsec" });
+    expect(forwardSecret([message({ text: SEED, file: PICTURE })])).toMatchObject({ kind: "mnemonic" });
+    expect(forwardSecret([message({ text: "", file: PICTURE })])).toBeNull();
+    fakeEngine.on("forwardMessages", ({ to }: { to: string[] }) => ({ results: to.map(t => ({ to: t, messageIds: [], error: null })) }));
+    const { user } = open([message({ text: "", file: { ...PICTURE, name: `${NSEC}.txt` } })]);
+    await user.click(screen.getAllByTestId("forward-target")[0]!);
+    await user.click(screen.getByTestId("forward-send"));
+    expect(screen.getByTestId("secret-guard")).toHaveAttribute("data-kind", "nsec");
+    await user.click(screen.getByTestId("secret-guard-cancel"));
+    expect(fakeEngine.callsTo("forwardMessages")).toEqual([]);
+  });
+
   // The guard is the picker's child in React's tree (portalled out of it): React handed the guard's cancel to the
   // picker's too, and one Escape closed both, the chosen chats with them.
   it("Escape on the seed question closes only the question: the picker stays with its chats chosen", async () => {
@@ -503,6 +538,42 @@ describe("choosing several", () => {
   }
   const messages = [message({ id: "a", text: "first", timestamp: 1 }), message({ id: "p", paymentId: "pay-1", timestamp: 2 }), message({ id: "b", text: "second", timestamp: 3 })];
 
+  it("a change of the chat goes over its history only while messages are chosen", async () => {
+    // The rows drawn without the list's own map, so only the hook's pass over it counts.
+    function Rows({ messages }: { messages: ChatMessage[] }) {
+      const forwarding = useForwarding("link-bo", messages);
+      return <>{Array.from(messages, m => <MessageBubble key={m.id} message={m} peerPubKey="peer" onDelete={() => {}} {...forwarding.rowProps(m)} />)}{forwarding.bar}</>;
+    }
+    const { user, rerender } = renderApp(<Rows messages={messages} />);
+    // A message that came while nothing is chosen (each one, mark and reaction of a long chat): the history is not indexed.
+    const came = [...messages, message({ id: "c", text: "third", timestamp: 4 })];
+    const indexed = vi.spyOn(came, "map");
+    rerender(<Rows messages={came} />);
+    expect(indexed).not.toHaveBeenCalled();
+    // Chosen, one deleted meanwhile is let go.
+    await user.click(screen.getAllByTestId("message-options")[0]!);
+    await user.click(screen.getByTestId("message-select-start"));
+    expect(screen.getByTestId("select-bar")).toBeInTheDocument();
+    rerender(<Rows messages={came.filter(m => m.id !== "a")} />);
+    expect(screen.queryByTestId("select-bar")).toBeNull();
+  });
+
+  it("at a phone's largest text size the buttons can go under the line: the select bar and Forward to…'s footer wrap, the buttons at the end", async () => {
+    // Kept on one line, Forward ran off the screen and the dialog's hint was squeezed to nothing (e2e: forward-text-size).
+    const { user } = renderApp(<Timeline messages={messages} />);
+    await user.click(screen.getAllByTestId("message-options")[2]!);
+    await user.click(screen.getByTestId("message-select-start"));
+    expect(screen.getByTestId("select-bar")).toHaveClass("flex", "flex-wrap");
+    expect(screen.getByTestId("select-forward")).toHaveClass("ms-auto");
+    await user.click(screen.getByTestId("select-forward"));
+    const buttons = screen.getByTestId("forward-send").parentElement!;
+    expect(screen.getByTestId("forward-cancel").parentElement).toBe(buttons);
+    expect(buttons).toHaveClass("ms-auto", "flex", "flex-wrap", "justify-end");
+    expect(buttons.parentElement).toHaveClass("flex", "flex-wrap");
+    // The hint keeps 6rem beside the buttons before they go under it.
+    expect(screen.getByTestId("forward-chosen").parentElement).toHaveClass("flex-1", "basis-24");
+  });
+
   it("Select starts it; rows become checkboxes, a payment cannot be chosen, Forward takes them in order", async () => {
     const { user } = renderApp(<Timeline messages={messages} />);
     await user.click(screen.getAllByTestId("message-options")[2]!);
@@ -526,6 +597,26 @@ describe("choosing several", () => {
     expect(fakeEngine.callsTo("forwardMessages")).toEqual([{ linkId: "link-bo", messageIds: ["a", "b"], to: ["link-ana", "group:g1"] }]);
     // Sent: the choice is over.
     expect(screen.queryByTestId("select-bar")).toBeNull();
+  });
+
+  it("Forward to… open from a ⋮ closes when the contact deletes its message for everyone, the focus on the next message's ⋮", async () => {
+    let take = (_id: string) => {};
+    function Live() {
+      const [shown, setShown] = useState(messages);
+      take = (id) => setShown((all) => all.filter((m) => m.id !== id));
+      return <div data-message-list><Timeline messages={shown} /></div>;
+    }
+    const { user } = renderApp(<Live />);
+    const options = (text: string) => within(screen.getByText(text).closest<HTMLElement>("[data-message-row]")!).getByTestId("message-options");
+    options("first").focus();
+    await user.keyboard("{Enter}");
+    screen.getByTestId("message-forward").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("forward-dialog")).toContainElement(document.activeElement as HTMLElement);
+    act(() => take("a"));
+    expect(screen.queryByTestId("forward-dialog")).toBeNull();
+    expect(screen.queryByText("first")).toBeNull();
+    expect(document.activeElement).toBe(screen.getAllByTestId("message-options")[0]);
   });
 
   it("Escape, ✕ or taking the last one off ends it", async () => {
@@ -568,6 +659,22 @@ describe("choosing several", () => {
     expect(screen.getByTestId("select-bar")).toBeInTheDocument();
     dialog.remove();
     act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })); });
+    expect(screen.queryByTestId("select-bar")).toBeNull();
+  });
+
+  // A field that leaves Escape alone while an input method composes in it (the chat's search): the key only dropped a
+  // candidate, and the choice ended under it.
+  it("an Escape that only drops an input method's candidate in a field leaves the choice", async () => {
+    const { user } = renderApp(<><Timeline messages={messages} /><input aria-label="Search" /></>);
+    await user.click(screen.getAllByTestId("message-options")[0]!);
+    await user.click(screen.getByTestId("message-select-start"));
+    const field = screen.getByRole("textbox", { name: "Search" });
+    act(() => field.focus());
+    const composing = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true, keyCode: 229 });
+    act(() => { field.dispatchEvent(composing); });
+    expect(screen.getByTestId("select-bar")).toBeInTheDocument();
+    expect(composing.defaultPrevented).toBe(false);
+    act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
     expect(screen.queryByTestId("select-bar")).toBeNull();
   });
 

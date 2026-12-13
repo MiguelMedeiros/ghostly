@@ -10,7 +10,7 @@ export function announceJoins(hub: EventHub, node: GhostlyNode): () => void {
   const say = (chat: string) => {
     if (hub.said(chat, "join")) return;
     hub.markSaid(chat, "join");
-    const nick = node.getState().settings.nick?.trim();
+    const nick = node.getSettings().nick?.trim();
     void node.sendMessage({ linkId: chat, text: nick ? `👋 ${nick} joined` : "👋 joined" }).catch(() => {});
   };
   return hub.onEvent((event) => {
@@ -19,7 +19,9 @@ export function announceJoins(hub: EventHub, node: GhostlyNode): () => void {
     // names a chat.
     const live = event.type === "chat.connection" && event.live;
     if (!chat || !(live || event.type === "chat.joined") || hub.said(chat, "join")) return;
-    const link = node.getState().links.find((l) => l.id === chat);
+    // That chat's view alone: a chat whose join is never said (no name yet, or its contact's never came) built every
+    // chat's view each time it went live, every chat once at a daemon's start (30-80 ms a build at 2,000 chats).
+    const link = node.chatView(chat);
     if (!link?.profile) return;
     // The joiner once its first pairing is live; the other side when a notice arrives (said once either way).
     if (live && link.pairingProgress?.role === "joiner") say(chat);

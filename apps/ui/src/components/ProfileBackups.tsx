@@ -17,6 +17,8 @@ import { Select } from "./ui/Select";
 import { ButtonGroup, Field, FieldGrid, InputGroup, Truncate } from "./layout";
 import { said } from "../lib/notices";
 import { fillNames } from "../lib/fillNodes";
+import { listText } from "../lib/listText";
+import { isolate } from "../lib/ownStatus";
 import { exactText } from "../lib/exactText";
 
 const EMPTY_S3: S3Config = { endpoint: "", region: "us-east-1", bucket: "", prefix: "ghostly", accessKeyId: "", secretAccessKey: "" };
@@ -51,6 +53,8 @@ export function ProfileBackups({ canSwitch, openBackup = false }: { canSwitch: b
   // A backup is sealed with a passphrase unless the person chooses otherwise, and says so once more.
   const [protection, setProtection] = useState<Protection>("passphrase"), [understood, setUnderstood] = useState(false);
   const [done, setDone] = useState("");
+  // A finished backup empties the passphrase, so Download is off when the progress closes: the focus goes to this line.
+  const doneLine = useRef<HTMLDivElement>(null);
   const [content, setContent] = useState<Content>("everything");
   // What each kind of backup would carry of the files' bytes, read from the file store once Back up is open.
   const [sizes, setSizes] = useState<BackupSizes | null>(null);
@@ -156,14 +160,15 @@ export function ProfileBackups({ canSwitch, openBackup = false }: { canSwitch: b
     const entry = await restoreForTakeover(target.opened, target.guard, watch);
     setRestorePass(""); setGuarded(null);
     if (canSwitch) switchProfile(entry.id, { route: "/" });
-    else setDone(t("profile.backups.restored", { name: entry.name }));
+    else setDone(t("profile.backups.restored", { name: isolate(entry.name) }));
   });
   /** `replacing`: the original, which the profile page of the copy then offers to remove, with its usual checks. */
   const finish = async (opened: OpenedProfileBackup, replacing: ProfileEntry | undefined, watch: ReturnType<typeof start>) => {
     const entry = await restoreOpenedBackup(opened, watch, unchecked.current.has(opened) ? markUncheckedRestore : undefined);
     setRestorePass(""); setSameDevice(null);
     if (canSwitch) switchProfile(entry.id, { route: replacing ? `/profile?replace=${encodeURIComponent(replacing.id)}` : "/profile" });
-    else setDone(t("profile.backups.restored", { name: entry.name }));
+    // The name isolated in a line in the page's direction: "Club!" read "!Club" in Arabic.
+    else setDone(t("profile.backups.restored", { name: isolate(entry.name) }));
   };
   // Replace needs the copy running and the original removable: never the first profile.
   const replaceable = canSwitch ? sameDevice?.originals.find((entry) => entry.id) : undefined;
@@ -172,7 +177,10 @@ export function ProfileBackups({ canSwitch, openBackup = false }: { canSwitch: b
 
   return (
     <Section title={t("profile.backups.title")} testId="profile-backups">
-      {job && <BackupProgress job={job} onCancel={cancel} />}
+      {/* What came of a backup, a restore or S3, said: the line under the card has no role. Mounted before it, first in
+          the card (a last child would draw a line under the one before it). */}
+      <p role="status" className="sr-only" data-testid="backup-done-said">{done}</p>
+      {job && <BackupProgress job={job} onCancel={cancel} returnTo={doneLine} />}
       <Row label={t("profile.backups.backUp")} hint={t("profile.backups.backUpHint")} info={t("profile.backups.holds")}><Button data-testid="backup-open" onClick={() => toggle("backup")}>{open === "backup" ? t("common.close") : t("profile.backups.backUpOpen")}</Button></Row>
       {open === "backup" && (
         <Field testId="backup-content" label={t("profile.backups.content.label")} info={t("profile.backups.content.info")}
@@ -239,15 +247,15 @@ export function ProfileBackups({ canSwitch, openBackup = false }: { canSwitch: b
           hint={guarded.guard.case === "active" ? t("devices.restore.activeHint") : undefined}>
           {guarded.guard.case === "active" && (
             <ButtonGroup>
-              <Button data-testid="restore-add-instead" disabled={busy} onClick={() => { setGuarded(null); setDone(t("devices.restore.addInsteadHint", { device: guarded.guard.device ?? t("devices.join.otherDevice") })); }}>{t("devices.restore.addInstead")}</Button>
+              <Button data-testid="restore-add-instead" disabled={busy} onClick={() => { setGuarded(null); setDone(t("devices.restore.addInsteadHint", { device: guarded.guard.device ? isolate(guarded.guard.device) : t("devices.join.otherDevice") })); }}>{t("devices.restore.addInstead")}</Button>
               <Button variant="primary" data-testid="restore-take-over" loading={busy} onClick={() => void takeOver(guarded)}>{t("devices.restore.takeOver")}</Button>
               <Button data-testid="restore-guard-cancel" disabled={busy} onClick={() => setGuarded(null)}>{t("common.cancel")}</Button>
             </ButtonGroup>
           )}
           {guarded.guard.case === "tombstone" && (
             <InputGroup>
-              <input data-testid="restore-own-name" className={input} autoComplete="off" spellCheck={false} placeholder={t("devices.restore.tombstoneConfirm", { name: guarded.opened.name })}
-                aria-label={t("devices.restore.tombstoneConfirm", { name: guarded.opened.name })} value={ownName} onChange={(e) => setOwnName(e.target.value)} />
+              <input data-testid="restore-own-name" className={input} autoComplete="off" spellCheck={false} placeholder={t("devices.restore.tombstoneConfirm", { name: `\u2068${guarded.opened.name}\u2069` })}
+                aria-label={t("devices.restore.tombstoneConfirm", { name: `\u2068${guarded.opened.name}\u2069` })} value={ownName} onChange={(e) => setOwnName(e.target.value)} />
               <Button variant="primary" data-testid="restore-own-go" loading={busy} disabled={ownName.trim() !== guarded.opened.name.trim()} onClick={() => void underProgress("restore", true, (watch) => afterGuard(guarded.opened, watch))}>{t("devices.restore.tombstoneGo")}</Button>
               <Button data-testid="restore-guard-cancel" disabled={busy} onClick={() => setGuarded(null)}>{t("common.cancel")}</Button>
             </InputGroup>
@@ -262,7 +270,7 @@ export function ProfileBackups({ canSwitch, openBackup = false }: { canSwitch: b
       )}
       {open === "restore" && sameDevice && (
         // The original is on this device: both would answer contacts as the same person. The person chooses.
-        <Field testId="restore-same-device" label={<span className="font-semibold">{t("profile.backups.sameDevice.title", { names: sameDevice.originals.map((entry) => `“${entry.name}”`).join(", ") })}</span>}
+        <Field testId="restore-same-device" label={<span className="font-semibold">{t("profile.backups.sameDevice.title", { names: listText(sameDevice.originals.map((entry) => `“${isolate(entry.name)}”`), t) })}</span>}
           hint={t("profile.backups.sameDevice.hint")} info={t("profile.backups.sameDevice.info")}>
           {firstOnly && <Notice>{t("profile.backups.sameDevice.firstProfile")}</Notice>}
           <ButtonGroup>
@@ -289,7 +297,7 @@ export function ProfileBackups({ canSwitch, openBackup = false }: { canSwitch: b
           <Notice>{t("profile.backups.s3.note")}</Notice>
         </Block>
       )}
-      {(done || error) && <Block>{done && <Notice tone="success" testId="backup-done">{done}</Notice>}{error && <Notice problem={error} testId="backup-error" />}</Block>}
+      {(done || error) && <Block>{done && <div ref={doneLine} tabIndex={-1} data-testid="backup-done-line" className="outline-none"><Notice tone="success" testId="backup-done">{done}</Notice></div>}{error && <Notice problem={error} testId="backup-error" />}</Block>}
     </Section>
   );
 }

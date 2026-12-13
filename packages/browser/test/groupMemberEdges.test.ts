@@ -6,7 +6,7 @@ import { FAREWELL_OPEN_MS, type Groups, type GroupsHost } from "../src/engine/gr
 import { MeshHubs, removalEpoch } from "../src/engine/meshHubs";
 import { db } from "../src/engine/db";
 import { STORES, transact } from "../src/shared/idb";
-import type { StoredLink } from "../src/shared/types";
+import type { StoredLink, StoredMessage } from "../src/shared/types";
 // covers: groups.remove-member, groups.payments.group-request, groups.payments.notes, groups.protocol.reactions, groups.protocol.pins, groups.connection.auto-reconnect
 
 /**
@@ -370,6 +370,29 @@ describe("a profile no longer in a private group", () => {
   }, 30_000);
 });
 
+describe("my message in a private group deleted for everyone", () => {
+  it("leaves no frame of it with its text in the group's rows once its quotes are forgotten (`message delete --purge`)", async () => {
+    const { node, groupId, admit } = await adminOf(["bob"]);
+    const chat = `group:${groupId}`;
+    const said = await node.sendGroupMessage({ groupId, text: "token sk-made-up-0123456789" });
+    const messageId = (said as { messageId: string }).messageId;
+    // A commit after it: the record is written whole, its copy of my last frames with it.
+    await admit();
+    await node.sendGroupMessage({ groupId, text: "the next one" });
+    const row = (await node.getMessage(chat, messageId))!;
+    // Each row that holds my last frames (the record, and the small row): which keep a text, by number.
+    const texts = async () => {
+      const record = (await db.getGroups()).find(g => g.id === groupId)!.state!.sent, live = (await db.getGroupLive()).get(groupId)!.state.sent!;
+      const ids = (sent: typeof live) => sent.filter(f => f.c).map(f => `${f.s}:${f.e}:${f.n}`);
+      return { record: ids(record).includes(messageId), live: ids(live).includes(messageId), next: ids(live).length };
+    };
+    expect(await texts()).toEqual({ record: true, live: true, next: 2 });
+    expect(await node.removeMessage({ linkId: chat, messageId })).toMatchObject({ error: null });
+    await node.forgetQuotesOf(row);
+    expect(await texts()).toEqual({ record: false, live: false, next: 1 });
+  }, 30_000);
+});
+
 describe("a hub and an edge to someone out of the roster", () => {
   const [admin, hub, member, gone] = ["admin", "hub", "member", "gone"];
   // Epochs 0 to 2 have `gone`; the commit of epoch 3 takes it out; 4 is a change after.
@@ -422,7 +445,11 @@ describe("a hub and an edge to someone out of the roster", () => {
 
 describe("a member's pins in a private group are paced, and one that changes nothing costs nothing", () => {
   it("copies of an older signed pin check no signature and read no history; newer ones are taken at the window's pace", async () => {
-    const { node, groupId, session, members: [bob, carol] } = await adminOf(["bob", "carol"]);
+    const { node, inner, groupId, session, members: [bob, carol] } = await adminOf(["bob", "carol"]);
+    // The clock the windows count by, moved on below past bob's.
+    const real = Date.now.bind(Date);
+    let ahead = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + ahead);
     const chat = `group:${groupId}`, absent = `${bob.key}:1:999999999`;
     const said = await node.sendGroupMessage({ groupId, text: "the one pinned" });
     const messageId = (said as { messageId: string }).messageId;
@@ -450,11 +477,59 @@ describe("a member's pins in a private group are paced, and one that changes not
     expect(read()).toBe(0);
     expect(shown()).toMatchObject({ id: absent, by: "me" });
     expect(shown()?.messageId).toBeUndefined();
-    // And bob's window is still full of the copies: a newer pin over his edge waits for the next one.
+    // And bob's window is still full of the copies: a newer pin over his edge waits for the next one, then is taken
+    // once it has room, read at the next tick: the newest held from each edge (carol's n + 14, bob's n + 100), not each
+    // one dropped.
+    await bob.events.onGroupFrame(session.pinFrame({ id: absent, n: n + 99 }));
     await bob.events.onGroupFrame(session.pinFrame({ id: "", n: n + 100 }));
+    await bob.events.onGroupFrame(session.pinFrame({ id: absent, n: n + 98 }));
+    await settle();
     expect(checks).toHaveBeenCalledTimes(PIN_LIMITS.receive);
     expect(shown()?.id).toBe(absent);
+    await inner.groups.tick();
+    expect(checks).toHaveBeenCalledTimes(PIN_LIMITS.receive);
+    ahead = PIN_LIMITS.windowMs + 1;
+    await inner.groups.tick();
+    await settle();
+    expect(checks).toHaveBeenCalledTimes(PIN_LIMITS.receive + 2);
+    expect(shown()?.id).toBe("");
+    expect(inner.groups.pinOf(groupId)?.n).toBe(n + 100);
+    await inner.groups.tick();
+    expect(checks).toHaveBeenCalledTimes(PIN_LIMITS.receive + 2);
+    expect(read()).toBe(0);
+    clock.mockRestore();
   });
+});
+
+/**
+ * A pin that came before its message (pinned while I was away: the pin goes as an edge opens, the catch-up brings the
+ * line a moment later) names the row once the row is here, as a 1:1 chat's does. It kept `messageId` null for good.
+ */
+describe("a private group's pin that came before its message", () => {
+  it("names the row once it comes, and no other row names it", async () => {
+    const { node, inner, groupId, session, members: [bob] } = await adminOf(["bob"]);
+    const chat = `group:${groupId}`;
+    const store = (inner as unknown as { storeNewMessage(message: StoredMessage): Promise<boolean> }).storeNewMessage.bind(inner);
+    const row = (id: string, text: string): StoredMessage => ({ linkId: chat, id, text, sender: "peer", member: bob.key, timestamp: Date.now() } as StoredMessage);
+    const shown = () => node.getState().groups.find(g => g.id === groupId)?.pin;
+    const late = `${bob.key}:1:3`;
+    await bob.events.onGroupFrame(session.pinFrame({ id: late, n: Date.now() }));
+    await vi.waitFor(() => expect(shown()?.id).toBe(late));
+    expect(shown()?.messageId).toBeUndefined();
+    expect(await store(row(late, "pinned before it came"))).toBe(true);
+    await vi.waitFor(() => expect(shown()).toMatchObject({ id: late, messageId: late }));
+    expect(inner.groups.pinOf(groupId)?.messageId).toBe(late);
+
+    // A newer pin of a message not here yet, then another member's row: the pin stays without a row.
+    const later = `${bob.key}:1:5`;
+    await bob.events.onGroupFrame(session.pinFrame({ id: later, n: Date.now() + 1000 }));
+    await vi.waitFor(() => expect(shown()?.id).toBe(later));
+    expect(await store(row(`${bob.key}:1:4`, "not the pinned one"))).toBe(true);
+    await settle();
+    expect(shown()?.messageId).toBeUndefined();
+    expect(await store(row(later, "pinned too"))).toBe(true);
+    await vi.waitFor(() => expect(shown()).toMatchObject({ id: later, messageId: later }));
+  }, 30_000);
 });
 
 /**
@@ -508,5 +583,17 @@ describe("my pin in a private group counts once an edge took it", () => {
     await away.comeUp();
     await vi.waitFor(() => expect(taken(second.n!)).toBe(1));
     expect(frames(away).filter(f => f.t === "group-pin")).toMatchObject([{ n: second.n, id: "" }]);
+  }, 30_000);
+
+  it("a pin whose message was deleted for everyone shows unpinned, and there is nothing to unpin: no unpin goes", async () => {
+    const { node, groupId, members: [bob] } = await adminOf(["bob"]);
+    const chat = `group:${groupId}`;
+    const { messageId } = await node.sendGroupMessage({ groupId, text: "pin me" }) as { messageId: string };
+    expect(await node.pinMessage({ linkId: chat, messageId })).toEqual({ error: null, n: expect.any(Number) });
+    expect(await node.removeMessage({ linkId: chat, messageId })).toMatchObject({ error: null });
+    await vi.waitFor(() => expect(node.getState().groups.find(g => g.id === groupId)?.pin?.id ?? "").toBe(""));
+    const pins = frames(bob).filter(f => f.t === "group-pin").length;
+    expect(await node.pinMessage({ linkId: chat, remove: true })).toEqual({ error: "Nothing is pinned in this group" });
+    expect(frames(bob).filter(f => f.t === "group-pin")).toHaveLength(pins);
   }, 30_000);
 });

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { voiceLevel } from "@ghostly/core";
 import { useI18n } from "../contexts/I18nContext";
+import { NAME, withName } from "./apps/aroundName";
 import { openAppSettings } from "../desktop/androidCameraRefusal";
 import { useMediaDevices } from "../hooks/useMediaDevices";
 import { applySpeaker, canPickSpeaker, captureCamera, chooseDevice, deviceSource, isMediaDenied, mediaDeniedText, resolveDevice, type DeviceKind, type DeviceList } from "../lib/mediaDevices";
@@ -68,7 +69,8 @@ export function MediaSettings() {
       <DeviceRow kind="videoinput" list={list} choices={choices} info={t("settings.media.cameraInfo")}
         below={preview ? (id, fail) => <CameraPreview id={id} fail={(failure) => { fail(failure); if (failure) setPreview(false); }} /> : undefined}>
         {() => (
-          <Button data-testid="settings-camera-preview" aria-pressed={preview} onClick={() => setPreview(!preview)}>
+          // Named for what it does next (Preview, Stop), so it is no toggle: "Stop, pressed" read as stopped.
+          <Button data-testid="settings-camera-preview" onClick={() => setPreview(!preview)}>
             {preview ? t("settings.media.stop") : t("settings.media.preview")}
           </Button>
         )}
@@ -95,7 +97,14 @@ function DeviceRow({ kind, list, choices, info, children, below }: {
   const { t } = useI18n();
   const name = t(NAME_KEY[kind]);
   const { id, missing } = resolveDevice(kind, list, choices);
+  // "Could not open it" is the device it was tried on: another one picked is not tried yet. A refusal is said for
+  // every device of the kind, as the browser or system refuses them all.
   const [failed, setFailed] = useState<Failure>(false);
+  const [triedOn, setTriedOn] = useState(id);
+  if (triedOn !== id) {
+    setTriedOn(id);
+    if (failed === "failed") setFailed(false);
+  }
   const chosen = choices[kind];
   const options: SelectOption[] = [
     { value: "", label: t("settings.media.systemDefault"), description: list.defaults[kind] },
@@ -112,7 +121,7 @@ function DeviceRow({ kind, list, choices, info, children, below }: {
   return (
     <div>
       <Row label={name} info={info} testId={`${TEST_ID[kind]}-row`}
-        hint={missing ? <span role="status" data-testid={`${TEST_ID[kind]}-missing`}>{t("settings.media.missing", { name: missing })}</span>
+        hint={missing ? <span role="status" data-testid={`${TEST_ID[kind]}-missing`}>{withName(t("settings.media.missing", { name: NAME }), missing)}</span>
           : failed ? <span role="alert" data-testid={`${TEST_ID[kind]}-failed`} data-failure={failed} className="text-danger">{t(failed === "denied" ? deniedText() : "settings.media.failed")}</span> : undefined}>
         <Select fit aria-label={name} data-testid={TEST_ID[kind]} value={id ?? ""} options={options} onChange={pick} />
         {children(id, setFailed)}
@@ -181,7 +190,8 @@ function MicrophoneTest({ id, fail }: { id: string | undefined; fail: (failure: 
         <div className="h-full bg-accent" style={{ width: `${Math.round(level * 100)}%` }} />
       </div>
     )}
-    <Button data-testid="settings-microphone-test" aria-pressed={on} onClick={() => setOn(!on)}>
+    {/* Named for what it does next (Test, Stop), as the camera's Preview. */}
+    <Button data-testid="settings-microphone-test" onClick={() => setOn(!on)}>
       {on ? t("settings.media.stop") : t("settings.media.test")}
     </Button>
   </>;
@@ -218,14 +228,20 @@ function CameraPreview({ id, fail }: { id: string | undefined; fail: (failure: F
 /** A short sound on the chosen speaker: the page's own, or the device source's. */
 function SpeakerTest({ id, fail }: { id: string | undefined; fail: (failure: Failure) => void }) {
   const { t } = useI18n();
+  // A test still on its way (the Linux Desktop's waits up to 5 s for the tone's end) when another speaker is picked,
+  // or the test pressed again, says nothing: what it found is not the new one's.
+  const tries = useRef(0);
+  useEffect(() => () => { tries.current++; }, [id]);
   const play = async () => {
+    const mine = ++tries.current;
+    const said = (failure: Failure) => { if (tries.current === mine) fail(failure); };
     const source = deviceSource();
     if (source?.testSpeaker) {
       try {
         await source.testSpeaker(id);
-        fail(false);
+        said(false);
       } catch {
-        fail("failed");
+        said("failed");
       }
       return;
     }
@@ -235,9 +251,9 @@ function SpeakerTest({ id, fail }: { id: string | undefined; fail: (failure: Fai
     try {
       await applySpeaker(audio, id);
       await audio.play();
-      fail(false);
+      said(false);
     } catch {
-      fail("failed");
+      said("failed");
     }
   };
   return (

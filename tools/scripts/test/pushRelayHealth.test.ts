@@ -7,10 +7,14 @@ const body = Buffer.from("encrypted").toString("base64url");
 
 describe("the push relay's health check (infra/services/push-relay)", () => {
   let close: (() => Promise<void>) | undefined;
-  afterEach(async () => { await close?.(); close = undefined; });
+  afterEach(async () => { vi.unstubAllGlobals(); await close?.(); close = undefined; });
 
   it("answers GET /healthz with 200 and no count, without an Origin, and refuses any other GET", async () => {
-    // The "push service" is 127.0.0.1:443, where nothing listens: every forward fails.
+    const real = globalThis.fetch;
+    // The "push service" at https://127.0.0.1/ refuses the connection, whatever listens on this host's 443: every forward fails.
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) => (String(input).startsWith("https://127.0.0.1/")
+      ? Promise.reject(new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:443"), { code: "ECONNREFUSED" }) }))
+      : real(input, init)));
     const relay = await startRelay({ hosts: [/^127\.0\.0\.1$/] });
     close = relay.close;
     const url = `http://127.0.0.1:${relay.port}`;
@@ -24,7 +28,11 @@ describe("the push relay's health check (infra/services/push-relay)", () => {
     expect(await fresh.json()).toEqual({ ok: true });
     expect((await post("https://127.0.0.1/x")).status).toBe(502);
     expect((await post("https://example.com/x")).status).toBe(400);
-    expect((await fetch(`${url}/`)).status).toBe(405);
+    // Someone opening the relay's address in a browser reads what it is and what it takes, as on the HyperDHT relay.
+    const opened = await fetch(`${url}/`);
+    expect(opened.status).toBe(405);
+    expect(opened.headers.get("allow")).toBe("POST, OPTIONS");
+    expect(await opened.json()).toEqual({ error: "Ghostly push relay: POST a push to it" });
     expect((await fetch(`${url}/status`)).status).toBe(405);
     expect(await (await fetch(`${url}/healthz?probe=1`)).json()).toEqual({ ok: true });
     expect(relay.stats()).toEqual({ forwarded: 0, failed: 1, refused: 3, tracked: 1 });
