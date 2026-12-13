@@ -509,8 +509,13 @@ export class IdentityExchange {
     this.attempts.clear();
     this.send({ t: "idp-hello", providers: [...this.options.providers()] });
   }
-  stop(): void {
-    this.requested.clear(); this.peerProviders = undefined; this.issued.clear();
+  /**
+   * `replaced`: a new session took the place of one never seen closed (a move to another transport). What the contact
+   * said it verifies stays: an app of 1.17.5 or older says it once a chat until a close, so never again on that session.
+   */
+  stop(replaced = false): void {
+    this.requested.clear(); this.issued.clear();
+    if (!replaced) this.peerProviders = undefined;
     this.outbox = []; this.attempts.clear();
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = undefined;

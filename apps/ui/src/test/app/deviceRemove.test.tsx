@@ -391,6 +391,23 @@ describe("the standby screen after a removal", () => {
     clock.mockRestore();
   });
 
+  it("reads the turn when the screen comes back to the front after the device clock went back, and keeps the 30 seconds after", async () => {
+    const { engine } = renderApp(<DeviceStandby gate={{ state: "standby", activeDevice: "Desktop" }} />);
+    engine.on("deviceTurnCheck", () => null);
+    engine.on("deviceTakeoverInfo", () => ({ offered: false }));
+    const now = Date.now() - 10 * 60_000 + 31_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(engine.callsTo("deviceTurnCheck")).toHaveLength(1));
+    clock.mockReturnValue(now + 5_000);
+    window.dispatchEvent(new Event("focus"));
+    expect(engine.callsTo("deviceTurnCheck")).toHaveLength(1);
+    clock.mockReturnValue(now + 31_000);
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(engine.callsTo("deviceTurnCheck")).toHaveLength(2));
+    clock.mockRestore();
+  });
+
   it("a moving device names the device that finishes it", () => {
     renderApp(<DeviceStandby gate={{ state: "moving", activeDevice: "Desktop" }} />);
     expect(screen.getByTestId("device-standby-title")).toHaveTextContent("Almost there");

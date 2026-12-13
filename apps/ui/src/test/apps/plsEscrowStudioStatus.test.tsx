@@ -92,6 +92,68 @@ describe("PLS Escrow Studio's status line and a failed send", () => {
     expect(screen.queryByTestId("pls-studio-send-error")).toBeNull();
   });
 
+  // The same words again leave the DOM as it was, and a screen reader hears nothing: each press's line is a new one.
+  it("says a second Copy and a second Sent to chat again, as a new line in the same status region", async () => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn(async () => {}) } });
+    fakeEngine.on("sendMessage", () => ({ error: null }));
+    const { user } = renderApp(<PlsEscrowStudio chat={CHAT} initialMode="advanced" onClose={() => {}} />);
+    const status = screen.getByTestId("pls-studio-status");
+    await enterFreshKeys();
+
+    await user.click(screen.getByTestId("pls-copy-escrow-block"));
+    await waitFor(() => expect(status).toHaveTextContent("Copied to clipboard."));
+    const copied = status.firstElementChild;
+    await user.click(screen.getByTestId("pls-copy-contract-json"));
+    await waitFor(() => expect(status.firstElementChild).not.toBe(copied));
+    expect(status).toHaveTextContent("Copied to clipboard.");
+    const copiedAgain = status.firstElementChild;
+    await user.click(screen.getByTestId("pls-copy-escrow-block"));
+    await waitFor(() => expect(status.firstElementChild).not.toBe(copiedAgain));
+    expect(status.textContent).toBe("Copied to clipboard.");
+
+    await user.click(screen.getByTestId("pls-send-escrow-chat"));
+    await waitFor(() => expect(status).toHaveTextContent("Sent to chat."));
+    const sent = status.firstElementChild;
+    await user.click(screen.getByTestId("pls-send-escrow-chat"));
+    await waitFor(() => expect(status.firstElementChild).not.toBe(sent));
+    expect(status.textContent).toBe("Sent to chat.");
+    expect(screen.getByTestId("pls-studio-status")).toBe(status);
+  });
+
+  it("says the same send failure again as a new alert", async () => {
+    let calls = 0;
+    fakeEngine.on("sendMessage", () => { calls++; return { error: "You are offline" }; });
+    const { user } = renderApp(<PlsEscrowStudio chat={CHAT} initialMode="advanced" onClose={() => {}} />);
+    await enterFreshKeys();
+    await user.click(screen.getByTestId("pls-send-escrow-chat"));
+    const first = await screen.findByTestId("pls-studio-send-error");
+    const words = first.textContent;
+
+    await user.click(screen.getByTestId("pls-send-escrow-chat"));
+    await waitFor(() => expect(calls).toBe(2));
+    await waitFor(() => expect(screen.getByTestId("pls-studio-send-error")).not.toBe(first));
+    const again = screen.getByTestId("pls-studio-send-error");
+    expect(again).toHaveAttribute("role", "alert");
+    expect(again.textContent).toBe(words);
+  });
+
+  it("says the same refused Copy again as a new alert", async () => {
+    const writeText = vi.fn(async () => { throw new Error("Document is not focused."); });
+    const { user } = renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />);
+    // After the render: the test's user sets up a clipboard of its own.
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await enterFreshKeys();
+    await user.click(screen.getByTestId("pls-copy-escrow-block"));
+    const first = await screen.findByTestId("pls-studio-copy-error");
+    const words = first.textContent;
+
+    await user.click(screen.getByTestId("pls-copy-escrow-block"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId("pls-studio-copy-error")).not.toBe(first));
+    expect(screen.getByTestId("pls-studio-copy-error")).toHaveAttribute("role", "alert");
+    expect(screen.getByTestId("pls-studio-copy-error").textContent).toBe(words);
+  });
+
   it("says limited mode's reason and its own next step", async () => {
     fakeEngine.on("sendMessage", () => ({ error: LIMITED_MODE_ERROR }));
     const { user } = renderApp(<PlsEscrowStudio chat={CHAT} initialMode="advanced" onClose={() => {}} />);

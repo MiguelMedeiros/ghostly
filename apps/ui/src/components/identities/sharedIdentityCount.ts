@@ -2,8 +2,8 @@ import type { LinkView } from "@ghostly/browser/shared/types";
 import { useEngineValue } from "../../lib/engineState";
 
 type Shared = NonNullable<LinkView["identities"]>["shared"][number];
-/** Shared in this chat, or about to be: what the card shows as shared. */
-const isOn = (s?: Shared) => !!s && s.status !== "withdrawn" && s.status !== "withdrawal-pending";
+/** Shared in this chat, or about to be: what the card shows as shared, and the + menu's count counts. */
+export const isOn = (s?: Shared) => !!s && s.status !== "withdrawn" && s.status !== "withdrawal-pending";
 
 /**
  * How many of this profile's identities the chat's contact sees: the + menu's Identity row says it. The composer asks,

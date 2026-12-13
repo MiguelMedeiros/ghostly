@@ -93,7 +93,8 @@ Only one process opens a profile at a time.
 
 `ghostly daemon --detach` keeps a profile online; `ghostly daemon status` and `ghostly daemon stop` check and end it,
 and `ghostly daemon restart` starts it again on the CLI's own code (after an upgrade, commands warn on stderr that
-the daemon runs another version). Ctrl-C, a service manager's stop, or the terminal or SSH session closing all stop
+the daemon runs another version). While this device's clock seems to be off, `status` and `daemon status` answer
+`clockOffMs` (positive when ahead) and say so on stderr, as the apps do. Ctrl-C, a service manager's stop, or the terminal or SSH session closing all stop
 it cleanly: it tells contacts it is going and removes its socket. While a daemon is starting (its engine, before its
 socket listens: seconds on a large profile), `ghostly daemon status` says `"running": false, "starting": true` with its `pid`, and `daemon stop` and `daemon restart`
 wait up to `--timeout` for its socket, then stop it. Any other command run meanwhile waits up to 30 s for that socket
@@ -217,6 +218,10 @@ ghostly listen --from alice --from bob --group k3x9q2abcdefghijklmnop --exec ./b
 - With either flag, an event of any other chat or group never reaches `--exec`, `--webhook` or stdout. The message
   itself is kept in the chat as always, and the cursor moves past it. Events of the profile itself
   (`daemon.started`, `events.gap`, `identity.approval`) still pass.
+- A contact key in `--from` is matched to a chat by asking the daemon whose chat it is. When that lookup fails (the
+  daemon restarting or busy), the event is held, not dropped: the cursor stays before it, later events wait behind it,
+  and the lookup is tried again (up to a minute apart) until it answers. stderr says so once, naming the chat and the
+  event. Only a chat with no contact key, or one that is gone, is dropped.
 - `--group` alone lets no 1:1 chat through, and `--from` alone no group.
 - It is a flag, not profile state. Several listeners can run on one profile, each for its own agent with its own
   allowlist, and the allowlist is in plain sight in the command that wakes the agent. Nothing stored in the profile
@@ -268,6 +273,7 @@ reactions, typing). An `events.gap` still comes through as it is: turns may have
 | Groups | `group create <name>` (a community: its `link`, and the `url` that opens it in the app, as `group link` answers them) or `--mesh` (private), `group join` (with no link, from stdin; a one-shot waits up to 60 s to be let in, then answers `"joined":true|false` and the `stage`, with the next step on stderr when it is not in; in a group under the link's id already, another's link is kept beside it, and it answers `"joined":false` at once with how to pick, `others` in `group show`), `group send … --mention <member> --reply <message>` (answers with the message id; up to 16 members mentioned, more is refused), `group history` (each message names its author), `group react`, `group edit <group> <message>` (a status updated in place), `group typing <group>` (private groups: typing, recording, thinking or a status line), `--wait sent` on both (until an edge took it); `group accept\|decline <group>`, `group auto on --from <chat>` (the daemon accepts that chat's invitations by itself); admin: `group invite\|remove\|admin\|rotate\|link\|picture\|call\|hub\|rename` (`group rename <group> <name…>` keeps the picture) |
 | Wallets | `wallet create cashu\|lightning\|arkade\|spark\|bitcoin\|fedimint\|usdt` (`fedimint --invite <code>`; Spark on Mainnet with your Breez API key; `--stdin` takes secret fields as `name=value` lines, `api-key=…` too, out of `ps` and the shell's history), `wallet add-mint`, `wallet list` (a balance not read yet is `null`, with `status` `locked`, `reading`, `connecting` or `error`, never 0 or the last one read; a Lightning card whose source shares no balance is `null` with `ready`; `withdrawals` lists the on-chain withdrawals not ended yet), `wallet faucet cashu\|lightning\|usdt` (test coins; another type is a usage error, its coins come from its network's own faucet), `wallet receive\|address\|redeem\|history` (`wallet redeem` with no token or `-` reads it from stdin), `wallet remove` (refused while it holds or awaits money), several `lightning` cards |
 | Payments | `chat pay <chat> <sats>`, `chat request`, `chat pay-request`, `chat accept`, `pay <invoice\|address\|lnurl>`, `payment list\|check\|reclaim` |
+| Escrow | `escrow propose <group> <sats> --title <text>` (a 2-of-3 Taproot escrow on a test network, [WISP 208](wisps/208-pls-escrow.md)) in a group, where its arbitrator can join: a 1:1 chat is refused before anything is kept or sent (exit 1, `bad_request`, `details.reason: needs_group`), naming `group create <name> --mesh` and `group invite` for the seller and the arbitrator; `escrow join\|status\|list\|fund\|release\|refund\|dispute\|arbitrate\|cancel\|sweep`, `escrow market post\|list\|close` |
 | Identities | `identity providers\|list\|add\|complete\|cancel\|remove` (`add --stdin` takes a signer's fields as `name=value` lines, a NIP-46 `bunker://` link out of `ps` and the shell's history; a field the signer does not take is a usage error, exit 2), `identity share\|withdraw\|recheck <chat> <id>`, `identity contact <chat>` |
 | Shared services | `service add <name> http://127.0.0.1:<port>`, `service share <service> <chat>`, `service peer\|open\|close` |
 | Voice calls | `call start <chat>`, `call answer`, `call auto on [--from <chat>]`, `call hangup\|list\|flush`, `call pipe`: the audio as raw PCM on a Unix socket per call, for a program of yours |
@@ -355,6 +361,14 @@ nothing writes to it, or send a copy. Ctrl-C on a `file send` through a daemon w
 (a large one takes seconds) stops the send there: nothing is kept and nothing goes, so send it again when you want it.
 The same goes for one that waits for the contact (`--wait sent`, and a one-shot's own wait): Ctrl-C during the copy
 stops the send, and after it only the waiting. Its line says both, and `ghostly file list <chat>` shows which it was.
+
+An escrow's Esplora explorer that does not answer (connection refused, or nothing within 15 s) or answers an error is
+named. `escrow status <escrow> --refresh` then answers the state stored on this device with a `refreshError`
+(`code` `explorer_unreachable` or `explorer_error`, the `explorer` asked, its `message`, and `lastRefreshedAt` when one
+last answered), says on stderr that it is not refreshed, and exits 0. `escrow fund`, `release`, `refund`, `arbitrate`
+and `sweep` fail with `unavailable` (exit 1, `details.reason: explorer_unreachable` or `explorer_error`,
+`details.explorer`): a refund or release whose confirmation count could not be refreshed says so instead of the last
+count stored here. Try again once the explorer answers, or name another with `--esplora <url>`.
 
 ## Bots
 
