@@ -10,7 +10,7 @@ import { COMMANDS, idSlot, positionals } from "../src/commands";
 import { pairs } from "../src/commands/shared";
 import { asCliError } from "../src/errors";
 import { paymentJson } from "../src/wallets";
-import { chatViewOf } from "./support/chatView";
+import { chatViewOf, deskOf } from "./support/chatView";
 // covers: headless.wallets, headless.payments, headless.engine-passthrough
 
 /** The wallet and payment methods over a fake engine: what they refuse before the engine is asked. */
@@ -63,6 +63,9 @@ function fake() {
     bitcoinReceiveAddress: vi.fn(async (_: unknown) => "tb1q"),
     connect: vi.fn(async (_: unknown) => undefined),
     setChatPaymentMethods: vi.fn(async (_: unknown) => undefined),
+    // The payments and the wallet as the state lists them, read without it (`node.desk`, `node.walletView`).
+    get desk() { return deskOf(this); },
+    get walletView(): EngineState["wallet"] { return this.getState().wallet; },
   };
   const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {} }, mode: "daemon", version: "t" } as unknown as ApiContext;
   return { ctx, node };

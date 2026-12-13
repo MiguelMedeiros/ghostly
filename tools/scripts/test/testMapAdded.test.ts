@@ -24,6 +24,7 @@ const spec = (tags: string) => `import { test } from "@playwright/test";\ntest("
 const BASE = {
   "tools/scripts/test-map.mjs": null,
   "tools/scripts/affected/select.mjs": null,
+  "tools/scripts/affected/files.mjs": null,
   "docs/wisps/numbering.json": "[]",
   "e2e/features.json": inventory([feature("a.old"), feature("a.unit-only")]),
   "e2e/web/old.spec.ts": spec(`"@feature:a.old"`),
@@ -68,6 +69,12 @@ describe("test-map --base: a new test file declares what it covers", () => {
     expect(result.stderr).not.toContain("old.test.ts");
     // Without --base the same tree only warns, as before.
     expect(map(dir).status).toBe(0);
+  });
+
+  it("names a new test file with a non-ASCII character and a space in its name as it is", () => {
+    const result = map(branch({ "packages/x/test/café plan.test.ts": "it('declares nothing');\n" }), "--base=base");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("packages/x/test/café plan.test.ts: a new test file declares nothing");
   });
 
   it("fails on a new e2e spec with no @feature tag", () => {

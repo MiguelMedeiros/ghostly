@@ -59,6 +59,7 @@
       "full": "Appel complet ({{n}}/{{max}})",
       "fullInfo": "Cet appel relie directement les appareils de chacun, il n'y a donc plus de place. Réessayez quand quelqu'un part.",
       "inCallNames": "Dans l'appel : {{names}}",
+      "info": "Les appareils de chacun sont reliés directement, donc les autres dans l'appel voient votre IP, sauf si Masquer mon IP est activé. Jusqu'à {{max}} personnes.",
       "joinCount": "Rejoindre l'appel ({{n}})",
       "noTurnInfo": "Avec Masquer mon IP activé, les appels passent par votre serveur TURN, et aucun n'est configuré. Ajoutez-en un dans Réglages, Réseau, ou désactivez Masquer mon IP pour rejoindre.",
       "otherTab": "En appel dans un autre onglet",

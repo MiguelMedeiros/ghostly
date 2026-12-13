@@ -214,7 +214,9 @@ export function LockScreen() {
     <dialog
       ref={screenRef}
       data-lock-screen=""
-      // Over everything the lock hides, the call window included: the whole window, not the card a dialog draws.
+      // Over everything the lock hides, the call window included: the whole window, not the card a dialog draws
+      // (`dialog:modal` in index.css shrinks card dialogs below the notch and 2rem short of `--app-height`).
+      style={{ top: 0, bottom: 0, maxHeight: "none" }}
       className="fixed inset-0 z-[60] m-0 h-full w-full max-h-none max-w-none border-0 p-0 bg-app-bg text-text-primary backdrop:bg-app-bg"
       aria-label={t("lockScreen.title")}
       // On a call, the screen says so as it opens: "On a call with …".
@@ -224,10 +226,14 @@ export function LockScreen() {
       {/* How a call that rang here ended ("Missed audio call"): its card goes, the focus back on the password, and the
           chat's own region is outside this modal dialog, which is all a screen reader hears. */}
       <p role="status" className="sr-only" data-testid="lock-call-end-spoken">{callEndSaid}</p>
-      {/* Centred in what the keyboard leaves (`--app-height`), not in the whole screen: on a phone the field and
-          Unlock sat under the keyboard. */}
-      <div className="flex items-center justify-center overflow-y-auto" data-app-height style={{ height: "var(--app-height, 100%)" }}>
-      <div className="w-full min-w-0 max-w-sm mx-4 py-4">
+      {/* Centred in what the keyboard leaves (`--app-height`) with `my-auto` so a short landscape screen starts at the
+          top safe area instead of pushing the heading above scrollTop 0, and never clips Unlock below the dialog. */}
+      <div
+        className="flex flex-col items-center overflow-y-auto pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] [[data-keyboard=true]_&]:pb-4 scroll-pt-[max(1rem,env(safe-area-inset-top))] scroll-pb-[max(1rem,env(safe-area-inset-bottom))] [[data-keyboard=true]_&]:scroll-pb-4 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]"
+        data-app-height
+        style={{ height: "var(--app-height, 100%)" }}
+      >
+      <div className="my-auto w-full min-w-0 max-w-sm">
         {call ? (
           <RingingCard call={call} cardRef={cardRef} profile={profile} />
         ) : onCall ? (

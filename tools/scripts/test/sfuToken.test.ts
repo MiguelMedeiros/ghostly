@@ -1,10 +1,13 @@
+import { execFile } from "node:child_process";
 import { createHmac, createPrivateKey, sign } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { connect } from "node:net";
-import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { keyBytes, moderateBytes, occupancyBytes, signedBytes, startTokenService, verifyModeration, verifyOccupancy, verifyRequest } from "../../../e2e/infra/sfu-token/server.mjs";
 
@@ -439,5 +442,64 @@ describe("the group-token mock's occupancy route (POST /sfu/group-occupancy)", (
     close.push(s.close);
     const res = await fetch(`${s.url}/sfu/group-occupancy`, { method: "POST", body: JSON.stringify(occupancyAsk()) });
     expect(res.status).toBe(502);
+  });
+});
+
+describe("standalone Docker lockfiles running npm ci --omit=dev", () => {
+  const repoRoot = resolve(import.meta.dirname, "../../..");
+  const runFile = promisify(execFile);
+  const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+  const MADE = new Set(["node_modules", "target", "dist", "build", "out"]);
+  const DOCKER_LOCK_DIRS = [
+    "e2e/infra/atproto",
+    "e2e/infra/sfu-token",
+    "infra/services/hyperdht-relay",
+    "infra/services/pkarr-relay",
+  ];
+
+  function dockerNpmCiOmitDevDirs(dir = repoRoot, folder = ""): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      if (entry.isDirectory()) return MADE.has(entry.name) || entry.name.startsWith(".") ? [] : dockerNpmCiOmitDevDirs(join(dir, entry.name), folder ? `${folder}/${entry.name}` : entry.name);
+      if (entry.name !== "Dockerfile") return [];
+      return /\bnpm ci\b[^\n]*--omit=dev\b/.test(readFileSync(join(dir, entry.name), "utf8")) ? [folder] : [];
+    });
+  }
+
+  /**
+   * Runs `npm ci --omit=dev --dry-run` in a clean environment, as the image's `FROM node:...` layer does: no
+   * `npm_config_legacy_peer_deps` inherited from an outer `npm run` (the root `.npmrc` sets `legacy-peer-deps=true`,
+   * which would hide a peer entry Dependabot stripped from a standalone lockfile).
+   */
+  async function dryRunNpmCi(cwd: string, scratch: string) {
+    const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:npm_|INIT_CWD$)/i.test(k)));
+    await runFile(npmCmd, ["ci", "--omit=dev", "--dry-run", "--ignore-scripts", "--no-audit", "--no-fund"], {
+      cwd,
+      shell: process.platform === "win32",
+      env: {
+        ...cleanEnv,
+        npm_config_cache: join(scratch, "cache"),
+        npm_config_userconfig: join(scratch, "npmrc"),
+      },
+    });
+  }
+
+  it("installs cleanly in every Dockerfile folder that runs npm ci --omit=dev, and catches a missing peer entry", async () => {
+    expect(dockerNpmCiOmitDevDirs().sort()).toEqual(DOCKER_LOCK_DIRS);
+    const scratch = mkdtempSync(join(tmpdir(), "ghostly-docker-lock-"));
+    try {
+      writeFileSync(join(scratch, "npmrc"), "");
+      const broken = join(scratch, "broken-sfu-token");
+      cpSync(join(repoRoot, "e2e/infra/sfu-token/package.json"), join(broken, "package.json"), { recursive: true });
+      const lock = JSON.parse(readFileSync(join(repoRoot, "e2e/infra/sfu-token/package-lock.json"), "utf8"));
+      delete lock.packages["node_modules/@types/dom-mediacapture-record"];
+      writeFileSync(join(broken, "package-lock.json"), JSON.stringify(lock, null, 2));
+
+      await Promise.all([
+        ...DOCKER_LOCK_DIRS.map((folder) => dryRunNpmCi(join(repoRoot, folder), scratch)),
+        expect(dryRunNpmCi(broken, scratch)).rejects.toThrow(/@types\/dom-mediacapture-record/),
+      ]);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 });
