@@ -8,6 +8,7 @@ import type { EngineState, GroupView } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { chatViewOf, groupViewOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -25,6 +26,7 @@ beforeAll(async () => {
 
 function ctxWith(check: { error: string | null; refused?: boolean }) {
   const node = {
+    chatView: chatViewOf, groupView: groupViewOf,
     getState: () => ({ links: [], groups: [group], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState,
     groupFileCheck: vi.fn(async () => check),
     sendGroupFile: vi.fn(async () => check),
@@ -72,5 +74,22 @@ describe("file send to a group that would refuse it", () => {
       details: { reason: "too_large", size: 105_000_000, max: 104_857_600 },
     });
     expect(node.groupFileCheck).not.toHaveBeenCalled();
+  });
+});
+
+describe("file send --wait sent to a group", () => {
+  // It was `bad_request` "wait must be one of none" (exit 1), where `--wait delivered` is a usage error (exit 2).
+  it("is a usage error that says why and what to do", async () => {
+    const stage = vi.spyOn(NodeFileBytes.prototype, "stage");
+    const { node, ctx } = ctxWith({ error: null });
+    const file = join(dir, "mid.bin");
+    writeFileSync(file, new Uint8Array(1024));
+    await expect(callApi(ctx, "file.send", { chat: "Team", path: file, wait: "sent" })).rejects.toMatchObject({
+      code: "usage",
+      message: "--wait sent is for a 1:1 chat: in a group each member's app fetches the file itself, so there is nothing to wait for (leave out --wait)",
+    });
+    expect(node.groupFileCheck).not.toHaveBeenCalled();
+    expect(stage).not.toHaveBeenCalled();
+    stage.mockRestore();
   });
 });

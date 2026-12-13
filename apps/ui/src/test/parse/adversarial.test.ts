@@ -28,6 +28,68 @@ function quickly<T>(work: () => T): T {
   return out;
 }
 
+/** For a case that counts its work instead of timing it: only a reading that never ends takes this long. */
+const HANG_MS = 15_000;
+
+/**
+ * What `work` hands to the string and pattern methods text is read with: how many characters, a count a busy runner
+ * cannot stretch as it stretches milliseconds (reading a text again from its start at each of its characters grows it
+ * with the square of their number), and the patterns, whose own steps inside one call no count sees.
+ */
+function reading<T>(work: () => T): { out: T; characters: number; patterns: RegExp[] } {
+  const strings = [
+    vi.spyOn(String.prototype, "replace"),
+    vi.spyOn(String.prototype, "match"),
+    vi.spyOn(String.prototype, "matchAll"),
+    vi.spyOn(String.prototype, "normalize"),
+  ];
+  const test = vi.spyOn(RegExp.prototype, "test");
+  const start = performance.now();
+  try {
+    const out = work();
+    expect(performance.now() - start).toBeLessThan(HANG_MS);
+    let characters = 0;
+    const patterns = new Set<RegExp>();
+    for (const spy of strings) {
+      for (const text of spy.mock.contexts) characters += String(text).length;
+      for (const [pattern] of spy.mock.calls) if (pattern instanceof RegExp) patterns.add(pattern);
+    }
+    test.mock.calls.forEach(([text], i) => {
+      characters += String(text).length;
+      patterns.add(test.mock.contexts[i] as RegExp);
+    });
+    return { out, characters, patterns: [...patterns] };
+  } finally {
+    for (const spy of strings) spy.mockRestore();
+    test.mockRestore();
+  }
+}
+
+/**
+ * The look-arounds in `pattern` that read a run (`*`, `+` or `{n,}` in them) rather than a fixed number of characters:
+ * tried at each character of a run, each reads the run again, which grows with its square inside one call.
+ */
+function lookArounds(pattern: RegExp): string[] {
+  const { source } = pattern;
+  const found: string[] = [];
+  for (let at = source.indexOf("(?"); at >= 0; at = source.indexOf("(?", at + 1)) {
+    if (source[at - 1] === "\\" || !/^\(\?<?[=!]/.test(source.slice(at, at + 4))) continue;
+    let end = at;
+    for (let depth = 0, inClass = false; end < source.length; end++) {
+      const c = source[end];
+      if (c === "\\") end++;
+      else if (inClass) inClass = c !== "]";
+      else if (c === "[") inClass = true;
+      else if (c === "(") depth++;
+      else if (c === ")" && --depth === 0) break;
+    }
+    const look = source.slice(at, end + 1);
+    const bare = look.replace(/\[(?:\\.|[^\]\\])*\]/g, "").replace(/\\./g, "");
+    if (/[*+]|\{\d+,\}/.test(bare)) found.push(look);
+  }
+  return found;
+}
+
 describe("deep JSON", () => {
   const deep = "[".repeat(SIZE / 2 - 1) + "1" + "]".repeat(SIZE / 2 - 1);
 
@@ -158,12 +220,18 @@ describe("markdown links written end to end, with no space", () => {
   const text = unit.repeat(Math.floor(SIZE / unit.length));
 
   it("are read in linear time: in the bubble and in the list", () => {
-    const [block] = quickly(() => parseMessage(text));
+    // Counted in characters the link pattern reads, not in milliseconds a busy runner can stretch.
+    const accept = vi.spyOn(link, "accept");
+    const [block] = parseMessage(text);
+    plainText(text);
+    previewText(text);
+    const read = accept.mock.calls.reduce((sum, [match]) => sum + match[0].length, 0);
+    accept.mockRestore();
     const atoms = block.type === "paragraph" ? block.segments.filter((segment) => segment.type === "atom") : [];
     expect(atoms).toHaveLength(Math.floor(SIZE / unit.length));
     expect(atoms.every((atom) => atom.type === "atom" && atom.kind === "md-link")).toBe(true);
-    quickly(() => plainText(text));
-    quickly(() => previewText(text));
+    // Read from each link inside a label to the end of the run, it was 1,260 links times half of 16 K, per call.
+    expect(read).toBeLessThan(SIZE);
   });
 
   it("still leave a bare link after them a link of its own", () => {
@@ -171,6 +239,27 @@ describe("markdown links written end to end, with no space", () => {
     const kinds = block.type === "paragraph" ? block.segments.flatMap((segment) => (segment.type === "atom" ? [segment.kind] : [])) : [];
     expect(kinds).toEqual(["md-link", "link", "md-link"]);
   });
+});
+
+describe("markdown links with two kinds of narrow space and a run of marks in their text", () => {
+  // Each label is read at each width of space it holds: a mark run must not cost more than a run of letters.
+  const unit = `[a${"\u2003\u200a".repeat(49)}${"\u0332".repeat(100)}](http://a)`;
+  // The message limit is in UTF-8 bytes, and each of these characters takes two or three.
+  const count = Math.floor(SIZE / new TextEncoder().encode(unit).length);
+  const text = unit.repeat(count);
+
+  it("are read in linear time", () => {
+    // Counted, not timed in milliseconds: a busy runner took 119 ms over a 100 ms bound.
+    const { out: [block], characters, patterns } = reading(() => parseMessage(text));
+    const atoms = block.type === "paragraph" ? block.segments.filter((segment) => segment.type === "atom") : [];
+    expect(atoms).toHaveLength(count);
+    // About 390 per character: each label is read as written and as drawn, at ten widths, a few dozen passes each. Read
+    // again at each of its hundred marks, it was 21,000.
+    expect(characters).toBeLessThan(800 * text.length);
+    // A look-around over the marks (`(?<=\p{L}\p{M}*)`) reads the run at each of its marks: 7 times as long here.
+    expect(lookArounds(/(?<=[\p{L}\p{N}]\p{M}*)\u200a+(?=[\p{L}\p{N}\p{M}])/u)).toEqual(["(?<=[\\p{L}\\p{N}]\\p{M}*)"]);
+    expect(patterns.flatMap(lookArounds)).toEqual([]);
+  }, HANG_MS + 5_000);
 });
 
 describe("a sending time no date holds", () => {

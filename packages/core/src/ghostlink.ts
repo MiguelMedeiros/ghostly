@@ -1,6 +1,7 @@
 import type { RatchetBox } from "./ratchet";
 import { DhtDelivery, DHT_PACKET_BUDGET, DHT_TEXT_TOO_LONG, type DeliveryMode, type DhtDeliveryState, type DhtDeliveryView , type DhtPacketFacts } from "./dhtDelivery";
 import type { DhtFileAnnouncement, DhtFileOffer } from "./dhtFiles";
+import { MESSAGE_PACED } from "./sendRefusals";
 import { PairedFiles } from "./pairedFiles";
 import { TransportSwitch, allowedTransports, type SwitchPlan } from "./transportSwitch";
 import { proofHash, type ProofAdapter, type ProofScope } from "./peerProofs";
@@ -47,7 +48,7 @@ import { EXPECT_PEER_MS, OFFER_FAST_MS, WATCH_PEER_MS, LinkSession, presenceSeen
 import type { ResolvedLink } from "./records";
 import { servicesFromWire, servicesToWire, type ServiceAd } from "./services";
 import { PairedHttp, type PairedHttpBodies } from "./pairedHttp";
-import { CALLS_CAPABILITY, FILES_CAPABILITY, FILES_BINARY_CAPABILITY, KNOWN_SESSION_CAPABILITIES, SERVICES_CAPABILITY, SESSION_CAPABILITIES_FRAME, SessionCapabilities, TYPING_CAPABILITY, STATUS_CAPABILITY, REACTIONS_CAPABILITY, EDIT_CAPABILITY, WAKE_SESSION_CAPABILITY, PIN_CAPABILITY, STATUS_CARD_CAPABILITY, BUTTONS_CAPABILITY, UPGRADE_CAPABILITY, APPS_CAPABILITY, APP_RANGES_CAPABILITY, type SessionCapability } from "./pairedCapabilities";
+import { CALLS_CAPABILITY, FILES_CAPABILITY, FILES_BINARY_CAPABILITY, KNOWN_SESSION_CAPABILITIES, SERVICES_CAPABILITY, SESSION_CAPABILITIES_FRAME, SessionCapabilities, parseSessionCapabilities, TYPING_CAPABILITY, STATUS_CAPABILITY, REACTIONS_CAPABILITY, EDIT_CAPABILITY, WAKE_SESSION_CAPABILITY, PIN_CAPABILITY, STATUS_CARD_CAPABILITY, BUTTONS_CAPABILITY, UPGRADE_CAPABILITY, APPS_CAPABILITY, APP_RANGES_CAPABILITY, type SessionCapability } from "./pairedCapabilities";
 import { APP_DATA_MAX_BYTES, APP_FRAME, APP_RESUME_GRACE_MS, AppSessions, appDataBytes, appCloseFrame, appDataFrame, appOpenFrame, type AppFrameEvent, type AppSendError } from "./pairedApps";
 import { APP_RANGE_DATA_KIND, APP_RANGE_FRAMES, APP_RANGE_LIMITS, AppRanges, appRangeChunk, appRangeDataFrame, appRangeErrorFrame, decodeAppRangeData, encodeAppRangeData, readAppRangeFrame, type AppRangeTask } from "./pairedAppRanges";
 import { WAKE_FRAME, parseWakeFrame, wakeFrame, type WakeTarget } from "./pairedWake";
@@ -266,7 +267,8 @@ const QUIET_FRAMES = new Set(["paired-ping", "paired-pong", "paired-bye", "paire
 /**
  * What a session a move replaced still reads while its channel retires (`SWITCH_RETIRE_MS`): the contact's texts,
  * reactions, pins and edits, and its receipts of this side's, which it sends on that session until its own side moves.
- * Its files/3 frames too (a cancel, a pause, a file's check): `ChatFiles` answers them on the session now.
+ * Its files/3 frames too (a cancel, a pause, a file's check): `ChatFiles` answers them on the session now. And its
+ * `group-*` frames (WISP 900), still only while both said groups: `Groups` takes each once, whichever session it came on.
  */
 const RETIRING_FRAMES = new Set(["paired-message", "paired-received", REACTION_FRAME, REACTED_FRAME, PIN_FRAME, PINNED_FRAME, EDIT_FRAME, EDITED_FRAME, ...FILE_FRAMES]);
 /**
@@ -315,7 +317,7 @@ export interface IncomingMessage {
 }
 
 /** Frames the contact says of itself and this side saves when they change, each read within its own window. */
-type PeerSaidKind = "paired-nick" | "paired-avatar" | "paired-hold" | "paired-payments" | "paired-adapters";
+type PeerSaidKind = "paired-nick" | "paired-avatar" | "paired-hold" | "paired-payments" | "paired-adapters" | "paired-services" | "svc" | "paired-capabilities";
 function peerSaidWindow() {
   return { window: new RateWindow(6, 60_000), read: null as (() => void | Promise<void>) | null, timer: null as ReturnType<typeof setTimeout> | null };
 }
@@ -362,8 +364,7 @@ export const MAX_PAIRED_MESSAGE_FRAME = 56 * 1024;
  * resends with backoff), so a catch-up only slows.
  */
 export const MESSAGE_RECEIVE_LIMITS = { burst: 200, burstWindowMs: 10_000, hourly: 1_800, hourWindowMs: 3_600_000 } as const;
-/** What `sendMessage` says of a text the contact's windows have no room for yet: it did not go (`MessagePace`). */
-export const MESSAGE_PACED = "Your contact takes a limited number of texts at a time. It goes by itself once they can take more.";
+export { MESSAGE_PACED } from "./sendRefusals";
 /** How long a text sent with no receipt yet counts as taken past its send: one in flight is taken when it lands. */
 const PACE_UNANSWERED_MS = 60_000;
 
@@ -855,6 +856,12 @@ export interface GhostLinkOptions {
    */
   resume?: PairedTransport;
   /**
+   * This app's last run ended with no goodbye (it crashed, or was killed): the contact still holds the session `resume`
+   * names, and answers the resume over WebRTC only once it finds that gone, seconds on. The looks for that answer share
+   * the relays' minute with the other such offers' (`OFFER_LOOKS_PER_MINUTE`), rather than spend it before it comes.
+   */
+  resumeUnannounced?: boolean;
+  /**
    * When the session that was live when this app last ran began (ms). A contact's offer made before it is the one that
    * set that session up, or an older one, read from a relay that never got the packet clearing it: it is not answered,
    * and a resumed link dials instead. An offer made after it (the contact noticed the session go, during a long
@@ -947,7 +954,7 @@ export class GhostLink {
   /** The native dial a transport change has in flight, per transport (`prepareSwitch`). */
   private readonly switchDials = new Map<PairedTransport, Promise<void>>();
   /** Channels a switch replaced, closed after `SWITCH_RETIRE_MS` (or at once on disconnect). */
-  private retiring = new Map<FrameChannel, { timer: ReturnType<typeof setTimeout>; close(): void; rtc: boolean; closed: Promise<void> }>();
+  private retiring = new Map<FrameChannel, { timer: ReturnType<typeof setTimeout>; close(): void; rtc: boolean; closed: Promise<void>; agreed: ReadonlySet<SessionCapability> }>();
   private rtcCandidateWaiter: { resolve(): void; reject(error: Error): void } | null = null;
   private transitionTarget?: PairedTransport;
   private transitionError?: string;
@@ -1044,9 +1051,11 @@ export class GhostLink {
   /** Said once a session by the requester's app: a few a minute at most. */
   private readonly askerReceived = new RateWindow(4, 60_000);
   /**
-   * The contact's name and picture, its word on held items, its ways of paying and its transport descriptors, each saved
-   * on this side when it changes: said once a session and when changed, so a handful a minute each. Past that only the
-   * newest waits, read once the window has room again.
+   * The contact's name and picture, its word on held items, its ways of paying, its transport descriptors and its shared
+   * apps, each saved or shown on this side when it changes: said once a session and when changed, so a handful a minute
+   * each. Past that only the newest waits, read once the window has room again. A legacy chat's shared apps
+   * (`hello`/`svc`) are read the same way, and so is what the contact offers on the session once it has said it
+   * (`paired-capabilities`).
    */
   private readonly peerSaid = {
     "paired-nick": peerSaidWindow(),
@@ -1054,6 +1063,9 @@ export class GhostLink {
     "paired-hold": peerSaidWindow(),
     "paired-payments": peerSaidWindow(),
     "paired-adapters": peerSaidWindow(),
+    "paired-services": peerSaidWindow(),
+    svc: peerSaidWindow(),
+    "paired-capabilities": peerSaidWindow(),
   };
   /** Identity-proof frames the contact may send per window; the rest are dropped before they are read. */
   private readonly identityReceived = new RateWindow(IDENTITY_FRAME_LIMIT, IDENTITY_FRAME_WINDOW_MS);
@@ -1125,6 +1137,9 @@ export class GhostLink {
   /** Set while a dial waits for its WebRTC offer to be made: ends that wait, the contact's offer being answered instead. */
   private offerReplaced?: () => void;
   private lastAutoConnectAt = 0;
+  /** The latest wall-clock reading the waits between automatic dials saw, and the monotonic one with it (`dialClock`). */
+  private dialClockAt = -Infinity;
+  private dialClockMono = 0;
   private autoConnectFailures = 0;
   /** The wait (dial and count of failures) whose `dial-backoff` line is written: the looks during it write none. */
   private backoffTraced = "";
@@ -1204,11 +1219,18 @@ export class GhostLink {
       events.onPeerKeyRefused();
     }
   }
-  /** A signal ready to go: on the live session during a switch to WebRTC, in this side's packet otherwise. */
-  private signalOut(signed: string | null, report: (error: unknown) => void): void {
+  /**
+   * A signal ready to go: on the live session during a switch to WebRTC, in this side's packet otherwise. `answers`: the
+   * time of the offer an answer is for. An answer to the offer the contact's packet carries goes in this side's packet
+   * whatever switch is pending: that offer came on the relays, from a run of the contact's app that holds no session
+   * here (the contact ended mid-switch and came back), and sent on the old session it never got there. The contact
+   * waited out its offer's whole attempt (90 s) before it offered again (two CLI daemons restarted 3 s apart, 2026-12-12).
+   */
+  private signalOut(signed: string | null, report: (error: unknown) => void, answers?: number): void {
     // During migration the authenticated channel already reaches the peer.
     // Carry signed ICE signaling there instead of waiting for DHT polling.
-    if (this.switcher?.pending?.choices.includes("webrtc/1") && this.channel && this.paired?.state.status === "ready") {
+    if (this.switcher?.pending?.choices.includes("webrtc/1") && this.channel && this.paired?.state.status === "ready"
+      && (answers === undefined || answers !== this.peerOfferTs())) {
       if (signed) { this.channel.send(JSON.stringify({ t: "paired-rtc", signal: signed })); this.rtcViaChannel = true; }
       return;
     }
@@ -1223,8 +1245,8 @@ export class GhostLink {
   private leaving = false;
   /** `resume` still to act on: the first dial after the start goes to it, and a native one is knocked on. */
   private resuming: PairedTransport | undefined;
-  /** Until then, a dial waits for the native endpoint `resuming` names to start (it is knocked on as it does). */
-  private resumeWaitUntil = 0;
+  /** From then, for `RESUME_WAIT_MS`, a dial waits for the native endpoint `resuming` names to start (`resumeWaits`). */
+  private resumeWaitFrom = 0;
   /** The contact's other native transports were knocked on while this resume waited (`knockWhileResuming`). */
   private resumeKnocked = false;
   /** The resume's knock found nothing (`knock`): the next dial is still the resume's, made whatever the key. */
@@ -1233,6 +1255,8 @@ export class GhostLink {
   private lastLiveOn: PairedTransport | undefined;
   /** `resuming` is a wake's, not a restart's. */
   private resumingWoke = false;
+  /** The offer this dial makes is a resume whose looks share the relays' minute (`resumeUnannounced`). */
+  private offerShares = false;
   /** Until then, a session that ends was lost while the app was away (`WAKE_LOST_MS`). */
   private wokeUntil = 0;
   /** Back after a restart, the first automatic dial is still to go (`INSTANT_FAIL_MS`). */
@@ -1426,18 +1450,20 @@ export class GhostLink {
         if (this.stopped) return;
         // A one-exchange link connected: it closes in a moment, and a packet clearing its offer would only spend the relays' budget.
         if (!signal && options.oneShot && this.dataLink.state === "open") return;
+        const signalStarted = Date.now();
         const report = (error: unknown) => {
           // The relays' request budget held it back: the session publishes it once the budget frees a request, and
           // the pairing goes on meanwhile. Waiting for the budget is no connection issue.
           if (isDiscoveryBudgetError(error)) return;
           if (!signal || !options.params.profile) return;
+          if (signalStarted < Math.min(this.networkBackAt, Date.now())) return;
           this.signalPublishFailed = true;
           this.sayPairingState({ status: "error",
             error: publishFailure(error) });
         };
         try {
-          if (signal && this.tracker) {
-            const kind = (JSON.parse(signal) as { t?: string }).t;
+          const { t: kind, o: answers } = signal ? JSON.parse(signal) as { t?: string; o?: number } : {};
+          if (this.tracker) {
             if (kind === "o") this.tracker.offerSent(); else if (kind === "a") this.tracker.answerSent();
           }
           const signer = options.params.profile ? options.pairing?.credentials.signer : undefined;
@@ -1447,7 +1473,7 @@ export class GhostLink {
             const turn = ++this.signalTurn;
             if (signal) {
               void fitSignedPairedSignalWith(signal, signer, this.myPubKeyZ32, options.params.peerPubKeyZ32, candidate => this.session.fitsRtcSignal(candidate))
-                .then(signed => { if (turn === this.signalTurn && !this.stopped) this.signalOut(signed, report); })
+                .then(signed => { if (turn === this.signalTurn && !this.stopped) this.signalOut(signed, report, answers); })
                 // What the seed's path throws to the data link: the attempt ends, and the next one starts afresh.
                 .catch(error => { report(error); if (turn === this.signalTurn && !this.stopped) this.dataLink.close(); });
               return;
@@ -1456,12 +1482,13 @@ export class GhostLink {
           const signed = signal && options.params.profile && options.pairing
             ? fitSignedPairedSignal(signal, options.pairing.credentials.seedB64, this.myPubKeyZ32,
               options.params.peerPubKeyZ32, candidate => this.session.fitsRtcSignal(candidate)) : signal;
-          this.signalOut(signed, report);
+          this.signalOut(signed, report, answers);
         } catch (error) { report(error); throw error; }
       },
       // An offer to a saved contact: its answer may be a while (the contact may still hold this app's old session),
       // so the look for it slows after its first seconds (`OFFER_FAST_MS`). A first pairing looks fast throughout.
-      setFastPoll: (fast, offer) => this.session.setFastPoll(fast, !!offer && !!options.pairing?.credentials.peerKey),
+      // A resume after a run that ended with no goodbye shares its looks (`resumeUnannounced`).
+      setFastPoll: (fast, offer) => this.session.setFastPoll(fast, !!offer && !!options.pairing?.credentials.peerKey, !!offer && this.offerShares),
       // An answer that did not connect is made again only while the contact's packet still carries that offer.
       offerStanding: ts => !this.leaving && !this.stopped && !this.streamBlocked && this.peerOfferTs() === ts,
       onAnswerReplaced: () => this.redial(),
@@ -1488,7 +1515,7 @@ export class GhostLink {
         // contact's connection may hold on for half a minute (node-datachannel never says `disconnected`). The side
         // whose key does not dial resumes as after an absence: it dials once, and the contact's offer, should one cross
         // it, is settled by key. It waited for the contact's connection to give up: 31-34 s offline with a CLI contact.
-        if (this.dataLink.state === "idle" && this.awaitsContactDial()) this.resumeAfterAbsence();
+        if (this.dataLink.state === "idle" && this.awaitsContactDial()) this.resumeAfterAbsence(false);
         this.peerLost("closed");
       },
       onState: (state) => {
@@ -1551,6 +1578,16 @@ export class GhostLink {
         if (!this.dialing) { this.attemptEnded(); this.lookAtRetry(); }
         this.rejectWaiters(new GhostlyHttpError("unreachable", "Could not connect to the peer"));
         if (unanswerable && this.dialsPastRtc()) this.redial();
+        // Nothing else to dial, and this side's answer could not be made, or its own offer (which the contact's crossing
+        // one gave way to) never went out: the contact's offer, if it still stands, is answered (`DataLink.answerAgain`),
+        // once this turn is over (the data link went idle from inside its own attempt). Left alone, it stood unanswered
+        // until the contact's attempt ended, or until this side's next dial.
+        else if (unanswerable || this.dialUnseen) {
+          const epoch = this.connectionEpoch;
+          setTimeout(() => {
+            if (epoch === this.connectionEpoch && !this.channel && !this.stopped && !this.leaving && !this.streamBlocked && !this.dialing) this.dataLink.answerAgain();
+          }, 0);
+        }
       },
       // Asked as each attempt starts: once the first pairing is over, the contact reads at its chat's pace (30 s in the
       // background), and a short offer would be withdrawn before it looked.
@@ -1886,9 +1923,21 @@ export class GhostLink {
    * DHT-only chat asks for it again, and one that changed nothing builds no engine state (bug hunt 1109-chat-perf).
    */
   private saidDeliveryState: string | undefined;
+  private pairingFailed = false;
   private sayPairingState(state: PairingState): void {
     this.saidDeliveryState = undefined;
+    this.pairingFailed = state.status === "error";
     this.options.events?.onPairingState?.(state);
+  }
+  /**
+   * Clears a non-security pairing error left behind while away or from an earlier failed attempt once the network is
+   * back or the person returns to reconnect this chat.
+   */
+  private clearTransientPairingError(): void {
+    if (this.stopped || this.keyStopped || this.securityRejected) return;
+    if (this.signalPublishFailed) { this.publishRecovered(); return; }
+    if (!this.pairingFailed || this.streamBlocked || this.paired) return;
+    this.sayPairingState({ status: "connecting" });
   }
   private emitDeliveryState(): void {
     if (!this.streamBlocked) return;
@@ -1917,9 +1966,13 @@ export class GhostLink {
     }
     // DHT only: no new dial is taken from the moment it is chosen. `setMode` waits for the mailbox's pending read or
     // publish (a slow relay holds it for seconds), so the native listeners go first.
+    // Left again meanwhile (a later choice, its own `setMode` already queued): the mailbox keeps the later one's. Applied
+    // last, the envelope told the contact DHT only while the chat ran its live session, and it never connected.
     if (mode === "dht") {
       await this.session.stop(false);
+      if (this.deliveryMode !== mode) return;
       await Promise.allSettled([...this.endpoints.keys()].map(t => this.releaseEndpoint(t)));
+      if (this.deliveryMode !== mode) return;
     }
     await this.dht.setMode(mode);
     this.streamBlockChanged();
@@ -1932,7 +1985,7 @@ export class GhostLink {
     // its offer is looked for fast rather than at the background pace, from the first read on.
     if (this.resuming && this.deliveryMode !== "dht") {
       this.session.expectPeer();
-      this.resumeWaitUntil = Date.now() + RESUME_WAIT_MS;
+      this.resumeWaitFrom = Date.now();
     }
     if (this.deliveryMode !== "dht" && !this.quietForTaken) this.session.start();
     // A joiner has just opened the invite: the inviter is there, and its first-contact envelope is worth reading
@@ -2030,7 +2083,9 @@ export class GhostLink {
     let closed = () => {};
     const done = new Promise<void>(resolve => { closed = resolve; });
     const close = () => { this.retiring.delete(old); old.close(); also(); closed(); };
-    this.retiring.set(old, { close, timer: setTimeout(close, SWITCH_RETIRE_MS), rtc, closed: done });
+    // What the two agreed on that session: the contact's word on the new one can come after its last frames on the old.
+    const agreed = new Set(KNOWN_SESSION_CAPABILITIES.filter(capability => this.sessionCapabilities.agreed(capability)));
+    this.retiring.set(old, { close, timer: setTimeout(close, SWITCH_RETIRE_MS), rtc, closed: done, agreed });
   }
   /**
    * Where the receipt of a frame read on `channel` goes: that session while it carries the chat, the one now when a move
@@ -2185,8 +2240,9 @@ export class GhostLink {
    * dial, Rust work on a Desktop (a Linux Desktop's idle CPU, 2026-10-01). The failures keep counting.
    */
   private dialOnNews(): void {
-    if (Date.now() - this.lastNewsDialAt < this.dialWait()) return;
-    this.lastNewsDialAt = Date.now();
+    const now = this.dialClock();
+    if (now - this.lastNewsDialAt < this.dialWait()) return;
+    this.lastNewsDialAt = now;
     this.lastAutoConnectAt = 0;
   }
 
@@ -2548,7 +2604,12 @@ export class GhostLink {
       if (this.knocking === knocking) this.knocking = null;
       if (epoch === this.connectionEpoch) { this.dialing = false; this.settleCrossed(); }
     }
-    if (!this.channel) this.maybeAutoConnect(this.presence);
+    const reconnect = this.reconnectAfterKnock;
+    this.reconnectAfterKnock = false;
+    if (!this.channel) {
+      if (reconnect && this.canReconnectOnWake()) this.autoDial();
+      else this.maybeAutoConnect(this.presence);
+    }
   }
   /**
    * This side's listener on `transport` is up again after it was let go while the contact was away (the engine's
@@ -2649,9 +2710,12 @@ export class GhostLink {
    * `automatic`: back to the app's rule (no choice of this side's). `choice` false: the same transport with another
    * fallback (the Fallback switch), a policy change that raises no switch intent. A choice of the transport this side
    * already chose raises none either while that choice stands (see `TransportSwitch.chose`).
+   * The Fallback switch on the transport this side chose is taken while that one's endpoint is down (Iroh's relay out
+   * of reach): the chat waits for it (WISP 100), and Fallback on lets another carry the chat meanwhile.
    */
   async setTransportPreference(preferred: PairedTransport, fallback: boolean, automatic = false, choice = true): Promise<void> {
-    if (!this.options.params.profile || !this.availableTransports.includes(preferred)) throw new Error("Transport unavailable in this runtime");
+    const waitedFor = !automatic && !choice && !this.automatic && preferred === this.preferred;
+    if (!this.options.params.profile || (!this.availableTransports.includes(preferred) && !waitedFor)) throw new Error("Transport unavailable in this runtime");
     const again = this.preferred === preferred;
     this.preferred = preferred; this.fallback = fallback; this.automatic = automatic;
     // Someone chose: a wait from before starts over (its failures, its retry, the row a failure gets).
@@ -2677,8 +2741,12 @@ export class GhostLink {
     // is currently offline.
     if (!this.isDataLinkOpen) {
       // Invalidate an older, incomplete attempt. A late native dial must not
-      // install a session using preferences that have since been changed.
-      if (this.channel || this.dialing || this.dataLink.state !== "idle") this.disconnect();
+      // install a session using preferences that have since been changed. Not this side's answer to the contact's
+      // offer while WebRTC may carry the chat: leaving DHT only answers it (`streamBlockChanged`) just before the menu
+      // applies the transport picked, and cancelled, the contact's offer waited out its 90 s before it offered again.
+      // A session it opens elsewhere than chosen moves there (the switch intent).
+      const answering = this.attempt?.side === "answered" && (fallback || preferred === "webrtc/1");
+      if (!answering && (this.channel || this.dialing || this.dataLink.state !== "idle")) this.disconnect();
       // Someone chose: the dialling side tries at once, the choice first.
       if (automatic || choice) this.dialNow();
       return;
@@ -2743,6 +2811,8 @@ export class GhostLink {
           const offeredAt = standing?.at ?? Date.now();
           this.offered = fallback ? standing ?? { epoch, at: offeredAt, ...(resume && { resume }), ...(woke && { woke }), ...(knockMissed && { knockMissed }) } : undefined;
           this.offerMade = { epoch, at: offeredAt };
+          // The restart's own resume only: one a wake starts later in the run (`resumeAfterAbsence`) looks at its own pace.
+          this.offerShares = resume && !woke && !!this.options.resumeUnannounced;
           const gate = this.dialGate;
           this.dialGate = undefined;
           // The contact's offer, read while this one still gathers, is answered in its place: the dial is over then, not
@@ -2871,11 +2941,15 @@ export class GhostLink {
    */
   private networkBack(): void {
     this.networkBackAt = Date.now();
-    const dial = this.nativeDial;
-    if (!dial?.offline || dial.epoch !== this.connectionEpoch || !this.dialing || this.channel) return;
+    const hadSignalError = this.signalPublishFailed;
+    this.clearTransientPairingError();
     // Only where the chat dials again on its own (`redial`): otherwise the dial goes on to its end.
-    if (this.stopped || this.leaving || this.streamBlocked || this.keyStopped || !this.options.autoConnect) return;
-    traceLink(this.myPubKeyZ32, "offline-dial", { transport: dial.transport });
+    if (this.channel || this.stopped || this.leaving || this.streamBlocked || this.keyStopped || !this.options.autoConnect) return;
+    const dial = this.nativeDial;
+    const brokenNative = !!dial?.offline && dial.epoch === this.connectionEpoch && this.dialing;
+    const brokenOffer = !brokenNative && this.dataLink.state === "offering" && (this.offerUnsent || hadSignalError);
+    if (!brokenNative && !brokenOffer) return;
+    if (dial) traceLink(this.myPubKeyZ32, "offline-dial", { transport: dial.transport });
     this.nativeDial = null;
     if (this.dataLink.state !== "idle") this.disconnect();
     else {
@@ -2886,7 +2960,7 @@ export class GhostLink {
     }
     this.autoConnectFailures = 0;
     this.lastAutoConnectAt = 0;
-    this.redial();
+    if (brokenNative || !this.awaitsContactDial()) this.redial();
   }
 
   /** A WebRTC attempt this side dialled ended without opening: the next ranked transports, in order. */
@@ -3241,7 +3315,7 @@ export class GhostLink {
       if (frame.length > SESSION_FRAME_MAX) return PAIRED_FRAME_TOO_LARGE;
       if (!this.paceRoom()) return MESSAGE_PACED;
       this.pairedPending.set(id, timestamp);
-      try { this.channel.send(frame); this.messagesSent.took(id); return null; }
+      try { this.channel.send(frame); this.messagesSent.took(id); this.pingAfterText(this.channel); return null; }
       catch { this.pairedPending.delete(id); return "The connection closed before sending. Reconnect and retry."; }
     }
     if (this.channel && trimmed.length <= LIMITS.maxChatMessageBytes / 4) {
@@ -3426,7 +3500,7 @@ export class GhostLink {
     // A pin over the DHT alone changes nothing here: the joiner still knocks and the inviter still answers.
     // Back after a restart on a native transport whose endpoint is still starting: it is knocked on once it has, and a
     // WebRTC offer meanwhile would hold the data link for as long as the contact takes to read it. A knock holds none.
-    if (this.resuming && this.resuming !== "webrtc/1" && !this.endpoints.has(this.resuming) && Date.now() < this.resumeWaitUntil) {
+    if (this.resumeWaits()) {
       this.knockWhileResuming(); return;
     }
     // The contact said it was going: its old packet says nothing about whether it is back. Its next one does.
@@ -3458,13 +3532,13 @@ export class GhostLink {
       }
       return;
     }
-    const wait = this.dialWait();
-    if (Date.now() - this.lastAutoConnectAt < wait) {
+    const wait = this.dialWait(), now = this.dialClock();
+    if (now - this.lastAutoConnectAt < wait) {
       // Once per wait: the Desktop writes each line to its log, and a look every few seconds only changed `left`.
       const backoff = `${this.lastAutoConnectAt}:${this.autoConnectFailures}`;
       if (backoff !== this.backoffTraced) {
         this.backoffTraced = backoff;
-        traceLink(this.myPubKeyZ32, "dial-backoff", { failures: this.autoConnectFailures, left: wait - (Date.now() - this.lastAutoConnectAt) });
+        traceLink(this.myPubKeyZ32, "dial-backoff", { failures: this.autoConnectFailures, left: wait - (now - this.lastAutoConnectAt) });
       }
       // The contact waits for this side's dial (the higher key, not lost from a live session, where it may come back and
       // offer): a read before the wait is over can only end here again. The look at its end is armed (`lookAtRetry`),
@@ -3579,6 +3653,24 @@ export class GhostLink {
     if (progress.stage !== "on-dht") return true;
     if (progress.retryable === false || Date.now() - progress.startedAt > FIRST_PAIRING_PACE_MS) return false;
     return !!(this.attempt ?? this.lastAttempt)?.failed.some(f => f.transport !== "webrtc/1");
+  }
+
+  /**
+   * Now, for the waits between automatic dials. A device clock set back (an NTP step, automatic date and time turned on
+   * after the panel's clock hint) moves the last dials back with it: a wait is a span of time, and a 1 h step held the
+   * next dial for the hour, the chat on the DHT all along. The step is read against the monotonic clock: the looks that
+   * read it are up to minutes apart, and the time between them is no step. Under a second is the two clocks' drift.
+   */
+  private dialClock(): number {
+    const now = Date.now(), mono = performance.now();
+    const step = this.dialClockAt + (mono - this.dialClockMono) - now;
+    if (step >= 1_000) {
+      if (this.lastAutoConnectAt) this.lastAutoConnectAt = Math.min(this.lastAutoConnectAt - step, now);
+      this.lastNewsDialAt = Math.min(this.lastNewsDialAt - step, now);
+    }
+    this.dialClockAt = now;
+    this.dialClockMono = mono;
+    return now;
   }
 
   /** How long after the last automatic dial the next one may go. A first pairing tries again sooner: the contact just read the invite and is waiting. */
@@ -4106,8 +4198,8 @@ export class GhostLink {
   /** A timer for the next held app's grace, as long as any is held. */
   private armAppsGrace(): void {
     if (this.appsGrace) { clearTimeout(this.appsGrace); this.appsGrace = null; }
-    const until = this.apps.heldUntil;
-    if (until === undefined) return;
+    const left = this.apps.heldLeft;
+    if (left === undefined) return;
     this.appsGrace = setTimeout(() => {
       this.appsGrace = null;
       for (const event of this.apps.heldExpired()) {
@@ -4115,7 +4207,7 @@ export class GhostLink {
         this.options.events?.onAppFrame?.(event);
       }
       this.armAppsGrace();
-    }, Math.max(0, until - Date.now()));
+    }, left);
   }
   /** Whether files/3 was agreed on the session open now; kept to say when that changes. */
   private filesOpen = false;
@@ -4694,6 +4786,8 @@ export class GhostLink {
           this.peerPaymentMethods = null; this.peerNetworks = null;
           this.peerHoldOverride = null;
           this.sessionCapabilities.reset();
+          // What the contact said on the session this one replaced and still waits goes with it (a move does not detach).
+          this.dropPeerSaid();
           this.peerGroupsWereOn = false;
           this.leaveHangUp();
           this.typingSender.reset(); this.typingReceiver.clear();
@@ -4715,6 +4809,8 @@ export class GhostLink {
           // (the contact reloaded, or came back) is dialled again as soon as the contact is seen.
           this.autoConnectFailures = 0;
           this.lastAutoConnectAt = 0;
+          this.lastLiveOn = undefined;
+          this.reconnectAfterKnock = false;
           this.resumeKnockMissed = false;
           traceLink(this.myPubKeyZ32, "paired-ready");
           this.attempt = null;
@@ -4735,12 +4831,14 @@ export class GhostLink {
           if (replaced) { this.options.events?.onDataLinkState?.("open"); this.emitFilesSession(true); }
         },
         onApplication: async data => {
-          // A session a move replaced, while its channel retires: only what `RETIRING_FRAMES` names is read on it.
+          // A session a move replaced, while its channel retires: only what `RETIRING_FRAMES` names (and `group-*`) is read on it.
           const retired = this.channel !== channel;
           if (retired && !this.retiring.has(channel)) return;
           // Anything from the peer shows the session is alive.
           if (!retired) { this.unansweredPings = 0; this.heardFromPeer(); this.framesHeard++; }
           else if (typeof data !== "string") return;
+          // On a retiring session, what the two had agreed there: the reset at the move would drop its last frames.
+          const agreed = (now: boolean, capability: SessionCapability) => retired ? !!this.retiring.get(channel)?.agreed.has(capability) : now;
           if (typeof data !== "string") {
             // app-ranges/1 beside files/4: a served file's bytes, for a request of this side's.
             if (data[0] === APP_RANGE_DATA_KIND) {
@@ -4758,7 +4856,7 @@ export class GhostLink {
           if (data.length > 60 * 1024) return;
           let frame: Record<string, unknown>;
           try { frame = JSON.parse(data); } catch { return; }
-          if (retired && !RETIRING_FRAMES.has(String(frame?.t))) return;
+          if (retired && !RETIRING_FRAMES.has(String(frame?.t)) && !String(frame?.t).startsWith("group-")) return;
           // What the two people do (texts, receipts, typing, files, calls, payments...), not the session's upkeep.
           if (frame && typeof frame === "object" && !QUIET_FRAMES.has(String(frame.t))) this.activityAt = Date.now();
           if (frame?.t === "paired-ping") { try { channel.send(JSON.stringify({ t: "paired-pong" })); } catch { /* closing */ } return; }
@@ -4790,7 +4888,7 @@ export class GhostLink {
           }
           if (!this.isDataLinkOpen) return;
           if (typeof frame?.t === "string" && FILE_FRAMES.has(frame.t)) {
-            if (this.supportsLargeFiles) await this.options.events?.onFilesFrame?.(frame);
+            if (agreed(this.supportsLargeFiles, FILES_CAPABILITY)) await this.options.events?.onFilesFrame?.(frame);
             return;
           }
           if (typeof frame?.t === "string" && frame.t.startsWith("pf-")) {
@@ -4819,9 +4917,17 @@ export class GhostLink {
             return;
           }
           if (frame?.t === SESSION_CAPABILITIES_FRAME) {
+            // A malformed list says nothing (what the contact said before stands): it neither waits nor replaces one waiting.
+            if (!parseSessionCapabilities(frame)) return;
             const devices = this.options.deviceCapabilities;
-            const changed = devices ? this.sessionCapabilities.receive(frame, [...KNOWN_SESSION_CAPABILITIES, ...devices]) : this.sessionCapabilities.receive(frame);
-            if (changed) this.sessionCapabilitiesChanged(changed);
+            const read = () => {
+              const changed = devices ? this.sessionCapabilities.receive(frame, [...KNOWN_SESSION_CAPABILITIES, ...devices]) : this.sessionCapabilities.receive(frame);
+              if (changed) this.sessionCapabilitiesChanged(changed);
+            };
+            // The session's first word starts it at once; a change after it (each a pairing state, support events and
+            // frames back) is read within its window, the newest last.
+            if (!this.sessionCapabilities.peerAnnounced) read();
+            else this.peerSays(channel, "paired-capabilities", read);
             return;
           }
           if (frame?.t === WAKE_FRAME) {
@@ -4862,7 +4968,7 @@ export class GhostLink {
           }
           if (frame?.t === REACTION_FRAME) {
             // Counted before it is read: a flood of malformed frames costs as much as one of reactions.
-            if (!this.supportsReactions || !this.reactionsReceived.take()) return;
+            if (!agreed(this.supportsReactions, REACTIONS_CAPABILITY) || !this.reactionsReceived.take()) return;
             const reaction = parseReactionFrame(frame);
             if (!reaction) return;
             const reacted = await this.options.events?.onReaction?.(reaction), live = this.answerOn(channel);
@@ -4876,7 +4982,7 @@ export class GhostLink {
           }
           if (frame?.t === PIN_FRAME) {
             // Counted before it is read, as reactions are.
-            if (!this.supportsPins || !this.pinsReceived.take()) return;
+            if (!agreed(this.supportsPins, PIN_CAPABILITY) || !this.pinsReceived.take()) return;
             const pin = parsePinFrame(frame);
             if (!pin) return;
             const pinned = await this.options.events?.onPin?.(pin), live = this.answerOn(channel);
@@ -4890,7 +4996,7 @@ export class GhostLink {
           }
           if (frame?.t === EDIT_FRAME) {
             // Counted before it is read: a flood of malformed frames costs as much as one of edits.
-            if (!this.supportsEdits || !this.editsReceived.take()) return;
+            if (!agreed(this.supportsEdits, EDIT_CAPABILITY) || !this.editsReceived.take()) return;
             const edit = parseEditFrame(frame);
             if (!edit) return;
             const edited = await this.options.events?.onMessageEdit?.(edit), live = this.answerOn(channel);
@@ -4917,7 +5023,7 @@ export class GhostLink {
           if (frame?.t === "paired-services") {
             if (!this.supportsServices) return;
             const services = servicesFromWire(frame.s);
-            if (services) { this.peerServicesOverride = services; this.options.events?.onPresence?.(this.presence); }
+            if (services) this.peerSays(channel, "paired-services", () => { if (!this.supportsServices) return; this.peerServicesOverride = services; this.options.events?.onPresence?.(this.presence); });
             return;
           }
           if (frame?.t === "paired-payments") {
@@ -5059,15 +5165,7 @@ export class GhostLink {
     // One ping at the open, not counted as missed: the round trip is known at once, not 15 s later.
     const ping = () => {
       this.sendPing(channel, true);
-      // An app that never answers pings (an older one) would cost a read of the relays at each.
-      if (!this.peerAnswersPings || this.pongWait) return;
-      this.pongWait = setTimeout(() => {
-        this.pongWait = null;
-        if (this.channel !== channel || this.stopped) return;
-        traceLink(this.myPubKeyZ32, "pong-late", { unanswered: this.unansweredPings });
-        this.pongLate = true;
-        this.session.pollNow();
-      }, PONG_WAIT_MS);
+      this.awaitPong(channel);
     };
     if (peerAnswersPings) try { ping(); } catch { /* closing: the timer below finds out */ }
     this.livenessTimer = setInterval(() => {
@@ -5089,6 +5187,29 @@ export class GhostLink {
     this.appInFlight = [];
     this.appUnmarked = 0;
     for (const waiter of [...this.handledWaiters]) waiter.done(false);
+  }
+  /** Waits `PONG_WAIT_MS` for anything back on the session; with nothing, the contact's link packet is read now. */
+  private awaitPong(channel: FrameChannel): void {
+    // An app that never answers pings (an older one) would cost a read of the relays at each.
+    if (!this.peerAnswersPings || this.pongWait) return;
+    this.pongWait = setTimeout(() => {
+      this.pongWait = null;
+      if (this.channel !== channel || this.stopped) return;
+      traceLink(this.myPubKeyZ32, "pong-late", { unanswered: this.unansweredPings });
+      this.pongLate = true;
+      this.session.pollNow();
+    }, PONG_WAIT_MS);
+  }
+  /**
+   * A text just went on the session: a ping follows it, and nothing back within `PONG_WAIT_MS` reads the relays now, as
+   * for a liveness ping. The contact's app may have started again with this session left half-open here (an extension's
+   * peer whose document went): the text went nowhere, and the contact's new packet was read only at the next liveness
+   * ping, up to `LIVENESS_PING_MS` later, and 4 s after that (7-20 s from the send in process; 19-41 s in the extension).
+   */
+  private pingAfterText(channel: FrameChannel): void {
+    if (!this.peerAnswersPings || this.pongWait) return;
+    try { this.sendPing(channel, false); } catch { return; }
+    this.awaitPong(channel);
   }
   /** `live`: a liveness ping, whose pong measures the round trip. */
   private sendPing(channel: FrameChannel, live: boolean): void {
@@ -5269,12 +5390,16 @@ export class GhostLink {
     this.session.lookNow();
   }
 
+  private reconnectAfterKnock = false;
+
   /**
    * Someone is here again (the chat was opened, the window came back): look now, and try at once rather
-   * than after the wait between failed attempts. `network`: the device's network just came back.
+   * than after the wait between failed attempts. `network` / `returned`: the device's network came back or the app
+   * returned from the background. `reconnect`: this chat is open on screen and dials now, whatever its key or cached presence.
    */
-  wake(params: { network?: boolean } = {}): void {
-    if (params.network) { this.dht?.networkBack(); this.networkBack(); }
+  wake(params: { network?: boolean; returned?: boolean; reconnect?: boolean } = {}): void {
+    if (params.network || params.returned) { this.dht?.networkBack(); this.session.networkBack(); this.networkBack(); }
+    else if (params.reconnect) this.clearTransientPairingError();
     this.autoConnectFailures = 0;
     this.lastAutoConnectAt = 0;
     this.session.pollNow();
@@ -5285,11 +5410,39 @@ export class GhostLink {
       this.probeAfterWake(this.channel);
     } else {
       this.resumeAfterAbsence();
-      // The side that does not dial makes sure the other one sees it here, fresh — unless it just did:
+      // The side that does not dial makes sure the other one sees it here, fresh, unless it just did:
       // a second packet right behind the first is one relays hold back for seconds.
       if (!this.session.publishedRecently(RECENTLY_PUBLISHED_MS)) void this.session.refreshAdvertisement();
-      this.maybeAutoConnect(this.presence);
+      if (params.reconnect && this.canReconnectOnWake()) this.autoDial();
+      else {
+        if (params.reconnect && this.resumeWaits()) {
+          this.reconnectAfterKnock = true;
+        }
+        this.maybeAutoConnect(this.presence);
+      }
     }
+  }
+
+  private canReconnectOnWake(): boolean {
+    if (this.stopped || this.leaving || this.yielding || this.streamBlocked || this.keyStopped || this.securityRejected) return false;
+    if (!this.options.autoConnect || !this.options.params.profile || !this.options.pairing?.credentials.peerKey || this.takenFromUs) return false;
+    if (this.channel || this.dialing || this.dataLink.state !== "idle" || !this.anythingToDial()) return false;
+    const lastPacketAt = this.session.peerPresence.lastPacketAt, now = Date.now();
+    if (this.departed && lastPacketAt === this.departed.packet && now < this.departed.until) return false;
+    if (this.yielded && lastPacketAt === this.yielded.packet && now < this.yielded.until) return false;
+    if (this.resumeWaits()) return false;
+    return true;
+  }
+
+  /**
+   * A dial still waits for the native endpoint the resume names to start: `RESUME_WAIT_MS` from the start. A clock set
+   * back since ends the wait: counted to a time saved before the step, it held the chat's dial for as long as the
+   * clock went back, the offer 398 s after a restart whose clock was set five minutes back (bug hunt, 2026-12-12).
+   */
+  private resumeWaits(): boolean {
+    if (!this.resuming || this.resuming === "webrtc/1" || this.endpoints.has(this.resuming)) return false;
+    const since = Date.now() - this.resumeWaitFrom;
+    return since >= 0 && since < RESUME_WAIT_MS;
   }
 
   /**
@@ -5299,18 +5452,18 @@ export class GhostLink {
    * restart (WISP 100, "Back after a restart"): this side dials whatever its key, on the transport it was live on, and
    * knocks on the contact's other transports as its offer goes out, which reaches the contact at once.
    */
-  private resumeAfterAbsence(): void {
+  private resumeAfterAbsence(fromWake = true): void {
     const transport = this.lastLiveOn;
     // A contact that said it was going did notice: it dials or offers when it is back, as after any goodbye.
     if (!transport || this.resuming || this.departed || !this.options.pairing?.credentials.peerKey || !this.options.params.profile || this.deliveryMode === "dht") return;
-    this.lastLiveOn = undefined;
+    if (fromWake) this.lastLiveOn = undefined;
     this.resuming = transport;
     this.resumingWoke = true;
     // A knock goes once per attempt (`knockedEarly`, by epoch), and a session that the contact closed leaves the epoch
     // as it was: the knock of an earlier return would count for this one, and none went from the second on.
     this.knockedEarly = -1;
     traceLink(this.myPubKeyZ32, "wake-resume", { transport });
-    if (transport !== "webrtc/1") { this.resumeWaitUntil = Date.now() + RESUME_WAIT_MS; this.resumeKnocked = false; return; }
+    if (transport !== "webrtc/1") { this.resumeWaitFrom = Date.now(); this.resumeKnocked = false; return; }
     // The session's close was heard just before the wake, and this side answers the contact's offer already: it knocks
     // meanwhile, as an app back after a restart does.
     if (this.dataLink.state === "answering" && this.answeringEpoch === this.connectionEpoch) {
@@ -5415,8 +5568,11 @@ export class GhostLink {
     // target goes too, or the chat's native listeners are held (`canReleaseEndpoint`) until the contact is back.
     // With no change under way, a WebRTC attempt beside the native session is the contact's offer answered over the
     // session it held (`rtcOverHeld`), back after a crash: it carries the chat once open. Closed with the dead session,
-    // the contact's app waited out its offer's 90 s.
-    if (!this.candidate) { this.cancelCandidate(!!this.switcher.pending || !!this.rtcCandidateWaiter); this.switcher.stop(); this.transitionTarget = this.transitionError = undefined; }
+    // the contact's app waited out its offer's 90 s. So is an answer to the offer the contact's packet carries, change
+    // or not: that offer came on the relays, from the contact's app back after it ended mid-change (`signalOut`).
+    const answering = this.dataLink.answeringOfferTs;
+    const relayAnswer = answering !== null && answering === this.peerOfferTs();
+    if (!this.candidate) { this.cancelCandidate((!!this.switcher.pending || !!this.rtcCandidateWaiter) && !relayAnswer); this.switcher.stop(); this.transitionTarget = this.transitionError = undefined; }
     this.activeBinding = undefined;
     this.paired?.stop();
     this.paired = null;
@@ -5465,10 +5621,7 @@ export class GhostLink {
       case "hello":
       case "svc": {
         const services = servicesFromWire(frame.svc);
-        if (services) {
-          this.peerServicesOverride = services;
-          this.options.events?.onPresence?.(this.presence);
-        }
+        if (services && this.channel) this.peerSays(this.channel, "svc", () => { this.peerServicesOverride = services; this.options.events?.onPresence?.(this.presence); });
         break;
       }
       case "m":
