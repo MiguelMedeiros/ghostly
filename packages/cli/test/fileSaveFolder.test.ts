@@ -12,6 +12,7 @@ import { asCliError } from "../src/errors";
 import { jsonOut } from "../src/jsonOut";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
 import { pasted } from "./support/pasted";
+import { transfersOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -52,6 +53,7 @@ const rows = [
 const older = { id: "peer_old", sender: "peer", timestamp: 1_600_000_005_000, file: { id: "chat-one-in-old" } };
 const node = {
   getState: () => ({ links: [], groups: [], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState,
+  get transfers() { return transfersOf(this); },
   messagePage: vi.fn(async ({ linkId }: { linkId: string }) => ({ messages: linkId === "chat-one" ? rows : [], more: true })),
   getMessages: vi.fn(async (linkId: string) => linkId === "chat-one" ? [older, ...rows] : []),
   fileMessages: vi.fn(async (linkId: string) => linkId === "chat-one" ? [older, ...rows] : []),

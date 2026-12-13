@@ -11,7 +11,7 @@ import { fakeEngine, linkView } from "../fakeEngine";
  * A message arriving in an open chat was mirrored into its session twice: once by the engine's state (sent right after
  * the row), and again when the page's change tick told the same list. In a 5,000-message chat each pass is a walk over
  * the whole history and a save with nothing to write: 2-3x the main-thread time of a short chat per arrival. A list is
- * mirrored once, and a pass that changes nothing writes nothing.
+ * mirrored once, a pass that changes nothing saves nothing, and engine-backed arrivals touch zero localStorage keys.
  */
 
 // The real sync (the setup stubs it out); its writes counted.

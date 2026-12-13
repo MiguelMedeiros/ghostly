@@ -6,7 +6,9 @@ import {
   deleteMessage as deleteStoredMessage,
   uncountMissedCall as uncountStoredMissedCall,
   getInviteCode,
+  getLastReadCount,
   hasAnnouncedJoin,
+  isSessionSyncActive,
   loadSession,
   loadShownSession,
   markJoinAnnounced,
@@ -195,6 +197,22 @@ export const useChat: UseChatHook = (params) => {
     });
     return () => { off(); handled(); };
   }, [linkId]);
+
+  const [hydratedForLink, setHydratedForLink] = useState<string | null>(null);
+  useEffect(() => {
+    if (!linkId) return;
+    if (engine.messages?.has(linkId)) {
+      setHydratedForLink(linkId);
+      return;
+    }
+    // The rows are read again with it: the sync's `session-updated` for a whole history comes a moment later, and in
+    // between the chat was read (`loaded`) with none of them, so it said it had no messages.
+    return engine.onMessages?.((id) => {
+      if (id !== linkId) return;
+      reload();
+      setHydratedForLink(id);
+    });
+  }, [linkId, reload]);
 
   /**
    * `replyTo`: the id of the message of this chat the text answers; the engine keeps the reply with it (WISP 400 § Replies).
@@ -413,9 +431,15 @@ export const useChat: UseChatHook = (params) => {
     peerAck: link?.peerAck ?? 0,
   };
 
+  const historyReady = !isSessionSyncActive()
+    || sessionMessages.length > 0
+    || (linkId
+      ? hydratedForLink === linkId || !!engine.messages?.has(linkId) || (!linkNow?.lastMessageAt && getLastReadCount(sessionId) === 0 && !!getInviteCode(sessionId))
+      : engine.state !== null && getLastReadCount(sessionId) === 0);
+
   return {
     messages,
-    loaded: !!sessionId && loadedFor === sessionId,
+    loaded: !!sessionId && loadedFor === sessionId && historyReady,
     status,
     lastSync: linkNow?.lastSyncAt || null,
     isSending,

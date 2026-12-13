@@ -1,7 +1,7 @@
 import { getBrowserHost, type EngineConnection } from "../host";
 import { STATUS_IDLE_AFTER_MS, type AppFrameEvent } from "@ghostly/core";
-import type { AppRangeAsk, AttachMark, AttentionEvent, EngineApi, EngineMethod, KeptPictures, KeptViews, PostedEvent, PostedState } from "../shared/rpc";
-import type { EngineState, GroupView, LinkView, StoredMessage } from "../shared/types";
+import type { AppRangeAsk, AttachMark, AttentionEvent, EngineApi, EngineMethod, KeptPayments, KeptPictures, KeptViews, PostedEvent, PostedState } from "../shared/rpc";
+import type { EngineState, GroupP2PCallSignalIn, GroupView, LinkView, StoredMessage } from "../shared/types";
 import { applyMessageChanges, type MessageChanges } from "../shared/messageChanges";
 import { identityPicture, nostrPicture, picturesBack } from "../shared/keptPictures";
 import type { ProfileOpenFailure } from "../shared/idb";
@@ -144,6 +144,16 @@ class EngineClient {
    * shows is current until one succeeds. Cleared once connected again. State listeners hear of it.
    */
   reconnecting = false;
+  /**
+   * How many times this page lost its peer. The extension's peer starts again under a page that stays (its offscreen
+   * document replaced): what the peer before said is not what this one knows (a long chat's first page, read at its start).
+   */
+  lost = 0;
+  /**
+   * `lost` when the state this page holds came: until the next peer posts its own, `state` is still the one before's,
+   * and what is read from it (a chat renamed meanwhile, a try to connect that failed) is that peer's word, not the new one's.
+   */
+  stateLost = 0;
 
   private connection: EngineConnection | null = null;
   private connecting: Promise<void> | null = null;
@@ -157,6 +167,7 @@ class EngineClient {
   private readonly callListeners = new Set<(linkId: string, signal: string) => void>();
   private readonly callHandledListeners = new Set<(linkId: string) => void>();
   private readonly appListeners = new Set<(linkId: string, event: AppFrameEvent) => void>();
+  private readonly groupCallP2PListeners = new Set<(groupId: string, signal: GroupP2PCallSignalIn) => void>();
   private readonly appRangeListeners = new Set<(linkId: string, range: AppRangeAsk) => void>();
   private readonly appsCheckedListeners = new Set<() => void>();
   /** The chats whose messages changed since their listeners last heard, and what changed, told together when the tick ends. */
@@ -289,6 +300,12 @@ class EngineClient {
     this.offers.set(linkId, signal);
   }
 
+  /** A member's WebRTC signal for this side's session in a group's call without a call node (WISP 603), its SDP checked. */
+  onGroupP2PCallSignal(listener: (groupId: string, signal: GroupP2PCallSignalIn) => void): () => void {
+    this.groupCallP2PListeners.add(listener);
+    return () => this.groupCallP2PListeners.delete(listener);
+  }
+
   /** A contact's mini-app frame in a 1:1 chat (`apps/1`, WISP 1200 § In a chat). */
   onAppFrame(listener: (linkId: string, event: AppFrameEvent) => void): () => void {
     this.appListeners.add(listener);
@@ -360,6 +377,7 @@ class EngineClient {
         (message) => this.handle(message),
         () => {
           this.connection = null;
+          this.lost++;
           // The next connection is sent each chat again: what it asked for, it asks again. A group's list here is no
           // longer kept current: read again once connected for the group open now (it asks nothing again), and for any
           // other when it is opened. Not every group opened since the page loaded: each was read whole, in every tab.
@@ -475,6 +493,7 @@ class EngineClient {
         this.startFailure = null;
         this.deviceGate = null;
         this.state = keptState(message.state, this.state);
+        this.stateLost = this.lost;
         for (const listener of this.stateListeners) listener();
         break;
       case "messages":
@@ -533,6 +552,9 @@ class EngineClient {
         this.offers.delete(message.linkId);
         for (const listener of this.callHandledListeners) listener(message.linkId);
         break;
+      case "group-call-p2p-signal":
+        for (const listener of this.groupCallP2PListeners) listener(message.groupId, message.signal);
+        break;
       case "app-frame":
         for (const listener of this.appListeners) listener(message.linkId, message.event);
         break;
@@ -561,8 +583,11 @@ class EngineClient {
       case "response": {
         const pending = this.pending.get(message.id);
         this.pending.delete(message.id);
-        if (message.error !== undefined) pending?.reject(new Error(message.error));
-        else pending?.resolve(message.result);
+        if (message.error !== undefined) {
+          pending?.reject(
+            Object.assign(new Error(message.error), message.code ? { code: message.code } : {}),
+          );
+        } else pending?.resolve(message.result);
         break;
       }
     }
@@ -639,15 +664,29 @@ function sentGroupText(params: Parameters<EngineApi["sendGroupMessage"]>[0]): Se
 
 /** A state the peer sent, whole: what it left out (`PostedState`) is what this page has from the state before. */
 function keptState(posted: PostedState, before: EngineState | null): EngineState {
-  const kept = posted.keptPictures, views = posted.keptViews;
-  const payments = "payments" in posted ? undefined : before?.payments, wallet = "wallet" in posted ? undefined : before?.wallet;
-  if (!payments && !wallet && !kept && !views) return posted as EngineState;
-  const { keptPictures: _, keptViews: __, ...sent } = posted;
+  const kept = posted.keptPictures, views = posted.keptViews, keptPay = posted.keptPayments;
+  const payments = keptPay ? keptPayments(posted.payments ?? {}, before?.payments, keptPay) : "payments" in posted ? undefined : before?.payments;
+  const wallet = "wallet" in posted ? undefined : before?.wallet;
+  const escrows = posted.keptEscrows ? before?.escrows : undefined;
+  if (!payments && !wallet && !kept && !views && !posted.keptEscrows) return posted as EngineState;
+  const { keptPictures: _, keptViews: __, keptPayments: ___, keptEscrows: ____, ...sent } = posted;
   const state = views ? keptViews(sent, before, views) : sent;
   return {
-    ...state, ...(payments ? { payments } : {}), ...(wallet ? { wallet } : {}),
+    ...state, ...(payments ? { payments } : {}), ...(wallet ? { wallet } : {}), ...(escrows ? { escrows } : {}),
     ...(kept && keptPictures(state, before, kept)),
   } as EngineState;
+}
+
+/**
+ * The payments a state left out (`KeptPayments`), from the state before: the ones the page has, in their order, each the
+ * one sent now if it changed and none of those gone, then the new ones sent, in the order sent.
+ */
+function keptPayments(sent: EngineState["payments"], had: EngineState["payments"] | undefined, kept: KeptPayments): EngineState["payments"] {
+  const changed = new Map(Object.entries(sent)), gone = new Set(kept.gone);
+  const entries = Object.entries(had ?? {}).flatMap(([id, view]) => (gone.has(id) ? [] : [[id, changed.get(id) ?? view] as const]));
+  const known = new Set(entries.map(([id]) => id));
+  for (const [id, view] of changed) if (!known.has(id)) entries.push([id, view]);
+  return Object.fromEntries(entries);
 }
 
 /** The chats, group edges and groups a state left out (`KeptViews`), from the state before: each list whole again, in the order the ids give. */

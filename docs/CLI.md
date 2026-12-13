@@ -93,7 +93,8 @@ Only one process opens a profile at a time.
 
 `ghostly daemon --detach` keeps a profile online; `ghostly daemon status` and `ghostly daemon stop` check and end it,
 and `ghostly daemon restart` starts it again on the CLI's own code (after an upgrade, commands warn on stderr that
-the daemon runs another version). Ctrl-C, a service manager's stop, or the terminal or SSH session closing all stop
+the daemon runs another version). While this device's clock seems to be off, `status` and `daemon status` answer
+`clockOffMs` (positive when ahead) and say so on stderr, as the apps do. Ctrl-C, a service manager's stop, or the terminal or SSH session closing all stop
 it cleanly: it tells contacts it is going and removes its socket. While a daemon is starting (its engine, before its
 socket listens: seconds on a large profile), `ghostly daemon status` says `"running": false, "starting": true` with its `pid`, and `daemon stop` and `daemon restart`
 wait up to `--timeout` for its socket, then stop it. Any other command run meanwhile waits up to 30 s for that socket
@@ -217,6 +218,10 @@ ghostly listen --from alice --from bob --group k3x9q2abcdefghijklmnop --exec ./b
 - With either flag, an event of any other chat or group never reaches `--exec`, `--webhook` or stdout. The message
   itself is kept in the chat as always, and the cursor moves past it. Events of the profile itself
   (`daemon.started`, `events.gap`, `identity.approval`) still pass.
+- A contact key in `--from` is matched to a chat by asking the daemon whose chat it is. When that lookup fails (the
+  daemon restarting or busy), the event is held, not dropped: the cursor stays before it, later events wait behind it,
+  and the lookup is tried again (up to a minute apart) until it answers. stderr says so once, naming the chat and the
+  event. Only a chat with no contact key, or one that is gone, is dropped.
 - `--group` alone lets no 1:1 chat through, and `--from` alone no group.
 - It is a flag, not profile state. Several listeners can run on one profile, each for its own agent with its own
   allowlist, and the allowlist is in plain sight in the command that wakes the agent. Nothing stored in the profile
@@ -266,11 +271,13 @@ reactions, typing). An `events.gap` still comes through as it is: turns may have
 | Transports | `chat transport <chat> auto\|dht\|webrtc\|iroh\|hyperdht`, `chat connect\|disconnect`, `chat disconnect <chat> --hold <minutes>` (off the direct link that long, on the DHT; `settings online false` is the whole profile); relays and ICE servers with `settings set` (the CLI reaches TURN over UDP only: a `turns:` or `?transport=tcp` server is kept for the apps, unused here, and the answer says so; so is `hyperdhtRelay`: the CLI runs HyperDHT itself and dials through the relay only with Hide my IP from contacts, not settable yet) |
 | Files and voice | `file send <chat\|group> <path>` (to a group: up to 100 MiB, fetched by each member's app from a member who has it), `file send … --voice [ms]` (length and waveform measured from the file), `file send … --reply <message>` (quotes it), `file accept\|decline\|pause\|resume\|cancel\|resend\|request [<chat>] <file>` (a resent file goes on from what the receiver holds), `file wait <file>`, `file save <file> [--wait]`. Files over 25 MiB wait for `file accept`, and so does a group's file that did not come by itself (over 8 MiB). `message.received` carries the file (`id`, and a voice note's `duration` and `peaks`); `file.*` events name its `messageId` |
 | Groups | `group create <name>` (a community: its `link`, and the `url` that opens it in the app, as `group link` answers them) or `--mesh` (private), `group join` (with no link, from stdin; a one-shot waits up to 60 s to be let in, then answers `"joined":true|false` and the `stage`, with the next step on stderr when it is not in; in a group under the link's id already, another's link is kept beside it, and it answers `"joined":false` at once with how to pick, `others` in `group show`), `group send … --mention <member> --reply <message>` (answers with the message id; up to 16 members mentioned, more is refused), `group history` (each message names its author), `group react`, `group edit <group> <message>` (a status updated in place), `group typing <group>` (private groups: typing, recording, thinking or a status line), `--wait sent` on both (until an edge took it); `group accept\|decline <group>`, `group auto on --from <chat>` (the daemon accepts that chat's invitations by itself); admin: `group invite\|remove\|admin\|rotate\|link\|picture\|call\|hub\|rename` (`group rename <group> <name…>` keeps the picture) |
-| Wallets | `wallet create cashu\|lightning\|arkade\|spark\|bitcoin\|fedimint\|usdt` (`fedimint --invite <code>`; Spark on Mainnet with your Breez API key; `--stdin` takes secret fields as `name=value` lines, `api-key=…` too, out of `ps` and the shell's history), `wallet add-mint`, `wallet list` (a balance not read yet is `null`, with `status` `locked`, `reading` or `error`, never 0), `wallet faucet` (test coins), `wallet receive\|address\|redeem\|history` (`wallet redeem` with no token or `-` reads it from stdin), `wallet remove` (refused while it holds or awaits money), several `lightning` cards |
+| Wallets | `wallet create cashu\|lightning\|arkade\|spark\|bitcoin\|fedimint\|usdt` (`fedimint --invite <code>`; Spark on Mainnet with your Breez API key; `--stdin` takes secret fields as `name=value` lines, `api-key=…` too, out of `ps` and the shell's history), `wallet add-mint`, `wallet list` (a balance not read yet is `null`, with `status` `locked`, `reading`, `connecting` or `error`, never 0 or the last one read; a Lightning card whose source shares no balance is `null` with `ready`; `withdrawals` lists the on-chain withdrawals not ended yet), `wallet faucet cashu\|lightning\|usdt` (test coins; another type is a usage error, its coins come from its network's own faucet), `wallet receive\|address\|redeem\|history` (`wallet redeem` with no token or `-` reads it from stdin), `wallet remove` (refused while it holds or awaits money), several `lightning` cards |
 | Payments | `chat pay <chat> <sats>`, `chat request`, `chat pay-request`, `chat accept`, `pay <invoice\|address\|lnurl>`, `payment list\|check\|reclaim` |
-| Identities | `identity providers\|list\|add\|complete\|cancel\|remove` (`add --stdin` takes a signer's fields as `name=value` lines, a NIP-46 `bunker://` link out of `ps` and the shell's history), `identity share\|withdraw\|recheck <chat> <id>`, `identity contact <chat>` |
+| Escrow | `escrow propose <group> <sats> --title <text>` (a 2-of-3 Taproot escrow on a test network, [WISP 208](wisps/208-pls-escrow.md)) in a group, where its arbitrator can join: a 1:1 chat is refused before anything is kept or sent (exit 1, `bad_request`, `details.reason: needs_group`), naming `group create <name> --mesh` and `group invite` for the seller and the arbitrator; `escrow join\|status\|list\|fund\|release\|refund\|dispute\|arbitrate\|cancel\|sweep`, `escrow market post\|list\|close` |
+| Identities | `identity providers\|list\|add\|complete\|cancel\|remove` (`add --stdin` takes a signer's fields as `name=value` lines, a NIP-46 `bunker://` link out of `ps` and the shell's history; a field the signer does not take is a usage error, exit 2), `identity share\|withdraw\|recheck <chat> <id>`, `identity contact <chat>` |
 | Shared services | `service add <name> http://127.0.0.1:<port>`, `service share <service> <chat>`, `service peer\|open\|close` |
 | Voice calls | `call start <chat>`, `call answer`, `call auto on [--from <chat>]`, `call hangup\|list\|flush`, `call pipe`: the audio as raw PCM on a Unix socket per call, for a program of yours |
+| Companion sync | `companion status [--show-secret]`, `companion on [--role companion\|client] [--device <key>[:<name>]]… [--revoke <device>]… [--secret-file <file\|->]`, `companion off`, `companion sync [<device>] [--scope <scope>]… [--timeout s]` ([WISP 07](wisps/07-companion-sync.md)) |
 
 A chat is named by its id, its contact's key, the label you gave it, or (only when no label matches) a unique prefix
 of its id or the name the contact gave itself; a group by its id, its name, or a unique
@@ -321,9 +328,11 @@ Safety rules the CLI enforces:
   `forwardMessages`, `sendGroupFile` caption and file name, `sendFile`'s file name, payment memos of `sendPayment`,
   `requestPayment`, `requestGroupPayment`, `askToPay` and `preparePayment`, `fedimintInvoice`'s memo,
   `lnurlInvoice`'s comment, the name of `createGroup`, `renameGroup` and `addService`, `updateSettings`' nick, `setOwnStatus`'
-  text and the note or profile fields of `nostrDraft` through `ghostly engine`) refuses text that looks like a recovery phrase, a private key or a Cashu token (exit 5) unless
+  text, the note or profile fields of `nostrDraft`, the title and terms of `escrowPropose`, the title, summary and
+  description of `escrowMarketPost` and the reason of `escrowDispute` and `escrowCancel` through `ghostly engine`) refuses text that looks like a recovery phrase, a private key or a Cashu token (exit 5) unless
   `--force`, before anything is sent or asked of a server. A text it would read past 16 KiB of UTF-8 (the most any
-  text Ghostly sends carries; a memo goes as its first 140 characters) is refused with its size instead (`bad_request`).
+  text Ghostly sends carries; a memo goes as its first 140 characters) is refused with its size instead (`bad_request`), but for an escrow's terms, which leave the device only as their
+  hash and go at any length.
 - **Secrets stay hidden.** Seeds, keys, wallet phrases, backups, group entry links and a pending chat's invite code are printed only with `--show-secret` (or `group create` and `group link`, for a group's link, and `invite create`, for the invite it makes).
 
 Errors print `{"error":{"code","message"}}` and exit with 1 (failed), 2 (usage), 3 (not found), 4 (timed out),
@@ -352,6 +361,14 @@ nothing writes to it, or send a copy. Ctrl-C on a `file send` through a daemon w
 (a large one takes seconds) stops the send there: nothing is kept and nothing goes, so send it again when you want it.
 The same goes for one that waits for the contact (`--wait sent`, and a one-shot's own wait): Ctrl-C during the copy
 stops the send, and after it only the waiting. Its line says both, and `ghostly file list <chat>` shows which it was.
+
+An escrow's Esplora explorer that does not answer (connection refused, or nothing within 15 s) or answers an error is
+named. `escrow status <escrow> --refresh` then answers the state stored on this device with a `refreshError`
+(`code` `explorer_unreachable` or `explorer_error`, the `explorer` asked, its `message`, and `lastRefreshedAt` when one
+last answered), says on stderr that it is not refreshed, and exits 0. `escrow fund`, `release`, `refund`, `arbitrate`
+and `sweep` fail with `unavailable` (exit 1, `details.reason: explorer_unreachable` or `explorer_error`,
+`details.explorer`): a refund or release whose confirmation count could not be refreshed says so instead of the last
+count stored here. Try again once the explorer answers, or name another with `--esplora <url>`.
 
 ## Bots
 
@@ -492,6 +509,32 @@ A daemon stays online, so in a private group past 16 members it offers to be a h
 members connect to it and it passes the group's messages on ([WISP 902 · Group Mesh § Hubs](wisps/902-group-mesh.md#hubs)).
 `GHOSTLY_HUB=0` keeps a daemon a plain member (on a laptop that sleeps, say). The admin decides over both with
 `ghostly group hub <group> <member> --pin | --exclude | --auto`.
+
+## Companion peer (24/7 end-to-end sync)
+
+A `ghostly` daemon on a home computer, Raspberry Pi or private server can run as an enrolled 24/7 companion peer for
+sibling devices under `companion-sync/1` ([WISP 07](wisps/07-companion-sync.md)), with no central server:
+
+```bash
+ghostly daemon --detach
+ghostly companion on --show-secret                            # initializes companion.json (0600) and prints deviceKey + deviceSetSecret
+printf '%s\n' "$SECRET" | ghostly --profile laptop companion on --role client --secret-file - --device "$COMPANION_KEY:Home Pi"
+ghostly companion on --device "$LAPTOP_KEY:Laptop"            # enrolls the sibling device key
+ghostly companion status                                      # cursors, buffered delta count, connected devices
+ghostly companion sync                                        # exchanges pending deltas and cursors (or inspects pending counts offline)
+ghostly listen --type companion.                              # companion.enabled, companion.connected, companion.synced, companion.revoked…
+```
+
+- **State on disk.** Stored in `<profile>/companion.json` (`0600`). `deviceSetSecret` prints as `<hidden>` unless
+  `--show-secret` is passed, and `--secret-file <file|->` reads an existing 32-byte secret from a file or stdin so it
+  stays out of `ps` and shell history.
+- **Scopes and safety boundaries.** Companion sync replicates `chat:<id>`, `group:<id>`, `contacts` and safe non-secret
+  `settings` over forward-secret XChaCha20-Poly1305 `CompanionChannel` sessions pinned to enrolled Ed25519 device keys.
+  Wallet keys, ecash proofs, payment state, Mainnet spends and raw secret material never enter the delta log and are
+  refused (`walletMainnetForbidden`, `secretMaterialForbidden`).
+- **Revocation.** `ghostly companion on --revoke <device>` immediately revokes a removed device (`deviceRevoked`),
+  closing any open channel so it can neither pull deltas nor inject frames. `ghostly companion off` closes active
+  channels while keeping buffered deltas and cursors on disk.
 
 ## Not there yet
 

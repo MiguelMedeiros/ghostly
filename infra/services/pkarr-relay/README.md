@@ -13,6 +13,8 @@ The relay holds no user accounts, no private keys, and never decrypts DNS TXT pa
 
 Requires Node.js 20 or later (the Docker image runs Node 22 LTS).
 
+A standalone relay (no `GHOSTLY_PKARR_UPSTREAMS`) keeps packets in its own memory and never writes them to the Mainline DHT: clients that read the DHT, or other relays, don't see a packet put only there, and a restart forgets every packet. To reach the DHT, put it in front of upstream Pkarr relays that write through to it.
+
 ```bash
 # Standalone local relay (in-memory LRU cache + push fan-out)
 npm ci --omit=dev
@@ -37,7 +39,7 @@ The compose file binds to `127.0.0.1:49490` by default (override with `PKARR_REL
 
 ## Endpoints and wire schemas
 
-All responses include `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`. Browser CORS is enabled (restricted to `GHOSTLY_RELAY_ORIGINS` when configured) and exposes `Date`, `Retry-After`, and `X-Pkarr-Invalid-Packet-Seq`.
+All responses include `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`. Browser CORS is enabled (restricted to `GHOSTLY_RELAY_ORIGINS` when configured) and exposes `Date`, `Retry-After`, and `pkarr-invalid-signed-packet-seq` (passed through from the upstream's `404` when it names the sequence of an item under the key that is no signed packet).
 
 ### `GET /healthz` and `HEAD /healthz`
 
@@ -86,11 +88,11 @@ Resolves 1 to `maxBatchKeys` (default 64) canonical 52-character z-base32 public
     }
   }
   ```
-  Missing keys (or individual corrupt upstream packets that fail signature verification) are returned as `null`. If every requested key fails due to upstream outage or open circuit breakers, the endpoint returns `502` or `503`.
+  Keys genuinely missing on upstream (`404`) are returned as `null` in `packets`. When some keys resolve and others hit a transient upstream failure (queue overload, open circuit breaker, or corrupt/unavailable upstream), the failed keys are omitted from `packets` and reported in an optional `"errors": { "<z32>": "upstream_overloaded" | "upstream_circuit_open" | "upstream_unavailable" }` map instead of being misreported as `null`. If every requested key fails upstream, the endpoint returns `502` or `503`. Concurrent cold misses for the same key are coalesced into a single upstream fetch, and each batch pulls missed keys through a per-request worker pool bounded by `upstreamConcurrency` so one batch never monopolizes `upstreamQueueMax`.
 
 ### Batch PUT: `PUT /batch`
 
-Publishes 1 to `maxBatchKeys` (default 64) signed Pkarr packets in one call. Each entry is validated independently (canonical z32 key, base64/base64url bytes, size, Ed25519 signature, monotonic timestamp) before forwarding upstream, caching, and fanning out to subscribers. Invalid items never affect valid siblings.
+Publishes 1 to `maxBatchKeys` (default 64) signed Pkarr packets in one call. Each entry is validated independently (canonical z32 key, base64/base64url bytes, size, Ed25519 signature, monotonic timestamp) before forwarding upstream through a bounded per-request worker pool (capped at `upstreamConcurrency` total upstream calls across all configured upstreams), caching, and fanning out to subscribers. Invalid items never affect valid siblings.
 
 - Request body (`application/json`, max 128 KiB by default):
   ```json
@@ -146,7 +148,7 @@ Streams Server-Sent Events (`text/event-stream`) with `X-Accel-Buffering: no`. A
   id: 1732800000000000
   data: {"key":"<z32>","seq":"1732800000000000","packet":"<base64>"}
   ```
-- Periodic keepalive comment: `: ping`
+- Periodic keepalive comment: `: ping`, at least every 30 s whatever `GHOSTLY_RELAY_PING_MS` (the app reopens an SSE stream silent for longer)
 
 ## Configuration
 
@@ -157,7 +159,7 @@ All environment variables are optional. Invalid or empty numeric/flag/URL settin
 | `PORT` | `49490` | Listening TCP port (`1` to `65535`). |
 | `HOST` | `0.0.0.0` (`127.0.0.1` behind proxy/Cloudflare) | Bind address. Defaults to loopback when `GHOSTLY_RELAY_PROXIES` or `GHOSTLY_RELAY_CLOUDFLARE` is set. |
 | `GHOSTLY_PKARR_UPSTREAMS` | empty (standalone) | Comma-separated upstream HTTP/HTTPS Pkarr relay URLs. |
-| `GHOSTLY_RELAY_ORIGINS` | empty (any origin) | Comma-separated allowed browser origins (`scheme://host[:port]`). |
+| `GHOSTLY_RELAY_ORIGINS` | empty (any origin) | Comma-separated allowed browser origins (`scheme://host[:port]`): the web app's, and the extension's (`chrome-extension://<id>`). A page of another origin gets 403. A request without an `Origin` header always gets in: the Desktop and Android (Rust) and the CLI send none. It keeps other websites from using the relay; it is no defence against other programs. |
 | `GHOSTLY_RELAY_PROXIES` | `0` | Number of trusted reverse proxies writing `X-Forwarded-For`. Cannot be combined with `GHOSTLY_RELAY_CLOUDFLARE=1`. |
 | `GHOSTLY_RELAY_CLOUDFLARE` | `0` | Set `1` behind Cloudflare to count clients by `CF-Connecting-IP`. Cannot be combined with `GHOSTLY_RELAY_PROXIES`. |
 
@@ -171,33 +173,42 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_MAX_BATCH_BODY_BYTES` | `131072` (128 KiB) | Max HTTP body bytes for batch requests. |
 | `GHOSTLY_RELAY_REQUESTS_PER_MINUTE` | `120` | Max HTTP requests per minute per IP (IPv6 counted by `/64`). |
 | `GHOSTLY_RELAY_CONNECTS_PER_MINUTE_PER_IP` | `30` | Max WS/SSE subscribe opens per minute per IP. |
-| `GHOSTLY_RELAY_MAX_CONNECTIONS` | `1024` | Max concurrent push connections (WS + SSE) globally. |
+| `GHOSTLY_RELAY_MAX_CONNECTIONS` | `1024` | Max concurrent push connections (WS + SSE) globally; when full, an address with fewer connections than the heaviest holder evicts that holder's oldest connection to get a fair share. |
 | `GHOSTLY_RELAY_MAX_CONNECTIONS_PER_IP` | `16` | Max concurrent push connections per IP. |
 | `GHOSTLY_RELAY_MAX_KEYS_PER_CONNECTION` | `256` | Max subscribed keys per connection. |
 | `GHOSTLY_RELAY_MAX_KEYS_PER_IP` | `512` | Max subscribed keys across all connections from one IP. |
-| `GHOSTLY_RELAY_BYTES_PER_SECOND_PER_IP` | `131072` (128 KiB/s) | Sustained byte budget shared across all requests and sockets of one IP (persists across reconnects). |
-| `GHOSTLY_RELAY_BURST_BYTES_PER_IP` | `262144` (256 KiB) | Burst byte budget shared per IP (never reset on reconnect). |
-| `GHOSTLY_RELAY_MAX_CACHE_ENTRIES` | `10000` | Max cached packets held in LRU memory. |
-| `GHOSTLY_RELAY_CACHE_TTL_MS` | `300000` (5 min) | Cache TTL before refreshing from upstream (unused in standalone mode, where records stay until LRU eviction). |
+| `GHOSTLY_RELAY_BYTES_PER_SECOND_PER_IP` | `131072` (128 KiB/s) | Sustained per-IP byte budget for inbound traffic and (separately) outbound GET/batch/snapshot traffic (persists across reconnects). |
+| `GHOSTLY_RELAY_BURST_BYTES_PER_IP` | `262144` (256 KiB) | Burst per-IP byte budget for inbound and outbound traffic (never reset on reconnect). |
+| `GHOSTLY_RELAY_NEW_KEYS_PER_MINUTE_PER_IP` | `128` | Max unseen (new) keys one IP may introduce per minute via `PUT` or `PUT /batch`. |
+| `GHOSTLY_RELAY_KEY_CHECKS_PER_MINUTE_PER_IP` | `1024` | Max uncached Ed25519 curve checks one IP may trigger per minute across HTTP, WS, and SSE (syntax and key-count caps run before curve math). |
+| `GHOSTLY_RELAY_MAX_CACHE_ENTRIES` | `10000` | Max cached packets held in Segmented LRU memory (20% one-shot probation, 80% established protected). |
+| `GHOSTLY_RELAY_MAX_HIGH_WATER_ENTRIES` | `160000` | Max per-key monotonic high-water marks held in Segmented LRU memory (scales to `16x` `maxCacheEntries` when only cache size is overridden). |
+| `GHOSTLY_RELAY_CACHE_TTL_MS` | `300000` (5 min) | Cache TTL before refreshing from upstream (unused in standalone mode, where records stay until SLRU eviction). |
 | `GHOSTLY_RELAY_NEGATIVE_CACHE_TTL_MS` | `15000` (15 s) | TTL for caching upstream 404 misses (`0` disables negative caching). |
+| `GHOSTLY_RELAY_SNAPSHOT_COOLDOWN_MS` | `30000` (30 s) | Minimum interval before resending an unchanged cached snapshot for the same key on one connection (`0` disables). |
+| `GHOSTLY_RELAY_WS_OPS_PER_MINUTE` | `120` | Max `subscribe` operations per minute on one WebSocket connection (`unsubscribe` and `ping` are never limited). |
 | `GHOSTLY_RELAY_TRACKED_IPS` | `10000` | Max IPs kept in rate and byte-budget tables. |
 | `GHOSTLY_RELAY_REQUEST_MS` | `15000` | HTTP header/body read timeout. |
-| `GHOSTLY_RELAY_PING_MS` | `30000` | WS ping and SSE keepalive interval (also how long an unread cached snapshot may wait before the subscriber is dropped). |
+| `GHOSTLY_RELAY_PING_MS` | `30000` | WS ping and SSE keepalive interval (also how long an unread cached snapshot may wait before the subscriber is dropped). Above 30000, SSE streams still get a keepalive every 30 s. |
+| `GHOSTLY_RELAY_UNSUBSCRIBED_IDLE_MS` | `15000` | Grace window before closing a WebSocket connection that holds zero subscribed keys, including after a refused `subscribe` behind a shared NAT (`0` disables). |
 | `GHOSTLY_RELAY_WS_MAX_PAYLOAD_BYTES` | `32768` (32 KiB) | Max incoming WebSocket frame size. |
 | `GHOSTLY_RELAY_WS_QUEUED_BYTES` | `262144` (256 KiB) | Max buffered outbound bytes per subscriber before dropping slow consumers (live updates; cached snapshots are written with backpressure). |
 | `GHOSTLY_RELAY_UPSTREAM_TIMEOUT_MS` | `5000` | Timeout per upstream HTTP call. |
 | `GHOSTLY_RELAY_UPSTREAM_CONCURRENCY` | `8` | Max concurrent in-flight upstream requests. |
 | `GHOSTLY_RELAY_UPSTREAM_QUEUE_MAX` | `64` | Max queued upstream requests waiting for a slot (`503` + `Retry-After` past this). |
-| `GHOSTLY_RELAY_UPSTREAM_FETCHES_PER_MINUTE_PER_IP` | `120` | Max cache-miss / `NetworkOnly` upstream lookups or writes per minute per IP. |
-| `GHOSTLY_RELAY_UPSTREAM_BREAKER_THRESHOLD` | `5` | Consecutive upstream failures to open circuit breaker. |
+| `GHOSTLY_RELAY_UPSTREAM_FETCHES_PER_MINUTE_PER_IP` | `120` | Max interactive cache-miss / `NetworkOnly` upstream lookups or writes per minute per IP. |
+| `GHOSTLY_RELAY_UPSTREAM_REFRESH_PER_MINUTE_PER_IP` | `512` | Max background upstream refreshes per minute charged to one subscriber IP (separate from interactive HTTP budget). |
+| `GHOSTLY_RELAY_UPSTREAM_BREAKER_THRESHOLD` | `5` | Consecutive upstream health failures (`5xx`, `408`, `429`, timeouts, network errors; never client `4xx` refusals) to open circuit breaker. |
 | `GHOSTLY_RELAY_UPSTREAM_BREAKER_COOLDOWN_MS` | `30000` | Circuit breaker cooldown before half-open probe. |
 | `GHOSTLY_RELAY_UPSTREAM_REFRESH_MS` | `30000` | Background upstream refresh interval for subscribed keys (`0` disables). |
+| `GHOSTLY_RELAY_UPSTREAM_REFRESH_MAX_KEYS_PER_CYCLE` | `1024` | Max due subscribed keys refreshed per `upstreamRefreshMs` cycle (fair per-IP round-robin, bounded by `upstreamConcurrency` and per-IP refresh budgets). |
 
 ## Abuse protection notes
 
 - IPv4 addresses are counted individually (including IPv4-mapped IPv6 forms like `::ffff:192.0.2.1`), and IPv6 addresses are grouped by `/64`.
-- Per-IP byte and message budgets are shared across all concurrent connections from the same address and persist across disconnects/reconnects so reconnect loops cannot mint fresh bursts. Every HTTP request and WebSocket frame incurs a minimum 64-byte charge.
+- Per-IP inbound and outbound byte budgets are shared across all concurrent connections from the same address and persist across disconnects/reconnects. Outbound HTTP responses (`GET`, `GET /batch`, `POST /batch`) return `429` past budget; outbound cached snapshots (WebSocket and SSE) pace smoothly on the outbound byte bucket without dropping pending keys or emitting unsolicited errors, unchanged snapshot resends on the same connection are suppressed for `snapshotCooldownMs`, and WebSocket `subscribe` ops are capped by `wsOpsPerMinute` (`unsubscribe` and `ping` always apply immediately). Every HTTP request and WebSocket frame incurs a minimum 64-byte charge.
 - Cache hits (including brief 404 negative-cache hits) cost zero upstream budget; every key that misses the cache or uses `NetworkOnly` charges the caller's per-IP `upstreamFetchesPerMinutePerIp` budget before entering the bounded `upstreamQueueMax` queue, and the circuit breaker is re-checked after taking a concurrency slot.
-- A bounded per-key monotonic high-water mark (`seq` + payload SHA-256) outlives cache TTL expiry and packet cache eviction, and standalone mode does not expire stored records by TTL, preventing rollback to older signed packets.
+- New unseen keys on `PUT /:z32` and `PUT /batch` charge per-IP `newKeysPerMinutePerIp`. Both `cache` (`maxCacheEntries`) and `highWater` (`maxHighWaterEntries`) use Segmented LRU (20% probation for one-shot unseen keys, 80% protected for keys updated to a newer sequence or actively subscribed). Eviction always takes from probation first, so one-shot fresh-key floods churn only probation without evicting established (`writes >= 2` or subscribed) records or rollback floors while honest new keys always succeed without a global capacity lockout; multi-write key floods remain throttled by `newKeysPerMinutePerIp`. In proxy mode, upstream reads returning a packet older than `highWater` are never served: the proxy continues trying remaining upstreams and falls back to the retained accepted payload (or returns a transient `502`/`503` once evicted from `cache`) instead of rolling back. In standalone mode, packet records do not expire by `cacheTtlMs`.
+- Background upstream refresh selects up to `upstreamRefreshMaxKeysPerCycle` (default `1,024`) due subscribed keys per `upstreamRefreshMs` cycle in per-IP fair round-robin order, charges each refresh against a dedicated per-IP `upstreamRefreshPerMinutePerIp` counter (separate from interactive `upstreamFetchesPerMinutePerIp` so subscribing to hundreds of keys never blocks a client's own `PUT` or `GET`), and runs through a bounded `upstreamConcurrency` worker pool.
 - When rate tables reach `trackedIps`, idle and under-limit entries are evicted first so newcomers cannot reset an at-limit address.
 - All rate windows, cache TTLs, and circuit-breaker cooldowns read a monotonic clock (`performance.now()`), remaining unaffected by NTP clock steps.

@@ -98,3 +98,50 @@ describe("Delete for everyone refused in limited mode", () => {
     expect(screen.getByText("wrong chat")).toBeInTheDocument();
   });
 });
+
+/**
+ * Delete (for me only) refused by the engine in limited mode (LIMITED_MODE_METHODS has no deleteMessage): the bubble
+ * went and the refusal was dropped, while the engine kept the row, so the chat list's search still found the text and
+ * an export still held it, with nothing to delete it once limited mode was over. It stays, with why under it.
+ */
+describe("Delete refused in limited mode", () => {
+  function openLimited(language: "en" | "pt") {
+    saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: PEER, encKeyB64: "a2V5", createdAt: 1_700_000_000_000,
+      messages: [
+        { id: "me_w1", ref: "w1", text: "my secret", sender: "me", timestamp: 1_700_000_000_500, delivery: "delivered" } as never,
+        { id: "peer_p1", ref: "p1", text: "their secret", sender: "peer", timestamp: 1_700_000_000_600 },
+      ] });
+    const utils = renderApp(<Chat sessionId="chat-1" visible onCallChange={() => {}} callLayer={null} />, { language });
+    utils.engine.update({ limited: true, links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", dataLink: "open" } as never)] } as never);
+    utils.engine.on("deleteMessage", () => { throw new Error(LIMITED); });
+    return utils;
+  }
+
+  async function deleteHere(user: ReturnType<typeof renderApp>["user"], bubble: HTMLElement) {
+    await user.click(within(bubble).getByTestId("message-options"));
+    await user.click(screen.getByTestId("message-delete"));
+    await user.click(screen.getByTestId("message-delete-confirm"));
+  }
+
+  it.each([["my", "en"], ["their", "pt"]] as const)("%s message stays and the refusal is said under it (%s)", async (whose, language) => {
+    const { user, engine } = openLimited(language);
+    const bubble = (await screen.findByText(`${whose} secret`)).closest<HTMLElement>("[data-message-id]")!;
+    await deleteHere(user, bubble);
+    expect(await within(bubble).findByTestId("message-retry-error-title")).toHaveTextContent(SAID[language].title);
+    expect(within(bubble).getByTestId("message-retry-error-next")).toHaveTextContent(SAID[language].next);
+    expect(engine.callsTo("deleteMessage")).toHaveLength(1);
+    expect(screen.getByText(`${whose} secret`)).toBeInTheDocument();
+  });
+
+  it("goes once limited mode is over, and the line with it", async () => {
+    const { user, engine } = openLimited("en");
+    const bubble = (await screen.findByText("their secret")).closest<HTMLElement>("[data-message-id]")!;
+    await deleteHere(user, bubble);
+    await within(bubble).findByTestId("message-retry-error-title");
+    engine.on("deleteMessage", () => ({ everyone: false }));
+    engine.update({ limited: false } as never);
+    await deleteHere(user, bubble);
+    await waitFor(() => expect(screen.queryByText("their secret")).not.toBeInTheDocument());
+    expect(engine.callsTo("deleteMessage")).toHaveLength(2);
+  });
+});

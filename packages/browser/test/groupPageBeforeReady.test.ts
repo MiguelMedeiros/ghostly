@@ -31,12 +31,12 @@ it("answers a group's newest page and history before the chats' histories are re
     await db.putMessage({ linkId: `chat-${i}`, id: `m-${i}`, text: "hi", sender: "peer", timestamp: 1000 + i, via: "datalink" });
   }
   for (let i = 0; i < 5; i++) await db.putMessage({ linkId: "group:g1", id: `g-${i}`, text: `line ${i}`, sender: "peer", timestamp: 2000 + i, via: "group" });
-  // A chat's whole history takes a while to read (1,000 rows); the start reads each one.
-  const read = db.getMessages.bind(db);
+  // Hydrating each chat's start window takes a while; the start reads each chat after groups are loaded.
+  const readPage = db.getMessagePage.bind(db);
   let chatReads = 0;
-  vi.spyOn(db, "getMessages").mockImplementation(async (linkId, ...rest) => {
-    if (linkId.startsWith("chat-")) { await new Promise((resolve) => setTimeout(resolve, READ_MS)); chatReads++; }
-    return read(linkId, ...rest);
+  vi.spyOn(db, "getMessagePage").mockImplementation(async (linkId, opts) => {
+    if (linkId.startsWith("chat-") && opts.limit > 1) { await new Promise((resolve) => setTimeout(resolve, READ_MS)); chatReads++; }
+    return readPage(linkId, opts);
   });
   server = new EngineServer({ transport: fixture as never, automaticWallets: false, nativeTransports: {} });
   const answers = new Map<number, { reads: number; result: unknown; error?: string }>();
