@@ -36,9 +36,11 @@ export function DeviceDialog({ title, onClose, testId, children }: { title: Reac
   return createPortal(
     <dialog ref={dialog} data-testid={testId} onKeyDown={escape} onCancel={(event) => { event.preventDefault(); onClose(); }} aria-labelledby={`${id}-title`}
       className="m-auto w-[calc(100%_-_2rem)] max-w-sm max-h-[85dvh] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
-      <div className="mb-4 flex items-center justify-between gap-3">
-        <h2 id={`${id}-title`} className="text-base font-semibold min-w-0 break-words">{title}</h2>
-        <button type="button" onClick={onClose} aria-label={t("common.close")} className="h-10 w-10 max-md:h-[44px] max-md:w-[44px] shrink-0 cursor-pointer rounded-lg text-xl hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">×</button>
+      {/* The title beside the × while it has room for its longest word ("dispositivo"); at a larger text size on a phone
+          the × goes above it, and the title takes the whole width instead of breaking inside its words (as Join's). */}
+      <div className="mb-4 flex flex-wrap-reverse items-center justify-between gap-3">
+        <h2 id={`${id}-title`} className="text-base font-semibold min-w-0 grow basis-[6.5em] break-words">{title}</h2>
+        <button type="button" onClick={onClose} aria-label={t("common.close")} className="ms-auto h-10 w-10 max-md:h-[44px] max-md:w-[44px] shrink-0 cursor-pointer rounded-lg text-xl hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">×</button>
       </div>
       {/* A word longer than its line breaks (a device's name of one word at a large text size on a phone): it ran past
           the dialog's edge, cut, with the dialog scrolling sideways. `anywhere`, so a button's label shrinks with it. */}

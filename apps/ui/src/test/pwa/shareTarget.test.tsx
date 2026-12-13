@@ -349,6 +349,10 @@ describe("a share into the app", () => {
         ["Look https://de.example/wiki/B%C3%BCcher.", "https://de.example/wiki/Bücher"],
         ["Look https://bücher.example/p", "https://xn--bcher-kva.example/p"],
         ["Look (https://a.example:443/p)", "https://a.example/p"],
+        // Some sites write escapes in small letters: the same "é".
+        ["Look https://a.example/café", "https://a.example/caf%c3%a9"],
+        ["Look https://a.example/caf%C3%A9", "https://a.example/caf%c3%a9"],
+        ["Look https://a.example/caf%c3%a9", "https://a.example/café"],
         [`${"x/https://a.example/q ".repeat(40)}see https://a.example/Bücher`, "https://a.example/B%C3%BCcher"],
       ];
       for (const [text, url] of same) expect(shareText(share({ text, url })), url).toBe(text);
