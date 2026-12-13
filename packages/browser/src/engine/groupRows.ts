@@ -1,7 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { groupMessageId, type CommunityState, type GroupState } from "@ghostly/core";
-import type { GroupLight, GroupLive, StoredGroup } from "../shared/types";
+import type { CommunitySeq, GroupLight, GroupLive, StoredGroup } from "../shared/types";
 import type { GroupStore } from "./groups";
 
 /**
@@ -19,8 +19,22 @@ import type { GroupStore } from "./groups";
  */
 export const SEQ_BLOCK = 1024;
 
-/** The fields of the state the small row holds. */
+/**
+ * The fields of the state the small row holds. Of `nicks`, the names of the members in the roster alone (`namesOf`):
+ * the state keeps every name the group ever had (an old line keeps its author's name, and a member invited again comes
+ * back under a new key), and the small row, written at each message, held all of them: 2 KB per save after 32 members,
+ * 73 KB after 1,000. The others are the record's, and a change to one of them writes the record (`recordKey`).
+ */
 const LIVE = ["seq", "seqEpoch", "seen", "sent", "owed", "alone", "provisional", "nicks", "unsaid"] as const;
+
+/**
+ * The names `state` holds of the members in its roster (`inRoster`), or of the keys out of it, sorted by key: the same
+ * names in another order are the same record.
+ */
+function namesOf(state: GroupState, inRoster: boolean): Record<string, string> {
+  const roster = new Set(state.chain[state.chain.length - 1]?.m?.map(([key]) => key));
+  return Object.fromEntries(Object.entries(state.nicks ?? {}).filter(([key]) => roster.has(key) === inRoster).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+}
 
 /**
  * The fields of the record a row of their own holds (`GroupLight`) while nothing else of it changed: what a pin (mine
@@ -36,20 +50,24 @@ const LIVE = ["seq", "seqEpoch", "seen", "sent", "owed", "alone", "provisional",
  * the members whose apps said they take rosters past eight (`StoredGroup.large`), noted when an edge with one first
  * comes up: a member moving to a hub it never had an edge with noted it, and wrote the whole record for that. The row
  * holds the ones noted since the record was written whole, and the list only grows: at load, the record's and the
- * row's together, so none an app from before noted in the record since is lost.
+ * row's together, so none an app from before noted in the record since is lost. And the chat list's reaction
+ * (`StoredGroup.reactionShown`) and my highest reaction number (`StoredGroup.reactionsLast`), which a reaction changes.
  */
-const LIGHT = ["pin", "removedIds", "removals", "hubs", "large"] as const;
+const LIGHT = ["pin", "removedIds", "removals", "hubs", "large", "unresolvedQuotes", "quotesIndexed", "unresolvedQuotesOverflowed", "reactionShown", "reactionsLast"] as const;
 
 const topOf = (state: GroupState | CommunityState): string => state.chain[state.chain.length - 1]?.sig ?? "";
 
 /** The members' edits the state keeps to hand on, by their signatures. */
 const editsOf = (state: GroupState): string => (state.relayEdits ?? []).map(f => f.sig).join(" ");
 
-/** The state as its record holds it, but for `LIVE` and `relayEdits`, in one string: its frames and statements by their signatures. */
+/**
+ * The state as its record holds it, but for `LIVE` (the names of the keys out of the roster are the record's) and
+ * `relayEdits`, in one string: its frames and statements by their signatures.
+ */
 function recordKey(state: GroupState): string {
   const { chain, relay, relayEdits: _edits, meta, metaPast, ...rest } = state;
   for (const field of LIVE) delete (rest as Partial<GroupState>)[field];
-  return JSON.stringify([rest, chain.length, chain[0]?.sig, topOf(state), relay?.map(f => f.sig), meta?.sig, metaPast?.map(m => m.sig)]);
+  return JSON.stringify([rest, chain.length, chain[0]?.sig, topOf(state), relay?.map(f => f.sig), meta?.sig, metaPast?.map(m => m.sig), namesOf(state, false)]);
 }
 
 /** The record but for its state, `LIGHT` and `came` (the small row's), in one string. */
@@ -62,7 +80,19 @@ function restKey(group: StoredGroup): string {
 /** The row for `group`, whose record holds the members' apps in `kept` (`StoredGroup.large`) already. */
 function lightOf(group: StoredGroup, kept: readonly string[]): GroupLight {
   const large = group.large?.filter(key => !kept.includes(key));
-  return { ...(group.pin && { pin: group.pin }), removedIds: group.removedIds ?? [], removals: group.removals ?? [], relayEdits: group.state?.relayEdits ?? [], ...(group.hubs && { hubs: group.hubs }), ...(large?.length ? { large } : {}) };
+  return {
+    ...(group.pin && { pin: group.pin }),
+    removedIds: group.removedIds ?? [],
+    removals: group.removals ?? [],
+    relayEdits: group.state?.relayEdits ?? [],
+    ...(group.hubs && { hubs: group.hubs }),
+    ...(large?.length ? { large } : {}),
+    ...(group.unresolvedQuotes && { unresolvedQuotes: group.unresolvedQuotes }),
+    ...(group.quotesIndexed && { quotesIndexed: true }),
+    ...(group.unresolvedQuotesOverflowed && { unresolvedQuotesOverflowed: true }),
+    ...(group.reactionShown && { reactionShown: group.reactionShown }),
+    ...(group.reactionsLast !== undefined && { reactionsLast: group.reactionsLast }),
+  };
 }
 
 /**
@@ -78,9 +108,17 @@ const markOf = (light: string): string => bytesToHex(sha256(utf8ToBytes(light)))
  */
 function marks(light: GroupLight, now: GroupLight, of: string): boolean {
   if (light.of === undefined || light.of === of) return true;
+  // Before my highest reaction number was kept here.
+  const { reactionsLast: _last, ...preLast } = now;
+  if (light.reactionsLast === undefined && light.of === markOf(JSON.stringify(preLast))) return true;
+  // Before the chat list's reaction was kept here.
+  const { reactionShown: _shown, ...preShown } = preLast;
+  if (!light.reactionShown && light.of === markOf(JSON.stringify(preShown))) return true;
+  const { unresolvedQuotes: _quotes, quotesIndexed: _indexed, unresolvedQuotesOverflowed: _overflow, ...preQuotes } = preShown;
+  if (!light.unresolvedQuotes && !light.quotesIndexed && !light.unresolvedQuotesOverflowed && light.of === markOf(JSON.stringify(preQuotes))) return true;
   // Before the members' edits were kept here: a row of this build always has them, `[]` for none.
   if (light.relayEdits) return false;
-  const { relayEdits: _edits, ...before } = now;
+  const { relayEdits: _edits, ...before } = preQuotes;
   if (light.of === markOf(JSON.stringify(before))) return true;
   // Before the hubs and the members' apps were: a row of a build from since has its hubs, if the record had any.
   const { hubs: _hubs, large: _large, ...older } = before;
@@ -113,12 +151,15 @@ function communityLiveOf(group: StoredGroup): GroupLive {
   return { top: topOf(s), state, ...(group.came && { came: group.came }) };
 }
 
-/** A community's record as written: its state then (`seq` reserved), and its `communityKey`. */
-interface WrittenCommunity { key: string; state: CommunityState }
+/**
+ * A community's record as written: its state then (`seq` reserved), and its `communityKey`. `group`: the group the
+ * engine saved it from, whose `community` is the state it saved last (`putCommunitySeq`).
+ */
+interface WrittenCommunity { key: string; state: CommunityState; group?: StoredGroup }
 
 function liveOf(group: StoredGroup): GroupLive {
   const s = group.state!;
-  return { top: topOf(s), state: { seq: s.seq, seqEpoch: s.seqEpoch, seen: s.seen, sent: s.sent, nicks: s.nicks, ...(s.owed?.length ? { owed: s.owed } : {}), ...(s.alone && { alone: s.alone }), ...(s.provisional && { provisional: s.provisional }),
+  return { top: topOf(s), state: { seq: s.seq, seqEpoch: s.seqEpoch, seen: s.seen, sent: s.sent, nicks: namesOf(s, true), ...(s.owed?.length ? { owed: s.owed } : {}), ...(s.alone && { alone: s.alone }), ...(s.provisional && { provisional: s.provisional }),
     // A text saved before its row is stored (`unsaid`) is saved with its counter and frame, in the same row.
     ...(s.unsaid?.length ? { unsaid: s.unsaid } : {}) },
     ...(group.came && { came: group.came }) };
@@ -152,7 +193,12 @@ export class GroupRows {
       putGroup: group => this.put(group),
       deleteGroup: async groupId => { this.written.delete(groupId); this.communities.delete(groupId); await raw.deleteGroup(groupId); },
       getMessages: linkId => raw.getMessages(linkId),
+      ...(raw.getMessage && { getMessage: (linkId, id) => raw.getMessage!(linkId, id) }),
       ...(raw.getMessagePage && { getMessagePage: (linkId, page) => raw.getMessagePage!(linkId, page) }),
+      ...(raw.getFramedMessages && { getFramedMessages: linkId => raw.getFramedMessages!(linkId) }),
+      ...(raw.getMessageSummary && { getMessageSummary: (linkId, options) => raw.getMessageSummary!(linkId, options) }),
+      ...(raw.getCommunitySeqs && { getCommunitySeqs: () => raw.getCommunitySeqs!() }),
+      ...(raw.putCommunitySeq && { putCommunitySeq: (groupId, counter) => this.putCommunitySeq(groupId, counter) }),
     };
   }
 
@@ -168,10 +214,13 @@ export class GroupRows {
     for (const group of groups) {
       const live = rows.get(group.id), state = group.state, held = group.seqReserved;
       if (live && group.community) { this.loadCommunity(group, live); continue; }
-      if (!live || !state) continue;
+      if (!state || group.community) continue;
+      // An app from before wrote the record since: it may have stored rows of mine above what was read of them once.
+      if (!live) { delete state.rowHigh; continue; }
       const row = live.state as Pick<GroupState, "seq" | "seqEpoch">;
       if (!held || held.e !== state.seqEpoch || held.n !== state.seq || live.top !== topOf(state) || row.seqEpoch !== state.seqEpoch || !(row.seq <= state.seq)) {
         cameFrom(group, live);
+        delete state.rowHigh;
         continue;
       }
       // Written with the record and each time `came` changed since: a mark taken back (`unmark`) stays back.
@@ -186,10 +235,20 @@ export class GroupRows {
         // Absent from a row of a build from before they were kept there: the record's count.
         if (fresh.hubs) group.hubs = fresh.hubs;
         if (fresh.large) group.large = [...new Set([...recorded, ...fresh.large])];
+        if (fresh.unresolvedQuotes) group.unresolvedQuotes = fresh.unresolvedQuotes; else delete group.unresolvedQuotes;
+        if (fresh.quotesIndexed) group.quotesIndexed = true; else delete group.quotesIndexed;
+        if (fresh.unresolvedQuotesOverflowed) group.unresolvedQuotesOverflowed = true; else delete group.unresolvedQuotesOverflowed;
+        if (fresh.reactionShown) group.reactionShown = fresh.reactionShown; else delete group.reactionShown;
+        // It only has to grow: the record's, when a row from before has none.
+        group.reactionsLast = later(group.reactionsLast, fresh.reactionsLast);
+        if (group.reactionsLast === undefined) delete group.reactionsLast;
       }
       const merged = { ...state };
       for (const field of LIVE) delete (merged as Partial<GroupState>)[field];
-      group.state = Object.assign(merged, live.state, fresh?.relayEdits && { relayEdits: fresh.relayEdits });
+      // The names of the keys out of the roster from the record, the row's over them: a row of a build from before holds
+      // every name, a newer one than the record's included.
+      const nicks = { ...namesOf(state, false), ...live.state.nicks };
+      group.state = Object.assign(merged, live.state, { nicks }, fresh?.relayEdits && { relayEdits: fresh.relayEdits });
       this.written.set(group.id, { key: recordKey(state), state: structuredClone(state), rest: restKey(group), of, large: recorded, edits: editsOf(group.state), came: cameOf(group) });
     }
   }
@@ -213,11 +272,11 @@ export class GroupRows {
    * A community's write: its small row alone while the rest of the record is what was written whole and I send below the
    * numbers it reserves under the same commit; else the record too, reserving the next block.
    */
-  private async putCommunity(group: StoredGroup): Promise<void> {
+  private async putCommunity(group: StoredGroup, from = group): Promise<void> {
     const state = group.community!, was = this.communities.get(group.id);
     if (was && was.state.seqH === state.seqH && state.seq <= was.state.seq && was.key === communityKey(group)) return this.raw.putGroupLive!(group.id, communityLiveOf(group));
     // A copy: the session goes on changing the state it holds before it saves it.
-    const written: WrittenCommunity = { key: communityKey(group), state: { ...structuredClone(state), seq: state.seq + SEQ_BLOCK } };
+    const written: WrittenCommunity = { key: communityKey(group), state: { ...structuredClone(state), seq: state.seq + SEQ_BLOCK }, group: from };
     this.communities.set(group.id, written);
     try {
       await this.raw.putGroup({ ...group, community: written.state, seqReserved: { e: state.seqH, n: written.state.seq } }, communityLiveOf(group));
@@ -226,6 +285,17 @@ export class GroupRows {
       if (this.communities.get(group.id) === written) this.communities.delete(group.id);
       throw error;
     }
+  }
+
+  /**
+   * A fleeting frame's counter (`CommunitySeq`): its row alone while it stays below the numbers the record reserves under
+   * the same commit; past them, the record again with the next block, as a message's write, so that an app from before
+   * still sends above every number spent.
+   */
+  private async putCommunitySeq(groupId: string, counter: CommunitySeq): Promise<void> {
+    const was = this.communities.get(groupId), group = was?.group;
+    if (!was || (was.state.seqH === counter.seqH && counter.seq <= was.state.seq) || group?.community?.seqH !== counter.seqH) return this.raw.putCommunitySeq!(groupId, counter);
+    await this.putCommunity({ ...group, community: { ...group.community, seq: Math.max(group.community.seq, counter.seq) } }, group);
   }
 
   /**

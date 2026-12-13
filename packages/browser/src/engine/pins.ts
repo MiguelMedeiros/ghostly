@@ -1,5 +1,6 @@
 import { mayPin, nextPinNumber, pinNumberHolds, type WirePin } from "@ghostly/core";
 import { replyRef } from "../shared/replies";
+import { isSystemLine } from "../shared/systemLines";
 import type { GroupView, PinView, StoredMessage, StoredPin } from "../shared/types";
 import { reactionTarget } from "./reactions";
 
@@ -91,7 +92,8 @@ export async function myPin(host: PinsHost, chat: string, messageId: unknown, re
     ? (await host.message(chat, messageId)) ?? await pinnedRow(host, chat, messageId)
     : (await host.messages(chat)).find(m => m.id === messageId) ?? await pinnedRow(host, chat, messageId);
   const id = target && replyRef(target, group);
-  if (!target || !id) return { error: `That message is not in this ${group ? "group" : "chat"}, or cannot be pinned` };
+  // A line the chat draws as the app's own (its joined line) is not pinned, as the app offers no Pin on it.
+  if (!target || !id || isSystemLine(target)) return { error: `That message is not in this ${group ? "group" : "chat"}, or cannot be pinned` };
   if (current?.id === id && pinNumberHolds(current.n, now)) return { already: true };
   return { id, n, by: "me", at: now, messageId: target.id };
 }

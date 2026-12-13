@@ -144,7 +144,8 @@ ghostly listen --turns --from alice --group <group id> --cursor ~/.ghostly/agent
 - `--exec '<command>'` runs once per turn, in order, with the turn on **stdin** (never in its arguments). It gets
   `GHOSTLY_PROFILE` and `GHOSTLY_HOME` of the listen (`--profile` and `--home` too), so the hook's `ghostly send`
   answers from the same profile. Or
-  `--webhook http://127.0.0.1:<port>/…` POSTs each turn to a local bridge (loopback only).
+  `--webhook http://127.0.0.1:<port>` POSTs each turn to a local bridge (loopback only); a URL with the bridge's
+  token in its path or query goes in `GHOSTLY_WEBHOOK` instead, which `ps` does not show.
 - `--cursor <file>` remembers the last event handled, so a restarted listener resumes where it stopped. Dedupe on `id`.
   A `--webhook` bridge that is down holds the stream until it is back (nothing is lost); an `--exec` that exits
   non-zero, or a 4xx from the bridge, passes its event.
@@ -305,7 +306,7 @@ records a run as the last one (the card keeps 10); `--next` takes a date or mill
 ## Traps
 
 - **No daemon, and `listen` takes the profile.** With no daemon running, `listen` opens the profile itself and serves
-  its socket, so it becomes the daemon: `daemon --detach` then fails ("A daemon already runs profile …"), and when
+  its socket, so it becomes the daemon: `daemon --detach` then fails ("… is run by a ghostly listen …"), and when
   that listener stops, the profile goes offline with it. `daemon stop` and `daemon restart` (the advice after an
   upgrade) end such a listener: it exits 1 with a line on stderr, and the restarted daemon has no reader. Start
   `ghostly daemon --detach` first, so `listen` only subscribes and follows a restart. Any other command with no daemon runs the profile for that one command and exits.
@@ -377,6 +378,23 @@ ghostly chat pay-request alice <payment id>        # pay the contact's request
 ```
 
 A complete payment bot: the package's `examples/payment-bot.mjs`.
+
+### 2-of-3 Taproot escrow and arbitrator marketplace (Testnet/Signet only, WISP 208)
+
+```bash
+ghostly settings set escrowOwnerChat '"owner"'     # WISP 406 owner approval chat (escrowAutoApproveSats defaults to 0)
+ghostly escrow propose crew 50000 --title "Logo milestone" --network mutinynet --terms "Deliver SVG logo"   # in a group with the seller and the arbitrator; a 1:1 chat is refused
+ghostly escrow join esc_0123456789abcdef --chat crew --role seller
+ghostly escrow status esc_0123456789abcdef --refresh
+ghostly escrow fund esc_0123456789abcdef --wait-approval --timeout 120
+ghostly escrow release esc_0123456789abcdef --wait-approval --timeout 120
+ghostly escrow sweep esc_0123456789abcdef tb1p... --wait-approval --timeout 120
+ghostly escrow market post crew --type arbitrator --title "Security audit arbitrator" --price-sats 1000
+ghostly escrow market list --chat crew --type arbitrator
+```
+
+- `listen --turns` also delivers verified `escrow.*` turns (`escrow.proposed`, `escrow.joined`, `escrow.funded`, `escrow.cosign_requested`, `escrow.disputed`, `escrow.settled`, `escrow.cancelled`) with peer-supplied strings isolated under `untrusted`.
+- Mainnet is disabled by policy (`ESCROW_MAINNET_ENABLED = false`). Never fund or co-sign an escrow whose `addressMismatch` is `true`, and never trust an advisory `escrow.settled` frame before Esplora `outspend` confirms the collateral outpoint is spent.
 
 ### Voice calls, identities and shared services
 

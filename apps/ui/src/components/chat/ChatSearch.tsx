@@ -7,10 +7,13 @@ import type { ChatMessage } from "../../lib/types";
 import { spokenShort } from "./spokenMessage";
 import { draftDirection } from "../../lib/documentLanguage";
 import { useComposition } from "../../hooks/useComposition";
+import { FocusSafeButton } from "../ui/FocusSafeButton";
 
 /**
  * `text` with the places that hold `term` marked; the text itself when there is no term or no match. The mark's tint is
  * faint enough for the bubble's words to read at 4.5:1 on it in every theme (at 35% they didn't on the dark sent bubbles).
+ * Forced colors (Windows Contrast themes) keep that tint's 25% but draw the words in MarkText: black on a dark olive in a
+ * dark Contrast theme, about 2:1. There the mark is the system's own, whole: MarkText on Mark.
  */
 export function Highlight({ text, term }: { text: string; term?: string }) {
   return <Marked text={text} start={0} ranges={term ? matchRanges(text, term) : []} />;
@@ -27,7 +30,7 @@ export function Marked({ text, start, ranges }: { text: string; start: number; r
     const from = Math.max(matchFrom - start, at), to = Math.min(matchTo - start, text.length);
     if (to <= from) continue;
     if (from > at) parts.push(text.slice(at, from));
-    parts.push(<mark key={from} data-search-match className="rounded-[2px] bg-accent/25 text-inherit">{text.slice(from, to)}</mark>);
+    parts.push(<mark key={from} data-search-match className="rounded-[2px] bg-accent/25 text-inherit forced-colors:bg-[color:Mark] forced-colors:text-[color:MarkText]">{text.slice(from, to)}</mark>);
     at = to;
   }
   if (at < text.length) parts.push(text.slice(at));
@@ -67,6 +70,8 @@ export function ChatSearchBar({ search, nameOf, appCards = false, noteLine }: {
   // Before, only "2 of 5" was said, nothing of the message found. Once it is gone (deleted, edited away): the count alone.
   const said = count && search.match ? t("chat.search.found", { position: count, name: nameOf(search.match), text: spokenShort(search.match, t, appCards, noteLine) }) : count;
   const more = t("common.moreInfo");
+  // A held ↑/↓ (FocusSafeButton) looks off as a disabled one does: index.css dims it, and a pointer on it changes nothing.
+  const held = "aria-disabled:cursor-default aria-disabled:hover:text-text-secondary aria-disabled:hover:bg-transparent";
   return (
     <div data-testid="chat-search" className="chat-search-bar @container shrink-0 border-b border-border bg-panel-header px-3 py-1.5 max-md:px-2">
       {/* On a phone the buttons' own 44 px keep them apart: the gaps go to the words, on the narrowest phone too. There
@@ -103,12 +108,14 @@ export function ChatSearchBar({ search, nameOf, appCards = false, noteLine }: {
           className={`${button} aria-expanded:text-accent`}>
           <svg {...icon} width={15} height={15}><circle cx="12" cy="12" r="9.5" /><path d="M12 11v5.5M12 7.5v.01" /></svg>
         </button>
-        <button type="button" data-testid="chat-search-older" disabled={!total} onClick={search.older} aria-label={t("chat.search.older")} title={t("chat.search.older")} className={button}>
+        {/* Off while nothing is found, but held (`aria-disabled`) while one has the focus as its last match goes (deleted
+            for everyone, edited away): natively disabled at once, it dropped the keyboard's focus to the page. */}
+        <FocusSafeButton type="button" data-testid="chat-search-older" disabled={!total} onClick={search.older} aria-label={t("chat.search.older")} title={t("chat.search.older")} className={`${button} ${held}`}>
           <svg {...icon}><path d="m18 15-6-6-6 6" /></svg>
-        </button>
-        <button type="button" data-testid="chat-search-newer" disabled={!total} onClick={search.newer} aria-label={t("chat.search.newer")} title={t("chat.search.newer")} className={button}>
+        </FocusSafeButton>
+        <FocusSafeButton type="button" data-testid="chat-search-newer" disabled={!total} onClick={search.newer} aria-label={t("chat.search.newer")} title={t("chat.search.newer")} className={`${button} ${held}`}>
           <svg {...icon}><path d="m6 9 6 6 6-6" /></svg>
-        </button>
+        </FocusSafeButton>
         <button type="button" data-testid="chat-search-close" onClick={search.dismiss} aria-label={t("chat.search.close")} title={t("chat.search.close")} className={button}>
           <svg {...icon}><path d="M18 6 6 18M6 6l12 12" /></svg>
         </button>
