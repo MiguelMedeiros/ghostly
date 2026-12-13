@@ -2,10 +2,16 @@ import { BURST_RING_MS, parseCallSignal, QUICK_REDIAL_MS } from "@ghostly/core";
 import type { MessageChanges } from "../shared/messageChanges";
 import type { AttachMark, AttentionEvent, EngineEvent, RpcRequest, RpcResponse } from "../shared/rpc";
 import type { MessagePage, StoredMessage } from "../shared/types";
-import { db } from "./db";
+import { idbStoragePort, type StoragePort } from "./db";
 import { errorLine, profileOpenFailure } from "../shared/idb";
 import type { PeerServer, PeerStopOptions } from "../devices/linkOnly";
 import { GhostlyNode, LIMITED_MODE_ERROR, LIMITED_MODE_METHODS, type NodeOptions } from "./node";
+
+/**
+ * How long after a page's hang-up its `null` is still that hang-up's clear: a page sends it 5 s after (useWebRTC), later
+ * in a tab whose timers are held back, and never as late as a call that rings since rings out (a minute).
+ */
+const HANG_UP_CLEAR_MS = 30_000;
 
 /**
  * The peer plus what it takes to serve UI clients: answer their calls, and
@@ -21,6 +27,7 @@ export class EngineServer implements PeerServer {
   readonly gated = false;
   readonly node: GhostlyNode;
   readonly ready: Promise<void>;
+  private readonly storage: StoragePort;
   private readonly clients = new Set<EngineClientSink>();
   /**
    * Per client, the chats and groups whose whole history it was sent. It hears only what changes in those; one it
@@ -37,6 +44,11 @@ export class EngineServer implements PeerServer {
    * it too: the extension's peer runs with no tab open, and a tab opened during the ring used to show no call.
    */
   private readonly offers = new Map<string, string>();
+  /**
+   * Per client, the chats whose last call signal from it was a hang-up, and when (on the monotonic clock). The `null`
+   * that clears it a few seconds later (`HANG_UP_CLEAR_MS`) is about that call: it leaves a call that rings since alone.
+   */
+  private readonly hungUp = new WeakMap<EngineClientSink, Map<string, number>>();
   /**
    * The clients a call is on in (`setCallOn`): the engine hears whether any is, so a handoff waits for every page's
    * call (WISP 06 § States and events). A client that goes away (a tab closed mid-call) is taken out with it.
@@ -86,7 +98,8 @@ export class EngineServer implements PeerServer {
    * for `takeStartNewest` (the CLI's event check at start, which read them again).
    */
   constructor(options: NodeOptions & { keepNewest?: number } = {}) {
-    if (options.keepNewest) db.keepNewest(options.keepNewest);
+    this.storage = options.storage ?? idbStoragePort;
+    if (options.keepNewest) this.storage.keepNewest(options.keepNewest);
     this.node = new GhostlyNode(
       {
         onAttention: (event) => (this.clients.size ? this.broadcast({kind:"attention", event}) : this.unheardAttention?.(event)),
@@ -102,6 +115,8 @@ export class EngineServer implements PeerServer {
           if (kind === "o" && !this.clients.size && parseCallSignal(signal)?.t === "o") this.ringUnheard(linkId, signal);
           else if (kind === "h") this.unheardRingEnded(linkId, true);
         },
+        // A member's signal in a private group's call (WISP 603): to the pages, where the call runs. Never stored.
+        onGroupP2PCallSignal: (groupId, signal) => this.broadcast({ kind: "group-call-p2p-signal", groupId, signal }),
         // A contact's mini-app frame (WISP 1200 § In a chat): to the pages, where the app runs. Never stored.
         onAppFrame: (linkId, event) => this.broadcast({ kind: "app-frame", linkId, event }),
         // A range the contact's app asks of a served file: the page that served it reads it and answers.
@@ -116,16 +131,16 @@ export class EngineServer implements PeerServer {
     this.ready = this.node.start();
     // A start that fails is told to each client as it attaches; nothing else may be left to report it as unhandled.
     // Nobody takes what it kept then.
-    this.ready.catch(() => { if (options.keepNewest) db.keepNewest(0); });
+    this.ready.catch(() => { if (options.keepNewest) this.storage.keepNewest(0); });
   }
 
   /**
    * Once the engine has started: per chat or group, its newest rows (`keepNewest`) as `messagePage` reads them, from the
-   * whole history the start read. A history written since that read is not in it; one changed since the engine was made
-   * may be (`historyChanged` says). Keeping stops: a second call gets none.
+   * history or tip window the start read. A history written since that read is not in it; one changed since the engine
+   * was made may be (`historyChanged` says). Keeping stops: a second call gets none.
    */
   takeStartNewest(): Map<string, MessagePage> {
-    return db.takeNewest();
+    return this.storage.takeNewest();
   }
 
   /** A point in the engine's history changes: a history read after it can be handed to `attach` as read. */
@@ -245,6 +260,8 @@ export class EngineServer implements PeerServer {
       else if (tell) response.result = await method.call(this.node, params);
     } catch (error) {
       response.error = errorLine(error);
+      const code = (error as { code?: unknown } | undefined)?.code;
+      if (typeof code === "string") response.code = code;
     }
     try {
       client.post(response);
@@ -399,11 +416,23 @@ export class EngineServer implements PeerServer {
    * the call or declining it: the other pages (the extension's tabs share one engine) stop ringing. Before, they rang
    * on to their timeout and then wrote "Missed call" into the history of a call that was on, and a Decline pressed in
    * one of them ended it.
+   * A clear (`null`) is no page taking the call, and is told nothing. One that rings out forgets the offer, so a page
+   * opened later does not ring it again; the clear a page sends a few seconds after its own hang-up does not: the
+   * contact may be calling right back, and a page that answers that call later must still stop the others ringing it.
    */
   private callHandled(from: EngineClientSink, params: unknown): void {
     const { linkId, signal } = (params ?? {}) as { linkId?: unknown; signal?: unknown };
-    if (typeof linkId !== "string" || !this.offers.delete(linkId)) return;
+    if (typeof linkId !== "string") return;
     const kind = typeof signal === "string" ? signalKind(signal) : undefined;
+    let hungUp = this.hungUp.get(from);
+    const hungUpAt = hungUp?.get(linkId);
+    hungUp?.delete(linkId);
+    if (kind === "h") {
+      if (!hungUp) this.hungUp.set(from, (hungUp = new Map()));
+      hungUp.set(linkId, performance.now());
+    }
+    const clearsHangUp = signal === null && hungUpAt !== undefined && performance.now() - hungUpAt < HANG_UP_CLEAR_MS;
+    if (clearsHangUp || !this.offers.delete(linkId)) return;
     if (kind !== "a" && kind !== "h") return;
     this.unheardRingEnded(linkId);
     for (const client of [...this.clients]) if (client !== from) this.post(client, { kind: "call-handled", linkId });

@@ -53,10 +53,18 @@ describe("Add, a store's link", () => {
     expect(screen.getByTestId("apps-add-store-said")).toBeEmptyDOMElement();
     await user.type(screen.getByTestId("apps-add-url"), `${STORE}{Enter}`);
     await screen.findByTestId("apps-add-store");
-    expect(screen.getByTestId("apps-add-store-said")).toHaveTextContent("Ghostly. 1 app");
+    expect(screen.getByTestId("apps-add-store-said")).toHaveTextContent("\u2068Ghostly\u2069. 1 app");
     // An edit drops the store's question, and what was said with it.
     await user.type(screen.getByTestId("apps-add-url"), "x");
     expect(screen.getByTestId("apps-add-store-said")).toBeEmptyDOMElement();
+  });
+
+  it("isolates the store's own name in what it says: in Arabic its punctuation stays with it, as on the Apps page", async () => {
+    fakeEngine.on("appStorePreview", () => ({ ...preview(), name: "Hunt Store!", apps: 2 }));
+    const { user } = renderApp(<AddAppDialog onClose={() => {}} onStoreAdded={() => {}} />, { language: "ar" });
+    await user.type(screen.getByTestId("apps-add-url"), `${STORE}{Enter}`);
+    await screen.findByTestId("apps-add-store");
+    expect(screen.getByTestId("apps-add-store-said").textContent).toBe("\u2068Hunt Store!\u2069. تطبيقان");
   });
 });
 
@@ -81,7 +89,7 @@ describe("Add, the link of a store the person has already", () => {
     expect(within(card).queryByRole("button", { name: "Add store" })).not.toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "Close" })).toHaveFocus();
     // The focus on Close says nothing of why: the screen reader hears it with the store.
-    expect(screen.getByTestId("apps-add-store-said")).toHaveTextContent("Ghostly. 1 app. You have this store already: it is on your Apps page.");
+    expect(screen.getByTestId("apps-add-store-said")).toHaveTextContent("\u2068Ghostly\u2069. 1 app. You have this store already: it is on your Apps page.");
   });
 
   it("another index under the held sequence: says the store signed two lists, not that it is the one held, and offers nothing to add", async () => {

@@ -10,7 +10,7 @@ import { serve, type Host } from "../src/host";
 import { lockPath } from "../src/profiles";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
-import { chatViewOf } from "./support/chatView";
+import { chatViewOf, transfersOf } from "./support/chatView";
 // covers: headless.daemon, headless.files
 
 /**
@@ -40,6 +40,7 @@ describe.skipIf(process.platform === "win32")("a daemon that stops while a file 
     const node = {
       chatView: chatViewOf,
       getState: () => ({ links: [link], groups: [], settings: {}, transport: {}, transfers: sending ? { [sending]: { state: "transferring", direction: "out", transferred: 4, size: 8, stage: "sending" } } : {} }) as unknown as EngineState,
+      get transfers() { return transfersOf(this); },
       getMessages: async () => [],
       getMessage: async () => undefined,
       sendFile: async ({ file, timestamp }: { file: { id: string }; timestamp: number }) => { sending = file.id; sentAt = timestamp; },

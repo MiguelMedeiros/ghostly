@@ -137,7 +137,9 @@
       "confirmed": "{{sign}}{{amount}} · {{count}} conf.",
       "unconfirmed": "{{sign}}{{amount}} · non confermata"
     },
-    "unconfirmed": "{{amount}} {{unit}} non confermati"
+    "unconfirmed": "{{amount}} {{unit}} non confermati",
+    "unconfirmed_one": "{{amount}} {{unit}} non confermato",
+    "unconfirmed_other": "{{amount}} {{unit}} non confermati"
   },
   "cards": {
     "amount": "{{amount}} {{unit}}",
@@ -208,7 +210,10 @@
       "noFee": "nessuna commissione",
       "none": "Ancora niente",
       "note": {
+        "notSent": "Un pagamento non è stato inviato",
+        "paidRequest": "Richiesta di un contatto pagata",
         "paymentFailed": "Un pagamento Lightning non è riuscito",
+        "paymentFailedFor": "Pagamento non riuscito: {{note}}",
         "requestPaid": "Richiesta pagata via Lightning",
         "testCoins": "Monete di prova dal mint di prova"
       }
@@ -220,8 +225,57 @@
     "mints": "Mint",
     "mintsHint": "I mint custodiscono i tuoi sats. Tieni solo spiccioli.",
     "newAmount": "Nuovo importo",
+    "onchain": {
+      "bdkBadge": "Il mio portafoglio Bitcoin",
+      "cashuSpent": "Prove Cashu spese",
+      "changeTarget": "Cambia",
+      "confirmWhat": "{{amount}} {{unit}} su Bitcoin (commissioni: {{fee}} {{feeUnit}})",
+      "copyTxid": "Copia txid",
+      "destinationLabel": "Destinazione Bitcoin Layer 1",
+      "errorNext": "Controlla il saldo e la connessione di rete, poi riprova.",
+      "errorTitle": "Impossibile preparare il prelievo Bitcoin.",
+      "explorerLink": "Vedi sull'esploratore",
+      "feeAboveCap": "Le commissioni di rete o del mint superano il budget per questo prelievo.",
+      "heading": "Prelievo su Bitcoin Layer 1",
+      "invalidAddress": "Non è un indirizzo Bitcoin on-chain valido.",
+      "minAmount": "Minimo su questo percorso: {{amount}} {{unit}}.",
+      "mintFeeReserve": "Riserva commissione Lightning / melt della zecca",
+      "mintNoOnchain": "Questo mint non può pagare direttamente in Bitcoin.",
+      "mintNoOnchainNext": "Usa un mint che paga on-chain, oppure invia tramite Lightning.",
+      "netArriving": "Netto in arrivo su Layer 1",
+      "networkMismatchMainnet": "Questo è un indirizzo Bitcoin Testnet. Passa al portafoglio Cashu Testnet per pagarlo.",
+      "networkMismatchTestnet": "Questo è un indirizzo Bitcoin Mainnet. Passa al portafoglio Cashu Mainnet per pagarlo.",
+      "noBitcoinWallet": "Configura prima la scheda del portafoglio Bitcoin o incolla un indirizzo Bitcoin.",
+      "notEnoughAtOneMint": "Non ci sono abbastanza sats in un solo mint per questo prelievo.",
+      "notEnoughAtOneMintMost": "Un prelievo è pagato da un solo mint, e il massimo che ne ha uno in grado di pagarlo è {{amount}} {{unit}}. Riduci l'importo.",
+      "notEnoughAtOneMintNext": "Un prelievo è pagato da un solo mint. Riduci l'importo.",
+      "quoteExpired": "Quel preventivo è scaduto: commissioni e tassi cambiano.",
+      "quoteExpiredNext": "Controlla di nuovo il prelievo per averne uno nuovo.",
+      "quoting": "Richiesta preventivo…",
+      "recover": "Riprova / Recupera",
+      "recovering": "Recupero in corso…",
+      "reviewQuote": "Controlla prelievo",
+      "routeBoltz": "Swap Taproot non custodiale (Boltz v2)",
+      "routeNut05": "Melt diretto presso la zecca (NUT-05)",
+      "sendToMyBitcoin": "Invia al mio portafoglio Bitcoin",
+      "settledDone": "Prelievo trasmesso su Bitcoin Layer 1.",
+      "stateClaimed": "Riscattato su Layer 1",
+      "stateClaiming": "Trasmissione riscatto su Layer 1…",
+      "stateFailed": "Swap interrotto",
+      "stateFailedRecoverable": "In pausa: pronto per riprovare o recuperare",
+      "stateLockupSeen": "HTLC Taproot bloccato on-chain…",
+      "stateMelting": "Conversione ecash presso la zecca…",
+      "stateQuoting": "Calcolo percorso…",
+      "stateRefunded": "Scaduto e rimborsato",
+      "swapAndMinerFee": "Commissione swap + miner L1 ({{rate}} sat/vB)",
+      "swapsHeading": "Swap Layer 1",
+      "txidCopied": "Copiato!",
+      "txidLabel": "txid Layer 1",
+      "withdrawButton": "Preleva {{amount}} {{unit}}",
+      "withdrawing": "Prelievo in corso…"
+    },
     "paid": "Pagato.",
-    "pastePlaceholder": "Incolla una fattura Lightning, un indirizzo Lightning o un token ecash",
+    "pastePlaceholder": "Incolla una fattura Lightning, un indirizzo Bitcoin, un indirizzo Lightning o un token ecash",
     "payAmount": "Paga {{amount}} {{unit}}",
     "payFailed": "Il pagamento non è riuscito: il destinatario non è stato pagato.",
     "payFailedBack": "Quanto era messo da parte per il pagamento è tornato nel tuo saldo.",
@@ -231,6 +285,8 @@
     "pendingMintNext": "Si risolve da solo; non viene pagato nulla due volte. Finché il mint non risponde, l'importo risulta messo da parte sotto il saldo.",
     "primary": "Principale",
     "received": "⚡ {{amount}} {{unit}} ricevuti",
+    "received_one": "⚡ {{amount}} {{unit}} ricevuto",
+    "received_other": "⚡ {{amount}} {{unit}} ricevuti",
     "redeem": "Riscatta token ecash",
     "redeemed": "{{amount}} {{unit}} riscattati.",
     "redeemed_one": "{{amount}} {{unit}} riscattato.",
@@ -263,10 +319,13 @@
       "fee": "Commissione di un pagamento fallito",
       "lightningIn": "Ricevuto via Lightning",
       "lightningOut": "Pagato via Lightning",
+      "onchainOut": "Prelevato su Bitcoin",
       "reclaimed": "Pagamento recuperato"
     },
     "unconfirmed": "{{amount}} {{unit}} non confermati",
     "unconfirmedInfo": "Il mint ha preso questi sats in uno scambio e non sa dire cosa ha dato in cambio. Il portafoglio continua a chiedere. Potrebbero non tornare.",
+    "unconfirmed_one": "{{amount}} {{unit}} non confermato",
+    "unconfirmed_other": "{{amount}} {{unit}} non confermati",
     "unreachable": "Non raggiungibile ora",
     "working": "In corso…"
   },
@@ -328,6 +387,7 @@
     "kindChat": "{{kind}} · chat",
     "leave": "Esci",
     "leaveHint": "Solo quando non contiene nulla e nessun pagamento è in corso",
+    "left": "Hai lasciato {{name}}.",
     "line": "{{name}} · {{network}}",
     "lineTest": "{{name}} · {{network}} · monete di prova, senza valore",
     "lnHint": "Fai pagare e ricevere la carta Lightning tramite questa federazione",
@@ -351,6 +411,7 @@
     "restore": "Ripristina",
     "restoreBackup": "Ripristina backup",
     "restoreFailed": "Ripristinate {{count}}; impossibile ripristinare: {{failed}}",
+    "restoreFailed_one": "Ripristinata {{count}}; impossibile ripristinare: {{failed}}",
     "restoreNote": "Le federazioni restituiscono l'ecash dai backup che conservano per questa frase. I pagamenti ancora in corso tornano come sconosciuti.",
     "restorePhrase": "Ripristina dalla frase",
     "sendAbout": "Le note sono ecash al portatore: chi ha il testo può riscattarlo, una volta. Se nessuno lo fa, riprendile (tornano anche da sole dopo una settimana). In una chat, paga invece con la carta Fedimint. Per pagare una fattura, rendi questa federazione la fonte Lightning (Opzioni qui sotto) e usa la carta Lightning.",
@@ -429,6 +490,8 @@
       "unknown": "esito sconosciuto"
     },
     "paidTo": "{{amount}} {{unit}} pagati a {{to}} ✓",
+    "paidTo_one": "{{amount}} {{unit}} pagato a {{to}} ✓",
+    "paidTo_other": "{{amount}} {{unit}} pagati a {{to}} ✓",
     "pastePlaceholder": "Incolla una fattura Lightning o un indirizzo Lightning",
     "pay": "Paga",
     "payTo": "Paga {{amount}} a {{to}}{{fees}}",
@@ -644,6 +707,7 @@
   },
   "source": {
     "available": "{{count}} disponibili…",
+    "available_one": "{{count}} disponibile…",
     "backToMints": "Torna alle mint Cashu",
     "bdk": {
       "label": "Portafoglio",
@@ -719,7 +783,8 @@
               "bip84": "SegWit nativo (BIP84, bc1q…)"
             }
           }
-        }
+        },
+        "label": "Portafoglio BDK"
       },
       "bitcoind": {
         "description": "Un portafoglio sul tuo nodo Bitcoin Core, tramite il suo RPC. Il tuo nodo custodisce le chiavi e firma. Richiede l'app desktop.",
@@ -746,7 +811,8 @@
         "description": "Un portafoglio Lightning in autocustodia su Spark, tramite l'SDK di Breez. La sua frase di recupero è sigillata su questo dispositivo; i sats li custodisci tu."
       },
       "cashu-mint": {
-        "description": "Le fatture sono pagate sul tuo saldo Cashu, e da esso. I mint custodiscono i sats."
+        "description": "Le fatture sono pagate sul tuo saldo Cashu, e da esso. I mint custodiscono i sats.",
+        "label": "Mint Cashu"
       },
       "core-lightning": {
         "description": "Il tuo nodo Core Lightning, tramite Commando con una rune. Il tuo nodo custodisce i sats. L'app web lo raggiunge solo tramite wss://.",
@@ -783,7 +849,8 @@
             "help": "La porta REST di LND (restlisten, 8080 di default). In un browser il nodo deve consentire questa app con restcors e avere un certificato di cui il browser si fida; l'app desktop non ha bisogno di nessuno dei due.",
             "label": "Indirizzo REST"
           }
-        }
+        },
+        "label": "Nodo LND"
       },
       "nwc": {
         "description": "Un portafoglio che colleghi con il suo URI NWC (Alby Hub, il servizio NWC di un nodo, un portafoglio ospitato). Quel portafoglio custodisce i sats e fissa il proprio limite di commissione: custodial o no dipende dal portafoglio.",
@@ -795,7 +862,8 @@
         }
       },
       "webln": {
-        "description": "Un portafoglio Lightning in questo browser (Alby e altri). Quel portafoglio custodisce i sats e ti chiede prima di pagare."
+        "description": "Un portafoglio Lightning in questo browser (Alby e altri). Quel portafoglio custodisce i sats e ti chiede prima di pagare.",
+        "label": "Portafoglio del browser (WebLN)"
       }
     },
     "reconfigured": "{{name}} ora usa quel server.",
@@ -914,7 +982,9 @@
     "uncounted": "{{count}} carte fuori dal totale",
     "uncounted_one": "{{count}} carta fuori dal totale",
     "unknown": "Non leggibile ora, fuori dal totale",
-    "waiting": "{{amount}} {{unit}} non ancora spendibili"
+    "waiting": "{{amount}} {{unit}} non ancora spendibili",
+    "waiting_one": "{{amount}} {{unit}} non ancora spendibile",
+    "waiting_other": "{{amount}} {{unit}} non ancora spendibili"
   },
   "ui": {
     "amountIn": "Importo in {{unit}}",

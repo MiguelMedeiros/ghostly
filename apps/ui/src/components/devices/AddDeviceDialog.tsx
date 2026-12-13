@@ -117,6 +117,7 @@ export function AddDeviceDialog({ onClose }: { onClose(): void }) {
   };
 
   const submitPassword = async () => {
+    if (busy) return;
     clear();
     if (step === "type") {
       // Paced with the lock screen's own count: being at the unlocked device gives no more guesses than its lock does.
@@ -127,13 +128,13 @@ export function AddDeviceDialog({ onClose }: { onClose(): void }) {
       if (!tried?.ok) { fail(t("devices.password.wrong"), "password"); return; }
       // The hash keeps no length: only the password typed now says whether it is long enough.
       if (password.length < DEVICE_SET_PASSWORD_MIN) { previous.current = password; setPassword(""); setStep("longer"); return; }
-      // A password that is stored with the lock off still leaves the profile open: a device set needs the lock on.
-      if (!settings.lockScreen.enabled) updateLockScreen({ enabled: true });
       // The verifier a pull is checked against is made now: the app has the password in hand only here (WISP 06 § Adding a device).
       setBusy(true);
       const made = await engine.call("deviceHandoffVerifier", { password, current: password }).then(() => true, () => false);
       setBusy(false);
       if (!made) { fail(t("devices.handoff.verifierFailed")); return; }
+      // A password that is stored with the lock off still leaves the profile open: a device set needs the lock on.
+      if (!settings.lockScreen.enabled) updateLockScreen({ enabled: true });
       // Closed while the password was checked: no code for a dialog that is gone.
       if (closed.current) return;
       await start();
@@ -142,10 +143,11 @@ export function AddDeviceDialog({ onClose }: { onClose(): void }) {
     const problem = lockPasswordProblem(password, again, true);
     if (problem) { fail(t(problem === "short" ? "devices.password.tooShort" : "devices.password.mismatch"), problem === "short" ? "password" : "again"); return; }
     setBusy(true);
-    updateLockScreen({ enabled: true, passwordHash: await hashPassword(password) });
     const made = await engine.call("deviceHandoffVerifier", { password, current: previous.current }).then(() => true, () => false);
+    if (!made) { setBusy(false); fail(t("devices.handoff.verifierFailed")); return; }
+    const passwordHash = await hashPassword(password);
     setBusy(false);
-    if (!made) { fail(t("devices.handoff.verifierFailed")); return; }
+    updateLockScreen({ enabled: true, passwordHash });
     if (closed.current) return;
     await start();
   };
@@ -197,8 +199,10 @@ export function AddDeviceDialog({ onClose }: { onClose(): void }) {
     : view.step === "confirm" ? <>{fillNames(t("devices.add.found"), { device: view.device })} <span dir="ltr">{view.digits.split("").join(" ")}</span></>
     : view.step === "done" ? fillNames(t("devices.add.done"), { device: view.device }) : "";
   // Another device tried the code: the one warning of the code step, said at once from a line of its own that is there
-  // from the code on, like the one above. The notice under the code shows it.
-  const urgent = view?.role === "inviter" && (view.step === "waiting" || view.step === "confirm") && !!view.refused ? t("devices.add.refused") : "";
+  // from the code on, like the one above. The notice under the code shows it. Once a device is found it may be either
+  // of the two, the person's own one too: the line then says to check the new device itself, not which one got nothing.
+  const urgent = view?.role === "inviter" && (view.step === "waiting" || view.step === "confirm") && !!view.refused
+    ? t(view.step === "confirm" ? "devices.add.refusedFound" : "devices.add.refused") : "";
 
   // From They match until the device is added or the enrollment failed, × and Escape do nothing: the grant may have gone
   // out, and closing would cancel it, leaving "Not finished" on both devices. The engine ends the step on its own.
@@ -233,7 +237,7 @@ export function AddDeviceDialog({ onClose }: { onClose(): void }) {
           <FocusSafeButton type="button" data-testid="device-add-match" disabled={busy} onClick={() => void confirm(true)} className={primaryButton}>{t("devices.add.match")}</FocusSafeButton>
         </div>
       </>}
-      {view?.role === "inviter" && (view.step === "waiting" || view.step === "confirm") && !!view.refused && <Notice tone="warning" testId="device-add-refused">{t("devices.add.refused")}</Notice>}
+      {urgent && <Notice tone="warning" testId="device-add-refused">{urgent}</Notice>}
       {view?.role === "inviter" && view.step === "adding" && <Status testId="device-add-adding" step="adding">{fillNames(t("devices.add.adding"), { device: view.device })}</Status>}
       {view?.role === "inviter" && view.step === "done" && <>
         <p data-testid="device-add-done" className="text-text-primary">{fillNames(t("devices.add.done"), { device: view.device })}</p>
