@@ -2,7 +2,7 @@ import { iceServerProblem } from "../shared/ice";
 import { intentRepository } from "./paymentAdapters/persistence";
 import { CASHU_CARD } from "./paymentAdapters/providers/lightningCards";
 import { testSwitch } from '../shared/features';
-import { parseCallSignal } from "@ghostly/core";
+import { parseCallSignal, nextPinNumber } from "@ghostly/core";
 import { FILE_LIMITS } from "@ghostly/core";
 import { WALLET_NETWORKS, type GroupMention } from "@ghostly/core";
 import { firstDeviceSetSecret } from "@ghostly/core";
@@ -38,13 +38,14 @@ import { FILE_BYTES_STEP, fileBytes } from "../shared/fileBytes";
 import { readStored, storedSize } from "../shared/storedFiles";
 import type { CompanionPairParams, CompanionStatusView, CompanionSyncResultView, MessageFile, StoredLink, NetworkWalletsView, WalletView } from "../shared/types";
 import type { PushRelayRefused, WakeSubscription } from "../shared/types";
-import { receivedPairedReply } from "../shared/replies";
+import { receivedPairedReply, replyRef } from "../shared/replies";
+import { pinOfFormerMember, pinnedRow } from "./pins";
 import { withSend } from "./messageDetails";
 import { HoldEngine, holdStoragePlace } from "./hold";
 import { lazyCompanionPeer } from "./lazyCompanionPeer";
 import { S3Store } from "../backup/s3";
 import type { HoldStore } from "../backup/storage";
-import { type LiveLink, STARTUP_QUIET_MS, type StartCheck, LIMITED_MODE_ERROR, blockedKeys, wireReply, withDeletedId, ACTIVE_TURN_JITTER_MS, HANDOFF_VERIFIER } from "./nodeTypes";
+import { type LiveLink, STARTUP_QUIET_MS, type StartCheck, LIMITED_MODE_ERROR, blockedKeys, linkPinShown, wireReply, withDeletedId, withRemovedRef, ACTIVE_TURN_JITTER_MS, HANDOFF_VERIFIER } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
 
 
@@ -107,23 +108,56 @@ export class DeviceOps {
         this.node.chatChanged(linkId);
         return true;
       },
+      chatPin: (linkId) => {
+        const live = this.node.links.get(linkId);
+        return live && !live.stored.group && !live.stored.groupEntry ? linkPinShown(live.stored) : undefined;
+      },
       applyChatPinDelta: async ({ linkId, pin }) => {
         const live = this.node.links.get(linkId);
         if (!live || live.stored.group || live.stored.groupEntry) return false;
-        if (JSON.stringify(live.stored.pin ?? null) === JSON.stringify(pin ?? null)) return false;
-        live.stored = { ...live.stored, pin };
-        await this.node.storage.patchLink(linkId, { pin });
+        const cur = live.stored.pin;
+        const nextPin =
+          pin?.id && (live.stored.removedRefs?.includes(pin.id) || (cur?.removed && cur.id === pin.id))
+            ? { ...pin, removed: true as const }
+            : pin;
+        if (!nextPin?.id && cur?.removed && (!nextPin || nextPin.n <= cur.n)) return false;
+        if (JSON.stringify(cur ?? null) === JSON.stringify(nextPin ?? null)) return false;
+        live.stored = { ...live.stored, pin: nextPin };
+        await this.node.storage.patchLink(linkId, { pin: nextPin });
         this.node.chatChanged(linkId);
         return true;
+      },
+      groupPin: (groupId) => this.node.groups.pinShown(groupId),
+      applyGroupPinDelta: async ({ groupId, pin, hasExplicitN }) => {
+        if (!this.node.groups.holds(groupId)) return false;
+        // A private group's pin by someone no longer in its roster is refused, as over the mesh: my other device may
+        // not have taken their removal yet, and its copy would beat the unpin it was dropped to here.
+        const members = this.node.groups.isCommunityGroup(groupId) ? undefined : this.node.membership(groupId)?.members;
+        if (members && pinOfFormerMember(pin, key => members.has(key))) return false;
+        const current = this.node.groups.pinOf(groupId);
+        const completesSig = Boolean(pin.sig && current && !current.sig && current.id === pin.id && current.n === pin.n);
+        if (current && current.id === pin.id && !completesSig && (!hasExplicitN || pin.n <= current.n)) return false;
+        const row = pin.id ? await pinnedRow(this.node.chatOps.pinsHost, `group:${groupId}`, pin.id) : undefined;
+        const n = hasExplicitN ? pin.n : nextPinNumber(current?.n, Math.min(pin.at, Date.now()));
+        const nextPin = {
+          id: pin.id,
+          n,
+          by: pin.by,
+          at: pin.at,
+          ...(row ? { messageId: row.id } : pin.messageId ? { messageId: pin.messageId } : {}),
+          ...(pin.k ? { k: pin.k } : {}),
+          ...(pin.sig ? { sig: pin.sig } : {}),
+        };
+        return this.node.groups.setPin(groupId, nextPin);
       },
       applySafeSettings: async (patch) => {
         await this.node.updateSettings({ settings: patch });
         return true;
       },
-      noteSyncedMessage: async (linkId, message) => {
+      noteSyncedMessage: async (linkId, message, previous) => {
         await this.node.storage.putMessage(message);
         if (linkId.startsWith("group:")) {
-          await this.node.groups.noteSyncedMessage(linkId.slice(6), message);
+          await this.node.groups.noteSyncedMessage(linkId.slice(6), message, previous);
           this.node.historyChanged(linkId);
         } else {
           const live = this.node.links.get(linkId);
@@ -134,21 +168,43 @@ export class DeviceOps {
         }
       },
       noteSyncedDelete: async (linkId, messageId, existed) => {
-        await this.node.storage.deleteMessage(linkId, messageId);
         if (linkId.startsWith("group:")) {
           const groupId = linkId.slice(6);
           await this.node.groups.removed(groupId, messageId);
+          await this.node.storage.deleteMessage(linkId, messageId);
+          this.node.chatOps.forgetCardPresses(linkId, messageId);
+          if (this.node.chatOps.deleteUnresolvedQuoteId(linkId, messageId)) this.node.chatOps.persistUnresolvedQuotes(linkId);
           if (existed) await this.node.groups.unmark(groupId, existed);
+          this.node.quoteSweeps.add(linkId, messageId, messageId);
           this.node.historyChanged(linkId);
         } else {
+          await this.node.storage.deleteMessage(linkId, messageId);
+          this.node.chatOps.forgetCardPresses(linkId, messageId);
+          const unresolvedChanged = this.node.chatOps.deleteUnresolvedQuoteId(linkId, messageId);
+          const ref = replyRef(existed ?? { id: messageId, linkId });
           const live = this.node.links.get(linkId);
           if (live) {
-            live.stored = { ...live.stored, deletedIds: withDeletedId(live.stored.deletedIds, messageId) };
-            await this.node.storage.patchLink(linkId, { deletedIds: live.stored.deletedIds });
+            const nextUnresolved = unresolvedChanged ? this.node.chatOps.serializeUnresolvedQuotes(linkId) : undefined;
+            live.stored = {
+              ...live.stored,
+              deletedIds: withDeletedId(live.stored.deletedIds, messageId),
+              ...(ref && { removedRefs: withRemovedRef(live.stored.removedRefs, ref) }),
+              ...(unresolvedChanged && { unresolvedQuotes: nextUnresolved }),
+            };
+            if (ref) this.node.chatOps.pinRemoved(linkId, ref);
+            await this.node.storage.patchLink(linkId, {
+              deletedIds: live.stored.deletedIds,
+              ...(ref && { removedRefs: live.stored.removedRefs }),
+              ...(unresolvedChanged && { unresolvedQuotes: live.stored.unresolvedQuotes }),
+            });
             live.lastMessageAt = (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0]?.timestamp ?? 0;
+            this.node.quoteSweeps.add(linkId, messageId, ref);
             this.node.chatChanged(linkId);
           }
         }
+      },
+      noteSyncedReaction: async (linkId, message, by, emoji, at) => {
+        await this.node.chatOps.noteSyncedReaction(linkId, message, by, emoji, at);
       },
       notifyMessagesChanged: async (linkId, ids) => {
         await this.node.messagesChanged(linkId, ids, { fromCompanionSync: true });
@@ -480,6 +536,8 @@ export class DeviceOps {
         this.node.openStartedWallets(false);
       }
     } catch (error) { failure = error ?? new Error("The wallets did not start"); }
+    // Companion sync, which the limited start left out as it did the wallets.
+    if (this.node.options.enableAppCompanion !== false) await this.companion.start().catch(() => {});
     if (this.node.networkOn) {
       await this.node.transportOps.startLinks([...this.node.links.keys()]);
       this.hold.start();
@@ -995,6 +1053,9 @@ export class DeviceOps {
     this.node.reactionNotes.delete(linkId);
     this.node.reactionNotesBefore.delete(linkId);
     this.node.reactionNotesWhole.delete(linkId);
+    // And what the reactions kept of it: joined again by its link (the same id, the same member keys), the catch-up
+    // hands back the members' reactions, and each member's newest ones, still counted as taken, came back stale.
+    this.node.reactions.forget(linkId);
     this.node.chatOps.chatSearch.forget(linkId);
     this.node.chatOps.forgetCardPresses(linkId);
     this.node.appOps.appShelf?.forgetScope(linkId);
@@ -1705,6 +1766,7 @@ export class DeviceOps {
 
   async syncCompanionNow(params?: { device?: string; scopes?: string[]; timeoutSeconds?: number }): Promise<CompanionSyncResultView> {
     this.assertAppCompanionEnabled();
+    this.node.stateSnapshot.flushPending();
     return this.companion.syncNow(params);
   }
 
@@ -1858,6 +1920,7 @@ export class DeviceOps {
     const holds = (network: NetworkWalletsView | undefined) => !!network && (
       money(network.balance) || (network.history?.length ?? 0) > 0 || (network.awaiting?.length ?? 0) > 0
       || money(network.setAside) || money(network.openSwaps) || money(network.swapsAmount) || money(network.unconfirmed)
+      || (network.pendingOnchainSwaps?.length ?? 0) > 0
       || (!!network.usdt?.configured && (money(network.usdt.balance) || money(network.usdt.gasBalance))));
     if (networks.some(holds)) return "in-use";
     // The Cashu wallet brings the Cashu mints' Lightning card with it: Lightning through those mints, no keys of its own.

@@ -62,6 +62,7 @@ import type {
   GroupView,
   LinkView,
   MessageReaction,
+  PinView,
   Settings,
   StoredMessage,
   StoredPin,
@@ -170,10 +171,14 @@ export interface CompanionPeerHost {
     peerNick: string | null;
     verified: boolean;
   }): Promise<boolean>;
+  chatPin?(linkId: string): StoredPin | undefined;
   applyChatPinDelta(params: { linkId: string; pin: StoredPin | undefined }): Promise<boolean>;
+  groupPin?(groupId: string): StoredPin | undefined;
+  applyGroupPinDelta?(params: { groupId: string; pin: StoredPin; hasExplicitN?: boolean }): Promise<boolean>;
   applySafeSettings(patch: Partial<Settings>): Promise<boolean>;
-  noteSyncedMessage(linkId: string, message: StoredMessage): Promise<void>;
+  noteSyncedMessage(linkId: string, message: StoredMessage, previous?: StoredMessage): Promise<void>;
   noteSyncedDelete(linkId: string, messageId: string, existed?: StoredMessage): Promise<void>;
+  noteSyncedReaction?(linkId: string, message: StoredMessage, by: string, emoji: string, at: number): Promise<void>;
   /** A reaction of mine numbered `n` came from my other device onto a row of `linkId`: my next one there goes past it. */
   noteSyncedMine?(linkId: string, n: number): Promise<void>;
   notifyMessagesChanged(linkId: string, ids: readonly string[]): Promise<void>;
@@ -267,6 +272,21 @@ export function encodeCompanionPairingCode(params: {
   return `${base}:${toBase64Url(utf8Encode(params.name.trim().slice(0, 64)))}`;
 }
 
+/**
+ * The secret carried inside a pairing code: one that does not decode means the code is damaged, not the separate
+ * Shared secret field (which keeps `companion-bad-secret`). A `<hidden>` one still says how to reveal it.
+ */
+function decodeCodeSecret(raw: string): Uint8Array {
+  try {
+    return decodeCompanionSecret32(raw, "deviceSetSecret");
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("companion-bad-secret: ")) {
+      throw Object.assign(new Error("companion-bad-code: Invalid deviceSetSecret in pairing code."), { cause: error });
+    }
+    throw error;
+  }
+}
+
 export function parseCompanionPairingCode(
   raw: string,
   defaultPeerRole: CompanionRole = "companion",
@@ -283,7 +303,7 @@ export function parseCompanionPairingCode(
     if (roleRaw !== "companion" && roleRaw !== "client") {
       throw new Error("companion-bad-code: Invalid role in pairing code.");
     }
-    const secret = decodeCompanionSecret32(secretRaw!, "deviceSetSecret");
+    const secret = decodeCodeSecret(secretRaw!);
     const key = decodeCompanionPublicKey(keyRaw!, "deviceKey");
     let name: string | undefined;
     if (nameB64) {
@@ -318,7 +338,7 @@ export function parseCompanionPairingCode(
       parsed.role === "companion" || parsed.role === "client" ? parsed.role : defaultPeerRole;
     const secret =
       typeof parsed.deviceSetSecret === "string" && parsed.deviceSetSecret.trim()
-        ? decodeCompanionSecret32(parsed.deviceSetSecret, "deviceSetSecret")
+        ? decodeCodeSecret(parsed.deviceSetSecret)
         : undefined;
     const name = typeof parsed.name === "string" && parsed.name.trim() ? parsed.name.trim().slice(0, 64) : undefined;
     return { key, role, ...(secret ? { deviceSetSecret: secret } : {}), ...(name ? { name } : {}) };
@@ -343,6 +363,9 @@ export class CompanionPeerManager {
   private readonly now: () => number;
   private readonly saveDebounceMs: number;
   private initialized = false;
+  /** True once the stored record was read (or found absent); `ensureInitialized` never makes an identity before. */
+  private loadDone = false;
+  private loading: Promise<void> | null = null;
   private enabled = false;
   private loadError: { code: string; message: string } | null = null;
   private role: CompanionRole = "client";
@@ -367,6 +390,7 @@ export class CompanionPeerManager {
   private readonly groupShapes = new Map<string, string>();
   private readonly settingShapes = new Map<string, string>();
   private readonly chatPinShapes = new Map<string, string>();
+  private readonly groupPinShapes = new Map<string, string>();
   private readonly reactionShapes = new Map<string, string>();
   private dirty = false;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -407,10 +431,30 @@ export class CompanionPeerManager {
   }
 
   async start(): Promise<void> {
-    await this.loadFromStore();
+    await this.load();
     if (this.enabled && this.initialized && !this.loadError && this.host.online()) {
       this.reconcilePeerLinks();
     }
+  }
+
+  /**
+   * Reads the stored `companionSync` record once, without dialling (a limited engine reads it too, so its status shows
+   * the stored pairing). Concurrent callers share the one read; later calls never read over the live state. A read
+   * that fails throws and is tried again on the next call: it never counts as "nothing stored", since a fresh identity
+   * saved after it would replace the stored pairing.
+   */
+  load(): Promise<void> {
+    if (this.loadDone) return Promise.resolve();
+    return (this.loading ??= this.loadFromStore().then(
+      () => {
+        this.loadDone = true;
+        this.loading = null;
+      },
+      (error: unknown) => {
+        this.loading = null;
+        throw error;
+      },
+    ));
   }
 
   private async loadFromStore(): Promise<void> {
@@ -419,7 +463,10 @@ export class CompanionPeerManager {
       const s = await store(STORES.settings, "readonly");
       rawStored = await wrap<unknown>(s.get(COMPANION_SYNC_STORE_KEY));
     } catch {
-      return;
+      throw companionRefusalError(
+        "storeUnavailable",
+        "Could not read the saved companion sync settings; nothing was changed. Try again.",
+      );
     }
     if (rawStored === undefined || rawStored === null) return;
     if (typeof rawStored !== "object" || Array.isArray(rawStored)) {
@@ -629,11 +676,46 @@ export class CompanionPeerManager {
     this.enabled = stored.enabled === true;
     this.initialized = true;
     this.loadError = null;
+    this.seedDroppedShapesFromState(this.host.getState());
+  }
+
+  /**
+   * Records current shapes for pre-existing links and groups whose companion scopes are already dropped or tombstoned,
+   * so app restarts or sync/stop passes do not treat remotely purged scopes as newly re-added locally.
+   */
+  private seedDroppedShapesFromState(state: EngineState): void {
+    if (!this.engine) return;
+    for (const link of state.links) {
+      if (this.contactShapes.has(link.id)) continue;
+      const chatScope = `chat:${link.id}`;
+      const itemId = safeCompanionItemId(`contact:${link.id}`);
+      if (
+        (isCompanionScope(chatScope) && this.engine.isScopeDropped(chatScope)) ||
+        this.engine.hasTombstone("contacts", itemId)
+      ) {
+        this.contactShapes.set(link.id, this.contactShapeOf(link));
+      }
+    }
+    for (const group of state.groups) {
+      if (this.groupShapes.has(group.id)) continue;
+      const groupScope = `group:${group.id}`;
+      const groupRefId = safeCompanionItemId(`group:${group.id}`);
+      if (
+        (isCompanionScope(groupScope) && this.engine.isScopeDropped(groupScope)) ||
+        this.engine.hasTombstone("contacts", groupRefId)
+      ) {
+        this.groupShapes.set(group.id, this.groupShapeOf(group));
+      }
+    }
   }
 
   private ensureInitialized(role?: CompanionRole, initialSecret?: Uint8Array): void {
     this.throwIfLoadFailed();
     if (this.initialized && this.signer && this.roster && this.engine && this.deviceSeedB64) return;
+    // A fresh identity only when the store was read and holds none: before that, it would be saved over the stored one.
+    if (!this.loadDone) {
+      throw companionRefusalError("notLoaded", "The saved companion sync settings were not read yet; nothing was changed.");
+    }
     const seed = randomBytes(32);
     this.deviceSeedB64 = toBase64Url(seed);
     this.signer = seedSigner(Uint8Array.from(seed));
@@ -743,20 +825,13 @@ export class CompanionPeerManager {
     };
   }
 
+  // Counted in place: Devices asks for the status every 5 s, and a copy of the whole store took ~27 ms at 50,000 rows.
   private bufferedDeltaCount(): number {
-    if (!this.engine) return 0;
-    const snap = this.engine.exportSnapshot();
-    let total = 0;
-    for (const scope of Object.values(snap.scopes)) total += scope.log.length;
-    return total;
+    return this.engine ? this.engine.getBufferedLogCount() : 0;
   }
 
   private scopeCounts(): Record<string, number> {
-    if (!this.engine) return {};
-    const all = this.engine.getAllSnapshots();
-    const out: Record<string, number> = {};
-    for (const [scope, items] of Object.entries(all)) out[scope] = items.length;
-    return out;
+    return this.engine ? this.engine.getLiveItemCounts() : {};
   }
 
   private serializeReadCursors(): Record<string, CompanionReadCursor> {
@@ -861,6 +936,9 @@ export class CompanionPeerManager {
     if (this.loadError) {
       return { ok: false, error: "invalidPayload", detail: this.loadError.message };
     }
+    if (!this.loadDone) {
+      return { ok: false, error: "invalidPayload", detail: "The saved companion sync settings were not read yet" };
+    }
     this.ensureInitialized();
     const res = this.engine!.appendDelta(input);
     if (!res.ok) return res;
@@ -882,6 +960,7 @@ export class CompanionPeerManager {
   }
 
   async pair(params: CompanionPairParams = {}): Promise<CompanionStatusView> {
+    await this.load();
     const nextLocalRole: CompanionRole = params.role ?? (this.initialized ? this.role : "client");
     if (nextLocalRole !== "client" && nextLocalRole !== "companion") {
       throw new Error("companion-bad-role: Role must be client or companion.");
@@ -1029,6 +1108,7 @@ export class CompanionPeerManager {
   }
 
   async revoke(params: { device: string; rotateSecret?: boolean }): Promise<CompanionStatusView> {
+    await this.load();
     this.throwIfLoadFailed();
     if (!this.initialized || !this.signer || !this.roster || !this.engine) {
       throw new Error("companion-not-initialized: Companion sync is not configured on this profile.");
@@ -1080,6 +1160,7 @@ export class CompanionPeerManager {
   }
 
   async setEnabled(enabled: boolean): Promise<CompanionStatusView> {
+    await this.load();
     if (enabled) {
       this.throwIfLoadFailed();
       this.ensureInitialized();
@@ -1105,6 +1186,7 @@ export class CompanionPeerManager {
       }
       throw companionRefusalError("invalidScope", "Read cursor scope must be chat:<id> or group:<id>");
     }
+    await this.load();
     if (params.scope.startsWith("chat:") && !this.host.hasChat(params.scope.slice(5))) return;
     if (params.scope.startsWith("group:") && !this.hostHasGroup(params.scope.slice(6))) return;
     if (this.engine?.isScopeDropped(params.scope)) return;
@@ -1167,6 +1249,7 @@ export class CompanionPeerManager {
       }
     }
 
+    await this.load();
     this.throwIfLoadFailed();
 
     if (!this.initialized || !this.signer || !this.engine || !this.roster) {
@@ -1704,18 +1787,40 @@ export class CompanionPeerManager {
         }
 
         if (msgKind === "sync.delta") {
+          let droppedAny = false;
+          const undroppedScopes: CompanionScope[] = [];
           for (const item of res.value.message.items) {
             if (item.scope !== "contacts") continue;
             if (typeof item.payload.chat === "string") {
-              const chatScope = `chat:${item.payload.chat}`;
-              if (isCompanionScope(chatScope) && this.engine.isScopeDropped(chatScope)) {
+              const chatId = item.payload.chat;
+              const chatScope = `chat:${chatId}`;
+              if (!isCompanionScope(chatScope) || !this.engine.isScopeDropped(chatScope)) continue;
+              if (!item.deleted && this.host.hasChat(chatId) && this.engine.getItem("contacts", item.itemId)) {
+                if (this.engine.undropScope(chatScope)) undroppedScopes.push(chatScope);
+              } else {
                 this.purgeScope(chatScope);
+                droppedAny = true;
               }
             } else if (typeof item.payload.group === "string") {
-              const groupScope = `group:${item.payload.group}`;
-              if (isCompanionScope(groupScope) && this.engine.isScopeDropped(groupScope)) {
+              const groupId = item.payload.group;
+              const groupScope = `group:${groupId}`;
+              if (!isCompanionScope(groupScope) || !this.engine.isScopeDropped(groupScope)) continue;
+              if (!item.deleted && this.hostHasGroup(groupId) && this.engine.getItem("contacts", item.itemId)) {
+                this.groupShapes.delete(groupId);
+                if (this.engine.undropScope(groupScope)) undroppedScopes.push(groupScope);
+              } else {
                 this.purgeScope(groupScope);
+                droppedAny = true;
               }
+            }
+          }
+          if (droppedAny) {
+            this.seedDroppedShapesFromState(this.host.getState());
+          }
+          if (undroppedScopes.length > 0) {
+            const uniqueScopes = [...new Set(undroppedScopes)];
+            for (const linkState of this.links.values()) {
+              this.sendStartSync(linkState, uniqueScopes);
             }
           }
           if (res.value.message.items.length > 0) {
@@ -1833,17 +1938,42 @@ export class CompanionPeerManager {
       const phaseOf = (r: CompanionDeltaRecord): number => {
         if (r.scope === "contacts") return 0;
         if (r.scope === "settings") return 1;
+        if (r.kind === "chat.pin" || (r.kind === "group.meta" && r.itemId === "pin")) return 5;
         if (r.kind === "group.meta" || r.kind === "group.checkpoint") return 2;
         if (r.kind === "chat.message" || r.kind === "chat.edit" || r.kind === "group.message" || r.kind === "group.edit") {
           return 3;
         }
         if (r.kind === "chat.reaction" || r.kind === "group.reaction") return 4;
-        if (r.kind === "chat.pin") return 5;
         if (r.kind === "chat.delete" || r.kind === "group.delete") return 6;
         return 7;
       };
+      const msgOrderTs = (r: CompanionDeltaRecord): number =>
+        typeof r.payload.timestamp === "number" && Number.isFinite(r.payload.timestamp) ? r.payload.timestamp : r.timestamp;
+      const parseReactionTarget = (r: CompanionDeltaRecord): { msgId: string; by: string } | null => {
+        let msgId = typeof r.payload.messageId === "string" ? r.payload.messageId : "";
+        let by = typeof r.payload.by === "string" ? r.payload.by : "";
+        if ((!msgId || !by) && r.itemId.startsWith("rx:") && !r.itemId.startsWith("h_")) {
+          const rest = r.itemId.slice(3);
+          const sep = rest.lastIndexOf(":");
+          if (sep > 0 && sep < rest.length - 1) {
+            if (!msgId) msgId = rest.slice(0, sep);
+            if (!by) by = rest.slice(sep + 1);
+          }
+        }
+        return msgId && by ? { msgId, by } : null;
+      };
 
-      const ordered = [...items].sort((a, b) => phaseOf(a) - phaseOf(b) || a.seq - b.seq);
+      const ordered = [...items].sort((a, b) => {
+        const pa = phaseOf(a);
+        const pb = phaseOf(b);
+        if (pa !== pb) return pa - pb;
+        if (pa === 3) {
+          const ta = msgOrderTs(a);
+          const tb = msgOrderTs(b);
+          if (ta !== tb) return ta - tb;
+        }
+        return a.seq - b.seq;
+      });
       const maxAllowedTs = this.now() + MAX_READ_CURSOR_SKEW_MS;
 
       for (const item of ordered) {
@@ -1925,10 +2055,11 @@ export class CompanionPeerManager {
             }
 
             if (item.kind === "chat.pin") {
+              if (item.authorDevice === ownId) continue;
               if (item.deleted || !item.payload.ref) {
                 const unpinned: StoredPin = {
                   id: "",
-                  n: item.revision,
+                  n: typeof item.payload.n === "number" ? item.payload.n : item.revision,
                   by: typeof item.payload.by === "string" ? item.payload.by : "me",
                   at: item.timestamp,
                 };
@@ -1945,8 +2076,14 @@ export class CompanionPeerManager {
                   at: item.timestamp,
                   ...(messageId ? { messageId } : {}),
                 };
-                this.chatPinShapes.set(linkId, `${ref}|0`);
-                if (await this.host.applyChatPinDelta({ linkId, pin })) stateTouched = true;
+                const applied = await this.host.applyChatPinDelta({ linkId, pin });
+                const shown = this.host.chatPin?.(linkId);
+                if (shown !== undefined) {
+                  this.chatPinShapes.set(linkId, `${shown.id}|${shown.id ? 0 : 1}`);
+                } else if (applied) {
+                  this.chatPinShapes.set(linkId, `${ref}|0`);
+                }
+                if (applied) stateTouched = true;
               }
               continue;
             }
@@ -1961,9 +2098,9 @@ export class CompanionPeerManager {
             }
 
             if (item.kind === "chat.reaction") {
-              const msgId = typeof item.payload.messageId === "string" ? item.payload.messageId : "";
-              const by = typeof item.payload.by === "string" ? item.payload.by : "";
-              if (!msgId || !by) continue;
+              const target = parseReactionTarget(item);
+              if (!target) continue;
+              const { msgId, by } = target;
               const emoji = item.deleted ? "" : typeof item.payload.emoji === "string" ? item.payload.emoji : "";
               setBounded(this.reactionShapes, `${item.scope}\0${msgId}\0${by}`, emoji, MAX_TRACKED_REACTION_SHAPES);
               const patched = await this.host.storage().patchMessage(linkId, msgId, (stored) => {
@@ -1976,7 +2113,11 @@ export class CompanionPeerManager {
                 };
                 return { reactions: { ...(stored.reactions ?? {}), [by]: nextReaction } };
               });
-              if (patched) markMsgChanged(linkId, msgId);
+              if (patched) {
+                markMsgChanged(linkId, msgId);
+                await this.host.noteSyncedReaction?.(linkId, patched, by, emoji, item.timestamp);
+                stateTouched = true;
+              }
               const mine = by === "me" ? patched?.reactions?.me?.n : undefined;
               if (mine !== undefined) await this.host.noteSyncedMine?.(linkId, mine);
               continue;
@@ -1988,7 +2129,7 @@ export class CompanionPeerManager {
               const existing = await this.host.storage().getMessage(linkId, msgId);
               const built = await this.buildSyncedChatMessage(linkId, msgId, item, existing);
               if (!built) continue;
-              await this.host.noteSyncedMessage(linkId, built);
+              await this.host.noteSyncedMessage(linkId, built, existing);
               markMsgChanged(linkId, msgId);
               stateTouched = true;
               continue;
@@ -2001,7 +2142,60 @@ export class CompanionPeerManager {
             if (!groupId || this.engine.isScopeDropped(item.scope) || !this.hostHasGroup(groupId)) continue;
             const storageLinkId = `group:${groupId}`;
 
-            if (item.kind === "group.meta" || item.kind === "group.checkpoint") {
+            if (item.kind === "group.checkpoint") {
+              continue;
+            }
+
+            if (item.kind === "group.meta") {
+              if (item.itemId === "pin" && this.host.applyGroupPinDelta) {
+                if (item.authorDevice === ownId) continue;
+                const pinAt = Math.min(Math.max(1, item.timestamp || this.now()), maxAllowedTs);
+                const hasExplicitN =
+                  typeof item.payload.n === "number" && Number.isSafeInteger(item.payload.n) && item.payload.n > 0;
+                const n = hasExplicitN ? (item.payload.n as number) : item.revision;
+                const k = typeof item.payload.k === "string" && item.payload.k ? item.payload.k : undefined;
+                const sig = typeof item.payload.sig === "string" && item.payload.sig ? item.payload.sig : undefined;
+                const by = typeof item.payload.by === "string" ? item.payload.by : "me";
+                let targetPin: StoredPin;
+                let targetShape: string;
+                if (item.deleted || !item.payload.ref) {
+                  targetPin = {
+                    id: "",
+                    n,
+                    by,
+                    at: pinAt,
+                    ...(k ? { k } : {}),
+                    ...(sig ? { sig } : {}),
+                  };
+                  targetShape = `|1|${hasExplicitN ? n : ""}|${sig ?? ""}`;
+                } else {
+                  const ref = String(item.payload.ref);
+                  const messageId = typeof item.payload.messageId === "string" ? item.payload.messageId : undefined;
+                  targetPin = {
+                    id: ref,
+                    n,
+                    by,
+                    at: pinAt,
+                    ...(messageId ? { messageId } : {}),
+                    ...(k ? { k } : {}),
+                    ...(sig ? { sig } : {}),
+                  };
+                  targetShape = `${ref}|0|${hasExplicitN ? n : ""}|${sig ?? ""}`;
+                }
+                const applied = await this.host.applyGroupPinDelta({ groupId, pin: targetPin, hasExplicitN });
+                if (this.host.groupPin) {
+                  const standing = this.host.groupPin(groupId);
+                  if (standing) {
+                    this.groupPinShapes.set(
+                      groupId,
+                      `${standing.id}|${standing.id ? 0 : 1}|${standing.n ?? ""}|${standing.sig ?? ""}`,
+                    );
+                  }
+                } else if (applied) {
+                  this.groupPinShapes.set(groupId, targetShape);
+                }
+                if (applied) stateTouched = true;
+              }
               continue;
             }
 
@@ -2036,9 +2230,9 @@ export class CompanionPeerManager {
             }
 
             if (item.kind === "group.reaction") {
-              const msgId = typeof item.payload.messageId === "string" ? item.payload.messageId : "";
-              const by = typeof item.payload.by === "string" ? item.payload.by : "";
-              if (!msgId || !by) continue;
+              const target = parseReactionTarget(item);
+              if (!target) continue;
+              const { msgId, by } = target;
               const emoji = item.deleted ? "" : typeof item.payload.emoji === "string" ? item.payload.emoji : "";
               setBounded(this.reactionShapes, `${item.scope}\0${msgId}\0${by}`, emoji, MAX_TRACKED_REACTION_SHAPES);
               const patched = await this.host.storage().patchMessage(storageLinkId, msgId, (stored) => {
@@ -2051,7 +2245,11 @@ export class CompanionPeerManager {
                 };
                 return { reactions: { ...(stored.reactions ?? {}), [by]: nextReaction } };
               });
-              if (patched) markMsgChanged(storageLinkId, msgId);
+              if (patched) {
+                markMsgChanged(storageLinkId, msgId);
+                await this.host.noteSyncedReaction?.(storageLinkId, patched, by, emoji, item.timestamp);
+                stateTouched = true;
+              }
               const mine = by === "me" ? patched?.reactions?.me?.n : undefined;
               if (mine !== undefined) await this.host.noteSyncedMine?.(storageLinkId, mine);
               continue;
@@ -2063,7 +2261,7 @@ export class CompanionPeerManager {
               const existing = await this.host.storage().getMessage(storageLinkId, msgId);
               const built = this.buildSyncedGroupMessage(storageLinkId, msgId, item, existing);
               if (!built) continue;
-              await this.host.noteSyncedMessage(storageLinkId, built);
+              await this.host.noteSyncedMessage(storageLinkId, built, existing);
               markMsgChanged(storageLinkId, msgId);
               stateTouched = true;
             }
@@ -2205,14 +2403,26 @@ export class CompanionPeerManager {
       (typeof item.payload.timestamp === "number" ? Math.max(0, Math.floor(item.payload.timestamp)) : item.timestamp);
     const member = typeof item.payload.member === "string" ? item.payload.member : existing?.member;
     const nick = typeof item.payload.nick === "string" ? item.payload.nick : existing?.nick;
-    const mentioned = item.payload.mentioned === true || existing?.mentioned === true;
 
     const isEdit = item.kind === "group.edit" || typeof item.payload.edits === "number";
+    const mentioned =
+      typeof item.payload.mentioned === "boolean"
+        ? item.payload.mentioned
+        : isEdit
+          ? Boolean(existing?.mentioned)
+          : false;
+    const mentionedByEdit =
+      mentioned &&
+      (item.payload.mentionedByEdit === true ||
+        (isEdit && existing !== undefined && !existing.mentioned) ||
+        (isEdit && existing !== undefined && Boolean(existing.mentionedByEdit)));
     const editSeq = typeof item.payload.edits === "number" ? Math.max(1, Math.floor(item.payload.edits)) : Math.max(1, item.revision - 1);
 
     if (existing && !isEdit && (existing.text === text || existing.edit)) return null;
     if (existing?.edit && isEdit && existing.edit.seq > editSeq) return null;
-    if (existing?.edit && isEdit && existing.edit.seq === editSeq && existing.text === text) return null;
+    if (existing?.edit && isEdit && existing.edit.seq === editSeq && existing.text === text && Boolean(existing.mentioned) === mentioned) {
+      return null;
+    }
 
     const history = existing
       ? existing.text !== text
@@ -2220,8 +2430,9 @@ export class CompanionPeerManager {
         : (existing.edit?.history ?? [])
       : [];
 
+    const { mentioned: _prevMentioned, mentionedByEdit: _prevMentionedByEdit, ...restExisting } = existing ?? {};
     return {
-      ...(existing ?? {}),
+      ...restExisting,
       id: msgId,
       linkId: storageLinkId,
       sender,
@@ -2231,7 +2442,7 @@ export class CompanionPeerManager {
       ...(existing?.heardAt !== undefined ? { heardAt: existing.heardAt } : { heardAt: this.now() }),
       ...(member ? { member } : {}),
       ...(nick ? { nick } : {}),
-      ...(mentioned ? { mentioned: true as const } : {}),
+      ...(mentioned ? { mentioned: true as const, ...(mentionedByEdit ? { mentionedByEdit: true as const } : {}) } : {}),
       ...(isEdit
         ? {
             edit: {
@@ -2254,6 +2465,8 @@ export class CompanionPeerManager {
     this.effectiveGroupReads.delete(scope);
     if (scope.startsWith("chat:")) {
       this.chatPinShapes.delete(scope.slice(5));
+    } else if (scope.startsWith("group:")) {
+      this.groupPinShapes.delete(scope.slice(6));
     }
     let removedRevs = false;
     const prefix = `${scope}\0`;
@@ -2274,11 +2487,12 @@ export class CompanionPeerManager {
   private async seedFromHostState(): Promise<void> {
     if (this.loadError || !this.enabled || !this.engine) return;
     const current = this.host.getState();
+    this.seedDroppedShapesFromState(current);
     this.captureStateDeltas(current, false);
 
     for (const link of current.links) {
       const scope = `chat:${link.id}`;
-      if (!isCompanionScope(scope) || !this.host.hasChat(link.id)) continue;
+      if (!isCompanionScope(scope) || this.engine.isScopeDropped(scope) || !this.host.hasChat(link.id)) continue;
       const page = await this.host
         .storage()
         .getMessagePage(link.id, { limit: 50 })
@@ -2290,7 +2504,7 @@ export class CompanionPeerManager {
 
     for (const group of current.groups) {
       const scope = `group:${group.id}`;
-      if (!isCompanionScope(scope) || !this.hostHasGroup(group.id)) continue;
+      if (!isCompanionScope(scope) || this.engine.isScopeDropped(scope) || !this.hostHasGroup(group.id)) continue;
       const storageLinkId = `group:${group.id}`;
       const page = await this.host
         .storage()
@@ -2355,20 +2569,27 @@ export class CompanionPeerManager {
 
     const isGroup = linkId.startsWith("group:");
     const scope = isGroup ? linkId : `chat:${linkId}`;
-    if (!isCompanionScope(scope)) return false;
+    if (!isCompanionScope(scope) || this.engine.isScopeDropped(scope)) return false;
 
     let changed = false;
+    const ownId = this.signer ? deviceKeyZ32(this.signer.publicKey) : "";
     const itemId = safeCompanionItemId(msg.id);
     const existing = this.engine.getItem(scope, itemId);
     const editSeq = msg.edit && !(msg.sender === "me" && msg.edit.restore) ? msg.edit.seq : 0;
+    const prevEdits = typeof existing?.payload.edits === "number" ? existing.payload.edits : 0;
     const kind = editSeq > 0 ? (isGroup ? "group.edit" : "chat.edit") : isGroup ? "group.message" : "chat.message";
     const minRev = 1 + editSeq;
 
-    const sameContent =
+    const holdPeerContent =
       existing !== undefined &&
-      existing.kind === kind &&
-      existing.payload.text === msg.text &&
-      (editSeq === 0 || existing.payload.edits === editSeq);
+      !existing.deleted &&
+      (prevEdits > editSeq || (existing.authorDevice !== ownId && prevEdits === editSeq));
+    const sameContent =
+      holdPeerContent ||
+      (existing !== undefined &&
+        existing.kind === kind &&
+        existing.payload.text === msg.text &&
+        (editSeq === 0 || existing.payload.edits === editSeq));
 
     if (!sameContent) {
       const payload = isGroup ? this.storedGroupPayload(msg, editSeq) : this.storedChatPayload(msg, editSeq);
@@ -2451,7 +2672,11 @@ export class CompanionPeerManager {
       ...(editSeq > 0 ? { edits: editSeq } : {}),
       ...(msg.member ? { member: msg.member } : {}),
       ...(msg.nick ? { nick: msg.nick } : {}),
-      ...(msg.mentioned ? { mentioned: true } : {}),
+      ...(msg.mentioned
+        ? { mentioned: true, ...(msg.mentionedByEdit ? { mentionedByEdit: true } : {}) }
+        : editSeq > 0
+          ? { mentioned: false }
+          : {}),
     };
   }
 
@@ -2467,12 +2692,14 @@ export class CompanionPeerManager {
       const wasDropped =
         Boolean(isCompanionScope(chatScope) && this.engine?.isScopeDropped(chatScope)) ||
         Boolean(this.engine?.hasTombstone("contacts", itemId));
-      if (isCompanionScope(chatScope)) {
-        this.engine?.undropScope(chatScope);
-      }
-
       const shape = this.contactShapeOf(link);
       const prev = this.contactShapes.get(link.id);
+      if (wasDropped && prev !== undefined && !this.engine?.getItem("contacts", itemId)) continue;
+      if (isCompanionScope(chatScope) && this.engine?.undropScope(chatScope)) {
+        for (const linkState of this.links.values()) {
+          this.sendStartSync(linkState, [chatScope]);
+        }
+      }
       if (prev !== shape || wasDropped) {
         const cur = !wasDropped ? this.engine?.getItem("contacts", itemId) : undefined;
         const holdForRemoteContact = Boolean(!prev && !wasDropped && cur && !cur.deleted && cur.authorDevice !== ownId);
@@ -2519,13 +2746,14 @@ export class CompanionPeerManager {
       if (link.pin !== undefined) {
         const scope = `chat:${link.id}`;
         if (isCompanionScope(scope)) {
-          const removed = !link.pin.id;
-          const pinShape = `${link.pin.id}|${removed ? 1 : 0}`;
+          const fullChatPin: Partial<StoredPin> & PinView = this.host.chatPin?.(link.id) ?? link.pin;
+          const removed = !fullChatPin.id;
+          const pinShape = `${fullChatPin.id}|${removed ? 1 : 0}`;
           if (this.chatPinShapes.get(link.id) !== pinShape) {
             this.chatPinShapes.set(link.id, pinShape);
             const curPin = this.engine?.getItem(scope, "pin");
             const skipUnpinned = removed && !curPin;
-            const samePin = !removed && curPin && curPin.payload.ref === link.pin.id;
+            const samePin = !removed && curPin && curPin.payload.ref === fullChatPin.id;
             if (!skipUnpinned && !samePin) {
               if (
                 this.appendSafe(
@@ -2534,12 +2762,13 @@ export class CompanionPeerManager {
                     itemId: "pin",
                     revision: this.nextRevision(scope, "pin"),
                     kind: "chat.pin",
-                    timestamp: Math.max(0, Math.floor(link.pin.at || this.now())),
+                    timestamp: Math.max(0, Math.floor(fullChatPin.at || this.now())),
                     deleted: removed,
                     payload: {
-                      messageId: link.pin.messageId ?? null,
-                      ref: link.pin.id || null,
-                      by: link.pin.by ?? null,
+                      messageId: fullChatPin.messageId ?? null,
+                      ref: fullChatPin.id || null,
+                      by: fullChatPin.by ?? null,
+                      ...(typeof fullChatPin.n === "number" ? { n: fullChatPin.n } : {}),
                     },
                   },
                   persistEach,
@@ -2587,24 +2816,32 @@ export class CompanionPeerManager {
       const groupRefId = safeCompanionItemId(`group:${group.id}`);
       const wasDropped = Boolean(this.engine?.isScopeDropped(scope) || this.engine?.hasTombstone("contacts", groupRefId));
       const shape = this.groupShapeOf(group);
-      if (this.groupShapes.get(group.id) === shape && !wasDropped) continue;
+      const prevGroup = this.groupShapes.get(group.id);
+      if (wasDropped && prevGroup !== undefined && !this.engine?.getItem("contacts", groupRefId)) continue;
+      if (prevGroup === shape && !wasDropped) continue;
       this.groupShapes.set(group.id, shape);
       if (wasDropped) {
-        this.engine?.undropScope(scope);
-        if (
-          this.appendSafe(
-            {
-              scope: "contacts",
-              itemId: groupRefId,
-              revision: this.nextRevision("contacts", groupRefId),
-              kind: "contact.upsert",
-              timestamp: this.now(),
-              payload: { group: group.id, name: group.name ?? null },
-            },
-            persistEach,
-          )
-        ) {
-          changed = true;
+        if (this.engine?.undropScope(scope)) {
+          for (const linkState of this.links.values()) {
+            this.sendStartSync(linkState, [scope]);
+          }
+        }
+        if (!this.engine?.getItem("contacts", groupRefId)) {
+          if (
+            this.appendSafe(
+              {
+                scope: "contacts",
+                itemId: groupRefId,
+                revision: this.nextRevision("contacts", groupRefId),
+                kind: "contact.upsert",
+                timestamp: this.now(),
+                payload: { group: group.id, name: group.name ?? null },
+              },
+              persistEach,
+            )
+          ) {
+            changed = true;
+          }
         }
       }
       const existing = this.engine?.getItem(scope, "meta");
@@ -2636,6 +2873,53 @@ export class CompanionPeerManager {
         )
       ) {
         changed = true;
+      }
+    }
+
+    for (const group of state.groups) {
+      if (group.pin === undefined) continue;
+      const scope = `group:${group.id}`;
+      const groupRefId = safeCompanionItemId(`group:${group.id}`);
+      if (!isCompanionScope(scope) || this.engine?.isScopeDropped(scope) || this.engine?.hasTombstone("contacts", groupRefId)) {
+        continue;
+      }
+      const fullPin: Partial<StoredPin> & PinView = this.host.groupPin?.(group.id) ?? group.pin;
+      const removed = !fullPin.id;
+      const pinShape = `${fullPin.id}|${removed ? 1 : 0}|${fullPin.n ?? ""}|${fullPin.sig ?? ""}`;
+      const curPin = this.engine?.getItem(scope, "pin");
+      if (this.groupPinShapes.get(group.id) === pinShape && !(removed && curPin)) continue;
+      this.groupPinShapes.set(group.id, pinShape);
+      const skipUnpinned = removed && !curPin;
+      const samePin =
+        !removed &&
+        curPin !== undefined &&
+        curPin.payload.ref === fullPin.id &&
+        (fullPin.n === undefined || curPin.payload.n === fullPin.n) &&
+        (fullPin.sig === undefined || curPin.payload.sig === fullPin.sig);
+      if (!skipUnpinned && !samePin) {
+        if (
+          this.appendSafe(
+            {
+              scope,
+              itemId: "pin",
+              revision: this.nextRevision(scope, "pin"),
+              kind: "group.meta",
+              timestamp: Math.max(1, Math.floor(fullPin.at || this.now()), curPin?.timestamp ?? 0),
+              deleted: removed,
+              payload: {
+                messageId: fullPin.messageId ?? null,
+                ref: fullPin.id || null,
+                by: fullPin.by ?? null,
+                ...(typeof fullPin.n === "number" ? { n: fullPin.n } : {}),
+                ...(typeof fullPin.k === "string" ? { k: fullPin.k } : {}),
+                ...(typeof fullPin.sig === "string" ? { sig: fullPin.sig } : {}),
+              },
+            },
+            persistEach,
+          )
+        ) {
+          changed = true;
+        }
       }
     }
 

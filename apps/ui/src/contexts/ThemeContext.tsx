@@ -6,6 +6,7 @@ import {
 } from "react";
 import { useSettings } from "./SettingsContext";
 import type { ColorTheme } from "../lib/settings";
+import { loadSettings } from "../lib/settings";
 import { applyWindowTheme } from "../lib/windowTheme";
 
 /**
@@ -37,6 +38,23 @@ export function syncThemeColor(root: HTMLElement = document.documentElement): vo
   if (!meta) return;
   const color = getComputedStyle(root).getPropertyValue("--theme-panel-header").trim();
   if (color) meta.setAttribute("content", color);
+}
+
+/**
+ * The profile's saved scheme and colour theme on the page, as the ThemeProvider puts them once React runs. An entry
+ * point with no boot guard (Desktop, the extension's page) calls it before its waits: index.css's bare :root (Classic
+ * dark) drew the page until then, on every start and every profile switch. Guarded for `matchMedia` as boot-guard.js's
+ * `paintTheme` is, since `openProfile` and `followSettingsWhileWaiting` run before the app's own render check.
+ */
+export function paintSavedTheme(): void {
+  const { colorScheme, colorTheme } = loadSettings();
+  const systemScheme = typeof window === "undefined"
+    ? "dark"
+    : typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  switchTheme(colorScheme === "system" ? systemScheme : colorScheme, colorTheme);
+  syncThemeColor();
 }
 
 function getSystemTheme(): "dark" | "light" {

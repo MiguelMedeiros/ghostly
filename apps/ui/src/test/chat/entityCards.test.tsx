@@ -516,6 +516,25 @@ describe("identity cards", () => {
     expect(asked.every(url => /^https:\/\/pkarr\.pubky\.(org|app)\//.test(url))).toBe(true);
   });
 
+  it("Look up pressed from the keyboard keeps the focus while it runs", async () => {
+    const pending: ((error: Error) => void)[] = [];
+    const asked = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise((_, reject) => { pending.push(reject); }));
+    const { user } = bubble(`pubky://${toZ32(randomBytes(32))}`);
+    const resolve = screen.getByTestId("entity-identity-resolve");
+    resolve.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    expect(resolve).toBeEnabled();
+    expect(resolve).toHaveAttribute("aria-disabled", "true");
+    const calls = asked.mock.calls.length;
+    await user.keyboard("{Enter}");
+    expect(asked.mock.calls.length).toBe(calls);
+    await act(async () => { for (const refuse of pending) refuse(new TypeError("offline in tests")); });
+    expect(await screen.findByTestId("entity-identity-error")).toHaveTextContent("Could not resolve it");
+    expect(resolve).not.toHaveAttribute("aria-disabled");
+    expect(resolve).toHaveFocus();
+  });
+
   it.each([
     ["ja", "Pkarr リレー（⁨pkarr.pubky.org⁩、⁨pkarr.pubky.app⁩）に問い合わせます"],
     ["ar", "Pubky (⁨pkarr.pubky.org⁩ و⁨pkarr.pubky.app⁩)،"],

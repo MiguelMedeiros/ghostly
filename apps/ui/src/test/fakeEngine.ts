@@ -283,7 +283,11 @@ export class FakeEngine implements BrowserHost {
       try {
         reply({ result: await handler(request.params as never) });
       } catch (e) {
-        reply({ error: e instanceof Error ? e.message : String(e) });
+        const code = (e as { code?: unknown } | undefined)?.code;
+        reply({
+          error: e instanceof Error ? e.message : String(e),
+          ...(typeof code === "string" && { code }),
+        });
       }
     });
   }
