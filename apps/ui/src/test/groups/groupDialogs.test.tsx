@@ -1,4 +1,4 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MAX_GROUP_NAME_LENGTH, createIdentity, encodeCommunityLink, encodeGroupEntryLink } from "@ghostly/core";
 import type { GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
@@ -9,6 +9,7 @@ import { fakeEngine, groupView, linkView } from "../fakeEngine";
 import { renderApp } from "../render";
 import { compose } from "../ime";
 import { publicKeyLabel } from "../../lib/publicKeyLabel";
+import { saveSession } from "../../lib/storage";
 
 // covers: groups.create, groups.invite, groups.remove-member, groups.admin-change, groups.link.enable, groups.link.replace, groups.hubs
 
@@ -70,10 +71,19 @@ describe("GroupMembersDialog", () => {
   it("Hand over admin, Remove and the close button are a thumb's height on a phone, as the link panel's buttons are", () => {
     members_(groupView({ status: "active", isAdmin: true, members }));
     for (const id of ["group-make-admin", "group-remove-member"]) {
-      expect(within(row(BOB)).getByTestId(id)).toHaveClass("max-md:min-h-11", "max-md:px-3");
+      expect(within(row(BOB)).getByTestId(id)).toHaveClass("touch:min-h-11", "touch:px-3");
     }
-    expect(within(row(BOB)).getByTestId("group-member-actions")).toHaveClass("max-md:gap-2");
-    expect(within(screen.getByTestId("group-members-dialog")).getByRole("button", { name: "Close" })).toHaveClass("max-md:h-[44px]", "max-md:w-[44px]", "place-items-center");
+    expect(within(row(BOB)).getByTestId("group-member-actions")).toHaveClass("touch:gap-2");
+    expect(within(screen.getByTestId("group-members-dialog")).getByRole("button", { name: "Close" })).toHaveClass("touch:h-[44px]", "touch:w-[44px]", "place-items-center");
+  });
+
+  // On a phone on its side it reached under the camera cutout and onto the home bar.
+  it("keeps the dialog inside the screen's safe area", () => {
+    members_(groupView({ status: "active", isAdmin: true, members }));
+    expect(screen.getByTestId("group-members-dialog")).toHaveClass(
+      "w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))]",
+      "max-h-[min(90dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))]",
+    );
   });
 
   it("lets the admin promote or remove anyone but themselves", async () => {
@@ -380,10 +390,32 @@ describe("GroupMembersDialog", () => {
     expect(engine.callsTo("inviteToGroup")).toEqual([{ groupId: "group-1", linkId: "link-carol" }]);
   });
 
+  it("offers no blocked contact to invite: my app drops its accept, so the invitation would wait for nothing", () => {
+    const group = groupView({ status: "active", isAdmin: true, members, memberLinks: { "link-alice": ALICE } });
+    members_(group, [
+      paired({ id: "link-carol", label: "Carol" }),
+      paired({ id: "link-dan", peerNick: "Dan", blocked: true }),
+    ]);
+    expect(screen.getAllByTestId("group-invite-contact").map(c => c.dataset.link)).toEqual(["link-carol"]);
+  });
+
   // It was 24 px tall on a phone, under the members' 44 px Hand over admin and Remove.
   it("Invite is a thumb's height on a phone, as a member's Remove is", () => {
     members_(groupView({ status: "active", isAdmin: true, members }), [paired({ id: "link-carol", label: "Carol" })]);
-    expect(screen.getByTestId("group-invite")).toHaveClass("max-md:min-h-11", "max-md:px-3");
+    expect(screen.getByTestId("group-invite")).toHaveClass("touch:min-h-11", "touch:px-3");
+  });
+
+  it("names each contact to invite by the name its chat was given on this device, as the chat list does", () => {
+    // The chat header's rename keeps the name in the page's stored chat; the engine's link has none, or the contact's own.
+    const CAROL = "carol".padEnd(52, "y"), DAN = "dan".padEnd(52, "y");
+    saveSession({ id: "chat-carol", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: CAROL, encKeyB64: "a2V5", participationSeedB64: "cGFydA", messages: [], createdAt: 1, label: "Carol from work" });
+    saveSession({ id: "chat-dan", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: DAN, encKeyB64: "a2V5", participationSeedB64: "cGFydA", messages: [], createdAt: 2, label: "Uncle Dan" });
+    members_(groupView({ status: "active", isAdmin: true, members }), [
+      paired({ id: "link-carol", peerPubKeyZ32: CAROL }),
+      paired({ id: "link-dan", peerPubKeyZ32: DAN, peerNick: "Daniel" }),
+    ]);
+    expect(screen.getAllByTestId("group-invite-contact").map(row => row.querySelector("span")?.textContent)).toEqual(["Carol from work", "Uncle Dan"]);
+    expect(screen.getAllByTestId("group-invite").map(button => button.getAttribute("aria-label"))).toEqual(["Invite ⁨Carol from work⁩", "Invite ⁨Uncle Dan⁩"]);
   });
 
   it("says nothing of why when every contact can be invited", () => {
@@ -698,10 +730,10 @@ describe("GroupLinkPanel", () => {
     await user.click(screen.getByTestId("group-link-ask-confirm"));
     view.rerender(<GroupLinkPanel group={admin({ entryLink: next })} />);
     expect(screen.getByTestId("group-link-live")).toBe(live);
-    expect(live).toHaveTextContent("New link made: the one shared before no longer works");
+    await waitFor(() => expect(live).toHaveTextContent("New link made: the one shared before no longer works"));
   });
 
-  it.each([false, true])("tells a member whose share dialog is open that the admin turned the link off, then made a new one (large: %s)", large => {
+  it.each([false, true])("tells a member whose share dialog is open that the admin turned the link off, then made a new one (large: %s)", async large => {
     const community = (entry?: string) => groupView({ id, status: "active", profile: "community", isAdmin: false, members, entryLink: entry });
     const link = encodeCommunityLink({ g: id, host: createIdentity().pubKeyZ32 });
     const view = renderApp(<GroupLinkPanel group={community(link)} large={large} />);
@@ -709,9 +741,25 @@ describe("GroupLinkPanel", () => {
     view.rerender(<GroupLinkPanel group={community()} large={large} />);
     expect(screen.getByTestId("group-link")).toHaveAttribute("data-state", "off");
     expect(screen.getByTestId("group-link-live")).toBe(live);
-    expect(live).toHaveTextContent("The admin turned the link off");
+    await waitFor(() => expect(live).toHaveTextContent("The admin turned the link off"));
     view.rerender(<GroupLinkPanel group={community(encodeCommunityLink({ g: id, host: createIdentity().pubKeyZ32 }))} large={large} />);
-    expect(live).toHaveTextContent("The admin made a new link");
+    await waitFor(() => expect(live).toHaveTextContent("The admin made a new link"));
+  });
+
+  // A status whose text stays the same is not said again: a second New link while the panel is open empties the line first.
+  it.each([true, false])("says a second New link again, emptied first (admin: %s)", async isAdmin => {
+    const panel = (entry: string) => <GroupLinkPanel group={groupView({ id, status: "active", profile: "community", isAdmin, members, entryLink: entry })} />;
+    const view = renderApp(panel(encodeCommunityLink({ g: id, host: createIdentity().pubKeyZ32 })));
+    const live = screen.getByTestId("group-link-live");
+    const said = isAdmin ? "New link made: the one shared before no longer works" : "The admin made a new link";
+    view.rerender(panel(encodeCommunityLink({ g: id, host: createIdentity().pubKeyZ32 })));
+    await waitFor(() => expect(live).toHaveTextContent(said));
+    const texts: string[] = [];
+    const watch = new MutationObserver(() => texts.push(live.textContent ?? ""));
+    watch.observe(live, { childList: true, characterData: true, subtree: true });
+    view.rerender(panel(encodeCommunityLink({ g: id, host: createIdentity().pubKeyZ32 })));
+    await waitFor(() => expect(texts.slice(-2)).toEqual(["", said]));
+    watch.disconnect();
   });
 
   it("shows and hides the QR", async () => {

@@ -1,0 +1,30 @@
+name: Queue label
+# Wakes the merge train when a label puts a pull request in line: `queue` or `queue:priority` added, or `queue:hold`
+# taken off (a held pull request boards then, and no other event may come). This run only ends; merge-queue.yml starts
+# on its end (`workflow_run`, the default branch's copy, which holds the queue app's key) with its head, as it does when
+# CI ends. Any other label skips the job, and a skipped run wakes nothing.
+#
+# merge-queue.yml listened to the labels itself with pull_request_target until GitHub began refusing to start that
+# event on a public repository without an Actions policy that allows it (2026-12-02: every such run ended in
+# startup_failure, and a queued green pull request waited for the next CI run to end or the schedule).
+#
+# `pull_request` runs the pull request's own copy of this file: it holds no secret and no permission, and checks out
+# and runs nothing.
+
+on:
+  pull_request:
+    types: [labeled, unlabeled]
+
+permissions: {}
+
+jobs:
+  wake:
+    name: Wake the merge train
+    if: >-
+      (github.event.action == 'labeled' && (github.event.label.name == 'queue' || github.event.label.name == 'queue:priority')) ||
+      (github.event.action == 'unlabeled' && github.event.label.name == 'queue:hold')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Hand the label to the train
+        run: echo "merge-queue.yml starts when this run ends"

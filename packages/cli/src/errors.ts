@@ -1,3 +1,5 @@
+import { shownAddress } from "@ghostly/browser/shared/shownAddress";
+
 /**
  * Errors that reach a bot: a stable `code` to branch on, a message for people, and the exit status the CLI
  * leaves with (WISP 1100 § Exit codes). The daemon sends `{code, message}` over the socket; the CLI prints
@@ -39,6 +41,15 @@ export function shownValue(value: unknown): string {
   return secretValue(value) ?? JSON.stringify(value);
 }
 
+/**
+ * A relay address as a refusal quotes it: without its `user:password@`, `?query` or `#fragment` (a relay's credentials
+ * or token), parsed or not, as the browser's TURN refusal does (`shownAddress`). The rest is said as given, so the
+ * person sees which one was refused; with a `?` or `#` before the last `@`, only the scheme.
+ */
+export function shownRelay(value: string): string {
+  return shownAddress(value);
+}
+
 /** What `shownValue` says in place of a long or secret-looking word, else undefined (the word may be printed). */
 export function secretValue(value: string): string | undefined {
   if (/^cashu[AB]/.test(value)) return "(a Cashu token)";
@@ -56,6 +67,9 @@ export function asCliError(error: unknown): CliError {
   if (error instanceof Error && (error as { code?: unknown }).code === "unreachable") return new CliError("unavailable", error.message);
   const known = engineKnown(error) ?? contactNoRail(error);
   if (known) return known;
+  // An identity check that could not run (core's IdentityCheckUnavailable: a forge, a resolver, a server not answering,
+  // no network) says nothing of the proof: try again later. Read by its name, as `profileOpenError`. Before, `engine`.
+  if (error instanceof Error && error.name === "IdentityCheckUnavailable") return new CliError("unavailable", error.message);
   const full = noRoomError(error);
   if (full) return full;
   const local = localFileError(error);
@@ -74,6 +88,9 @@ export function asCliError(error: unknown): CliError {
   if (/^This contact is already a member$|^A group holds \d+ members at most$|^A group grows past \d+ only when |^Their app (does not take part in groups|takes groups of \d+ at most)|^This group runs through hubs, which their app /.test(message)) return new CliError("refused", message);
   // `group invite` into a community: it has no invitations, its link is how people join.
   if (message === "Share the group's link with them: anyone who opens it joins") return new CliError("bad_request", message);
+  // `engine groupCallModerate` given an act, a target or sources the engine does not take (node.ts `groupCallModerate`
+  // throws these words, and nothing is sent): the values given, not the engine failing. Before, `engine`.
+  if (/^act must be one of [a-z_, ]+$|^target must be the key of another member$|^src must list one or more of [a-z_, ]+$/.test(message)) return new CliError("bad_request", message);
   return new CliError("engine", message);
 }
 
@@ -81,10 +98,14 @@ export function asCliError(error: unknown): CliError {
  * The engine's known errors (`EngineError`, packages/core engineErrors.ts) a bot branches on, by their `engineCode`: a
  * host or the network not answering is `unavailable` (try again later), one too slow `timeout`, a value the person gave
  * `bad_request`, money that is not there `refused`, a contact that offers no way of paying `refused` with its reason in
- * `details.reason`. Any other keeps `engine`. Read by its shape, as `profileOpenError`.
+ * `details.reason`. A group call's pass (`groupCallToken`): not a member, no call node, or the node not letting me in
+ * (its 403 after the retries) `refused`, asking again does not help; the node busy (429) or answering no pass
+ * `unavailable`, try again later. Any other keeps `engine`. Read by its shape, as `profileOpenError`.
  */
 const ENGINE_CODES: Record<string, ErrorCode> = {
   mintUnreachable: "unavailable", lnurlUnreachable: "unavailable", hostUnreachable: "unavailable", networkUnreachable: "unavailable", usdtRpcUnavailable: "unavailable", mintFailedInvoice: "unavailable",
+  groupCallBusy: "unavailable", groupCallFailed: "unavailable",
+  groupCallNotMember: "refused", groupNoCall: "refused", groupCallRefused: "refused",
   hostTimedOut: "timeout", networkTimedOut: "timeout",
   invalidMintUrl: "bad_request", mintNotHttps: "bad_request", invalidMaxFee: "bad_request",
   notEnoughSats: "refused", notEnoughForFee: "refused", mintsNoAnyAmount: "refused", ecashAlreadySpent: "refused", ecashFeeTakesAll: "refused", lightningRefused: "refused", contactNoWallet: "refused", contactNoPayments: "refused",
@@ -179,4 +200,17 @@ export function localFileError(error: unknown, file?: string): CliError | undefi
     return new CliError("unavailable", at ? `No room left for ${at}: free some space, then try again` : "No room left on the disk: free some space, then try again", { reason: "no_space", errno: code, ...(at && { path: at }) });
   }
   return undefined;
+}
+
+/**
+ * `localFileError` for a file that holds a secret (`--passphrase-file`, `x401 credential add <file>`): one not there
+ * is not named, as the word given may be the secret itself typed in its place, and no length tells a short passphrase
+ * from a path. `flag`: what the command calls the file; `holds`: what is in it. A file there (a folder, one not
+ * allowed) is named as `localFileError` names it.
+ */
+export function secretFileError(error: unknown, file: string, flag: string, holds: string): CliError | undefined {
+  const local = localFileError(error, file);
+  const code = local && (error as { code?: unknown }).code;
+  if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP" || code === "ENAMETOOLONG") return new CliError(local!.code, `${flag} names no file: give the path of the file that holds ${holds}`);
+  return local;
 }
