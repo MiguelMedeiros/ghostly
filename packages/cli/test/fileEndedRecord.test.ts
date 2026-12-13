@@ -5,10 +5,12 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { FileTransferRecord } from "@ghostly/core";
 import { registerFileBytes } from "@ghostly/browser/shared/fileBytes";
 import { fileStore, type StoredFile } from "@ghostly/browser/shared/idb";
+import { endedTransfer } from "@ghostly/browser/shared/storedFiles";
 import type { EngineState, FileTransferView, LinkView } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { chatViewOf, groupViewOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -52,7 +54,9 @@ beforeAll(async () => {
 
 function world(transfers: Record<string, FileTransferView>) {
   const node = {
+    chatView: chatViewOf, groupView: groupViewOf,
     getState: () => ({ links: [link], groups: [], settings: {}, transport: {}, transfers }) as unknown as EngineState,
+    transfers: new Map(Object.entries(transfers)),
     fileAction: vi.fn(),
     fileMessages: async () => FILES.map(([id, r], i) => ({ linkId: LINK, id: r.direction === "out" ? `me_${AT + i}` : `peer_${r.id}`, sender: r.direction === "out" ? "me" : "peer",
       timestamp: AT + i, text: "", file: { id, name: r.file.name, size: r.file.size, mime: r.file.mime } })),
@@ -85,5 +89,10 @@ describe("a 1:1 file that ended, with no transfer in the engine's state", () => 
   it("list, wait, save and every action answer as when the engine kept a view of it, byte for byte", async () => {
     const before = readFileSync(join(import.meta.dirname, "fixtures", "endedFileAnswers.json"), "utf8").trimEnd();
     expect(await answers({})).toBe(before);
+  });
+
+  it("the answers kept are those the engine's views give today", async () => {
+    const before = readFileSync(join(import.meta.dirname, "fixtures", "endedFileAnswers.json"), "utf8").trimEnd();
+    expect(await answers(Object.fromEntries(FILES.map(([id, r]) => [id, endedTransfer(r)!])))).toBe(before);
   });
 });

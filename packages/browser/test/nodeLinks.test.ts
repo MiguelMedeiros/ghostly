@@ -7,7 +7,7 @@ import { setJoinTraceSink } from "../src/engine/joinTrace";
 import { EditQueue } from "../src/engine/edits";
 import { mayReach } from "../src/engine/serviceAccess";
 import { STORES, fileStore, transact } from "../src/shared/idb";
-import { storedBlob } from "../src/shared/storedFiles";
+import { endedFileTransfer, storedBlob } from "../src/shared/storedFiles";
 import type { GroupEdgeView, StoredLink } from "../src/shared/types";
 // covers: core.peer-keys, chat.paired.send, chat.paired.receipts, chat.paired.nickname-sync, files.paired.send, files.size-limit, files.persistence, delivery.hold.text, delivery.hold.picture, groups.protocol.link-frames, chat.waiting, chat.caps-record
 
@@ -1335,8 +1335,8 @@ describe("files a contact sends", () => {
     expect(linkOf(chat.id).options.events.onFileIncoming({ id: "a", name: "x", size: 1, mime: "", timestamp: 3 })).toBe("duplicate file id");
   });
 
-  it("files finished before a restart carry no transfer in the state, after the session opens too; failed ones keep theirs", async () => {
-    // A view for each finished file went into every state the engine built: its cost grew with the chat's file history.
+  it("files that ended before a restart carry no transfer in the state, after the session opens too; a failed one's record says how", async () => {
+    // A view for each ended file went into every state the engine built: its cost grew with the chat's file history.
     const chat = row();
     await db.putLink(chat);
     const blob = new Blob([new Uint8Array(8)]);
@@ -1349,7 +1349,8 @@ describe("files a contact sends", () => {
     const { transfers } = node.getState();
     expect(transfers[`${chat.id}-in-old`]).toBeUndefined();
     expect(transfers[`${chat.id}-in-w3`]).toBeUndefined();
-    expect(transfers[`${chat.id}-in-bad`]).toMatchObject({ state: "failed", error: "Damaged" });
+    expect(transfers[`${chat.id}-in-bad`]).toBeUndefined();
+    expect(endedFileTransfer(await fileStore.get(`${chat.id}-in-bad`))).toMatchObject({ state: "failed", error: "Damaged" });
   });
 
   it("asked whether it holds a file, a chat that never took it reads none of its stored files", async () => {
