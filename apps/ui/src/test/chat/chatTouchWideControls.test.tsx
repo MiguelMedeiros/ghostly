@@ -10,7 +10,7 @@ import { cardButton, cardQuiet } from "../../components/chat/EntityCardFrame";
  * A chat on a touch screen 768 px wide or more (a phone on its side, 874 × 402; a tablet, 1024 × 768): what a thumb
  * presses is 44 px, as on a phone held upright. Sized with `max-md:` alone, jump-to-latest was 40 px there, Unblock a
  * 20 px link, the composer notice's action and a video's Cancel 32 and 24, the Tasks rows 32 and the cards', files
- * still coming and attachment sheet's buttons under 44. `touch:` is `(max-width: 767px), (pointer: coarse)`
+ * still coming and attachment sheet's buttons under 44. `touch:` is `(width < 768px), (pointer: coarse)`
  * (index.css). happy-dom lays nothing out, so these pin the classes; the measure is a browser's (e2e `smallTargets`).
  */
 const SRC = join(fileURLToPath(import.meta.url), "../../..");

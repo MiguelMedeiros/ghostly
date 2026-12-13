@@ -44,7 +44,7 @@ function reacted(n: number): ChatMessage {
  * 768 px or on a coarse pointer, as the `touch:` variant the chips' room is given with, or the two would part ways.
  */
 function tapTarget(): { w: number; h: number } {
-  expect(/@custom-variant touch \{\s*@media \(max-width: 767px\), \(pointer: coarse\) \{/.test(CSS), "the touch variant in index.css").toBe(true);
+  expect(/@custom-variant touch \{\s*@media \(width < 768px\), \(pointer: coarse\) \{/.test(CSS), "the touch variant in index.css").toBe(true);
   const rule = /@media \(width < 768px\), \(pointer: coarse\) \{[^@]*?\.tap-target::after \{([^}]*)\}/.exec(CSS);
   expect(rule, ".tap-target's rule in index.css, under 768 px or a coarse pointer").not.toBeNull();
   const px = (prop: string) => Number(new RegExp(`(?:^|;|\\s)${prop}:\\s*max\\(100%,\\s*(\\d+)px\\)`).exec(rule![1])![1]);
