@@ -805,6 +805,17 @@ describe("errors", () => {
     expect(asCliError(new Error(community)).toJSON()).toEqual({ code: "bad_request", message: community });
   });
 
+  // A community's engine says a profile out of the group in its own words: a removal (or a lost place) learned after the
+  // CLI's own check, while the command waited for the engine, came back as `engine`, which a bot retries.
+  it("say a community's reason a profile is out of the group as refused", () => {
+    for (const message of [
+      "You were removed from this group", "You left this group", "You are not in this group",
+      "Two members let people in at the same moment and yours did not count. Asking to be let in again…",
+    ]) expect(asCliError(new Error(message)).toJSON(), message).toEqual({ code: "refused", message });
+    // Only the words as the engine throws them: a longer line that merely starts the same stays the engine's.
+    expect(asCliError(new Error("You were removed from this group's relay list")).code).toBe("engine");
+  });
+
   // `group invite`'s other refusals were `engine` too: a bot that retries on `unavailable` never retried a contact
   // that was merely offline, and one that alerts on `engine` alerted on a repeated invite.
   it("say an invite to an offline contact as unavailable, and one the group cannot take as refused", () => {
