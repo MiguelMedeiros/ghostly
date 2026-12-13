@@ -167,21 +167,24 @@ export class DeviceOps {
           }
         }
       },
-      noteSyncedDelete: async (linkId, messageId, existed) => {
+      // `everyone`: a removal on my other device (an item without the flag, from an app before it, is one); else a delete
+      // there only, which goes from here as Delete for me does: the row and its id, never its pin nor the quotes of it.
+      noteSyncedDelete: async (linkId, messageId, existed, everyone = true) => {
         if (linkId.startsWith("group:")) {
           const groupId = linkId.slice(6);
-          await this.node.groups.removed(groupId, messageId);
+          if (everyone) await this.node.groups.removed(groupId, messageId);
+          else await this.node.groups.files?.forget(groupId, messageId);
           await this.node.storage.deleteMessage(linkId, messageId);
           this.node.chatOps.forgetCardPresses(linkId, messageId);
           if (this.node.chatOps.deleteUnresolvedQuoteId(linkId, messageId)) this.node.chatOps.persistUnresolvedQuotes(linkId);
           if (existed) await this.node.groups.unmark(groupId, existed);
-          this.node.quoteSweeps.add(linkId, messageId, messageId);
+          if (everyone) this.node.quoteSweeps.add(linkId, messageId, messageId);
           this.node.historyChanged(linkId);
         } else {
           await this.node.storage.deleteMessage(linkId, messageId);
           this.node.chatOps.forgetCardPresses(linkId, messageId);
           const unresolvedChanged = this.node.chatOps.deleteUnresolvedQuoteId(linkId, messageId);
-          const ref = replyRef(existed ?? { id: messageId, linkId });
+          const ref = everyone ? replyRef(existed ?? { id: messageId, linkId }) : undefined;
           const live = this.node.links.get(linkId);
           if (live) {
             const nextUnresolved = unresolvedChanged ? this.node.chatOps.serializeUnresolvedQuotes(linkId) : undefined;
@@ -198,7 +201,7 @@ export class DeviceOps {
               ...(unresolvedChanged && { unresolvedQuotes: live.stored.unresolvedQuotes }),
             });
             live.lastMessageAt = (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0]?.timestamp ?? 0;
-            this.node.quoteSweeps.add(linkId, messageId, ref);
+            if (everyone) this.node.quoteSweeps.add(linkId, messageId, ref);
             this.node.chatChanged(linkId);
           }
         }

@@ -993,7 +993,7 @@ const METHODS: Record<string, Method> = {
       if (!message) throw deleteNotMine(ctx, target, ref, theirs, { group: target.group, ref: str(params, "chat", true) }, purge);
       const result = await node(ctx).removeMessage({ linkId: target.linkId, messageId: message.id });
       if (result.error) throw new CliError(result.refused ? "refused" : "unavailable", result.error);
-      ctx.companion?.noteMessageDeleted(target.group ? `group:${target.id}` : `chat:${target.id}`, message.id);
+      ctx.companion?.noteMessageDeleted(target.group ? `group:${target.id}` : `chat:${target.id}`, message.id, undefined, true);
       // Gone here at once: the fold need not wait for the contact or an edge.
       if (purge) await purgeMessage(ctx, message);
       // A wait that ends short: the message is gone here all the same (out of the folder with `--purge`), so its timeout
@@ -1042,7 +1042,8 @@ const METHODS: Record<string, Method> = {
     // for everyone instead, and `everyone` says so. A one-shot ends with its answer: it waits until the message is gone.
     const at = { linkId: link.id, messageId };
     const { everyone } = ctx.mode === "one-shot" ? await node(ctx).deleteMessageNow(at) : node(ctx).deleteMessage(at);
-    ctx.companion?.noteMessageDeleted(`chat:${link.id}`, messageId);
+    // My other devices delete it as here: only there too, its pin and the quotes of it kept, unless it went for everyone.
+    ctx.companion?.noteMessageDeleted(`chat:${link.id}`, messageId, undefined, everyone);
     if (purge) await purgeMessage(ctx, message);
     return { chat: link.id, messageId, deleted: messageId, everyone, ...purged };
   }),

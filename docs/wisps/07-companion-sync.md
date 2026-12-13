@@ -78,6 +78,16 @@ Every delta record carries:
 `{ scope, seq, itemId, revision, kind, timestamp, authorDevice, deleted?, payload, digest }`
 where `digest` is `base64url(SHA-256(canonicalJson({ authorDevice, deleted, itemId, kind, payload, revision, scope, timestamp })))`.
 
+### Delete items
+
+A `chat.delete` or `group.delete` record (`deleted: true`) says a message left the author device. Its payload carries `id` (the message's row id, when `itemId` is not it) and `everyone` (revision 2026-12-03):
+
+- `everyone: true`: the message was deleted for everyone there ([400](400-chat.md) § Delete for everyone): a removal of mine, or its author's removal received there. A receiver deletes the row and, as for a removal it receives itself, marks the message removed: a pin of it goes for good (also when the same pin is said again) and replies that quote it lose its line.
+- `everyone: false`: the message was deleted on that device only (Delete for me). A receiver deletes the row and keeps its id so a copy that comes again is not stored, and leaves the chat's or group's pin and the quotes of it as they are: the contact still has the message.
+- No `everyone` (a record from an app before the flag): taken as `true`, so a delete for everyone is never lost between versions. A receiver MUST treat only the boolean `false` as a delete here.
+
+Senders MUST write `everyone` on every delete record. When they do not know why a row went (a reconcile that finds it gone), they write `true`. A removal of a message the sender's log already holds as `everyone: false` (deleted here, then removed by its author) is written again at a higher revision with `everyone: true`. A sender MUST NOT tombstone the chat's `pin` item for an `everyone: false` delete. The apps send no `everyone: false` group delete today (a group's message is deleted for everyone only); a receiver applies one as above, without marking it removed.
+
 ### Catch-up flow (`sync.hello` -> `sync.delta` -> `sync.ack`)
 
 1. **`sync.hello`:** Carries `version: 1`, `deviceId` (z-base-32 of the authenticated sender), `role`, `cursors` (map of `scope -> lastAppliedPeerSeq`, up to 1,024 scopes per frame), optional `scopes` filter (up to 1,024 scopes per frame), optional `appendCursors` and `moreCursors` booleans for multi-frame handshakes, and optional `maxBatchBytes` (clamped to `1,024..65,536`) and `maxBatchItems` (clamped to `1..128`). Every `sync.hello` MUST fit within `maxFrameBytes` (131,072 canonical UTF-8 bytes). When a reconnecting peer holds more scopes than fit in one frame (or > 1,024 scopes), `CompanionSyncSession` automatically splits the cursor/scope set into bounded `sync.hello` segments (`moreCursors: true` on non-final segments, `appendCursors: true` after the first segment); the responder stages each non-final segment and replies with `{"type":"sync.ack","batchId":"hello-more","cursors":{}}` until the final segment arrives and starts catch-up across the full merged set.
