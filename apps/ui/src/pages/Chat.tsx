@@ -1095,7 +1095,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
           and the contact's identities are in the ⋮ menu; so in a column as narrow on a touch screen (most phones on their
           side, a tablet upright, a tablet on its side with a mini-app docked). Wider (a Pro Max on its side), or with a
           mouse (a Desktop window at its default 900x700, a 479 px column), every button is
-          in the row, each a thumb's 44 px on a touch screen (`touch:`: a phone on its side, a tablet). On the narrowest phone (320px) the back button gives 8px to
+          in the row, a little narrower than on a desktop. On the narrowest phone (320px) the back button gives 8px to
           the name, so "Cérebro (Mac)" and a bot's status under it still fit beside three buttons; its tap still lands on
           44 × 44 px (`.tap-target`). Its buttons and the avatar are sized in px, as the name is: in rem they grew with the
           browser's text size and left the name 33px at 150%. */}
@@ -1217,7 +1217,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
           <CallButtons audioRef={callButtonRef} phone={phoneHeader} blocked={callBlocked} busy={callBusy} onCall={startCall} />
           {/* Only while a bot's card is here (WISP 405 · Status Cards). */}
           <TasksButton rows={cardRows} open={tasksOpen} onOpenChange={setTasksOpen} returnFocus={phoneHeader ? optionsRef : undefined} />
-          {/* Options dropdown */}
+          {/* Options dropdown. With every button in the row, a thumb's 44 px on a touch screen (`touch:`: a phone on its
+              side, a tablet). */}
           <div className="relative" ref={menuRef}>
             <button
               ref={optionsRef}
