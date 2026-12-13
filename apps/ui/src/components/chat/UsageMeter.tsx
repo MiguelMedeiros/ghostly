@@ -152,16 +152,16 @@ function UsagePanel({ entry, anchorRef, onClose }: { entry: UsageEntry; anchorRe
       <div className={`px-3 pt-2 ${phone ? "pb-5" : "pb-3"}`}><UsageDetails entry={entry} now={now} /></div>
     </div>
   </>;
-  const common = { ref, role: "dialog", "aria-modal": true, "aria-labelledby": titleId, tabIndex: -1, "data-testid": "chat-usage-panel",
-    onKeyDown: (e: React.KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } } } as const;
-  if (phone) return createPortal(<>
-    <div aria-hidden="true" className="fixed inset-0 z-50 bg-black/40 animate-fade-in" />
-    <div {...common} data-layout="sheet"
-      className="fixed inset-x-0 bottom-0 z-50 flex max-h-[calc(100dvh_-_2.5rem_-_env(safe-area-inset-top))] flex-col rounded-t-2xl border-t border-border bg-surface-alt pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shadow-2xl outline-none animate-fade-in">{body}</div>
+  // One tree for the sheet and the popover: a phone turned across 768 px keeps the same panel and the focus in it.
+  return createPortal(<>
+    {phone && <div aria-hidden="true" className="fixed inset-0 z-50 bg-black/40 animate-fade-in" />}
+    <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} data-testid="chat-usage-panel" data-layout={phone ? "sheet" : "popover"}
+      onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } }}
+      style={phone ? undefined : place ? { left: place.left, top: place.top, width: place.width, maxHeight: place.maxHeight } : { visibility: "hidden" }}
+      className={phone
+        ? "fixed inset-x-0 bottom-0 z-50 flex max-h-[calc(100dvh_-_2.5rem_-_env(safe-area-inset-top))] flex-col rounded-t-2xl border-t border-border bg-surface-alt pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shadow-2xl outline-none animate-fade-in"
+        : "fixed z-50 flex flex-col overflow-hidden rounded-lg border border-border bg-surface-alt shadow-lg outline-none animate-fade-in"}>{body}</div>
   </>, document.body);
-  return createPortal(
-    <div {...common} data-layout="popover" style={place ? { left: place.left, top: place.top, width: place.width, maxHeight: place.maxHeight } : { visibility: "hidden" }}
-      className="fixed z-50 flex flex-col overflow-hidden rounded-lg border border-border bg-surface-alt shadow-lg outline-none animate-fade-in">{body}</div>, document.body);
 }
 
 /** The meter in a chat's header, with when it resets on a wide one: a tap opens the details (a sheet on a phone). */

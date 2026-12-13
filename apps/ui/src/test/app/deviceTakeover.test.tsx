@@ -237,6 +237,25 @@ describe("a replaced device (WISP 06 § User experience: \"Use here\", \"It wasn
     expect(engine.callsTo("deviceForkDiscard")).toEqual([]);
     expect(screen.getByTestId("settings-fork")).toHaveTextContent("Discard this copy for good?");
   });
+
+  it("while a copy is being discarded, another copy's Discard waits, so a failure is said on the copy that failed", async () => {
+    const a = Date.UTC(2026, 9, 2, 9, 30), b = Date.UTC(2026, 10, 1, 18, 5);
+    const { user, engine } = renderApp(<ForkRows forks={["ghostly_a", "ghostly_b"]} keptAt={{ ghostly_a: a, ghostly_b: b }} />);
+    let fail: (e: Error) => void = () => undefined;
+    engine.on("deviceForkDiscard", () => new Promise((_, reject) => { fail = reject; }));
+    await user.click(screen.getAllByTestId("settings-fork-discard")[0]);
+    await waitFor(() => expect(screen.getByTestId("settings-fork-discard-confirm")).toBeEnabled());
+    await user.click(screen.getByTestId("settings-fork-discard-confirm"));
+    const other = screen.getByTestId("settings-fork-discard");
+    expect(other).toBeDisabled();
+    await user.click(other);
+    act(() => fail(new Error("The copy could not be removed")));
+    const [first, second] = screen.getAllByTestId("settings-fork");
+    await waitFor(() => expect(first).toHaveTextContent("The copy could not be removed"));
+    expect(second).not.toHaveTextContent("The copy could not be removed");
+    expect(second).not.toHaveTextContent("Discard this copy for good?");
+    expect(engine.callsTo("deviceForkDiscard")).toEqual([{ database: "ghostly_a" }]);
+  });
 });
 
 describe("the forced takeover on the standby screen", () => {
@@ -315,6 +334,24 @@ describe("the forced takeover on the standby screen", () => {
     expect(screen.getByTestId("handoff-start")).toHaveAttribute("aria-disabled", "true");
     await user.keyboard("{Enter}");
     expect(engine.callsTo("deviceHandoffPull")).toHaveLength(1);
+  });
+
+  it("Use here's Escape and × do nothing while the pull starts, so a refusal is still said in its dialog", async () => {
+    const { user, engine } = renderApp(<DeviceStandby gate={{ state: "standby", activeDevice: "MacBook" }} />);
+    let refuse = () => {};
+    engine.on("deviceTakeoverInfo", () => ({ offered: false }));
+    engine.on("deviceHandoffPull", () => new Promise((_, reject) => { refuse = () => reject(new Error("handoff-unreachable: Can't reach the active device.")); }));
+    await user.click(await screen.findByTestId("handoff-use-here"));
+    await user.type(screen.getByTestId("handoff-password"), "a long lock password");
+    await user.click(screen.getByTestId("handoff-start"));
+    screen.getByTestId("handoff-use-here-dialog").dispatchEvent(new Event("cancel", { cancelable: true }));
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByTestId("handoff-use-here-dialog")).toBeInTheDocument();
+    act(() => refuse());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach MacBook.");
+    // Once it answered, the × closes it again.
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByTestId("handoff-use-here-dialog")).toBeNull());
   });
 
   it("a standby with a frozen copy offers My other device is lost or broken; one without a copy offers nothing", async () => {
@@ -435,12 +472,12 @@ describe("Manage groups from this device", () => {
     expect(screen.getByTestId("group-manage-open")).toHaveFocus();
   });
 
-  it("Turn on, Confirm and Cancel are thumb-sized on a phone", async () => {
+  it("Turn on, Confirm and Cancel are thumb-sized on a phone (including >= 768 px phones on their side)", async () => {
     fakeEngine.update({ groups: [adminGroup({ adminOff: true })] });
     const { user } = renderApp(<Routes><Route path="/group/:groupId" element={<GroupChat />} /></Routes>, { route: "/group/group-1" });
-    expect(await screen.findByTestId("group-manage-open")).toHaveClass("max-md:min-h-11", "max-md:px-3");
+    expect(await screen.findByTestId("group-manage-open")).toHaveClass("touch:min-h-11", "touch:px-3");
     await user.click(screen.getByTestId("group-manage-open"));
-    for (const id of ["group-manage-confirm", "group-manage-cancel"]) expect(screen.getByTestId(id)).toHaveClass("max-md:min-h-11", "max-md:px-3");
+    for (const id of ["group-manage-confirm", "group-manage-cancel"]) expect(screen.getByTestId(id)).toHaveClass("touch:min-h-11", "touch:px-3");
   });
 
   it("is not shown where admin work is on", async () => {

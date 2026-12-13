@@ -18,6 +18,7 @@ import { ForkRows } from "../components/devices/Forks";
 import { DomainProofSettings } from "../components/DomainProofSettings";
 import { MediaSettings } from "../components/MediaSettings";
 import { BlockedContacts } from "../components/settings/BlockedContacts";
+import { ProtectedPaymentsSettings } from "../components/settings/ProtectedPaymentsSettings";
 import { GroupDownloadsRow } from "../components/settings/GroupDownloads";
 import { StayConnectedRow } from "../components/settings/StayConnected";
 import { androidApp } from "../lib/touchOnly";
@@ -42,6 +43,7 @@ import { setLoadPublicProfiles, useLoadPublicProfiles } from "../hooks/usePublic
 import { setSendTyping, useSendTyping } from "../hooks/useTyping";
 import { useSharePresence } from "../hooks/useOwnStatus";
 import { setSharePresence } from "../lib/ownStatus";
+import { ReloadButton } from "../components/ui/ReloadButton";
 import { Select } from "../components/ui/Select";
 import { Toast } from "../components/ui/Toast";
 import { useToast } from "../hooks/useToast";
@@ -151,7 +153,7 @@ export function Settings() {
     updateReduceMotion, updateChatListDensity, updateCheckForUpdates, updateLinkPreviews, updateProfilePeek, randomizeNickname, followStored } =
     useSettings();
   const nickname = useOwnNameField();
-  const { t, languageNotLoaded, retryLanguage } = useI18n();
+  const { t, languageNotLoaded, languageFailedAgain, retryLanguage } = useI18n();
   const { lock } = useLockScreen();
   const update = useUpdate();
   // Check now found a version this install only links to (a Linux .deb or .rpm): Download takes the button's place, and
@@ -159,6 +161,10 @@ export function Settings() {
   // check starts on its own) can turn into Update and restart, and the next Enter would install. The row takes it then.
   const updateRow = useRef<HTMLDivElement>(null);
   useFocusKept(updateRow, () => updateRow.current?.querySelector<HTMLElement>("a[data-update-action]") ?? null);
+  // The language that did not load comes (Try again, or asked again by itself) while the line's Try again or Reload has
+  // the focus: the line goes with them, and the focus goes to the Language select, not to the page.
+  const languageRow = useRef<HTMLDivElement>(null);
+  useFocusKept(languageRow, () => languageRow.current?.querySelector<HTMLElement>('[data-testid="settings-language"]') ?? null);
   const chosenLanguageName = LANGUAGE_OPTIONS.find((option) => option.value === settings.language)?.native ?? settings.language;
   const install = useInstallState();
   // Wake-up push (WISP 401 § Wake-up push): the installed web app only.
@@ -242,7 +248,12 @@ export function Settings() {
   const wantedOption = useRef<string | null>(null);
   useEffect(() => {
     if (!section) return;
-    wantedField.current = linkedField;
+    // A phone turned on its side with one of the section's fields being typed in: the page of every section goes to
+    // that field, not to the section's top, where the keyboard left the field out of sight.
+    const typing = document.activeElement;
+    const kept = !isMobile && typing instanceof HTMLElement && typing.id && typing.matches("input, textarea, select")
+      && document.getElementById(`settings-section-${section}`)?.contains(typing) ? typing.id : null;
+    wantedField.current = linkedField ?? kept;
     if (isMobile) {
       if (linkedField) document.getElementById(linkedField)?.scrollIntoView({ block: "start" });
       if (linkedField || !linkedOption) return;
@@ -260,7 +271,7 @@ export function Settings() {
     if (picked.current === section) { picked.current = null; return; } // picked in the index: already on its way there
     glide.current = "auto";
     wantedOption.current = linkedOption && t(linkedOption);
-    scrollToSection(section, linkedField, "auto", wantedOption.current);
+    scrollToSection(section, wantedField.current, "auto", wantedOption.current);
     setInView(section);
   }, [section, isMobile, linkedField, linkedOption]); // eslint-disable-line react-hooks/exhaustive-deps -- not again for a new language
   useEffect(() => {
@@ -552,7 +563,7 @@ export function Settings() {
       <div>
         <label className="block text-sm text-text-secondary">
           {label}
-          <input ref={passwordInputs[which]} type="password" value={value} data-testid={`settings-password-${which}`}
+          <input ref={passwordInputs[which]} id={`${passwordId}-${which}`} type="password" value={value} data-testid={`settings-password-${which}`}
             // Not "new-password": that is what makes Safari offer "Use Strong Password?", a generated password nobody
             // remembers for a lock typed by hand on every unlock. The current one may still come from a password manager.
             autoComplete={which === "current" ? "current-password" : "off"}
@@ -753,6 +764,7 @@ export function Settings() {
           </div>
         </Row>
         <TextSizeSetting />
+        <div ref={languageRow}>
         <Row label={t("settings.language")}
           hint={languageNotLoaded ? (
             // A new version found: a deploy replaced this build, whose language files are gone from the server, so asking
@@ -767,12 +779,18 @@ export function Settings() {
               <span role="status" data-testid="settings-language-not-loaded">
                 {t("settings.languageNotLoaded", { language: chosenLanguageName })}{" "}
                 <button type="button" onClick={retryLanguage} className="underline text-accent cursor-pointer">{t("settings.languageRetry")}</button>
+                {/* Asked for again in vain: an older Chromium keeps the failed file for the page's life, so only a reload
+                    brings it, and only into a page the server answers for (with no connection, a line under it says so). */}
+                {languageFailedAgain && (
+                  <>{" "}<ReloadButton inline testId="settings-language-reload" className="underline text-accent cursor-pointer aria-disabled:opacity-60 aria-disabled:cursor-not-allowed" noteClassName="block mt-1" /></>
+                )}
               </span>
             )
           ) : undefined}>
           <Select fit aria-label={t("settings.language")} data-testid="settings-language" value={settings.language} onChange={handleLanguageChange}
             options={LANGUAGE_OPTIONS.map((option) => ({ value: option.value, label: option.native, description: option.label === option.native ? undefined : option.label }))} />
         </Row>
+        </div>
         {translateOffered() && <TranslateSettings />}
         <Row label={t("settings.reduceMotion")} hint={t("settings.reduceMotionHint")}>
           <Switch testId="settings-reduce-motion" label={t("settings.reduceMotion")} checked={settings.reduceMotion} onChange={(on) => updateReduceMotion(on)} />
@@ -789,10 +807,10 @@ export function Settings() {
           const name = t(`settings.cues.${category}` as const), off = !settings.notifications.soundEnabled;
           return (
             <Row key={category} label={name} hint={t(`settings.cues.${category}Hint` as const)} testId={`settings-cues-${category}-row`}>
-              {/* On a phone a tap lands on 44 px around it: up to the switch's own area at its end, so further on its start side. */}
+              {/* On a touch screen a tap lands on 44 px around it: up to the switch's own area at its end, so further on its start side. */}
               <button type="button" data-testid={`settings-cues-${category}-preview`} disabled={off} onClick={() => playSound(CATEGORY_PREVIEW[category], { kind: "preview" })}
                 aria-label={t("settings.cues.preview", { name })} title={t("settings.cues.preview", { name })}
-                className="relative before:absolute before:content-[''] max-md:before:-inset-y-1.5 max-md:before:-start-3.5 max-md:before:end-0 grid place-items-center w-8 h-8 rounded-full text-text-secondary hover:text-accent hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+                className="relative before:absolute before:content-[''] touch:before:-inset-y-1.5 touch:before:-start-3.5 touch:before:end-0 grid place-items-center w-8 h-8 rounded-full text-text-secondary hover:text-accent hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" /></svg>
               </button>
               <Switch testId={`settings-cues-${category}`} label={name} disabled={off} checked={categoryOn(category, { ...settings.notifications, soundEnabled: true })}
@@ -891,6 +909,7 @@ export function Settings() {
           </Block>
         )}
       </Section>
+      <ProtectedPaymentsSettings />
       <BlockedContacts />
       </SettingsGroup>
 
@@ -1016,29 +1035,27 @@ export function Settings() {
       </SettingsGroup>
   </>);
 
-  // A phone: one section on a screen of its own; its header's Back goes up to the menu.
-  if (isMobile && section) {
-    return (
-      <Page title={t(SECTION_TITLE[section])} width="md" testId={`settings-${section}-page`} overlay={overlay}>
-        {groups}
-      </Page>
-    );
-  }
-
-  // A wider screen: every section on one page, and the index beside it once the column has room for both (its search
-  // above the page until then).
+  // A phone: one section on a screen of its own; its header's Back goes up to the menu. A wider screen: every section on
+  // one page, and the index beside it once the column has room for both (its search above the page until then).
+  // One tree for both, the sections at the same place in it: a phone turned on its side (or back) across 768px keeps
+  // the field being typed in, with its text, its focus and the keyboard.
+  const own = isMobile && section;
   return (
-    <Page title={t("settings.title")} width="xl" testId="settings-page" overlay={overlay}>
-      <div className="@3xl/page:grid @3xl/page:grid-cols-[12rem_minmax(0,42rem)] @3xl/page:justify-center @3xl/page:gap-8">
-        <aside className="hidden @3xl/page:block sticky top-0 self-start">
-          <SettingsIndex active={inView} shown={shown} has={has} onFound={found} onPick={pick} />
-        </aside>
-        <div ref={content} className="max-w-2xl mx-auto w-full min-w-0 space-y-6">
+    <Page title={t(own ? SECTION_TITLE[own] : "settings.title")} width={own ? "md" : "xl"} testId={own ? `settings-${own}-page` : "settings-page"} overlay={overlay}>
+      <div className={own ? "contents" : "@3xl/page:grid @3xl/page:grid-cols-[12rem_minmax(0,42rem)] @3xl/page:justify-center @3xl/page:gap-8"}>
+        {!own && (
+          <aside className="hidden @3xl/page:block sticky top-0 self-start">
+            <SettingsIndex active={inView} shown={shown} has={has} onFound={found} onPick={pick} />
+          </aside>
+        )}
+        <div ref={content} className={own ? "contents" : "max-w-2xl mx-auto w-full min-w-0 space-y-6"}>
           {/* Too narrow for the index: its search, above the page. */}
-          <div className="@3xl/page:hidden">
-            <SettingsSearch has={has} onFound={found} onPick={pick} />
-          </div>
-          {installApp}
+          {!own && (
+            <div className="@3xl/page:hidden">
+              <SettingsSearch has={has} onFound={found} onPick={pick} />
+            </div>
+          )}
+          {!own && installApp}
           {groups}
         </div>
       </div>

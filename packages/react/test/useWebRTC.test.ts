@@ -757,6 +757,25 @@ describe("answering a call", () => {
     expect(lines(call)).toEqual(["call_received"]);
   });
 
+  // This page declined a call, and the contact rang right back: the page that answered that one sent its answer, which
+  // the decline's leftover clearing, five seconds on, would take back.
+  it("a call answered elsewhere is not taken back by this page's earlier hang-up clearing its signal", () => {
+    const call = renderCall();
+    call.receive(remote.offer(Date.now()));
+    act(() => call.result.current.rejectCall());
+    expect(call.publishedKinds()).toEqual(["h"]);
+    act(() => { vi.advanceTimersByTime(1000); });
+    call.receive(remote.offer(Date.now()));
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(call.result.current.callState).toBe("incoming");
+    call.published.length = 0;
+
+    call.handledElsewhere();
+    act(() => { vi.advanceTimersByTime(5000); });
+
+    expect(call.published).toEqual([]);
+  });
+
   it("a call on here is not ended by another page's answer elsewhere", async () => {
     const call = renderCall();
     const { pc } = await offered(call);

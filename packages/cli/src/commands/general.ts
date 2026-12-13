@@ -7,6 +7,7 @@ import { type Command, CARD_TIME_FORMS, cardTime, force, here, picture, secret, 
 /** `--until 30m`, `2h`, `1d`: that long from now. */
 const DURATION = /^(\d+)(m|h|d)$/;
 const UNIT_MS = { m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
+const PROFILE_PICTURE = "profile picture <jpeg> | --clear";
 
 /**
  * `status set --until`: a time to come, as long from now (30m, 2h, 1d) or as a card's time is written (milliseconds or a
@@ -92,10 +93,10 @@ export const commands: Record<string, Command> = {
     options: { since: { type: "number", description: "Only events after this seq" }, translate }, params: ({ options }) => ({ since: since(options) ?? 0 }),
   },
   "profile picture": {
-    method: "profile.picture", usage: "profile picture <jpeg> | --clear", summary: "The picture contacts see (a square JPEG, 128 px is what the app sends)", args: ["path...?"],
+    method: "profile.picture", usage: PROFILE_PICTURE, summary: "The picture contacts see (a square JPEG, 128 px is what the app sends)", args: ["path...?"],
     options: { clear: { type: "boolean", description: "Remove the picture" } },
     params: ({ options }, a) => {
-      if (!a.path && options.clear !== true) throw new CliError("usage", "Missing <jpeg>: ghostly profile picture <jpeg> | --clear");
+      if (!a.path && options.clear !== true) throw new CliError("usage", `Missing <jpeg>: ghostly ${PROFILE_PICTURE}`);
       if (a.path && options.clear === true) throw new CliError("usage", "--clear removes the picture: not with a <jpeg>");
       return { path: picture(here(a.path || undefined)), clear: options.clear === true };
     },

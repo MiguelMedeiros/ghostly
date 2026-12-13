@@ -438,6 +438,18 @@ describe("SqliteMessageStore trigram FTS5 substring search and ChatTextSearch / 
     expect(unsealed.searchMessages("placed", { linkId: "chat_a", limit: 10 }).messages).toEqual([]);
   });
 
+  it("finds a longer word typed after a shorter one found on a row with no usable time, as a fresh search does", async () => {
+    // The store keeps a row whose timestamp is not a number at 0: the longer word goes on from the store's own cursor
+    // after the shorter one's row, not from one made of that row's NaN, which read nothing older.
+    const store = await openStore(join(tempDir(), "nan.db"));
+    store.putMessages([makeMsg({ linkId: "n", id: "old", timestamp: -5, text: "ab" }), makeMsg({ linkId: "n", id: "nan", timestamp: NaN, text: "a" })]);
+    const port = { searchMessages: async (query: string, options: Parameters<SqliteMessageStore["searchMessages"]>[1]) => store.searchMessages(query, options) };
+    const typed = new ChatTextSearch(port);
+    expect(await typed.found(["n"], "a")).toEqual(["n"]);
+    expect(await typed.found(["n"], "ab")).toEqual(["n"]);
+    expect(await new ChatTextSearch(port).found(["n"], "ab")).toEqual(["n"]);
+  });
+
   it("finds my group message in join words, which the group page shows as mine (its joined line is the event row)", async () => {
     const dir = tempDir();
     const unsealed = await openStore(join(dir, "unsealed.db"));
