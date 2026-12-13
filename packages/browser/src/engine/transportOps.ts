@@ -1307,12 +1307,13 @@ export class TransportOps {
         onAppFrame: this.node.appOps.appsOn ? event => { if (!this.node.deviceOps.blockedChat(live.stored)) this.node.events.onAppFrame?.(linkId, event); } : undefined,
         onAppRangeTask: this.node.appOps.appsOn ? task => this.node.deviceOps.blockedChat(live.stored) ? undefined : this.node.appRangeAsked(linkId, task) : undefined,
         // Each way of paying is checked where it is used: what this chat does not allow is dropped or refused.
-        // A blocked contact's request, ask or payment is not answered: its ecash stays its own to take back.
+        // A blocked contact's request, ask or payment is not answered: its ecash stays its own to take back. Its result
+        // is heard without its words (`onPaymentResult`): a paid or closed request has no Pay left, our refused ecash comes back.
         onPaymentRequest: (request) => this.node.deviceOps.blockedChat(live.stored) ? undefined : this.node.desk.onPaymentRequest(linkId, request),
         onPaymentAsk: (ask) => this.node.deviceOps.blockedChat(live.stored) ? undefined : this.node.desk.onPaymentAsk(linkId, ask),
         onPayment: (payment) => this.node.deviceOps.blockedChat(live.stored) ? undefined : this.node.desk.onPayment(linkId, payment),
         onPaymentResult: async (result) => {
-          await this.node.desk.onPaymentResult(linkId, result);
+          await this.node.desk.onPaymentResult(linkId, result, { blocked: this.node.deviceOps.blockedChat(live.stored) });
           // Its receipt, whatever the answer (the bubble says taken or refused): the contact's app has the payment.
           void this.node.notePaymentReceipt(linkId, result.id).catch(() => {});
         },
