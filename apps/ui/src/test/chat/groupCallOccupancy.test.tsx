@@ -490,7 +490,9 @@ describe("the group's call button, by what the node says", () => {
     expect(button.querySelector("path")?.getAttribute("d")).toMatch(/^M22 16\.92/);
     expect(button).not.toHaveClass("text-accent");
     expect(button).not.toHaveClass("bg-accent/15");
-    expect(button).toHaveClass("text-text-secondary", "max-md:min-h-[44px]", "max-md:min-w-[44px]");
+    // A thumb's 44 px on any touch screen, a phone on its side (768 px wide or more) too, as the header's Share and ⋮.
+    expect(button).toHaveClass("text-text-secondary", "touch:min-h-[44px]", "touch:min-w-[44px]");
+    expect(button).not.toHaveClass("max-md:min-h-[44px]");
   });
 
   it("someone in the call: Join call, labelled, in the call's colour, saying how many (never who)", async () => {
@@ -504,6 +506,8 @@ describe("the group's call button, by what the node says", () => {
     expect(button).toHaveClass("text-accent", "bg-accent/15");
     expect(button).toHaveAccessibleDescription("3 in the call");
     expect(button).toHaveAttribute("title", "3 in the call");
+    expect(button).toHaveClass("touch:min-h-[44px]", "touch:min-w-[44px]", "touch:px-[9px]");
+    expect(button).not.toHaveClass("max-md:min-h-[44px]");
   });
 
   it("follows the call: Join call once someone starts it, Start call once the last leaves, Join call again with no answer", async () => {

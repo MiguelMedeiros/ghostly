@@ -79,6 +79,21 @@ describe("GroupEdits on its own", () => {
     expect(messages[0].card).toBeUndefined();
   });
 
+  it("takes a member's card update within a second after the device clock is set back an hour, not when it catches up", async () => {
+    vi.useFakeTimers();
+    const card = (progress: number) => ({ kind: "task" as const, id: "t1", title: "Build", status: "running" as const, progress });
+    const { edits, messages, tick } = setup([{ ...bobs(0, "🔄 Build"), card: card(0) }]);
+    const id = bobs(0).id;
+    expect(await edits.receive("g1", bob, { id, e: 1, ts: 1, m: "🔄 Build 10%", sc: card(10) })).toBe("applied");
+    // The clock set back an hour: the card's last update reads an hour ahead, and its pace counted from it held the next
+    // one for that hour.
+    tick(-3_600_000);
+    expect(await edits.receive("g1", bob, { id, e: 2, ts: 2, m: "🔄 Build 50%", sc: card(50) })).toBe("applied");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(messages[0]).toMatchObject({ card: { progress: 50 }, edit: { seq: 2 } });
+    edits.stop();
+  });
+
   it("shows mine at once, says it to the group, and keeps what it replaces", async () => {
     const { edits, sent, messages } = setup([mine(0, "Working: 0 of 3")]);
     expect(await edits.edit("g1", mine(0).id, "  Working: 1 of 3 ")).toEqual({ error: null, messageId: mine(0).id });
@@ -127,6 +142,34 @@ describe("GroupEdits on its own", () => {
     expect(await edits.edit("g1", "nobody:9:9", "x")).toEqual({ error: "Only your own text messages can be edited", refused: true, missing: true });
   });
 
+  it("numbers two updates of one card made at the same time one after the other, and says both", async () => {
+    // Two task updates the daemon serves together: both read the card before either is written, and the second's write
+    // lands late. Numbered from what each read, both were edit 1: the first's settle took the second's pending mark,
+    // and the group kept "Running" while my row showed "Done".
+    const card = (status: "running" | "done") => ({ kind: "task" as const, id: "t1", title: "Build", status });
+    const messages: StoredMessage[] = [{ ...mine(0, "🔄 Build"), card: card("running") }];
+    const sent: GroupEdit[] = [], store = rows(messages);
+    let patches = 0;
+    const edits = new GroupEdits({
+      ...store,
+      patch: async (...args) => {
+        if (++patches === 2) await new Promise(resolve => setTimeout(resolve, 50));
+        return store.patch(...args);
+      },
+      changed: () => {},
+      membership: () => ({ me, members: new Set([me, bob]), community: false }),
+      send: async (_g, edit) => { sent.push(edit); return null; },
+    });
+    const id = mine(0).id;
+    expect(await Promise.all([edits.edit("g1", id, "🔄 Build 50%", [], card("running")), edits.edit("g1", id, "✅ Build", [], card("done"))]))
+      .toEqual([{ error: null, messageId: id }, { error: null, messageId: id }]);
+    await edits.flush("g1");
+    expect(messages[0]).toMatchObject({ text: "✅ Build", card: { status: "done" }, edit: { seq: 2 } });
+    expect(messages[0].edit).not.toHaveProperty("pending");
+    expect(sent.map(edit => [edit.e, edit.sc?.status])).toEqual([[1, "running"], [2, "done"]]);
+    edits.stop();
+  });
+
   it("refuses to edit or delete for everyone a text of mine written under the member key I had before I was removed and invited back", async () => {
     vi.useFakeTimers();
     // Invited back, I hold a new member key: the group knows my lines from before by the old one, and its session
@@ -146,6 +189,27 @@ describe("GroupEdits on its own", () => {
     // A text written under my key now is mine to edit and delete.
     expect(await edits.edit("g1", mine(2).id, "text 2, edited")).toEqual({ error: null, messageId: mine(2).id });
     expect(await edits.removeMine("g1", mine(2).id)).toMatchObject({ error: null });
+    edits.stop();
+  });
+
+  it("a community: refuses to edit or delete for everyone a text of mine under the member key I had before I was let back in by a new link", async () => {
+    vi.useFakeTimers();
+    // Let back in by a link the admin replaced, I knock with a new member key: every member drops an edit of a line
+    // under the old one (its id names another author than the frame's signer). Taken here, it was "deleted" on my side alone.
+    const before = createIdentity().pubKeyZ32;
+    const old = (n: number, text = `old ${n}`): StoredMessage => ({ linkId: chat, id: `${before}:1:00000000000000aa:${n}`, text, sender: "me", member: before, timestamp: n + 1, via: "datalink" });
+    const now = (n: number): StoredMessage => ({ ...mine(n), id: `${me}:2:00000000000000bb:${n}` });
+    const removed: string[] = [];
+    const { edits, sent, messages, tick } = setup([old(0, "c1"), old(1, "c2"), now(2)], [me, bob, carol], removed, true);
+    expect(await edits.edit("g1", old(0).id, "c1 edited")).toEqual({ refused: true, missing: false, error: "This message is from before you were removed and invited back, and can't be edited now" });
+    expect(await edits.removeMine("g1", old(1).id)).toEqual({ refused: true, error: "This message is from before you were removed and invited back, and can't be deleted for everyone now" });
+    tick(60_000); await vi.advanceTimersByTimeAsync(60_000);
+    expect(messages.map(m => m.text)).toEqual(["c1", "c2", "text 2"]);
+    expect(removed).toEqual([]);
+    expect(sent).toEqual([]);
+    // A line under the key I hold now is mine to edit and delete.
+    expect(await edits.edit("g1", now(2).id, "text 2, edited")).toEqual({ error: null, messageId: now(2).id });
+    expect(await edits.removeMine("g1", now(2).id)).toMatchObject({ error: null });
     edits.stop();
   });
 

@@ -55,13 +55,15 @@ function appHint(app: InstalledAppView, t: Translate): { lead?: string; text: st
 /**
  * A row's one line under its title: Ghostly's own words (`lead`), then the app's tagline. Each reads in its own direction
  * and only the tagline is cut: in Arabic an English tagline in the same run took "Ghostly" and its start off the line.
+ * The tagline goes under Ghostly's words when the line leaves it less than a few words (a large text size on a phone):
+ * beside them, Japanese kept 2 px of it, not even its "…", and French ran the words themselves past the screen.
  */
 function HintLine({ lead, text, testId, className }: { lead?: string; text: string; testId: string; className: string }) {
   if (!lead) return <span dir="auto" data-testid={testId} className={`text-match-parent block text-xs truncate ${className}`}>{text}</span>;
   return (
-    <span data-testid={testId} className={`flex min-w-0 text-xs ${className}`}>
-      <span className="shrink-0 whitespace-pre">{`${lead} · `}</span>
-      <span dir="auto" className="min-w-0 truncate">{text}</span>
+    <span data-testid={testId} className={`flex flex-wrap min-w-0 text-xs ${className}`}>
+      <span className="max-w-full whitespace-pre-wrap">{`${lead} · `}</span>
+      <span dir="auto" className="min-w-0 flex-[1_1_4rem] truncate">{text}</span>
     </span>
   );
 }
