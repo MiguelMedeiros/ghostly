@@ -124,7 +124,9 @@ const PARTIAL = /^\.ghostly-backup-(\d+)-[0-9a-f]{12}\.partial$/;
 
 /**
  * The half-written backups beside `path` that a process gone since left (killed, or older than the handling above):
- * nothing else removes them, and one with no passphrase starts with the store in the clear. A live process's stays.
+ * nothing else removes them, and one with no passphrase starts with the store in the clear. A live process's stays, and
+ * one it cannot remove (another account's in a folder others write to, /tmp: EPERM; a folder: EISDIR) stays too: that
+ * failed the backup.
  */
 async function removeDeadPartials(path: string): Promise<void> {
   const prefix = `${basename(path)}.partial-`;
@@ -134,7 +136,7 @@ async function removeDeadPartials(path: string): Promise<void> {
     if (!pid || pid === process.pid) continue;
     let alive = true;
     try { process.kill(pid, 0); } catch (error) { alive = (error as NodeJS.ErrnoException).code === "EPERM"; }
-    if (!alive) await rm(join(dirname(path), entry), { force: true });
+    if (!alive) await rm(join(dirname(path), entry), { force: true }).catch(() => {});
   }
 }
 
@@ -677,6 +679,8 @@ async function writeWhole(paths: ProfilePaths, payload: Payload1, stop?: AbortSi
   await writeFile(join(paths.db, "snapshot.bin"), Buffer.from(payload.store, "base64"), { mode: 0o600 });
   for (const entry of payload.files) {
     stop?.throwIfAborted();
+    // Only a changed backup holds an entry that is no file with its bytes as text: `Buffer.from` takes an array too.
+    if (typeof entry !== "object" || entry === null || typeof entry.data !== "string") throw new CliError("refused", "This backup is damaged: it was changed or cut short");
     const target = inside(paths.files, entry.path);
     try {
       await mkdir(dirname(target), { recursive: true, mode: 0o700 });

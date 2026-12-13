@@ -15,7 +15,7 @@ import type { AppManifestDraft } from "../../core/src/appBundle";
 
 // The API inside the sandbox and the broker's messages
 export type {
-  MiniAppJson, MiniAppContext, MiniAppPeerEvent, MiniAppApi, MiniAppRequestType, MiniAppRequest, MiniAppAnswer, MiniAppEvent, MiniAppErrorCode,
+  MiniAppJson, MiniAppContext, MiniAppPeerEvent, MiniAppLinkedFile, MiniAppPickOptions, MiniAppApi, MiniAppRequestType, MiniAppRequest, MiniAppAnswer, MiniAppEvent, MiniAppErrorCode,
 } from "../../core/src/miniApp";
 export { MINI_APP_LIMITS, MINI_APP_ERROR_CODES, miniAppErrorCode } from "../../core/src/miniApp";
 
