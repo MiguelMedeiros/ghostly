@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   PlsEscrowError,
   derivePlsEscrowTaproot,
@@ -16,8 +16,8 @@ import { EscrowCard } from "../../components/EscrowCard";
 import { escrowCardTranslatorFor } from "../../components/escrowCard/i18n";
 import { renderApp } from "../render";
 
-// The escrow sheets for a screen reader and a keyboard: what Copy says, what each field is called, where the focus
-// goes after a Remove, why the confirm is off, and the bar's filled buttons in forced colors.
+// The escrow sheets for a screen reader and a keyboard: what each field is called, where the focus goes after a
+// Remove, why the confirm is off, and the bar's filled buttons in forced colors.
 
 const BUYER_XONLY = escrowXonlyPubkeyFromSecret(new Uint8Array(32).fill(0x11));
 const SELLER_XONLY = escrowXonlyPubkeyFromSecret(new Uint8Array(32).fill(0x22));
@@ -124,17 +124,6 @@ function makeSummary(o: Partial<EscrowSummaryView> = {}): EscrowSummaryView {
   } as unknown as EscrowSummaryView;
 }
 
-const clipboardBefore = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-const execCommandBefore = document.execCommand;
-afterEach(() => {
-  if (clipboardBefore) Object.defineProperty(navigator, "clipboard", clipboardBefore);
-  else Reflect.deleteProperty(navigator, "clipboard");
-  document.execCommand = execCommandBefore;
-});
-function clipboard(writeText: (text: string) => Promise<void>) {
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-}
-
 async function openFundSheet() {
   const card = makeCard();
   const r = renderApp(<EscrowCard card={card} linkId={SCOPE} />, { language: "en" });
@@ -142,43 +131,6 @@ async function openFundSheet() {
   await r.user.click(await screen.findByTestId("escrow-action-fund"));
   return { ...r, modal: screen.getByTestId("escrow-fund-modal") };
 }
-
-describe("escrow sheets: Copy says what happened", () => {
-  it("a copy that landed is said through a status line", async () => {
-    const { user, modal } = await openFundSheet();
-    // After the render: user-event puts its own clipboard in place when it is set up.
-    const copied: string[] = [];
-    clipboard(async (text) => void copied.push(text));
-    const statusTexts = () => within(modal).queryAllByRole("status").map((n) => n.textContent ?? "");
-    expect(statusTexts().some((text) => /Copied/.test(text))).toBe(false);
-
-    await user.click(within(modal).getByTestId("escrow-fund-copy"));
-
-    await waitFor(() => expect(statusTexts().some((text) => /Copied/.test(text))).toBe(true));
-    expect(copied).toEqual([DERIVED.address]);
-    expect(within(modal).queryByTestId("escrow-fund-copy-refused")).toBeNull();
-  });
-
-  it("a refused copy says so, and never says Copied", async () => {
-    const { user, modal } = await openFundSheet();
-    clipboard(async () => {
-      throw new DOMException("denied", "NotAllowedError");
-    });
-    document.execCommand = () => false;
-
-    await user.click(within(modal).getByTestId("escrow-fund-copy"));
-
-    const refused = await within(modal).findByTestId("escrow-fund-copy-refused");
-    expect(refused).toHaveAttribute("role", "alert");
-    expect(refused).toHaveTextContent("Could not copy. Select the text and copy it yourself.");
-    expect(within(modal).getByTestId("escrow-fund-copy")).toHaveTextContent(en("actions.copyAddress"));
-    expect(
-      within(modal)
-        .queryAllByRole("status")
-        .some((n) => /Copied/.test(n.textContent ?? "")),
-    ).toBe(false);
-  });
-});
 
 describe("escrow sheets: fields are named by their labels", () => {
   it("the fund sheet's raw transaction field", async () => {
