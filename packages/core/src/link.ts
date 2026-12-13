@@ -1120,8 +1120,9 @@ export class LinkSession {
         // The interval is a period, counted from the start of this read: a read that took long (a key
         // nobody has yet, a relay asking its DHT) does not push the next one further out. A read the budget held back
         // reads again when it frees a request, where the relays take it in turn per key (`READ_TURN_MS` in relay.ts):
-        // at the next poll, the chats that had just taken a request took the next.
-        const wait = heldBackMs !== undefined ? Math.min(interval, Math.max(BUDGET_RETRY_MIN_MS, heldBackMs)) : Math.max(MIN_POLL_GAP_MS, interval - (Date.now() - started));
+        // at the next poll, the chats that had just taken a request took the next. A clock set back during the read is no
+        // time taken: counted as less than none, the next read waited for as long as the clock went back.
+        const wait = heldBackMs !== undefined ? Math.min(interval, Math.max(BUDGET_RETRY_MIN_MS, heldBackMs)) : Math.max(MIN_POLL_GAP_MS, interval - Math.max(0, Date.now() - started));
         this.events.onPoll?.({ polling: false, nextInMs: wait });
         this.pollTimer = setTimeout(() => {
           this.pollTimer = null;
