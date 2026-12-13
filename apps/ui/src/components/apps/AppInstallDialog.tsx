@@ -416,6 +416,13 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
       // screen says it now, and the next press takes it as said.
       const code = appErrorCode(e);
       if (code === "permissions-changed" || code === "store-changed") { rereadFor.current = code === "store-changed" ? "store" : "asks"; await recheck(); }
+      // Taken down since the screen read it (a store removed it, its publisher revoked it): read again, its line names
+      // the store and why, and Install goes. Read again as before, or not read, the refusal stays said.
+      else if (code === "removed" || code === "revoked") {
+        const again = await engine.call("appPreview", source).catch(() => null);
+        if (again && cannotInstall(again)) { setPreview(again); setError(null); }
+        else setError(appErrorView(e, t));
+      }
       else setError(appErrorView(e, t));
     } finally { setBusy(false); }
   };
@@ -442,6 +449,14 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
 
   const shownTitle = preview?.manifest.title ?? title ?? t("apps.title");
   const blocked = preview && cannotInstall(preview);
+  // Read again as one that cannot be installed, Install goes, and the focus it had with it: the screen takes it.
+  const box = useRef<HTMLDivElement>(null), wasBlocked = useRef(!!blocked);
+  useEffect(() => {
+    const was = wasBlocked.current;
+    wasBlocked.current = !!blocked;
+    const active = document.activeElement;
+    if (!was && blocked && (!active || active === document.body)) box.current?.focus({ preventScroll: true });
+  }, [blocked]);
   // A version the person has (a newer one, this one, another copy of it) says so after a revocation too: "Look for a
   // newer version from its publisher" was said to someone who has it.
   const kept = preview && HAVE[preview.install];
@@ -456,7 +471,7 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
     : stale ? t(staleFor === "expired" ? "apps.errors.expired" : staleFor === "store" ? "apps.errors.storeChanged" : preview.install === "update" ? "apps.errors.permissionsChanged" : "apps.install.asksChanged")
       : t(preview.install === "update" ? "apps.install.readyUpdate" : "apps.install.ready");
   return (
-    <Shell titleId={titleId} describedBy={saidId} onClose={close} testId="app-install">
+    <Shell titleId={titleId} describedBy={saidId} onClose={close} testId="app-install" box={box}>
       <p id={saidId} role="status" className="sr-only" data-testid="app-install-said">{said}</p>
       <Head titleId={titleId} title={shownTitle} version={preview?.manifest.version} tagline={preview?.manifest.tagline} icon={preview?.icon} />
       {!preview && !error && <p className="text-sm text-text-muted" data-testid="app-install-checking">{t("apps.install.fetching")}</p>}
@@ -560,8 +575,14 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
   // An error is of the app as it was: once its run status changes (its files came back from another tab or a chat
   // card's Open, a check stopped it), the screen says what the app is now. A Fetch files that found no copy stayed
   // beside the Open that took its place.
-  const [errorOf, setErrorOf] = useState(status);
-  if (errorOf !== status) { setErrorOf(status); setError(null); }
+  // The same once a check finds an update waiting where none did: an Update refused because its files were gone or its
+  // store no longer listed it drops the waiting update, and its line stayed beside the Update offered again. Not when one
+  // waiting update takes another's place: Update refused for that says why, beside the one waiting now.
+  const [errorOf, setErrorOf] = useState({ status, waits });
+  if (errorOf.status !== status || errorOf.waits !== waits) {
+    setErrorOf({ status, waits });
+    if (errorOf.status !== status || waits) setError(null);
+  }
   useEffect(() => {
     const was = ran.current;
     ran.current = status;
