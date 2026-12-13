@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -55,7 +55,7 @@ describe("the relays' settings", () => {
       /^\S+ GHOSTLY_RELAY_ORIGIN \(GHOSTLY_RELAY_ORIGINS\?\) is not a setting of this relay; ignored$/],
   ])("%s starts, and says which variables it ignored", async (service, settings, line) => {
     const others = Object.entries(process.env).filter(([name]) => !/^GHOSTLY_(RELAY|HYPERDHT)_/.test(name));
-    const env = { ...Object.fromEntries(others), HOST: "127.0.0.1", PORT: String(await freePort()), ...settings };
+    const env = { ...Object.fromEntries(others), HOST: "127.0.0.1", ...settings };
     const lines = await linesUntilStart(service, env);
     expect(lines.filter((text) => text.includes(" setting"))).toEqual([expect.stringMatching(line)]);
     expect(lines.at(-1)).toMatch(/ any origin$/);
@@ -133,15 +133,9 @@ describe("the relays' settings", () => {
   });
 
   it("the HyperDHT relay keeps a client with the longest idle and ping limits a timer takes", async () => {
-    const port = await freePort();
-    const env = { ...process.env, HOST: "127.0.0.1", PORT: String(port), GHOSTLY_HYPERDHT_TESTNET: "3", GHOSTLY_RELAY_IDLE_MS: "2147483647", GHOSTLY_RELAY_PING_MS: "2147483647" };
-    const child = spawn(process.execPath, ["server.mjs"], { cwd: resolve(SERVICES, "hyperdht-relay"), env, stdio: ["ignore", "pipe", "pipe"] });
+    const env = { ...process.env, HOST: "127.0.0.1", GHOSTLY_HYPERDHT_TESTNET: "3", GHOSTLY_RELAY_IDLE_MS: "2147483647", GHOSTLY_RELAY_PING_MS: "2147483647" };
+    const { port, child } = await startOnFreePort("hyperdht-relay", env);
     try {
-      await new Promise<void>((done, fail) => {
-        let out = "";
-        child.stdout.on("data", (chunk) => { out += chunk; if (out.includes(" relay on port ")) done(); });
-        child.once("exit", (code) => fail(new Error(`exited ${code}`)));
-      });
       const socket = new WebSocket(`ws://127.0.0.1:${port}`);
       const closed = new Promise<number>((done) => socket.addEventListener("close", (event) => done(event.code)));
       await new Promise((done) => socket.addEventListener("open", done));
@@ -229,9 +223,53 @@ describe("the relays' settings", () => {
     ["hyperdht-relay", "origins set", { GHOSTLY_HYPERDHT_TESTNET: "3" }, /^\S+ Ghostly HyperDHT relay on port (\d+) \(own testnet of 3 nodes\) on 127\.0\.0\.1, clients by their own address, origins https:\/\/app\.ghostly\.tools http:\/\/localhost:5173$/],
     ["hyperdht-relay", "none set", { GHOSTLY_HYPERDHT_TESTNET: "3", GHOSTLY_RELAY_ORIGINS: undefined }, /^\S+ Ghostly HyperDHT relay on port (\d+) \(own testnet of 3 nodes\) on 127\.0\.0\.1, clients by their own address, any origin$/],
   ])("%s's start line says which origins it serves (%s)", async (service, _label, extra, line) => {
-    const env: Record<string, string | undefined> = { ...process.env, HOST: "127.0.0.1", PORT: String(await freePort()), GHOSTLY_RELAY_ORIGINS: "HTTPS://App.Ghostly.Tools:443/,http://localhost:5173/", ...extra };
+    const env: Record<string, string | undefined> = { ...process.env, HOST: "127.0.0.1", GHOSTLY_RELAY_ORIGINS: "HTTPS://App.Ghostly.Tools:443/,http://localhost:5173/", ...extra };
     for (const name of Object.keys(env)) if (env[name] === undefined) delete env[name];
     expect(await startLine(service, env)).toMatch(line);
+  }, 30_000);
+});
+
+describe("a relay start in these tests", () => {
+  const env = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GHOSTLY_(RELAY|HYPERDHT)_/.test(name))), HOST: "127.0.0.1" });
+  const held = async () => {
+    const holder = createServer();
+    await new Promise<void>((done) => holder.listen(0, "127.0.0.1", done));
+    return { holder, port: (holder.address() as { port: number }).port };
+  };
+
+  // Another test run in parallel can take the port freePort found between its close and the relay's listen.
+  it("tries again on a fresh port when the one it picked was taken in between", async () => {
+    const { holder, port: taken } = await held();
+    const picked: number[] = [];
+    const pick = async () => { const port = picked.length ? await freePort() : taken; picked.push(port); return port; };
+    try {
+      const { port, child, lines } = await startOnFreePort("hyperdht-relay", { ...env(), GHOSTLY_HYPERDHT_TESTNET: "3" }, pick);
+      child.kill("SIGTERM");
+      expect(picked).toEqual([taken, port]);
+      expect(port).not.toBe(taken);
+      expect(lines.at(-1)).toContain(` relay on port ${port} `);
+    } finally {
+      holder.close();
+    }
+  }, 30_000);
+
+  it("gives up after a few ports taken, with the relay's own line", async () => {
+    const { holder, port } = await held();
+    let picks = 0;
+    try {
+      await expect(startOnFreePort("push-relay", env(), async () => { picks += 1; return port; }))
+        .rejects.toThrow(`port ${port} on 127.0.0.1 is already in use (PORT)`);
+      expect(picks).toBe(PORT_TRIES);
+    } finally {
+      holder.close();
+    }
+  }, 30_000);
+
+  it("does not try again when the relay stops for anything else", async () => {
+    let picks = 0;
+    await expect(startOnFreePort("push-relay", { ...env(), GHOSTLY_RELAY_PROXIES: "one" }, async () => { picks += 1; return freePort(); }))
+      .rejects.toThrow('GHOSTLY_RELAY_PROXIES="one": expected a whole number of 0 or more');
+    expect(picks).toBe(1);
   }, 30_000);
 });
 
@@ -243,25 +281,53 @@ const freePort = () => new Promise<number>((done) => {
   });
 });
 
-/** The relay's start line on stdout, then SIGTERM. */
-const startLine = async (service: string, env: Record<string, string | undefined>) => (await linesUntilStart(service, env)).at(-1);
+/** How many ports a relay start in these tests tries before it gives up. */
+const PORT_TRIES = 5;
 
-/** The relay's lines on stdout up to its start line, then SIGTERM. */
-function linesUntilStart(service: string, env: Record<string, string | undefined>): Promise<string[]> {
+/**
+ * The relay started on a free loopback port: the port, the running child (the caller stops it) and its lines on stdout
+ * up to its start line. The relay refuses a port another program took after `pick` found it ("already in use (PORT)",
+ * exit 1); the start is then tried again on a fresh port, up to PORT_TRIES ports.
+ */
+async function startOnFreePort(service: string, env: Record<string, string | undefined>, pick: () => Promise<number> = freePort) {
+  for (let tries = 1; ; tries += 1) {
+    const port = await pick();
+    try {
+      return { port, ...(await startRelay(service, { ...env, PORT: String(port) })) };
+    } catch (error) {
+      const taken = error instanceof Error && error.message.includes(`port ${port} on ${env.HOST} is already in use (PORT)`);
+      if (!taken || tries >= PORT_TRIES) throw error;
+    }
+  }
+}
+
+/** The relay's running child and its lines on stdout up to its start line; an error with its stderr if it stops first. */
+function startRelay(service: string, env: Record<string, string | undefined>): Promise<{ child: ChildProcess; lines: string[] }> {
   const child = spawn(process.execPath, ["server.mjs"], { cwd: resolve(SERVICES, service), env, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   let err = "";
-  return new Promise<string[]>((done, fail) => {
-    const timer = setTimeout(() => fail(new Error(`no start line: ${err}`)), 25_000);
+  return new Promise((done, fail) => {
+    const timer = setTimeout(() => { child.kill("SIGTERM"); fail(new Error(`no start line: ${err}`)); }, 25_000);
     child.stderr.on("data", (chunk) => { err += chunk; });
     child.stdout.on("data", (chunk) => {
       out += chunk;
       const lines = out.split("\n").slice(0, -1);
       const start = lines.findIndex((text) => text.includes(" relay on port "));
-      if (start >= 0) { clearTimeout(timer); done(lines.slice(0, start + 1)); }
+      if (start >= 0) { clearTimeout(timer); done({ child, lines: lines.slice(0, start + 1) }); }
     });
-    child.once("exit", (code) => { clearTimeout(timer); fail(new Error(`exited ${code}: ${err}`)); });
-  }).finally(() => { child.kill("SIGTERM"); });
+    // "close", not "exit": the refusal on stderr may still be on its way when the process has exited.
+    child.once("close", (code) => { clearTimeout(timer); fail(new Error(`exited ${code}: ${err}`)); });
+  });
+}
+
+/** The relay's start line on stdout, then SIGTERM. */
+const startLine = async (service: string, env: Record<string, string | undefined>) => (await linesUntilStart(service, env)).at(-1);
+
+/** The relay's lines on stdout up to its start line, on a free port, then SIGTERM. */
+async function linesUntilStart(service: string, env: Record<string, string | undefined>): Promise<string[]> {
+  const { child, lines } = await startOnFreePort(service, env);
+  child.kill("SIGTERM");
+  return lines;
 }
 
 describe("the HyperDHT relay's container", () => {
