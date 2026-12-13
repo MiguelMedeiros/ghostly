@@ -16,6 +16,17 @@ export const PUSH_CONNECT_TIMEOUT_MS = 5_000;
 export const PUSH_PING_INTERVAL_MS = 30_000;
 /** Default stream liveness timeout in ms (2.5x the 30s relay keepalive interval) before reconnecting a silent stream. */
 export const PUSH_IDLE_TIMEOUT_MS = 75_000;
+/**
+ * How long a WebSocket stream kept across a return to the app (`networkChanged({ returned: true })`) has to answer the
+ * ping sent then before it is taken as dead: one whose path died silently meanwhile (no close) looked up for a minute.
+ */
+export const PUSH_RETURN_PONG_TIMEOUT_MS = 5_000;
+/**
+ * How often a relay writes its keepalive comment on an SSE stream (pkarr-relay `DEFAULT_LIMITS.pingMs`). An SSE stream
+ * kept across a return cannot be pinged: it has until this past its last byte, plus `PUSH_RETURN_PONG_TIMEOUT_MS`, and
+ * at least `PUSH_RETURN_PONG_TIMEOUT_MS` from the return, to deliver a byte before it is taken as dead.
+ */
+export const PUSH_SSE_KEEPALIVE_MS = 30_000;
 /** Initial reconnect delay in ms before jittered exponential backoff. */
 export const PUSH_RECONNECT_BASE_MS = 500;
 /** Maximum reconnect backoff cap in ms before jitter. */
@@ -112,6 +123,8 @@ export interface RelayPushSubscriberOptions {
   pingIntervalMs?: number;
   /** Stream idle timeout in ms on WebSocket and SSE (`PUSH_IDLE_TIMEOUT_MS` = 75s by default; `0` disables). */
   idleTimeoutMs?: number;
+  /** How long a stream kept across a return has to answer its ping (`PUSH_RETURN_PONG_TIMEOUT_MS` = 5s). */
+  returnPongTimeoutMs?: number;
   /** Maximum invalid inbound frames per connection within `invalidFrameWindowMs` (`MAX_INVALID_FRAMES_PER_CONN` = 5). */
   maxInvalidFramesPerConn?: number;
   /** Sliding window in ms for counting invalid inbound frames (`PUSH_INVALID_FRAME_WINDOW_MS` = 60s). */
@@ -140,7 +153,7 @@ export interface RelayPushSubscriberOptions {
 
 /** Whether `status` on `/subscribe` indicates a standard Pkarr relay without push support. */
 export function isPushUnsupportedStatus(status: number): boolean {
-  return status === 404 || status === 405 || status === 501 || status === 426;
+  return (PUSH_UNSUPPORTED_STATUSES as readonly number[]).includes(status);
 }
 
 /** Builds the `ws:` or `wss:` `/subscribe` URL for a normalized HTTP(S) relay base URL. */
@@ -422,8 +435,18 @@ interface RelayConn {
   unsupportedTimer: ReturnType<typeof setTimeout> | null;
   pingTimer: ReturnType<typeof setInterval> | null;
   idleTimer: ReturnType<typeof setTimeout> | null;
+  /**
+   * The wait for an answer to the ping sent at a return to the app (`PUSH_RETURN_PONG_TIMEOUT_MS`), or on SSE for any
+   * byte by the keepalive's turn (`PUSH_SSE_KEEPALIVE_MS`).
+   */
+  returnPongTimer: ReturnType<typeof setTimeout> | null;
+  /** When the current SSE stream opened or last delivered a byte, keepalive comments included. */
+  sseLastByteAt: number;
   cleanSessionTimer: ReturnType<typeof setTimeout> | null;
   awaitingPong: boolean;
+  /** `{"op":"ping"}` frames sent and `pong` frames heard on the current socket: a pong answers the ping of its rank. */
+  pingsSent: number;
+  pongsSeen: number;
   attempt: number;
   subscribeAttempt: number;
   serverMaxKeys: number | null;
@@ -453,6 +476,7 @@ export class RelayPushSubscriber {
   private readonly futureSkewMs: number;
   private readonly pingIntervalMs: number;
   private readonly idleTimeoutMs: number;
+  private readonly returnPongTimeoutMs: number;
   private readonly maxInvalidFramesPerConn: number;
   private readonly invalidFrameWindowMs: number;
   private readonly verifyBurstPerConn: number;
@@ -482,6 +506,7 @@ export class RelayPushSubscriber {
     this.futureSkewMs = Math.max(0, options.futureSkewMs ?? PKARR_FUTURE_SKEW_MS);
     this.pingIntervalMs = Math.max(0, options.pingIntervalMs ?? PUSH_PING_INTERVAL_MS);
     this.idleTimeoutMs = Math.max(0, options.idleTimeoutMs ?? PUSH_IDLE_TIMEOUT_MS);
+    this.returnPongTimeoutMs = Math.max(1, options.returnPongTimeoutMs ?? PUSH_RETURN_PONG_TIMEOUT_MS);
     this.maxInvalidFramesPerConn = Math.max(
       1,
       Math.floor(options.maxInvalidFramesPerConn ?? MAX_INVALID_FRAMES_PER_CONN),
@@ -632,24 +657,94 @@ export class RelayPushSubscriber {
    * Clears negative/transport capability caches, resets backoff, and immediately reconnects active subscriptions.
    * `returned` (the app back in front on the same network): a stream still connected stays as it is, so the relay sends
    * no snapshot of its keys again (each return to the app did, one per chat); only one down or waiting reconnects now.
+   * A kept WebSocket is pinged at once: one whose path died silently while away (no close came) reconnects when it does
+   * not answer within `returnPongTimeoutMs`, rather than passing for up for a minute with its keys unread. A kept SSE
+   * stream, which cannot be pinged, reopens when no byte (a keepalive comment counts) comes by its keepalive's turn.
    */
   networkChanged(params: { returned?: boolean } = {}): void {
     if (this.closed) return;
     if (!params.returned) this.capability.clear();
-    const now = this.now();
     for (const conn of this.connections.values()) {
-      if (params.returned && this.isLiveConnected(conn)) continue;
-      conn.attempt = 0;
-      conn.subscribeAttempt = 0;
-      conn.budgetTripped = false;
-      conn.wsBudgetTrips = 0;
-      conn.byteBucket = { tokens: this.maxInboundBurstBytes, lastRefillMs: now };
-      conn.serverMaxKeys = null;
-      this.teardownConn(conn, this.watched.size > 0 ? "reconnecting" : "idle");
+      if (params.returned && this.isLiveConnected(conn)) {
+        this.checkKeptStream(conn);
+        continue;
+      }
+      this.reconnectNow(conn);
     }
     if (this.watched.size > 0) {
       this.flushSync();
     }
+  }
+
+  /** Pings a WebSocket stream kept across a return; no frame back within `returnPongTimeoutMs` reconnects it. */
+  private checkKeptStream(conn: RelayConn): void {
+    const ws = conn.ws;
+    if (!ws) {
+      this.checkKeptSseStream(conn);
+      return;
+    }
+    if (conn.returnPongTimer !== null) return;
+    const gen = conn.generation;
+    // Only the pong to this ping ends the wait (the relay answers in order): a frame the socket held from before the
+    // return, such as the pong to the last interval ping, says nothing about the path now.
+    const answeredAt = ++conn.pingsSent;
+    try {
+      ws.send(encodePingFrame());
+    } catch {
+      this.reconnectNow(conn);
+      if (this.watched.size > 0) this.flushSync();
+      return;
+    }
+    conn.returnPongTimer = setTimeout(() => {
+      conn.returnPongTimer = null;
+      if (conn.generation !== gen || this.closed || conn.pongsSeen >= answeredAt) return;
+      this.reconnectNow(conn);
+      if (this.watched.size > 0) this.flushSync();
+    }, this.returnPongTimeoutMs);
+    unrefTimer(conn.returnPongTimer);
+  }
+
+  /**
+   * An SSE stream kept across a return cannot be pinged, but its relay writes a keepalive every `PUSH_SSE_KEEPALIVE_MS`:
+   * no byte by `returnPongTimeoutMs` past that turn (and past the return) reopens it. After an absence longer than the
+   * keepalive, the usual one and the one where a path dies, that is `returnPongTimeoutMs`, as on WebSocket; a stream
+   * still up delivers the keepalive it holds at once, and one heard from just before the return waits its keepalive.
+   */
+  private checkKeptSseStream(conn: RelayConn): void {
+    if (conn.sseAbort === null || conn.returnPongTimer !== null) return;
+    const gen = conn.generation;
+    const now = this.now();
+    // The clock gone back since the last byte: no longer than a full keepalive turn.
+    const sinceByte = Math.max(0, now - conn.sseLastByteAt);
+    const waitMs = Math.max(this.returnPongTimeoutMs, PUSH_SSE_KEEPALIVE_MS - sinceByte + this.returnPongTimeoutMs);
+    conn.returnPongTimer = setTimeout(() => {
+      conn.returnPongTimer = null;
+      if (conn.generation !== gen || this.closed) return;
+      this.reconnectNow(conn);
+      if (this.watched.size > 0) this.flushSync();
+    }, waitMs);
+    unrefTimer(conn.returnPongTimer);
+  }
+
+  /** Any byte on an SSE stream, a keepalive comment included, says its path is up and ends a return's wait. */
+  private sseBytesArrived(conn: RelayConn): void {
+    conn.sseLastByteAt = this.now();
+    if (conn.returnPongTimer !== null) {
+      clearTimeout(conn.returnPongTimer);
+      conn.returnPongTimer = null;
+    }
+  }
+
+  /** Forgets `conn`'s backoff and budgets and closes its stream, to open again at the next sync. */
+  private reconnectNow(conn: RelayConn): void {
+    const now = this.now();
+    conn.attempt = 0;
+    conn.subscribeAttempt = 0;
+    conn.budgetTripped = false;
+    conn.wsBudgetTrips = 0;
+    conn.byteBucket = { tokens: this.maxInboundBurstBytes, lastRefillMs: now };
+    conn.serverMaxKeys = null;
+    this.teardownConn(conn, this.watched.size > 0 ? "reconnecting" : "idle");
   }
 
   /**
@@ -791,8 +886,12 @@ export class RelayPushSubscriber {
         unsupportedTimer: null,
         pingTimer: null,
         idleTimer: null,
+        returnPongTimer: null,
+        sseLastByteAt: now,
         cleanSessionTimer: null,
         awaitingPong: false,
+        pingsSent: 0,
+        pongsSeen: 0,
         attempt: 0,
         subscribeAttempt: 0,
         serverMaxKeys: null,
@@ -1131,12 +1230,15 @@ export class RelayPushSubscriber {
     if (this.pingIntervalMs <= 0) return;
     conn.pingTimer = setInterval(() => {
       if (conn.generation !== gen || !conn.ws || conn.ws.readyState !== 1) return;
+      // The return's own ping is out and waited on (`checkKeptStream`).
+      if (conn.returnPongTimer !== null) return;
       if (conn.awaitingPong) {
         this.teardownSocketOnly(conn);
         this.scheduleReconnect(conn);
         return;
       }
       conn.awaitingPong = true;
+      conn.pingsSent++;
       try {
         conn.ws.send(encodePingFrame());
       } catch {
@@ -1294,6 +1396,7 @@ export class RelayPushSubscriber {
       }
       return;
     }
+    if (msg.op === "pong") conn.pongsSeen++;
     if (msg.op === "unsubscribed" || msg.op === "pong") {
       return;
     }
@@ -1406,7 +1509,8 @@ export class RelayPushSubscriber {
       if (response.status !== 200) {
         retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"), this.now());
         if (response.status === 429) {
-          await this.inspectSse429Cap(conn, response);
+          await this.inspectSse429Cap(conn, response, abort.signal);
+          if (conn.generation !== gen || this.closed) return;
         } else {
           void response.body?.cancel().catch(() => {});
         }
@@ -1456,11 +1560,12 @@ export class RelayPushSubscriber {
     this.scheduleReconnect(conn, retryAfterMs);
   }
 
-  private async inspectSse429Cap(conn: RelayConn, response: Response): Promise<void> {
+  private async inspectSse429Cap(conn: RelayConn, response: Response, signal: AbortSignal): Promise<void> {
     try {
       if (!response.body) return;
       const reader = response.body.getReader();
-      const { value } = await reader.read();
+      // The connect timer is already cleared here: a body that never comes must not hold the stream open.
+      const value = await firstChunkWithin(reader, signal, this.connectTimeoutMs);
       void reader.cancel().catch(() => {});
       if (!value || value.byteLength > 4_096) return;
       const parsed: unknown = JSON.parse(utf8Decode(value));
@@ -1552,6 +1657,7 @@ export class RelayPushSubscriber {
 
     try {
       this.resetIdleTimer(conn, gen);
+      conn.sseLastByteAt = this.now();
       while (!abort.signal.aborted && conn.generation === gen && !this.closed) {
         const { done, value } = await reader.read();
         if (done) {
@@ -1561,6 +1667,7 @@ export class RelayPushSubscriber {
         }
         if (value.byteLength > 0) {
           this.resetIdleTimer(conn, gen);
+          this.sseBytesArrived(conn);
         }
         for (
           let offset = 0;
@@ -1725,11 +1832,17 @@ export class RelayPushSubscriber {
       clearTimeout(conn.idleTimer);
       conn.idleTimer = null;
     }
+    if (conn.returnPongTimer !== null) {
+      clearTimeout(conn.returnPongTimer);
+      conn.returnPongTimer = null;
+    }
     if (conn.cleanSessionTimer !== null) {
       clearTimeout(conn.cleanSessionTimer);
       conn.cleanSessionTimer = null;
     }
     conn.awaitingPong = false;
+    conn.pingsSent = 0;
+    conn.pongsSeen = 0;
     conn.wsOpened = false;
     conn.syncedKeys.clear();
     conn.pendingSubscribes = [];
@@ -1783,4 +1896,30 @@ function parseRetryAfterMs(header: string | null, nowMs = Date.now()): number | 
     return Math.max(0, dateMs - nowMs);
   }
   return undefined;
+}
+
+/**
+ * The first chunk `reader` gives, or `undefined` when none came within `ms` or `signal` aborted first. The caller
+ * cancels the reader, which settles a read left pending.
+ */
+async function firstChunkWithin(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal: AbortSignal,
+  ms: number,
+): Promise<Uint8Array | undefined> {
+  if (signal.aborted) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort = () => {};
+  const late = new Promise<undefined>((resolve) => {
+    onAbort = () => resolve(undefined);
+    timer = setTimeout(onAbort, ms);
+    unrefTimer(timer);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([reader.read().then(({ value }) => value), late]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
 }

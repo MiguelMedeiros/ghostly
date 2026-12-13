@@ -26,6 +26,7 @@ afterEach(() => {
   vi.doUnmock("../../components/identities/AddIdentityDialog");
   vi.doUnmock("../../components/identities/ComposerIdentities");
   vi.doUnmock("../../components/wallet/LightningAddressPay");
+  vi.doUnmock("../../components/identities/ContactIdentitiesPanel");
   vi.restoreAllMocks();
   localStorage.clear();
 });
@@ -275,4 +276,57 @@ describe("lazy sub-surfaces whose chunk fails to load", () => {
     await user.click(await screen.findByTestId("composer-identities-button"));
     expect(await screen.findByTestId("composer-identities-loaded")).toBeInTheDocument();
   });
+
+  it("a chat's contact identities panel whose chunk fails keeps the chat, closes back to the header's marks, and loads on the next open", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    let online = false;
+    vi.doMock("../../components/identities/ContactIdentitiesPanel", () => {
+      if (!online) throw new TypeError("Failed to fetch dynamically imported module");
+      return {
+        ContactIdentitiesPanel: ({ onClose }: { onClose: () => void }) => (
+          <div role="dialog" data-testid="contact-identities-loaded">
+            <button type="button" onClick={onClose}>Close identities</button>
+          </div>
+        ),
+      };
+    });
+
+    const { renderApp, ErrorBoundary } = await setupFreshApp();
+    const [{ Chat }, { saveSession }, { linkView }] = await Promise.all([
+      import("../../pages/Chat"),
+      import("../../lib/storage"),
+      import("../fakeEngine"),
+    ]);
+
+    const peer = "peer".padEnd(52, "p");
+    saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: peer, encKeyB64: "a2V5", label: "Ana", messages: [], createdAt: 1_700_000_000_000 });
+    const { user, engine } = renderApp(
+      <ErrorBoundary>
+        <Chat sessionId="chat-1" visible onCallChange={() => {}} callLayer={null} />
+      </ErrorBoundary>,
+    );
+    engine.on("ensureLink", () => ({ linkId: "link-1" })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null }));
+    engine.update({ links: [linkView({ peerPubKeyZ32: peer, profile: "paired-chat/1", pairing: { status: "ready" } } as never)] });
+
+    const marks = await screen.findByTestId("chat-identity-badges");
+    await user.click(marks);
+
+    const dialog = await screen.findByTestId("part-not-loaded-dialog");
+    expect(dialog).toHaveAttribute("role", "dialog");
+    expect(screen.queryByTestId("app-error")).not.toBeInTheDocument();
+    expect(screen.getByTestId("chat-name")).toBeInTheDocument();
+
+    // Escape closes the notice, the panel with it, and the keys are back on the header's marks.
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("part-not-loaded-dialog")).not.toBeInTheDocument());
+    expect(screen.getByTestId("chat-identity-badges")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("chat-identity-badges")).toHaveFocus();
+
+    // Online again, the next open loads the panel in place.
+    online = true;
+    await user.click(screen.getByTestId("chat-identity-badges"));
+    expect(await screen.findByTestId("contact-identities-loaded")).toBeInTheDocument();
+  }, 20_000);
 });

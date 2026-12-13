@@ -1,7 +1,7 @@
 import { WALLET_NETWORKS, parsePaymentAmount } from "@ghostly/core";
 import { useOutsideDismiss } from "../hooks/useDismiss";
 import { composingKey } from "../hooks/useComposition";
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { useI18n } from "../contexts/I18nContext";
 import { cardOn, rememberNetwork, rememberRail, rememberedRail, startNetwork, type ChatAccepts } from "../lib/chatPayments";
 import type { WalletNetwork, WalletPlatform } from "../lib/platform";
@@ -261,9 +261,16 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
   const amountRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (side === "cards") containerRef.current?.querySelector<HTMLElement>('[role=radio][tabindex="0"], [role=switch][tabindex="0"]')?.focus({ preventScroll: true });
-    else if (flipped) amountRef.current?.focus({ preventScroll: true });
+    else if (flipped) {
+      amountRef.current?.focus({ preventScroll: true });
+      amountRef.current?.scrollIntoView?.({ block: "nearest" });
+    }
   }, [side, flipped]);
-  useSheetRoom(containerRef);
+  useEffect(() => {
+    if (side === "back" && atRest && document.activeElement === amountRef.current) {
+      amountRef.current?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [side, atRest]);
 
   const send = async (confirmedReal = false) => {
     setError(null); setBusy("send");
@@ -284,19 +291,19 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
         const err = await onSend(value, memo, network, confirmedReal || undefined);
         if (err) setError(typeof err === "string" ? { tone: "error", title: err } : err); else onDone();
       }
-    } catch (e) { setError(e instanceof Error ? problemText(e, t) : { tone: "error", title: t("payments.composer.error.prepare") }); }
+    } catch (e) { setError(e instanceof Error ? problemText(e, t, "generic", network) : { tone: "error", title: t("payments.composer.error.prepare") }); }
     finally { setBusy(null); }
   };
   // The contact's app answers an ask with a request: review it here, as Pay on that request would. The wait is the ask's
   // own: the chat behind builds its review context and the card its wallet on every draw, and a poll keyed on those
   // started its 45 s again at each, so in a live chat it never gave up. It reads them as they are now instead.
-  const askWith = useRef({ reviewContext, bound, who, t });
-  askWith.current = { reviewContext, bound, who, t };
+  const askWith = useRef({ reviewContext, bound, who, t, network });
+  askWith.current = { reviewContext, bound, who, t, network };
   useEffect(() => {
     if (!asking) return;
     const started = Date.now();
     const timer = setInterval(() => {
-      const { reviewContext: context, bound, who, t } = askWith.current;
+      const { reviewContext: context, bound, who, t, network } = askWith.current;
       const answer = context && bound ? context.wallet.answerTo(asking) : undefined;
       if (answer && !answer.target && answer.federations) {
         // Fedimint, but no federation in common: their request carries an invoice of their federation instead.
@@ -311,7 +318,7 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
         clearInterval(timer);
         const token = answer.target.method === "usdt";
         void bound.preparePayment({ target: answer.target, amount: answer.amount, feeCap: token ? parsePaymentAmount("0.001", 18) : answer.target.method === "bitcoin" ? ONCHAIN_FEE_CAP : CASHU_FEE_CAP, payee: context.peer, linkId: answer.linkId, requestId: answer.id })
-          .then(setReview, (e: unknown) => setError(e instanceof Error ? problemText(e, t) : { tone: "error", title: t("payments.composer.error.prepare") }))
+          .then(setReview, (e: unknown) => setError(e instanceof Error ? problemText(e, t, "generic", network) : { tone: "error", title: t("payments.composer.error.prepare") }))
           .finally(() => setAsking(null));
       } else if (Date.now() - started > 45_000) {
         clearInterval(timer);
@@ -327,7 +334,7 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
     try {
       const err = await onRequest(method === "usdt" ? parsePaymentAmount(amount, decimals) : value, memo, method, rail, network, ...(card?.card ? [card.card] : []));
       if (err) setError(typeof err === "string" ? { tone: "error", title: err } : err); else onDone();
-    } catch (e) { setError(e instanceof Error ? problemText(e, t) : { tone: "error", title: t("payments.composer.error.request") }); }
+    } catch (e) { setError(e instanceof Error ? problemText(e, t, "generic", network) : { tone: "error", title: t("payments.composer.error.request") }); }
     finally { setBusy(null); }
   };
 
@@ -343,6 +350,8 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
   // The contact's and the card's names in the sheet's sentences are each their own <bdi>: in Arabic "Bob 🚀" read "🚀 Bob".
   const how = (id: ChatRail) => describe ? describe(id) : sendUnavailable && id !== "lightning" ? sendUnavailable : fillNames(t(HOW[id]), { name: who });
 
+  const hintId = useId();
+  const unclear = !!amountField.hint && !blocked;
   const back = (
     <div className={`payment-back${card ? ` wallet-card-${card.rail}` : ""}`} data-testid="payment-back" data-network={network}>
       <div className="payment-back-stripe" aria-hidden="true" />
@@ -361,11 +370,13 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
         {review && bound ? <PaymentReview key={review.id} review={review} wallet={bound} to={review.method === "cashu" ? who : undefined} onClose={onClose} onSent={onDone} /> : <>
           <label className="payment-back-amount" data-over={tooMuch || undefined}>
             <input ref={amountRef} data-testid="payment-amount" inputMode={decimals ? "decimal" : "numeric"} placeholder="0" aria-label={t("payments.composer.amountIn", { unit })}
-              aria-invalid={amountField.hint ? true : undefined} value={amountField.text} onChange={(e) => amountField.change(e.target.value)} />
+              aria-invalid={amountField.hint ? true : undefined} aria-describedby={unclear ? hintId : undefined} value={amountField.text} onChange={(e) => amountField.change(e.target.value)} />
             <span>{unit}</span>
           </label>
           <input className="payment-back-memo" placeholder={t("payments.composer.memo")} aria-label={t("payments.composer.memo")} maxLength={140} value={memo} onChange={(e) => setMemo(e.target.value)} />
-          <p className="payment-back-hint" data-testid={amountField.hint && !blocked ? "amount-unclear" : undefined}>{blocked ?? amountField.hint ?? (tooMuch ? t("payments.composer.tooMuch", { amount: formatAmount(holds!, t.language), unit }) : how(rail))}</p>
+          {/* An unclear amount's line is a new alert (its own key), read out when it shows, and it names the field: the
+              field's "invalid" alone never says why Request and Send went off. */}
+          <p key={unclear ? "unclear" : "how"} id={unclear ? hintId : undefined} role={unclear ? "alert" : undefined} className="payment-back-hint" data-testid={unclear ? "amount-unclear" : undefined}>{blocked ?? amountField.hint ?? (tooMuch ? t("payments.composer.tooMuch", { amount: formatAmount(holds!, t.language), unit }) : how(rail))}</p>
           {confirmSend ? <ConfirmRealMoney what={`${formatAmount(value, t.language)} ${unitFor(t, unit, value)}`} busy={busy !== null} onSend={() => void send(true)} onBack={() => setConfirmSend(false)} /> : <div className="payment-back-actions" data-turning={turning || undefined}>
             {/* The button at work is busy and `aria-disabled`, not disabled: the memo's Send anyway gives the focus back to
                 it as its work starts, and a disabled one would drop it to the page, there still when the work is refused. */}
@@ -409,7 +420,7 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
   const modes = onSaveMethods && (
     <span role="tablist" aria-label={t("payments.mode.label", { name: isolate(who) })} className="payment-modes" onKeyDown={modeKeys}>
       {MODES.map((m) => (
-        <button key={m} type="button" role="tab" data-testid={`payment-mode-${m}`} aria-selected={mode === m} tabIndex={mode === m ? 0 : -1} onClick={() => switchMode(m)} className="max-md:min-h-11">
+        <button key={m} type="button" role="tab" data-testid={`payment-mode-${m}`} aria-selected={mode === m} tabIndex={mode === m ? 0 : -1} onClick={() => switchMode(m)} className="touch:min-h-11">
           {t(m === "pay" ? "payments.mode.pay" : "payments.mode.accept")}
         </button>
       ))}
@@ -420,7 +431,7 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
   const noWallet = (
     <div className="payment-none" data-testid="payment-network-empty">
       <p className="composer-sheet-hint">{t("payments.composer.noNetworkWallets", { network: NETWORK_NAME[net] })}</p>
-      <button type="button" data-testid="payment-network-new" className="payment-network-new" onClick={() => { onClose(); nav.place("/wallet", { newWallet: { network: net } }); }}>
+      <button type="button" data-testid="payment-network-new" className="payment-network-new touch:min-h-11" onClick={() => { onClose(); nav.place("/wallet", { newWallet: { network: net } }); }}>
         {t("payments.composer.newNetworkWallet", { network: NETWORK_NAME[net] })}
         <ForwardArrow />
       </button>
@@ -440,7 +451,7 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
       onKeyDown={(e) => { if (e.key === "Escape" && !composingKey(e.nativeEvent, null) && !e.defaultPrevented && e.currentTarget.contains(e.target as Node)) { e.preventDefault(); onClose(); } }}
     >
       {side === "cards" ? <>
-        <ComposerSheetHead title={modes || (sendUnavailable ? t("payments.composer.request") : t("payments.mode.pay"))} who={fillNames(t("payments.composer.with"), { name: who })} before={onBack && <button type="button" className="deck-flip-turn" data-testid="payment-recipient-change" aria-label={t("payments.composer.chooseOther")} title={t("payments.composer.chooseOther")} onClick={onBack}>
+        <ComposerSheetHead title={modes || (sendUnavailable ? t("payments.composer.request") : t("payments.mode.pay"))} who={fillNames(t("payments.composer.with"), { name: who })} before={onBack && <button type="button" className="deck-flip-turn touch:min-h-[44px] touch:min-w-[44px]" data-testid="payment-recipient-change" aria-label={t("payments.composer.chooseOther")} title={t("payments.composer.chooseOther")} onClick={onBack}>
           <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" className="rtl:-scale-x-100"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>} />
         {!cards.length && state ? <div className="payment-none" data-testid="payment-no-wallet">
@@ -481,19 +492,3 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
 
 /** A card's test id in the chat: its kind and its network (`payment-card-cashu-testnet`). */
 export const paymentCardTestId = (id: string) => `payment-card-${id.replace(/:/g, "-")}`;
-
-/**
- * The room the sheet has over the composer on a desktop: from its bottom edge (over the message field) up to the
- * window's top. Past that it scrolls, its action kept in view (payment-composer.css), so a short window (the
- * extension's side panel, a laptop split in two) still reaches Use and Save. A phone's sheet has its own height.
- */
-function useSheetRoom(ref: RefObject<HTMLElement | null>) {
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const fit = () => el.style.setProperty("--sheet-room", `${Math.max(180, Math.floor(el.getBoundingClientRect().bottom - 8))}px`);
-    fit();
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
-  }, [ref]);
-}
