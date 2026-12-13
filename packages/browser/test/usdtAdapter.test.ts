@@ -457,6 +457,7 @@ describe("the coordinator with the token adapter", () => {
     const records = new Map<string, SavedIntent>();
     const repo: IntentRepository = {
       get: async (id) => structuredClone(records.get(id)), list: async () => structuredClone([...records.values()]),
+      reviews: async () => structuredClone([...records.values()].map((v) => v.review)),
       put: async (v) => { records.set(v.review.id, structuredClone(v)); },
       cancel: async (id) => { const v = records.get(id)!; v.review.state = "cancelled"; return structuredClone(v); },
       claim: async (id) => { const v = records.get(id); if (!v || v.review.state !== "pending") throw new Error("already submitted"); v.review.state = "submitted"; return structuredClone(v); },

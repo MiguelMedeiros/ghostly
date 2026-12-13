@@ -20,7 +20,10 @@ const KEYS: Record<string, TranslationKey> = {
   "too-large": "apps.errors.tooLarge",
   "other-app": "apps.errors.otherApp",
   rollback: "apps.errors.rollback",
+  // Install's clash with a version you have: Ghostly kept yours.
   equivocation: "apps.errors.equivocation",
+  // A card's link holding another build under the number it named: nothing is installed, so nothing was kept.
+  "other-copy": "apps.errors.otherCopy",
   expired: "apps.errors.expired",
   revoked: "apps.errors.revoked",
   removed: "apps.errors.removed",
@@ -69,6 +72,11 @@ const UPDATE_KEYS: Record<string, TranslationKey> = {
   "needs-files": "apps.errors.updateFilesGone",
   // Installed or dropped meanwhile (another tab, a check): nothing was refused, the screen shows what is installed now.
   "no-update": "apps.errors.updateGone",
+  // The update's own version revoked or taken down since the check found it (a revocation or a store's takedown by its
+  // digest): said of the update. "This version" and "this app" under the installed version's header said that one
+  // stopped, which runs; one stopped too says so in its own line.
+  revoked: "apps.errors.updateRevoked",
+  removed: "apps.errors.updateRemoved",
 };
 
 /** The longer story behind an ⓘ beside an error's line, for the errors that have one. */

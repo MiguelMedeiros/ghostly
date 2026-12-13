@@ -3,6 +3,7 @@
 // two files never drift from the pages. Nothing here is text per WISP: a WISP's line is its header's Summary row.
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { publishedFiles, publishedLinks } from "./doc-links.mjs";
 
 export const SITE = "https://ghostly.tools";
 const REPO = "https://github.com/MiguelMedeiros/ghostly";
@@ -152,8 +153,11 @@ ${[
  */
 export function llmsFull(entries, numbering, read) {
   const part = (url, body) => `<!-- Source: ${url} -->\n\n${body.trim()}\n`;
+  // The key documents come from the repository as written: their relative links are made whole, as the sync does
+  // for the published copies, since this file is read from the site's root.
+  const published = publishedFiles(entries.map((e) => e.sourcePath), numbering);
   const parts = [
-    ...KEY_DOCS.map((path) => part(`${REPO}/blob/main/${path}`, read(path))),
+    ...KEY_DOCS.map((path) => part(`${REPO}/blob/main/${path}`, publishedLinks(read(path), path, published))),
     ...wispsOf(entries, numbering).map((e) => part(`${SITE}/reference/${e.file}`, read(`apps/website/public/reference/${e.file}`))),
     ...HOW.map(([file]) => part(`${SITE}/reference/${file}`, read(`apps/website/public/reference/${file}`))),
   ];

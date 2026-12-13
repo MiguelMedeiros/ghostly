@@ -78,9 +78,9 @@ test.describe("group payments", () => {
 
     // Alice asks Bob. Only Bob can pay it; Carol sees it happen.
     await request(alice, "Bob", 21, "tacos");
-    await expect(timeline(alice).getByTestId("group-pay-caption").filter({ hasText: "You asked Bob" })).toContainText("Waiting for payment");
+    await expect(timeline(alice).getByTestId("group-pay-caption").filter({ hasText: "You asked \u2068Bob\u2069" })).toContainText("Waiting for payment");
     const carolSees = timeline(carol).getByTestId("group-pay-note").filter({ hasText: "tacos" });
-    await expect(carolSees.getByTestId("group-pay-note-title")).toHaveText("Alice asked Bob", { timeout: 60_000 });
+    await expect(carolSees.getByTestId("group-pay-note-title")).toHaveText("\u2068Alice\u2069 asked \u2068Bob\u2069", { timeout: 60_000 });
     await expect(carolSees).toHaveAttribute("data-state", "open");
     await expect(carolSees.getByTestId("payment-pay")).toHaveCount(0);
     await expect(timeline(carol).getByTestId("payment-bubble").filter({ hasText: "tacos" })).toHaveCount(0);
@@ -92,10 +92,10 @@ test.describe("group payments", () => {
     // Alice asks the whole group. Carol pays; Bob sees it paid by Carol and cannot pay it any more.
     await request(alice, "group", 10, "tip jar");
     for (const p of [bob, carol]) await expect(timeline(p).getByTestId("payment-bubble").filter({ hasText: "tip jar" }).getByTestId("payment-pay")).toBeVisible({ timeout: 90_000 });
-    await expect(timeline(bob).getByTestId("group-pay-caption").filter({ hasText: "Alice asked the group" })).toContainText("Waiting for payment");
+    await expect(timeline(bob).getByTestId("group-pay-caption").filter({ hasText: "\u2068Alice\u2069 asked the group" })).toContainText("Waiting for payment");
     await pay(carol, "tip jar");
     for (const p of [alice, bob, carol]) {
-      await expect(timeline(p).getByTestId("group-pay-caption").filter({ hasText: "asked the group" })).toContainText(p === carol ? "Paid by you" : "Paid by Carol", { timeout: 90_000 });
+      await expect(timeline(p).getByTestId("group-pay-caption").filter({ hasText: "asked the group" })).toContainText(p === carol ? "Paid by you" : "Paid by \u2068Carol\u2069", { timeout: 90_000 });
       await expect(timeline(p).getByTestId("payment-bubble").filter({ hasText: "tip jar" }).first().getByTestId("payment-state")).toHaveText(/Paid|Received/);
     }
     await expect(timeline(bob).getByTestId("payment-bubble").filter({ hasText: "tip jar" }).getByTestId("payment-pay")).toHaveCount(0);
