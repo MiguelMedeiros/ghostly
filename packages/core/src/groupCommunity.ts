@@ -1398,6 +1398,8 @@ export class CommunitySession {
   private queue = Promise.resolve();
   /** When the commit I follow last changed (`adopt`), by `hooks.clock`. */
   private chainMovedAt = 0;
+  /** The tip the held leave requests were last checked at (`chooseBranch`); none yet in this run or since a checkpoint. In memory only. */
+  private leavesCheckedAt: string | undefined;
   /** My frames said again in this run (`e:h16:n`) → the id of the message they first were. In memory only. */
   private resealedFrom = new Map<string, string>();
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2116,7 +2118,13 @@ export class CommunitySession {
     // in under a newer admission (`leaveStands`), as committing it drops it on a hub: a member who never commits kept up
     // to 64 for members long gone, and handed them on in every sync answer.
     // One a lost fork drops is held again from the dropped commit (`holdDroppedLeaves`).
-    this.state.pendingLeaves = this.state.pendingLeaves.filter(r => rosterHas(this.roster, r.s) && leaveStands({ g: this.id, ...r }, this.ancestry(this.topHash), this.state.checkpoint));
+    // Past the tip they were last checked at, only an `add` of its member changes a request's answer: each one checked
+    // again at every commit walked the history down to its member's admission and checked that signature, so a catch-up
+    // of 1,000 commits while holding 64 was 64,000 checks (~1.3 ms each in JavaScript).
+    const from = this.leavesCheckedAt === undefined ? undefined : this.mainIndex.get(this.leavesCheckedAt);
+    const admitted = from === undefined ? undefined : new Set(this.state.chain.slice(from + 1).filter(c => c.k === "add").map(c => c.s));
+    this.state.pendingLeaves = this.state.pendingLeaves.filter(r => rosterHas(this.roster, r.s) && ((admitted && !admitted.has(r.s)) || leaveStands({ g: this.id, ...r }, this.ancestry(this.topHash), this.state.checkpoint)));
+    this.leavesCheckedAt = this.topHash;
     // Saved at once only when my place in the group changed (removed, left, lost, back in); otherwise within a second, as
     // messages are. Each commit of a catch-up saved the whole state: 1,000 commits were 1,051 whole-record writes, 241 MB
     // of journal on the CLI store (agents#1767). A save lost to a crash is asked again at the next sync: the commits are on
@@ -2508,6 +2516,8 @@ export class CommunitySession {
       else delete this.state.compacted;
       this.state.checkpoint = cp;
       this.state.chain = this.state.chain.slice(idx);
+      // A leave past a checkpoint holds only with its admission's `ls3`: every held request is checked again.
+      this.leavesCheckedAt = undefined;
       if (this.state.metaPast) {
         const keptPast = this.state.metaPast.filter(m => m.e >= cp.e);
         if (keptPast.length) this.state.metaPast = keptPast;

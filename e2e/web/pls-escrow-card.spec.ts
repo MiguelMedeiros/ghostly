@@ -842,6 +842,15 @@ test(
     await buyer.page.goto(`/#/group/${groupId}`);
     await expect(barById(buyer, escrowCoopId)).toBeVisible({ timeout: 60_000 });
 
+    // The bar above is the Buyer's own state: the four reloads left its group links to come back. A line both
+    // members see proves the Buyer reaches them again before the tamper proposal's 60 s waits start.
+    await say(buyer, "Back after the appearance checks, proposing the tamper test.");
+    for (const p of [seller, arbitrator]) {
+      await expect(
+        chat(p).getByText("Back after the appearance checks, proposing the tamper test."),
+      ).toBeVisible({ timeout: 120_000 });
+    }
+
     // -------------------------------------------------------------------------
     // Scenario D: Tampered card.address auto-expands hard red Security Block Shield!
     // -------------------------------------------------------------------------

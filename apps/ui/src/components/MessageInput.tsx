@@ -321,6 +321,28 @@ export function MessageInput({
     if (!locked && (!active || active === document.body)) (touchOnly() ? plusRef : textareaRef).current?.focus({ preventScroll: true });
   });
 
+  // Send pressed from the keyboard (a click never takes the focus from the field): the field empties, so the mic takes
+  // Send's place, or Send is disabled where nothing records, and the focus fell to the page. It goes back to the field;
+  // one disabled for the send gets it once it is enabled again. On a touch screen the field would bring up the
+  // keyboard: the +. A send refused with its words kept leaves Send as it was, with the focus.
+  const sendButtonRef = useRef<HTMLButtonElement | null>(null);
+  const sendHadFocus = useRef(false);
+  const sendRef = useCallback((button: HTMLButtonElement) => {
+    sendButtonRef.current = button;
+    return () => { sendHadFocus.current = document.activeElement === button; sendButtonRef.current = null; };
+  }, []);
+  useLayoutEffect(() => {
+    const gone = sendHadFocus.current;
+    sendHadFocus.current = false;
+    const active = document.activeElement, send = sendButtonRef.current;
+    const lost = gone ? !active || active === document.body || !active.isConnected : !!send && active === send && send.disabled;
+    if (!lost || locked) return;
+    const input = textareaRef.current;
+    if (touchOnly()) plusRef.current?.focus({ preventScroll: true });
+    else if (input?.disabled) focusedWhenDisabled.current = true;
+    else input?.focus({ preventScroll: true });
+  });
+
   // Answering a message: the words go in the field at once, as in WhatsApp.
   const replyKey = reply?.key;
   useEffect(() => {
@@ -1127,6 +1149,20 @@ export function MessageInput({
 
   // With the sheet open the composer is behind its veil, outside the dialog: what it has to say is said on the sheet.
   const sheetOpen = !!attached && !locked;
+  // The Camera closes at the lock, its camera let go (CameraCapture's cleanup, a stream that comes later too): the app
+  // stays mounted under the lock, and the camera stayed on there, its light lit. The unlock leaves it closed, the focus
+  // where its close gives it back, the +.
+  const cameraByLock = useRef(false);
+  useEffect(() => {
+    if (locked) {
+      if (showCamera) { cameraByLock.current = true; setShowCamera(false); }
+      return;
+    }
+    if (!cameraByLock.current) return;
+    cameraByLock.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body) plusRef.current?.focus({ preventScroll: true });
+  }, [locked, showCamera]);
   // The card moves between the composer and the sheet, a new one: the pointer or the focus on the old one holds nothing.
   useEffect(() => {
     toastHeld.current = { pointer: false, focus: false };
@@ -1302,12 +1338,13 @@ export function MessageInput({
             onRecordingChange={(taking) => onTyping?.(taking, "recording")}
           />
         ) : <button
+          ref={sendRef}
           aria-label={sendsTranslated && translation?.language ? t("composer.translate.sendTranslated", { language: languageName(translation.language, language) }) : t("composer.sendMessage")}
           // The field keeps the focus: a tap on Send would take it (and on a phone close the keyboard) mid-conversation.
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => previewOpen ? submitTranslated() : handleSubmit()}
           disabled={disabled || !text.trim()}
-          className="composer-send w-11 h-11 max-md:w-12 max-md:h-12 flex items-center justify-center bg-accent rounded-full text-on-accent hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer shrink-0"
+          className="composer-send w-11 h-11 touch:w-12 touch:h-12 flex items-center justify-center bg-accent rounded-full text-on-accent hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer shrink-0"
         >
           {/* Points where the message goes: to the left where the app reads right to left. */}
           <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className="rtl:-scale-x-100">
@@ -1393,7 +1430,7 @@ export function MessageInput({
             <DocumentGlyph />{t("composer.dropFiles")}
           </p>
         </div>, dragging)}
-      {showCamera && onSendFile && (
+      {showCamera && !locked && onSendFile && (
         <CameraCapture onClose={() => setShowCamera(false)} onSend={(file) => {
           setShowCamera(false);
           void onSendFile(file).then((err) => { if (err) showToast(err); });

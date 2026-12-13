@@ -87,6 +87,13 @@ export function appsRunning(): boolean {
   return running.size > 0;
 }
 
+/** The digest of the version running in the chat `linkId` under `ref`, as its opener registered it, if one runs there. */
+export function runningDigest(ref: string, linkId: string): string | undefined {
+  let digest: string | undefined;
+  for (const entry of running) if (entry.ref === ref && entry.linkId === linkId) digest = entry.digest;
+  return digest;
+}
+
 /** Why an open that the profile's lock overtook did not start. */
 export const LOCKED = "The profile locked before the app started";
 

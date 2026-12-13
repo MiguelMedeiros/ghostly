@@ -134,13 +134,31 @@ function callNode(raw: string, ref: string, groupId: string): string {
 /**
  * A group this profile administers or is in, not only an invitation: before, the engine answered `group rename`,
  * `picture`, `link`, `rotate` and `invite` on an invitation not yet joined with "Group not found" (engine, exit 1),
- * while `group show` listed it, and `remove`/`admin` said "No member" of a member list it had not received yet.
+ * while `group show` listed it, and `remove`/`admin` said "No member" of a member list it had not received yet. Nor one
+ * this profile is out of (removed, or left) or whose community let it in and then counted it out (`lost`, while it
+ * asks to be let in again): refused with why, as `group send`, `pin` and `group typing` are. Before, a community's
+ * engine said "You were removed from this group" in words alone, `engine` (a bot retries it), to all but `link` and
+ * `call`, and to all of them for `lost`. `outOf` lets `lost` through for its waits only.
  */
 function joined(ctx: ApiContext, params: Params, twin?: string): GroupView {
   const group = groupOf(ctx, params, twin);
-  const yet = notInYet(group, str(params, "group", true));
+  const lost = group.status === "lost" ? group.statusReason ?? "You are not in this group" : null;
+  const yet = notInYet(group, str(params, "group", true)) ?? outOf(group) ?? lost;
   if (yet) throw new CliError("refused", yet);
   return group;
+}
+
+/**
+ * A change only the admin makes, refused to a member who is not, before the member it names is looked up, in the
+ * words a private group's engine says it. Before, `group admin <g> Ana` told a plain member to use Ana's key and
+ * `group remove <g> <a name nobody has>` that there is no such member, and only the key given did the engine refuse
+ * it: a community's in words alone, "Only the admin can do that". A profile out of the group (removed, or the admin of
+ * a group that forked: `isAdmin` is false for both) is told why first, as `group call` tells it.
+ */
+function adminOnly(group: GroupView, refusal: string): void {
+  const out = outOf(group);
+  if (out) throw new CliError("refused", out);
+  if (!group.isAdmin) throw new CliError("refused", refusal);
 }
 
 /** The member `params.member` names in `group`, this profile's own name said to be it; by its key only for a grant. */
@@ -177,6 +195,7 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
   },
   async "group.remove"(ctx, params) {
     const group = joined(ctx, params);
+    adminOnly(group, "Only the admin can change the members of this group");
     const removed = member(ctx, group, params);
     await node(ctx).removeGroupMember({ groupId: group.id, key: removed.key });
     // While the link is on, whoever holds it joins (WISP 902 § Entry link), the member just removed too: said as the
@@ -187,6 +206,7 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
   },
   async "group.admin"(ctx, params) {
     const group = joined(ctx, params);
+    adminOnly(group, "Only the admin can hand the admin role over");
     const chosen = member(ctx, group, params, true);
     // A community member whose signed leave this admin holds (no hub committed it yet) is still listed, and the engine
     // refuses it in words that name nobody: said as a refusal naming the member. Before, `engine`, read as a fault.
@@ -202,6 +222,7 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     const group = joined(ctx, params);
     // Refused here as `group call` refuses a private group: the engine's refusal came out as `engine`, read as a fault.
     if (group.profile === "community") throw new CliError("refused", `${group.name} is a community: it chooses its hubs by itself; group hub is for a private group past 16 members`);
+    adminOnly(group, "Only the admin can choose the group's hubs");
     const role = str(params, "role") ?? "auto";
     if (!["pin", "exclude", "auto"].includes(role)) throw new CliError("bad_request", "role is pin, exclude or auto");
     await node(ctx).setGroupHub({ groupId: group.id, key: member(ctx, group, params, role === "pin").key, role: role === "auto" ? null : role as "pin" | "exclude" });
@@ -217,15 +238,14 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
   },
   async "group.rotate"(ctx, params) {
     const group = joined(ctx, params);
+    adminOnly(group, "Only the admin can renew the group's secret");
     await node(ctx).rotateGroup({ groupId: group.id });
     return view(ctx, group.id, params);
   },
   async "group.link"(ctx, params) {
+    // A member removed (or gone) is refused (`joined`): before, it got the link it held when it was removed, exit 0,
+    // though `group show` said link null and the admin may have reset it or turned it off since.
     const group = joined(ctx, params);
-    // A member removed (or gone) is refused as `group send` is: before, it got the link it held when it was removed,
-    // exit 0, though `group show` said link null and the admin may have reset it or turned it off since.
-    const out = outOf(group);
-    if (out) throw new CliError("refused", out);
     // On unless `on` says otherwise; an `on` that is no boolean ("false", 0) is refused, never read as on.
     const on = params.on === undefined || bool(params, "on"), reset = bool(params, "reset");
     if (!on && reset) throw new CliError("bad_request", "on: false turns the link off: not with reset");
@@ -246,12 +266,9 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     return { group: group.id, picture: !bool(params, "clear") };
   },
   async "group.call"(ctx, params) {
+    // A profile out of the group (removed, or the admin who left) is told why (`joined`): before, "Only the admin" to them all.
     const group = joined(ctx, params);
     if (group.profile !== "community") throw new CliError("refused", `${group.name} is a private group: only a community group has calls through a node`);
-    // A profile out of the group (removed, or the admin who left) is told why, as the engine's rename and picture say
-    // it: before, "Only the admin" to them all.
-    const out = outOf(group);
-    if (out) throw new CliError("refused", out);
     if (!group.isAdmin) throw new CliError("refused", `Only the admin of ${group.name} sets its call node`);
     const ref = str(params, "group", true), raw = str(params, "sfu");
     const e2ee = params.e2ee === undefined || params.e2ee === null ? undefined : bool(params, "e2ee");

@@ -31,12 +31,13 @@ const ELSEWHERE: Record<string, string> = {
  * The tokens of a string, isolated runs left out, that are written left to right and end (or start) on punctuation of
  * their own: a `/ < > =` after the last Latin letter or digit, an ellipsis that belongs to the token (inside
  * parentheses, or after a `: / =`), or a `< … /` right before it. A `{{value}}` counts as Latin; an ellipsis that ends
- * a sentence (`MP4…`, `{{name}}…`) and a colon or bracket of the sentence are left alone.
+ * a sentence (`MP4…`, `{{name}}…`) and a colon or bracket of the sentence are left alone. Three dots are an ellipsis
+ * too: `(bc1p...).` showed as `(...bc1p).`.
  */
 function looseTokens(text: string): string[] {
   const bare = text.replace(new RegExp(`${LRI}[^${PDI}]*${PDI}`, "g"), " ");
   return bare.split(/\s+/).filter((token) => {
-    const latin = token.replace(/\{\{\w+\}\}/g, "X");
+    const latin = token.replace(/\{\{\w+\}\}/g, "X").replace(/\.\.\./g, "…");
     const tail = /[A-Za-z0-9][^A-Za-z0-9\u0600-\u06ff]*$/.exec(latin);
     const end = tail ? tail[0].slice(1) : "";
     const before = tail ? latin.slice(0, tail.index + 1) : "";
@@ -60,6 +61,9 @@ const NAMED: readonly (readonly [string, string])[] = [
   ["identities.nostr.picturePlaceholder", "https://…"],
   ["wallet.source.providers.core-lightning.description", "wss://"],
   ["wallet.source.providers.core-lightning.fields.url.help", "bind-addr=ws:…"],
+  ["settings.escrowMainnetBetaHint", "bc1p..."],
+  ["settings.escrowMainnetBetaDialogBody", "bc1p..."],
+  ["settings.escrowMainnetBetaAck", "bc1p..."],
 ];
 
 describe("Latin tokens in right-to-left strings", () => {

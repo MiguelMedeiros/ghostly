@@ -7,7 +7,7 @@ import {
 } from "@ghostly/core";
 import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupView, StoredGroup, StoredMessage } from "../shared/types";
 import { groupReply } from "../shared/replies";
-import { FramesTaken, GROUP_BOOT_WINDOW, GROUP_SUMMARY_SCAN, arrivalNow, cameAt, countWaitingJoin, editKey, dropMarks, eventTime, JOIN_GIVE_UP_MS, joinKnockWait, loadMarks, loadMarksFromSummary, loadNewest, markCame, mentionAt, mentionFields, noteCame, noteSyncedGroupMessage, peerMessageAt, resolveSummaryMarks, unmark, type GroupMarks, type GroupStore, type MarkedBy, type GroupsHost } from "./groups";
+import { FramesTaken, GROUP_BOOT_WINDOW, GROUP_SUMMARY_SCAN, arrivalNow, cameAt, countWaitingJoin, editKey, dropMarks, eventTime, forgetMentions, JOIN_GIVE_UP_MS, joinKnockWait, loadMarks, loadMarksFromSummary, loadNewest, markCame, marksMoved, mentionAt, mentionFields, noteCame, noteSyncedGroupMessage, peerMessageAt, resolveSummaryMarks, unmark, type GroupMarks, type GroupStore, type GroupsHost } from "./groups";
 import { GroupLineOrder } from "./groupLineOrder";
 import { HubClocks } from "./hubClocks";
 import { traceJoin } from "./joinTrace";
@@ -281,6 +281,12 @@ const LEFT_FOLLOW_MS = 10 * 60_000;
  */
 const LEAVE_AGAIN_MS = 30_000;
 /**
+ * How long ago something last went at `at` (a leave said, a look, a farewell). One later than `now` went before the
+ * device clock was set back (an automatic time correction, a wrong date put right): long ago. Read as "not yet", what
+ * waits on it stayed shut for as long as the clock went back.
+ */
+const sinceLast = (at: number, now: number): number => at <= now ? now - at : Infinity;
+/**
  * A role that reached my leave goes on this long after: the leave its giver said right after its `role` commit (an
  * admin's leave does) is heard first, so the role does not go back to a leaver.
  */
@@ -453,8 +459,8 @@ export class Communities {
   /** The latest message from another member, per group: what makes it unread in the list. */
   private readonly lastPeerMessageAt = new Map<string, number>();
   private readonly lastMentionAt = new Map<string, number>();
-  /** The maps above, and what moved them last (`markCame`, `unmark`). */
-  private readonly marks: GroupMarks = { lastMessageAt: this.lastMessageAt, lastPeerMessageAt: this.lastPeerMessageAt, lastMentionAt: this.lastMentionAt, by: new Map() };
+  /** The maps above, what moved them last (`markCame`, `unmark`), and the "@"s the mark goes back to. */
+  private readonly marks: GroupMarks = { lastMessageAt: this.lastMessageAt, lastPeerMessageAt: this.lastPeerMessageAt, lastMentionAt: this.lastMentionAt, by: new Map(), mentions: new Map() };
   private readonly refused = new Map<string, number>();
   private readonly lastKnock = new Map<string, number>();
   /** Joiners: groups whose knock is out (published), and the knock record it is in. */
@@ -481,7 +487,12 @@ export class Communities {
   private readonly lineOrder: GroupLineOrder;
 
   constructor(private readonly host: GroupsHost, private readonly store: GroupStore, private readonly timings: CommunityTimings = COMMUNITY_TIMINGS, private readonly random: () => number = Math.random) {
-    this.lineOrder = new GroupLineOrder(host);
+    // Rows placed again: the "@"s `MentionsBack` keeps may no longer go newest first.
+    this.lineOrder = new GroupLineOrder({
+      placeAgain: host.placeAgain && (async (linkId, ids) => {
+        try { await host.placeAgain!(linkId, ids); } finally { forgetMentions(this.marks, linkId.slice(MESSAGE_LINK("").length)); }
+      }),
+    });
   }
 
   /** Application frames and pair payloads handed to the engine, one after the other per group. */
@@ -593,8 +604,8 @@ export class Communities {
   /** A community as kept here, to change in place and save (`Groups.setPin`). */
   record(groupId: string): StoredGroup | undefined { return this.stored.get(groupId); }
 
-  /** What moved this group's marks last (`markCame`). */
-  markedBy(groupId: string): MarkedBy | undefined { return this.marks.by.get(groupId); }
+  /** Whether `unmark` has something to do for this message (`marksMoved`). */
+  movedMarks(groupId: string, messageId: string): boolean { return marksMoved(this.marks, groupId, messageId); }
 
   /** A message deleted for everyone left this device: the marks it set go back (`unmark` in groups.ts); `mentionOnly`, its "@" alone. */
   async unmark(groupId: string, removed: StoredMessage, mentionOnly = false): Promise<void> {
@@ -729,7 +740,7 @@ export class Communities {
       if (s.status === "active" && s.roster.length === 1) return link.g;
       // The link opened is kept: told meanwhile that it is out, it knocks there (`tick`).
       if (s.status === "active") {
-        if (s.entryKey) await this.startJoining(door ? link : { g: link.g, host: s.entryKey }, s.state.seedB64, this.now(), true, door ? undefined : link.host);
+        await this.startJoining(door ? link : { g: link.g, host: s.entryKey }, s.state.seedB64, this.now(), true, door ? undefined : link.host);
         return link.g;
       }
       // Removed (or its admission lost): let in again by whoever is at the door, with the same key at the door it
@@ -773,6 +784,7 @@ export class Communities {
    */
   private async checkTurnedKnock(group: StoredGroup, s: CommunitySession, now: number): Promise<boolean> {
     const joining = group.joining!, link = this.knockLink(joining);
+    if (!link.host) { await this.endCheck(group); return false; }
     if (link.host !== joining.host) { await this.startJoining(link, this.rejoinSeed(s, link), now); return true; }
     delete joining.check;
     await this.store.putGroup(group);
@@ -781,19 +793,21 @@ export class Communities {
 
   /**
    * `check`: a member, as far as this device knows, asking the door whether it still is (`joinByLink`); `opened`, the
-   * entry key of the link it opened when that is not the door.
+   * entry key of the link it opened when that is not the door. While the link last known here is off (`link.host === ""`),
+   * nothing is opened or asked until a hub says this device is out (`checkTurnedKnock`).
    */
   private async startJoining(link: GroupEntryLink, seedB64: string, since: number, check = false, opened?: string): Promise<void> {
     this.lastKnock.delete(link.g); this.knocked.delete(link.g); this.knockAt.delete(link.g); this.knockingWith.delete(link.g); this.knockRead.delete(link.g);
     this.knockingSince.delete(link.g); this.gaveUp.delete(link.g); this.toldFull.delete(link.g);
     const before = this.stored.get(link.g)?.joining;
-    const linkId = await this.host.openEntry(link, "guest", seedB64, link.host);
-    if (before && before.linkId !== linkId) await this.host.closeEdge(before.linkId);
+    const linkId = link.host ? await this.host.openEntry(link, "guest", seedB64, link.host) : "";
+    if (before?.linkId && before.linkId !== linkId) await this.host.closeEdge(before.linkId);
     const group: StoredGroup = this.stored.get(link.g) ?? { id: link.g, createdAt: since };
     group.joining = { g: link.g, host: link.host, seedB64, linkId, name: group.community?.name ?? "", inviter: "", pieces: [], since, ...(check && { check: true }), ...(check && opened && { opened }) };
     this.stored.set(link.g, group);
     await this.store.putGroup(group);
     this.host.emit(undefined, link.g);
+    if (!link.host) return;
     traceJoin(link.g, "join.start");
     void this.knock(group, since).catch(() => {});
   }
@@ -821,13 +835,13 @@ export class Communities {
     countWaitingJoin(this.host, g, this.now(), false);
     traceJoin(g, "join.replaced");
     await this.store.putGroup(group);
-    await this.host.closeEdge(joining.linkId);
+    if (joining.linkId) await this.host.closeEdge(joining.linkId);
     this.host.emit(undefined, g);
   }
 
   /** The joiner's side of the link's entry session, opened again where it is gone (the same key, so the same session). */
   private async reopenEntry(joining: NonNullable<StoredGroup["joining"]>): Promise<void> {
-    if ([...this.host.entries(joining.g).values()].includes(joining.linkId)) return;
+    if (!joining.host || [...this.host.entries(joining.g).values()].includes(joining.linkId)) return;
     await this.host.openEntry({ g: joining.g, host: joining.host }, "guest", joining.seedB64, joining.host);
   }
 
@@ -838,7 +852,7 @@ export class Communities {
     delete group.joining;
     this.lastKnock.delete(group.id); this.knocked.delete(group.id); this.knockAt.delete(group.id);
     this.knockingWith.delete(group.id); this.knockRead.delete(group.id);
-    await this.host.closeEdge(joining.linkId);
+    if (joining.linkId) await this.host.closeEdge(joining.linkId);
     await this.store.putGroup(group);
     this.host.emit(undefined, group.id);
   }
@@ -970,17 +984,18 @@ export class Communities {
       // sends a commit again unasked (the one that made me the admin, lost on its way, left the group a departed admin
       // for good); every few seconds while the secret of my tip is missing (a fresh one sealed to me was lost). Only what
       // I still read comes back: epochs before the commit that takes me out.
-      if (now - (left.askedAt ?? 0) >= (s.leftWaitsForSecret ? 5_000 : 30_000)) {
+      if (sinceLast(left.askedAt ?? 0, now) >= (s.leftWaitsForSecret ? 5_000 : 30_000)) {
         left.askedAt = now;
         const ready = [...this.host.edges(groupId)].filter(([key, id]) => key !== s.myKey && this.host.linkReady(id, 2) && rosterHas(s.roster, key)).map(([key]) => key);
         for (const key of ready.slice(0, 3)) s.catchUp(key);
       }
       if (s.admin !== s.myKey) left.handOnAt = undefined;
-      else if (left.handOnAt === undefined) left.handOnAt = now + LEFT_HAND_ON_MS;
+      // (A wait set before the device clock went back holds one wait from now, not that plus the step.)
+      else if (left.handOnAt === undefined || left.handOnAt > now + LEFT_HAND_ON_MS) left.handOnAt = now + LEFT_HAND_ON_MS;
       else if (now >= left.handOnAt) await this.handOn(groupId, now);
     }
     // Still in, and following: no commit took my leave yet, so it is said again to the members I am connected to.
-    if (this.leftBehind.get(groupId) !== left || !rosterHas(s.roster, s.myKey) || now - left.saidAt < LEAVE_AGAIN_MS) return;
+    if (this.leftBehind.get(groupId) !== left || !rosterHas(s.roster, s.myKey) || sinceLast(left.saidAt, now) < LEAVE_AGAIN_MS) return;
     left.saidAt = now;
     for (const [key, linkId] of this.host.edges(groupId)) if (key !== s.myKey && rosterHas(s.roster, key) && this.host.linkReady(linkId, 2)) this.sendTo(linkId, left.frame);
   }
@@ -1066,6 +1081,8 @@ export class Communities {
   async replaceLink(groupId: string, off = false): Promise<string> {
     const s = this.require(groupId);
     if (!s.isAdmin) throw new Error("Only the admin can replace or turn off the group's link");
+    // Off already: as for a private group, nothing changes, and no other `link` commit grows the chain every member keeps.
+    if (off && !s.entryKey) return "";
     await this.closeEntries(groupId);
     const live = this.live.get(groupId);
     if (live) { live.unanswered = undefined; live.unansweredTold = false; }
@@ -1104,6 +1121,7 @@ export class Communities {
     this.live.delete(groupId);
     this.stored.delete(groupId);
     dropMarks(this.marks, groupId);
+    this.eventTimes.delete(groupId);
     this.knockingWith.delete(groupId);
     this.knockRead.delete(groupId);
     this.knockingSince.delete(groupId);
@@ -1151,27 +1169,32 @@ export class Communities {
       if (group.joining?.check && live && live.session.status !== "active" && await this.checkTurnedKnock(group, live.session, now)) continue;
       if (group.joining && (this.knocking(group, live) || group.joining.check) && !this.gaveUp.has(group.id) && !group.joining.replaced) {
         const knocking = this.knocking(group, live), waited = now - group.joining.since;
-        // Knocking stops as soon as a member's side of the entry session is seen, before it is up: that one is answering.
-        const answered = this.host.linkReady(group.joining.linkId, 2) || !!this.host.linkSeen?.(group.joining.linkId);
-        const since = this.knockingSince.get(group.id);
-        if (since === undefined || answered) this.knockingSince.set(group.id, now);
-        // The first tick of a run: the entry session a join gave up in the run before is back.
-        if (since === undefined) await this.reopenEntry(group.joining).catch(() => {});
-        // Nobody answered for an hour of this run: the knocks stop, and the entry session with them, until Try again.
-        else if (knocking && !answered && now - since > JOIN_GIVE_UP_MS) {
-          this.gaveUp.add(group.id);
-          countWaitingJoin(this.host, group.id, now, false);
-          traceJoin(group.id, "join.unanswered");
-          await this.host.closeEdge(group.joining.linkId).catch(() => {});
-          this.host.emit(undefined, group.id);
-          continue;
+        if (!group.joining.host) {
+          if (knocking || waited > CHECK_MS) await this.endCheck(group);
+          if (!live) continue;
+        } else {
+          // Knocking stops as soon as a member's side of the entry session is seen, before it is up: that one is answering.
+          const answered = this.host.linkReady(group.joining.linkId, 2) || !!this.host.linkSeen?.(group.joining.linkId);
+          const since = this.knockingSince.get(group.id);
+          if (since === undefined || answered) this.knockingSince.set(group.id, now);
+          // The first tick of a run: the entry session a join gave up in the run before is back.
+          if (since === undefined) await this.reopenEntry(group.joining).catch(() => {});
+          // Nobody answered for an hour of this run: the knocks stop, and the entry session with them, until Try again.
+          else if (knocking && !answered && now - since > JOIN_GIVE_UP_MS) {
+            this.gaveUp.add(group.id);
+            countWaitingJoin(this.host, group.id, now, false);
+            traceJoin(group.id, "join.unanswered");
+            if (group.joining.linkId) await this.host.closeEdge(group.joining.linkId).catch(() => {});
+            this.host.emit(undefined, group.id);
+            continue;
+          }
+          // Nobody answering: less often the longer it waits, at one pace with the app's other joins (`joinKnockWait`).
+          const every = joinKnockWait(waited, this.timings, countWaitingJoin(this.host, group.id, now, knocking && !answered && waited > this.timings.patienceMs));
+          // A member checking it is still in does not ask for ever: nobody at the door says nothing either way.
+          if (!knocking && waited > CHECK_MS) await this.endCheck(group);
+          else if (!answered && now - (this.lastKnock.get(group.id) ?? 0) >= (this.knocked.has(group.id) ? every : Math.min(every, UNKNOCKED_RETRY_MS))) await this.knock(group, now).catch(() => {});
+          if (!live) continue;
         }
-        // Nobody answering: less often the longer it waits, at one pace with the app's other joins (`joinKnockWait`).
-        const every = joinKnockWait(waited, this.timings, countWaitingJoin(this.host, group.id, now, knocking && !answered && waited > this.timings.patienceMs));
-        // A member checking it is still in does not ask for ever: nobody at the door says nothing either way.
-        if (!knocking && waited > CHECK_MS) await this.endCheck(group);
-        else if (!answered && now - (this.lastKnock.get(group.id) ?? 0) >= (this.knocked.has(group.id) ? every : Math.min(every, UNKNOCKED_RETRY_MS))) await this.knock(group, now).catch(() => {});
-        if (!live) continue;
       }
       if (!live) continue;
       if (live.session.status === "lost" && !group.joining) {
@@ -1214,7 +1237,7 @@ export class Communities {
     // a hub alone read the beacon every half minute, so it found that hub, and their edge, that long after (2026-11-17).
     const alone = live.hub && !freshHubs(this.hubs(live), now).some(h => h.key !== me) && now >= (live.restartedUntil ?? 0);
     // A read that failed is tried again in a moment, not at the next turn of the usual pace.
-    const readDue = live.beaconFailedAt ? now - live.beaconFailedAt >= BEACON_RETRY_MS : now - live.lastBeaconRead >= this.beaconEvery(groupId, live, alone);
+    const readDue = live.beaconFailedAt ? sinceLast(live.beaconFailedAt, now) >= BEACON_RETRY_MS : sinceLast(live.lastBeaconRead, now) >= this.beaconEvery(groupId, live, alone);
     if (readDue || live.lastBeaconRead === 0) await this.readBeacon(groupId, live, now);
     // Never read yet (the app just started, and the relays' budget or the network refused the read): who the hubs are
     // is unknown, which is not "there are none". Taken for none, this app became a hub at once and the door alone, and
@@ -1303,15 +1326,15 @@ export class Communities {
       }
       if (!live.hub || live.leaving) {
         // Stepping down, or a member now: nothing to say in the beacon.
-      } else if (now - live.lastBeaconTry < BEACON_RETRY_MS) {
+      } else if (sinceLast(live.lastBeaconTry, now) < BEACON_RETRY_MS) {
         // A publish that just failed (the relays' budget, say) is tried again in a moment, not every tick.
-      } else if (now - live.lastBeaconWrite >= COMMUNITY_TOPOLOGY.beaconEveryMs || !live.beacon.some(h => h.key === me)
+      } else if (sinceLast(live.lastBeaconWrite, now) >= COMMUNITY_TOPOLOGY.beaconEveryMs || !live.beacon.some(h => h.key === me)
         // A hub that is leaving (I hold its signed request, or its leave is committed) is written out at once: a member
         // with no edge up hears of the leave only from a reading of the beacon that no longer lists it. (Not one the
         // chain took out: one that lists itself, back after its removal, is told by the hubs that see its entry.)
         || live.beacon.some(h => h.key !== me && this.gone(live, h.key) && (s.state.pendingLeaves.some(r => r.s === h.key) || this.leftItself(live, h.key)))
         // A load that moved much (or filled up) is said at once, so members stop asking a full hub.
-        || (now - live.lastBeaconWrite >= 5_000 && Math.abs(this.beaconLoad(groupId, live, now) - (live.beacon.find(h => h.key === me)?.load ?? load)) >= 8)) {
+        || (sinceLast(live.lastBeaconWrite, now) >= 5_000 && Math.abs(this.beaconLoad(groupId, live, now) - (live.beacon.find(h => h.key === me)?.load ?? load)) >= 8)) {
         // Held back, it does not hold the rest of the tick (knocks, entries, edges) with it.
         await this.publishBeacon(groupId, live, now, true).catch(() => {});
       }
@@ -1341,7 +1364,7 @@ export class Communities {
       // And so is one whose member I dropped a while ago (`MEMBER_BACK_MS`): its app, opened again, asks there.
       const lobbyEvery = (now < live.lobbyBusyUntil || now < (live.memberBackUntil ?? 0) || now < (live.restartedUntil ?? 0)) && !busy ? this.timings.lobbyPollMs : this.timings.lobbyIdlePollMs;
       // A read the relays held back is no reading: again when the hold ends (`lobbyHeldUntil`), not at the next turn.
-      if (now - live.lastLobbyPoll >= lobbyEvery || (!busy && now >= (live.lobbyHeldUntil ?? Infinity))) { live.lastLobbyPoll = now; await this.pollLobby(groupId, live, now); }
+      if (sinceLast(live.lastLobbyPoll, now) >= lobbyEvery || (!busy && now >= (live.lobbyHeldUntil ?? Infinity))) { live.lastLobbyPoll = now; await this.pollLobby(groupId, live, now); }
       await this.answerKnocks(groupId, live, now, busy);
       await this.commitLeaves(live, others.map(h => h.key), now);
     } else {
@@ -1442,7 +1465,7 @@ export class Communities {
         // A request the relays held back (the budget, while a link of mine signals) goes again in a moment, not at the
         // next refresh: the hub cannot open an edge for a member it never saw ask (a member cut off by a hub that left
         // waited 20 s more for each refused write, CLI daemons on local relays, 2026-10-03).
-        if (now - (live.lobbyWrites.get(hub) ?? 0) >= this.timings.lobbyWriteMs) {
+        if (sinceLast(live.lobbyWrites.get(hub) ?? 0, now) >= this.timings.lobbyWriteMs) {
           live.lobbyWrites.set(hub, now);
           await this.askHub(groupId, live, hub, now).catch(() => { live.lobbyWrites.set(hub, now - this.timings.lobbyWriteMs + BEACON_RETRY_MS); });
         }
@@ -1482,7 +1505,8 @@ export class Communities {
     // Missing a secret or waiting on an epoch: ask whoever I am connected to, now and then, until it
     // comes. And every half minute anyway: a commit or a message that went by while an edge was
     // down leaves nothing waiting here to ask about, and the other side's sync says what it has.
-    if (((s.needsCatchUp || live.tipCheck?.upAt) && now - (live.lastCatchUp ?? 0) >= 5_000) || now - (live.lastCatchUp ?? 0) >= 30_000) {
+    const caughtUp = sinceLast(live.lastCatchUp ?? 0, now);
+    if (((s.needsCatchUp || live.tipCheck?.upAt) && caughtUp >= 5_000) || caughtUp >= 30_000) {
       live.lastCatchUp = now;
       const ready = [...this.host.edges(groupId)].filter(([key, id]) => this.host.linkReady(id, 2) && !s.wasRemoved(key)).map(([key]) => key);
       for (const key of ready.slice(0, 3)) s.catchUp(key);
@@ -1505,7 +1529,7 @@ export class Communities {
    * a poll the budget refuses costs nothing.
    */
   private async keepLooking(groupId: string, live: Live, now: number): Promise<void> {
-    if (!this.host.expectPeer || now - live.lastRearm < REARM_MS) return;
+    if (!this.host.expectPeer || sinceLast(live.lastRearm, now) < REARM_MS) return;
     live.lastRearm = now;
     const edges = this.host.edges(groupId), entries = this.host.entries(groupId);
     for (const [key, since] of live.awaited) {
@@ -1551,7 +1575,7 @@ export class Communities {
     const missing = live.hubMissing ?? [];
     const ahead = live.aheadSince !== undefined && now - live.aheadSince >= TIP_AHEAD_MS;
     if (!kept.length || !(ahead || (missing.length >= 2 && missing[missing.length - 1] - missing[0] >= HUB_MISSING_MS))) return;
-    if (now - (live.tipCheckedAt ?? -Infinity) < TIP_CHECK_EVERY_MS) return;
+    if (sinceLast(live.tipCheckedAt ?? -Infinity, now) < TIP_CHECK_EVERY_MS) return;
     // An edge up with another hub already: the catch-up asks it as well.
     if ([...edges].some(([key, id]) => !kept.includes(key) && this.host.linkReady(id, 2) && !this.gone(live, key))) return;
     const [key] = pickHubs(s.myKey, others, now, new Set([...kept, ...live.hubsAvoided.keys()]));
@@ -1831,12 +1855,13 @@ export class Communities {
   private endFarewells(live: Live, now: number): void {
     for (const [key, f] of live.farewells) {
       const back = !live.session.wasRemoved(key);
-      if (!back && live.hub && (f.told ? now - f.told < FAREWELL_LINGER_MS : now - f.since < FAREWELL_WAIT_MS)) continue;
+      if (!back && live.hub && (f.told ? sinceLast(f.told, now) < FAREWELL_LINGER_MS : sinceLast(f.since, now) < FAREWELL_WAIT_MS)) continue;
       live.farewells.delete(key);
       if (!back) live.farewellQuiet.set(key, now + (f.told ? FAREWELL_TOLD_MS : FAREWELL_RETRY_MS));
     }
-    for (const [key, until] of live.farewellQuiet) if (until <= now) live.farewellQuiet.delete(key);
-    for (const [key, at] of live.farewellSaid) if (now - at >= FAREWELL_SAY_MS) live.farewellSaid.delete(key);
+    // A quiet set before the device clock went back holds at most its longest span from now, not that plus the step.
+    for (const [key, until] of live.farewellQuiet) if (until <= now) live.farewellQuiet.delete(key); else if (until > now + FAREWELL_TOLD_MS) live.farewellQuiet.set(key, now + FAREWELL_TOLD_MS);
+    for (const [key, at] of live.farewellSaid) if (sinceLast(at, now) >= FAREWELL_SAY_MS) live.farewellSaid.delete(key);
   }
 
   /**
@@ -1860,13 +1885,13 @@ export class Communities {
       if (!named && live.hub) {
         const id = edges.get(key);
         if (!a.up && id && this.host.linkReady(id, 2)) a.up = now;
-        if (a.up ? now - a.up < AHEAD_LINGER_MS : now - a.since < AHEAD_WAIT_MS) continue;
+        if (a.up ? sinceLast(a.up, now) < AHEAD_LINGER_MS : sinceLast(a.since, now) < AHEAD_WAIT_MS) continue;
       }
       live.ahead.delete(key);
       if (!named) live.aheadQuiet.set(key, now + (a.up ? AHEAD_HEARD_MS : AHEAD_RETRY_MS));
       else if (member && live.hub && live.members.size < this.capacity(groupId, live, now)) live.members.set(key, now);
     }
-    for (const [key, until] of live.aheadQuiet) if (until <= now) live.aheadQuiet.delete(key);
+    for (const [key, until] of live.aheadQuiet) if (until <= now) live.aheadQuiet.delete(key); else if (until > now + AHEAD_HEARD_MS) live.aheadQuiet.set(key, now + AHEAD_HEARD_MS);
   }
 
   /**
@@ -1875,7 +1900,7 @@ export class Communities {
    */
   private sayFarewell(groupId: string, live: Live, key: string, sync: Record<string, unknown>): void {
     const now = this.now(), linkId = this.host.edges(groupId).get(key);
-    if (!linkId || now - (live.farewellSaid.get(key) ?? -Infinity) < FAREWELL_SAY_MS) return;
+    if (!linkId || sinceLast(live.farewellSaid.get(key) ?? -Infinity, now) < FAREWELL_SAY_MS) return;
     const frames = live.session.farewell(key, sync);
     if (!frames.length) return;
     live.farewellSaid.set(key, now);
@@ -2204,7 +2229,9 @@ export class Communities {
       // that set changes (the door's app closed), the new door answers at once instead of waiting a turn.
       const seen = live.knocksSeen.get(key);
       const changed = !!seen && seen.doors !== doorSig;
-      const first = seen && !changed ? seen.first : now;
+      // One first seen later than now was seen before the device clock was set back: seen now, so its turns start again
+      // at the door (counted from the future, its turn came out negative, nobody's, and this hub left it for that long).
+      const first = seen && !changed && seen.first <= now ? seen.first : now;
       live.knocksSeen.set(key, { first, doors: doorSig, changed: changed || !!seen?.changed });
       // After a change of doors, the hub that was the door may still be letting this joiner in: only a
       // joiner still knocking (it stops once it sees a member's side) is answered again.
@@ -2651,7 +2678,7 @@ export class Communities {
         const early = mentioned && stored !== false ? await this.store.getMessage?.(MESSAGE_LINK(id), m.id) : undefined;
         const marked = mentioned && (!early || (!!early.mentioned && !early.mentionedByEdit));
         if (!this.host.isEscrowProtocol?.(MESSAGE_LINK(id), m.id)) {
-          markCame(this.marks, id, m.id, came, m.sender !== session.myKey, marked);
+          markCame(this.marks, id, m.id, came, m.sender !== session.myKey, marked, stored !== false);
           noteCame(this.stored.get(id), came, m.sender !== session.myKey, marked, this.marks.by.get(id));
         }
         // A new row's marks (the list's order, unread) moved after its state was asked for: this group's view, named again.
