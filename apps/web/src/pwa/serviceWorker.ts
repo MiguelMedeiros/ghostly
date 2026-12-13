@@ -192,6 +192,17 @@ export function onBuildGone(listener: () => void): () => void {
   return () => { goneListeners.delete(listener); };
 }
 
+/**
+ * Reload where a part of the app did not load (`reloadIfServed`). Once a file of this build is gone from the server, a
+ * plain reload is answered by the old worker with this build's page, which asks for the same gone file again, every
+ * time: the reload goes the way Reload on "New version" does (`applyUpdate`), so the new build is what loads.
+ */
+export function reloadApp({ reload = () => window.location.reload() } = {}): Promise<void> {
+  if (gone) return applyUpdate({ reload });
+  reload();
+  return Promise.resolve();
+}
+
 /** The worker said so. The check that follows fetches the new worker once it finds the deploy (`prepareUpdate`). */
 function noteBuildGone(): void {
   gone = true;
