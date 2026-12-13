@@ -134,6 +134,30 @@ describe("a 1:1 file, read out to a screen reader", () => {
     expect(heard).toEqual(["Alice declined sent 0.bin", "Alice cancelled sent 1.bin", "sent 2.bin: Not sent", "Alice cancelled got 1.bin"]);
   });
 
+  // A file whose bytes stopped turned "Not moving" with a Send again or Ask again on its bubble, and a
+  // screen reader heard nothing of it on either side.
+  it("a file that stops moving says so once, with the button it now has; moving again says nothing", async () => {
+    const got = { ...incoming, id: "c-in-2", name: "got.bin" };
+    const messages = [...HISTORY, fileMessage(outgoing, "me"), fileMessage(got, "peer")];
+    const start = { [outgoing.id]: moving(outgoing, "out", 0.3, { rate: 9 * MB }), [got.id]: moving(got, "in", 0.25, { rate: 2 * MB }) };
+    setup(messages, undefined, start);
+    const stuck = { [outgoing.id]: moving(outgoing, "out", 0.3, { stalled: true }), [got.id]: moving(got, "in", 0.25, { stalled: true }) };
+    await transfers(stuck);
+    await transfers(stuck);
+    await wait(ANNOUNCE_CLEAR_MS * 3);
+    expect(heard).toEqual([
+      "holiday.mov: Not moving · 30% of 300.0 MB · Send again",
+      "got.bin: Not moving · 25% of 40.0 MB · Ask again",
+    ]);
+    await transfers({ [outgoing.id]: moving(outgoing, "out", 0.35, { rate: 1 * MB }), [got.id]: moving(got, "in", 0.3, { rate: 1 * MB }) });
+    await wait(ANNOUNCE_CLEAR_MS);
+    expect(heard).toHaveLength(2);
+    // Stuck again later: said again.
+    await transfers({ [outgoing.id]: moving(outgoing, "out", 0.35, { stalled: true }), [got.id]: moving(got, "in", 0.3, { rate: 1 * MB }) });
+    await wait(ANNOUNCE_CLEAR_MS);
+    expect(heard.slice(2)).toEqual(["holiday.mov: Not moving · 35% of 300.0 MB · Send again"]);
+  });
+
   it("an offer this person declines: its arrival only", async () => {
     const update = setup(HISTORY);
     await transfers({ [incoming.id]: moving(incoming, "in", 0, { stage: "asking" }) });

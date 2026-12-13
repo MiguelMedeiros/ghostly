@@ -789,6 +789,23 @@ describe("LinkSession poll pacing", () => {
     await a.s.stop(false);
   });
 
+  it("a clock set back during a read took no time: the next read waits its interval, not the step on top", async () => {
+    const { a } = pair();
+    a.s.start();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.active);
+    let answer!: () => void;
+    a.transport.resolve.mockImplementationOnce(async () => { await new Promise<void>(resolve => { answer = resolve; }); return null; });
+    a.s.pollNow();
+    await settle();
+    // The system clock is corrected an hour back while the relays answer.
+    vi.setSystemTime(NOW - 3_600_000);
+    answer();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.active);
+    await a.s.stop(false);
+  });
+
   it("reads an invite nobody used less often once no longer awaited, and at the background pace once its contact shows", async () => {
     const { a, b } = pair({ invite: () => true }, { getServices: () => [{ id: "atlas", type: "http" }] });
     // Among enough other unused invites of the app that their count asks for the longest wait.
