@@ -304,6 +304,39 @@ describe("a request to the whole group", () => {
     expect(a.sent.filter(s => s.kind === "req" && s.linkId === "AC")).toHaveLength(1);
   });
 
+  it("a token that lands after the request closed (its wallet removed) is refused as closed, not as paid by another member", async () => {
+    const { world, members: [a, b] } = await group("A", "B", "C");
+    const { paymentId } = await a.desk.requestFromGroup({ groupId: "g", amount: 100, timestamp: Date.now(), rail: "cashu" });
+    await world.settle();
+    // B's token is on its way when A removes the wallet the request was paid to.
+    await b.desk.payRequest({ linkId: "BA", paymentId });
+    expect(await a.desk.close(paymentId, "you removed the Testnet Cashu wallet it was paid to")).toBe(true);
+    await world.settle();
+
+    expect(a.wallet.receiveToken).not.toHaveBeenCalled();
+    const refusal = a.sent.find(s => s.kind === "res" && s.linkId === "AB" && s.frame.id !== paymentId)!;
+    expect(refusal.frame).toEqual({ id: expect.any(String), ok: false, error: "your contact removed the wallet it was paid to" });
+    // Nobody paid it: B takes its token back, and its bubble says why as its copy of the request does.
+    const paidByB = Object.values(b.desk.views()).find(p => p.kind === "payment" && p.requestId === paymentId)!;
+    expect(paidByB).toMatchObject({ state: "reclaimed", error: "your contact removed the wallet it was paid to" });
+    expect(b.wallet.receiveToken).toHaveBeenCalledWith(expect.stringMatching(/\|B1$/), "reclaimed", undefined, { payment: expect.any(Function) });
+    expect(view(b, paymentId)).toMatchObject({ state: "failed", closed: true, error: "your contact removed the wallet it was paid to" });
+    expect(view(a, paymentId)).toMatchObject({ state: "failed", closed: true });
+  });
+
+  it("a token that lands after the request was paid is still refused as paid by another member", async () => {
+    const { world, members: [a, b, c] } = await group("A", "B", "C");
+    const { paymentId } = await a.desk.requestFromGroup({ groupId: "g", amount: 100, timestamp: Date.now(), rail: "cashu" });
+    await world.settle();
+    await b.desk.payRequest({ linkId: "BA", paymentId });
+    await c.desk.payRequest({ linkId: "CA", paymentId });
+    await world.settle();
+    expect(view(a, paymentId)).toMatchObject({ state: "settled" });
+    expect(view(a, paymentId).closed).toBeUndefined();
+    const refusedC = Object.values(c.desk.views()).find(p => p.kind === "payment" && p.requestId === paymentId)!;
+    expect(refusedC).toMatchObject({ state: "reclaimed", error: "Already paid by another member of the group" });
+  });
+
   it("an edge opening says paid again only the requests under a week old, not the group's whole history", async () => {
     const names = Array.from({ length: 30 }, (_, i) => `M${i}`);
     const { world, members: [a] } = await group(...names);

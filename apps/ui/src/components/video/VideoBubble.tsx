@@ -14,7 +14,7 @@ import { claimPlayback, registerVoicePlayer, releasePlayback } from "../../lib/v
 import { openStoredMedia, type StoredMedia } from "../../lib/storedMedia";
 import { canPlayVideo, videoBox, videoFormat as formatOf } from "../../lib/videoPlayer";
 import { localPoster, posterUrl } from "../../lib/videoPoster";
-import { FORCED_EDGE, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
+import { FORCED_EDGE, RefusalSaid, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
 import { useT } from "../../contexts/I18nContext";
 import { NAME, withName } from "../apps/aroundName";
 import { problemLine, saveProblemLine } from "../../lib/problemText";
@@ -305,6 +305,8 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
 
   return (
     <div ref={bubbleRef} className="max-w-full rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" data-testid="video-bubble" data-stage={transfer?.stage ?? transfer?.state ?? (restoring ? "restoring" : "done")} data-phase={phase} data-playable={playable ? "true" : "false"}>
+      {/* Without a status line the refusal is on screen as an alert (at the foot), said already. */}
+      <RefusalSaid text={status ? actionError : ""} testId="video-refusal-said" />
       <div
         ref={rootRef}
         tabIndex={phase === "playing" ? 0 : -1}
@@ -386,7 +388,10 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
                   {!group && <button type="button" data-testid="video-decline" onClick={() => act("decline")} className="max-md:min-h-11 max-md:px-3 text-[12px] text-white/90 underline bg-transparent border-none cursor-pointer">{t("chat.file.decline")}</button>}
                 </>
               ) : showRing ? (
-                <ProgressRing percent={percent} paused={transfer?.stage === "paused" || transfer?.stage === "waiting" || !!transfer?.stalled} />
+                <ProgressRing percent={percent} paused={transfer?.stage === "paused" || transfer?.stage === "waiting" || !!transfer?.stalled} name={file.name}
+                  // Read as the status says it: on its way ("Sending" for one of mine), or what it waits for ("Paused · …").
+                  said={transfer.stage || transfer.stalled ? status ?? ""
+                    : t(sender === "me" ? "chat.video.sendingOf" : "chat.video.arrivingOf", { progress: t("chat.file.of", { done: `${percent}%`, size: statusSize(file.size, t) }) })} />
               ) : canPlay && !problem ? (
                 <button
                   type="button"
@@ -448,8 +453,9 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
       )}
       {controls && !offered && !group && (canPause || pausedHere || canCancel) && (
         <div className="flex flex-wrap gap-1.5 mt-1 px-1">
-          {canPause && <button type="button" className={linkButton} data-testid="video-pause-transfer" onClick={() => act("pause")}>{t("chat.file.pause")}</button>}
-          {pausedHere && <button type="button" className={linkButton} data-testid="video-resume-transfer" onClick={() => act("resume")}>{t("chat.file.resume")}</button>}
+          {/* One button that turns from Pause to Resume and back: two, the focus on the one pressed went with it. */}
+          {(canPause || pausedHere) && <button type="button" className={linkButton} data-testid={pausedHere ? "video-resume-transfer" : "video-pause-transfer"}
+            onClick={() => act(pausedHere ? "resume" : "pause")}>{t(pausedHere ? "chat.file.resume" : "chat.file.pause")}</button>}
           {canCancel && <button type="button" className={linkButton} data-testid="video-cancel" onClick={() => act("cancel")}>{t("common.cancel")}</button>}
         </div>
       )}
@@ -485,12 +491,11 @@ function Spinner() {
   );
 }
 
-/** How much of it is here, around its percentage. */
-function ProgressRing({ percent, paused }: { percent: number; paused: boolean }) {
-  const t = useT();
+/** How much of it is here, around its percentage. Named by its file, as a file's bar; `said` is its value read out. */
+function ProgressRing({ percent, paused, name, said }: { percent: number; paused: boolean; name: string; said: string }) {
   const radius = 22, circumference = 2 * Math.PI * radius;
   return (
-    <div className="relative w-14 h-14 rounded-full bg-black/55 text-white flex items-center justify-center" data-testid="video-progress" role="progressbar" aria-label={t("chat.video.arriving")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+    <div className="relative w-14 h-14 rounded-full bg-black/55 text-white flex items-center justify-center" data-testid="video-progress" role="progressbar" aria-label={name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={said}>
       <svg width="56" height="56" viewBox="0 0 56 56" className="absolute inset-0 -rotate-90" aria-hidden="true">
         <circle cx="28" cy="28" r={radius} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
         <circle cx="28" cy="28" r={radius} fill="none" stroke="currentColor" strokeOpacity={paused ? 0.5 : 1} strokeWidth="3" strokeLinecap="round"

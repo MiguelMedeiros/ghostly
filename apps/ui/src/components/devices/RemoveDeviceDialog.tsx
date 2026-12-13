@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import { useI18n } from "../../contexts/I18nContext";
 import { useSettings } from "../../contexts/SettingsContext";
@@ -96,13 +96,14 @@ export function LostChecklist({ device, onClose, onRemove, onBack }: { device?: 
     <DeviceDialog title={t("devices.lost.title")} onClose={onClose} testId="device-lost">
       <p className="text-text-secondary">{t("devices.lost.hint")}</p>
       <ol className="space-y-2" data-testid="device-lost-lines">
-        {[
-          storage && { testId: "device-lost-storage", title: t("devices.lost.storage"), hint: t("devices.lost.storageHint") },
+        {([
+          storage &&{ testId: "device-lost-storage", title: t("devices.lost.storage"), hint: t("devices.lost.storageHint") },
           lines.cashu && { testId: "device-lost-cashu", title: t("devices.lost.cashu"), hint: t("devices.lost.cashuHint") },
-          ...lines.phrase.map((name) => ({ testId: "device-lost-phrase", title: t("devices.lost.phrase", { wallet: name }) })),
-          ...lines.remote.map((name) => ({ testId: "device-lost-lightning", title: t("devices.lost.lightning", { wallet: name }) })),
+          // A Lightning card's name is the person's own, isolated: "Alby (old)" kept its brackets apart in an Arabic line.
+          ...lines.phrase.map((name) => ({ testId: "device-lost-phrase", key: name, title: fillNames(t("devices.lost.phrase"), { wallet: name }) })),
+          ...lines.remote.map((name) => ({ testId: "device-lost-lightning", key: name, title: fillNames(t("devices.lost.lightning"), { wallet: name }) })),
           { testId: "device-lost-chats", title: t("devices.lost.chats"), hint: t("devices.lost.chatsHint") },
-        ].filter((line): line is { testId: string; title: string; hint?: string } => !!line).map((line, index) => <Line key={`${line.testId}:${line.title}`} n={index + 1} {...line} />)}
+        ] as (LineOf | false)[]).filter((line): line is LineOf => !!line).map(({ key, ...line }, index) => <Line key={`${line.testId}:${key ?? ""}`} n={index + 1} {...line} />)}
       </ol>
       {onRemove && device && <button type="button" data-testid="device-lost-remove" onClick={onRemove} className={primaryButton}><span>{fillNames(t("devices.lost.remove"), { device })}</span></button>}
       {onBack
@@ -112,7 +113,10 @@ export function LostChecklist({ device, onClose, onRemove, onBack }: { device?: 
   );
 }
 
-function Line({ n, title, hint, testId }: { n: number; title: string; hint?: string; testId: string }) {
+/** A checklist line; `key` tells apart lines of one kind (one per wallet). */
+type LineOf = { testId: string; key?: string; title: ReactNode; hint?: string };
+
+function Line({ n, title, hint, testId }: { n: number; title: ReactNode; hint?: string; testId: string }) {
   return (
     <li data-testid={testId} className="flex gap-3 rounded-lg bg-surface-alt px-3 py-2.5">
       <span aria-hidden="true" className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-accent/15 text-[11px] font-bold text-accent tabular-nums">{n}</span>

@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, type RefObject } from "react";
 import { useI18n } from "../contexts/I18nContext";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { deleteProfile, profileLock, profileSummary, type ProfileSummary } from "../lib/profileData";
@@ -19,13 +19,14 @@ import { FocusSafeButton } from "./ui/FocusSafeButton";
 
 /**
  * Deleting a profile removes its chats, keys and wallets for good. The dialog says what is inside, offers
- * a backup first, and asks for the profile's name.
+ * a backup first, and asks for the profile's name. Deleted, the control that asked goes with its row: `returnFocus`
+ * has the focus then.
  */
-export function DeleteProfileDialog({ entry, onClose }: { entry: ProfileEntry; onClose: () => void }) {
+export function DeleteProfileDialog({ entry, onClose, returnFocus }: { entry: ProfileEntry; onClose: () => void; returnFocus?: RefObject<HTMLElement | null> }) {
   const { t, language } = useI18n();
   const backdrop = useBackdropDismiss(onClose);
   const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogFocus(dialogRef, onClose);
+  useDialogFocus(dialogRef, onClose, undefined, returnFocus);
   const [summary, setSummary] = useState<ProfileSummary | null>(null);
   const [typed, setTyped] = useState(""), [passphrase, setPassphrase] = useState("");
   const [backingUp, setBackingUp] = useState(false), [saved, setSaved] = useState(false);
@@ -53,6 +54,9 @@ export function DeleteProfileDialog({ entry, onClose }: { entry: ProfileEntry; o
   const parts = summary ? [
     summary.chats === 1 ? t("profile.chatOne") : t("profile.chatCount", { count: summary.chats }),
     summary.cashuSats ? t("profile.delete.cashuSats", { amount: formatAmount(summary.cashuSats, language) }) : "",
+    // Sats a withdrawal has taken from Cashu and not yet paid out, and escrows only this profile's keys spend.
+    summary.withdrawalSats ? t("profile.delete.withdrawalSats", { amount: formatAmount(summary.withdrawalSats, language) }) : "",
+    summary.escrows ? t("profile.delete.escrowCount", { count: summary.escrows }) : "",
     ...summary.wallets.map((name) => t("profile.delete.wallet", { name })),
     summary.services ? (summary.services === 1 ? t("profile.delete.serviceOne") : t("profile.delete.serviceCount", { count: summary.services })) : "",
   ].filter(Boolean) : [];

@@ -130,6 +130,30 @@ describe("the device signing key", () => {
     expect(verify(await key.sign(message), message, otherKey.publicKey)).toBe(true);
   });
 
+  it("is a stored seed where the key read back from storage is not the key that was stored, and a later start signs with it", async () => {
+    // An engine whose stored key does not survive the round trip: the database keeps another non-extractable key
+    // under the record this page wrote. The key this page holds in memory still signs; the one read back does not.
+    const other = await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]) as CryptoKeyPair;
+    const put = IDBObjectStore.prototype.put;
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
+      const record = value as { kind?: string };
+      return put.call(this, record.kind === "webcrypto" ? { ...record, privateKey: other.privateKey } : value, key);
+    });
+    const key = await createDeviceSigningKey("ghostly");
+    expect(key.kind).toBe("seed");
+    expect(verify(await key.sign(message), message, key.publicKey)).toBe(true);
+    // The key that did not come back whole was taken back: what is stored is the seed handed out.
+    const stored = (await storedKey("ghostly"))!;
+    expect(stored.kind).toBe("seed");
+    expect(stored.privateKey).toBeUndefined();
+    expect(stored.publicKey).toBe(toBase64Url(key.publicKey));
+    await closeDeviceKeysDb();
+    const read = (await loadDeviceSigningKey("ghostly"))!;
+    expect(read.kind).toBe("seed");
+    expect(read.publicKey).toEqual(key.publicKey);
+    expect(verify(await read.sign(message), message, key.publicKey)).toBe(true);
+  });
+
   it("is a stored seed where the engine cannot keep the key it made, and nothing of that key stays behind", async () => {
     const generate = crypto.subtle.generateKey.bind(crypto.subtle);
     const sign = crypto.subtle.sign.bind(crypto.subtle);

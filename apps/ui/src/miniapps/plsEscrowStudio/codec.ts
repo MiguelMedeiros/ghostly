@@ -1,5 +1,5 @@
 import { sha256 } from "@noble/hashes/sha2.js";
-import { isZ32Key as isValidZ32PeerKey } from "@ghostly/core";
+import { isZ32Key as isValidZ32PeerKey, stripHidden } from "@ghostly/core";
 import {
   ESCROW_LIMITS,
   ESCROW_MAINNET_ENABLED,
@@ -210,11 +210,6 @@ export function sha256HexUtf8(text: string): string {
   return sha256HexBytes(studioUtf8Encode(text));
 }
 
-export function shortHex(hex: string, edge = 8): string {
-  if (hex.length <= edge * 2 + 3) return hex;
-  return `${hex.slice(0, edge)}...${hex.slice(-edge)}`;
-}
-
 /**
  * Validates an optional Bitcoin payout address in the Studio builder.
  * Explicitly flags Mainnet SegWit (`bc1...`) and Mainnet Base58 (`1...`, `3...`) inputs as `mainnet_disabled`,
@@ -378,6 +373,12 @@ export function verifyStudioDisputeSig(params: {
  * When a proposer secret key matching `buyerXonly` is available, embeds a BIP-340 `roleBindSig` (and `payoutBindSig`
  * when `buyerPayoutAddress` is set) proposer-slot-isolated `escrow.propose` wire frame with open counterparty slots.
  */
+/**
+ * Whether a contract title fits the escrow card's title as the engine counts it (`cleanLine`): code points, once the
+ * hidden characters it drops are gone, so 🎨 is one. UTF-16 units counted it as two: 60 of them filled the title.
+ */
+export const fitsContractTitle = (title: string) => [...stripHidden(title)].length <= ESCROW_LIMITS.maxTitleChars;
+
 export function formatPlsEscrowBlock(params: {
   id?: string;
   ts?: number;
@@ -407,7 +408,7 @@ export function formatPlsEscrowBlock(params: {
     cleanTitle += c < 0x20 || (c >= 0x7f && c <= 0x9f) ? " " : params.title[i]!;
   }
   cleanTitle = cleanTitle.replace(/\s+/g, " ").trim();
-  if (!cleanTitle || cleanTitle.length > ESCROW_LIMITS.maxTitleChars) {
+  if (!cleanTitle || !fitsContractTitle(cleanTitle)) {
     throw new PlsEscrowError("invalid_frame", "Missing or invalid contract title");
   }
   const minConfirmations = params.minConfirmations ?? 1;

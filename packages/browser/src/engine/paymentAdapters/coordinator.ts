@@ -5,6 +5,8 @@ export interface IntentRepository {
   get(id: string): Promise<SavedIntent | undefined>;
   put(intent: SavedIntent): Promise<void>;
   list(): Promise<SavedIntent[]>;
+  /** Every review alone, without what was prepared for it: a sealed `prepared` is not opened. */
+  reviews(): Promise<PaymentReview[]>;
   claim(id: string): Promise<SavedIntent>;
   cancel(id: string): Promise<SavedIntent>;
 }
@@ -36,7 +38,7 @@ export class PaymentCoordinator {
     if(validated.method === "usdt")assertTokenUnits(amount);else assertWholeSats(amount);
     if (!Number.isSafeInteger(feeCap) || feeCap < 0) throw engineError("invalidMaxFee");
     if (context.requestId) {
-      const existing = (await this.repository.list()).find(({review:r}) => r.requestId === context.requestId && r.linkId === context.linkId && !["failed", "cancelled"].includes(r.state));
+      const existing = (await this.repository.reviews()).find((r) => r.requestId === context.requestId && r.linkId === context.linkId && !["failed", "cancelled"].includes(r.state));
       if (existing) throw engineError("requestHasPayment");
     }
     const adapter = this.adapter(validated.method);
@@ -110,7 +112,7 @@ export class PaymentCoordinator {
   async dropStale(now: number = Date.now(), unpayable: (review: PaymentReview) => boolean = () => false): Promise<PaymentReview[]> {
     const dropped: PaymentReview[] = [];
     // The whole store once, when nothing has read it yet; after that, the pending reviews alone.
-    if (!this.pending) this.notePending((await this.repository.list()).map(({ review }) => review));
+    if (!this.pending) this.notePending(await this.repository.reviews());
     const pending = this.pending!;
     for (const id of [...pending]) {
       const review = (await this.repository.get(id))?.review;
