@@ -3,6 +3,7 @@ import { knownDeviceGate } from "@ghostly/browser/devices/gate";
 import { fitText } from "./fitText";
 import { carryIncomingShare } from "./incomingShare";
 import type { ColorTheme } from "./settings";
+import { flushEngineUnreadCounts } from "./storage";
 
 /**
  * Local profiles (WISP 04): separate containers on one device, one active at a time. Each profile has its
@@ -196,9 +197,31 @@ export const hasBuiltInName = (id: string) => read().profiles.find((p) => p.id =
  * The profile this page runs as, fixed when it starts (see the entry points). The registry's choice can change under
  * a running page: a tab that waited for another to close takes over as the profile it opened with, while the other
  * tab may have switched the choice to another profile meanwhile. Until a page starts, it is the registry's.
+ *
+ * The tab keeps it across its own reloads (sessionStorage is per tab and outlives a reload): the reload into a new
+ * version another tab accepted, the restart out of the back/forward cache, a reload by the person. Started as the
+ * registry's choice, a tab of another profile came back as that one, waited behind the tab running it, and left its
+ * own profile running nowhere. Only a switch in the tab changes it.
  */
 let running: string | undefined;
-export function setRunningProfile(id: string | undefined): void { running = id; }
+const tabProfileKey = () => `${registryKey()}_tab`;
+function keepTabProfile(id: string | undefined): void {
+  try {
+    if (id === undefined) sessionStorage.removeItem(tabProfileKey());
+    else sessionStorage.setItem(tabProfileKey(), id);
+  } catch { /* not kept: the next start is the registry's choice */ }
+}
+export function setRunningProfile(id: string | undefined): void {
+  running = id;
+  keepTabProfile(id);
+}
+/** The profile this tab ran before it reloaded, while the registry still lists it. */
+export function tabProfileId(): string | undefined {
+  try {
+    const id = sessionStorage.getItem(tabProfileKey());
+    return id !== null && read().profiles.some((p) => p.id === id) ? id : undefined;
+  } catch { return undefined; }
+}
 /** The profile last chosen in this space: the one the next page starts as. */
 export function chosenProfileId(): string { return read().active; }
 /** The profile this page runs as; before it starts, the one to start as (the one last chosen in this space). */
@@ -403,10 +426,35 @@ export function recoverProfilePointer(id: string, records: readonly { profile: s
 export const prefixOf = (id: string) => (namespaceOf(id) ? `ghostly_${namespaceOf(id)}_` : "ghostly_");
 
 /**
- * The places a profile can be left on and come back to. A chat or a group by its id, never an address that
- * carries keys (an invite, a group link), which must not be written down.
+ * Every route of the app's router (Root.tsx) and where a profile left on it comes back to when switched back to: the
+ * pattern of the addresses it reopens, or null for one it never does. A chat or a group by its id, never an address
+ * that carries keys (an invite, a group link), which must not be written down. A test reads the router and fails on a
+ * route missing here: Settings' sections, Saved, Tasks and Apps were once left out and opened the chat list instead.
  */
-const RETURNABLE = /^\/(?:wallet|services|profile|identities|settings|chat\/[^/]+|group\/[^/]+)?$/;
+export const ROUTE_RETURNS: Readonly<Record<string, string | null>> = {
+  "/": "/",
+  // A chat by its id alone: what can follow it (`/chat/<seed>/<key>/…`) carries keys.
+  "/chat/:id/*": "/chat/[^/]+",
+  "/group/:groupId": "/group/[^/]+",
+  // The menu or one of its sections; a name it does not know shows the menu.
+  "/settings/:section?": "/settings(?:/[a-z-]+)?",
+  "/wallet": "/wallet",
+  "/services": "/services",
+  "/profile": "/profile",
+  "/identities": "/identities",
+  // Where Apps does not show, the page itself sends the person home.
+  "/apps": "/apps",
+  "/tasks": "/tasks",
+  "/saved": "/saved",
+  // Leads to Services, which is kept as itself.
+  "/share": null,
+  // What another app shared: handed to that page once (a share that goes along is carried apart, `carryIncomingShare`).
+  "/shared": null,
+  // The installed app's shortcuts: each opens its menu once, on a press (Sidebar).
+  "/new": null,
+  "/scan": null,
+};
+const RETURNABLE = new RegExp(`^(?:${Object.values(ROUTE_RETURNS).filter((source) => source !== null).join("|")})$`);
 const lastRouteKey = (id: string) => `${prefixOf(id)}last_route`;
 /** Where this profile was when it was last left: switching back to it opens there. */
 export function lastRouteOf(id: string): string {
@@ -485,7 +533,10 @@ export function switchProfile(id: string, options: { route?: string; avatar?: st
   if (id === activeProfileId()) return;
   switching = true;
   // A profile this device is on standby for keeps its place as it was: nothing is written into its copy (WISP 06).
-  if (knownDeviceGate()?.full !== false) rememberRoute(activeProfileId());
+  if (knownDeviceGate()?.full !== false) {
+    flushEngineUnreadCounts();
+    rememberRoute(activeProfileId());
+  }
   announceSwitch(id, { avatar: options.avatar });
   // A share waiting for a chat to be picked goes along: the profile opened shows it in its Share to… picker. Only that
   // page asks the web app's worker for it (`askForShare`): on any other route, a tapped notice's chat or a new
@@ -499,6 +550,7 @@ export function switchProfile(id: string, options: { route?: string; avatar?: st
   // becomes active only now, quietly.
   setTimeout(() => {
     write({ ...read(), active: id }, false);
+    keepTabProfile(id);
     // Not through the router: the old profile would try to open the new one's chat first.
     window.history.replaceState(null, "", `#${shareKept ? "/shared" : options.route ?? lastRouteOf(id)}`);
     window.location.reload();

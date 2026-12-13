@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, type RefObject } from "react";
 import { useI18n } from "../contexts/I18nContext";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { deleteProfile, profileLock, profileSummary, type ProfileSummary } from "../lib/profileData";
@@ -19,13 +19,14 @@ import { FocusSafeButton } from "./ui/FocusSafeButton";
 
 /**
  * Deleting a profile removes its chats, keys and wallets for good. The dialog says what is inside, offers
- * a backup first, and asks for the profile's name.
+ * a backup first, and asks for the profile's name. Deleted, the control that asked goes with its row: `returnFocus`
+ * has the focus then.
  */
-export function DeleteProfileDialog({ entry, onClose }: { entry: ProfileEntry; onClose: () => void }) {
+export function DeleteProfileDialog({ entry, onClose, returnFocus }: { entry: ProfileEntry; onClose: () => void; returnFocus?: RefObject<HTMLElement | null> }) {
   const { t, language } = useI18n();
   const backdrop = useBackdropDismiss(onClose);
   const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogFocus(dialogRef, onClose);
+  useDialogFocus(dialogRef, onClose, undefined, returnFocus);
   const [summary, setSummary] = useState<ProfileSummary | null>(null);
   const [typed, setTyped] = useState(""), [passphrase, setPassphrase] = useState("");
   const [backingUp, setBackingUp] = useState(false), [saved, setSaved] = useState(false);
@@ -100,7 +101,7 @@ export function DeleteProfileDialog({ entry, onClose }: { entry: ProfileEntry; o
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={onClose} className={`${button} bg-surface-alt text-text-primary border border-border`}>{t("common.cancel")}</button>
           <FocusSafeButton type="button" data-testid="delete-profile-go" disabled={busy || typed.trim() !== plain || (locked && (!lockPassword || waitSeconds > 0))} onClick={() => void run(async () => { await deleteProfile(entry.id, lockPassword); onClose(); })}
-            className={`${button} bg-danger-fill text-white font-semibold`}>{busy ? t("profile.delete.deleting") : t("common.delete")}</FocusSafeButton>
+            className={`${button} bg-danger-fill text-white font-semibold forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText]`}>{busy ? t("profile.delete.deleting") : t("common.delete")}</FocusSafeButton>
         </div>
       </div>
     </div>

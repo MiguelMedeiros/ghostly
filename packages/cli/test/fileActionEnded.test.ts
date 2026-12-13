@@ -8,6 +8,7 @@ import type { EngineState, LinkView, FileTransferView } from "@ghostly/browser/s
 import { callApi, type ApiContext } from "../src/api";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { chatViewOf, transfersOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -27,6 +28,8 @@ beforeAll(async () => {
 function world(transfers: Record<string, FileTransferView>, links: LinkView[] = [link]) {
   const node = {
     getState: () => ({ links, groups: [], settings: {}, transport: {}, transfers }) as unknown as EngineState,
+    chatView: chatViewOf,
+    get transfers() { return transfersOf(this); },
     fileAction: vi.fn(),
   };
   const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
@@ -44,6 +47,17 @@ describe("file actions on an ended 1:1 transfer", () => {
       await expect(callApi(ctx, "file.action", { file: IN, action })).rejects.toMatchObject({
         code: "refused", message: "It ended: Cancelled by the sender (ask the contact to send it again)",
         details: { file: IN, chat: "chat-one", reason: "cancelled", by: "contact" },
+      });
+    }
+    expect(node.fileAction).not.toHaveBeenCalled();
+  });
+
+  it("a received offer whose week ran out on the sender's side says it expired, ended by nobody, not cancelled by the contact", async () => {
+    const { ctx, node } = world({ [IN]: { ...ended("in", "The offer expired"), transferred: 0 } });
+    for (const action of ["accept", "decline", "cancel"]) {
+      await expect(callApi(ctx, "file.action", { file: IN, action })).rejects.toMatchObject({
+        code: "refused", message: "It ended: The offer expired (ask the contact to send it again)",
+        details: { file: IN, chat: "chat-one", reason: "failed", by: null },
       });
     }
     expect(node.fileAction).not.toHaveBeenCalled();
@@ -184,6 +198,32 @@ describe("file actions on an ended 1:1 transfer", () => {
       message: `b26.bin (27.3 MB) does not fit: 40.7 MB free, and 27.3 MB of files still coming need it first. Free some space, then ghostly file accept ${id} again (or file decline)`,
       details: { reason: "no_room", room: 40_714_240 },
     });
+  });
+
+  /**
+   * On a nearly full disk, where this refusal is met: sizes under a megabyte read "(0.1 MB) does not fit: 0 MB free",
+   * or the same 0.1 MB on both sides, where the engine's line (released) said "48.0 KB free". What is needed rounds up
+   * and the room down, so a file a few bytes short of the room never reads as if it fit ("(61 KB) … 61 KB free").
+   */
+  it("accept refused for no room on a nearly full disk names sizes under a megabyte in KB, not 0 MB, never as if it fit", async () => {
+    const id = "chat-one-in-small";
+    await fileStore.put({ id, linkId: "chat-one", createdAt: 1, direction: "in", metadata: { name: "notes.txt", size: 61_440, mime: "text/plain", timestamp: 1 }, transfer: { state: "transferring", transferred: 0, size: 61_440 } } as never);
+    const { ctx, node } = world({ [id]: { state: "transferring", stage: "asking", transferred: 0, size: 61_440, direction: "in", room: 49_152 } as FileTransferView });
+    const refused = async (size: number, coming: number, room: number) => {
+      node.fileAction.mockRejectedValueOnce(Object.assign(new Error("No room on this device for this file"), { room, size, coming }));
+      return ((await callApi(ctx, "file.action", { file: id, action: "accept" }).catch((e: unknown) => e)) as Error).message;
+    };
+    const tail = `. Free some space, then ghostly file accept ${id} again (or file decline)`;
+    expect(await refused(61_440, 0, 49_152)).toBe(`notes.txt (62 KB) does not fit: 49 KB free${tail}`);
+    expect(await refused(40_960, 20_480, 49_152)).toBe(`notes.txt (41 KB) does not fit: 49 KB free, and 21 KB of files still coming need it first${tail}`);
+    expect(await refused(512, 0, 0)).toBe(`notes.txt (512 B) does not fit: 0 B free${tail}`);
+    // A few bytes short: rounded to nearest these read "(61 KB) … 61 KB free", "41 + 20 KB … 61 KB free", "(1 MB) … 1 MB free".
+    expect(await refused(61_000, 0, 60_999)).toBe(`notes.txt (61 KB) does not fit: 60 KB free${tail}`);
+    expect(await refused(40_600, 20_400, 60_600)).toBe(`notes.txt (41 KB) does not fit: 60 KB free, and 21 KB of files still coming need it first${tail}`);
+    expect(await refused(1_000_400, 0, 999_600)).toBe(`notes.txt (1.1 MB) does not fit: 999 KB free${tail}`);
+    // The unit is chosen after rounding up: not "1000 KB".
+    expect(await refused(999_001, 0, 0)).toBe(`notes.txt (1 MB) does not fit: 0 B free${tail}`);
+    expect(await refused(24_460_000, 0, 24_450_000)).toBe(`notes.txt (24.5 MB) does not fit: 24.4 MB free${tail}`);
   });
 
   /**

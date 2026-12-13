@@ -116,9 +116,10 @@ function shorten(name: string): string {
 export function sanitizeFileName(name: string): string {
   const visible = name.replace(INVISIBLE, "").replace(BLANK, "").replace(/[/\\:]/g, "")
     .replace(IGNORABLE_RUN, dropIgnorable).replace(SPACE_RUN, " ");
-  // Whitespace before the dots must not hide them: " .bashrc" is a dotfile too.
-  const clean = shorten(visible.replace(/^[\s.]+/, "").trim());
-  if (WINDOWS_DEVICE.test(clean)) return shorten("_" + clean);
+  // Whitespace before the dots must not hide them: " .bashrc" is a dotfile too. Dots and spaces at the end go as
+  // Windows drops them when it names the file: "a.exe." is saved there as "a.exe", and its mark must name that file.
+  const clean = shorten(visible.replace(/^[\s.]+/, "").trim()).replace(/[\s.]+$/, "");
+  if (WINDOWS_DEVICE.test(clean)) return shorten("_" + clean).replace(/[\s.]+$/, "");
   return clean || "file";
 }
 
@@ -131,7 +132,8 @@ export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const units = ["KB", "MB", "GB", "TB"];
   let value = bytes / 1024, unit = 0;
-  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+  // The unit is picked on the shown (rounded) value: 1023.97 KB is "1.0 MB", never "1024.0 KB".
+  while (Math.round(value * 10) / 10 >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
   return `${value.toFixed(1)} ${units[unit]}`;
 }
 
@@ -161,7 +163,8 @@ interface Incoming {
 export class FileTransfers {
   private nextStreamId = 1;
   private readonly incoming = new Map<number, Incoming>();
-  private readonly outgoing = new Map<number, { fileId: string; cancelled: boolean }>();
+  /** `lost`: stopped because the link went away (`closeAll`), not by the peer's reset. */
+  private readonly outgoing = new Map<number, { fileId: string; cancelled: boolean; lost?: boolean }>();
 
   constructor(
     private readonly channel: FrameChannel,
@@ -172,7 +175,7 @@ export class FileTransfers {
   async send(file: FileInfo, source: AsyncIterable<Uint8Array>): Promise<void> {
     if (file.size > LIMITS.maxFileBytes) throw new Error("File is too large");
     const id = this.nextStreamId++;
-    const state = { fileId: file.id, cancelled: false };
+    const state: { fileId: string; cancelled: boolean; lost?: boolean } = { fileId: file.id, cancelled: false };
     this.outgoing.set(id, state);
 
     try {
@@ -196,7 +199,8 @@ export class FileTransfers {
         }
       }.call(this);
       await sendBody(this.channel, CHUNK_KIND.fileBody, id, counted, () => state.cancelled);
-      if (state.cancelled) throw new Error("The peer refused the file");
+      // Only a reset from the peer is a refusal; the link closing under the send is said as a paired chat says it.
+      if (state.cancelled) throw new Error(state.lost ? "Connection lost" : "The peer refused the file");
       if (sent !== file.size) throw new Error("File changed while it was being sent");
       this.events.onComplete?.(file.id, "out");
     } catch (error) {
@@ -279,7 +283,8 @@ export class FileTransfers {
   /** The link went away: nothing in flight can finish. */
   closeAll(): void {
     for (const id of [...this.incoming.keys()]) this.failIncoming(id, "connection lost", false);
-    for (const sending of this.outgoing.values()) sending.cancelled = true;
+    // A send the peer had already reset stays refused: that came first.
+    for (const sending of this.outgoing.values()) if (!sending.cancelled) { sending.cancelled = true; sending.lost = true; }
   }
 
   private armIdleTimer(id: number, entry: Incoming): void {

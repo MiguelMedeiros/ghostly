@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { touchOnly } from "../lib/touchOnly";
 
-/** A phone held upright: a chat's header keeps the name, a call and ⋮ there, and the rest is in the ⋮ menu. */
+/** A phone held upright: a chat's or group's header keeps the name, the connection, a call and ⋮ there, and the rest is in the ⋮ menu. */
 export const PHONE_HEADER_QUERY = "(max-width: 480px)";
 /**
- * The same header for a chat's column as narrow as that phone: a phone on its side beside the chat list, a tablet
- * upright, a tablet on its side with a mini-app or the identities docked beside the chat.
+ * The same header for a chat's or group's column as narrow as that phone: a phone on its side beside the chat list, a
+ * tablet upright, a tablet on its side with a mini-app or the identities docked beside the chat.
  */
 export const PHONE_HEADER_COLUMN = 480;
 /**
@@ -14,8 +14,6 @@ export const PHONE_HEADER_COLUMN = 480;
  * at a 24 px font it is 480 px, and a 768-880 px window left the chat a 348-460 px column with the name cut to nothing.
  */
 export const PHONE_HEADER_COLUMN_REM = 20;
-/** The narrowest phones (320px): a group's header moves its Share link into ⋮, so the name keeps room to be told apart. */
-export const NARROW_PHONE_QUERY = "(max-width: 340px)";
 
 function useMedia(media: string): boolean {
   const [matches, setMatches] = useState(() => window.matchMedia(media).matches);
@@ -44,12 +42,12 @@ function remProbe(): HTMLElement {
 
 /**
  * The phone's header, by the window or by the header's `column`. By the window alone, a phone on its side (844x390 with
- * an iPhone's safe areas) left the chat a 330 px column beside the list with every button in its header, and the name
- * cut to "Con…"; upright at 390 px it showed whole. The column, not the chat's pane: a docked mini-app or identities
- * narrow the column inside the pane (an iPad on its side: a 604 px pane, a 244 px column). A column not laid out (0: a
- * chat kept loaded off screen, or under a full-width app) keeps its last. In px on a touch screen; with a mouse in rem
- * (`PHONE_HEADER_COLUMN_REM`): a Desktop window at its default 900x700 leaves the chat a 479 px column too, and keeps
- * the desktop's header there, its video call in the row.
+ * an iPhone's safe areas) left the chat or group a 330 px column beside the list with every button in its header, and
+ * the name cut short; upright at 390 px it showed whole. The column, not the chat's pane: a docked mini-app or
+ * identities narrow the column inside the pane (an iPad on its side: a 604 px pane, a 244 px column). A column not laid
+ * out (0: a chat kept loaded off screen, or under a full-width app) keeps its last. In px on a touch screen; with a
+ * mouse in rem (`PHONE_HEADER_COLUMN_REM`): a Desktop window at its default 900x700 leaves the column 479 px too, and
+ * keeps the desktop's header there, its video call in the row.
  */
 export function usePhoneHeader(column?: HTMLElement | null): boolean {
   const phone = useMedia(PHONE_HEADER_QUERY);
@@ -74,4 +72,3 @@ export function usePhoneHeader(column?: HTMLElement | null): boolean {
   }, [column]);
   return phone || narrowColumn;
 }
-export const useNarrowPhone = (): boolean => useMedia(NARROW_PHONE_QUERY);
