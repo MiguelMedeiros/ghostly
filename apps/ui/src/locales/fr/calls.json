@@ -58,6 +58,8 @@
     "p2p": {
       "full": "Appel complet ({{n}}/{{max}})",
       "fullInfo": "Cet appel relie directement les appareils de chacun, il n'y a donc plus de place. Réessayez quand quelqu'un part.",
+      "hubs": "Les appels ne sont pas encore disponibles dans ce groupe",
+      "hubsInfo": "Au-delà de 16 membres, votre app se connecte seulement aux hubs du groupe, mais un appel relie chaque appareil à tous les autres. Les hubs ne transmettent pas encore les appels.",
       "inCallNames": "Dans l'appel : {{names}}",
       "info": "Les appareils de chacun sont reliés directement, donc les autres dans l'appel voient votre IP, sauf si Masquer mon IP est activé. Jusqu'à {{max}} personnes.",
       "joinCount": "Rejoindre l'appel ({{n}})",
