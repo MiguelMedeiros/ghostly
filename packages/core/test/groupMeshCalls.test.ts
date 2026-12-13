@@ -757,4 +757,60 @@ describe("GroupCallP2PBoard: no ninth ends the wait or starts it again", () => {
       expect([...w.calls()]).toEqual([JSON.stringify(after)]);
     }
   });
+
+  it("evicting a crossing joiner forgets its earlier place so a surviving member waiting on media does not yield to its in-flight heartbeat", () => {
+    let now = 1_000_000;
+    const b = new GroupCallP2PBoard(() => now);
+    const [a, me, c, ...six] = Array.from({ length: 9 }, key).sort();
+    for (const k of six) expect(b.receive(k, presence("join", 1, `s-${k.slice(0, 8)}`)) ).toBe("ok");
+    now += P2P_CALL_CROSSING_MS + 1_000;
+    for (const k of six) expect(b.receive(k, presence("heartbeat", 2, `s-${k.slice(0, 8)}`)) ).toBe("ok");
+
+    // me sees c join (7 in call), then me joins (8 in call, microphone prompt still open so held === false),
+    // then crossing joiner a arrives and evicts c (a < me < c).
+    expect(b.receive(c, presence("join", 1, "session-c"))).toBe("ok");
+    now += 500;
+    expect(b.join(me)).toBe(true);
+    now += 500;
+    expect(b.receive(a, presence("join", 1, "session-a"))).toBe("ok");
+    expect(b.participants().map((p) => p.member)).not.toContain(c);
+
+    // c's in-flight heartbeat from before c heard a's join arrives: refused as full, and must not arm a yield wait on me.
+    now += 100;
+    expect(b.receive(c, presence("heartbeat", 2, "session-c"))).toBe("full");
+    now += P2P_CALL_YIELD_WAIT_MS + 500;
+    expect(b.receive(six[0], presence("heartbeat", 3, `s-${six[0].slice(0, 8)}`))).toBe("ok");
+    expect(b.joined).toBe(true);
+    expect(b.participants().map((p) => p.member).sort()).toEqual([a, ...six].sort());
+  });
+
+  it("keeps expiry, crossing windows and participant join order intact when the device clock steps backward", () => {
+    let now = 5_000_000;
+    const b = new GroupCallP2PBoard(() => now);
+    const [late, ...eight] = Array.from({ length: 9 }, key).sort();
+    // All 8 settled members (sorting after `late`) have been in the call past the crossing window.
+    const [me, ...seven] = eight;
+    for (const k of seven) {
+      expect(b.receive(k, presence("join", 1, `s-${k.slice(0, 8)}`))).toBe("ok");
+      now += 100;
+    }
+    expect(b.join(me)).toBe(true);
+    const orderBefore = b.participants().map((p) => p.member);
+    now += P2P_CALL_CROSSING_MS + 5_000;
+    for (const k of seven) expect(b.receive(k, presence("heartbeat", 2, `s-${k.slice(0, 8)}`))).toBe("ok");
+
+    // Device clock steps back by an hour (NTP): settled members must NOT become crossing joins again,
+    // and a silent peer still expires after P2P_CALL_TTL_MS instead of an hour.
+    now -= 60 * 60_000;
+    expect(b.receive(late, presence("join", 1, "session-late"))).toBe("full");
+    expect(b.joined).toBe(true);
+    expect(b.participants().map((p) => p.member)).toEqual(orderBefore);
+
+    // Keep 6 peers alive for 20 s + 11 s while seven[0] goes silent: seven[0] expires on time.
+    now += 20_000;
+    for (const k of seven.slice(1)) expect(b.receive(k, presence("heartbeat", 3, `s-${k.slice(0, 8)}`))).toBe("ok");
+    now += 11_000;
+    expect(b.expire()).toBe(true);
+    expect(b.participants().map((p) => p.member)).toEqual(orderBefore.slice(1));
+  });
 });

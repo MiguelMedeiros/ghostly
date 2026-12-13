@@ -241,8 +241,24 @@ export class GroupCallP2PBoard {
    * `join` or `leave`, ends it: no ninth's `leave` or other session does, so none can start the wait again or end it.
    */
   private waitSince: number | null = null;
+  private lastNow: number | null = null;
 
   constructor(private readonly now: () => number = Date.now) {}
+
+  private clock(at = this.now()): number {
+    if (this.lastNow !== null && at < this.lastNow) {
+      const step = this.lastNow - at;
+      for (const p of this.active.values()) { p.joinedAt -= step; p.seenAt -= step; }
+      for (const b of this.buckets.values()) b.at -= step;
+      for (const j of this.joinsHeard.values()) j.at -= step;
+      for (const f of this.firstIn.values()) f.at -= step;
+      if (this.self) { this.self.at -= step; this.self.since -= step; }
+      for (const a of this.ahead.values()) { a.at -= step; a.participant.joinedAt -= step; a.participant.seenAt -= step; }
+      if (this.waitSince !== null) this.waitSince -= step;
+    }
+    this.lastNow = at;
+    return at;
+  }
 
   /**
    * This app (`myKey`) comes into the call: false, and it stays out, when the call already has `MAX_P2P_GROUP_CALL_PEERS`.
@@ -250,7 +266,7 @@ export class GroupCallP2PBoard {
    * call), which the others heard come in long ago: it is never a crossing one then.
    */
   join(myKey: string, said: "join" | "heartbeat" = "join"): boolean {
-    const now = this.now();
+    const now = this.clock();
     this.expire(now);
     if (this.active.size >= MAX_P2P_GROUP_CALL_PEERS) return false;
     this.self = { key: myKey, at: said === "join" ? now : -Infinity, since: now, held: false };
@@ -271,7 +287,7 @@ export class GroupCallP2PBoard {
    * waits on, can also end this app's wait for a member's signal (`yields`): then it is `ok`, and `joined` is false.
    */
   receive(member: string, message: GroupCallP2PMessage): P2PCallVerdict {
-    const now = this.now();
+    const now = this.clock();
     const verdict = this.weigh(member, message, now);
     const waitedOn = message.kind === "presence" && this.ahead.get(member)?.participant.sessionId === message.sessionId;
     // A frame dropped changes nothing; a waited-on ninth's own refused presence still tells the time.
@@ -298,7 +314,11 @@ export class GroupCallP2PBoard {
     }
     if (!this.advance(member, sessionId, message.seq)) return "replayed";
     if (givesWay === this.self?.key) this.leave();
-    else if (givesWay !== null) this.active.delete(givesWay);
+    else if (givesWay !== null) {
+      this.active.delete(givesWay);
+      this.firstIn.delete(givesWay);
+      this.joinsHeard.delete(givesWay);
+    }
     if (message.kind === "signal") {
       // A bye ends the session as a leave does; its `seq` stays, so nothing of it comes back.
       if (message.signalType === "bye") this.active.delete(member);
@@ -424,7 +444,8 @@ export class GroupCallP2PBoard {
   }
 
   /** Takes out every member not heard from for `P2P_CALL_TTL_MS`; true when someone went. */
-  expire(now: number = this.now()): boolean {
+  expire(at: number = this.now()): boolean {
+    const now = this.clock(at);
     let changed = false;
     for (const [member, p] of this.active) if (now - p.seenAt >= P2P_CALL_TTL_MS) { this.active.delete(member); changed = true; }
     return changed;
@@ -441,7 +462,7 @@ export class GroupCallP2PBoard {
   }
 
   /** This app left the call, or the group: nobody is in it any more. */
-  clear(): void { this.active.clear(); this.seqs.clear(); this.buckets.clear(); this.joinsHeard.clear(); this.firstIn.clear(); this.self = null; this.stopWaiting(); }
+  clear(): void { this.active.clear(); this.seqs.clear(); this.buckets.clear(); this.joinsHeard.clear(); this.firstIn.clear(); this.self = null; this.lastNow = null; this.stopWaiting(); }
 
   /** Who is in the call now, in the order this app heard them join, then by key. */
   participants(): P2PCallParticipant[] {
