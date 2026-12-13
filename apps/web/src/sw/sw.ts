@@ -189,6 +189,8 @@ function hold(item: SharedItem, done: () => void, kept = false): void {
     dropped += 1;
     if (!newest) { done(); return; }
     held = held.filter((other) => other !== newest);
+    // A tab that asked to forward it, and has no other held, hears it is gone: it would say "Sharing…" for good.
+    tellForwarding({ type: "share-none" });
     newest.done();
   }
   const entry = { item, done, kept };

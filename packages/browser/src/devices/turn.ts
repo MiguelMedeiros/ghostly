@@ -744,7 +744,9 @@ export class TurnKeeper {
         if (read.result === "other" && !read.known && read.record && read.payload && !!listed && toBase64Url(listed.key) === toBase64Url(held.ownKey)) {
           // A new device secret taken while this read was out (a `set-update`, `setUpdate.ts`): the read was of the old
           // address, and its packet is no record at the new one. Checked in the same write, so none can land between.
-          const secret = held.record.d;
+          // Against the secret the read's keys are of: the record held may be the new one already (a settle write
+          // made after the set-update landed hands it back).
+          const secret = held.d;
           held.record = await this.store.amend(this.options.profile, { turn: read.record.turn, rev: read.record.rev, turnPacket: toBase64Url(read.payload), activeSlot: read.record.active, deviceSet: adoptedSet(held.record.deviceSet, held.storedRecord, read.record, held.record.activeSlot) }, secret);
           if (held.record.d !== secret) return { kind: "wait", read };
         }

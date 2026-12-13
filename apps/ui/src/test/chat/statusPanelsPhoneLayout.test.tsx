@@ -66,7 +66,7 @@ describe("Tasks and Usage panels on a phone: 44 px targets and safe-area insets"
     const finished = within(panel).getByTestId("chat-tasks-finished-toggle");
     await user.click(finished);
     expect(finished).toHaveAttribute("aria-expanded", "true");
-    expect(finished).toHaveClass("max-md:min-h-11");
+    expect(finished).toHaveClass("touch:min-h-11");
     expect(finished).not.toHaveClass("max-md:!min-h-0");
   });
 
