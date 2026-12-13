@@ -83,7 +83,10 @@
   .composer-row > .voice-bar { outline: 1px solid CanvasText; outline-offset: -1px; }
 }
 
-@media (max-width: 767px) {
+/* A phone's, and any touch screen's (a phone on its side, a tablet): the + and the smiley a thumb's 44 px, where
+   `max-width` alone left them 40 there, so the field 48 px tall and round (and the words' padding), with the send and
+   mic buttons beside it 48 (`touch:w-12 touch:h-12`). */
+@media (max-width: 767px), (pointer: coarse) {
   .composer-field { min-height: 48px; border-radius: 24px; }
   .composer-icon-button { width: 44px; height: 44px; }
   .composer-textarea { min-height: 44px; padding: 11px 4px; }
