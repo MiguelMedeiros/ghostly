@@ -83,4 +83,13 @@ describe("myGroupKeys", () => {
   it("the keys of my own messages, never one a member of the roster holds or another member's", () => {
     expect([...myGroupKeys(group(), rows([BEFORE, "me"], [DAVE, "peer"], [BOB, "me"]))].sort()).toEqual([BEFORE, ME].sort());
   });
+
+  it("reads the roster once, however long my part of the history (it runs on each draw of the page)", () => {
+    let reads = 0;
+    const counted = (m: GroupMemberView): GroupMemberView => Object.defineProperty({ ...m }, "key", { get: () => { reads++; return m.key; }, enumerable: true });
+    const roster = [member({ key: ME, me: true }), ...Array.from({ length: 31 }, (_, i) => member({ key: `m${i}`.padEnd(52, "y") }))].map(counted);
+    const history = [...Array.from({ length: 500 }, () => [ME, "me"] as [string, "me"]), ...Array.from({ length: 500 }, () => [BEFORE, "me"] as [string, "me"]), [BOB, "peer"] as [string, "peer"]];
+    expect([...myGroupKeys(group({ members: roster }), rows(...history))].sort()).toEqual([BEFORE, ME].sort());
+    expect(reads).toBeLessThanOrEqual(roster.length);
+  });
 });

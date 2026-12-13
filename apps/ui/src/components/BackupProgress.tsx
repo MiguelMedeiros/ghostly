@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../contexts/I18nContext";
 import { useBackCloses, useTabTrap } from "../hooks/useDismiss";
@@ -12,22 +12,28 @@ import { Button } from "./wallet/ui";
  * in the middle of the window; on a phone a sheet from the bottom, like the app's other sheets. It takes the window
  * (nothing else should change the profile meanwhile) but the bar keeps moving: the work never blocks the page.
  */
-export function BackupProgress({ job, onCancel }: { job: BackupJob; onCancel: () => void }) {
+export function BackupProgress({ job, onCancel, returnTo }: { job: BackupJob; onCancel: () => void; returnTo?: RefObject<HTMLElement | null> }) {
   const { t } = useI18n();
   const phone = useIsMobile();
   const ref = useRef<HTMLDivElement>(null);
   // Closed, the focus goes back to the button that opened it, as the work's end enables it again (a frame later): it
   // was left on the page, and a refused restore had the next Tab start from the top. Not if it went on elsewhere.
+  // When that button stays off (a finished backup empties the passphrase, so Download is), `returnTo` takes it: a
+  // disabled button refuses the focus, and it stayed on the page.
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // Read when the progress has closed, not now: the line it points at is drawn by the work's end.
+    const then = returnTo;
     ref.current?.focus({ preventScroll: true });
     return () => {
       requestAnimationFrame(() => {
         const lost = !document.activeElement || document.activeElement === document.body;
-        if (lost && opener?.isConnected) opener.focus({ preventScroll: true });
+        if (!lost) return;
+        if (opener?.isConnected) opener.focus({ preventScroll: true });
+        if (document.activeElement !== opener) then?.current?.focus({ preventScroll: true });
       });
     };
-  }, []);
+  }, [returnTo]);
   // Tab and Shift+Tab stay on Cancel (or the dialog, once Cancel is gone): from Cancel they went on to the page behind.
   useTabTrap(ref);
   // Back (Android's back gesture) leaves it, and the page under it, as they are while the work runs: it takes an entry

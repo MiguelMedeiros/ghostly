@@ -110,10 +110,11 @@ export interface GroupsHost {
    * `background`: a periodic look that can wait, spending only part of the relays' budget. `door`: a community hub's
    * own records (the knock bell it reads as the door, its lobby, the beacon; its reads only while someone is coming in)
    * and a member's request in a hub's lobby (`PkarrRequestOptions.door`). `back`: a community member's way back to an
-   * edge while it has none up (`Communities.wayBack`), within its own allowance (`PkarrRequestOptions.back`).
+   * edge while it has none up (`Communities.wayBack`), within its own allowance (`PkarrRequestOptions.back`). `bell`: the
+   * door's read of its knock bell, before the other background looks (`PkarrRequestOptions.bell`).
    */
   publish(identity: Identity, records: GhostRecord[], background?: boolean, door?: boolean, back?: boolean): Promise<void>;
-  resolve(pubKeyZ32: string, background?: boolean, door?: boolean, back?: boolean): Promise<GhostRecord[] | null>;
+  resolve(pubKeyZ32: string, background?: boolean, door?: boolean, back?: boolean, bell?: boolean): Promise<GhostRecord[] | null>;
   /**
    * How long the relays' budget still holds back reads of this key (`PkarrTransport.readHeldBackFor`): then the read
    * that just ended answered the packet already known, which may be old, not a relay's. Absent: reads are not held.
@@ -193,6 +194,8 @@ export interface GroupsHost {
    * `waiting` (for its message, or for room) or `dropped` is not counted as taken (`MeshHubs.tookReaction`).
    */
   groupReaction?(groupId: string, member: string, reaction: WireReaction): Promise<ReactionOutcome | void> | ReactionOutcome | void;
+  /** Whether a member's reaction to that message, with that number or a higher one, still waits (for its message, or for room). */
+  groupReactionWaits?(groupId: string, member: string, reaction: WireReaction): boolean;
   /** A signal for this side's session in a group's call without a call node (WISP 603), from a member in it, its SDP checked. */
   groupCallSignal?(groupId: string, signal: GroupP2PCallSignalIn): void;
   /** "Hide my IP from contacts": a group call's signals carry relay candidates alone. Absent: off. */
@@ -1188,11 +1191,13 @@ export class Groups {
    * The pin said over an edge as it opens. One naming a message deleted for everyone goes as what it is shown as, an
    * unpin at its number, signed by me: as it was kept, a member let in after the deletion (or back after a removal)
    * never got the deletion and would show a pin its members do not; said as nothing, a member away since kept an older
-   * pin for good (its number below this one, so the others refuse it when it says it).
+   * pin for good (its number below this one, so the others refuse it when it says it). An unpin by someone no longer in
+   * the roster goes the same way, the one their pin was dropped to as much as their own: kept unsigned, or signed by a
+   * key no member takes now, it reached nobody, and a member away when they replaced the pin kept the older one.
    */
   pinToSay(groupId: string): StoredPin | undefined {
     const kept = this.pinOf(groupId);
-    if (!kept || !this.pinGone(groupId)) return kept;
+    if (!kept || !(this.pinGone(groupId) || this.formerUnpin(groupId))) return kept;
     const frame = this.pinFrame(groupId, { id: "", n: kept.n });
     return frame ? { id: "", n: kept.n, by: kept.by, at: kept.at, k: frame.k, sig: frame.sig } : undefined;
   }
@@ -1230,6 +1235,17 @@ export class Groups {
 
   record(groupId: string): StoredGroup | undefined { return this.isCommunity(groupId) ? this.communities.record(groupId) : this.stored.get(groupId); }
 
+  /**
+   * Raises my highest reaction number the group keeps (`StoredGroup.reactionsLast`) to `n`, written with the next save.
+   * `known`: only where it keeps one already (a number synced from my other device: one that keeps none is read whole).
+   */
+  keepReactionsLast(groupId: string, n: number, known = false): void {
+    const group = this.record(groupId);
+    if (!group || (known && group.reactionsLast === undefined) || n <= (group.reactionsLast ?? -Infinity)) return;
+    group.reactionsLast = n;
+    this.saveSoon(group);
+  }
+
   saveGroupLight(groupId: string): void {
     const group = this.record(groupId);
     if (group) this.saveSoon(group);
@@ -1263,6 +1279,12 @@ export class Groups {
   private pinGone(groupId: string): boolean {
     const record = this.record(groupId), kept = record?.pin;
     return !!kept?.id && !!record?.removedIds?.some(id => id === kept.id || id === kept.messageId);
+  }
+
+  /** Whether the group's pin is an unpin by someone the roster no longer holds (said as mine: `pinToSay`). */
+  private formerUnpin(groupId: string): boolean {
+    const kept = this.stored.get(groupId)?.pin, session = this.sessions.get(groupId);
+    return !!kept && !kept.id && kept.by !== "me" && !!session && !rosterHas(session.roster, kept.by);
   }
 
   private meshViews(): GroupView[] {
@@ -3127,11 +3149,12 @@ export class Groups {
     } else {
       if (!this.hubs.enabled) return;
       // Each hub I keep an edge with passes the same reaction on: a copy no newer than what I took of that member and
-      // message, or than one being taken now, changes nothing, and is dropped before its signature costs a check. Any
-      // other is checked first.
+      // message, or than one being taken now or still waiting, changes nothing, and is dropped before its signature
+      // costs a check. Any other is checked first.
       const said = readReaction(raw);
       if (!said || typeof raw.k !== "string" || !this.hubs.newerReaction(groupId, raw.k, said)) return;
       if ((this.reactionsTaking.get(`${groupId} ${raw.k} ${said.id}`) ?? -Infinity) >= said.n) return;
+      if (this.host.groupReactionWaits?.(groupId, raw.k, said)) return;
       const signed = session.signedReaction(raw);
       if (!signed) return;
       member = signed.member; reaction = signed.reaction;

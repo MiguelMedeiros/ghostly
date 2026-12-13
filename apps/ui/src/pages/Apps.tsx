@@ -17,6 +17,7 @@ import { removedLine } from "../components/apps/removedLine";
 import { stoppedSaid } from "../components/apps/stoppedSaid";
 import { AddAppDialog } from "../components/apps/AddAppDialog";
 import { AppChatPicker } from "../components/apps/AppChatPicker";
+import { StudioLoading } from "../components/apps/StudioLoading";
 import { NAME, withName } from "../components/apps/aroundName";
 import { useAppsState } from "../lib/apps/flag";
 import { appStopped, refreshInstalledApps, refreshInstalledAppsAfter, useBuiltInApps, useInstalledApps, useInstalledAppsFailure } from "../lib/apps/installed";
@@ -54,19 +55,52 @@ function appHint(app: InstalledAppView, t: Translate): { lead?: string; text: st
 /**
  * A row's one line under its title: Ghostly's own words (`lead`), then the app's tagline. Each reads in its own direction
  * and only the tagline is cut: in Arabic an English tagline in the same run took "Ghostly" and its start off the line.
+ * The tagline goes under Ghostly's words when the line leaves it less than a few words (a large text size on a phone):
+ * beside them, Japanese kept 2 px of it, not even its "…", and French ran the words themselves past the screen.
  */
 function HintLine({ lead, text, testId, className }: { lead?: string; text: string; testId: string; className: string }) {
   if (!lead) return <span dir="auto" data-testid={testId} className={`text-match-parent block text-xs truncate ${className}`}>{text}</span>;
   return (
-    <span data-testid={testId} className={`flex min-w-0 text-xs ${className}`}>
-      <span className="shrink-0 whitespace-pre">{`${lead} · `}</span>
-      <span dir="auto" className="min-w-0 truncate">{text}</span>
+    <span data-testid={testId} className={`flex flex-wrap min-w-0 text-xs ${className}`}>
+      <span className="max-w-full whitespace-pre-wrap">{`${lead} · `}</span>
+      <span dir="auto" className="min-w-0 flex-[1_1_4rem] truncate">{text}</span>
     </span>
   );
 }
 
+/** Which of an app's row's controls had the focus as the row went: the next row's same one takes it. */
+type RowControl = "open" | "details" | "remove";
+const ROW_CONTROL: Record<RowControl, readonly string[]> = {
+  open: ["installed-app-open", "built-in-app-open"],
+  details: ["installed-app-details"],
+  remove: ["built-in-app-remove"],
+};
+/** An app's row on the page, by its kind and app: an app allowed in another tab has both for a draw. */
+const rowOf = (kind: "installed-app" | "built-in-app", ref: string) => `[data-testid=${kind}][data-ref="${CSS.escape(ref)}"]`;
+/** A row gone from under the focus: its control that had it, and the rows after and before it as last drawn, nearest first. */
+type HandOver = { control: RowControl; after: readonly string[]; before: readonly string[] };
+type RowGone = (row: string, ref: string, control: RowControl) => void;
+
+/** Called by an app's row as it goes (its ref's cleanup, while it is still there): its control that has the focus, if any. */
+function focusedIn(row: HTMLElement, control: (active: Element) => RowControl): RowControl | null {
+  const active = document.activeElement;
+  return active && row.contains(active) ? control(active) : null;
+}
+
+/** The control a gone row's focus goes to: the same one in the nearest row still there after it, else before it. */
+function handOverTarget(to: HandOver): HTMLElement | null {
+  const list = document.querySelector("[data-testid=apps-installed]");
+  const same = ROW_CONTROL[to.control].map((id) => `[data-testid=${id}]:not(:disabled)`).join(",");
+  for (const selector of [...to.after, ...to.before]) {
+    const row = list?.querySelector(selector);
+    const target = row?.querySelector<HTMLElement>(same) ?? row?.querySelector<HTMLElement>("button:not(:disabled)");
+    if (target) return target;
+  }
+  return null;
+}
+
 /** Drawn again only when its app changed, not for the page's toast, screens or a store's read (each callback is the page's one). */
-const InstalledRow = memo(function InstalledRow({ app, onDetails, onOpen }: { app: InstalledAppView; onDetails: (ref: string) => void; onOpen: (app: InstalledAppView) => void }) {
+const InstalledRow = memo(function InstalledRow({ app, onDetails, onOpen, onGone }: { app: InstalledAppView; onDetails: (ref: string) => void; onOpen: (app: InstalledAppView) => void; onGone: RowGone }) {
   const { t } = useI18n();
   const hint = appHint(app, t);
   const color = { muted: "text-text-muted", warning: "text-test-money-ink", danger: "text-danger-ink" }[hint.tone];
@@ -87,10 +121,15 @@ const InstalledRow = memo(function InstalledRow({ app, onDetails, onOpen }: { ap
     const active = document.activeElement;
     if (!active || active === document.body) details.current?.focus({ preventScroll: true });
   });
+  // The row goes (another tab uninstalled the app): with the focus in it, the page hands the focus to the next row.
+  const rowRef = useCallback((row: HTMLDivElement) => () => {
+    const control = focusedIn(row, (active) => active.getAttribute("data-testid") === "installed-app-open" ? "open" : "details");
+    if (control) onGone(rowOf("installed-app", app.ref), app.ref, control);
+  }, [app.ref, onGone]);
   return (
     // Open goes under the name when both don't fit (a large text size on a phone), as in a built-in app's row.
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3" data-testid="installed-app" data-ref={app.ref}>
-      <button ref={details} type="button" onClick={() => onDetails(app.ref)} className="flex items-center gap-3 min-w-0 flex-[1_1_12rem] max-md:min-h-11 text-start cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+    <div ref={rowRef} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3" data-testid="installed-app" data-ref={app.ref}>
+      <button ref={details} type="button" data-testid="installed-app-details" onClick={() => onDetails(app.ref)} className="flex items-center gap-3 min-w-0 flex-[1_1_12rem] max-md:min-h-11 text-start cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         aria-label={t("apps.page.details", { title: shown })}>
         <AppIcon installed={app} />
         <span className="min-w-0">
@@ -115,7 +154,7 @@ const InstalledRow = memo(function InstalledRow({ app, onDetails, onOpen }: { ap
  * An app that comes with Ghostly and was never opened here (WISP 1200 § Built-in apps): nothing of it is installed yet.
  * Open is the install screen with what it asks; Remove takes it off the list for good (it stays in the store).
  */
-const BuiltInRow = memo(function BuiltInRow({ app, busy, onOpen, onRemove }: { app: BuiltInAppOffer; busy: boolean; onOpen: (app: BuiltInAppOffer) => void; onRemove: (app: BuiltInAppOffer) => void }) {
+const BuiltInRow = memo(function BuiltInRow({ app, busy, onOpen, onRemove, onGone }: { app: BuiltInAppOffer; busy: boolean; onOpen: (app: BuiltInAppOffer) => void; onRemove: (app: BuiltInAppOffer) => void; onGone: RowGone }) {
   const { t } = useI18n();
   // Remove asks first, as a store's Remove does: it is the one removal that cannot be undone here (the copy the build
   // carries is not offered again). The question takes the place of the buttons, the focus goes to its Cancel, and
@@ -128,8 +167,13 @@ const BuiltInRow = memo(function BuiltInRow({ app, busy, onOpen, onRemove }: { a
     asked.current = true;
     (asking ? keep : remove).current?.focus({ preventScroll: true });
   }, [asking]);
+  // The row goes (another tab allowed or removed the app): with the focus in it, the page hands the focus to the next row.
+  const rowRef = useCallback((row: HTMLDivElement) => () => {
+    const control = focusedIn(row, (active) => active.getAttribute("data-testid") === "built-in-app-open" ? "open" : "remove");
+    if (control) onGone(rowOf("built-in-app", app.ref), app.ref, control);
+  }, [app.ref, onGone]);
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3" data-testid="built-in-app" data-ref={app.ref}>
+    <div ref={rowRef} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3" data-testid="built-in-app" data-ref={app.ref}>
       <div className="flex items-center gap-3 min-w-0 flex-[1_1_12rem]">
         <AppIcon />
         <span className="min-w-0">
@@ -138,16 +182,18 @@ const BuiltInRow = memo(function BuiltInRow({ app, busy, onOpen, onRemove }: { a
         </span>
       </div>
       {!asking && (
-        <div className="flex items-center gap-2 ms-auto">
+        // Open goes under Remove when both don't fit (a large text size on a phone): side by side, it ran past the screen.
+        <div className="flex flex-wrap items-center justify-end gap-2 ms-auto">
           <Button ref={remove} data-testid="built-in-app-remove" disabled={busy} aria-label={t("apps.builtIn.removeNamed", { title: isolate(app.title) })} onClick={() => setAsking(true)}>{t("apps.builtIn.remove")}</Button>
           <Button variant="primary" data-testid="built-in-app-open" disabled={busy} aria-label={t("apps.builtIn.openNamed", { title: isolate(app.title) })} onClick={() => onOpen(app)}>{t("apps.page.open")}</Button>
         </div>
       )}
       {asking && (
-        <div role="group" aria-labelledby={questionId} data-testid="built-in-app-remove-question" className="basis-full space-y-2"
+        // Its line is its description: entered at Cancel, a screen reader read only the title, never that it is for good.
+        <div role="group" aria-labelledby={questionId} aria-describedby={`${questionId}-body`} data-testid="built-in-app-remove-question" className="basis-full space-y-2"
           onKeyDown={(e) => { if (e.key === "Escape" && !busy) { e.stopPropagation(); setAsking(false); } }}>
           <p id={questionId} dir="auto" className="text-sm text-text-primary [overflow-wrap:anywhere]">{withName(t("apps.builtIn.removeTitle", { title: NAME }), app.title)}</p>
-          <p className="text-xs text-text-secondary">{t("apps.builtIn.removeText")}</p>
+          <p id={`${questionId}-body`} className="text-xs text-text-secondary">{t("apps.builtIn.removeText")}</p>
           <div className="flex flex-wrap justify-end gap-2">
             <Button ref={keep} disabled={busy} onClick={() => setAsking(false)}>{t("common.cancel")}</Button>
             <Button variant="danger" data-testid="built-in-app-remove-confirm" loading={busy} onClick={() => onRemove(app)}>{t("apps.builtIn.remove")}</Button>
@@ -389,16 +435,19 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
           </div>
         )}
         {asking && (
+          // The lines it shows are its description: entered at Cancel, a screen reader read only the title, never which
+          // takedown ends or which apps lose their updates.
           <div role="group" aria-labelledby={questionId} data-testid="app-store-remove-question" className="basis-full space-y-2"
+            aria-describedby={[takenDown.length > 0 && `${questionId}-taken-down`, (vouched.length > 0 || !takenDown.length) && `${questionId}-listed`].filter(Boolean).join(" ")}
             onKeyDown={(e) => { if (e.key === "Escape" && !busy) { e.stopPropagation(); setAsking(false); } }}>
             <p id={questionId} dir="auto" className="text-sm text-text-primary [overflow-wrap:anywhere]">{withName(t("apps.store.removeTitle", { name: NAME }), storeName)}</p>
             {takenDown.length > 0 && (
-              <p data-testid="app-store-remove-taken-down" className="text-xs text-danger-ink">
+              <p id={`${questionId}-taken-down`} data-testid="app-store-remove-taken-down" className="text-xs text-danger-ink">
                 {withTitles(t(takenDown.length === 1 ? "apps.store.removeTakenDownOne" : "apps.store.removeTakenDown", { titles: NAME }), takenDown.map((a) => a.title), t)}
               </p>
             )}
             {(vouched.length > 0 || !takenDown.length) && (
-              <p data-testid="app-store-remove-listed" className="text-xs text-text-secondary">
+              <p id={`${questionId}-listed`} data-testid="app-store-remove-listed" className="text-xs text-text-secondary">
                 {vouched.length ? withTitles(t(vouched.length === 1 ? "apps.store.removeAppsOne" : "apps.store.removeApps", { titles: NAME }), vouched, t) : t("apps.store.removeNone")}
               </p>
             )}
@@ -414,7 +463,7 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
         <div className="border-t border-border px-4 py-2">
           <input type="search" data-testid="app-store-filter" value={filter} dir={draftDirection(filter)} onChange={(e) => { setFilter(e.target.value); setLimit(LISTING_PAGE); setAdded(null); }}
             placeholder={t("apps.store.filter")} aria-label={t("apps.store.filter")}
-            className="w-full max-md:min-h-11 rounded-lg border-none bg-search-bg px-2.5 py-1.5 text-sm text-text-primary placeholder-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
+            className="w-full max-md:min-h-11 rounded-lg border border-field-border bg-search-bg px-2.5 py-1.5 text-sm text-text-primary placeholder-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
           <SearchStatus testId="app-store-found" text={!filter.trim() ? "" : matching.length ? t("apps.store.count", { count: matching.length }) : t("apps.store.noMatch")} />
         </div>
       )}
@@ -496,15 +545,27 @@ export function Apps() {
   }, [justInstalled, installing, first, picking, installed]);
   // An app uninstalled or a store removed: the control that had the focus went with its row, so the focus goes to Add
   // rather than being lost on the page. Only once the row is gone and its screen closed, and only if nothing has it.
-  const [gone, setGone] = useState<{ app: string } | { store: string } | null>(null);
+  // A row gone from under the focus otherwise (another tab uninstalled, allowed or removed its app) is gone already (an
+  // app allowed is in the other list now): the focus goes to the same control of the next row, else the one before.
+  const [gone, setGone] = useState<{ app: string; to?: HandOver } | { store: string } | null>(null);
   useEffect(() => {
     if (!gone || details) return;
-    if ("app" in gone ? installed?.some((a) => a.ref === gone.app) || builtIns.some((a) => a.ref === gone.app) : stores?.some((s) => s.key === gone.store)) return;
+    const to = "app" in gone ? gone.to : undefined;
+    if (!to && ("app" in gone ? installed?.some((a) => a.ref === gone.app) || builtIns.some((a) => a.ref === gone.app) : stores?.some((s) => s.key === gone.store))) return;
     setGone(null);
     const active = document.activeElement;
     if (active && active !== document.body && active.isConnected) return;
-    document.querySelector<HTMLElement>("[data-testid=apps-add]")?.focus({ preventScroll: true });
+    ((to && handOverTarget(to)) || document.querySelector<HTMLElement>("[data-testid=apps-add]"))?.focus({ preventScroll: true });
   }, [gone, details, installed, builtIns, stores]);
+  // The rows around a row that went are the ones last drawn: a row's cleanup runs before this draw's rows are all in
+  // place (an app allowed elsewhere comes in its installed row before its built-in one goes).
+  const drawnRows = useRef<readonly string[]>([]);
+  useLayoutEffect(() => { drawnRows.current = [...(installed ?? []).map((a) => rowOf("installed-app", a.ref)), ...builtIns.map((a) => rowOf("built-in-app", a.ref))]; }, [installed, builtIns]);
+  const rowGone = useCallback<RowGone>((row, ref, control) => {
+    const rows = drawnRows.current, at = rows.indexOf(row);
+    const to: HandOver = at < 0 ? { control, after: [], before: [] } : { control, after: rows.slice(at + 1), before: rows.slice(0, at).reverse() };
+    setGone({ app: ref, to });
+  }, []);
   // An app uninstalled elsewhere (another tab) while its screen is open here: the screen goes, so it is no longer chosen
   // (it would open by itself once the app is installed again), and the focus goes to Add as for an uninstall here.
   useEffect(() => {
@@ -597,8 +658,8 @@ export function Apps() {
         {installed === null ? <Block><Notice>{t("apps.page.loading")}</Notice></Block>
           : installed.length === 0 && builtIns.length === 0 ? installedFailure == null && <Block testId="apps-none"><Notice>{t("apps.page.none")}</Notice></Block>
             : <>
-              {installed.map((app) => <InstalledRow key={app.ref} app={app} onDetails={setDetails} onOpen={open} />)}
-              {builtIns.map((app) => <BuiltInRow key={app.ref} app={app} busy={removing} onOpen={setFirst} onRemove={removeBuiltIn} />)}
+              {installed.map((app) => <InstalledRow key={app.ref} app={app} onDetails={setDetails} onOpen={open} onGone={rowGone} />)}
+              {builtIns.map((app) => <BuiltInRow key={app.ref} app={app} busy={removing} onOpen={setFirst} onRemove={removeBuiltIn} onGone={rowGone} />)}
             </>}
       </Section>
       <Section title={studioCopy.section} testId="apps-studios">
@@ -624,7 +685,7 @@ export function Apps() {
           onInstalled={(app) => setJustInstalled(app.ref)} />
       )}
       {studioOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<StudioLoading onClose={() => setStudioOpen(false)} />}>
           <LazyPlsEscrowStudioHost onClose={() => setStudioOpen(false)} />
         </Suspense>
       )}
