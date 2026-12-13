@@ -12,7 +12,7 @@ import {
 } from "@ghostly/core";
 import type { EscrowActionResult, EscrowView } from "@ghostly/browser/engine/escrowOps";
 import { EscrowCard } from "../../components/EscrowCard";
-import { escrowCardTranslatorFor } from "../../components/escrowCard/i18n";
+import { escrowCardTranslatorFor, loadEscrowCardLocale } from "../../components/escrowCard/i18n";
 import { formatEscrowSats } from "../../components/escrowCard/verify";
 import { formatAmount } from "../../lib/amount";
 import { renderApp } from "../render";
@@ -27,6 +27,8 @@ vi.mock("../../lib/amount", async (importOriginal) => {
  * The escrow card in Portuguese and Arabic: the dispute sheet's own checks and every action's error come from the
  * escrow locale files, and in Arabic only an amount or a code is held left to right, not the sentence around it.
  */
+
+await Promise.all((["pt", "ar"] as const).map((language) => loadEscrowCardLocale(language)));
 
 const BUYER_XONLY = escrowXonlyPubkeyFromSecret(new Uint8Array(32).fill(0x11));
 const SELLER_XONLY = escrowXonlyPubkeyFromSecret(new Uint8Array(32).fill(0x22));
@@ -117,29 +119,29 @@ describe.each(["pt", "ar"] as const)("the escrow card in %s", (language) => {
     const error = () => within(modal).getByTestId("escrow-dispute-error");
 
     await user.click(within(modal).getByTestId("escrow-dispute-submit"));
-    expect(error()).toHaveTextContent(e("dispute.checkReasonRequired"));
+    expect(error()).toHaveTextContent(e("dispute.errorReasonRequired"));
 
     await user.type(within(modal).getByTestId("escrow-dispute-hash-input"), "abc");
     await user.click(within(modal).getByTestId("escrow-dispute-hash-add"));
-    expect(error()).toHaveTextContent(e("dispute.checkHashFormat"));
+    expect(error()).toHaveTextContent(e("dispute.errorHashFormat"));
 
     await user.clear(within(modal).getByTestId("escrow-dispute-hash-input"));
     await user.type(within(modal).getByTestId("escrow-dispute-hash-input"), "ab".repeat(32));
     await user.type(within(modal).getByTestId("escrow-dispute-fileid-input"), "not a token");
     await user.click(within(modal).getByTestId("escrow-dispute-hash-add"));
-    expect(error()).toHaveTextContent(e("dispute.checkFileIdInvalid"));
+    expect(error()).toHaveTextContent(e("dispute.errorFileId"));
 
     const empty = new File([], "empty.bin");
     await user.upload(within(modal).getByTestId("escrow-dispute-file-input") as HTMLInputElement, empty);
-    expect(error()).toHaveTextContent(e("dispute.checkFileEmpty"));
+    expect(error()).toHaveTextContent(e("dispute.errorEmptyFile"));
 
     for (const key of [
-      "dispute.checkReasonRequired",
-      "dispute.checkHashFormat",
-      "dispute.checkFileIdInvalid",
-      "dispute.checkFileEmpty",
-      "dispute.checkFileTooLarge",
-      "dispute.checkStatementSize",
+      "dispute.errorReasonRequired",
+      "dispute.errorHashFormat",
+      "dispute.errorFileId",
+      "dispute.errorEmptyFile",
+      "dispute.errorFileTooLarge",
+      "dispute.errorStatementSize",
     ] as const) {
       expect(e(key), key).not.toBe(escrowCardTranslatorFor("en")(key));
     }
@@ -211,7 +213,7 @@ describe("an engine error with no translation", () => {
     );
     // Every caught error is shown through the escrow errors, as the fund and sweep sheets always did.
     expect(source).not.toMatch(/err instanceof Error \? err\.message/);
-    expect(source.match(/catch \(err\)/g)?.length).toBe(source.match(/localizeEscrowError\(err, e\)/g)?.length);
+    expect(source.match(/catch \(err\)/g)?.length).toBe(source.match(/localizeEscrowError\(err, e[,)]/g)?.length);
   });
 });
 
