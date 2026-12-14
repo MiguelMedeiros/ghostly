@@ -1,5 +1,5 @@
 import { MENTION_EVERYONE, validMentions, wireMentions, type GroupMention } from "./groupMentions";
-import { WAKE_INTERVAL_MS, parseWakeFrame, wakeFrame, type WakeTarget } from "./pairedWake";
+import { WAKE_INTERVAL_MS, WAKE_RETRY_MS, parseWakeFrame, wakeFrame, type WakeTarget } from "./pairedWake";
 
 /**
  * Wake-up push in a private group (WISP 902 · Group Mesh § Wake-up push): a member whose web app is closed is woken
@@ -60,13 +60,16 @@ export class GroupWakeLimiter {
     private readonly groupWindow = GROUP_WAKE_GROUP_WINDOW_MS,
   ) {}
   /** Whether a wake-up to `member` for `group` may go now; if so, it counts against both. */
-  take(group: string, member: string, now = Date.now()): boolean {
+  private syncClock(now: number): void {
     if (now < this.latest) {
       const step = this.latest - now;
       for (const [key, at] of this.members) this.members.set(key, Math.min(at - step, now));
       for (const [key, list] of this.groups) this.groups.set(key, list.map(at => Math.min(at - step, now)));
     }
     this.latest = now;
+  }
+  take(group: string, member: string, now = Date.now()): boolean {
+    this.syncClock(now);
     const before = this.members.get(member);
     if (before !== undefined && now - before < this.memberInterval) return false;
     const recent = (this.groups.get(group) ?? []).filter(at => now - at < this.groupWindow);
@@ -74,6 +77,16 @@ export class GroupWakeLimiter {
     this.members.set(member, now);
     this.groups.set(group, [...recent, now]);
     return true;
+  }
+  /**
+   * The wake-up to `member` taken at `takenAt` did not reach the push service: it does not count for the member, and
+   * the next may go `retryMs` from now, as a 1:1 chat's (`WakeLimiter.missed`). The group's minute still counts it, so
+   * a push relay that refuses is not asked for every member a message names. Nothing changes when another was taken since.
+   */
+  missed(member: string, takenAt: number, retryMs = WAKE_RETRY_MS, now = Date.now()): void {
+    if (this.members.get(member) !== takenAt) return;
+    this.syncClock(now);
+    this.members.set(member, now - this.memberInterval + Math.min(retryMs, this.memberInterval));
   }
   /** The member is reachable again: the next time it is away, a mention may wake it at once. */
   reset(member: string): void {

@@ -1,4 +1,5 @@
 import {
+  ESCROW_LIMITS,
   ESCROW_ROLES,
   PlsEscrowError,
   type EscrowCollateralType,
@@ -7,7 +8,7 @@ import {
   type EscrowRole,
   type PlsMarketListingType,
 } from "@ghostly/core";
-import { CliError, shownValue } from "./errors";
+import { CliError, secretValue, shownValue } from "./errors";
 import { PROPOSE_LIMITS } from "./escrowLimits";
 import { guardText } from "./secretGuard";
 import { shellWord } from "./shellWord";
@@ -58,8 +59,10 @@ function toEscrowCliError(error: unknown): never {
       { reason: error.code },
     );
   }
-  if (error instanceof Error && /^Escrow .+ not found$/u.test(error.message)) {
-    throw new CliError("not_found", `${error.message} (ghostly escrow list)`);
+  // The engine's words carry the id whole: a secret-shaped or long one is described, as `shownValue` does.
+  const notFound = error instanceof Error ? /^Escrow ([\s\S]+) not found$/u.exec(error.message) : null;
+  if (notFound) {
+    throw new CliError("not_found", `Escrow ${secretValue(notFound[1]) ?? notFound[1]} not found (ghostly escrow list)`);
   }
   // An explorer that did not answer, or answered an error (the engine's `EscrowExplorerError`, read by its name): try
   // again later, with the explorer named. Before, a refused connection was `engine` "fetch failed".
@@ -128,13 +131,19 @@ function parseEvidenceSpecs(raw: readonly string[]): EscrowEvidenceWire[] {
   return evidence;
 }
 
-function checkApprovalOutcome<T extends { status: string; preview?: { feeSats?: number } }>(res: T, action: string): T {
+function checkApprovalOutcome<T extends { status: string; preview?: { feeSats?: number; proposalId?: string } }>(
+  res: T,
+  action: string,
+): T {
   if (res.status === "approval_required") {
     // A deposit's confirm can name the fee shown, so the wallet never sends it at a higher one (`escrow.fund` `maxFee`).
+    // A co-sign's confirm names the proposal shown, so it never co-signs one put in its place.
     const confirm =
       action === "fund" && typeof res.preview?.feeSats === "number"
         ? `--confirm --max-fee ${res.preview.feeSats}`
-        : "--confirm";
+        : typeof res.preview?.proposalId === "string"
+          ? `--confirm --proposal-id ${res.preview.proposalId}`
+          : "--confirm";
     throw new CliError(
       "confirm",
       `Owner approval required for escrow ${action}: configure escrowOwnerChat (WISP 406) or pass ${confirm}`,
@@ -348,11 +357,15 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.dispute"(ctx, params) {
+    takesOnly(params, "escrow.dispute");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     const reason = str(params, "reason", true);
-    guardText(reason, bool(params, "force"), "reason", "open the dispute");
+    const force = bool(params, "force");
+    guardText(reason, force, "reason", "open the dispute");
     const evidence = parseEvidenceSpecs(list(params, "evidence"));
+    // Each name goes in the signed frame to the other parties and the arbitrator, as `file send` sends a file's name.
+    for (const { name } of evidence.slice(0, ESCROW_LIMITS.maxEvidence)) guardText(name, force, "evidence's name", "open the dispute");
     const requestedSplit = parseSplitSpecs(list(params, "split"));
     try {
       return await node(ctx).escrowDispute({
@@ -442,6 +455,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.market.post"(ctx, params) {
+    takesOnly(params, "escrow.market.post");
     const linkId = requiredScopeLinkId(ctx, params);
     const listingType = str(params, "type", true) as PlsMarketListingType;
     if (!(MARKET_TYPES as readonly string[]).includes(listingType)) {
@@ -507,9 +521,9 @@ export const ESCROW_METHODS: Record<string, Method> = {
  * The escrow an action names, in the escrow blocks the store keeps of every chat, an unstarted one too, as `escrow
  * status` reads it; the keys a method takes first, as its handler checks them.
  */
-function escrowToAct(method: MoneyMethod | "escrow.dispute"): Lookup {
+function escrowToAct(method: MoneyMethod): Lookup {
   return async (ctx, params) => {
-    if (method !== "escrow.dispute") takesOnly(params, method);
+    takesOnly(params, method);
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     try {

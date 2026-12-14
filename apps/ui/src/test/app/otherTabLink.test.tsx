@@ -30,6 +30,13 @@ describe("linkInAddress", () => {
     for (const plain of ["", "#", "#/", "#/chat/0123abcd", "#/settings", "#/shared"]) expect(linkInAddress(plain)).toBeNull();
   });
 
+  it("reads a link pasted after a page as the app's tab opens it (`DoubledHashLink`), and a page's own anchor as no link", () => {
+    for (const after of ["#/settings#/join/group2/abc", "#/chat/x#/join/group1/abc", "#/settings#web+ghostly:ghostly1abc", "#/settings##/join/group2/abc", `#/settings#/#${CODE}`, "#/settings#/chat/x#/join/group2/abc"]) {
+      expect(linkInAddress(after)).toBe(after.slice(1));
+    }
+    for (const plain of ["#/settings#", "#/settings#/", "#/settings#about", "#/chat/0123abcd#/chat/0123abcd", `#/settings#${"#".repeat(50_000)}x`]) expect(linkInAddress(plain)).toBeNull();
+  });
+
   it("reads an older invite link's `#/chat/…` forms, never a chat's own address", () => {
     expect(linkInAddress(`#/chat/${CODE}`)).toBe(`/chat/${CODE}`);
     expect(linkInAddress("#/chat/c2VlZA/pubkeyz32/ZW5j")).toBe("/chat/c2VlZA/pubkeyz32/ZW5j");
@@ -111,5 +118,12 @@ describe("the waiting screen", () => {
     rerender(<OtherTab state="linkTaken" t={t} />);
     expect(screen.getByRole("status")).toBe(said);
     expect(said).toHaveTextContent("Your link opened in Ghostly in your other tab.");
+  });
+
+  it("is drawn in the person's theme, as the page under it is, not always in dark colours", () => {
+    render(<OtherTab state="plain" t={translatorFor("en")} />);
+    const screenStyle = screen.getByTestId("other-tab").style;
+    expect(screenStyle.background).toContain("var(--theme-app-bg");
+    expect(screenStyle.color).toContain("var(--theme-text-secondary");
   });
 });

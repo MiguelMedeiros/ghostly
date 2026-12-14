@@ -269,6 +269,26 @@ describe("group roster changes: only the admin, and someone removed reads nothin
     expect(world.peers.get("bob")!.store.groups.get(groupId)!.myFormerKeys).toEqual([first, second]);
   });
 
+  it("a member keeps when it joined under the key it holds, stored with the group from the join on, a new one when invited back", async () => {
+    // A change or take-back of a reaction of mine asks it (`Reactions.mine`): read from the history, it read the whole
+    // group each time.
+    const { world, alice, others: [bob], groupId, key } = await groupOf(["bob"]);
+    const line = (text: RegExp) => world.peers.get("bob")!.messages.find(m => !m.member && text.test(m.text))!.timestamp;
+    const stored = () => world.peers.get("bob")!.store.groups.get(groupId)!.joinedUnder!;
+    const first = key(bob);
+    // Its "You joined" line's time, or a millisecond under it where another line of the group took that one.
+    expect(stored().key).toBe(first);
+    expect(stored().at).toBeGreaterThan(line(/^You joined\. /) - 5);
+    expect(stored().at).toBeLessThanOrEqual(line(/^You joined\. /));
+    await alice.remove(groupId, first); await world.settle();
+    await alice.invite(groupId, "chat-ab"); await world.settle();
+    await bob.accept(groupId); await world.settle(); await world.meet();
+    expect(key(bob)).not.toBe(first);
+    expect(stored().key).toBe(key(bob));
+    expect(stored().at).toBeGreaterThanOrEqual(line(/removed/));
+    expect(stored().at).toBeLessThanOrEqual(line(/^You joined again$/));
+  });
+
   it("a member removed and invited again who declines keeps the removed group and its history", async () => {
     const { world, alice, others: [bob], groupId, key } = await groupOf(["bob"]);
     expect((await bob.send(groupId, "mine, before")).error).toBeNull();
