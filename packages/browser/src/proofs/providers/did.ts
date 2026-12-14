@@ -7,6 +7,7 @@ import { englishSay, type ExternalToolSigner, type IdentityProofProvider, type P
 import { fetchDidWebFile, forgetDidDocument, lastDidResolution, resolveDid, type DidResolution } from "../did";
 import { ownDid } from "../ownDid";
 import { boundedIdentityFetch } from "../verify";
+import { shortDomain } from "./domain";
 
 /**
  * A decentralized identifier (W3C DID Core), draft WISP 311-did. The subject is the DID; the statement is
@@ -41,11 +42,26 @@ const fragment = (id: string) => {
   return f.length > 20 ? `${f.slice(0, 11)}…${f.slice(-4)}` : f;
 };
 
+/**
+ * A DID as a card shows it, from what tells one apart from another: did:web's host by its end and its whole path (a
+ * shared host's tenants differ only there); did:jwk's key (`x`), not the JSON around it, which reads `eyJjcnYi…` for
+ * every key; did:key's past its fixed prefix (`z6Mk`).
+ */
 function shortDid(did: string): string {
   if (did.length <= 30) return did;
   const { method, id } = parseDidSafe(did);
-  if (method === "web") return `did:web:${id.split(":")[0]}${id.includes(":") ? ":…" : ""}`;
-  return `did:${method}:${id.slice(0, 8)}…${id.slice(-4)}`;
+  if (method === "web") {
+    const [host = "", ...path] = id.split(":");
+    return `did:web:${[shortDomain(host), ...path].join(":")}`;
+  }
+  if (method === "jwk") {
+    try {
+      const { curve, publicKey } = staticDidDocument(did).keys[0]!;
+      const x = toBase64Url(curve === "Ed25519" ? publicKey : publicKey.subarray(1));
+      return `did:jwk x:${x.slice(0, 8)}…${x.slice(-4)}`;
+    } catch { /* not a key: its characters, below */ }
+  }
+  return `did:${method}:${id.slice(0, method === "key" ? 12 : 8)}…${id.slice(-4)}`;
 }
 const parseDidSafe = (did: string) => { try { return parseDid(did); } catch { return { did, method: did.split(":")[1] ?? "", id: did.split(":").slice(2).join(":") }; } };
 
