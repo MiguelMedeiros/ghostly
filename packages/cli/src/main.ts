@@ -2208,7 +2208,18 @@ function helpAsked(argv: readonly string[]): string[] | null {
       const name = word.startsWith("--") ? word.slice(2).split("=")[0] : undefined;
       return name !== undefined && (Object.hasOwn(own, name) || (name.startsWith("no-") && own[name.slice(3)]?.type === "boolean"));
     };
-    parseArgs(head.slice(1).filter((word) => !ownOption(word)), own, undefined, { command: "help" });
+    // An own option's value is left out with it, taken as is even when it starts with `-` (`help send --reply -p` is
+    // send's help, as `send --reply -p --help` is), as the branch below skips it.
+    const line: string[] = [];
+    for (let i = 1; i < head.length; i++) {
+      const word = head[i];
+      if (!ownOption(word)) { line.push(word); continue; }
+      const option = word.startsWith("--") ? own[word.slice(2)] : Object.values(own).find((o) => o.short === word[1]);
+      if (!option || option.type === "boolean") continue;
+      if (option.optionalValue && !(i + 1 < head.length && head[i + 1] !== "" && Number.isFinite(Number(head[i + 1])))) continue;
+      i++;
+    }
+    parseArgs(line, own, undefined, { command: "help" });
     return topic;
   }
   const options = optionsOf(words(head));
