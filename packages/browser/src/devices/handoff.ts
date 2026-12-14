@@ -389,6 +389,13 @@ const isLater = (file: { size: number }, later: number | undefined): boolean => 
 export interface OutPart { name: string; size: number; read(offset: number, length: number): Promise<Uint8Array> }
 
 /**
+ * A copy's "last heard" mark as of `now`. One ahead of it was taken before the device clock went back (an NTP step, a
+ * clock that ran ahead set right): it counts from now, or the copy's waits (`stallMs`, `stuckMs`, `idleMs`) would last
+ * as long as the clock went back, and a move whose other device went quiet would not stop for that long.
+ */
+const notAhead = (mark: number, now: number): number => Math.min(mark, now);
+
+/**
  * Sends parts in sealed pieces, at most `HANDOFF_WINDOW` unconfirmed. `stop()` ends a run (the link dropped, a new
  * plan came): it returns `stopped`, and a new run starts from what the taker said it holds.
  */
@@ -425,7 +432,9 @@ export class PartSender {
 
   /** Pieces are out, and none was confirmed for `ms`. */
   stalled(ms: number): boolean {
-    return this.outstanding.length > 0 && this.now() - this.lastProgress > ms;
+    const now = this.now();
+    this.lastProgress = notAhead(this.lastProgress, now);
+    return this.outstanding.length > 0 && now - this.lastProgress > ms;
   }
 
   ack(part: string, offset: number): void {
@@ -721,6 +730,7 @@ export class HandoffGiver {
     this.stuckTimer = setInterval(() => void this.exclusive(async () => {
       const copying = this.phase === "pass1" || (this.phase === "pass2" && !this.passDone);
       if (!copying || this.stopped) { clearInterval(this.stuckTimer); return; }
+      this.heardAt = notAhead(this.heardAt, this.now());
       if (this.now() - this.heardAt < HANDOFF_TIMINGS.stuckMs) return;
       clearInterval(this.stuckTimer);
       if (this.peer && this.ports.links.live(this.peer)) this.out(handoffCancelFrame("stalled"));
@@ -1614,6 +1624,8 @@ export class HandoffTaker {
     this.heardAt = this.now();
     this.idleTimer = setInterval(() => void this.exclusive(async () => {
       if (this.phase !== "receiving") { clearInterval(this.idleTimer); return; }
+      this.heardAt = notAhead(this.heardAt, this.now());
+      this.lastDataAt = notAhead(this.lastDataAt, this.now());
       // Nothing from the giver for too long, the link up or not (WISP 06 § States and events): the copy stopped. The
       // giver is told when the link lets it; the staged files stay for Try again.
       if (this.now() - this.heardAt >= HANDOFF_TIMINGS.stuckMs) {

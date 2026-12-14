@@ -927,6 +927,70 @@ describe("a copy that stops (WISP 06 § States and events)", () => {
     expect(w.takerRecords.record.state).toBe("standby");
   });
 
+  it("the device clock set back an hour while the link is down: both still fail as stalled within the same 2 minutes, not an hour later", async () => {
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const w = world();
+    w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 40));
+    let pieces = 0;
+    w.link.meddle = (from, frame) => {
+      if (frame.t === "handoff-data" && ++pieces === 6) queueMicrotask(() => w.link.drop());
+      return frame;
+    };
+    await w.taker.pull(PASSWORD);
+    await until(() => !w.link.live);
+    // An NTP step, or a clock that ran ahead set right by hand: both devices' clocks go back an hour.
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stuckMs + HANDOFF_TIMINGS.stuckMs / 4);
+    await settle();
+    expect([w.taker.view()?.step, w.giver.view()?.step]).toEqual(["failed", "failed"]);
+    expect(w.taker.view()!.failure).toBe("stalled");
+    expect(w.giver.view()!.failure).toBe("stalled");
+    expect(w.giverRecords.record.state).toBe("active");
+  });
+
+  it("the device clock set back an hour while the link is up and no piece is confirmed: the giver still pauses after about a minute, not an hour later", async () => {
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const w = world();
+    w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 40));
+    // After a few confirmations the taker's word no longer arrives (its "what I hold" too, which would start a new run);
+    // the link stays up.
+    let acks = 0, silent = false;
+    w.link.meddle = (from, frame) => {
+      if (from === B && frame.t === "handoff-ack" && ++acks > 3) silent = true;
+      return from === B && silent && (frame.t === "handoff-ack" || frame.t === "handoff-have") ? null : frame;
+    };
+    await w.taker.pull(PASSWORD);
+    await until(() => silent);
+    await settle();
+    expect(w.giver.view()?.step).toBe("copying");
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    // The wait counts from the first stall check after the step (one check every `stallMs / 4`).
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stallMs + HANDOFF_TIMINGS.stallMs / 2 + 5_000);
+    await settle();
+    expect(w.link.live).toBe(true);
+    expect(w.giver.view()?.step).toBe("paused");
+  });
+
+  it("the device clock set back an hour while the link is up and no piece arrives: the taker still says what it holds again after about a minute", async () => {
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const w = world();
+    w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 40));
+    // After a few pieces none arrives any more; the link stays up.
+    let pieces = 0;
+    w.link.meddle = (from, frame) => (from === A && frame.t === "handoff-data" && ++pieces > 3 ? null : frame);
+    await w.taker.pull(PASSWORD);
+    await until(() => pieces > 3);
+    await settle();
+    const haves = w.link.count("handoff-have", B);
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    // The wait counts from the first idle check after the step (one check every `idleMs / 2`), and ends before `stuckMs`.
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.idleMs + HANDOFF_TIMINGS.idleMs / 2 + 10_000);
+    await settle();
+    expect(w.link.live).toBe(true);
+    expect(w.taker.view()?.step).toBe("copying");
+    expect(w.link.count("handoff-have", B)).toBeGreaterThan(haves);
+  });
+
   /** A bundle as the app makes it: its head says when it was made, so no two are the same bytes. */
   const freshBundles = (w: World): { made: number } => {
     const count = { made: 0 };
