@@ -47,6 +47,15 @@ export const HOLD_LIMITS = {
  */
 export const HOLD_DATED_BACK_MS = 10 * 60_000;
 
+/**
+ * What a file takes of one bundle: its bytes and a video's poster, which rides in the header's meta (up to 12 KiB,
+ * ~16 KiB as base64url). The 4 KiB a sender keeps below `maxBundleBytes` covers the header's other fields, a name and a
+ * reply, not that: a video just under the limit was held, sealed past one bundle and failed.
+ */
+export function heldFileBytes(file: { size: number; video?: { poster?: string } }): number {
+  return file.size + (file.video?.poster?.length ?? 0);
+}
+
 export type HoldKind = "text" | "file" | "pay-req" | "manifest";
 const KINDS: readonly string[] = ["text", "file", "pay-req", "manifest"];
 const WIRE_ID = /^[A-Za-z0-9_-]{8,64}$/;
