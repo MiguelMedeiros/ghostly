@@ -116,6 +116,11 @@ export interface NetworkSettings {
    */
   pushRelayRefused?: { http: number; text?: string };
   /**
+   * The Pkarr relays of `relays` whose last answer refused this app's origin (a self-hosted relay's `403 Origin not
+   * allowed`, `RelayHealth.refused`), which only whoever runs them can let in. Absent while none does.
+   */
+  relaysRefusingOrigin?: string[];
+  /**
    * "Hide my IP from contacts" (WISP 100 § Relay only): calls, chat connections and group links go through the TURN
    * server only, and this app's own direct Iroh and HyperDHT endpoints are not offered. Needs `turn`. Where the DHT
    * is reached directly (Desktop), reads and writes then go through the Pkarr relays alone, and nothing goes to the
