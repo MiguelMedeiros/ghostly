@@ -15,6 +15,7 @@ import { shellWord } from "./shellWord";
 import {
   bool,
   chatOrGroup,
+  keptForJoin,
   list,
   node,
   num,
@@ -357,6 +358,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.dispute"(ctx, params) {
+    takesOnly(params, "escrow.dispute");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     const reason = str(params, "reason", true);
@@ -454,6 +456,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.market.post"(ctx, params) {
+    takesOnly(params, "escrow.market.post");
     const linkId = requiredScopeLinkId(ctx, params);
     const listingType = str(params, "type", true) as PlsMarketListingType;
     if (!(MARKET_TYPES as readonly string[]).includes(listingType)) {
@@ -468,7 +471,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
     if (description) guardText(description, force, "description", "post it");
 
     try {
-      return await node(ctx).escrowMarketPost({
+      const posted = await node(ctx).escrowMarketPost({
         linkId,
         id: str(params, "id"),
         listingType,
@@ -477,6 +480,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
         description,
         priceSats: params.priceSats !== undefined ? num(params, "priceSats", 0, { min: 0, whole: true }) : undefined,
       });
+      return { ...posted, ...keptForJoin(ctx, linkId, "the listing") };
     } catch (error) {
       toEscrowCliError(error);
     }
@@ -501,7 +505,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
     const linkId = requiredScopeLinkId(ctx, params);
     const id = str(params, "id", true);
     try {
-      return await node(ctx).escrowMarketClose({ linkId, id });
+      return { ...await node(ctx).escrowMarketClose({ linkId, id }), ...keptForJoin(ctx, linkId, "the listing's close") };
     } catch (error) {
       // The engine's `MarketListingNotFoundError` (by its name): no active listing of mine has that id there.
       if (error instanceof Error && error.name === "MarketListingNotFoundError") {
@@ -519,9 +523,9 @@ export const ESCROW_METHODS: Record<string, Method> = {
  * The escrow an action names, in the escrow blocks the store keeps of every chat, an unstarted one too, as `escrow
  * status` reads it; the keys a method takes first, as its handler checks them.
  */
-function escrowToAct(method: MoneyMethod | "escrow.dispute"): Lookup {
+function escrowToAct(method: MoneyMethod): Lookup {
   return async (ctx, params) => {
-    if (method !== "escrow.dispute") takesOnly(params, method);
+    takesOnly(params, method);
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     try {
