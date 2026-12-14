@@ -4,7 +4,7 @@ import {
 } from "@ghostly/core";
 import { englishSay, type IdentityFetch, type IdentityProofProvider, type InAppSigner, type SignerContext } from "../contract";
 import { getBrowserHost } from "../../host";
-import { boundedIdentityFetch } from "../verify";
+import { uiIdentityFetch } from "../uiFetch";
 import { chosenResolver } from "../domain";
 import { lookupAtprotoAccount, publishAtprotoProof, unpublishAtprotoProof, type AtprotoAccess, type AtprotoHost, AtprotoScopeError } from "../atproto/oauth";
 import { assertPublicServer, resolveAtprotoDid, verifiedAtprotoHandle, type AtprotoResolveOptions } from "../atproto/resolve";
@@ -53,7 +53,7 @@ export interface AtprotoIdentityOptions {
 
 export function createAtprotoIdentityProvider(options: AtprotoIdentityOptions = {}): IdentityProofProvider<AtprotoEvidence> {
   const host = options.host ?? currentHost;
-  const uiFetch = () => options.fetch ?? boundedIdentityFetch({ online: () => true });
+  const uiFetch = () => options.fetch ?? uiIdentityFetch;
   const resolveOptions = (fetch: IdentityFetch, signal?: AbortSignal): AtprotoResolveOptions =>
     ({ fetch, signal, resolver: chosenResolver().id, ...(options.plc ? { plc: options.plc } : {}) });
 
@@ -106,7 +106,8 @@ export function createAtprotoIdentityProvider(options: AtprotoIdentityOptions = 
       label: "Account (DID)",
       placeholder: "did:plc:…",
       normalize(input: string) {
-        const did = input.trim();
+        // The account's AT URI (`at://did:…`, as publicUri writes it) names the same DID.
+        const did = input.trim().replace(/^at:\/\//i, "");
         if (!isAtprotoDid(did)) throw new Error("Not an AT Protocol account (did:plc or did:web)");
         return did;
       },

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { LinkView, PublicPostImageView, PublicPostView, PublicProfileView } from "@ghostly/browser/shared/types";
 import { usePublicActivity } from "../../hooks/usePublicActivity";
@@ -14,9 +14,12 @@ import { contactFace, faceChoice, shownContactName } from "./contactFace";
 import { hostList, profileCounts } from "./profileWords";
 import { useI18n, type Translate } from "../../contexts/I18nContext";
 import { ownDirection } from "../../lib/ownDirection";
+import { textDirection } from "../../lib/documentLanguage";
+import { isolate } from "../../lib/ownStatus";
 import { problemLine } from "../../lib/problemText";
 import type { Language } from "../../lib/settings";
 import { formatAt } from "../../lib/time";
+import { focusLost } from "../../lib/focus";
 import "./identity-activity.css";
 
 
@@ -44,6 +47,21 @@ export function IdentityActivity({ provider, subject, profile, links }: { provid
   const { t } = useI18n();
   const on = useLoadPublicProfiles();
   const { posts, graph, loading, error, more, retry } = usePublicActivity(provider, subject, on);
+  // The last More posts and a working Try again remove themselves: the focus goes to the first post they brought in
+  // (the heading when none came, Try again when it failed again), not to the page. `at`: the first new post's index;
+  // `waited`: the load was seen running (Try again's starts a render after the press).
+  const heading = useRef<HTMLHeadingElement>(null), list = useRef<HTMLOListElement>(null), again = useRef<HTMLButtonElement>(null);
+  const handTo = useRef<{ at: number; waited: boolean } | undefined>(undefined);
+  useEffect(() => {
+    const hand = handTo.current;
+    if (!hand) return;
+    if (loading) { hand.waited = true; return; }
+    if (!hand.waited) return;
+    handTo.current = undefined;
+    if (!focusLost()) return;
+    const post = list.current?.querySelectorAll<HTMLElement>("[data-testid=contact-activity-post]")[hand.at];
+    (post ?? again.current ?? heading.current)?.focus();
+  }, [loading, posts, error]);
   const network = Object.prototype.hasOwnProperty.call(ACTIVITY_NETWORKS, provider) ? ACTIVITY_NETWORKS[provider] : undefined;
   if (!network) return null;
   if (!on) return <p className="identity-activity-note" data-testid="contact-activity-off">{t("identities.activity.off", { settings: t("settings.title"), section: t("settings.security") })}</p>;
@@ -71,17 +89,17 @@ export function IdentityActivity({ provider, subject, profile, links }: { provid
       <Chips graph={graph} links={links} />
 
       <div className="identity-activity-posts-head">
-        <h4 className="identity-activity-heading">{t("identities.activity.posts")}</h4>
-        {state === "error" && <button type="button" className="identity-activity-button" data-testid="contact-activity-retry" onClick={retry}>{t("identities.activity.retry")}</button>}
+        <h4 ref={heading} tabIndex={-1} className="identity-activity-heading">{t("identities.activity.posts")}</h4>
+        {state === "error" && <button ref={again} type="button" className="identity-activity-button" data-testid="contact-activity-retry" onClick={() => { handTo.current = { at: 0, waited: false }; retry(); }}>{t("identities.activity.retry")}</button>}
       </div>
       {state === "loading" && <p className="identity-activity-note" data-testid="contact-activity-loading">{t("identities.activity.loading")}</p>}
       {state === "error" && <p className="identity-activity-note" role="alert" data-testid="contact-activity-error">{t("identities.activity.error", { error: error ?? "" })}</p>}
       {state === "empty" && <p className="identity-activity-note" data-testid="contact-activity-empty">{t("identities.activity.empty")}</p>}
-      {posts && posts.posts.length > 0 && <ol className="identity-activity-posts" data-testid="contact-activity-posts">
+      {posts && posts.posts.length > 0 && <ol ref={list} className="identity-activity-posts" data-testid="contact-activity-posts">
         {posts.posts.map(p => <Post key={p.id} post={p} provider={provider} subject={subject} network={network} />)}
       </ol>}
       {posts?.hidden ? <p className="identity-activity-note" data-testid="contact-activity-hidden">{t("identities.activity.hidden", { count: posts.hidden })}</p> : null}
-      {posts?.more && <button type="button" className="identity-activity-button" data-testid="contact-activity-more" aria-disabled={loading === "more" || undefined} onClick={more}>{loading === "more" ? t("identities.activity.loading") : t("identities.activity.more")}</button>}
+      {posts?.more && <button type="button" className="identity-activity-button" data-testid="contact-activity-more" aria-disabled={loading === "more" || undefined} onClick={() => { if (!loading) handTo.current = { at: posts.posts.length, waited: false }; more(); }}>{loading === "more" ? t("identities.activity.loading") : t("identities.activity.more")}</button>}
       {error && posts && <p className="identity-activity-note" role="alert" data-testid="contact-activity-error">{t("identities.activity.error", { error })}</p>}
 
       {hosts.length > 0 && <p className="identity-activity-source" data-testid="contact-activity-source">{t("identities.activity.source", { hosts: hostList(hosts, t) })}</p>}
@@ -91,17 +109,19 @@ export function IdentityActivity({ provider, subject, profile, links }: { provid
 
 /** "Follows you", "You follow", and the reader's contacts it follows or is followed by. Only what is true is shown. */
 function Chips({ graph, links }: { graph?: PublicGraphViewLike | null; links: readonly ChipLink[] }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   if (!graph?.compared) return null;
   const any = graph.followsYou || graph.youFollow || graph.contacts.length > 0;
   if (!any) return null;
+  const rtl = textDirection(language) === "rtl";
   return (
     <ul className="identity-activity-chips" data-testid="contact-activity-chips" aria-label={t("identities.activity.peopleYouKnow")}>
       {graph.followsYou && <li className="identity-activity-chip" data-accent="" data-testid="contact-activity-follows-you">{t("identities.activity.followsYou")}</li>}
       {graph.youFollow && <li className="identity-activity-chip" data-testid="contact-activity-you-follow">{t("identities.activity.youFollow")}</li>}
       {graph.contacts.map(c => {
         const name = contactName(c.linkId, links, t);
-        const how = c.follows && c.followedBy ? t("identities.activity.mutual", { name }) : c.follows ? t("identities.activity.follows", { name }) : t("identities.activity.followedBy", { name });
+        const shown = rtl ? isolate(name) : name;
+        const how = c.follows && c.followedBy ? t("identities.activity.mutual", { name: shown }) : c.follows ? t("identities.activity.follows", { name: shown }) : t("identities.activity.followedBy", { name: shown });
         // The arrow points from the follower to the one followed: mirrored where the app reads right to left, since it
         // then sits to the right of the name ("⇄" is the same either way).
         return <li key={c.linkId} className="identity-activity-chip" data-testid="contact-activity-contact" data-link={c.linkId} title={how} aria-label={how}>
@@ -116,7 +136,7 @@ type PublicGraphViewLike = NonNullable<ReturnType<typeof usePublicActivity>["gra
 function Post({ post, provider, subject, network }: { post: PublicPostView; provider: string; subject: string; network: string }) {
   const { t, language } = useI18n();
   return (
-    <li className="identity-activity-post" data-testid="contact-activity-post" data-post={post.id}>
+    <li tabIndex={-1} className="identity-activity-post" data-testid="contact-activity-post" data-post={post.id}>
       {post.text && <RichText text={post.text} className="identity-activity-post-text" testId="contact-activity-post-text" />}
       {post.images.length > 0 && <div className="identity-activity-images">
         {post.images.map((img, i) => <PostImage key={i} index={i} image={img} postId={post.id} provider={provider} subject={subject} />)}

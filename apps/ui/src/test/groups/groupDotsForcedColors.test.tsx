@@ -55,6 +55,14 @@ describe("a member's reach dot in forced colors", () => {
     expect(dots.map(d => [d.getAttribute("aria-label"), forced(d)])).toEqual([["reachable", "reached"], ["reachable", "reached"], ["Through a hub", "not reached"], ["Through a hub", "not reached"]]);
   });
 
+  it("the members panel outlines the member the chat opened it for, whose background and ring are gone there, and no other", () => {
+    const view = renderApp(<GroupMembersDialog group={mesh} focusKey={BOB} onClose={() => {}} />);
+    act(() => view.engine.update({ groups: [mesh] }));
+    const rows = screen.getAllByTestId("group-member");
+    expect(rows.map(row => row.dataset.focused === "true")).toEqual([false, false, true, false]);
+    expect(rows.map(row => row.classList.contains("forced-colors:outline-[color:Highlight]"))).toEqual([false, false, true, false]);
+  });
+
   it("the header's dot: filled when everyone is reached, a Highlight ring when some are, a GrayText ring when none", async () => {
     const cases: [GroupMemberView[], Look][] = [[[me, alice], "reached"], [[me, alice, bob], "some"], [[me, bob], "not reached"], [[me, carol], "not reached"]];
     for (const [members, want] of cases) {

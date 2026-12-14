@@ -55,8 +55,14 @@ export const LIMITS = {
    * Response-body bytes a client holds for all its responses before their readers took them. Past it, a response over
    * `maxUnreadResponseBytes` is reset at once, its reader's pace aside: one slow reader keeps its whole response (as
    * much as `maxResponseBodyBytes`), but many cannot add up (a contact's app reading each answer a chunk at a time).
+   * One under its own bound is given `unreadStallMs` then, so many answers that arrive whole and unread cannot either.
    */
   maxClientUnreadResponseBytes: 64 * 1024 * 1024,
+  /**
+   * What a queued response chunk counts toward the two unread bounds at least, its payload however small: keeping one
+   * costs a few hundred bytes of heap, so an answer in 1-byte chunks counted by payload would hold ~250 times its bound.
+   */
+  minUnreadChunkBytes: 256,
   maxChatMessageBytes: 16 * 1024,
   maxFileBytes: 100 * 1024 * 1024,
   /** Files a peer may be sending us at once. */
@@ -70,6 +76,11 @@ export const LIMITS = {
    * few bytes at a time is let go like one that stalls.
    */
   minRequestBodyBytesPerIdle: 16 * 1024,
+  /**
+   * The same for a response body its reader takes whole (`bytes()`): one that trickles would hold its in-flight slot
+   * for as long as it does. A body read as it arrives (a stream the page reads) has no floor.
+   */
+  minResponseBodyBytesPerIdle: 16 * 1024,
   /** Stop writing to the channel above this many buffered bytes. */
   sendHighWaterMark: 1024 * 1024,
   sendLowWaterMark: 256 * 1024,
@@ -258,7 +269,11 @@ export function encodeControl(frame: ControlFrame): string {
   return json;
 }
 
-function isHeaderList(value: unknown): value is HeaderList {
+/**
+ * A `req` or `res` header list the link takes: at most `maxHeaderCount` headers, names of 256 characters and values of
+ * `maxHeaderValueBytes` at most. A frame past it is dropped by the receiver, so a sender checks first.
+ */
+export function isHeaderList(value: unknown): value is HeaderList {
   if (!Array.isArray(value) || value.length > LIMITS.maxHeaderCount) return false;
   return value.every(
     (h) =>
@@ -410,8 +425,8 @@ export interface FrameChannel {
    */
   readonly sendBudget?: number;
   /**
-   * It carries binary messages as well as text (WISP 100 § Text and binary messages): a WebRTC data channel does.
-   * Absent: text only, as the Iroh channels are, and nothing binary is offered or sent on it.
+   * It carries binary messages as well as text (WISP 100 § Text and binary messages): a WebRTC data channel does, and
+   * the HyperDHT and Iroh channels. Absent: text only, and nothing binary is offered or sent on it.
    */
   readonly binary?: boolean;
   /**

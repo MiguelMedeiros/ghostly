@@ -113,6 +113,8 @@
     "confirmPlaceholder": "输入 {{name}}",
     "deleting": "正在删除…",
     "downloaded": "备份已下载 ✓",
+    "escrowCount": "{{count}} 个进行中的托管",
+    "escrowCount_one": "1 个进行中的托管",
     "lockPassword": "它的锁定密码",
     "lockPasswordLabel": "{{name}} 的锁定密码",
     "reading": "读取中…",
@@ -120,7 +122,9 @@
     "serviceOne": "1 个应用",
     "title": "删除“{{name}}”？",
     "wallet": "{{name}} 钱包",
-    "warning": "此操作无法撤销，其中的钱包也会一并删除。"
+    "warning": "此操作无法撤销，其中的钱包也会一并删除。",
+    "withdrawalSats": "正在提现至比特币一层的 {{amount}} sats",
+    "withdrawalSats_one": "正在提现至比特币一层的 {{amount}} sat"
   },
   "deleteNamed": "删除 {{name}}",
   "inThisProfile": "此资料中",
