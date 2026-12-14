@@ -83,4 +83,40 @@ describe("a stored community chain", () => {
     expect(session.couldRead(late, ids[0])).toBe(false);
     expect(session.couldRead(late, `${veteran}:${session.top.e}:${shortHash(session.topHash)}:1`)).toBe(true);
   });
+
+  it("replays an old epoch's roster only for a signed commit after it, and from a marker a window below at most", async () => {
+    const veteran = createIdentity();
+    const { state } = leftOverTime(8 * COMMUNITY_LIMITS.window, veteran.pubKeyZ32);
+    const admin = identityFromSeedB64(state.seedB64);
+    const reads = { n: 0 };
+    state.chain = new Proxy(state.chain, { get: (chain, k, r) => { if (typeof k === "string" && /^\d+$/.test(k)) reads.n++; return Reflect.get(chain, k, r) as unknown; } });
+    const session = new CommunitySession(state, hooks);
+    /** A commit after main commit `i`: an add by `by`, signed by `seed` (or carrying a junk signature). */
+    const after = (i: number, by: string, seed?: Uint8Array) => {
+      const parent = state.chain[i], s = createIdentity().pubKeyZ32;
+      const base = { v: 2 as const, g: state.id, e: parent.e + 1, p: communityCommitHash(parent), k: "add" as const, by, s, m: rosterHash([[by, "member"], [s, "member"]]), ts: 3 };
+      const d = { ...base, c: confirmationTag(epochKeys(newEpochSecret(), state.id, base.e).confirm, communityUntaggedHash(base)) };
+      return seed ? signCommunity(d, seed) : { ...d, sig: toBase64Url(new Uint8Array(64).fill(7)) };
+    };
+    const old = Array.from({ length: 40 }, (_, j) => 2 + 12 * j);
+    const frame = (commit: unknown) => ({ t: "group-commit", v: 2, g: state.id, commit });
+
+    // Anyone on an edge names old commits of the main branch, with junk signatures: nothing is replayed.
+    reads.n = 0;
+    for (const i of old) expect(await session.handle(admin.pubKeyZ32, frame(after(i, veteran.pubKeyZ32)))).toBe(false);
+    expect(reads.n).toBeLessThan(4 * old.length);
+
+    // A member signs them (they break the rules, so none is taken): each replay is a window long at most, not from the start.
+    reads.n = 0;
+    for (const i of old) expect(await session.handle(admin.pubKeyZ32, frame(after(i, veteran.pubKeyZ32, veteran.seed)))).toBe(false);
+    expect(reads.n).toBeLessThan(old.length * (COMMUNITY_LIMITS.window + 8));
+
+    // A member's commit after an old epoch that keeps the rules is still taken in, checked against the roster then.
+    const parent = state.chain[old[20]], then = state.chain.slice(0, old[20] + 1).reduce<Roster | null>((r, c) => communityRoster(r, c, true), null);
+    const base = { v: 2 as const, g: state.id, e: parent.e + 1, p: communityCommitHash(parent), k: "add" as const, by: veteran.pubKeyZ32, s: createIdentity().pubKeyZ32, ts: 3 };
+    const d = { ...base, m: rosterHash(communityRoster(then, base)!) };
+    const signed = signCommunity({ ...d, c: confirmationTag(epochKeys(newEpochSecret(), state.id, d.e).confirm, communityUntaggedHash(d)) }, veteran.seed);
+    expect(await session.handle(admin.pubKeyZ32, frame(signed))).toBe(true);
+    expect(session.commitByShort(signed.e, shortHash(communityCommitHash(signed)))?.commit).toEqual(signed);
+  });
 });

@@ -69,6 +69,42 @@ it("says neither the user nor the query when a ? or # comes before the last @, s
   ]);
 });
 
+it("keeps a scheme other than turn:, turns:, stun: and stuns: only if it is ws, wss, http or https", () => {
+  said([
+    // A password that starts with `//`, no scheme typed: the user is no scheme.
+    ["alice://s3cr3t@host/", "host/"],
+    ["alice:s3cr3t@host/", "host/"],
+    ["ftp://alice:s3cr3t@host/", "host/"],
+    ["WSS://alice:s3cr3t@relay.lan/", "WSS://relay.lan/"],
+    ["http://alice:s3cr3t@relay.lan/", "http://relay.lan/"],
+    ["ws://relay.lan/", "ws://relay.lan/"],
+  ]);
+});
+
+it("says at most 32 characters of an address, with no control, format or line-separator character", () => {
+  expect(shownAddress(`turn:${"a".repeat(32)}`)).toBe(`turn:${"a".repeat(32)}`);
+  expect(shownAddress(`wss://${"a".repeat(33)}`)).toBe(`wss://${"a".repeat(32)}…`);
+  expect(shownAddress(`wss://${"😀".repeat(40)}`)).toBe(`wss://${"😀".repeat(32)}…`);
+  expect(shownAddress("wss://re\u001b[31mlay\u009b.lan‮/\u0007")).toBe("wss://re�[31mlay�.lan�/�");
+  expect(shownAddress("wss://a\u2028b\u2029c\u200bd\ufeffe/")).toBe("wss://a�b�c�d�e/");
+});
+
+it("says only the scheme of a key pasted as an address, or (hidden) with no scheme", () => {
+  const nsec = `nsec1${"q".repeat(58)}`;
+  const hex = "0123456789abcdef".repeat(4);
+  expect(shownAddress(nsec)).toBe("(hidden)");
+  expect(shownAddress(`wss://${nsec}`)).toBe("wss://…");
+  expect(shownAddress(`NSEC1${"Q".repeat(58)}`)).toBe("(hidden)");
+  expect(shownAddress(hex)).toBe("(hidden)");
+  expect(shownAddress(`wss://${hex}`)).toBe("wss://…");
+  expect(shownAddress(`https://relay.example/${hex.toUpperCase()}`)).toBe("https://…");
+  expect(shownAddress(`turn:alice:pw@${hex}:3478`)).toBe("turn:…");
+  // 63 or 65 hex characters, or a word that only holds `nsec1`, are a host name like another.
+  expect(shownAddress(`wss://${hex.slice(1)}`)).toBe(`wss://${hex.slice(1, 33)}…`);
+  expect(shownAddress(`wss://${"a".repeat(121)}`)).toBe(`wss://${"a".repeat(32)}…`);
+  expect(shownAddress("wss://relaynsec1.example/")).toBe("wss://relaynsec1.example/");
+});
+
 it("reads a long address at once, a run of ? or # with no @ included", () => {
   for (const mark of ["?", "#"]) {
     const url = `turn:host${mark.repeat(1024 * 1024)}`;

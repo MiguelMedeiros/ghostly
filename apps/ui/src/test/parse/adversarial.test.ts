@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { previewText } from "../../lib/chatList";
 import { findMoney } from "../../lib/money";
-import { DETECTORS, parseMessage, plainText, shownUrl, tokenizeInline, type Segment } from "../../lib/parse";
+import { DETECTORS, labelMisleads, parseMessage, plainText, shownUrl, tokenizeInline, type Segment } from "../../lib/parse";
 import { MAX_SPAN_DEPTH } from "../../lib/parse/inline";
 import { link } from "../../lib/parse/links";
 import { JSON_LIMITS, prettyJson } from "../../lib/parse/json";
@@ -26,6 +26,68 @@ function quickly<T>(work: () => T): T {
   const out = work();
   expect(performance.now() - start).toBeLessThan(BOUND_MS);
   return out;
+}
+
+/** For a case that counts its work instead of timing it: only a reading that never ends takes this long. */
+const HANG_MS = 15_000;
+
+/**
+ * What `work` hands to the string and pattern methods text is read with: how many characters, a count a busy runner
+ * cannot stretch as it stretches milliseconds (reading a text again from its start at each of its characters grows it
+ * with the square of their number), and the patterns, whose own steps inside one call no count sees.
+ */
+function reading<T>(work: () => T): { out: T; characters: number; patterns: RegExp[] } {
+  const strings = [
+    vi.spyOn(String.prototype, "replace"),
+    vi.spyOn(String.prototype, "match"),
+    vi.spyOn(String.prototype, "matchAll"),
+    vi.spyOn(String.prototype, "normalize"),
+  ];
+  const test = vi.spyOn(RegExp.prototype, "test");
+  const start = performance.now();
+  try {
+    const out = work();
+    expect(performance.now() - start).toBeLessThan(HANG_MS);
+    let characters = 0;
+    const patterns = new Set<RegExp>();
+    for (const spy of strings) {
+      for (const text of spy.mock.contexts) characters += String(text).length;
+      for (const [pattern] of spy.mock.calls) if (pattern instanceof RegExp) patterns.add(pattern);
+    }
+    test.mock.calls.forEach(([text], i) => {
+      characters += String(text).length;
+      patterns.add(test.mock.contexts[i] as RegExp);
+    });
+    return { out, characters, patterns: [...patterns] };
+  } finally {
+    for (const spy of strings) spy.mockRestore();
+    test.mockRestore();
+  }
+}
+
+/**
+ * The look-arounds in `pattern` that read a run (`*`, `+` or `{n,}` in them) rather than a fixed number of characters:
+ * tried at each character of a run, each reads the run again, which grows with its square inside one call.
+ */
+function lookArounds(pattern: RegExp): string[] {
+  const { source } = pattern;
+  const found: string[] = [];
+  for (let at = source.indexOf("(?"); at >= 0; at = source.indexOf("(?", at + 1)) {
+    if (source[at - 1] === "\\" || !/^\(\?<?[=!]/.test(source.slice(at, at + 4))) continue;
+    let end = at;
+    for (let depth = 0, inClass = false; end < source.length; end++) {
+      const c = source[end];
+      if (c === "\\") end++;
+      else if (inClass) inClass = c !== "]";
+      else if (c === "[") inClass = true;
+      else if (c === "(") depth++;
+      else if (c === ")" && --depth === 0) break;
+    }
+    const look = source.slice(at, end + 1);
+    const bare = look.replace(/\[(?:\\.|[^\]\\])*\]/g, "").replace(/\\./g, "");
+    if (/[*+]|\{\d+,\}/.test(bare)) found.push(look);
+  }
+  return found;
 }
 
 describe("deep JSON", () => {
@@ -187,11 +249,17 @@ describe("markdown links with two kinds of narrow space and a run of marks in th
   const text = unit.repeat(count);
 
   it("are read in linear time", () => {
-    parseMessage(unit); // warm the regexes up, so the bound measures the reading, not their first compile
-    const [block] = quickly(() => parseMessage(text));
+    // Counted, not timed in milliseconds: a busy runner took 119 ms over a 100 ms bound.
+    const { out: [block], characters, patterns } = reading(() => parseMessage(text));
     const atoms = block.type === "paragraph" ? block.segments.filter((segment) => segment.type === "atom") : [];
     expect(atoms).toHaveLength(count);
-  });
+    // About 390 per character: each label is read as written and as drawn, at ten widths, a few dozen passes each. Read
+    // again at each of its hundred marks, it was 21,000.
+    expect(characters).toBeLessThan(800 * text.length);
+    // A look-around over the marks (`(?<=\p{L}\p{M}*)`) reads the run at each of its marks: 7 times as long here.
+    expect(lookArounds(/(?<=[\p{L}\p{N}]\p{M}*)\u200a+(?=[\p{L}\p{N}\p{M}])/u)).toEqual(["(?<=[\\p{L}\\p{N}]\\p{M}*)"]);
+    expect(patterns.flatMap(lookArounds)).toEqual([]);
+  }, HANG_MS + 5_000);
 });
 
 describe("a sending time no date holds", () => {
@@ -230,6 +298,11 @@ describe("direction controls in links", () => {
     expect(shownUrl("https://www.paypal.com:secret@evil.example")).toBe("https://evil.example/");
     expect(shownUrl("https://a@b@evil.example/x")).toBe("https://evil.example/x");
     expect(shownUrl("https://x.example/@alice")).toBe("https://x.example/@alice");
+    // The browser reads "\" as "/": what reads as a user part ends the host instead.
+    expect(shownUrl("https://evil.example\\@good.example")).toBe("https://evil.example/@good.example");
+    expect(shownUrl("https://evil.example\\\\@good.example/x")).toBe("https://evil.example//@good.example/x");
+    expect(plainText("see https://evil.example\\@good.example now")).toBe("see https://evil.example/@good.example now");
+    expect(labelMisleads("https://evil.example\\@good.example", "https://evil.example\\@good.example")).toBe(true);
   });
 
   it("shows the host a link opens when the typed one has escapes or other forms the parser rewrites", () => {

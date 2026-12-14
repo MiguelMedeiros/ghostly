@@ -25,8 +25,34 @@ export class CashuOnchainSwapError extends Error {
 
 const SWAP_PREFIX = "cashuOnchainSwap-";
 export const swapStorageKey = (id: string): string => `${SWAP_PREFIX}${id}`;
-const swapRange = (): IDBKeyRange | undefined =>
+/** The settings keys the withdrawal rows are stored under. */
+export const swapRange = (): IDBKeyRange | undefined =>
   typeof IDBKeyRange !== "undefined" ? IDBKeyRange.bound(SWAP_PREFIX, `${SWAP_PREFIX}\uffff`) : undefined;
+
+/** Whether a settings row reads as a withdrawal (an id, a known route, a mint). */
+export function isStoredOnchainSwap(row: unknown): row is StoredOnchainSwap {
+  return (
+    !!row &&
+    typeof row === "object" &&
+    typeof (row as StoredOnchainSwap).id === "string" &&
+    ((row as StoredOnchainSwap).route === "nut05_onchain" || (row as StoredOnchainSwap).route === "boltz_reverse_swap") &&
+    typeof (row as StoredOnchainSwap).mint === "string"
+  );
+}
+
+/**
+ * The sats these rows hold in withdrawals not yet claimed, refunded or failed: their proofs are spent or reserved, so a
+ * wallet's balance does not count them, and the row is what gets them back.
+ */
+export function satsInOpenOnchainSwaps(rows: readonly unknown[]): number {
+  let sats = 0;
+  for (const row of rows) {
+    if (!isStoredOnchainSwap(row) || isTerminalOnchainSwapState(row.state)) continue;
+    const total = row.totalCashuSats;
+    if (typeof total === "number" && Number.isSafeInteger(total) && total > 0) sats += total;
+  }
+  return sats;
+}
 
 const TERMINAL_STATES: ReadonlySet<CashuOnchainSwapState> = new Set(["claimed", "refunded", "failed"]);
 
@@ -69,21 +95,18 @@ export async function readStoredOnchainSwaps(): Promise<StoredOnchainSwap[]> {
   const s = await store(STORES.settings, "readonly");
   const range = swapRange();
   const rows = await wrap<unknown[]>(range ? s.getAll(range) : s.getAll());
-  return rows.filter(
-    (row): row is StoredOnchainSwap =>
-      !!row &&
-      typeof row === "object" &&
-      typeof (row as StoredOnchainSwap).id === "string" &&
-      ((row as StoredOnchainSwap).route === "nut05_onchain" || (row as StoredOnchainSwap).route === "boltz_reverse_swap") &&
-      typeof (row as StoredOnchainSwap).mint === "string",
-  );
+  return rows.filter(isStoredOnchainSwap);
 }
 
-/** How many withdrawal rows are stored, by their keys alone: none means the engine has nothing to resume. */
-export async function countStoredOnchainSwaps(): Promise<number> {
-  const range = swapRange();
-  if (!range) return (await readStoredOnchainSwaps()).length;
-  return wrap<number>((await store(STORES.settings, "readonly")).count(range));
+/**
+ * Whether a stored withdrawal is still open (on this network, at one of these mints, when given): a settled one leaves
+ * the engine nothing to resume.
+ */
+export async function hasOpenStoredOnchainSwap(network?: WalletNetwork, mints?: readonly string[]): Promise<boolean> {
+  const wanted = mints ? new Set(mints) : undefined;
+  return (await readStoredOnchainSwaps()).some(
+    (s) => (!network || s.network === network) && (!wanted || wanted.has(s.mint)) && !isTerminalOnchainSwapState(s.state),
+  );
 }
 
 /** Whether a withdrawal row is stored under this id. */

@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { IDENTITY_PROVIDERS } from "@ghostly/browser/proofs/registry";
 import { IdentityProofsSection } from "../../components/identities/IdentityProofsSection";
 import { date } from "../../lib/identities";
+import { saveSession } from "../../lib/storage";
+import type { ChatSession } from "../../lib/types";
 import { linkView } from "../fakeEngine";
 import { LANGUAGES, lookup } from "../i18n/locales";
 import { renderApp as render } from "../render";
@@ -149,6 +151,30 @@ describe("IdentityProofsSection", () => {
     expect(chats[0]).toHaveTextContent("Shared · verified by your contact");
     await user.click(within(chats[0]).getByTestId("identity-shared-stop"));
     expect(engine.callsTo("withdrawIdentityProof")).toEqual([{ linkId: "link-1", id: "a" }]);
+  });
+
+  it("says which contact each chat's Open chat and Stop sharing act on, keeping the visible words as their names", async () => {
+    saveSession({ id: "chat-ana", mySeedB64: "seed", peerPubKeyB64: "ana-key", encKeyB64: "key", messages: [], createdAt: 0, label: "Ana" } as ChatSession);
+    saveSession({ id: "chat-bruno", mySeedB64: "seed", peerPubKeyB64: "bruno-key", encKeyB64: "key", messages: [], createdAt: 0, label: "Bruno" } as ChatSession);
+    const { user, engine } = renderApp(<IdentityProofsSection />);
+    engine.on("withdrawIdentityProof", () => undefined);
+    const shared = identitiesView({ shared: [sharedView({ id: "a", status: "accepted" })] });
+    act(() => engine.update({
+      identityProofs: [proofView({ id: "a", sharedWith: 2 })],
+      links: [linkView({ id: "link-ana", peerPubKeyZ32: "ana-key", identities: shared }), linkView({ id: "link-bruno", peerPubKeyZ32: "bruno-key", identities: shared })],
+    }));
+    const sharing = screen.getByTestId("identity-panel-sharing");
+    // Two buttons each named by what they show, as a voice control user says them, and described by whose chat it is.
+    const stops = within(sharing).getAllByRole("button", { name: "Stop sharing" });
+    expect(stops.map(b => b.getAttribute("aria-describedby"))).not.toContain(null);
+    expect(new Set(stops.map(b => b.getAttribute("aria-describedby"))).size).toBe(2);
+    expect(within(sharing).getByRole("button", { name: "Stop sharing", description: "Ana" })).toBe(stops[0]);
+    expect(within(sharing).getByRole("button", { name: "Stop sharing", description: "Bruno" })).toBe(stops[1]);
+    expect(within(sharing).getByRole("button", { name: "Open chat", description: "Ana" })).toBeInTheDocument();
+    expect(within(sharing).getByRole("button", { name: "Open chat", description: "Bruno" })).toBeInTheDocument();
+    // The one described as Bruno's stops sharing with Bruno.
+    await user.click(within(sharing).getByRole("button", { name: "Stop sharing", description: "Bruno" }));
+    expect(engine.callsTo("withdrawIdentityProof")).toEqual([{ linkId: "link-bruno", id: "a" }]);
   });
 
   it("a proof not shared yet points at the + in a chat, the only place that shares it, in every language", () => {
