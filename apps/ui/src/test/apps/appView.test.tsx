@@ -597,8 +597,7 @@ describe("a mini-app in a chat (WISP 1200 § Per client, web)", () => {
   it("opened alone keeps its bar below a phone's status bar, so Close can be pressed", async () => {
     await open(REF, null);
     const app = await waitFor(() => screen.getByTestId("mini-app"));
-    const bar = within(app).getByTestId("mini-app-title").parentElement!;
-    expect(bar.className).toContain("alone-bar");
+    expect(within(app).getByTestId("mini-app-title").closest(".alone-bar")).not.toBeNull();
     expect(readFileSync(join(fileURLToPath(import.meta.url), "../../../index.css"), "utf8")).toMatch(/\.alone-bar\s*\{[^}]*safe-area-inset-top/);
     expect(within(app).getByRole("button", { name: "Close" }).className).toContain("min-h-11");
   });

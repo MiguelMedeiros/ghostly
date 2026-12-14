@@ -27,13 +27,16 @@ import type {
   EscrowGatedAction,
   EscrowView,
 } from "@ghostly/browser/engine/escrowOps";
+import { escrowExplorerTxUrl } from "@ghostly/browser/engine/escrowEsplora";
 import { engine } from "@ghostly/browser/platform/engine";
 import { useT } from "../contexts/I18nContext";
+import { useAppNavigation } from "../hooks/useAppNavigation";
 import { useCopyKey } from "../hooks/useCopyKey";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { useHandler } from "../hooks/useHandler";
 import { useEngineValue } from "../lib/engineState";
 import { externalLinkProps } from "../lib/externalLink";
+import { settingsPath } from "../lib/settingsSections";
 import { Button, input as fieldInput } from "./wallet/ui";
 import {
   localizeEscrowError,
@@ -259,7 +262,11 @@ export function EscrowCard({
 }: EscrowCardProps) {
   const { e, language, dir } = useEscrowCardI18n();
   const appT = useT();
+  const nav = useAppNavigation();
   const modalTitleId = useId();
+  const mainnetBetaEnabled = useEngineValue(
+    (state) => state?.settings.escrowMainnetBeta === true,
+  );
   const summary = useEngineValue((state) =>
     state?.escrows?.find(
       (item) => item.id === card.id && (!linkId || item.linkId === linkId),
@@ -296,6 +303,8 @@ export function EscrowCard({
     outputs: EscrowOutput[];
     feeSats: number;
     amountSats: number;
+    /** The open proposal the confirm co-signs (it names it, so it never co-signs one put in its place). */
+    proposalId?: string;
   } | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
 
@@ -434,6 +443,17 @@ export function EscrowCard({
     };
   }, [scopedView, summary]);
 
+  const isMainnet = effectiveNetwork === "bitcoin";
+  const isFundedOrLater =
+    effectiveState === "funded_mempool" ||
+    effectiveState === "funded_confirmed" ||
+    effectiveState === "settling" ||
+    effectiveState === "disputed" ||
+    effectiveState === "settled";
+  const allowMainnetForSecurity = isMainnet
+    ? mainnetBetaEnabled || isFundedOrLater
+    : mainnetBetaEnabled;
+
   const security = useMemo(
     () =>
       evaluateEscrowCardSecurity({
@@ -449,9 +469,25 @@ export function EscrowCard({
         ),
         engineAddressMismatchReason:
           scopedView?.addressMismatchReason ?? summary?.addressMismatchReason,
+        allowMainnet: allowMainnetForSecurity,
       }),
-    [card, effectiveState, mergedRoleKeys, keysLoaded, expectedContract, scopedView, summary],
+    [
+      card,
+      effectiveState,
+      mergedRoleKeys,
+      keysLoaded,
+      expectedContract,
+      scopedView,
+      summary,
+      allowMainnetForSecurity,
+    ],
   );
+  const mainnetNeedsEnable =
+    isMainnet &&
+    !mainnetBetaEnabled &&
+    !isFundedOrLater &&
+    security.code === "mainnet_disabled";
+  const hardSecurityAlert = security.blocked && !mainnetNeedsEnable;
 
   // Fail closed immediately if a mismatch appears while any funding/signing dialog is open.
   useEffect(() => {
@@ -509,6 +545,7 @@ export function EscrowCard({
 
   const networkKey = (`network.${effectiveNetwork}` in
     {
+      "network.bitcoin": 1,
       "network.signet": 1,
       "network.mutinynet": 1,
       "network.testnet4": 1,
@@ -659,6 +696,7 @@ export function EscrowCard({
           outputs: res.preview.outputs,
           feeSats: res.preview.feeSats,
           amountSats: res.preview.amountSats,
+          ...(res.preview.proposalId ? { proposalId: res.preview.proposalId } : {}),
         });
       } else if (res.status === "pending_owner_approval" && res.pendingApproval) {
         setPendingOwnerApproval(res.pendingApproval);
@@ -687,12 +725,14 @@ export function EscrowCard({
         res = await engine.call("escrowRelease", {
           id: card.id,
           ...(effectiveScope ? { linkId: effectiveScope } : {}),
+          ...(confirmPreview.proposalId ? { proposalId: confirmPreview.proposalId } : {}),
           confirmedOwner: true,
         });
       } else if (confirmModal.kind === "refund") {
         res = await engine.call("escrowRefund", {
           id: card.id,
           ...(effectiveScope ? { linkId: effectiveScope } : {}),
+          ...(confirmPreview.proposalId ? { proposalId: confirmPreview.proposalId } : {}),
           confirmedOwner: true,
         });
       } else if (confirmModal.kind === "cosign") {
@@ -712,10 +752,22 @@ export function EscrowCard({
       }
 
       if (res.escrow) setView(res.escrow);
+      // What the confirm would sign changed since it was shown (another proposal is open now): show that one and ask again.
+      if (res.status === "approval_required" && res.preview) {
+        setConfirmPreview({
+          outputs: res.preview.outputs,
+          feeSats: res.preview.feeSats,
+          amountSats: res.preview.amountSats,
+          ...(res.preview.proposalId ? { proposalId: res.preview.proposalId } : {}),
+        });
+        return;
+      }
       if (res.status === "pending_owner_approval" && res.pendingApproval) {
         setPendingOwnerApproval(res.pendingApproval);
         setPendingOwnerProposalId(
-          confirmModal.kind === "cosign" ? confirmModal.proposal.proposalId : null,
+          confirmModal.kind === "cosign"
+            ? confirmModal.proposal.proposalId
+            : (confirmPreview.proposalId ?? null),
         );
       }
       setConfirmModal(null);
@@ -797,7 +849,11 @@ export function EscrowCard({
     setActionError(null);
     const trimmedPayout = joinPayout.trim();
     if (trimmedPayout) {
-      const payoutCheck = validateEscrowPayoutAddress(trimmedPayout, effectiveNetwork);
+      const payoutCheck = validateEscrowPayoutAddress(
+        trimmedPayout,
+        effectiveNetwork,
+        { allowMainnet: isMainnet },
+      );
       if (!payoutCheck.ok) {
         setJoinError(localizeEscrowError(payoutCheck, e));
         setCustomPayoutOpen(true);
@@ -866,7 +922,9 @@ export function EscrowCard({
     setSweepError(null);
     const trimmedDest = sweepToAddress.trim();
     if (trimmedDest) {
-      const check = validateEscrowPayoutAddress(trimmedDest, effectiveNetwork);
+      const check = validateEscrowPayoutAddress(trimmedDest, effectiveNetwork, {
+        allowMainnet: isMainnet,
+      });
       if (!check.ok) {
         setSweepError(localizeEscrowError(check, e));
         return;
@@ -1128,22 +1186,16 @@ export function EscrowCard({
     ? e("roles.youRole", { role: roleLabelFor(myRole) })
     : e("roles.observer");
 
-  const settlementLink = safeHttpsUrl(
-    card.links?.find(
-      (l) =>
-        l.label === e("card.settlementTx") ||
-        l.label?.toLowerCase().includes("settle") ||
-        (effectiveSettlementTxid ? l.url.includes(effectiveSettlementTxid) : false),
-    )?.url,
-  );
-  const fundingLink = safeHttpsUrl(
-    card.links?.find(
-      (l) =>
-        l.label === e("card.fundingTx") ||
-        l.label?.toLowerCase().includes("fund") ||
-        (effectiveFundingTxid ? l.url.includes(effectiveFundingTxid) : false),
-    )?.url,
-  );
+  // Built from the txid itself, never from the card's `links`: a sender could point the real-looking
+  // txid at any https host. The engine's own explorer URL for this txid (custom esplora) wins.
+  const txExplorerLink = (txid: string | undefined) => {
+    const clean = txid?.trim().toLowerCase();
+    if (!clean) return undefined;
+    const own = scopedView?.explorerUrls.find((u) => u.toLowerCase().endsWith(`/tx/${clean}`));
+    return safeHttpsUrl(own ?? escrowExplorerTxUrl(effectiveNetwork, clean, summary?.esploraUrl));
+  };
+  const settlementLink = txExplorerLink(effectiveSettlementTxid);
+  const fundingLink = txExplorerLink(effectiveFundingTxid);
 
   const faucetUrl = safeHttpsUrl(networkFaucetUrl(effectiveNetwork));
   const depositTargetSats =
@@ -1164,7 +1216,7 @@ export function EscrowCard({
       data-card-id={card.id}
       data-state={effectiveState}
       data-network={effectiveNetwork}
-      data-blocked={security.blocked ? "true" : undefined}
+      data-blocked={hardSecurityAlert ? "true" : undefined}
       className="w-full min-w-0 overflow-x-hidden px-3.5 pt-2.5 pb-2 text-start"
     >
       {/* Header: contract title + live state pill */}
@@ -1185,7 +1237,7 @@ export function EscrowCard({
           data-testid="escrow-card-state"
           data-state={effectiveState}
           className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
-            security.blocked
+            hardSecurityAlert
               ? "bg-danger/15 text-danger-ink border-danger/40"
               : tone.pill
           }`}
@@ -1196,7 +1248,7 @@ export function EscrowCard({
             <span
               aria-hidden="true"
               className={`h-1.5 w-1.5 rounded-full ${
-                security.blocked ? "bg-danger" : tone.dot
+                hardSecurityAlert ? "bg-danger" : tone.dot
               }`}
             />
           )}
@@ -1204,11 +1256,23 @@ export function EscrowCard({
         </span>
       </div>
 
-      {/* Meta badges: Network, Collateral (+ bond / CSV), Confirmations, Role */}
+      {/* Meta badges: Mainnet Beta, Network, Collateral (+ bond / CSV), Confirmations, Role */}
       <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
+        {isMainnet && (
+          <span
+            data-testid="escrow-mainnet-beta-badge"
+            className="inline-flex items-center rounded-md border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 font-bold tracking-wide text-warn-ink"
+          >
+            {e("card.mainnetBetaBadge")}
+          </span>
+        )}
         <span
           data-testid="escrow-card-network"
-          className="inline-flex items-center rounded-md border border-accent/30 bg-accent/10 px-2 py-0.5 font-semibold text-accent"
+          className={`inline-flex items-center rounded-md border px-2 py-0.5 font-semibold ${
+            isMainnet
+              ? "border-amber-500/35 bg-amber-500/10 text-warn-ink"
+              : "border-accent/30 bg-accent/10 text-accent"
+          }`}
         >
           {networkLabel}
         </span>
@@ -1216,7 +1280,7 @@ export function EscrowCard({
           data-testid="escrow-card-amount"
           className="inline-flex items-center rounded-md border border-border bg-surface-alt px-2 py-0.5 font-semibold tabular-nums text-text-primary"
         >
-          {e("card.collateral", {
+          {e(isMainnet ? "card.collateralMainnet" : "card.collateral", {
             sats: formatEscrowSats(effectiveAmountSats, language),
           })}
         </span>
@@ -1264,8 +1328,37 @@ export function EscrowCard({
         </span>
       </div>
 
+      {/* MAINNET BETA OPT-IN NOTICE (for untampered unfunded incoming Mainnet proposals when toggle is off) */}
+      {mainnetNeedsEnable && (
+        <div
+          role="status"
+          data-testid="escrow-mainnet-disabled-notice"
+          className="mt-2.5 min-w-0 overflow-hidden rounded-xl border border-amber-500/45 bg-amber-500/10 p-3 text-xs"
+        >
+          <p className="m-0 font-bold leading-snug text-warn-ink [overflow-wrap:anywhere]">
+            {e("card.mainnetDisabledTitle")}
+          </p>
+          <p className="m-0 mt-1 text-[11px] leading-snug text-text-secondary [overflow-wrap:anywhere]">
+            {e("card.mainnetDisabledBody")}
+          </p>
+          <div className="mt-2">
+            <Button
+              variant="secondary"
+              data-testid="escrow-enable-mainnet-btn"
+              onClick={() =>
+                nav.open(settingsPath("privacy"), {
+                  field: "settings-escrow-mainnet-beta",
+                })
+              }
+            >
+              {e("actions.enableMainnetInSettings")}
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* HARD CRYPTOGRAPHIC SHIELD */}
-      {security.blocked && (
+      {hardSecurityAlert && (
         <div
           role="alert"
           data-testid="escrow-mismatch-banner"
@@ -1828,7 +1921,9 @@ export function EscrowCard({
                   setJoinError(null);
                   setJoinPayout(ev.target.value);
                 }}
-                placeholder={e("join.payoutPlaceholder")}
+                placeholder={e(
+                  isMainnet ? "join.payoutPlaceholderMainnet" : "join.payoutPlaceholder",
+                )}
                 className={`${fieldInput} font-mono text-xs`}
               />
               <p className="m-0 text-[11px] text-text-muted">{e("join.payoutHint")}</p>
@@ -1937,8 +2032,14 @@ export function EscrowCard({
             <h2 id={modalTitleId} className="m-0 text-base font-semibold">
               {e("fund.modalTitle", { network: networkLabel })}
             </h2>
-            <span className="rounded-md border border-accent/30 bg-accent/10 px-2 py-0.5 text-xs font-semibold text-accent">
-              {networkLabel}
+            <span
+              className={`rounded-md border px-2 py-0.5 text-xs font-semibold ${
+                isMainnet
+                  ? "border-amber-500/45 bg-amber-500/15 font-bold tracking-wide text-warn-ink"
+                  : "border-accent/30 bg-accent/10 text-accent"
+              }`}
+            >
+              {isMainnet ? e("card.mainnetBetaBadge") : networkLabel}
             </span>
           </div>
 
@@ -1946,7 +2047,7 @@ export function EscrowCard({
             data-testid="escrow-fund-amount"
             className="m-0 mt-1.5 text-sm font-semibold tabular-nums text-text-primary"
           >
-            {e("fund.amountExact", {
+            {e(isMainnet ? "fund.amountExactMainnet" : "fund.amountExact", {
               sats: formatEscrowSats(depositTargetSats, language),
             })}
           </p>
@@ -1983,21 +2084,30 @@ export function EscrowCard({
             />
           </div>
 
-          <div
-            data-testid="escrow-fund-faucet-hint"
-            className="mt-3 rounded-lg border border-border bg-surface-alt/50 p-2.5 text-xs text-text-secondary"
-          >
-            <p className="m-0">{e("fund.faucetHint", { network: networkLabel })}</p>
-            {faucetUrl && (
-              <a
-                {...externalLinkProps(faucetUrl)}
-                data-testid="escrow-fund-faucet-link"
-                className="mt-1 inline-block font-medium text-link underline decoration-dotted"
-              >
-                {e("fund.faucetLink", { network: networkLabel })}
-              </a>
-            )}
-          </div>
+          {isMainnet ? (
+            <div
+              data-testid="escrow-fund-mainnet-hint"
+              className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-warn-ink"
+            >
+              <p className="m-0">{e("fund.mainnetHint")}</p>
+            </div>
+          ) : (
+            <div
+              data-testid="escrow-fund-faucet-hint"
+              className="mt-3 rounded-lg border border-border bg-surface-alt/50 p-2.5 text-xs text-text-secondary"
+            >
+              <p className="m-0">{e("fund.faucetHint", { network: networkLabel })}</p>
+              {faucetUrl && (
+                <a
+                  {...externalLinkProps(faucetUrl)}
+                  data-testid="escrow-fund-faucet-link"
+                  className="mt-1 inline-block font-medium text-link underline decoration-dotted"
+                >
+                  {e("fund.faucetLink", { network: networkLabel })}
+                </a>
+              )}
+            </div>
+          )}
 
           {/* Optional Raw Signed Tx Hex Input */}
           <div className="mt-3 space-y-1">
@@ -2091,7 +2201,11 @@ export function EscrowCard({
               >
                 {fundRawTx.trim()
                   ? e("fund.broadcastRaw")
-                  : e("actions.fundFromWallet")}
+                  : e(
+                      isMainnet
+                        ? "actions.fundFromWalletMainnet"
+                        : "actions.fundFromWallet",
+                    )}
               </Button>
             )}
           </div>
@@ -2130,9 +2244,14 @@ export function EscrowCard({
           {confirmPreview && (
             <div className="mt-3">
               <div className="text-xs font-semibold tabular-nums text-text-primary">
-                {e("ownerApproval.totalAmount", {
-                  sats: formatEscrowSats(confirmPreview.amountSats, language),
-                })}
+                {e(
+                  isMainnet
+                    ? "ownerApproval.totalAmountMainnet"
+                    : "ownerApproval.totalAmount",
+                  {
+                    sats: formatEscrowSats(confirmPreview.amountSats, language),
+                  },
+                )}
               </div>
               <OutputBreakdownBox
                 outputs={confirmPreview.outputs}
@@ -2413,7 +2532,9 @@ export function EscrowCard({
                 setSweepPreview(null);
                 setSweepToAddress(ev.target.value);
               }}
-              placeholder={e("sweep.addressPlaceholder")}
+              placeholder={e(
+                isMainnet ? "sweep.addressPlaceholderMainnet" : "sweep.addressPlaceholder",
+              )}
               className={`${fieldInput} font-mono text-xs`}
             />
           </div>

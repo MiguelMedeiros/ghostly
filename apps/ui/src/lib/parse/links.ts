@@ -1,4 +1,4 @@
-import { LINK_STOP_CHARS, linkEnd } from "@ghostly/core";
+import { LINK_RUN, linkEnd } from "@ghostly/core";
 import type { Detector } from "./types";
 
 /** Where a link ends: the core's rule, which the link preview's sender and receiver use too. */
@@ -31,15 +31,16 @@ export function shownUrl(url: string): string {
     return parsed.href;
   }
   const typedHost = /^[a-z][a-z\d+.-]*:\/\/([^/?#\\]*)/i.exec(url)?.[1].replace(/:\d*$/, "").toLowerCase();
-  return /^[\x21-\x7e]*$/.test(url) && typedHost === parsed.hostname ? url : parsed.href;
+  // A "\" reads as "/" to the browser: "evil.example\@good.example" would read as a user part before good.example.
+  return /^[\x21-\x5b\x5d-\x7e]*$/.test(url) && typedHost === parsed.hostname ? url : parsed.href;
 }
 
 /** Web addresses, over http(s) only: `javascript:` and `data:` never become links. */
 export const link: Detector<"link", { url: string }> = {
   kind: "link",
-  // Up to a space or the punctuation a link stops at (`linkStop`): a run of links each ended by "،" or "。", with no
-  // space, is read once, not again from each link to the end of the run.
-  pattern: new RegExp(`https?:\\/\\/[^\\s${LINK_STOP_CHARS}]+`, "gi"),
+  // Up to a space, the punctuation a link stops at (`linkStop`) or a closing quote it did not open (`LINK_RUN`): a run
+  // of links each ended by "،", "。" or "”", with no space, is read once, not again from each link to the end of the run.
+  pattern: new RegExp(LINK_RUN, "gi"),
   lead: /https?:\/\//gi,
   accept(match) {
     const url = linkEnd(match[0]);

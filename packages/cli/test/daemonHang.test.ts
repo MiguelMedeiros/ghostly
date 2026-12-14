@@ -8,7 +8,7 @@ import { greeting, HELLO, newDaemonSecret, proof } from "../src/daemonProof";
 import { CliError } from "../src/errors";
 import { answerWithin } from "../src/main";
 import { createProfile, profilePaths } from "../src/profiles";
-import { error, home, Running, type Result } from "./support/cli";
+import { daemonSocket, error, home, Running, type Result } from "./support/cli";
 // covers: headless.daemon, headless.cli
 
 describe("a daemon that accepts the socket but never answers", () => {
@@ -21,7 +21,7 @@ describe("a daemon that accepts the socket but never answers", () => {
     createProfile(dir, "default");
     const paths = profilePaths(dir, "default");
     const server: Server = createServer(() => {});
-    await new Promise<void>((resolve) => server.listen(paths.socket, resolve));
+    await new Promise<void>((resolve) => server.listen(daemonSocket(paths), resolve));
     cleanups.push(() => { server.close(); rmSync(paths.socket, { force: true }); });
     return { dir, paths };
   }
@@ -47,7 +47,7 @@ describe("a daemon that accepts the socket but never answers", () => {
         if (method === HELLO) connection.write(JSON.stringify({ id, result: { proof: proof(secret, "daemon", params.nonce!) } }) + "\n");
       });
     });
-    await new Promise<void>((resolve) => server.listen(paths.socket, resolve));
+    await new Promise<void>((resolve) => server.listen(daemonSocket(paths), resolve));
     cleanups.push(() => { server.close(); rmSync(paths.socket, { force: true }); });
     return { dir, methods };
   }
@@ -79,6 +79,24 @@ describe("a daemon that accepts the socket but never answers", () => {
     expect(failure.message).toContain("ghostly daemon restart");
     // Only the check went out: a daemon that wakes later (SIGCONT) finds no message to send in its socket.
     expect(methods).toEqual([HELLO, "status"]);
+  }, 30_000);
+
+  it("a write gives up at 15 s on a daemon of this release that never greets (stopped with Ctrl+Z), and nothing is written", async () => {
+    // The version now comes with the hello's answer: a daemon that never got that far keeps the write unsent as well.
+    const dir = home("hung-greeting");
+    createProfile(dir, "default");
+    const paths = profilePaths(dir, "default");
+    newDaemonSecret(paths.dir);
+    writeFileSync(paths.lock, String(process.pid));
+    let bytes = 0;
+    const server: Server = createServer((connection) => { connection.on("error", () => {}); connection.on("data", (chunk) => { bytes += chunk.length; }); });
+    await new Promise<void>((resolve) => server.listen(paths.socket, resolve));
+    cleanups.push(() => { server.close(); rmSync(paths.socket, { force: true }); });
+    const started = Date.now();
+    const failure = error(await within(25_000, ["--home", dir, "send", "bob", "hi", "--wait", "none"]), "timeout", 4);
+    expect(Date.now() - started).toBeLessThan(20_000);
+    expect(failure.message).toMatch(/did not answer in 15 s; nothing was done/);
+    expect(bytes).toBe(0);
   }, 30_000);
 
   it("daemon stop ends the process that holds the profile when the daemon does not answer: restart can then start a fresh one", async () => {
@@ -120,7 +138,7 @@ describe("a daemon that accepts the socket but never answers", () => {
     const paths = profilePaths(dir, "default");
     // Reads nothing, and closes once the hello is in: a daemon that stops (a listen whose reader left) under a client.
     const server: Server = createServer({ pauseOnConnect: true }, (socket) => { setTimeout(() => socket.destroy(), 200); });
-    await new Promise<void>((resolve) => server.listen(paths.socket, resolve));
+    await new Promise<void>((resolve) => server.listen(daemonSocket(paths), resolve));
     cleanups.push(() => { server.close(); rmSync(paths.socket, { force: true }); });
     const result = await within(8_000, ["--home", dir, "status"]);
     // A read is asked once more; this daemon goes away again.

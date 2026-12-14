@@ -10,9 +10,10 @@ import { CliError, shownValue } from "./errors";
 /*
  * `app serve` (WISP 1200 § A bot on the other side): the apps this profile speaks for, in chats, as a bot. No app runs
  * here: a program of the bot's own speaks the app's messages. An app is served from its signed bundle, checked as a
- * client checks one, and each permission its manifest asks is answered on the command line, never by itself. The list
- * is kept in the profile folder (`apps.json`); the engine offers apps/1 to contacts only while it holds an app, which
- * it reads when it starts.
+ * client checks one, and of the permissions its manifest asks, `chat` and `name` are answered on the command line,
+ * never by themselves (`internet` and `files` are never granted here; an app that asks one is served without it). The
+ * list is kept in the profile folder (`apps.json`); the engine offers apps/1 to contacts only while it holds an app,
+ * which it reads when it starts.
  */
 
 /** The permissions a bot can be granted: `internet` and `files` are a page's, and no page runs here. */
@@ -75,10 +76,13 @@ export function servedApp(apps: readonly ServedApp[], ref: string): ServedApp {
 const readable = (url: string | undefined): url is string => isAppFetchUrl(url) && appCardUrl(url) !== undefined;
 
 /**
- * Whether this engine offers apps/1 now: it read the list when it started, so the first app served waits for a restart,
- * and so does the end of the offer once the last one is unserved.
+ * Whether this profile offers apps/1 now. A daemon read the list when it started, so the first app served waits for a
+ * restart, and so does the end of the offer once the last one is unserved. A one-shot runs only while the profile has
+ * no daemon (a command goes through the daemon whenever one answers) and offers nothing once it exits: apps/1 is not
+ * offered, and there is no daemon to restart (the next one to start reads the list).
  */
-const offered = (ctx: ApiContext, apps: ServedApp[]) => ({ offered: ctx.runtime.apps, ...(apps.length > 0 !== ctx.runtime.apps && { restart: true }) });
+const offered = (ctx: ApiContext, apps: ServedApp[]) =>
+  ctx.mode === "one-shot" ? { offered: false } : { offered: ctx.runtime.apps, ...(apps.length > 0 !== ctx.runtime.apps && { restart: true }) };
 
 export const APP_SERVE_METHODS: Record<string, Method> = {
   async "app.serve"(ctx, params) {
