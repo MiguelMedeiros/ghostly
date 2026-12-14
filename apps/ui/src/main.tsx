@@ -83,8 +83,9 @@ async function boot() {
   }
   // Mini-apps (WISP 1200) open in windows of their own, each with its broker here (lib/apps/desktopOpener.ts).
   // Its window is named after the app and the contact ("Chess with Ana"), in the profile's language, and says while
-  // the app serves the contact a file ("Chess · sharing a file with Ana").
-  const windowTitle = (title: string, linkId: string | null, serving: boolean) => appWithContact(title, linkId, translatorFor(loadSettings().language), serving);
+  // the app serves the contact a file ("Chess · sharing a file with Ana"); opened alone, whose app it is ("Chess · app by
+  // <fingerprint>").
+  const windowTitle = (title: string, linkId: string | null, serving: boolean, ref: string) => appWithContact(title, linkId, translatorFor(loadSettings().language), serving, ref);
   // Files the person picks for an app granted `files`: the client's sheet, then the system's dialog on its click, both in
   // the profile's language, and links the host keeps per profile (apps/desktop/src/linked_files.rs).
   const linkedFiles = desktopLinkedFiles(invoke, fileSpace, () => pickSheetText(translatorFor(loadSettings().language)));

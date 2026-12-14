@@ -203,6 +203,29 @@ describe("GroupConnection: the popover lists every member's edge", () => {
     expect(screen.getByTestId("group-connection-options")).toHaveFocus();
   });
 
+  // At 375 px the popover is a fixed overlay over the messages: a Tab past its end went on to the controls under it.
+  it("closes when Tab takes the focus out of it, leaving the focus where it went", async () => {
+    const view = renderApp(<main tabIndex={-1}><GroupConnection group={active([me, alice(), bob({ state: "waiting" })])} /><button type="button">Next in the header</button></main>);
+    act(() => view.engine.update({ groups: [active([me, alice(), bob({ state: "waiting" })])] }));
+    await view.user.click(screen.getByTestId("group-connection-options"));
+    // A press on the popover's text gives the focus to the page's <main tabIndex={-1}> (App.tsx): it stays open.
+    await view.user.click(screen.getByTestId("group-connection-state"));
+    expect(screen.getByRole("dialog", { name: "Group connection" })).toBeInTheDocument();
+    // Tab goes round its own controls: Retry now is the last of them.
+    screen.getByTestId("group-connection-options").focus();
+    await view.user.tab();
+    expect(screen.getByTestId("group-connection-reconnect")).toHaveFocus();
+    expect(screen.getByRole("dialog", { name: "Group connection" })).toBeInTheDocument();
+    // The focus going nowhere (a press on the page's plain text) is no Tab out of it either.
+    act(() => screen.getByTestId("group-connection-reconnect").blur());
+    expect(screen.getByRole("dialog", { name: "Group connection" })).toBeInTheDocument();
+    screen.getByTestId("group-connection-reconnect").focus();
+    await view.user.tab();
+    expect(screen.getByRole("button", { name: "Next in the header" })).toHaveFocus();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("group-connection-options")).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("reconnects an edge that is down, and says so when that fails", async () => {
     const { user, engine } = await open(active([me, alice(), bob({ state: "waiting" })]));
     engine.on("connect", () => { throw new Error("You are offline. Go online before reconnecting."); });

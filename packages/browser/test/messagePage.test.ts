@@ -115,6 +115,38 @@ describe.each([
     expect(await ids({ timestamp: 5 })).toEqual([[], false]);
   });
 
+  it("a page from a message (`before` or `after` with its id) is one read of the store, not two", async () => {
+    // The message a walk goes on from is in the range read (its time is): read past it from the start. Each page took a
+    // second, longer read, so a walk over a chat read its history twice (the start's walk for a contact's joined line).
+    const chat = Array.from({ length: 300 }, (_, i) => message("chat", `m${String(i).padStart(3, "0")}`, 1_000 + i));
+    for (const m of shuffled(chat)) await db.putMessage(m);
+    const reads = [vi.spyOn(IDBIndex.prototype, "getAll"), vi.spyOn(IDBIndex.prototype, "openCursor")];
+    const count = () => reads.reduce((n, spy) => n + spy.mock.calls.length, 0);
+
+    let page = await db.getMessagePage("chat", { limit: 50 });
+    let pages = 1;
+    const back = [page.messages];
+    while (page.more) {
+      page = await db.getMessagePage("chat", { limit: 50, before: page.messages[0]! });
+      back.unshift(page.messages);
+      pages++;
+    }
+    expect(back.flat().map((m) => m.id)).toEqual(chat.map((m) => m.id));
+    expect(count()).toBe(pages);
+
+    for (const spy of reads) spy.mockClear();
+    page = await db.getMessagePageAfter("chat", { limit: 64, after: { timestamp: -Infinity } });
+    pages = 1;
+    const forward = [...page.messages];
+    while (page.more) {
+      page = await db.getMessagePageAfter("chat", { limit: 64, after: page.messages.at(-1)! });
+      forward.push(...page.messages);
+      pages++;
+    }
+    expect(forward.map((m) => m.id)).toEqual(chat.map((m) => m.id));
+    expect(count()).toBe(pages);
+  });
+
   it("kept from a whole history read (`keepNewest`): the page as read, with no frame; a write drops it", async () => {
     const chat = Array.from({ length: 237 }, (_, i) => ({ ...message("chat-b", `m${(i * 37) % 1000}`, 1_000 + Math.floor(i / 3)), ...(i % 5 === 0 && { frame: { n: i } }) }));
     for (const m of shuffled([...chat, message("short", "s", 1), message("written", "w", 1), message("odd", "o", Number.NaN)])) await db.putMessage(m as StoredMessage);

@@ -51,6 +51,8 @@ const KEYS: Record<string, TranslationKey> = {
   "not-carried": "apps.errors.notCarried",
   // A built-in app installed or removed meanwhile (another tab): nothing was refused either.
   "not-offered": "apps.errors.notOffered",
+  // A full-screen app opened alone over a call on screen (webOpener.ts): it would cover the call, so it is not drawn.
+  "call-on": "apps.errors.callOn",
 };
 
 /**
