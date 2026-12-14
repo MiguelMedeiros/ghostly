@@ -26,6 +26,7 @@ import {
   isZ32Key,
   newDeviceSetSecret,
   randomBytes,
+  readForwarded,
   sanitizeDisplayText,
   seedSigner,
   toBase64Url,
@@ -2338,6 +2339,7 @@ export class CompanionPeerManager {
     const sentAt =
       typeof item.payload.sentAt === "number" ? Math.floor(item.payload.sentAt) : existing?.sentAt;
     const nick = typeof item.payload.nick === "string" ? item.payload.nick : existing?.nick;
+    const forwarded = readForwarded(item.payload.forwarded) ?? existing?.forwarded;
     const wireId = existing?.wireId ?? (msgId.startsWith("peer_") ? msgId.slice(5) : undefined);
 
     const isEdit = item.kind === "chat.edit" || typeof item.payload.edits === "number";
@@ -2392,6 +2394,7 @@ export class CompanionPeerManager {
       ...(sentAt !== undefined ? { sentAt } : {}),
       ...(nick !== undefined ? { nick } : {}),
       ...(replyTo ? { replyTo } : {}),
+      ...(forwarded !== undefined ? { forwarded } : {}),
       ...(file ? { file } : {}),
       ...(isEdit
         ? {
@@ -2420,6 +2423,7 @@ export class CompanionPeerManager {
       (typeof item.payload.timestamp === "number" ? Math.max(0, Math.floor(item.payload.timestamp)) : item.timestamp);
     const member = typeof item.payload.member === "string" ? item.payload.member : existing?.member;
     const nick = typeof item.payload.nick === "string" ? item.payload.nick : existing?.nick;
+    const forwarded = readForwarded(item.payload.forwarded) ?? existing?.forwarded;
 
     const isEdit = item.kind === "group.edit" || typeof item.payload.edits === "number";
     const mentioned =
@@ -2459,6 +2463,7 @@ export class CompanionPeerManager {
       ...(existing?.heardAt !== undefined ? { heardAt: existing.heardAt } : { heardAt: this.now() }),
       ...(member ? { member } : {}),
       ...(nick ? { nick } : {}),
+      ...(forwarded !== undefined ? { forwarded } : {}),
       ...(mentioned ? { mentioned: true as const, ...(mentionedByEdit ? { mentionedByEdit: true as const } : {}) } : {}),
       ...(isEdit
         ? {
@@ -2674,6 +2679,7 @@ export class CompanionPeerManager {
       ...(typeof msg.sentAt === "number" ? { sentAt: Math.floor(msg.sentAt) } : {}),
       ...(typeof msg.nick === "string" ? { nick: msg.nick } : {}),
       ...(replyToId ? { replyToId } : {}),
+      ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded! } : {}),
       ...(msg.file
         ? { file: { id: msg.file.id, name: msg.file.name, size: msg.file.size, mime: msg.file.mime } }
         : {}),
@@ -2689,6 +2695,7 @@ export class CompanionPeerManager {
       ...(editSeq > 0 ? { edits: editSeq } : {}),
       ...(msg.member ? { member: msg.member } : {}),
       ...(msg.nick ? { nick: msg.nick } : {}),
+      ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded! } : {}),
       ...(msg.mentioned
         ? { mentioned: true, ...(msg.mentionedByEdit ? { mentionedByEdit: true } : {}) }
         : editSeq > 0

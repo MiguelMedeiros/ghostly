@@ -29,6 +29,7 @@ import {
   isZ32Key,
   newDeviceSetSecret,
   randomBytes,
+  readForwarded,
   seedSigner,
   toBase64Url,
   utf8Encode,
@@ -1937,6 +1938,7 @@ export class CompanionManager {
       ...(typeof msg.sentAt === "number" ? { sentAt: Math.floor(msg.sentAt) } : {}),
       ...(msg.nick ? { nick: msg.nick } : {}),
       ...(msg.replyTo?.messageId ? { replyToId: msg.replyTo.messageId } : {}),
+      ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded! } : {}),
       ...(msg.file ? { file: { id: msg.file.id, name: msg.file.name, size: msg.file.size, mime: msg.file.mime } } : {}),
     };
   }
@@ -1950,6 +1952,7 @@ export class CompanionManager {
       ...(msg.edit ? { edits: msg.edit.seq } : {}),
       ...(msg.member ? { member: msg.member } : {}),
       ...(msg.nick ? { nick: msg.nick } : {}),
+      ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded! } : {}),
       ...(msg.mentioned
         ? { mentioned: true, ...(msg.mentionedByEdit ? { mentionedByEdit: true } : {}) }
         : msg.edit
@@ -2391,6 +2394,7 @@ export class CompanionManager {
           : typeof existing?.payload.replyToId === "string"
             ? existing.payload.replyToId
             : undefined;
+      const forwarded = readForwarded(msg?.forwarded) ?? readForwarded(existing?.payload.forwarded);
       const fileObj = msg?.file && typeof msg.file === "object" ? (msg.file as Record<string, unknown>) : undefined;
       const existingFile =
         existing?.payload.file && typeof existing.payload.file === "object" && !Array.isArray(existing.payload.file)
@@ -2411,6 +2415,7 @@ export class CompanionManager {
           ...(sentAt !== undefined ? { sentAt } : {}),
           ...(nick ? { nick } : {}),
           ...(replyToId ? { replyToId } : {}),
+          ...(forwarded ? { forwarded } : {}),
           ...(fileObj && typeof fileObj.id === "string"
             ? {
                 file: {
@@ -2451,6 +2456,7 @@ export class CompanionManager {
             : undefined;
       const member = typeof msg?.member === "string" ? msg.member : typeof existing?.payload.member === "string" ? existing.payload.member : undefined;
       const nick = typeof msg?.nick === "string" ? msg.nick : typeof existing?.payload.nick === "string" ? existing.payload.nick : undefined;
+      const forwarded = readForwarded(msg?.forwarded) ?? readForwarded(existing?.payload.forwarded);
       const wasInitiallyMentioned = existing?.payload.mentioned === true && existing.payload.mentionedByEdit !== true;
       const mentionedByEdit =
         mentioned === true && (msg?.mentionedByEdit === true || (existing !== undefined && !wasInitiallyMentioned));
@@ -2468,6 +2474,7 @@ export class CompanionManager {
           timestamp: typeof msg?.timestamp === "number" ? Math.max(0, Math.floor(msg.timestamp)) : (typeof existing?.payload.timestamp === "number" ? existing.payload.timestamp : now),
           ...(member ? { member } : {}),
           ...(nick ? { nick } : {}),
+          ...(forwarded ? { forwarded } : {}),
           mentioned,
           ...(mentionedByEdit ? { mentionedByEdit: true } : {}),
         },
@@ -2666,6 +2673,7 @@ export class CompanionManager {
           ...(typeof msg.sentAt === "number" ? { sentAt: Math.floor(msg.sentAt) } : {}),
           ...(typeof msg.nick === "string" ? { nick: msg.nick } : {}),
           ...(typeof replyTo?.id === "string" ? { replyToId: replyTo.id } : {}),
+          ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded as number } : {}),
           ...(file && typeof file.id === "string"
             ? {
                 file: {
@@ -2702,6 +2710,7 @@ export class CompanionManager {
           timestamp,
           ...(typeof msg.member === "string" ? { member: msg.member } : {}),
           ...(typeof msg.nick === "string" ? { nick: msg.nick } : {}),
+          ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded as number } : {}),
           ...(msg.mentioned === true ? { mentioned: true } : {}),
         },
       });
