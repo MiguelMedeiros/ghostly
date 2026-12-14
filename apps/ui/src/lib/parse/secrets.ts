@@ -13,10 +13,12 @@ import { SLIP39_WORDS } from "./slip39-words";
  * ecash, the amount decoded here. Ark, Spark and Fedimint wallets are BIP39 seeds or raw keys, caught by the rules
  * below; Fedimint ecash notes are plain base64 with no prefix, so they are not recognised. A `node-login` is what the
  * wallet sources ask for to reach a node: an LND macaroon, a Core Lightning rune, a bitcoind RPC password or cookie.
- * A `signer-link` is a NIP-46 remote signer's connection link with its secret (`bunker://…?secret=…`).
+ * A `signer-link` is a NIP-46 remote signer's connection link with its secret (`bunker://…?secret=…`). A `private-key`
+ * is a key file as PEM, OpenSSH, PGP, PuTTY and SSH.com write one (`-----BEGIN … PRIVATE KEY-----` and its first
+ * line), indented or quoted too: an SSH or TLS key, or a wallet's or a signer's exported as a file.
  */
 export type SecretFinding =
-  | { kind: "mnemonic" | "nsec" | "bitcoin-key" | "hex-key" | "node-login" | "signer-link" }
+  | { kind: "mnemonic" | "nsec" | "bitcoin-key" | "private-key" | "hex-key" | "node-login" | "signer-link" }
   | { kind: "cashu"; amount: number | null; unit: string };
 
 export type SecretKind = SecretFinding["kind"];
@@ -140,6 +142,19 @@ const EXTENDED_PRIVATE = /\b[xtyzuvYZUV]prv[1-9A-HJ-NP-Za-km-z]{100}/;
 const WIF = /\b[59KLc][1-9A-HJ-NP-Za-km-z]{50,51}\b/g;
 const HEX_SECRET = /\b(?:0x)?(?:[0-9a-fA-F]{128}|[0-9a-fA-F]{64})\b/g;
 /**
+ * Where a key file's lines meet: a few spaces, or a line break (a blank line too) and what is put before each line of
+ * a key pasted indented, in a markdown code block, nested in YAML or quoted in a reply ("    ", "> ").
+ */
+const KEY_LINE_BREAK = String.raw`[ \t]{0,4}(?:\r?\n[ \t>]{0,16}){0,2}`;
+/**
+ * A private key file's header ("RSA", "EC", "OPENSSH", "ENCRYPTED", PGP's "… KEY BLOCK", SSH.com's "SSH2 ENCRYPTED"
+ * with four dashes), a few header lines of its own ("Proc-Type: 4,ENCRYPTED", PGP's "Comment: …") and 40 characters of
+ * base64; or a PuTTY key's "Private-Lines: n" and its first line: the header alone in a sentence is not a key. Every
+ * part is bounded, a header line's value never holds the ": " that starts the next one and ends at white space, so
+ * where each line ends is not tried over and over: a text of headers said again and again is still read in one pass.
+ */
+const PRIVATE_KEY = new RegExp(String.raw`(?:(?:-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----|---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----)${KEY_LINE_BREAK}(?:[A-Za-z][\w-]{0,31}: (?:[^\r\n:]|:(?! )){0,256}(?:[ \t]{1,4}|[ \t]{0,4}(?:\r?\n[ \t>]{0,16}){1,2})){0,4}|Private-Lines: \d{1,4}${KEY_LINE_BREAK})[A-Za-z0-9+/]{40}`);
+/**
  * Monero's keys count too: "Private spend key" and "Spend key (private)" (Cake Wallet, MyMonero). A bare "spend key" or
  * "view key" does not, as a wallet's public keys are written that way too.
  */
@@ -201,6 +216,8 @@ export function findSecret(text: string): SecretFinding | null {
   })) return { kind: "mnemonic" };
   if (readings.some((reading) => NSEC.test(reading))) return { kind: "nsec" };
   if (readings.some((reading) => EXTENDED_PRIVATE.test(reading) || hasWif(reading))) return { kind: "bitcoin-key" };
+  // Before the logins and ecash: a key file's base64 can read as a rune or a macaroon.
+  if (readings.some((reading) => PRIVATE_KEY.test(reading))) return { kind: "private-key" };
   if (readings.some(hasSignerLink)) return { kind: "signer-link" };
   if (readings.some(hasNodeLogin)) return { kind: "node-login" };
   if (readings.some(hasHexSecret)) return { kind: "hex-key" };

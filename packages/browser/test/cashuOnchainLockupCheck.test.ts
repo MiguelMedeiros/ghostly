@@ -74,8 +74,9 @@ describe("a Boltz withdrawal's lockup check", () => {
 
     expect(result).toEqual({ tipHeight: 100 });
     expect(txAsks).toEqual(ESPLORAS.map((esplora) => `${esplora}/tx/${LOCKUP_TXID}/hex`));
-    // block 0 and tip height, the address on each Esplora, Boltz's transaction and status, the transaction on each Esplora.
-    expect(urls).toHaveLength(9);
+    // Block 0, the tip height and the address on each Esplora, Boltz's transaction and status, the transaction on each
+    // Esplora.
+    expect(urls).toHaveLength(10);
   });
 
   it("still asks each Esplora once about Boltz's lockup when its status call fails", async () => {

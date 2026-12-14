@@ -193,14 +193,14 @@ export class LazyEscrowOps {
   }
 
   /** A peer's escrow card: it can only name a contract the engine made, so with none loaded there is none to check. */
-  async onPeerCardObserved(linkId: string, rawCard: unknown): Promise<void> {
+  async onPeerCardObserved(message: StoredMessage, rawCard: unknown): Promise<void> {
     const ops = this.ops ?? await this.making;
-    return ops?.onPeerCardObserved(linkId, rawCard);
+    return ops?.onPeerCardObserved(message, rawCard);
   }
 
-  async onPeerTextCardEdited(linkId: string, text: string): Promise<void> {
+  async onPeerTextCardEdited(message: StoredMessage): Promise<void> {
     const ops = this.ops ?? await this.making;
-    return ops?.onPeerTextCardEdited(linkId, text);
+    return ops?.onPeerTextCardEdited(message);
   }
 
   async escrowPropose(params: EscrowProposeRequest): Promise<EscrowCommandResult> { return (await this.engine()).escrowPropose(params); }

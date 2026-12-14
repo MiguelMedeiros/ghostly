@@ -80,7 +80,8 @@
     "start": "通話を開始",
     "unreachable": "グループの通話につながりませんでした",
     "volumeNote": "変更が聞こえるのはあなただけです。0にするとあなたの側でミュートになります。",
-    "volumeOf": "{{name}}の音量"
+    "volumeOf": "{{name}}の音量",
+    "yourScreen": "あなたの画面"
   },
   "incomingAudio": "音声通話の着信...",
   "incomingVideo": "ビデオ通話の着信...",

@@ -1,7 +1,6 @@
 import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { canonicalJsonBytes, readAppRevocationShape, signAppRevocation } from "@ghostly/core";
-import type * as core from "@ghostly/core";
+import { canonicalJsonBytes, readAppRevocationShape, signAppRevocation } from "@ghostly/core";import type * as core from "@ghostly/core";
 import { APP_REVOCATIONS_KEY } from "../src/engine/apps";
 import { PROFILE_SETTINGS_KEYS, STORES, store as dbStore, wrap } from "../src/shared/idb";
 import { BUNDLE_URL, FakeNet, PINNED_URL, PUBLISHER, REPO, STORE_URL, apps, appRows, bundle, emptyProfile, keyOf, listing, revocation, signer, storeFiles } from "./appsSupport";
@@ -171,6 +170,25 @@ describe("revocations an app's uninstall leaves", () => {
     expect(await appRows()).toEqual([expect.objectContaining({ digest: v2.digest, revocations: [revoked] })]);
     expect(PROFILE_SETTINGS_KEYS).toContain(APP_REVOCATIONS_KEY);
   });
+
+  it("one kept whose signature is not its publisher's (a restored profile's): stops nothing, and is not kept on", async () => {
+    const v1 = await bundle();
+    net.put(BUNDLE_URL, v1.bytes);
+    // Its statement changed after it was signed: the signature is no longer its publisher's.
+    const signed = await signAppRevocation({ ghostlyRevoke: 1, app: v1.ref, upTo: 1, reason: "Leaked key" }, PUBLISHER);
+    const forged = { ...signed, statement: { ...signed.statement, upTo: 9 } };
+    await wrap((await dbStore(STORES.settings, "readwrite")).put([[v1.ref, [forged]]], APP_REVOCATIONS_KEY));
+    const store = apps(net);
+    expect((await store.preview({ url: BUNDLE_URL })).run).toEqual({ status: "ok" });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+    expect(await store.runCheck({ ref: v1.ref })).toEqual({ status: "ok" });
+    // Uninstall writes the kept ones again, with the record's: the forged one is not among them.
+    net.put(`${REPO}/ghostly-revoke.json`, canonicalJsonBytes([await revocation(v1.ref, [v1.digest])]));
+    await store.checkUpdates();
+    await store.uninstall({ ref: v1.ref });
+    const kept = await wrap((await dbStore(STORES.settings, "readonly")).get(APP_REVOCATIONS_KEY)) as [string, unknown[]][];
+    expect(kept).toEqual([[v1.ref, [await revocation(v1.ref, [v1.digest])]]]);
+  });
 });
 
 describe("a store's revocation shown on the install screen of an app not installed", () => {
@@ -245,6 +263,30 @@ describe("revocations kept while the app is installed", () => {
     expect(await again.runCheck({ ref: v1.ref })).toEqual({ status: "revoked", reason: "Leaked key" });
   });
 
+  it.each([["a newer", 3], ["an older", 1]])("of the installed version, read on %s version's install screen from another place: it no longer runs, and a copy after its uninstall is refused", async (_, sequence) => {
+    const v1 = await bundle({ sequence: 2, sources: [BUNDLE_URL] });
+    net.put(BUNDLE_URL, v1.bytes);
+    const store = apps(net);
+    await store.preview({ url: BUNDLE_URL });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+
+    // The publisher moved: the other version and a revocation of the installed one only, beside its new place.
+    const other = await bundle({ sequence, sources: [MIRROR_URL] });
+    net.put(MIRROR_URL, other.bytes);
+    net.put(`${MIRROR}/ghostly-revoke.json`, canonicalJsonBytes([await revocation(v1.ref, [v1.digest], "Leaked key")]));
+    expect((await store.preview({ card: { ref: other.ref, url: MIRROR_URL, sequence: other.sequence, digest: other.digest } })).run).toEqual({ status: "ok" });
+    expect(await store.runCheck({ ref: v1.ref })).toEqual({ status: "revoked", reason: "Leaked key" });
+    await store.checkUpdates();
+    expect(await store.runCheck({ ref: v1.ref })).toEqual({ status: "revoked", reason: "Leaked key" });
+    await store.uninstall({ ref: v1.ref });
+
+    const third = "https://raw.githubusercontent.com/third/copy/HEAD/app.ghostlyapp";
+    net.put(third, v1.bytes);
+    expect((await store.preview({ url: third })).run).toEqual({ status: "revoked", reason: "Leaked key" });
+    await expect(store.install({ digest: v1.digest, grant: ["chat"] })).rejects.toThrow(/^revoked/);
+    expect(await appRows()).toEqual([]);
+  });
+
   it("kept by an older build, only beside the installed list: Update refuses the waiting version, and the installed one does not open", async () => {
     const v1 = await bundle({ sources: [BUNDLE_URL] });
     net.put(BUNDLE_URL, v1.bytes);
@@ -261,6 +303,20 @@ describe("revocations kept while the app is installed", () => {
     await expect(again.acceptUpdate({ ref: v1.ref, sequence: 2, added: ["name"] })).rejects.toThrow(/^revoked/);
     expect(await again.runCheck({ ref: v1.ref })).toEqual({ status: "revoked", reason: "Leaked key" });
     await expect(again.entry({ ref: v1.ref })).rejects.toThrow(/^revoked/);
+  });
+
+  it("kept by an older build, only beside the installed list: a frame of that version already open is cut off", async () => {
+    const v1 = await bundle({ sources: [BUNDLE_URL] });
+    net.put(BUNDLE_URL, v1.bytes);
+    const store = apps(net);
+    await store.preview({ url: BUNDLE_URL });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+    await store.entry({ ref: v1.ref });
+    await store.storageSet({ ref: v1.ref, digest: v1.digest, scope: "chat-1", key: "game", value: [1] });
+    await wrap((await dbStore(STORES.settings, "readwrite")).put([[v1.ref, [await revocation(v1.ref, [v1.digest], "Leaked key")]]], APP_REVOCATIONS_KEY));
+
+    await expect(store.storageGet({ ref: v1.ref, digest: v1.digest, scope: "chat-1", key: "game" })).rejects.toThrow(/^stopped: /);
+    await expect(store.chatRunnable({ ref: v1.ref, digest: v1.digest })).rejects.toThrow(/^stopped: /);
   });
 });
 
