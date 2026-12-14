@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { type Dirent, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { type Dirent, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -460,7 +460,7 @@ describe("a push to dev whose tree a pull request already tested", () => {
 
   // agents#1830: lint and types ran again on a tree they had passed (2 to 3.5 min), and Tauri Backend built and tested
   // it (3 to 4 min) to save a Cargo cache that was already there on 29 of 33 pushes.
-  it("skips lint and types, and Tauri Backend stops at the cache lookup when dev's Cargo cache for its key is saved", () => {
+  it("skips lint and types but for their daily cache, and Tauri Backend stops at the cache lookup when dev's Cargo cache for its key is saved", () => {
     expect(plan(null, { draft: false }).lint).toBe(true);
     expect(plan(null, { draft: true }).lint).toBe(true);
     expect(plan(["docs/A.md"], { draft: false }).lint).toBe(true);
@@ -468,9 +468,33 @@ describe("a push to dev whose tree a pull request already tested", () => {
     const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
     const job = (id: string) => ci.match(new RegExp(`^  ${id}:\n[\\s\\S]*?(?=^  [\\w-]+:\n|(?![\\s\\S]))`, "m"))?.[0] ?? "";
     expect(job("changes")).toContain("lint: ${{ steps.plan.outputs.lint }}");
-    expect(job("frontend-checks")).toMatch(/^ {4}needs: changes\n {4}if: needs\.changes\.outputs\.lint == 'true'$/m);
+    expect(job("frontend-checks")).toMatch(/^ {4}needs: changes\n {4}if: needs\.changes\.outputs\.lint == 'true' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/dev'\)$/m);
     expect(job("ci-success")).toContain("LINT: ${{ needs.changes.outputs.lint }}");
     expect(job("ci-success")).toContain('check "Frontend lint and types" "$FRONTEND_CHECKS" "$LINT"');
+
+    // A tested push runs Frontend lint and types only to fill dev's lint and types cache, once a day: it stops at the
+    // lookup when that day's is saved, and runs none of the job's other checks.
+    const lintSteps = job("frontend-checks").split(/^(?= {6}- name: )/m).slice(1);
+    const lintStep = (name: string) => lintSteps.findIndex((s) => s.startsWith(`      - name: ${name}\n`));
+    const lintLookup = lintSteps[lintStep("Is the lint and types cache saved already")] ?? "";
+    expect(lintLookup).toContain("if: needs.changes.outputs.tested == 'true'");
+    expect(lintLookup).toContain("lookup-only: true");
+    expect(lintLookup).toContain("key: ${{ steps.lint-key.outputs.key }}");
+    expect(lintLookup).not.toContain("restore-keys");
+    const restore = lintStep("Restore the lint and types cache");
+    const check = lintStep("ESLint and TypeScript check");
+    expect(restore).toBeGreaterThan(lintStep("Is the lint and types cache saved already"));
+    expect(check).toBeGreaterThan(restore);
+    for (const step of lintSteps.slice(restore, check + 1)) expect(step).toMatch(/^ {8}if: steps\.lint-saved\.outputs\.cache-hit != 'true'$/m);
+    expect(lintSteps[check]).toContain('--cache --cache-strategy content --cache-location "$RUNNER_TEMP/lint-types/eslint"');
+    expect(lintSteps[check]).toContain('--build-info "$RUNNER_TEMP/lint-types/tsc"');
+    const save = lintSteps[lintStep("Save the lint and types cache")] ?? "";
+    expect(save).toContain("steps.lint-types.outcome == 'success'");
+    expect(save).toContain("github.event_name == 'push' && github.ref == 'refs/heads/dev'");
+    expect(save).toContain("key: ${{ steps.lint-key.outputs.key }}");
+    for (const step of lintSteps.slice(lintStep("Save the lint and types cache") + 1)) expect(step).toMatch(/^ {8}if: needs\.changes\.outputs\.lint == 'true'$/m);
+    // ESLint's cache does not see the code of our own rules: a change to them is a new key.
+    expect(lintSteps[lintStep("Lint and types cache key")]).toMatch(/hashFiles\('package-lock\.json', 'eslint\.config\.mjs', 'tools\/eslint\/\*\*'/);
 
     const steps = job("tauri").split(/^(?= {6}- name: )/m).slice(1);
     const named = (name: string) => steps.findIndex((s) => s.startsWith(`      - name: ${name}\n`));
@@ -1175,6 +1199,49 @@ describe("the notice of a green fast tier", () => {
       "::notice::Queued and behind its base: the fast tier passed. The merge train boards it on this run, and its batch's full run is the check that counts (alone, the train rebases it onto the tip, where it gets the full tier).",
     ]);
     expect(notices.join()).not.toContain("gh pr ready");
+  });
+});
+
+// A merge group's plan lists what the group changes with git: a name git would quote ("caf\303\251") is no path
+// ci-changes.mjs knows, so it turned the wrong gates.
+describe("the changed files of a merge group", () => {
+  const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
+  const job = ci.match(/^ {2}changes:\n[\s\S]*?(?=^ {2}[\w-]+:\n|(?![\s\S]))/m)?.[0] ?? "";
+  const body = job.split("      - name: Which jobs this change needs\n")[1]?.split(/^ {8}run: \|\n/m)[1] ?? "";
+  const script = body.split(/\n(?! {10}| *\n)/)[0].replace(/^ {10}/gm, "");
+  /** What `node` got (its arguments, then its stdin) when git lists these two names, or fails after the first. */
+  const planned = (fail: boolean) => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-merge-group-"));
+    try {
+      // A git that prints names as git does: quoted on separate lines, or as they are with NUL after each under -z.
+      writeFileSync(
+        join(dir, "git"),
+        [
+          "#!/bin/sh",
+          '[ "$1" = fetch ] && exit 0',
+          '[ "$1" = diff ] || exit 1',
+          'case " $* " in *" -z "*) z=1;; esac',
+          `if [ -n "${fail ? 1 : ""}" ]; then printf 'docs/a.md\\0'; exit 1; fi`,
+          `if [ -n "$z" ]; then printf 'apps/ui/src/caf\\303\\251.ts\\0docs/a "b".md\\0'; else printf '%s\\n' '"apps/ui/src/caf\\303\\251.ts"' '"docs/a \\"b\\".md"'; fi`,
+        ].join("\n") + "\n",
+        { mode: 0o755 },
+      );
+      writeFileSync(join(dir, "node"), `#!/bin/sh\necho "$*" >> "${dir}/node.txt"\ncat >> "${dir}/node.txt"\n`, { mode: 0o755 });
+      const env = { PATH: `${dir}:${process.env.PATH ?? ""}`, EVENT: "merge_group", BASE_SHA: "b".repeat(40), HEAD_SHA: "h".repeat(40), GITHUB_OUTPUT: join(dir, "output") };
+      const run = spawnSync("bash", ["-e", "-c", script], { encoding: "utf8", env });
+      expect(run.status, run.stderr).toBe(0);
+      return readFileSync(join(dir, "node.txt"), "utf8");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("gives ci-changes.mjs each name as it is, one per line, not in git's quotes", () => {
+    expect(planned(false)).toBe('tools/scripts/ci-changes.mjs --draft=false\napps/ui/src/café.ts\ndocs/a "b".md\n');
+  });
+
+  it("runs everything when git fails after listing part of the change", () => {
+    expect(planned(true)).toBe("tools/scripts/ci-changes.mjs --draft=false --all\n");
   });
 });
 
