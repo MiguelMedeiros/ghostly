@@ -299,6 +299,30 @@ export function idbPickStore(name: () => string): PickStore {
   };
 }
 
+/**
+ * The profile's other tabs, told when one drops every link of an app (uninstalled, or `files` granted anew): each holds
+ * the links it loaded or was given in its own memory, and drops that app's too.
+ */
+export interface LinkedFilesTabs {
+  tell(ref: string): void;
+  heard(drop: (ref: string) => void): void;
+}
+
+/** Over a channel every tab of the page's origin hears, each message naming the profile's database `name()` gives. */
+export function linkedFilesTabs(name: () => string): LinkedFilesTabs | null {
+  if (typeof BroadcastChannel === "undefined") return null;
+  const channel = new BroadcastChannel("ghostly-linked-files");
+  return {
+    tell: (ref) => channel.postMessage({ db: name(), ref }),
+    heard: (drop) => {
+      channel.onmessage = (event: MessageEvent<unknown>) => {
+        const { db, ref } = (event.data ?? {}) as { db?: unknown; ref?: unknown };
+        if (db === name() && typeof ref === "string") drop(ref);
+      };
+    },
+  };
+}
+
 /** How long a sheet's first button stays off after the sheet shows: longer than a double click or a key typed next. */
 const SHEET_SETTLE_MS = 500;
 
@@ -404,9 +428,11 @@ export interface WebLinkedFilesOptions {
   /** Asks the person to let the browser read kept picks again (`grant` asks it); by default the sheet, which goes on `signal`. */
   askAgain?: (app: string, name: string, more: number, grant: () => Promise<boolean>, signal?: AbortSignal) => Promise<boolean>;
   now?: () => number;
+  /** The profile's other tabs: told when this one drops an app's links, and heard when one of them does. */
+  tabs?: LinkedFilesTabs | null;
 }
 
-export function webLinkedFiles({ text, picker = browserPicker(), store = null, ask, askAgain, now = Date.now }: WebLinkedFilesOptions): LinkedFilesHost {
+export function webLinkedFiles({ text, picker = browserPicker(), store = null, ask, askAgain, now = Date.now, tabs = null }: WebLinkedFilesOptions): LinkedFilesHost {
   const apps = new Map<string, Map<string, Link>>();
   /** Each kept pick by id, with whether the browser lets it be read now and how many of its entries are not forgotten. */
   const picks = new Map<string, { stored: StoredPick; granted: boolean; left: number }>();
@@ -537,6 +563,19 @@ export function webLinkedFiles({ text, picker = browserPicker(), store = null, a
     if (signal?.aborted) askedAgain.delete(ref);
   };
 
+  /** Every link of the app held on this page, and the picks they come from. */
+  const drop = (ref: string) => {
+    for (const link of apps.get(ref)?.values() ?? []) recent.delete(link);
+    apps.delete(ref);
+    for (const [pickId, p] of picks) if (p.stored.ref === ref) picks.delete(pickId);
+  };
+  // Another tab dropped them: what this one holds goes too, and its kept picks are read from the store again.
+  tabs?.heard((ref) => {
+    drop(ref);
+    loading.delete(ref);
+    askedAgain.delete(ref);
+  });
+
   return {
     async pick(ref, title, { folder, accept }, signal) {
       if (signal?.aborted) throw refusal("cancelled", "The app stopped");
@@ -622,10 +661,10 @@ export function webLinkedFiles({ text, picker = browserPicker(), store = null, a
       }
       await load(ref);
       if (id === "all") {
-        for (const link of linksOf(ref).values()) recent.delete(link);
-        apps.delete(ref);
-        for (const [pickId, p] of picks) if (p.stored.ref === ref) picks.delete(pickId);
+        drop(ref);
         await store?.clear(ref).catch(() => {});
+        // After the store: a tab told reads the app's kept picks from it again, and finds none.
+        tabs?.tell(ref);
         return;
       }
       const link = linksOf(ref).get(id);
