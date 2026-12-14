@@ -498,6 +498,41 @@ describe("app publish", () => {
     expect(ok(await ghostly(["app", "publish", clean, "--key", key]))).toMatchObject({ files: ["about.txt", "bank.json", "box.js", "docs.md", "hashes.json", "index.html", "package-lock.json", "twelve.txt", "wallet.js", "words-b.txt", "words.js"] });
   }, 60_000);
 
+  // The guard's other kinds: a node's login (an LND macaroon, a Core Lightning rune, a bitcoind cookie or RPC password)
+  // and a remote signer's link with its secret. Every value is made here.
+  it("never bundles a node's login nor a signer's link with its secret", async () => {
+    const { manifest, files } = chess();
+    const key = vectorKey(tmp(), "publisher");
+    const hex = (bytes: number) => randomBytes(bytes).toString("hex");
+    // Version 2, location "lnd", an identifier, and the 32-byte signature.
+    const macaroon = Buffer.from([2, 1, 3, ...Buffer.from("lnd"), 2, 16, ...randomBytes(16), 6, 32, ...randomBytes(32)]);
+    // createrune's: a 32-byte authcode (not text), then its unique id, in padded base64url.
+    const rune = Buffer.concat([Buffer.from([0]), randomBytes(31), Buffer.from("=0")]).toString("base64url") + "==";
+    const pubkey = hex(32);
+    for (const [path, text] of [
+      ["lnd.json", JSON.stringify({ host: "node.example:10009", macaroon: macaroon.toString("hex") })],
+      ["lnd-b.json", JSON.stringify({ host: "node.example:8080", macaroon: macaroon.toString("base64") })],
+      ["cln.json", JSON.stringify({ host: "node.example", rune })],
+      // After a built app's inline font: its base64 between `+` and `/` is hundreds of runs a rune's length.
+      ["bundle.js", `const font = "data:font/woff2;base64,${randomBytes(60 * 1024).toString("base64")}";\nexport const cln = { rune: "${rune}" };\n`],
+      // The same, under no word that says it is one: createrune's id alone.
+      ["bundle-b.js", `const font = "data:font/woff2;base64,${randomBytes(60 * 1024).toString("base64")}";\nexport const login = "${rune}";\n`],
+      ["bitcoin.conf", `rpcuser=ana\nrpcpassword=${hex(32)}\n`],
+      ["cookie.txt", `__cookie__:${hex(32)}`],
+      ["signer.js", `export const link = "bunker://${pubkey}?relay=wss%3A%2F%2Frelay.example&secret=${hex(16)}";\n`],
+    ] as const) {
+      const leaky = appFolder(manifest, new Map([...files, [path, new TextEncoder().encode(text)]]));
+      await expect(publishApp(leaky, key), path).rejects.toMatchObject({ details: { reason: "private-key", detail: path } });
+      expect(existsSync(join(leaky, "app.ghostlyapp"))).toBe(false);
+    }
+    // Not secrets: a signer's link with no secret, code that builds one, a hash beside a word about cookies.
+    const clean = appFolder(manifest, new Map([...files, ...([
+      ["signer.js", `export const link = "bunker://${pubkey}?relay=wss://relay.example";\nexport const make = (pk, relay, secret) => \`nostrconnect://\${pk}?relay=\${relay}&secret=\${secret}\`;\n`],
+      ["consent.js", `const cookieHash = "${hex(32)}"; document.cookie = "seen=1";\n`],
+    ] as const).map(([path, text]) => [path, new TextEncoder().encode(text)] as [string, Uint8Array])]));
+    expect(await publishApp(clean, key)).toMatchObject({ files: ["consent.js", "index.html", "signer.js"] });
+  }, 60_000);
+
   it("refuses a source with a query or fragment, where a private repository's link carries its token, and writes no bundle", async () => {
     const { manifest, files } = chess();
     const key = vectorKey(tmp(), "publisher");

@@ -554,6 +554,7 @@ function holdsPrivateKey(text: string, depth = 0): boolean {
  * Whether a text holds a secret that `send` asks about in a message (findSecret, ./secretGuard.ts): a BIP39 seed in
  * English, an `nsec1…`, an xprv or a WIF, a Cashu token that decodes, or 64 or 128 hex digits written as the value of a
  * key's name (`"privkey": "…"`, `SEED=…`); a hash under any other name (a lockfile's, an integrity field) is not one.
+ * A node's login (a macaroon, a rune, bitcoind's cookie or RPC password) and a remote signer's link with its secret too.
  * findSecret reads a message, at about 0.1 µs a character (2 s for a 16 MiB bundle), and takes any run of seed words
  * whose checksum holds, which one run in 16 does: a linear pass here finds each candidate, and findSecret reads that
  * alone, {@link CANDIDATES_READ} of each kind at most. More than {@link SEED_RUN_MOST} seed words in a row are a word
@@ -564,8 +565,9 @@ function holdsWalletSecret(text: string): boolean {
   // `\n` written in a JSON or JS string ends a word as the line break it stands for: \nabandon, \nnsec1…. One backslash
   // is read (`\\+` read a long run of them again from each of its backslashes).
   const written = text.replace(ESCAPED_BREAK, " ");
-  return [NSEC_CANDIDATE, XPRV_CANDIDATE, WIF_CANDIDATE, HEX_UNDER_KEY_NAME].some((pattern) => anySecret(matches(written, pattern)))
-    || anySecret(cashuTokens(written)) || anySecret(seedRuns(written));
+  return [NSEC_CANDIDATE, XPRV_CANDIDATE, WIF_CANDIDATE, HEX_UNDER_KEY_NAME, HEX_UNDER_NODE_NAME, MACAROON_HEX_CANDIDATE, MACAROON_BASE64_CANDIDATE, SIGNER_LINK_CANDIDATE]
+    .some((pattern) => anySecret(matches(written, pattern)))
+    || anySecret(cashuTokens(written)) || anySecret(seedRuns(written)) || anySecret(runeSpans(written));
 }
 const ESCAPED_BREAK = /\\[nrt]/g;
 /** findSecret's own shapes, without its open tails (a long run of base58 kept a backtrack frame a character). */
@@ -573,6 +575,19 @@ const NSEC_CANDIDATE = /\bnsec1[02-9ac-hj-np-z]{58}(?![02-9ac-hj-np-z])/gi;
 const XPRV_CANDIDATE = /\b[xtyzuvYZUV]prv[1-9A-HJ-NP-Za-km-z]{100}/g;
 const WIF_CANDIDATE = /\b[59KLc][1-9A-HJ-NP-Za-km-z]{50,51}\b/g;
 const HEX_UNDER_KEY_NAME = /(?:priv(?:ate)?[_-]?key|secret(?:[_-]?key)?|nsec|seed|mnemonic)["'`]?[ \t]{0,16}[:=][ \t]{0,16}["'`]?(?:0x)?[0-9a-fA-F]{64}(?:[0-9a-fA-F]{64})?(?![\w-])/gi;
+/** A node's login: bitcoind's cookie (`__cookie__:<hex>`) or `rpcpassword=<hex>`, a hex or base64 LND macaroon. */
+const HEX_UNDER_NODE_NAME = /(?:__cookie__|\bcookie|rpc[_-]?pass(?:word)?)["'`]?[ \t]{0,16}[:=][ \t]{0,16}["'`]?[0-9a-fA-F]{64}(?:[0-9a-fA-F]{64})?(?![\w-])/gi;
+const MACAROON_HEX_CANDIDATE = /\b0201[0-9a-fA-F]{96}[0-9a-fA-F]*/g;
+const MACAROON_BASE64_CANDIDATE = /(?<![\w+/-])AgE[\w+/-]{60}[\w+/-]*={0,2}/g;
+/**
+ * A remote signer's link, to the first character a link's secret never holds: code that builds one
+ * (`` `bunker://${pk}?secret=${secret}` ``) leaves its secret empty.
+ */
+const SIGNER_LINK_CANDIDATE = /\b(?:bunker|nostrconnect)(?::|%3A)(?:\/\/|%2F%2F)[^\s"'`<>\\${}()]{0,2048}/gi;
+/** A run a Core Lightning rune may be, with its padding. */
+const RUNE_CANDIDATE = /(?<![\w-])[\w-]{43}[\w-]*={0,2}/g;
+/** How far from a rune the word "rune" still says what it is (findSecret's reach). */
+const RUNE_CONTEXT = 48;
 /**
  * Candidates of one kind handed to findSecret, at most: a few µs each, up to 0.4 ms for 40 seed words (Electrum's
  * HMAC on each 12), and a file of 16 MiB of WIF-shaped words that are none took 3 s. A file with more (a list of
@@ -595,6 +610,26 @@ function anySecret(candidates: Iterable<string>): boolean {
 function* matches(text: string, pattern: RegExp): Generator<string> {
   for (const [match] of text.matchAll(pattern)) yield match;
 }
+
+/**
+ * Each run a rune may be ({@link RUNE_CANDIDATE}) but hex (a hash, never a rune), after the word "rune" when it is
+ * within {@link RUNE_CONTEXT} characters: the words around it alone, not a hash beside them, say what it is. A run
+ * with no such word is handed over only when it decodes as `createrune` prints one (its unique id, `=<digits>`, after
+ * the 32-byte authcode): a built app's inline font or picture is hundreds of runs between its `+` and `/`, which would
+ * use up {@link CANDIDATES_READ} before a rune after them.
+ */
+function* runeSpans(text: string): Generator<string> {
+  for (const match of text.matchAll(RUNE_CANDIDATE)) {
+    const run = match[0];
+    if (run.length > CASHU_MOST || HEX_RUN.test(run)) continue;
+    const around = text.slice(Math.max(0, match.index - RUNE_CONTEXT), match.index + run.length + RUNE_CONTEXT);
+    if (RUNE_WORD.test(around)) yield `rune ${run}`;
+    else if (RUNE_ID.test(Buffer.from(run.slice(0, 48), "base64url").subarray(32, 34).toString("latin1"))) yield run;
+  }
+}
+const RUNE_ID = /^=\d/;
+const HEX_RUN = /^[0-9a-fA-F]+=*$/;
+const RUNE_WORD = /\brunes?\b/i;
 
 const CASHU_START = /\bcashu[AB][A-Za-z0-9_+/-]{20}/g;
 /** A Cashu token's characters (base64 and base64url), by character code. */
