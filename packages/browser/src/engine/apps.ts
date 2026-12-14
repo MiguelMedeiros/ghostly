@@ -497,9 +497,8 @@ function bundleDigests(kept: unknown): string[] {
   return Array.isArray(kept) ? kept.filter((d): d is string => typeof d === "string" && isAppHash(d)) : [];
 }
 
-/** Changes the digests noted (`APP_BUNDLES_KEY`), read and written in one transaction. */
-async function noteBundles(change: (noted: Set<string>) => void): Promise<void> {
-  const tx = (await openDb()).transaction(STORES.settings, "readwrite");
+/** Changes the digests noted (`APP_BUNDLES_KEY`), read and written in one transaction (`tx`, on the settings). */
+async function noteBundles(tx: IDBTransaction, change: (noted: Set<string>) => void): Promise<void> {
   const settings = tx.objectStore(STORES.settings);
   const read = settings.get(APP_BUNDLES_KEY);
   read.onsuccess = () => {
@@ -958,6 +957,18 @@ export class Apps {
 
   constructor(private readonly host: AppsHost) {}
 
+  /**
+   * A write of the profile's database, refused once stopped: "Clear all data" stops the peer, then empties the store,
+   * and a call still on its way (an app's storage write, a store's refresh, the update check) would write back into the
+   * emptied profile. Asked with nothing awaited after it before the writes: one begun before the stop is in a
+   * transaction older than the clear's, which takes what it wrote.
+   */
+  private async writing(names: string | string[]): Promise<IDBTransaction> {
+    const db = await openDb();
+    if (this.stopped) fail("storage", "The apps runtime stopped");
+    return db.transaction(names, "readwrite");
+  }
+
   private now(): number { return (this.host.now ?? Date.now)(); }
   private nowS(): number { return Math.floor(this.now() / 1000); }
   /** Checked less than `ms` ago. A mark ahead of the clock (the clock went back since) is not recent: it would stay so until the clock caught up. */
@@ -1199,7 +1210,7 @@ export class Apps {
    */
   private async putAppIfUnchanged(app: InstalledApp, was: InstalledApp | undefined, pinned?: "kept" | "version" | "store"): Promise<boolean> {
     const stores = await this.records();
-    const tx = (await openDb()).transaction([STORES.apps, STORES.settings], "readwrite");
+    const tx = await this.writing([STORES.apps, STORES.settings]);
     let put = false;
     const kept = tx.objectStore(STORES.settings).get(APP_REVOCATIONS_KEY);
     const read = tx.objectStore(STORES.apps).get(app.ref);
@@ -1241,7 +1252,7 @@ export class Apps {
   private async writeStores(write: (records: IDBObjectStore, held: Map<string, AddedAppStore>) => IDBRequest, apply: (held: Map<string, AddedAppStore>) => void): Promise<void> {
     const before = this.records();
     const written = before.then(async (held) => {
-      await committed(write(await store(STORES.appStores, "readwrite"), held));
+      await committed(write((await this.writing(STORES.appStores)).objectStore(STORES.appStores), held));
       apply(held);
       this.views = null;
     });
@@ -1267,7 +1278,7 @@ export class Apps {
     const installed = await this.installed();
     const mine = installed.map((app) => [app.ref, revoked.filter((r) => r.statement.app === app.ref)] as const).filter(([, r]) => r.length);
     if (mine.length) {
-      const tx = (await openDb()).transaction(STORES.settings, "readwrite");
+      const tx = await this.writing(STORES.settings);
       keepRevocations(tx.objectStore(STORES.settings), new Map(mine), this.checkedRevocations);
       await done(tx);
     }
@@ -1341,12 +1352,16 @@ export class Apps {
     let stored: string | null;
     try {
       await this.sweeping;
-      await noteBundles((noted) => noted.add(digest));
+      await noteBundles(await this.writing(STORES.settings), (noted) => noted.add(digest));
       files = await fileBytes();
       const size = await files.size(id);
       if (size === bytes.length && (await files.digest(id)) === expected) return { bytes: files.kind, sha256: expected };
       if (size !== null) await files.remove(id);
-      for (let at = 0; at < bytes.length; at += FILE_BYTES_STEP) await files.append(id, at, bytes.subarray(at, at + FILE_BYTES_STEP));
+      // Stopped meanwhile (`writing`): no piece is written into the files "Clear all data" removes, and the ones written go.
+      for (let at = 0; at < bytes.length; at += FILE_BYTES_STEP) {
+        if (this.stopped) fail("storage", "The apps runtime stopped");
+        await files.append(id, at, bytes.subarray(at, at + FILE_BYTES_STEP));
+      }
       await files.flush(id);
       await files.close(id);
       stored = await files.digest(id);
@@ -1427,7 +1442,7 @@ export class Apps {
     }
     // Stopped meanwhile ("Clear all data" stops the peer before it empties the store): what was read is gone, write nothing.
     if (this.stopped) return;
-    await noteBundles((noted) => {
+    await noteBundles(await this.writing(STORES.settings), (noted) => {
       for (const digest of named) noted.add(digest);
       for (const digest of gone) noted.delete(digest);
     });
@@ -1900,7 +1915,7 @@ export class Apps {
    * before (an uninstall, or the update check's write, meanwhile is not undone). Gone, or pinned elsewhere: nothing.
    */
   private async unpinApp(ref: string, key: string): Promise<void> {
-    const tx = (await openDb()).transaction(STORES.apps, "readwrite");
+    const tx = await this.writing(STORES.apps);
     const read = tx.objectStore(STORES.apps).get(ref);
     read.onsuccess = () => {
       const now = read.result as InstalledApp | undefined;
@@ -2083,7 +2098,7 @@ export class Apps {
   private async keepStopping(version: AppVersion, revocations: readonly SignedAppRevocation[], all = false): Promise<void> {
     const stops = all ? revocations : stopping([version], revocations);
     if (stops.length) {
-      const tx = (await openDb()).transaction(STORES.settings, "readwrite");
+      const tx = await this.writing(STORES.settings);
       keepRevocations(tx.objectStore(STORES.settings), new Map([[version.ref, stops]]), this.checkedRevocations);
       await done(tx);
       // On the installed app too, when they stop a version of it: what runs it and Update judge with its record.
@@ -2481,7 +2496,7 @@ export class Apps {
     if (app.pending && judge(versionOf(app.pending.manifest, app.pending.digest)).status !== "ok") {
       const stops = stopping([versionOf(app.pending.manifest, app.pending.digest)], [...held(), ...stores.flatMap((s) => s.index?.revoked ?? [])]);
       if (stops.length) {
-        const tx = (await openDb()).transaction(STORES.settings, "readwrite");
+        const tx = await this.writing(STORES.settings);
         keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, stops]]), this.checkedRevocations);
         await done(tx);
       }
@@ -2593,7 +2608,7 @@ export class Apps {
     // these versions, and a file read later without one (moved, or serving part of the list) drops it from there.
     const keptAlready = new Set(kept.map((r) => canonicalJson(r)));
     if (revocations?.some((r) => !keptAlready.has(canonicalJson(r)))) {
-      const tx = (await openDb()).transaction(STORES.settings, "readwrite");
+      const tx = await this.writing(STORES.settings);
       keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revocations]]), this.checkedRevocations);
       await done(tx);
     }
@@ -2829,7 +2844,7 @@ export class Apps {
     const app = await this.app(ref);
     const builtIn = this.builtIn(ref) !== undefined;
     if (!app && !builtIn) fail("not-installed", "This app is not installed");
-    const tx = (await openDb()).transaction([STORES.apps, STORES.appStorage, STORES.settings], "readwrite");
+    const tx = await this.writing([STORES.apps, STORES.appStorage, STORES.settings]);
     // Counted with the transaction, nothing awaited between: a write that sees the old count is in an older transaction,
     // whose row this delete takes; a later one is refused (`storageSet`). The record held goes now, so an app asked for
     // from here on is read after this delete.
@@ -2853,7 +2868,7 @@ export class Apps {
   /** Takes the "removed by the person" mark off a built-in app, if it has one. */
   private async keepBuiltIn(ref: string): Promise<void> {
     if ((await this.builtInMarks()).removed[ref] === undefined) return;
-    const tx = (await openDb()).transaction(STORES.settings, "readwrite");
+    const tx = await this.writing(STORES.settings);
     markBuiltIns(tx.objectStore(STORES.settings), (marks) => { delete marks.removed[ref]; });
     await done(tx);
   }
@@ -2986,7 +3001,7 @@ export class Apps {
       const old = await this.rowOf(app.ref, where, name);
       const next = plus(old ? plus(used, countOf(old, -1)) : used, countOf({ key: name, size }));
       if (costOf(next) > APP_STORAGE_LIMITS.scopeBytes && costOf(next) > costOf(used)) fail("full", "This app's storage in this chat is full (5 MiB)");
-      const writing = await store(STORES.appStorage, "readwrite");
+      const writing = (await this.writing(STORES.appStorage)).objectStore(STORES.appStorage);
       // The chat may have been deleted while this write waited its turn and read. Asked again here, with nothing awaited
       // before the put: a chat still one now is deleted by a later transaction, which takes this row; one already gone
       // gets no row, since nothing would ever remove it.
@@ -3018,7 +3033,7 @@ export class Apps {
       const old = await this.rowOf(app.ref, where, name);
       if (!old) return;
       const next = plus(used, countOf(old, -1));
-      const writing = await store(STORES.appStorage, "readwrite");
+      const writing = (await this.writing(STORES.appStorage)).objectStore(STORES.appStorage);
       // The chat deleted or the app uninstalled since the row was read, as in `storageSet`: its rows are gone, and the
       // count written here would stay for the same chat joined again, or a reinstall.
       if (where !== APP_SCOPE_ALONE && !this.host.isChat(where)) {

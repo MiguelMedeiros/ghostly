@@ -237,10 +237,10 @@ describe("no request with nothing installed", () => {
     const defaults = [{ url: STORE_URL, key: keyOf(STORE_KEY) }];
     const store = apps(net, { defaults });
     await store.start();
-    store.stop();
     expect(await store.listStores()).toMatchObject([{ key: keyOf(STORE_KEY), url: STORE_URL, preloaded: true, apps: [] }]);
     expect(net.fetch).not.toHaveBeenCalled();
     await store.removeStore({ key: keyOf(STORE_KEY) });
+    store.stop();
     const later = apps(net, { defaults });
     await later.start();
     later.stop();
@@ -544,7 +544,6 @@ describe("stores", () => {
     const COPY_URL = "https://raw.githubusercontent.com/someone/store/HEAD/ghostly-store.json";
     const store = apps(net, { defaults: [{ url: STORE_URL, key: keyOf(STORE_KEY) }] });
     await store.start();
-    store.stop();
     const five = await storeFiles({ sequence: 5 });
     await net.putStore(five);
     await store.refreshStores();
@@ -565,6 +564,7 @@ describe("stores", () => {
     expect(await store.refreshStores()).toMatchObject([{ url: STORE_URL, sequence: 7, apps: [{ ref: v1.ref }] }]);
     expect(net.requests).toContain(STORE_URL);
     expect(net.requests).not.toContain(COPY_URL);
+    store.stop();
   });
 
   it("a store updated from a newer copy at another URL, while its own URL is behind, is read there too: not a failed read", async () => {
@@ -618,7 +618,6 @@ describe("stores", () => {
     const COPY_URL = "https://raw.githubusercontent.com/someone/store/HEAD/ghostly-store.json";
     const store = apps(net, { defaults: [{ url: STORE_URL, key: keyOf(STORE_KEY) }] });
     await store.start();
-    store.stop();
     const five = await storeFiles({ sequence: 5 });
     await net.putStore(five);
     // A default store not read yet is held, with no index.
@@ -636,13 +635,13 @@ describe("stores", () => {
     await store.removeStore({ key: keyOf(STORE_KEY) });
     expect((await store.previewStore({ url: STORE_URL })).held, "a removed store is added as a new one").toBeUndefined();
     expect(await store.addStore({ url: STORE_URL })).toMatchObject({ url: STORE_URL, sequence: 5 });
+    store.stop();
   });
 
   it("a copy with the held index's sequence and other content: the preview says so, and marks the store as a read would", async () => {
     const COPY_URL = "https://raw.githubusercontent.com/someone/store/HEAD/ghostly-store.json";
     const store = apps(net, { defaults: [{ url: STORE_URL, key: keyOf(STORE_KEY) }] });
     await store.start();
-    store.stop();
     await net.putStore(await storeFiles({ sequence: 5 }));
     await store.refreshStores();
     // The store signed a second index under 5, listing an app the held one does not.
@@ -652,13 +651,13 @@ describe("stores", () => {
     expect(kept).toMatchObject({ url: STORE_URL, sequence: 5, apps: [], problem: "equivocation", equivocation: { sequence: 5 } });
     // The held index again is not another copy.
     expect((await store.previewStore({ url: STORE_URL })).held).toEqual({ sequence: 5 });
+    store.stop();
   });
 
   it("a newer index added while the store is being read again stays: the read's older one does not replace it", async () => {
     const COPY_URL = "https://raw.githubusercontent.com/someone/store/HEAD/ghostly-store.json";
     const store = apps(net, { defaults: [{ url: STORE_URL, key: keyOf(STORE_KEY) }] });
     await store.start();
-    store.stop();
     await net.putStore(await storeFiles({ sequence: 5 }));
     await store.refreshStores();
     await net.putStore(await storeFiles({ sequence: 6 }));
@@ -680,6 +679,7 @@ describe("stores", () => {
     expect(await refresh, "the read is judged against the index held now").toMatchObject([{ url: STORE_URL, sequence: 8, problem: "rollback" }]);
     net.fetch.mockImplementation(answer);
     expect(await store.listStores()).toMatchObject([{ url: STORE_URL, sequence: 8 }]);
+    store.stop();
   });
 
   it("a store removed and added back refuses an index older than the last one taken from it, a default store's too", async () => {
@@ -692,7 +692,6 @@ describe("stores", () => {
       await net.putStore(await storeFiles(taken));
       const store = apps(net, { defaults });
       await store.start();
-      store.stop();
       await store.addStore({ url: STORE_URL });
       await store.removeStore({ key: keyOf(STORE_KEY) });
       await expect(store.addStore({ url: OLD_URL }), `defaults: ${defaults.length}`).rejects.toThrow(/^rollback/);
@@ -708,6 +707,7 @@ describe("stores", () => {
       await store.removeStore({ key: keyOf(STORE_KEY) });
       await store.removeStore({ key: keyOf(STORE_KEY) });
       await expect(store.addStore({ url: STORE_URL })).rejects.toThrow(/^rollback/);
+      store.stop();
     }
   });
 

@@ -10,6 +10,7 @@ import { activeProfileId, listProfiles, registryKey } from "./profiles";
 import { keysOfSpace, profileDatabase } from "./profileData";
 import { clearPeek } from "./profilePeek";
 import { linkedFilesDatabase } from "./apps/linkedFilesDb";
+import { stopRunningApps } from "./apps/open";
 import { pushPlatform } from "./wakePush";
 import { forgetGifSearches } from "./gifSearch";
 import { forgetMinimizedEscrowBars } from "./minimizedEscrowBars";
@@ -43,6 +44,9 @@ export const CLEAR_ENGINE_MS = 15_000;
 export function clearAllData(): Promise<void> {
   // The shares this page holds are the profile's too: the reload after the clear would carry them to the next page.
   resetIncomingShare();
+  // Its apps running stop first, as at the lock (Desktop's windows of their own too): one left running would go on
+  // writing its storage and picking files into the profile while it is emptied, and stay open if the clear fails.
+  stopRunningApps();
   clearing ??= clearProfile(activeProfileId()).finally(() => { clearing = null; });
   return clearing;
 }

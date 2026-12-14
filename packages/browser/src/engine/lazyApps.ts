@@ -38,11 +38,14 @@ async function hasStartupWork(): Promise<boolean> {
   return count > 0 || (Array.isArray(kept) && kept.length > 0);
 }
 
-async function seedDefaultStores(now: () => number): Promise<void> {
+/** Stopped meanwhile ("Clear all data" stops the peer, then empties the store): nothing is written after. */
+async function seedDefaultStores(now: () => number, stopped: () => boolean): Promise<void> {
   for (const d of DEFAULT_APP_STORES) {
     const existing = await wrap<unknown>((await store(STORES.appStores, "readonly")).get(d.key));
     if (existing) continue;
-    await committed((await store(STORES.appStores, "readwrite")).put({ key: d.key, url: d.url, addedAt: now(), preloaded: true }));
+    const records = await store(STORES.appStores, "readwrite");
+    if (stopped()) return;
+    await committed(records.put({ key: d.key, url: d.url, addedAt: now(), preloaded: true }));
   }
 }
 
@@ -94,7 +97,7 @@ export function lazyApps(options: LazyAppsOptions) {
         if (!stopped) await ensure();
         return;
       }
-      if (!stopped) await seedDefaultStores(options.now ?? Date.now);
+      if (!stopped) await seedDefaultStores(options.now ?? Date.now, () => stopped);
     },
     stop(): void {
       stopped = true;

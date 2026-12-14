@@ -353,6 +353,8 @@ export function sheet(parts: { title: string; note?: string; secondary: string; 
     back.append(box);
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     let done = false;
+    /** The browser's picker, once the person opened it: a sheet taken down meanwhile answers only once it does. */
+    let acting: Promise<unknown> | null = null;
     // A key or click the person was already making (a second Enter, a double click, typing in the message box) is not
     // an answer: the sheet opens with focus on its box, and its button works only a moment after it shows.
     primary.disabled = true;
@@ -370,7 +372,9 @@ export function sheet(parts: { title: string; note?: string; secondary: string; 
       parts.signal?.removeEventListener("abort", stopped);
       back.remove();
       before?.focus({ preventScroll: true });
-      resolve(value);
+      // Its app stopped while the browser's picker is up: the app opened again asks no other sheet before that one answers.
+      if (acting) void acting.then(() => resolve(value), () => resolve(value));
+      else resolve(value);
     };
     document.addEventListener("keydown", tab);
     parts.signal?.addEventListener("abort", stopped);
@@ -380,7 +384,8 @@ export function sheet(parts: { title: string; note?: string; secondary: string; 
     primary.addEventListener("click", () => {
       if (done) return;
       primary.disabled = true;
-      parts.act().then(finish, () => finish(null));
+      acting = parts.act();
+      acting.then(finish, () => finish(null));
     });
     box.tabIndex = -1;
     box.classList.add("outline-none");
@@ -416,6 +421,12 @@ export function webLinkedFiles({ text, picker = browserPicker(), store = null, a
    */
   const picking = new Set<string>();
   const pickAgainAt = new Map<string, number>();
+  /**
+   * How many times each app's links were all forgotten (Uninstall, an update that asks again, Clear all data): a pick
+   * on its way across one keeps nothing, or its links would be back after the forget.
+   */
+  const cleared = new Map<string, number>();
+  const clearedOf = (ref: string) => cleared.get(ref) ?? 0;
   const linksOf = (ref: string) => {
     let links = apps.get(ref);
     if (!links) apps.set(ref, (links = new Map()));
@@ -531,6 +542,10 @@ export function webLinkedFiles({ text, picker = browserPicker(), store = null, a
       if (signal?.aborted) throw refusal("cancelled", "The app stopped");
       if (picking.has(ref) || now() < (pickAgainAt.get(ref) ?? 0)) throw refusal("too-fast", "The app's sheet is open, or was just cancelled");
       picking.add(ref);
+      // Asked after every wait, with nothing awaited between the last ask and the writes: its app stopped or its links
+      // forgotten meanwhile, nothing picked is kept.
+      const begun = clearedOf(ref);
+      const gone = () => !!signal?.aborted || clearedOf(ref) !== begun;
       let picked: Picked | null;
       try {
         await load(ref);
@@ -543,13 +558,17 @@ export function webLinkedFiles({ text, picker = browserPicker(), store = null, a
         if (!signal?.aborted) pickAgainAt.set(ref, now() + PICK_AFTER_CANCEL_MS);
         throw refusal("cancelled", "Nothing was picked");
       }
+      if (gone()) throw refusal("cancelled", "The app stopped");
       // A pick its handles read again holds no file: each is got when the app reads it.
       const pickId = picked.keep ? randomId() : undefined;
       const added: Link[] = [];
       const entries: StoredPick["entries"] = [];
       // In chunks, the thread let go between them: at 100,000 files the links took the page for half a second.
       for (let from = 0; from < picked.files.length; from += PICK_CHUNK) {
-        if (from) await yieldThread();
+        if (from) {
+          await yieldThread();
+          if (gone()) throw refusal("cancelled", "The app stopped");
+        }
         const chunk = picked.files.slice(from, from + PICK_CHUNK).filter(({ path }) => !hidden(path, folder) && accepted(path, accept));
         if (linksOf(ref).size + added.length + chunk.length > MINI_APP_LIMITS.filesEntries) throw refusal("too-large", "Too many files for one app");
         const ids = randomIds(chunk.length);
@@ -596,6 +615,11 @@ export function webLinkedFiles({ text, picker = browserPicker(), store = null, a
       }
     },
     async forget(ref, id) {
+      // Counted when asked, before anything is awaited: a pick that writes after this sees it (`pick`).
+      if (id === "all") {
+        cleared.set(ref, clearedOf(ref) + 1);
+        askedAgain.delete(ref);
+      }
       await load(ref);
       if (id === "all") {
         for (const link of linksOf(ref).values()) recent.delete(link);
