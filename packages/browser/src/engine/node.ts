@@ -54,7 +54,7 @@ import { CATCH_UP_SLACK_MS, CLOCK_SAMPLES, messageAttention, writtenAt } from ".
 import { DEFAULT_HYPERDHT_RELAY, hyperdhtRelayProblem } from "../shared/hyperdhtRelay";
 import { pushRelayProblem } from "../shared/pushRelay";
 import { MAX_IROH_RELAYS, irohRelayProblem } from "../platform/irohWeb";
-import { CLEAR_WITHDRAW_MS, DEFAULT_SETTINGS, FEEDBACK_KEPT, type LiveLink, LinkMap, linkFilesFrom, type SpareInvite, STARTUP_QUIET_MS, newLiveLink, type NodeOptions, type NodeEvents, refusingWhileLimited, blockedKeys, outgoingFileId } from "./nodeTypes";
+import { CLEAR_WITHDRAW_MS, LINK_OUT_MS, DEFAULT_SETTINGS, FEEDBACK_KEPT, type LiveLink, LinkMap, linkFilesFrom, type SpareInvite, STARTUP_QUIET_MS, newLiveLink, type NodeOptions, type NodeEvents, refusingWhileLimited, blockedKeys, outgoingFileId } from "./nodeTypes";
 import { StateSnapshot } from "./stateSnapshot";
 import { IdentityOps } from "./identityOps";
 import { DeviceOps } from "./deviceOps";
@@ -406,6 +406,10 @@ export class GhostlyNode implements EngineImplementation {
 
   async shutdown(options: { quiet?: boolean; quitting?: boolean } = {}): Promise<void> {
     const quiet = options.quiet === true || this.deviceOps.gatedOut;
+    // A community's link replaced or turned off here and not yet taken by any edge: it goes now, or nobody learns it
+    // until this app runs again, and the members keep letting people in with the old link (`LINK_OUT_MS`).
+    // Awaited only then: the goodbyes below go out at once otherwise, as the stop's first step.
+    if (!quiet && this.groups.linksUntaken().length) await this.linksOut(LINK_OUT_MS);
     this.shuttingDown = true;
     this.stopBegan();
     const deviceLinks = this.deviceOps.stopTimers();
@@ -437,6 +441,12 @@ export class GhostlyNode implements EngineImplementation {
       this.chatOps.stopOutboxes().then(() => this.hold.stop()),
     ]);
     await this.chatOps.waitDeletions();
+  }
+
+  /** Waits up to `ms` until an edge took every community link change made here (`Groups.linksUntaken`). */
+  private async linksOut(ms: number): Promise<void> {
+    const until = performance.now() + ms;
+    while (this.groups.linksUntaken().length && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
   }
 
   async clearProfileData(): Promise<void> {
@@ -1023,6 +1033,7 @@ export class GhostlyNode implements EngineImplementation {
   switchGroup(arg0: { groupId: string; to: string }): Promise<void> { return this.groupOps.switchGroup(arg0); }
   enableGroupLink(arg0: { groupId: string; reset?: boolean }): Promise<{ link: string }> { return this.groupOps.enableGroupLink(arg0); }
   disableGroupLink(arg0: { groupId: string }): Promise<void> { return this.groupOps.disableGroupLink(arg0); }
+  groupLinkTaken(arg0: { groupId: string }): number | null { return this.groupOps.groupLinkTaken(arg0); }
   joinGroupByLink(arg0: { link: string }): Promise<{ groupId: string }> { return this.groupOps.joinGroupByLink(arg0); }
   sendGroupMessage(arg0: { groupId: string; text: string; mentions?: GroupMention[]; replyTo?: string; card?: unknown; button?: string }): Promise<{ error: string | null; messageId?: string; refused?: boolean }> { return this.groupOps.sendGroupMessage(arg0); }
   sendGroupFile(arg0: { groupId: string; file: MessageFile; caption?: string; replyTo?: string; forwarded?: number }): Promise<{ error: string | null; messageId?: string; refused?: boolean }> { return this.groupOps.sendGroupFile(arg0); }

@@ -453,6 +453,12 @@ export class GroupOps {
 
   disableGroupLink({ groupId }: { groupId: string }): Promise<void> { return this.groups.disableLink(groupId); }
 
+  /**
+   * How many edges took the community's new link (or the link turned off) made here in this run, or null when none was
+   * made (or the group is private): what `group link --reset` and `--off` wait for.
+   */
+  groupLinkTaken({ groupId }: { groupId: string }): number | null { return this.groups.linkTaken(groupId); }
+
   async joinGroupByLink({ link }: { link: string }): Promise<{ groupId: string }> {
     if (typeof link !== "string") throw new Error("This is not a link to a group");
     if (!this.node.networkOn) throw new Error("Go online to join a group");

@@ -2,12 +2,12 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { MAX_AVATAR_LENGTH, MAX_AVATAR_SIDE, MAX_GROUP_CALL_SFU, NO_PICTURE_METADATA, groupCallSfu, sanitizeAvatar, stripPictureMetadata } from "@ghostly/core";
 import type { GroupView } from "@ghostly/browser/shared/types";
-import { bool, contactKeyOf, groupById, groupNameOf, groupOf, node, nobodyJoined, notInYet, ownChatOf, settingsOf, str, type ApiContext, type Method, type Params } from "./apiKit";
+import { bool, contactKeyOf, groupById, groupNameOf, groupOf, node, nobodyJoined, notInYet, num, oneOf, ownChatOf, settingsOf, str, type ApiContext, type Method, type Params } from "./apiKit";
 import { CliError, localFileError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import { guardText } from "./secretGuard";
 import { groupJson } from "./views";
-import { outOf } from "./waits";
+import { outOf, waitForLinkTaken } from "./waits";
 
 /**
  * Group administration and pictures (WISP 1100, phase 3): what the app's group menu and profile screen do. The
@@ -251,16 +251,27 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     // On unless `on` says otherwise; an `on` that is no boolean ("false", 0) is refused, never read as on.
     const on = params.on === undefined || bool(params, "on"), reset = bool(params, "reset");
     if (!on && reset) throw new CliError("bad_request", "on: false turns the link off: not with reset");
+    // A community's link replaced or turned off reaches the members as a commit, through an edge: until one takes it they
+    // still let people in with the old link. A one-shot waits for that by default (its engine stops when it returns, and
+    // the change went nowhere before); `edges`: how many took it so far, `sent`: whether one did.
+    const told = group.profile === "community" && (reset || !on);
+    const wait = oneOf(params, "wait", ["none", "sent"] as const, ctx.mode === "one-shot" ? "sent" : "none");
+    const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
+    const taken = async (out: Record<string, unknown>) => {
+      if (!told) return out;
+      const edges = wait === "sent" ? await waitForLinkTaken(ctx, group.id, out, ms) : node(ctx).groupLinkTaken({ groupId: group.id }) ?? 0;
+      return { ...out, sent: edges > 0, edges };
+    };
     if (!on) {
       await node(ctx).disableGroupLink({ groupId: group.id });
-      return { group: group.id, link: null };
+      return taken({ group: group.id, link: null });
     }
     // A community member asking for a link the admin turned off: the engine's "Only the admin can replace or turn off
     // the group's link" answered what it had not asked. Said as the app says it (`group.link.offMember`).
     if (group.profile === "community" && !group.isAdmin && !group.entryLink && !reset)
       throw new CliError("refused", "The admin turned the link off: nobody can join with it, and the link shared before will not work again. Only the admin can make a new one.");
     const { link } = await node(ctx).enableGroupLink({ groupId: group.id, ...(reset ? { reset: true } : {}) });
-    return withUrl(group.id, link);
+    return taken(withUrl(group.id, link));
   },
   async "group.picture"(ctx, params) {
     const group = joined(ctx, params);

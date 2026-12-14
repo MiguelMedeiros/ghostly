@@ -1534,6 +1534,13 @@ export class Groups {
     const key = pin ? pinKey(pin) : reaction ? reactionKey(reaction) : edit ? editKey(messageId, edit) : messageId;
     return this.isCommunity(groupId) ? this.communities.taken(groupId, key) : this.frames.count(groupId, key);
   }
+  /**
+   * How many edges took the new link (or the link turned off) I made for a community in this run, or null when I made
+   * none. A private group's needs no edge: only the admin's app answers its link.
+   */
+  linkTaken(groupId: string): number | null { return this.isCommunity(groupId) ? this.communities.linkTaken(groupId) : null; }
+  /** The communities whose new link (or link turned off) no edge took yet: the app waits a moment for one as it stops. */
+  linksUntaken(): string[] { return this.communities.linksUntaken(); }
   /** An edge of a private group took a frame of mine the engine said on it (a reaction, a pin): `key` as `taken` reads it. */
   noteTaken(groupId: string, key: string): void { this.frames.add(groupId, key); }
 
