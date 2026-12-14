@@ -67,6 +67,9 @@ describe("usage send", () => {
     expect(() => params(["Miguel", "--resets", "soon"])).toThrow(/--resets takes a time/);
     expect(() => params(["Miguel", "--left", "50", "--resets", "1791849403"])).toThrow(expect.objectContaining({ code: "usage", message: "--resets takes milliseconds, not seconds: 1791849403000" }));
     expect(() => params(["Miguel", "--left", "50", "--also", "week=80@1791849403"])).toThrow(/--also takes milliseconds, not seconds/);
+    // A year alone or a date without its dashes: a card dated January 1970 went out.
+    expect(() => params(["Miguel", "--left", "50", "--resets", "2027"])).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(/^--resets takes a time in milliseconds or a date: 2026-09-30 .*, not "2027"$/) }));
+    expect(() => params(["Miguel", "--left", "50", "--also", "week=80@20261225"])).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(/^--also takes a time .*, not "20261225"$/) }));
   });
 
   it("reads --resets and --also's time with no zone as local time, a bare date as local midnight (agents#2355)", () => {

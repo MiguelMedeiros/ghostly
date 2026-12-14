@@ -103,7 +103,7 @@ describe("payments of a copy from older state", () => {
     const saved: SavedIntent = raisedIntent({ review: review("bitcoin", "pending"), prepared: { txid: "t", signed: "0200" } });
     const reconcile = vi.fn(async () => ({ settled: true }));
     const execute = vi.fn(async () => ({ settled: true }));
-    const repository = { get: async () => saved, put: async () => {}, list: async () => [saved], claim: async () => saved, cancel: async () => saved };
+    const repository = { get: async () => saved, put: async () => {}, list: async () => [saved], reviews: async () => [saved.review], claim: async () => saved, cancel: async () => saved };
     const coordinator = new PaymentCoordinator(repository, [{ method: "bitcoin", prepare: vi.fn(), execute, reconcile } as never]);
     // What the engine's poll does every 10 seconds for an `unknown` attempt, and what Approve would do.
     expect(await coordinator.reconcile(saved.review.id)).toMatchObject({ state: "unknown", parked: true });
@@ -115,7 +115,7 @@ describe("payments of a copy from older state", () => {
   it("a parked attempt is never reconciled: the adapter that would broadcast its saved bytes is not called", async () => {
     const saved: SavedIntent = raisedIntent({ review: review("usdt", "submitted"), prepared: { signed: "bytes", hash: "0x" } });
     const reconcile = vi.fn(async () => ({ settled: true }));
-    const repository = { get: async () => saved, put: async () => {}, list: async () => [saved], claim: async () => saved, cancel: async () => saved };
+    const repository = { get: async () => saved, put: async () => {}, list: async () => [saved], reviews: async () => [saved.review], claim: async () => saved, cancel: async () => saved };
     const coordinator = new PaymentCoordinator(repository, [{ method: "usdt", prepare: vi.fn(), execute: vi.fn(), reconcile } as never]);
     const after = await coordinator.reconcile(saved.review.id);
     expect(reconcile).not.toHaveBeenCalled();
