@@ -5,7 +5,7 @@ import {
   GROUP_HAVE_FRAME, WATCH_PEER_MS, COMMUNITY_PIN_FRAME, communitySeqAtLoad, communityCallFrameFresh,
   type CommunityCommit, type CommunityFrame, type CommunityLeaveFrame, type CommunityMessageFrame, type GroupEdit, type GroupFileMeta, type GroupMention, type WireReply, type StatusCard, type CommunityState, type GroupEntryLink, type GroupMeta, type GroupMetaChange, type Hub, type Knock, type Roster,
 } from "@ghostly/core";
-import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupView, StoredGroup, StoredMessage } from "../shared/types";
+import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupView, StoredGroup, StoredLeftCommunity, StoredMessage } from "../shared/types";
 import { groupReply } from "../shared/replies";
 import { FramesTaken, GROUP_BOOT_WINDOW, GROUP_SUMMARY_SCAN, arrivalNow, cameAt, countWaitingJoin, editKey, dropMarks, eventTime, forgetMentions, JOIN_GIVE_UP_MS, joinKnockWait, loadMarks, loadMarksFromSummary, loadNewest, markCame, marksMoved, mentionAt, mentionFields, noteCame, noteSyncedGroupMessage, peerMessageAt, resolveSummaryMarks, unmark, type GroupMarks, type GroupStore, type GroupsHost } from "./groups";
 import { GroupLineOrder } from "./groupLineOrder";
@@ -292,6 +292,18 @@ const sinceLast = (at: number, now: number): number => at <= now ? now - at : In
  * admin's leave does) is heard first, so the role does not go back to a leaver.
  */
 const LEFT_HAND_ON_MS = 1_000;
+/**
+ * Still in the roster this long after my leave (a hub keeps my request while the chain names me the admin, or its
+ * commit to me was lost), a community I left asks my edges what moved its chain, as a member catches up.
+ */
+const LEFT_ASK_MS = 10_000;
+/**
+ * Opened again through the link while a community I left still follows its chain, and the chain has not made me the
+ * admin this long after my leave (or my hand-on): no role is on its way to me any more, so the following stops and the
+ * knock goes. Waited for to the end, a member whose admission lost unseen (nothing takes it out of its own roster) was
+ * kept out the whole ten minutes.
+ */
+const LEFT_REJOIN_WAIT_MS = 60_000;
 const MESSAGE_LINK = (groupId: string) => `group:${groupId}`;
 /** The newest hand-over in a chain. */
 const lastRole = (chain: readonly { k: string; by: string; s?: string }[]) => { for (let i = chain.length - 1; i >= 0; i--) if (chain[i].k === "role") return chain[i]; return undefined; };
@@ -450,6 +462,8 @@ interface Live {
   /** As a hub: keys no commit I hold names that I keep an edge to for a moment (since when, up since when); keys not waited for until. */
   ahead: Map<string, { since: number; up?: number }>;
   aheadQuiet: Map<string, number>;
+  /** The admin whose leave request I hold, and since when: its edge stays (`reconcile`). */
+  adminLeft?: { key: string; since: number };
   hubsMemo?: { beacon: Hub[]; top: object; leaves: object; hubs: Hub[] };
   /**
    * The epoch of my last `link` commit (a new link, or none), as the admin: until an edge takes it, every member still
@@ -484,9 +498,10 @@ export class Communities {
   private readonly gaveUp = new Set<string>();
   /**
    * Communities I left, gone from here but for their session and edges, which follow the chain a while
-   * (`LEFT_FOLLOW_MS`): the leave I said, whose leaves I heard since, and when a role that reached me goes on.
+   * (`LEFT_FOLLOW_MS`): the leave I said, whose leaves I heard since, and when a role that reached me goes on. Kept in
+   * the store too (`StoredLeftCommunity`): `resumed`, one this run took up from there after the app started again.
    */
-  private readonly leftBehind = new Map<string, { session: CommunitySession; frame: CommunityLeaveFrame; since: number; heard: Set<string>; handOnAt?: number; askedAt?: number; saidAt: number }>();
+  private readonly leftBehind = new Map<string, { session: CommunitySession; frame: CommunityLeaveFrame; since: number; heard: Set<string>; handOnAt?: number; askedAt?: number; saidAt: number; resumed?: boolean }>();
   /** Joiners: the knock record a knock read whose write the relays refused, and when it was read (`knock`). */
   private readonly knockRead = new Map<string, { n: number; knocks: Knock[]; at: number }>();
   /** My frames an edge took, and which of them carry an edit (`frame id → editKey`). */
@@ -608,6 +623,30 @@ export class Communities {
       const live = this.live.get(group.id);
       if (live) { for (const key of this.host.edges(group.id).keys()) live.restored.set(key, 0); live.restartKeys = new Map([...live.restored.keys()].map(key => [key, 0])); }
     }
+    // A kept row that can't be read (sealed under a key this run lacks) is not followed again; the groups still load.
+    for (const left of await this.store.getGroupsLeft?.().catch(() => []) ?? []) await this.resumeLeft(left).catch(() => {});
+  }
+
+  /**
+   * A community I left whose chain the app followed when it stopped (`leftBehind`): followed again for what is left of
+   * `LEFT_FOLLOW_MS`, over the edges of the last run, so a role that crossed my leave still goes on (`handOn`). In
+   * memory only, it went with a restart, and the group kept a departed admin for good.
+   */
+  private async resumeLeft(left: StoredLeftCommunity): Promise<void> {
+    if (this.live.has(left.id) || Date.now() - left.since > LEFT_FOLLOW_MS || left.community?.status !== "left") { await this.store.deleteGroupLeft?.(left.id); return; }
+    const session = this.newSession(left.community);
+    const secret = left.kept ? left.community.secrets[left.kept] : undefined;
+    await session.resumeFollowing(left.kept && secret ? { h: left.kept, s: secret } : undefined);
+    this.leftBehind.set(left.id, { session, frame: left.frame, since: left.since, heard: new Set(left.heard), saidAt: 0, resumed: true });
+  }
+
+  /** What the app keeps of a community it follows after I left it (`StoredLeftCommunity`), as it is now. */
+  private async saveLeft(groupId: string): Promise<void> {
+    const left = this.leftBehind.get(groupId), kept = left?.session.leftKept;
+    if (!left || !this.store.putGroupLeft) return;
+    const community = structuredClone(left.session.state);
+    if (kept) community.secrets[kept.h] = kept.s;
+    await this.store.putGroupLeft({ id: groupId, community, frame: left.frame, since: left.since, heard: [...left.heard], ...(kept && { kept: kept.h }) });
   }
 
   /** A community as kept here, to change in place and save (`Groups.setPin`). */
@@ -736,8 +775,10 @@ export class Communities {
     if (!link) throw new Error("This is not a link to a group");
     const existing = this.stored.get(link.g);
     const live = this.live.get(link.g);
-    // Back through the link a moment after leaving: the left session stops following, and its edges go.
-    await this.dropLeftBehind(link.g);
+    // Back through the link a moment after leaving: the left session follows on while the chain may still need it (the
+    // role reached it, or may yet: `LEFT_REJOIN_WAIT_MS`), and the knock waits for it (`leftBehind`, `tick`). Dropped at once, the role went
+    // with it: nobody else can hand it on. Done (out of the roster), it stops now and its edges go.
+    await this.leftMoved(link.g, this.now());
     // Opened again while joining: a join nobody answered (`JOIN_GIVE_UP_MS`) knocks again.
     if (existing?.joining && existing.joining.host === link.host) { await this.knockAgain(link.g); return link.g; }
     if (live) {
@@ -820,7 +861,7 @@ export class Communities {
     this.host.emit(undefined, link.g);
     if (!link.host) return;
     traceJoin(link.g, "join.start");
-    void this.knock(group, since).catch(() => {});
+    if (!this.leftBehind.has(link.g)) void this.knock(group, since).catch(() => {});
   }
 
   /** A link join nobody answered (`JOIN_GIVE_UP_MS`) knocks again, as when the link was opened: Try again. */
@@ -955,6 +996,7 @@ export class Communities {
     if (frame) this.leftBehind.set(groupId, { session: s, frame, since: this.now(), heard: new Set(), saidAt: this.now() });
     await this.forget(groupId, !!frame);
     await s.followAfterLeave();
+    await this.saveLeft(groupId).catch(() => {});
     return next;
   }
 
@@ -976,6 +1018,7 @@ export class Communities {
     // Its own fields alone, as a hub hands on (`passOn`).
     if (fresh && rosterHas(s.roster, s.myKey)) { const out = s.passOn(f); for (const [key, linkId] of this.host.edges(groupId)) if (key !== from) this.sendTo(linkId, out); }
     await this.leftMoved(groupId, this.now());
+    if (fresh && this.leftBehind.get(groupId) === left) await this.saveLeft(groupId).catch(() => {});
   }
 
   /**
@@ -990,20 +1033,25 @@ export class Communities {
     if (!rosterHas(s.roster, s.myKey) && !this.handedToLeaver(left)) await this.dropLeftBehind(groupId);
     else if (now - left.since > LEFT_FOLLOW_MS) await this.dropLeftBehind(groupId);
     else if (!rosterHas(s.roster, s.myKey)) left.handOnAt = undefined;
+    // Opened again through the link (the knock waits for this): only while the role is mine or may yet reach me.
+    else if (this.stored.get(groupId)?.joining && s.admin !== s.myKey && sinceLast(left.since, now) >= LEFT_REJOIN_WAIT_MS) await this.dropLeftBehind(groupId);
     else {
       // Where the chain stands, asked of whoever I am connected to as a member catches up: every half minute, as nobody
       // sends a commit again unasked (the one that made me the admin, lost on its way, left the group a departed admin
-      // for good); every few seconds while the secret of my tip is missing (a fresh one sealed to me was lost). Only what
-      // I still read comes back: epochs before the commit that takes me out.
-      if (sinceLast(left.askedAt ?? 0, now) >= (s.leftWaitsForSecret ? 5_000 : 30_000)) {
+      // for good); every few seconds while the secret of my tip is missing (a fresh one sealed to me was lost), or while
+      // what moved the chain since I left never reached me (the app started again meanwhile, or a commit to me was lost,
+      // the role among them, `LEFT_ASK_MS`). Only what I still read comes back: epochs before the commit that takes me out.
+      const ready = [...this.host.edges(groupId)].filter(([key, id]) => key !== s.myKey && this.host.linkReady(id, 2) && rosterHas(s.roster, key)).map(([key]) => key);
+      const behind = s.admin !== s.myKey && (left.resumed || sinceLast(left.since, now) >= LEFT_ASK_MS);
+      if (sinceLast(left.askedAt ?? 0, now) >= (s.leftWaitsForSecret || behind ? 5_000 : 30_000)) {
         left.askedAt = now;
-        const ready = [...this.host.edges(groupId)].filter(([key, id]) => key !== s.myKey && this.host.linkReady(id, 2) && rosterHas(s.roster, key)).map(([key]) => key);
         for (const key of ready.slice(0, 3)) s.catchUp(key);
       }
       if (s.admin !== s.myKey) left.handOnAt = undefined;
       // (A wait set before the device clock went back holds one wait from now, not that plus the step.)
       else if (left.handOnAt === undefined || left.handOnAt > now + LEFT_HAND_ON_MS) left.handOnAt = now + LEFT_HAND_ON_MS;
-      else if (now >= left.handOnAt) await this.handOn(groupId, now);
+      // Said with no edge up, the hand-on reached nobody, and nobody asks a leaver for it: it goes once one is up.
+      else if (now >= left.handOnAt && ready.length) await this.handOn(groupId, now);
     }
     // Still in, and following: no commit took my leave yet, so it is said again to the members I am connected to.
     if (this.leftBehind.get(groupId) !== left || !rosterHas(s.roster, s.myKey) || sinceLast(left.saidAt, now) < LEAVE_AGAIN_MS) return;
@@ -1049,11 +1097,14 @@ export class Communities {
     left.since = now;
     left.saidAt = now;
     for (const [, linkId] of this.host.edges(groupId)) this.sendTo(linkId, left.frame);
+    await this.saveLeft(groupId).catch(() => {});
   }
 
-  /** A community I left stops following its chain: its edges close, unless I am in it again. */
+  /** A community I left stops following its chain: its edges close, unless I am in it again (a knock waits for this). */
   private async dropLeftBehind(groupId: string): Promise<void> {
-    if (!this.leftBehind.delete(groupId) || this.stored.has(groupId)) return;
+    if (!this.leftBehind.delete(groupId)) return;
+    await this.store.deleteGroupLeft?.(groupId).catch(() => {});
+    if (this.live.has(groupId)) return;
     for (const linkId of this.host.edges(groupId).values()) await this.host.closeEdge(linkId);
   }
 
@@ -1139,8 +1190,11 @@ export class Communities {
     await this.forget(groupId);
   }
 
-  /** `keepEdges`: a community I just left, whose edges follow its chain a while yet (`leftBehind`). */
-  async forget(groupId: string, keepEdges = false): Promise<void> {
+  /**
+   * `keepEdges`: a community I just left, whose edges follow its chain a while yet (`leftBehind`). One I left before and
+   * opened the link of again keeps following too (a knock declined, say): the role may still need it.
+   */
+  async forget(groupId: string, keepEdges = this.leftBehind.has(groupId)): Promise<void> {
     const live = this.live.get(groupId);
     if (live?.hub) await this.publishBeacon(groupId, live, this.now(), false).catch(() => {});
     this.live.delete(groupId);
@@ -1192,7 +1246,8 @@ export class Communities {
     for (const group of [...this.stored.values()]) {
       const live = this.live.get(group.id);
       if (group.joining?.check && live && live.session.status !== "active" && await this.checkTurnedKnock(group, live.session, now)) continue;
-      if (group.joining && (this.knocking(group, live) || group.joining.check) && !this.gaveUp.has(group.id) && !group.joining.replaced) {
+      // Opened again while the community I left still follows its chain: the knock waits until it is done (`joinByLink`).
+      if (group.joining && (this.knocking(group, live) || group.joining.check) && !this.gaveUp.has(group.id) && !group.joining.replaced && !this.leftBehind.has(group.id)) {
         const knocking = this.knocking(group, live), waited = now - group.joining.since;
         if (!group.joining.host) {
           if (knocking || waited > CHECK_MS) await this.endCheck(group);
@@ -2014,7 +2069,7 @@ export class Communities {
 
   /** Every edge I want exists, and no other: hubs to hubs and to their members, members to their hubs. */
   private async reconcile(groupId: string, live: Live, now: number): Promise<void> {
-    const s = live.session, existing = this.host.edges(groupId);
+    const s = live.session, me = s.myKey, existing = this.host.edges(groupId);
     const wanted = new Set<string>();
     if (s.status === "active") {
       if (live.hub) {
@@ -2028,6 +2083,12 @@ export class Communities {
       // one reading of the beacon that missed a hub must not cut the group in two.
       // Not one whose leave I hold: its app follows the chain a while after it left, and keeps its side open.
       for (const [key, id] of existing) if (this.host.linkReady(id, 2) && (live.members.has(key) || this.recentHub(live, key)) && !this.gone(live, key)) wanted.add(key);
+      // The admin whose leave I hold (a hand-over crossed its leave): its app follows the chain to hand the role on, and
+      // one closed or started again meanwhile comes back over the edge it had (`resumeLeft`). Closed once it was down a
+      // minute, the role stayed with a departed key for good. Kept while that app may still follow (`LEFT_FOLLOW_MS`).
+      const held = s.admin !== me && s.state.pendingLeaves.some(r => r.s === s.admin) ? s.admin : undefined;
+      if (live.adminLeft?.key !== held) live.adminLeft = held ? { key: held, since: now } : undefined;
+      if (held && existing.has(held) && now - live.adminLeft!.since <= LEFT_FOLLOW_MS) wanted.add(held);
     }
     // An app of my last run whose edge is not up was closed too, and may be back any moment: looked for fast a while
     // (`restartedUntil`), as a hub looks for a member it dropped (`MEMBER_BACK_MS`), which a restart forgets. Not one whose
@@ -2644,8 +2705,10 @@ export class Communities {
   /** An edge came up: both sides say where they are. */
   edgeReady(groupId: string, peerKey: string, linkId: string): void {
     const live = this.live.get(groupId), left = this.leftBehind.get(groupId), ls = left?.session;
-    // A community I left: an edge back up (the network changed as I left) hears my leave, while no commit took it.
-    if (!live && left && ls && rosterHas(ls.roster, ls.myKey) && rosterHas(ls.roster, peerKey)) { this.sendTo(linkId, left.frame); return; }
+    // A community I left, still in its roster: it says where it is, as a member does, and what moved its chain while
+    // the edge was down comes (the role among it, `leftMoved`); and the edge back up (the network changed as I left, or
+    // the app started again) hears my leave, while no commit took it.
+    if (!live && left && ls && rosterHas(ls.roster, ls.myKey) && rosterHas(ls.roster, peerKey)) { this.sendTo(linkId, ls.syncFrame(peerKey)); this.sendTo(linkId, left.frame); return; }
     if (!live || live.session.wasRemoved(peerKey)) return;
     if (live.hub && !this.peerIsHub(live, peerKey) && rosterHas(live.session.roster, peerKey)) live.members.set(peerKey, this.now());
     this.sendTo(linkId, live.session.syncFrame(peerKey));
@@ -2660,6 +2723,17 @@ export class Communities {
 
   /** `rows`: what the group's rows hold to hand on (none yet for a group just made or joined). */
   private attach(state: CommunityState, rows: { id: string; frame: CommunityMessageFrame }[] = []): void {
+    const id = state.id, session = this.newSession(state, rows);
+    this.live.set(id, { session, hub: false, hubSince: 0, beacon: [], hubClocks: new HubClocks(() => session.myKey, HUB_CLOCK_READ_GAP_MS), head: null, lastBeaconRead: 0, beaconKnown: false, beaconFailedAt: 0, beaconAt: 0, leaving: 0, stepDownAt: 0, lastBeaconWrite: 0, lastBeaconTry: 0, hubCandidateAt: 0, members: new Map(), emptySince: 0,
+      lastLobbyPoll: 0, myHubs: [], lobbyWrites: new Map(), lastKnockPoll: 0, pendingEntries: new Map(), fullTold: new Map(), knocksSeen: new Map(),
+      hubWaits: new Map(), hubsAvoided: new Map(), hubsUp: new Set(), lingering: new Map(), seenHubs: new Map(), restored: new Map(),
+      farewells: new Map(), farewellQuiet: new Map(), farewellSaid: new Map(), ahead: new Map(), aheadQuiet: new Map(),
+      knocksScanned: false, knockCursor: 0, lastShardPoll: 0, crowdUntil: 0, doors: "", warmUntil: 0, lobbyBusyUntil: 0, expect: new Set(), awaited: new Map(), joinedAt: 0, admittedAt: 0, lastRearm: 0,
+      lastRoster: session.roster, forkDropped: new Set(), lastStatus: session.status, relayed: new Set() });
+  }
+
+  /** A community's session, wired to this engine (`attach`; a community I left that the app follows again, `resumeLeft`). */
+  private newSession(state: CommunityState, rows: { id: string; frame: CommunityMessageFrame }[] = []): CommunitySession {
     const id = state.id;
     const session: CommunitySession = new CommunitySession(structuredClone(state), {
       save: async next => {
@@ -2762,13 +2836,8 @@ export class Communities {
         },
       }),
     }, rows);
-    this.live.set(id, { session, hub: false, hubSince: 0, beacon: [], hubClocks: new HubClocks(() => session.myKey, HUB_CLOCK_READ_GAP_MS), head: null, lastBeaconRead: 0, beaconKnown: false, beaconFailedAt: 0, beaconAt: 0, leaving: 0, stepDownAt: 0, lastBeaconWrite: 0, lastBeaconTry: 0, hubCandidateAt: 0, members: new Map(), emptySince: 0,
-      lastLobbyPoll: 0, myHubs: [], lobbyWrites: new Map(), lastKnockPoll: 0, pendingEntries: new Map(), fullTold: new Map(), knocksSeen: new Map(),
-      hubWaits: new Map(), hubsAvoided: new Map(), hubsUp: new Set(), lingering: new Map(), seenHubs: new Map(), restored: new Map(),
-      farewells: new Map(), farewellQuiet: new Map(), farewellSaid: new Map(), ahead: new Map(), aheadQuiet: new Map(),
-      knocksScanned: false, knockCursor: 0, lastShardPoll: 0, crowdUntil: 0, doors: "", warmUntil: 0, lobbyBusyUntil: 0, expect: new Set(), awaited: new Map(), joinedAt: 0, admittedAt: 0, lastRearm: 0,
-      lastRoster: session.roster, forkDropped: new Set(), lastStatus: session.status, relayed: new Set() });
     if (session.state.seq !== state.seq) state.seq = session.state.seq;
+    return session;
   }
 
   /**
