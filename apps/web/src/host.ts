@@ -1,6 +1,6 @@
 import { createInPageHost } from "@ghostly/browser/inPageHost";
 import { checkVersionFeed } from "@ghostly/browser/updateFeed";
-import { applyUpdate, buildGone, onBuildGone, prepareUpdate } from "./pwa/serviceWorker";
+import { applyUpdate, buildGone, onBuildGone, prepareUpdate, reloadApp } from "./pwa/serviceWorker";
 import { RELEASES_URL } from "../../ui/src/lib/settings";
 import { builtInAppOption } from "../../ui/src/lib/apps/builtIns";
 import { popupWindow } from "@ghostly/browser/proofs/oidc/popup";
@@ -12,7 +12,7 @@ import { engine } from "@ghostly/browser/platform/engine";
 import { testSwitch } from "@ghostly/browser/shared/features";
 import type { EngineServer } from "@ghostly/browser/engine/server";
 import { closeServiceView, parseServicesHost } from "./svc/protocol";
-import { SERVICE_LOCKED, hostErrorText, serviceFraming, serviceWindowsClosedSince, setServiceViewCloser, setServiceWindowsCloser } from "../../ui/src/lib/serviceWindows";
+import { SERVICE_LOCKED, hostErrorText, serviceAppWords, serviceFrameTitle, serviceFraming, serviceWindowsClosedSince, setServiceViewCloser, setServiceWindowsCloser } from "../../ui/src/lib/serviceWindows";
 import { loadSettings } from "../../ui/src/lib/settings";
 import { activeProfileId, listProfiles } from "../../ui/src/lib/profiles";
 import { OPENED_KEY } from "../../ui/src/lib/openedServices";
@@ -48,6 +48,15 @@ function testIroh(): boolean {
  */
 function testReactions(): Pick<NodeOptions, "reactions"> {
   return testSwitch("ghostly-test-reactions") === "off" ? { reactions: false } : {};
+}
+
+// Tests only (`testSwitch` folds to `false` in release builds): deterministic WISP 208 E2E harness bridge.
+if ((import.meta.env.DEV || import.meta.env.VITE_APPS_TEST === "1") && testSwitch("ghostly-test-escrow") === "1" && typeof window !== "undefined") {
+  (window as unknown as Record<string, unknown>).__ghostlyTestEscrow = {
+    call: (method: string, params?: unknown) =>
+      (engine.call as (m: string, p?: unknown) => Promise<unknown>)(method, params),
+    state: () => engine.state,
+  };
 }
 
 /**
@@ -194,6 +203,7 @@ export const webHost = createInPageHost({
       return found;
     },
     install: () => applyUpdate(),
+    reload: () => reloadApp(),
     onBuildGone,
   },
   requestLocalAccess: async () => false,
@@ -224,13 +234,12 @@ export const webHost = createInPageHost({
       // Try again reaches the contact now, as the chat's Reconnect does.
       presence: { offline, watch: (changed) => engine.subscribe(changed), connect: async () => { const link = engine.linkByPeer(peerPubKeyZ32); if (link) await engine.call("connect", { linkId: link.id }); } },
       words: {
-        unreachable: t("services.window.unreachable"), failed: t("services.window.failed"), close: t("common.close"), callOn: t("services.window.callOn", { app: title }),
-        tooSlow: t("services.window.tooSlow", { app: title }), offline: t("services.window.offline", { app: title }), retry: t("services.window.retry"),
-        loading: t("services.window.loading", { app: title }),
-        reaching: t("services.window.reaching"), stillOffline: t("services.window.stillOffline", { app: title }),
-        blocked: t("services.window.blocked", { app: title }), unguarded: t("services.window.unguarded", { app: title }),
+        unreachable: t("services.window.unreachable"), failed: t("services.window.failed"), close: t("common.close"),
+        retry: t("services.window.retry"), reaching: t("services.window.reaching"),
+        ...serviceAppWords(title, t),
         openLink: (site) => t("services.window.openLink", { site }),
         ...serviceFraming(title, chatNamesForPeer(peerPubKeyZ32), peerPubKeyZ32, t),
+        frameTitle: serviceFrameTitle(title, chatNamesForPeer(peerPubKeyZ32), peerPubKeyZ32, t),
         hostError: (headers) => hostErrorText(headers, title, t),
       },
     });

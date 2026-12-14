@@ -1,4 +1,5 @@
 import { sep } from "node:path";
+import { sanitizeMime } from "@ghostly/core";
 import { GROUP_FILE_LIMITS } from "@ghostly/core/groupFiles";
 import { VOICE_LIMITS } from "@ghostly/core/voice";
 import type { Parsed } from "../args";
@@ -38,7 +39,7 @@ export const commands: Record<string, Command> = {
   "file list": { method: "file.list", usage: "file list <chat|group>", summary: "A chat's or a group's files and their transfers", args: ["chat"], params: (_, { chat }) => ({ chat }) },
   "file pause": { method: "file.action", usage: "file pause [<chat>] <file>", summary: "Pause a transfer", args: ["chat?", "file"], params: (_, a) => ({ chat: a.chat, file: a.file, action: "pause" }) },
   "file request": { method: "file.action", usage: "file request [<chat>] <file>", summary: "Ask again for a file that stopped arriving: it goes on from what is here (a group's file: asked of whoever holds it)", args: ["chat?", "file"], params: (_, a) => ({ chat: a.chat, file: a.file, action: "request" }) },
-  "file resend": { method: "file.action", usage: "file resend [<chat>] <file>", summary: "Send again a file that stopped moving or failed: it goes on from what the contact holds", args: ["chat?", "file"], params: (_, a) => ({ chat: a.chat, file: a.file, action: "resend" }) },
+  "file resend": { method: "file.action", usage: "file resend [<chat>] <file>", summary: "Send again a file that stopped moving or failed: it goes on from what the contact holds (not one cancelled or declined: file send it again)", args: ["chat?", "file"], params: (_, a) => ({ chat: a.chat, file: a.file, action: "resend" }) },
   "file resume": { method: "file.action", usage: "file resume [<chat>] <file>", summary: "Resume a transfer", args: ["chat?", "file"], params: (_, a) => ({ chat: a.chat, file: a.file, action: "resume" }) },
   "file save": {
     method: "file.save", usage: "file save [<chat>] <file> [--dir d | --path p] [--force] [--wait [--timeout s]]", summary: "Write a received file to disk (never over a file without --force; --wait: once it is all here)",
@@ -66,7 +67,7 @@ export const commands: Record<string, Command> = {
     args: ["chat", "path"],
     options: {
       name: { type: "string", description: "The name the contact (or the group) sees" }, mime: { type: "string", description: "Its type (default: from the extension)" }, voice: { type: "number", optionalValue: true, takes: "a length in milliseconds", description: "A voice note; its length in milliseconds (default: measured from the sound)" }, peaks: { type: "string", description: "Loudness bars 0-255, comma-separated (default: measured from the sound)" }, reply,
-      wait: { type: "string", choices: ["none", "sent"], description: "none or sent: until the contact has the whole file, in a 1:1 chat (default: none with a daemon, sent without; a group: none)" },
+      wait: { type: "string", choices: ["none", "sent"], description: "none or sent: until the contact has the whole file, in a 1:1 chat (default: none with a daemon, sent without); a group takes none: each member's app fetches the file itself" },
       timeout: { type: "number", description: "Seconds --wait sent waits (default 300)" },
       force: { type: "boolean", description: "Send even if --name looks like a seed, a key or ecash" },
     },
@@ -74,6 +75,12 @@ export const commands: Record<string, Command> = {
     params: ({ options }, a) => {
       // Empty (an unset variable in a script), it sent the file as no reply: an id the chat lacks is exit 3.
       if (options.reply === "") throw new CliError("usage", "--reply needs a message id");
+      // A type the files' rule refuses (core `sanitizeMime`) went as application/octet-stream with exit 0: the contact
+      // got a file to download, not the picture or the text asked for, and nothing said why.
+      if (options.mime === "") throw new CliError("usage", "--mime needs a type");
+      if (typeof options.mime === "string" && sanitizeMime(options.mime) !== options.mime.toLowerCase()) {
+        throw new CliError("usage", `--mime takes a type such as text/plain or image/png, with no parameters, not ${shownValue(options.mime)}`);
+      }
       const voice = voiceOf(options), seconds = timeout(options, LONG_WAIT_SECONDS);
       return { chat: a.chat, path: sendable(here(a.path)!), name: options.name, mime: options.mime, ...voice, reply: options.reply, force: options.force === true, wait: options.wait, timeout: seconds };
     },

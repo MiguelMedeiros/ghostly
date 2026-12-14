@@ -215,11 +215,15 @@ export async function createDeviceSigningKey(profile: string, options: { forceSe
       const publicKey = toBase64Url(made.publicKey);
       try {
         // Stored as the browser's own object (a structured clone): an engine that cannot store one throws here.
-        const kept = await storeOnce({ profile, kind: "webcrypto", publicKey, privateKey: made.privateKey, createdAt });
+        await storeOnce({ profile, kind: "webcrypto", publicKey, privateKey: made.privateKey, createdAt });
         // What is stored must sign: this is the key every later start reads. It is this page's, or one another page
-        // stored a moment before.
-        const signer = signerOf(kept);
-        if (await signsCorrectly(signer)) return signer;
+        // stored a moment before. Read back in a transaction of its own, so the check signs with what the database
+        // gives back, not with the object this page handed it.
+        const stored = await readStored(profile);
+        if (stored) {
+          const signer = signerOf(stored);
+          if (await signsCorrectly(signer)) return signer;
+        }
       } catch { /* this engine does not keep such a key: a seed */ }
       // Taken back only if it is the key this page made: one another page stored meanwhile stays.
       await remove(profile, publicKey).catch(() => {});

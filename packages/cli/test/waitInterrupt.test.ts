@@ -2,7 +2,7 @@ import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { profilePaths } from "../src/profiles";
-import { dhtOnlyNotice, longTextChat, waitNotice } from "../src/waitNotice";
+import { dhtOnlyChat, dhtOnlyNotice, waitNotice } from "../src/waitNotice";
 import { ghostly, home, ok, Running } from "./support/cli";
 // covers: headless.cli
 
@@ -63,6 +63,24 @@ describe("a wait on a terminal, and Ctrl-C", { timeout: 120_000 }, () => {
     expect(lockFiles()).toEqual([]);
     const history = ok(await ghostly(["--home", dir, "chat", "history", "solo"])) as { messages: { text: string }[] };
     expect(history.messages.map((m) => m.text)).toContain("kept on Ctrl-C");
+  });
+
+  // `timeout 30 ghostly send …`, a service manager's stop, a closed terminal or SSH session: it ended on the spot with
+  // nothing on stdout or stderr, its `daemon.lock` left behind, and a bot that saw no answer sent the text again.
+  it.each([["SIGTERM", 143], ["SIGHUP", 129]] as const)("a one-shot send stopped with %s answers as Ctrl-C does, exit %i, its profile released", async (signal, code) => {
+    const send = start(["send", "solo", `kept on ${signal}`, "--wait", "delivered", "--timeout", "60"]);
+    const until = Date.now() + 20_000;
+    while (!lockFiles().includes("daemon.lock") && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    expect(send.child.exitCode).toBeNull();
+    send.child.kill(signal);
+    expect(await send.exited(15_000)).toBe(code);
+    const words = `stopped waiting (${signal}): it is kept here and goes with this profile's next command, or keep it online with \`ghostly daemon --detach\``;
+    expect(send.stderr).toContain(`ghostly: ${words}\n`);
+    expect(send.lines).toEqual([{ error: { code: "interrupted", message: words[0].toUpperCase() + words.slice(1), details: { method: "chat.send" } } }]);
+    expect(lockFiles()).toEqual([]);
+    const history = ok(await ghostly(["--home", dir, "chat", "history", "solo"])) as { messages: { text: string }[] };
+    expect(history.messages.map((m) => m.text)).toContain(`kept on ${signal}`);
   });
 
   // A one-shot's own default waits are in "knows the waits a one-shot does by default" below: on this chat, which nobody
@@ -128,6 +146,9 @@ describe("what a wait says", () => {
     expect(waitNotice("chat.react", { chat: "bob", message: "m", emoji: "👍" }, "one-shot")?.waiting).toBe("waiting for bob's app to confirm it (up to 30 s; Ctrl-C stops waiting, it still goes)");
     expect(waitNotice("chat.pin", { chat: "bob", message: "m", timeout: 5 }, "one-shot")?.waiting).toBe("waiting for bob's app to confirm it (up to 5 s; Ctrl-C stops waiting, it still goes)");
     expect(waitNotice("group.react", { group: "crew", message: "m", emoji: "👍" }, "one-shot")?.waiting).toBe("waiting for a member's edge in group crew to take it (up to 30 s; Ctrl-C stops waiting, it still goes)");
+    expect(waitNotice("group.link", { group: "crew", on: true, reset: true }, "one-shot")?.waiting).toBe("waiting for a member's edge in group crew to take it (up to 30 s; Ctrl-C stops waiting, it still goes)");
+    expect(waitNotice("group.link", { group: "crew", on: false, reset: false }, "one-shot")).not.toBeNull();
+    expect(waitNotice("group.link", { group: "crew", on: true, reset: false }, "one-shot")).toBeNull();
     expect(waitNotice("chat.delete", { chat: "bob", message: "m", everyone: true }, "one-shot")).not.toBeNull();
     expect(waitNotice("chat.pin", { chat: "group:crew", message: "m" }, "one-shot")?.waiting).toBe("waiting for a member's edge in group crew to take it (up to 30 s; Ctrl-C stops waiting, it still goes)");
     expect(waitNotice("file.send", { chat: "group:crew", path: "/f" }, "one-shot")).toBeNull();
@@ -168,21 +189,41 @@ describe("what a wait says", () => {
   it("a send of a text past the 256 bytes the DHT carries reads its chat, and on the DHT only says why it waits instead of that it goes", () => {
     // Its notice said "it still goes" and Ctrl-C that it "still goes by itself" (dhtOnlyLongText.test.ts runs it).
     const long = "x".repeat(300);
-    expect(longTextChat("chat.send", { chat: "bob", text: long, wait: "sent" })).toBe("bob");
-    expect(longTextChat("chat.send", { chat: "bob", text: ` ${"é".repeat(128)} ` })).toBeUndefined();
-    expect(longTextChat("chat.send", { chat: "group:crew", text: long })).toBeUndefined();
-    expect(longTextChat("chat.edit", { chat: "bob", text: long })).toBeUndefined();
+    expect(dhtOnlyChat("chat.send", { chat: "bob", text: long, wait: "sent" })).toBe("bob");
+    expect(dhtOnlyChat("chat.send", { chat: "bob", text: ` ${"é".repeat(128)} ` })).toBeUndefined();
+    expect(dhtOnlyChat("chat.send", { chat: "group:crew", text: long })).toBeUndefined();
+    expect(dhtOnlyChat("chat.edit", { chat: "bob", text: long })).toBeUndefined();
     const params = { chat: "Ann Lee", text: long, wait: "sent", timeout: 6 };
     const notice = waitNotice("chat.send", params, "daemon")!;
-    expect(dhtOnlyNotice(notice, params, { deliveryMode: "dht", peerDeliveryMode: null }, "daemon")).toEqual({
+    expect(dhtOnlyNotice(notice, "chat.send", params, { deliveryMode: "dht", peerDeliveryMode: null }, "daemon")).toEqual({
       waiting: "waiting for it to go out to Ann Lee (up to 6 s; Ctrl-C stops waiting). Longer than the 256 bytes the DHT carries, and this chat is on the DHT only: it goes once you choose a live transport (ghostly chat transport 'Ann Lee' auto), or shorten it",
       stopped: "it is kept here. Longer than the 256 bytes the DHT carries, and this chat is on the DHT only: it goes once you choose a live transport (ghostly chat transport 'Ann Lee' auto), or shorten it",
     });
-    expect(dhtOnlyNotice(notice, params, { deliveryMode: "auto", peerDeliveryMode: "dht" }, "daemon").stopped).toBe("it is kept here. Longer than the 256 bytes the DHT carries, and the contact keeps this chat on the DHT only: it goes once they choose a live transport, or shorten it");
+    expect(dhtOnlyNotice(notice, "chat.send", params, { deliveryMode: "auto", peerDeliveryMode: "dht" }, "daemon").stopped).toBe("it is kept here. Longer than the 256 bytes the DHT carries, and the contact keeps this chat on the DHT only: it goes once they choose a live transport, or shorten it");
     // Held (`chat disconnect --hold`): it goes by itself when the hold ends, said with when and `chat connect`.
     const until = new Date(2099, 0, 2, 9, 5).getTime();
-    expect(dhtOnlyNotice(notice, params, { deliveryMode: "dht", peerDeliveryMode: null, heldUntil: until }, "one-shot").stopped).toBe("it is kept here. Longer than the 256 bytes the DHT carries, and this chat is held on the DHT only until 2099-01-02 09:05: it goes then while this profile is online (ghostly daemon --detach), or now with ghostly chat connect 'Ann Lee'");
+    expect(dhtOnlyNotice(notice, "chat.send", params, { deliveryMode: "dht", peerDeliveryMode: null, heldUntil: until }, "one-shot").stopped).toBe("it is kept here. Longer than the 256 bytes the DHT carries, and this chat is held on the DHT only until 2099-01-02 09:05: it goes then while this profile is online (ghostly daemon --detach), or now with ghostly chat connect 'Ann Lee'");
     // A chat that can be live: the text goes once it is, as the notice says.
-    expect(dhtOnlyNotice(notice, params, { deliveryMode: "auto", peerDeliveryMode: null }, "daemon")).toBe(notice);
+    expect(dhtOnlyNotice(notice, "chat.send", params, { deliveryMode: "auto", peerDeliveryMode: null }, "daemon")).toBe(notice);
+  });
+
+  it("a pin in a 1:1 chat reads its chat, and on the DHT only says it waits for a live session instead of that it goes", () => {
+    // A pin goes on a live session only: the answer and a timeout say so (pins.test.ts), and the notice on a terminal
+    // said "it still goes", Ctrl-C that it "goes with this profile's next command", neither true on the DHT only.
+    expect(dhtOnlyChat("chat.pin", { chat: "bob", message: "m1" })).toBe("bob");
+    expect(dhtOnlyChat("chat.pin", { chat: "bob", remove: true })).toBe("bob");
+    expect(dhtOnlyChat("chat.pin", { chat: "group:crew", message: "m1" })).toBeUndefined();
+    expect(dhtOnlyChat("chat.react", { chat: "bob", message: "m1", emoji: "👍" })).toBeUndefined();
+    const params = { chat: "Ann Lee", message: "m1" };
+    const notice = waitNotice("chat.pin", params, "one-shot")!;
+    expect(dhtOnlyNotice(notice, "chat.pin", params, { deliveryMode: "dht", peerDeliveryMode: null }, "one-shot")).toEqual({
+      waiting: "waiting for Ann Lee's app to confirm it (up to 30 s; Ctrl-C stops waiting). A pin goes only on a live session, and this chat is on the DHT only: it goes once you choose a live transport (ghostly chat transport 'Ann Lee' auto)",
+      stopped: "it is kept here. A pin goes only on a live session, and this chat is on the DHT only: it goes once you choose a live transport (ghostly chat transport 'Ann Lee' auto)",
+    });
+    const unpin = { chat: "bob", remove: true, wait: "confirmed" };
+    expect(dhtOnlyNotice(waitNotice("chat.pin", unpin, "daemon")!, "chat.pin", unpin, { deliveryMode: "auto", peerDeliveryMode: "dht" }, "daemon").stopped)
+      .toBe("it is kept here. An unpin goes only on a live session, and the contact keeps this chat on the DHT only: it goes once they choose a live transport");
+    // A chat that can be live: the pin goes once it is, as the notice says.
+    expect(dhtOnlyNotice(notice, "chat.pin", params, { deliveryMode: "auto", peerDeliveryMode: null }, "one-shot")).toBe(notice);
   });
 });

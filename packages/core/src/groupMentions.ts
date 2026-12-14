@@ -21,6 +21,12 @@ export const MENTION_LIMITS = {
   chars: 65,
 } as const;
 
+/**
+ * A character that continues a word: a letter, a digit or "_". A mention's "@Name" stands only where none follows it,
+ * so "@Ann" is not the start of "@Annabel" (the composer's tokens and an edit's carried mentions alike).
+ */
+export const MENTION_WORD_CHAR = /[\p{L}\p{N}_]/u;
+
 // eslint-disable-next-line no-control-regex
 const NOT_IN_A_NAME = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 const isInt = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;

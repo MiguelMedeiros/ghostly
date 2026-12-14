@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import type { EngineState, GroupView } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { chatViewOf, groupViewOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -25,6 +26,7 @@ beforeAll(async () => {
 
 function ctxWith(check: { error: string | null; refused?: boolean }) {
   const node = {
+    chatView: chatViewOf, groupView: groupViewOf,
     getState: () => ({ links: [], groups: [group], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState,
     groupFileCheck: vi.fn(async () => check),
     sendGroupFile: vi.fn(async () => check),
@@ -58,6 +60,35 @@ describe("file send to a group that would refuse it", () => {
     const { node, ctx } = ctxWith({ error: "You were removed from this group", refused: true });
     await expect(callApi(ctx, "file.send", { chat: "group:g1", path: path() })).rejects.toMatchObject({ code: "refused", message: "You were removed from this group" });
     expect(node.sendGroupFile).not.toHaveBeenCalled();
+    expect(stage).not.toHaveBeenCalled();
+    stage.mockRestore();
+  });
+
+  it("a file over a group's cap is refused with its name, its size and the way out (a 1:1 chat takes it)", async () => {
+    const big = join(dir, "sparse101.bin");
+    writeFileSync(big, "");
+    truncateSync(big, 105_000_000);
+    const { node, ctx } = ctxWith({ error: null });
+    await expect(callApi(ctx, "file.send", { chat: "group:g1", path: big })).rejects.toMatchObject({
+      code: "refused", message: "Too large for a group: sparse101.bin is 105 MB, a group takes up to 100 MiB (send it in a 1:1 chat)",
+      details: { reason: "too_large", size: 105_000_000, max: 104_857_600 },
+    });
+    expect(node.groupFileCheck).not.toHaveBeenCalled();
+  });
+});
+
+describe("file send --wait sent to a group", () => {
+  // It was `bad_request` "wait must be one of none" (exit 1), where `--wait delivered` is a usage error (exit 2).
+  it("is a usage error that says why and what to do", async () => {
+    const stage = vi.spyOn(NodeFileBytes.prototype, "stage");
+    const { node, ctx } = ctxWith({ error: null });
+    const file = join(dir, "mid.bin");
+    writeFileSync(file, new Uint8Array(1024));
+    await expect(callApi(ctx, "file.send", { chat: "Team", path: file, wait: "sent" })).rejects.toMatchObject({
+      code: "usage",
+      message: "--wait sent is for a 1:1 chat: in a group each member's app fetches the file itself, so there is nothing to wait for (leave out --wait)",
+    });
+    expect(node.groupFileCheck).not.toHaveBeenCalled();
     expect(stage).not.toHaveBeenCalled();
     stage.mockRestore();
   });
