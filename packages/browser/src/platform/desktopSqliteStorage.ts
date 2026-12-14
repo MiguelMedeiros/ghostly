@@ -879,6 +879,9 @@ export function createDesktopSqliteStoragePort(
     putGroupLight: (groupId, light) => delegate.putGroupLight(groupId, light),
     getCommunitySeqs: () => delegate.getCommunitySeqs(),
     putCommunitySeq: (groupId, seq) => delegate.putCommunitySeq(groupId, seq),
+    getGroupsLeft: () => delegate.getGroupsLeft(),
+    putGroupLeft: (left) => delegate.putGroupLeft(left),
+    deleteGroupLeft: (groupId) => delegate.deleteGroupLeft(groupId),
     async deleteGroup(groupId: string): Promise<void> {
       await delegate.deleteGroup(groupId);
       await msgPort.deleteMessagesForLink(`group:${groupId}`);
