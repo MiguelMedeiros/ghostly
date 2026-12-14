@@ -70,7 +70,7 @@ export interface PgpKeyInfo {
   /** "Ed25519", "RSA 3072", "ECDSA P-256", … for the signing key. */
   algorithm: string;
   createdAt: number;
-  /** Seconds, or null when the key does not expire. */
+  /** Seconds, or null when the key does not expire. A verified proof's is the earliest of key, signing subkey and signature. */
   expiresAt: number | null;
   /** Self-certified, unrevoked user IDs: claims by the key holder, not verified facts. */
   userIds: string[];
@@ -427,6 +427,10 @@ async function verifyPacket(pgp: Pgp, key: OpenPGP.PublicKey, sig: OpenPGP.Signa
   const created = new Date(Math.min(signedAt, now) * 1000);
   try { await key.getSigningKey(sig.issuerKeyID, created, undefined, cfg as OpenPGP.Config); }
   catch { return explainInvalidKey(key, sig.issuerKeyID, created, cfg, 'signing'); }
+  // The signature's own expiry (gpg --default-sig-expire): past it, OpenPGP.js refuses it as if it signed other text.
+  const sigExpiry = !sig.signatureNeverExpires && sig.signatureExpirationTime ? signedAt + sig.signatureExpirationTime : null;
+  if (sigExpiry !== null && sigExpiry <= now)
+    throw new PgpProofError(`This signature expired on ${new Date(sigExpiry * 1000).toISOString().slice(0, 10)}. Sign the statement again.`);
   // After the key checks, so an expired or revoked key is reported as such.
   if (options.signedAfter !== undefined && signedAt < options.signedAfter - PGP_CLOCK_SKEW) throw new PgpProofError('This signature is older than the statement it should sign.');
   // A detached signature over a file holds its final newline; clearsigned text does not.
@@ -445,7 +449,10 @@ async function verifyPacket(pgp: Pgp, key: OpenPGP.PublicKey, sig: OpenPGP.Signa
     for (const file of windowsStatementFiles(text)) if (await signs(file)) throw new PgpProofError(FILE_ENCODING);
     throw new PgpProofError('This signature is not over the Ghostly statement (it signs other text, or it was changed).');
   }
-  return { info: { ...await keyInfo(key, signer, algorithm, at, cfg), signedAt }, signer };
+  const info = await keyInfo(key, signer, algorithm, at, cfg);
+  // The proof ends with the first of key, signing subkey and signature.
+  if (sigExpiry !== null && (info.expiresAt === null || sigExpiry < info.expiresAt)) info.expiresAt = sigExpiry;
+  return { info: { ...info, signedAt }, signer };
 }
 
 /**
