@@ -1,4 +1,4 @@
 ---
 section: Fixed / Calls
 ---
-- A group call's buttons stay visible over a shared screen, a white one too. They sit on dark backings there, and a turned-off microphone or camera on a solid red one.
+- In a group call over a white or bright shared screen, a turned-off microphone or camera button can be seen: it is on a solid red backing there, ringed in white, instead of a faint red one. The ⓘ beside the controls (what an admin turned off) sits on a dark backing there too.
