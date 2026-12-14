@@ -411,8 +411,8 @@ export function webLinkedFiles({ text, picker = browserPicker(), store = null, a
   /** Files of kept picks got lately, the oldest first. */
   const recent = new Map<Link, Blob>();
   /**
-   * The apps whose sheet is up, and when each may ask again after the person cancelled one: per app, not per broker, as
-   * an app open in several chats has a broker in each.
+   * The apps whose sheet is up (a pick's or the read-again one), and when each may ask again after the person cancelled
+   * one: per app, not per broker, as an app open in several chats has a broker in each.
    */
   const picking = new Set<string>();
   const pickAgainAt = new Map<string, number>();
@@ -502,19 +502,26 @@ export function webLinkedFiles({ text, picker = browserPicker(), store = null, a
   const askKept = async (ref: string, title: string, signal?: AbortSignal): Promise<void> => {
     await load(ref);
     const waiting = [...picks.values()].filter((p) => p.stored.ref === ref && !p.granted);
-    if (!waiting.length || askedAgain.has(ref)) return;
+    // One sheet of the app's at a time, this one too: two stacked left the lower one's first button working under the
+    // top one's Cancel. With a pick's sheet up, a later list asks.
+    if (!waiting.length || askedAgain.has(ref) || picking.has(ref)) return;
     askedAgain.add(ref);
+    picking.add(ref);
     // The first of them by name and a count of the rest: a title of every name pushes the buttons off the window.
     const names = waiting.flatMap((p) => keptNames(p.stored.keep));
-    await askPersonAgain(title, names[0] ?? "", Math.max(0, names.length - 1), async () => {
-      let any = false;
-      for (const p of waiting) {
-        p.granted = await permitted(p.stored.keep, true);
-        setAvailable(ref, p.stored.id, p.granted);
-        any ||= p.granted;
-      }
-      return any;
-    }, signal).catch(() => false);
+    try {
+      await askPersonAgain(title, names[0] ?? "", Math.max(0, names.length - 1), async () => {
+        let any = false;
+        for (const p of waiting) {
+          p.granted = await permitted(p.stored.keep, true);
+          setAvailable(ref, p.stored.id, p.granted);
+          any ||= p.granted;
+        }
+        return any;
+      }, signal).catch(() => false);
+    } finally {
+      picking.delete(ref);
+    }
     // Its app stopped before the person answered: the app opened again asks again.
     if (signal?.aborted) askedAgain.delete(ref);
   };
