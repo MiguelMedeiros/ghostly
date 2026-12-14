@@ -106,6 +106,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Listener given to a chat in use: this one was quiet. Open this chat to take one back; your messages and transport identity are saved.", "packages/browser/src/engine/transportOps.ts"],
   ["Listener released for another chat. Open this chat to restore it; your messages and transport identity are saved.", "packages/browser/src/engine/transportOps.ts"],
   ["Native adapter could not start. Reopen this chat to retry.", "packages/browser/src/engine/transportOps.ts"],
+  ["Transport unavailable", "packages/browser/src/engine/transportOps.ts", "throw new Error(\"Transport unavailable\")"],
   ["At most 64 items can wait for this contact. Wait until some are picked up.", `${BROWSER}/engine/hold.ts`, " items can wait for this contact. Wait until some are picked up."],
   ["Items waiting for this contact would exceed 64 MB. Wait until some are picked up.", `${BROWSER}/engine/hold.ts`, "Items waiting for this contact would exceed ${"],
   ["Message exceeds 16384 UTF-8 bytes.", "packages/browser/src/engine/chatOps.ts", "Message exceeds ${LIMITS.maxChatMessageBytes} UTF-8 bytes."],
@@ -615,6 +616,19 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ['That signature is for "git", not "ghostly": run the command with -n ghostly', `${BROWSER}/proofs/providers/ssh.ts`, "`That signature is for \"${parsed.namespace}\", not \"${SSHSIG_NAMESPACE}\": run the command with -n ${SSHSIG_NAMESPACE}`"],
   ["The signature is not over this statement: copy the command again and sign exactly what it shows", `${BROWSER}/proofs/providers/ssh.ts`],
   ...PROOF_REASONS,
+  // The identity engine's own refusals: Check again or Show profile offline, a 33rd identity, a share past expiry.
+  ["Offline: turn the network on to check again", `${BROWSER}/engine/identities.ts`],
+  ["Offline: turn the network on first", `${BROWSER}/engine/identities.ts`],
+  ["No public profile for this identity", `${BROWSER}/engine/identities.ts`],
+  ["No public profile found", `${BROWSER}/engine/identities.ts`],
+  ["Remove an identity first", `${BROWSER}/engine/identities.ts`],
+  ["This identity has expired. Make a new proof in your profile.", `${BROWSER}/engine/identities.ts`],
+  ["This proof was started too long ago. Start again.", `${BROWSER}/engine/identities.ts`],
+  ["Identities can be shared in paired chats only", `${BROWSER}/engine/identities.ts`],
+  ["Connect to this contact first", `${BROWSER}/engine/identities.ts`],
+  ["This profile's data was cleared", `${BROWSER}/engine/identities.ts`],
+  ["Unknown kind of identity", `${BROWSER}/engine/identities.ts`],
+  ["Choose between 1 and 365 days", `${BROWSER}/engine/identities.ts`, "`Choose between 1 and ${p.validity.maxDays} days`"],
   // What the Add dialog's field refuses (agents#2222).
   ["Enter a domain name, like example.com", `${CORE}/domainProofs.ts`],
   ["Enter only the domain name, without a path or port", `${CORE}/domainProofs.ts`],
@@ -670,18 +684,23 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["A contact's app does not open in the browser extension while Hide my IP from contacts is on", "apps/extension/src/background.ts"],
   ["A contact's app does not open in the web app while Hide my IP from contacts is on", "apps/web/src/host.ts"],
   ["The profile locked before the contact's app opened", "apps/ui/src/lib/serviceWindows.ts"],
-  ["Use an https:// relay address: http://relay.example.org/", `${BROWSER}/platform/irohWeb.ts`, "Use an https:// relay address: ${value}"],
-  ["Use an https:// relay address: http://push.example.org/", `${BROWSER}/shared/pushRelay.ts`, "Use an https:// relay address: ${url}"],
-  ["Not a relay address: https://relay.example.org/?key=1", `${BROWSER}/platform/irohWeb.ts`, "Not a relay address: ${value}"],
-  ["Not a relay address: ftp//x", `${BROWSER}/nostr/relays.ts`, "Not a relay address: ${value.slice(0, 40)}"],
+  ["Use an https:// relay address: http://relay.example.org/", `${BROWSER}/platform/irohWeb.ts`, "Use an https:// relay address: ${shownAddress(value)}"],
+  ["Use an https:// relay address: http://push.example.org/", `${BROWSER}/shared/pushRelay.ts`, "Use an https:// relay address: ${shownAddress(url)}"],
+  ["Not a relay address: https://relay.example.org/", `${BROWSER}/platform/irohWeb.ts`, "Not a relay address: ${shownAddress(value)}"],
+  ["Not a relay address: https://relay,example.org/", `${BROWSER}/platform/irohWeb.ts`, "relayHostname(new URL(value).hostname) ? null : `Not a relay address: ${shownAddress(value)}`"],
+  ["Not a relay address: https://push,example.org/", `${BROWSER}/shared/pushRelay.ts`, "relayHostname(parsed.hostname) ? null : `Not a relay address: ${shownAddress(url)}`"],
+  ["Not a relay address: ftp//x", `${BROWSER}/nostr/relays.ts`, "Not a relay address: ${shownAddress(value)}"],
+  ["Not a relay address: (hidden)", `${BROWSER}/nostr/relays.ts`, "Not a relay address: ${shownAddress(value)}"],
   ["Use an https:// relay address: wss://relay.example.org", `${CORE}/relay.ts`, "`Use an https:// relay address: ${line}`"],
   ["Not a relay address: not a url", `${CORE}/relay.ts`, "`Not a relay address: ${line}`"],
   // What Settings, Network refuses before Save, and the engine on it (agents#2373).
   ["Enter a relay address (wss://…)", `${BROWSER}/shared/hyperdhtRelay.ts`],
   ["Use a wss:// relay address", `${BROWSER}/shared/hyperdhtRelay.ts`],
-  ["Not a relay address: wss://relay.example.org/?key=1", `${BROWSER}/shared/hyperdhtRelay.ts`, "Not a relay address: ${url}"],
-  [`Use a shorter relay address: wss://${"a".repeat(121)}`, `${BROWSER}/shared/hyperdhtRelay.ts`, "Use a shorter relay address: ${url}"],
-  [`Use a shorter relay address: https://${"a".repeat(121)}`, `${BROWSER}/platform/irohWeb.ts`, "Use a shorter relay address: ${value}"],
+  ["Not a relay address: wss://relay.example.org/", `${BROWSER}/shared/hyperdhtRelay.ts`, "Not a relay address: ${shownAddress(url)}"],
+  ["Not a relay address: wss://relay,example.org/", `${BROWSER}/shared/hyperdhtRelay.ts`, "relayHostname(new URL(url).hostname) ? null : `Not a relay address: ${shownAddress(url)}`"],
+  [`Use a shorter relay address: wss://${"a".repeat(32)}…`, `${BROWSER}/shared/hyperdhtRelay.ts`, "Use a shorter relay address: ${shownAddress(url)}"],
+  [`Use a shorter relay address: https://${"a".repeat(32)}…`, `${BROWSER}/platform/irohWeb.ts`, "Use a shorter relay address: ${shownAddress(value)}"],
+  ["Use a shorter relay address: https://…", `${BROWSER}/platform/irohWeb.ts`, "Use a shorter relay address: ${shownAddress(value)}"],
   ["Enter a relay address (https://…)", `${BROWSER}/shared/pushRelay.ts`],
   ["Leave the user and password out of the address", `${BROWSER}/shared/pushRelay.ts`],
   ["Use at most five Iroh relays", `${BROWSER}/engine/node.ts`],
@@ -716,6 +735,66 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["This key uses RSA with a 65-bit public exponent, which Ghostly does not accept. Use a key made by GnuPG (exponent 65537).", `${BROWSER}/proofs/openpgp.ts`, "-bit public exponent, which Ghostly does not accept. Use a key made by GnuPG (exponent 65537)."],
   ["This is an OpenPGP v5 key, which Ghostly does not accept. Use a v4 key (gpg makes Ed25519 ones) or a v6 key.", `${BROWSER}/proofs/openpgp.ts`, " key, which Ghostly does not accept. Use a v4 key (gpg makes Ed25519 ones) or a v6 key."],
   ["This copy of the key has no user IDs (keys.openpgp.org leaves them out until you confirm an email there), so it cannot be checked. Paste your public key instead.", `${BROWSER}/proofs/openpgp.ts`, "This copy of the key has no user IDs (keys.openpgp.org leaves them out until you confirm an email there), so it cannot be checked. Paste your public key instead."],
+  // What the OpenPGP signers refuse in what was pasted, the key and its signature (proofs/openpgp.ts).
+  ["Paste only what gpg printed: one signature and your public key.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This is a PRIVATE key. Never paste it anywhere: Ghostly only needs your public key (gpg --armor --export).", `${BROWSER}/proofs/openpgp.ts`],
+  ["This is a PRIVATE key. Ghostly only needs your public key (gpg --armor --export).", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste an armored public key: it starts with -----BEGIN PGP PUBLIC KEY BLOCK-----.", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste the whole signed text: it starts with -----BEGIN PGP SIGNED MESSAGE----- (or -----BEGIN PGP SIGNATURE----- for a detached signature).", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste only one public key.", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste only one signature.", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste one public key, not a key ring.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This is too large. Paste only what gpg printed.", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste the signed statement too: it starts with -----BEGIN PGP SIGNED MESSAGE-----.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This key has been revoked. A revoked key proves nothing.", `${BROWSER}/proofs/openpgp.ts`, "`This key has been revoked${past}. A revoked key proves nothing.`"],
+  ["This key has been revoked when it signed. A revoked key proves nothing.", `${BROWSER}/proofs/openpgp.ts`, "const past = when === 'signing' ? ' when it signed' : '';"],
+  ["This key expired on 2025-01-01. Extend its expiry (gpg --quick-set-expire) and export it again.", `${BROWSER}/proofs/openpgp.ts`, "}${past}. Extend its expiry (gpg --quick-set-expire) and export it again.`"],
+  ["This key expired on 2025-01-01 when it signed. Extend its expiry (gpg --quick-set-expire) and export it again.", `${BROWSER}/proofs/openpgp.ts`, "`This key expired on ${expiry.toISOString().slice(0, 10)}${past}."],
+  ["This key is not valid: Primary key is not valid", `${BROWSER}/proofs/openpgp.ts`, "`This key is not valid${past}: ${message(e)}`"],
+  ["This key is not valid when it signed: Primary key is not valid", `${BROWSER}/proofs/openpgp.ts`, "`This key is not valid${past}: ${message(e)}`"],
+  ["The subkey that signed (0123456789ABCDEF0123456789ABCDEF01234567) has been revoked.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed (${sub.getFingerprint().toUpperCase()}) has been revoked${past}.`"],
+  ["The subkey that signed (0123456789ABCDEF0123456789ABCDEF01234567) has been revoked when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed (${sub.getFingerprint().toUpperCase()}) has been revoked${past}.`"],
+  ["The subkey that signed expired on 2025-01-01.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed expired on ${expiry.toISOString().slice(0, 10)}${past}.`"],
+  ["The subkey that signed expired on 2025-01-01 when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed expired on ${expiry.toISOString().slice(0, 10)}${past}.`"],
+  ["This signature expired on 2025-01-01. Sign the statement again.", `${BROWSER}/proofs/openpgp.ts`, "}. Sign the statement again.`"],
+  ["The subkey that signed is not a valid signing subkey.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed is not a valid signing subkey${past}.`"],
+  ["The subkey that signed is not a valid signing subkey when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed is not a valid signing subkey${past}.`"],
+  ["The key that signed is not a valid signing key.", `${BROWSER}/proofs/openpgp.ts`, "`The key that signed is not a valid signing key${past}.`"],
+  ["The key that signed is not a valid signing key when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The key that signed is not a valid signing key${past}.`"],
+  ["Could not read this public key: Misformed armored text", `${BROWSER}/proofs/openpgp.ts`, "`Could not read this public key: ${message(e)}`"],
+  ["Could not read this signature: Misformed armored text", `${BROWSER}/proofs/openpgp.ts`, "`Could not read this signature: ${message(e)}`"],
+  ["Could not read this signed text: Misformed armored text", `${BROWSER}/proofs/openpgp.ts`, "`Could not read this signed text: ${message(e)}`"],
+  ["Invalid OpenPGP proof", `${BROWSER}/proofs/openpgp.ts`],
+  ["Invalid OpenPGP proof encoding", `${BROWSER}/proofs/openpgp.ts`],
+  ["This key is too large to share, even without third-party certifications. Remove old user IDs or use a smaller key.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This public key is too large. Export it with --export-options export-minimal.", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste a public key block (gpg --armor --export).", `${BROWSER}/proofs/openpgp.ts`],
+  ["Sign with one key only: this signature has several signers.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This is not a signature over a text or a file.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This signature uses a weak hash (SHA-1 or older). Sign again with gpg's default (SHA-256 or stronger): --digest-algo SHA256.", `${BROWSER}/proofs/openpgp.ts`, "This signature uses a weak hash (SHA-1 or older). Sign again with gpg\\'s default (SHA-256 or stronger): --digest-algo SHA256."],
+  ["This signature has no creation time.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This signature is dated in the future. Check the clock of the machine that signed.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This key is not the one the statement names.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This signature is older than the statement it should sign.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This signature is not over the Ghostly statement (it signs other text, or it was changed).", `${BROWSER}/proofs/openpgp.ts`],
+  ["This signature is too large. Paste only the output of gpg --clearsign.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This is a signed message (gpg --sign). Use gpg --clearsign, or --detach-sign --armor.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This is a public key; paste it in the public key field and the signature here.", `${BROWSER}/proofs/openpgp.ts`],
+  ["This signs different text. Sign exactly the statement shown, without editing it.", `${BROWSER}/proofs/openpgp.ts`],
+  ["Paste the output of gpg --clearsign (or gpg --detach-sign --armor).", `${BROWSER}/proofs/openpgp.ts`],
+  ["This signature is too large to share.", `${BROWSER}/proofs/openpgp.ts`],
+  ["Enter a full fingerprint (40 hex characters) or an email address.", `${BROWSER}/proofs/openpgp.ts`],
+  ["keys.openpgp.org has no key for this. Paste your public key instead.", `${BROWSER}/proofs/openpgp.ts`],
+  ["keys.openpgp.org answered 503. Paste your public key instead.", `${BROWSER}/proofs/openpgp.ts`, "`keys.openpgp.org answered ${response.status}. Paste your public key instead.`"],
+  ["The key from keys.openpgp.org is too large.", `${BROWSER}/proofs/openpgp.ts`],
+  ["keys.openpgp.org returned a different key.", `${BROWSER}/proofs/openpgp.ts`],
+  // An in-app signer's wait running out, the AT Protocol server's refusal, a sign-in provider's keys unread.
+  ["Signer timed out. Your Ghostly identity is unchanged.", `${BROWSER}/proofs/nostr.ts`],
+  ["Nobody approved the request in time. Start again for a new one.", `${BROWSER}/proofs/pubky.ts`],
+  ["Your server did not let Ghostly write its record. Choose \"Your server, full access\" to try again.", `${BROWSER}/proofs/atproto/oauth.ts`, "Your server did not let Ghostly write its record. Choose \\\"Your server, full access\\\" to try again."],
+  ["Your server did not let Ghostly delete its record.", `${BROWSER}/proofs/atproto/oauth.ts`],
+  ["Provider keys could not be fetched: Failed to fetch", `${BROWSER}/proofs/oidc/jwks.ts`, "`Provider keys could not be fetched: ${"],
+  ["Provider keys unavailable (503)", `${BROWSER}/proofs/oidc/jwks.ts`, "`Provider keys unavailable (${response.status})`"],
   // Companion sync's Save companion (Profile): what the code, key, shared secret and name fields can be refused with.
   ["companion-bad-key: peerKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-key: ${label} must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.`"],
   ["companion-bad-key: deviceKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-key: ${label} must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.`"],
@@ -1005,6 +1084,15 @@ describe("errors in the app's language", () => {
     expect(knownErrorParts(noRtc, translators.pt)?.next).toBe("Chega quando o contato abrir esta conversa no app.");
   });
 
+  it("a transport choice the engine refuses says so and what to do next, in the language, not \"Transport unavailable\"", () => {
+    const refused = new Error("Transport unavailable");
+    expect(knownErrorParts(refused, english)).toEqual({ title: "This transport isn't available right now", next: "Choose another transport, or use Automatic." });
+    expect(knownErrorParts(refused, translators.pt)).toEqual({ title: "Este transporte não está disponível agora", next: "Escolha outro transporte ou use o Automático." });
+    expect(knownErrorParts(refused, translators.ar)?.title).toBe("وسيلة النقل هذه غير متاحة الآن");
+    // Only that exact refusal: the core's longer one is another message.
+    expect(knownErrorParts(new Error("Transport unavailable in this runtime"), english)).toBeNull();
+  });
+
   it("a part of Ghostly that did not load is said in the language, not in the browser's English", () => {
     const pt = translators.pt;
     for (const raw of ["Failed to fetch dynamically imported module: https://app.ghostly.tools/assets/index-AbC123.js", "Importing a module script failed.", "error loading dynamically imported module: https://app.ghostly.tools/assets/x.js"]) {
@@ -1208,6 +1296,19 @@ describe("errors in the app's language", () => {
     expect(errorText(new Error("Relay said: rate limited"), translators.pt)).toBe("Relay said: rate limited");
     expect(errorText("plain", translators.fr)).toBe("plain");
     expect(errorText(42, translators.fr)).toBe("42");
+  });
+
+  // What an action pressed in an extension tab whose peer does not start was answered with, under the Reconnecting
+  // banner that says the tab keeps trying: "Reopen the extension to retry", which the tab already does by itself.
+  it("an extension peer that did not start says, as the Reconnecting banner does, that the tab keeps trying, not to reopen the extension", () => {
+    const notStarted = new Error("Error: The Ghostly peer did not start. Reopen the extension to retry.");
+    const unavailable = new Error("The Ghostly peer is unavailable. Reopen the extension to retry.");
+    expect(errorText(notStarted, translators.en)).toBe("Ghostly didn't start in this browser. This tab keeps trying. Try again once it's back.");
+    expect(errorText(unavailable, translators.en)).toBe("Ghostly isn't running in this browser. This tab keeps trying. Try again once it's back.");
+    expect(errorText(notStarted, translators.pt)).toBe("O Ghostly não iniciou neste navegador. Esta aba continua tentando. Tente de novo quando ele voltar.");
+    for (const language of LANGUAGES) {
+      for (const error of [notStarted, unavailable]) expect(errorText(error, translators[language])).not.toMatch(/extension|extensão|extensión|estensione|拡張機能|扩展|الإضافة/i);
+    }
   });
 
   // The Share form showed these as "Something went wrong." and the engine's English, in every language.

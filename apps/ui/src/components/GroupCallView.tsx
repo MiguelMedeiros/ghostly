@@ -6,9 +6,13 @@ import type { CallDevices } from "../hooks/useCallDevices";
 import type { GroupCallError } from "../hooks/useGroupCall";
 import { applySpeaker } from "../lib/mediaDevices";
 import { useI18n, type Translate, type TranslationKey } from "../contexts/I18nContext";
+import { useIsLocked } from "../contexts/LockScreenContext";
 import { listText } from "../lib/listText";
 import { useBackCloses, useTabTrap } from "../hooks/useDismiss";
+import { useFocusCameFrom } from "../hooks/useFocusCameFrom";
 import { useFocusKept } from "../hooks/useFocusKept";
+import { MOBILE_QUERY } from "../hooks/useIsMobile";
+import { canTakeFocus } from "../lib/focus";
 import { initial } from "../lib/initial";
 import { fillNames } from "../lib/fillNodes";
 import { errorText } from "../lib/errorText";
@@ -20,9 +24,9 @@ import { openAppSettings } from "../desktop/androidCameraRefusal";
 import { DeviceMenu, DeviceNoticeBar } from "./CallOverlay";
 import { InfoButton } from "./layout/Section";
 import { useCallModeration, type GroupCallModerator } from "../hooks/useCallModeration";
-import { ModerationProblem, RemovedFromCall, TileModerationMenu } from "./GroupCallModerationMenu";
+import { ModerationProblem, RemovedFromCall, RemoveQuestion, TileModerationMenu, type RemoveAsk } from "./GroupCallModerationMenu";
 import { TileVolume } from "./GroupCallVolume";
-import { elementTakesVolume, gainPlays, setVolumeOf, volumeMaxOn, volumeOf } from "../lib/groupCallVolume";
+import { callAudioContext, elementTakesVolume, gainPlays, setVolumeOf, volumeMaxOn, volumeOf } from "../lib/groupCallVolume";
 
 /** One person in a group call, as `useGroupCall` gives them: what they send, and the tracks to show and play. */
 export interface GroupCallParticipant {
@@ -144,17 +148,27 @@ function useCallNews(participants: GroupCallParticipant[], connected: boolean, t
   return news;
 }
 
-/** A track drawn in a <video>, muted: the sound plays from the participant's own <audio>. */
+/**
+ * A track drawn in a <video>, muted: the sound plays from the participant's own <audio>. Under the lock screen nobody
+ * sees it: the video lets go of its stream and has it back at the unlock, as the 1:1 call window's (CallOverlay).
+ */
 function TrackVideo({ track, fit, mirror }: { track: MediaStreamTrack; fit: "cover" | "contain"; mirror?: boolean }) {
   const ref = useRef<HTMLVideoElement>(null);
+  const locked = useIsLocked();
   useEffect(() => {
-    if (!ref.current || typeof MediaStream !== "function") return;
+    const video = ref.current;
+    if (!video) return;
+    if (locked) {
+      if (video.srcObject) video.srcObject = null;
+      return;
+    }
+    if (typeof MediaStream !== "function") return;
     try {
-      ref.current.srcObject = new MediaStream([track]);
+      video.srcObject = new MediaStream([track]);
     } catch {
       // a track this browser cannot draw: the tile keeps its black
     }
-  }, [track]);
+  }, [track, locked]);
   return <video ref={ref} autoPlay playsInline muted className={`absolute inset-0 w-full h-full bg-black ${fit === "contain" ? "object-contain" : "object-cover"}`} style={mirror ? { transform: "scaleX(-1)" } : undefined} />;
 }
 
@@ -189,34 +203,46 @@ function TrackAudio({ track, speaker, volume = 1, testId = "group-call-audio" }:
   useEffect(() => {
     const element = ref.current;
     if (!throughGain || !element) return;
-    let context: AudioContext;
+    // One context for everyone on this speaker (`callAudioContext`), this person's own gain in it.
+    let player: ReturnType<typeof callAudioContext> | undefined;
+    let source: MediaStreamAudioSourceNode;
     let gain: GainNode;
     try {
-      context = new AudioContext();
-      gain = context.createGain();
+      player = callAudioContext(speaker);
+      gain = player.context.createGain();
       gain.gain.value = level.current;
-      context.createMediaStreamSource(new MediaStream([track])).connect(gain).connect(context.destination);
+      source = player.context.createMediaStreamSource(new MediaStream([track]));
+      source.connect(gain).connect(player.context.destination);
     } catch {
       // no Web Audio for this track: it plays at 1
+      player?.release();
       return;
     }
-    // The element is muted only while the gain plays, and only for this gain (a closed one's late resume says nothing).
+    const { context, release } = player;
+    // The element is muted only while the gain plays, and only for this gain (a replaced one's late resume says nothing).
+    const mine = { context, gain, live: () => {} };
     const live = () => {
-      if (boost.current?.context !== context) return;
+      if (boost.current !== mine) return;
       const plays = context.state === "running";
       element.muted = plays || level.current === 0;
       // Not yet: the element plays them, as close to the level as it can.
       if (!plays) element.volume = Math.min(1, level.current);
     };
-    boost.current = { context, gain, live };
-    context.onstatechange = live;
+    mine.live = live;
+    boost.current = mine;
+    context.addEventListener("statechange", live);
     live();
     void context.resume().catch(() => {}).then(live);
-    void applySpeaker(context, speaker).catch(() => {});
     return () => {
       boost.current = null;
-      context.onstatechange = null;
-      void context.close().catch(() => {});
+      context.removeEventListener("statechange", live);
+      try {
+        source.disconnect();
+        gain.disconnect();
+      } catch {
+        // already let go
+      }
+      release();
       element.muted = level.current === 0;
     };
   }, [throughGain, track, speaker]);
@@ -300,7 +326,7 @@ export const GroupCallView = memo(GroupCallWindow);
 
 function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggleScreen, onLeave, canShareScreen = false, pinned = false, onReturnToChat, layer, devices = null, connected = true, error = null, nameOf: groupNameOf, raised = 0, moderator, info: infoText }: GroupCallViewProps) {
   const { t } = useI18n();
-  const moderation = useCallModeration(moderator, connected);
+  const moderation = useCallModeration(moderator, connected, call.participants);
   // How loud each of the others plays here, kept by their key past this call (lib/groupCallVolume.ts).
   const [, setVolumesSet] = useState(0);
   const setVolume = (identity: string, volume: number) => {
@@ -336,7 +362,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
     if (raised) setMini(false);
   }, [raised]);
   // The sizes of the 1:1 call's small window (CallOverlay): on a touch screen its five buttons need 264 × 168.
-  const phone = window.innerWidth < 768;
+  const phone = window.matchMedia(MOBILE_QUERY).matches;
   const touch = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
   const miniWindow = useFloatingBox(
     "ghostly_group_call_window_box",
@@ -353,7 +379,10 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
   useBackCloses(() => setMiniState(true), !mini);
   // Whole-screen, the focus comes into the call. Either way, what had it (Join call) has it back when the call goes
   // with the focus in it, as in the 1:1 call (CallOverlay): a Leave pressed by keyboard left it on the page's body.
+  // With another chat open, a private group's Join call is in the app's hidden holder and takes nothing: the place the
+  // focus came into the small window from (that chat's message field) has it.
   const opener = useRef<HTMLElement | null>(null);
+  const cameFrom = useFocusCameFrom(box);
   useEffect(() => {
     const active = document.activeElement as HTMLElement | null;
     if (box.current && !box.current.contains(active)) {
@@ -361,12 +390,17 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
       if (!mini) box.current.focus({ preventScroll: true });
     }
     return () => {
-      const before = opener.current;
-      if (before?.isConnected && (!document.activeElement || document.activeElement === document.body)) before.focus({ preventScroll: true });
+      const before = [opener.current, cameFrom.current].find(canTakeFocus);
+      if (before && (!document.activeElement || document.activeElement === document.body)) before.focus({ preventScroll: true });
     };
-  }, [mini, box]);
+  }, [mini, box, cameFrom]);
   // As in the 1:1 call: the device notice goes with the focus maybe on it, which goes to the Devices button it is about.
   useFocusKept(box, () => box.current?.querySelector<HTMLElement>("[data-testid=call-devices]") ?? null);
+  // The remove a tile's menu asks about, kept here: the question stays when that member's tile goes.
+  const [removing, setRemoving] = useState<RemoveAsk | null>(null);
+  // No longer the admin: the question goes for good, not back when the admin's menu is.
+  const admin = moderation !== null;
+  useEffect(() => { if (!admin) setRemoving(null); }, [admin]);
 
   const { local, participants, activeSpeaker } = call;
   // Who comes and goes is said by the group's own name for them too, not the node's.
@@ -375,6 +409,8 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
   // Everyone else by the group's own name for their key (WISP 602 § The reply): the node's name is not theirs to vouch for.
   const shown = (p: GroupCallParticipant) => (p === local || !groupNameOf ? p.name : groupNameOf(p.identity));
   const nameOf = (p: GroupCallParticipant) => (p === local ? t("calls.you") : shown(p));
+  // Your own screen has a name of its own: "You" in the others' template reads "You's screen".
+  const screenName = (p: GroupCallParticipant) => (p === local ? t("calls.group.yourScreen") : fillNames(t("calls.group.screenOf"), { name: shown(p) }));
   const order = useShareOrder(everyone.filter((p) => p.screen && p.tracks.screen).map((p) => p.identity));
   // The screen picked from the side stays large while others start and stop; once it stops, the latest is again.
   const [picked, setPicked] = useState<string | null>(null);
@@ -399,7 +435,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
   const menuOf = (p: GroupCallParticipant) => mini || p === local ? undefined : (
     <>
       <TileVolume name={shown(p)} volume={volumeOf(p.identity)} max={volumeMaxOn(devices?.speaker)} onChange={(volume) => setVolume(p.identity, volume)} host={box} />
-      {moderation && <TileModerationMenu identity={p.identity} name={shown(p)} moderation={moderation} host={box} />}
+      {moderation && <TileModerationMenu identity={p.identity} name={shown(p)} moderation={moderation} host={box} onAsk={setRemoving} />}
     </>
   );
   const faces = everyone.map((p) => (
@@ -411,7 +447,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
       <button type="button" onClick={() => show(p.identity)} data-testid="group-call-show-screen" data-identity={p.identity} aria-label={label} title={label}
         className="absolute inset-0 z-10 cursor-pointer rounded-xl hover:bg-white/10 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-accent" />
     );
-    return <Tile key={`${p.identity}-screen`} person={p} you={p === local} kind="screen" speaking={false} name={fillNames(t("calls.group.screenOf"), { name: nameOf(p) })} face={shown(p)} menu={button} />;
+    return <Tile key={`${p.identity}-screen`} person={p} you={p === local} kind="screen" speaking={false} name={screenName(p)} face={shown(p)} menu={button} />;
   });
   // The small window shows one tile: the screen being shared, or else whoever speaks.
   const focus = presenter ?? everyone.find((p) => p.identity === activeSpeaker) ?? participants[0] ?? local;
@@ -422,6 +458,10 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
   const held = local.byAdmin;
   const anyHeld = !!held && (held.mic || held.camera || held.screen);
   const heldLook = "aria-disabled:opacity-50 aria-disabled:cursor-not-allowed";
+  // Over a shared screen the buttons sit on the picture, in the whole window and in the small one (which shows it too):
+  // white at 10% vanished over a bright one.
+  const overPicture = !!presenter;
+  const plainLook = overPicture ? "bg-black/70 text-white hover:bg-black/80" : "bg-white/10 text-white hover:bg-white/20";
   const screenLabel = held?.screen ? t("calls.group.offByAdmin") : local.screen ? t("calls.stopSharing") : t("calls.shareScreen");
   return createPortal(
     <div
@@ -441,7 +481,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
       {compact && <p dir="auto" className="call-compact-name min-w-0 truncate text-text-primary text-sm font-medium">{groupName}</p>}
       <button
         onClick={() => (pinned ? onReturnToChat?.() : setMini(!mini))}
-        className="call-resize absolute top-4 left-4 z-20 w-11 h-11 rounded-full bg-white/10 text-white hover:bg-white/20 flex items-center justify-center cursor-pointer transition-colors"
+        className={`call-resize absolute top-4 left-4 z-20 w-11 h-11 rounded-full ${plainLook} flex items-center justify-center cursor-pointer transition-colors`}
         title={pinned ? t("calls.window.chat") : mini ? t("calls.window.full") : t("calls.window.small")}
         data-testid="group-call-minimize"
       >
@@ -458,20 +498,21 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
       {mini ? (
         <div className="call-mini-tile absolute inset-0 grid">
           {focus === presenter ? (
-            <Tile person={focus} you={focus === local} kind="screen" speaking={false} name={fillNames(t("calls.group.screenOf"), { name: nameOf(focus) })} face={shown(focus)} />
+            <Tile person={focus} you={focus === local} kind="screen" speaking={false} name={screenName(focus)} face={shown(focus)} />
           ) : (
             <Tile person={focus} you={focus === local} kind="face" speaking={focus.identity === activeSpeaker} name={nameOf(focus)} face={shown(focus)} />
           )}
         </div>
       ) : (
         <>
-          {/* On a phone the row keeps 12 px (the ⓘ's grown side) from the Small window button and from the "N removed" chip.
-              Over a shared screen the window starts at the phone's top, so the row starts below its status bar. */}
-          <div data-testid="group-call-top" className={`call-top flex items-center justify-center gap-1.5 max-md:gap-3 px-16 max-md:px-[72px] ${presenter ? "pt-[calc(1.5rem+env(safe-area-inset-top))]" : "pt-6"} pb-2`}>
+          {/* On a touch screen the row keeps 12 px (the ⓘ's grown side) from the Small window button and from the "N removed"
+              chip. Over a shared screen the window starts at the phone's top, so the row starts below its status bar. */}
+          <div data-testid="group-call-top" className={`call-top flex items-center justify-center gap-1.5 touch:gap-3 px-16 touch:px-[72px] ${presenter ? "pt-[calc(1.5rem+env(safe-area-inset-top))]" : "pt-6"} pb-2`}>
             {/* Over a shared screen the name is on a black chip too, as the ⓘ and "Removed": white alone vanished on a white screen. */}
             <p dir="auto" data-over-picture={presenter ? true : undefined} data-testid="group-call-name" className={`min-w-0 truncate font-medium ${presenter ? "rounded-full bg-black/70 px-3 py-1 text-white" : "text-text-primary"}`}>{groupName}</p>
-            {/* Its phone hit area reaches up into the window's top, not down onto the tiles drawn over it 8 px below. */}
-            <InfoButton open={info} onToggle={() => setInfo(!info)} controls={infoId} testId="group-call-info" className={`max-md:before:-top-4 max-md:before:-bottom-2 ${presenter ? "bg-black/70 text-white hover:bg-black/80 hover:text-white aria-expanded:text-white" : ""}`} />
+            {/* Its touch hit area reaches up into the window's top, not down onto the tiles drawn over it 8 px below. In
+                the same `touch:` variant as InfoButton's own 44 px inset, so these sides win over it. */}
+            <InfoButton open={info} onToggle={() => setInfo(!info)} controls={infoId} testId="group-call-info" className={`touch:before:-top-4 touch:before:-bottom-2 ${presenter ? "bg-black/70 text-white hover:bg-black/80 hover:text-white aria-expanded:text-white" : ""}`} />
             {moderation && <RemovedFromCall moderation={moderation} nameOf={(identity) => (groupNameOf ? groupNameOf(identity) : identity)} host={box} overPicture={!!presenter} />}
           </div>
           {/* Over a shared screen in the theme's grey it was 2.3:1 on black in the light theme: there it is a dark chip, as the error notice is. */}
@@ -482,7 +523,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
           {presenter ? (
             <>
               <div data-testid="group-call-stage" className="absolute inset-0 -z-10 grid">
-                <Tile person={presenter} you={presenter === local} kind="screen" speaking={false} name={fillNames(t("calls.group.screenOf"), { name: nameOf(presenter) })} face={shown(presenter)} whole />
+                <Tile person={presenter} you={presenter === local} kind="screen" speaking={false} name={screenName(presenter)} face={shown(presenter)} whole />
               </div>
               <div data-testid="group-call-faces" className="call-tiles absolute inset-0 pt-[calc(3.5rem+env(safe-area-inset-top))] z-10 pointer-events-none flex md:justify-end max-md:items-end">
                 <div data-testid="group-call-side" className="pointer-events-auto md:w-48 max-md:h-28 max-md:w-full shrink-0 flex md:flex-col gap-2 overflow-auto">
@@ -521,14 +562,16 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
       )}
 
       {!mini && <ModerationProblem moderation={moderation} />}
+      {moderation && removing && <RemoveQuestion key={`${removing.from}-${removing.identity}`} ask={removing} moderation={moderation} host={box} onClose={() => setRemoving(null)} />}
 
-      {/* A headset unplugged, the chosen microphone back: said over the controls, in the whole window (the small one has no room). */}
-      {!mini && devices?.notice && <DeviceNoticeBar devices={devices} />}
+      {/* A headset unplugged, the chosen microphone back: said over the controls, in the whole window (the small one has no room).
+          It waits while the error line is shown, which sits at its place, as in the 1:1 call: drawn together, neither could be read. */}
+      {!mini && devices?.notice && !errorShown && <DeviceNoticeBar devices={devices} />}
 
       <div className="call-controls absolute bottom-12 max-md:bottom-[calc(2rem+env(safe-area-inset-bottom))] left-0 right-0 flex items-center justify-center gap-6 max-md:gap-8 z-10">
         <button onClick={held?.mic ? undefined : onToggleMic} {...(held?.mic && { "aria-disabled": true })} data-testid="group-call-mic"
           title={held?.mic ? t("calls.group.mutedByAdmin") : local.mic ? t("calls.mute") : t("calls.unmute")}
-          className={`call-compact-keep ${roundButton} ${heldLook} ${local.mic ? "bg-white/10 text-white hover:bg-white/20" : "bg-danger/30 text-danger"}`}>
+          className={`call-compact-keep ${roundButton} ${heldLook} ${local.mic ? plainLook : "bg-danger/30 text-danger"}`}>
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             {local.mic
               ? <><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8" /></>
@@ -537,18 +580,18 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
         </button>
         <button onClick={held?.camera ? undefined : onToggleCamera} {...(held?.camera && { "aria-disabled": true })} data-testid="group-call-camera"
           title={held?.camera ? t("calls.group.offByAdmin") : local.camera ? t("calls.turnCameraOff") : t("calls.turnCameraOn")}
-          className={`${roundButton} ${heldLook} ${local.camera ? "bg-white/10 text-white hover:bg-white/20" : "bg-danger/30 text-danger"}`}>
+          className={`${roundButton} ${heldLook} ${local.camera ? plainLook : "bg-danger/30 text-danger"}`}>
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             {local.camera
               ? <><path d="M23 7l-7 5 7 5V7z" /><rect x="1" y="5" width="15" height="14" rx="2" ry="2" /></>
               : <><line x1="1" y1="1" x2="23" y2="23" /><path d="M21 21H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3m3-3h6l2 3h4a2 2 0 0 1 2 2v9.34m-7.72-2.06a4 4 0 1 1-5.56-5.56" /></>}
           </svg>
         </button>
-        {devices && <DeviceMenu devices={devices} overVideo={false} host={mini ? null : box} />}
+        {devices && <DeviceMenu devices={devices} overVideo={false} overPicture={overPicture} host={mini ? null : box} />}
         {canShareScreen && (
           <button onClick={held?.screen ? undefined : onToggleScreen} {...(held?.screen && { "aria-disabled": true })} data-testid="group-call-screen"
             aria-label={screenLabel} title={screenLabel}
-            className={`${roundButton} ${heldLook} ${local.screen ? "bg-accent text-on-accent forced-colors:forced-color-adjust-none forced-colors:bg-[color:Highlight] forced-colors:text-[color:HighlightText]" : "bg-white/10 text-white hover:bg-white/20"}`}>
+            className={`${roundButton} ${heldLook} ${local.screen ? "bg-accent text-on-accent forced-colors:forced-color-adjust-none forced-colors:bg-[color:Highlight] forced-colors:text-[color:HighlightText]" : plainLook}`}>
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <rect x="2" y="4" width="20" height="13" rx="2" />
               <path d="M8 21h8M12 17v4M12 13V8m0 0l-2.5 2.5M12 8l2.5 2.5" />

@@ -17,7 +17,6 @@ import { GroupConnection } from "../../components/GroupConnection";
 import { PeerAvatar } from "../../components/Avatar";
 import { PeerPresenceLine } from "../../components/PresenceMarks";
 import { ChatSubtitle } from "../../components/TypingIndicator";
-import { usePeerTyping } from "../../hooks/useTyping";
 import { StorageFullBanner } from "../../components/StorageFullBanner";
 import type { ChatSession } from "../../lib/types";
 
@@ -348,10 +347,11 @@ describe("the header while the tab lost its peer", () => {
       <PeerPresenceLine peerKey={PEER} testId="chat-presence" />
       <ChatConnection peerKey={PEER} />
     </div>);
-    act(() => view.engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", peerPresence: "active", pairing: { status: "ready", transport: "webrtc/1" } as Pairing })] }));
+    act(() => view.engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", peerPresence: "active", availableTransports: ["webrtc/1", "iroh/1", "hyperdht/1"], pairing: { status: "ready", transport: "webrtc/1" } as Pairing })] }));
     const trigger = screen.getByTestId("connection-options");
     expect(trigger).toHaveAttribute("data-state", "connected");
     expect(trigger).toHaveAttribute("aria-label", "Connection options: Connected · WebRTC");
+    expect(screen.getByTestId("connection-option-webrtc")).toHaveAttribute("data-in-use", "");
     expect(screen.getByTestId("chat-avatar-presence")).toHaveAttribute("data-tone", "online");
     expect(screen.getByTestId("chat-presence-presence")).toHaveTextContent("Online");
 
@@ -360,6 +360,8 @@ describe("the header while the tab lost its peer", () => {
     expect(trigger).not.toHaveAttribute("data-transport");
     expect(trigger).toHaveAttribute("aria-label", "Connection options: Connecting…");
     expect(screen.getByTestId("connection-state")).toHaveTextContent("Connecting…");
+    // Nor is a transport row "In use · N ms" beside it.
+    expect(screen.getByTestId("transport-options").querySelector("[data-in-use]")).toBeNull();
     expect(within(trigger).getByTestId("connection-dot")).toHaveClass("bg-text-muted", "motion-safe:animate-pulse");
     expect(screen.queryByText("Connected · WebRTC")).not.toBeInTheDocument();
     expect(screen.queryByTestId("chat-avatar-presence")).not.toBeInTheDocument();
@@ -370,6 +372,7 @@ describe("the header while the tab lost its peer", () => {
     await back();
     expect(trigger).toHaveAttribute("data-state", "connected");
     expect(trigger).toHaveAttribute("aria-label", "Connection options: Connected · WebRTC");
+    expect(screen.getByTestId("connection-option-webrtc")).toHaveAttribute("data-in-use", "");
     expect(screen.getByTestId("chat-avatar-presence")).toHaveAttribute("data-tone", "online");
   });
 
@@ -453,23 +456,14 @@ describe("the contact's typing while the tab lost its peer", () => {
     await waitFor(() => expect(engine.reconnecting).toBe(false), { timeout: 3000 });
   }
 
-  function Typing() {
-    return <span data-testid="typing-flag">{String(usePeerTyping(PEER))}</span>;
-  }
-
   it("is not said until the peer is back", async () => {
-    const view = renderApp(<div>
-      <ChatSubtitle peerKey={PEER} keyLabel="ABCD" />
-      <Typing />
-    </div>);
+    const view = renderApp(<ChatSubtitle peerKey={PEER} keyLabel="ABCD" />);
     act(() => view.engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", peerTyping: true, peerTypingKind: "recording" })] }));
     expect(screen.getByTestId("chat-typing")).toHaveAttribute("data-kind", "recording");
-    expect(screen.getByTestId("typing-flag")).toHaveTextContent("true");
 
     await losePeer();
     expect(screen.queryByTestId("chat-typing")).not.toBeInTheDocument();
     expect(screen.getByTestId("chat-subtitle")).toHaveTextContent("ABCD");
-    expect(screen.getByTestId("typing-flag")).toHaveTextContent("false");
 
     await back();
     expect(screen.getByTestId("chat-typing")).toHaveAttribute("data-kind", "recording");

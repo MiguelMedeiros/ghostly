@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { entropyToMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
@@ -444,6 +445,69 @@ describe("what the guard asks about", () => {
   });
 });
 
+describe("a private key file (PEM, OpenSSH, PGP, PuTTY, SSH.com)", () => {
+  // Made here at each run and thrown away: no key is kept in the repository.
+  const ec = generateKeyPairSync("ec", { namedCurve: "P-256" }), ed = generateKeyPairSync("ed25519");
+  const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pem = (body: number[], label: string) => `-----BEGIN ${label}-----\n${base64(body).match(/.{1,70}/g)!.join("\n")}\n-----END ${label}-----\n`;
+  const OPENSSH = pem([...ascii("openssh-key-v1"), 0, ...Array(400).fill(1)], "OPENSSH PRIVATE KEY");
+  const PGP = `-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: test\n\n${base64(Array(300).fill(1)).match(/.{1,64}/g)!.join("\n")}\n-----END PGP PRIVATE KEY BLOCK-----`;
+  const EC_PKCS8 = ec.privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+  const RSA_ENCRYPTED = rsa.privateKey.export({ type: "pkcs1", format: "pem", cipher: "aes-256-cbc", passphrase: "x" }) as string;
+  /** Each line of `text` with `before` in front of it, a blank one too. */
+  const indent = (text: string, before: string) => text.replace(/^/gm, before);
+  const PUTTY = `PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: me@host\nPublic-Lines: 2\n${base64(Array(51).fill(1)).replace(/(.{64})/, "$1\n")}\nPrivate-Lines: 1\n${base64(Array(36).fill(1))}\nPrivate-MAC: ${"01".repeat(32)}\n`;
+
+  it.each([
+    ["EC P-256, PKCS#8", EC_PKCS8],
+    ["EC P-256, SEC1", ec.privateKey.export({ type: "sec1", format: "pem" }) as string],
+    ["Ed25519, PKCS#8", ed.privateKey.export({ type: "pkcs8", format: "pem" }) as string],
+    ["RSA-2048, PKCS#1", rsa.privateKey.export({ type: "pkcs1", format: "pem" }) as string],
+    ["RSA-2048, PKCS#8", rsa.privateKey.export({ type: "pkcs8", format: "pem" }) as string],
+    ["RSA-2048, PKCS#1 under a passphrase", RSA_ENCRYPTED],
+    ["EC P-256, PKCS#8 under a passphrase", ec.privateKey.export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "x" }) as string],
+    ["OpenSSH", OPENSSH],
+    ["PGP", PGP],
+    ["with words around it", `here is the server key:\n${EC_PKCS8}thanks`],
+    ["with Windows line ends", EC_PKCS8.replace(/\n/g, "\r\n")],
+    ["with its line breaks turned to spaces", EC_PKCS8.replace(/\n/g, " ")],
+    ["with no line break after its header", EC_PKCS8.replace("-----\n", "-----")],
+    ["with a zero-width space in its header", EC_PKCS8.replace("PRIVATE", "PRI​VATE")],
+    ["cut short, its header and first line only", EC_PKCS8.split("\n").slice(0, 2).join("\n")],
+    // Pasted indented: a markdown code block, a key nested in YAML (a Kubernetes Secret, compose, Ansible's `key: |`).
+    ["indented by 4 spaces", indent(EC_PKCS8, "    ")],
+    ["nested in YAML", `tls:\n  key: |\n${indent(EC_PKCS8, "        ")}`],
+    ["under a passphrase, with Windows line ends and indented by 2 spaces", indent(RSA_ENCRYPTED, "  ").replace(/\n/g, "\r\n")],
+    ["quoted in a reply", indent(EC_PKCS8, "> ")],
+    ["quoted in a reply and indented", indent(EC_PKCS8, ">     ")],
+    ["PuTTY", PUTTY],
+    ["SSH.com", `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nComment: "me@host"\n${base64(Array(300).fill(1)).match(/.{1,70}/g)!.join("\n")}\n---- END SSH2 ENCRYPTED PRIVATE KEY ----`],
+  ])("%s", (_, text) => expect(findSecret(text)).toEqual({ kind: "private-key" }));
+
+  it.each([
+    ["a public key", ec.publicKey.export({ type: "spki", format: "pem" }) as string],
+    ["an RSA public key", rsa.publicKey.export({ type: "pkcs1", format: "pem" }) as string],
+    ["an OpenSSH public key line", `ssh-ed25519 ${base64([0, 0, 0, 11, ...ascii("ssh-ed25519"), 0, 0, 0, 32, ...Array(32).fill(1)])} me@host`],
+    ["a certificate", pem(Array(300).fill(1), "CERTIFICATE")],
+    ["a PGP public key", PGP.replace(/PRIVATE/g, "PUBLIC")],
+    ["the header named in a sentence", "the file starts with -----BEGIN PRIVATE KEY----- and ends with the END line"],
+    ["the header and a short word", "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----"],
+    ["a PuTTY key's public lines only", PUTTY.split("Private-Lines")[0]],
+  ])("not %s", (_, text) => expect(findSecret(text)).toBeNull());
+
+  it("is read in one pass in a text of several MiB", () => {
+    const MiB = 1024 * 1024;
+    expect(findSecret(`${"-----BEGIN RSA PRIVATE KEY----- ".repeat(MiB / 8)}`)).toBeNull();
+    expect(findSecret(`${"-----BEGIN PRIVATE KEY----- a: b c: d e: f g: h i: j ".repeat(MiB / 16)}`)).toBeNull();
+    // What a line may start with is read after every break: indents, quote marks and blank lines said over and over.
+    expect(findSecret(`${"-----BEGIN PRIVATE KEY-----\n> \t \n>>   a: b \t\n  \n".repeat(MiB / 32)}`)).toBeNull();
+    expect(findSecret(`${"-----BEGIN PRIVATE KEY-----    \r\n                \r\n                ".repeat(MiB / 64)}`)).toBeNull();
+    expect(findSecret(`${"Private-Lines: 1\n    > ".repeat(MiB / 16)}`)).toBeNull();
+    expect(findSecret(`-----BEGIN PRIVATE KEY-----\n${"QUJD".repeat(1.5 * MiB)}`)).toEqual({ kind: "private-key" });
+    expect(findSecret(`${"QUJD".repeat(1.5 * MiB)}\n${EC_PKCS8}`)).toEqual({ kind: "private-key" });
+  });
+});
+
 describe("a secret with characters that take no room on screen inside it", () => {
   // What a page, a PDF or a terminal leaves in a long string, and what a reader takes out in one step.
   const MARKS: [string, string][] = [
@@ -605,11 +669,21 @@ describe("what it lets through", () => {
 });
 
 describe("how long it takes", () => {
+  /**
+   * The thread's time one read takes, in ms: the CPU time, not the wall clock (a loaded host took the core away for
+   * most of a read's 50 ms, and the mean of 5 went past 50 with no change in the code), and the best of 5 runs, so a
+   * collection or a page fault in one of them is not counted.
+   */
   const time = (text: string) => {
     findSecret(text);
-    const start = performance.now();
-    for (let i = 0; i < 5; i++) findSecret(text);
-    return (performance.now() - start) / 5;
+    let best = Infinity;
+    for (let i = 0; i < 5; i++) {
+      const before = process.cpuUsage();
+      findSecret(text);
+      const used = process.cpuUsage(before);
+      best = Math.min(best, (used.user + used.system) / 1000);
+    }
+    return best;
   };
   const MAX = 16_384;
   it.each([
