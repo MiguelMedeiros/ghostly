@@ -203,7 +203,8 @@ is shared. The contact's app never trusts the sender's check.
   person may list, one switch at a time and off by default, in the `alsoKnownAs` of their profile's public
   DID ([draft 310-did-dht](../../../../docs/wisps/310-did-dht.md)). Pure and offline: no fetch. No comma in it
   (did:dht separates the list with commas). Leave it out when the identity has no URI of its own (a bare SSH key,
-  an OpenID account).
+  an OpenID account). `subject.normalize` takes it back as the same subject (people paste the link other apps
+  copy), and refuses every other link form: test/identityLinkForms.test.ts checks each provider.
 
 ## Expiry and re-checks
 
@@ -213,9 +214,10 @@ is shared. The contact's app never trusts the sender's check.
   revocation record first, and the app does so every 12 hours by itself. A revoked proof shows "Revoked by
   its owner".
 - A signature stays valid until expiry. A **published** record can disappear sooner: declare
-  `recheck: { afterSeconds }`. The contact's app shows when it last checked and always offers "Check again"
-  (`recheckDue` marks it due after that time), and shows a failed re-check honestly ("Could not be confirmed
-  on …"), without deleting the proof. `describeIdentityProof` then requires the harness to have `revoke()`.
+  `recheck: { afterSeconds }`. The contact's app shows when it last checked and always offers "Check again",
+  checks a verified or unconfirmed proof again by itself once that time, and at least a day, has passed since the
+  last check (`autoRecheckDue`, which `recheckDue` in the chat's view reports), and shows a failed re-check honestly
+  ("Could not be confirmed on …"), without deleting the proof. `describeIdentityProof` then requires the harness to have `revoke()`.
   A server that limits lookups per IP also gets `perHour`, well under that limit: the app re-checks no more of
   that provider's proofs an hour on its own, so a check a person starts still gets an answer.
 

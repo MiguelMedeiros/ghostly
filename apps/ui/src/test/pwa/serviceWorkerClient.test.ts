@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SHARE_FORWARD_AFTER_MS, applyUpdate, askForShare, buildGone, followNewVersion, forwardShare, handShareOver, listenForShares, listenForTaps, onBuildGone, openedForShare, prepareUpdate } from "../../../../web/src/pwa/serviceWorker";
+import { SHARE_FORWARD_AFTER_MS, applyUpdate, askForShare, buildGone, followNewVersion, forwardShare, handShareOver, listenForShares, listenForTaps, onBuildGone, openedForShare, prepareUpdate, shareCarriedOver } from "../../../../web/src/pwa/serviceWorker";
+import { SHARE_HOLD_MS } from "../../../../web/src/sw/messages";
 import { carryIncomingShare, dropIncomingShare, incomingShare, resetIncomingShare, sendShareTo, takeShareFor } from "../../lib/incomingShare";
 import { activeProfileId, createProfile, unregisterProfile } from "../../lib/profiles";
 
@@ -516,7 +517,7 @@ describe("a share, on the page's side", () => {
     sendShareTo("chat1");
     window.dispatchEvent(new Event("pagehide"));
     const kept = registration.active!.posted.filter((message) => (message as { type: string }).type === "share-keep");
-    expect(kept).toEqual([{ type: "share-keep", item: one }, { type: "share-keep", item: two }]);
+    expect(kept).toEqual([{ type: "share-keep", item: one, profile: activeProfileId() }, { type: "share-keep", item: two, profile: activeProfileId() }]);
     expect(takeShareFor("chat1")).toBeNull();
   });
 
@@ -543,11 +544,19 @@ describe("a share, on the page's side", () => {
     const item = { title: "", text: "", url: "", files: [new File(["hi"], "note.txt", { type: "text/plain" })] };
     container.dispatchEvent(Object.assign(new Event("message"), { data: { type: "share", item } }));
     expect(carryIncomingShare()).toBe(true);
-    expect(registration.active!.posted).toEqual([{ type: "share-keep", item }]);
+    expect(registration.active!.posted).toEqual([{ type: "share-keep", item, profile: activeProfileId() }]);
 
     // No worker controls the page: nothing can keep it.
     container.controller = null;
     expect(carryIncomingShare()).toBe(false);
+  });
+
+  it("carried by a profile switch, it is given back for the profile switched to, which alone gets it", () => {
+    listenForShares();
+    const item = { title: "", text: "for work", url: "", files: [] };
+    container.dispatchEvent(Object.assign(new Event("message"), { data: { type: "share", item } }));
+    expect(carryIncomingShare("work")).toBe(true);
+    expect(registration.active!.posted).toContainEqual({ type: "share-keep", item, profile: "work" });
   });
 
   it("a share given back to the worker takes the count of those that could not be kept with it, the worker's and the picker's", () => {
@@ -559,9 +568,9 @@ describe("a share, on the page's side", () => {
     expect(carryIncomingShare()).toBe(true);
     const kept = registration.active!.posted.filter((message) => (message as { type: string }).type === "share-keep");
     expect(kept).toEqual([
-      { type: "share-keep", item: { title: "", text: "shown", url: "", files: [] }, dropped: 3 },
-      { type: "share-keep", item: { title: "", text: "second", url: "", files: [] } },
-      { type: "share-keep", item: { title: "", text: "third", url: "", files: [] } },
+      { type: "share-keep", item: { title: "", text: "shown", url: "", files: [] }, profile: activeProfileId(), dropped: 3 },
+      { type: "share-keep", item: { title: "", text: "second", url: "", files: [] }, profile: activeProfileId() },
+      { type: "share-keep", item: { title: "", text: "third", url: "", files: [] }, profile: activeProfileId() },
     ]);
   });
 
@@ -573,12 +582,48 @@ describe("a share, on the page's side", () => {
     for (const item of [shown, behind]) container.dispatchEvent(Object.assign(new Event("message"), { data: { type: "share", item } }));
     const kept = () => registration.active!.posted.filter((message) => (message as { type: string }).type === "share-keep");
     window.dispatchEvent(new Event("pagehide"));
-    expect(kept()).toEqual([{ type: "share-keep", item: shown }, { type: "share-keep", item: behind }]);
+    expect(kept()).toEqual([{ type: "share-keep", item: shown, profile: activeProfileId() }, { type: "share-keep", item: behind, profile: activeProfileId() }]);
     // Handed back, they are the next page's: a profile switch that carried them already, then the page going, gives them once.
     expect(incomingShare()).toBeNull();
     expect(carryIncomingShare()).toBe(false);
     window.dispatchEvent(new Event("pagehide"));
     expect(kept()).toHaveLength(2);
+  });
+
+  it("a reload off Share to… (F5, Reload on a new version) with a share still waiting: the next page of the tab asks for it, once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      listenForShares();
+      const shown = { title: "", text: "shown", url: "", files: [] };
+      const sent = { title: "", text: "sent", url: "", files: [] };
+      for (const item of [sent, shown]) container.dispatchEvent(Object.assign(new Event("message"), { data: { type: "share", item } }));
+      sendShareTo("chat1");
+      // The person went to the chat: the page reloads there, not at #/shared.
+      window.location.hash = "#/chat/chat1";
+      window.dispatchEvent(new Event("pagehide"));
+      registration.active!.posted = [];
+      resetIncomingShare();
+      // The next page of this tab, on its route.
+      expect(openedForShare()).toBe(false);
+      expect(shareCarriedOver()).toBe(true);
+      askForShare(true);
+      const ready = () => registration.active!.posted.filter((message) => (message as { type: string }).type === "share-ready");
+      await vi.waitFor(() => expect(ready()).toEqual([{ type: "share-ready", profile: activeProfileId() }]));
+      // Said once: a reload after that, with nothing given back, asks for nothing.
+      expect(shareCarriedOver()).toBe(false);
+
+      // A page that gave nothing back leaves nothing to ask for.
+      window.dispatchEvent(new Event("pagehide"));
+      expect(shareCarriedOver()).toBe(false);
+
+      // Given back longer ago than the worker holds a share: nothing is left there to ask for.
+      container.dispatchEvent(Object.assign(new Event("message"), { data: { type: "share", item: shown } }));
+      window.dispatchEvent(new Event("pagehide"));
+      vi.setSystemTime(Date.now() + SHARE_HOLD_MS + 1);
+      expect(shareCarriedOver()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("the shares the worker could not keep are said with the share shown", () => {

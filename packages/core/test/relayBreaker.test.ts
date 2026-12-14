@@ -192,6 +192,29 @@ describe("relay breaker", () => {
     // With a relay of the list still in use, no probe goes ahead of a wait: its own end.
     expect(breaker.health(["a", "c"])).toEqual([{ relay: "a", state: "failing", until: now() + 2 * BREAKER_BASE_MS, reason: "HTTP 500" }, { relay: "c", state: "ok" }]);
   });
+
+  it("a clock stepped back does not stretch a tripped relay's wait or silence all-down probes for the step", () => {
+    let now = 1_800_003_600_000;
+    const breaker = new RelayBreaker({ now: () => now });
+    for (let i = 0; i < BREAKER_THRESHOLD; i++) breaker.failure("a", "error", "HTTP 500");
+    now += 20_000;
+    for (let i = 0; i < BREAKER_THRESHOLD; i++) breaker.failure("b", "error", "HTTP 500");
+    expect(breaker.blockedFor("a")).toBe(BREAKER_BASE_MS - 20_000);
+    expect(breaker.blockedFor("b")).toBe(BREAKER_BASE_MS);
+
+    // An NTP correction steps the wall clock back by an hour without opening the breaker early or freezing it for an hour.
+    now -= 60 * 60_000;
+    expect(breaker.blockedFor("a")).toBe(BREAKER_BASE_MS - 20_000);
+    expect(breaker.blockedFor("b")).toBe(BREAKER_BASE_MS);
+    expect(breaker.allDownProbe(["a", "b"])).toBeNull();
+    expect(breaker.health(["a", "b"]).map((h) => h.until)).toEqual([now + BREAKER_ALL_DOWN_PROBE_MS, now + BREAKER_ALL_DOWN_PROBE_MS]);
+
+    now += BREAKER_ALL_DOWN_PROBE_MS;
+    expect(breaker.allDownProbe(["a", "b"])).toBe("a");
+    breaker.beginAllDown("a");
+    breaker.success("a", ["a", "b"]);
+    expect([breaker.blockedFor("a"), breaker.blockedFor("b")]).toEqual([0, 0]);
+  });
 });
 
 describe("relay transport with a breaker", () => {

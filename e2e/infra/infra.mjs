@@ -31,6 +31,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureMiner } from "./chain.mjs";
 import { heldPorts, otherStacks, waitForRoom } from "./free.mjs";
+import { runSeed } from "./seeds.mjs";
 import { PROJECT, SERVICE_PORTS, VARIABLES, dotenv, endpoints, hyperdhtRelayReady, localPort, read } from "./env.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -153,14 +154,7 @@ const SEEDS = {
 };
 
 function node(args, env) {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, args, { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
-    let output = "";
-    child.stdout.on("data", (chunk) => { output += chunk; });
-    child.stderr.on("data", (chunk) => { output += chunk; });
-    child.on("error", (error) => { output += String(error); });
-    child.on("close", (code) => resolve({ code: code ?? 1, output }));
-  });
+  return runSeed(args, { cwd: ROOT, env });
 }
 
 async function seed() {
@@ -327,7 +321,7 @@ function run(command, args, env) {
 }
 
 /** The gated provider contracts of @ghostly/browser, against the same services (before the browsers: they share nodes). */
-const VITEST_FILES = ["bitcoind.regtest", "bdk.regtest", "arkade.regtest", "usdt.integration", "lndProvider", "weblnProvider.regtest", "coreLightning.regtest", "nwc.regtest"];
+const VITEST_FILES = ["bitcoind.regtest", "bdk.regtest", "escrow.regtest", "arkade.regtest", "usdt.integration", "lndProvider", "weblnProvider.regtest", "coreLightning.regtest", "nwc.regtest"];
 
 async function full(args) {
   const keep = args.includes("--keep");
