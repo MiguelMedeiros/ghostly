@@ -20,7 +20,11 @@ import { IDENTITY_PROVIDERS } from "../src/proofs/registry";
 import { verifyIdentity } from "../src/proofs/verify";
 import { describeIdentityProof } from "./helpers/identityProofContract";
 import { answerDoh, queryFromUrl, type Zone } from "./helpers/dohZone";
+import { setUiNetworkSource } from "../src/proofs/uiFetch";
 // covers: proofs.did, proofs.contract
+
+// The add dialog's lookups run only while Ghostly's network is on, which the UI says.
+setUiNetworkSource(() => true);
 
 const b64u = (b: Uint8Array) => toBase64Url(b);
 const hex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, "0")).join("");

@@ -6,7 +6,7 @@ import {
 import { englishSay, type ExternalToolSigner, type IdentityProofProvider, type ProviderSay, type PublishSigner, type SignerInstructions, type SubjectPreview } from "../contract";
 import { fetchDidWebFile, forgetDidDocument, lastDidResolution, resolveDid, type DidResolution } from "../did";
 import { ownDid } from "../ownDid";
-import { boundedIdentityFetch } from "../verify";
+import { uiIdentityFetch as uiFetch } from "../uiFetch";
 import { shortDomain } from "./domain";
 
 /**
@@ -32,9 +32,6 @@ const exactKeys = (raw: unknown, keys: string) => !!raw && typeof raw === "objec
 const validVm = (vm: unknown): vm is string => typeof vm === "string" && vm.length <= 640 && VM.test(vm);
 
 export { setOwnDidSource } from "../ownDid";
-
-/** The add dialog's checks run in the UI, with the same bounded fetch the engine uses. */
-const uiFetch = boundedIdentityFetch({ online: () => globalThis.navigator?.onLine !== false });
 
 /** `#key-1`, shortened when a multibase fragment is long. */
 const fragment = (id: string) => {

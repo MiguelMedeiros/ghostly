@@ -474,6 +474,8 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
       ...(process.env.GHOSTLY_TEST_WEBRTC_GROUP_LINKS === "1" ? { webrtcGroupLinks: true } : {}),
     });
     await server.ready;
+    // The add flow's own lookups (a DID's paste check) run here, as the engine's: on its network switch, public addresses only.
+    (await import("@ghostly/browser/proofs/uiFetch")).setUiNetworkSource(() => server.node.networkOn, nodePublicFetch());
   } catch (error) {
     transport?.close();
     await mainline?.destroy().catch(() => {});

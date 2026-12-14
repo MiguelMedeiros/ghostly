@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { parseDid } from "@ghostly/core";
 import { PUBKY_RELAYS } from "@ghostly/browser/proofs/pubkyRelays";
-import { boundedIdentityFetch } from "@ghostly/browser/proofs/verify";
+import { uiIdentityFetch } from "@ghostly/browser/proofs/uiFetch";
 import { isGood, type BadgeState } from "../identities/contactBadges";
 import { ProviderMark, StatusPill } from "../identities/ProviderMark";
 import { useProofClock } from "../identities/proofClock";
@@ -14,7 +14,6 @@ import { localProvider } from "../../lib/providerWords";
 import { namesText } from "../../lib/listText";
 import { fillNames } from "../../lib/fillNodes";
 
-const fetchForCard = boundedIdentityFetch({ online: () => globalThis.navigator?.onLine !== false });
 const host = (url: string) => url.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
 
 /** The badge's words for a contact's proof of it: "Proved by ~Ana", the name its own <bdi> (in Arabic "~Bob!" read "!Bob~"). */
@@ -72,7 +71,7 @@ export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice
       let facts: readonly { label: string; value: string }[];
       if (provider === "pubky") {
         const { pubkyHomeserver } = await import("@ghostly/browser/proofs/pubky");
-        const { homeserver, endpoint } = await pubkyHomeserver(subject, fetchForCard, current.signal);
+        const { homeserver, endpoint } = await pubkyHomeserver(subject, uiIdentityFetch, current.signal);
         facts = [{ label: t("chat.entity.homeserver"), value: shortSubject("pubky", homeserver) }, { label: t("chat.entity.address"), value: endpoint.host }];
       } else {
         // In the app's language, as the Identities page says it: the provider's own words are English.
