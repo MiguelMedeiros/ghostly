@@ -927,8 +927,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   // The connection stays in the row: it is the one mark that changes by itself, and a failure has to be seen.
   // So is a chat's column as narrow on a touch screen: beside the chat list (a phone on its side, a tablet upright), or
   // beside a docked mini-app or the identities (a tablet on its side). The column, not the pane: they dock in the pane.
+  // With a mouse too, in a column of 20 rem or less (a 768-880 px window at a 24 px browser font).
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
-  const phoneHeader = usePhoneHeader(column);
+  const phoneHeader = usePhoneHeader(column, { mouse: true });
   // The tasks still going and the routines not paused: a phone's ⋮ counts them, and has Tasks while there is one.
   const [pickCardRow] = useState(() => rowPicker<ChatMessage, ChatMessage>(m => panelCard(m.card) ? m : undefined));
   const cardRows = useMemo(() => pickCardRow(messages), [pickCardRow, messages]);
@@ -1094,9 +1095,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       {/* Chat Header. On a phone held upright (`phoneHeader`) it is the back button, the avatar, the name with the room
           it needs, the connection, a voice call and ⋮, and one quiet line under the name; the video call, a bot's Tasks
           and the contact's identities are in the ⋮ menu; so in a column as narrow on a touch screen (most phones on their
-          side, a tablet upright, a tablet on its side with a mini-app docked). Wider (a Pro Max on its side), or with a
-          mouse (a Desktop window at its default 900x700, a 479 px column), every button is
-          in the row, a little narrower than on a desktop. On the narrowest phone (320px) the back button gives 8px to
+          side, a tablet upright, a tablet on its side with a mini-app docked), and with a mouse in a column of 20 rem or
+          less (a 768-880 px window at a 24 px browser font). Wider (a Pro Max on its side), or with a mouse in a wider
+          column (a Desktop window at its default 900x700, a 479 px column at 16 px), every button is in the row, a
+          little narrower than on a desktop. On the narrowest phone (320px) the back button gives 8px to
           the name, so "Cérebro (Mac)" and a bot's status under it still fit beside three buttons; its tap still lands on
           44 × 44 px (`.tap-target`). Its buttons and the avatar are sized in px, as the name is: in rem they grew with the
           browser's text size and left the name 33px at 150%. */}
@@ -1674,10 +1676,12 @@ function TechInfoDialog({ onClose, returnFocus, children }: { onClose: () => voi
   const dialog = useRef<HTMLDivElement>(null);
   useDialogFocus(dialog, onClose, () => true, returnFocus);
   const backdrop = useBackdropDismiss(onClose);
+  // Padded clear of the notch, the home bar and the sides, as Set status is (StatusPicker.tsx), and no taller than that
+  // leaves: 80% of a small phone's height reached under its notch.
   return (
-    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 animate-fade-in" {...backdrop}>
+    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 animate-fade-in" {...backdrop}>
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="chat-tech-info-title"
-        className="focus:outline-none bg-surface-alt rounded-xl max-w-md w-full max-h-[80vh] overflow-y-auto shadow-2xl animate-fade-in"
+        className="focus:outline-none bg-surface-alt rounded-xl max-w-md w-full max-h-[min(80vh,100%)] overflow-y-auto shadow-2xl animate-fade-in"
         onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between p-4 border-b border-border">
           <h2 id="chat-tech-info-title" className="text-lg font-semibold text-text-primary">{t("chat.menu.techInfo")}</h2>
@@ -1723,7 +1727,7 @@ function ForwardSecrecyRow({ state }: { state: "on" | "starting" | "unsupported"
       <div className="flex justify-between items-center gap-3">
         <span className="text-text-muted shrink-0 flex items-center gap-1.5">{t("chat.tech.forwardSecrecy")}
           <InfoButton open={open} onToggle={() => setOpen(!open)} controls={id} testId="tech-forward-secrecy-info" className="-my-1" /></span>
-        <span className={state === "on" ? "text-success" : "text-text-secondary"}>{t(state === "on" ? "chat.tech.forwardSecrecyOn" : "chat.tech.forwardSecrecyOff")}</span>
+        <span className={state === "on" ? "text-text-primary" : "text-text-secondary"}>{t(state === "on" ? "chat.tech.forwardSecrecyOn" : "chat.tech.forwardSecrecyOff")}</span>
       </div>
       {open && <p id={id} className="mt-1.5 text-text-secondary leading-relaxed">{t(why)} {t("chat.tech.forwardSecrecyLive")}</p>}
     </div>

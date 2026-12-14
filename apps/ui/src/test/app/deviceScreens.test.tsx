@@ -177,6 +177,29 @@ describe("Profile, Devices", () => {
     await waitFor(() => expect(engine.callsTo("deviceHandoffPush")).toEqual([{ key: PHONE }]));
   });
 
+  it("a move that failed to read its state: says so on the row after reload and when a running move stops, and Try again moves the profile", async () => {
+    const first = renderApp(<DevicesSection />);
+    first.engine.on("deviceSet", () => set());
+    first.engine.on("deviceHandoffView", () => ({ role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "failed" }) satisfies HandoffView);
+    first.engine.on("deviceHandoffPush", () => null);
+    const row = await screen.findByTestId("handoff-stopped");
+    expect(row).toHaveTextContent("Something went wrong. Nothing changed.");
+    expect(screen.getByTestId("handoff-stopped-said")).toBeEmptyDOMElement();
+    await first.user.click(within(row).getByTestId("handoff-try-again"));
+    expect(await screen.findByTestId("handoff-move-dialog")).toBeInTheDocument();
+    await waitFor(() => expect(first.engine.callsTo("deviceHandoffPush")).toEqual([{ key: PHONE }]));
+    first.unmount();
+
+    const second = renderApp(<DevicesSection />);
+    second.engine.on("deviceSet", () => set());
+    let handoff: HandoffView = { role: "giver", device: "iPhone", key: PHONE, step: "copying", bytes: 1, total: 2 };
+    second.engine.on("deviceHandoffView", () => handoff);
+    await screen.findByTestId("handoff-running");
+    handoff = { role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "failed" };
+    await screen.findByTestId("handoff-stopped", {}, { timeout: 3_000 });
+    await waitFor(() => expect(screen.getByTestId("handoff-stopped-said")).toHaveTextContent("Something went wrong. Nothing changed."));
+  });
+
   it("a wrong password's row says the device's name after it was renamed", async () => {
     const { engine } = renderApp(<DevicesSection />);
     // The handoff view keeps the name the device had when the move failed; the set has its new one.
@@ -799,6 +822,30 @@ describe("the standby screen", () => {
     expect(screen.queryByTestId("handoff-use-here")).toBeNull();
     await user.click(await screen.findByTestId("handoff-settle-retry"));
     expect(settle).toHaveBeenCalledTimes(1);
+  });
+
+  it("a forced takeover that could not check which device is active within its bound: the line read out, and Try again checks again", async () => {
+    fakeEngine.on("deviceSet", () => set({ state: "standby", devices: set().devices.map((device) => ({ ...device, self: device.key === PHONE, active: device.key === DESKTOP })) }));
+    fakeEngine.on("deviceHandoffView", () => null);
+    fakeEngine.on("deviceTakeoverInfo", () => ({ offered: false }));
+    fakeEngine.on("deviceTurnCheck", () => ({ kind: "wait" }));
+    // Within the bound: the half minute it waits, and nothing to press.
+    const { user, rerender } = renderApp(<DeviceStandby gate={{ state: "taking", activeDevice: "MacBook" }} />);
+    expect(screen.getByTestId("handoff-line")).toHaveTextContent("Checking which device is active · about 30 seconds");
+    expect(screen.queryByTestId("takeover-settle-retry")).toBeNull();
+    // Past it: what the handoff says when its settle wait runs out, with Try again, and no Use here or Take over.
+    rerender(<DeviceStandby gate={{ state: "taking", activeDevice: "MacBook", unsettled: true }} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Can't check which device is active. Check your connection, then try again.");
+    expect(screen.getByTestId("device-standby-title")).toHaveTextContent("Finishing");
+    expect(screen.queryByTestId("handoff-use-here")).toBeNull();
+    expect(screen.queryByTestId("takeover-open")).toBeNull();
+    await user.click(screen.getByTestId("takeover-settle-retry"));
+    await waitFor(() => expect(fakeEngine.callsTo("deviceTurnCheck")).toContainEqual({ again: true }));
+    // The engine pushes the checking view at once, and Try again goes: the keyboard focus goes to the line, not the page.
+    rerender(<DeviceStandby gate={{ state: "taking", activeDevice: "MacBook" }} />);
+    expect(screen.getByTestId("handoff-line")).toHaveTextContent("Checking which device is active · about 30 seconds");
+    expect(screen.queryByTestId("takeover-settle-retry")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("handoff-line")));
   });
 
   it("fills the window, and offers no Use here while the new device list waits for an answer", async () => {

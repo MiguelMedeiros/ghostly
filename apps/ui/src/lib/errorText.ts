@@ -290,6 +290,8 @@ const RULES: readonly Rule[] = [
   exact("Calls are not available in this app", "calls.unavailableHere"),
   // engine/node.ts `viewOf`: a blocked contact's chat (`setContactBlocked`).
   exact("You blocked this contact. Unblock them to call", "calls.contactBlocked", "calls.contactBlockedNext"),
+  // engine/fileDesk.ts `BLOCKED_FILE`: Ask again, Resume or Accept on a file still coming from a blocked contact.
+  exact("You blocked this contact. Unblock them to receive it", "calls.contactBlocked", "chat.file.blockedNext"),
   // In a call: why a screen share failed (packages/react useWebRTC.ts `screenShareErrorMessage`), the call window's
   // alert, and why the share button is off (`screenShareUnavailable`; apps/ui/src/desktop/nativeCalls.ts on Linux).
   exact("Screen sharing is blocked. Allow screen recording for this app in your system's privacy settings.", "calls.share.blocked", "calls.share.blockedNext"),
@@ -658,6 +660,14 @@ const RULES: readonly Rule[] = [
   exact("companion-bad-name: Device name must be 64 characters or fewer.", "errors.devices.companionLongName"),
   exact("companion-self-key: Cannot pair this device with its own companion key.", "errors.devices.companionSelfKey", "errors.devices.companionBadKeyNext"),
   { match: /^companion-roster-full: A companion roster holds at most (?<max>\d+) devices\.$/, key: "errors.devices.companionFull", next: "errors.devices.companionFullNext" },
+  // Its other codes (engine/companionPeer.ts): the saved settings and a device no longer paired; any code not read here
+  // goes behind the ⓘ, not shown as thrown.
+  { match: /^companion-not-initialized: /, key: "errors.devices.companionNotSetUp", next: "errors.devices.companionNotSetUpNext" },
+  { match: /^companion-(?:not-found|deviceRevoked): /, key: "errors.devices.companionNotPaired" },
+  { match: /^companion-(?:storeUnavailable|notLoaded): /, key: "errors.devices.companionStoreUnread", next: "errors.devices.companionStoreUnreadNext" },
+  { match: /^companion-corrupt: /, key: "errors.devices.companionStoreDamaged", detail: true },
+  { match: /^companion-unsupportedVersion: /, key: "errors.devices.companionStoreNewer", next: "errors.devices.companionStoreNewerNext" },
+  { match: /^companion-[A-Za-z-]+: /, key: "errors.devices.companionRefused", detail: true },
   exact("Give the profile a name", "errors.profile.giveName"),
   exact("That profile already exists", "errors.profile.exists"),
   { match: /^The first profile cannot be (?:removed|deleted)$/, key: "errors.profile.firstStays" },
@@ -770,6 +780,32 @@ const RULES: readonly Rule[] = [
   exact("This profile's data was cleared", "errors.proof.profileCleared"),
   exact("Unknown kind of identity", "errors.proof.unsupportedKind"),
   { match: /^Choose between 1 and (?<max>\d+) days$/, key: "errors.proof.validityDays" },
+  // The Nostr cards' own refusals (engine/nostrSocial.ts, nostr/social.ts): Post, Update profile, Follow and Unfollow in
+  // the publish dialog, and a load that failed, on the card and as the engine keeps it (`view.error`).
+  exact("Publishing on Nostr is off. Turn it on in Identities → Nostr first.", "errors.nostr.publishOff", "errors.nostr.publishOffNext"),
+  exact("No Nostr identity with this key in your profile", "errors.nostr.notOwn"),
+  exact("This contact has not shared a verified Nostr identity with this key", "errors.nostr.notShared"),
+  exact("No relay answered; publishing now could replace what you published elsewhere", "errors.relays.noneAnswered", "errors.nostr.noneAnsweredPublishNext"),
+  exact("That is your own key", "errors.nostr.ownKey"),
+  exact("That is not a Nostr public key", "errors.nostr.notKey"),
+  exact("That is not a Nostr note", "errors.nostr.notNote"),
+  exact("This draft is too old. Start again.", "errors.nostr.draftOld", "errors.proof.draftGoneNext"),
+  exact("The signer did not return a valid signed event", "errors.nostr.signerInvalid"),
+  exact("Your signer holds a different key than this identity", "errors.app.signerKey"),
+  exact("The signer changed the event; nothing was published", "errors.nostr.signerChanged", "errors.nostr.nothingPublished"),
+  { match: /^No relay accepted it: [\s\S]*$/, key: "errors.nostr.noneAccepted", next: "errors.nostr.nothingPublished", detail: true },
+  exact("Write something to post", "errors.nostr.emptyNote"),
+  { match: /^A note is at most (?<max>\d+) characters$/, key: "errors.nostr.noteTooLong" },
+  exact("Already followed", "errors.nostr.alreadyFollowed"),
+  exact("Not followed", "errors.nostr.notFollowed"),
+  { match: /^At most (?<max>\d+) follows$/, key: "errors.nostr.followsFull" },
+  exact("The handle is not valid", "errors.nostr.badHandle"),
+  exact("The name is not valid", "errors.nostr.badName"),
+  exact("The bio is not valid", "errors.nostr.badBio"),
+  exact("The picture address (https://…) is not valid", "errors.nostr.badPicture"),
+  exact("The NIP-05 address (name@domain) is not valid", "errors.nostr.badNip05"),
+  exact("The website (https://…) is not valid", "errors.nostr.badWebsite"),
+  exact("The profile is too long", "errors.nostr.profileTooLong"),
   // A check that could not run (IdentityCheckUnavailable: sshForges.ts, providers/atproto.ts, atproto/resolve.ts, pubky.ts,
   // did.ts, domain.ts, core didDht.ts, engine/identities.ts): a host, resolver or relay down says nothing about the proof,
   // so it reads as that and "try again later", never as the proof fallback's "couldn't be verified" (agents#3781). The

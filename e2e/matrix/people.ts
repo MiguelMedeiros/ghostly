@@ -279,7 +279,8 @@ export async function desktopPerson(name: string, options: {
     snapshot: () => run<string>(`return document.body.innerText;`),
     connection: async () => (await app().attribute('[data-testid="connection-options"]', "aria-label")) ?? "",
     preferTransport: async (preferred, fallback) => {
-      await app().click('[data-testid="connection-options"]');
+      if ((await app().attribute('[data-testid="connection-menu"]', "open")) === null) await app().click('[data-testid="connection-options"]');
+      if ((await app().attribute('[data-testid="connection-menu"]', "open")) === null) await app().click('[data-testid="connection-options"]');
       // Clicked from the page, as a person's tap lands: the options are buttons with role=radio, the switch a
       // transparent input over its label. What they show checked is the engine's state, drawn back.
       const input = (selector: string) => `(document.querySelector('[data-testid="connection-menu"]') ?? document).querySelector(${JSON.stringify(selector)})`;

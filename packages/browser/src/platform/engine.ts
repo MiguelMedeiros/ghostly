@@ -169,7 +169,7 @@ class EngineClient {
   private readonly appListeners = new Set<(linkId: string, event: AppFrameEvent) => void>();
   private readonly groupCallP2PListeners = new Set<(groupId: string, signal: GroupP2PCallSignalIn) => void>();
   private readonly appRangeListeners = new Set<(linkId: string, range: AppRangeAsk) => void>();
-  private readonly appsCheckedListeners = new Set<() => void>();
+  private readonly appsCheckedListeners = new Set<(stores: boolean) => void>();
   /** The chats whose messages changed since their listeners last heard, and what changed, told together when the tick ends. */
   private readonly changed = new Map<string, { from: StoredMessage[]; rows: Map<string, StoredMessage>; deleted: Set<string> }>();
   private changesTimer: ReturnType<typeof setTimeout> | null = null;
@@ -318,8 +318,12 @@ class EngineClient {
     return () => this.appRangeListeners.delete(listener);
   }
 
-  /** An update check of the installed mini-apps ran (the scheduled one too): what is installed, and may run, can have changed. */
-  onAppsChecked(listener: () => void): () => void {
+  /**
+   * An update check of the installed mini-apps ran (the scheduled one too), or one changed: what is installed, and may
+   * run, can have changed. `stores`: the stores may have changed too (read every one again, added, removed); true when
+   * an engine from before it says nothing of them.
+   */
+  onAppsChecked(listener: (stores: boolean) => void): () => void {
     this.appsCheckedListeners.add(listener);
     return () => this.appsCheckedListeners.delete(listener);
   }
@@ -562,7 +566,7 @@ class EngineClient {
         for (const listener of this.appRangeListeners) listener(message.linkId, message.range);
         break;
       case "apps-checked":
-        for (const listener of this.appsCheckedListeners) listener();
+        for (const listener of this.appsCheckedListeners) listener(message.stores !== false);
         break;
       case "mark": {
         // A chat the peer did not send (the stored chats have it): its list here is not its whole history, which is asked
