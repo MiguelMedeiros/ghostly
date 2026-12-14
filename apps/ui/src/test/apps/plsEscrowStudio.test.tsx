@@ -37,6 +37,7 @@ import {
   studioTranslatorFor,
   type StudioDict,
 } from "../../miniapps/plsEscrowStudio/i18n";
+import { formatAmount } from "../../lib/amount";
 import type { Language } from "../../lib/settings";
 import { fakeEngine } from "../fakeEngine";
 import { LANGUAGES, flatten } from "../i18n/locales";
@@ -462,7 +463,7 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     // 7. Selecting the real non-demo arbitrator completes 3 fresh non-sample keys -> Send & Copy become enabled!
     await user.click(pickBtn);
     expect(await screen.findByTestId("pls-input-arbitrator-key")).toHaveValue(customSigned.authorXonly);
-    expect(screen.getByTestId("pls-input-arbitrator-fee")).toHaveValue(2200);
+    expect(screen.getByTestId("pls-input-arbitrator-fee")).toHaveValue("2200");
     expect(screen.queryByTestId("pls-sample-key-warning")).toBeNull();
     expect(screen.getByTestId("pls-send-escrow-chat")).toBeEnabled();
     expect(screen.getByTestId("pls-copy-escrow-block")).toBeEnabled();
@@ -529,6 +530,56 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     await user.click(closeRadio);
     await user.click(screen.getByTestId("pls-pub-sign"));
     await waitFor(() => expect(screen.queryByTestId("pls-select-arbitrator-pls-arb-signet-custom")).toBeNull());
+  });
+
+  it("reads the sats fields the app language's way: 12.000 typed in Portuguese is twelve thousand, never 12 sats", async () => {
+    const pt = renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />, { language: "pt" });
+    await pt.user.click(screen.getByTestId("pls-load-golden"));
+    fireEvent.change(screen.getByTestId("pls-input-amount"), { target: { value: "12.000" } });
+    expect(screen.queryByTestId("pls-input-amount-hint")).toBeNull();
+    expect(screen.getByTestId("pls-builder-derived")).toHaveTextContent(formatAmount(12_000, "pt"));
+
+    // A market listing's price is signed as the amount meant, 1.500 is fifteen hundred.
+    await pt.user.click(screen.getByTestId("pls-tab-market"));
+    fireEvent.change(screen.getByTestId("pls-pub-price"), { target: { value: "1.500" } });
+    await pt.user.click(screen.getByTestId("pls-pub-sign"));
+    const listing = extractPlsMarketBlocksFromText(screen.getByTestId("pls-pub-preview").textContent ?? "").valid[0];
+    expect(listing?.priceSats).toBe(1500);
+    pt.unmount();
+
+    // In English the same text has a decimal point in a field of whole sats: refused with the hint, nothing built.
+    const en = renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />, { language: "en" });
+    await en.user.click(screen.getByTestId("pls-load-golden"));
+    fireEvent.change(screen.getByTestId("pls-input-amount"), { target: { value: "12.000" } });
+    expect(screen.getByTestId("pls-input-amount-hint")).toHaveTextContent("Whole numbers only");
+    expect(screen.getByTestId("pls-input-amount")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.queryByTestId("pls-builder-derived")).toBeNull();
+    expect(screen.getByTestId("pls-copy-escrow-block")).toBeDisabled();
+    fireEvent.change(screen.getByTestId("pls-input-amount"), { target: { value: "12000" } });
+    expect(screen.getByTestId("pls-builder-derived")).toHaveTextContent(formatAmount(12_000, "en"));
+
+    // An arbitrator fee or seller bond that cannot be read is never left out of the contract instead.
+    fireEvent.change(screen.getByTestId("pls-input-arbitrator-fee"), { target: { value: "1.500" } });
+    expect(screen.getByTestId("pls-input-arbitrator-fee-hint")).toBeInTheDocument();
+    expect(screen.queryByTestId("pls-builder-derived")).toBeNull();
+    fireEvent.change(screen.getByTestId("pls-input-arbitrator-fee"), { target: { value: "1500" } });
+    fireEvent.change(screen.getByTestId("pls-input-bond"), { target: { value: "2.000" } });
+    expect(screen.getByTestId("pls-input-bond-hint")).toBeInTheDocument();
+    expect(screen.queryByTestId("pls-builder-derived")).toBeNull();
+
+    await en.user.click(screen.getByTestId("pls-tab-market"));
+    fireEvent.change(screen.getByTestId("pls-pub-price"), { target: { value: "1.500" } });
+    expect(screen.getByTestId("pls-pub-price-hint")).toBeInTheDocument();
+    expect(screen.getByTestId("pls-pub-sign")).toBeDisabled();
+
+    // A dispute's split is offered only once it reads as the amount meant.
+    await en.user.click(screen.getByTestId("pls-tab-evidence"));
+    expect(screen.getByTestId("pls-copy-dispute-frame")).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("pls-dispute-buyer-split"), { target: { value: "2.000" } });
+    expect(screen.getByTestId("pls-dispute-buyer-split-hint")).toBeInTheDocument();
+    expect(screen.queryByTestId("pls-copy-dispute-frame")).toBeNull();
+    fireEvent.change(screen.getByTestId("pls-dispute-buyer-split"), { target: { value: "2000" } });
+    expect(screen.getByTestId("pls-copy-dispute-frame")).toBeInTheDocument();
   });
 
   it("hashes local files and statements with SHA-256 without network fetches and renders localized Arabic UI", async () => {
@@ -1079,6 +1130,38 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     });
   });
 
+  it("sends nothing in a 1:1 chat stopped on a key change, and offers no such contact as a mediator", async () => {
+    const cerebroPub = toZ32(new Uint8Array(32).fill(12));
+    const omarchyPub = toZ32(new Uint8Array(32).fill(13));
+    const inviteSpy = vi.fn(async () => undefined);
+    fakeEngine.on("inviteToGroup", inviteSpy);
+    const stopped = { status: "error", keyMismatch: true, error: "This chat stopped: your contact's key changed." };
+    fakeEngine.setState({
+      settings: { nick: "Miguel" } as never,
+      links: [
+        { id: "link-cerebro", peerPubKeyZ32: cerebroPub, label: "Cerebro", profile: "paired-chat/1", dataLink: "idle", pairing: stopped } as never,
+        { id: "link-omarchy", peerPubKeyZ32: omarchyPub, label: "Omarchy", profile: "paired-chat/1", dataLink: "open" } as never,
+      ],
+      groups: [],
+    });
+    const { unmount } = renderApp(
+      <PlsEscrowStudio chat={{ linkId: "link-cerebro", contactName: "Cerebro" }} onClose={() => {}} />,
+      { route: "/chat/link-cerebro" },
+    );
+    fireEvent.change(screen.getByTestId("pls-protected-amount"), { target: { value: "50,000" } });
+    fireEvent.change(screen.getByTestId("pls-protected-description"), { target: { value: "Delivery of icon pack" } });
+    expect(screen.getByTestId("pls-protected-submit")).toBeDisabled();
+    unmount();
+
+    renderApp(
+      <PlsEscrowStudio chat={{ linkId: "link-omarchy", contactName: "Omarchy" }} onClose={() => {}} />,
+      { route: "/chat/link-omarchy" },
+    );
+    expect(screen.getByTestId("pls-protected-seller-name")).toHaveTextContent("Omarchy");
+    expect(screen.queryByTestId("pls-protected-arb-pill")?.textContent ?? "").not.toContain("Cerebro");
+    expect(inviteSpy).not.toHaveBeenCalled();
+  });
+
   it("names the group on a mediator shared in two groups from a 1:1 chat, and in the pill, so the request's group is known", async () => {
     const bobPub = toZ32(new Uint8Array(32).fill(31));
     const carolPub = toZ32(new Uint8Array(32).fill(32));
@@ -1135,6 +1218,168 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     await user.click(screen.getByTestId("pls-protected-submit"));
     await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
     expect(proposeSpy).toHaveBeenCalledWith(expect.objectContaining({ linkId: "group:g-work" }));
+  });
+
+  it("never offers or defaults to a blocked contact as mediator from a 1:1 chat, even as a member of a shared group", async () => {
+    const proposeSpy = vi.fn(async () => ({ escrow: { id: "esc-b" }, messageId: "m-b", cardMessageId: "c-b" }));
+    fakeEngine.on("escrowPropose", proposeSpy as never);
+    const [meKey, bobKey, malKey, carolKey] = [61, 62, 63, 64].map((n) => toZ32(new Uint8Array(32).fill(n)));
+    fakeEngine.setState({
+      settings: { nick: "Ana" } as never,
+      links: [
+        { id: "link-bob", peerPubKeyZ32: toZ32(new Uint8Array(32).fill(71)), label: "Bob", profile: "paired-chat/1", dataLink: "open" } as never,
+        { id: "link-mal", peerPubKeyZ32: toZ32(new Uint8Array(32).fill(72)), label: "Mal", profile: "paired-chat/1", dataLink: "open", blocked: true } as never,
+        { id: "link-carol", peerPubKeyZ32: toZ32(new Uint8Array(32).fill(73)), label: "Carol", profile: "paired-chat/1", dataLink: "open" } as never,
+      ],
+      groups: [
+        {
+          id: "grp-1",
+          name: "Old group",
+          profile: "mesh",
+          status: "active",
+          canSend: true,
+          isAdmin: true,
+          createdAt: 1,
+          lastMessageAt: 1,
+          invited: [],
+          memberLinks: { "link-bob": bobKey, "link-mal": malKey, "link-carol": carolKey },
+          members: [
+            { key: meKey, role: "admin", me: true, nick: "Ana", online: true, missing: 0 },
+            { key: bobKey, role: "member", me: false, nick: "Bob", online: true, missing: 0 },
+            { key: malKey, role: "member", me: false, nick: "Mal", online: true, missing: 0 },
+            { key: carolKey, role: "member", me: false, nick: "Carol", online: true, missing: 0 },
+          ],
+        } as never,
+      ],
+    });
+
+    const { user } = renderApp(
+      <PlsEscrowStudio chat={{ linkId: "link-bob", contactName: "Bob" }} onClose={() => {}} />,
+      { route: "/chat/link-bob" },
+    );
+    const plain = (el: HTMLElement) => (el.textContent ?? "").replace(/[⁦-⁩]/g, "");
+
+    expect(plain(screen.getByTestId("pls-protected-arb-pill"))).toContain("Auto arbitrator: Carol · Old group");
+    await user.click(screen.getByTestId("pls-protected-arb-pill"));
+    expect(screen.getAllByTestId("pls-protected-arb-option").map(plain)).toEqual(["Carol", "Invite later"]);
+    await user.click(screen.getAllByTestId("pls-protected-arb-option")[0]!);
+
+    fireEvent.change(screen.getByTestId("pls-protected-description"), { target: { value: "Logo" } });
+    await user.click(screen.getByTestId("pls-protected-submit"));
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+    expect(proposeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ linkId: "group:grp-1", sellerPeer: bobKey, arbitratorPeer: carolKey }),
+    );
+  });
+
+  it("in a group, leaves a blocked member out of the mediators and lets no self-signed market listing pick the default", async () => {
+    const proposeSpy = vi.fn(async () => ({ escrow: { id: "esc-g" }, messageId: "m-g", cardMessageId: "c-g" }));
+    fakeEngine.on("escrowPropose", proposeSpy as never);
+    const [meKey, cerebroKey, malKey, omarchyKey, zeroKey] = [81, 82, 83, 84, 85].map((n) => toZ32(new Uint8Array(32).fill(n)));
+    // Zero posts an arbitrator listing it signed itself: "verified" says only that its own sender signed it.
+    const zeroSk = new Uint8Array(32).fill(9);
+    const listing = signPlsMarketListing(zeroSk, {
+      id: "pls-arb-zero-1",
+      listingType: "arbitrator",
+      status: "active",
+      title: "Zero arbitrates",
+      summary: "Pick me",
+      description: "Testnet only.",
+      priceSats: 1_000,
+      ghostlyPeer: zeroKey,
+      createdAt: 1_770_000_000,
+    });
+    fakeEngine.on("messagePage", ({ linkId }: { linkId: string }) => ({
+      messages:
+        linkId === "group:grp-r"
+          ? [{ id: "ml", linkId, via: "datalink", text: formatPlsMarketBlock(listing), sender: "peer", member: zeroKey, timestamp: 1 }]
+          : [],
+      more: false,
+    }));
+    fakeEngine.setState({
+      settings: { nick: "Ana" } as never,
+      links: [
+        { id: "link-mal", peerPubKeyZ32: toZ32(new Uint8Array(32).fill(91)), label: "Mal", profile: "paired-chat/1", dataLink: "open", blocked: true } as never,
+      ],
+      groups: [
+        {
+          id: "grp-r",
+          name: "Room",
+          profile: "mesh",
+          status: "active",
+          canSend: true,
+          isAdmin: true,
+          createdAt: 1,
+          lastMessageAt: 1,
+          invited: [],
+          memberLinks: { "link-mal": malKey },
+          members: [
+            { key: meKey, role: "admin", me: true, nick: "Ana", online: true, missing: 0 },
+            { key: cerebroKey, role: "member", me: false, nick: "Cerebro", online: true, missing: 0 },
+            { key: malKey, role: "member", me: false, nick: "Mal", online: true, missing: 0 },
+            { key: omarchyKey, role: "member", me: false, nick: "Omarchy", online: true, missing: 0 },
+            { key: zeroKey, role: "member", me: false, nick: "Zero", online: true, missing: 0 },
+          ],
+        } as never,
+      ],
+    });
+
+    const { user } = renderApp(
+      <PlsEscrowStudio chat={{ linkId: "group:grp-r", contactName: "Room" }} onClose={() => {}} />,
+      { route: "/group/grp-r" },
+    );
+    const plain = (el: HTMLElement) => (el.textContent ?? "").replace(/[⁦-⁩]/g, "");
+
+    expect(screen.getByTestId("pls-protected-seller-name")).toHaveTextContent("Cerebro");
+    expect(plain(screen.getByTestId("pls-protected-arb-pill"))).toContain("Omarchy");
+
+    // Opening the Market reads Zero's listing; back on Protected Payment the default stays the roster's.
+    await user.click(screen.getByTestId("pls-studio-dev-toggle"));
+    await user.click(screen.getByTestId("pls-tab-market"));
+    await waitFor(() => expect(fakeEngine.callsTo("messagePage").length).toBeGreaterThan(0));
+    expect(await screen.findByTestId("pls-select-arbitrator-pls-arb-zero-1")).toBeInTheDocument();
+    await user.click(screen.getByTestId("pls-studio-dev-toggle"));
+    expect(plain(screen.getByTestId("pls-protected-arb-pill"))).toContain("Omarchy");
+
+    await user.click(screen.getByTestId("pls-protected-arb-pill"));
+    expect(screen.getAllByTestId("pls-protected-arb-option").map((o) => o.getAttribute("data-value"))).toEqual([
+      `member:${omarchyKey}`,
+      `member:${zeroKey}`,
+      "open",
+    ]);
+    await user.keyboard("{Escape}");
+
+    fireEvent.change(screen.getByTestId("pls-protected-description"), { target: { value: "Logo" } });
+    await user.click(screen.getByTestId("pls-protected-submit"));
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+    expect(proposeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ linkId: "group:grp-r", sellerPeer: cerebroKey, arbitratorPeer: omarchyKey }),
+    );
+  });
+
+  it("tells apart two contacts that show the same name by the end of their key in the payee and mediator pickers", async () => {
+    const bob1 = toZ32(new Uint8Array(32).fill(101));
+    const bob2 = toZ32(new Uint8Array(32).fill(102));
+    fakeEngine.setState({
+      settings: { nick: "Ana" } as never,
+      links: [
+        { id: "link-b1", peerPubKeyZ32: bob1, peerNick: "Bob", profile: "paired-chat/1", dataLink: "open" } as never,
+        { id: "link-b2", peerPubKeyZ32: bob2, peerNick: "Bob", profile: "paired-chat/1", dataLink: "open" } as never,
+      ],
+      groups: [],
+    });
+
+    const { user } = renderApp(<PlsEscrowStudio onClose={() => {}} />, { route: "/apps" });
+    const plain = (el: HTMLElement) => (el.textContent ?? "").replace(/[⁦-⁩]/g, "");
+
+    await user.click(screen.getByTestId("pls-protected-seller-toggle"));
+    expect(screen.getAllByTestId("pls-protected-seller-option").map(plain)).toEqual([
+      `Bob (…${bob1.slice(-6)})`,
+      `Bob (…${bob2.slice(-6)})`,
+    ]);
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByTestId("pls-protected-arb-pill"));
+    expect(screen.getAllByTestId("pls-protected-arb-option").map(plain)).toContain(`Bob (…${bob2.slice(-6)})`);
   });
 
   it("keeps the description to the 120 characters the recipient and mediator see, counts them, and never sends hidden terms", async () => {

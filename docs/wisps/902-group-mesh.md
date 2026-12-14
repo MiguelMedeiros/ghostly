@@ -202,7 +202,7 @@ A message may answer an earlier message of the group ([400](400-chat.md#replies)
 { "t": "group-msg", …, "sig", "m"?: { "n", "c" }, "r"?: { "n": <nonce>, "c": <box> } }
 ```
 
-under the epoch message key, with a nonce of its own and `["ghostly-group/1 reply", g, e, s, n, ts]` as associated data, outside the signature older apps check and inside `xs`, like the mentions. A box that does not open, or holds no valid reply (an `f` that is not a member key included), is no reply; the message is taken all the same. Replies and mentions go together: "@Bob yes" can answer Alice's message and name Bob. A member finds the original among the group's messages it has; an original from before it joined, or from an epoch it cannot read, is shown from the wire's line, marked as not found here.
+under the epoch message key, with a nonce of its own and `["ghostly-group/1 reply", g, e, s, n, ts]` as associated data, outside the signature older apps check and inside `xs`, like the mentions. A box that does not open, or holds no valid reply (an `f` that is not a member key included), is no reply; the message is taken all the same. Replies and mentions go together: "@Bob yes" can answer Alice's message and name Bob. A member finds the original among the group's messages it has; an original from before it joined, or from an epoch it cannot read, is shown from the wire's line, marked as not found here. A reply is kept with its original's line only when the reply's author could read that original too: one from before the author joined, or from an epoch it was not in, leaves the reply as it came, with the wire's line, unchecked.
 
 ## Forwards
 

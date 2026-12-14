@@ -4,7 +4,7 @@ import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { concatBytes, toBase64Url, utf8Encode } from "../src/bytes";
-import { KNOCK_TTL_MS, MAX_KNOCKS, decodeGroupEntryLink, encodeGroupEntryLink, groupEntryUrl, knockRecords, mergeKnocks, readKnocks } from "../src/groupEntry";
+import { KNOCK_AHEAD_MS, KNOCK_TTL_MS, MAX_KNOCKS, decodeGroupEntryLink, encodeGroupEntryLink, groupEntryUrl, knockRecords, mergeKnocks, readKnocks } from "../src/groupEntry";
 import { createIdentity, publicKeyFromZ32 } from "../src/identity";
 
 // covers: groups.protocol.entry
@@ -73,6 +73,12 @@ describe("knock records from strangers", () => {
     expect(readKnocks(link, sealedKnocks(body))).toEqual([{ key: joiner, ts: 5 }, { key: joiner, ts: 6 }]);
     const more = JSON.stringify([[joiner, 2 ** 53], null, 7, { key: joiner, ts: 1 }, [5, joiner], [joiner, 7]]);
     expect(readKnocks(link, sealedKnocks(more))).toEqual([{ key: joiner, ts: 7 }]);
+  });
+
+  it("reads a knock dated further ahead of the clock than two clocks differ as nobody", () => {
+    const now = 1_000_000_000, other = createIdentity().pubKeyZ32;
+    const records = knockRecords(link, [{ key: joiner, ts: now + KNOCK_AHEAD_MS }, { key: other, ts: now + KNOCK_AHEAD_MS + 1 }]);
+    expect(readKnocks(link, records, now)).toEqual([{ key: joiner, ts: now + KNOCK_AHEAD_MS }]);
   });
 
   it("reads at most the knock cap from a record carrying more", () => {

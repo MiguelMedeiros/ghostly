@@ -736,6 +736,8 @@
     "pgpRevokedSigning": "Esta clave ya estaba revocada cuando firmó",
     "pgpSeveralSigners": "Esta firma tiene varios firmantes",
     "pgpSeveralSignersNext": "Firma con una sola clave.",
+    "pgpSignatureExpired": "Esta firma caducó el {{date}}",
+    "pgpSignatureExpiredNext": "Vuelve a firmar la declaración.",
     "pgpSignatureTooLarge": "Esta firma es demasiado grande",
     "pgpSignatureTooLargeNext": "Pega solo la salida de gpg --clearsign.",
     "pgpSignatureTooLargeToShare": "Esta firma es demasiado grande para compartirla",
