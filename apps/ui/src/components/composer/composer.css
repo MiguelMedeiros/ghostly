@@ -12,15 +12,22 @@
   --composer-well: var(--color-surface);
 }
 
+.composer-row {
+  --composer-line: calc(22rem / 16 * var(--chat-text-scale));
+  --composer-button: 40px;
+  --composer-inner: max(40px, calc(var(--composer-line) + 18px));
+  --composer-one-line: calc(var(--composer-inner) + 4px);
+}
+
 .composer-field {
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  min-height: 44px;
+  min-height: var(--composer-one-line);
   padding: 2px 4px;
-  border-radius: 22px;
+  border-radius: calc(var(--composer-one-line) / 2);
   background: var(--composer-well);
   box-shadow: inset 0 0 0 1px var(--composer-well-edge);
 }
@@ -38,6 +45,17 @@
   cursor: pointer;
   transition: color 0.15s, background-color 0.15s;
 }
+/* Anchored to the vertical midpoint of the single line (and of the bottom line as the field grows). */
+.composer-field .composer-icon-button {
+  margin-bottom: calc((var(--composer-inner) - var(--composer-button)) / 2);
+}
+.composer-row > .composer-icon-button {
+  margin-bottom: calc((var(--composer-one-line) - var(--composer-button)) / 2);
+}
+.composer-row > :is(.composer-send, .voice-record-button) {
+  width: var(--composer-one-line);
+  height: var(--composer-one-line);
+}
 .composer-icon-button svg { transition: transform 0.2s ease; }
 .composer-icon-button:hover:not(:disabled),
 .composer-icon-button[aria-expanded="true"] {
@@ -51,9 +69,9 @@
 
 .composer-textarea {
   width: 100%;
-  min-height: 40px;
+  min-height: var(--composer-inner);
   max-height: 120px;
-  padding: 9px 8px;
+  padding: calc((var(--composer-inner) - var(--composer-line)) / 2) 8px;
   border: 0;
   outline: none;
   resize: none;
@@ -61,7 +79,7 @@
   color: var(--color-text-primary);
   /* 15px and 22px at the default text size, larger or smaller with Settings → Text size (index.css). */
   font-size: calc(15rem / 16 * var(--chat-text-scale));
-  line-height: calc(22rem / 16 * var(--chat-text-scale));
+  line-height: var(--composer-line);
   /* A message wraps: the field never scrolls sideways. Right to left, WebKitGTK kept a few pixels of sideways overflow
      in the empty field once the window narrowed with the chat open, and drew both scrollbars across it. */
   overflow-x: hidden;
@@ -74,7 +92,15 @@
 .composer-textarea:disabled { opacity: 0.5; }
 
 /* Recording takes the field's place, in the field's shape. */
-.composer-row > .voice-bar { border-radius: 22px; background: var(--composer-well); box-shadow: inset 0 0 0 1px var(--composer-well-edge); }
+.composer-row > .voice-bar {
+  inset-inline-end: calc(var(--composer-one-line) + 0.5rem);
+  border-radius: calc(var(--composer-one-line) / 2);
+  background: var(--composer-well);
+  box-shadow: inset 0 0 0 1px var(--composer-well-edge);
+}
+.composer-row > .voice-lock {
+  inset-inline-end: calc((var(--composer-one-line) - 36px) / 2);
+}
 
 /* Forced colors (Windows Contrast themes) drop the shadow and paint the well the page's colour: the field would read
    as loose text. An outline drawn inside it instead, so nothing moves; the focused field's ring above still wins. */
@@ -87,17 +113,20 @@
    `max-width` alone left them 40 there, so the field 48 px tall and round (and the words' padding), with the send and
    mic buttons beside it 48 (`touch:w-12 touch:h-12`). */
 @media (width < 768px), (pointer: coarse) {
-  .composer-field { min-height: 48px; border-radius: 24px; }
+  .composer-row {
+    --composer-line: max(22px, calc(22rem / 16 * var(--chat-text-scale)));
+    --composer-button: 44px;
+    --composer-inner: max(44px, calc(var(--composer-line) + 22px));
+  }
   .composer-icon-button { width: 44px; height: 44px; }
-  .composer-textarea { min-height: 44px; padding: 11px 4px; }
-  .composer-row > .voice-bar { border-radius: 24px; }
+  .composer-textarea { padding-inline: 4px; }
 }
 /* A phone's or a tablet's fields are 16px at least (index.css), or iOS zooms into one on focus: the message's field too,
    at a Small text size, and larger with a larger one. */
 @media (width < 768px), (pointer: coarse) {
   .composer-textarea {
     font-size: max(16px, calc(15rem / 16 * var(--chat-text-scale))) !important;
-    line-height: max(22px, calc(22rem / 16 * var(--chat-text-scale)));
+    line-height: var(--composer-line);
   }
 }
 /* A narrow chat column (a phone held upright, or the chat list dragged wide): the message keeps the room around the

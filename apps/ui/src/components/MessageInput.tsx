@@ -1336,7 +1336,7 @@ export function MessageInput({
         {canTranslate && (
           <button type="button" data-testid="composer-translate" aria-label={translateLabel} title={translateLabel}
             onMouseDown={(e) => e.preventDefault()} onClick={() => guardThen(() => drafting.start(text, picker.compose(text)))} disabled={disabled}
-            className="composer-icon-button self-center shrink-0"><TranslateIcon /></button>
+            className="composer-icon-button shrink-0"><TranslateIcon /></button>
         )}
         {/* Send button; the mic while there is nothing to send, as in WhatsApp */}
         {onSendFile && canRecord && (recording || !text.trim()) ? (
