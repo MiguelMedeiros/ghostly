@@ -70,6 +70,11 @@ export const LIMITS = {
    * few bytes at a time is let go like one that stalls.
    */
   minRequestBodyBytesPerIdle: 16 * 1024,
+  /**
+   * The same for a response body its reader takes whole (`bytes()`): one that trickles would hold its in-flight slot
+   * for as long as it does. A body read as it arrives (a stream the page reads) has no floor.
+   */
+  minResponseBodyBytesPerIdle: 16 * 1024,
   /** Stop writing to the channel above this many buffered bytes. */
   sendHighWaterMark: 1024 * 1024,
   sendLowWaterMark: 256 * 1024,

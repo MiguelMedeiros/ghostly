@@ -765,8 +765,11 @@ interface ClientStream {
   headersTimer?: ReturnType<typeof setTimeout>;
   idleTimer?: ReturnType<typeof setTimeout>;
   unreadCheck?: ReturnType<typeof setTimeout>;
+  paceTimer?: ReturnType<typeof setTimeout>;
   queue: BodyQueue | null;
   received: number;
+  /** Bytes received since the last pace check (`watchPace`). */
+  movedBytes: number;
   maxBytes: number;
 }
 
@@ -910,6 +913,7 @@ export class HttpClient {
         reject,
         queue: null,
         received: 0,
+        movedBytes: 0,
         maxBytes: request.maxResponseBytes ?? LIMITS.maxResponseBodyBytes,
       };
       this.streams.set(id, stream);
@@ -962,6 +966,7 @@ export class HttpClient {
       headers: frame.h,
       body: queue,
       bytes: async () => {
+        if (this.streams.get(frame.id) === stream && !stream.paceTimer) this.watchPace(frame.id, stream);
         const parts: Uint8Array[] = [];
         for await (const part of queue) parts.push(part);
         return concatBytes(...parts);
@@ -975,6 +980,7 @@ export class HttpClient {
     if (!stream?.queue) return;
 
     stream.received += chunk.payload.length;
+    stream.movedBytes += chunk.payload.length;
     if (stream.received > stream.maxBytes) {
       return this.abort(chunk.id, new GhostlyHttpError("response-too-large", "Response body too large"));
     }
@@ -1031,11 +1037,24 @@ export class HttpClient {
     );
   }
 
+  /**
+   * A body read whole (`bytes()`) that brings less than `minResponseBodyBytesPerIdle` in a `bodyIdleTimeoutMs` is let
+   * go, even if it trickles: its reader passed no signal (a viewer's answer), so nothing else would free the slot.
+   */
+  private watchPace(id: number, stream: ClientStream): void {
+    stream.movedBytes = 0;
+    stream.paceTimer = setTimeout(() => {
+      if (stream.movedBytes >= LIMITS.minResponseBodyBytesPerIdle) return this.watchPace(id, stream);
+      this.abort(id, new GhostlyHttpError("timeout", "Response body timed out"));
+    }, LIMITS.bodyIdleTimeoutMs);
+  }
+
   private finish(id: number): void {
     const stream = this.streams.get(id);
     if (!stream) return;
     clearTimeout(stream.headersTimer);
     clearTimeout(stream.idleTimer);
+    clearTimeout(stream.paceTimer);
     this.streams.delete(id);
     stream.queue?.finish();
     this.release();
@@ -1046,6 +1065,7 @@ export class HttpClient {
     if (!stream) return;
     clearTimeout(stream.headersTimer);
     clearTimeout(stream.idleTimer);
+    clearTimeout(stream.paceTimer);
     this.streams.delete(id);
     if (stream.queue) stream.queue.finish(error);
     else stream.reject(error);
