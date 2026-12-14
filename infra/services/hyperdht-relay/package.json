@@ -5,10 +5,12 @@
   "type": "module",
   "description": "A dht-relay for Ghostly's browsers: it runs their HyperDHT over a WebSocket and never holds their keys.",
   "main": "relay.mjs",
-  "scripts": { "start": "node server.mjs" },
+  "scripts": {
+    "start": "node server.mjs"
+  },
   "dependencies": {
     "@hyperswarm/dht-relay": "0.4.3",
     "hyperdht": "6.36.0",
-    "ws": "8.23.0"
+    "ws": "8.23.2"
   }
 }

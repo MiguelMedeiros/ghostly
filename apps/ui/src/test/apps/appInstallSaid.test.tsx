@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppPreview, InstalledAppView } from "@ghostly/browser/engine/apps";
 import { AppInstallDialog, InstalledAppDialog } from "../../components/apps/AppInstallDialog";
 import { forgetInstalledApps } from "../../lib/apps/installed";
+import { appErrorView } from "../../lib/apps/errors";
 import { LOCALES as locales } from "../i18n/locales";
 import { translateWith } from "../../locales/translate";
 import { fakeEngine } from "../fakeEngine";
@@ -141,4 +142,48 @@ describe("the install screen of a revoked version the person has", () => {
       expect(within(dialog).queryByTestId("app-install-confirm")).not.toBeInTheDocument();
     });
   }
+});
+
+/*
+ * A card or a listing naming a version whose link now holds it rebuilt (the same number, other bytes): nothing is
+ * installed, so nothing was kept. It said "This link holds a different copy of a version you have. Ghostly kept
+ * yours.", the line of Install's clash with an installed version, to someone who had none.
+ */
+describe("a link holding another build of the version named", () => {
+  const KEPT = "Ghostly kept yours.";
+  const read = (source: Parameters<typeof AppInstallDialog>[0]["source"], error: string) => {
+    fakeEngine.on("appPreview", () => { throw new Error(error); });
+    renderApp(<AppInstallDialog source={source} title="Chess" onClose={() => {}} />);
+    return screen.findByTestId("app-install-error");
+  };
+
+  it("from a card says the card named another copy, with no Try again", async () => {
+    const line = await read({ card: { ref: REF, url: URL_, sequence: 7, digest: DIGEST } }, "other-copy: The URL holds another copy of the version named");
+    expect(line).toHaveTextContent("This link holds another copy of the version the card named.");
+    expect(line).not.toHaveTextContent(KEPT);
+    expect(screen.queryByTestId("app-install-retry")).not.toBeInTheDocument();
+  });
+
+  it("from a store's listing says the store has not listed it", async () => {
+    const line = await read({ store: "s1", ref: REF }, "unlisted: The URL holds a version the store does not list");
+    expect(line).toHaveTextContent("The link holds a version this store has not listed yet.");
+    expect(line).not.toHaveTextContent(KEPT);
+  });
+
+  it("Install's own clash with the version installed keeps its line", async () => {
+    const t = translateWith(locales.en, "en");
+    expect(appErrorView(new Error("equivocation: Two different versions 7 exist. Ghostly kept the one you have."), t).text).toBe(`This link holds a different copy of a version you have. ${KEPT}`);
+  });
+
+  it("in each language, in its own words, never the kept line", () => {
+    const en = translateWith(locales.en, "en");
+    for (const lang of ["en", "pt", "es", "fr", "it", "ja", "zh", "ar"] as const) {
+      const t = translateWith(locales[lang], lang);
+      const said = appErrorView(new Error("other-copy: The URL holds another copy of the version named"), t).text;
+      expect(said, lang).toBe(t("apps.errors.otherCopy"));
+      expect(said, lang).not.toBe("apps.errors.otherCopy");
+      expect(said, lang).not.toBe(t("apps.errors.equivocation"));
+      if (lang !== "en") expect(said, lang).not.toBe(en("apps.errors.otherCopy"));
+    }
+  });
 });

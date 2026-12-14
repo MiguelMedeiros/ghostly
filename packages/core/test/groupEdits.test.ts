@@ -165,15 +165,15 @@ describe("group-edit frames (a private group)", () => {
     await bob.sendEdit(id, { v: 1, ts: 1, text: "fixed" });
     await mesh.settle();
     const frame = mesh.sent.find(f => f.frame.t === GROUP_EDIT_FRAME && f.to === carol.myKey)!.frame as GroupEditFrame;
-    // Handed on by Carol, a member: Bob's own edit, taken again (the engine shows it once).
+    // Handed on by Carol, a member: Bob's own edit, taken already (another hub's copy), so not again.
     await alice.handle(carol.myKey, clone(frame));
-    expect(mesh.of(alice).map(e => [e.sender, e.e, e.m])).toEqual([[bob.myKey, 1, "fixed"], [bob.myKey, 1, "fixed"]]);
+    expect(mesh.of(alice).map(e => [e.sender, e.e, e.m])).toEqual([[bob.myKey, 1, "fixed"]]);
     // Altered on the way (a higher number, another text box): the author's signature no longer holds.
     await alice.handle(carol.myKey, { ...clone(frame), v: 2 });
     await alice.handle(carol.myKey, { ...clone(frame), c: clone(frame).c.slice(0, -4) + "AAAA" });
     // From someone not in the group: nothing.
     await alice.handle(createIdentity().pubKeyZ32, clone(frame));
-    expect(mesh.of(alice)).toHaveLength(2);
+    expect(mesh.of(alice)).toHaveLength(1);
   });
 
   it("a member hands an edit on to one whose edge to the author is down, when its sync asks for the author", async () => {
@@ -202,6 +202,42 @@ describe("group-edit frames (a private group)", () => {
     const kept = mesh.sent.find(f => f.frame.t === GROUP_EDIT_FRAME && f.from === alice.myKey)!.frame;
     await carol.handle(alice.myKey, clone(kept));
     expect(mesh.of(carol)).toHaveLength(1);
+  });
+
+  it("an edit taken before its message is handed to the app again just before the message, and to no member", async () => {
+    const { mesh, alice, bob, carol } = await trio();
+    mesh.setEdge(bob, carol, false);
+    mesh.setEdge(alice, carol, false);
+    const id = ((await bob.sendText("Deploy: running")) as { id: string }).id;
+    await mesh.settle();
+    await bob.sendEdit(id, { v: 1, ts: 1, text: "Deploy: done" });
+    await mesh.settle();
+    const toCarol = (t: string) => mesh.sent.find(f => f.from === bob.myKey && f.to === carol.myKey && f.frame.t === t)!.frame;
+    // The edit overtakes its message: Carol's app takes it once, and holds it a minute at most.
+    await carol.handle(bob.myKey, clone(toCarol(GROUP_EDIT_FRAME)));
+    expect(mesh.of(carol)).toEqual([{ id, sender: bob.myKey, e: 1, ts: 1, m: "Deploy: done" }]);
+    // Copies after it (the author's resend, a member's catch-up) are still dropped as copies.
+    await bob.sendEdit(id, { v: 1, ts: 1, text: "Deploy: done" }, carol.myKey);
+    await carol.handle(bob.myKey, clone(toCarol(GROUP_EDIT_FRAME)));
+    await carol.handle(alice.myKey, clone(toCarol(GROUP_EDIT_FRAME)));
+    expect(mesh.of(carol)).toHaveLength(1);
+    // The message comes: its app is handed the edit again first, from the state, whatever it still holds.
+    const order: string[] = [];
+    const counted = mesh.edits.get(carol.myKey)!, inbox = mesh.messages.get(carol.myKey)!;
+    counted.push = (...e) => { order.push("edit"); return Array.prototype.push.apply(counted, e); };
+    inbox.push = (...m) => { order.push("message"); return Array.prototype.push.apply(inbox, m); };
+    const said = mesh.sent.length;
+    await carol.handle(bob.myKey, clone(toCarol("group-msg")));
+    await mesh.settle();
+    expect(order).toEqual(["edit", "message"]);
+    expect(mesh.of(carol).at(-1)).toEqual({ id, sender: bob.myKey, e: 1, ts: 1, m: "Deploy: done" });
+    expect(mesh.sent.slice(said).some(f => f.frame.t === GROUP_EDIT_FRAME)).toBe(false);
+    // A message with no edit taken before it hands none.
+    order.length = 0;
+    mesh.setEdge(bob, carol, true);
+    await bob.sendText("next");
+    await mesh.settle();
+    expect(order).toEqual(["message"]);
   });
 
   it("a removed member's edits are dropped, even of what it sent while a member", async () => {
@@ -331,6 +367,23 @@ describe("group-edit frames (a private group)", () => {
     await bob.sendEdit(ids[69], { v: 2, ts: 2, text: "edited again" });
     await mesh.settle();
     expect((alice.state.relayEdits ?? []).map(f => [f.n, f.v])).toEqual(ids.slice(-64).map((id, i) => [meshMessageRef(id)!.n, i === 63 ? 2 : 1]));
+  });
+
+  it("a member handing an author's old edits on again, more than the log holds, does not hold back the author's next one", async () => {
+    const { mesh, alice, bob, carol } = await trio();
+    const ids: string[] = [];
+    for (let i = 0; i < 140; i++) { mesh.tick(400); ids.push(((await bob.sendText(`line ${i}`)) as { id: string }).id); }
+    for (const [i, id] of ids.entries()) { mesh.tick(400); await bob.sendEdit(id, { v: 1, ts: 10 + i, text: "edited" }); }
+    await mesh.settle();
+    const old = mesh.sent.filter(f => f.frame.t === GROUP_EDIT_FRAME && f.from === bob.myKey && f.to === carol.myKey).map(f => f.frame);
+    expect(old).toHaveLength(140);
+    // Carol hands them all to Alice again, twice over, at once: past the log's 64, each is one Alice no longer holds.
+    mesh.tick(10_000);
+    for (let round = 0; round < 2; round++) for (const f of old) await alice.handle(carol.myKey, clone(f));
+    const before = mesh.of(alice).length;
+    await bob.sendEdit(ids[0], { v: 2, ts: 10_000, text: "edited again" });
+    await mesh.settle();
+    expect(mesh.of(alice).slice(before).map(e => [e.id, e.e, e.m])).toEqual([[ids[0], 2, "edited again"]]);
   });
 
   it("someone admitted after the message is not sent its edits, and could not open them", async () => {
@@ -554,11 +607,53 @@ describe("mentions carried into an edited text", () => {
     expect(carryMentions(before, "nobody", [], false)).toEqual([]);
   });
 
+  it("stay only on a whole word, as the composer names one", () => {
+    const ann = createIdentity().pubKeyZ32;
+    // "@Ann" grown into "@Annabel" is no longer Ann: she is not named (nor woken) by the edit.
+    expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, "hi @Annabel", [], false)).toEqual([]);
+    expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, "hi @Ann_2 and @Ann9", [], false)).toEqual([]);
+    expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, "hi @Annélie", [], false)).toEqual([]);
+    // A letter or digit outside the BMP goes on with the word too (read as one character, not half of one).
+    for (const next of ["𝒜", "𠀀", "\u{1E900}", "\u{104B0}", "\u{1D7CE}"]) {
+      expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, `hi @Ann${next} x`, [], false), next).toEqual([]);
+    }
+    // A longer word first, the real "@Ann" later: the mention moves to the real one.
+    expect(carryMentions({ text: "@Ann hi", mentions: [{ k: ann, o: 0, l: 4 }] }, "@Annabel and @Ann hi", [], false)).toEqual([{ k: ann, o: 13, l: 4 }]);
+    // Ended by a space, punctuation, an emoji or the end of the text, it still stands.
+    expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, "hi @Ann, @Ann", [], false)).toEqual([{ k: ann, o: 3, l: 4 }]);
+    expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, "@Ann🙂 hi", [], false)).toEqual([{ k: ann, o: 0, l: 4 }]);
+    // A name of several words: only what follows its last word counts.
+    expect(carryMentions({ text: "hi @Ann Lee", mentions: [{ k: ann, o: 3, l: 8 }] }, "hi @Ann Leeds, @Ann Lee!", [], false)).toEqual([{ k: ann, o: 15, l: 8 }]);
+  });
+
   it("take those added while editing, which win where they overlap", () => {
     const dave = createIdentity().pubKeyZ32;
     expect(carryMentions(before, "hi @Bob and @Dave", [{ k: dave, o: 12, l: 5 }], false)).toEqual([{ k: bob, o: 3, l: 4 }, { k: dave, o: 12, l: 5 }]);
     expect(carryMentions(before, "hi @Bob", [{ k: dave, o: 3, l: 4 }], false)).toEqual([{ k: dave, o: 3, l: 4 }]);
     expect(carryMentions({ text: "@all go", mentions: [{ k: "*", o: 0, l: 4 }] }, "@all go now", [], false)).toEqual([]);
     expect(carryMentions({ text: "@all go", mentions: [{ k: "*", o: 0, l: 4 }] }, "@all go now", [], true)).toEqual([{ k: "*", o: 0, l: 4 }]);
+  });
+
+  it("keep every name when one starts with another's words, the longer on its own place", () => {
+    const ann = createIdentity().pubKeyZ32, annLee = createIdentity().pubKeyZ32, annLeeSmith = createIdentity().pubKeyZ32;
+    // Ann Lee picked while editing holds "@Ann Lee": Ann moves on to her own "@Ann", not dropped.
+    expect(carryMentions({ text: "@Ann please review", mentions: [{ k: ann, o: 0, l: 4 }] }, "@Ann Lee and @Ann please review", [{ k: annLee, o: 0, l: 8 }], false))
+      .toEqual([{ k: annLee, o: 0, l: 8 }, { k: ann, o: 13, l: 4 }]);
+    // Both carried, their order swapped: "@Ann" does not take the first words of "@Ann Lee".
+    expect(carryMentions({ text: "@Ann and @Ann Lee", mentions: [{ k: ann, o: 0, l: 4 }, { k: annLee, o: 9, l: 8 }] }, "@Ann Lee and @Ann", [], false))
+      .toEqual([{ k: annLee, o: 0, l: 8 }, { k: ann, o: 13, l: 4 }]);
+    // Three names on the same first words, each on its own place.
+    const three = { text: "@Ann, @Ann Lee, @Ann Lee Smith", mentions: [{ k: ann, o: 0, l: 4 }, { k: annLee, o: 6, l: 8 }, { k: annLeeSmith, o: 16, l: 14 }] };
+    expect(carryMentions(three, "@Ann Lee Smith, @Ann Lee and @Ann", [], false))
+      .toEqual([{ k: annLeeSmith, o: 0, l: 14 }, { k: annLee, o: 16, l: 8 }, { k: ann, o: 29, l: 4 }]);
+    expect(carryMentions(three, "@Ann Lee Smith and @Ann", [], false)).toEqual([{ k: annLeeSmith, o: 0, l: 14 }, { k: ann, o: 19, l: 4 }]);
+    // A shorter name never lands inside a longer one's place: with no "@Ann" of her own, Ann is left out.
+    expect(carryMentions({ text: "@Ann hi @Ann Lee", mentions: [{ k: ann, o: 0, l: 4 }, { k: annLee, o: 8, l: 8 }] }, "@Ann Lee hi", [], false))
+      .toEqual([{ k: annLee, o: 0, l: 8 }]);
+  });
+
+  it("leave out a carried mention whose only place one added while editing holds", () => {
+    const ann = createIdentity().pubKeyZ32, annLee = createIdentity().pubKeyZ32;
+    expect(carryMentions({ text: "hi @Ann", mentions: [{ k: ann, o: 3, l: 4 }] }, "hi @Ann Lee", [{ k: annLee, o: 3, l: 8 }], false)).toEqual([{ k: annLee, o: 3, l: 8 }]);
   });
 });

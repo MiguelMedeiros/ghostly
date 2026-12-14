@@ -1,8 +1,11 @@
 import { closeSync, openSync, readSync, type Stats, statSync } from "node:fs";
+import { sep } from "node:path";
+import { isatty } from "node:tty";
 import { reactionEmoji } from "@ghostly/core";
 // From its own module, not the package: the command table is read by every command, and the package is all of the
 // protocol (~100 ms to load), which a command a daemon answers never needs.
 import { CRON_LINE, ITEM_STATES, PR_CHECKS, PR_STATES, ROUTINE_STATES, RUN_RESULTS, STATUS_CARD_LIMITS, TASK_STATUSES, cardLine, cardUrl, statusCardBytes } from "@ghostly/core/statusCards";
+import { cleanName } from "../apiKit";
 import { decimalNumber, type OptionSpec, type Parsed } from "../args";
 import { CliError, localFileError, shownValue } from "../errors";
 import { userPath } from "../profiles";
@@ -21,6 +24,8 @@ export interface Command {
   args?: string[];
   /** The words a positional takes, by its name in `args`: any other is a usage error before the profile opens. */
   words?: Record<string, readonly string[]>;
+  /** What to do instead, said after that usage error for a word another command takes (`wallet faucet bitcoin`). */
+  wordHints?: Record<string, (word: string) => string | undefined>;
   params?: (parsed: Parsed, args: Record<string, string | undefined>) => Record<string, unknown>;
   /**
    * A command that runs here, on files, with no profile or daemon (the publisher tools of WISP 1200): its answer is
@@ -55,6 +60,22 @@ export function here(path: unknown): string | undefined {
 }
 
 /**
+ * `here` for a file a command writes (`app publish --out` and `--key`, `listen --cursor`): a separator at its end names
+ * a folder, which resolving the path drops. Before, "--out sub/" with no sub folder wrote the bundle as a file named sub
+ * (and the next publish packed it). One not there is refused as `file save --path` refuses it; a folder that is there
+ * is the command's to answer, as without the slash.
+ */
+export function fileHere(path: unknown): string | undefined {
+  const resolved = here(path);
+  if (resolved === undefined || !((path as string).endsWith("/") || (path as string).endsWith(sep))) return resolved;
+  let there: Stats | undefined;
+  try { there = statSync(resolved); } catch { /* said below */ }
+  if (!there) throw new CliError("not_found", `No such folder: ${resolved} (make it first, or name a file in a folder that is there)`);
+  if (!there.isDirectory()) throw new CliError("not_found", `${resolved} is a file, not a folder: name a file in a folder that is there`);
+  return resolved;
+}
+
+/**
  * A path on this machine a command reads (`file send`, a picture, `profile backup --out`'s folder), looked at before the
  * profile opens: one not there is not_found (`missing`, or "No such file or folder"), one not allowed refused. Before, a
  * one-shot opened the profile and went online first (~1 s on a big profile) to say so. The API keeps its check for
@@ -86,6 +107,7 @@ export const STDIN_TOO_BIG = "More than 16 MiB came on stdin, more than any comm
  * create a string longer than 0x1fffffe8 characters", and past 16 MiB a daemon cut the line ("The daemon went away").
  */
 export function readInput(file: string | 0): string {
+  if (file === 0) noteTerminalRead();
   const fd = file === 0 ? 0 : openSync(file, "r");
   try {
     const chunks: Buffer[] = [];
@@ -99,6 +121,20 @@ export function readInput(file: string | 0): string {
       chunks.push(chunk.subarray(0, read));
     }
   } finally { if (file !== 0) closeSync(fd); }
+}
+
+/** What a read of stdin says first on a terminal: how to end what is typed there. */
+export const TERMINAL_READ = `Reading from the terminal: end with ${process.platform === "win32" ? "Ctrl-Z, then Enter" : "Ctrl-D"}`;
+
+/**
+ * Before every read of stdin (`readInput(0)`, main.ts's `readStdin`): on a terminal, one line on stderr saying how the
+ * input ends. `engine <method> -`, `send --stdin`, `app send … -` and a card's `--json -` sat there with no word until
+ * Ctrl-D, while the commands that refuse a terminal say so before they read. Never on stdout, nor on a pipe or a file.
+ * `isatty(0)`, not `process.stdin.isTTY`: making `process.stdin` turns a pipe non-blocking, and `readSync(0)` then
+ * fails with EAGAIN while the writer is slow.
+ */
+export function noteTerminalRead(tty = isatty(0), write: (text: string) => void = (text) => { process.stderr.write(text); }): void {
+  if (tty) write(`ghostly: ${TERMINAL_READ}\n`);
 }
 
 /**
@@ -198,6 +234,28 @@ export function typingWords(options: Parsed["options"]): { kind?: string; status
   }
   typingStatus(status, "--status", "usage");
   return { kind: options.kind as string | undefined, status };
+}
+
+/**
+ * A name the engine stores (`group create|rename <name...>`, `service add <name>`), refused before the profile opens
+ * when nothing in it shows once cleaned as the engine stores a name (apiKit `cleanName`, the one its `shownName` refuses
+ * as `bad_request`): spaces only, a zero-width space. A usage error (exit 2) that names the argument or option, as
+ * `--name` of `profile create|set` is. Before, a one-shot made and opened the profile and went online first (0.4 to
+ * 1.3 s), then the engine answered `bad_request` (exit 1) in words that named no argument. The API keeps its check for
+ * socket callers. Given back as it came: the engine cleans it. A missing value (only a caller that skips the line's own
+ * check of required arguments has none) comes back as it is, for the engine to refuse as before.
+ */
+export function shownWord<T extends string | undefined>(value: T, name: string, empty = ""): T {
+  if (value !== undefined && !cleanName(value, Infinity)) throw new CliError("usage", `${name} needs a character that shows${empty}`);
+  return value;
+}
+
+/**
+ * A chat's name on this side (`chat rename [name...]`, `--label` of `invite create|join`): blank (spaces, or "") is no
+ * name, as the engine takes it (api.ts `chatName`: the contact's own), and anything else is checked as `shownWord` checks.
+ */
+export function chatLabel(value: string | undefined, name: string): string | undefined {
+  return value === undefined || !value.trim() ? value : shownWord(value, name, " (an empty one gives back the contact's own)");
 }
 
 /**
@@ -515,7 +573,9 @@ export function cardTime(value: unknown, flag: string, forms = `a time in millis
   const text = String(value).trim();
   const day = ISO_DAY.exec(text);
   const ms = /^\d+$/.test(text) ? milliseconds(text, flag) : Date.parse(day ? `${text}${day[1] ? "" : "-01"}T00:00` : text);
-  if (!Number.isSafeInteger(ms) || ms <= 0) throw new CliError("usage", `--${flag} takes ${forms}, not ${shownValue(value)}`);
+  // Fewer than 10 digits is no card's time: a year alone (`2027`) or a date without its dashes (`20261225`) went out
+  // as a card dated January 1970.
+  if (!Number.isSafeInteger(ms) || ms <= 0 || (/^\d+$/.test(text) && ms < 1e9)) throw new CliError("usage", `--${flag} takes ${forms}, not ${shownValue(value)}`);
   const written = writtenDay(text);
   if (written) {
     const [year, month, date] = written, days = new Date(Date.UTC(year, month, 0)).getUTCDate();

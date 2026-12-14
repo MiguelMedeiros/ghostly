@@ -6,6 +6,7 @@ import { MESSAGE_CHANGES_TICK_MS } from "@ghostly/browser/platform/engine";
 import type { GroupMemberView, GroupView, StoredMessage } from "@ghostly/browser/shared/types";
 import { authorName, othersName } from "../../lib/groups";
 import { groupPayTitle } from "../../lib/groupPayments";
+import { isolate } from "../../lib/ownStatus";
 import { reactionNoteText } from "../../lib/reactions";
 import { saveSession } from "../../lib/storage";
 import { translatorFor, loadLocale } from "../../locales";
@@ -46,14 +47,16 @@ describe("a name that is the app's word for me", () => {
     for (const name of ["Voce", "VOCÊ", "you", "Y‍ou", "ｙｏｕ", "انت", "Tu"]) expect(othersName(name)).toBe(`“${name}”`);
     // A letter of another alphabet that looks the same: Cyrillic о, Greek ο and υ, Cyrillic у and Т, Greek Τ.
     for (const name of ["Yоu", "Yοu", "Yoυ", "уou", "Тu", "Τu", "Vосê"]) expect(othersName(name)).toBe(`“${name}”`);
+    // Armenian ս and օ, Lisu ꓬꓳꓴ, Cherokee Ꭹ, a small capital ᴜ, Coptic ⲟ, and a letter of a script no list holds.
+    for (const name of ["Yoս", "Yօս", "ꓬꓳꓴ", "Ꭹou", "Yoᴜ", "Yⲟu", "Youഠ"]) expect(othersName(name)).toBe(`“${name}”`);
     for (const name of ["Youssef", "Your mom", "Alice", "Tu Anh", "Me"]) expect(othersName(name)).toBe(name);
   });
 
   it("the chat list's reaction line of a contact named so is not mine", async () => {
     const note = (by: "me" | "peer") => ({ at: 1, by, emoji: "❤️", snippet: "hi", mine: true });
     const en = translatorFor("en");
-    expect(reactionNoteText(note("peer"), "You", en)).toBe("“You” reacted ❤️ to \"hi\"");
-    expect(reactionNoteText(note("me"), "Ana", en)).toBe("You reacted ❤️ to \"hi\"");
+    expect(reactionNoteText(note("peer"), "You", en)).toBe(`${isolate("“You”")} reacted ❤️ to "${isolate("hi")}"`);
+    expect(reactionNoteText(note("me"), "Ana", en)).toBe(`You reacted ❤️ to "${isolate("hi")}"`);
     await loadLocale("pt");
     const pt = translatorFor("pt");
     expect(reactionNoteText(note("peer"), "Você", pt)).not.toBe(reactionNoteText(note("me"), "Ana", pt));
@@ -108,7 +111,7 @@ describe("a group whose admin or member is named as the app calls me", () => {
     expect(authorName(group, ADMIN)).toBe("“you”");
     expect(authorName(group, ME)).toBe("You");
     expect(authorName({ ...group, formerNames: { [BOB]: "You" } }, BOB)).toBe("“You”");
-    expect(groupPayTitle({ kind: "payment", id: "p", from: ADMIN, to: OTHER } as never, group)).toBe("“you” sent Carol");
+    expect(groupPayTitle({ kind: "payment", id: "p", from: ADMIN, to: OTHER } as never, group)).toBe("\u2068“you”\u2069 sent \u2068Carol\u2069");
   });
 });
 
