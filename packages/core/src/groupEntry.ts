@@ -7,7 +7,7 @@ import { GROUP_ID, MEMBER_KEY } from "./groupCommits";
 import { identityFromSeed, publicKeyFromZ32, type Identity } from "./identity";
 import { trimEndOf, unwrapPasted } from "./text";
 import type { LinkParams } from "./invite";
-import type { GhostRecord } from "./pkarr";
+import { PKARR_FUTURE_SKEW_MS, type GhostRecord } from "./pkarr";
 
 /**
  * A group's public entry link (`group-entry/1`, WISP 902 § Entry link): one
@@ -33,6 +33,12 @@ const PREFIX = "group1";
 export const KNOCK_TTL_MS = 3 * 60_000;
 /** Knocks a record keeps: joiners share one Pkarr packet, so it holds the latest few. */
 export const MAX_KNOCKS = 6;
+/**
+ * A knock dated further ahead of the reader's clock than this is nobody: it would not age out for as long as it is
+ * ahead. As far as two clocks are taken to differ (`PKARR_FUTURE_SKEW_MS`): a joiner whose clock runs two minutes
+ * ahead of the door's still gets in.
+ */
+export const KNOCK_AHEAD_MS = PKARR_FUTURE_SKEW_MS;
 const KNOCK_LABEL = "_knock";
 const NONCE_LENGTH = 24;
 
@@ -100,8 +106,12 @@ export function knockRecords(link: GroupEntryLink, knocks: Knock[]): GhostRecord
   return [{ label: KNOCK_LABEL, value: toBase64Url(concatBytes(nonce, box)) }];
 }
 
-/** Knocks that open with the link's key and are well formed; anything else is nobody. */
-export function readKnocks(link: GroupEntryLink, records: GhostRecord[]): Knock[] {
+/**
+ * Knocks that open with the link's key and are well formed; anything else is nobody. So is one dated past
+ * `KNOCK_AHEAD_MS` ahead of `now`: written once by anyone holding the link, it stayed fresh for good, and the door
+ * opened entry sessions for its keys again and again.
+ */
+export function readKnocks(link: GroupEntryLink, records: GhostRecord[], now = Date.now()): Knock[] {
   const value = records.find(r => r.label === KNOCK_LABEL)?.value;
   if (!value || value.length > 900) return [];
   try {
@@ -109,7 +119,7 @@ export function readKnocks(link: GroupEntryLink, records: GhostRecord[]): Knock[
     const body = xchacha20poly1305(knockMaterial(link, "knock key"), bytes.slice(0, NONCE_LENGTH), utf8Encode(link.g)).decrypt(bytes.slice(NONCE_LENGTH));
     const parsed: unknown = JSON.parse(utf8Decode(body));
     if (!Array.isArray(parsed)) return [];
-    return parsed.slice(0, MAX_KNOCKS).flatMap(entry => Array.isArray(entry) && typeof entry[0] === "string" && MEMBER_KEY.test(entry[0]) && Number.isSafeInteger(entry[1])
+    return parsed.slice(0, MAX_KNOCKS).flatMap(entry => Array.isArray(entry) && typeof entry[0] === "string" && MEMBER_KEY.test(entry[0]) && Number.isSafeInteger(entry[1]) && entry[1] <= now + KNOCK_AHEAD_MS
       ? [{ key: entry[0], ts: entry[1] as number }] : []);
   } catch { return []; }
 }

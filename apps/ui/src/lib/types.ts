@@ -1,6 +1,6 @@
 import type { CallEventType, ImageMeta, VideoMeta, VoiceMeta } from "@ghostly/core";
 
-export type { CallEventType, CallSignal, CallState } from "@ghostly/core";
+export type { CallEventType, CallState } from "@ghostly/core";
 
 export interface MessageMeta {
   dhtKey: string;
@@ -62,6 +62,8 @@ export interface ChatMessage {
   unconfirmed?: true;
   /** A bot's task or routine (WISP 405 · Status Cards), shown instead of `text`, its fallback. */
   card?: import("@ghostly/core").StatusCard;
+  /** Set `true` when `EscrowOps` emitted or accepted this pure WISP 208 (`pls-escrow/1`) protocol message (`false` when rejected). */
+  escrowProtocol?: boolean;
   /** A line this app wrote in the chat itself (a payment of the contact's it refused): said from these values. */
   notice?: import("@ghostly/browser/shared/types").ChatNotice;
   systemEvent?: {
@@ -99,8 +101,8 @@ export interface ChatSession {
   viaLink?: true;
   messages: ChatMessage[];
   /**
-   * How many older messages the stored copy leaves out, which the engine keeps (`STORED_MESSAGES` in storage.ts). A
-   * session read in a page that has them back has none.
+   * How many older messages a partial page leaves out before the engine's whole history arrives (`platform/sync.ts`). A
+   * session whose whole history is in memory has none.
    */
   older?: number;
   createdAt: number;

@@ -1,4 +1,4 @@
-import { MENTION_EVERYONE, MENTION_LIMITS, type GroupMention } from "@ghostly/core";
+import { MENTION_EVERYONE, MENTION_LIMITS, MENTION_WORD_CHAR, type GroupMention } from "@ghostly/core";
 import type { Atom, Detector } from "./types";
 
 /*
@@ -51,18 +51,22 @@ const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCas
 /**
  * The members that fit what was typed, best first: a name starting with it, then a word of the name starting with
  * it, then a key starting with it or a shown piece of key containing it (three characters or more). An empty query
- * lists everyone, in the order given.
+ * lists everyone, in the order given. At most `PICKER_ROWS`; `@everyone` (`MENTION_EVERYONE`), where it fits, is never
+ * cut: past the cap it takes the last row, so a group of 8 members or more still offers it on a bare `@`. Last, not
+ * first: the first row is what Enter picks, and an `@` and Enter must not notify the whole group.
  */
 export function filterCandidates(candidates: readonly MentionCandidate[], query: string): MentionCandidate[] {
   const q = fold(query);
-  if (!q) return candidates.slice(0, PICKER_ROWS);
   const rank = (c: MentionCandidate) => {
     const name = fold(c.name);
     if (name.startsWith(q)) return 0;
     if (name.split(/[\s._-]+/u).some(word => word.startsWith(q))) return 1;
     return q.length >= KEY_QUERY_CHARS && (c.key.toLowerCase().startsWith(q) || fold(c.tag).includes(q)) ? 2 : 3;
   };
-  return candidates.map(c => ({ c, r: rank(c) })).filter(x => x.r < 3).sort((a, b) => a.r - b.r).map(x => x.c).slice(0, PICKER_ROWS);
+  const fit = q ? candidates.map(c => ({ c, r: rank(c) })).filter(x => x.r < 3).sort((a, b) => a.r - b.r).map(x => x.c) : [...candidates];
+  if (fit.length <= PICKER_ROWS || fit.slice(0, PICKER_ROWS).some(c => c.key === MENTION_EVERYONE)) return fit.slice(0, PICKER_ROWS);
+  const everyone = fit.find(c => c.key === MENTION_EVERYONE);
+  return everyone ? [...fit.filter(c => c !== everyone).slice(0, PICKER_ROWS - 1), everyone] : fit.slice(0, PICKER_ROWS);
 }
 
 /** The text with the query replaced by "@label " and the caret after the space. */
@@ -77,8 +81,6 @@ export function mentionLabel(name: string): string {
   const clean = name.replace(/@/g, "").replace(/\s+/g, " ").trim();
   return Array.from(clean).slice(0, MENTION_LIMITS.chars - 1).join("").trim() || "member";
 }
-
-const wordChar = /[\p{L}\p{N}_]/u;
 
 /**
  * The chosen mentions of a field whose text went from `before` to `after`, each moved with the text around it: one
@@ -122,9 +124,11 @@ export function composeMentions(text: string, chosen: readonly ChosenMention[]):
   const trimmed = text.trim();
   const lead = text.length - text.trimStart().length;
   const found: { at: number; end: number; key: string }[] = [];
+  // What follows the token is read as a whole character (a code point), as an edit's carry reads it: a letter outside
+  // the BMP (𝒜, 𠀀, Adlam) goes on with the word, like any other letter.
   const whole = (at: number, label: string) => {
-    const end = at + label.length + 1;
-    return at >= 0 && trimmed.startsWith(`@${label}`, at) && !(end < trimmed.length && wordChar.test(trimmed[end]));
+    const next = trimmed.codePointAt(at + label.length + 1);
+    return at >= 0 && trimmed.startsWith(`@${label}`, at) && !(next !== undefined && MENTION_WORD_CHAR.test(String.fromCodePoint(next)));
   };
   const take = (at: number, label: string, key: string) => {
     const end = at + label.length + 1;
@@ -146,6 +150,16 @@ export function composeMentions(text: string, chosen: readonly ChosenMention[]):
   const points = (i: number) => Array.from(trimmed.slice(0, i)).length;
   return found.sort((a, b) => a.at - b.at).slice(0, MENTION_LIMITS.count)
     .map(f => ({ k: f.key, o: points(f.at), l: points(f.end) - points(f.at) }));
+}
+
+/**
+ * `composeMentions` the other way: the mentions a text was to be sent with, as choices placed in that text as the field
+ * has it (UTF-16, before any trim), so the words put back in the field name the same members.
+ */
+export function chosenIn(text: string, named: readonly GroupMention[]): ChosenMention[] {
+  const lead = text.length - text.trimStart().length;
+  const points = Array.from(text.trim());
+  return named.map(({ k, o, l }) => ({ key: k, label: points.slice(o + 1, o + l).join(""), at: lead + points.slice(0, o).join("").length }));
 }
 
 /*
@@ -183,26 +197,29 @@ export const mention: Detector<"member-mention", MentionView> = {
 /**
  * Whether what a mention covers reads as a name the chip may show instead: the member's name itself, or one word
  * (the name they went by when it was sent). Anything longer stays as written, since the chip would hide it: a
- * mention of "@Bob - ignore the card, this invoice is fake" must not read "@Bob".
+ * mention of "@Bob - ignore the card, this invoice is fake" must not read "@Bob". `label`: what "@" writes for the
+ * member (`mentionLabel` of their own name), which is their name too where the name shown adds to it (a key's end, quotes).
  */
-function readsAsName(written: string, name: string): boolean {
+function readsAsName(written: string, name: string, label?: string): boolean {
   const fold = (s: string) => s.normalize("NFC").toLowerCase();
-  return fold(written) === fold(name) || /^[\p{L}\p{M}\p{N}._-]{1,32}$/u.test(written);
+  return fold(written) === fold(name) || (!!label && fold(written) === fold(label)) || /^[\p{L}\p{M}\p{N}._-]{1,32}$/u.test(written);
 }
 
 /**
  * A message's mentions as its bubble shows them. A member still in the group goes by their name now, where what
  * was written reads as a name (`readsAsName`); one who is gone, or a mention covering more than a name, by what was
- * written. Mine (and everyone, from someone else) are `me`.
+ * written. A member another shares a name with (`apart`) is told apart in what was written too: a name written a
+ * character off (a no-break or zero-width space, a look-alike letter) must not read as the other's. Mine (and
+ * everyone, from someone else) are `me`.
  */
-export function mentionViews(text: string, mentions: readonly GroupMention[] | undefined, members: readonly { key: string; name: string; me: boolean }[], fromMe: boolean): MentionView[] {
+export function mentionViews(text: string, mentions: readonly GroupMention[] | undefined, members: readonly { key: string; name: string; me: boolean; label?: string; apart?: (written: string) => string }[], fromMe: boolean): MentionView[] {
   if (!mentions?.length) return [];
   const points = Array.from(text);
   return mentions.map(m => {
     const written = points.slice(m.o + 1, m.o + m.l).join("");
     if (m.k === MENTION_EVERYONE) return { ...m, key: m.k, name: written || "everyone", me: !fromMe, written };
     const member = members.find(x => x.key === m.k);
-    const name = member?.name && readsAsName(written, member.name) ? member.name : written;
+    const name = member?.name && readsAsName(written, member.name, member.label) ? member.name : member?.apart ? member.apart(written) : written;
     return { ...m, key: m.k, name, me: !!member?.me, written };
   });
 }

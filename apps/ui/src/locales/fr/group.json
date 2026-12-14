@@ -6,6 +6,7 @@
     "connectingCommunity": "Vous êtes dans le groupe. Les messages partent dès qu'un membre est joint.",
     "connectingMembers": "Vous êtes dans le groupe. Les messages partent dès qu'un membre est joint.",
     "editFailed": "Impossible de modifier le message",
+    "escrowNeedThree": "Le séquestre nécessite au moins 3 membres dans le groupe",
     "gone": "Ce groupe n'est plus sur cet appareil.",
     "invitation": "Invitation de {{contact}}",
     "invitationUnknown": "Invitation d'un contact",
@@ -103,7 +104,7 @@
   "hubs": {
     "auto": "Hub s'il reste allumé",
     "badge": "hub",
-    "choice": "Hub",
+    "choiceFor": "Rôle de hub de {{name}}",
     "exclude": "Jamais hub",
     "note": "Un hub transmet les messages du groupe aux membres qui lui sont connectés. Il voit qui parle et quand, pas ce qui est dit.",
     "pin": "Toujours hub"
@@ -206,6 +207,8 @@
   },
   "makeAdmin": {
     "body": "Vous ne serez plus l'admin. Seule la personne {{name}} pourra renommer le groupe, changer sa photo et son lien, inviter ou retirer des membres, et vous rendre le rôle.",
+    "invitesWithdrawn": "Vos invitations à {{names}} sont retirées. {{name}} peut leur en envoyer de nouvelles.",
+    "invitesWithdrawn_one": "Votre invitation à {{names}} est retirée. {{name}} peut lui en envoyer une nouvelle.",
     "title": "Faire de {{name}} l'admin ?"
   },
   "member": {
@@ -254,7 +257,9 @@
     "forget": "Supprimer de cet appareil",
     "leave": "Quitter le groupe",
     "members": "Membres…",
-    "rotate": "Renouveler les clés"
+    "rotate": "Renouveler les clés",
+    "rotated": "Clés renouvelées : les membres reçoivent les nouvelles clés",
+    "rotating": "Renouvellement des clés…"
   },
   "others": {
     "body": "Qui connaît l'identifiant d'un groupe peut créer son propre groupe avec, et un seul d'entre eux peut être sur cet appareil. Gardez celui-ci ou passez à l'autre : changer quitte celui-ci et le supprime de cet appareil.",

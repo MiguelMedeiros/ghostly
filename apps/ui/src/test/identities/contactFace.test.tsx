@@ -10,6 +10,7 @@ import {
 import { Sidebar } from "../../components/Sidebar";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { deleteSession, saveSession } from "../../lib/storage";
+import type { Language } from "../../lib/settings";
 import type { ChatSession } from "../../lib/types";
 import { GroupChat } from "../../pages/GroupChat";
 import { choose, optionsOf } from "../select";
@@ -40,9 +41,9 @@ const choosePubky = () => setFaceChoice(PEER, { provider: "pubky", subject: PUBK
 
 /** Where the app is: nothing about the marks' card opens the chat. */
 function Where() { return <p data-testid="where">{useLocation().pathname}</p>; }
-function list(received: ReceivedIdentityView[]) {
+function list(received: ReceivedIdentityView[], language?: Language) {
   fakeEngine.on("loadPublicProfile", () => undefined);
-  const shown = renderApp(<UpdateProvider><Sidebar /><Where /></UpdateProvider>);
+  const shown = renderApp(<UpdateProvider><Sidebar /><Where /></UpdateProvider>, { language });
   act(() => fakeEngine.update(withReceived(received)));
   return shown;
 }
@@ -195,6 +196,19 @@ describe("the marks' card in the chat list", () => {
     void user;
   });
 
+  // The hosts as the language lists them, each its own <bdi>: an English ", " between them read wrong in Japanese and Arabic.
+  it.each([
+    ["ja", "nexus.pubky.app、homeserver.example から読み込み"],
+    ["ar", "حُمّل من nexus.pubky.app وhomeserver.example"],
+  ] as const)("in %s, names the hosts the profile was loaded from the way the language lists them", async (language, text) => {
+    saveSession(chat());
+    list([pubky({ publicProfile: profile({ hosts: ["nexus.pubky.app", "homeserver.example"] }) })], language);
+    fireEvent.pointerOver(within(within(row()).getByTestId("contact-marks")).getByTestId("contact-mark"), { pointerType: "mouse" });
+    const tip = await screen.findByTestId("contact-marks-tip");
+    expect(within(tip).getByTestId("identity-tip-source").textContent).toBe(text);
+    expect([...within(tip).getByTestId("identity-tip-source").querySelectorAll("bdi")].map((b) => b.textContent)).toEqual(["nexus.pubky.app", "homeserver.example"]);
+  });
+
   it("opens on keyboard focus with every mark, and Escape closes it", async () => {
     saveSession(chat());
     const { user } = list([pubky(), nostr()]);
@@ -331,5 +345,52 @@ describe("a group", () => {
     // The nickname given here still keeps the chosen identity's name off the member.
     await user.type(screen.getByRole("textbox"), "@");
     expect(within(screen.getByTestId("mention-picker")).getAllByRole("option").map(o => o.textContent)).toEqual(["Ghost Bob…" + ALICE.slice(-6), "Bob…" + BOB.slice(-6)]);
+  });
+
+  it("names a member and a contact to invite by their chosen identity in the members dialog, while a nickname wins for inviting and leaves the member's group name", async () => {
+    const PEER_INVITE = "q".repeat(52), NOSTR_INVITE = "b".repeat(64);
+    const carolNostr = nostr({ id: "nostr-2", subject: NOSTR_INVITE, verified: { subject: NOSTR_INVITE, source: "Nostr signature" }, publicProfile: profile({ name: "Carol on Nostr", hosts: ["relay.damus.io"] }) });
+    saveSession(chat());
+    saveSession(chat({ id: "invite-chat", peerPubKeyB64: PEER_INVITE, nick: "Nostr Carol" }));
+    choosePubky();
+    setFaceChoice(PEER_INVITE, { provider: "nostr", subject: NOSTR_INVITE });
+    const adminGroup = groupView({
+      profile: "mesh", status: "active", epoch: 1, isAdmin: true, myKey: ME,
+      members: [member({ key: ME, role: "admin", me: true }), member({ key: ALICE, nick: "Ghost Bob" }), member({ key: BOB, nick: "Bob" })],
+      memberLinks: { "link-1": ALICE },
+    });
+    const links = [
+      linkView({ id: "link-1", profile: "paired-chat/1", peerPubKeyZ32: PEER, peerNick: "Ghost Bob", identities: identitiesView({ received: [pubky()] }) }),
+      linkView({ id: "link-2", profile: "paired-chat/1", peerPubKeyZ32: PEER_INVITE, peerNick: "Nostr Carol", groups: true, dataLink: "open", identities: identitiesView({ received: [carolNostr] }) }),
+    ];
+    fakeEngine.on("groupMessages", () => []).on("updateSettings", () => undefined).on("loadPublicProfile", () => undefined);
+    fakeEngine.update({ groups: [adminGroup], links });
+    const { user } = renderApp(<Routes><Route path="/group/:groupId" element={<GroupChat />} /></Routes>, { route: "/group/group-1" });
+
+    await user.click(screen.getByTestId("group-members"));
+    const dialog = screen.getByTestId("group-members-dialog");
+    const aliceRow = within(dialog).getAllByTestId("group-member").find(el => el.getAttribute("data-key") === ALICE)!;
+    expect(within(aliceRow).getByTestId("group-member-name")).toHaveTextContent("Alice Liddell");
+
+    await user.click(within(aliceRow).getByTestId("group-remove-member"));
+    expect(screen.getByTestId("group-remove-dialog")).toHaveTextContent("Alice Liddell");
+    await user.click(within(screen.getByTestId("group-remove-dialog")).getByRole("button", { name: "Cancel" }));
+
+    await user.click(within(aliceRow).getByTestId("group-make-admin"));
+    expect(screen.getByTestId("group-make-admin-dialog")).toHaveTextContent("Alice Liddell");
+    await user.click(within(screen.getByTestId("group-make-admin-dialog")).getByRole("button", { name: "Cancel" }));
+
+    const inviteRow = within(dialog).getByTestId("group-invite-contact");
+    expect(inviteRow).toHaveTextContent("Carol on Nostr");
+    expect(within(inviteRow).getByTestId("group-invite")).toHaveAccessibleName(/Carol on Nostr/);
+
+    // A local nickname wins in the Invite list (as in the chat list), and keeps the public-profile override off the group roster.
+    act(() => {
+      saveSession(chat({ label: "Mom" }));
+      saveSession(chat({ id: "invite-chat", peerPubKeyB64: PEER_INVITE, label: "Aunt", nick: "Nostr Carol" }));
+      window.dispatchEvent(new Event("session-updated"));
+    });
+    expect(within(aliceRow).getByTestId("group-member-name")).toHaveTextContent("Ghost Bob");
+    expect(within(dialog).getByTestId("group-invite-contact")).toHaveTextContent("Aunt");
   });
 });
