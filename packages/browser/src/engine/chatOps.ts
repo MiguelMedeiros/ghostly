@@ -419,6 +419,12 @@ export class ChatOps {
     },
     // A 1:1 chat keeps it on its record, written with `reactionsOut` (`react`); a group on its own, written with each one.
     lastMine: chat => chat.startsWith("group:") ? this.node.groups.record(chat.slice("group:".length))?.reactionsLast : this.node.links.get(chat)?.stored.reactionsLast,
+    // A private group keeps it on its record from the join, or from the first read of its history.
+    joinedKept: (chat, key) => {
+      const kept = chat.startsWith("group:") ? this.node.groups.record(chat.slice("group:".length))?.joinedUnder : undefined;
+      return kept?.key === key ? kept.at : undefined;
+    },
+    keepJoined: (chat, key, at) => { if (chat.startsWith("group:")) this.node.groups.keepJoined(chat.slice("group:".length), key, at); },
   });
 
   /** Updates `reactionNotes` (`lastReaction`) when a reaction or removal arrives over `companion-sync/1`. */
