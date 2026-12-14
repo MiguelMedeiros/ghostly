@@ -1,5 +1,6 @@
 import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { canonicalJsonBytes } from "@ghostly/core";
 import { BUNDLE_URL, FakeNet, REPO, STORE_URL, apps, bundle, bundleIds, emptyProfile, listing, revocation, storeFiles } from "./appsSupport";
 // covers: apps.engine.installed
 
@@ -100,6 +101,18 @@ describe("a version a store revokes while it is fetched or written", () => {
     await store.checkUpdates();
     expect(await store.runCheck({ ref: v1.ref })).toEqual({ status: "revoked", reason: "Leaked key" });
     await expect(store.entry({ ref: v1.ref })).rejects.toThrow(/^revoked/);
+  });
+
+  it("the update check: its publisher revoked the version installed and the update's bundle cannot be written, the revocation is kept", async () => {
+    const { v1, v2, store } = await installed();
+    net.put(`${REPO}/ghostly-revoke.json`, canonicalJsonBytes([await revocation(v1.ref, [v1.digest])]));
+    const target = store as unknown as { writeBundle: (digest: string, bytes: Uint8Array) => Promise<unknown> };
+    vi.spyOn(target, "writeBundle").mockRejectedValue(new Error("storage: The app's files could not be stored on this device (QuotaExceededError)"));
+    expect(await store.checkUpdates()).toEqual([{ ref: v1.ref, outcome: "none", run: { status: "revoked", reason: "Leaked key" } }]);
+    net.put(`${REPO}/ghostly-revoke.json`, canonicalJsonBytes([]));
+    expect(await store.runCheck({ ref: v1.ref })).toEqual({ status: "revoked", reason: "Leaked key" });
+    expect((await store.list())[0]).toMatchObject({ digest: v1.digest });
+    expect(await bundleIds()).toEqual([`app-${v1.digest}`]);
   });
 
   it("Install: revoked while its bundle is written, then the store removed: it is refused and the installed version stays", async () => {

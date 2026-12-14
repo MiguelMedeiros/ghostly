@@ -2350,7 +2350,7 @@ export class Apps {
     const storesUnreached = stores.some((s) => this.unreachedStores.has(s.key));
     // A few apps at a time: each waits on its publisher's files (and its sources' peeks), so one after the other a
     // check took the app count times the round trip. The results stay in the installed order. An app whose check fails
-    // (a bundle write refused on a full disk) is left out, as one uninstalled meanwhile is: a throw would end the check
+    // (its record cannot be written) is left out, as one uninstalled meanwhile is: a throw would end the check
     // while the other workers still run, and the next check would start beside them.
     this.revocationSplits = new Map();
     this.revocationReads = new Map();
@@ -2536,7 +2536,10 @@ export class Apps {
       // Judged again with the stores as held now: a store's index read while the bundle downloaded may revoke it.
       if (this.runStatus(version, await this.heldViews(), app.revocations).status !== "ok") { skip(); continue; }
       if (app.pending && version.sequence < app.pending.sequence) { skip(); continue; }
-      const files = await this.writeBundle(version.digest, bytes);
+      // A write refused (a full disk) takes nothing, but the check goes on: the revocations it read are kept below, so a
+      // version revoked meanwhile stops even while its update cannot be stored. The next candidate would be refused too.
+      let files: BundleFile;
+      try { files = await this.writeBundle(version.digest, bytes); } catch { break; }
       wrote = { bytes: files.bytes, digest: version.digest };
       if (plan.action === "install") {
         const old = app;
