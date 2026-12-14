@@ -2,14 +2,14 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from "n
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ACTIVE_DHT_POLL_MS, DAEMON_WATCH_PEER_IDLE_MS, fromBase64Url, RTC_CONFIG, setLinkTraceSink, setPublicKeyFastPath, setVerifyFastPath, type NativeEndpoint, type PkarrTransport } from "@ghostly/core";
+import { ACTIVE_DHT_POLL_MS, DAEMON_WATCH_PEER_IDLE_MS, fromBase64Url, normalizeRelayUrl, RTC_CONFIG, setLinkTraceSink, setPublicKeyFastPath, setSharedSecretFastPath, setSignFastPath, setVerifyFastPath, type NativeEndpoint, type PkarrTransport } from "@ghostly/core";
 import { MAX_IROH_RELAYS, irohRelayProblem } from "@ghostly/browser/platform/irohWeb";
 import type { EngineServer } from "@ghostly/browser/engine/server";
 import type { StoragePort } from "@ghostly/browser/engine/storagePort";
 import { loadCallStack } from "../calls/media";
 import { CliError, shownRelay, shownValue } from "../errors";
 import { joinLogLine } from "../joinLog";
-import { nativeEd25519, nativePublicKey } from "../nativeEd25519";
+import { nativeEd25519, nativePublicKey, nativeSharedSecret, nativeSign } from "../nativeEd25519";
 import { nodeLocalFetch } from "../services";
 import { nodeFedimintSdk } from "./fedimint";
 import { installFileFetch } from "./fileFetch";
@@ -31,6 +31,10 @@ import { rtcThreads } from "./rtcThreads";
 setPublicKeyFastPath(nativePublicKey);
 // And every signature the engine checks (each group frame, record and packet it takes), ~17x faster; only a yes counts.
 setVerifyFastPath(nativeEd25519);
+// And every one it makes (each chat's records and envelopes, again at each start), ~5x faster: the same bytes.
+setSignFastPath(nativeSign);
+// And each chat's X25519 secret (its pinned mailboxes and envelope key, at its first mailbox read), ~5x faster.
+setSharedSecretFastPath(nativeSharedSecret);
 
 /** What runs a profile: its store, the engine and the host around it. */
 export interface Runtime {
@@ -44,6 +48,8 @@ export interface Runtime {
   readonly server: EngineServer;
   readonly store: PersistentIndexedDb;
   readonly messageStore: SqliteMessageStore | null;
+  /** On a sealed profile, the key the event journal seals its lines under (`EventHub`); null otherwise. */
+  readonly eventsKey: Buffer | null;
   readonly storagePort: StoragePort;
   readonly transport: PkarrTransport | null;
   readonly createHyperEndpoint: ((seedB64: string) => Promise<NativeEndpoint>) | null;
@@ -101,8 +107,9 @@ function lastAt(relays: readonly string[]): number {
 export function pkarrRelays(env = process.env): string[] | null {
   const relays = (env.GHOSTLY_PKARR_RELAYS ?? "").split(",").map((url) => url.trim()).filter(Boolean);
   if (!relays.length) return null;
-  // Two relays split by ';' or a space were taken as one URL.
-  const bad = relays.findIndex((url) => !/^https?:\/\/[^/\s]/i.test(url) || /[\s;]/.test(url) || !URL.canParse(url));
+  // Two relays split by ';' or a space were taken as one URL. Nor one the relay list drops (`normalizeRelayUrl`: a
+  // host with a comma or `!$&'()*+`): taken here, the daemon started with no Pkarr relay at all, and said nothing.
+  const bad = relays.findIndex((url) => !/^https?:\/\/[^/\s]/i.test(url) || /[\s;]/.test(url) || !normalizeRelayUrl(url));
   if (bad !== -1) throw new CliError("usage", `GHOSTLY_PKARR_RELAYS takes http:// or https:// URLs, comma-separated, not ${shownValue(shownPiece(relays, bad, lastAt(relays)))}`);
   return relays;
 }
@@ -326,7 +333,7 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
   for (const name of existsSync(paths.db) ? readdirSync(paths.db) : []) if (/^backup-store-.*\.bin$/.test(name)) rmSync(join(paths.db, name), { force: true });
   const restored = join(paths.dir, RESTORED_MARK);
   const freshlyRestored = existsSync(restored);
-  const { sqliteStore: messageStore, releaseKeys } = await openCliMessageStore(paths, {
+  const { sqliteStore: messageStore, eventsKey, releaseKeys } = await openCliMessageStore(paths, {
     passphrase: options.passphrase,
     storageKey: options.storageKey,
   });
@@ -358,6 +365,10 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
       await rows.markLeftOutFiles(leftOutIn(restored));
       // Its chats' ratchets stay with the profile it came from (WISP 4xx), a backup from before they were left out too.
       await rows.forgetRatchets();
+      // Its services' targets are loopback addresses of the machine it came from: none is served here until turned on.
+      await rows.turnOffServices();
+      // Its app stores' indexes are read and checked again, and its apps keep only revocations that verify.
+      await rows.markRestoredApps();
       await store.compact();
     } catch (error) {
       await closeStores().catch(() => {});
@@ -389,8 +400,10 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
     const iroh = await import("@ghostly/iroh-web");
     iroh.initSync({ module: irohWasmBytes() });
     // Files sent and received are real files in the profile's folder, as on the Desktop.
-    const [{ registerFileBytes }, { NodeFileBytes }] = await Promise.all([import("@ghostly/browser/shared/fileBytes"), import("./fileBytes")]);
-    registerFileBytes("native", async () => new NodeFileBytes(paths.files), true);
+    const [{ fileBytesOf, registerFileBytes }, { NodeFileBytes }] = await Promise.all([import("@ghostly/browser/shared/fileBytes"), import("./fileBytes")]);
+    registerFileBytes("native", () => NodeFileBytes.open(paths.files), true);
+    // Opened now, not at the first file this run touches: a copy in a killed run left goes at this start.
+    void fileBytesOf("native");
     // Files a profile took as Blobs in their records (held files, up to 1.3.0) go there too, and leave the snapshot.
     if (await (await import("./blobFiles")).moveBlobFiles()) await store.compact();
     const [{ EngineServer }, { idbStoragePort }, { defaultRegistry }, { createHyperEndpoint }] = await Promise.all([
@@ -463,6 +476,8 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
       ...(process.env.GHOSTLY_TEST_WEBRTC_GROUP_LINKS === "1" ? { webrtcGroupLinks: true } : {}),
     });
     await server.ready;
+    // The add flow's own lookups (a DID's paste check) run here, as the engine's: on its network switch, public addresses only.
+    (await import("@ghostly/browser/proofs/uiFetch")).setUiNetworkSource(() => server.node.networkOn, nodePublicFetch());
   } catch (error) {
     transport?.close();
     await mainline?.destroy().catch(() => {});
@@ -474,7 +489,7 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
   const stopWake = options.offline ? () => {} : watchWake(() => { server.node.wake({ network: true }); });
   let closing: Promise<void> | null = null;
   return {
-    paths, server, store, messageStore, storagePort, webrtc, callsUnavailable, apps,
+    paths, server, store, messageStore, eventsKey, storagePort, webrtc, callsUnavailable, apps,
     transport: options.offline ? null : transport,
     createHyperEndpoint: hyperFactory,
     close: () => (closing ??= (async () => {

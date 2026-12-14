@@ -1,7 +1,7 @@
 import { identityPicture, nostrPicture, type PictureAt } from "../shared/keptPictures";
 import { isRefusalId } from "../shared/refusals";
-import type { KeptPictures, KeptViews, PostedEvent } from "../shared/rpc";
-import type { EngineState, GroupView, LinkView, StoredMessage } from "../shared/types";
+import type { KeptPictures, KeptViews, PostedEvent, PostedState } from "../shared/rpc";
+import type { EngineState, GroupView, LinkView, PaymentView, StoredMessage } from "../shared/types";
 import type { EngineClientSink } from "./server";
 
 /**
@@ -17,10 +17,34 @@ function withoutDetails(message: StoredMessage): StoredMessage {
 }
 
 /**
+ * A state's payments as a client gets them, against the ones it was sent last (`had`): only the views that are not the
+ * engine's same object as then (`PaymentBook` keeps an unchanged payment's view), and the ids gone (`KeptPayments`).
+ * Null when the page could not put them back in the engine's order (it keeps its own and puts new ones after): an id it
+ * has after a new one (a payment removed and kept again), or two of its ids swapped. Those go whole.
+ */
+function paymentsDelta(now: Record<string, PaymentView>, had: Record<string, PaymentView>): { changed: [string, PaymentView][]; gone: string[] } | null {
+  const ids = Object.keys(had), index = new Map(ids.map((id, i) => [id, i]));
+  const changed: [string, PaymentView][] = [];
+  let last = -1, fresh = false, kept = 0;
+  for (const [id, view] of Object.entries(now)) {
+    const at = index.get(id);
+    if (at === undefined) fresh = true;
+    else if (fresh || at < last) return null;
+    else { last = at; kept++; if (view === had[id]) continue; }
+    changed.push([id, view]);
+  }
+  return { changed, gone: kept === ids.length ? [] : ids.filter((id) => !Object.prototype.hasOwnProperty.call(now, id)) };
+}
+
+/**
  * A client whose messages are copied on their way (the extension's port): every state used to carry every payment
  * this device kept and the whole wallet, copied each time, up to 20 times a second. `payments` and `wallet` are the
  * same objects until one changes (`PaymentBook`, `walletView`): a state whose own are the ones this client was sent
  * last leaves them out, and the page keeps those (`PostedState`). The first state always carries them.
+ *
+ * When the payments changed, only the payments whose view is not the one this client was sent last go, with the ids of
+ * those gone (`keptPayments`): one status flip made all of them again, and 5,000 payments went to each page (1.6 MB),
+ * two or three times per Cashu send. `PaymentBook` keeps an unchanged payment's view object, so that is told by identity.
  *
  * So does each picture: the profile's own, every contact's and every group's (a JPEG data URL each, up to 48 KB) were most
  * of a state's bytes, and went again with each one. One this client was sent last under the same name is left out
@@ -40,10 +64,15 @@ function withoutDetails(message: StoredMessage): StoredMessage {
  * (`keptViews.members`): a message in a community changes its `lastMessageAt`, and its 256 members went again with each
  * one, about 37 KB per tab per message.
  *
+ * So do the escrows: the engine builds every escrow's summary again for each state, ~730 bytes each, and all of them
+ * went with each one. When they are the ones this client was sent last, as one text, they stay out (`keptEscrows`).
+ *
  * A history's and a change's rows go without their details record (`withoutDetails`).
  */
 export function copyingSink(post: (message: PostedEvent) => void): EngineClientSink {
   let sent: Pick<EngineState, "payments" | "wallet"> | null = null;
+  // The escrows sent last, as one text.
+  let escrowsSent: string | undefined;
   let pictures = new Map<string, string>();
   // Per view sent last: the engine's view it was copied from, its marks, and the two as one text.
   let views = new Map<string, { view: object; mark: string; key: string }>();
@@ -53,7 +82,8 @@ export function copyingSink(post: (message: PostedEvent) => void): EngineClientS
     post: (message) => {
       if (message.kind === "messages" || message.kind === "message-changes") return post({ ...message, messages: message.messages.map(withoutDetails) });
       if (message.kind !== "state") return post(message);
-      const { payments, wallet, settings, links, edges, groups, identityProofs, nostr, ...rest } = message.state;
+      const { payments, wallet, settings, links, edges, groups, identityProofs, nostr, escrows, ...rest } = message.state;
+      const escrowsNow = escrows && JSON.stringify(escrows);
       const now = new Map<string, string>();
       const kept: KeptPictures = {};
       // Whether this picture is the one sent last under this name (an id is once in its list: the engine's links and
@@ -122,6 +152,14 @@ export function copyingSink(post: (message: PostedEvent) => void): EngineClientS
         return engine.flatMap((view, i) => (left.has(view.id) ? [] : [copied(i)]));
       };
       const nowMembers = new Map<string, string>();
+      // The payments as they go when they are not the object sent last: whole to a client sent none yet, else only
+      // those changed or new, with the ids gone (`paymentsDelta`); nothing when none changed.
+      const paymentsGoing = (now: EngineState["payments"]): Pick<PostedState, "payments" | "keptPayments"> => {
+        const delta = sent?.payments && now && paymentsDelta(now, sent.payments);
+        if (!delta) return { payments: now };
+        if (!delta.changed.length && !delta.gone.length) return {};
+        return { payments: Object.fromEntries(delta.changed), keptPayments: { gone: delta.gone } };
+      };
       // The groups going (`list`) whose member list is the one this client was sent last: they go without it, named in
       // `keptViews.members`. A group left out whole keeps the list it had. A list with an id twice goes as it is.
       const leaveOutMembers = (list: GroupView[]): GroupView[] => {
@@ -158,12 +196,14 @@ export function copyingSink(post: (message: PostedEvent) => void): EngineClientS
         links: sentLinks,
         ...(edges && { edges: sentEdges }),
         groups: sentGroups,
-        ...(sent && payments === sent.payments ? {} : { payments }),
+        ...(escrowsNow !== undefined && escrowsNow === escrowsSent ? { keptEscrows: true as const } : escrows && { escrows }),
+        ...(sent && payments === sent.payments ? {} : paymentsGoing(payments)),
         ...(sent && wallet === sent.wallet ? {} : { wallet }),
         ...(Object.keys(kept).length ? { keptPictures: kept } : {}),
         ...(Object.keys(keptViews).length ? { keptViews } : {}),
       } });
       sent = { payments, wallet };
+      escrowsSent = escrowsNow;
       pictures = now;
       views = nowViews;
       members = nowMembers;

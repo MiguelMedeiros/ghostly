@@ -1,20 +1,52 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
+import { sanitizeDisplayText } from "@ghostly/core";
 import type { CompanionPeerDeviceView, CompanionStatusView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../../contexts/I18nContext";
 import { useSettings } from "../../contexts/SettingsContext";
+import { useFocusKept } from "../../hooks/useFocusKept";
+import { useFocusLanding } from "../../hooks/useFocusLanding";
 import { tryLockPassword, waitSeconds } from "../../lib/lockAttempts";
 import { problemText, type Problem } from "../../lib/problemText";
 import { activeProfileId } from "../../lib/profiles";
 import { copySecret, copyText } from "../../lib/shareLink";
+import { CopiedStatus } from "../ui/CopiedStatus";
 import { FieldError } from "../ui/FieldError";
 import { Block, Button, Notice, Row, Section, Switch, input } from "../wallet/ui";
 import { DeviceGlyph } from "./DeviceGlyph";
 
 const REFRESH_MS = 5_000;
 type ProtectedAction = "pair" | "reveal" | "copy";
+/** What Save companion asks before it pairs: the device and what it gets, then a replaced secret or a revoked device. */
+type PairConfirm = "pair" | "secret" | "revoked";
+type PairFlags = { replaceSecret?: boolean; readmitRevoked?: boolean };
 
-export function CompanionSyncSection() {
+const CODE_PREFIX = "ghostly-companion:v1:";
+
+/** The name a pasted pairing code carries, to show before pairing; null when it has none or is not a code. */
+function nameInCode(text: string): string | null {
+  try {
+    if (text.startsWith("{")) {
+      const name = (JSON.parse(text) as { name?: unknown }).name;
+      return typeof name === "string" ? sanitizeDisplayText(name, 64) ?? null : null;
+    }
+    // `ghostly-companion:v1:<secret>:<key>:<role>[:<name>]` (engine/companionPeer.ts `encodeCompanionPairingCode`).
+    if (!text.startsWith(CODE_PREFIX)) return null;
+    const parts = text.slice(CODE_PREFIX.length).split(":");
+    const encoded = parts.length === 4 ? parts[3] : undefined;
+    if (!encoded) return null;
+    const bytes = Uint8Array.from(atob(encoded.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    return sanitizeDisplayText(new TextDecoder().decode(bytes), 64) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `takeFocus`: Profile's Pair companion opened it, and that button went with it: the focus goes to the code field once
+ * the form opens (to Pair companion here when it doesn't), not to the page.
+ */
+export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolean }) {
   const { t } = useI18n();
   const { settings } = useSettings();
   const passwordHash = settings.lockScreen.passwordHash || null;
@@ -32,27 +64,56 @@ export function CompanionSyncSection() {
   const [codeOrKey, setCodeOrKey] = useState("");
   const [sharedSecret, setSharedSecret] = useState("");
   const [peerName, setPeerName] = useState("");
+  // While a confirm step is open the fields are read-only: its answer is for the code it asked about.
+  const [pairConfirm, setPairConfirm] = useState<PairConfirm | null>(null);
+  const pairFlags = useRef<PairFlags>({});
   const [busy, setBusy] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
-  const [copied, setCopied] = useState<"cli" | "code" | null>(null);
+  // Which Copy said Copied, or Not copied (`failed`): on its label, and by the CopiedStatus beside them.
+  const [copied, setCopied] = useState<{ which: "cli" | "code"; failed: boolean } | null>(null);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(copiedTimer.current), []);
   const [syncDone, setSyncDone] = useState(false);
   const [error, setError] = useState<Problem | null>(null);
   const didInitRef = useRef(false);
   const lockInputRef = useRef<HTMLInputElement>(null);
+  const box = useRef<HTMLElement>(null);
+  const focusOnLoad = useRef(takeFocus);
+  const [landing, setLanding] = useState<string | null>(null);
+  useFocusLanding(landing, () => setLanding(null));
+  // Save companion gives way to its confirm step and that step's Cancel back to it; pairing, Cancel and Confirm revoke
+  // close the form or take its row: the focus goes to Pair companion.
+  useFocusKept(box, () => {
+    for (const id of ["companion-pair-confirm-submit", "companion-pair-submit", "companion-pair-open"]) {
+      const el = box.current?.querySelector<HTMLElement>(`[data-testid=${id}]`);
+      if (el) return el;
+    }
+    return null;
+  });
 
   const needsPassword = Boolean(passwordHash && unlockedForHash !== passwordHash);
 
-  const loadStatus = useCallback(async (includeSecret = false) => {
+  // The error a 5 s background refresh put up: the next one that works takes it away. An error an action put up
+  // (pair, sync, toggle, ...) is another object and stays until the person does something else.
+  const refreshError = useRef<Problem | null>(null);
+  const loadStatus = useCallback(async (includeSecret = false, background = false) => {
     try {
       const next = await engine.call("companionStatus", includeSecret ? { showSecret: true } : {});
       setStatus(next);
+      if (background && refreshError.current) {
+        const was = refreshError.current;
+        refreshError.current = null;
+        setError((shown) => (shown === was ? null : shown));
+      }
       if (includeSecret) {
         setRevealedCode(next.pairingCode);
       }
       return next;
     } catch (cause) {
-      setError(problemText(cause, t));
+      const problem = problemText(cause, t);
+      if (background) refreshError.current = problem;
+      setError(problem);
       return null;
     }
   }, [t]);
@@ -65,6 +126,10 @@ export function CompanionSyncSection() {
           setPairingOpen(true);
         }
       }
+      if (focusOnLoad.current) {
+        focusOnLoad.current = false;
+        setLanding(loaded?.companions.length === 0 && !loaded.enabled ? "#companion-code-field" : "[data-testid=companion-pair-open]");
+      }
     });
   }, [loadStatus]);
 
@@ -72,7 +137,7 @@ export function CompanionSyncSection() {
     if (!status?.enabled) return;
     // Never refetch secrets on background status polls; keep `revealedCode` in component state until hidden or rotated.
     const timer = setInterval(() => {
-      void loadStatus(false);
+      void loadStatus(false, true);
     }, REFRESH_MS);
     return () => clearInterval(timer);
   }, [status?.enabled, loadStatus]);
@@ -98,6 +163,14 @@ export function CompanionSyncSection() {
     }
   };
 
+  const clearPairForm = () => {
+    setCodeOrKey("");
+    setSharedSecret("");
+    setPeerName("");
+    setPairConfirm(null);
+    pairFlags.current = {};
+  };
+
   const executePair = async () => {
     const trimmed = codeOrKey.trim();
     if (!trimmed) return;
@@ -111,25 +184,45 @@ export function CompanionSyncSection() {
         ...(sharedSecret.trim() ? { deviceSetSecret: sharedSecret.trim() } : {}),
         ...(peerName.trim() ? { name: peerName.trim() } : {}),
         ...(showSecret ? { showSecret: true } : {}),
+        ...pairFlags.current,
       });
       setStatus(next);
       if (showSecret) setRevealedCode(next.pairingCode);
-      setCodeOrKey("");
-      setSharedSecret("");
-      setPeerName("");
+      clearPairForm();
       setPairingOpen(false);
     } catch (cause) {
-      setError(problemText(cause, t));
+      // The engine pairs over what is already paired only once asked: ask, then Save again with the answer.
+      const message = cause instanceof Error ? cause.message : String(cause);
+      const ask: PairConfirm | null = message.startsWith("companion-replaces-secret:")
+        ? "secret"
+        : message.startsWith("companion-revoked-device:") ? "revoked" : null;
+      if (ask) {
+        setPairConfirm(ask);
+        setLanding("[data-testid=companion-pair-confirm-submit]");
+      } else {
+        setPairConfirm(null);
+        setError(problemText(cause, t));
+      }
     } finally {
       setBusy(false);
     }
   };
 
-  const submitPair = async (e: React.FormEvent) => {
+  const submitPair = (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
     if (!codeOrKey.trim()) return;
+    pairFlags.current = {};
+    setError(null);
+    setPairConfirm("pair");
+    setLanding("[data-testid=companion-pair-confirm-submit]");
+  };
+
+  const confirmPair = async () => {
+    if (pairConfirm === "secret") pairFlags.current = { ...pairFlags.current, replaceSecret: true };
+    if (pairConfirm === "revoked") pairFlags.current = { ...pairFlags.current, readmitRevoked: true };
     if (needsPassword) {
+      setPairConfirm(null);
       setLockError(null);
       setPendingAction("pair");
       return;
@@ -186,16 +279,23 @@ export function CompanionSyncSection() {
     if (!target) return;
     try {
       await copySecret(target);
-      setCopied("code");
-      setTimeout(() => setCopied((was) => (was === "code" ? null : was)), 2_000);
+      settleCopy("code", false);
     } catch {
+      settleCopy("code", true);
       setShowSecret(true);
       setError({ title: t("devices.companion.copyCodeFailed"), tone: "warning" });
     }
   };
 
+  const settleCopy = (which: "cli" | "code", failed: boolean) => {
+    setCopied({ which, failed });
+    clearTimeout(copiedTimer.current);
+    copiedTimer.current = setTimeout(() => setCopied(null), failed ? 4_000 : 2_000);
+  };
+
   const handleCopy = async (which: "cli" | "code", value: string | null) => {
-    setError(null);
+    // Emptied at each click, so a second Copied is said again.
+    setError(null); setCopied(null);
     if (which === "code") {
       if (needsPassword) {
         setLockError(null);
@@ -206,14 +306,10 @@ export function CompanionSyncSection() {
       return;
     }
     if (!value) return;
-    try {
-      await copyText(value);
-      setCopied("cli");
-      setTimeout(() => setCopied((was) => (was === "cli" ? null : was)), 2_000);
-    } catch {
-      // ignore plain text clipboard error
-    }
+    await copyText(value).then(() => settleCopy("cli", false), () => settleCopy("cli", true));
   };
+  const copyLabel = (which: "cli" | "code") =>
+    copied?.which !== which ? t("common.copy") : copied.failed ? t("common.notCopied") : t("common.copied");
 
   const revealSecretNow = async () => {
     setError(null);
@@ -227,6 +323,7 @@ export function CompanionSyncSection() {
     if (showSecret) {
       setShowSecret(false);
       setRevealedCode(null);
+      setStatus((was) => (was ? { ...was, deviceSetSecret: null, pairingCode: null } : was));
       return;
     }
     if (needsPassword) {
@@ -267,10 +364,14 @@ export function CompanionSyncSection() {
   };
 
   const peers: CompanionPeerDeviceView[] = status?.companions ?? [];
+  const confirmName = pairConfirm === "pair" ? sanitizeDisplayText(peerName.trim(), 64) ?? nameInCode(codeOrKey.trim()) : null;
   const scopeCount = status ? Object.keys(status.scopes).length : 0;
 
   return (
-    <Section title={t("devices.companion.title")} testId="profile-companion">
+    <Section ref={box} title={t("devices.companion.title")} testId="profile-companion">
+      {/* A sync done, said: its notice has no role. Mounted before it, first in the card (a last child would draw a line
+          under the one before it). */}
+      <p role="status" className="sr-only" data-testid="companion-sync-said">{syncDone ? t("devices.companion.syncDone") : ""}</p>
       <Row
         label={t("devices.companion.lead")}
         hint={t("devices.companion.leadHint")}
@@ -281,7 +382,7 @@ export function CompanionSyncSection() {
             testId="companion-enable-switch"
             label={t("devices.companion.lead")}
             checked={status.enabled}
-            disabled={busy}
+            busy={busy}
             onChange={(next) => void toggleEnabled(next)}
           />
         ) : null}
@@ -300,7 +401,7 @@ export function CompanionSyncSection() {
       {status?.rePairNeeded && status.rePairNeeded.length > 0 && (
         <div className="px-4 py-3">
           <Notice tone="warning" testId="companion-repair-notice">
-            {t("devices.companion.rePairNotice", { devices: status.rePairNeeded.join(", ") })}
+            {t("devices.companion.rePairNotice", { devices: status.rePairNeeded.map((name) => `\u2068${name}\u2069`).join(", ") })}
           </Notice>
         </div>
       )}
@@ -459,6 +560,7 @@ export function CompanionSyncSection() {
               <input
                 id="companion-code-field"
                 data-testid="companion-input-code"
+                readOnly={pairConfirm !== null}
                 className={`${input} w-full`}
                 placeholder={t("devices.companion.codePlaceholder")}
                 value={codeOrKey}
@@ -476,6 +578,7 @@ export function CompanionSyncSection() {
                   id="companion-secret-field"
                   type="password"
                   data-testid="companion-input-secret"
+                  readOnly={pairConfirm !== null}
                   className={`${input} w-full`}
                   placeholder={t("devices.companion.secretPlaceholder")}
                   value={sharedSecret}
@@ -490,6 +593,7 @@ export function CompanionSyncSection() {
                 <input
                   id="companion-name-field"
                   data-testid="companion-input-name"
+                  readOnly={pairConfirm !== null}
                   className={`${input} w-full`}
                   placeholder={t("devices.companion.namePlaceholder")}
                   value={peerName}
@@ -499,24 +603,78 @@ export function CompanionSyncSection() {
               </div>
             </div>
             <p className="text-xs text-text-muted">{t("devices.companion.walletSafetyNote")}</p>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="submit"
-                variant="primary"
-                data-testid="companion-pair-submit"
-                disabled={busy || !codeOrKey.trim()}
-              >
-                {t("devices.companion.pairSubmit")}
-              </Button>
-              <Button
-                type="button"
-                data-testid="companion-pair-cancel"
-                disabled={busy}
-                onClick={() => setPairingOpen(false)}
-              >
-                {t("common.cancel")}
-              </Button>
-            </div>
+            {pairConfirm ? (
+              <div data-testid="companion-pair-confirm" data-step={pairConfirm} className="space-y-3">
+                <Notice
+                  tone="warning"
+                  testId="companion-pair-confirm-notice"
+                  title={
+                    pairConfirm === "pair"
+                      ? confirmName
+                        ? <>{t("devices.companion.confirmPairNamed")} <bdi data-testid="companion-pair-confirm-name">{confirmName}</bdi></>
+                        : t("devices.companion.confirmPairUnnamed")
+                      : pairConfirm === "secret"
+                        ? t("devices.companion.confirmReplaceSecret")
+                        : t("devices.companion.confirmRevoked")
+                  }
+                  next={
+                    pairConfirm === "pair"
+                      ? t("devices.companion.confirmPairBody")
+                      : pairConfirm === "secret"
+                        ? t("devices.companion.confirmReplaceSecretNext")
+                        : t("devices.companion.confirmRevokedNext")
+                  }
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant={pairConfirm === "pair" ? "primary" : "danger"}
+                    data-testid="companion-pair-confirm-submit"
+                    disabled={busy}
+                    onClick={() => void confirmPair()}
+                  >
+                    {pairConfirm === "pair"
+                      ? t("devices.companion.confirmPairSubmit")
+                      : pairConfirm === "secret"
+                        ? t("devices.companion.confirmReplaceSecretSubmit")
+                        : t("devices.companion.confirmRevokedSubmit")}
+                  </Button>
+                  <Button
+                    type="button"
+                    data-testid="companion-pair-confirm-cancel"
+                    disabled={busy}
+                    onClick={() => {
+                      setPairConfirm(null);
+                      setLanding("[data-testid=companion-pair-submit]");
+                    }}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  data-testid="companion-pair-submit"
+                  disabled={busy || !codeOrKey.trim()}
+                >
+                  {t("devices.companion.pairSubmit")}
+                </Button>
+                <Button
+                  type="button"
+                  data-testid="companion-pair-cancel"
+                  disabled={busy}
+                  onClick={() => {
+                    clearPairForm();
+                    setPairingOpen(false);
+                  }}
+                >
+                  {t("common.cancel")}
+                </Button>
+              </div>
+            )}
           </form>
         </Block>
       )}
@@ -526,6 +684,7 @@ export function CompanionSyncSection() {
           <div className="space-y-2 text-start">
             <p className="text-xs font-medium text-text-secondary">{t("devices.companion.cliHint")}</p>
             <div className="flex flex-wrap items-center gap-2">
+              <CopiedStatus copied={copied?.failed === false} failed={copied?.failed === true} />
               <code
                 data-testid="companion-cli-command"
                 dir="ltr"
@@ -537,7 +696,7 @@ export function CompanionSyncSection() {
                 data-testid="companion-copy-cli"
                 onClick={() => void handleCopy("cli", status.cliEnrollCommand)}
               >
-                {copied === "cli" ? t("common.copied") : t("common.copy")}
+                {copyLabel("cli")}
               </Button>
               <Button
                 data-testid="companion-toggle-secret"
@@ -559,7 +718,7 @@ export function CompanionSyncSection() {
                   data-testid="companion-copy-code"
                   onClick={() => void handleCopy("code", revealedCode)}
                 >
-                  {copied === "code" ? t("common.copied") : t("common.copy")}
+                  {copyLabel("code")}
                 </Button>
               </div>
             )}

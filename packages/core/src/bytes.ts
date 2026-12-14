@@ -31,6 +31,9 @@ export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 type NativeToBase64 = (this: Uint8Array, options?: { alphabet?: "base64" | "base64url"; omitPadding?: boolean }) => string;
 /** `Uint8Array.prototype.toBase64` (Node 25+, Chrome 140+, Firefox 133+, Safari 18.2+): ~200x the JS below. */
 const nativeToBase64 = (Uint8Array.prototype as { toBase64?: NativeToBase64 }).toBase64;
+type NativeFromBase64 = (str: string, options?: { alphabet?: "base64" | "base64url" }) => Uint8Array;
+/** `Uint8Array.fromBase64`, same runtimes: ~15x the atob loop below on a shared app's or a file's 16 KiB chunks. */
+const nativeFromBase64 = (Uint8Array as { fromBase64?: NativeFromBase64 }).fromBase64;
 
 const tableOf = (chars: string) => Uint8Array.from(chars, (c) => c.charCodeAt(0));
 const BASE64_TABLE = tableOf("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
@@ -66,21 +69,43 @@ export function toBase64(bytes: Uint8Array): string {
   return nativeToBase64 ? nativeToBase64.call(bytes) : encodeBase64(bytes, BASE64_TABLE, true);
 }
 
-export function fromBase64(str: string): Uint8Array {
+/**
+ * The native decoder where it takes the text; anything it refuses (the other alphabet in a base64url text, a
+ * dangling "=") goes through atob as before, so what decodes and what throws do not change.
+ */
+function nativeDecode(str: string, alphabet: "base64" | "base64url"): Uint8Array | undefined {
+  if (!nativeFromBase64) return undefined;
+  try {
+    return nativeFromBase64(str, { alphabet });
+  } catch {
+    return undefined;
+  }
+}
+
+function decodeBase64(str: string): Uint8Array {
   const binary = atob(str);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
 
+export function fromBase64(str: string): Uint8Array {
+  return nativeDecode(str, "base64") ?? decodeBase64(str);
+}
+
 export function toBase64Url(bytes: Uint8Array): string {
   return nativeToBase64 ? nativeToBase64.call(bytes, { alphabet: "base64url", omitPadding: true }) : encodeBase64(bytes, BASE64URL_TABLE, false);
 }
 
+/** Spaces atob skips, but only after the "=" below counted them: such a text keeps the old path (and its refusal). */
+const ASCII_SPACE = /[\t\n\f\r ]/;
+
 export function fromBase64Url(str: string): Uint8Array {
+  const native = ASCII_SPACE.test(str) ? undefined : nativeDecode(str, "base64url");
+  if (native) return native;
   let b = str.replace(/-/g, "+").replace(/_/g, "/");
   while (b.length % 4) b += "=";
-  return fromBase64(b);
+  return decodeBase64(b);
 }
 
 const Z32_ALPHABET = "ybndrfg8ejkmcpqxot1uwisza345h769";

@@ -15,7 +15,7 @@ import { lockRetryAt, tryLockPassword } from "../lib/lockAttempts";
 import { activeProfileId } from "../lib/profiles";
 import { takeUnlockHandover } from "../lib/lockHandover";
 import { onAppInput, stopRunningApps } from "../lib/apps/open";
-import { closeServiceWindows } from "../lib/serviceWindows";
+import { closeServiceWindows, holdUnlocked } from "../lib/serviceWindows";
 import { pauseForLock } from "../lib/nowPlaying";
 import { lockSecuresWindow } from "../lib/secureWindow";
 
@@ -118,11 +118,19 @@ export function LockScreenProvider({ children }: { children: ReactNode }) {
   // brokers would go on answering behind it. So do the windows of contacts' apps (Desktop), which this page serves.
   // A voice message, audio file or video playing pauses, and the system's media controls let go of it: the app stays
   // mounted under the lock (a call goes on), and they would go on playing it aloud and driving it from the lock screen.
+  // A video in picture-in-picture (a message's, a call's camera) leaves it: that window floats over the lock otherwise.
+  // The extension's contact's app tabs are served for every tab: one that locks alone (it starts locked, or its own time
+  // away is up) leaves them to a tab still unlocked, which this page sees by the lock it holds (`holdUnlocked`).
+  const lockedEverywhere = useRef(false);
   useEffect(() => {
-    if (!isLocked) return;
+    if (!isLocked) {
+      lockedEverywhere.current = false;
+      return holdUnlocked();
+    }
     stopRunningApps();
-    closeServiceWindows();
+    closeServiceWindows(lockedEverywhere.current ? "profile" : "page");
     pauseForLock();
+    if (document.pictureInPictureElement) void document.exitPictureInPicture().catch(() => {});
   }, [isLocked]);
 
   // Android's app switcher takes its picture of the app before the page hears it is going, so the cover below comes
@@ -145,7 +153,9 @@ export function LockScreenProvider({ children }: { children: ReactNode }) {
     if (typeof BroadcastChannel === "undefined") return;
     const channel = new BroadcastChannel(LOCK_CHANNEL);
     channel.onmessage = (event: MessageEvent<unknown>) => {
-      if (event.data === "lock") lockHere();
+      if (event.data !== "lock") return;
+      lockedEverywhere.current = true;
+      lockHere();
     };
     lockChannel.current = channel;
     return () => {
@@ -155,6 +165,7 @@ export function LockScreenProvider({ children }: { children: ReactNode }) {
   }, [lockHere]);
 
   const lock = useCallback(() => {
+    lockedEverywhere.current = true;
     lockHere();
     lockChannel.current?.postMessage("lock");
   }, [lockHere]);

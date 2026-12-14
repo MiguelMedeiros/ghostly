@@ -207,6 +207,7 @@
   },
   "unit": {
     "bytes": "{{n}} bytes",
+    "bytes_one": "{{n}} byte",
     "daysHours": "{{d}} d {{h}} h",
     "hoursMinutes": "{{h}} h {{min}} min",
     "kbits": "{{n}} kbit/s",

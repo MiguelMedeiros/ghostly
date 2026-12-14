@@ -26,11 +26,12 @@ export class AskBackoff<K = string> {
 
   /**
    * `key` was asked and gave no answer (unreachable, an error, still pending). The next ask waits `firstMs` while
-   * `fast`, else twice the last wait, up to `capMs`. Returns that wait.
+   * `fast`, else twice the last wait, up to `capMs` (or a lower `cap` for this ask, for a key whose answer is close).
+   * Returns that wait.
    */
-  missed(key: K, now: number, fast = false): number {
+  missed(key: K, now: number, fast = false, cap = this.capMs): number {
     const last = this.paces.get(key)?.wait;
-    const wait = fast || last === undefined ? this.firstMs : Math.min(last * 2, this.capMs);
+    const wait = fast || last === undefined ? this.firstMs : Math.min(last * 2, cap, this.capMs);
     this.paces.set(key, { at: now + wait, wait });
     return wait;
   }

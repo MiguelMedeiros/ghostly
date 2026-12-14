@@ -8,6 +8,7 @@ import type { EngineState, LinkView, FileTransferView } from "@ghostly/browser/s
 import { callApi, type ApiContext } from "../src/api";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { chatViewOf, transfersOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -27,6 +28,8 @@ beforeAll(async () => {
 function world(transfers: Record<string, FileTransferView>, links: LinkView[] = [link]) {
   const node = {
     getState: () => ({ links, groups: [], settings: {}, transport: {}, transfers }) as unknown as EngineState,
+    chatView: chatViewOf,
+    get transfers() { return transfersOf(this); },
     fileAction: vi.fn(),
   };
   const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
@@ -44,6 +47,17 @@ describe("file actions on an ended 1:1 transfer", () => {
       await expect(callApi(ctx, "file.action", { file: IN, action })).rejects.toMatchObject({
         code: "refused", message: "It ended: Cancelled by the sender (ask the contact to send it again)",
         details: { file: IN, chat: "chat-one", reason: "cancelled", by: "contact" },
+      });
+    }
+    expect(node.fileAction).not.toHaveBeenCalled();
+  });
+
+  it("a received offer whose week ran out on the sender's side says it expired, ended by nobody, not cancelled by the contact", async () => {
+    const { ctx, node } = world({ [IN]: { ...ended("in", "The offer expired"), transferred: 0 } });
+    for (const action of ["accept", "decline", "cancel"]) {
+      await expect(callApi(ctx, "file.action", { file: IN, action })).rejects.toMatchObject({
+        code: "refused", message: "It ended: The offer expired (ask the contact to send it again)",
+        details: { file: IN, chat: "chat-one", reason: "failed", by: null },
       });
     }
     expect(node.fileAction).not.toHaveBeenCalled();

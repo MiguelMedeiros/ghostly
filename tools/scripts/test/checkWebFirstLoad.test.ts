@@ -10,18 +10,20 @@ const dirs: string[] = [];
 
 /**
  * The chunks today's build keeps for later, each a file of its own: the online-only ones, a group call, OpenPGP, the
- * Lightning and on-chain sources' clients, the wallets of each kind, the Cashu on-chain withdrawal engine.
+ * Lightning and on-chain sources' clients, the wallets of each kind, the Cashu on-chain withdrawal engine, the escrow
+ * engine.
  */
 const LATER = [
   "pubky-a1.js", "esm-a7.js", "usdt-c3.js", "arkade-d4.js", "groupCallLivekit-e5.js", "openpgp.min-f6.js",
   "lnd-g1.js", "coreLightning-g2.js", "webln-g3.js", "bdk-g4.js", "breez-g5.js", "nwc-g6.js", "bitcoind-g7.js",
   "arkWallet-h1.js", "barkWallet-h2.js", "fedimintWallet-h3.js", "fedimintSdk-h4.js", "fedimint-h5.js", "sparkWallet-h6.js", "usdtWallet-h7.js",
-  "cashuOnchain-h9.js",
+  "cashuOnchain-h9.js", "escrowOps-m1.js", "plsEscrow-m2.js",
   "providerRegistry-i1.js", "registry-i2.js", "pubkyProof-i3.js", "readers-i4.js", "activity-i5.js", "nostrSocial-i6.js",
   "ContactIdentitiesPanel-j1.js", "ComposerIdentities-j2.js", "AddIdentityDialog-j3.js", "LightningAddressPay-j4.js",
   "apps-k1.js", "appFetch-k2.js", "webAppsRuntime-k3.js", "Apps-k4.js",
   "AppInstallDialog-k5.js", "ChatAppPanel-k6.js", "ChatAppsDialog-k7.js", "AppCardView-k8.js",
-  "companionPeer-l1.js", "CompanionSyncSection-l2.js",
+  "companionPeer-l1.js", "CompanionSyncSection-l2.js", "profileBackup-l3.js", "stream-l4.js",
+  "emojiNames_pt-n1.js", "emojiNames_es-n2.js", "emojiNames_fr-n3.js", "emojiNames_it-n4.js", "emojiNames_zh-n5.js", "emojiNames_ja-n6.js", "emojiNames_ar-n7.js",
 ];
 
 interface Page { src: string[]; preload?: string[] }
@@ -165,6 +167,14 @@ describe("check-web-first-load", () => {
     expect(result.stderr).toContain("No cashuOnchain-*.js in assets/: it was folded into another chunk, likely main");
   });
 
+  it("fails the escrow engine or core's escrow machine imported statically, which folds them into main", () => {
+    for (const name of ["escrowOps", "plsEscrow"]) {
+      const result = check(dist(TODAY, SIGN_IN, { assets: LATER.filter((file) => !file.startsWith(`${name}-`)) }));
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`No ${name}-*.js in assets/: it was folded into another chunk, likely main`);
+    }
+  });
+
   it("passes a later chunk with a facade of its name beside it, passing on its exports to a dynamic import", () => {
     // What the build leaves for the Fedimint wallet, imported both on its own and with its SDK loader.
     const facade = `export{t as FedimintWallet,n as MAX_FEDERATIONS}from"./fedimintWallet-h3.js";`;
@@ -222,6 +232,14 @@ describe("check-web-first-load", () => {
     expect(result.stderr).toContain("No ChatAppPanel-*.js in assets/");
     expect(result.stderr).toContain("No ChatAppsDialog-*.js in assets/");
     expect(result.stderr).toContain("No AppCardView-*.js in assets/");
+  });
+
+  it("fails profileBackup or backup stream folded into main", () => {
+    for (const name of ["profileBackup", "stream"]) {
+      const result = check(dist(TODAY, SIGN_IN, { assets: LATER.filter((file) => !file.startsWith(`${name}-`)) }));
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`No ${name}-*.js in assets/: it was folded into another chunk, likely main`);
+    }
   });
 
   it("fails a later chunk the first load asks for", () => {

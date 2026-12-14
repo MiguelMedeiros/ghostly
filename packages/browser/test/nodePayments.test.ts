@@ -254,6 +254,32 @@ describe("a payment in a chat", () => {
     expect((await intentRepository.get(reviewed.id))?.review.state).toBe("pending");
   });
 
+  it("a Cashu review of a request is neither made nor approved while pay-request asks for its Lightning quote", async () => {
+    const { node } = track(engine());
+    const approve = vi.spyOn(node["paymentCoordinator"], "approve").mockRejectedValue(new Error("reached the approval"));
+    const prepare = vi.spyOn(node["paymentCoordinator"], "prepare");
+    const chat = addChat(node, stubLink());
+    const request: StoredPayment = { id: "req-ln", linkId: chat.id, kind: "request", direction: "in", amount: 10, unit: "sat", state: "pending", createdAt: 1, mints: [TEST_MINT], invoice: fakeInvoice(10, new Uint8Array(32).fill(7)) };
+    node["desk"]["payments"].set(request.id, request);
+    // The mint takes its time to quote the invoice: nothing about the request is saved until it answers.
+    let answer!: (quote: unknown) => void;
+    const quote = vi.spyOn(node["desk"]["lightning"].testnet, "quote").mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const paying = node.payRequest({ linkId: chat.id, paymentId: request.id, via: "lightning" });
+    await vi.waitFor(() => expect(quote).toHaveBeenCalledOnce());
+
+    const target = { method: "cashu", network: "cashu-test", provider: TEST_MINT, asset: "BTC", unit: "sat", address: request.id, expiresAt: Date.now() + 60_000 } as PaymentTarget;
+    await expect(node.preparePayment({ target, amount: 10, feeCap: 2, linkId: chat.id, requestId: request.id })).rejects.toThrow("already has a payment");
+    expect(prepare).not.toHaveBeenCalled();
+    // A review made before pay-request started is cancelled by it; one written meanwhile (another tab) is not approved.
+    const late = savedReview({ linkId: chat.id, requestId: request.id, address: request.id });
+    await intentRepository.put({ review: late, prepared: {} });
+    await expect(node.approvePayment({ id: late.id })).rejects.toThrow("already has a payment");
+    expect(approve).not.toHaveBeenCalled();
+
+    answer({ amount: 11 });
+    await expect(paying).rejects.toThrow("does not match the requested amount");
+  });
+
   it("approval waits for the contact to be back and to still take that way of paying; the review stays", async () => {
     const { node } = track(engine());
     const approve = vi.spyOn(node["paymentCoordinator"], "approve");

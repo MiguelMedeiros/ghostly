@@ -426,10 +426,35 @@ export function recoverProfilePointer(id: string, records: readonly { profile: s
 export const prefixOf = (id: string) => (namespaceOf(id) ? `ghostly_${namespaceOf(id)}_` : "ghostly_");
 
 /**
- * The places a profile can be left on and come back to. A chat or a group by its id, never an address that
- * carries keys (an invite, a group link), which must not be written down.
+ * Every route of the app's router (Root.tsx) and where a profile left on it comes back to when switched back to: the
+ * pattern of the addresses it reopens, or null for one it never does. A chat or a group by its id, never an address
+ * that carries keys (an invite, a group link), which must not be written down. A test reads the router and fails on a
+ * route missing here: Settings' sections, Saved, Tasks and Apps were once left out and opened the chat list instead.
  */
-const RETURNABLE = /^\/(?:wallet|services|profile|identities|settings|chat\/[^/]+|group\/[^/]+)?$/;
+export const ROUTE_RETURNS: Readonly<Record<string, string | null>> = {
+  "/": "/",
+  // A chat by its id alone: what can follow it (`/chat/<seed>/<key>/…`) carries keys.
+  "/chat/:id/*": "/chat/[^/]+",
+  "/group/:groupId": "/group/[^/]+",
+  // The menu or one of its sections; a name it does not know shows the menu.
+  "/settings/:section?": "/settings(?:/[a-z-]+)?",
+  "/wallet": "/wallet",
+  "/services": "/services",
+  "/profile": "/profile",
+  "/identities": "/identities",
+  // Where Apps does not show, the page itself sends the person home.
+  "/apps": "/apps",
+  "/tasks": "/tasks",
+  "/saved": "/saved",
+  // Leads to Services, which is kept as itself.
+  "/share": null,
+  // What another app shared: handed to that page once (a share that goes along is carried apart, `carryIncomingShare`).
+  "/shared": null,
+  // The installed app's shortcuts: each opens its menu once, on a press (Sidebar).
+  "/new": null,
+  "/scan": null,
+};
+const RETURNABLE = new RegExp(`^(?:${Object.values(ROUTE_RETURNS).filter((source) => source !== null).join("|")})$`);
 const lastRouteKey = (id: string) => `${prefixOf(id)}last_route`;
 /** Where this profile was when it was last left: switching back to it opens there. */
 export function lastRouteOf(id: string): string {
@@ -448,9 +473,11 @@ function rememberRoute(id: string): void {
 
 /**
  * What the switch overlay shows while the app restarts as another profile, kept across the reload. `elsewhere`: this
- * page only follows a switch another tab of the app made (the extension's `startAsProfileInUse`), and says so.
+ * page only follows a switch another tab of the app made (the extension's `startAsProfileInUse`), and says so. `name`
+ * is the registry's, with its `builtIn` and `restored` marks: the page that loads may read in another language.
+ * `words`, in `lang` and `dir`: what the old page's overlay said (`keepSwitchWords`), for the new page's first frame.
  */
-export interface PendingSwitch { id: string; name: string; color: string; avatar?: string; at: number; elsewhere?: boolean }
+export interface PendingSwitch { id: string; name: string; builtIn?: true; restored?: true; color: string; avatar?: string; at: number; elsewhere?: boolean; words?: string; lang?: string; dir?: "ltr" | "rtl" }
 const SWITCH_KEY = "ghostly_switching";
 /** A switch started in the last few seconds: the page that just loaded is its other half. */
 export function pendingSwitch(): PendingSwitch | null {
@@ -459,6 +486,9 @@ export function pendingSwitch(): PendingSwitch | null {
     return pending && typeof pending.name === "string" && Date.now() - pending.at < 15_000 ? pending : null;
   } catch { return null; }
 }
+/** The name of the profile a switch opens as shown in this page's language ("Pessoal" saved by a Portuguese page). */
+export const switchingName = ({ id, name, builtIn, restored }: PendingSwitch) =>
+  shown({ id, name, createdAt: 0, ...(builtIn === true && { builtIn }), ...(restored === true && { restored }) }).name;
 export function clearPendingSwitch(): void {
   try { sessionStorage.removeItem(SWITCH_KEY); } catch { /* nothing kept */ }
 }
@@ -469,9 +499,21 @@ export function clearPendingSwitch(): void {
 export function announceSwitch(id: string, { avatar, elsewhere }: { avatar?: string; elsewhere?: boolean } = {}): void {
   const target = read().profiles.find((p) => p.id === id);
   if (!target) return;
-  const pending: PendingSwitch = { id, name: shown(target).name, color: THEME_COLOR[themeOf(id)], avatar, at: Date.now(), ...(elsewhere ? { elsewhere } : {}) };
+  const pending: PendingSwitch = {
+    id, name: target.name, ...(target.builtIn && { builtIn: true }), ...(target.restored && { restored: true }),
+    color: THEME_COLOR[themeOf(id)], avatar, at: Date.now(), ...(elsewhere ? { elsewhere } : {}),
+  };
   try { sessionStorage.setItem(SWITCH_KEY, JSON.stringify(pending)); } catch { /* no overlay after the reload */ }
   window.dispatchEvent(new CustomEvent<PendingSwitch>("profile-switching", { detail: pending }));
+}
+/**
+ * The words the overlay shows for the switch under way, kept with it: the extension's page draws them from its first
+ * frame after the reload (apps/extension/public/switch-splash.js), before the app's bundle has run.
+ */
+export function keepSwitchWords(words: string, lang: string, dir: "ltr" | "rtl"): void {
+  const pending = pendingSwitch();
+  if (!pending) return;
+  try { sessionStorage.setItem(SWITCH_KEY, JSON.stringify({ ...pending, words, lang, dir })); } catch { /* the badge alone */ }
 }
 
 /**
@@ -516,7 +558,7 @@ export function switchProfile(id: string, options: { route?: string; avatar?: st
   // A share waiting for a chat to be picked goes along: the profile opened shows it in its Share to… picker. Only that
   // page asks the web app's worker for it (`askForShare`): on any other route, a tapped notice's chat or a new
   // profile's page, it would be dropped without a word.
-  const shareKept = carryIncomingShare();
+  const shareKept = carryIncomingShare(id);
   if (shareKept && options.route && REPLACING.test(options.route)) {
     try { sessionStorage.setItem(REPLACE_KEY, options.route); } catch { /* the original stays, removable by hand */ }
   }
