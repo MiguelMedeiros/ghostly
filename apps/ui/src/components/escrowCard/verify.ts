@@ -67,7 +67,7 @@ const FUNDED_OR_LATER: ReadonlySet<EscrowState> = new Set(["funded_mempool", "fu
  * Mainnet one is then checked and shown with the Beta off too, and its card and bar ask for nothing.
  */
 export function pastMainnetOptIn(state: EscrowState): boolean {
-  return state !== "proposed" && state !== "joined";
+  return FUNDED_OR_LATER.has(state) || state === "cancelled";
 }
 
 function looksLikeMainnetAddress(addr: string | undefined): boolean {

@@ -475,4 +475,27 @@ describe("Protected Payments Mainnet (Beta) Settings, Create Modal, Card, and Ba
     expect(screen.getByTestId("active-escrow-bar")).not.toHaveAttribute("data-blocked", "true");
     expect(screen.getByTestId("escrow-card-state")).toHaveAttribute("data-state", "cancelled");
   });
+
+  it("still asks for Mainnet (Beta) on a joined Mainnet contract while it is off, and offers no Fund", async () => {
+    const joinedCard = makeMainnetCard({ state: "joined" });
+    const joinedView = makeMainnetView(joinedCard);
+    const { engine } = renderApp(
+      <>
+        <ActiveEscrowBar linkId="group:grp_mainnet" />
+        <EscrowCard card={joinedCard} linkId="group:grp_mainnet" />
+      </>,
+    );
+    engine.on("escrowStatus", async () => joinedView);
+    engine.setState({
+      settings: { escrowMainnetBeta: false },
+      escrows: [joinedView as EscrowSummaryView],
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("escrow-mainnet-disabled-notice")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("active-escrow-enable-mainnet")).toBeInTheDocument();
+    expect(screen.queryByTestId("escrow-action-fund")).toBeNull();
+    expect(screen.queryByTestId("active-escrow-cta-fund")).toBeNull();
+  });
 });
