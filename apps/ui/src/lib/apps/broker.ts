@@ -372,6 +372,12 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
   const chatAllowed = !!launch.chat && launch.permissions.includes("chat");
   /** Linked files: only for an app granted `files`, in a client that keeps them. Not a version's: the outer platform's. */
   const linkedFiles = () => (launch.permissions.includes("files") ? platform.linkedFiles ?? null : null);
+  /** The linked files for an app's call, once the engine says the version it runs may still run: else `stopped`, as its storage. */
+  const runningFiles = async () => {
+    const files = linkedFiles();
+    if (files) await host.runnable?.(launch.ref);
+    return files;
+  };
   /** The read lane: only in a chat, for an app granted `chat`, where the engine has it. The version's, as the chat's. */
   const ranges = () => (chatAllowed ? host.ranges ?? null : null);
   /**
@@ -566,7 +572,7 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
         return {};
       }
       case "files.pick": {
-        const files = linkedFiles();
+        const files = await runningFiles();
         if (!files) return refuse("not-allowed");
         const options = pickOptions(args[0]);
         if (picking || now() < pickAgainAt) refuse("too-fast");
@@ -582,7 +588,7 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
         }
       }
       case "files.list": {
-        const files = linkedFiles();
+        const files = await runningFiles();
         if (!files) return refuse("not-allowed");
         // Asking the person again about kept picks is a sheet, as a pick's: only for an app on screen.
         const ask = await shown();
@@ -598,7 +604,7 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
         return { value: await counted(() => files.list(launch.ref, launch.title, alive.signal, ask && !files.askKept), listBytes) as unknown as MiniAppJson };
       }
       case "files.read": {
-        const files = linkedFiles();
+        const files = await runningFiles();
         if (!files) return refuse("not-allowed");
         const id = args[0];
         if (typeof id !== "string" || !LINK_ID.test(id)) refuse("bad-request");
@@ -612,7 +618,7 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
         return { value: buffer, transfer: [buffer] };
       }
       case "files.serve": {
-        const files = linkedFiles(), lane = ranges();
+        const files = await runningFiles(), lane = ranges();
         if (!files || !lane || !launch.chat) return refuse("not-allowed");
         const id = args[0];
         if (typeof id !== "string" || !LINK_ID.test(id)) refuse("bad-request");
@@ -678,7 +684,7 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
         return { value: buffer, transfer: [buffer] };
       }
       case "files.forget": {
-        const files = linkedFiles();
+        const files = await runningFiles();
         if (!files) return refuse("not-allowed");
         const id = args[0];
         if (typeof id !== "string" || (id !== "all" && !LINK_ID.test(id))) refuse("bad-request");

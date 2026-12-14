@@ -878,6 +878,7 @@ export class GhostlyNode implements EngineImplementation {
   appRunCheck(params: { ref: string }): Promise<AppRunStatus> { return this.appOps.appRunCheck(params); }
   appFetchFiles(params: { ref: string }): Promise<AppRunStatus> { return this.appOps.appFetchFiles(params); }
   appEntry(params: { ref: string; runAnyway?: boolean }): Promise<AppRunEntry> { return this.appOps.appEntry(params); }
+  appRunnable(params: { ref: string; digest?: string }): Promise<void> { return this.appOps.appRunnable(params); }
   appFile(params: { ref: string; path: string; digest?: string }): Promise<Uint8Array> { return this.appOps.appFile(params); }
   appFileAt(params: { ref: string; path: string; digest?: string }): Promise<AppFileAt | null> { return this.appOps.appFileAt(params); }
   appStorageGet(params: { ref: string; scope: string; key: string; digest?: string }): Promise<{ value: import("@ghostly/core").JsonValue } | null> { return this.appOps.appStorageGet(params); }

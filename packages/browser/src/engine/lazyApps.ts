@@ -111,6 +111,7 @@ export function lazyApps(options: LazyAppsOptions) {
     async chatRunnable(params: { ref: string; digest?: string }): Promise<void> {
       return (await ensure()).chatRunnable(params);
     },
+    async runnable(params: { ref: string; digest?: string }): Promise<void> { return (await ensure()).runnable(params); },
     async list(): Promise<InstalledAppView[]> { return (await ensure()).list(); },
     async builtIns(): Promise<BuiltInAppOffer[]> { return (await ensure()).builtIns(); },
     async listStores(): Promise<AppStoreSummary[]> { return (await ensure()).listStores(); },

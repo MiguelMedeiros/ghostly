@@ -844,6 +844,46 @@ describe("linked files (WISP 1200 · Linked files)", () => {
     expect(host.calls.filter((c) => c.op === "files.pick")).toHaveLength(1);
   });
 
+  it("are refused with `stopped` once the engine stops the version the frame runs, as its storage is", async () => {
+    const host = memoryHost();
+    let revoked = false;
+    const checks: { ref: string; digest: string }[] = [];
+    host.running = (digest) => ({
+      ...host,
+      runnable: async (ref) => { checks.push({ ref, digest }); if (revoked) throw new Error("stopped: Its publisher revoked this version"); },
+    });
+    const posted: Record<string, unknown>[] = [];
+    const broker = createBroker({
+      host,
+      launch: { ref: REF, digest: "d", version: "1.0.0", title: "Cinema", permissions: ["files"], entry: "<p>app</p>", chat: null },
+      view: { theme: () => "dark", locale: () => "pt-BR" },
+      post: (message) => posted.push(message as Record<string, unknown>),
+      stopped: () => {},
+    });
+    broker.load();
+    broker.message({ id: 0, type: "writing", args: [] });
+    broker.load();
+    let next = 1;
+    const ask = async (type: string, args: unknown[] = []) => {
+      const id = next++;
+      broker.message({ id, type, args });
+      await vi.waitFor(() => expect(posted.some((p) => p.id === id)).toBe(true));
+      return posted.find((p) => p.id === id)!;
+    };
+    host.nextPick = [{ path: "Films/Up.mp4", bytes: bytes(10) }];
+    const [link] = (await ask("files.pick")).value as { id: string }[];
+    expect(await ask("files.list")).toMatchObject({ ok: true });
+    expect(checks).toContainEqual({ ref: REF, digest: "d" });
+
+    revoked = true;
+    host.calls.length = 0;
+    host.nextPick = [{ path: "Films/Up.srt", bytes: bytes(3) }];
+    for (const [type, args] of [["files.pick", []], ["files.list", []], ["files.read", [link!.id, { offset: 0, length: 1 }]]] as const) {
+      expect(await ask(type, [...args]), type).toMatchObject({ ok: false, error: "stopped" });
+    }
+    expect(host.calls.filter((c) => c.op.startsWith("files."))).toEqual([]);
+  });
+
   it("pick: one at a time, while the person is still deciding", async () => {
     const { ask, run, host } = setup({ permissions: ["files"] });
     run();

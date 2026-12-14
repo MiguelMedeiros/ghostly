@@ -91,6 +91,8 @@ export class AppOps {
 
   appEntry(params: { ref: string; runAnyway?: boolean }): Promise<AppRunEntry> { return this.appStore.entry(params); }
 
+  appRunnable(params: { ref: string; digest?: string }): Promise<void> { return this.appStore.runnable(params); }
+
   appFile(params: { ref: string; path: string; digest?: string }): Promise<Uint8Array> { return this.appStore.file(params); }
 
   appFileAt(params: { ref: string; path: string; digest?: string }): Promise<AppFileAt | null> { return this.appStore.fileAt(params); }

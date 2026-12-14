@@ -1088,13 +1088,18 @@ export class Apps {
   private async keptRevocationsOf(ref: string, kept?: unknown): Promise<SignedAppRevocation[]> {
     return keptRevocations(kept === undefined ? await this.keptValue() : kept, ref, this.checkedRevocations).mine;
   }
-  /** Keeps on an installed app's record those of these revocations that stop one of its versions (as `keepStoreRevocations` does). */
-  private async keepOnRecord(first: InstalledApp, revoked: readonly SignedAppRevocation[]): Promise<void> {
+  /**
+   * Keeps on an installed app's record those of these revocations that stop one of its versions (as `keepStoreRevocations`
+   * does). True when it kept one the record did not hold.
+   */
+  private async keepOnRecord(first: InstalledApp, revoked: readonly SignedAppRevocation[]): Promise<boolean> {
     for (let app: InstalledApp | undefined = first; app; app = await this.app(first.ref)) {
       const next = withRevocations(app, stopping(this.versionsOf(app), revoked));
+      if ((next.revocations?.length ?? 0) <= (app.revocations?.length ?? 0)) return false;
       // The store the record has at the write: a pin made meanwhile (Install from a store's listing) is not undone.
-      if ((next.revocations?.length ?? 0) <= (app.revocations?.length ?? 0) || await this.putAppIfUnchanged(next, app, "kept")) break;
+      if (await this.putAppIfUnchanged(next, app, "kept")) return true;
     }
+    return false;
   }
 
   /**
@@ -1178,6 +1183,14 @@ export class Apps {
 
   private async runningOrFail(ref: unknown, digest?: unknown): Promise<InstalledApp> {
     return this.stillRunnable(await this.installedOrFail(ref), digest);
+  }
+
+  /**
+   * Before a running app's calls the client answers itself (its linked files): refused with `stopped` as its storage is
+   * once the version the frame runs (`digest`) is revoked, or removed unless it runs anyway (WISP 1200 § Takedowns).
+   */
+  async runnable({ ref, digest }: { ref: string; digest?: string }): Promise<void> {
+    await this.runningOrFail(ref, digest);
   }
 
   /**
@@ -2128,7 +2141,10 @@ export class Apps {
       await done(tx);
       // On the installed app too, when they stop a version of it: what runs it and Update judge with its record.
       const installed = await this.app(version.ref);
-      if (installed) await this.keepOnRecord(installed, stops);
+      // A version of it that runs is stopped from here on, as after an update check: the pages are told, to close its frame.
+      if (installed && await this.keepOnRecord(installed, stops)) {
+        try { this.host.checked?.([]); } catch { /* a page's listener */ }
+      }
     }
   }
 
