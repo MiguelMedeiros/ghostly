@@ -732,8 +732,9 @@ const METHODS: Record<string, Method> = {
     const confirmed = !!message && !message.edit?.pending;
     // Too long for the DHT packet as an edit: it waits for the live session (`note`), refused where none comes.
     // Read again: a hold still on says when it ends; one that ended meanwhile leaves the engine's words.
-    const until = result.note ? holdEnds(ctx, link.id) : null, onDht = state(ctx).links.find((l) => l.id === link.id)?.deliveryMode === "dht";
-    const note = until !== null && onDht ? `Too long for the DHT packet as an edit: ${heldWords(until, str(params, "chat", true), "it goes", ctx.mode === "one-shot")}` : result.note;
+    // Only that chat's view, not every chat's (`state`).
+    const until = result.note ? holdEnds(ctx, link.id) : null;
+    const note = until !== null && node(ctx).chatView(link.id)?.deliveryMode === "dht" ? `Too long for the DHT packet as an edit: ${heldWords(until, str(params, "chat", true), "it goes", ctx.mode === "one-shot")}` : result.note;
     return { chat: link.id, messageId: id, edits: message?.edit?.seq ?? 0, confirmed, ...(unchanged && { unchanged: true }), ...(!confirmed && note && { note }), ...(!confirmed && keptForJoin(ctx, link.id, "the edit")) };
   },
   /**
