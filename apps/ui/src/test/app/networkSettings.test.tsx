@@ -335,7 +335,7 @@ describe("Settings, Network: push relay", () => {
     await user.click(field);
     await user.paste(address(MAX_PUSH_RELAY_LENGTH + 1));
     await user.click(screen.getByTestId("network-save"));
-    expect(screen.getByTestId("network-error").textContent).toBe(`Use um endereço de relay mais curto: ${address(MAX_PUSH_RELAY_LENGTH + 1)}`);
+    expect(screen.getByTestId("network-error").textContent).toBe(`Use um endereço de relay mais curto: ${base}${"a".repeat(15)}…`);
     expect(field).toHaveAttribute("aria-invalid", "true");
     expect(engine.callsTo("updateSettings")).toEqual([]);
     await user.clear(field);

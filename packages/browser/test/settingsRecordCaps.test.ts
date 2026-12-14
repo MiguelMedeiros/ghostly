@@ -9,6 +9,7 @@ import { firstDeviceSet } from "../src/devices/setup";
 import { DEVICE_KEYS_DB, closeDeviceKeysDb } from "../src/devices/signingKey";
 import { closeDevicesDb, enrollDevice, readDeviceRecord } from "../src/devices/store";
 import { pushRelayProblem } from "../src/shared/pushRelay";
+import { shownAddress } from "../src/shared/shownAddress";
 import type { Settings } from "../src/shared/types";
 import { dropDevicesDatabase } from "./helpers/deviceRecord";
 
@@ -62,10 +63,12 @@ describe("the network settings the device record's copy holds", () => {
   it("Settings takes a push relay address as long as the copy holds, and asks for a shorter one past it", async () => {
     expect(pushRelayProblem(pushRelay(MAX_PUSH_RELAY_LENGTH))).toBeNull();
     const long = pushRelay(MAX_PUSH_RELAY_LENGTH + 1);
-    expect(pushRelayProblem(long)).toBe(`Use a shorter relay address: ${long}`);
+    // Said as every relay address is (`shownAddress`): cut at 32 characters, no login.
+    expect(pushRelayProblem(long)).toBe(`Use a shorter relay address: https://push.example.org/${"a".repeat(15)}…`);
+    expect(pushRelayProblem(`https://user:secret@push.example.org/${"a".repeat(MAX_PUSH_RELAY_LENGTH)}`)).toBe(`Use a shorter relay address: https://push.example.org/${"a".repeat(15)}…`);
     const engine = await started();
     await engine.updateSettings({ settings: { pushRelay: pushRelay(MAX_PUSH_RELAY_LENGTH) } });
-    await expect(engine.updateSettings({ settings: { pushRelay: long } })).rejects.toThrow(`Use a shorter relay address: ${long}`);
+    await expect(engine.updateSettings({ settings: { pushRelay: long } })).rejects.toThrow(`Use a shorter relay address: ${shownAddress(long)}`);
     expect(engine.getSettings().pushRelay).toBe(pushRelay(MAX_PUSH_RELAY_LENGTH));
   });
 
@@ -95,7 +98,7 @@ describe("the network settings the device record's copy holds", () => {
     for (const settings of changed) await expect(engine.updateSettings({ settings })).rejects.toThrow(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`);
     await expect(engine.updateSettings({ settings: { iceServers: [...over.iceServers.slice(1), iceServers(MAX_ICE_SERVERS + 2)[MAX_ICE_SERVERS + 1]] } })).rejects.toThrow(`Use at most ${MAX_ICE_SERVERS} ICE servers`);
     const longer = pushRelay(MAX_PUSH_RELAY_LENGTH + 2);
-    await expect(engine.updateSettings({ settings: { pushRelay: longer } })).rejects.toThrow(`Use a shorter relay address: ${longer}`);
+    await expect(engine.updateSettings({ settings: { pushRelay: longer } })).rejects.toThrow(`Use a shorter relay address: ${shownAddress(longer)}`);
     expect(engine.getSettings()).toEqual(kept);
     expect(pushRelayProblem(over.pushRelay, over.pushRelay)).toBeNull();
   });
