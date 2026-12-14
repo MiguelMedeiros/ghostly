@@ -457,6 +457,8 @@ function collectFiles(dir: string, leaveOut: Set<string>): { files: { path: stri
   // so a file's real path is the folder's with the same tail.
   const realDir = realPath(dir);
   const left = new Set([...leaveOut].flatMap((path) => [path, join(realPath(dirname(path)), basename(path))]));
+  // And by identity: on a volume that ignores letter case or Unicode form, `MyApp/v.ghostlyapp` is the folder's file.
+  const leftPlaces = new Set([...leaveOut].flatMap((path) => { try { const info = lstatSync(path); return [`${info.dev}:${info.ino}`]; } catch { return []; } }));
   const walk = (folder: string) => {
     if (isGhostlyData(folder)) {
       const path = relative(dir, folder).split(sep).join("/") || ".";
@@ -471,6 +473,7 @@ function collectFiles(dir: string, leaveOut: Set<string>): { files: { path: stri
       if (name.startsWith(".")) { skipped.push(path); continue; }
       if (!Buffer.from(name, "utf8").equals(raw)) throw refused(`${dir} holds a name that is not UTF-8, which no bundle path may be: rename it`, { reason: "bad-path", detail: path });
       const info = lstatSync(full);
+      if (leftPlaces.has(`${info.dev}:${info.ino}`)) continue;
       if (info.isSymbolicLink()) throw new CliError("bad_request", `${path} is a link: a bundle holds the folder's own files (copy it in, or remove it)`);
       if (info.isDirectory()) { walk(full); continue; }
       if (!info.isFile()) throw new CliError("bad_request", `${path} is not a file`);
@@ -722,7 +725,36 @@ function realPath(path: string): string {
   }
 }
 /** {@link isUnder} as written or through a symlink: another name for the folder (or for the file) is the same place. */
-const isInside = (dir: string, path: string) => isUnder(dir, path) || isUnder(realPath(dir), realPath(path));
+const isInside = (dir: string, path: string) => isUnder(dir, path) || isUnder(realPath(dir), realPath(path)) || isUnderSamePlace(dir, path);
+/** A file's or folder's identity on its volume, `undefined` when there is none. */
+function placeOf(path: string): string | undefined {
+  try { const info = statSync(path, { bigint: true }); return `${info.dev}:${info.ino}`; } catch { return undefined; }
+}
+/** How a case- and normalization-insensitive volume (macOS by default, Windows) compares two names. */
+const folded = (name: string) => name.normalize("NFC").toLowerCase();
+/**
+ * {@link isUnder} by the folders themselves: on a volume that ignores letter case or Unicode form, `MyApp` or an NFD
+ * `café` is the folder `myapp` or `café`, though no string comparison (nor `realpathSync`) says so. The nearest folder
+ * of `path` that exists is climbed until one is `dir`'s nearest that exists; the names not made yet are then compared
+ * as such a volume would.
+ */
+function isUnderSamePlace(dir: string, path: string): boolean {
+  const nearest = (from: string) => {
+    const tail: string[] = [];
+    let at = realPath(from);
+    while (placeOf(at) === undefined && dirname(at) !== at) { tail.unshift(basename(at)); at = dirname(at); }
+    return { at, tail };
+  };
+  const folder = nearest(dir), file = nearest(path);
+  const place = placeOf(folder.at);
+  if (place === undefined) return false;
+  const names = file.tail;
+  for (let at = file.at; ; at = dirname(at)) {
+    if (placeOf(at) === place) return folder.tail.length <= names.length && folder.tail.every((name, i) => folded(name) === folded(names[i]));
+    if (dirname(at) === at) return false;
+    names.unshift(basename(at));
+  }
+}
 
 const isFolder = (path: string) => { try { return lstatSync(path).isDirectory(); } catch { return false; } };
 /** The files of a profile's store (./runtime/storage.ts): two of them in one folder are a store, whatever it is called. */
