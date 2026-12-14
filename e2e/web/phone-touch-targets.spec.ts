@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "@playwright/test";
 import { APP_URL, STORE_URL, serveStore, testStore } from "../support/appStore";
 import { copiedBy } from "../support/clipboard";
+import { composerRow } from "../support/composer";
 import { chat, connect, expect, link, say, test, type Peer } from "../support/fixtures";
 import { pair } from "../support/paired";
 import { smallTargets } from "../support/touchTargets";
@@ -982,6 +983,66 @@ test("on a phone Show all under an app's or a store's description is a 44 px tar
 });
 
 /**
+ * A phone on its side (874 × 402) or a tablet is 768 px wide or more: the buttons the Apps page, Add, a chat's Apps and
+ * an app's card are made of were 44 px tall under 768 px only, so there their Open, Check, Cancel, Close and Join took
+ * taps on 40-41 px. Each screen in English and in Arabic, the contact's card in English.
+ */
+test("on a phone on its side the Apps page's, Add's, a chat's Apps and an app card's buttons are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:apps.page", "@feature:apps.chat.card", "@feature:app.i18n"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(4 * 60_000);
+  const side = { width: 874, height: 402 };
+  const store = await testStore({});
+  const [alice, bob] = await Promise.all([peer("side-apps", { mobile: true, viewport: side }), peer("side-apps-bob", { mobile: true, viewport: side })]);
+  await serveStore(alice.context, store);
+  await serveStore(bob.context, store);
+  const { page } = alice;
+  const small: string[] = [];
+  const measure = async (where: string, target: Page, ...buttons: Locator[]) => {
+    for (const button of buttons) {
+      await expect(button).toBeVisible();
+      await button.evaluate((el) => { el.scrollIntoView({ block: "center" }); el.setAttribute("data-measured", ""); });
+    }
+    for (const found of await smallTargets(target, 44, "[data-measured]")) small.push(`${where}: ${found.name} ${found.width}×${found.height} (${found.stops})`);
+    await target.screenshot({ path: testInfo.outputPath(`${where.replace(/\W+/g, "-")}.png`) });
+  };
+
+  await page.goto("/#/apps");
+  await page.getByTestId("apps-add").click();
+  await page.getByTestId("apps-add-url").fill(STORE_URL);
+  await page.getByTestId("apps-add-check").click();
+  await page.getByTestId("apps-add-store-confirm").click();
+  await page.getByTestId("app-store").filter({ hasText: store.storeName }).getByTestId("app-listing-install").click();
+  await page.getByTestId("app-install").getByTestId("app-install-confirm").click();
+  await expect(page.getByTestId("installed-app")).toBeVisible();
+  await page.goto("/#/");
+  await pair(alice, bob);
+
+  for (const [language, dir] of [["en", "ltr"], ["ar", "rtl"]] as const) {
+    await page.goto("/#/apps");
+    if (language !== "en") await speak(alice, language, dir);
+    await measure(`${language} Apps page`, page, page.getByTestId("installed-app-open"), page.getByTestId("studio-app-pls-escrow-open"));
+    await page.getByTestId("apps-add").click();
+    await page.getByTestId("apps-add-url").fill(STORE_URL);
+    const check = page.getByTestId("apps-add-check");
+    // Cancel is the button before Check.
+    await measure(`${language} Add`, page, check, check.locator("xpath=preceding-sibling::button[1]"));
+    await page.keyboard.press("Escape");
+    await page.goto("/#/");
+    await page.getByTestId("chat-row").first().click();
+    await (await composerRow(page, "composer-apps")).click();
+    const sheet = page.getByTestId("chat-apps");
+    await measure(`${language} chat's Apps`, page, sheet.getByTestId("chat-app-open"), sheet.getByTestId("chat-studio-pls-escrow-open"), sheet.locator("button").last());
+    if (language === "en") {
+      await sheet.getByTestId("chat-app-open").click();
+      await expect(page.getByTestId("mini-app")).toBeVisible();
+    } else await page.keyboard.press("Escape");
+  }
+
+  await bob.page.getByTestId("chat-row").first().click();
+  await measure("en contact's app card", bob.page, chat(bob).getByTestId("app-card").getByTestId("app-card-install"));
+  expect(small, "the Apps screens' buttons under 44 × 44 px on a phone on its side").toEqual([]);
+});
+
+/**
  * A chat's Connection options on a phone: its own buttons kept the desktop's 36 px (Details 53 × 36, Verify 44 × 36
  * and 40 × 36 in Arabic, Connection history 127 × 36) and the keys were 40 px tall, under the transport rows' 44 px.
  * Each one scrolled into view in the panel, Details and Connection history open, in English and in Arabic.
@@ -1012,4 +1073,98 @@ test("on a phone the chat's Connection options, Details, keys and Connection his
     await page.keyboard.press("Escape");
   }
   expect(small, "Connection options' controls under 44 × 44 px on a phone").toEqual([]);
+});
+
+/**
+ * A message's reactions on a phone: its chips took a tap on about 30 × 24 px, 4 px apart and starting 6 px inside the
+ * bubble, and the long press's Copy, Details and Select rows were 37 px tall where a menu's rows are 48. A message with
+ * two chips (Alice's 👍, Bob's ❤️) and one with a chip of two (👍 2), at 375 and 320 px, in English and in Arabic: each
+ * chip is a 44 px target, no point of a chip's box takes a tap for its neighbour, no point along the bubble's lower
+ * edge for a chip, and the long press's rows are 48 px tall.
+ */
+test("on a phone a message's reaction chips and the long press's Copy, Details and Select are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:chat.reactions", "@feature:app.i18n"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(5 * 60_000);
+  const alice = await peer("chips-alice", { mobile: true, viewport: { width: 375, height: 667 } });
+  const bob = await peer("chips-bob");
+  await link(alice, bob);
+  await connect(alice, bob);
+  const { page } = alice;
+  const rowOf = (p: Peer, text: string) => chat(p).locator("[data-message-row]").filter({ hasText: text }).last();
+  await say(bob, "two chips under me");
+  await say(bob, "a chip of two under me");
+  await expect(rowOf(alice, "a chip of two under me")).toBeVisible();
+  /** A finger held on the message: the pointer events a touch screen sends (message-details.spec.ts). */
+  const hold = async (text: string) => {
+    const row = rowOf(alice, text);
+    await row.scrollIntoViewIfNeeded();
+    const box = (await row.boundingBox())!;
+    const at = { pointerType: "touch", button: 0, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2, bubbles: true };
+    await row.dispatchEvent("pointerdown", at);
+    await page.waitForTimeout(700);
+    await row.dispatchEvent("pointerup", at);
+    await expect(page.getByTestId("reaction-bar").getByTestId("reaction-quick")).toHaveCount(6);
+  };
+  const bobReacts = async (text: string, emoji: string) => {
+    const row = rowOf(bob, text);
+    await row.hover();
+    await row.getByTestId("message-react-action").click();
+    await bob.page.locator(`[data-testid="reaction-bar"] [data-testid="reaction-quick"][data-emoji="${emoji}"]`).click();
+  };
+  for (const text of ["two chips under me", "a chip of two under me"]) {
+    await hold(text);
+    await page.locator('[data-testid="reaction-bar"] [data-testid="reaction-quick"][data-emoji="👍"]').click();
+    await expect(page.getByTestId("reaction-bar")).toHaveCount(0);
+  }
+  await bobReacts("two chips under me", "❤️");
+  await bobReacts("a chip of two under me", "👍");
+  await expect(rowOf(alice, "two chips under me").getByTestId("reaction-chip")).toHaveCount(2);
+  await expect(rowOf(alice, "a chip of two under me").getByTestId("reaction-count")).toHaveText("2");
+
+  /** The points of each chip's box (2 px grid) where a tap lands on another chip, and of the bubble's lower 8 px on a chip. */
+  const stolen = (text: string) => rowOf(alice, text).evaluate((row) => {
+    const out: string[] = [];
+    const owner = (x: number, y: number) => document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-testid=reaction-chip]") ?? null;
+    for (const chip of row.querySelectorAll<HTMLElement>("[data-testid=reaction-chip]")) {
+      const box = chip.getBoundingClientRect();
+      for (let y = box.top + 0.5; y < box.bottom; y += 2) for (let x = box.left + 0.5; x < box.right; x += 2) {
+        const at = owner(x, y);
+        if (at && at !== chip) out.push(`${chip.dataset.emoji} at ${Math.floor(x - box.left)},${Math.floor(y - box.top)} → ${at.dataset.emoji}`);
+      }
+    }
+    const bubble = row.querySelector("[data-message-bubble]")!.getBoundingClientRect();
+    for (let y = bubble.bottom - 8 + 0.5; y < bubble.bottom; y += 1) for (let x = bubble.left + 0.5; x < bubble.right; x += 2) {
+      const at = owner(x, y);
+      if (at) out.push(`the bubble's ${Math.floor(bubble.bottom - y)} px from its bottom → ${at.dataset.emoji}`);
+    }
+    return out;
+  });
+
+  const small: string[] = [];
+  for (const [language, dir] of [["en", "ltr"], ["ar", "rtl"]] as const) {
+    if (language !== "en") await speak(alice, language, dir);
+    for (const width of [375, 320]) {
+      await page.setViewportSize({ width, height: width === 320 ? 568 : 667 });
+      const where = `${language} at ${width} px`;
+      await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getComputedTiming().endTime === Infinity));
+      for (const text of ["two chips under me", "a chip of two under me"]) {
+        await rowOf(alice, text).scrollIntoViewIfNeeded();
+        for (const target of await smallTargets(page, 44, "[data-testid=reaction-chip]")) small.push(`${where}: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+        for (const point of await stolen(text)) small.push(`${where}, "${text}": ${point}`);
+      }
+      await page.screenshot({ path: testInfo.outputPath(`reaction-chips-${language}-${width}.png`) });
+
+      await hold("two chips under me");
+      const bar = page.getByTestId("reaction-bar");
+      for (const target of await smallTargets(page, 44, '[data-testid="reaction-bar"] [data-testid^="reaction-bar-"]')) small.push(`${where}, the long press's bar: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+      for (const row of await bar.locator('[data-testid^="reaction-bar-"]').all()) {
+        const height = (await row.boundingBox())!.height;
+        if (height < 47.5) small.push(`${where}, the long press's bar: ${await row.getAttribute("data-testid")} ${height} px tall, not 48`);
+      }
+      await expect(bar.getByTestId("reaction-bar-copy")).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath(`long-press-bar-${language}-${width}.png`) });
+      await page.keyboard.press("Escape");
+      await expect(bar).toHaveCount(0);
+    }
+  }
+  expect(small, "a message's reaction chips and long press rows on a phone").toEqual([]);
 });

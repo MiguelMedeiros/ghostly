@@ -162,6 +162,7 @@ describe("a link that lets nobody in", () => {
     const { user, engine } = openGroup(admin({ entryLink: LINK, entryJammed: true }));
     engine.on("enableGroupLink", () => { queueMicrotask(() => engine.update({ groups: [admin({ entryLink: NEW })] })); return { link: NEW }; });
     expect(screen.getByTestId("group-link-jammed")).toHaveTextContent("Nobody can join with this group's link right now");
+    expect(screen.getByTestId("group-link-jammed-reset")).toHaveClass("touch:min-h-11", "touch:px-3");
     await user.click(screen.getByTestId("group-link-jammed-reset"));
     expect(screen.getByTestId("group-link-ask-dialog")).toHaveAttribute("data-kind", "reset");
     expect(engine.callsTo("enableGroupLink")).toEqual([]);

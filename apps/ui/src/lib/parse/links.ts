@@ -31,7 +31,8 @@ export function shownUrl(url: string): string {
     return parsed.href;
   }
   const typedHost = /^[a-z][a-z\d+.-]*:\/\/([^/?#\\]*)/i.exec(url)?.[1].replace(/:\d*$/, "").toLowerCase();
-  return /^[\x21-\x7e]*$/.test(url) && typedHost === parsed.hostname ? url : parsed.href;
+  // A "\" reads as "/" to the browser: "evil.example\@good.example" would read as a user part before good.example.
+  return /^[\x21-\x5b\x5d-\x7e]*$/.test(url) && typedHost === parsed.hostname ? url : parsed.href;
 }
 
 /** Web addresses, over http(s) only: `javascript:` and `data:` never become links. */

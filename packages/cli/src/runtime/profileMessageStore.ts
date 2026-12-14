@@ -9,7 +9,7 @@ import type { ProfileKeyRecord } from "@ghostly/browser/shared/profileKey";
 import { CliError } from "../errors";
 import { DEFAULT_PROFILE, RESTORED_MARK } from "../profiles";
 import { importLegacyCliMessages } from "./messageStoreLegacy";
-import { LOCKED_ERROR, SEAL_KEY_BYTES } from "./messageStoreSeal";
+import { eventsJournalKey, LOCKED_ERROR, SEAL_KEY_BYTES } from "./messageStoreSeal";
 import { openSqliteMessageStoreSync, type SqliteMessageStore } from "./messageStoreSqlite";
 import { loadSqlite } from "./rows";
 
@@ -33,6 +33,8 @@ export interface OpenCliMessageStoreOptions {
 
 export interface OpenedCliMessageStore {
   sqliteStore: SqliteMessageStore | null;
+  /** On a sealed profile, the key its event journal seals its lines under (`eventsJournalKey`); null otherwise. */
+  eventsKey: Buffer | null;
   releaseKeys(): void;
 }
 
@@ -249,10 +251,11 @@ export async function openCliMessageStore(
       throw new Error(`This profile keeps its messages in messages.sqlite, which needs Node 22.13 or newer (this is ${process.version}). Update Node to open it.`);
     }
     const { cryptoKey, rawKey } = await openProfileKeyMaterial(paths, options);
+    const eventsKey = rawKey ? eventsJournalKey(rawKey) : null;
     rawKey?.fill(0);
-    if (!cryptoKey) return { sqliteStore: null, releaseKeys: () => {} };
+    if (!cryptoKey) return { sqliteStore: null, eventsKey, releaseKeys: () => {} };
     setDataKey(cryptoKey);
-    return { sqliteStore: null, releaseKeys: () => { dropDataKey(); } };
+    return { sqliteStore: null, eventsKey, releaseKeys: () => { dropDataKey(); } };
   }
 
   const existedBefore = existsSync(sqlitePath);
@@ -302,6 +305,7 @@ export async function openCliMessageStore(
       const stopDropListener = whenDataKeyDropped(() => sqliteStore.lock());
       return {
         sqliteStore,
+        eventsKey: rawKey ? eventsJournalKey(rawKey) : null,
         releaseKeys: () => {
           stopDropListener();
           sqliteStore.lock();
@@ -312,6 +316,7 @@ export async function openCliMessageStore(
 
     return {
       sqliteStore,
+      eventsKey: null,
       releaseKeys: () => { sqliteStore.lock(); },
     };
   } finally {
