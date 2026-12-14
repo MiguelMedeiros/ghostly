@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { quarantined } from "../../vitest.shared.ts";
-import { ALONE, WORKERS, appSuites, integrationFiles, integrationLeft, packages, reportName, reportTimes, slowWarnings, split, staleWarning, unlistedAlone } from "../test-shards.mjs";
+import { ALONE, SETUP, WORKERS, appSuites, integrationFiles, integrationLeft, packages, reportName, reportTimes, slowWarnings, split, staleWarning, unlistedAlone } from "../test-shards.mjs";
 
 const unit = (id: string, files: string[], alone = false) => ({ id, dir: id, files, alone });
 
@@ -242,10 +242,28 @@ describe("the app shards", () => {
     const ui = { ...unit("test:ui", ["u1", "u2", "u3", "u4"]), whole: true };
     const shards = split([ui, { ...unit("test:matrix", ["m1"]), whole: true }, { ...unit("test:scripts", ["s1"]), whole: true }], seconds, 3);
     // The UI's 390 s are over the 150 s each shard gets: whole, one runner would take 390 and the others 60 and 1.
-    expect(shards.map((s) => s.load)).toEqual([121, 160, 170]);
+    // Each UI file weighs its setup too (SETUP): one of them on each of the first two shards, two on the third.
+    const setup = SETUP["test:ui"];
+    expect(shards.map((s) => s.load)).toEqual([121 + setup, 160 + setup, 170 + 2 * setup]);
     expect(shards.flatMap((s) => s.units.flatMap((u) => u.files)).sort()).toEqual(Object.keys(seconds).sort());
     expect(shards.every((s) => s.units.some((u) => u.id === "test:ui" && !u.whole))).toBe(true);
     const many = Array.from({ length: 5 }, (_, i) => `new${i}`);
     expect(staleWarning([unit("test:ui", many)], {}, "app")).toContain("so the app shards are uneven: download the app-test-reports-* artifacts");
+  });
+
+  it("weigh a UI file by its setup too, so the shard with test:scripts is not filled up with the lightest UI files", () => {
+    // 2026-12-10: by their records alone, the scripts' shard got 351 of the lightest UI files, the others 283 each, and
+    // it ran 40-80 s longer. Here: by records alone, the scripts' shard would get 30 light files, the other 10 and h1.
+    const light = Array.from({ length: 40 }, (_, i) => `l${String(i).padStart(2, "0")}`);
+    const seconds = { h1: 60, s1: 40, ...Object.fromEntries(light.map((f) => [f, 1])) };
+    const ui = { ...unit("test:ui", ["h1", ...light]), whole: true };
+    const shards = split([ui, { ...unit("test:scripts", ["s1"]), whole: true }], seconds, 2);
+    const uiFiles = (s: (typeof shards)[number]) => s.units.find((u) => u.id === "test:ui")?.files.length ?? 0;
+    const scripts = shards.find((s) => s.units.some((u) => u.id === "test:scripts"))!;
+    const other = shards.find((s) => s !== scripts)!;
+    expect([uiFiles(scripts), uiFiles(other)]).toEqual([24, 17]);
+    // Each shard's load is what it costs with every UI file's setup: within a file of each other.
+    expect(Math.abs(scripts.load - other.load)).toBeLessThanOrEqual(1 + SETUP["test:ui"]);
+    expect(scripts.load + other.load).toBeCloseTo(60 + 40 + 40 + 41 * SETUP["test:ui"]);
   });
 });

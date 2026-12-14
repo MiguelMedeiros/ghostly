@@ -5,7 +5,7 @@ import { usePhoneHeader } from "../../hooks/usePhoneHeader";
 import { useBackCloses, useTabTrap } from "../../hooks/useDismiss";
 import { takedownText, useAppOpener } from "../../lib/apps/open";
 import { appErrorText } from "../../lib/apps/errors";
-import { appsBlock } from "../../lib/apps/availability";
+import { appsBlock, appsStopped } from "../../lib/apps/availability";
 import { servicesPlatform } from "../../lib/platform";
 import { ChatOnScreen } from "../../lib/chatOnScreen";
 import { ownDirection } from "../../lib/ownDirection";
@@ -49,8 +49,10 @@ export function ChatAppPanelChrome({
   // Open again under a stopped app: busy while it opens, and why it failed, for that stopped app only.
   const [again, setAgain] = useState<{ of: unknown; busy?: boolean; error?: string } | null>(null);
   // Its contact blocked: their app frames are dropped, and the block that came after the stop had nothing running here
-  // to stop, so Open again is not offered with them (read again at the press, as the card's Open).
-  const blocked = usePlatformValue(() => appsBlock(servicesPlatform?.getPeer(peerKey)) === "blocked");
+  // to stop, so Open again is not offered with them (read again at the press, as the card's Open). Nor in a chat
+  // stopped on a key change: nothing goes until the person acts.
+  const block = usePlatformValue(() => appsBlock(servicesPlatform?.getPeer(peerKey)));
+  const blocked = appsStopped(block);
 
   const shown = !!app.shown;
   const title = app.title;
@@ -125,12 +127,15 @@ export function ChatAppPanelChrome({
   // A stopped app (a takedown) has nothing left to stop: Close takes its message away.
   const close = () => { if (app.stopped) setChatApp(linkId, null); else app.running.stop(); };
   const openAgain = () => {
-    if (!appOpener || (again?.of === app.running && again.busy) || appsBlock(servicesPlatform?.getPeer(peerKey)) === "blocked") return;
+    if (!appOpener || (again?.of === app.running && again.busy) || appsStopped(appsBlock(servicesPlatform?.getPeer(peerKey)))) return;
     const of = app.running;
     setAgain({ of, busy: true });
-    // Opened with Run anyway (a version a store removed): again the same way, as the person chose.
-    appOpener(app.ref, linkId, { runAnyway: app.runAnyway === true, again: of }).then(() => {
+    // A new run, of the version installed now: Run anyway was the person's for the one that stopped. A version a store
+    // removed is refused with its store's line, and the person decides again from its details.
+    appOpener(app.ref, linkId, { again: of }).then((result) => {
       setAgain(null);
+      // A newer open in this chat overtook it (+ → Apps): that app runs in the panel, the focus maybe in its frame.
+      if (result === "superseded") return;
       // Its button went with the stopped message: the focus goes back into the panel, as on first open, unless the
       // person went elsewhere meanwhile.
       const panel = root.current;
@@ -139,8 +144,8 @@ export function ChatAppPanelChrome({
       (withBack ? back.current : panel)?.focus({ preventScroll: true });
     }, (error: unknown) => {
       console.warn(`[apps] ${title} did not open again`, error);
-      // Refused as the contact was blocked meanwhile: the panel says nothing more, and nothing after Unblock.
-      if (appsBlock(servicesPlatform?.getPeer(peerKey)) === "blocked") setAgain(null);
+      // Refused as the contact was blocked meanwhile (or the chat stopped): the panel says nothing more, and nothing after Unblock.
+      if (appsStopped(appsBlock(servicesPlatform?.getPeer(peerKey)))) setAgain(null);
       else setAgain({ of, error: appErrorText(error, t) });
     });
   };
@@ -203,10 +208,11 @@ export function ChatAppPanelChrome({
           its words: Back, where the focus goes then, is described by it. */}
       <div role="status">
         {shown && app.stopped && <p id={stoppedId} data-testid="mini-app-stopped" className="m-0 p-6 text-center text-sm text-text-secondary">
-          {/* Its contact blocked: Open again is not offered, so the line does not ask for it, and says why. */}
-          {blocked && app.stopped.why === "unresponsive"
+          {/* Its contact blocked, or the chat stopped: Open again is not offered, so the line does not ask for it, and says why. */}
+          {block === "blocked" && app.stopped.why === "unresponsive"
             ? t("apps.view.stoppedUnresponsiveBlocked", { title: isolate(title), name: isolate(name) })
-            : takedownText(title, app.stopped, t)}
+            : block === "key-changed" && app.stopped.why === "unresponsive" ? t("chat.keyChanged")
+              : takedownText(title, app.stopped, t)}
         </p>}
       </div>
       {/* Stopped by the watchdog: it may run fine once started again, and the person decides. */}

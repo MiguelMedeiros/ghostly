@@ -301,6 +301,9 @@ describe("the active device", () => {
     expect(keeper.goodWithin(60_000)).toBe(true);
     now += 61_000;
     expect(keeper.goodWithin(60_000)).toBe(false);
+    // The device clock set back an hour: the read 61 s old is not taken for a fresh one.
+    now -= 3_600_000;
+    expect(keeper.goodWithin(60_000)).toBe(false);
   });
 
   it("the record expired while it ran: it puts its stored packet again, unchanged, and goes on", async () => {
@@ -820,6 +823,11 @@ describe("settle: how a raised turn becomes active", () => {
     // With no read at all, the same.
     const blind = device(2, network, takingRecord(2));
     await expect(blind.keeper.write({}, { turn: 41 })).rejects.toThrow(TurnStaleReadError);
+    // The device clock set back an hour: the stale read is not taken for a fresh one.
+    clock.t -= 3_600_000;
+    await expect(taker.keeper.write(read.conditions, { turn: 41, release: await releaseTo(41, 0, 1) })).rejects.toThrow(TurnStaleReadError);
+    expect(network.puts()).toEqual([]);
+    clock.t += 3_600_000;
     // After a fresh read, at the very end of the window, it goes through.
     const again = (await taker.keeper.read())!;
     clock.t += TURN_PUT_WINDOW_MS;

@@ -208,6 +208,24 @@ describe("Protected Payments Mainnet (Beta) Settings, Create Modal, Card, and Ba
     ).toContain("settings.escrowMainnetBeta");
   });
 
+  it("says a refused turn on (in its dialog) or turn off to a screen reader, as an alert", async () => {
+    const { user, engine } = renderApp(<ProtectedPaymentsSettings />);
+    engine.on("updateSettings", () => { throw new Error("Could not save the settings"); });
+
+    await user.click(screen.getByTestId("settings-escrow-mainnet-beta"));
+    const dialog = screen.getByTestId("escrow-mainnet-beta-confirm-dialog");
+    await user.click(within(dialog).getByTestId("escrow-mainnet-beta-ack"));
+    await user.click(within(dialog).getByTestId("escrow-mainnet-beta-confirm"));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Could not save the settings");
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("escrow-mainnet-beta-confirm-dialog")).toBeNull());
+    engine.setState({ settings: { escrowMainnetBeta: true } });
+    await waitFor(() => expect(screen.getByTestId("settings-escrow-mainnet-beta")).toHaveAttribute("aria-checked", "true"));
+    await user.click(screen.getByTestId("settings-escrow-mainnet-beta"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not save the settings");
+  });
+
   it("hides Bitcoin (Mainnet Beta) in CreateEscrowModal when disabled, and requires explicit Mainnet confirmation checkbox when enabled", async () => {
     const onClose = vi.fn();
     const { user, engine } = renderApp(

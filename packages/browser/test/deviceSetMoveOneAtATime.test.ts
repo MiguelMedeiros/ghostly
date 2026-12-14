@@ -62,4 +62,20 @@ describe("a move of the device set, one at a time", () => {
     expect(ports).toHaveBeenCalledTimes(2);
     await node.shutdown();
   });
+
+  it("reads the turn before it writes: a device another one took over from writes nothing", async () => {
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn(), onDeviceGate: vi.fn() }, { transport, automaticWallets: false });
+    const inner = node as unknown as { settings: { online: boolean }; setMovePorts: () => Promise<unknown>; deviceLinks: unknown };
+    inner.settings.online = true;
+    const amend = vi.fn();
+    inner.setMovePorts = async () => ({ read: async () => ({ state: "active" }), amend, signer: {}, network: null });
+    const check = vi.fn(async () => ({ kind: "gated" }));
+    inner.deviceLinks = { turnKeeper: async () => ({ read: async () => ({ good: true, result: "other" }), check }), stop: async () => {} };
+    expect(String(await node.deviceRemove({ key: PHONE }).catch((error: Error) => error))).toMatch(/remove-replaced: /);
+    expect(String(await node.deviceNewSecret().catch((error: Error) => error))).toMatch(/remove-replaced: /);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(amend).not.toHaveBeenCalled();
+    inner.deviceLinks = null;
+    await node.shutdown();
+  });
 });
