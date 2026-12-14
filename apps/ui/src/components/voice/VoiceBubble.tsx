@@ -36,8 +36,8 @@ import { FilesStillComing } from "../chat/FilesStillComing";
 type PlayState = "idle" | "loading" | "playing" | "paused";
 
 const FORMATS: Record<string, string> = { "audio/webm": "WebM", "audio/ogg": "Ogg", "audio/mp4": "M4A", "audio/x-m4a": "M4A", "audio/mpeg": "MP3", "audio/aac": "AAC", "audio/wav": "WAV" };
-/** A file answer under the waveform (Decline, Pause, Resume, Cancel): on a phone 44 px tall, as FileBubble's. */
-const pill = `text-xs px-2.5 py-0.5 max-md:min-h-11 max-md:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
+/** A file answer under the waveform (Decline, Pause, Resume, Cancel): on any touch screen 44 px tall, as FileBubble's. */
+const pill = `text-xs px-2.5 py-0.5 touch:min-h-11 touch:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
 const formatOf = (mime: string) => FORMATS[mime.split(";")[0]!.trim().toLowerCase()] ?? (mime || "unknown");
 
 /** What went wrong, for whoever debugs the next failure: the console in dev builds, `data-error` always. */
@@ -572,7 +572,7 @@ export function VoiceBubble({ file, sender, peerName: named, timestamp }: { file
         <div className="mt-1.5 px-1" data-testid="voice-offer">
           <div className="flex flex-wrap items-center gap-2">
             <button ref={acceptRef} type="button" data-testid="voice-download" onClick={() => act("accept")}
-              className={`text-xs px-3 py-1 max-md:min-h-11 max-md:px-4 rounded-full bg-accent text-on-accent border-none ${FORCED_EDGE} cursor-pointer`}>
+              className={`text-xs px-3 py-1 touch:min-h-11 touch:px-4 rounded-full bg-accent text-on-accent border-none ${FORCED_EDGE} cursor-pointer`}>
               {t("chat.media.downloadSize", { size: formatFileSize(file.size, t) })}
             </button>
             {!group && <button type="button" data-testid="voice-decline" onClick={() => act("decline")} className={pill}>{t("chat.file.decline")}</button>}
@@ -628,9 +628,9 @@ export function SpeedPill({ rate, locale, onGone }: { rate: number; locale: stri
       data-rate={rate}
       aria-label={t("chat.voice.speed", { speed: label })}
       onClick={() => nextVoiceRate()}
-      // The pill is as tall as the line it sits on; its touch area reaches a little past it. On a phone that area is
-      // 44 px tall and at least 44 px wide, grown toward the time only: on the play button's side it would cut into its.
-      className={`relative shrink-0 min-w-[34px] h-[18px] px-1.5 rounded-full border-none ${FORCED_EDGE} bg-black/25 text-text-primary/85 text-[11px] font-semibold leading-none cursor-pointer hover:bg-black/35 tabular-nums before:content-[''] before:absolute before:-start-1 before:-end-1 before:-inset-y-1 max-md:before:start-0 max-md:before:-end-3 max-md:before:-inset-y-[13px]`}
+      // The pill is as tall as the line it sits on; its touch area reaches a little past it. On a touch screen that area
+      // is 44 px tall and at least 44 px wide, grown toward the time only: on the play button's side it would cut into its.
+      className={`relative shrink-0 min-w-[34px] h-[18px] px-1.5 rounded-full border-none ${FORCED_EDGE} bg-black/25 text-text-primary/85 text-[11px] font-semibold leading-none cursor-pointer hover:bg-black/35 tabular-nums before:content-[''] before:absolute before:-start-1 before:-end-1 before:-inset-y-1 touch:before:start-0 touch:before:-end-3 touch:before:-inset-y-[13px]`}
     >
       {label}
     </button>
