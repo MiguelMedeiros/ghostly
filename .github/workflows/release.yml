@@ -126,6 +126,8 @@ jobs:
       VITE_TRANSLATE: ${{ needs.guard.outputs.translate == 'true' && '1' || '' }}
       # Home's version link opens this release's page when the tag is the version the app runs (HomeProjectLinks.tsx).
       VITE_RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      # macOS runners default V8's old-space heap to 2 GiB, which workspace `tsc -b` now exceeds.
+      NODE_OPTIONS: "--max-old-space-size=4096"
     strategy:
       fail-fast: false
       matrix:
