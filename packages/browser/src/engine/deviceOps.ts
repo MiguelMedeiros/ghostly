@@ -35,7 +35,7 @@ import { MAX_ALLOWED_TOKENS, forkTimes } from "../devices/state";
 import { lightningPaying } from "./paymentAdapters/providers/lightningService";
 import { COUNTER_RAISE_KEY, GROUP_ADMIN_OFF_KEY, PENDING_RAISE_KEY, applyCounterRaise, isCounterRaise, isGroupAdminOff, isPendingRaise, type PendingRaise } from "../devices/raise";
 import { FILE_BYTES_STEP, fileBytes } from "../shared/fileBytes";
-import { readStored, storedSize } from "../shared/storedFiles";
+import { readStored, removeStored, storedSize } from "../shared/storedFiles";
 import type { CompanionPairParams, CompanionStatusView, CompanionSyncResultView, MessageFile, StoredLink, NetworkWalletsView, WalletView } from "../shared/types";
 import type { PushRelayRefused, WakeSubscription } from "../shared/types";
 import { receivedPairedReply, replyRef } from "../shared/replies";
@@ -265,6 +265,10 @@ export class DeviceOps {
       details: { wire: { frame: "GHLD bundle", protocol: "hold/1", plaintextBytes: utf8Encode(message.text).length, ...(held && { wireBytes: held.bytes }) }, ...(held && { hold: held }) } }),
     receiveFile: async (linkId, wire, bytes, digest, held) => {
       if (await this.node.namesMine(linkId, wire.wireId)) return "duplicate file id";
+      // Under the id of a row of theirs already (a text): its message would never be stored, so neither are its bytes,
+      // as an offer's (`FileDesk.weigh`) and the DHT floor's (`fileAnnounced`). Checked before the ones below, so no
+      // wait comes between them and the id taken.
+      if (await this.node.storage.hasMessage(linkId, `peer_${wire.wireId}`)) return "duplicate file id";
       const live = this.node.links.get(linkId);
       if (!live) return "unknown chat";
       // A blocked contact's: taken as a deleted one is, and nothing of it stored.
@@ -296,6 +300,21 @@ export class DeviceOps {
       await this.node.storeMessage({ linkId, id: `peer_${wire.wireId}`, text: fileMessageText(file), sender: "peer", timestamp: wire.timestamp, via: "hold", file,
         ...(wire.reply && { replyTo: receivedPairedReply(wire.reply) }), ...(wire.forwarded && { forwarded: wire.forwarded }),
         details: { wire: { frame: "GHLD bundle", protocol: "hold/1", plaintextBytes: wire.size, ...(held && { wireBytes: held.bytes }) }, ...(held && { hold: held }), completedAt: Date.now() } });
+      // Deleted for everyone by its sender, or the contact blocked, while its bytes were written: the removal found no
+      // row to take, and the row was refused; as it is when another row of theirs took the id meanwhile (a text). A file
+      // with no row of its own to show or delete it goes, as an offer's does then (`FileDesk.deletedMeanwhile`); the
+      // item stays taken, as a deleted one is.
+      if ((await this.node.storage.getMessage(linkId, `peer_${wire.wireId}`))?.file?.id !== file.id) {
+        this.node.transfers.delete(file.id);
+        // A removal that came after its row was written took the file with it, and gave its bytes back, before the row
+        // went (`forgetMessage`): only a record still here is this one's to remove and give back, once.
+        if (await fileStore.get(file.id)) {
+          live.files.wireIds.delete(wire.wireId);
+          live.files.receivedBytes -= wire.size;
+          await removeStored(file.id).catch(() => {});
+        }
+        this.node.chatChanged(linkId);
+      }
       return null;
     },
     // A blocked contact's: no record either, as live (`onPaymentRequest`).
