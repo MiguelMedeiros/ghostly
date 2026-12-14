@@ -1,5 +1,7 @@
+import { useContext } from "react";
 import { providerOf } from "../../lib/identities";
 import { providerIcon } from "./ProviderIcons";
+import { StatusPillWraps } from "./StatusPillWraps";
 
 /**
  * An identity provider's mark on a tile (ProviderIcons.tsx); anything unknown gets a key (self-custodied) or
@@ -27,10 +29,14 @@ export function ProviderMark({ provider, subject, small = false }: { provider: s
  */
 export function StatusPill({ children, ok = false, warn = false, testId }: { children: React.ReactNode; ok?: boolean; warn?: boolean; testId?: string }) {
   const tone = ok ? "bg-accent/10 text-accent" : warn ? "bg-amber-500/15 text-warn-ink" : "bg-text-muted/10 text-text-secondary";
+  const wraps = useContext(StatusPillWraps);
+  const fit = wraps ? "max-w-full whitespace-normal rounded-lg [overflow-wrap:anywhere]" : "shrink-0 whitespace-nowrap rounded-full";
   return (
-    <span data-testid={testId} className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${tone}`}>
-      {ok && <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="m3 8 3 3 7-7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}
-      {children}
+    <span data-testid={testId} className={`inline-flex items-center gap-1 ${fit} px-2 py-0.5 text-[11px] font-medium ${tone}`}>
+      {ok && <svg aria-hidden="true" className="shrink-0" width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="m3 8 3 3 7-7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}
+      {/* Wrapping, the words are one flex item: "Proved by " and the name's <bdi> as two would each be squeezed into
+          its own column ("Prov/ed/by" beside the name). */}
+      {wraps ? <span className="min-w-0">{children}</span> : children}
     </span>
   );
 }
