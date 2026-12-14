@@ -4,6 +4,7 @@ import { EDIT_CAPABILITY, UPGRADE_CAPABILITY } from "@ghostly/core";
 import { traceLink, cutToUtf8Bytes, sanitizeNick } from "@ghostly/core";
 import { GROUP_WAKE_FRAME } from "@ghostly/core";
 import { pinIsNewer } from "@ghostly/core";
+import { canonicalJson } from "@ghostly/core";
 import { CAPS_LIMITS, CapsExchange, DHT_FILE_CAPABILITY, DHT_TEXT_CAPABILITY, HOLD_CAPABILITY, TRANSPORTS, automaticTransport, capsDescriptors, dialDescriptors, type CapsContent, type CapsRecord, type PairingCredentials } from "@ghostly/core";
 import { type PaymentRequest, type PaymentAsk, type Payment, type PaymentResult } from "@ghostly/core";
 import { presenceSeenAt, GhostLink, type DeliveryMode, fromBase64Url, CarriedTransport, createIdentity, edgeParams, identityFromSeedB64, type PeerPresence, type NativeEndpoint, type NativeTransport, type PairedTransport, type GroupEntryLink, entryParams, pacer } from "@ghostly/core";
@@ -1181,9 +1182,13 @@ export class TransportOps {
         onWakeSupport: supported => { if (supported && stored.profile && !stored.group) void this.node.shareWake(linkId); },
         onPeerWake: target => {
           if (!stored.profile || stored.group) return;
+          // The contact says it again on every session: the same target is neither written again nor redrawn, and
+          // the chat's view (which shows only whether there is one) is drawn again only when that changes.
+          const had = live.stored.peerWake;
+          if (canonicalJson(target ?? null) === canonicalJson(had ?? null)) return;
           live.stored = { ...live.stored, peerWake: target ?? undefined };
           void this.node.storage.patchLink(linkId, { peerWake: target ?? undefined });
-          this.node.chatChanged(linkId);
+          if (!had !== !target) this.node.chatChanged(linkId);
         },
         onPeerAck: (ack) => {
           if (stored.profile) return;
@@ -1336,7 +1341,7 @@ export class TransportOps {
         onFileProgress: (id, transferred, direction) =>
           this.node.fileProgress(this.node.fileOps.localFileId(linkId, id, direction), transferred),
         onFileComplete: (id, direction) =>
-          this.node.fileOps.fileSettled(this.node.fileOps.localFileId(linkId, id, direction, { failed: false }), undefined, linkId),
+          this.node.fileOps.fileSettled(this.node.fileOps.localFileId(linkId, id, direction, { failed: false }), undefined, linkId, direction),
         // A deleted chat's link, still up while the ends of its files get out (`removeLink`), makes it no files again.
         // A blocked contact's files frames go unanswered, as if this app were closed: an offer is neither taken nor
         // declined (a decline would tell the contact), and nothing of it is written. Its answers about a file I send there
@@ -1346,7 +1351,7 @@ export class TransportOps {
         onFilesSession: (open) => { if (this.node.links.get(linkId) !== live) return; this.node.fileDesk.session(linkId, open); if (open) this.node.fileOps.sayWithdrawnFiles(linkId); },
         onFileAnnounced: stored.profile && !stored.group ? (file, packet) => this.node.fileAnnounced(linkId, file, packet) : undefined,
         onFileFailed: (id, reason, direction) =>
-          this.node.fileOps.fileSettled(this.node.fileOps.localFileId(linkId, id, direction, { failed: true }), reason, linkId),
+          this.node.fileOps.fileSettled(this.node.fileOps.localFileId(linkId, id, direction, { failed: true }), reason, linkId, direction),
       }, () => this.node.links.get(linkId) === live),
     });
     const link = live.link;
