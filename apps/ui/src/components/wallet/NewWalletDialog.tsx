@@ -261,9 +261,13 @@ export function NewWalletDialog({ wallet, offers, setupFailed = [], initialNetwo
           </div>
         )}
 
+        {/* Each line is said once, when it starts, by a live region there, empty, since the dialog opened: one added with
+            its text already in it is often not read. */}
+        <p role="status" data-testid="new-wallet-said" className="sr-only">{phase && progressLine(phase, network, t)}</p>
         {phase && phase.state !== "error" && <Progress phase={phase} network={network} />}
+        {/* The notice is the failure's alert: Try again sits beside it, not read out as part of it, and the words are said once. */}
         {error && (
-          <div className="space-y-2" role="alert">
+          <div className="space-y-2">
             <Notice problem={error.problem} testId="new-wallet-error" />
             {!offer(error.type)?.needs && <Button onClick={() => void create(error.type)} data-testid="new-wallet-retry">{t("wallet.new.tryAgain")}</Button>}
           </div>
@@ -273,14 +277,26 @@ export function NewWalletDialog({ wallet, offers, setupFailed = [], initialNetwo
   );
 }
 
-/** The steps of the wallet being made, each done, under way or to come; then Ready. */
+/**
+ * What a screen reader hears of the steps: the first one with what is being made, then each next one alone, then Ready.
+ * A failure says itself, by its own alert.
+ */
+function progressLine(phase: Phase, network: WalletNetwork, t: Translate): string {
+  const names = { network: NETWORK_NAME[network], wallet: WALLET_NAME[phase.type] };
+  if (phase.state === "error") return "";
+  if (phase.state === "done") return t("wallet.new.ready", names);
+  const step = t("wallet.new.stepActive", { step: t(STEPS[phase.type][phase.step]) });
+  return phase.step === 0 ? `${t("wallet.new.making", names)} ${step}` : step;
+}
+
+/** The steps of the wallet being made, each done, under way or to come; then Ready. Said by `progressLine`, not here. */
 function Progress({ phase, network }: { phase: Phase; network: WalletNetwork }) {
   const { t } = useI18n();
   const steps: Key[] = [...STEPS[phase.type], "wallet.new.step.ready"];
   const names = { network: NETWORK_NAME[network], wallet: WALLET_NAME[phase.type] };
   const done = phase.state === "done";
   return (
-    <div className="new-wallet-progress" role="status" aria-live="polite" data-testid="new-wallet-progress" data-state={phase.state}>
+    <div className="new-wallet-progress" data-testid="new-wallet-progress" data-state={phase.state}>
       <p className="text-xs text-text-secondary">{done ? t("wallet.new.ready", names) : t("wallet.new.making", names)}</p>
       <ol className="space-y-1.5 mt-2">
         {steps.map((step, i) => {

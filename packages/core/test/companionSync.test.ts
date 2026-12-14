@@ -2245,3 +2245,52 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     expect(piRestored.getScopeSnapshot("group:crew").map((r) => r.payload.text)).toEqual(["NEW_GROUP"]);
   });
 });
+
+describe("companion-sync/1 role change on a live engine", () => {
+  it("changes the role in place, so a session bound before the change keeps applying the sibling's later deltas", async () => {
+    const { desktop, companion, makeRoster } = createFixture();
+    const pair = await openEncryptedPair({
+      initSeed: makeSeed("desktop-ed25519"),
+      initRole: "client",
+      initRoster: makeRoster(),
+      respSeed: makeSeed("pi-companion-ed25519"),
+      respRole: "companion",
+      respRoster: makeRoster(),
+    });
+    const desktopEngine = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster: makeRoster() });
+    const companionEngine = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster: makeRoster() });
+    const desktopSession = new CompanionSyncSession(pair.initChannel, desktopEngine);
+    const companionSession = new CompanionSyncSession(pair.respChannel, companionEngine);
+
+    const setNick = (revision: number, value: string) =>
+      expect(
+        companionEngine.appendDelta({
+          scope: "settings",
+          itemId: "nick",
+          revision,
+          kind: "setting.set",
+          timestamp: 1_000 + revision,
+          payload: { key: "nick", value },
+        }).ok,
+      ).toBe(true);
+
+    setNick(1, "ControlNick");
+    pumpSync(desktopSession, companionSession);
+    expect(desktopEngine.getItem("settings", "nick")?.payload.value).toBe("ControlNick");
+    const cursorsBefore = desktopEngine.getPeerCursors(companionEngine.deviceId);
+
+    desktopEngine.setRole("companion");
+    expect(desktopEngine.role).toBe("companion");
+    expect(desktopEngine.getPeerCursors(companionEngine.deviceId)).toEqual(cursorsBefore);
+    const hello = desktopEngine.createHello(companionEngine.deviceId);
+    expect(hello.ok && hello.value.role).toBe("companion");
+
+    setNick(2, "AfterRoleNick");
+    pumpSync(desktopSession, companionSession);
+    expect(desktopSession.engine).toBe(desktopEngine);
+    expect(desktopEngine.getItem("settings", "nick")?.payload.value).toBe("AfterRoleNick");
+
+    expect(() => desktopEngine.setRole("owner" as "client")).toThrow();
+    expect(desktopEngine.role).toBe("companion");
+  });
+});

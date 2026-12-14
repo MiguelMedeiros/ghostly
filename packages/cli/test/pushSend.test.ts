@@ -1,7 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { addressBytes, isPublicIp, nodePushSend, publicOnly, publicOnlyLookup } from "../src/runtime/pushSend";
+import { oddStatusServer } from "./support/oddStatusServer";
 
 // covers: push.wake.send
+
+// The endpoint check, let through for a test server on this machine (it names a port) when `local.on` is set.
+const local = vi.hoisted(() => ({ on: false }));
+vi.mock("@ghostly/core", async (importOriginal) => {
+  const core = await importOriginal<typeof import("@ghostly/core")>();
+  return { ...core, checkPushEndpoint: (endpoint: string) => local.on ? new URL(endpoint) : core.checkPushEndpoint(endpoint) };
+});
 
 const push = (url: string) => ({ url, headers: { Authorization: "vapid t=a.b.c, k=K", TTL: "60" }, body: new Uint8Array(4) });
 
@@ -38,4 +46,25 @@ describe("the CLI's wake-up push (WISP 401 § Wake-up push)", () => {
     const lying = publicOnly((_host, _options, callback) => callback(null, [{ address: "142.250.64.74", family: 4 }, { address: "127.0.0.1", family: 4 }]));
     await expect(nodePushSend(push("https://fcm.googleapis.com/fcm/send/x"), lying)).rejects.toThrow(/not a public address/);
   });
+
+  it("a push service answering 101 is refused at once, not left pending for good", async () => {
+    const server = await oddStatusServer("fcm.googleapis.com");
+    vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", "0");
+    local.on = true;
+    try {
+      server.state.status = 201;
+      expect(await nodePushSend(push(`${server.origin}/fcm/send/x`), server.lookup)).toBe(201);
+      server.state.status = 101;
+      const started = Date.now();
+      const sent = nodePushSend(push(`${server.origin}/fcm/send/x`), server.lookup).then(() => "sent", (error: Error) => error.message);
+      // The request's own 10 s timeout never ends it: the socket is gone once Node has read the 101.
+      const hung = new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 12_000));
+      expect(await Promise.race([sent, hung])).toMatch(/101/);
+      expect(Date.now() - started).toBeLessThan(5_000);
+    } finally {
+      local.on = false;
+      vi.unstubAllEnvs();
+      await server.close();
+    }
+  }, 30_000);
 });
