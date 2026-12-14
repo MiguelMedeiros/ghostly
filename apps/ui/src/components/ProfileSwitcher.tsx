@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, type KeyboardEvent, type RefObject } from "react";
 import { useI18n } from "../contexts/I18nContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { useMyAvatar } from "../hooks/useAvatars";
@@ -6,7 +6,7 @@ import { shortcutLabel, type OtherProfile, type useProfileGlances } from "../hoo
 import { THEME_COLOR, switchProfile, themeOf } from "../lib/profiles";
 import { ProfileBadge } from "./ProfileBadge";
 import { useAppNavigation } from "../hooks/useAppNavigation";
-import { useBackCloses } from "../hooks/useDismiss";
+import { useOutsideDismiss } from "../hooks/useDismiss";
 import { InstallMenuItem } from "./InstallApp";
 import { openJoinAnother } from "../lib/devices";
 import { listText } from "../lib/listText";
@@ -69,26 +69,39 @@ export function ProfileSwitcherMenu({ variant, glances, onClose }: {
     target?.focus({ preventScroll: true });
     target?.scrollIntoView?.({ block: "nearest" });
   }, []);
-  // Back (Android's back gesture) closes it alone, as every other menu and sheet.
-  useBackCloses(() => onClose());
+  // Escape, Back and outside presses go through `useOutsideDismiss`: a tap on the phone sheet's backdrop drops its
+  // trailing click so controls behind it are not pressed, an Escape works even when the focus left the rows, and open
+  // `<dialog>` layers over the switcher take precedence. Outside presses leave focus where the person clicked.
+  const pointerOutside = useRef(false);
+  const openerRef = useMemo<RefObject<HTMLElement | null>>(() => ({
+    get current() { return document.querySelector<HTMLElement>("[data-switcher-opener]"); },
+  }), []);
   useEffect(() => {
-    const outside = (e: PointerEvent) => {
+    const onDown = (e: PointerEvent) => {
       const target = e.target as Element | null;
-      if (menuRef.current?.contains(target) || target?.closest?.("[data-switcher-opener]")) return;
-      onClose(false);
+      pointerOutside.current = !menuRef.current?.contains(target) && !target?.closest?.("[data-switcher-opener]");
     };
-    document.addEventListener("pointerdown", outside, true);
-    return () => document.removeEventListener("pointerdown", outside, true);
-  }, [onClose]);
+    const onKey = () => { pointerOutside.current = false; };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, []);
+  useOutsideDismiss(menuRef, true, () => {
+    const restore = !pointerOutside.current;
+    pointerOutside.current = false;
+    onClose(restore);
+  }, openerRef);
 
   const onKeyDown = (e: KeyboardEvent) => {
     const list = items(), at = list.indexOf(document.activeElement as HTMLElement);
     const move = (to: number) => { e.preventDefault(); list[(to + list.length) % list.length]?.focus(); };
-    if (e.key === "ArrowDown") move(at + 1);
-    else if (e.key === "ArrowUp") move(at - 1);
+    if (e.key === "ArrowDown") move(at < 0 ? 0 : at + 1);
+    else if (e.key === "ArrowUp") move(at < 0 ? list.length - 1 : at - 1);
     else if (e.key === "Home") move(0);
     else if (e.key === "End") move(list.length - 1);
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); }
     // Tab leaves it as from its button (the menu button pattern, Menu.tsx's popover): the focus goes back to what opened
     // it, Tab goes on from there and Shift+Tab stays on it. Closed with the focus still in it, Tab started from where it
     // was: after every control from the phone's sheet, the last thing on the page, and the focus fell to the page's body.
@@ -107,7 +120,7 @@ export function ProfileSwitcherMenu({ variant, glances, onClose }: {
   const nickname = settings.defaultNickname || t("common.anonymous");
 
   const menu = (
-    <div ref={menuRef} role="menu" aria-label={t("profileSwitcher.title")} data-testid="profile-switcher" data-app-height={variant === "sheet" ? "" : undefined} onKeyDown={onKeyDown}
+    <div ref={menuRef} tabIndex={-1} role="menu" aria-label={t("profileSwitcher.title")} data-testid="profile-switcher" data-app-height={variant === "sheet" ? "" : undefined} onKeyDown={onKeyDown}
       className={variant === "sheet"
         ? "profile-switcher-sheet fixed inset-x-0 bottom-[calc(100%-var(--app-height,100%))] !max-h-[min(80dvh,calc(var(--app-height,100dvh)-env(safe-area-inset-top)-1rem))] z-50 rounded-t-2xl border-t border-border bg-panel-header pt-2 pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pb-safe [[data-keyboard=true]_&]:!pb-2 shadow-2xl"
         : "profile-switcher-popover absolute left-2 right-2 bottom-full mb-1 z-50 max-w-80 overflow-y-auto overscroll-contain rounded-xl border border-border bg-panel-header p-1.5 shadow-2xl"}>
@@ -184,7 +197,7 @@ export function ProfileSwitcherMenu({ variant, glances, onClose }: {
         </span>
         {t("profileSwitcher.manage")}
       </button>
-      <InstallMenuItem onClose={() => onClose(false)} className={`${itemClass} min-h-11 py-1.5 text-sm text-text-secondary`} />
+      <InstallMenuItem onClose={() => onClose()} className={`${itemClass} min-h-11 py-1.5 text-sm text-text-secondary`} />
     </div>
   );
 
