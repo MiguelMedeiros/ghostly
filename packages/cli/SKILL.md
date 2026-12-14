@@ -315,7 +315,8 @@ records a run as the last one (the card keeps 10); `--next` takes a date or mill
   outlives the session, and let it start the agent once per turn.
 - **The allowlist is fixed at start.** `--from alice` fails (exit 3) if no chat is called alice yet: create the chat
   first, or pass the contact's key (`peer` in `ghostly chat show alice`), which also matches a chat made later.
-- **`chat.joined` is not a message.** A contact arriving is an event, not a turn: do not answer it as one.
+- **`chat.joined` is not a message.** A contact arriving is an event, not a turn: do not answer it as one. Nor is
+  `chat.notice`: the app's own line (a payment of the contact's it could not receive), never the contact's words.
 - **After an upgrade,** commands warn on stderr until `ghostly daemon restart`.
 
 ## More commands
