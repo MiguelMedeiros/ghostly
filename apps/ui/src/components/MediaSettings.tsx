@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { voiceLevel } from "@ghostly/core";
 import { useI18n } from "../contexts/I18nContext";
+import { useIsLocked } from "../contexts/LockScreenContext";
 import { NAME, withName } from "./apps/aroundName";
 import { openAppSettings } from "../desktop/androidCameraRefusal";
 import { useMediaDevices } from "../hooks/useMediaDevices";
@@ -42,6 +43,9 @@ export function MediaSettings() {
   const { t } = useI18n();
   const { supported, list, choices, allowNames, denied } = useMediaDevices();
   const [preview, setPreview] = useState(false);
+  // The lock stops the preview, the camera let go: the page stays mounted under it, the camera's light lit.
+  const locked = useIsLocked();
+  if (locked && preview) setPreview(false);
   if (!supported) return null;
 
   // Where a speaker can be picked, its row is there from the start, "System default" until the list arrives, as the
@@ -162,6 +166,9 @@ function MicrophoneTest({ id, fail }: { id: string | undefined; fail: (failure: 
   const { t } = useI18n();
   const [on, setOn] = useState(false);
   const [level, setLevel] = useState(0);
+  // The lock stops the test, the microphone let go, as it does the camera's preview.
+  const locked = useIsLocked();
+  if (locked && on) setOn(false);
 
   useEffect(() => {
     if (!on) return;

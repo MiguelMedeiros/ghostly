@@ -81,7 +81,7 @@ test("a did:key signed outside the app is shown before signing, verified by the 
   await expect(add).toHaveCount(0);
   const proof = alice.page.getByTestId("identity-proof");
   await expect(proof).toHaveCount(1);
-  await expect(proof).toContainText(`did:key:${mine.multibase.slice(0, 8)}…`);
+  await expect(proof).toContainText(`did:key:${mine.multibase.slice(0, 12)}…${mine.multibase.slice(-4)}`);
   await proof.click();
   await expect(alice.page.getByTestId("identity-panel-subject")).toHaveText(mine.did);
 

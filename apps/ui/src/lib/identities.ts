@@ -4,6 +4,7 @@ import { identityProvidersLoaded, loadedIdentityProviders, loadIdentityProviders
 import { availableSigners } from "@ghostly/browser/proofs/verify";
 import { setOwnDidSource } from "@ghostly/browser/proofs/ownDid";
 import { setPkarrRelaySource } from "@ghostly/browser/proofs/pkarrRelays";
+import { setUiNetworkSource } from "@ghostly/browser/proofs/uiFetch";
 import type { IdentityPlatform, IdentityProofProvider } from "@ghostly/browser/proofs/contract";
 import type { IdentityStatus, SharedIdentity } from "@ghostly/core";
 import type { LinkView, ReceivedIdentityView } from "@ghostly/browser/shared/types";
@@ -50,6 +51,8 @@ const identityProvider = (id: string) => loadedIdentityProviders().find(p => p.i
 setOwnDidSource(() => engine.state?.did?.id);
 // The add dialog reads a did:dht from the profile's Pkarr relays, as the engine does.
 setPkarrRelaySource(() => engine.state?.settings.relays);
+// Its lookups run only while Ghostly's network is on, as the engine's do.
+setUiNetworkSource(() => !!engine.state && engine.state.settings.online !== false && !engine.state.limited);
 
 /**
  * Calls `onNew` with a proof that was not there on the last render: one just added comes up in a deck of ID cards, so

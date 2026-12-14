@@ -27,6 +27,7 @@ import type {
   EscrowGatedAction,
   EscrowView,
 } from "@ghostly/browser/engine/escrowOps";
+import { escrowExplorerTxUrl } from "@ghostly/browser/engine/escrowEsplora";
 import { engine } from "@ghostly/browser/platform/engine";
 import { useT } from "../contexts/I18nContext";
 import { useAppNavigation } from "../hooks/useAppNavigation";
@@ -140,11 +141,13 @@ function EscrowModalFrame({
   const backdrop = useBackdropDismiss(onClose);
   useDialogFocus(panelRef, onClose);
 
+  // Padded clear of the notch, the home bar and the sides, as Create escrow is (CreateEscrowModal.tsx), and no taller
+  // than what that leaves.
   return createPortal(
     <div
       {...backdrop}
       dir={dir}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:pt-[max(1rem,env(safe-area-inset-top))] sm:pb-[max(1rem,env(safe-area-inset-bottom))] sm:pl-[max(1rem,env(safe-area-inset-left))] sm:pr-[max(1rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2"
     >
       <div
         ref={panelRef}
@@ -153,7 +156,7 @@ function EscrowModalFrame({
         aria-labelledby={titleId}
         tabIndex={-1}
         data-testid={testId}
-        className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-4 sm:p-5 text-text-primary shadow-2xl focus:outline-none"
+        className="w-full max-w-md max-h-[min(90vh,100%)] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-4 sm:p-5 text-text-primary shadow-2xl focus:outline-none"
       >
         {children}
       </div>
@@ -179,13 +182,14 @@ function CopyInlineButton({
   // Copied too from the status beside it (a focused button's new label is not said); the value is shown beside it.
   const { copied, failed, copy, status } = useCopyKey(value, { sayFailed: true });
 
+  // `tap-target` (index.css): a thumb's 44px on a phone, drawn as small as before.
   return (<>
     {status}
     <button
       type="button"
       data-testid={testId}
       onClick={copy}
-      className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md border border-border bg-surface-alt px-2 py-1 text-[11px] font-medium text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+      className="tap-target inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md border border-border bg-surface-alt px-2 py-1 text-[11px] font-medium text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
     >
       <span>{copied ? copiedLabel : failed ? t("common.notCopied") : label}</span>
     </button>
@@ -302,6 +306,8 @@ export function EscrowCard({
     outputs: EscrowOutput[];
     feeSats: number;
     amountSats: number;
+    /** The open proposal the confirm co-signs (it names it, so it never co-signs one put in its place). */
+    proposalId?: string;
   } | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
 
@@ -693,6 +699,7 @@ export function EscrowCard({
           outputs: res.preview.outputs,
           feeSats: res.preview.feeSats,
           amountSats: res.preview.amountSats,
+          ...(res.preview.proposalId ? { proposalId: res.preview.proposalId } : {}),
         });
       } else if (res.status === "pending_owner_approval" && res.pendingApproval) {
         setPendingOwnerApproval(res.pendingApproval);
@@ -721,12 +728,14 @@ export function EscrowCard({
         res = await engine.call("escrowRelease", {
           id: card.id,
           ...(effectiveScope ? { linkId: effectiveScope } : {}),
+          ...(confirmPreview.proposalId ? { proposalId: confirmPreview.proposalId } : {}),
           confirmedOwner: true,
         });
       } else if (confirmModal.kind === "refund") {
         res = await engine.call("escrowRefund", {
           id: card.id,
           ...(effectiveScope ? { linkId: effectiveScope } : {}),
+          ...(confirmPreview.proposalId ? { proposalId: confirmPreview.proposalId } : {}),
           confirmedOwner: true,
         });
       } else if (confirmModal.kind === "cosign") {
@@ -746,10 +755,22 @@ export function EscrowCard({
       }
 
       if (res.escrow) setView(res.escrow);
+      // What the confirm would sign changed since it was shown (another proposal is open now): show that one and ask again.
+      if (res.status === "approval_required" && res.preview) {
+        setConfirmPreview({
+          outputs: res.preview.outputs,
+          feeSats: res.preview.feeSats,
+          amountSats: res.preview.amountSats,
+          ...(res.preview.proposalId ? { proposalId: res.preview.proposalId } : {}),
+        });
+        return;
+      }
       if (res.status === "pending_owner_approval" && res.pendingApproval) {
         setPendingOwnerApproval(res.pendingApproval);
         setPendingOwnerProposalId(
-          confirmModal.kind === "cosign" ? confirmModal.proposal.proposalId : null,
+          confirmModal.kind === "cosign"
+            ? confirmModal.proposal.proposalId
+            : (confirmPreview.proposalId ?? null),
         );
       }
       setConfirmModal(null);
@@ -1168,22 +1189,16 @@ export function EscrowCard({
     ? e("roles.youRole", { role: roleLabelFor(myRole) })
     : e("roles.observer");
 
-  const settlementLink = safeHttpsUrl(
-    card.links?.find(
-      (l) =>
-        l.label === e("card.settlementTx") ||
-        l.label?.toLowerCase().includes("settle") ||
-        (effectiveSettlementTxid ? l.url.includes(effectiveSettlementTxid) : false),
-    )?.url,
-  );
-  const fundingLink = safeHttpsUrl(
-    card.links?.find(
-      (l) =>
-        l.label === e("card.fundingTx") ||
-        l.label?.toLowerCase().includes("fund") ||
-        (effectiveFundingTxid ? l.url.includes(effectiveFundingTxid) : false),
-    )?.url,
-  );
+  // Built from the txid itself, never from the card's `links`: a sender could point the real-looking
+  // txid at any https host. The engine's own explorer URL for this txid (custom esplora) wins.
+  const txExplorerLink = (txid: string | undefined) => {
+    const clean = txid?.trim().toLowerCase();
+    if (!clean) return undefined;
+    const own = scopedView?.explorerUrls.find((u) => u.toLowerCase().endsWith(`/tx/${clean}`));
+    return safeHttpsUrl(own ?? escrowExplorerTxUrl(effectiveNetwork, clean, summary?.esploraUrl));
+  };
+  const settlementLink = txExplorerLink(effectiveSettlementTxid);
+  const fundingLink = txExplorerLink(effectiveFundingTxid);
 
   const faucetUrl = safeHttpsUrl(networkFaucetUrl(effectiveNetwork));
   const depositTargetSats =
@@ -2423,7 +2438,7 @@ export function EscrowCard({
                           prev.filter((_, i) => i !== idx),
                         )
                       }
-                      className="shrink-0 text-[11px] font-medium text-danger-ink hover:underline cursor-pointer"
+                      className="tap-target shrink-0 text-[11px] font-medium text-danger-ink hover:underline cursor-pointer"
                     >
                       {e("dispute.removeEvidence")}
                     </button>

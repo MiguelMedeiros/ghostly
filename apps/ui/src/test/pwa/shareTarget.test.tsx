@@ -54,13 +54,14 @@ describe("a share into the app", () => {
       expect(shareText(share({ text: "See https://x.example/?u=https://a.example", url: "https://a.example" })))
         .toBe("See https://x.example/?u=https://a.example\nhttps://a.example");
       // Nor right after a quote or bracket inside that longer address: the bubble draws only the first link there.
-      for (const text of ["https://r.example/»https://a.example/p", "See https://r.example/”https://a.example/p", "See https://r.example/(https://a.example/p)", "See HTTPS://R.EXAMPLE/«https://a.example/p"]) {
+      for (const text of ["See https://r.example/(https://a.example/p)", "See HTTPS://R.EXAMPLE/«https://a.example/p"]) {
         expect(shareText(share({ text, url: "https://a.example/p" }))).toBe(`${text}\nhttps://a.example/p`);
       }
-      expect(shareText(share({ text: "See https://r.example/»https://a.example/Bücher", url: "https://a.example/B%C3%BCcher" })))
-        .toBe("See https://r.example/»https://a.example/Bücher\nhttps://a.example/B%C3%BCcher");
-      // But a markdown link or a code span ends the earlier address before it: the bubble draws the link on its own.
-      for (const text of ["[docs](https://r.example/)(https://a.example/p)", "`https://r.example/`(https://a.example/p)", "See `see https://r.example/`»https://a.example/p"]) {
+      expect(shareText(share({ text: "See https://r.example/«https://a.example/Bücher", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("See https://r.example/«https://a.example/Bücher\nhttps://a.example/B%C3%BCcher");
+      // But a markdown link, a code span or a closing quote the earlier address did not open ends it before the link:
+      // the bubble draws the link on its own.
+      for (const text of ["[docs](https://r.example/)(https://a.example/p)", "`https://r.example/`(https://a.example/p)", "See `see https://r.example/`»https://a.example/p", "https://r.example/»https://a.example/p", "See https://r.example/”https://a.example/p"]) {
         expect(shareText(share({ text, url: "https://a.example/p" }))).toBe(text);
       }
       // A backtick that closes no code span ends nothing.
@@ -454,6 +455,28 @@ describe("a share into the app", () => {
       await user.keyboard("{Escape}");
       expect(screen.queryByTestId("attachment-sheet")).toBeNull();
       expect(screen.getByPlaceholderText<HTMLTextAreaElement>("Message…")).toHaveFocus();
+    });
+
+    it("Enter held or pressed twice in the caption as a share's files come in sends nothing; once they have been seen, it sends them", async () => {
+      onSendFile.mockClear();
+      const { user } = renderApp(<LockScreenProvider><MessageInput draftId="chat-1" onSend={onSend} onSendFile={onSendFile} /></LockScreenProvider>);
+      act(() => {
+        receiveShare(share({ files: [file()] }));
+        sendShareTo("chat-1");
+      });
+      await screen.findByTestId("attachment-sheet");
+      await waitFor(() => expect(screen.getByTestId("attachment-caption")).toHaveFocus());
+      await user.keyboard("{Enter>3/}");
+      await user.keyboard("{Enter}{Enter}");
+      expect(screen.getByTestId("attachment-sheet")).toBeInTheDocument();
+      expect(onSendFile).not.toHaveBeenCalled();
+      try {
+        vi.setSystemTime(Date.now() + SEARCH_STATUS_SETTLE_MS);
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(onSendFile).toHaveBeenCalledTimes(1));
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("files not read yet (the Android app's) are read when the composer takes them, not before", async () => {
@@ -1178,6 +1201,40 @@ describe("a share while one of my messages is edited", () => {
       expect(field()).toHaveValue("heron note 8813");
       expect(peekShareFor("other")?.text).toBe("for someone else");
       expect(screen.queryByTestId("composer-share-waits")).toBeNull();
+    });
+  });
+
+  describe("a chat picked with Enter in the Share to… picker", () => {
+    const WORDS = "website text https://evil.example/x";
+    /** A share comes in on the open chat; the chat's row picked with the keys given, once the share has been seen. */
+    async function pickWith(keys: string) {
+      const utils = await openChat();
+      receiveShare(share({ text: WORDS }));
+      await utils.user.click(screen.getByText("share comes in"));
+      const row = await screen.findByTestId("share-chat");
+      settled();
+      row.focus();
+      await utils.user.keyboard(keys);
+      await tick();
+      return utils;
+    }
+    const sent = (engine: Awaited<ReturnType<typeof openChat>>["engine"]) => engine.callsTo("sendMessage").filter((c) => c.text === WORDS);
+
+    it.each([["held down", "{Enter>3/}"], ["pressed twice", "{Enter}{Enter}"]])("Enter %s opens the chat with the shared words in the draft, sending nothing", async (_, keys) => {
+      const { engine } = await pickWith(keys);
+      expect(field()).toHaveFocus();
+      expect(field()).toHaveValue(WORDS);
+      expect(sent(engine)).toEqual([]);
+    });
+
+    it("Enter pressed again once the words have been seen sends them", async () => {
+      const { engine, user } = await pickWith("{Enter}");
+      expect(field()).toHaveValue(WORDS);
+      expect(sent(engine)).toEqual([]);
+      settled();
+      await user.keyboard("{Enter}");
+      await tick();
+      expect(sent(engine)).toHaveLength(1);
     });
   });
 

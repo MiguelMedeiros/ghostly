@@ -52,8 +52,27 @@ export interface GroupEditsHost {
    * down. `resend` says nothing to an edge that is down and goes on only while it is the same. Not given: always up.
    */
   edge?(groupId: string, member: string): unknown;
+  /**
+   * The ids of my rows with an edit to say, as the group keeps them across runs (`StoredGroup.pendingEdits`): a run's
+   * first edit reads those rows alone, not the group's whole history. Undefined where it keeps none (a group from before,
+   * a community): read whole once, as before.
+   */
+  keptPending?(groupId: string): readonly string[] | undefined;
+  /**
+   * The chat's newest rows (one page, `GROUP_BOOT_WINDOW`), with my removals on their way: read once a run with a kept
+   * list, for a row of mine an app from before left waiting without noting it there.
+   */
+  newest?(chat: string): Promise<StoredMessage[]>;
+  /**
+   * Keeps those ids (`keptPending`); undefined: past what the group keeps, its history is read once the next run. A list
+   * that gains an id (or goes undefined) is written before this settles: the row it names is written after it.
+   */
+  keepPending?(groupId: string, ids: readonly string[] | undefined): Promise<void> | void;
   now?(): number;
 }
+
+/** The rows with an edit to say a group keeps across runs (`GroupEditsHost.keepPending`), as many as a 1:1 chat. */
+const PENDING_KEPT = 500;
 
 /**
  * What `edit` answers: `refused` when it is not something to edit (the page says so and keeps the edit open). `e`: a
@@ -117,6 +136,10 @@ export class GroupEdits {
    * rows alone are read (`host.message`). An edit costs what it does in a short group, however long this one is.
    */
   private readonly learnt = new Set<string>();
+  /** The groups whose newest rows were read this run for one of mine an app from before left waiting (`pending`). */
+  private readonly healed = new Set<string>();
+  /** Per group: my rows kept by the group (`note`) whose write as waiting has not settled yet. */
+  private readonly noted = new Map<string, Set<string>>();
   private stopped = false;
 
   constructor(private readonly host: GroupEditsHost) {
@@ -153,15 +176,19 @@ export class GroupEdits {
     // Numbered on the row as it is now: another edit of it made at the same time (two task updates of one card) may have
     // taken the next number since it was read, and the second under that number would never be said.
     let over = false;
-    await this.host.patch(chat, messageId, current => {
-      const seq = (current.edit?.seq ?? 0) + 1;
-      if (seq > most) { over = true; return null; }
-      const next = withEdit(current, { seq, at, text, card, pending: true });
-      return { text: next.text, edit: next.edit, card: next.card, mentions: mentions.length ? mentions : undefined };
-    });
+    // Kept before the row says it waits: an app that stops in between still finds it the next run.
+    const done = await this.note(groupId, messageId);
+    try {
+      await this.host.patch(chat, messageId, current => {
+        const seq = (current.edit?.seq ?? 0) + 1;
+        if (seq > most) { over = true; return null; }
+        const next = withEdit(current, { seq, at, text, card, pending: true });
+        return { text: next.text, edit: next.edit, card: next.card, mentions: mentions.length ? mentions : undefined };
+      });
+      // Told once the row says so: a look that read it as said meanwhile must not forget it.
+      if (this.host.message && !over) this.told(groupId).set(messageId, ++this.tick);
+    } finally { done(); }
     if (over) return refuse(`This message was edited ${most} times, the most one takes.`);
-    // Told once the row says so: a look that read it as said meanwhile must not forget it.
-    if (this.host.message) this.told(groupId).set(messageId, ++this.tick);
     await this.host.changed(chat, messageId);
     // One pass: said now when the pace allows (then it is no longer pending), else a timer says it later.
     await this.flush(groupId).catch(() => {});
@@ -183,8 +210,11 @@ export class GroupEdits {
     if (underOldKey(message, membership)) return refuse("This message is from before you were removed and invited back, and can't be deleted for everyone now");
     if (!canRemove(message)) return refuse("A payment, a request or a notice cannot be deleted for everyone");
     const e = removalNumber(message.edit?.seq);
-    await this.host.removeMine(chat, message, { id: message.id, e, at: this.now(), pending: true });
-    if (this.host.message) this.told(groupId).set(messageId, ++this.tick);
+    const done = await this.note(groupId, messageId);
+    try {
+      await this.host.removeMine(chat, message, { id: message.id, e, at: this.now(), pending: true });
+      if (this.host.message) this.told(groupId).set(messageId, ++this.tick);
+    } finally { done(); }
     await this.flush(groupId).catch(() => {});
     return { error: null, messageId, e };
   }
@@ -232,20 +262,68 @@ export class GroupEdits {
   private async pending(groupId: string): Promise<StoredMessage[]> {
     const waits = (m: StoredMessage) => m.sender === "me" && !!m.edit?.pending;
     const chat = chatOf(groupId), read = this.host.message;
-    if (!read || !this.learnt.has(groupId)) {
+    if (!read || !this.kept(groupId)) {
       const rows = (await this.host.messages(chat)).filter(waits);
       if (!read) return rows;
       for (const m of rows) if (!this.told(groupId).has(m.id)) this.told(groupId).set(m.id, this.tick);
       this.learnt.add(groupId);
+      this.healed.add(groupId);
+      await this.keep(groupId);
       return rows;
     }
-    const known = this.told(groupId), asOf = this.tick, ids = [...known.keys()];
+    const known = this.told(groupId);
+    let found = false;
+    // Taken from the list kept: the newest rows too, once a run. An app from before edits a row of mine without noting it
+    // in the list, and writes nothing else the list is checked by; this finds such an edit among my latest lines.
+    if (!this.healed.has(groupId) && this.host.newest) {
+      this.healed.add(groupId);
+      for (const m of await this.host.newest(chat)) if (waits(m) && !known.has(m.id)) { known.set(m.id, this.tick); found = true; }
+    }
+    const asOf = this.tick, ids = [...known.keys()];
     const rows = await Promise.all(ids.map(id => read(chat, id)));
-    return rows.filter((m, i): m is StoredMessage => {
+    const due = rows.filter((m, i): m is StoredMessage => {
       if (m && waits(m)) return true;
       if ((known.get(ids[i]) ?? 0) <= asOf) known.delete(ids[i]);
       return false;
     });
+    if (found || known.size !== ids.length) await this.keep(groupId);
+    return due;
+  }
+
+  /**
+   * Whether `known` has all my rows of the group with an edit to say: read from its history once this run, or taken
+   * from what the group keeps of them (`GroupEditsHost.keptPending`) the first time it is asked.
+   */
+  private kept(groupId: string): boolean {
+    if (this.learnt.has(groupId)) return true;
+    const ids = this.host.keptPending?.(groupId);
+    if (!ids) return false;
+    for (const id of ids) if (!this.told(groupId).has(id)) this.told(groupId).set(id, this.tick);
+    this.learnt.add(groupId);
+    return true;
+  }
+
+  /** What `known` holds (and `also`), for the group to keep (`GroupEditsHost.keepPending`); nothing while it may miss some. */
+  private keep(groupId: string): Promise<void> | void {
+    if (!this.host.keepPending || !this.kept(groupId)) return;
+    const ids = [...new Set([...this.told(groupId).keys(), ...this.noted.get(groupId) ?? []])];
+    return this.host.keepPending(groupId, ids.length > PENDING_KEPT ? undefined : ids);
+  }
+
+  /**
+   * A row of mine about to wait to be said (an edit, a removal), kept by the group before it is written: one kept after
+   * would be lost by an app that stops in between, and the next run, believing the list, would never say it. In `noted`
+   * until `done` (once the row is written and `known` has it): not in `known` before, as a look that read the row before
+   * it was written would forget it, yet in every list kept meanwhile.
+   */
+  private async note(groupId: string, id: string): Promise<() => void> {
+    if (!this.host.message) return () => {};
+    let ids = this.noted.get(groupId);
+    if (!ids) this.noted.set(groupId, ids = new Set());
+    ids.add(id);
+    const done = () => { ids.delete(id); if (!ids.size && this.noted.get(groupId) === ids) this.noted.delete(groupId); };
+    try { await this.keep(groupId); } catch (error) { done(); throw error; }
+    return done;
   }
 
   private told(groupId: string): Map<string, number> {
@@ -473,6 +551,7 @@ export class GroupEdits {
     this.timers.delete(groupId);
     this.known.delete(groupId);
     this.learnt.delete(groupId);
+    this.healed.delete(groupId);
     this.sendPace.delete(groupId);
     for (const key of this.receivePace.keys()) if (key.startsWith(`${groupId}\n`)) this.receivePace.delete(key);
     this.dropResends(groupId);
