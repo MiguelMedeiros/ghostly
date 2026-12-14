@@ -773,6 +773,8 @@ export class DeviceOps {
     if (!next.length) delete this.node.settings.blockedContacts;
     await this.node.storage.putSettings(this.node.settings);
     for (const live of chats) {
+      // Its apps here stop reaching it, and theirs read as closed (open again once unblocked).
+      this.node.appOps.appsBlocked(live.stored.id, live, blocked);
       // An offer heard before the block rings no more, and holds no handoff back.
       if (blocked) this.offersWaiting.delete(live.stored.id);
       if (blocked && live.stored.wakeToken) { live.stored = { ...live.stored, wakeToken: undefined }; await this.node.storage.patchLink(live.stored.id, { wakeToken: undefined }); }

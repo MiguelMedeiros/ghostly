@@ -139,6 +139,14 @@ export class AppOps {
   }
 
 
+  /** `appChat`, for a call that reaches the contact: none does while the contact is blocked here. */
+  appChatReaching(linkId: string, ref: string): { live: LiveLink; app: string } {
+    const chat = this.appChat(linkId, ref);
+    if (this.node.deviceOps.blockedChat(chat.live.stored)) throw new Error("This contact is blocked");
+    return chat;
+  }
+
+
   /** The chat app id of an app in a paired chat: how the contact's frames name it. */
   appId({ linkId, ref }: { linkId: string; ref: string }): { app: string } {
     return { app: this.appChat(linkId, ref).app };
@@ -157,7 +165,7 @@ export class AppOps {
    * and again on every session that comes back while it stays open.
    */
   async appOpen({ linkId, ref, version, digest }: { linkId: string; ref: string; version: string; digest?: string }): Promise<{ app: string }> {
-    const { live, app } = this.appChat(linkId, ref);
+    const { live, app } = this.appChatReaching(linkId, ref);
     if (!isAppVersion(version)) throw new Error("Not an app version");
     // A version removed or revoked since it started says nothing more to the contact (WISP 1200 § Takedowns).
     // The calls run side by side: a close (or a later open) that came while this one read the store wins.
@@ -200,7 +208,7 @@ export class AppOps {
 
   /** One data frame of an app open on both sides, on the live session only; nothing is kept to send later. */
   async appSend({ linkId, ref, data, digest }: { linkId: string; ref: string; data: unknown; digest?: string }): Promise<{ error: AppSendError | null }> {
-    const { live, app } = this.appChat(linkId, ref);
+    const { live, app } = this.appChatReaching(linkId, ref);
     if (!live.appsOpen?.has(app)) return { error: "not-open" };
     await this.appChatRunnable(ref, digest);
     return { error: live.link ? live.link.sendAppData(app, data) : "offline" };
@@ -248,7 +256,7 @@ export class AppOps {
 
   /** Lets the contact's app read `file`, one of this side's linked files, while both have the app open on this session. */
   async appServe({ linkId, ref, file, digest }: { linkId: string; ref: string; file: string; digest?: string }): Promise<{ serve: string } | { error: "not-open" | "offline" | "peer-closed" }> {
-    const { live, app } = this.appChat(linkId, ref);
+    const { live, app } = this.appChatReaching(linkId, ref);
     if (typeof file !== "string" || !file) throw new Error("Not a file");
     // A version removed or revoked serves nothing to the contact (WISP 1200 § Takedowns).
     await this.appChatRunnable(ref, digest);
@@ -275,8 +283,10 @@ export class AppOps {
     // The version that served it, stopped since (WISP 1200 § Takedowns): no byte goes, and every serve of that app ends.
     const serving = this.appServing.get(`${linkId} ${app}`);
     const stopped = serving && await this.appChatRunnable(serving.ref, serving.digest).then(() => false, () => true);
-    const link = this.node.links.get(linkId)?.link;
+    const live = this.node.links.get(linkId), link = live?.link;
     if (!link) return;
+    // A contact blocked while the page read its ask gets none of the file.
+    if (this.node.deviceOps.blockedChat(live.stored)) return link.failAppRange(task, "gone");
     if (stopped) {
       link.failAppRange(task, "gone");
       for (const serve of link.appServes(app)) link.unserveAppFile(serve);
@@ -292,7 +302,7 @@ export class AppOps {
 
   /** Reads a range of what the contact's app serves in this chat, or why not. */
   async appRemoteRead({ linkId, ref, serve, offset, length, digest }: { linkId: string; ref: string; serve: string; offset: number; length: number; digest?: string }): Promise<{ bytes: Uint8Array; size: number } | { error: string }> {
-    const { live, app } = this.appChat(linkId, ref);
+    const { live, app } = this.appChatReaching(linkId, ref);
     // A version removed or revoked reads nothing of the contact's either.
     await this.appChatRunnable(ref, digest);
     if (!live.link) return { error: "offline" };
@@ -307,6 +317,26 @@ export class AppOps {
     for (const [linkId, live] of this.node.links) for (const app of [...live.appsOpen?.keys() ?? []]) this.appCloseIn(linkId, live, app);
     // Opens still reading the store: no page is left to run them.
     for (const key of this.appTurns.keys()) this.appTurns.set(key, ++this.nextAppTurn);
+  }
+
+
+  /**
+   * The chat's contact was blocked here: each app open in it closes (its serves end, and a page's answer to an ask sends
+   * nothing), an open still reading the store opens nothing, and the contact's apps read as closed to the pages, as its
+   * frames no longer reach them. Unblocked: the ones the contact has open on this session read as open again.
+   */
+  appsBlocked(linkId: string, live: LiveLink, blocked: boolean): void {
+    if (!this.appsOn) return;
+    if (blocked) {
+      for (const app of [...live.appsOpen?.keys() ?? []]) this.appCloseIn(linkId, live, app);
+      for (const key of this.appTurns.keys()) if (key.startsWith(`${linkId} `)) this.appTurns.set(key, ++this.nextAppTurn);
+      for (const asks of [this.appRanges, this.appRangesStopped]) for (const [key, task] of asks) if (key.startsWith(`${linkId} `)) {
+        asks.delete(key);
+        live.link?.failAppRange(task, "gone");
+      }
+      for (const key of this.appServing.keys()) if (key.startsWith(`${linkId} `)) this.appServing.delete(key);
+    }
+    for (const [app, v] of live.link?.peerApps ?? []) this.node.events.onAppFrame?.(linkId, blocked ? { app, o: "close" } : { app, o: "open", v });
   }
 
 

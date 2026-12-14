@@ -66,6 +66,7 @@ vi.mock("@ghostly/core", async (importOriginal) => {
     allowsPayment = vi.fn(() => true);
     dhtHolds = vi.fn(() => false);
     withdrawDht = vi.fn(async () => {});
+    failAppRange = vi.fn();
     constructor(readonly options: GhostLinkOptions) { links.push(this as never); }
   }
   return { ...actual, GhostLink: RecordedLink };
@@ -225,6 +226,8 @@ describe("a blocked contact", () => {
     await peer.onAppRangeTask?.({} as never);
     expect(events.onAppFrame).not.toHaveBeenCalled();
     expect(asked).not.toHaveBeenCalled();
+    // Refused, so the place the ask took among its app's frees.
+    expect((linkOf(chat.id) as unknown as { failAppRange: ReturnType<typeof vi.fn> }).failAppRange).toHaveBeenCalledWith({}, "gone");
   });
 
   it("joins no group of mine by accepting an invitation made before the block; unblocked, its accept comes in", async () => {
