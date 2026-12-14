@@ -48,6 +48,7 @@ import { Select } from "../components/ui/Select";
 import { Toast } from "../components/ui/Toast";
 import { useToast } from "../hooks/useToast";
 import { useOwnNameField } from "../hooks/useOwnNameField";
+import { SecretGuardDialog } from "../components/SecretGuardDialog";
 import { FieldError } from "../components/ui/FieldError";
 import { focusLost, focusToRetype } from "../lib/focus";
 import { CATEGORY_PREVIEW, categoryOn } from "../lib/cues";
@@ -709,8 +710,9 @@ export function Settings() {
         )}
         <Field label={t("settings.defaultNickname")} hint={t("settings.defaultNicknameHint")} htmlFor="settings-nickname">
           <InputGroup>
-            <input id="settings-nickname" type="text" {...nickname}
+            <input id="settings-nickname" type="text" {...nickname.field}
               placeholder={t("settings.nicknamePlaceholder")} className={field} />
+            {nickname.secret && <SecretGuardDialog {...nickname.secret} />}
             <button onClick={randomizeNickname} title={t("settings.randomizeName")} aria-label={t("settings.randomizeName")}
               className="tap-target grid place-items-center w-10 h-10 shrink-0 rounded-lg text-text-muted hover:text-text-primary hover:bg-surface-alt transition-colors cursor-pointer">
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">

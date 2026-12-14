@@ -321,6 +321,12 @@ export function CashuOnchainWithdrawPanel({
           bitcoinNetwork: quoteView.bitcoinNetwork,
           feeRateSatPerVb: quoteView.feeRateSatPerVb,
           route: quoteView.route,
+          // Held to what was reviewed: Boltz's pair as quoted; on a mint's own on-chain melt, its total and payout too
+          // (a Boltz preview can't know the Lightning melt's fee reserve, so its total is not a ceiling).
+          ...(quoteView.route === "nut05_onchain"
+            ? { maxTotalCashuSats: quoteView.quote.totalCashuSats, minPayoutSats: quoteView.quote.netReceiveOnchainSats }
+            : {}),
+          ...(quoteView.boltzPairHash ? { boltzPairHash: quoteView.boltzPairHash } : {}),
           confirmedReal,
           ...(noteParam ? { note: noteParam } : {}),
         });

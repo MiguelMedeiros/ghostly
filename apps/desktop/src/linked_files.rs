@@ -24,7 +24,7 @@
 //! Refusals are `"<code>: words"`, the codes the broker passes to the app (`cancelled`, `changed`, `gone`, `too-fast`,
 //! `too-large`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -55,6 +55,8 @@ const MAX_VISITED: usize = if cfg!(test) { 1_000 } else { 1_000_000 };
 const MAX_WALK: Duration = Duration::from_secs(15);
 /// Apps whose links are kept in memory, at most: past it, one is let go and read from disk again when asked.
 const MAX_BOOKS: usize = 16;
+/// The picks let go before their dialog opened (`let_go`), kept until that pick comes.
+const MAX_LET_GO: usize = 64;
 /// Forgotten lines an app's links file takes before it is written whole again without them, at least.
 const COMPACT_AFTER: usize = 1_000;
 /// A link's id: 16 random bytes in base64url (`random_id`).
@@ -167,6 +169,8 @@ pub struct LinkedFiles {
     /// The apps whose system dialog is up, by their links file (`start_pick`): kept here and not in the page, which a
     /// reload (a profile switch) starts again while the dialog stays on screen.
     picking: Arc<Mutex<HashSet<PathBuf>>>,
+    /// The picks (the client's id for each) whose app stopped: a pick let go before its dialog opened opens none.
+    let_go: Arc<Mutex<VecDeque<String>>>,
     /// What `list` last found on disk for each app's links, by their file.
     looked: Arc<Mutex<HashMap<PathBuf, Looked>>>,
 }
@@ -218,6 +222,19 @@ fn check_app(app: &str) -> Result<(), String> {
 }
 
 /// Extensions as a pick names them: 1 to 16 characters of `a-z` and `0-9`, at most `MAX_ACCEPT`.
+/// A pick's id, as the client makes it.
+fn check_pick(pick: &str) -> Result<(), String> {
+    if pick.is_empty()
+        || pick.len() > 64
+        || !pick
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Invalid pick".into());
+    }
+    Ok(())
+}
+
 fn check_accept(accept: &[String]) -> Result<(), String> {
     if accept.len() > MAX_ACCEPT
         || !accept.iter().all(|e| {
@@ -513,6 +530,7 @@ impl LinkedFiles {
             writing: Arc::default(),
             cleared: Arc::default(),
             picking: Arc::default(),
+            let_go: Arc::default(),
             looked: Arc::default(),
         }
     }
@@ -603,13 +621,21 @@ impl LinkedFiles {
         Ok(times(&file) + times(folder))
     }
 
-    /// A pick about to open its dialog: refused while the app's last one is up, whichever page asked for it.
-    pub fn start_pick(&self, space: &str, app: &str) -> Result<Picking, String> {
+    /// A pick about to open its dialog: refused while the app's last one is up, whichever page asked for it, and when
+    /// its app stopped before it got here (`let_go` for this `pick`).
+    pub fn start_pick(&self, space: &str, app: &str, pick: &str) -> Result<Picking, String> {
         let file = self.file(space, app)?;
+        check_pick(pick)?;
         // Held while `begin` reads, so a `page_started` meanwhile either finds this pick or comes before it.
         let mut picking = locked(&self.picking);
         if picking.contains(&file) {
             return Err("too-fast: The app's dialog is open".into());
+        }
+        // Held while `begin` reads too, so a `let_go` meanwhile is either found here or counted after `begun`.
+        let mut let_go = locked(&self.let_go);
+        if let Some(at) = let_go.iter().position(|p| p == pick) {
+            let_go.remove(at);
+            return Err("cancelled: The app stopped".into());
         }
         let begun = self.begin(space, app)?;
         picking.insert(file.clone());
@@ -637,10 +663,17 @@ impl LinkedFiles {
     }
 
     /// The app stopped with its dialog up: the system's dialog cannot be taken back, so what the person picks in it is
-    /// kept for nobody, as after an uninstall. The app's links stay.
-    pub fn let_go(&self, space: &str, app: &str) -> Result<(), String> {
+    /// kept for nobody, as after an uninstall. The app's links stay. The cancel can come before the pick it is for
+    /// (two calls from the page, in no set order): that pick then opens no dialog (`start_pick`).
+    pub fn let_go(&self, space: &str, app: &str, pick: &str) -> Result<(), String> {
         let file = self.file(space, app)?;
+        check_pick(pick)?;
         let _writing = locked(&self.writing);
+        let mut let_go = locked(&self.let_go);
+        if let_go.len() >= MAX_LET_GO {
+            let_go.pop_front();
+        }
+        let_go.push_back(pick.to_string());
         self.clear(file);
         Ok(())
     }
@@ -916,6 +949,7 @@ pub async fn linked_files_pick<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     space: String,
     app_ref: String,
+    pick: String,
     title: String,
     folder: bool,
     accept: Vec<String>,
@@ -925,7 +959,7 @@ pub async fn linked_files_pick<R: tauri::Runtime>(
     check_app(&app_ref)?;
     check_accept(&accept)?;
     // Held until what was picked is added (or not): the app's next dialog waits for this one, page reload or not.
-    let up = links.start_pick(&space, &app_ref)?;
+    let up = links.start_pick(&space, &app_ref, &pick)?;
     #[cfg(target_os = "android")]
     {
         let _ = (links, up, title, folder);
@@ -985,9 +1019,10 @@ pub async fn linked_files_pick_cancel<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     space: String,
     app_ref: String,
+    pick: String,
 ) -> Result<(), String> {
     let links = state(&app)?;
-    tauri::async_runtime::spawn_blocking(move || links.let_go(&space, &app_ref))
+    tauri::async_runtime::spawn_blocking(move || links.let_go(&space, &app_ref, &pick))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1062,6 +1097,7 @@ mod tests {
     use super::*;
 
     const APP: &str = "ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1u/cinema";
+    const PICK: &str = "TdXg7wqLsk2Rk0bYp1vZcA";
 
     fn folder() -> PathBuf {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1666,7 +1702,7 @@ mod tests {
         let root = films();
         assert_eq!(pick(&links, walk(&root, &[]).unwrap()).unwrap().len(), 4);
         let begun = links.begin("ghostly", APP).unwrap();
-        links.let_go("ghostly", APP).unwrap();
+        links.let_go("ghostly", APP, PICK).unwrap();
         assert!(links
             .add("ghostly", APP, begun, walk(&root, &[]).unwrap())
             .unwrap_err()
@@ -1674,7 +1710,33 @@ mod tests {
         assert_eq!(links.list("ghostly", APP).unwrap().len(), 4);
         // The app reopened picks again.
         assert_eq!(pick(&links, walk(&root, &[]).unwrap()).unwrap().len(), 4);
-        assert!(links.let_go("ghostly", "cinema").is_err());
+        assert!(links.let_go("ghostly", "cinema", PICK).is_err());
+    }
+
+    // The page's cancel and its pick are two calls in no set order: a cancel that came first was counted into the
+    // pick's `begun`, and what the person then picked for the stopped app was linked.
+    #[test]
+    fn a_pick_let_go_before_its_dialog_opens_opens_none_and_keeps_nothing() {
+        let links = LinkedFiles::new(folder());
+        let root = films();
+        links.let_go("ghostly", APP, PICK).unwrap();
+        assert!(links
+            .start_pick("ghostly", APP, PICK)
+            .err()
+            .unwrap()
+            .starts_with("cancelled: "));
+        assert!(links.list("ghostly", APP).unwrap().is_empty());
+        // The app's next pick (another id) opens its dialog and keeps what is picked.
+        let up = links.start_pick("ghostly", APP, "another-pick").unwrap();
+        assert_eq!(
+            links
+                .add("ghostly", APP, up.begun, walk(&root, &[]).unwrap())
+                .unwrap()
+                .len(),
+            4
+        );
+        assert!(links.start_pick("ghostly", APP, "").is_err());
+        assert!(links.let_go("ghostly", APP, "a/b").is_err());
     }
 
     // The one-dialog guard and the cancel lived in the page: after a reload (a profile switch) with a dialog up, the
@@ -1684,20 +1746,20 @@ mod tests {
         let links = LinkedFiles::new(folder());
         let root = films();
         let other = APP.replace("/cinema", "/chess");
-        let up = links.start_pick("ghostly", APP).unwrap();
+        let up = links.start_pick("ghostly", APP, PICK).unwrap();
         assert!(links
-            .start_pick("ghostly", APP)
+            .start_pick("ghostly", APP, PICK)
             .err()
             .unwrap()
             .starts_with("too-fast: "));
         // Another app, or the same app in another profile, has a dialog of its own.
-        let other_up = links.start_pick("ghostly", &other).unwrap();
-        drop(links.start_pick("ghostly_b", APP).unwrap());
+        let other_up = links.start_pick("ghostly", &other, PICK).unwrap();
+        drop(links.start_pick("ghostly_b", APP, PICK).unwrap());
         drop(other_up);
         links.page_started();
         // The page before is gone, its dialog still up: the app reopened gets no other.
         assert!(links
-            .start_pick("ghostly", APP)
+            .start_pick("ghostly", APP, PICK)
             .err()
             .unwrap()
             .starts_with("too-fast: "));
@@ -1709,9 +1771,9 @@ mod tests {
         assert!(links.list("ghostly", APP).unwrap().is_empty());
         drop(up);
         // Answered, the app picks again; a dialog opened after the reload keeps what is picked.
-        let again = links.start_pick("ghostly", APP).unwrap();
+        let again = links.start_pick("ghostly", APP, PICK).unwrap();
         links.page_started();
-        let later = links.start_pick("ghostly", &other).unwrap();
+        let later = links.start_pick("ghostly", &other, PICK).unwrap();
         drop(again);
         assert_eq!(
             links
@@ -1727,7 +1789,7 @@ mod tests {
     fn a_page_reload_does_not_wait_for_a_pick_being_kept() {
         let links = LinkedFiles::new(folder());
         let root = films();
-        let up = links.start_pick("ghostly", APP).unwrap();
+        let up = links.start_pick("ghostly", APP, PICK).unwrap();
         // A pick's links being written, as long as that takes.
         let writing = locked(&links.writing);
         let (done, started) = std::sync::mpsc::channel();

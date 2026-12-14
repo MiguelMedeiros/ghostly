@@ -481,6 +481,11 @@ export interface AppsPlatform {
    * installed while it runs does not make it the new version (WISP 1200 § Takedowns). Absent where no engine judges versions.
    */
   running?(digest: string): AppsPlatform;
+  /**
+   * Refused (`stopped`) once the version this platform runs is revoked, or removed unless run anyway, as its storage is:
+   * the broker asks it before the calls the client answers itself (linked files). Absent where no engine judges versions.
+   */
+  runnable?(ref: string): Promise<void>;
   /** One file of an installed app's bundle: a copy the caller owns, which the broker hands to the app (transferred). */
   file(ref: string, path: string): Promise<Uint8Array>;
   /**

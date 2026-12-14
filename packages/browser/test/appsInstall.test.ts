@@ -1,7 +1,8 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { APP_BUNDLE_MAGIC, canonicalJsonBytes, toBase64Url, utf8Encode, type AppPermission, type SignedAppRevocation } from "@ghostly/core";
+import { APP_BUNDLE_MAGIC, canonicalJsonBytes, signAppRevocation, toBase64Url, utf8Encode, type AppPermission, type SignedAppRevocation } from "@ghostly/core";
+import { APP_REVOCATIONS_KEY } from "../src/engine/apps";
 import { boundedAppFetch } from "../src/engine/appFetch";
 import { fileBytes, resetFileBytes } from "../src/shared/fileBytes";
 import { STORES, openDb, wrap } from "../src/shared/idb";
@@ -1372,7 +1373,7 @@ describe("before a run", () => {
     await expect(store.file({ ref: v1.ref, path: "index.html" })).rejects.toThrow(/^stopped/);
   });
 
-  it("the app's record keeps only revocations that can still apply, so a publisher's changing file does not pile up", async () => {
+  it("the app's record keeps only revocations of its versions, so a publisher's changing file does not pile up", async () => {
     const v1 = await bundle({ sources: [BUNDLE_URL] });
     const v2 = await bundle({ sequence: 2, sources: [BUNDLE_URL] });
     const v3 = await bundle({ sequence: 3, sources: [BUNDLE_URL] });
@@ -1382,18 +1383,23 @@ describe("before a run", () => {
     await store.install({ digest: v1.digest, grant: ["chat"] });
     const REVOKE = `${REPO}/ghostly-revoke.json`;
     const kept = async () => ((await appRows()) as { revocations?: SignedAppRevocation[] }[])[0]!.revocations?.map((r) => r.statement) ?? [];
+    // One that names a version not installed here is kept beside the record (`APP_REVOCATIONS_KEY`), not on it.
+    const beside = async () => (((await wrap((await openDb()).transaction(STORES.settings, "readonly").objectStore(STORES.settings).get(APP_REVOCATIONS_KEY))) ?? []) as [string, SignedAppRevocation[]][])
+      .find(([ref]) => ref === v1.ref)?.[1].map((r) => r.statement) ?? [];
     net.put(REVOKE, canonicalJsonBytes([await revocation(v1.ref, [v2.digest])]));
     await store.checkUpdates();
-    expect(await kept()).toEqual([expect.objectContaining({ digests: [v2.digest] })]);
-    // The file changes: what it no longer serves and names no version here goes.
+    expect(await kept()).toEqual([]);
+    expect(await beside()).toContainEqual(expect.objectContaining({ digests: [v2.digest] }));
+    // The file changes: the record still holds none.
     net.put(REVOKE, canonicalJsonBytes([await revocation(v1.ref, [v3.digest])]));
     await store.checkUpdates();
-    expect(await kept()).toEqual([expect.objectContaining({ digests: [v3.digest] })]);
-    // No file answers: what is kept stays, and still stops the version it names.
+    expect(await kept()).toEqual([]);
+    expect(await beside()).toContainEqual(expect.objectContaining({ digests: [v3.digest] }));
+    // No file answers: the one kept beside still stops the version it names.
     net.files.delete(REVOKE);
     net.put(BUNDLE_URL, v3.bytes);
     expect((await store.checkUpdates())[0]!.outcome).toBe("none");
-    expect(await kept()).toEqual([expect.objectContaining({ digests: [v3.digest] })]);
+    expect(await kept()).toEqual([]);
     // The installed version's stays when the file drops it.
     net.put(BUNDLE_URL, v1.bytes);
     net.put(REVOKE, canonicalJsonBytes([await revocation(v1.ref, [v1.digest])]));
@@ -1547,6 +1553,30 @@ describe("a restored profile (installed list, no bundle)", () => {
     await (await fileBytes()).append(`app-${v1.digest}`, 0, v1.bytes);
     await (await fileBytes()).close(`app-${v1.digest}`);
     await expect(apps(net).entry({ ref: v1.ref })).rejects.toThrow(/^damaged/);
+  });
+
+  it("a restored record claiming another sequence or manifest than its bundle's never runs, past a revocation of that version or not", async () => {
+    for (const forge of [
+      (row: { sequence: number }) => { row.sequence = 999_999; },
+      // As long as its own, so the bundle's length still matches the record's manifest.
+      (row: { manifest: { title: string } }) => { row.manifest.title = "Chase"; },
+    ] as ((row: never) => void)[]) {
+      await emptyProfile();
+      net = new FakeNet();
+      const { v1, store } = await restored();
+      const [row] = await appRows();
+      forge(row as never);
+      await wrap((await openDb()).transaction(STORES.apps, "readwrite").objectStore(STORES.apps).put(row));
+      // Its publisher revoked every version up to the one it is: the record's number must not lift it past that.
+      net.put(`${REPO}/ghostly-revoke.json`, canonicalJsonBytes([await signAppRevocation({ ghostlyRevoke: 1, app: v1.ref, upTo: 1 }, PUBLISHER)]));
+      // Its files missing: the bundle fetched by digest is not taken for it.
+      await expect(store.entry({ ref: v1.ref })).rejects.toThrow(/^needs-files/);
+      expect(await bundleIds()).toEqual([]);
+      // Its files here: the bundle read back refuses the record.
+      await (await fileBytes()).append(`app-${v1.digest}`, 0, v1.bytes);
+      await (await fileBytes()).close(`app-${v1.digest}`);
+      await expect(apps(net).entry({ ref: v1.ref })).rejects.toThrow(/^damaged/);
+    }
   });
 
   it("a restored record naming one app with another publisher's bundle never runs that bundle under its ref", async () => {
