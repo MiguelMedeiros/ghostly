@@ -64,7 +64,7 @@ Returns `200` while running and `503` while shutting down. Does not expose live 
 Compatible with standard Pkarr relays:
 
 - `GET /:z32` (optional `?policy=NetworkOnly` to bypass the local cache): returns `200 application/octet-stream` with raw signed Pkarr bytes (`<64B signature><8B big-endian timestamp><DNS packet>`), `404` when absent, `400` for an invalid z32 key, `502`/`503` when all upstreams fail or have open circuit breakers.
-- `PUT /:z32`: accepts raw signed Pkarr bytes (84 to 1,072 bytes). Validates key, size, Ed25519 signature, and monotonic timestamp (using a 10-minute future skew cap). Returns `204` on success, `400`/`413` on invalid or oversize input, `409` on stale timestamp, `502`/`503` on upstream failure. Newer packets are cached and fanned out immediately to active push subscribers.
+- `PUT /:z32`: accepts raw signed Pkarr bytes (84 to 1,072 bytes). Validates key, size, Ed25519 signature, and monotonic timestamp (using a 10-minute future skew cap; a sequence below 2020-01-01 in microseconds is a counter, not a time, and is ordered by plain sequence). Returns `204` on success, `400`/`413` on invalid or oversize input, `409` on stale timestamp, `502`/`503` on upstream failure. Newer packets are cached and fanned out immediately to active push subscribers.
 
 ### Batch GET: `POST /batch` and `GET /batch?keys=...`
 

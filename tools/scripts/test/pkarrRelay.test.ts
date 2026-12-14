@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { subscribe as subscribeChannel } from "node:diagnostics_channel";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { resolve } from "node:path";
@@ -28,6 +29,12 @@ import {
 } from "../../../infra/services/pkarr-relay/relay.mjs";
 
 type RelayHandle = Awaited<ReturnType<typeof startRelay>>;
+
+/** The turn record's test vectors (WISP 06): real relay payloads under one turn address, sequences as devices make them. */
+const TURN_VECTORS = JSON.parse(readFileSync(new URL("../../../packages/core/test/vectors/turn-record.json", import.meta.url), "utf8")) as {
+  addressZ32: string;
+  records: Array<{ name: string; sequence: string; payload: string }>;
+};
 
 /** Mock upstream Pkarr relay for integration tests. */
 async function startMockUpstream(handler?: (req: IncomingMessage, res: ServerResponse, store: Map<string, Buffer>) => void | Promise<void>) {
@@ -290,6 +297,25 @@ describe("Pkarr relay validation helpers (infra/services/pkarr-relay)", () => {
     expect(comparePacketSeq(base, farFuture, nowMs)).toBe("stale");
     expect(comparePacketSeq(farFuture, base, nowMs)).toBe("newer");
   });
+
+  it("orders the turn record's counter sequences by plain sequence, the tombstone and anything above it on top", () => {
+    const nowMs = 1_750_000_000_000;
+    const at = (seq: bigint | string, tag: string) => ({ seq: BigInt(seq), payload: Buffer.from(tag) });
+    const [first, , handoff] = TURN_VECTORS.records.map((r) => at(r.sequence, r.name));
+    const highest = at(TURN_VECTORS.records[5].sequence, "highest");
+    const tombstone = at(TURN_VECTORS.records[6].sequence, "tombstone");
+    const closed = at(2n ** 52n, "closed");
+
+    expect(comparePacketSeq(first, handoff, nowMs)).toBe("newer");
+    expect(comparePacketSeq(handoff, tombstone, nowMs)).toBe("newer");
+    expect(comparePacketSeq(tombstone, handoff, nowMs)).toBe("stale");
+    expect(comparePacketSeq(highest, tombstone, nowMs)).toBe("newer");
+    expect(comparePacketSeq(tombstone, highest, nowMs)).toBe("stale");
+    expect(comparePacketSeq(handoff, closed, nowMs)).toBe("newer");
+    expect(comparePacketSeq(closed, handoff, nowMs)).toBe("stale");
+    // A dated packet still takes a far-ahead packet's place, whatever its sequence.
+    expect(comparePacketSeq(tombstone, at(BigInt(nowMs) * 1000n, "now"), nowMs)).toBe("newer");
+  });
 });
 
 describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)", () => {
@@ -422,6 +448,58 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     const raw2 = Buffer.from(await getFresh.arrayBuffer());
     expect(parseRelayPayload(id.pubKeyZ32, raw2).records[0].value).toBe("v2");
     expect(upstream.stats.gets).toBe(2);
+  });
+
+  it("keeps the turn record's tombstone on top of every ordinary turn, standalone and as a proxy", async () => {
+    const key = TURN_VECTORS.addressZ32;
+    const turns = TURN_VECTORS.records.map((r) => ({ seq: r.sequence, payload: Buffer.from(r.payload, "hex") }));
+    const [first, , handoff, nextTurn] = turns;
+    const tombstone = turns[6];
+    const put = (base: string, body: Buffer, ifMatch?: string) =>
+      fetch(`${base}/${key}`, { method: "PUT", body, headers: ifMatch ? { "If-Match": ifMatch } : {} });
+    const held = async (base: string, query = "") => {
+      const res = await fetch(`${base}/${key}${query}`);
+      return { status: res.status, body: Buffer.from(await res.arrayBuffer()) };
+    };
+
+    // Standalone: the tombstone lands over an ordinary turn, and an older turn's bytes put again do not undo it.
+    const standalone = await boot();
+    const sBase = `http://127.0.0.1:${standalone.port}`;
+    expect((await put(sBase, first.payload)).status).toBe(204);
+    expect((await put(sBase, handoff.payload, first.seq)).status).toBe(204);
+    expect((await put(sBase, tombstone.payload, handoff.seq)).status).toBe(204);
+    expect((await put(sBase, nextTurn.payload)).status).toBe(409);
+    expect((await put(sBase, handoff.payload)).status).toBe(409);
+    expect((await held(sBase, "?policy=NetworkOnly")).body.equals(tombstone.payload)).toBe(true);
+
+    // A packet above the tombstone (the address closed) lands too.
+    const closer = createIdentity();
+    const closerBase = makePacket(closer, "turn", BigInt(handoff.seq));
+    expect((await fetch(`${sBase}/${closer.pubKeyZ32}`, { method: "PUT", body: closerBase.payload })).status).toBe(204);
+    expect((await fetch(`${sBase}/${closer.pubKeyZ32}`, { method: "PUT", body: makePacket(closer, "closed", 2n ** 52n).payload })).status).toBe(204);
+    expect((await fetch(`${sBase}/${closer.pubKeyZ32}`, { method: "PUT", body: closerBase.payload })).status).toBe(409);
+
+    // Proxy: once it saw an ordinary turn, it passes the upstream's tombstone on, and forwards a tombstone put.
+    const upstream = await startMockUpstream();
+    closers.push(() => upstream.close());
+    const proxy = await boot({ upstreams: [upstream.url], limits: { upstreamRefreshMs: 0 } });
+    const pBase = `http://127.0.0.1:${proxy.port}`;
+    upstream.store.set(key, nextTurn.payload);
+    expect((await held(pBase, "?policy=NetworkOnly")).body.equals(nextTurn.payload)).toBe(true);
+    upstream.store.set(key, tombstone.payload);
+    const fresh = await held(pBase, "?policy=NetworkOnly");
+    expect(fresh.status).toBe(200);
+    expect(fresh.body.equals(tombstone.payload)).toBe(true);
+    expect((await held(pBase)).body.equals(tombstone.payload)).toBe(true);
+    expect((await put(pBase, nextTurn.payload)).status).toBe(409);
+    expect(upstream.store.get(key)?.equals(tombstone.payload)).toBe(true);
+
+    const proxy2 = await boot({ upstreams: [upstream.url], limits: { upstreamRefreshMs: 0 } });
+    const p2Base = `http://127.0.0.1:${proxy2.port}`;
+    upstream.store.set(key, nextTurn.payload);
+    expect((await held(p2Base, "?policy=NetworkOnly")).body.equals(nextTurn.payload)).toBe(true);
+    expect((await put(p2Base, tombstone.payload)).status).toBe(204);
+    expect(upstream.store.get(key)?.equals(tombstone.payload)).toBe(true);
   });
 
   it("resolves Batch GET via POST /batch and GET /batch with cache hits, upstream fetches, misses, and upstream signature verification", async () => {

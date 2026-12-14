@@ -24,6 +24,11 @@ export const batchResponseMaxBytes = keyCount => BATCH_RESPONSE_OVERHEAD_BYTES +
 /** How far ahead of wall-clock time a packet timestamp may be before a current-time packet may replace it. */
 export const PKARR_FUTURE_SKEW_MS = 10 * 60_000
 /**
+ * 2020-01-01 in microseconds: a sequence below it is no packet time but a counter (the device-set turn record's
+ * `turn * 2^20 + rev * 4 + slot`), and such a sequence never takes a far-ahead packet's place.
+ */
+export const PKARR_DATED_SEQ_FLOOR = 1_577_836_800_000_000n
+/**
  * The header a Pkarr relay sets on a 404 for an item under the key that is no signed packet, naming its sequence. Same
  * name as `INVALID_PACKET_SEQ_HEADER` in packages/core/src/relay.ts (this service ships alone and cannot import it).
  */
@@ -312,7 +317,8 @@ function samePayload (a, b) {
 
 /**
  * Compares a newly verified packet against an existing cached packet or high-water mark using Ghostly's
- * monotonic + future-skew rule. Returns 'newer', 'same', or 'stale'.
+ * monotonic + future-skew rule. Returns 'newer', 'same', or 'stale'. The far-ahead packet loses only to a dated one
+ * (at or above `PKARR_DATED_SEQ_FLOOR`); against a counter sequence the larger sequence wins, as on any Pkarr relay.
  */
 export function comparePacketSeq (existing, incoming, nowMs = Date.now()) {
   if (!existing) return 'newer'
@@ -320,7 +326,9 @@ export function comparePacketSeq (existing, incoming, nowMs = Date.now()) {
   const limit = BigInt(nowMs + PKARR_FUTURE_SKEW_MS) * 1000n
   const existingAhead = existing.seq > limit
   const incomingAhead = incoming.seq > limit
-  if (existingAhead !== incomingAhead) return existingAhead ? 'newer' : 'stale'
+  if (existingAhead !== incomingAhead && (existingAhead ? incoming : existing).seq >= PKARR_DATED_SEQ_FLOOR) {
+    return existingAhead ? 'newer' : 'stale'
+  }
   return incoming.seq > existing.seq ? 'newer' : 'stale'
 }
 
