@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AWAITING_PEER_MS, OwnInviteError, type PairingProgress } from "@ghostly/core";
+import { AWAITING_PEER_MS, createIdentity, OwnInviteError, type PairingProgress } from "@ghostly/core";
 import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { callApi, findChat, findGroup, hideStateSecrets, mentionsFor, redactSettings, type ApiContext } from "../src/api";
 import { chatOrGroup, findChatOrGroup, findOwnNamedChat } from "../src/apiKit";
@@ -123,13 +123,14 @@ describe("chats", () => {
     // Found in a bug hunt: only the token (`group2/…`) was given, which nobody can tap in a chat; `invite create` gives both.
     const { ctx, node } = fake();
     const token = "group2/g2/entrykey";
-    Object.assign(node, { createGroup: vi.fn(async () => ({ groupId: "g2" })), enableGroupLink: vi.fn(async () => ({ link: token })), disableGroupLink: vi.fn(async () => undefined) });
+    Object.assign(node, { createGroup: vi.fn(async () => ({ groupId: "g2" })), enableGroupLink: vi.fn(async () => ({ link: token })), disableGroupLink: vi.fn(async () => undefined), groupLinkTaken: vi.fn(() => 1) });
     const url = `https://app.ghostly.tools/#/join/${token}`;
     expect(await callApi(ctx, "group.create", { name: "Club", profile: "community" })).toEqual({ group: "g2", link: token, url });
     expect(await callApi(ctx, "group.link", { group: "g1" })).toEqual({ group: "g1", link: token, url });
-    expect(await callApi(ctx, "group.link", { group: "g1", reset: true })).toEqual({ group: "g1", link: token, url });
+    // A new link, or one turned off, says whether an edge took it yet (`group link` waits for one in a one-shot).
+    expect(await callApi(ctx, "group.link", { group: "g1", reset: true })).toEqual({ group: "g1", link: token, url, sent: true, edges: 1 });
     // No link, no address: a private group made without one, a link turned off.
-    expect(await callApi(ctx, "group.link", { group: "g1", on: false })).toEqual({ group: "g1", link: null });
+    expect(await callApi(ctx, "group.link", { group: "g1", on: false })).toEqual({ group: "g1", link: null, sent: true, edges: 1 });
   });
 
   // A group's name has the same refusals: it said "1 to 64 characters on one line" to a name of two invisible ones.
@@ -261,6 +262,28 @@ describe("chats", () => {
     expect(() => findGroup([room], "rrr\u200b")).toThrow(/No group/);
   });
 
+  it("a ref shaped as a group's id is only ever an id: one no group has is no group, not another group's name", () => {
+    // The id of a group left or forgotten (a bot kept it from an event) names nothing: a former co-member knows it and
+    // can name another group so, and every later `group:<id>` would act on that group.
+    const GONE = "Q2xpZW50X0dyb3VwX0lkXz";
+    const theirs = { ...group, id: "t".repeat(22), name: GONE, status: "active" } as unknown as GroupView;
+    const invite = { ...group, id: "i".repeat(22), name: GONE, status: undefined, invitation: {} } as unknown as GroupView;
+    for (const groups of [[theirs], [invite]]) {
+      for (const ref of [GONE, `group:${GONE}`, ` ${GONE} `, `${GONE}\u200b`, GONE.toLowerCase(), `group:${GONE.toUpperCase()}`]) {
+        expect(() => findGroup(groups, ref), ref).toThrow(expect.objectContaining({ code: "not_found" }));
+        expect(() => findChatOrGroup([], groups, ref), ref).toThrow(expect.objectContaining({ code: "not_found" }));
+      }
+      // Its own id still names it.
+      expect(findGroup(groups, groups[0].id)).toBe(groups[0]);
+      expect(findGroup(groups, `group:${groups[0].id}`)).toBe(groups[0]);
+      expect(findChatOrGroup([], groups, `group:${groups[0].id}`)).toEqual({ group: groups[0] });
+    }
+    // A name of another shape, and a prefix of an id, still find it.
+    const named = { ...theirs, name: "Team" } as unknown as GroupView;
+    expect(findGroup([named], "team")).toBe(named);
+    expect(findGroup([named], "group:tttt")).toBe(named);
+  });
+
   it("a contact's own name never takes what names a group: the group's id is the group, its name or a prefix is refused", () => {
     const GROUP = "g".repeat(22);
     const room = { ...group, id: GROUP, name: "Team Room", status: "active" } as unknown as GroupView;
@@ -386,6 +409,24 @@ describe("chats", () => {
     const list = await allowlist(["owner"], [], (method, params) => callApi(named, method, params), async () => null);
     expect(await list.allows(event(owner.id))).toBe(true);
     expect(await list.allows(event(mallory.id))).toBe(false);
+  });
+
+  it("listen --group takes a group only by its id: its name (its admin's) and a prefix of its id (its creator's) are refused", async () => {
+    // Team is still only an invitation; Mallory, admin of a group this profile is in, renamed hers "Team".
+    const team = { ...group, id: "Tm4q9ZkLx2PdR7sVw0Yb3A", name: "Team", status: undefined, invitation: { linkId: "chatOwner" } } as unknown as GroupView;
+    const theirs = { ...group, id: "Qz8uE1hJc5NnFo6Gk2Mt7B", name: "Team", status: "active" } as unknown as GroupView;
+    const ctx = { runtime: { server: { node: { chatView: chatViewOf, groupView: groupViewOf, getState: () => ({ links: [], groups: [team, theirs] }) } } } } as unknown as ApiContext;
+    const call = (method: string, params: Record<string, unknown>) => callApi(ctx, method, params);
+    const refused = (id: string, name: string) => ({ code: "bad_request", message: expect.stringContaining(`use its id: ghostly listen --group ${id}`), details: { group: id, name } });
+    for (const ref of ["Team", "team", "group:Team"]) await expect(allowlist([], [ref], call, async () => null)).rejects.toMatchObject(refused(theirs.id, "Team"));
+    for (const ref of ["Qz8u", "group:Qz8u"]) await expect(allowlist([], [ref], call, async () => null)).rejects.toMatchObject(refused(theirs.id, "Team"));
+    // Its id, as is or after group:, still names it (an invitation too).
+    const event = (id: string) => ({ seq: 1, id: "g", type: "group.message", at: 1, group: id } as GhostlyEvent);
+    for (const ref of [team.id, `group:${team.id}`]) {
+      const list = await allowlist([], [ref], call, async () => null);
+      expect(await list.allows(event(team.id))).toBe(true);
+      expect(await list.allows(event(theirs.id))).toBe(false);
+    }
   });
 
   it("listen --from takes a label given here in every form send and call auto on --from take it (a tab, a trailing space, decomposed accents)", async () => {
@@ -1113,6 +1154,40 @@ describe("status", () => {
     Object.assign(ctx, { mode: "one-shot" });
     expect((await callApi(ctx, "status", {}) as { discovery: unknown }).discovery).toEqual({ protocol: "p", relays: relays.map((r) => r.relay) });
   });
+
+  // A daemon whose clock was 30 minutes ahead: its chats did not go live and its DHT texts never came, while the engine
+  // knew (`clockOffMs`, the apps' "clock seems to be off" note) and `status` said nothing of it.
+  it("says when this device's clock seems to be off, as the apps do", async () => {
+    const { ctx, node } = fake();
+    const was = node.getState;
+    let clockOffMs: number | undefined = 1_799_704;
+    node.getState = () => ({ ...was(), transport: { protocol: "p", relays: [], ...(clockOffMs !== undefined && { clockOffMs }) } }) as unknown as EngineState;
+    expect(await callApi(ctx, "status", {})).toMatchObject({
+      clockOffMs: 1_799_704,
+      warning: expect.stringMatching(/^This device's clock seems to be off by about 30 minutes \(ahead\)\. Chats may be slow to connect: set the date and time to automatic/),
+    });
+    // Minutes up to ninety, as the apps' `clockOffAmount` says them.
+    clockOffMs = 75 * 60_000;
+    expect((await callApi(ctx, "status", {}) as { warning: string }).warning).toMatch(/^This device's clock seems to be off by about 75 minutes \(ahead\)\. /);
+    clockOffMs = -2 * 3_600_000;
+    expect((await callApi(ctx, "status", {}) as { warning: string }).warning).toMatch(/^This device's clock seems to be off by about 2 hours \(behind\)\. /);
+    // The advice names `timedatectl` only where it exists: the daemon's own platform.
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    try {
+      Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+      expect((await callApi(ctx, "status", {}) as { warning: string }).warning).toMatch(/set the date and time to automatic \(timedatectl set-ntp true\)$/);
+      Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+      const mac = (await callApi(ctx, "status", {}) as { warning: string }).warning;
+      expect(mac).toMatch(/set the date and time to automatic in this device's settings$/);
+      expect(mac).not.toContain("timedatectl");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+    clockOffMs = undefined;
+    const fine = await callApi(ctx, "status", {});
+    expect(fine).not.toHaveProperty("clockOffMs");
+    expect(fine).not.toHaveProperty("warning");
+  });
 });
 
 describe("invite create", () => {
@@ -1371,6 +1446,25 @@ describe("the engine passthrough", () => {
     expect(await call("lnurlResolve", { text: "a@b.c" })).toMatchObject({ code: "engine", message: "fetch failed" });
   });
 
+  it("refuses setContactBlocked given a word for blocked or what is not a contact's key, before the engine", async () => {
+    const { ctx, node } = fake();
+    const setContactBlocked = vi.fn(async () => {});
+    Object.assign(node, { setContactBlocked });
+    const call = (params: unknown) => callApi(ctx, "engine.call", { method: "setContactBlocked", params }).then(() => null, asCliError);
+    const takes = (why: string) => ({ code: "bad_request", message: `setContactBlocked takes ${ENGINE_PARAMS.setContactBlocked}: ${why} (ghostly engine --list --verbose)` });
+    const key = createIdentity().pubKeyZ32;
+    for (const blocked of ["false", "yes", 1, null]) expect(await call({ peerPubKeyZ32: key, blocked }), String(blocked)).toMatchObject(takes("blocked must be true or false"));
+    for (const peerPubKeyZ32 of ["__proto__", "z".repeat(2_000_000), key.slice(0, 51), `${key.slice(0, 51)}b`, 5]) {
+      const refused = await call({ peerPubKeyZ32, blocked: true });
+      expect(refused, String(peerPubKeyZ32).slice(0, 60)).toMatchObject(takes("peerPubKeyZ32 must be a contact's key"));
+      // A long word is not said back.
+      expect(refused!.message.length).toBeLessThan(200);
+    }
+    expect(setContactBlocked).not.toHaveBeenCalled();
+    expect(await call({ peerPubKeyZ32: key, blocked: false })).toBeNull();
+    expect(setContactBlocked).toHaveBeenCalledWith({ peerPubKeyZ32: key, blocked: false });
+  });
+
   it("runs send's secret guard on the calls that send a text: a seed, a key or ecash goes only with force", async () => {
     const seed = "legal winner thank year wave sausage worth useful legal winner thank yellow";
     const { ctx, node } = fake([msg("m_seed", 5, { text: seed }), msg("m_hi", 6, { text: "hi" })]);
@@ -1397,6 +1491,67 @@ describe("the engine passthrough", () => {
     expect(engine.sendGroupMessage).toHaveBeenCalledTimes(2);
     expect(engine.editMessage).toHaveBeenCalledOnce();
     expect(engine.forwardMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads a link preview's title, description and site as the contact's card shows them, sent, edited or forwarded", async () => {
+    const seed = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    const text = "see https://example.com/page";
+    const shown = { u: "https://example.com/page", t: "Example page", d: seed };
+    const { ctx, node } = fake([msg("m_card", 5, { text, preview: shown }), msg("m_plain", 6, { text, preview: { ...shown, d: "A page" } })]);
+    Object.assign(node, { editMessage: vi.fn(async () => ({ error: null, messageId: "me_1" })), forwardMessages: vi.fn(async () => ({ results: [{ messageIds: ["me:1:0"], sent: [], error: null }] })),
+      sendFile: vi.fn(async () => ({ error: null })) });
+    const engine = node as unknown as Record<"sendMessage" | "editMessage" | "forwardMessages" | "sendFile", ReturnType<typeof vi.fn>>;
+    const preview = (fields: Record<string, unknown>) => ({ u: "https://example.com/page", ...fields });
+    const calls: [keyof typeof engine, Record<string, unknown>][] = [
+      ["sendMessage", { linkId: "chat-one", text, preview: preview({ t: "Example page", d: seed }) }],
+      ["sendMessage", { linkId: "chat-one", text, preview: preview({ t: seed }) }],
+      ["sendMessage", { linkId: "chat-one", text, preview: preview({ t: "x", s: "cashuAeyJ0b2tlbiI6W3sicHJvb2ZzIjpbXX1dfQ" }) }],
+      // As the engine carries it: a control character between two words is a space on the card.
+      ["sendMessage", { linkId: "chat-one", text, preview: preview({ d: seed.replaceAll(" ", "\u0001") }) }],
+      ["editMessage", { linkId: "chat-one", messageId: "me_1", text, preview: preview({ d: seed }) }],
+      ["forwardMessages", { linkId: "chat-one", messageIds: ["m_card"], to: ["chat-two"] }],
+      // A file's type, which the contact's app shows too.
+      ["sendFile", { linkId: "chat-one", file: { name: "a.bin", mime: "application/cashuAeyJ0b2tlbiI6W3sicHJvb2ZzIjpbXX1dfQ", size: 1 }, timestamp: 1 }],
+    ];
+    for (const [method, params] of calls) {
+      await expect(callApi(ctx, "engine.call", { method, params }), method).rejects.toMatchObject({ code: "confirm" });
+    }
+    await expect(callApi(ctx, "chat.forward", { chat: "Alice", messages: ["m_card"], to: ["Bob"] })).rejects.toMatchObject({ code: "confirm", details: { messageId: "m_card" } });
+    for (const call of ["sendMessage", "editMessage", "forwardMessages", "sendFile"] as const) expect(engine[call]).not.toHaveBeenCalled();
+    // A plain preview goes as it did; with force, the secret goes too.
+    await callApi(ctx, "engine.call", { method: "sendMessage", params: { linkId: "chat-one", text, preview: preview({ t: "Example page", d: "A page" }) } });
+    await callApi(ctx, "chat.forward", { chat: "Alice", messages: ["m_plain"], to: ["Bob"] });
+    for (const [method, params] of calls) await callApi(ctx, "engine.call", { method, params, force: true });
+    await callApi(ctx, "chat.forward", { chat: "Alice", messages: ["m_card"], to: ["Bob"], force: true });
+    expect(engine.sendMessage).toHaveBeenCalledTimes(5);
+    expect(engine.editMessage).toHaveBeenCalledOnce();
+    expect(engine.forwardMessages).toHaveBeenCalledTimes(3);
+    expect(engine.sendFile).toHaveBeenCalledOnce();
+  });
+
+  it("reads a forwarded file's name and type, which the engine sends again, as file send reads them", async () => {
+    const seed = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    const file = (name: string, mime: string) => ({ file: { id: "f", name, size: 1, mime } });
+    const { ctx, node } = fake([
+      msg("m_named", 5, { text: "", ...file(seed, "text/plain") }),
+      msg("m_typed", 6, { text: "", ...file("a.bin", "application/nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5") }),
+      msg("m_file", 7, { text: "", ...file("a.txt", "text/plain") }),
+    ]);
+    Object.assign(node, { forwardMessages: vi.fn(async () => ({ results: [{ messageIds: ["me:1:0"], sent: [], error: null }] })) });
+    const engine = node as unknown as Record<"forwardMessages", ReturnType<typeof vi.fn>>;
+    for (const id of ["m_named", "m_typed"]) {
+      await expect(callApi(ctx, "chat.forward", { chat: "Alice", messages: [id], to: ["Bob"] }), id).rejects.toMatchObject({ code: "confirm", details: { messageId: id } });
+      await expect(callApi(ctx, "engine.call", { method: "forwardMessages", params: { linkId: "chat-one", messageIds: [id], to: ["chat-two"] } }), id).rejects.toMatchObject({ code: "confirm" });
+    }
+    expect(engine.forwardMessages).not.toHaveBeenCalled();
+    // A plain file goes as it did; with force, the others go too.
+    await callApi(ctx, "chat.forward", { chat: "Alice", messages: ["m_file"], to: ["Bob"] });
+    await callApi(ctx, "engine.call", { method: "forwardMessages", params: { linkId: "chat-one", messageIds: ["m_file"], to: ["chat-two"] } });
+    for (const id of ["m_named", "m_typed"]) {
+      await callApi(ctx, "chat.forward", { chat: "Alice", messages: [id], to: ["Bob"], force: true });
+      await callApi(ctx, "engine.call", { method: "forwardMessages", params: { linkId: "chat-one", messageIds: [id], to: ["chat-two"] }, force: true });
+    }
+    expect(engine.forwardMessages).toHaveBeenCalledTimes(6);
   });
 });
 
@@ -1492,7 +1647,7 @@ describe("a pending chat's invite code is a secret", () => {
 
 // A chat or a group with no message yet answered `lastMessageAt: 0` (1970), where every other time not reached yet is null.
 describe("lastMessageAt", () => {
-  it("is null for a chat or a group with no message yet, which list after those with one", async () => {
+  it("is null for a chat or a group with no message yet, which list after a message newer than they are", async () => {
     const { ctx, node } = fake();
     const state = node.getState();
     node.getState = () => ({ ...state,
@@ -1504,6 +1659,19 @@ describe("lastMessageAt", () => {
     const groups = (await callApi(ctx, "group.list", {}) as { groups: { id: string; lastMessageAt: number | null }[] }).groups;
     expect(groups.map((g) => [g.id, g.lastMessageAt])).toEqual([["g-old", 40], ["g-new", null]]);
     expect(await callApi(ctx, "group.get", { group: "g-new" })).toMatchObject({ lastMessageAt: null });
+  });
+
+  // As the app places them: a chat or a group made after another one's last message lists before it, message or not.
+  it("lists a chat or a group made after another one's last message first, newest by message or creation", async () => {
+    const { ctx, node } = fake();
+    const state = node.getState();
+    node.getState = () => ({ ...state,
+      links: [link("bob", { createdAt: 2, lastMessageAt: 40 }), link("zed", { createdAt: 50, inviteCode: "ghostly1x", pairing: { status: "waiting" } } as never), link("ann", { createdAt: 30 })],
+      groups: [{ ...group, id: "crew", createdAt: 2, lastMessageAt: 40 }, { ...group, id: "fresh", createdAt: 50 }, { ...group, id: "quiet", createdAt: 30 }] });
+    const chats = (await callApi(ctx, "chat.list", {}) as { chats: { id: string }[] }).chats;
+    expect(chats.map((c) => c.id)).toEqual(["zed", "bob", "ann"]);
+    const groups = (await callApi(ctx, "group.list", {}) as { groups: { id: string }[] }).groups;
+    expect(groups.map((g) => g.id)).toEqual(["fresh", "crew", "quiet"]);
   });
 });
 
@@ -1546,6 +1714,15 @@ describe("settings", () => {
       [{ hyperdhtRelay: "ftp://x" }, "Use a wss:// relay address", "hyperdhtRelay: use a wss:// relay address"],
       // One past what a contact reads (pairedTransports.ts relayUrlTooLong).
       [{ irohRelays: ["https://x.example/long"] }, "Use a shorter relay address: https://x.example/long", "irohRelays: use a shorter relay address: https://x.example/long"],
+      // A relay's user:password@ and ?query are not said back.
+      [{ irohRelays: ["https://alice:s3cret@iroh.lan/?token=t0k"] }, "Not a relay address: https://alice:s3cret@iroh.lan/?token=t0k", "irohRelays: not a relay address: https://iroh.lan/"],
+      [{ hyperdhtRelay: "wss://alice:s3cret@relay.lan/#t0k" }, "Not a relay address: wss://alice:s3cret@relay.lan/#t0k", "hyperdhtRelay: not a relay address: wss://relay.lan/"],
+      // No scheme at all: the user and password still go unsaid.
+      [{ irohRelays: ["user:pw@relay.example"] }, "Not a relay address: user:pw@relay.example", "irohRelays: not a relay address: relay.example"],
+      // A ? or # before the last @: that @ may be in the password or in the query, so neither is said, only the scheme.
+      [{ irohRelays: ["https://alice:s3cr#et@relay.example"] }, "Not a relay address: https://alice:s3cr#et@relay.example", "irohRelays: not a relay address: https://…"],
+      [{ irohRelays: ["https://relay.example.org/?user=me@example.org&token=s3cr3t"] }, "Not a relay address: https://relay.example.org/?user=me@example.org&token=s3cr3t", "irohRelays: not a relay address: https://…"],
+      [{ hyperdhtRelay: "wss://relay.example.org/#a@s3cr3t" }, "Not a relay address: wss://relay.example.org/#a@s3cr3t", "hyperdhtRelay: not a relay address: wss://…"],
     ];
     for (const [patch, engine, said] of refusals) {
       node.updateSettings.mockRejectedValueOnce(new Error(engine));
@@ -1560,14 +1737,27 @@ describe("settings", () => {
       [["ftp://x"], "relays: not a relay address: ftp://x"],
       [["ftp://relay.example.org"], "relays: use an https:// relay address: ftp://relay.example.org"],
       [["wss://relay.example.org", "notaurl"], "relays: use an https:// relay address: wss://relay.example.org"],
+      [["wss://alice:s3cret@relay.example.org/?token=t0k"], "relays: not a relay address: wss://relay.example.org/"],
+      [["https://alice:s3cr?et@relay.example"], "relays: not a relay address: https://…"],
     ];
     for (const [relays, said] of refusals) {
       await expect(callApi(ctx, "settings.set", { relays })).rejects.toMatchObject({ code: "bad_request", message: said });
     }
+    // A usable one next to a bad one: the engine kept the usable one and dropped the rest unsaid (exit 0), while
+    // irohRelays and the app's Settings refuse the list. A blank entry is no relay, as a blank line in the app.
+    await expect(callApi(ctx, "settings.set", { relays: ["https://relay.example.org", "garbage"] })).rejects.toMatchObject({ code: "bad_request", message: "relays: not a relay address: garbage" });
     expect(node.updateSettings).not.toHaveBeenCalled();
-    // A usable one next to them is the engine's to keep (it drops the rest), as before.
-    await callApi(ctx, "settings.set", { relays: ["https://relay.example.org", "ftp://x"] });
-    expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { relays: ["https://relay.example.org", "ftp://x"] } });
+    await callApi(ctx, "settings.set", { relays: ["https://relay.example.org", " "] });
+    expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { relays: ["https://relay.example.org", " "] } });
+  });
+
+  it("count an Iroh relay given twice once, and say more than the engine keeps as a wrong value", async () => {
+    // Six were `engine` (exit 1), and a relay given twice counted twice toward the five.
+    const { ctx, node } = fake();
+    await callApi(ctx, "settings.set", { irohRelays: ["https://a.example", "https://b.example", "https://a.example"] });
+    expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { irohRelays: ["https://a.example", "https://b.example"] } });
+    node.updateSettings.mockRejectedValueOnce(new Error("Use at most five Iroh relays"));
+    await expect(callApi(ctx, "settings.set", { irohRelays: ["1", "2", "3", "4", "5", "6"].map((n) => `https://${n}.example`) })).rejects.toMatchObject({ code: "bad_request", message: "irohRelays: use at most five Iroh relays" });
   });
 
   it("take TCP and TLS TURN servers for the apps, and say the CLI does not use them", async () => {
@@ -1578,6 +1768,9 @@ describe("settings", () => {
     const tcp = await callApi(ctx, "settings.set", { iceServers: [turn("turn:t.example.org:3478, turn:t.example.org:3478?transport=tcp"), turn("turns:t.example.org:443?transport=tcp")] }) as Record<string, unknown>;
     expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { iceServers: [turn("turn:t.example.org:3478, turn:t.example.org:3478?transport=tcp"), turn("turns:t.example.org:443?transport=tcp")] } });
     expect(tcp.warning).toBe("The CLI reaches TURN over UDP only: it does not use turn:t.example.org:3478?transport=tcp, turns:t.example.org:443?transport=tcp (the apps do). Add a turn: server over UDP for the CLI");
+    // A user and password in the address, which the check takes, are not said.
+    const login = await callApi(ctx, "settings.set", { iceServers: [turn("turn:u:s3cr3t@t.example.org:3478?transport=tcp, turns:u:s3cr3t@t.example.org:443")] }) as Record<string, unknown>;
+    expect(login.warning).toBe("The CLI reaches TURN over UDP only: it does not use turn:t.example.org:3478?transport=tcp, turns:t.example.org:443 (the apps do). Add a turn: server over UDP for the CLI");
   });
 });
 
@@ -1660,6 +1853,28 @@ describe("chat transport", () => {
     await expect(callApi(none.ctx, "chat.transport", { chat: "Alice", transport: "iroh" })).rejects.toMatchObject({ code: "refused", message: "This app has no Iroh running: choose auto" });
   });
 
+  it("takes one this app runs whose listener has not started yet, and refuses it once the engine could not start it", async () => {
+    // A one-shot has just opened the chat: its HyperDHT listener comes up 1 to 6 s later, and the engine waits for it
+    // (`setChatTransport`). It was refused as "This app has no HyperDHT running", every time.
+    const fields: Partial<LinkView> = { availableTransports: ["webrtc/1"], runnableTransports: ["webrtc/1", "hyperdht/1", "iroh/1"], peerTransports: ["webrtc/1", "hyperdht/1", "iroh/1"] };
+    const { ctx, node } = withChat(fields);
+    node.getState = () => ({ links: [link("chat-one", { label: "Alice", ...fields })], groups: [], settings: {} }) as unknown as EngineState;
+    await callApi(ctx, "chat.transport", { chat: "Alice", transport: "hyperdht" });
+    expect(node.setChatTransport).toHaveBeenCalledWith({ linkId: "chat-one", transport: "hyperdht/1" });
+    // Its listener failed to start (Iroh's relay out of reach): refused in the words of one this app lacks, with why.
+    node.setChatTransport = vi.fn(async () => { fields.transportErrors = { "iroh/1": "Iroh relay unreachable" }; throw new Error("Transport unavailable"); });
+    vi.stubEnv("GHOSTLY_IROH_RELAYS", "");
+    try {
+      await expect(callApi(ctx, "chat.transport", { chat: "Alice", transport: "iroh" })).rejects.toMatchObject({
+        code: "refused", message: "This app has no Iroh running (Iroh relay unreachable): check its relays (irohRelays in ghostly settings get), or choose another (webrtc), or auto",
+        details: { reason: "app-lacks", transport: "iroh/1" },
+      });
+      // Failed before: refused at once, the engine not asked again.
+      await expect(callApi(ctx, "chat.transport", { chat: "Alice", transport: "iroh" })).rejects.toMatchObject({ details: { reason: "app-lacks" } });
+      expect(node.setChatTransport).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("takes any on DHT only that this app can start, auto and dht always, and any while the contact's are not known", async () => {
     const dhtOnly = withChat({ deliveryMode: "dht", availableTransports: [], runnableTransports: ["webrtc/1", "iroh/1"], peerTransports: ["webrtc/1", "iroh/1"] });
     await callApi(dhtOnly.ctx, "chat.transport", { chat: "Alice", transport: "iroh" });
@@ -1667,5 +1882,22 @@ describe("chat transport", () => {
     const unknown = withChat({ availableTransports: ["webrtc/1", "hyperdht/1"], peerTransports: [] });
     for (const transport of ["webrtc", "auto", "dht"]) await callApi(unknown.ctx, "chat.transport", { chat: "Alice", transport });
     expect(unknown.node.setChatTransport).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("settings set relays or irohRelays while a variable pins them", () => {
+  // runtime/engine.ts pins only on a non-empty entry: unset, blank or commas alone leave the setting in use.
+  it("says so only when the variable names a relay", async () => {
+    const { ctx } = fake();
+    try {
+      for (const [key, variable, value] of [["relays", "GHOSTLY_PKARR_RELAYS", ["https://relay.example"]], ["irohRelays", "GHOSTLY_IROH_RELAYS", ["https://iroh.example/"]]] as const) {
+        for (const unpinned of ["", "  ", ",", " , ", ",,"]) {
+          vi.stubEnv(variable, unpinned);
+          expect(await callApi(ctx, "settings.set", { [key]: value }), JSON.stringify(unpinned)).not.toHaveProperty("warning");
+        }
+        vi.stubEnv(variable, " , http://127.0.0.1:9");
+        expect(await callApi(ctx, "settings.set", { [key]: value })).toHaveProperty("warning", `${variable} is set where this profile runs, and only its relays are used: ${key} is kept for when the profile runs without it`);
+      }
+    } finally { vi.unstubAllEnvs(); }
   });
 });

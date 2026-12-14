@@ -1,32 +1,8 @@
-import { LINK_STOP_CHARS, LINK_TRAILING, linkStop, linkTail } from "@ghostly/core";
+import { LINK_STOP_CHARS, linkEnd } from "@ghostly/core";
 import type { Detector } from "./types";
 
-const CLOSERS: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
-
-/**
- * A link ends where the sentence around it takes over: trailing punctuation ("see https://x.example/a.", "見て
- * https://x.example/a。", in any of the app's languages), an emoji or invisible character ("https://x.example/a🔥",
- * `linkTail`) and a closing bracket or quote the link did not open ("(https://x.example/a)") are left as text, and so
- * is a doubled `~~` or `||` closing the strike or spoiler the link sits in.
- */
-export function linkEnd(whole: string): string {
-  const url = linkStop(whole);
-  const count: Record<string, number> = { "(": 0, ")": 0, "[": 0, "]": 0, "{": 0, "}": 0 };
-  for (const c of url) if (c in count) count[c]++;
-  let end = url.length;
-  while (end > 0) {
-    const last = url[end - 1];
-    const opener = CLOSERS[last];
-    const tail = linkTail(url, end);
-    if (tail) end -= tail;
-    else if (LINK_TRAILING.test(last) || (opener && count[last] > count[opener])) {
-      if (opener) count[last]--;
-      end--;
-    } else if ((last === "~" || last === "|") && url[end - 2] === last) end -= 2;
-    else break;
-  }
-  return url.slice(0, end);
-}
+/** Where a link ends: the core's rule, which the link preview's sender and receiver use too. */
+export { linkEnd };
 
 /**
  * Characters that draw as nothing, which can make a link read as another address: format characters (direction
@@ -55,7 +31,8 @@ export function shownUrl(url: string): string {
     return parsed.href;
   }
   const typedHost = /^[a-z][a-z\d+.-]*:\/\/([^/?#\\]*)/i.exec(url)?.[1].replace(/:\d*$/, "").toLowerCase();
-  return /^[\x21-\x7e]*$/.test(url) && typedHost === parsed.hostname ? url : parsed.href;
+  // A "\" reads as "/" to the browser: "evil.example\@good.example" would read as a user part before good.example.
+  return /^[\x21-\x5b\x5d-\x7e]*$/.test(url) && typedHost === parsed.hostname ? url : parsed.href;
 }
 
 /** Web addresses, over http(s) only: `javascript:` and `data:` never become links. */

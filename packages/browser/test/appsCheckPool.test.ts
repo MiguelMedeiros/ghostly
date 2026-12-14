@@ -41,12 +41,14 @@ describe("the update check with many apps", () => {
     }) as typeof fetch;
     const store = apps(net, { fetch: boundedAppFetch({ fetcher: slow }), now: () => now });
     const refs: string[] = [];
+    const digests: string[] = [];
     for (let i = 0; i < COUNT; i++) {
       const app = await bundle({ name: `app${i}` });
       net.put(urlOf(i), app.bytes);
       await store.preview({ url: urlOf(i) });
       await store.install({ digest: app.digest, grant: ["chat"] });
       refs.push(app.ref);
+      digests.push(app.digest);
     }
 
     most = 0;
@@ -72,11 +74,42 @@ describe("the update check with many apps", () => {
 
     // A revocation is written at once, whatever the mark's age, and only for the app it names.
     now += 60_000;
-    net.put(urlOf(3).replace("app.ghostlyapp", "ghostly-revoke.json"), canonicalJsonBytes([await revocation(refs[3]!, [(await bundle({ name: "app3", sequence: 2 })).digest])]));
+    net.put(urlOf(3).replace("app.ghostlyapp", "ghostly-revoke.json"), canonicalJsonBytes([await revocation(refs[3]!, [digests[3]!])]));
     transactions.mockClear();
     await store.checkUpdates();
     expect(writes()).toBe(1);
     const rows = await appRows() as { ref: string; revocations?: unknown[] }[];
     expect(rows.filter((a) => a.revocations?.length).map((a) => a.ref)).toEqual([refs[3]]);
+  });
+
+  it("reads a revocations file several apps share once per check, and each app keeps only its own", async () => {
+    // A publisher with several apps in one repository: their bundles sit in one folder, beside one ghostly-revoke.json.
+    const folder = "https://raw.githubusercontent.com/ana/apps/HEAD";
+    const shared = `${folder}/ghostly-revoke.json`;
+    let now = NOW_MS;
+    const store = apps(net, { now: () => now });
+    const refs: string[] = [];
+    const digests: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const app = await bundle({ name: `app${i}` });
+      net.put(`${folder}/app${i}.ghostlyapp`, app.bytes);
+      await store.preview({ url: `${folder}/app${i}.ghostlyapp` });
+      await store.install({ digest: app.digest, grant: ["chat"] });
+      refs.push(app.ref);
+      digests.push(app.digest);
+    }
+    const reads = () => net.requests.filter((url) => url === shared).length;
+
+    net.requests.length = 0;
+    await store.checkUpdates();
+    expect(reads(), "one read of the shared file in a check").toBe(1);
+
+    now += 60_000;
+    net.put(shared, canonicalJsonBytes([await revocation(refs[2]!, [digests[2]!])]));
+    net.requests.length = 0;
+    await store.checkUpdates();
+    expect(reads(), "and one in the next check").toBe(1);
+    const rows = await appRows() as { ref: string; revocations?: unknown[] }[];
+    expect(rows.filter((a) => a.revocations?.length).map((a) => a.ref)).toEqual([refs[2]]);
   });
 });

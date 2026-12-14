@@ -1,4 +1,5 @@
 import { act } from "@testing-library/react";
+import { CALL_SIGNAL_MAX_AGE_MS, parseCallSignal } from "@ghostly/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred, FakePeerConnection, installWebRTCFakes, remote, type FakeMediaDevices } from "./fakes";
 import { renderCall, settle } from "./harness";
@@ -247,6 +248,109 @@ describe("placing a call", () => {
 
     act(() => FakePeerConnection.instances[1].setIceState("failed"));
     expect(call.addCallEventMessage).toHaveBeenLastCalledWith("call_ended", false, 5000);
+  });
+
+  // The contact takes only a signal later than the last one it heard from this side (WISP 601, Time): one dated by a
+  // clock set back since was dropped there. Cancel left the call ringing, and the next call did not ring at all.
+  it("a hang-up, and the next call's offer, are dated after what this side said last though the device's clock was set back", async () => {
+    const call = renderCall();
+    await offered(call);
+    const offer = JSON.parse(call.published[0]!) as { ts: number };
+    vi.setSystemTime(Date.now() - 60_000);
+
+    act(() => call.result.current.hangUp());
+    const hangUp = JSON.parse(call.published[1]!) as { t: string; ts: number };
+    expect(hangUp.t).toBe("h");
+    expect(hangUp.ts).toBeGreaterThan(offer.ts);
+
+    act(() => { void call.result.current.startCall(false); });
+    devices.userMedia[1].grant();
+    await settle();
+    const next = JSON.parse(call.published[call.published.length - 1]!) as { t: string; ts: number };
+    expect(next.t).toBe("o");
+    expect(next.ts).toBeGreaterThan(hangUp.ts);
+  });
+
+  // A signal read from the call record carries no `at`: a contact takes it only CALL_SIGNAL_MAX_AGE_MS ahead of its own
+  // clock. Dated after what was said last, a hang-up and the next call after a clock set back further would be refused.
+  it("a clock set back by more than a contact takes ahead of its own dates what this side says by the clock again", async () => {
+    const call = renderCall();
+    await offered(call);
+    vi.setSystemTime(Date.now() - 3 * 60_000);
+
+    act(() => call.result.current.hangUp());
+    expect(JSON.parse(call.published[1]!)).toMatchObject({ t: "h", ts: Date.now() });
+    expect(parseCallSignal(call.published[1]!, Date.now())).toMatchObject({ t: "h" });
+
+    act(() => { void call.result.current.startCall(false); });
+    devices.userMedia[1].grant();
+    await settle();
+    const next = call.published[call.published.length - 1]!;
+    expect(parseCallSignal(next, Date.now())).toMatchObject({ t: "o" });
+  });
+
+  it.each([
+    ["at", CALL_SIGNAL_MAX_AGE_MS, false],
+    ["1 ms under", CALL_SIGNAL_MAX_AGE_MS - 1, true],
+  ])("a clock set back %s CALL_SIGNAL_MAX_AGE_MS: the hang-up is dated after the offer only under it", async (_, back, after) => {
+    const call = renderCall();
+    await offered(call);
+    const offer = JSON.parse(call.published[0]!) as { ts: number };
+    vi.setSystemTime(offer.ts - back);
+    act(() => call.result.current.hangUp());
+    expect(JSON.parse(call.published[1]!)).toMatchObject({ t: "h", ts: after ? offer.ts + 1 : Date.now() });
+  });
+
+  // The offer's `ts` is dated after what this side said last, ahead of its clock: when the contact's signal was heard
+  // here (`at`, this clock) is held against when the offer went out on this clock.
+  it("the contact's decline of a call placed after the clock was set back is a declined call", async () => {
+    const call = renderCall();
+    await offered(call);
+    vi.setSystemTime(Date.now() - 60_000);
+    act(() => call.result.current.hangUp());
+    act(() => { void call.result.current.startCall(false); });
+    devices.userMedia[1].grant();
+    await settle();
+    expect(call.result.current.callState).toBe("offering");
+
+    act(() => { vi.advanceTimersByTime(5000); });
+    call.receive(JSON.stringify({ ...JSON.parse(remote.hangUp(Date.now())), at: Date.now() }));
+    expect(call.addCallEventMessage).toHaveBeenLastCalledWith("call_rejected", false);
+    expect(call.result.current.callState).toBe("idle");
+  });
+
+  it("an answer that names no offer (an app up to 1.0.2), to a call placed after the clock was set back, connects", async () => {
+    const call = renderCall();
+    await offered(call);
+    vi.setSystemTime(Date.now() - 60_000);
+    act(() => call.result.current.hangUp());
+    act(() => { void call.result.current.startCall(false); });
+    devices.userMedia[1].grant();
+    await settle();
+
+    act(() => { vi.advanceTimersByTime(5000); });
+    call.receive(JSON.stringify({ ...JSON.parse(remote.answer(Date.now())), at: Date.now() }));
+    await settle();
+    expect(FakePeerConnection.instances[1].remoteDescription?.type).toBe("answer");
+    expect(call.result.current.callState).toBe("connecting");
+  });
+
+  it("an answer that names its offer, to a call placed after the clock was set back, connects", async () => {
+    const call = renderCall();
+    await offered(call);
+    vi.setSystemTime(Date.now() - 60_000);
+    act(() => call.result.current.hangUp());
+    act(() => { void call.result.current.startCall(false); });
+    devices.userMedia[1].grant();
+    await settle();
+    const offer = JSON.parse(call.published[call.published.length - 1]!) as { ts: number };
+    expect(offer.ts).toBeGreaterThan(Date.now());
+
+    act(() => { vi.advanceTimersByTime(5000); });
+    call.receive(JSON.stringify({ ...JSON.parse(remote.answer(Date.now())), o: offer.ts, at: Date.now() }));
+    await settle();
+    expect(FakePeerConnection.instances[1].remoteDescription?.type).toBe("answer");
+    expect(call.result.current.callState).toBe("connecting");
   });
 
   it("a call nobody answers hangs up after RING_MS and says \"No answer\" for a while", async () => {
@@ -653,6 +757,25 @@ describe("answering a call", () => {
     expect(lines(call)).toEqual(["call_received"]);
   });
 
+  // This page declined a call, and the contact rang right back: the page that answered that one sent its answer, which
+  // the decline's leftover clearing, five seconds on, would take back.
+  it("a call answered elsewhere is not taken back by this page's earlier hang-up clearing its signal", () => {
+    const call = renderCall();
+    call.receive(remote.offer(Date.now()));
+    act(() => call.result.current.rejectCall());
+    expect(call.publishedKinds()).toEqual(["h"]);
+    act(() => { vi.advanceTimersByTime(1000); });
+    call.receive(remote.offer(Date.now()));
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(call.result.current.callState).toBe("incoming");
+    call.published.length = 0;
+
+    call.handledElsewhere();
+    act(() => { vi.advanceTimersByTime(5000); });
+
+    expect(call.published).toEqual([]);
+  });
+
   it("a call on here is not ended by another page's answer elsewhere", async () => {
     const call = renderCall();
     const { pc } = await offered(call);
@@ -1056,10 +1179,12 @@ describe("a headless caller starting over on a second offer", () => {
     await settle();
     call.receive(remote.offer(Date.now() + 2));
     await settle();
+    // Not answered on a new connection either: the contact started over, and their offer rings.
     expect(FakePeerConnection.instances).toHaveLength(1);
-    expect(call.result.current.callState).toBe("connecting");
+    expect(pc.close).toHaveBeenCalledOnce();
+    expect(call.result.current.callState).toBe("incoming");
+    expect(call.publishedKinds()).toEqual(["o", null]);
 
-    act(() => pc.setIceState("connected"));
     const other = renderCall();
     const { pc: answeredPc } = await answered(other);
     act(() => { answeredPc.setIceState("connected"); answeredPc.setConnectionState("connected"); });
@@ -1545,6 +1670,10 @@ describe("when the prompt is refused or there is no device", () => {
     expect(pc.close).toHaveBeenCalledOnce();
     expect(stream.getTracks()[0].readyState).toBe("ended");
     expect(call.result.current.callState).toBe("idle");
+    // The chat says the call failed, and the contact who answered is told so (`r: "u"`), not left on "Connecting...".
+    expect(lines(call)).toEqual(["call_started", "call_failed"]);
+    expect(JSON.parse(call.published[call.published.length - 1]!)).toMatchObject({ t: "h", r: "u" });
+    expect(call.result.current.noPath).toBe(false);
   });
 });
 
@@ -1769,6 +1898,89 @@ describe("unmounting", () => {
     act(() => { vi.advanceTimersByTime(5000); });
 
     expect(call.publishedKinds()).toEqual(["h"]);
+  });
+});
+
+describe("ringing out (RING_MS) counts from the offer, not from the microphone prompt", () => {
+  it("a prompt left open past RING_MS rings nobody out: no hang-up, no unanswered line, no \"No answer\"", async () => {
+    const call = renderCall();
+    act(() => { void call.result.current.startCall(false); });
+
+    act(() => { vi.advanceTimersByTime(RING_MS + 1); });
+
+    expect(call.published).toEqual([]);
+    expect(lines(call)).toEqual(["call_started"]);
+    expect(call.result.current.noAnswer).toBe(false);
+    expect(call.result.current.callState).toBe("offering");
+
+    // Allowed at last: the call goes out as any other.
+    devices.userMedia[0].grant();
+    await settle();
+    expect(call.publishedKinds()).toEqual(["o"]);
+    expect(call.result.current.callState).toBe("offering");
+  });
+
+  it("a prompt allowed after 30 s rings out RING_MS after the offer, not after the start", async () => {
+    const call = renderCall();
+    act(() => { void call.result.current.startCall(false); });
+    act(() => { vi.advanceTimersByTime(30_000); });
+    devices.userMedia[0].grant();
+    await settle();
+    expect(call.publishedKinds()).toEqual(["o"]);
+
+    act(() => { vi.advanceTimersByTime(RING_MS - 1); });
+    expect(call.result.current.callState).toBe("offering");
+    expect(call.result.current.noAnswer).toBe(false);
+    expect(call.publishedKinds()).toEqual(["o"]);
+
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(call.result.current.callState).toBe("idle");
+    expect(call.result.current.noAnswer).toBe(true);
+    expect(call.publishedKinds()).toEqual(["o", "h"]);
+    expect(lines(call)).toEqual(["call_started", "call_unanswered"]);
+  });
+
+  it("a call cancelled while the prompt is open ends as it always has, and never rings out later", async () => {
+    const call = renderCall();
+    act(() => { void call.result.current.startCall(false); });
+    act(() => { vi.advanceTimersByTime(30_000); });
+
+    act(() => call.result.current.hangUp());
+    expect(call.result.current.callState).toBe("idle");
+    expect(call.publishedKinds()).toEqual(["h"]);
+    expect(lines(call)).toEqual(["call_started", "call_cancelled"]);
+
+    devices.userMedia[0].grant();
+    await settle();
+    act(() => { vi.advanceTimersByTime(RING_MS * 2); });
+
+    expect(call.publishedKinds()).toEqual(["h", null]);
+    expect(lines(call)).toEqual(["call_started", "call_cancelled"]);
+    expect(call.result.current.noAnswer).toBe(false);
+    expect(devices.liveTracks()).toEqual([]);
+  });
+
+  it("Android's two dialogs (microphone, then camera) open past RING_MS ring nobody out; the offer then rings its whole minute", async () => {
+    const call = renderCall(undefined, undefined, { asksEachAlone: true });
+    act(() => { void call.result.current.startCall(true); });
+    act(() => { vi.advanceTimersByTime(20_000); });
+    devices.userMedia[0].grant();
+    await settle();
+    act(() => { vi.advanceTimersByTime(RING_MS); });
+
+    expect(call.published).toEqual([]);
+    expect(lines(call)).toEqual(["call_started"]);
+    expect(call.result.current.noAnswer).toBe(false);
+
+    devices.userMedia[1].grant();
+    await settle();
+    expect(JSON.parse(call.published[0]!)).toMatchObject({ t: "o", v: 1 });
+
+    act(() => { vi.advanceTimersByTime(RING_MS - 1); });
+    expect(call.result.current.callState).toBe("offering");
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(call.result.current.noAnswer).toBe(true);
+    expect(call.publishedKinds()).toEqual(["o", "h"]);
   });
 });
 

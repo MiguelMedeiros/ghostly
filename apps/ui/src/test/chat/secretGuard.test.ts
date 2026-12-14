@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { entropyToMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
@@ -119,6 +120,49 @@ describe("what the guard asks about", () => {
     }
   });
 
+  /**
+   * SLIP-0039's own test vectors (trezor/python-shamir-mnemonic, vectors.json): a single share of 128 and of 256 bits,
+   * an extendable one, and one share of a 2-of-3.
+   */
+  const SLIP39 = {
+    "128-bit": "duckling enlarge academic academic agency result length solution fridge kidney coal piece deal husband erode duke ajar critical decision keyboard",
+    "256-bit": "theory painting academic academic armed sweater year military elder discuss acne wildlife boring employer fused large satoshi bundle carbon diagnose anatomy hamster leaves tracks paces beyond phantom capital marvel lips brave detect luck",
+    "extendable": "testify swimming academic academic column loyalty smear include exotic bedroom exotic wrist lobe cover grief golden smart junior estimate learn",
+    "2-of-3": "shadow pistol academic always adequate wildlife fancy gross oasis cylinder mustang wrist rescue view short owner flip making coding armed",
+  };
+
+  it.each(Object.entries(SLIP39))("a SLIP39 share (Trezor's Shamir backup), %s, alone, after a label or numbered", (_, share) => {
+    for (const text of [share, `Trezor backup: ${share}`, `${share}\nkeep this safe`, share.toUpperCase(), share.split(" ").map((w, i) => `${i + 1}. ${w}`).join("\n")]) {
+      expect(findSecret(text)).toEqual({ kind: "mnemonic" });
+    }
+  });
+
+  it("a message that is only 20 SLIP39 words, even with the checksum broken by a mistyped word", () => {
+    const typo = SLIP39["128-bit"].replace(/keyboard$/, "kidney");
+    expect(findSecret(`note: ${typo}`)).toBeNull();
+    expect(findSecret(typo)).toEqual({ kind: "mnemonic" });
+  });
+
+  /**
+   * LND's aezeeds: BIP39's English words, whose BIP39 checksum fails. Its own test vector (aezeed/cipherseed_test.go,
+   * version 0), and one made of version 0, the bytes 1 to 28 and their CRC-32C: none of the latter's 12 to 21-word
+   * windows passes BIP39's checksum or Electrum's, so only a message of nothing but it was asked about.
+   */
+  const AEZEED = {
+    lnd: "ability liquid travel stem barely drastic pact cupboard apple thrive morning oak feature tissue couch old math inform success suggest drink motion know royal",
+    counting: "abandon amount liar amount expire adjust cage candy arch gather drum bullet absurd math era live bid rhythm alien crouch range buyer mass bright",
+  };
+
+  it.each(Object.entries(AEZEED))("an LND aezeed (%s) inside other text, by its own checksum", (_, seed) => {
+    for (const text of [`my lnd seed: ${seed}`, `lncli unlock\n${seed}\nthen restart`, seed.split(" ").map((w, i) => `${i + 1}. ${w}`).join("\n")]) {
+      expect(findSecret(text)).toEqual({ kind: "mnemonic" });
+    }
+  });
+
+  it("24 BIP39 words whose aezeed checksum fails are not an aezeed inside other text", () => {
+    expect(findSecret(`note: ${AEZEED.counting.replace(/bright$/, "abandon")}`)).toBeNull();
+  });
+
   it("a seed by each word's first four letters, as a metal backup stamps it", () => {
     for (const mnemonic of [MNEMONICS[0], MNEMONICS[4], ABANDON]) {
       const short = mnemonic.split(" ").map((w) => w.slice(0, 4)).join(" ");
@@ -149,6 +193,29 @@ describe("what the guard asks about", () => {
     ["an Electrum seed under a header, numbered", `Electrum\n${ELECTRUM.standard.split(" ").map((w, i) => `${i + 1}. ${w}`).join("\n")}`],
   ])("a seed written as a list %s", (_, text) => {
     expect(findSecret(text)).toEqual({ kind: "mnemonic" });
+  });
+
+  /** HAMSTER in two columns, line i with word i and word i + 12, each written as `item` writes it. */
+  const twoColumns = (item: (n: number, word: string) => string, gap = "    ") => `Recovery phrase\n${HAMSTER.slice(0, 12)
+    .map((w, i) => `${item(i + 1, w)}${gap}${item(i + 13, HAMSTER[i + 12])}`).join("\n")}`;
+  const arabicIndic = (n: number) => String(n).replace(/\d/g, (d) => "٠١٢٣٤٥٦٧٨٩"[Number(d)]);
+
+  it.each<[string, (n: number, word: string) => string, string?]>([
+    ["\"1 – word\" (an en dash, as a phone's smart punctuation writes it)", (n, w) => `${n} – ${w}`],
+    ["\"1 — word\" (an em dash)", (n, w) => `${n} — ${w}`],
+    ["\"1. word.\"", (n, w) => `${n}. ${w}.`],
+    ["\"**1.** word\" (markdown)", (n, w) => `**${n}.** ${w}`],
+    ["\"1. **word**\" (markdown)", (n, w) => `${n}. **${w}**`],
+    ["\"| 1 | word |\" (a markdown table)", (n, w) => `| ${n} | ${w} |`, " "],
+    ["\"1. word | 13. word\"", (n, w) => `${n}. ${w}`, " | "],
+    ["\"1. \\\"word\\\"\"", (n, w) => `${n}. "${w}"`],
+    ["\"word (1)\"", (n, w) => `${w} (${n})`],
+    ["\"1．word\" (a fullwidth dot, as Japanese and Chinese keyboards write it)", (n, w) => `${n}．${w}`],
+    ["\"１．word\" (fullwidth digits)", (n, w) => `${String(n).replace(/\d/g, (d) => String.fromCharCode(0xff10 + Number(d)))}．${w}`],
+    ["\"١. word\" (Arabic-Indic digits)", (n, w) => `${arabicIndic(n)}. ${w}`],
+    ["\"- 1. word\" (a bullet before each number)", (n, w) => `- ${n}. ${w}`],
+  ])("a seed in two columns written as %s", (_, item, gap) => {
+    expect(findSecret(twoColumns(item, gap))).toEqual({ kind: "mnemonic" });
   });
 
   /**
@@ -356,12 +423,88 @@ describe("what the guard asks about", () => {
     expect(findSecret(`${CASHU_B_21} ${cashuA([4], "usd")}`)).toEqual({ kind: "cashu", amount: null, unit: "sat" });
   });
 
+  // The question prints the unit after the amount: only letters, as the mints name theirs, are read as one.
+  it.each([["000 sats"], ["sat\u202e"], ["sat\nAlice"], ["satsatsatsats"], [""], [5]])("a token whose unit is %j is still found, its amount unread", (unit) => {
+    const token = "cashuA" + btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify({ token: [{ mint: "http://mint.test", proofs: [{ id: "009a1f293253e41e", amount: 21, secret: "s", C: "02" + "11".repeat(32) }] }], unit }))));
+    expect(findSecret(`for you ${token} thanks`)).toEqual({ kind: "cashu", amount: null, unit: "sat" });
+    expect(findSecret(`${CASHU_B_21} ${token}`)).toEqual({ kind: "cashu", amount: null, unit: "sat" });
+  });
+
+  it("a unit of letters is read as it is written", () => {
+    expect(findSecret(cashuA([21], "msat"))).toEqual({ kind: "cashu", amount: 21, unit: "msat" });
+    expect(findSecret(cashuA([21], "eur"))).toEqual({ kind: "cashu", amount: 21, unit: "eur" });
+    expect(findSecret(cashuA([21], "satsatsatsat"))).toEqual({ kind: "cashu", amount: 21, unit: "satsatsatsat" });
+  });
+
   it("a seed next to a token is asked about as the seed", () => {
     expect(findSecret(`${CASHU_B_21}\n${ABANDON}`)).toEqual({ kind: "mnemonic" });
   });
 
   it("the finding never carries the text", () => {
     for (const text of [ABANDON, NSEC, XPRV, `seed ${HEX}`, CASHU_B_21, MACAROON_HEX, RUNE.master]) expect(JSON.stringify(findSecret(text))).not.toContain(text.slice(-12));
+  });
+});
+
+describe("a private key file (PEM, OpenSSH, PGP, PuTTY, SSH.com)", () => {
+  // Made here at each run and thrown away: no key is kept in the repository.
+  const ec = generateKeyPairSync("ec", { namedCurve: "P-256" }), ed = generateKeyPairSync("ed25519");
+  const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pem = (body: number[], label: string) => `-----BEGIN ${label}-----\n${base64(body).match(/.{1,70}/g)!.join("\n")}\n-----END ${label}-----\n`;
+  const OPENSSH = pem([...ascii("openssh-key-v1"), 0, ...Array(400).fill(1)], "OPENSSH PRIVATE KEY");
+  const PGP = `-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: test\n\n${base64(Array(300).fill(1)).match(/.{1,64}/g)!.join("\n")}\n-----END PGP PRIVATE KEY BLOCK-----`;
+  const EC_PKCS8 = ec.privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+  const RSA_ENCRYPTED = rsa.privateKey.export({ type: "pkcs1", format: "pem", cipher: "aes-256-cbc", passphrase: "x" }) as string;
+  /** Each line of `text` with `before` in front of it, a blank one too. */
+  const indent = (text: string, before: string) => text.replace(/^/gm, before);
+  const PUTTY = `PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: me@host\nPublic-Lines: 2\n${base64(Array(51).fill(1)).replace(/(.{64})/, "$1\n")}\nPrivate-Lines: 1\n${base64(Array(36).fill(1))}\nPrivate-MAC: ${"01".repeat(32)}\n`;
+
+  it.each([
+    ["EC P-256, PKCS#8", EC_PKCS8],
+    ["EC P-256, SEC1", ec.privateKey.export({ type: "sec1", format: "pem" }) as string],
+    ["Ed25519, PKCS#8", ed.privateKey.export({ type: "pkcs8", format: "pem" }) as string],
+    ["RSA-2048, PKCS#1", rsa.privateKey.export({ type: "pkcs1", format: "pem" }) as string],
+    ["RSA-2048, PKCS#8", rsa.privateKey.export({ type: "pkcs8", format: "pem" }) as string],
+    ["RSA-2048, PKCS#1 under a passphrase", RSA_ENCRYPTED],
+    ["EC P-256, PKCS#8 under a passphrase", ec.privateKey.export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "x" }) as string],
+    ["OpenSSH", OPENSSH],
+    ["PGP", PGP],
+    ["with words around it", `here is the server key:\n${EC_PKCS8}thanks`],
+    ["with Windows line ends", EC_PKCS8.replace(/\n/g, "\r\n")],
+    ["with its line breaks turned to spaces", EC_PKCS8.replace(/\n/g, " ")],
+    ["with no line break after its header", EC_PKCS8.replace("-----\n", "-----")],
+    ["with a zero-width space in its header", EC_PKCS8.replace("PRIVATE", "PRI​VATE")],
+    ["cut short, its header and first line only", EC_PKCS8.split("\n").slice(0, 2).join("\n")],
+    // Pasted indented: a markdown code block, a key nested in YAML (a Kubernetes Secret, compose, Ansible's `key: |`).
+    ["indented by 4 spaces", indent(EC_PKCS8, "    ")],
+    ["nested in YAML", `tls:\n  key: |\n${indent(EC_PKCS8, "        ")}`],
+    ["under a passphrase, with Windows line ends and indented by 2 spaces", indent(RSA_ENCRYPTED, "  ").replace(/\n/g, "\r\n")],
+    ["quoted in a reply", indent(EC_PKCS8, "> ")],
+    ["quoted in a reply and indented", indent(EC_PKCS8, ">     ")],
+    ["PuTTY", PUTTY],
+    ["SSH.com", `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nComment: "me@host"\n${base64(Array(300).fill(1)).match(/.{1,70}/g)!.join("\n")}\n---- END SSH2 ENCRYPTED PRIVATE KEY ----`],
+  ])("%s", (_, text) => expect(findSecret(text)).toEqual({ kind: "private-key" }));
+
+  it.each([
+    ["a public key", ec.publicKey.export({ type: "spki", format: "pem" }) as string],
+    ["an RSA public key", rsa.publicKey.export({ type: "pkcs1", format: "pem" }) as string],
+    ["an OpenSSH public key line", `ssh-ed25519 ${base64([0, 0, 0, 11, ...ascii("ssh-ed25519"), 0, 0, 0, 32, ...Array(32).fill(1)])} me@host`],
+    ["a certificate", pem(Array(300).fill(1), "CERTIFICATE")],
+    ["a PGP public key", PGP.replace(/PRIVATE/g, "PUBLIC")],
+    ["the header named in a sentence", "the file starts with -----BEGIN PRIVATE KEY----- and ends with the END line"],
+    ["the header and a short word", "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----"],
+    ["a PuTTY key's public lines only", PUTTY.split("Private-Lines")[0]],
+  ])("not %s", (_, text) => expect(findSecret(text)).toBeNull());
+
+  it("is read in one pass in a text of several MiB", () => {
+    const MiB = 1024 * 1024;
+    expect(findSecret(`${"-----BEGIN RSA PRIVATE KEY----- ".repeat(MiB / 8)}`)).toBeNull();
+    expect(findSecret(`${"-----BEGIN PRIVATE KEY----- a: b c: d e: f g: h i: j ".repeat(MiB / 16)}`)).toBeNull();
+    // What a line may start with is read after every break: indents, quote marks and blank lines said over and over.
+    expect(findSecret(`${"-----BEGIN PRIVATE KEY-----\n> \t \n>>   a: b \t\n  \n".repeat(MiB / 32)}`)).toBeNull();
+    expect(findSecret(`${"-----BEGIN PRIVATE KEY-----    \r\n                \r\n                ".repeat(MiB / 64)}`)).toBeNull();
+    expect(findSecret(`${"Private-Lines: 1\n    > ".repeat(MiB / 16)}`)).toBeNull();
+    expect(findSecret(`-----BEGIN PRIVATE KEY-----\n${"QUJD".repeat(1.5 * MiB)}`)).toEqual({ kind: "private-key" });
+    expect(findSecret(`${"QUJD".repeat(1.5 * MiB)}\n${EC_PKCS8}`)).toEqual({ kind: "private-key" });
   });
 });
 
@@ -520,16 +663,27 @@ describe("what it lets through", () => {
     expect(findSecret(todo.map((item, i) => `${i + 1}. ${item}`).join("\n"))).toBeNull();
     // Twelve numbered seed words in a row, each with more on its line, are a list of things, not a seed.
     expect(findSecret(MNEMONICS[0].split(" ").map((w, i) => `${i + 1}. ${w} is fine`).join("\n"))).toBeNull();
-    expect(findSecret("that boat was huge, but this time we also went over the hill with a dog and a cat")).toBeNull();
+    expect(findSecret(MNEMONICS[0].split(" ").map((w, i) => `- ${i + 1} – ${w} (${i + 1}) is fine.`).join("\n"))).toBeNull();
+    expect(findSecret(`| # | item |\n|---|---|\n${todo.map((item, i) => `| ${i + 1} | ${item} |`).join("\n")}`)).toBeNull();    expect(findSecret("that boat was huge, but this time we also went over the hill with a dog and a cat")).toBeNull();
   });
 });
 
 describe("how long it takes", () => {
+  /**
+   * The thread's time one read takes, in ms: the CPU time, not the wall clock (a loaded host took the core away for
+   * most of a read's 50 ms, and the mean of 5 went past 50 with no change in the code), and the best of 5 runs, so a
+   * collection or a page fault in one of them is not counted.
+   */
   const time = (text: string) => {
     findSecret(text);
-    const start = performance.now();
-    for (let i = 0; i < 5; i++) findSecret(text);
-    return (performance.now() - start) / 5;
+    let best = Infinity;
+    for (let i = 0; i < 5; i++) {
+      const before = process.cpuUsage();
+      findSecret(text);
+      const used = process.cpuUsage(before);
+      best = Math.min(best, (used.user + used.system) / 1000);
+    }
+    return best;
   };
   const MAX = 16_384;
   it.each([
@@ -537,7 +691,8 @@ describe("how long it takes", () => {
     // Every window fails its checksum, so the whole budget of checksums is spent.
     ["one seed word over and over", "zoo ".repeat(MAX / 4)],
     ["seed words only", `${MNEMONICS[4].replace("title", "zoo")} `.repeat(200).slice(0, MAX)],
-    ["Spanish seed words only", `${spanish.slice(0, 23).join(" ")} `.repeat(200).slice(0, MAX)],
+    ["SLIP39 words only", "duckling enlarge academic academic agency result length solution fridge kidney coal piece deal husband erode duke ajar critical decision zero ".repeat(200).slice(0, MAX)],
+    ["Spanish seed words only",`${spanish.slice(0, 23).join(" ")} `.repeat(200).slice(0, MAX)],
     ["Japanese seed words only", `${japanese.slice(0, 23).join(IDEOGRAPHIC_SPACE)}${IDEOGRAPHIC_SPACE}`.repeat(200).slice(0, MAX)],
     ["Monero's Chinese seed words only", "苗 苯 兵 首 妻 祝 亿 丽 械 船 唱 捕 灌 拍 户 布 区 贵 比 枝 峰 难 愤 血 ".repeat(400).slice(0, MAX)],
     ["hex", "ab".repeat(MAX / 2)],
@@ -549,6 +704,8 @@ describe("how long it takes", () => {
     ["seed words with a soft hyphen in each", "zo\u00ado ".repeat(MAX / 5)],
     ["a numbered word and a line of spaces", `1 a${" ".repeat(MAX - 4)}x`],
     ["signer link schemes with no secret", "bunker://?relay=".repeat(MAX / 16)],
+    ["numbers, seed words and markdown", "| 1 | **zoo** | - ".repeat(MAX / 18)],
+    ["seed words numbered after them", "zoo (1) ".repeat(MAX / 8)],
   ])("a 16 KiB message of %s is read in well under a frame", (_, text) => {
     expect(time(text)).toBeLessThan(50);
   });
@@ -616,6 +773,64 @@ describe("how long it takes", () => {
     } finally {
       normalize.mockRestore();
     }
+  });
+});
+
+describe("a text of several MiB in one run (an escrow's terms file, read before only its hash goes)", { timeout: 60_000 }, () => {
+  const MiB = 1024 * 1024;
+  /**
+   * A bound against a hang only, not a measure of speed: a read takes ~0.3 s here and was 1.2 s on a CI runner (about
+   * 3x slower, and shared), so a bound near that fails a sound scanner, and a ratio of two sizes' times failed on
+   * parallel suites when GC paused on one of them only. What these guard is the RangeError, which no time tells.
+   */
+  const HANG = 15_000;
+  /** One read, held to the hang bound. */
+  const read = (text: string) => {
+    const start = performance.now();
+    const found = findSecret(text);
+    expect(performance.now() - start).toBeLessThan(HANG);
+    return found;
+  };
+  // Each was a RangeError ("Maximum call stack size exceeded") from a pattern that kept a place to come back to for
+  // every character of the run, or took seconds; each is one pass over the text now.
+  it.each([
+    ["hex", "ab".repeat(3 * MiB)],
+    ["base64", "QUJD".repeat(1.5 * MiB)],
+    ["short words", "a ".repeat(3 * MiB)],
+    ["hex after a macaroon's start", `0201${"ab".repeat(3 * MiB)}`],
+    ["base64 after a macaroon's start", `AgE${"QUJD".repeat(1.5 * MiB)}`],
+    ["one Japanese word", "あ".repeat(6 * MiB)],
+    ["one Latin word in text that is not all Latin-1", `${"x".repeat(6 * MiB)}あ`],
+  ])("6 MiB of %s are read without an error or a secret", (_, text) => {
+    expect(read(text)).toBeNull();
+  });
+
+  // Twelve numbers, so the text is read for a numbered list too; a word of 4 Mi letters ran a list's pattern out of stack.
+  it.each([
+    ["whose last word is", `${"1. あ\n".repeat(11)}12. ${"あ".repeat(4 * MiB)}`],
+    ["with the numbers after its words, whose first word is", `${"あ".repeat(4 * MiB)} (1)${" あ (2)".repeat(11)}`],
+  ])("a numbered list %s 4 Mi Japanese letters is read without an error or a secret", (_, text) => {
+    expect(read(text)).toBeNull();
+  });
+
+  it.each([
+    ["a seed", MNEMONICS[0], { kind: "mnemonic" }],
+    ["a Cashu token", CASHU_B_21, { kind: "cashu", amount: 21, unit: "sat" }],
+    ["an nsec", NSEC, { kind: "nsec" }],
+    ["a macaroon", MACAROON_HEX, { kind: "node-login" }],
+  ])("%s at the end of 6 MiB of hex, base64 or short words is still found", (_, secret, kind) => {
+    for (const before of ["ab".repeat(3 * MiB), "QUJD".repeat(1.5 * MiB), "a ".repeat(3 * MiB)]) {
+      expect(read(`${before} ${secret}`)).toEqual(kind);
+    }
+  });
+
+  it("a Cashu token of several MiB is read whole, its amount with it", () => {
+    // 30,000 proofs of 1 sat: a bound on the token's length would miss it, or read only its start.
+    const token = cashuA(Array<number>(30_000).fill(1));
+    expect(token.length).toBeGreaterThan(5 * MiB);
+    expect(read(`terms: ${token}`)).toEqual({ kind: "cashu", amount: 30_000, unit: "sat" });
+    // One that does not decode is still asked about, without its amount.
+    expect(read(`cashuB${"QUJD".repeat(1.5 * MiB)}`)).toEqual({ kind: "cashu", amount: null, unit: "sat" });
   });
 });
 

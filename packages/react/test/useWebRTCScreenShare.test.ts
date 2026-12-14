@@ -1,5 +1,6 @@
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SCREEN_WITH_SOUND } from "../src/screenCapture";
 import { SCREEN_SHARE_ERROR_MS, screenShareErrorMessage } from "../src/useWebRTC";
 import { FakePeerConnection, installWebRTCFakes, remote, type FakeMediaDevices, type FakeTrack } from "./fakes";
 import { renderCall, settle } from "./harness";
@@ -70,7 +71,7 @@ describe("sharing the screen in a voice call", () => {
 
     const screen = await share(call);
 
-    expect(devices.getDisplayMedia).toHaveBeenCalledExactlyOnceWith({ video: true, audio: false });
+    expect(devices.getDisplayMedia).toHaveBeenCalledExactlyOnceWith(SCREEN_WITH_SOUND);
     expect(sender.replaceTrack).toHaveBeenLastCalledWith(screen);
     expect(screen.contentHint).toBe("detail");
     expect(call.result.current.isScreenSharing).toBe(true);
@@ -132,6 +133,25 @@ describe("sharing the screen in a voice call", () => {
     expect(pictures(call)).toEqual([]);
     expect(call.onError).not.toHaveBeenCalled();
     expect(call.result.current.screenShareError).toBeNull();
+  });
+
+  // The Linux Desktop swaps the track in Rust, so the hang-up can come while it opens the device.
+  it.each([["screen", "displayMedia"], ["camera", "userMedia"]] as const)("hanging up while the %s is swapped in lets it go, and says nothing", async (_, requests) => {
+    const { call, sender } = await connectedCall();
+    let swapped!: () => void;
+    sender.replaceTrack.mockImplementationOnce((track) => new Promise<void>((resolve) => { swapped = () => { sender.track = track; resolve(); }; }));
+    act(() => { void (requests === "displayMedia" ? call.result.current.toggleScreenShare() : call.result.current.toggleVideo()); });
+    const picture = devices[requests][devices[requests].length - 1].grant().getVideoTracks()[0];
+    await settle();
+
+    act(() => call.result.current.hangUp());
+    swapped();
+    await settle();
+
+    expect(picture.readyState).toBe("ended");
+    expect(devices.liveTracks()).toEqual([]);
+    expect(pictures(call)).toEqual([]);
+    expect(call.onError).not.toHaveBeenCalled();
   });
 
   it("a second press while the picker is open asks once", async () => {

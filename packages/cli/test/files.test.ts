@@ -1,11 +1,12 @@
-import { mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { NO_PICTURE_METADATA } from "@ghostly/core";
 import { FILE_BYTES_STEP } from "@ghostly/browser/shared/fileBytes";
 import type { EngineState, GroupView } from "@ghostly/browser/shared/types";
 import { callApi, mentionsFor, type ApiContext } from "../src/api";
+import { asCliError } from "../src/errors";
 import { fitName, mimeOf, saveName } from "../src/files";
 import { findMember, pictureFrom } from "../src/groupAdmin";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
@@ -13,6 +14,12 @@ import { groupViewOf } from "./support/chatView";
 // covers: headless.files, headless.group-admin
 
 const folder = () => mkdtempSync(join(tmpdir(), "ghostly-files-"));
+/** A file of three steps whose copy in stops after the first, as in a process killed then: the next read never comes. */
+const killedAfterOneStep = (): Blob => {
+  const source = new Blob([new Uint8Array(FILE_BYTES_STEP * 3)]);
+  let reads = 0;
+  return { size: source.size, slice: (start: number, end: number) => (reads++ ? { arrayBuffer: () => new Promise(() => {}) } : source.slice(start, end)) } as unknown as Blob;
+};
 const fixtures = join(import.meta.dirname, "../../../e2e/support/avatar-fixtures");
 
 describe("the Node file store", () => {
@@ -53,6 +60,55 @@ describe("the Node file store", () => {
     expect(await store.size("empty")).toBe(0);
   });
 
+  it("a copy in that a killed process left unfinished goes at the profile's next open, and nothing else does", async () => {
+    const root = join(folder(), "files");
+    const killed = new NodeFileBytes(root);
+    await killed.stage("whole", new Blob([new Uint8Array(10)]));
+    void killed.stage("cut", killedAfterOneStep());
+    await vi.waitFor(async () => expect(await killed.size("cut")).toBe(FILE_BYTES_STEP));
+    // As the kill would: a handle the GC closed is an uncaught error on newer Node.
+    await killed.close("cut");
+    await killed.append("received", 0, new Uint8Array([1, 2, 3]));
+    await killed.close("received");
+
+    const next = await NodeFileBytes.open(root);
+    expect(await next.size("cut")).toBeNull();
+    expect(readdirSync(join(`${root}.staging`, "ghostly"))).toEqual([]);
+    expect(await next.size("whole")).toBe(10);
+    expect(await next.size("received")).toBe(3);
+    // A copy in this run is kept, and one that failed leaves no mark either: nothing to drop at the open after.
+    await next.stage("cut", new Blob([new Uint8Array(4)]));
+    const unreadable = { size: 8, slice: () => ({ arrayBuffer: () => Promise.reject(new Error("EIO")) }) } as unknown as Blob;
+    await expect(next.stage("failed", unreadable)).rejects.toThrow("EIO");
+    expect(readdirSync(join(`${root}.staging`, "ghostly"))).toEqual([]);
+    expect(await (await NodeFileBytes.open(root)).size("cut")).toBe(4);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("a copy left behind that cannot be removed keeps its mark for the next start, and the others still go", async () => {
+    const root = join(folder(), "files");
+    const killed = new NodeFileBytes(root);
+    void killed.stage("cut", killedAfterOneStep());
+    await vi.waitFor(async () => expect(await killed.size("cut")).toBe(FILE_BYTES_STEP));
+    await killed.close("cut");
+    writeFileSync(join(root, "ghostly", "kept"), "x");
+    // Another profile's copy cut short, and something that is no folder of marks: neither stops the rest.
+    mkdirSync(join(root, "other"));
+    writeFileSync(join(root, "other", "cut"), "x");
+    mkdirSync(join(`${root}.staging`, "other"));
+    writeFileSync(join(`${root}.staging`, "other", "cut"), "");
+    writeFileSync(join(`${root}.staging`, "stray"), "");
+    chmodSync(join(root, "ghostly"), 0o500);
+    try {
+      const opened = await NodeFileBytes.open(root);
+      expect(await opened.size("kept")).toBe(1);
+      // Kept, with its mark: the next start tries again.
+      expect(await opened.size("cut")).toBe(FILE_BYTES_STEP);
+      expect(readdirSync(join(`${root}.staging`, "ghostly"))).toEqual(["cut"]);
+      expect(readdirSync(join(root, "other"))).toEqual([]);
+      expect(readdirSync(join(`${root}.staging`, "other"))).toEqual([]);
+    } finally { chmodSync(join(root, "ghostly"), 0o700); }
+  });
+
   it("fits a name in the 255 bytes a file system takes, keeping its extension", () => {
     expect(fitName("report.pdf")).toBe("report.pdf");
     const cjk = fitName(`${"文".repeat(120)}.txt`);
@@ -62,6 +118,11 @@ describe("the Node file store", () => {
     const emoji = fitName("😀".repeat(100));
     expect(emoji).toBe("😀".repeat(63));
     expect(fitName(`${"é".repeat(200)}.tar`)).toBe(`${"é".repeat(125)}.tar`);
+    // A mark goes before the extension, and the stem makes room for it.
+    expect(fitName(`${"文".repeat(83)}.txt`, " (2)")).toBe(`${"文".repeat(82)} (2).txt`);
+    expect(fitName("report.pdf", " (12)")).toBe("report (12).pdf");
+    // A cut that leaves a dot at the end loses it, as Windows would drop it from the name.
+    expect(fitName(`${"文".repeat(84)}.${"文".repeat(20)}`)).toBe("文".repeat(84));
   });
 
   it("saves a file under a name no tool takes for an option: a leading dash gets a _ first", () => {
@@ -109,7 +170,7 @@ describe("group administration", () => {
   });
 
   it("group admin, hub and remove say that this profile's own name is you", async () => {
-    const own = { id: "g1", name: "Dev room", members: [{ key: "595m389h77", me: true }, { key: "abcd12", nick: "Ana", me: false }] } as unknown as GroupView;
+    const own = { id: "g1", name: "Dev room", isAdmin: true, members:[{ key: "595m389h77", me: true }, { key: "abcd12", nick: "Ana", me: false }] } as unknown as GroupView;
     const node = { getState: () => ({ links: [], groups: [own], settings: { nick: "Bia" }, transport: {} }) as unknown as EngineState, groupView: groupViewOf, getSettings: () => ({ nick: "Bia" }), makeGroupAdmin: vi.fn(), setGroupHub: vi.fn(), removeGroupMember: vi.fn() };
     const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
     for (const method of ["group.admin", "group.hub", "group.remove"]) {
@@ -122,7 +183,7 @@ describe("group administration", () => {
   // key and no next step, where a chat or a group of one name lists its ids in `details.matches`.
   it("group remove, admin and hub name each member a ref names, with its key, and where the keys are listed", async () => {
     const one = "bwczjndx1xgfd7rqp8m5t3hsk4yzoeiaw6ncb9ruj1xgfd7rqp8o", two = "ps3z8pur1xgfd7rqp8m5t3hsk4yzoeiaw6ncb9ruj1xgfd7rqp8o";
-    const tea = { id: "g1", name: "Tea", members: [{ key: "595m389h77", me: true }, { key: one, nick: "Bia", me: false }, { key: two, nick: " Bia ", me: false }, { key: "zz9", me: false }] } as unknown as GroupView;
+    const tea = { id: "g1", name: "Tea", isAdmin: true, members: [{ key: "595m389h77", me: true }, { key: one, nick: "Bia", me: false }, { key: two, nick: " Bia ", me: false }, { key: "zz9", me: false }] } as unknown as GroupView;
     const node = { getState: () => ({ links: [], groups: [tea], settings: { nick: "Ana" }, transport: {} }) as unknown as EngineState, groupView: groupViewOf, getSettings: () => ({ nick: "Ana" }), makeGroupAdmin: vi.fn(), setGroupHub: vi.fn(), removeGroupMember: vi.fn() };
     const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
     const both = {
@@ -162,7 +223,7 @@ describe("group administration", () => {
   it("a member refusal in one of two groups of one name names the group as the command did, not by that name", async () => {
     const one = "bwczjndx1xgfd7rqp8m5t3hsk4yzoeiaw6ncb9ruj1xgfd7rqp8o", two = "ps3z8pur1xgfd7rqp8m5t3hsk4yzoeiaw6ncb9ruj1xgfd7rqp8o";
     const first = { id: "g1", name: "Tea", members: [{ key: "595m389h77", me: true }, { key: "abcd12", nick: "Bo", me: false }] } as unknown as GroupView;
-    const second = { id: "g2", name: "Tea", members: [{ key: "595m389h77", me: true }, { key: one, nick: "Bia", me: false }, { key: two, nick: "Bia", me: false }] } as unknown as GroupView;
+    const second = { id: "g2", name: "Tea", isAdmin: true, members:[{ key: "595m389h77", me: true }, { key: one, nick: "Bia", me: false }, { key: two, nick: "Bia", me: false }] } as unknown as GroupView;
     const node = {
       getState: () => ({ links: [], groups: [first, second], settings: { nick: "Ana" }, transport: {} }) as unknown as EngineState, groupView: groupViewOf,
       getSettings: () => ({ nick: "Ana" }), makeGroupAdmin: vi.fn(), setGroupHub: vi.fn(), removeGroupMember: vi.fn(), sendGroupMessage: vi.fn(), editMessage: vi.fn(), getMessage: vi.fn(),
@@ -222,7 +283,7 @@ describe("group administration", () => {
   // otherwise in the roster) took `group admin Crew Bob`, a grant, as `group invite` refuses a contact's own name.
   it("group admin and hub --pin take a member by key, never by the name it gave itself", async () => {
     const KEY = "ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1o";
-    const crew = { id: "g1", name: "Crew", members: [{ key: "595m389h77", me: true }, { key: KEY, nick: "Bob", me: false }] } as unknown as GroupView;
+    const crew = { id: "g1", name: "Crew", isAdmin: true, members: [{ key: "595m389h77", me: true }, { key: KEY, nick: "Bob", me: false }] } as unknown as GroupView;
     const node = { getState: () => ({ links: [], groups: [crew], settings: {}, transport: {} }) as unknown as EngineState, groupView: groupViewOf, getSettings: () => ({}), makeGroupAdmin: vi.fn(), setGroupHub: vi.fn(), removeGroupMember: vi.fn() };
     const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
     for (const [method, extra] of [["group.admin", {}], ["group.hub", { role: "pin" }]] as const) {
@@ -238,6 +299,23 @@ describe("group administration", () => {
     await callApi(ctx, "group.hub", { group: "Crew", member: "Bob", role: "exclude" });
     await callApi(ctx, "group.remove", { group: "Crew", member: "Bob" });
     expect(node.removeGroupMember).toHaveBeenCalledWith({ groupId: "g1", key: KEY });
+  });
+
+  // A community member whose signed leave the admin holds (no hub committed it yet) is still listed, and the engine
+  // refuses to make it the admin: that refusal came out as `engine`, read by a bot as the engine failing.
+  it("group admin to a member who has left answers refused, naming the member", async () => {
+    const KEY = "ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1o";
+    const crew = { id: "g1", name: "Crew", isAdmin: true, members: [{ key: "595m389h77", me: true }, { key: KEY, nick: "Bob", me: false }] } as unknown as GroupView;
+    const left = new Error("This member has left the group. Make someone else the admin.");
+    const node = { getState: () => ({ links: [], groups: [crew], settings: {}, transport: {} }) as unknown as EngineState, groupView: groupViewOf, getSettings: () => ({}), makeGroupAdmin: vi.fn(async () => { throw left; }) };
+    const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
+    await expect(callApi(ctx, "group.admin", { group: "Crew", member: KEY })).rejects.toMatchObject({
+      code: "refused", message: "Bob (ybndrfg8…) has left Crew: make someone else the admin (ghostly group show Crew)", details: { member: KEY },
+    });
+    // The engine's own words, by any other way in (`ghostly engine makeGroupAdmin`), are a refusal too.
+    expect(asCliError(left)).toMatchObject({ code: "refused", message: left.message });
+    // The words are the engine's: a change there must fail here, not turn this back into `engine` unseen.
+    expect(readFileSync(resolve(import.meta.dirname, "../../core/src/groupCommunity.ts"), "utf8")).toContain(`throw new Error(${JSON.stringify(left.message)})`);
   });
 
   it("a member's whole key is that member, whatever another member calls itself", () => {

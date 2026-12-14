@@ -1,7 +1,8 @@
 import "fake-indexeddb/auto";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { canonicalJsonBytes } from "@ghostly/core";
 import type { BuiltInApp } from "../src/engine/appDefaults";
+import { AppFetchError } from "../src/engine/appFetch";
 import { BUILT_IN_APPS_KEY, builtInsDue } from "../src/engine/apps";
 import { snapshotDatabase } from "../src/backup/database";
 import { PROFILE_SETTINGS_KEYS, STORES, clearProfileStores, databaseName, store, wrap } from "../src/shared/idb";
@@ -88,6 +89,21 @@ describe("offered, not installed", () => {
     await store.install({ digest: preview.digest, grant: ["chat"] });
     expect(await store.builtIns()).toEqual([]);
     expect((await store.list()).map((a) => a.ref)).toEqual([REF]);
+  });
+
+  it("which apps are installed is read from their references, not from every record whole", async () => {
+    const v1 = await bundle({ name: "notes" });
+    net.put(BUNDLE_URL, v1.bytes);
+    const store = apps(net, { readBuiltIn, builtIns: [chess()] });
+    await store.preview({ url: BUNDLE_URL });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+    // Asked with the installed list at each of its reads (every Apps page visit, every update check): a record holds its
+    // whole manifest, a waiting update's and its revocations, and the list itself has just read them all.
+    const getAll = vi.spyOn(IDBObjectStore.prototype, "getAll");
+    try {
+      expect((await store.builtIns()).map((a) => a.ref)).toEqual([REF]);
+      expect(getAll.mock.contexts.filter((s) => (s as IDBObjectStore).name === STORES.apps)).toHaveLength(0);
+    } finally { getAll.mockRestore(); }
   });
 });
 
@@ -249,6 +265,18 @@ describe("opened from the build", () => {
     expect(await appRows()).toEqual([]);
     expect(await bundleIds()).toEqual([]);
     expect(net.requests).toEqual([]);
+  });
+
+  it("a carried file whose read fails says why (offline, the host not reached, its status), not that the build lacks it", async () => {
+    const v1 = await bundle();
+    const store = apps(net, { readBuiltIn, builtIns: [chess(v1.digest)] });
+    for (const failed of [new AppFetchError("offline", "Offline"), new AppFetchError("network", "Failed to fetch"), new AppFetchError("status", "The host answered 503", 503)]) {
+      carried = failed;
+      await expect(store.preview({ builtIn: REF })).rejects.toBe(failed);
+    }
+    // Read again once it loads.
+    carried = v1.bytes;
+    expect((await store.preview({ builtIn: REF })).digest).toBe(v1.digest);
   });
 
   it("one the person removed, or has installed, is not opened from the build", async () => {

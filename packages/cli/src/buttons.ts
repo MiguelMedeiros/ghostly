@@ -17,9 +17,9 @@ import { waitForEdit, waitForGroupFrame, waitForMessage } from "./waits";
 /**
  * `--button id:Label` (again for each, 1 to 6), `--style id=primary|neutral|danger`, `--once` and `--id`, as the
  * method's parameters: `buttons` and `buttonsId`. Nothing when no `--button` is given. The label may hold colons: the
- * id ends at the first one. An id given twice, two labels that read the same (ignoring case and spaces at the ends), a
- * label that is another button's id, or a style not listed are a usage error here, before the profile opens; other
- * bounds (ids, labels, how many) are the card's, checked when it is sent.
+ * id ends at the first one. More buttons than a message holds, an id given twice, two labels that read the same
+ * (ignoring case and spaces at the ends), a label that is another button's id, or a style not listed are a usage error
+ * here, before the profile opens; other bounds (ids, labels) are the card's, checked when it is sent.
  */
 export function buttonsOf(options: Parsed["options"]): { buttons: Record<string, unknown>[]; buttonsId?: string } | undefined {
   const given = Array.isArray(options.button) ? options.button as string[] : [];
@@ -28,6 +28,7 @@ export function buttonsOf(options: Parsed["options"]): { buttons: Record<string,
       if (options[flag] !== undefined) throw new CliError("usage", `--${flag} goes with --button id:Label`);
     return undefined;
   }
+  if (given.length > STATUS_CARD_LIMITS.buttons) throw new CliError("usage", `--button is given at most ${STATUS_CARD_LIMITS.buttons} times, not ${given.length}`);
   const buttons: Record<string, unknown>[] = given.map((value) => {
     const colon = value.indexOf(":");
     if (colon < 1 || colon === value.length - 1) throw new CliError("usage", `--button takes id:Label, like yes:Yes, not ${shownValue(value)}`);
@@ -115,7 +116,7 @@ async function updateButtons(ctx: Parameters<Method>[0], params: Params): Promis
   const before = message.card;
   // Said here, with the buttons it has, as a press says it (not_found, exit 3): the card's own check names only the field.
   if (chosen !== undefined && !before.buttons.some((b) => b.id === chosen))
-    throw new CliError("not_found", `That message has no button ${JSON.stringify(chosen)}; its buttons: ${before.buttons.map((b) => b.id).join(", ")}`, { card: before });
+    throw new CliError("not_found", `That message has no button ${shownValue(chosen)}; its buttons: ${before.buttons.map((b) => b.id).join(", ")}`, { card: before });
   const card = checked({ ...before, ...(chosen !== undefined && { chosen }), ...((close || before.closed) && { closed: true }) });
   const text = newText ?? message.text;
   const wait = oneOf(params, "wait", target.group ? ["none", "sent"] as const : ["none", "confirmed"] as const, "none");
@@ -146,7 +147,7 @@ async function pressButton(ctx: Parameters<Method>[0], params: Params): Promise<
   if (!message) throw noMessage(ref, { group: target.group, ref: str(params, "chat", true) }, { whose: "from someone else" });
   if (message.card?.kind !== "buttons") throw new CliError("bad_request", "That message has no buttons");
   const button = message.card.buttons.find((b) => b.id === buttonId);
-  if (!button) throw new CliError("not_found", `That message has no button ${JSON.stringify(buttonId)}; its buttons: ${message.card.buttons.map((b) => b.id).join(", ")}`);
+  if (!button) throw new CliError("not_found", `That message has no button ${shownValue(buttonId)}; its buttons: ${message.card.buttons.map((b) => b.id).join(", ")}`);
   const wait = target.group
     ? oneOf(params, "wait", ["none", "sent"] as const, "none")
     : oneOf(params, "wait", ["none", "sent", "delivered"] as const, oneShotWaits(ctx, target.linkId) ? "sent" : "none");

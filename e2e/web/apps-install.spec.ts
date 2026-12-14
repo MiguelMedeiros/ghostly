@@ -49,12 +49,14 @@ test("install from a store, open it in a chat, and the contact installs it from 
   await expect(listed.getByRole("button", { name: new RegExp(`^${store.storeName}`) })).toHaveAttribute("aria-expanded", "true");
   const wide = ana.page.viewportSize()!;
   await ana.page.setViewportSize({ width: 375, height: 700 });
+  await listed.getByTestId("app-listing-install").scrollIntoViewIfNeeded();
   await expect(listed.getByTestId("app-listing-install")).toBeInViewport();
   await ana.page.setViewportSize(wide);
   await listed.getByTestId("app-listing-install").click();
 
   const screen = ana.page.getByTestId("app-install");
-  await expect(screen.getByTestId("app-store-line")).toHaveText(`In ${store.storeName}`);
+  // A store other than the official one is shown with its fingerprint after its name.
+  await expect(screen.getByTestId("app-store-line")).toHaveText(new RegExp(`^In ${store.storeName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( \\S{4}){4}$`));
   await expect(screen.getByTestId("app-publisher-name")).toHaveText("Publisher");
   await expect(screen.getByTestId("app-permissions")).toContainText("Talk to the same app on your contact's side");
   // One line about who learns the address; the rest behind its ⓘ. Chromium is not WebKit: no Safari line.
@@ -200,7 +202,7 @@ test("on a phone the install screen and the app's screen show its whole title, o
   await expect(ana.page.getByTestId("app-install-confirm")).toBeVisible();
   expect(await whole("app-install")).toBe(true);
   await ana.page.getByTestId("app-install-confirm").click();
-  await ana.page.getByTestId("installed-app").getByRole("button", { name: new RegExp(`^${title} .*: details$`) }).click();
+  await ana.page.getByTestId("installed-app").getByRole("button", { name: new RegExp(`^\u2068${title}\u2069 .*: details$`) }).click();
   await expect(ana.page.getByTestId("app-details")).toBeVisible();
   expect(await whole("app-details")).toBe(true);
 });

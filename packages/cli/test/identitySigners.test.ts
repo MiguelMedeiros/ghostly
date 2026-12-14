@@ -1,6 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { npubEncode } from "nostr-tools/nip19";
 import { describe, expect, it, vi } from "vitest";
 import { IdentityCheckUnavailable } from "@ghostly/core";
 import type { EngineState } from "@ghostly/browser/shared/types";
@@ -115,9 +116,76 @@ describe("identity signers on Node", () => {
   it("asks for a missing subject in the provider's words, and where it goes", async () => {
     const { ctx, node } = fake();
     await expect(callApi(ctx, "identity.add", { provider: "domain" })).rejects.toMatchObject({
-      code: "bad_request", message: "Domain takes a subject, its domain (example.com): ghostly identity add domain <subject>",
+      code: "usage", message: "Domain takes a subject, its domain (example.com): ghostly identity add domain <subject>",
     });
     expect(node.beginIdentityProof).not.toHaveBeenCalled();
+  });
+
+  /**
+   * `identity add <provider> [subject]` with a signer that runs here and brings its own subject dropped the subject:
+   * NIP-05 asked for `--field domain` after the domain was given, and Nostr made a proof of whatever key the signer
+   * held, exit 0, though another npub was named.
+   */
+  describe("a subject given to a signer that runs here", () => {
+    const signerOf = (provider: string, id: string) => IDENTITY_PROVIDERS.find((p) => p.id === provider)!.signers.find((s) => s.id === id) as InAppSigner<unknown>;
+    const ALICE = "a".repeat(64), BOB = "b".repeat(64);
+    // A link the bunker check takes: the signer itself is stubbed, so it never connects.
+    const BUNKER = `bunker://${"c".repeat(64)}?relay=wss://relay.example.com`;
+
+    it("is NIP-05's domain, as --field domain is", async () => {
+      const { ctx, node } = fake();
+      await expect(callApi(ctx, "identity.add", { provider: "domain", signer: "nip05-nip46", subject: "example.com" })).rejects.toMatchObject({
+        code: "usage", message: "NIP-05 with a remote signer needs bunker (Signer connection link): give it on stdin (--stdin, a bunker=... line), or --field bunker=...",
+      });
+      const seen: Record<string, string>[] = [];
+      const run = vi.spyOn(signerOf("domain", "nip05-nip46"), "run").mockImplementation(async (sctx) => { seen.push({ ...sctx.values }); throw new Error("stopped here"); });
+      try {
+        await expect(callApi(ctx, "identity.add", { provider: "domain", signer: "nip05-nip46", subject: "example.com", fields: { bunker: BUNKER } })).rejects.toThrow("stopped here");
+        await expect(callApi(ctx, "identity.add", { provider: "domain", signer: "nip05-nip46", subject: "example.com", fields: { domain: "example.com", bunker: BUNKER } })).rejects.toThrow("stopped here");
+        await expect(callApi(ctx, "identity.add", { provider: "domain", signer: "nip05-nip46", subject: "example.com", fields: { domain: "other.org", bunker: BUNKER } })).rejects.toMatchObject({
+          code: "usage", message: "Two domains: \"example.com\" as <subject>, \"other.org\" as --field domain; give one",
+        });
+        // The same domain written another way is one domain, as the provider reads it.
+        await expect(callApi(ctx, "identity.add", { provider: "domain", signer: "nip05-nip46", subject: "Example.COM", fields: { domain: "example.com", bunker: BUNKER } })).rejects.toThrow("stopped here");
+        // A link or key typed as the subject (or the field) is refused in the provider's words, never printed back.
+        const SECRET = `${BUNKER}&secret=TOPSECRET123`, NSEC = `nsec1${"q".repeat(58)}`;
+        for (const [subject, domain] of [[SECRET, "example.com"], ["example.com", SECRET], [NSEC, "example.com"]]) {
+          const refused = await callApi(ctx, "identity.add", { provider: "domain", signer: "nip05-nip46", subject, fields: { domain, bunker: BUNKER } }).catch((error: unknown) => error);
+          expect(refused).toMatchObject({ code: "bad_request" });
+          expect((refused as Error).message).not.toContain("TOPSECRET123");
+          expect((refused as Error).message).not.toContain("nsec1");
+        }
+      } finally { run.mockRestore(); }
+      expect(seen).toEqual([{ domain: "example.com", bunker: BUNKER }, { domain: "example.com", bunker: BUNKER }, { domain: "Example.COM", bunker: BUNKER }]);
+      expect(node.beginIdentityProof).not.toHaveBeenCalled();
+    });
+
+    it("is checked against the key a Nostr signer holds before anything is signed", async () => {
+      const { ctx, node } = fake();
+      node.beginIdentityProof.mockImplementation(async ({ provider, subject }: { provider: string; subject: string }) => ({
+        draftId: "d1", binding: { v: 1, provider, subject, key: "y".repeat(52), issuedAt: 1_800_000_000, expiresAt: 1_800_086_400, nonce: "A".repeat(22) },
+      }));
+      node.completeIdentityProof.mockResolvedValue({ id: "p1", provider: "nostr", subject: BOB, verified: true, issuedAt: 1, expiresAt: 2, sharedWith: [] });
+      const sign = vi.fn(async () => ({}));
+      const run = vi.spyOn(signerOf("nostr", "nip46"), "run").mockImplementation((_, work) => work({ subject: async () => BOB, sign }));
+      try {
+        await expect(callApi(ctx, "identity.add", { provider: "nostr", subject: npubEncode(ALICE), fields: { bunker: BUNKER } })).rejects.toMatchObject({
+          code: "bad_request", message: `Remote signer (NIP-46) holds nostr:${npubEncode(BOB)}, not nostr:${npubEncode(ALICE)}: nothing was signed`,
+        });
+        expect(node.beginIdentityProof).not.toHaveBeenCalled();
+        expect(sign).not.toHaveBeenCalled();
+        // One the provider cannot read, before the signer is asked.
+        await expect(callApi(ctx, "identity.add", { provider: "nostr", subject: "npub1nope", fields: { bunker: BUNKER } })).rejects.toMatchObject({
+          code: "bad_request", message: "Enter a Nostr public key: npub1… or 64 hex characters",
+        });
+        expect(run).toHaveBeenCalledTimes(1);
+        // Its own key, as an npub or in hex: the proof is made.
+        await expect(callApi(ctx, "identity.add", { provider: "nostr", subject: npubEncode(BOB), fields: { bunker: BUNKER } })).resolves.toMatchObject({ done: true });
+        await expect(callApi(ctx, "identity.add", { provider: "nostr", subject: BOB.toUpperCase(), fields: { bunker: BUNKER } })).resolves.toMatchObject({ done: true });
+      } finally { run.mockRestore(); }
+      expect(node.beginIdentityProof).toHaveBeenCalledTimes(2);
+      expect(node.beginIdentityProof).toHaveBeenCalledWith({ provider: "nostr", subject: BOB });
+    });
   });
 
   // The link or code a signer waits on holds the request's secret: it went into the event journal, kept on disk and
@@ -154,15 +222,16 @@ describe("identity signers on Node", () => {
     const heard: GhostlyEvent[] = [];
     hub.onEvent((e) => heard.push(e));
     const pubky = IDENTITY_PROVIDERS.find((p) => p.id === "pubky")!.signers.find((s) => s.kind === "in-app") as InAppSigner<unknown>;
+    const whos = ["A", "B"];
     const run = vi.spyOn(pubky, "run").mockImplementation(async (sctx) => {
-      const who = (sctx.values as Record<string, string> | undefined)?.who ?? "?";
+      const who = whos.shift() ?? "?";
       sctx.onProgress(`${who}: approve in Pubky Ring.`);
       sctx.onApproval?.({ qr: { value: `pubkyauth://signin?secret=${who}`, label: "Or scan with Pubky Ring" }, notes: ["The code is your request: scan it yourself, and do not share it."] });
       throw new Error("stopped here");
     });
     try {
-      await expect(callApi(ctx, "identity.add", { provider: "pubky", fields: { who: "A" }, request: "call-a" })).rejects.toThrow("stopped here");
-      await expect(callApi(ctx, "identity.add", { provider: "pubky", fields: { who: "B" }, request: "call-b" })).rejects.toThrow("stopped here");
+      await expect(callApi(ctx, "identity.add", { provider: "pubky", request: "call-a" })).rejects.toThrow("stopped here");
+      await expect(callApi(ctx, "identity.add", { provider: "pubky", request: "call-b" })).rejects.toThrow("stopped here");
     } finally { run.mockRestore(); }
     const said = (request: string, terminal: boolean) => heard.map((e) => identityWaitLines(e, request, terminal)).join("");
     expect(said("call-a", true)).toBe([
@@ -181,6 +250,15 @@ describe("identity signers on Node", () => {
     // A NIP-46 signer's page to approve on: the link alone on its line.
     expect(identityWaitLines({ seq: 1, id: "x", type: "identity.approval", at: 1, provider: "nostr", request: "r", url: "https://bunker.test/auth" }, "r", true))
       .toBe("ghostly: Approve the request at this link:\nhttps://bunker.test/auth\n");
+  });
+
+  // A daemon started before the `request` id (upgraded CLI, `daemon restart` not run yet) tags no event: `identity add`
+  // printed none of its waits, so the bunker's approval link never showed and the proof waited out its --timeout.
+  it("a wait from a daemon that tags no request is still told", () => {
+    const untagged: GhostlyEvent = { seq: 1, id: "x", type: "identity.approval", at: 1, provider: "nostr", url: "https://bunker.test/auth" };
+    expect(identityWaitLines(untagged, "r", true)).toBe("ghostly: Approve the request at this link:\nhttps://bunker.test/auth\n");
+    expect(identityWaitLines({ ...untagged, type: "identity.progress", url: undefined, message: "Approve it." }, "r", false)).toContain("\"message\":\"Approve it.\"");
+    expect(identityWaitLines({ ...untagged, request: "other" }, "r", true)).toBe("");
   });
 
   // Nobody approved a Pubky sign-in: it ended as `engine`, "The operation was aborted due to timeout", after 300 s,
@@ -269,7 +347,8 @@ describe("identity signers on Node", () => {
           throw new IdentityCheckUnavailable("example.com could not be reached");
         });
         expect(outcome).toBeInstanceOf(IdentityCheckUnavailable);
-        expect(asCliError(outcome).toJSON()).toEqual({ code: "engine", message: "example.com could not be reached" });
+        // Try again later, as any check that could not run: not a Ghostly failure.
+        expect(asCliError(outcome).toJSON()).toEqual({ code: "unavailable", message: "example.com could not be reached" });
       } finally { await fixture.close(); }
     });
 
@@ -398,7 +477,8 @@ describe("identity signers on Node", () => {
       const SUBJECTS: Record<string, string[]> = {
         ssh: [`SHA256:${"A".repeat(43)}`], "ssh-github": ["octocat"], "ssh-gitlab": ["someone"], openpgp: ["A".repeat(40)], domain: ["example.com"],
         did: ["did:web:example.com", "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"],
-        bitcoin: ["bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "1BvBMSEYstWetqTFn5Au4m4GBg7xJaNVN2"],
+        // A legacy 1… address too: Bitcoin Core, Electrum and Trezor Suite sign only those.
+        bitcoin: ["bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"],
       };
       const seen: string[] = [];
       for (const p of IDENTITY_PROVIDERS) for (const s of p.signers) {
@@ -415,6 +495,46 @@ describe("identity signers on Node", () => {
       }
       expect(new Set(seen)).toEqual(new Set(["ssh/ssh-keygen", "ssh-github/ssh-keygen", "ssh-gitlab/ssh-keygen", "openpgp/gpg", "openpgp/gpg-keys-openpgp-org", "domain/dns", "domain/https",
         "did/sign", "did/file", "did/service", "bitcoin/sparrow", "bitcoin/bitcoin-core", "bitcoin/electrum", "bitcoin/coldcard", "bitcoin/trezor", "bitcoin/other"]));
+    });
+
+    /**
+     * A wallet that cannot sign for the address (Bitcoin Core, Electrum or Trezor Suite and a bc1q… one) answered a draft, exit 0,
+     * whose last step said to finish it with "what you kept": there was nothing to sign, and the draft held one of the
+     * daemon's four places. The app shows the wallet's reason beside its picker; the CLI has none, so it refuses, with the
+     * signers that can.
+     */
+    it("a wallet that cannot sign for the address is refused before any draft, naming the signers that can", async () => {
+      const { ctx, node } = fake();
+      node.beginIdentityProof.mockImplementation(async ({ provider, subject }: { provider: string; subject: string }) => ({
+        draftId: "cannot", binding: { v: 1, provider, subject, key: "y".repeat(52), issuedAt: 1_800_000_000, expiresAt: 1_800_086_400, nonce: "A".repeat(22) },
+      }));
+      for (const [signer, name] of [["bitcoin-core", "Bitcoin Core"], ["electrum", "Electrum"], ["trezor", "Trezor Suite"]]) {
+        node.cancelIdentityProof.mockClear();
+        await expect(callApi(ctx, "identity.add", { provider: "bitcoin", subject: "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", signer })).rejects.toMatchObject({
+          code: "unavailable",
+          message: `${name} cannot sign for a native SegWit (bc1q…) address in a format Ghostly accepts. Try Sparrow Wallet or COLDCARD, or another wallet that signs BIP-322 (here: --signer sparrow or coldcard or other)`,
+        });
+        expect(node.cancelIdentityProof, signer).toHaveBeenCalledWith({ draftId: "cannot" });
+      }
+      // The same wallet with an address it signs for goes on as before.
+      await expect(callApi(ctx, "identity.add", { provider: "bitcoin", subject: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", signer: "bitcoin-core" })).resolves.toMatchObject({ done: false, signer: "bitcoin-core" });
+      // Its copy stays a copy: the CLI's words ran from "copy" to "into Ghostly" across the "and".
+      const electrum = await callApi(ctx, "identity.add", { provider: "bitcoin", subject: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", signer: "electrum" }) as { instructions: { steps: { text: string }[] } };
+      expect(electrum.instructions.steps.map((s) => s.text)).toContain("Paste the statement into Message, click Sign, copy the Signature and keep it for the last step.");
+    });
+
+    /** The refused add began a draft first, and the engine dropped its oldest one then: the CLI forgets that one too. */
+    it("a refused add still lets go of the draft the engine dropped as it began", async () => {
+      const { ctx, node } = fake();
+      let n = 0;
+      node.beginIdentityProof.mockImplementation(async ({ provider, subject }: { provider: string; subject: string }) => ({
+        draftId: `room${++n}`, binding: { v: 1, provider, subject, key: "y".repeat(52), issuedAt: 1_800_000_000, expiresAt: 1_800_086_400, nonce: "A".repeat(22) },
+      }));
+      const added = [];
+      for (let i = 0; i < 4; i++) added.push(await callApi(ctx, "identity.add", { provider: "domain", subject: "example.com", signer: "dns" }) as { draft: string });
+      await expect(callApi(ctx, "identity.add", { provider: "bitcoin", subject: "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", signer: "bitcoin-core" })).rejects.toMatchObject({ code: "unavailable" });
+      await expect(callApi(ctx, "identity.cancel", { draft: added[0].draft })).rejects.toMatchObject({ code: "not_found" });
+      await expect(callApi(ctx, "identity.cancel", { draft: added[1].draft })).resolves.toMatchObject({ cancelled: added[1].draft });
     });
   });
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEVICES_EVENT,
   EMPTY_DEVICES,
@@ -14,11 +14,13 @@ import {
   type DeviceKind,
   type DeviceList,
 } from "../lib/mediaDevices";
+import type { GroupCall } from "./useGroupCall";
 
-/** What the call hook (`useWebRTC`) gives this one. */
+/** What the call hook (`useWebRTC`, or a group call's `useGroupCall`) gives this one. */
 interface CallMediaControls {
   callState: string;
-  localStream: MediaStream | null;
+  /** What the call captures now: only its tracks are read. */
+  localStream: { getAudioTracks(): MediaStreamTrack[]; getVideoTracks(): MediaStreamTrack[] } | null;
   isVideoOff: boolean;
   isScreenSharing: boolean;
   canSwitchDevices: boolean;
@@ -115,6 +117,8 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
   const [recheck, setRecheck] = useState(0);
   /** What was told this call (`<kind>:<id>` a device offered back, `<kind>:missing` a loss), so each is told once. */
   const offered = useRef(new Set<string>());
+  /** Counts the calls that ended: a fall back that fails once its call is over has no call left to tell. */
+  const callsEnded = useRef(0);
 
   const run = useCallback(async (work: () => Promise<void>) => {
     busy.current = true;
@@ -168,12 +172,15 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
     for (const fall of [...falls].reverse()) lost(fall.kind, fall.name);
     if (falls.length) {
       let failed = false;
+      const thisCall = callsEnded.current;
       await run(async () => {
         for (const fall of falls) {
           try {
             await fall.to();
           } catch {
-            if (!failed) setNotice({ kind: fall.kind, type: "gone", name: fall.name });
+            // Refused after the call ended (the Linux Desktop opens the default slowly): no call left to tell, and the
+            // notice would come up in the next one, even one placed or answered meanwhile.
+            if (!failed && callsEnded.current === thisCall) setNotice({ kind: fall.kind, type: "gone", name: fall.name });
             failed = true;
           }
         }
@@ -229,7 +236,15 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
   useEffect(() => {
     if (!active) return;
     const tracks = [audioTrack, videoTrack].filter((t): t is NonNullable<typeof t> => !!t);
-    const ended = () => { void listDevices().then((next) => { setList(next); void check(next); }); };
+    // A list that comes after the call ended (unplugged as it hung up) is not checked: it would tell the next call.
+    const ended = () => {
+      const thisCall = callsEnded.current;
+      void listDevices().then((next) => {
+        if (callsEnded.current !== thisCall) return;
+        setList(next);
+        void check(next);
+      });
+    };
     tracks.forEach((t) => t.addEventListener?.("ended", ended));
     return () => tracks.forEach((t) => t.removeEventListener?.("ended", ended));
   }, [active, audioTrack, videoTrack, check]);
@@ -237,6 +252,7 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
   // The speaker the profile chose, from the start of each call; the offers are made again in the next call.
   useEffect(() => {
     if (!active) {
+      callsEnded.current++;
       setSpeaker(undefined);
       setNotice(null);
       offered.current.clear();
@@ -300,15 +316,16 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
     setNotice(null);
     const { webrtc: call } = state.current;
     if (kind === "audioinput" || kind === "videoinput") {
+      const thisCall = callsEnded.current;
       void run(async () => {
         try {
           await (kind === "audioinput" ? call.switchMicrophone(deviceId || null) : call.switchCamera(deviceId || null));
         } catch (error) {
           // Held by another app, or refused: the call keeps the one it had, and so does the profile, unless another
-          // choice was made since. Said, or the menu's click would seem to do nothing.
+          // choice was made since. Said, or the menu's click would seem to do nothing; not in a call placed or
+          // answered since, which never asked for it.
           if ((loadDeviceChoices()[kind]?.id ?? "") === deviceId) save(was);
-          const now = state.current.webrtc.callState;
-          if (now !== "idle" && now !== "incoming") setNotice({ kind, type: "failed", name: device?.label ?? "" });
+          if (callsEnded.current === thisCall) setNotice({ kind, type: "failed", name: device?.label ?? "" });
           throw error;
         }
       });
@@ -319,22 +336,41 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
     if (notice?.type === "back" && notice.id) choose(notice.kind, notice.id);
   }, [notice, choose]);
 
-  if (!active) return null;
-  const choices = loadDeviceChoices();
+  // One object while what it says stays the same: a call's window (`GroupCallView`) is drawn again only when it changes.
+  const choices: DeviceChoices = active ? loadDeviceChoices() : {};
   const shown = (id: string | undefined, kind: DeviceKind) => (id === undefined ? resolveDevice(kind, list, choices).id ?? "" : followsSystem(id) ? "" : id);
-  return {
+  const audioinput = active ? shown(micNow, "audioinput") : "";
+  const videoinput = !active ? "" : cameraOn ? shown(cameraNow, "videoinput") : resolveDevice("videoinput", list, choices).id ?? "";
+  const speakers = active && canPickSpeaker() && list.audiooutput.length > 0;
+  return useMemo(() => !active ? null : {
     list,
-    current: {
-      audioinput: shown(micNow, "audioinput"),
-      videoinput: cameraOn ? shown(cameraNow, "videoinput") : resolveDevice("videoinput", list, choices).id ?? "",
-      audiooutput: speaker ?? "",
-    },
+    current: { audioinput, videoinput, audiooutput: speaker ?? "" },
     speaker,
-    speakers: canPickSpeaker() && list.audiooutput.length > 0,
+    speakers,
     choose,
     notice,
     dismiss: () => setNotice(null),
     switchBack,
     hold,
-  };
+  }, [active, list, audioinput, videoinput, speaker, speakers, choose, notice, setNotice, switchBack, hold]);
+}
+
+/**
+ * A group call's devices, as a 1:1 call's (`useGroupCall` while `on`): its speaker, the Devices menu, a choice made in
+ * Settings during the call, and the default taking over from an unplugged device. The microphone and camera switch in
+ * the call's own LiveKit tracks; a shared screen is a track of its own there, so the camera is read beside it.
+ */
+export function useGroupCallDevices(call: GroupCall, on: boolean): CallDevices | null {
+  const mic = call.micTrack;
+  const camera = call.local.tracks.camera ?? null;
+  const localStream = useMemo(() => ({ getAudioTracks: () => (mic ? [mic] : []), getVideoTracks: () => (camera ? [camera] : []) }), [mic, camera]);
+  return useCallDevices({
+    callState: on ? call.status : "idle",
+    localStream,
+    isVideoOff: !call.local.camera,
+    isScreenSharing: false,
+    canSwitchDevices: true,
+    switchMicrophone: call.switchMicrophone,
+    switchCamera: call.switchCamera,
+  });
 }

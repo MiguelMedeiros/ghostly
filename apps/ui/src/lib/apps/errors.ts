@@ -20,13 +20,18 @@ const KEYS: Record<string, TranslationKey> = {
   "too-large": "apps.errors.tooLarge",
   "other-app": "apps.errors.otherApp",
   rollback: "apps.errors.rollback",
+  // Install's clash with a version you have: Ghostly kept yours.
   equivocation: "apps.errors.equivocation",
+  // A card's link holding another build under the number it named: nothing is installed, so nothing was kept.
+  "other-copy": "apps.errors.otherCopy",
   expired: "apps.errors.expired",
   revoked: "apps.errors.revoked",
   removed: "apps.errors.removed",
   "not-listed": "apps.errors.notListed",
   unlisted: "apps.errors.unlistedVersion",
   "permissions-changed": "apps.errors.permissionsChanged",
+  // Install would end a store's hold on the app's updates its screen did not name (the app pinned since, another tab).
+  "store-changed": "apps.errors.storeChanged",
   "store-key": "apps.errors.storeKey",
   "bad-signature": "apps.errors.notSigned",
   "signature-key": "apps.errors.notSigned",
@@ -36,7 +41,18 @@ const KEYS: Record<string, TranslationKey> = {
   "files-not-found": "apps.errors.filesNotFound",
   // Its stored files are not what was installed: the engine dropped them, and Get its files fetches them again.
   damaged: "apps.errors.damaged",
+  // Uninstalled meanwhile (another tab, the Apps page) while its Open or a read waited: nothing was refused.
+  "not-installed": "apps.errors.notInstalled",
   storage: "apps.errors.storage",
+  // A store removed meanwhile (another tab): its block reads the list again (Apps.tsx), and goes.
+  "no-store": "apps.errors.noStore",
+  // A built-in app whose copy in this client did not load as that app: nothing was refused, a reload brings this
+  // build's file. Offline, the host not reached or its answer come as their own (engine/apps.ts `bundled`).
+  "not-carried": "apps.errors.notCarried",
+  // A built-in app installed or removed meanwhile (another tab): nothing was refused either.
+  "not-offered": "apps.errors.notOffered",
+  // A full-screen app opened alone over a call on screen (webOpener.ts): it would cover the call, so it is not drawn.
+  "call-on": "apps.errors.callOn",
 };
 
 /**
@@ -58,6 +74,11 @@ const UPDATE_KEYS: Record<string, TranslationKey> = {
   "needs-files": "apps.errors.updateFilesGone",
   // Installed or dropped meanwhile (another tab, a check): nothing was refused, the screen shows what is installed now.
   "no-update": "apps.errors.updateGone",
+  // The update's own version revoked or taken down since the check found it (a revocation or a store's takedown by its
+  // digest): said of the update. "This version" and "this app" under the installed version's header said that one
+  // stopped, which runs; one stopped too says so in its own line.
+  revoked: "apps.errors.updateRevoked",
+  removed: "apps.errors.updateRemoved",
 };
 
 /** The longer story behind an ⓘ beside an error's line, for the errors that have one. */
@@ -71,14 +92,25 @@ export function appErrorCode(error: unknown): string | null {
   return /^([a-z][a-z-]*): /.exec(text)?.[1] ?? null;
 }
 
+/** At most this many characters of a refusal's own words behind an ⓘ. */
+const REFUSED_INFO_MAX = 200;
+
+/** A refusal's words for an ⓘ: control and direction characters as spaces, cut to `REFUSED_INFO_MAX` with an ellipsis. */
+function refusedInfo(words: string): string {
+  // eslint-disable-next-line no-control-regex
+  const line = words.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, " ");
+  return line.length > REFUSED_INFO_MAX ? `${line.slice(0, REFUSED_INFO_MAX - 1)}…` : line;
+}
+
 /** An error as a dialog shows it: its line, and the ⓘ's text when it has one. */
 export interface AppErrorView { text: string; info?: string }
 
 export function appErrorView(error: unknown, t: Translate): AppErrorView {
   const code = appErrorCode(error);
   const info = code ? INFO[code] : undefined;
-  // A refusal the app has no words for: what was refused (a bound, a hash, the format) is behind the ⓘ, as it came.
-  const refused = code && !KEYS[code] ? (error instanceof Error ? error.message : String(error)).slice(code.length + 2) : undefined;
+  // A refusal the app has no words for: what was refused (a bound, a hash, the format) is behind the ⓘ, as it came,
+  // on one line and bounded: it is shown inside Ghostly's own box.
+  const refused = code && !KEYS[code] ? refusedInfo((error instanceof Error ? error.message : String(error)).slice(code.length + 2)) : undefined;
   return { text: appErrorText(error, t), ...(info ? { info: t(info) } : refused ? { info: refused } : {}) };
 }
 

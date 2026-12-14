@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import http from 'node:http'
 import { createRequire } from 'node:module'
+import { BlockList, isIP, isIPv6 } from 'node:net'
 import { dirname, join } from 'node:path'
 import DHT from 'hyperdht'
 import { relay } from '@hyperswarm/dht-relay'
@@ -29,7 +30,12 @@ export const DEFAULT_LIMITS = Object.freeze({
   clientsPerAddress: 16,
   /** Largest relay protocol message a client may send. */
   payloadBytes: 256 * 1024,
-  /** Bytes a client may send per second, on average, and in one burst. The relay pauses its socket past that. */
+  /** Fragments one message may arrive in: the browsers send each message whole (ws's default is 16,384). */
+  messageFragments: 16,
+  /**
+   * Bytes one address may send per second, on average, and in one burst, over all its clients, the ones it has closed
+   * too (see sendable). The relay pauses the address's sockets past that.
+   */
   bytesPerSecond: 512 * 1024,
   burstBytes: 4 * 1024 * 1024,
   /** Keys one client may listen on at once. */
@@ -155,22 +161,58 @@ async function holdsKey(keyPair, options, onLeave) {
  * Every other way a dial connects follows a packet from the far peer. The relays a far server names go too: HyperDHT
  * keeps them for the next dial to that key and sends its handshake and lookup there first, wherever they are; without
  * them it keeps the DHT nodes it reached the far server through itself.
+ *
+ * The address "the DHT node saw it at" is only that node's word, though: a reply relayed by a DHT node carries the far
+ * server's address as that node writes it, and a node run by whoever owns the dialled key writes any it likes, loopback
+ * and LAN addresses of the relay's own host too. HyperDHT connects the stream there at once when the far server says it
+ * is open or names no relays to holepunch through. A relayed reply has neither here: an open far server is taken as one
+ * to wait for, which HyperDHT does when the relay's node names its own address (the far server connects to it, and the
+ * stream goes where that packet came from), and holepunches otherwise. One that names no relays is passed on only to a
+ * relay's node that names its address, with the DHT node that relayed it as its relay so HyperDHT waits there too: a
+ * relay's node that names none could only send the stream to the address it was told, so that reply is dropped. A
+ * reply that comes straight from the node that answered (unrelayed) has HyperDHT connect to that node, where it came from.
  */
 const { isBogon } = hyperdht('bogon')
+const { FIREWALL } = hyperdht('./lib/constants.js')
+const Router = hyperdht('./lib/router.js')
 const NoiseWrap = hyperdht('./lib/noise-wrap.js')
 const noiseWrap = (keyPair, remotePublicKey) => new NoiseWrap(keyPair, remotePublicKey)
-const reached = payload => payload && {
-  ...payload,
-  ...(payload.addresses4?.length && { addresses4: payload.addresses4.filter(address => isBogon(address.host)) }),
-  relayAddresses: null
+// A relayed reply's Noise message → the DHT node that relayed it, as HyperDHT's router hands it on.
+const relayedReplies = new WeakMap()
+const peerHandshake = Router.prototype.peerHandshake
+Router.prototype.peerHandshake = async function (target, request, to) {
+  const reply = await peerHandshake.call(this, target, request, to)
+  if (reply.relayed) relayedReplies.set(reply.noise, to)
+  return reply
+}
+const reached = (payload, relayedBy, open) => {
+  if (!payload) return payload
+  const own = {
+    ...payload,
+    ...(payload.addresses4?.length && { addresses4: payload.addresses4.filter(address => isBogon(address.host)) }),
+    relayAddresses: null
+  }
+  if (!relayedBy) return own
+  if (own.holepunch?.relays?.length) return { ...own, firewall: own.firewall === FIREWALL.OPEN ? FIREWALL.CONSISTENT : own.firewall }
+  if (!open) return null
+  return { ...own, firewall: FIREWALL.CONSISTENT, holepunch: { id: own.holepunch?.id ?? 0, relays: [{ relayAddress: relayedBy, peerAddress: relayedBy }] } }
 }
 const reachedOnly = create => (...args) => {
   const handshake = create(...args)
+  // Whether the relay's node named its own address in the dial's request (HyperDHT's `c.firewall`).
+  let open = false
+  const send = handshake.send.bind(handshake)
+  handshake.send = (payload, ...rest) => {
+    open = payload?.firewall === FIREWALL.OPEN
+    return send(payload, ...rest)
+  }
   const recv = handshake.recv.bind(handshake)
   // NoiseWrap answers at once, the client's handshake (HandshakeProxy) in a promise.
-  handshake.recv = (...message) => {
-    const payload = recv(...message)
-    return typeof payload?.then === 'function' ? payload.then(reached) : reached(payload)
+  handshake.recv = (noise, ...rest) => {
+    const relayedBy = relayedReplies.get(noise)
+    const payload = recv(noise, ...rest)
+    const pass = answer => reached(answer, relayedBy, open)
+    return typeof payload?.then === 'function' ? payload.then(pass) : pass(payload)
   }
   return handshake
 }
@@ -250,9 +292,10 @@ const listensOn = (dht, keyPair) => keyPair?.publicKey?.byteLength === 32 && hol
  * the key, and the asking client's other listens, go on. The asking client is told: dht-relay has no message for a
  * refusal and its client drops a `closed` for a server that has had no `listening`, so the server says `listening` at
  * no address (0.0.0.0:0, the browser's sign of a refusal), then `closed`. A listen by a client that does not sign for
- * the key (holdsKey) is refused the same way, before the node holds the key.
+ * the key (holdsKey) is refused the same way, before the node holds the key. Each listen and dial is also counted for
+ * the client's address (`fromAddress`, see startRelay), over all its clients, closed ones too.
  */
-function clientDht(dht, limits, drop, gone, log, wrote) {
+function clientDht(dht, limits, drop, gone, log, wrote, fromAddress) {
   let listening = 0
   let listens = []
   let dials = []
@@ -304,6 +347,7 @@ function clientDht(dht, limits, drop, gone, log, wrote) {
         const now = monotonicNow()
         listens = listens.filter(at => now - at < 60_000)
         if (listens.push(now) > limits.listensPerMinute) { drop('listen rate'); throw new Error('Listen rate reached') }
+        if (!fromAddress('listens', now)) { drop('address listen rate'); throw new Error('Listen rate reached') }
         if (++listening > limits.listens) { drop('listen limit'); throw new Error('Listen limit reached') }
         watchIdle()
         const server = target.createServer({ ...options, createHandshake: untracked(options?.createHandshake) }, onconnection)
@@ -331,6 +375,7 @@ function clientDht(dht, limits, drop, gone, log, wrote) {
         const now = monotonicNow()
         dials = dials.filter(at => now - at < 60_000)
         if (dials.push(now) > limits.connectsPerMinute) { drop('dial limit'); throw new Error('Dial limit reached') }
+        if (!fromAddress('dials', now)) { drop('address dial limit'); throw new Error('Dial limit reached') }
         if (streams.size >= limits.streams) { drop('stream limit'); throw new Error('Stream limit reached') }
         watchIdle()
         return hold(target.connect(publicKey, { ...options, createHandshake: reachedOnly(untracked(options?.createHandshake) ?? noiseWrap) }))
@@ -536,6 +581,9 @@ function guardProtocol(protocol, drop) {
  * protomux hands every error a client's messages raise (one it cannot decode, a throw in dht-relay's handler for it) to
  * safety-catch, which throws a TypeError or a RangeError again where nothing catches it: one client's message would end
  * the process and every client with it. The client's own mux now drops that client only.
+ *
+ * A client opens one session, dht-relay's, and protomux keeps a slot for every session a client opens (a rejected one
+ * too) until it leaves: one that opens a second is dropped, the rest of what it sent read as nothing.
  */
 function guardMux(mux, drop) {
   const fail = error => {
@@ -546,6 +594,20 @@ function guardMux(mux, drop) {
   mux._safeDestroy = fail
   mux._safeDestroyBound = fail
   mux._warn = error => mux.stream.emit('warning', error)
+  const onopensession = mux._onopensession.bind(mux)
+  let opened = false
+  mux._onopensession = state => {
+    if (!opened) {
+      opened = true
+      return onopensession(state)
+    }
+    if (!mux._destroying) {
+      drop('sessions')
+      mux._destroying = true
+      mux.stream.destroy()
+    }
+    return null
+  }
 }
 
 // Not in the package's exports: loaded by path, the same module dht-relay itself uses (0.4.3 is pinned).
@@ -677,8 +739,9 @@ HandshakeProxy.prototype.recv = function (payload) {
  */
 const { FirewallProxy } = require(join(dirname(require.resolve('@hyperswarm/dht-relay')), 'lib', 'firewall-proxy.js'))
 function firewallCrowded(firewall, limits) {
-  const quarter = Math.max(1, Math.floor(limits.handshakes / 4))
-  if (firewall._requests.size >= quarter) return 'listen share'
+  // As crowded: a server gets at least one, and the dials keep a whole quarter only (none of 1 to 3, so one comes in).
+  const quarter = Math.floor(limits.handshakes / 4)
+  if (firewall._requests.size >= Math.max(1, quarter)) return 'listen share'
   let waiting = 0
   for (const server of firewall._node._servers.values()) waiting += server._firewall?._requests.size ?? 0
   return waiting >= limits.handshakes - quarter ? 'incoming' : null
@@ -713,6 +776,14 @@ export function addressOf(request, options = {}) {
   return forwardedAddress(request, options) ?? request.socket.remoteAddress ?? 'unknown'
 }
 
+/**
+ * Whether an address is loopback, private or link-local: where a reverse proxy on the same host or network connects
+ * from. Clients refused at their address's limit from one of these, with no proxy setting, are likely one proxy's.
+ */
+const NEARBY = new BlockList()
+for (const [network, prefix, type] of [['127.0.0.0', 8, 'ipv4'], ['10.0.0.0', 8, 'ipv4'], ['172.16.0.0', 12, 'ipv4'], ['192.168.0.0', 16, 'ipv4'], ['169.254.0.0', 16, 'ipv4'], ['100.64.0.0', 10, 'ipv4'], ['::1', 128, 'ipv6'], ['fc00::', 7, 'ipv6'], ['fe80::', 10, 'ipv6']]) NEARBY.addSubnet(network, prefix, type)
+export const nearbyAddress = address => isIP(address ?? '') > 0 && NEARBY.check(address, isIPv6(address) ? 'ipv6' : 'ipv4')
+
 /** The client's address from the header `proxies` or `cloudflare` says to read (see addressOf), or null without it. */
 export function forwardedAddress(request, { proxies = 0, cloudflare = false } = {}) {
   if (cloudflare) {
@@ -721,9 +792,25 @@ export function forwardedAddress(request, { proxies = 0, cloudflare = false } = 
     if (connecting) return connecting
   }
   if (!proxies) return null
-  const header = request.headers['x-forwarded-for']
-  const hops = (Array.isArray(header) ? header.join(',') : header ?? '').split(',').map(item => item.trim()).filter(Boolean)
+  const hops = forwardedHops(request)
   return hops.length >= proxies ? hops[hops.length - proxies] : null
+}
+
+/** The entries of a request's `X-Forwarded-For`, in order (none without the header). */
+export function forwardedHops(request) {
+  const header = request.headers['x-forwarded-for']
+  return (Array.isArray(header) ? header.join(',') : header ?? '').split(',').map(item => item.trim()).filter(Boolean)
+}
+
+/**
+ * The line for a request with `entries` X-Forwarded-For entries, fewer than GHOSTLY_RELAY_PROXIES (`proxies`) or than
+ * any request before: the setting names more proxies than write the header. Until then a client writing the header
+ * itself could choose the address it counted as; from then on the relay reads only as deep as `entries`. The push relay's.
+ */
+export function fewerHops(entries, proxies) {
+  const before = 'until now a client writing the header itself could choose the address it counts as'
+  if (!entries) return `requests arrive without X-Forwarded-For though GHOSTLY_RELAY_PROXIES is set: ${before}; from now on the header is ignored and each counts as the proxy, so have the proxy write it or leave the setting out`
+  return `requests carry ${entries} X-Forwarded-For ${entries === 1 ? 'entry' : 'entries'} though GHOSTLY_RELAY_PROXIES is ${proxies}: ${before}; from now on each counts by entry ${entries} from the end, so set it to the number of proxies that write the header`
 }
 
 /**
@@ -751,12 +838,89 @@ export function addressKey(address) {
 }
 
 /**
+ * The /`bits` prefix (48 or 56) holding an addressKey's IPv6 /64: one subscriber is often given a whole /48 or /56, so
+ * many /64s cost no more than one. Any other key (an IPv4 address) is its own.
+ */
+export function prefixKey(key, bits) {
+  const groups = /^([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4})::\/64$/.exec(key)?.slice(1)
+  if (!groups || bits >= 64) return key
+  if (bits <= 48) return `${groups.slice(0, 3).join(':')}::/48`
+  return `${groups.slice(0, 3).join(':')}:${(parseInt(groups[3], 16) & 0xff00).toString(16)}::/56`
+}
+
+/** An addressKey's /48, its /56 and itself (prefixKey), widest first: an IPv4 address is its own at each. */
+export const prefixesOf = key => [prefixKey(key, 48), prefixKey(key, 56), key]
+
+/**
+ * The clients each /48 holds, by its /56s and theirs by their /64s (prefixesOf), counted as clients come and go: a full
+ * relay looks for the heaviest prefix on every upgrade it is sent, refused ones too, so grouping every holder anew there
+ * would let a client that already holds its share keep the relay busy at a fraction of the upgrades.
+ */
+export function prefixShares () {
+  // /48 → { size, inner: /56 → { size, inner: /64 → its clients } }. A /64's clients are the Map the relay keeps for
+  // it (oldest first), so its size is read from there.
+  const wide = new Map()
+  const most = groups => {
+    let heaviest = null
+    for (const group of groups) if (!heaviest || group.size > heaviest.size) heaviest = group
+    return heaviest
+  }
+  // A prefix's /64 holding the most, in plain loops: a /48 holding the relay is 512 /64s to look through on an upgrade.
+  const mostSixtyFour = group => {
+    if (!group.inner) return group
+    let heaviest = null
+    for (const middle of group.inner.values()) {
+      if (!middle.inner) { if (!heaviest || middle.size > heaviest.size) heaviest = middle; continue }
+      for (const held of middle.inner.values()) if (!heaviest || held.size > heaviest.size) heaviest = held
+    }
+    return heaviest
+  }
+  return {
+    /** One more client from `prefixes`, whose /64's clients are `held`. */
+    gain ([p48, p56, p64], held) {
+      let outer = wide.get(p48)
+      if (!outer) wide.set(p48, outer = { size: 0, inner: new Map() })
+      let middle = outer.inner.get(p56)
+      if (!middle) outer.inner.set(p56, middle = { size: 0, inner: new Map() })
+      outer.size++; middle.size++
+      middle.inner.set(p64, held)
+    },
+    /** One client fewer from `prefixes`, already gone from its /64's clients. */
+    lose ([p48, p56, p64]) {
+      const outer = wide.get(p48)
+      const middle = outer.inner.get(p56)
+      outer.size--; middle.size--
+      if (!middle.inner.get(p64).size) middle.inner.delete(p64)
+      if (!middle.size) outer.inner.delete(p56)
+      if (!outer.size) wide.delete(p48)
+    },
+    /**
+     * The clients (of one /64) to take one from for a newcomer from `prefixes`, or null: at each width, from the widest
+     * in, the prefix holding the most, if it would still hold more than the newcomer's own after; else the same within
+     * the newcomer's own prefix. Of the prefix found, its /64 holding the most.
+     */
+    heaviest (prefixes) {
+      let level = wide
+      for (const prefix of prefixes) {
+        const own = level.get(prefix)
+        const found = most(level.values())
+        if (found && found.size > (own?.size ?? 0) + 1) return mostSixtyFour(found)
+        if (!own?.inner) return null
+        level = own.inner
+      }
+      return null
+    },
+  }
+}
+
+/**
  * The relay's lines about refusals and drops (`refused address`, `refused listen KEYPAIR_ALREADY_USED`, `dropped idle`):
  * the first `most` of each kind in a minute, then, once a minute while it goes on, one line with how many were left out
  * (`refused address (812 more this minute, not logged)`). A client repeating what it is refused for would otherwise write
  * a line per attempt, thousands a second, and rotate the whole log away. The push relay's refusalLog, with a few lines.
+ * `explain` names what a kind means (limitReasons): it goes on the kind's first line only, the short ones follow it.
  */
-export function refusalLines (log, { most = 5 } = {}) {
+export function refusalLines (log, { most = 5, explain = new Map() } = {}) {
   // Kind → lines written and lines left out since the last flush. Present: the kind has had a line in this minute.
   const kinds = new Map()
   return {
@@ -764,7 +928,11 @@ export function refusalLines (log, { most = 5 } = {}) {
       const kind = words.join(' ')
       const seen = kinds.get(kind) ?? { shown: 0, more: 0 }
       kinds.set(kind, seen)
-      if (seen.shown < most) { seen.shown++; log(...words) } else seen.more++
+      if (seen.shown < most) {
+        const reason = seen.shown++ === 0 ? explain.get(kind) : undefined
+        if (reason) log(`${kind}:`, reason)
+        else log(...words)
+      } else seen.more++
     },
     flush: () => {
       for (const [kind, seen] of kinds) {
@@ -775,8 +943,88 @@ export function refusalLines (log, { most = 5 } = {}) {
   }
 }
 
+const seconds = ms => ms % 1000 ? `${ms} ms` : `${ms / 1000} s`
+const counted = (count, word) => `${count} ${count === 1 ? word : `${word}s`}`
+const mebibytes = bytes => bytes % (1024 * 1024) ? `${bytes} bytes` : `${bytes / 1024 / 1024} MiB`
+
+/**
+ * Each limit's log kind (`refused address`, `dropped idle`), with the limit it reached and the setting that moves it,
+ * for its first line: `refused address: 16 clients from one address (GHOSTLY_RELAY_CLIENTS_PER_ADDRESS)`. An operator
+ * whose users cannot connect reads the setting to change there, not in this file.
+ */
+export function limitReasons (limits) {
+  // As crowded counts them: a key's share at least one, the dials' a whole quarter only.
+  const quarter = Math.floor(limits.handshakes / 4)
+  return new Map([
+    ['refused full', `${counted(limits.clients, 'client')} (${limitVariable('clients')})`],
+    ['refused address', `${counted(limits.clientsPerAddress, 'client')} from one address (${limitVariable('clientsPerAddress')})`],
+    ['dropped room', `the oldest client of the address holding the most, for a newcomer on a relay full at ${counted(limits.clients, 'client')} (${limitVariable('clients')})`],
+    ['dropped idle', `no listen and no dial for ${seconds(limits.idleMs)} (${limitVariable('idleMs')})`],
+    ['dropped no pong', `no answer to the last ping by the next, ${seconds(limits.pingMs)} later (${limitVariable('pingMs')})`],
+    ['dropped listen rate', `${counted(limits.listensPerMinute, 'listen')} a minute (${limitVariable('listensPerMinute')})`],
+    ['dropped listen limit', `${counted(limits.listens, 'key')} listened on at once (${limitVariable('listens')})`],
+    ['dropped dial limit', `${counted(limits.connectsPerMinute, 'dial')} a minute (${limitVariable('connectsPerMinute')})`],
+    ['dropped address listen rate', `${counted(limits.listensPerMinute * limits.clientsPerAddress, 'listen')} a minute from one address (${limitVariable('listensPerMinute')} × ${limitVariable('clientsPerAddress')})`],
+    ['dropped address dial limit', `${counted(limits.connectsPerMinute * limits.clientsPerAddress, 'dial')} a minute from one address (${limitVariable('connectsPerMinute')} × ${limitVariable('clientsPerAddress')})`],
+    ['dropped stream limit', `${counted(limits.streams, 'stream')} open at once (${limitVariable('streams')})`],
+    ['dropped queue', `${mebibytes(limits.queuedBytes)} waiting for the client and its far peers (${limitVariable('queuedBytes')})`],
+    ['closed far queue', `a far peer leaving half of ${mebibytes(limits.queuedBytes)} untaken on one stream (${limitVariable('queuedBytes')})`],
+    ['dropped queue total', `${mebibytes(limits.queuedTotalBytes)} waiting over all clients, the one holding the most dropped (${limitVariable('queuedTotalBytes')})`],
+    ['refused handshake limit', `${counted(limits.handshakes, 'handshake')} waiting on one client (${limitVariable('handshakes')})`],
+    ['refused handshake listen share', `${counted(Math.max(1, quarter), 'incoming handshake')} waiting on one key, a quarter of ${limitVariable('handshakes')}`],
+    ['refused handshake incoming', `${counted(limits.handshakes - quarter, 'incoming handshake')} waiting on one client, the rest of ${limitVariable('handshakes')} kept for its dials`],
+  ])
+}
+
 /** How often one address may have a client dropped to make room for its own on a full relay (see makeRoom). */
 const ROOM_MS = 10_000
+
+/**
+ * Connections one address (an IPv6 /64, see addressKey) may hold that have not sent a whole request's headers yet. A
+ * browser sends its upgrade as it connects; a proxy in front sends each one's at once too.
+ */
+export const WAITING_PER_ADDRESS = 64
+
+/**
+ * Closes a connection of `server` that has not sent a whole request's headers within `requestMs` of connecting, and
+ * one past WAITING_PER_ADDRESS from an address when `capped`: Node's own timeouts start only once a request line is
+ * in, so a connection that sent nothing was held for ever, and enough of them took every file descriptor the process
+ * had. Behind a proxy each connection comes from the proxy, which reads a request before it connects: not capped.
+ * The push and Pkarr relays have the same; the services ship separately.
+ */
+function awaitFirstRequest(server, requestMs, capped) {
+  // address -> its connections with no request yet; socket -> what counts it out of there
+  const waiting = new Map()
+  const settles = new WeakMap()
+  server.on('connection', socket => {
+    const key = addressKey(socket.remoteAddress ?? 'unknown')
+    const count = waiting.get(key) ?? 0
+    if (capped && count >= WAITING_PER_ADDRESS) { socket.destroy(); return }
+    waiting.set(key, count + 1)
+    // Answered as Node answers a request past its headersTimeout, ahead of Node's own listener, which only closes it.
+    const expire = () => { if (socket.writable) socket.write('HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n'); socket.destroy() }
+    const settle = () => {
+      if (!settles.delete(socket)) return
+      socket.off('timeout', expire)
+      const left = waiting.get(key) - 1
+      if (left > 0) waiting.set(key, left)
+      else waiting.delete(key)
+    }
+    settles.set(socket, settle)
+    socket.setTimeout(requestMs)
+    socket.prependListener('timeout', expire)
+    socket.once('close', settle)
+  })
+  // Ahead of the relay's own listeners: Node sets a kept-alive connection's idle timeout once its response ends.
+  const first = request => {
+    const settle = settles.get(request.socket)
+    if (!settle) return
+    request.socket.setTimeout(0)
+    settle()
+  }
+  server.prependListener('request', first)
+  server.prependListener('upgrade', first)
+}
 
 /**
  * Starts a relay: an HTTP server whose WebSocket upgrades each carry one browser's HyperDHT (dht-relay,
@@ -813,7 +1061,8 @@ export async function startRelay(options = {}) {
   const onresponse = dht.io.onresponse
   dht.io.onresponse = (...args) => { answeredAt = monotonicNow(); return onresponse(...args) }
   await dht.ready()
-  if (dht.toArray().length === 0) log('bootstrap reached no node')
+  // With its next step: the operator reading it has no other line that says what to check.
+  if (dht.toArray().length === 0) log(`bootstrap reached no node: check that this host can send UDP out (a tunnel, a firewall or a container network may not)${bootstrap.length ? ' and that GHOSTLY_HYPERDHT_BOOTSTRAP names running nodes' : ''}; /healthz answers 503 until a node answers`)
 
   const clients = new Set()
   // Each client's dht-relay session, for what it holds (`stats().held`).
@@ -851,7 +1100,7 @@ export async function startRelay(options = {}) {
   // Compared as a browser writes them: `https://app.example/` in the settings still lets https://app.example in.
   const origins = new Set((options.origins ?? []).map(origin => originOf(origin) ?? origin))
   const refusedOrigin = originRefusals(log)
-  const refusals = refusalLines(log)
+  const refusals = refusalLines(log, { explain: limitReasons(limits) })
   const flushing = setInterval(refusals.flush, 60_000)
   flushing.unref?.()
   // Once per start each: a proxy in front the relay was not told about, or one it was told about that does not write
@@ -864,6 +1113,11 @@ export async function startRelay(options = {}) {
   }
   const unset = (header, setting) => hint(header, `requests carry ${header} but ${setting} is not set: every client counts as the proxy`)
   const missing = (header, setting) => hint(header, `requests arrive without ${header} though ${setting} is set: each counts as the proxy, so have the proxy write it or leave the setting out`)
+  // The fewest `X-Forwarded-For` entries a request has come with, from GHOSTLY_RELAY_PROXIES down: each proxy in front
+  // adds one and a client can only add more, so no more proxies than that write the header. Read deeper, the counted
+  // entry would be one the client wrote (a new address per upgrade if it likes, past clientsPerAddress and makeRoom's
+  // once per ROOM_MS), so the relay reads no deeper than that from then on.
+  let trusted = options.proxies ?? 0
 
   /**
    * On a full relay, what makes room for a client from `address` (null: none is made). A client holding one listen and
@@ -872,19 +1126,59 @@ export async function startRelay(options = {}) {
    * oldest client: every address that comes gets a share, down to an even split, and a household behind one address
    * still gets in. An address makes room once per `ROOM_MS`, so one that closes each client it opens bounces nobody
    * faster than that.
+   *
+   * The share is held across an IPv6 /48 first (prefixKey), then within the newcomer's own /48 across /56s, then within
+   * its /56 across /64s: a /48 is 65,536 /64s, so counted only per /64, one subscriber's prefix could take every slot.
+   * A newcomer whose /48 already holds as many as any other takes only from its own /48. The `ROOM_MS` wait is per /48
+   * for the same reason.
    */
   const madeRoom = new Map()
-  const makeRoom = address => {
-    if (monotonicNow() - (madeRoom.get(address) ?? -Infinity) < ROOM_MS) return null
-    const own = perAddress.get(address)?.size ?? 0
-    let most = null
-    for (const held of perAddress.values()) if (!most || held.size > most.size) most = held
-    if (!most || most.size <= own + 1) return null
-    const [[, evict]] = most
-    return () => { madeRoom.set(address, monotonicNow()); evict() }
+  // perAddress's clients counted by their /48 and /56 too.
+  const shares = prefixShares()
+  const makeRoom = prefixes => {
+    const [widest] = prefixes
+    if (monotonicNow() - (madeRoom.get(widest) ?? -Infinity) < ROOM_MS) return null
+    const heaviest = shares.heaviest(prefixes)
+    if (!heaviest) return null
+    // Its oldest client.
+    const [[, evict]] = heaviest
+    return () => { madeRoom.set(widest, monotonicNow()); evict() }
+  }
+  /**
+   * The listens and dials each address has started in the last minute, over all its clients, the ones it has closed too:
+   * a client's own budgets start over with each WebSocket, so an address that closes each one and opens another would
+   * have the relay's node announce as fast as it reconnects. An address gets its clients' budgets times
+   * `clientsPerAddress`, what it could start with all of them open; one past that is refused and not counted.
+   */
+  const spent = new Map()
+  const perMinute = { listens: limits.listensPerMinute * limits.clientsPerAddress, dials: limits.connectsPerMinute * limits.clientsPerAddress }
+  const fromAddress = address => (kind, now) => {
+    let entry = spent.get(address)
+    if (!entry) spent.set(address, entry = { listens: [], dials: [] })
+    entry[kind] = entry[kind].filter(at => now - at < 60_000)
+    if (entry[kind].length >= perMinute[kind]) return false
+    entry[kind].push(now)
+    return true
+  }
+  /**
+   * The byte budget each address has left (a token bucket of `bytesPerSecond` and `burstBytes`), shared by all its
+   * clients: the relay's work grows with each message it reads, so a budget per WebSocket let one address cost the relay
+   * `clientsPerAddress` times what one client may, and one that closed each WebSocket and opened another start each
+   * with a full burst. An address's next client starts from what is left; it is forgotten once full again and unused.
+   */
+  const sendable = new Map()
+  const budgetOf = (address, now) => {
+    let budget = sendable.get(address)
+    if (!budget) sendable.set(address, budget = { tokens: limits.burstBytes, last: now })
+    budget.tokens = Math.min(limits.burstBytes, budget.tokens + (now - budget.last) * limits.bytesPerSecond / 1000)
+    budget.last = now
+    return budget
   }
   const forgetRoom = setInterval(() => {
     for (const [address, at] of madeRoom) if (monotonicNow() - at >= ROOM_MS) madeRoom.delete(address)
+    const now = monotonicNow()
+    for (const [address, entry] of spent) if ([...entry.listens, ...entry.dials].every(at => now - at >= 60_000)) spent.delete(address)
+    for (const address of sendable.keys()) if (!perAddress.has(address) && budgetOf(address, now).tokens >= limits.burstBytes) sendable.delete(address)
   }, 60_000)
   forgetRoom.unref?.()
 
@@ -911,21 +1205,23 @@ export async function startRelay(options = {}) {
     }
     response.writeHead(426, { 'content-type': 'text/plain' }); response.end('Ghostly HyperDHT relay: connect with a WebSocket\n')
   })
+  awaitFirstRequest(server, limits.requestMs, !options.proxies && !options.cloudflare)
   // A client's pings are answered by accept(), within its budget: ws's own answer (autoPong) read them past the budget
   // and queued a pong for each, unbounded until the relay next wrote to that client.
-  const wss = new WebSocketServer({ noServer: true, maxPayload: limits.payloadBytes, perMessageDeflate: false, autoPong: false })
+  const wss = new WebSocketServer({ noServer: true, maxPayload: limits.payloadBytes, maxFragments: limits.messageFragments, perMessageDeflate: false, autoPong: false })
 
   server.on('upgrade', (request, socket, head) => {
-    const forwarded = forwardedAddress(request, { proxies: options.proxies, cloudflare: options.cloudflare })
-    const address = addressKey(forwarded ?? request.socket.remoteAddress ?? 'unknown')
     // Cloudflare writes both headers: its own setting is the one to name.
     if (!options.cloudflare && !options.proxies) {
       if (request.headers['cf-connecting-ip'] !== undefined) unset('CF-Connecting-IP', 'GHOSTLY_RELAY_CLOUDFLARE')
       else if (request.headers['x-forwarded-for'] !== undefined) unset('X-Forwarded-For', 'GHOSTLY_RELAY_PROXIES')
-    } else if (forwarded === null) {
-      if (options.cloudflare) missing('CF-Connecting-IP', 'GHOSTLY_RELAY_CLOUDFLARE')
-      else missing('X-Forwarded-For', 'GHOSTLY_RELAY_PROXIES')
+    } else if (options.proxies) {
+      const entries = forwardedHops(request).length
+      if (entries < trusted) { trusted = entries; log(fewerHops(entries, options.proxies)) }
     }
+    const forwarded = forwardedAddress(request, { proxies: trusted, cloudflare: options.cloudflare })
+    const address = addressKey(forwarded ?? request.socket.remoteAddress ?? 'unknown')
+    if (options.cloudflare && forwarded === null) missing('CF-Connecting-IP', 'GHOSTLY_RELAY_CLOUDFLARE')
     const origin = request.headers.origin
     // A refusal goes straight to the raw socket, which nothing else listens on: a client that has already reset it
     // would make the write fail with an error nobody catches, and that ends the relay for every other client.
@@ -938,14 +1234,22 @@ export async function startRelay(options = {}) {
     }
     if (stopping) return refuse('503 Service Unavailable', 'stopping', 'Retry-After: 1\r\n')
     if (origins.size && !origins.has(origin)) { refusedOrigin(origin); return refuse('403 Forbidden') }
-    const room = clients.size >= limits.clients ? makeRoom(address) : undefined
+    const prefixes = prefixesOf(address)
+    const room = clients.size >= limits.clients ? makeRoom(prefixes) : undefined
     if (room === null) return refuse('503 Service Unavailable', 'full')
-    if ((perAddress.get(address)?.size ?? 0) >= limits.clientsPerAddress) return refuse('429 Too Many Requests', 'address')
+    if ((perAddress.get(address)?.size ?? 0) >= limits.clientsPerAddress) {
+      // A proxy that writes no header and was not named: every browser behind it is this one address, and the hints
+      // above, which wait for a header, never fire. Said once, naming no address.
+      if (!options.cloudflare && !options.proxies && request.headers['x-forwarded-for'] === undefined && request.headers['cf-connecting-ip'] === undefined && nearbyAddress(request.socket.remoteAddress)) {
+        hint('nearby', `clients refused at ${limitVariable('clientsPerAddress')} (${limits.clientsPerAddress}) come from a loopback or private address: if they come through a proxy, have it write X-Forwarded-For and set GHOSTLY_RELAY_PROXIES (GHOSTLY_RELAY_CLOUDFLARE behind Cloudflare), or every client counts as the proxy`)
+      }
+      return refuse('429 Too Many Requests', 'address')
+    }
     // Room is made once the upgrade is through (ws calls back at once then, or never): one it refuses drops nobody.
-    wss.handleUpgrade(request, socket, head, ws => { room?.(); accept(ws, address) })
+    wss.handleUpgrade(request, socket, head, ws => { room?.(); accept(ws, address, prefixes) })
   })
 
-  function accept(ws, address) {
+  function accept(ws, address, prefixes) {
     stats.accepted++
     clients.add(ws)
     let dropped = false
@@ -961,9 +1265,11 @@ export async function startRelay(options = {}) {
       const held = perAddress.get(address)
       held.delete(ws)
       if (!held.size) perAddress.delete(address)
+      shares.lose(prefixes)
     }
     if (!perAddress.has(address)) perAddress.set(address, new Map())
     perAddress.get(address).set(ws, () => { drop('room'); release() })
+    shares.gain(prefixes, perAddress.get(address))
     // What each of the client's HyperDHT streams held toward its far peer when last weighed (see unsent), and their sum.
     // A stream is weighed as the client writes to it, so a weight only grows then; one past a bound is weighed again
     // with all the others before anyone is closed or dropped for it.
@@ -998,24 +1304,33 @@ export async function startRelay(options = {}) {
       if (over()) drop('queue')
       else holdQueued(ws)
     }
-    // A token bucket on what the client sends, its pings and pongs too: past it, the relay stops reading its socket for a while.
-    let tokens = limits.burstBytes
-    let last = monotonicNow()
+    // What the client sends, its pings and pongs too, spends its address's budget: past it, the relay stops reading its
+    // socket until the budget is back above zero (each of the address's sockets as it next sends). The wait is weighed
+    // again as it ends: the rest of the read that went past zero, and the address's other sockets, spend meanwhile.
     let paused = false
+    // Paused since the relay last pinged the client (see ping below).
+    let throttled = false
+    const hold = () => {
+      if (dropped) return
+      const { tokens } = budgetOf(address, monotonicNow())
+      if (tokens < 0) return setTimeout(hold, Math.ceil(-tokens / limits.bytesPerSecond * 1000))
+      paused = false
+      ws._socket?.resume()
+    }
     const spend = bytes => {
-      const now = monotonicNow()
-      tokens = Math.min(limits.burstBytes, tokens + (now - last) * limits.bytesPerSecond / 1000)
-      last = now
-      tokens -= bytes
-      if (tokens < 0 && !paused && ws._socket) {
+      const budget = budgetOf(address, monotonicNow())
+      budget.tokens -= bytes
+      if (budget.tokens < 0 && !paused && ws._socket) {
         paused = true
+        throttled = true
         ws._socket.pause()
-        setTimeout(() => { paused = false; ws._socket?.resume() }, Math.ceil(-tokens / limits.bytesPerSecond * 1000))
+        hold()
       }
     }
-    ws.on('message', data => spend(data.length ?? data.byteLength ?? 0))
-    // A control frame from a client is its payload and 6 bytes (header and mask), so an empty one still costs.
-    const CONTROL_FRAME_BYTES = 6
+    // Each frame from a client costs its payload and 64 bytes: the relay's work on a frame (parsing it, and for a message
+    // the protocol's decode and answer) does not shrink with its payload, so tiny ones are bounded as bytes are.
+    const FRAME_BYTES = 64
+    ws.on('message', data => spend((data.length ?? data.byteLength ?? 0) + FRAME_BYTES))
     // At most one pong waits to be written: a ping that comes meanwhile is kept, the last one only, and answered once
     // it is (RFC 6455 5.5.3 lets a pong answer only the most recent ping). Each pong waiting cost the process about
     // 700 bytes, and one client sent a million pings a second. The payload is copied: it is a view into the chunk the
@@ -1032,18 +1347,20 @@ export async function startRelay(options = {}) {
       })
     }
     ws.on('ping', data => {
-      spend(data.length + CONTROL_FRAME_BYTES)
+      spend(data.length + FRAME_BYTES)
       if (dropped) return
       if (ponging) nextPing = Buffer.from(data)
       else pong(Buffer.from(data))
     })
     // A peer that has gone without closing (a sleeping laptop, a dead route) still holds its slot: one that has not
-    // answered the last ping by the next is dropped.
+    // answered the last ping by the next is dropped. One the relay has stopped reading since (its byte budget) is not:
+    // its pong waits unread behind what it sent before, seconds late at a low `bytesPerSecond` behind a proxy.
     let answered = true
-    ws.on('pong', data => { spend(data.length + CONTROL_FRAME_BYTES); answered = true })
+    ws.on('pong', data => { spend(data.length + FRAME_BYTES); answered = true })
     const ping = setInterval(() => {
-      if (!answered) return drop('no pong')
+      if (!answered && !throttled) return drop('no pong')
       answered = false
+      throttled = paused
       ws.ping()
     }, limits.pingMs)
     let leave
@@ -1079,7 +1396,7 @@ export async function startRelay(options = {}) {
     // protomux keeps itself on a stream whose userData is null (a WsStream has none), and relay() makes the client's
     // mux at once: guardMux gets it there.
     stream.userData = null
-    const session = relay(clientDht(dht, limits, drop, gone, refusals.line, wrote), stream)
+    const session = relay(clientDht(dht, limits, drop, gone, refusals.line, wrote, fromAddress(address)), stream)
     guardMux(stream.userData, drop)
     void session.then(node => {
       guardProtocol(node._protocol, drop)
@@ -1173,6 +1490,37 @@ export function originRefusals (log, { most = 16, now = monotonicNow } = {}) {
   }
 }
 
+/** URLs with the parts that can hold a secret (user and password, query, fragment) as `***`: the refusal goes to the log. */
+const withoutSecrets = text => {
+  const ws = /^\s$/
+  let s1 = '', start = 0
+  for (let i = 0; i <= text.length; i++) {
+    const end = i === text.length, c = end ? '' : text[i]
+    if (end || ws.test(c) || c === '/' || c === '?' || c === '#') {
+      const seg = text.slice(start, i), at = seg.lastIndexOf('@')
+      s1 += (at === -1 ? seg : '***@' + seg.slice(at + 1)) + c
+      start = i + 1
+    }
+  }
+  let s2 = ''
+  for (let i = 0; i < s1.length;) {
+    if (s1[i] === '?' && i + 1 < s1.length && !ws.test(s1[i + 1]) && s1[i + 1] !== ',' && s1[i + 1] !== '#') {
+      let j = i + 2
+      while (j < s1.length && !ws.test(s1[j]) && s1[j] !== ',' && s1[j] !== '#') j++
+      s2 += '?***'; i = j
+    } else { s2 += s1[i]; i++ }
+  }
+  let s3 = ''
+  for (let i = 0; i < s2.length;) {
+    if (s2[i] === '#' && i + 1 < s2.length && !ws.test(s2[i + 1]) && s2[i + 1] !== ',') {
+      let j = i + 2
+      while (j < s2.length && !ws.test(s2[j]) && s2[j] !== ',') j++
+      s3 += '#***'; i = j
+    } else { s3 += s2[i]; i++ }
+  }
+  return s3
+}
+
 /**
  * One setting from the environment: absent gives `fallback`; present, it must read as `kind` says, or the start stops
  * with one line naming it (an empty `PORT=` in an env file, `GHOSTLY_RELAY_PROXIES=one`), never a quiet default.
@@ -1181,7 +1529,8 @@ function setting (env, name, fallback, kind) {
   const raw = env[name]
   if (raw === undefined) return fallback
   const value = raw.trim()
-  const fail = expected => { throw new Error(`${name}=${JSON.stringify(raw)}: expected ${expected}`) }
+  const shown = kind === 'origins' ? withoutSecrets(raw) : raw
+  const fail = expected => { throw new Error(`${name}=${JSON.stringify(shown)}: expected ${expected}`) }
   if (kind === 'port') return /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 65535 ? Number(value) : fail('a port from 1 to 65535')
   if (kind === 'count') return /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : fail('a whole number of 0 or more')
   if (kind === 'positive') return /^\d+$/.test(value) && Number(value) > 0 && Number.isSafeInteger(Number(value)) ? Number(value) : fail('a whole number above 0')
@@ -1192,7 +1541,7 @@ function setting (env, name, fallback, kind) {
   if (kind === 'origins') {
     const entries = list(value)
     const wrong = entries.find(entry => !originOf(entry))
-    if (wrong !== undefined) fail(`origins like https://app.example, comma-separated: a scheme, a host and a port only (${JSON.stringify(wrong)} is not one)`)
+    if (wrong !== undefined) fail(`origins like https://app.example, comma-separated: a scheme, a host and a port only (${JSON.stringify(withoutSecrets(wrong))} is not one)`)
     return [...new Set(entries.map(originOf))]
   }
   return value
@@ -1238,7 +1587,8 @@ export const networkOf = ({ testnet, bootstrap }) =>
  * The relay's settings from its environment (server.mjs): PORT (49443), HOST (0.0.0.0; 127.0.0.1 behind proxies
  * or Cloudflare), GHOSTLY_HYPERDHT_BOOTSTRAP,
  * GHOSTLY_HYPERDHT_TESTNET, GHOSTLY_RELAY_ORIGINS, GHOSTLY_RELAY_CLOUDFLARE (1 or 0), GHOSTLY_RELAY_PROXIES (0) and
- * GHOSTLY_RELAY_<LIMIT>. Throws on one present but not of its kind, and on a testnet with bootstrap nodes. `ignored`
+ * GHOSTLY_RELAY_<LIMIT>. Throws on one present but not of its kind, on a testnet with bootstrap nodes, and on
+ * GHOSTLY_RELAY_CLOUDFLARE with GHOSTLY_RELAY_PROXIES. `ignored`
  * names the other GHOSTLY_RELAY_* and GHOSTLY_HYPERDHT_* variables (see ignoredSettings), for server.mjs to print.
  */
 export function readSettings (env) {
@@ -1253,6 +1603,8 @@ export function readSettings (env) {
   if (testnet && bootstrap.length) throw new Error(`GHOSTLY_HYPERDHT_TESTNET=${JSON.stringify(env.GHOSTLY_HYPERDHT_TESTNET)}: expected no GHOSTLY_HYPERDHT_BOOTSTRAP with it (the testnet is a network of its own)`)
   const proxies = setting(env, 'GHOSTLY_RELAY_PROXIES', 0, 'count')
   const cloudflare = setting(env, 'GHOSTLY_RELAY_CLOUDFLARE', false, 'flag')
+  // forwardedAddress reads CF-Connecting-IP before X-Forwarded-For: behind nginx or Caddy a client writes its own.
+  if (proxies && cloudflare) throw new Error(`GHOSTLY_RELAY_PROXIES=${JSON.stringify(env.GHOSTLY_RELAY_PROXIES)}: expected no GHOSTLY_RELAY_CLOUDFLARE=1 with it (behind Cloudflare set GHOSTLY_RELAY_CLOUDFLARE alone; behind nginx or Caddy set GHOSTLY_RELAY_CLOUDFLARE=0)`)
   return {
     port: setting(env, 'PORT', 49443, 'port'),
     // Behind a proxy only the proxy should reach it: anyone else could write the header a client is counted by.

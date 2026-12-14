@@ -50,6 +50,66 @@ describe("the playback queue (program to call)", () => {
     expect(q.next().frame.subarray(0, 2)).toEqual(Buffer.from([3, 4]));
   });
 
+  it("a program writing in tiny pieces costs each frame well under its 20 ms", () => {
+    // 60 s at 48 kHz in 16-byte writes: 360,000 chunks queued. Each chunk used up must not copy the whole queue.
+    const q = new PlaybackQueue(48000, () => 0);
+    const piece = Buffer.alloc(16, 1);
+    for (let i = 0; i < (48000 * 2 * 60) / 16; i++) q.push(piece);
+    const frames = 50;
+    const start = performance.now();
+    for (let i = 0; i < frames; i++) q.next();
+    expect((performance.now() - start) / frames).toBeLessThan(1);
+    expect(q.queuedMs).toBe(60_000 - frames * 20);
+  });
+
+  it("gives back every byte, in order, from many small odd writes", () => {
+    const q = new PlaybackQueue(16000, () => 0);
+    const audio = tone(440, 16000, 2000);
+    for (let at = 0; at < audio.length; at += 7) q.push(audio.subarray(at, at + 7));
+    const out: Buffer[] = [];
+    out.push(q.next().frame);
+    expect(q.skip(40)).toBe(40);
+    while (q.queuedMs >= 20) out.push(q.next().frame);
+    const frame = frameBytes(16000);
+    expect(Buffer.concat(out)).toEqual(Buffer.concat([audio.subarray(0, frame), audio.subarray(3 * frame)]));
+  });
+
+  it("holds none of the audio it already sent", () => {
+    // 15 min at 48 kHz in 64 KiB writes, about a second ahead: what went out must not stay referenced.
+    let t = 0;
+    const q = new PlaybackQueue(48000, () => t);
+    const inner = q as unknown as { chunks: Buffer[] };
+    const piece = Buffer.alloc(65536, 1);
+    let worst = 0;
+    for (let tick = 0; tick < (15 * 60_000) / 20; tick++) {
+      while (q.queuedMs < 1000) q.push(piece);
+      q.next();
+      t += 20;
+      if (tick % 50 === 0) worst = Math.max(worst, inner.chunks.reduce((n, c) => n + c.length, 0));
+    }
+    expect(worst).toBeLessThanOrEqual(48 * 2 * 1000 + 2 * piece.length);
+  });
+
+  it("drops the used-up chunks of tiny writes as it goes, and reads on after a flush or a new writer", () => {
+    const q = new PlaybackQueue(16000, () => 0);
+    const inner = q as unknown as { chunks: Buffer[] };
+    const perFrame = frameBytes(16000) / 4;
+    let worst = 0;
+    for (let tick = 0; tick < 3000; tick++) {
+      for (let k = 0; k < perFrame; k++) q.push(Buffer.alloc(4, 1));
+      q.next();
+      worst = Math.max(worst, inner.chunks.length);
+    }
+    expect(worst).toBeLessThan(2048 + perFrame);
+    for (const reset of [() => q.flush(), () => q.newWriter()]) {
+      for (let k = 0; k < perFrame * 3; k++) q.push(Buffer.alloc(4, 1));
+      q.next();
+      reset();
+      q.push(Buffer.alloc(frameBytes(16000), 2));
+      expect(q.next().frame[0]).toBe(2);
+    }
+  });
+
   it("flush drops everything queued and says how much", () => {
     const q = new PlaybackQueue(48000);
     q.push(tone(440, 48000, 2000));
@@ -626,6 +686,31 @@ describe("a call's audio through Opus", () => {
       const levels = frames.map(level);
       expect(Math.min(...levels.slice(5)), `levels ${levels.slice(15, 35).map((x) => x.toFixed(3))}`).toBeGreaterThan(0.05);
       expect(dominantHz(Buffer.concat(frames.slice(18, 34)), rate)).toBeCloseTo(440, -1);
+      audio.stop();
+      encoder.delete?.();
+    });
+  }
+
+  for (const rate of [48000, 16000, 8000] as const) {
+    it(`hands on no audio at ${rate} Hz for a packet with no payload (header only, or padding only), nor a gap after it`, async () => {
+      const stack = await loadCallStack();
+      if (typeof stack === "string") throw new Error(stack);
+      const frames: Buffer[] = [];
+      let listener: (p: Buffer) => void = () => {};
+      const audio = new CallAudio({
+        rate, payloadType: 111, ssrc: 1, encoder: stack.opus(rate), decoder: stack.opus(rate), onFrame: (f) => frames.push(f),
+        track: { send: () => {}, onPacket: (l) => { listener = l; } },
+      });
+      const encoder = stack.opus(rate), writer = new RtpWriter(2, 111);
+      const speech = (k: number) => writer.packet(encoder.encode(tone(440, rate, 20, 0.3, (k * rate) / 50), rate / 50));
+      // RFC 3550 padding only: P set, the payload all padding, its last byte the count (a WebRTC bandwidth probe).
+      const paddingOnly = () => { const header = writer.packet(Buffer.alloc(0)); header[0] |= 0x20; return Buffer.concat([header, Buffer.from([0, 0, 0, 4])]); };
+      for (let k = 0; k < 10; k++) listener(speech(k));
+      for (let k = 0; k < 100; k++) listener(k % 2 ? paddingOnly() : writer.packet(Buffer.alloc(0)));
+      for (let k = 10; k < 20; k++) listener(speech(k));
+      // One 20 ms frame for each packet of speech: an empty packet is not libopus's loss concealment (up to 120 ms of
+      // made-up audio each), and the sequence numbers it took are no loss to conceal either.
+      expect(frames.length).toBe(20);
       audio.stop();
       encoder.delete?.();
     });

@@ -1,4 +1,5 @@
 import { foldText } from "@ghostly/browser/shared/fold";
+import { isHiddenPlsEscrowProtocolMessage } from "@ghostly/browser/shared/plsEscrowFilter";
 import { englishT, type Translate } from "../locales/translate";
 import { parseMessage, type Block, type ListBlock, type MdLinkData, type Segment } from "./parse";
 import { markMentions, type MentionView } from "./parse/mentions";
@@ -20,7 +21,7 @@ export interface Searchable {
   folded: string;
 }
 
-/** Lower case, accents off: "Ação" reads "acao". The engine's chat search folds the same way (`chatsFound`). */
+/** Lower case, accents off, full-width and half-width forms as usual: "Ação" reads "acao", "ＰＤＦ" "pdf". The engine's chat search folds the same way (`chatsFound`). */
 export { foldText };
 
 /** A character that may start inline formatting or a `[label](link)`: a text without one reads as it is written. */
@@ -31,7 +32,7 @@ const MARKUP = /[*_~|`[]/;
  * words count (they show once tapped); a `[label](link)` is found by its label in place and by its address, after the
  * rest, so the address never runs into the words around the label.
  */
-function shownText(text: string, mentions?: readonly MentionView[]): string {
+export function shownText(text: string, mentions?: readonly MentionView[]): string {
   if (!mentions?.length && !MARKUP.test(text)) return text;
   // A group message's mentions read as its bubble shows them, "@" and the member's name now (parse/mentions).
   const key = mentions?.length ? [text, ...mentions.map(m => `${m.o}:${m.l}:${m.name}`)].join("\u0000") : text;
@@ -87,10 +88,11 @@ export type TranslatedText = (message: ChatMessage) => string | undefined;
 /**
  * What a message offers search: a file's name and its kind in `t`'s language and in English, a text's text as its
  * bubble shows it (`translated`, where it is shown translated; a group's mentions by the names they show); nothing for
- * notices, call lines and payments.
+ * notices, call lines, payments and the escrow protocol lines the chat hides (the chat list's search reads this too).
  */
 export function searchText(message: ChatMessage, t: Translate = englishT, translated?: TranslatedText): string | undefined {
   if (message.sender === "system" || message.systemEvent || message.callEvent || message.paymentId) return undefined;
+  if (isHiddenPlsEscrowProtocolMessage(message)) return undefined;
   if (!message.file) {
     const translation = translated?.(message);
     return translation !== undefined ? shownText(translation) : shownText(message.text, message.mentions);

@@ -4,12 +4,14 @@ import { useI18n } from "../../contexts/I18nContext";
 import { useLockPassedNow } from "../../contexts/LockScreenContext";
 import { reloadIntoGate, takeoverErrorKey } from "../../lib/devices";
 import { focusToRetype } from "../../lib/focus";
+import { useComposition } from "../../hooks/useComposition";
 import { InfoButton } from "../layout/Section";
 import { DeviceDialog, field, primaryButton } from "./DeviceDialog";
 import { type Problem, problemText } from "../../lib/problemText";
 import { Notice } from "../ui/Notice";
 import { said } from "../../lib/notices";
 import { fillNames } from "../../lib/fillNodes";
+import { takeoverOutcomeLine } from "../../lib/takeoverOutcome";
 
 /**
  * A forced takeover (WISP 06 § Forced takeover): "My other device is lost or broken" on a standby that holds a copy, and
@@ -26,6 +28,8 @@ export function TakeoverDialog({ device, password: asks, restored, ownSet, onClo
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Problem | null>(null);
   const [refused, setRefused] = useState<"password" | "name" | null>(null);
+  // The turn could not be read: nothing was written, and Take over is offered again as Try again.
+  const [tryAgain, setTryAgain] = useState(false);
   const passwordInput = useRef<HTMLInputElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const [info, setInfo] = useState(false);
@@ -35,19 +39,20 @@ export function TakeoverDialog({ device, password: asks, restored, ownSet, onClo
   const other = device ?? t("devices.join.otherDevice");
   const ready = (!asks || !!password) && (!device || name.trim().length > 0) && lost !== null;
   const lostGroup = useRef<HTMLFieldSetElement>(null);
+  const { composing, inputProps } = useComposition();
   const submit = async () => {
     setBusy(true); setError(null); setRefused(null);
     try {
       const outcome = await engine.call("deviceTakeover", { password, name, lost: lost === true });
       // Active now: the app starts again into the gate, where the engine raises its counters and starts. The lock passed
       // in this tab carries, if it did not close during the check.
-      if (outcome.kind === "start") { await reloadIntoGate({ keepUnlocked: lockPassedNow() }); return; }
-      // A wait is never red: the network is not there yet, and nothing was refused.
-      setError(outcome.kind === "wait" ? { tone: "wait", title: t("devices.takeover.ownSetWait") }
-        : { tone: "error", title: t(outcome.kind === "removed" ? "devices.takeover.ownSetRemoved" : "devices.takeover.lostRace") });
+      const line = takeoverOutcomeLine(outcome, t);
+      if (!line) { await reloadIntoGate({ keepUnlocked: lockPassedNow() }); return; }
+      // Only a takeover that wrote and lost says a race; a turn that could not be read offers Try again.
+      setError(line.problem); setTryAgain(line.tryAgain);
     } catch (cause) {
       const key = takeoverErrorKey(cause);
-      setError(key ? said(key, t) : problemText(cause, t));
+      setError(key ? said(key, t) : problemText(cause, t)); setTryAgain(false);
       // A refused field gets the focus back with its text selected, to be typed again.
       setRefused(key === "devices.password.wrong" ? "password" : key === "devices.takeover.fail.name" ? "name" : null);
       if (key === "devices.password.wrong") focusToRetype(passwordInput.current);
@@ -82,9 +87,10 @@ export function TakeoverDialog({ device, password: asks, restored, ownSet, onClo
         </fieldset>
       )}
       {/* Enter in a field with "Lost or stolen?" still unanswered (Take over is off, so Enter would do nothing): the
-          keyboard goes to the question, the one thing left to do. */}
-      <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); if (ready && !busy) void submit(); }}
-        onKeyDown={(event) => { if (event.key === "Enter" && lost === null && event.target instanceof HTMLInputElement) { event.preventDefault(); lostGroup.current?.querySelector("input")?.focus(); } }}>
+          keyboard goes to the question, the one thing left to do. An input method's Enter confirms its candidate; asked
+          first, so every keydown answers for the end of a composition (which bubbles here from both fields). */}
+      <form className="space-y-3" {...inputProps} onSubmit={(event) => { event.preventDefault(); if (ready && !busy) void submit(); }}
+        onKeyDown={(event) => { if (!composing(event) && event.key === "Enter" && lost === null && event.target instanceof HTMLInputElement) { event.preventDefault(); lostGroup.current?.querySelector("input")?.focus(); } }}>
         {asks && <input ref={passwordInput} type="password" autoFocus autoComplete="current-password" data-testid="takeover-password" aria-label={t("devices.password.current")} placeholder={t("devices.password.current")}
           aria-invalid={refused === "password" || undefined} aria-describedby={refused === "password" ? `${id}-error` : undefined} value={password} onChange={(event) => setPassword(event.target.value)} className={field} />}
         {device && (
@@ -94,13 +100,17 @@ export function TakeoverDialog({ device, password: asks, restored, ownSet, onClo
               aria-invalid={refused === "name" || undefined} aria-describedby={refused === "name" ? `${id}-error` : undefined} value={name} onChange={(event) => setName(event.target.value)} className={field} />
           </label>
         )}
-        {busy && <p role="status" data-testid="takeover-checking" className="text-text-secondary">{t("devices.takeover.checking")}</p>}
-        {/* A wait is said as news, not as an alert. */}
-        {error && <div id={`${id}-error`} role={error.tone === "wait" ? "status" : undefined}><Notice problem={error} testId="takeover-error" className="" /></div>}
+        {/* The half-minute check, and a wait after it, are said as news, not as an alert, from a line there from the
+            start: one that comes with its text is often not read. Empty, its margins collapse into the gap there already is. */}
+        <div role="status">
+          {busy ? <p data-testid="takeover-checking" className="text-text-secondary">{t("devices.takeover.checking")}</p>
+            : error?.tone === "wait" && <Notice problem={error} testId="takeover-error" className="" />}
+        </div>
+        {error && error.tone !== "wait" && <div id={`${id}-error`}><Notice problem={error} testId="takeover-error" className="" /></div>}
         {/* Why Take over is still off while the rest is filled in: the question above, said under the fields and on the button. */}
         {lost === null && <p id={`${id}-lost-first`} data-testid="takeover-lost-first" className="text-xs text-text-muted">{t("devices.takeover.lostFirst")}</p>}
         {/* `aria-disabled`, not `disabled`, while it runs: a disabled button drops the keyboard focus to the page. */}
-        <button type="submit" data-testid="takeover-go" disabled={!ready} aria-disabled={busy || undefined} aria-busy={busy || undefined} aria-describedby={lost === null ? `${id}-lost-first` : undefined} className={primaryButton}>{t("devices.takeover.go")}</button>
+        <button type="submit" data-testid="takeover-go" disabled={!ready} aria-disabled={busy || undefined} aria-busy={busy || undefined} aria-describedby={lost === null ? `${id}-lost-first` : undefined} className={primaryButton}>{t(tryAgain ? "devices.limited.tryAgain" : "devices.takeover.go")}</button>
       </form>
     </DeviceDialog>
   );

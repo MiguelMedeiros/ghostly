@@ -3,13 +3,14 @@ import { engine } from "@ghostly/browser/platform/engine";
 import { getBrowserHost } from "@ghostly/browser/host";
 import type { EnrollFailure } from "@ghostly/browser/devices/enroll";
 import type { DeviceSetView } from "@ghostly/browser/devices/links";
-import type { WalletView } from "@ghostly/browser/shared/types";
+import type { WalletInstanceView, WalletView } from "@ghostly/browser/shared/types";
 import { useI18n, type Translate, type TranslationKey } from "../contexts/I18nContext";
 import { englishT } from "../locales/translate";
 import { DEVICE_INVITE_LIFETIME_S, TURN_NAME_BYTES, inviteLink, inviteQrSegments, readInviteCode, sanitizeDisplayText, trimEndOf } from "@ghostly/core";
 import { utf8Bytes } from "./fitText";
 import { reloadPage } from "./layerHistory";
 import { handOverUnlock } from "./lockHandover";
+import { pageProfileId } from "./profileData";
 import { activeProfileId, createProfile, currentProfile, settingsKeyFor, switchProfile } from "./profiles";
 import { protocolLinkCode } from "./url";
 import { useShownPoll } from "../hooks/useShownPoll";
@@ -181,11 +182,13 @@ const lockHashOf = (id: string): string | null => {
 /**
  * Starts the app again into the gate: where the engine outlives the page (the extension), it starts again too.
  * `keepUnlocked`: the lock this tab passed carries across this one reload (a device just added, one that took over or
- * read at start that it was replaced, `handOverUnlock`). Never from a page whose lock is closed (`useLockPassedNow`).
+ * read at start that it was replaced, `handOverUnlock`). Never from a page whose lock is closed (`useLockPassedNow`),
+ * and only for this page's own profile: when another tab made another profile the one in use, the reload opens on its lock.
  */
 export async function reloadIntoGate(options: { keepUnlocked?: boolean } = {}): Promise<void> {
   try { await getBrowserHost().restartEngine?.(); } catch { /* the reload says what is wrong now */ }
-  if (options.keepUnlocked) handOverUnlock(activeProfileId(), lockHashOf(activeProfileId()));
+  const own = pageProfileId();
+  if (options.keepUnlocked && own !== undefined && own === activeProfileId()) handOverUnlock(own, lockHashOf(own));
   reloadPage();
 }
 
@@ -207,7 +210,11 @@ export function removeErrorKey(error: unknown): TranslationKey | null {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   const reason = message.match(/^remove-([a-z-]+):/)?.[1];
   if (!reason) return null;
-  return reason === "busy" ? "devices.remove.fail.busy" : reason === "offline" ? "devices.fail.offline" : "devices.remove.fail.failed";
+  if (reason === "busy") return "devices.remove.fail.busy";
+  if (reason === "offline") return "devices.fail.offline";
+  if (reason === "unreachable") return "devices.fail.unreachable";
+  if (reason === "replaced") return "devices.fail.replaced";
+  return "devices.remove.fail.failed";
 }
 
 /** What a refused rename (`rename-<reason>:`) says; null for an error the engine did not word as one. */
@@ -415,10 +422,14 @@ export function takeDeviceLinkFromAddress(): void {
 
 /** Wallets the lost device could spend from, as the checklist names them (WISP 06 § Removing a device, "Lost or stolen?"). */
 export function lostWalletLines(wallet: WalletView | undefined): { cashu: boolean; phrase: string[]; remote: string[] } {
-  const types = new Set((wallet?.wallets ?? []).map((w) => w.type));
+  // On-chain through Bitcoin Core is a node of the person's own, reached with its RPC password: a new wallet on that node
+  // stays in the lost device's reach, so its line is the remote one. BDK (or a source not read yet) is a phrase wallet.
+  const core = (w: WalletInstanceView) => w.type === "bitcoin" && wallet?.networks?.[w.network]?.bitcoin?.providerId === "bitcoind";
+  const wallets = wallet?.wallets ?? [];
+  const types = new Set(wallets.filter((w) => !core(w)).map((w) => w.type));
   const names: Record<string, string> = { arkade: "Ark", bark: "Bark", spark: "Spark", bitcoin: "Bitcoin", fedimint: "Fedimint", usdt: "USDT" };
   const phrase = Object.entries(names).filter(([type]) => types.has(type as never)).map(([, name]) => name);
-  const remote: string[] = [];
+  const remote: string[] = wallets.some(core) ? [names.bitcoin] : [];
   for (const network of Object.values(wallet?.networks ?? {})) {
     for (const card of network?.lightnings ?? []) {
       // The Cashu mints' card is the ecash line; Breez and Fedimint are phrase wallets; a WebLN wallet lives in the lost
@@ -429,4 +440,12 @@ export function lostWalletLines(wallet: WalletView | undefined): { cashu: boolea
     }
   }
   return { cashu: types.has("cashu"), phrase, remote };
+}
+
+/**
+ * The wallets at home on the device whose signing key is `key` (WISP 06 § Wallets that stay home): Remove <device>
+ * names them, since removing that device clears their home and they open on this one instead.
+ */
+export function walletsAtHomeOn(wallet: WalletView | undefined, key: string): WalletInstanceView[] {
+  return (wallet?.wallets ?? []).filter((w) => !!key && w.home?.key === key);
 }
