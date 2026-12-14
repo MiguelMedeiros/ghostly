@@ -432,7 +432,10 @@ function listingUrls(urls: readonly string[]): string[] {
 const passing = (error: unknown): boolean => error instanceof AppFetchError
   && (error.code === "offline" || error.code === "network" || error.code === "slow" || (error.status ?? 0) >= 500 || error.status === 429 || error.status === 408);
 
-/** What one app's revocation reads in an update check met (`readRevocations`): some host answered, some read failed for a passing reason. */
+/**
+ * What one app's revocation reads in an update check met (`readRevocations`): some host answered at a place that can
+ * change (not a file at a commit, which holds nothing new), some read failed for a passing reason.
+ */
 interface RevocationsReach { answered: boolean; failed: boolean }
 
 /** An error whose message starts with its code (`<code>: words`), as it crosses the engine's RPC. */
@@ -829,6 +832,8 @@ export class Apps {
   private checking: Promise<AppCheckResult[]> | null = null;
   /** Checks in a row in which an app's publisher's files could not be reached at all (`checkApp`); 0 after one that reached them all. */
   private unreachedChecks = 0;
+  /** The stores whose last read (`refreshStores`) failed for a reason that may pass, its copy not read either. */
+  private unreachedStores = new Set<string>();
   /**
    * Runs the person started with Run anyway (`<ref> <digest>`): a removal does not cut them off. Only that run's: dropped
    * when the version starts without it, when a call finds it no longer removed, and at Uninstall.
@@ -1587,8 +1592,8 @@ export class Apps {
   /**
    * The revocations its publisher signed, read beside each URL (`ghostly-revoke.json`); none there is not an error.
    * `read` holds the files already read, which are skipped, and gets the ones read now. Null when no file answered now.
-   * `reach`, when given, learns whether a host answered (a file, or none there) and whether a read failed for a reason
-   * that may pass (offline, the host not reached or too slow, its own trouble). `former`: the app's earlier places
+   * `reach`, when given, learns whether a host answered (a file, or none there; a file at a commit says nothing new and
+   * is not an answer) and whether a read failed for a reason that may pass (offline, the host not reached or too slow, its own trouble). `former`: the app's earlier places
    * (`formerSources`), whose files at a commit are taken as they answered before (`pinnedRevocations`), not asked again
    * and not counted in `reach`: they say nothing of whether its publisher's hosts answer now.
    */
@@ -1605,11 +1610,11 @@ export class Apps {
       try {
         const file = await this.readRevocationsFile(ref, await this.fetchRevocationsOnce(url));
         if (file) (out ??= []).push(...file);
-        if (reach) reach.answered = true;
+        if (reach && !isPinnedAppUrl(url)) reach.answered = true;
         this.keepPinned(url, ref, file);
       } catch (error) {
         // Not published there (an answer), or not reachable now.
-        if (reach) { if (passing(error)) reach.failed = true; else reach.answered = true; }
+        if (reach) { if (passing(error)) reach.failed = true; else if (!isPinnedAppUrl(url)) reach.answered = true; }
         if (error instanceof AppFetchError && !passing(error)) this.keepPinned(url, ref, null);
       }
     }
@@ -1900,7 +1905,9 @@ export class Apps {
     const reads = pooled(stores, STORE_READ_PARALLEL, (s) => this.readStore(s));
     const out: AppStoreSummary[] = [];
     for (const [i, s] of stores.entries()) {
-      const { read, copy } = await reads[i]!;
+      const { read, copy, unreached } = await reads[i]!;
+      if (unreached) this.unreachedStores.add(s.key);
+      else this.unreachedStores.delete(s.key);
       // Removed meanwhile: not put back.
       const now = await this.storeRecord(s.key);
       if (!now || now.removed) continue;
@@ -1930,16 +1937,18 @@ export class Apps {
    * its last read (`behindReads`: one at a commit stays so), and stopped when it turns out not to be; otherwise only
    * once the own URL showed it.
    */
-  private async readStore(s: AddedAppStore): Promise<{ read: AppStoreRead | { ok: false; reason: string; status?: number }; copy: AppStoreRead | null }> {
+  private async readStore(s: AddedAppStore): Promise<{ read: AppStoreRead | { ok: false; reason: string; status?: number }; copy: AppStoreRead | null; unreached: boolean }> {
     const last = this.behindReads.get(s.key);
     const lastBehind = last?.url === s.url ? last : undefined;
     const unneeded = new AbortController();
     const readCopy = (at: string) => this.readStoreAt(at, s.key, s, undefined, unneeded.signal).catch((): null => null);
     const early = s.copyUrl !== undefined && lastBehind ? readCopy(s.copyUrl) : null;
     let read: AppStoreRead | { ok: false; reason: string; status?: number };
+    let failed = false;
     try {
       read = await this.readStoreAt(s.url, s.key, s, lastBehind);
     } catch (error) {
+      failed = passing(error);
       read = error instanceof AppFetchError ? { ok: false, reason: error.code, ...(error.status !== undefined && { status: error.status }) } : { ok: false, reason: "network" };
     }
     // Its own URL behind the copy of its index the person took (or not answering): that copy's read is used.
@@ -1947,7 +1956,8 @@ export class Apps {
     if (read.ok && behind) this.behindReads.set(s.key, { url: s.url, index: read.store.index, digest: read.store.digest });
     else this.behindReads.delete(s.key);
     if (!behind) unneeded.abort();
-    return { read, copy: behind && s.copyUrl !== undefined ? await (early ?? readCopy(s.copyUrl)) : null };
+    const copy = behind && s.copyUrl !== undefined ? await (early ?? readCopy(s.copyUrl)) : null;
+    return { read, copy, unreached: failed && !copy?.ok };
   }
 
   // ---------- install ----------
@@ -2336,6 +2346,8 @@ export class Apps {
     if (!apps.length) return null;
     await this.refreshStores();
     const stores = await this.stores();
+    // A store not reached (the host's own trouble) may have removed an app or carry a revocation: no app is checked.
+    const storesUnreached = stores.some((s) => this.unreachedStores.has(s.key));
     // A few apps at a time: each waits on its publisher's files (and its sources' peeks), so one after the other a
     // check took the app count times the round trip. The results stay in the installed order. An app whose check fails
     // (a bundle write refused on a full disk) is left out, as one uninstalled meanwhile is: a throw would end the check
@@ -2347,7 +2359,7 @@ export class Apps {
     const filesRead = new Set<string>();
     this.revocationFilesRead = filesRead;
     try {
-      const out = (await Promise.all(pooled(apps, APP_CHECK_PARALLEL, (app) => this.checkApp(app, stores).catch(() => null)))).filter((r) => r !== null);
+      const out = (await Promise.all(pooled(apps, APP_CHECK_PARALLEL, (app) => this.checkApp(app, stores, storesUnreached).catch(() => null)))).filter((r) => r !== null);
       this.revocationFilesChecked = filesRead;
       this.unreachedChecks = out.some((r) => r.unreached) ? this.unreachedChecks + 1 : 0;
       for (const missed of this.listingMisses.keys()) if (!read.has(missed)) this.listingMisses.delete(missed);
@@ -2372,9 +2384,10 @@ export class Apps {
 
   /**
    * One app's part of the update check (`checkNow`): its record as written; null when it is not installed any more.
-   * `unreached` when none of its publisher's files answered, every read failing for a reason that may pass.
+   * `unreached` when none of its publisher's files answered, every read failing for a reason that may pass, or when a
+   * store could not be read (`storesUnreached`).
    */
-  private async checkApp(listed: InstalledApp, stores: AddedAppStore[]): Promise<{ app: InstalledApp; outcome: AppCheckOutcome; unreached?: true } | null> {
+  private async checkApp(listed: InstalledApp, stores: AddedAppStore[], storesUnreached = false): Promise<{ app: InstalledApp; outcome: AppCheckOutcome; unreached?: true } | null> {
     if (!(await this.hasBundle(listed.bytes, listed.digest, listed.manifest))) await this.fetchFiles({ ref: listed.ref }).catch(() => {});
     const first = await this.app(listed.ref);
     if (!first) return null;
@@ -2567,9 +2580,10 @@ export class Apps {
     // record keeps the store it has at the write.
     const current = await this.app(app.ref);
     if (current?.store !== stored.store) { const { store: _s, ...rest } = app; app = { ...rest, ...(current?.store !== undefined && { store: current.store }) }; }
-    // None of its publisher's files answered (no network on the device, the host's own trouble): not marked checked, so
-    // the check at start does not take it as fresh and the scheduled one tries again soon. One not there is an answer.
-    const unreached = reach.failed && !reach.answered;
+    // None of its publisher's files answered (no network on the device, the host's own trouble), or a store did not:
+    // not marked checked, so the check at start does not take it as fresh and the scheduled one tries again soon. One
+    // not there is an answer; a file at a commit is none (it cannot hold anything new).
+    const unreached = storesUnreached || (reach.failed && !reach.answered);
     app = { ...app, ...(merged.size && { revocations: [...merged.values()] }), ...(!unreached && { checkedAt: this.now() }) };
     // Nothing new but when it was checked, marked recently (or not marked again): not written (each Apps page visit
     // checks, and a write drops the record held for the app's calls). The mark is kept fresh enough for a reload to skip

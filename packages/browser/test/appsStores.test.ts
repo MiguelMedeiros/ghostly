@@ -410,6 +410,73 @@ describe("no request with nothing installed", () => {
     store.stop();
   });
 
+  /** The requests of `net` to a URL `down(url)` names fail with that status; the rest answer as they would. */
+  function outageAt(down: (url: string) => false | number): void {
+    const real = net.fetch.getMockImplementation()! as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    net.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const status = down(String(input));
+      if (status) { net.requests.push(String(input)); return new Response("busy", { status }); }
+      return real(input, init);
+    });
+  }
+
+  it("a store not reached is not a check, even when a file at a commit answered: tried again soon, and its removal is read then", async () => {
+    const v1 = await bundle({ sources: [PINNED_URL] });
+    net.put(PINNED_URL, v1.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(v1, [PINNED_URL])] }));
+    const first = apps(net);
+    await first.addStore({ url: STORE_URL });
+    await first.preview({ store: keyOf(STORE_KEY), ref: v1.ref });
+    await first.install({ digest: v1.digest, grant: ["chat"] });
+    const [installed] = await first.list();
+    clock();
+    let down = true;
+    outageAt((url) => down && (url === STORE_URL || url === SIG_URL) && 503);
+    net.fetch.mockClear();
+    const store = apps(net, { now: () => Date.now() });
+    await store.start();
+    await pass(APP_CHECK_TIMINGS.afterStartMs);
+    const asked = net.fetch.mock.calls.map(([u]) => String(u));
+    expect(asked, "the store read: 503").toContain(STORE_URL);
+    expect(asked, "the revocations file at a commit read: 404").toContain(besideUrl(PINNED_URL, "ghostly-revoke.json"));
+    expect((await store.list())[0]!.checkedAt, "not marked checked").toBe(installed!.checkedAt);
+    // The store removes the app, and its host answers again.
+    await net.putStore(await storeFiles({ sequence: 2, apps: [listing(v1, [PINNED_URL])], removed: [{ ref: v1.ref, digest: v1.digest, reason: "Malware", at: NOW_S }] }));
+    down = false;
+    net.fetch.mockClear();
+    await pass(APP_CHECK_TIMINGS.offlineRetryMs);
+    expect(net.fetch.mock.calls.map(([u]) => String(u)), "tried again 10 minutes later, not a day later").toContain(STORE_URL);
+    const [app] = await store.list();
+    expect(app!.run, "the removal read").toMatchObject({ status: "removed" });
+    expect(app!.checkedAt, "marked checked now").toBeGreaterThan(Date.now() - APP_CHECK_TIMINGS.offlineRetryMs);
+    store.stop();
+  });
+
+  it("a publisher's place that can change not reached is not a check, even when its file at a commit answered: its revocation is read soon after", async () => {
+    const v1 = await bundle({ sources: [BUNDLE_URL, PINNED_URL] });
+    net.put(BUNDLE_URL, v1.bytes);
+    const first = apps(net);
+    await first.preview({ url: BUNDLE_URL });
+    await first.install({ digest: v1.digest, grant: ["chat"] });
+    const [installed] = await first.list();
+    clock();
+    let down = true;
+    outageAt((url) => down && url.startsWith(`${REPO}/`) && 503);
+    net.fetch.mockClear();
+    const store = apps(net, { now: () => Date.now() });
+    await store.start();
+    await pass(APP_CHECK_TIMINGS.afterStartMs);
+    expect(net.fetch.mock.calls.map(([u]) => String(u)), "the revocations file at a commit read: 404").toContain(besideUrl(PINNED_URL, "ghostly-revoke.json"));
+    expect((await store.list())[0]!.checkedAt, "not marked checked").toBe(installed!.checkedAt);
+    net.put(`${REPO}/ghostly-revoke.json`, canonicalJsonBytes([await revocation(v1.ref, [v1.digest])]));
+    down = false;
+    net.fetch.mockClear();
+    await pass(APP_CHECK_TIMINGS.offlineRetryMs);
+    expect(net.fetch.mock.calls.map(([u]) => String(u)), "tried again 10 minutes later, not a day later").toContain(`${REPO}/ghostly-revoke.json`);
+    expect((await store.list())[0]!.run, "the revocation read").toMatchObject({ status: "revoked", reason: "Leaked key" });
+    store.stop();
+  });
+
   it("a scheduled check whose read of the installed apps fails once is tried again soon, and the checks go on", async () => {
     const v1 = await bundle({ sources: [BUNDLE_URL] });
     net.put(BUNDLE_URL, v1.bytes);
