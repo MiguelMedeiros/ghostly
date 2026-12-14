@@ -63,6 +63,8 @@ interface MockChainState {
   txsById?: Map<string, { vin: { txid: string; vout: number }[]; vout?: { value: number }[] }>;
   broadcastedTxs: string[];
   failFirstEndpoint: boolean;
+  /** Every `GET /tx/:txid` answers 503 (an explorer that can't show the coins a transaction spends). */
+  failTxLookups?: boolean;
   abortedCalls: number;
 }
 
@@ -120,7 +122,9 @@ function createMockEsplora(chain: MockChainState): EscrowEsploraClient {
       }
       const txLookupMatch = /\/tx\/([0-9a-f]{64})$/iu.exec(url);
       if (txLookupMatch && (!init?.method || init.method === "GET")) {
-        const found = chain.txsById?.get(txLookupMatch[1].toLowerCase());
+        if (chain.failTxLookups) return new Response("Service Unavailable", { status: 503 });
+        const lookupTxid = txLookupMatch[1].toLowerCase();
+        const found = chain.txsById?.get(lookupTxid) ?? fixturePrevTxs.get(lookupTxid);
         if (!found) return new Response("Not found", { status: 404 });
         return new Response(JSON.stringify(found), { status: 200 });
       }
@@ -148,8 +152,17 @@ function createMockEsplora(chain: MockChainState): EscrowEsploraClient {
   });
 }
 
-function buildFundingTxHex(scriptPubKeyHex: string, sats: number, markerByte = 0x41): { txHex: string; txid: string } {
+/** The coins `buildFundingTxHex` spends, which the mock Esplora shows at `GET /tx/:txid` (a 200-sat miner fee). */
+const fixturePrevTxs = new Map<string, { vin: { txid: string; vout: number }[]; vout: { value: number }[] }>();
+
+function buildFundingTxHex(
+  scriptPubKeyHex: string,
+  sats: number,
+  markerByte = 0x41,
+  { knownInput = true }: { knownInput?: boolean } = {},
+): { txHex: string; txid: string } {
   const fakePrev = new Uint8Array(32).fill(markerByte);
+  if (knownInput) fixturePrevTxs.set(toHex(fakePrev), { vin: [], vout: [{ value: sats + 200 }] });
   const tx = {
     version: 2,
     inputs: [
@@ -1368,9 +1381,21 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     const rawPreview = await peers.buyer.ops.escrowFund({ id: escrowId, txHex });
     expect(rawPreview.status).toBe("approval_required");
     expect(rawPreview.preview).toMatchObject({ action: "fund", amountSats: 40_000, feeSats: 331 });
-    // One whose coins Esplora can't show gets no made-up fee: the preview says 0 as before.
-    const unknown = buildFundingTxHex(derived.scriptPubKeyHex, 40_000, 0x57);
-    expect((await peers.buyer.ops.escrowFund({ id: escrowId, txHex: unknown.txHex })).preview?.feeSats).toBe(0);
+    // One whose coins Esplora can't show has an unknown fee, not 0: it is refused, even confirmed with `maxFeeSats: 0`.
+    const unknown = buildFundingTxHex(derived.scriptPubKeyHex, 40_000, 0x57, { knownInput: false });
+    await expect(peers.buyer.ops.escrowFund({ id: escrowId, txHex: unknown.txHex })).rejects.toMatchObject({
+      code: "invalid_psbt_or_tx",
+      message: expect.stringMatching(/fee .*unknown/),
+    });
+    await expect(
+      peers.buyer.ops.escrowFund({ id: escrowId, txHex: unknown.txHex, confirmedOwner: true, maxFeeSats: 0 }),
+    ).rejects.toMatchObject({ code: "invalid_psbt_or_tx" });
+    // Nor does an Esplora that fails the lookup (503) price a known transaction at 0.
+    chain.failTxLookups = true;
+    await expect(
+      peers.buyer.ops.escrowFund({ id: escrowId, txHex, confirmedOwner: true, maxFeeSats: 0 }),
+    ).rejects.toMatchObject({ code: "invalid_psbt_or_tx" });
+    chain.failTxLookups = false;
     expect(chain.broadcastedTxs).toHaveLength(0);
 
     // 2. The connected wallet: it prepares first, so the approval states its fee; asked-for approval unlocks the coins.

@@ -4059,7 +4059,15 @@ export class EscrowOps {
         : undefined;
     let feeSats: number;
     if (decodedTx) {
-      feeSats = (await this.rawFundingFeeSats(m.network, decodedTx, rec.esploraUrl, policy.allowMainnet)) ?? 0;
+      // An unknown fee is not 0: no approval or `maxFeeSats` can stand for a fee nobody has seen.
+      const rawFee = await this.rawFundingFeeSats(m.network, decodedTx, rec.esploraUrl, policy.allowMainnet);
+      if (rawFee === undefined) {
+        throw new PlsEscrowError(
+          "invalid_psbt_or_tx",
+          "The miner fee of this funding transaction is unknown: Esplora could not show every coin it spends. Nothing was broadcast; try again once Esplora answers",
+        );
+      }
+      feeSats = rawFee;
     } else {
       // The deposit is addressed on the network the paying source names this chain (the same pairs the payout
       // address accepts): the in-app BDK wallet calls Mutinynet `mutinynet`, Bitcoin Core on it `signet`.

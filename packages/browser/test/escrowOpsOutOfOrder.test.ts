@@ -75,6 +75,12 @@ function createEsplora(chain: MockChain): EscrowEsploraClient {
           { status: 200 },
         );
       }
+      const txLookupMatch = /\/tx\/([0-9a-f]{64})$/iu.exec(url);
+      if (txLookupMatch && (!init?.method || init.method === "GET")) {
+        const found = fixturePrevTxs.get(txLookupMatch[1].toLowerCase());
+        if (!found) return new Response("Not found", { status: 404 });
+        return new Response(JSON.stringify(found), { status: 200 });
+      }
       if (url.endsWith("/tx") && init?.method === "POST") {
         const hex = String(init.body ?? "").trim().toLowerCase();
         const decoded = decodeTx(fromHex(hex));
@@ -86,12 +92,16 @@ function createEsplora(chain: MockChain): EscrowEsploraClient {
   });
 }
 
+const fixturePrevTxs = new Map<string, { vin: never[]; vout: { value: number }[] }>();
+
 function buildFundingTxHex(scriptPubKeyHex: string, sats: number): { txHex: string; txid: string } {
+  const prev = new Uint8Array(32).fill(0x33);
+  fixturePrevTxs.set(toHex(prev), { vin: [], vout: [{ value: sats + 200 }] });
   const tx = {
     version: 2,
     inputs: [
       {
-        txid: new Uint8Array(32).fill(0x33),
+        txid: prev,
         vout: 0,
         scriptSig: new Uint8Array(0),
         sequence: 0xfffffffd,
