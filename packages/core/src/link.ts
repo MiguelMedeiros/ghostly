@@ -13,7 +13,7 @@ import { PKARR_FUTURE_SKEW_MS } from "./pkarr";
 import type { ServiceAd } from "./services";
 import type { SignalSight } from "./signal";
 import { RelaysFailedError } from "./relay";
-import { budgetRetryMs, isDiscoveryBudgetError, type PkarrTransport } from "./transport";
+import { budgetRetryMs, isDiscoveryBudgetError, publishAskedAgainIn, type PkarrTransport } from "./transport";
 import { traceLink } from "./linkTrace";
 
 /**
@@ -70,6 +70,36 @@ export const OFFER_FAST_MS = 10_000;
 export const OFFER_STEP_MAX = 4;
 /** An offer to a saved contact is looked at for an answer as long as its attempt lasts (`CONNECT_TIMEOUT_MS`), not 45 s. */
 export const OFFER_LOOK_MS = 90_000;
+/**
+ * The reads a minute that the looks for answers to offers whose contact still holds a dead session (`setFastPoll`'s
+ * `shared`: a resume after a run that ended with no goodbye) take between them, over one transport (an app's relays):
+ * each such offer waits between looks at least their count's share of a minute (`offerLookWait`), so one alone looks
+ * at the relays' fast pace, and ten at once every 20 s each. Such a contact answers only once it finds the session
+ * gone. A daemon killed with 14 chats live and started again at once resumed 10 of them, each looking every 2 s while
+ * its contact had not yet (5 to 18 s with node-datachannel): the relays' minute was spent in 10 to 14 s, the answers
+ * out from 7 s on were read only a minute later, and most chats were live again at 61 to 74 s (bug hunt, 2026-11-25).
+ * Not after a goodbye: the contact watches for this app then, and answers in a second or two, which the looks at the
+ * fast pace find (14 of 14 chats live in 9 s, against 11 of 14 in a minute shared). The chat on screen looks at its own pace.
+ */
+export const OFFER_LOOKS_PER_MINUTE = 30;
+/** The longest an offer's share makes it wait between looks: ten offers' share (`RESUMES_AT_ONCE` chats resume at once). */
+export const OFFER_LOOK_WAIT_MAX_MS = 20_000;
+/** The links looking for an answer to an offer of theirs that shares its looks (`OFFER_LOOKS_PER_MINUTE`), over each transport. */
+const offerLookers = new WeakMap<PkarrTransport, Set<object>>();
+/** Counts `looker` among the links looking for an answer to such an offer over `transport` while `looking`, or no longer: how many there are. */
+export function countOfferLooker(transport: PkarrTransport, looker: object, looking: boolean): number {
+  let lookers = offerLookers.get(transport);
+  if (!lookers) offerLookers.set(transport, lookers = new Set());
+  if (looking) lookers.add(looker); else lookers.delete(looker);
+  return lookers.size;
+}
+/**
+ * The shortest wait between looks for an answer to an offer, one of `lookers` over the same relays
+ * (`OFFER_LOOKS_PER_MINUTE`), up to `OFFER_LOOK_WAIT_MAX_MS`.
+ */
+export function offerLookWait(lookers: number): number {
+  return Math.min(OFFER_LOOK_WAIT_MAX_MS, Math.round(lookers * 60_000 / OFFER_LOOKS_PER_MINUTE));
+}
 /**
  * The first fast reads after a new offer or answer of this side's went out are signaling (`PkarrRequestOptions.signal`),
  * as the reads for the answer to an offer to a saved contact are all along. An answer's: the offer it answered may be
@@ -171,6 +201,15 @@ export function unusedInviteWait(age: number, interval: number, readers: number)
  */
 export const TRANSPORTS_GONE_MS = 2 * 60_000;
 const PUBLISH_RETRY_MS = 4_000;
+/**
+ * The longest a publish that failed waits to go again (not for the relays' budget, `retryDelay`): when the relays
+ * refuse it here without being asked, it goes when one is asked again (the probe, every 15 s, while every one is left
+ * alone for failing); when they were asked and failed it, twice as long at each failure in a row from
+ * `PUBLISH_RETRY_MS`. Every 4 s for good, an idle daemon with 400 chats and its relays out of reach tried 6,000
+ * publishes a minute, each refused without a request (3.5% of a core). A relay that answers again, the network back, and
+ * anything new to say go at once all the same (`discoveryRecovered`, `networkBack`, `publish`).
+ */
+const PUBLISH_RETRY_MAX_MS = 60_000;
 /**
  * A packet the relays' request budget held back goes again when the budget frees a request, and at least this often
  * meanwhile: each refusal keeps it first in line for that request (`WRITE_FIRST_MS`), and costs no request itself.
@@ -339,6 +378,8 @@ export class LinkSession {
   private upkeepOnly = false;
   /** The last write this link asked for was a background one (`retryDelay`). */
   private wroteInBackground = false;
+  /** Publishes that failed in a row since the last one went out or the network came back, the budget's waits aside (`retryDelay`). */
+  private publishFailures = 0;
   /** The records built for a packet that did not go out, and what they say: a try again of the same reuses them (`publishOnce`). */
   private unsent: { says: string; built: ReturnType<typeof buildLinkRecords> } | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -355,6 +396,8 @@ export class LinkSession {
   private fastPollUntil = 0;
   /** An offer to a saved contact is out: from then on its fast window looks less often (`OFFER_FAST_MS`); 0 for none. */
   private fastStepsAfter = 0;
+  /** That offer's looks share the relays' minute with the other such offers' (`OFFER_LOOKS_PER_MINUTE`). */
+  private offerShared = false;
   /** Fast reads still signaling since this side's last new offer or answer went out (`SIGNAL_OUT_READS`). */
   private signalReadsLeft = 0;
   /** Fast reads still signaling while the contact's offer is due (`SIGNAL_DUE_READS`). */
@@ -394,9 +437,12 @@ export class LinkSession {
     return this.publishing !== null || this.firstPublishTimer !== null || Date.now() - this.lastPublishedAt < withinMs;
   }
   private discoveryErrors: Partial<Record<"publish" | "read", string>> = {};
+  /** When the device's network last came back (`networkBack`): a read or publication started before failed for want of it. */
+  private networkBackAt = -Infinity;
   /** The last read was not answered by the network: it failed, or the transport handed back a copy it kept (`discoveryRecovered`). */
   private readMissed = false;
   private unsubscribe: (() => void) | null = null;
+  private unsubscribeKey: (() => void) | null = null;
   private presence: PeerPresence = { online: false, lastPacketAt: 0, services: null };
   /**
    * When the last read of the peer's record that the network answered began (0: none yet in this run). A read that
@@ -454,6 +500,7 @@ export class LinkSession {
     this.scheduleHeartbeat();
     // A relay that answers again after failing: look and publish now, not at this link's pace (which may be minutes).
     this.unsubscribe = this.transport.subscribe?.(change => { if (change === "recovered") this.discoveryRecovered(); }) ?? null;
+    this.unsubscribeKey = this.transport.subscribeKey?.(this.peerPubKeyZ32, () => this.lookNow(), { automatic: true }) ?? null;
     void this.poll();
   }
 
@@ -493,12 +540,15 @@ export class LinkSession {
     this.silent = !announce;
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.unsubscribeKey?.();
+    this.unsubscribeKey = null;
     if (this.pollTimer) clearTimeout(this.pollTimer);
     if (this.heartbeatTimer) clearTimeout(this.heartbeatTimer);
     if (this.publishRetryTimer) clearTimeout(this.publishRetryTimer);
     if (this.firstPublishTimer) clearTimeout(this.firstPublishTimer);
     this.pollTimer = this.heartbeatTimer = this.publishRetryTimer = this.firstPublishTimer = null;
     countUnusedInvite(this.transport, this, false);
+    countOfferLooker(this.transport, this, false);
     this.rtcSignal = null;
     this.callSignal = null;
     this.presenceDueOut = false;
@@ -524,11 +574,13 @@ export class LinkSession {
 
   /**
    * Signaling in progress: look fast. `offer`: this side's offer to a saved contact, whose answer may be a while
-   * (`OFFER_FAST_MS`): fast at first, then less often.
+   * (`OFFER_FAST_MS`): fast at first, then less often. `shared`: such an offer whose contact still holds a dead session,
+   * whose looks share the relays' minute with the others' (`OFFER_LOOKS_PER_MINUTE`).
    */
-  setFastPoll(fast: boolean, offer = false): void {
+  setFastPoll(fast: boolean, offer = false, shared = false): void {
     this.fastPollUntil = fast ? Date.now() + (offer ? OFFER_LOOK_MS : FAST_POLL_MAX_MS) : 0;
     this.fastStepsAfter = fast && offer ? Date.now() + OFFER_FAST_MS : 0;
+    this.offerShared = fast && offer && shared;
     // The signal this window is for goes out next (`SIGNAL_OUT_READS`): the reads left for the last one end, and so do
     // those for the contact's (`SIGNAL_DUE_READS`).
     this.signalReadsLeft = this.dueSignalReadsLeft = 0;
@@ -698,6 +750,24 @@ export class LinkSession {
   }
 
   /**
+   * The device's network came back: a read or publication error from while it was away says nothing now. It goes at
+   * once, a pending publication is sent now, and an in-flight read from before is followed by a fresh one.
+   */
+  networkBack(): void {
+    this.networkBackAt = Date.now();
+    // What failed on the network before is no reason to wait now.
+    this.publishFailures = 0;
+    const hadPublish = !!this.discoveryErrors.publish;
+    if (this.discoveryErrors.read || hadPublish) {
+      this.discoveryErrors = {};
+      this.events.onDiscoveryError?.(null);
+    }
+    if (!this.running) return;
+    if (hadPublish || this.publishRetryTimer) void this.publish().catch(() => {});
+    if (this.polling) this.pollAgain = true;
+  }
+
+  /**
    * The peer's packet is at hand now (a member of the group carried it, `CarriedTransport`): read it. A read under way
    * may be past the point where it would see it, so another follows that one at once rather than at the pace's wait.
    */
@@ -722,7 +792,12 @@ export class LinkSession {
     const stepping = this.fastStepsAfter ? Date.now() - this.fastStepsAfter : -1;
     // Counted among the app's unused invites while read as one (below).
     const unused = countUnusedInvite(this.transport, this, pace === "background" && since >= 0 && !this.presence.online && this.invite());
-    if (pace === "fast" && stepping >= 0) return Math.min(OFFER_STEP_MAX * interval, Math.max(2 * interval, stepping));
+    // Looking for the answer to an offer of mine that shares its looks, not on screen (`OFFER_LOOKS_PER_MINUTE`).
+    const looking = pace === "fast" && this.offerShared && this.fastStepsAfter > 0 && this.rtcSignalOut !== null && !this.active;
+    const lookers = countOfferLooker(this.transport, this, looking);
+    const shared = looking ? offerLookWait(lookers) : 0;
+    if (pace === "fast" && stepping >= 0) return Math.max(shared, Math.min(OFFER_STEP_MAX * interval, Math.max(2 * interval, stepping)));
+    if (shared) return Math.max(shared, interval);
     if (pace === "fast" || pace === "connected" || since < 0) return interval;
     // An invite nobody used, or a joined one whose inviter never came, no longer awaited: the older it is, the less often
     // it is read, as far as their count needs. Nobody there: an inviter gone may have left a packet, its goodbye, before the join.
@@ -790,17 +865,20 @@ export class LinkSession {
     if (this.publishRetryTimer) clearTimeout(this.publishRetryTimer);
     this.publishRetryTimer = null;
     this.publishing = (async () => {
+      let attemptStarted = Date.now();
       try {
         do {
           this.publishAgain = false;
+          attemptStarted = Date.now();
           await this.publishOnce(this.running, this.upkeepOnly);
         } while (this.publishAgain && this.running);
       } catch (error) {
         // A signal that is not published is a call that never rings: try again. Held back by the relays' request
         // budget, it goes as soon as the budget frees a request, and nothing is wrong meanwhile.
         if (this.running) {
-          if (!isDiscoveryBudgetError(error)) this.discoveryResult("publish", error);
-          this.publishRetryTimer = setTimeout(() => void this.publish(true).catch(() => {}), this.retryDelay(error));
+          const beforeNetworkBack = attemptStarted < Math.min(this.networkBackAt, Date.now());
+          if (!isDiscoveryBudgetError(error) && !beforeNetworkBack) this.discoveryResult("publish", error);
+          this.publishRetryTimer = setTimeout(() => void this.publish(true).catch(() => {}), beforeNetworkBack ? 0 : this.retryDelay(error));
         }
         throw error;
       } finally {
@@ -857,6 +935,7 @@ export class LinkSession {
       keptMessages = built.keptMessages;
       await this.transport.publish(this.identity, built.records, options);
       this.unsent = null;
+      this.publishFailures = 0;
     } catch (error) {
       const ms = Date.now() - started, waiting = isDiscoveryBudgetError(error);
       traceLink(this.identity.pubKeyZ32, "publish", { ms, rtc: !!rtcSignal, error: String(error), ...(waiting && { waiting, retryInMs: error.retryInMs }) });
@@ -889,9 +968,15 @@ export class LinkSession {
   /**
    * When a publish that failed goes again: when the relays' budget frees a request, if that held it back; a chat's or a
    * group's write within `PUBLISH_RETRY_MS` meanwhile, which keeps it first in line, a background one when its share frees.
+   * Any other failure: when the relays, each refusing it here now, ask one again (`publishAskedAgainIn`: a try before is
+   * refused the same way, and that one is the request that finds them back), else after `PUBLISH_RETRY_MS`, twice as
+   * long at each failure in a row; within `PUBLISH_RETRY_MAX_MS` either way.
    */
   private retryDelay(error: unknown): number {
-    if (!isDiscoveryBudgetError(error)) return PUBLISH_RETRY_MS;
+    if (!isDiscoveryBudgetError(error)) {
+      const backoff = PUBLISH_RETRY_MS * 2 ** Math.min(this.publishFailures++, 8);
+      return Math.min(PUBLISH_RETRY_MAX_MS, Math.max(PUBLISH_RETRY_MS, publishAskedAgainIn(error) || backoff));
+    }
     return budgetRetryMs(error, BUDGET_RETRY_MIN_MS, this.wroteInBackground ? BACKGROUND_RETRY_MAX_MS : PUBLISH_RETRY_MS);
   }
 
@@ -937,6 +1022,8 @@ export class LinkSession {
       const packet = await this.transport.resolve(this.peerPubKeyZ32, { background, urgent: pace === "fast", ...(signal && { signal }), ...(watch && { watch }), ...(departed && { departed }), ...(awaited && { awaited }), ...(resume && { resume }) }, false)
         .catch((error: unknown) => { if (!(error instanceof RelaysFailedError)) throw error; unread = error; return error.kept; });
       if (!this.running) return;
+      const beforeNetworkBack = started < Math.min(this.networkBackAt, Date.now());
+      if (unread && beforeNetworkBack) { unread = undefined; this.pollAgain = true; }
       this.discoveryResult("read", unread);
       const ms = Date.now() - started;
       const wasOnline = this.presence.online, wasSeen = this.presence.lastPacketAt;
@@ -1032,7 +1119,9 @@ export class LinkSession {
       if (this.running) {
         traceLink(this.identity.pubKeyZ32, "poll", { ms: Date.now() - started, error: String(error) });
         // A read the relays' request budget held back (nothing known yet to answer from) is a wait: the next poll reads.
-        if (isDiscoveryBudgetError(error)) heldBackMs = error.retryInMs; else {
+        if (isDiscoveryBudgetError(error)) heldBackMs = error.retryInMs;
+        else if (started < Math.min(this.networkBackAt, Date.now())) this.pollAgain = true;
+        else {
           this.discoveryResult("read", error);
           this.events.onStatus?.("error");
         }
@@ -1051,8 +1140,9 @@ export class LinkSession {
         // The interval is a period, counted from the start of this read: a read that took long (a key
         // nobody has yet, a relay asking its DHT) does not push the next one further out. A read the budget held back
         // reads again when it frees a request, where the relays take it in turn per key (`READ_TURN_MS` in relay.ts):
-        // at the next poll, the chats that had just taken a request took the next.
-        const wait = heldBackMs !== undefined ? Math.min(interval, Math.max(BUDGET_RETRY_MIN_MS, heldBackMs)) : Math.max(MIN_POLL_GAP_MS, interval - (Date.now() - started));
+        // at the next poll, the chats that had just taken a request took the next. A clock set back during the read is no
+        // time taken: counted as less than none, the next read waited for as long as the clock went back.
+        const wait = heldBackMs !== undefined ? Math.min(interval, Math.max(BUDGET_RETRY_MIN_MS, heldBackMs)) : Math.max(MIN_POLL_GAP_MS, interval - Math.max(0, Date.now() - started));
         this.events.onPoll?.({ polling: false, nextInMs: wait });
         this.pollTimer = setTimeout(() => {
           this.pollTimer = null;

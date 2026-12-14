@@ -10,6 +10,8 @@ type Bytes = typeof import("../src/bytes");
 type Proto = { toBase64?: (this: Uint8Array, options?: { alphabet?: string; omitPadding?: boolean }) => string };
 const proto = Uint8Array.prototype as Proto;
 const held = Object.getOwnPropertyDescriptor(Uint8Array.prototype, "toBase64");
+type Decoder = (str: string, options?: { alphabet?: string }) => Uint8Array;
+const heldFrom = Object.getOwnPropertyDescriptor(Uint8Array, "fromBase64");
 
 /** bytes.ts read fresh, with `toBase64` on the prototype as given (absent: `undefined`). */
 async function loadWith(toBase64: Proto["toBase64"]): Promise<Bytes> {
@@ -19,7 +21,17 @@ async function loadWith(toBase64: Proto["toBase64"]): Promise<Bytes> {
   return import("../src/bytes");
 }
 
+/** bytes.ts read fresh, with `Uint8Array.fromBase64` as given (absent: `undefined`). */
+async function loadWithDecoder(fromBase64: Decoder | undefined): Promise<Bytes> {
+  if (fromBase64) Object.defineProperty(Uint8Array, "fromBase64", { value: fromBase64, configurable: true, writable: true });
+  else delete (Uint8Array as { fromBase64?: Decoder }).fromBase64;
+  vi.resetModules();
+  return import("../src/bytes");
+}
+
 afterEach(() => {
+  if (heldFrom) Object.defineProperty(Uint8Array, "fromBase64", heldFrom);
+  else delete (Uint8Array as { fromBase64?: Decoder }).fromBase64;
   if (held) Object.defineProperty(Uint8Array.prototype, "toBase64", held);
   else delete proto.toBase64;
   vi.resetModules();
@@ -71,6 +83,65 @@ describe("base64 encoding", () => {
     for (const b of samples()) {
       expect(toBase64(b)).toBe(expected(b).std);
       expect(toBase64Url(b)).toBe(expected(b).url);
+    }
+  });
+});
+
+/*
+ * Decoding is on the same paths (a contact's shared app answers in base64url `ph` chunks, files/3 chunks), so it also
+ * takes the runtime's `Uint8Array.fromBase64` where there is one; whatever that refuses goes through atob as before.
+ */
+describe("base64 decoding", () => {
+  /** Texts the native decoder refuses but the old code read or threw on: the result must stay the old one. */
+  const odd = ["ab+/", "ab-_", "ab=", "a", "a*b", "ab==", "a b c d", "\t", "Q--\n w", "abc==", "ab=c", "YR==", "YQ", ""];
+  const old = (s: string, url: boolean): string => {
+    try {
+      let b = url ? s.replace(/-/g, "+").replace(/_/g, "/") : s;
+      if (url) while (b.length % 4) b += "=";
+      return Buffer.from(atob(b), "latin1").toString("hex");
+    } catch {
+      return "throws";
+    }
+  };
+  const hex = (read: () => Uint8Array): string => {
+    try {
+      return Buffer.from(read()).toString("hex");
+    } catch {
+      return "throws";
+    }
+  };
+
+  it("uses the runtime's Uint8Array.fromBase64 where there is one", async () => {
+    const native = vi.fn((s: string, options?: { alphabet?: string }) => new Uint8Array(Buffer.from(s, options?.alphabet === "base64url" ? "base64url" : "base64")));
+    const { fromBase64, fromBase64Url } = await loadWithDecoder(native);
+    const chunk = Uint8Array.from({ length: 16 * 1024 + 1 }, (_, i) => i & 255);
+    expect(Buffer.from(fromBase64Url(expected(chunk).url)).equals(Buffer.from(chunk))).toBe(true);
+    expect(native).toHaveBeenLastCalledWith(expected(chunk).url, { alphabet: "base64url" });
+    expect(Buffer.from(fromBase64(expected(chunk).std)).equals(Buffer.from(chunk))).toBe(true);
+    expect(native).toHaveBeenLastCalledWith(expected(chunk).std, { alphabet: "base64" });
+  });
+
+  it("without a native decoder, reads and refuses what it did before", async () => {
+    const { fromBase64, fromBase64Url, bytesEqual } = await loadWithDecoder(undefined);
+    for (const b of samples()) {
+      expect(bytesEqual(fromBase64(expected(b).std), b)).toBe(true);
+      expect(bytesEqual(fromBase64Url(expected(b).url), b)).toBe(true);
+    }
+    for (const s of odd) {
+      expect(hex(() => fromBase64(s))).toBe(old(s, false));
+      expect(hex(() => fromBase64Url(s))).toBe(old(s, true));
+    }
+  });
+
+  it.runIf(typeof heldFrom?.value === "function")("the runtime's own decoder gives the same bytes, and the same refusals, as before", async () => {
+    const { fromBase64, fromBase64Url, bytesEqual } = await loadWithDecoder(heldFrom!.value as Decoder);
+    for (const b of samples()) {
+      expect(bytesEqual(fromBase64(expected(b).std), b)).toBe(true);
+      expect(bytesEqual(fromBase64Url(expected(b).url), b)).toBe(true);
+    }
+    for (const s of odd) {
+      expect(hex(() => fromBase64(s))).toBe(old(s, false));
+      expect(hex(() => fromBase64Url(s))).toBe(old(s, true));
     }
   });
 });

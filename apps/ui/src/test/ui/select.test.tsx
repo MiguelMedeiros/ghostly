@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { Select, type SelectOption } from "../../components/ui/Select";
@@ -243,6 +243,43 @@ describe("Select", () => {
       await user.click(screen.getByText("Domain lookups"));
       expect(combobox()).toHaveAttribute("aria-expanded", "true");
     });
+
+    it("focuses the combobox on a WebKit tap or click that does not focus buttons, dismissing an active input and keeping Escape off the dialog", async () => {
+      const onClose = vi.fn();
+      function InDialogWithInput() {
+        const ref = useRef<HTMLDivElement>(null);
+        useDialogFocus(ref, onClose);
+        return (
+          <div ref={ref} role="dialog" tabIndex={-1}>
+            <input aria-label="Status text" />
+            <Picker />
+          </div>
+        );
+      }
+      const { user } = renderApp(<InDialogWithInput />);
+      const field = screen.getByRole("textbox", { name: "Status text" });
+      act(() => field.focus());
+      expect(field).toHaveFocus();
+
+      // WebKit fires click on <button> without focusing the button itself (leaving the input or body active).
+      fireEvent.click(combobox());
+      expect(combobox()).toHaveAttribute("aria-expanded", "true");
+      expect(combobox()).toHaveFocus();
+
+      // Arrow keys and Escape now reach Select instead of closing the enclosing dialog.
+      await user.keyboard("{ArrowDown}");
+      expect(active()).toBe("cloudflare");
+      await user.keyboard("{Escape}");
+      expect(combobox()).toHaveAttribute("aria-expanded", "false");
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Re-opening and clicking the trigger again in WebKit (where body was active) closes and keeps focus on the combobox.
+      fireEvent.click(combobox());
+      act(() => combobox().blur());
+      fireEvent.click(combobox());
+      expect(combobox()).toHaveAttribute("aria-expanded", "false");
+      expect(combobox()).toHaveFocus();
+    });
   });
 
   it("does nothing when disabled", async () => {
@@ -252,9 +289,121 @@ describe("Select", () => {
     expect(combobox()).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("keeps the small size small with a mouse, and a finger's 44 px on a phone", () => {
-    renderApp(<Picker size="sm" />);
-    expect(combobox()).toHaveClass("min-h-8", "max-md:min-h-11");
+  it("keeps the small size small with a mouse, and a finger's 44 px on every touch screen (landscape phones included)", async () => {
+    const { user } = renderApp(<>
+      <Picker size="sm" />
+      <Select aria-label="Regular" value="a" onChange={() => {}} options={[{ value: "a", label: "Alpha" }]} />
+    </>);
+    expect(combobox()).toHaveClass("min-h-8", "touch:min-h-11");
+    expect(screen.getByRole("combobox", { name: "Regular" })).toHaveClass("min-h-10", "touch:min-h-11");
+    await user.click(combobox());
+    for (const option of screen.getAllByRole("option")) {
+      expect(option).toHaveClass("min-h-10", "touch:min-h-11");
+    }
+  });
+
+  it("places an upward-flipped list above the button using layout-viewport bottom when the iOS keyboard shrinks visualViewport", async () => {
+    const originalInnerHeight = window.innerHeight;
+    const originalVisualViewport = window.visualViewport;
+    const vpEvents = new EventTarget();
+    let offsetTop = 0;
+    const fakeViewport = {
+      width: 390,
+      height: 508,
+      get offsetTop() { return offsetTop; },
+      offsetLeft: 0,
+      pageTop: 0,
+      pageLeft: 0,
+      scale: 1,
+      addEventListener: vpEvents.addEventListener.bind(vpEvents),
+      removeEventListener: vpEvents.removeEventListener.bind(vpEvents),
+      dispatchEvent: vpEvents.dispatchEvent.bind(vpEvents),
+    };
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: fakeViewport });
+    try {
+      const { user } = renderApp(<Picker />);
+      const trigger = combobox();
+      vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(() => ({
+        x: 24, y: 380, left: 24, top: 380, right: 366, bottom: 424, width: 342, height: 44, toJSON: () => ({}),
+      }));
+      const scrollSpy = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(280);
+      try {
+        await user.click(trigger);
+        const list = listOf(trigger);
+        expect(list).toHaveAttribute("data-placement", "top");
+        // Fixed bottom is measured from window.innerHeight (844), so 844 - 468 = 376 (4 px above trigger.top = 380).
+        expect(list.style.bottom).toBe("468px");
+        expect(window.innerHeight - parseFloat(list.style.bottom)).toBe(376);
+
+        // If visualViewport scrolls (offsetTop shifts down by 30 px), maxHeight updates on visualViewport scroll.
+        offsetTop = 30;
+        vpEvents.dispatchEvent(new Event("scroll"));
+        await new Promise((frame) => requestAnimationFrame(() => setTimeout(frame, 20)));
+        expect(list.style.maxHeight).toBe("320px");
+        offsetTop = 100;
+        vpEvents.dispatchEvent(new Event("scroll"));
+        await new Promise((frame) => requestAnimationFrame(() => setTimeout(frame, 20)));
+        expect(list.style.maxHeight).toBe("268px");
+      } finally {
+        scrollSpy.mockRestore();
+      }
+    } finally {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: originalInnerHeight });
+      Object.defineProperty(window, "visualViewport", { configurable: true, value: originalVisualViewport });
+    }
+  });
+
+  it("does not subtract the bottom home-indicator inset when an installed PWA or Android keyboard shrinks innerHeight with visualViewport", async () => {
+    const originalInnerHeight = window.innerHeight;
+    const originalVisualViewport = window.visualViewport;
+    const realComputed = window.getComputedStyle;
+    const vpEvents = new EventTarget();
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 300 });
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: {
+        width: 390, height: 300, offsetTop: 0, offsetLeft: 0, pageTop: 0, pageLeft: 0, scale: 1,
+        addEventListener: vpEvents.addEventListener.bind(vpEvents),
+        removeEventListener: vpEvents.removeEventListener.bind(vpEvents),
+        dispatchEvent: vpEvents.dispatchEvent.bind(vpEvents),
+      },
+    });
+    document.documentElement.dataset.keyboard = "true";
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element, pseudo?: string | null) => {
+      const style = realComputed.call(window, el, pseudo);
+      if (el instanceof HTMLElement && el.style.position === "fixed" && el.style.visibility === "hidden" && el.style.pointerEvents === "none") {
+        return new Proxy(style, {
+          get(target, prop, receiver) {
+            if (prop === "paddingBottom") return "34px";
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+      }
+      return style;
+    });
+    try {
+      const { user } = renderApp(<Picker />);
+      const trigger = combobox();
+      vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(() => ({
+        x: 24, y: 80, left: 24, top: 80, right: 366, bottom: 124, width: 342, height: 44, toJSON: () => ({}),
+      }));
+      const scrollSpy = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(280);
+      try {
+        await user.click(trigger);
+        const list = listOf(trigger);
+        // Room below is 300 - 8 (EDGE) - 124 (bottom) - 4 = 164 px (the 34 px home bar is under the keyboard).
+        expect(list.style.maxHeight).toBe("164px");
+      } finally {
+        scrollSpy.mockRestore();
+      }
+    } finally {
+      delete document.documentElement.dataset.keyboard;
+      vi.restoreAllMocks();
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: originalInnerHeight });
+      Object.defineProperty(window, "visualViewport", { configurable: true, value: originalVisualViewport });
+    }
   });
 
   it("submits its value with a form through a hidden input when named", () => {

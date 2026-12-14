@@ -224,22 +224,28 @@ export class ProviderSources<P extends Connectable> {
 
   /**
    * Retry, now: the wait before the next attempt is skipped (a connected source reads its balance now, whatever
-   * the wait its failed reads earned). Resolves when the attempt ends.
+   * the wait its failed reads earned). Resolves when the attempt ends. A read already under way may have started
+   * before what Retry is for: one more comes right after it (this resolves at once), never two at once.
    */
   retryNow(): Promise<void> {
     if (this.stopped) return Promise.resolve();
-    if (this.provider) { this.reads.forget("balance"); return this.refresh(); }
+    if (this.provider) {
+      this.reads.forget("balance");
+      if (this.reading) { this.changedMeanwhile = true; return Promise.resolve(); }
+      return this.refresh();
+    }
     clearTimeout(this.retry);
     return this.ensureReady(true);
   }
 
   /**
    * The app is back (in front, online, the computer woke): a source that is not connected is tried now, and
-   * a connected one reads its balance now.
+   * a connected one reads its balance now, unless a read is under way: a slow source got one more read each time
+   * the window came back to the front (every 5 s at most), up to three at once on a source taking 15 s.
    */
   wake() {
     if (this.stopped) return;
-    if (this.provider) { this.reads.forget("balance"); void this.refresh(); return; }
+    if (this.provider) { this.reads.forget("balance"); if (!this.reading) void this.refresh(); return; }
     if (this.failures && !this.connecting) void this.retryNow();
   }
 

@@ -97,6 +97,15 @@ describe("a backup's start", () => {
     await backup(paths, { exportSnapshot: async (path) => writeFileSync(path, "STORE", { mode: 0o600 }) });
     expect(readdirSync(paths.dir).sort()).toEqual([`.ghostly-backup-${process.ppid}-0a1b2c3d4e5f.partial`, "db", "files", "other.partial-999999999-0a1b2c3d4e5f", `out.ghostly-backup`, `out.ghostly-backup.partial-${process.ppid}-0a1b2c3d4e5f`]);
   });
+
+  // In a folder others write to (/tmp), another account's stopped backup (its file not this account's to remove, EPERM),
+  // or a folder under that name (EISDIR), failed every backup into it, with no backup written.
+  it("writes the backup when a half-written one beside --out cannot be removed", async () => {
+    const paths = profile("backup-partial-stuck");
+    mkdirSync(join(paths.dir, ".ghostly-backup-999999999-0a1b2c3d4e5f.partial"));
+    await backup(paths, { exportSnapshot: async (path) => writeFileSync(path, "STORE", { mode: 0o600 }) });
+    expect(readdirSync(paths.dir).sort()).toEqual([".ghostly-backup-999999999-0a1b2c3d4e5f.partial", "db", "files", "out.ghostly-backup"]);
+  });
 });
 
 describe("a profile's start", { timeout: 120_000 }, () => {
@@ -122,11 +131,11 @@ describe("a profile's start", { timeout: 120_000 }, () => {
 
 describe("a one-shot backup stopped", { timeout: 120_000 }, () => {
   // Ctrl-C exits 130 with the `interrupted` error; a service manager's stop, `timeout` and a dropped SSH session
-  // (SIGTERM, SIGHUP) still end it by that signal, as before, its files removed first.
+  // (SIGTERM, SIGHUP) answer the same way, with the exit a shell read when that signal ended it (143, 129).
   it.each([
     ["SIGINT", 130, null],
-    ["SIGTERM", null, "SIGTERM"],
-    ["SIGHUP", null, "SIGHUP"],
+    ["SIGTERM", 143, null],
+    ["SIGHUP", 129, null],
   ] as const)("by %s leaves neither the store in db/ nor the half-written backup beside --out", async (signal, code, ended) => {
     const dir = home(`backup-interrupt-${signal}`);
     const paths = profilePaths(dir, "default");
@@ -153,6 +162,7 @@ describe("a one-shot backup stopped", { timeout: 120_000 }, () => {
     run.child.kill(signal);
     expect(await run.exited(20_000)).toBe(code);
     expect(run.child.signalCode).toBe(ended);
+    expect(run.lines.at(-1)).toMatchObject({ error: { code: "interrupted" } });
     expect(readdirSync(paths.db).filter((name) => name.startsWith("backup-store-"))).toEqual([]);
     expect(readdirSync(outDir)).toEqual([]);
   });

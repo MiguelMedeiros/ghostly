@@ -74,6 +74,26 @@ describe("a 1:1 voice message that needs an answer or is on its way", () => {
     await vi.waitFor(() => expect(lastAction()?.action).toBe("resume"));
   });
 
+  it("Pause pressed from the keyboard leaves the focus on Resume, where Enter resumes it", async () => {
+    const message = voice();
+    const id = message.file!.id;
+    const moving = { state: "transferring", direction: "in", transferred: 34 * MB, size: message.file!.size } as const;
+    fakeEngine.update({ links: [linkView({ id: "link-1" })], transfers: { [id]: moving } });
+    const { user } = show(message);
+    const pause = screen.getByTestId("voice-pause-transfer");
+    pause.focus();
+    await user.keyboard("{Enter}");
+    await vi.waitFor(() => expect(lastAction()?.action).toBe("pause"));
+    act(() => {
+      fakeEngine.update({ transfers: { [id]: { ...moving, stage: "paused", pausedBy: "me" } } });
+      // Chromium says the focus left the button as it takes it out, to nothing.
+      if (!pause.isConnected) fireEvent.focusOut(pause);
+    });
+    expect(document.activeElement).toBe(screen.getByTestId("voice-resume-transfer"));
+    await user.keyboard("{Enter}");
+    await vi.waitFor(() => expect(lastAction()?.action).toBe("resume"));
+  });
+
   it("one of mine waiting for the contact's answer can be cancelled", async () => {
     const message = voice("me");
     const id = message.file!.id;
@@ -93,7 +113,7 @@ describe("a 1:1 voice message that needs an answer or is on its way", () => {
     const transfer = (stage?: "asking" | "paused") => ({ state: "transferring" as const, stage, direction: "in" as const, transferred: stage === "asking" ? 0 : 34 * MB, size: 86 * MB });
     fakeEngine.update({ links: [linkView({ id: "link-1" })], transfers: { [offer.file!.id]: transfer("asking"), [moving.file!.id]: transfer(), [paused.file!.id]: transfer("paused") } });
     for (const message of [offer, moving, paused]) show(message);
-    for (const id of ["voice-download", "voice-decline", "voice-pause-transfer", "voice-resume-transfer"]) expect(screen.getByTestId(id), id).toHaveClass("max-md:min-h-11", "max-md:px-4");
-    for (const cancel of screen.getAllByTestId("voice-cancel")) expect(cancel).toHaveClass("max-md:min-h-11", "max-md:px-4");
+    for (const id of ["voice-download", "voice-decline", "voice-pause-transfer", "voice-resume-transfer"]) expect(screen.getByTestId(id), id).toHaveClass("touch:min-h-11", "touch:px-4");
+    for (const cancel of screen.getAllByTestId("voice-cancel")) expect(cancel).toHaveClass("touch:min-h-11", "touch:px-4");
   });
 });
