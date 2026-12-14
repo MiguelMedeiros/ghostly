@@ -254,20 +254,26 @@ describe("an app the watchdog stopped", () => {
     expect(chatApp("link-1")?.wide).toBe(true);
   });
 
-  it("in a chat: one a store removed, run anyway, opens again as it was run, and a removed check leaves it running", async () => {
+  // Run anyway was the person's for that run, after its details said who removed it and why: Open again starts a new
+  // one, of the version installed by then, which a store may have removed for another reason. It asks as a plain Open.
+  it("in a chat: one a store removed, run anyway, opens again without Run anyway: still removed, it is refused with its store's line", async () => {
     setAppOpener(open);
     const { user } = chatPanel();
     const removed: InstalledAppView["run"] = { status: "removed", by: [{ store: DEFAULT_STORE_KEY, name: "Ghostly", reason: "Malware", at: 1 }] };
     run = removed;
     await act(() => open(REF, "link-1", { runAnyway: true }));
+    await checked(removed);
+    expect(started[0]!.stop).not.toHaveBeenCalled();
     act(() => started[0]!.stop("unresponsive"));
     const app = screen.getByTestId("mini-app");
+    // The engine refuses a removed version asked without Run anyway.
+    entryWaits = Promise.reject(new Error("removed: Removed by Ghostly: Malware"));
+    entryWaits.catch(() => {});
     await user.click(within(app).getByRole("button", { name: "Open again" }));
-    await waitFor(() => expect(started).toHaveLength(2));
-    expect(anyway).toEqual([true, true]);
-    await checked(removed);
-    expect(started[1]!.stop).not.toHaveBeenCalled();
-    expect(within(app).queryByTestId("mini-app-stopped")).not.toBeInTheDocument();
+    await waitFor(() => expect(within(app).queryByRole("alert")).toHaveTextContent("A store you added removed this app."));
+    expect(anyway).toEqual([true, false]);
+    expect(started).toHaveLength(1);
+    expect(panelSaid(app)).toHaveTextContent(UNRESPONSIVE);
   });
 
   it("in a chat: Open again that fails says why under it, in the person's language, and the panel stays", async () => {

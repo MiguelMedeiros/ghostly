@@ -130,8 +130,9 @@ export function ChatAppPanelChrome({
     if (!appOpener || (again?.of === app.running && again.busy) || appsStopped(appsBlock(servicesPlatform?.getPeer(peerKey)))) return;
     const of = app.running;
     setAgain({ of, busy: true });
-    // Opened with Run anyway (a version a store removed): again the same way, as the person chose.
-    appOpener(app.ref, linkId, { runAnyway: app.runAnyway === true, again: of }).then((result) => {
+    // A new run, of the version installed now: Run anyway was the person's for the one that stopped. A version a store
+    // removed is refused with its store's line, and the person decides again from its details.
+    appOpener(app.ref, linkId, { again: of }).then((result) => {
       setAgain(null);
       // A newer open in this chat overtook it (+ → Apps): that app runs in the panel, the focus maybe in its frame.
       if (result === "superseded") return;

@@ -294,7 +294,9 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
             // The layer stays until the app can start: a failure is said under the button, not on the page under it.
             // Closed meanwhile: it stays closed.
             const replace = () => { if (!overlay.isConnected) throw new Error("closed while it opened again"); dismiss(); };
-            start(ref, linkId, options, replace).catch((error: unknown) => {
+            // A new run, of the version installed now: Run anyway was the person's for the one that stopped. A version a
+            // store removed is refused with its store's line, and the person decides again from its details.
+            start(ref, linkId, { ...options, runAnyway: false }, replace).catch((error: unknown) => {
               console.warn(`[apps] ${entry.title} did not open again`, error);
               if (!overlay.isConnected) return;
               again.removeAttribute("aria-busy");

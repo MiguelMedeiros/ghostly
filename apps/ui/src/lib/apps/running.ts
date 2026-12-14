@@ -29,7 +29,7 @@ export interface ChatApp {
   /** Where its manifest says it shows: `full` covers the whole chat, with Back to it, at every width. */
   view: "chat" | "full";
   running: RunningApp;
-  /** Opened with "Run anyway" (a version a store removed): Open again opens it the same way. */
+  /** Opened with "Run anyway" (a version a store removed): this run's alone, Open again asks without it. */
   runAnyway?: boolean;
   /** Stopped by the client, for this reason: the panel says why until the person closes it (WISP 1200 § Takedowns). */
   stopped?: AppTakedown;
