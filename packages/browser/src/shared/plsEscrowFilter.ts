@@ -63,7 +63,8 @@ function checkFrameBody(rawBody: string, refNow: number): FenceCheck {
     return { ok: false };
   }
   const effectiveNow = Math.max(refNow, parsedTs);
-  const frameRes = parseEscrowFrame(rawBody, effectiveNow);
+  // Allow Mainnet wire frames in timeline filtering so incoming proposals never leak raw JSON bubbles when Beta is off.
+  const frameRes = parseEscrowFrame(rawBody, effectiveNow, { allowMainnet: true });
   if (!frameRes.ok) return { ok: false };
   return { ok: true, id: frameRes.frame.id, op: frameRes.frame.op };
 }

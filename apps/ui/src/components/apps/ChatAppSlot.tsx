@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type KeyboardEvent, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ComponentType, type KeyboardEvent, type RefObject } from "react";
 import { useI18n } from "../../contexts/I18nContext";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { takedownText } from "../../lib/apps/open";
 import { isolate } from "../../lib/ownStatus";
 import {
+  chatApp,
   noteChoice,
   registerAppSlot,
   setChatApp,
@@ -141,13 +142,20 @@ export function ChatAppSlot(props: ChatAppPanelProps) {
 export function ChatAppResume({ linkId }: { linkId: string }) {
   const { t } = useI18n();
   const app = useChatApp(linkId);
+  // The app went while hidden (uninstalled elsewhere, its contact blocked on another device): the way back goes, and
+  // its focus went to the page with it. The message field has it, where the person is; tapped, the app shows and
+  // takes it (ChatAppPanel), and a focus elsewhere stays there. The ref's cleanup runs while the button is still there.
+  const way = useCallback((button: HTMLButtonElement) => () => {
+    if (document.activeElement !== button || chatApp(linkId)) return;
+    button.closest(".chat-column")?.querySelector<HTMLElement>("textarea")?.focus({ preventScroll: true });
+  }, [linkId]);
   if (!app || app.shown) return null;
   // The person's newest choice in this chat: another app's Open still on its way here (its files downloading) starts
   // nothing once it finishes, instead of stopping this one and taking its place.
   const resume = () => { noteChoice(linkId); updateChatApp(linkId, { shown: true }); };
   return (
     <>
-    <button type="button" data-testid="mini-app-resume" data-serving={app.serving || undefined} onClick={resume}
+    <button ref={way} type="button" data-testid="mini-app-resume" data-serving={app.serving || undefined} onClick={resume}
       className="chat-banner flex w-full min-h-11 items-center gap-2 px-4 py-2 bg-panel-header border-b border-border text-[13px] font-medium text-accent hover:bg-surface-hover cursor-pointer shrink-0 text-start">
       <AppGlyph size={16} />
       <span className="min-w-0 flex-1">

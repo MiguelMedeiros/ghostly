@@ -47,9 +47,9 @@ const names: Record<string, string> = { [ANA]: "Ana", [BO]: "Bo" };
 
 function adminView({ inGroup = () => true, shown = call }: { inGroup?: (identity: string) => boolean; shown?: GroupCallState } = {}) {
   const handlers = { onToggleMic: vi.fn(), onToggleCamera: vi.fn(), onToggleScreen: vi.fn(), onLeave: vi.fn() };
-  const draw = (next: GroupCallState) => <GroupCallView call={next} groupName="Club" {...handlers} nameOf={(id) => names[id] ?? id} moderator={{ groupId: "group-1", inGroup }} />;
+  const draw = (next: GroupCallState, admin = true) => <GroupCallView call={next} groupName="Club" {...handlers} nameOf={(id) => names[id] ?? id} moderator={admin ? { groupId: "group-1", inGroup } : undefined} />;
   const result = renderApp(draw(shown));
-  return { ...result, rerenderWith: (next: GroupCallState) => result.rerender(draw(next)) };
+  return { ...result, rerenderWith: (next: GroupCallState, admin = true) => result.rerender(draw(next, admin)) };
 }
 const tileOf = (identity: string) => screen.getAllByTestId("group-call-tile").find((tile) => tile.dataset.identity === identity)!;
 const menuButton = (identity: string) => within(tileOf(identity)).getByTestId("group-call-moderate");
@@ -135,6 +135,61 @@ describe("the admin's menu on a member's tile", () => {
     expect(menuButton(BO)).toHaveFocus();
   });
 
+  // The question used to live in the tile's menu and went with it: nothing was sent, and Bo joined again with no ban.
+  it("keeps the remove question when that member drops out: Cancel sends nothing, Confirm still removes their key", async () => {
+    answerModerate(({ act, target }) => ({ ok: true, state: act === "remove" ? { muted: {}, banned: [target!] } : EMPTY }));
+    const { user, rerenderWith } = adminView();
+    const anaOnly: GroupCallState = { ...call, participants: [person(ANA, "Ana")] };
+    await user.click(menuButton(BO));
+    await user.click(screen.getByTestId("group-call-remove-from-call"));
+    rerenderWith(anaOnly);
+    await act(async () => {});
+    expect(screen.getByTestId("group-call-remove-call-dialog")).toHaveAccessibleName("Remove Bo from the call?");
+    await user.click(within(screen.getByTestId("group-call-remove-call-dialog")).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByTestId("group-call-remove-call-dialog")).toBeNull();
+    expect(acts()).toEqual([]);
+    // His ⋮ went with his tile: the focus is in the call's window.
+    expect(screen.getByTestId("group-call")).toHaveFocus();
+    rerenderWith(call);
+    await user.click(menuButton(BO));
+    await user.click(screen.getByTestId("group-call-remove-from-call"));
+    rerenderWith(anaOnly);
+    await act(async () => {});
+    await user.click(screen.getByTestId("group-call-remove-call-confirm"));
+    await waitFor(() => expect(acts()).toEqual([{ groupId: "group-1", act: "remove", target: BO }]));
+    expect(await screen.findByTestId("group-call-removed")).toHaveTextContent("Removed (1)");
+    expect(screen.getByTestId("group-call")).toHaveFocus();
+  });
+
+  it("keeps the remove-from-group question when that member drops out, and Confirm uses the group's remove for their key", async () => {
+    answerModerate(() => ({ ok: true, state: EMPTY }));
+    fakeEngine.on("removeGroupMember", () => undefined);
+    const { user, rerenderWith } = adminView();
+    await user.click(menuButton(ANA));
+    await user.click(screen.getByTestId("group-call-remove-from-group"));
+    rerenderWith({ ...call, participants: [person(BO, "Bo")] });
+    await act(async () => {});
+    expect(screen.getByTestId("group-call-remove-group-dialog")).toHaveAccessibleName("Remove Ana from the group?");
+    await user.click(screen.getByTestId("group-call-remove-group-confirm"));
+    await waitFor(() => expect(fakeEngine.callsTo("removeGroupMember")).toEqual([{ groupId: "group-1", key: ANA }]));
+    expect(acts()).toEqual([]);
+  });
+
+  it("drops an open remove question for good when the admin's menu goes, so it does not come back with it", async () => {
+    answerModerate(() => ({ ok: true, state: EMPTY }));
+    const { user, rerenderWith } = adminView();
+    await user.click(menuButton(BO));
+    await user.click(screen.getByTestId("group-call-remove-from-call"));
+    expect(screen.getByTestId("group-call-remove-call-dialog")).toHaveAccessibleName("Remove Bo from the call?");
+    rerenderWith(call, false);
+    await act(async () => {});
+    expect(screen.queryByTestId("group-call-remove-call-dialog")).toBeNull();
+    rerenderWith(call);
+    await act(async () => {});
+    expect(screen.queryByTestId("group-call-remove-call-dialog")).toBeNull();
+    expect(acts()).toEqual([]);
+  });
+
   it("lets a removed member back in from the call's top, which sends unban", async () => {
     answerModerate(({ act }) => ({ ok: true, state: act === "state" ? { muted: {}, banned: [BO] } : EMPTY }));
     const { user } = adminView();
@@ -145,14 +200,14 @@ describe("the admin's menu on a member's tile", () => {
     await waitFor(() => expect(screen.queryByTestId("group-call-removed")).toBeNull());
   });
 
-  it("keeps the \"Removed\" chip 12 px after the top's ⓘ on a phone, the side the ⓘ's hit area grows by", async () => {
+  it("keeps the \"Removed\" chip 12 px after the top's ⓘ on a touch screen, the side the ⓘ's hit area grows by", async () => {
     answerModerate(({ act }) => ({ ok: true, state: act === "state" ? { muted: {}, banned: [BO] } : EMPTY }));
     adminView();
     const chip = await screen.findByTestId("group-call-removed");
     const row = screen.getByTestId("group-call-info").parentElement!;
     // happy-dom lays nothing out: e2e/web/group-call-targets-phone.spec.ts measures the ⓘ.
     expect(row.contains(chip)).toBe(true);
-    expect(row).toHaveClass("max-md:gap-3");
+    expect(row).toHaveClass("touch:gap-3");
   });
 
   // Over a shared screen in the theme's grey it was 2.3:1 on black in the light theme, as the ⓘ beside it was.

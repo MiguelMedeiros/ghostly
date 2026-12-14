@@ -11,7 +11,7 @@
 // two-peer story (twoPeers.test.ts, about 2 minutes of designed waits in one sequence of tests) must not share its
 // runner. Other units run after it on that shard, so its runner does not idle while the others work.
 // Heaviest first to the least loaded shard, by the seconds CI took per file (tools/scripts/test-durations.json; a file not
-// in it counts as a typical one). A stale durations file only unbalances the shards, it never drops a test: every
+// in it counts as a typical one) and a suite's setup per file (SETUP). A stale durations file only unbalances the shards, it never drops a test: every
 // file Vitest lists for a package goes to exactly one shard, and a shard that runs part of a package checks that
 // Vitest selects exactly that part.
 //
@@ -47,6 +47,15 @@ export const ALONE = ["packages/cli/test/twoPeers.test.ts"];
  * of a package took 0.3-0.5 s of the job per second of its files, twoPeers 1 s per second.
  */
 export const WORKERS = 3;
+
+/**
+ * Seconds a suite's file costs beyond its recorded time, by unit id. A Vitest report times a file from its first test's
+ * start to its last test's end. That leaves out its environment, setup files and imports, and for a UI file those are
+ * most of its cost. Measured on 4 green CI runs (2026-12-10), a UI file took about 1.4 s of worker time beyond its
+ * record. Weighed by their records alone, the shard with test:scripts got 351 of the lightest UI files against 283
+ * each on the others, and ran 40-80 s longer than they did.
+ */
+export const SETUP = { "test:ui": 1.4 };
 
 /** The workspaces `npm run test:packages` tests, in its order, with their folders. */
 export function packages() {
@@ -132,7 +141,7 @@ function listed(suite, filters = []) {
 export function split(units, seconds, of) {
   const known = Object.values(seconds).sort((a, b) => a - b);
   const typical = known.length ? known[Math.floor(known.length / 2)] : 1;
-  const weight = (u) => u.files.reduce((sum, f) => sum + (seconds[f] ?? typical), 0) * (u.alone ? WORKERS : 1);
+  const weight = (u) => u.files.reduce((sum, f) => sum + (seconds[f] ?? typical) + (SETUP[u.id] ?? 0), 0) * (u.alone ? WORKERS : 1);
   const alone = units.filter((u) => u.alone);
   if (alone.length > of) throw new Error(`${alone.length} files run alone: that needs at least ${alone.length} shards`);
   const shards = Array.from({ length: of }, () => ({ load: 0, units: [] }));
@@ -289,7 +298,7 @@ export function slowWarnings(reportFiles, seconds, suite = "packages", of) {
  */
 export const reportName = (unit) => `${unit.alone ? unit.id.split("/").pop().replace(/\.test\.tsx?$/, "") : unit.id.replace(/^@[^/]+\//, "").replace(/^test:/, "")}.json`;
 
-const describe = (shards) => shards.map((s, i) => `  ${i + 1}: about ${Math.round(s.load)} s of test time: ${s.units.map((u) => (u.alone ? u.id : `${u.id} (${u.files.length} file${u.files.length === 1 ? "" : "s"})`)).join(", ") || "nothing"}`).join("\n");
+const describe = (shards) => shards.map((s, i) => `  ${i + 1}: about ${Math.round(s.load)} s of test and setup time: ${s.units.map((u) => (u.alone ? u.id : `${u.id} (${u.files.length} file${u.files.length === 1 ? "" : "s"})`)).join(", ") || "nothing"}`).join("\n");
 
 function main(args) {
   const app = args.includes("--app");

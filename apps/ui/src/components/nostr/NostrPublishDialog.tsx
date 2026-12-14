@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { NostrDraft, NostrDraftRequest, NostrPublishResult } from "@ghostly/browser/nostr/types";
+import { normalizePubkey, shortNpub } from "@ghostly/browser/nostr/social";
 import { useBackdropDismiss, useDialogFocus } from "../../hooks/useDismiss";
 import { nostrSignerChoices, signNostrDraft, type NostrSignerChoice } from "../../lib/nostr";
 import { Button, Notice, input } from "../wallet/ui";
 import { Select } from "../ui/Select";
 import { externalLinkProps } from "../../lib/externalLink";
-import { useI18n } from "../../contexts/I18nContext";
+import { useI18n, type Translate } from "../../contexts/I18nContext";
 import { problemLine } from "../../lib/problemText";
 import { findSecret, type SecretFinding } from "../../lib/parse/secrets";
 import { SecretGuardDialog } from "../SecretGuardDialog";
@@ -75,7 +76,7 @@ export function NostrPublishDialog({ request, onClose, onDone }: { request: Nost
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="nostr-publish-title" data-testid="nostr-publish-dialog"
         className="focus:outline-none w-full max-w-md max-h-[90dvh] overflow-y-auto bg-panel-header border border-border rounded-2xl shadow-2xl p-5 space-y-4">
         <div className="flex items-start justify-between gap-4">
-          <h2 id="nostr-publish-title" className="text-lg font-medium text-text-primary">{draft?.summary ?? t("identities.nostr.publish")}</h2>
+          <h2 id="nostr-publish-title" className="text-lg font-medium text-text-primary">{draft ? titleOf(request, t) : t("identities.nostr.publish")}</h2>
           <button type="button" aria-label={t("common.close")} data-testid="nostr-publish-close" onClick={close} className="tap-target grid place-items-center w-10 h-10 shrink-0 rounded-lg text-text-muted hover:text-text-primary hover:bg-surface-alt cursor-pointer">×</button>
         </div>
         {!draft && !error && <p className="text-xs text-text-muted">{t("identities.nostr.preparing")}</p>}
@@ -85,11 +86,11 @@ export function NostrPublishDialog({ request, onClose, onDone }: { request: Nost
             {template.kind === 3 && <p>{template.tags.filter(x => x[0] === "p").length === 1 ? t("identities.nostr.followListOne") : t("identities.nostr.followList", { count: template.tags.filter(x => x[0] === "p").length })}</p>}
             {template.kind === 0 && <dl className="text-xs space-y-0.5">{Object.entries(safeJson(template.content)).map(([k, v]) => <div key={k} className="flex gap-2 min-w-0"><dt className="shrink-0 text-text-muted">{k}</dt><dd className="min-w-0 break-words">{typeof v === "string" ? v : JSON.stringify(v)}</dd></div>)}</dl>}
           </div>
-          <Notice tone="warning" testId="nostr-publish-notice">{t("identities.nostr.publicNotice")} {draft!.notice}</Notice>
+          <Notice tone="warning" testId="nostr-publish-notice">{t("identities.nostr.publicNotice")} {noticeOf(draft!, t)}</Notice>
           {choices.length > 1 && (
             <label className="block space-y-1 text-xs text-text-muted">{t("identities.add.signWith")}
               <Select data-testid="nostr-publish-signer" aria-label={t("identities.add.signWith")} value={signer} onChange={setSigner}
-                options={choices.map(c => ({ value: c.id, label: c.label }))} />
+                options={choices.map(c => ({ value: c.id, label: c.id === "nip07" ? t("identities.providers.nostr.signers.nip07.label") : t("identities.providers.nostr.signers.nip46.label") }))} />
             </label>
           )}
           {signer === "nip46" && (
@@ -120,6 +121,24 @@ export function NostrPublishDialog({ request, onClose, onDone }: { request: Nost
       {secret && <SecretGuardDialog finding={secret} recipient={t("secretGuard.nostrPublic")} onCancel={() => setSecret(null)} onConfirm={() => { setSecret(null); void confirm(true); }} />}
     </div>
   );
+}
+
+/**
+ * What the dialog asks to publish, and what that makes public where, in the app's language: the engine's own `summary`
+ * and `notice` are its English, for the CLI.
+ */
+function titleOf(request: NostrDraftRequest, t: Translate): string {
+  if (request.action === "note") return t("identities.nostr.post");
+  if (request.action === "profile") return t("identities.nostr.updateProfile");
+  const key = shortNpub(normalizePubkey(request.target));
+  return request.action === "follow" ? t("identities.nostr.titleFollow", { key }) : t("identities.nostr.titleUnfollow", { key });
+}
+
+function noticeOf(draft: NostrDraft, t: Translate): string {
+  const relays = namesText(draft.relays, t);
+  return draft.template.kind === 1 ? t("identities.nostr.noticeNote", { relays })
+    : draft.template.kind === 0 ? t("identities.nostr.noticeProfile", { relays })
+      : t("identities.nostr.noticeFollows", { relays });
 }
 
 /**
