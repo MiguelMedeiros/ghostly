@@ -2041,18 +2041,22 @@ export class Apps {
   }
 
   /**
-   * The publisher's revocations of `version`'s app read beside `urls`. One that stops this version is kept (the person was
-   * shown it revoked: a copy of it elsewhere is refused too), and the ones kept before are judged with them, whatever URL
-   * this one came from.
+   * The publisher's revocations of `version`'s app read beside `urls`. Each is kept, as the update check keeps the ones it
+   * reads (a copy of a version it stops, elsewhere, is refused too), and on the installed app those that stop one of its
+   * versions: a place the installed app never named may be the only one serving them. The ones kept before are judged
+   * with them, whatever URL this one came from.
    */
   private async readStopping(version: AppVersion, urls: string[]): Promise<SignedAppRevocation[]> {
     const read = (await this.readRevocations(version.ref, urls)) ?? [];
-    await this.keepStopping(version, read);
+    await this.keepStopping(version, read, true);
     return read;
   }
-  /** Keeps those of these verified revocations that stop `version`, with the profile's and on the installed app. */
-  private async keepStopping(version: AppVersion, revocations: readonly SignedAppRevocation[]): Promise<void> {
-    const stops = stopping([version], revocations);
+  /**
+   * Keeps those of these verified revocations that stop `version` (every one, `all`: its publisher's, read beside its
+   * places), with the profile's and on the installed app (those that stop one of its versions).
+   */
+  private async keepStopping(version: AppVersion, revocations: readonly SignedAppRevocation[], all = false): Promise<void> {
+    const stops = all ? revocations : stopping([version], revocations);
     if (stops.length) {
       const tx = (await openDb()).transaction(STORES.settings, "readwrite");
       keepRevocations(tx.objectStore(STORES.settings), new Map([[version.ref, stops]]));

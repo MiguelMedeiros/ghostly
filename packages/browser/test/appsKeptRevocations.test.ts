@@ -245,6 +245,30 @@ describe("revocations kept while the app is installed", () => {
     expect(await again.runCheck({ ref: v1.ref })).toEqual({ status: "revoked", reason: "Leaked key" });
   });
 
+  it.each([["a newer", 3], ["an older", 1]])("of the installed version, read on %s version's install screen from another place: it no longer runs, and a copy after its uninstall is refused", async (_, sequence) => {
+    const v1 = await bundle({ sequence: 2, sources: [BUNDLE_URL] });
+    net.put(BUNDLE_URL, v1.bytes);
+    const store = apps(net);
+    await store.preview({ url: BUNDLE_URL });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+
+    // The publisher moved: the other version and a revocation of the installed one only, beside its new place.
+    const other = await bundle({ sequence, sources: [MIRROR_URL] });
+    net.put(MIRROR_URL, other.bytes);
+    net.put(`${MIRROR}/ghostly-revoke.json`, canonicalJsonBytes([await revocation(v1.ref, [v1.digest], "Leaked key")]));
+    expect((await store.preview({ card: { ref: other.ref, url: MIRROR_URL, sequence: other.sequence, digest: other.digest } })).run).toEqual({ status: "ok" });
+    expect(await store.runCheck({ ref: v1.ref })).toEqual({ status: "revoked", reason: "Leaked key" });
+    await store.checkUpdates();
+    expect(await store.runCheck({ ref: v1.ref })).toEqual({ status: "revoked", reason: "Leaked key" });
+    await store.uninstall({ ref: v1.ref });
+
+    const third = "https://raw.githubusercontent.com/third/copy/HEAD/app.ghostlyapp";
+    net.put(third, v1.bytes);
+    expect((await store.preview({ url: third })).run).toEqual({ status: "revoked", reason: "Leaked key" });
+    await expect(store.install({ digest: v1.digest, grant: ["chat"] })).rejects.toThrow(/^revoked/);
+    expect(await appRows()).toEqual([]);
+  });
+
   it("kept by an older build, only beside the installed list: Update refuses the waiting version, and the installed one does not open", async () => {
     const v1 = await bundle({ sources: [BUNDLE_URL] });
     net.put(BUNDLE_URL, v1.bytes);
