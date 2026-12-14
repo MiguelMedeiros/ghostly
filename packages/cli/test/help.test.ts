@@ -33,7 +33,7 @@ describe("help", () => {
     // `daemon` itself first, with its own options, then the commands under it: its --timeout was shown nowhere.
     for (const args of [["help", "daemon"], ["daemon", "--help"]]) {
       const { stdout } = await ghostly(args);
-      expect(stdout, args.join(" ")).toMatch(/^Usage: ghostly daemon \[--detach\] \[--timeout s\]\n/);
+      expect(stdout, args.join(" ")).toMatch(/^Usage: ghostly daemon \[--detach\] \[--timeout s\] \[--passphrase-file f\]\n/);
       expect(stdout, args.join(" ")).toMatch(/--timeout <n>\s+Seconds it waits for a command that holds the profile, and --detach for it to start/);
       expect(stdout, args.join(" ")).toContain("ghostly daemon: 3 more commands (ghostly help daemon <command> for one)");
       expect(stdout.indexOf("--detach for it to start"), args.join(" ")).toBeLessThan(stdout.indexOf("daemon status"));
