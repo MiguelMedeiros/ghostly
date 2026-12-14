@@ -609,6 +609,17 @@ describe("real money", () => {
     await expect(callApi(ctx, "chat.request", { chat: "Alice", amount: "0.25", method: "usdt" })).resolves.toMatchObject({ paymentId: "r1" });
     expect(node.requestPayment.mock.calls.at(-1)![0]).toMatchObject({ amount: 250_000 });
   });
+
+  it("pay over the socket refuses a fraction of a sat, and a bad --amount before the mint is asked", async () => {
+    const { ctx, node } = fake();
+    const lnurlResolve = vi.fn(async () => ({ id: "l", domain: "example.com", minSat: 1, maxSat: 100 }));
+    Object.assign(node, { lnurlResolve });
+    await expect(callApi(ctx, "pay", { target: "alice@example.com", amount: 1.5 })).rejects.toMatchObject({ code: "bad_request", message: expect.stringMatching(/^amount must be a whole number/) });
+    expect(lnurlResolve).not.toHaveBeenCalled();
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", amount: 0 })).rejects.toMatchObject({ code: "bad_request" });
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", maxFee: 0.5 })).rejects.toMatchObject({ code: "bad_request", message: expect.stringMatching(/^maxFee must be a whole number/) });
+    expect(node.walletQuoteInvoice).not.toHaveBeenCalled();
+  });
 });
 
 describe("a chat whose invite nobody took", () => {

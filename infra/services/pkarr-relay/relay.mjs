@@ -583,8 +583,12 @@ function addressByteBuckets (bytesPerSecond, burstBytes, tracked) {
       if (buckets.size >= tracked && !buckets.has(key)) buckets.delete(dropCandidate(now))
       const prev = buckets.get(key)
       const tokens = prev ? refilled(prev, now) : burstBytes
-      if (tokens < cost) {
-        const deficit = cost - tokens
+      // A cost above the burst (a big batch under a small GHOSTLY_RELAY_BURST_BYTES_PER_IP) passes once the bucket is
+      // full and leaves it below zero, as the HyperDHT relay's byte budget does: the address pays the excess off at
+      // bytesPerSecond before its next spend, instead of a cost that never fits and a Retry-After that never comes true.
+      const need = Math.min(cost, burstBytes)
+      if (tokens < need) {
+        const deficit = need - tokens
         const rate = Math.max(1, bytesPerSecond)
         const retryAfterMs = Math.max(10, Math.ceil((deficit / rate) * 1000))
         const retryAfterSec = Math.max(1, Math.ceil(deficit / rate))
@@ -755,6 +759,17 @@ function createSemaphore (max, maxQueue) {
       }
     },
   }
+}
+
+/**
+ * Holds a stream's writes until the current tick ends, so the frames written in one synchronous stretch reach the
+ * socket in one system call rather than one each (a 256-key WebSocket snapshot was 256 writes). An SSE response
+ * needs none: Node's HTTP response already joins the writes of one tick, and corking it undoes that in Node 22.
+ */
+function corkForTick (stream) {
+  if (!stream || stream.writableCorked) return
+  stream.cork()
+  process.nextTick(() => stream.uncork())
 }
 
 /** Reads an HTTP response body up to `maxBytes` strictly, cancelling the stream if exceeded. */
@@ -2491,7 +2506,10 @@ export function startRelay ({
         idleTimer: null,
         open: () => ws.readyState === 1,
         buffered: () => ws.bufferedAmount,
-        write: (frame, flushed) => { ws.send(frame, flushed) },
+        write: (frame, flushed) => {
+          corkForTick(ws._socket)
+          ws.send(frame, flushed)
+        },
         dropSlow: () => {
           refusals.refuse('slow consumer')
           ws.close(1008, 'Slow consumer')
