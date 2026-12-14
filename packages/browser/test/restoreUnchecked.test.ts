@@ -120,6 +120,25 @@ describe("a restored copy whose turn was not read", () => {
     expect(published).toEqual([]);
   });
 
+  it("goes on standby under a name of its own when the device running the profile has the name it was restored with", async () => {
+    await markRestoreUnchecked(databaseName(), "Chrome on Mac");
+    const network = new FakeTurnNetwork();
+    const { transport } = transportOver(network);
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn(), onDeviceGate: vi.fn() }, { transport, automaticWallets: false });
+    nodes.push(node);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await node.start();
+    const seed = await (node as unknown as { did: { deviceSetSeed(): Promise<Uint8Array> } }).did.deviceSetSeed();
+    const keys = turnKeys(firstDeviceSetSecret(seed));
+    const mac = identityFromSeed(new Uint8Array(32).fill(7));
+    const slots = [{ key: mac.publicKey, name: "Chrome on Mac" }, { key: new Uint8Array(32).fill(8), name: "iPhone" }, null, null];
+    network.seed(await signTurnPacket(keys, { turn: 40, rev: 0, author: 0, active: 0, slots, instance: new Uint8Array(8).fill(1) }, (bytes) => sign(bytes, mac.seed)));
+    await (node as unknown as { readRestoredTurn(): Promise<string> }).readRestoredTurn();
+    const record = await readDeviceRecord(databaseName());
+    expect(record).toMatchObject({ state: "standby", copy: "restored", activeSlot: 0, ownSlot: 2 });
+    expect(record!.deviceSet.map((slot) => slot?.name)).toEqual(["Chrome on Mac", "iPhone", "Chrome on Mac 2"]);
+  });
+
   it("stays limited when the read finds a tombstone, until the person starts it as a profile of its own", async () => {
     await markRestoreUnchecked(databaseName(), "Laptop");
     const network = new FakeTurnNetwork();

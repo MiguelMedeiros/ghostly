@@ -212,7 +212,7 @@ export function JoinProfileDialog({ request = {}, standby = false, onClose, onRe
   const titles = TITLES[noun];
   const title = step === "choose" ? t("devices.join.already")
     : step === "home" ? t("devices.join.homeTitle")
-      : profile ? t(titles.named, { profile }) : t(titles.yours);
+      : profile ? fillNames(t(titles.named), { profile }) : t(titles.yours);
   // The digits to check, and the end, are plain lines: a screen reader hears them (the digits one by one) from a line that
   // is there from the dialog's start and changes its text (one that comes with its step is often not read).
   const spoken = view?.role !== "joiner" ? ""

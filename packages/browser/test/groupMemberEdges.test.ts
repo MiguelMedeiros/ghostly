@@ -445,7 +445,11 @@ describe("a hub and an edge to someone out of the roster", () => {
 
 describe("a member's pins in a private group are paced, and one that changes nothing costs nothing", () => {
   it("copies of an older signed pin check no signature and read no history; newer ones are taken at the window's pace", async () => {
-    const { node, groupId, session, members: [bob, carol] } = await adminOf(["bob", "carol"]);
+    const { node, inner, groupId, session, members: [bob, carol] } = await adminOf(["bob", "carol"]);
+    // The clock the windows count by, moved on below past bob's.
+    const real = Date.now.bind(Date);
+    let ahead = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + ahead);
     const chat = `group:${groupId}`, absent = `${bob.key}:1:999999999`;
     const said = await node.sendGroupMessage({ groupId, text: "the one pinned" });
     const messageId = (said as { messageId: string }).messageId;
@@ -473,10 +477,27 @@ describe("a member's pins in a private group are paced, and one that changes not
     expect(read()).toBe(0);
     expect(shown()).toMatchObject({ id: absent, by: "me" });
     expect(shown()?.messageId).toBeUndefined();
-    // And bob's window is still full of the copies: a newer pin over his edge waits for the next one.
+    // And bob's window is still full of the copies: a newer pin over his edge waits for the next one, then is taken
+    // once it has room, read at the next tick: the newest held from each edge (carol's n + 14, bob's n + 100), not each
+    // one dropped.
+    await bob.events.onGroupFrame(session.pinFrame({ id: absent, n: n + 99 }));
     await bob.events.onGroupFrame(session.pinFrame({ id: "", n: n + 100 }));
+    await bob.events.onGroupFrame(session.pinFrame({ id: absent, n: n + 98 }));
+    await settle();
     expect(checks).toHaveBeenCalledTimes(PIN_LIMITS.receive);
     expect(shown()?.id).toBe(absent);
+    await inner.groups.tick();
+    expect(checks).toHaveBeenCalledTimes(PIN_LIMITS.receive);
+    ahead = PIN_LIMITS.windowMs + 1;
+    await inner.groups.tick();
+    await settle();
+    expect(checks).toHaveBeenCalledTimes(PIN_LIMITS.receive + 2);
+    expect(shown()?.id).toBe("");
+    expect(inner.groups.pinOf(groupId)?.n).toBe(n + 100);
+    await inner.groups.tick();
+    expect(checks).toHaveBeenCalledTimes(PIN_LIMITS.receive + 2);
+    expect(read()).toBe(0);
+    clock.mockRestore();
   });
 });
 
@@ -562,5 +583,17 @@ describe("my pin in a private group counts once an edge took it", () => {
     await away.comeUp();
     await vi.waitFor(() => expect(taken(second.n!)).toBe(1));
     expect(frames(away).filter(f => f.t === "group-pin")).toMatchObject([{ n: second.n, id: "" }]);
+  }, 30_000);
+
+  it("a pin whose message was deleted for everyone shows unpinned, and there is nothing to unpin: no unpin goes", async () => {
+    const { node, groupId, members: [bob] } = await adminOf(["bob"]);
+    const chat = `group:${groupId}`;
+    const { messageId } = await node.sendGroupMessage({ groupId, text: "pin me" }) as { messageId: string };
+    expect(await node.pinMessage({ linkId: chat, messageId })).toEqual({ error: null, n: expect.any(Number) });
+    expect(await node.removeMessage({ linkId: chat, messageId })).toMatchObject({ error: null });
+    await vi.waitFor(() => expect(node.getState().groups.find(g => g.id === groupId)?.pin?.id ?? "").toBe(""));
+    const pins = frames(bob).filter(f => f.t === "group-pin").length;
+    expect(await node.pinMessage({ linkId: chat, remove: true })).toEqual({ error: "Nothing is pinned in this group" });
+    expect(frames(bob).filter(f => f.t === "group-pin")).toHaveLength(pins);
   }, 30_000);
 });
