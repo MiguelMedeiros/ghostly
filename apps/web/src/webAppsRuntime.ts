@@ -24,6 +24,7 @@ export function createWebAppsRuntime(profileTranslator: () => Translate): { link
     apps: () => servicesPlatform?.apps,
     nameIn: nameInChat,
     closeLabel: () => profileTranslator()("common.close"),
+    appByLabel: (fingerprint) => profileTranslator()("apps.view.appBy", { fingerprint }),
     stoppedLabel: (title, takedown) => takedownText(title, takedown, profileTranslator()),
     openAgainLabel: () => profileTranslator()("apps.view.openAgain"),
     errorText: (error) => appErrorText(error, profileTranslator()),

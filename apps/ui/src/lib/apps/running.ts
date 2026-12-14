@@ -11,6 +11,7 @@
  * as the person chooses; a `full` app covers the whole chat, with Back to it, and never sits beside it.
  */
 import { useSyncExternalStore } from "react";
+import { appFingerprint, appRefPublisher } from "@ghostly/core";
 import type { RunningApp } from "./broker";
 import type { AppTakedown } from "./open";
 import type { Translate } from "../../locales/translate";
@@ -225,10 +226,12 @@ export function takeOpenRequest(linkId: string): OpenRequest | undefined {
 
 /**
  * "Chess with Ana": a panel's name, and a Desktop app window's title; "Chess · sharing a file with Ana" while it serves
- * the contact a file (`serving`). Only the title when opened alone. Each name keeps its own direction (an Arabic name in
+ * the contact a file (`serving`). Opened alone, given its `ref`: "Chess · app by <fingerprint>", as the web's bar says
+ * it, since its title is any words its publisher chose ("Ghostly"). Each name keeps its own direction (an Arabic name in
  * an English title, "Hunt!" in an Arabic one).
  */
-export function appWithContact(title: string, linkId: string | null, t: Translate, serving = false): string {
+export function appWithContact(title: string, linkId: string | null, t: Translate, serving = false, ref?: string): string {
   const contact = linkId ? appContact(linkId) : undefined;
-  return contact ? t(serving ? "apps.view.withSharing" : "apps.view.with", { title: isolate(title), name: isolate(contact.name) }) : title;
+  if (contact) return t(serving ? "apps.view.withSharing" : "apps.view.with", { title: isolate(title), name: isolate(contact.name) });
+  return ref ? t("apps.view.aloneTitle", { title: isolate(title), fingerprint: appFingerprint(appRefPublisher(ref)) }) : title;
 }
