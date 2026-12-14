@@ -84,7 +84,7 @@ const REDIRECTS = [301, 302, 303, 307, 308];
  * local suffix (`localNames.ts`), private and reserved IP addresses. (What a public name resolves to is checked where
  * the client resolves names itself, as Ghostly Desktop and the CLI do, for every request.)
  */
-function isLocalHost(hostname: string): boolean {
+export function isLocalHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
   if (!host.includes(".") && !host.includes(":")) return true;
   if (underLocalSuffix(host)) return true;
