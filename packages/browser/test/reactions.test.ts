@@ -1479,6 +1479,79 @@ describe("a private group's edge that opens", () => {
     expect(kept).not.toHaveProperty("frame");
   });
 
+  /** A group with my "You joined" line, a message I reacted to and one I did not, and a node with edges `a` to `c`. */
+  async function keptGroup(prefix: string) {
+    const g = `${prefix}-${crypto.randomUUID()}`, chat = `group:${g}`;
+    const row = (fields: Partial<StoredMessage>): StoredMessage => ({ linkId: chat, id: "x", text: "", sender: "peer", timestamp: 1, via: "datalink", ...fields });
+    await db.addMessage(row({ id: "event:1:joined:1000", event: "joined", text: "You joined.", timestamp: 1_000 }));
+    await db.addMessage(row({ id: "admin:1:0", member: "admin", text: "hello group", timestamp: 1_500, reactions: { me: { e: "👍", n: 2_000, at: 2_000 } } }));
+    await db.addMessage(row({ id: "admin:1:1", member: "admin", text: "and again", timestamp: 1_600 }));
+    cleanup.push(async () => { await db.deleteGroup(g); });
+    const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "in-process", relays: [] }) };
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport, automaticWallets: false });
+    const inner = node as unknown as { links: Map<string, unknown>; groups: { signReaction(): object }; resendGroupReactions(groupId: string, linkId: string): Promise<void> };
+    const sent = new Map<string, unknown[]>();
+    for (const edge of ["a", "b", "c"]) inner.links.set(edge, { stored: {}, link: { sendGroupFrame: (frame: Record<string, unknown>) => { sent.set(edge, [...sent.get(edge) ?? [], [frame.id, frame.e]]); } } });
+    vi.spyOn(inner.groups, "signReaction").mockReturnValue({});
+    return { g, chat, row, node, sent, resend: (edge: string) => inner.resendGroupReactions(g, edge) };
+  }
+
+  it("an edge that opens after a write here does not join a read of the history from before it", async () => {
+    // An edge opens while the read for an earlier one is still under way, I react, and the next edge opens: sharing
+    // the read from before the reaction, it would not hear it.
+    const { chat, sent, node, resend } = await keptGroup("joined-read");
+    const before = await db.getMessages(chat);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const reads = vi.spyOn(db, "getMessages").mockImplementationOnce(async () => { await gate; return before; });
+    cleanup.push(async () => { reads.mockRestore(); });
+    const first = resend("a");
+    await node.storage.patchMessage(chat, "admin:1:1", () => ({ reactions: { me: { e: "🎉", n: 3_000, at: 3_000 } } }));
+    const next = resend("b");
+    release();
+    await Promise.all([first, next]);
+    expect(sent.get("a")).toEqual([["admin:1:0", "👍"]]);
+    expect(sent.get("b")).toEqual([["admin:1:1", "🎉"], ["admin:1:0", "👍"]]);
+  });
+
+  it("a message that comes again (from a second edge) keeps my reaction on what is kept of its row", async () => {
+    // The store writes nothing over a row it has (`addMessage` says false): the copy that came, with none of my
+    // reactions, does not take the place of the kept row either.
+    const { chat, row, node, sent, resend } = await keptGroup("again");
+    const reads = vi.spyOn(db, "getMessages");
+    cleanup.push(async () => { reads.mockRestore(); });
+    await resend("a");
+    expect(await node.storage.addMessage(row({ id: "admin:1:0", member: "admin", text: "hello group", timestamp: 1_500 }))).toBe(false);
+    await resend("b");
+    expect(sent.get("b")).toEqual([["admin:1:0", "👍"]]);
+    expect(reads.mock.calls.filter(([id]) => id === chat)).toHaveLength(1);
+  });
+
+  it("rows changed here several at a time (`patchMessages`) are heard as changed by the next edge, with no new read", async () => {
+    const { chat, node, sent, resend } = await keptGroup("patched");
+    const reads = vi.spyOn(db, "getMessages");
+    cleanup.push(async () => { reads.mockRestore(); });
+    await resend("a");
+    await node.storage.patchMessages(chat, ["admin:1:0"], () => ({ reactions: { me: { e: "", n: 3_001, at: 3_001 } } }));
+    await resend("b");
+    expect(sent.get("b")).toEqual([["admin:1:0", ""]]);
+    expect(reads.mock.calls.filter(([id]) => id === chat)).toHaveLength(1);
+  });
+
+  it("a write here that fails drops what was kept of the group: the next edge reads the history again", async () => {
+    // What a failed write left in the store is not known: what is kept may differ from it.
+    const { chat, node, sent, resend } = await keptGroup("failed");
+    const reads = vi.spyOn(db, "getMessages");
+    cleanup.push(async () => { reads.mockRestore(); });
+    await resend("a");
+    const patch = vi.spyOn(db, "patchMessage").mockRejectedValueOnce(new Error("disk full"));
+    cleanup.push(async () => { patch.mockRestore(); });
+    await expect(node.storage.patchMessage(chat, "admin:1:1", () => ({ reactions: { me: { e: "🎉", n: 3_000, at: 3_000 } } }))).rejects.toThrow("disk full");
+    await resend("b");
+    expect(sent.get("b")).toEqual([["admin:1:0", "👍"]]);
+    expect(reads.mock.calls.filter(([id]) => id === chat)).toHaveLength(2);
+  });
+
   it("hears my latest 32 again within what a member takes a window: the newest 20 now, the rest a window later", async () => {
     // 32 at once went past the 30 a member takes from me in 10 s, and the last two were dropped (Bug hunter, 2026-10-09).
     const g = `paced-${crypto.randomUUID()}`, chat = `group:${g}`;
