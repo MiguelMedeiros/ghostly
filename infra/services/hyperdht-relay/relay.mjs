@@ -30,6 +30,8 @@ export const DEFAULT_LIMITS = Object.freeze({
   clientsPerAddress: 16,
   /** Largest relay protocol message a client may send. */
   payloadBytes: 256 * 1024,
+  /** Fragments one message may arrive in: the browsers send each message whole (ws's default is 16,384). */
+  messageFragments: 16,
   /**
    * Bytes one address may send per second, on average, and in one burst, over all its clients, the ones it has closed
    * too (see sendable). The relay pauses the address's sockets past that.
@@ -1206,7 +1208,7 @@ export async function startRelay(options = {}) {
   awaitFirstRequest(server, limits.requestMs, !options.proxies && !options.cloudflare)
   // A client's pings are answered by accept(), within its budget: ws's own answer (autoPong) read them past the budget
   // and queued a pong for each, unbounded until the relay next wrote to that client.
-  const wss = new WebSocketServer({ noServer: true, maxPayload: limits.payloadBytes, perMessageDeflate: false, autoPong: false })
+  const wss = new WebSocketServer({ noServer: true, maxPayload: limits.payloadBytes, maxFragments: limits.messageFragments, perMessageDeflate: false, autoPong: false })
 
   server.on('upgrade', (request, socket, head) => {
     // Cloudflare writes both headers: its own setting is the one to name.

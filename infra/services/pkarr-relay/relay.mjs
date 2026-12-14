@@ -103,6 +103,8 @@ export const DEFAULT_LIMITS = Object.freeze({
   unsubscribedIdleMs: 15_000,
   /** Maximum incoming WebSocket frame payload size (bytes). */
   wsMaxPayloadBytes: 32 * 1024,
+  /** Fragments one incoming WebSocket message may arrive in: the app's clients send each message whole (ws's default is 16,384). */
+  wsMaxFragments: 16,
   /** Maximum buffered outbound bytes per push subscriber before dropping as slow consumer (cached snapshots wait for the client instead). */
   wsQueuedBytes: 256 * 1024,
   /** Per-request timeout when talking to an upstream Pkarr relay (ms). */
@@ -1704,7 +1706,7 @@ export function startRelay ({
     maxSubscribeKeys: limits.maxKeysPerConnection,
   })
 
-  const wss = new WebSocketServer({ noServer: true, maxPayload: limits.wsMaxPayloadBytes })
+  const wss = new WebSocketServer({ noServer: true, maxPayload: limits.wsMaxPayloadBytes, maxFragments: limits.wsMaxFragments })
 
   const server = createServer(
     {
