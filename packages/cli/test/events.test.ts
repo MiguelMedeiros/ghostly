@@ -254,6 +254,19 @@ describe("the event stream", () => {
     expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
   });
 
+  it("a contact's status reaching its until sends one chat.status with status null, as chat show has it then", async () => {
+    const { h, events } = await hub("peer-status-ended.jsonl");
+    const lunch = { availability: "busy", text: "At lunch", until: Date.now() + 60_000 } as const;
+    h.baseline(state([link("c1", { peerStatus: lunch, peerPresence: "active" })]), new Map());
+    // A view drawn while the status still says it lasts, but past its until by this clock: ended.
+    h.sink.post({ kind: "state", state: state([link("c1", { peerStatus: { ...lunch, until: Date.now() - 1 }, peerPresence: "active" })]) });
+    // The engine's redraw at until, which leaves it out: no news.
+    h.sink.post({ kind: "state", state: state([link("c1", { peerPresence: "active" })]) });
+    expect(events.map(({ type, chat, status, presence }) => ({ type, chat, status, presence }))).toEqual([
+      { type: "chat.status", chat: "c1", status: null, presence: "active" },
+    ]);
+  });
+
   it("a contact's proof back at a status it had before is a new fact, with its own id and the reason", async () => {
     const { h, events } = await hub("identity-status.jsonl");
     h.baseline(state([link("c1")]), new Map());

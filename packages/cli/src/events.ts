@@ -7,7 +7,6 @@ import type { StoredFile } from "@ghostly/browser/shared/idb";
 import { endedFileTransfer } from "@ghostly/browser/shared/storedFiles";
 import type { EngineState, EscrowSummaryView, FileTransferView, GroupView, LinkView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
 import { chatJson, chatMessageJson, groupJson, groupMessageJson, groupPayTwins, type MessageJson } from "./views";
-import { statusJson } from "./ownStatus";
 import { openBlob, sealBlob } from "./runtime/messageStoreSeal";
 import { paymentJson } from "./wallets";
 
@@ -1421,8 +1420,9 @@ function chatShape(link: LinkView): ChatShape {
     stage: view.stage, live: view.live, transport: view.transport, name: view.name, typing: !!link.peerTyping,
     typingKind: link.peerTyping ? link.peerTypingKind ?? "typing" : "typing", typingStatus: link.peerTyping ? link.peerTypingStatus ?? null : null, pin: link.pin ?? null,
     peer: view.peer || null,
-    // What the contact said, not what still lasts: a status reaching its `until` is no new word from them.
-    peerStatus: JSON.stringify([statusJson(link.peerStatus).status, view.presence]),
+    // As `chat show` has them: a status reaching its `until` leaves the view (the engine draws it again then), so it
+    // is a change to `status: null`.
+    peerStatus: JSON.stringify([view.status, view.presence]),
   };
 }
 
