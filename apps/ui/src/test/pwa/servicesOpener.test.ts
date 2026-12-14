@@ -1,9 +1,9 @@
 import { afterEach, beforeAll, describe, expect, it, vi, beforeEach } from "vitest";
-import { ANSWER_BY_MS, CookieJar, MAX_PENDING_REQUESTS, MAX_WAITING_REQUESTS, openServiceView, serve, serviceLabel } from "../../../../web/src/svc/opener";
+import { ANSWER_BY_MS, CookieJar, MAX_PENDING_REQUESTS, READ_STALL_MS, MAX_WAITING_REQUESTS, openServiceView, serve, serviceLabel } from "../../../../web/src/svc/opener";
 import { closeServiceWindows, hostErrorText, serviceFrameTitle, serviceFraming, setServiceWindowsCloser } from "../../lib/serviceWindows";
 import { loadLocale, translatorFor } from "../../locales";
 import { onAppInput } from "../../lib/apps/open";
-import { ANSWER_AHEAD_BYTES, BRIDGE_OPEN_LINK, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_REQUEST_BYTES, SERVICE_VIEW_ID, closeServiceView, isServiceHostname, parseServicesHost, serviceOrigin, type ServiceReply, BRIDGE_PAGE, answerStatus, fromView, readRequest, BRIDGE_CLEAR, BRIDGE_CLEARED, BRIDGE_PORT, parseAppOrigin, CLEAR_COOKIES } from "../../../../web/src/svc/protocol";
+import { ANSWER_AHEAD_BYTES, ANSWER_CHUNK_BYTES, BRIDGE_OPEN_LINK, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_REQUEST_BYTES, SERVICE_VIEW_ID, closeServiceView, isServiceHostname, parseServicesHost, serviceOrigin, type ServiceReply, BRIDGE_PAGE, answerStatus, fromView, readRequest, BRIDGE_CLEAR, BRIDGE_CLEARED, BRIDGE_PORT, parseAppOrigin, CLEAR_COOKIES } from "../../../../web/src/svc/protocol";
 import { createHash } from "node:crypto";
 import { CHUNK_KIND, GhostlyHttpError, HttpClient, LIMITS, MAX_CHUNK_PAYLOAD_BYTES, decodeChunk, decodeControl, encodeChunk, type ClientRequest, type ClientResponse } from "@ghostly/core";
 import { precacheList } from "../../../../web/src/sw/policy";
@@ -473,7 +473,9 @@ describe("opening a contact's app", () => {
       for (let i = 0; i < 10; i++) link.chunk(1, new Uint8Array(1024).fill(i), false);
       await done;
       expect(replies.filter((r) => r.type === "chunk").map((r) => r.type === "chunk" && r.bytes[0])).toEqual([0, 1, 2]);
-      expect(replies.map((r) => r.type)).toEqual(["head", "chunk", "chunk", "chunk", "end"]);
+      // The answer stopped here: what the link still held for it went with it, so the page's port (closed by now) gets
+      // the error in place of the rest.
+      expect(replies.map((r) => r.type)).toEqual(["head", "chunk", "chunk", "chunk", "error"]);
       expect(link.controls()).toContainEqual(expect.objectContaining({ t: "rst", id: 1 }));
       expect(closed()).toBe(true);
     });
@@ -519,6 +521,26 @@ describe("opening a contact's app", () => {
       expect(worker()).toBeLessThanOrEqual(ANSWER_AHEAD_BYTES + MAX_CHUNK_PAYLOAD_BYTES);
       cancel();
       await done;
+    });
+
+    it("counts each chunk it sends the worker ahead as at least what keeping it there costs: an answer in tiny chunks left unread stays on the link", async () => {
+      const { link, replies, cancel, done } = await flowing(false);
+      for (let i = 0; i < 20_000; i++) link.chunk(1, new Uint8Array(1), false);
+      await vi.waitFor(() => expect(replies.filter((r) => r.type === "chunk").length).toBe(ANSWER_AHEAD_BYTES / ANSWER_CHUNK_BYTES + 1));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(replies.filter((r) => r.type === "chunk").length).toBe(ANSWER_AHEAD_BYTES / ANSWER_CHUNK_BYTES + 1);
+      cancel();
+      await done;
+    });
+
+    it("sends an answer in tiny chunks whole to a frame that reads it", async () => {
+      const { link, replies, done } = await flowing(true);
+      for (let i = 0; i < 20_000; i++) link.chunk(1, Uint8Array.of(i & 0xff), i === 19_999);
+      await done;
+      const got = replies.flatMap((r) => (r.type === "chunk" ? [...r.bytes] : []));
+      expect(got.length).toBe(20_000);
+      expect(got.every((b, i) => b === (i & 0xff))).toBe(true);
+      expect(replies[replies.length - 1]).toEqual({ type: "end" });
     });
 
     it("sends the whole answer to a frame that reads it", async () => {
@@ -578,6 +600,65 @@ describe("opening a contact's app", () => {
       for (const r of requests.slice(0, MAX_PENDING_REQUESTS)) expect(last(r.replies)).toEqual({ type: "error", status: 502, text: "Failed" });
       expect(last(requests[MAX_PENDING_REQUESTS]!.replies)).toEqual({ type: "end" });
     }, 5 * LIMITS.unreadStallMs);
+
+    it("ends the link's request when the app's frame stops reading an answer still on its way: the contact stops sending it", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const { link, replies, done, feed } = await flowing(false);
+        feed(2 * 1024 * 1024);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS - 1_000);
+        // The contact keeps it coming, a little at a time: never idle on the link, never past what it lets go unread.
+        feed(16);
+        expect(link.controls()).not.toContainEqual(expect.objectContaining({ t: "rst", id: 1 }));
+        await vi.advanceTimersByTimeAsync(2_000);
+        await done;
+        expect(link.controls()).toContainEqual(expect.objectContaining({ t: "rst", id: 1 }));
+        expect(replies[replies.length - 1]).toEqual({ type: "error", status: 502, text: "Failed" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("gives back a request's place when its answer arrived whole and the app's frame stops reading with no cancel", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const link = linkClient();
+        const jar = new CookieJar();
+        const requests = Array.from({ length: MAX_PENDING_REQUESTS + 1 }, (_, i) => {
+          const { port, replies } = workerPort();
+          const done = serve(port, { type: "request", method: "GET", path: `/clip/${i}.mp4`, headers: [], body: null, flow: true }, (request) => link.client.request("app", request), jar, words);
+          return { replies, done };
+        });
+        const asked = () => link.controls().filter((f) => f.t === "req").map((f) => f.id);
+        // Each answer 2 MiB, whole off the link: under what the link lets go unread, and its frame reads none of it (a
+        // media element that stopped, the worker gone mid-body), with no `cancel`.
+        const answered = new Set<number>();
+        for (let turn = 0; turn < 100 && answered.size < MAX_PENDING_REQUESTS; turn++) {
+          for (const id of asked().slice(0, MAX_PENDING_REQUESTS)) {
+            if (answered.has(id)) continue;
+            answered.add(id);
+            link.client.handleResponse({ t: "res", id, st: 200, h: [], b: true });
+            for (let left = 2 * 1024 * 1024; left > 0; left -= MAX_CHUNK_PAYLOAD_BYTES) link.chunk(id, new Uint8Array(Math.min(MAX_CHUNK_PAYLOAD_BYTES, left)), left <= MAX_CHUNK_PAYLOAD_BYTES);
+          }
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(asked()).toHaveLength(MAX_PENDING_REQUESTS);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS - 1_000);
+        expect(asked()).toHaveLength(MAX_PENDING_REQUESTS);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(asked()).toHaveLength(MAX_PENDING_REQUESTS + 1);
+        const next = asked()[MAX_PENDING_REQUESTS]!;
+        link.client.handleResponse({ t: "res", id: next, st: 200, h: [], b: true });
+        link.chunk(next, new Uint8Array(16), true);
+        await vi.advanceTimersByTimeAsync(0);
+        await Promise.all(requests.map((r) => r.done));
+        const last = (replies: ServiceReply[]) => replies[replies.length - 1];
+        for (const r of requests.slice(0, MAX_PENDING_REQUESTS)) expect(last(r.replies)).toEqual({ type: "error", status: 502, text: "Failed" });
+        expect(last(requests[MAX_PENDING_REQUESTS]!.replies)).toEqual({ type: "end" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe("a contact's app shown over the app", () => {
@@ -1049,6 +1130,53 @@ describe("opening a contact's app", () => {
         expect(offer.hidden).toBe(true);
         offer.click();
         expect(opened).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+        opened.mockRestore();
+        delete (navigator as { userActivation?: unknown }).userActivation;
+      }
+    });
+
+    it("opens the link the offer named when it was pressed: one the app asks for while the press is down never takes its place", async () => {
+      const activation = { isActive: true };
+      Object.defineProperty(navigator, "userActivation", { configurable: true, value: activation });
+      const opened = vi.spyOn(window, "open").mockReturnValue(null);
+      vi.useFakeTimers();
+      try {
+        await open("demo");
+        const frame = document.querySelector<HTMLIFrameElement>("[data-testid=service-view-frame]")!;
+        const origin = new URL(frame.src).origin;
+        const inFrame = { postMessage: vi.fn() };
+        Object.defineProperty(frame, "contentWindow", { value: inFrame, configurable: true });
+        const asks = (url: string) => dispatchEvent(new MessageEvent("message", { data: { type: BRIDGE_OPEN_LINK, url }, origin, source: inFrame as unknown as Window }));
+        const offer = document.querySelector<HTMLButtonElement>("[data-testid=service-view-link]")!;
+        vi.advanceTimersByTime(6_000);
+        dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+        vi.advanceTimersByTime(800);
+        asks("https://docs.example/guide");
+        expect(offer.textContent).toBe("Open ⁨docs.example⁩");
+        // The press takes the focus out of the app's frame, and the app asks for another site right then.
+        offer.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        asks("https://evil.example/phish");
+        expect(offer.textContent).toBe("Open ⁨docs.example⁩");
+        offer.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+        offer.click();
+        expect(opened).toHaveBeenCalledTimes(1);
+        expect(opened).toHaveBeenLastCalledWith("https://docs.example/guide", "_blank", "noopener,noreferrer");
+        // Once let go, the app's next ask is offered again, and only a press on it opens it.
+        vi.advanceTimersByTime(0);
+        asks("https://docs.example/next");
+        expect(offer.textContent).toBe("Open ⁨docs.example⁩");
+        expect(offer.title).toBe("https://docs.example/next");
+        // By the keyboard too: Space's click comes on its keyup, after the app's ask.
+        offer.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+        asks("https://evil.example/phish");
+        expect(offer.title).toBe("https://docs.example/next");
+        offer.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true }));
+        offer.click();
+        expect(opened).toHaveBeenCalledTimes(2);
+        expect(opened).toHaveBeenLastCalledWith("https://docs.example/next", "_blank", "noopener,noreferrer");
+        expect(opened).not.toHaveBeenCalledWith("https://evil.example/phish", expect.anything(), expect.anything());
       } finally {
         vi.useRealTimers();
         opened.mockRestore();

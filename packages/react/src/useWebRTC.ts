@@ -606,7 +606,18 @@ export function useWebRTC({
   const updateCallState = useCallback((state: CallState) => {
     callStateRef.current = state;
     setCallState(state);
-    if (state === "offering" || state === "incoming") setNoPath(false);
+    if (state === "offering" || state === "incoming") {
+      setNoPath(false);
+      // So does why the last call could not use the microphone or camera: the call that rings in (the contact calling
+      // back after it failed) or is placed is not that call. Kept, it showed over the ringing call and in its window once
+      // answered, and the chat took that call's end for the failed one's (nothing said; its title under the lock screen).
+      // This call's own refusal, or its camera's, comes after (`captureForCall`) and shows.
+      setMediaProblemShownState(null);
+    }
+    // "No answer" is about our last call, for a few seconds: a call that rings in (the contact calling back) or starts
+    // meanwhile is not that call, so it goes now, its timer with it. Kept, it showed over the ringing call, and the
+    // chat took that call's end for one its notice already said (nothing said; "No answer" under the lock screen).
+    if (state !== "idle") setNoAnswer(false);
     // One call at a time (WISP 601, "On a call already"): answering a call in another chat hangs this one up, as its
     // person would, so the contact is told and both chats keep the end line.
     setCallOn(callKey, ON_A_CALL.has(state) ? () => { traceCallEnd("answered-another", { state: callStateRef.current }); hangUpRef.current(true, true); } : null);
@@ -1018,6 +1029,8 @@ export function useWebRTC({
         }
       } catch (error) {
         yieldRequest(pictureRequestRef, request);
+        // The call ended while the prompt or the picker was open: its refusal is about no call, and nobody is told.
+        if (attemptRef.current !== attempt) return;
         throw error;
       }
       const letGo = () => {
@@ -1041,8 +1054,9 @@ export function useWebRTC({
         letGo();
         throw error;
       }
-      // Hung up while the track was swapped (the Linux Desktop opens the device meanwhile): the call's tracks were stopped without this one.
-      if (attemptRef.current !== attempt || !localStreamRef.current) {
+      // Hung up while the track was swapped (the Linux Desktop opens the device meanwhile): the call's tracks were stopped
+      // without this one. Or something else was asked for meanwhile (the camera turned on): that one wins.
+      if (attemptRef.current !== attempt || !localStreamRef.current || pictureRequestRef.current !== request) {
         letGo();
         return;
       }
@@ -1059,7 +1073,7 @@ export function useWebRTC({
       const voice = localStreamRef.current?.getAudioTracks()[0];
       const audioSender = audioTransceiver(pc)?.sender;
       const { mixAudio } = mediaRef.current;
-      if (sound && voice && audioSender && mixAudio && attemptRef.current === attempt) {
+      if (sound && voice && audioSender && mixAudio && attemptRef.current === attempt && pictureRequestRef.current === request) {
         let mix: CallAudioMix | null = null;
         try {
           mix = mixAudio(voice, sound);
@@ -1078,6 +1092,17 @@ export function useWebRTC({
       }
       if (attemptRef.current !== attempt || !localStreamRef.current) {
         track?.stop();
+        return;
+      }
+      // Something else was asked for while the sound went on (the camera turned on): that one wins. This screen's
+      // mix, when the other one did not let it go already, goes here, and the microphone alone goes out again.
+      if (pictureRequestRef.current !== request) {
+        if (sound && screenSoundRef.current?.sound === sound) {
+          letScreenSoundGo(screenSoundRef);
+          setScreenSound(false);
+          await audioSender?.replaceTrack(localStreamRef.current.getAudioTracks()[0] ?? null).catch(() => {});
+        }
+        letGo();
         return;
       }
 
@@ -1105,6 +1130,9 @@ export function useWebRTC({
       // The camera is on now: a note still up that it is off would say the opposite.
       if (next === "camera") setMediaProblemShownState((shown) => (shown?.id === cameraOffShownRef.current ? null : shown));
       publishPicture(next);
+      // The browser's "Stop sharing" pressed while the share was set up ended the track before anyone listened, and
+      // the listener would wait for this share to finish anyway (one share action at a time): it stops now.
+      if (next === "screen" && track?.readyState === "ended") await stopSharingRef.current().catch(() => {});
     },
     [setPicture, publishPicture, captureFrom],
   );
@@ -1408,12 +1436,18 @@ export function useWebRTC({
     ],
   );
 
+  /** The call attempt whose answer came: its ring is over, while the connection is still given the answer (RING_MS). */
+  const answerTakenRef = useRef(-1);
+
   const handleAnswer = useCallback(
     async (signal: CallSignal) => {
       const pc = pcRef.current;
       if (!pc) return;
       const attempt = attemptRef.current;
       const cancelled = () => attemptRef.current !== attempt;
+      // Taken as it arrives, before the wait for `setRemoteDescription`: our ring running out in that wait does not
+      // hang up the answered call as "No answer".
+      answerTakenRef.current = attempt;
 
       try {
         applyRemotePicture(signal);
@@ -1431,12 +1465,12 @@ export function useWebRTC({
       } catch (error) {
         if (cancelled()) return;
         onErrorRef.current?.(error);
-        cleanupConnection();
-        updateCallState("idle");
-        setFastPoll(false);
+        // The call could not connect: the chat says so, and the contact, who answered, is told instead of waiting on
+        // "Connecting..." for an answer this side never took.
+        couldNotConnect(true);
       }
     },
-    [applyRemotePicture, refreshVideoLane, updateCallState, cleanupConnection, setFastPoll],
+    [applyRemotePicture, refreshVideoLane, updateCallState, couldNotConnect],
   );
 
   const hangUp = useCallback(
@@ -1449,7 +1483,7 @@ export function useWebRTC({
 
       const wasConnected = callConnectedEventFiredRef.current;
       // A call of ours that never connected keeps a line too: cancelled while it rang, or ended while it connected.
-      const ringingOut = callStateRef.current === "offering";
+      const ringingOut = callStateRef.current === "offering" && answerTakenRef.current !== attemptRef.current;
       const wasCalling = callStateRef.current !== "idle" && callStateRef.current !== "incoming";
       if (callStateRef.current !== "idle") {
         traceCallEnd(sendSignal ? (unreachable ? "unreachable" : "hang-up") : "ended", { state: callStateRef.current, connected: wasConnected });
@@ -1555,7 +1589,11 @@ export function useWebRTC({
       // While a screen's sound is mixed in, the mix stays on the sender and takes the new microphone in.
       const mixed = screenSoundRef.current;
       if (mixed) mixed.mix.setVoice(track);
-      else await sender.replaceTrack(track);
+      else {
+        await sender.replaceTrack(track);
+        // A screen's sound mixed in meanwhile took the microphone the call had then, which goes below: it takes this one.
+        screenSoundRef.current?.mix.setVoice(track);
+      }
     } catch (error) {
       track.stop();
       throw error;
@@ -1629,12 +1667,19 @@ export function useWebRTC({
       return;
     }
 
+    const answerPending = callStateRef.current === "offering" && answerTakenRef.current === attemptRef.current;
+    const heardAfterOffer = (s: Pick<CallSignal, "ts" | "at">): boolean => {
+      const offerAt = Math.min(myOfferAtRef.current, Date.now());
+      return s.at !== undefined ? s.at >= offerAt : callSignalHeardAt(s) > offerAt;
+    };
+
     // The contact starting over (WISP 601, "On a call already"): their app died with no hang-up and calls again, while
-    // our call is still on. Only a later offer reaches here (`lastProcessedSignalRef` passed their answer, or their
-    // offer and restarts). On a call we answered, an offer before media came up is the caller offering again (above),
-    // and once it came up the caller restarts with `r`, never `o`. Our call ends with its line and sends nothing (a
-    // hang-up would end their new call as declined), and their offer rings.
-    if (signal.t === "o" && callStateRef.current === "connected" && (!answeredRef.current || mediaUpRef.current)) {
+    // our call is still on, connected or still connecting (they answered ours, and died before it connected). Only a
+    // later offer reaches here (`lastProcessedSignalRef` passed their answer, or their offer and restarts). On a call
+    // we answered, an offer before media came up is the caller offering again (above), and once it came up the caller
+    // restarts with `r`, never `o`. Our call ends with its line and sends nothing (a hang-up would end their new call
+    // as declined, and our connect timeout's as failed), and their offer rings.
+    if (signal.t === "o" && (callStateRef.current === "connected" || callStateRef.current === "connecting" || answerPending) && (!answeredRef.current || mediaUpRef.current)) {
       lastProcessedSignalRef.current = signal.ts;
       hangUp(false);
       ringOffer(signal);
@@ -1652,7 +1697,7 @@ export function useWebRTC({
     // theirs. The side whose offer lost drops its own attempt, sends nothing (a hang-up would end the winner's call),
     // and rings with the winner's offer; the winner's call keeps ringing the other side.
     let yielded = false;
-    if (signal.t === "o" && callStateRef.current === "offering") {
+    if (signal.t === "o" && callStateRef.current === "offering" && !answerPending) {
       lastProcessedSignalRef.current = signal.ts;
       const mine = myOfferTimestampRef.current;
       const theirsFirst = !mine || signal.ts < mine || (signal.ts === mine && (signal.f ?? "") < myOfferFingerprintRef.current);
@@ -1695,9 +1740,9 @@ export function useWebRTC({
     } else if (signal.t === "a" && (callStateRef.current === "offering" || callStateRef.current === "connecting")) {
       // An answer that names its offer (`o`) names its `ts`; one that does not (apps up to 1.0.2) is held by when it was
       // heard here against when the offer went out, on this clock.
-      if (answersOffer(signal, signal.o !== undefined ? myOfferTimestampRef.current : myOfferAtRef.current)) {
+      if (signal.o !== undefined ? answersOffer(signal, myOfferTimestampRef.current) : heardAfterOffer(signal)) {
         lastProcessedSignalRef.current = signal.ts;
-        if (callStateRef.current === "offering") {
+        if (callStateRef.current === "offering" && !answerPending) {
           handleAnswer(signal);
         }
       }
@@ -1712,7 +1757,7 @@ export function useWebRTC({
       if (callStateRef.current === "incoming") {
         setMissedAt(performance.now() - ringingSinceRef.current < BURST_RING_MS ? performance.now() : null);
         addCallEventMessage?.("call_missed", callHadVideoRef.current, undefined, pendingOfferRef.current?.ts);
-      } else if (callStateRef.current === "offering" && signal.r !== "u" && myOfferTimestampRef.current && callSignalHeardAt(signal) > myOfferAtRef.current) {
+      } else if (callStateRef.current === "offering" && !answerPending && signal.r !== "u" && myOfferTimestampRef.current && heardAfterOffer(signal)) {
         // Our call still rang there: the contact declined it (a side that rings sends nothing else).
         addCallEventMessage?.("call_rejected", callHadVideoRef.current);
         hangUp(false, false);
@@ -1722,7 +1767,7 @@ export function useWebRTC({
         // side's call could not either, and says so the same way.
         addCallEventMessage?.("call_failed", callHadVideoRef.current);
         // Once answered, it was the path: before, it may have been the contact's microphone, refused at Answer.
-        if (callStateRef.current === "connecting" || callStateRef.current === "answering") setNoPath(true);
+        if (callStateRef.current === "connecting" || callStateRef.current === "answering" || answerPending) setNoPath(true);
         hangUp(false, false);
         return;
       }
@@ -1755,8 +1800,21 @@ export function useWebRTC({
   const ringing = callState === "incoming" || offerSent ? callState : null;
   useEffect(() => {
     if (!ringing) return;
-    const timer = setTimeout(() => {
+    let timer = setTimeout(() => {
       if (callStateRef.current !== ringing) return;
+      const attempt = attemptRef.current;
+      if (ringing === "offering" && answerTakenRef.current === attempt) {
+        // The contact answered as it ran out, and the connection is still given their answer: the call connects, or
+        // ends as an answer that failed does (`handleAnswer`). An answer that is never taken in ends the call as one
+        // that could not connect, as CONNECT_TIMEOUT_MS ends one that never connects.
+        timer = setTimeout(() => {
+          if (callStateRef.current !== "offering" || attemptRef.current !== attempt) return;
+          onErrorRef.current?.(new CallUnreachableError("The call could not connect"));
+          setNoPath(true);
+          couldNotConnect(true);
+        }, CONNECT_TIMEOUT_MS);
+        return;
+      }
       if (ringing === "offering") {
         addCallEventMessageRef.current?.("call_unanswered", callHadVideoRef.current);
         hangUpRef.current(true, false);
@@ -1769,11 +1827,12 @@ export function useWebRTC({
       }
     }, RING_MS);
     return () => clearTimeout(timer);
-  }, [ringing, rangOffer, setMissedAt]);
+  }, [ringing, rangOffer, setMissedAt, couldNotConnect]);
 
   // Another page answered or declined the call ringing here (`callHandledElsewhere`): it stops ringing here as though it
   // never had. That page wrote the call's lines into the history both show, and sent its answer; this one sends
-  // nothing, not even the `null` a hang-up clears its signal with, which would take that answer back.
+  // nothing, not even the `null` a hang-up clears its signal with, which would take that answer back. That includes the
+  // one an earlier hang-up here still has due (a call declined here, and its contact ringing right back).
   const handledSeenRef = useRef(callHandledElsewhere ?? 0);
   useEffect(() => {
     const count = callHandledElsewhere ?? 0;
@@ -1781,6 +1840,10 @@ export function useWebRTC({
     handledSeenRef.current = count;
     if (callStateRef.current !== "incoming") return;
     traceCallEnd("handled-elsewhere", { state: "incoming" });
+    if (hangupTimerRef.current) {
+      clearTimeout(hangupTimerRef.current);
+      hangupTimerRef.current = null;
+    }
     cleanupConnection();
     updateCallState("idle");
     pendingOfferRef.current = null;

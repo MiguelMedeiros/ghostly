@@ -4,10 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appCardId, type AppCard } from "@ghostly/core";
 import type { AppPreview, BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
 import { AppCardView } from "../../components/apps/AppCardView";
+import { ChatAppPanel } from "../../components/apps/ChatAppPanel";
+import type { RunningApp } from "../../lib/apps/broker";
 import { forgetAppsAvailable } from "../../lib/apps/flag";
 import { forgetInstalledApps } from "../../lib/apps/installed";
-import { setAppOpener, type AppOpener } from "../../lib/apps/open";
-import { requestOpenInChat, takeOpenRequest } from "../../lib/apps/running";
+import { CHAT_CLOSED, setAppOpener, type AppOpener } from "../../lib/apps/open";
+import { requestOpenInChat, setChatApp, takeOpenRequest } from "../../lib/apps/running";
 import { saveSession } from "../../lib/storage";
 import { Chat } from "../../pages/Chat";
 import { fakeEngine, linkView } from "../fakeEngine";
@@ -59,6 +61,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   takeOpenRequest("link-1");
+  setChatApp("link-1", null);
   setAppOpener(null);
   hideApps();
   forgetAppsAvailable();
@@ -85,6 +88,15 @@ describe("Apps in a blocked contact's chat", () => {
     expect(await within(dialog).findByTestId("chat-app-open")).toBeDisabled();
     expect(await within(dialog).findByTestId("chat-built-in-app-open")).toBeDisabled();
     expect(opened).not.toHaveBeenCalled();
+  });
+
+  it("+ → Apps is described by why, so a screen reader opening it hears it before every Open it finds off", async () => {
+    const { user } = openChat(true);
+    await user.click(await screen.findByTestId("composer-more"));
+    await user.click(await screen.findByTestId("composer-apps"));
+    const dialog = await screen.findByTestId("chat-apps");
+    expect(dialog).toHaveFocus();
+    expect(dialog).toHaveAccessibleDescription(BLOCKED_LINE);
   });
 
   it("blocked with an app that comes with Ghostly on its install screen: Allow and open opens nothing with them", async () => {
@@ -170,6 +182,113 @@ describe("Apps in a blocked contact's chat", () => {
     expect(opened).not.toHaveBeenCalled();
   });
 
+  // The watchdog's stop leaves its message and Open again in the panel; the block that comes after has no running app
+  // there to stop, so Open again would start the app with them again (bug hunt, 2026-11-28).
+  it("an app the watchdog stopped: no Open again with them once blocked", async () => {
+    const stopped = () => setChatApp("link-1", { ref: REF, title: "Chess", shown: true, wide: false, view: "chat", running: { stop: () => {} } as unknown as RunningApp, stopped: { why: "unresponsive" } });
+    fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE, blocked: true } as never)] });
+    stopped();
+    const { unmount } = renderApp(<ChatAppPanel linkId="link-1" sessionId="chat-1" contact={{ name: "Ana", named: true }} peerKey="peer" />);
+    expect(await screen.findByTestId("mini-app-stopped")).toBeInTheDocument();
+    expect(screen.queryByTestId("mini-app-open-again")).toBeNull();
+    unmount();
+
+    // Shown before the block, with the focus: it goes at the block.
+    fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE } as never)] });
+    stopped();
+    renderApp(<ChatAppPanel linkId="link-1" sessionId="chat-1" contact={{ name: "Ana", named: true }} peerKey="peer" />);
+    const again = await screen.findByTestId("mini-app-open-again");
+    act(() => again.focus());
+    act(() => fakeEngine.update({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE, blocked: true } as never)] }));
+    await waitFor(() => expect(screen.queryByTestId("mini-app-open-again")).toBeNull());
+    expect(screen.getByTestId("mini-app-stopped")).toBeInTheDocument();
+    // Its focus is not dropped to the page with it.
+    expect(screen.getByTestId("mini-app")).toHaveFocus();
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  // An open on its way at the block never starts (the opener's CHAT_CLOSED): the blocked line already says why, and the
+  // chat did not close, so no line says it did; nor after Unblock (bug hunt, 2026-11-28).
+  describe("an open on its way when they are blocked", () => {
+    let refuse = () => {};
+    beforeEach(() => {
+      opened = vi.fn<AppOpener>(() => new Promise((_resolve, reject) => { refuse = () => reject(new Error(CHAT_CLOSED)); }));
+      setAppOpener(opened);
+    });
+    const block = (blocked: boolean, peer = "peer") => act(() => fakeEngine.update({ links: [linkView({ id: "link-1", peerPubKeyZ32: peer, label: "Ana", ...LIVE, ...(blocked && { blocked: true }) } as never)] }));
+
+    it("their card's Open: no line says the chat closed, before or after Unblock", async () => {
+      fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE } as never)] });
+      const { user } = renderApp(<AppCardView card={CARD} mine={false} contact="Ana" linkId="link-1" peerKey="peer" />);
+      const card = screen.getByTestId("app-card");
+      await user.click(await within(card).findByTestId("app-card-open"));
+      block(true);
+      await act(async () => refuse());
+      await waitFor(() => expect(within(card).getByTestId("app-card-open")).not.toHaveAttribute("aria-busy", "true"));
+      expect(within(card).getByTestId("app-card-waiting")).toHaveTextContent(BLOCKED_LINE);
+      expect(within(card).queryByTestId("app-card-error")).toBeNull();
+      block(false);
+      await waitFor(() => expect(within(card).getByTestId("app-card-open")).toBeEnabled());
+      expect(within(card).queryByTestId("app-card-error")).toBeNull();
+    });
+
+    it("+ → Apps: no line says the chat closed under the blocked one", async () => {
+      const { user } = openChat(false);
+      await user.click(await screen.findByTestId("composer-more"));
+      await user.click(await screen.findByTestId("composer-apps"));
+      const dialog = await screen.findByTestId("chat-apps");
+      await user.click(await within(dialog).findByTestId("chat-app-open"));
+      block(true, PEER);
+      await act(async () => refuse());
+      await waitFor(() => expect(within(dialog).getByTestId("chat-app-open")).not.toHaveAttribute("aria-busy", "true"));
+      expect(within(dialog).getByTestId("chat-apps-waiting")).toHaveTextContent(BLOCKED_LINE);
+      expect(within(dialog).queryByRole("alert")).toBeNull();
+    });
+
+    it("an app the Apps page opens in their chat: + → Apps says only the blocked line", async () => {
+      openChat(false);
+      await screen.findByTestId("composer-more");
+      act(() => requestOpenInChat("link-1", { app: chess() }));
+      await waitFor(() => expect(opened).toHaveBeenCalled());
+      block(true, PEER);
+      await act(async () => refuse());
+      const dialog = await screen.findByTestId("chat-apps");
+      expect(within(dialog).getByTestId("chat-apps-waiting")).toHaveTextContent(BLOCKED_LINE);
+      expect(within(dialog).queryByRole("alert")).toBeNull();
+    });
+
+    it("the panel's Open again: no line says the chat closed", async () => {
+      fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE } as never)] });
+      setChatApp("link-1", { ref: REF, title: "Chess", shown: true, wide: false, view: "chat", running: { stop: () => {} } as unknown as RunningApp, stopped: { why: "unresponsive" } });
+      const { user } = renderApp(<ChatAppPanel linkId="link-1" sessionId="chat-1" contact={{ name: "Ana", named: true }} peerKey="peer" />);
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      await user.click(await screen.findByTestId("mini-app-open-again"));
+      block(true);
+      await act(async () => refuse());
+      await waitFor(() => expect(screen.queryByTestId("mini-app-open-again")).toBeNull());
+      expect(screen.queryByTestId("mini-app-open-again-error")).toBeNull();
+      block(false);
+      expect(await screen.findByTestId("mini-app-open-again")).toBeInTheDocument();
+      expect(screen.queryByTestId("mini-app-open-again-error")).toBeNull();
+    });
+  });
+
+  // Its line asked to open it again with no Open again there, and nothing in the panel said the contact was blocked
+  // (bug hunt, 2026-11-28).
+  it("an app the watchdog stopped, with them blocked: its line says why there is no Open again, until the unblock", async () => {
+    fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE, blocked: true } as never)] });
+    setChatApp("link-1", { ref: REF, title: "Chess", shown: true, wide: false, view: "chat", running: { stop: () => {} } as unknown as RunningApp, stopped: { why: "unresponsive" } });
+    renderApp(<ChatAppPanel linkId="link-1" sessionId="chat-1" contact={{ name: "Ana", named: true }} peerKey="peer" />);
+    const line = await screen.findByTestId("mini-app-stopped");
+    expect(line).toHaveTextContent("⁨Chess⁩ stopped responding and was closed, so your chats keep working. You blocked ⁨Ana⁩: unblock them to open it again.");
+    expect(screen.queryByTestId("mini-app-open-again")).toBeNull();
+
+    act(() => fakeEngine.update({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...LIVE } as never)] }));
+    expect(await screen.findByTestId("mini-app-open-again")).toBeInTheDocument();
+    expect(line).toHaveTextContent("Open it again, or tell its publisher if it keeps happening.");
+    expect(line).not.toHaveTextContent("blocked");
+  });
+
   it("unblocked, + → Apps opens apps with them again", async () => {
     const { user } = openChat(false);
     await user.click(await screen.findByTestId("composer-more"));
@@ -178,5 +297,57 @@ describe("Apps in a blocked contact's chat", () => {
     expect(within(dialog).queryByTestId("chat-apps-waiting")).toBeNull();
     await user.click(await within(dialog).findByTestId("chat-app-open"));
     await waitFor(() => expect(opened).toHaveBeenCalledWith(REF, "link-1", expect.anything()));
+  });
+});
+
+describe("Apps in a chat stopped on a key change", () => {
+  const KEY_CHANGED = "This chat stopped: your contact's key changed.";
+  const STOPPED = { ...LIVE, dataLink: "idle", pairing: { status: "error", keyMismatch: true, error: KEY_CHANGED } };
+  const stoppedChat = () => {
+    saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: PEER, encKeyB64: "a2V5", label: "Ana", messages: [], createdAt: 1 });
+    const view = renderApp(<Chat sessionId="chat-1" visible onCallChange={() => {}} callLayer={null} />);
+    view.engine.on("ensureLink", () => ({ linkId: "link-1" })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null }));
+    view.engine.update({ links: [linkView({ id: "link-1", peerPubKeyZ32: PEER, label: "Ana", ...STOPPED } as never)] });
+    return view;
+  };
+
+  it("an app the Apps page opens in their chat does not open: + → Apps says the key changed, and every Open is off", async () => {
+    fakeEngine.on("appBuiltIns", () => [SNAKE]);
+    stoppedChat();
+    await screen.findByTestId("composer-more");
+    act(() => requestOpenInChat("link-1", { app: chess() }));
+    const dialog = await screen.findByTestId("chat-apps");
+    expect(within(dialog).getByTestId("chat-apps-waiting")).toHaveTextContent(KEY_CHANGED);
+    expect(await within(dialog).findByTestId("chat-app-open")).toBeDisabled();
+    expect(await within(dialog).findByTestId("chat-built-in-app-open")).toBeDisabled();
+    expect(within(dialog).getByTestId("chat-studio-pls-escrow-open")).toBeDisabled();
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  it("their app card says the key changed, with Open, Join and Run anyway off", async () => {
+    fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...STOPPED } as never)] });
+    const { unmount } = renderApp(<AppCardView card={CARD} mine={false} contact="Ana" linkId="link-1" peerKey="peer" />);
+    const card = screen.getByTestId("app-card");
+    await waitFor(() => expect(within(card).getByTestId("app-card-check")).toHaveTextContent("Installed"));
+    expect(within(card).getByTestId("app-card-waiting")).toHaveTextContent(KEY_CHANGED);
+    expect(within(card).getByTestId("app-card-open")).toBeDisabled();
+    unmount();
+    forgetInstalledApps();
+    fakeEngine.on("appList", () => [{ ...chess(), run: REMOVED }]);
+    const removed = renderApp(<AppCardView card={CARD} mine={false} contact="Ana" linkId="link-1" peerKey="peer" />);
+    expect(await within(screen.getByTestId("app-card")).findByTestId("app-card-run-anyway")).toBeDisabled();
+    removed.unmount();
+    forgetInstalledApps();
+    fakeEngine.on("appList", () => []);
+    renderApp(<AppCardView card={CARD} mine={false} contact="Ana" linkId="link-1" peerKey="peer" />);
+    expect(await within(screen.getByTestId("app-card")).findByTestId("app-card-install")).toBeDisabled();
+  });
+
+  it("an app the watchdog stopped: no Open again, and the line says the key changed", async () => {
+    fakeEngine.setState({ links: [linkView({ id: "link-1", peerPubKeyZ32: "peer", label: "Ana", ...STOPPED } as never)] });
+    setChatApp("link-1", { ref: REF, title: "Chess", shown: true, wide: false, view: "chat", running: { stop: () => {} } as unknown as RunningApp, stopped: { why: "unresponsive" } });
+    renderApp(<ChatAppPanel linkId="link-1" sessionId="chat-1" contact={{ name: "Ana", named: true }} peerKey="peer" />);
+    expect(await screen.findByTestId("mini-app-stopped")).toHaveTextContent(KEY_CHANGED);
+    expect(screen.queryByTestId("mini-app-open-again")).toBeNull();
   });
 });

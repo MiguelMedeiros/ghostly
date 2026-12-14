@@ -563,6 +563,31 @@ describe("group engine: admission over a contact chat, edges from the roster", (
     expect(world.peers.get("erin")!.entries.size).toBe(0);
   });
 
+  for (const how of ["turned off", "replaced"] as const) {
+    it(`a link ${how} while the admin's app reads its knocks lets in nobody who knocked under it`, async () => {
+      const world = new World();
+      const alice = world.add("alice"), dave = world.add("dave");
+      await alice.load(); await dave.load();
+      const groupId = await alice.create("Ghosts", "mesh");
+      const code = await alice.enableLink(groupId);
+      await dave.joinByLink(code); await world.settle();
+      // The admin's read of the knocks is under way when the link changes.
+      const host = (alice as unknown as { host: GroupsHost }).host, resolve = host.resolve;
+      let release!: () => void;
+      const held = new Promise<void>(r => { release = r; });
+      host.resolve = async (key, ...rest) => { await held; return resolve(key, ...rest); };
+      const tick = alice.tick();
+      await new Promise(r => setTimeout(r, 5));
+      if (how === "turned off") await alice.disableLink(groupId); else await alice.enableLink(groupId, true);
+      release(); await tick; await world.settle();
+      host.resolve = resolve;
+      await world.meetEntries();
+      expect(world.peers.get("alice")!.entries.size).toBe(0);
+      expect(alice.views()[0].members).toHaveLength(1);
+      expect(dave.views()[0].status).toBeUndefined();
+    });
+  }
+
   it("refuses a link that is not one, and an accept whose key is not the one that knocked", async () => {
     const world = new World();
     const alice = world.add("alice"), frank = world.add("frank");

@@ -82,11 +82,13 @@ describe("a state over the extension's port", () => {
     expect(engine.state!.payments).toEqual(payments);
     expect(engine.state!.wallet).toEqual(wallet);
 
-    // One payment changed: a new object, sent; the wallet still is not.
+    // One payment changed: a new object, and only that payment goes (the others are the same views); the wallet still
+    // is not sent.
     const paid = { ...payments, p0: { ...payments.p0, state: "closed" } } as EngineState["payments"];
     node.events.onState(state(false, { payments: paid }));
-    expect(posted.at(-1)).toBeGreaterThan(200_000);
+    expect(posted.at(-1)).toBeLessThan(2_000);
     expect(engine.state!.payments.p0.state).toBe("closed");
+    expect(engine.state!.payments).toEqual(paid);
     expect(engine.state!.wallet).toEqual(wallet);
     const balance = { ...wallet, balance: 9 };
     node.events.onState(state(false, { payments: paid, wallet: balance }));

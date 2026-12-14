@@ -117,10 +117,11 @@ test("voice messages: hold to record, the contact plays it", { tag: ["@feature:f
   await expect(received).toHaveAttribute("data-state", "idle", { timeout: 15_000 });
   await expect(received.getByTestId("voice-time")).toHaveText(/^0:0[2-3]$/);
 
-  // Scrubbing: a tap three quarters along the waveform moves the position there.
+  // Scrubbing: a tap half along the waveform moves the position there. Half, not three quarters: under load the
+  // recording runs up to ~3.5 s, and three quarters of that is past 2.5 s, which the slider rounds to its end (3).
   const wave = received.getByTestId("voice-waveform");
   const box = (await wave.boundingBox())!;
-  await bob.page.mouse.click(box.x + box.width * 0.75, box.y + box.height / 2);
+  await bob.page.mouse.click(box.x + box.width * 0.5, box.y + box.height / 2);
   await expect(wave).toHaveAttribute("aria-valuenow", /^[12]$/);
   await expect(received.getByTestId("voice-time")).toHaveText(/^0:0[12]$/);
   // It plays on from there (seeking works in a recorder's WebM, which has no index), not from the start.
@@ -373,6 +374,44 @@ test("voice messages: on a phone the recorder's hint stays on the screen in a lo
   });
   expect(edges.left).toBeGreaterThanOrEqual(0);
   expect(edges.right).toBeLessThanOrEqual(edges.width);
+});
+
+test("voice messages: on a phone a long status reads whole under the time, not cut with …", { tag: ["@feature:files.voice.play", "@feature:app.mobile-layout", "@feature:app.i18n"] }, async ({ peer }) => {
+  // At 375 px "· Mis en pause par votre contact · 0% sur 44,5 Ko" needed 242 px of the 200 beside the time: cut before its 0%.
+  const [alice, bob] = await Promise.all([peer("voice-status-alice", { mobile: true, viewport: { width: 375, height: 667 } }), peer("voice-status-bob")]);
+  await pair(alice, bob);
+  const page = alice.page;
+  await page.evaluate(() => {
+    const settings = JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}");
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...settings, language: "fr" }));
+  });
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("lang", /^fr/);
+  // The note's bytes (frames over 2 KB) stay in Alice's page, so it stays on its way; its message and the link's own
+  // frames still go.
+  await page.evaluate(() => {
+    const send = RTCDataChannel.prototype.send as (this: RTCDataChannel, data: unknown) => void;
+    RTCDataChannel.prototype.send = function (this: RTCDataChannel, data: unknown) {
+      const bytes = data as { byteLength?: number; size?: number; length?: number };
+      if ((bytes.byteLength ?? bytes.size ?? bytes.length ?? 0) <= 2048) send.call(this, data);
+    } as RTCDataChannel["send"];
+  });
+  await mic(page).click();
+  await expect(page.getByTestId("voice-bar")).toHaveAttribute("data-mode", "locked");
+  await expect(page.getByTestId("voice-timer")).toHaveText("0:06", { timeout: 15_000 });
+  await page.getByTestId("voice-send").click();
+  // Bob pauses it: Alice's says by whom, how far and how large.
+  await voices(bob).last().getByTestId("voice-pause-transfer").click();
+  const status = voices(alice).last().getByTestId("voice-status");
+  await expect(status).toHaveText(/^· Mis en pause par votre contact · \d+% sur [\d,]+\sKo$/, { timeout: 30_000 });
+  const box = await status.evaluate((element) => ({
+    cut: element.scrollWidth > element.clientWidth + 1,
+    right: element.getBoundingClientRect().right,
+    bubble: element.closest("[data-testid=voice-bubble]")!.getBoundingClientRect().right,
+  }));
+  expect(box.cut, "the status is not cut with …").toBe(false);
+  expect(box.right).toBeLessThanOrEqual(box.bubble + 1);
+  expect(await overhang(voices(alice).last())).toBeLessThanOrEqual(1);
 });
 
 // Beside Keep and Discard, the question had what was left of the bar on one line: "¿Descartar …" in Spanish at 375 px.

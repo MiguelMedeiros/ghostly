@@ -195,6 +195,32 @@ describe("keeping links and chats in step", () => {
     expect(forgotten).toContainEqual({ tag: viewerTag("me-gone") });
   });
 
+  it("has the host forget what a group member's apps kept here once the group's edges are gone (left, deleted here)", async () => {
+    const forgotten: unknown[] = [];
+    const { setBrowserHost } = await import("../src/host");
+    const { viewerTag } = await import("@ghostly/core");
+    setBrowserHost({ forgetServices: async (which: unknown) => { forgotten.push(which); } } as unknown as import("../src/host").BrowserHost);
+    imported();
+    const edge = (id: string, me: string) => link({ id, peerPubKeyZ32: `p-${id}`, myPubKeyZ32: me });
+    const show = async (state: { links: LinkView[]; edges?: LinkView[]; transfersRestored?: boolean }) => {
+      engine.state = state as typeof engine.state;
+      for (const listener of engine.stateListeners) listener();
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    await start([]);
+    // Still loading: a state that lists only some edges takes none away.
+    await show({ links: [], edges: [edge("a", "me-g"), edge("b", "me-g"), edge("c", "me-h")] });
+    await show({ links: [], edges: [] });
+    await show({ links: [], edges: [edge("a", "me-g"), edge("b", "me-g"), edge("c", "me-h")], transfersRestored: true });
+    expect(forgotten).toEqual([]);
+    // One member gone: the group's other edge has the same tag, and its apps stay.
+    await show({ links: [], edges: [edge("a", "me-g"), edge("c", "me-h")], transfersRestored: true });
+    expect(forgotten).toEqual([]);
+    // The group left: its last edge goes, and the apps opened from it with it. The other group's stay.
+    await show({ links: [], edges: [edge("c", "me-h")], transfersRestored: true });
+    expect(forgotten).toEqual([{ tag: viewerTag("me-g") }]);
+  });
+
   it("stops an app still running in a deleted chat (a Desktop app window, which no chat panel stops), and none elsewhere", async () => {
     const { registerRunningApp } = await import("../../../apps/ui/src/lib/apps/open");
     const stopped: string[] = [];
@@ -629,5 +655,26 @@ describe("another page of the app", () => {
     window.dispatchEvent(stored(`${storage.getPrefix()}abcdefghij_s1`));
     window.dispatchEvent(stored("gb-sessions-imported"));
     expect(changes).toBe(before + 2);
+  });
+
+  it("snapshots unread counts on beforeunload so another profile's switcher reads them without live chat writes", async () => {
+    imported();
+    storage.saveSession(session({ messages: [] }));
+    await start([link({ createdAt: 1, lastMessageAt: 20 })]);
+    const writes = vi.spyOn(localStorage, "setItem");
+    engine.messageListeners[0]("link-1", [
+      message({ id: "peer_1", text: "one", timestamp: 10 }),
+      message({ id: "peer_2", text: "two", timestamp: 20 }),
+    ]);
+    expect(writes).not.toHaveBeenCalled();
+    writes.mockRestore();
+
+    window.dispatchEvent(new Event("beforeunload"));
+    storage.setStorageProfile("otherprofi");
+    try {
+      expect(storage.unreadUnder("ghostly_")).toBe(2);
+    } finally {
+      storage.setStorageProfile("");
+    }
   });
 });

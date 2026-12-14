@@ -1,5 +1,9 @@
 import { MAX_NICK_LENGTH, sanitizeDisplayText, type LinkParams } from "@ghostly/core";
+import { isHiddenPlsEscrowProtocolMessage } from "@ghostly/browser/shared/plsEscrowFilter";
 import type { ChatMessage, ChatSession } from "./types";
+import type { ChosenMention } from "./parse/mentions";
+import { forgetKeptReply } from "./keptReplies";
+import { forgetKeptEdit } from "./keptEdits";
 
 /**
  * The name a peer goes by in the sidebar and the chat header. It comes from
@@ -456,6 +460,15 @@ export function setEngineMessages(sessionId: string, ids?: Iterable<string>): Ch
   return heldSession;
 }
 
+/**
+ * The rows an engine-backed chat's `localStorage` record still keeps: those the engine was not seen to hold (call lines,
+ * rows mirrored there before the engine kept the chat). None for a chat the engine does not back.
+ */
+export function storedPageRows(sessionId: string): readonly ChatMessage[] {
+  const key = readableKey(sessionId);
+  return (key && engineBacked.has(key) && engineSessions.get(key)?.storedMessages) || NO_PAGE_MESSAGES;
+}
+
 export function markEngineSession(sessionId: string, ids?: Iterable<string>): ChatSession | null {
   return setEngineMessages(sessionId, ids);
 }
@@ -541,6 +554,16 @@ export function retryUnsaved(): void {
   if (!unsaved.size) tellUnsaved();
 }
 
+/**
+ * Drops what this page holds (`unsaved`) of the keys `owns` takes, as Clear all data removes them: a later
+ * `retryUnsaved` would write them back before the reload.
+ */
+export function forgetUnsaved(owns: (key: string) => boolean): void {
+  const held = unsaved.size > 0;
+  for (const key of [...unsaved.keys()]) if (owns(key)) unsaved.delete(key);
+  if (held && !unsaved.size) tellUnsaved();
+}
+
 /** While this page holds something, room made elsewhere is tried at once (`retryUnsaved`). */
 function watchForRoom(on: boolean): void {
   if (typeof window === "undefined") return;
@@ -578,6 +601,15 @@ function tellUnsaved(): void {
  */
 export function saveSession(session: ChatSession): boolean {
   const key = getKey(session.id);
+  if (engineSessions.has(key)) {
+    let existingRaw: string | null;
+    try { existingRaw = readKey(key); } catch { existingRaw = engineSessions.get(key)?.metaRaw ?? null; }
+    if (existingRaw === null) {
+      engineBacked.delete(key);
+      engineSessions.delete(key);
+      engineMessageIds.delete(key);
+    }
+  }
   if (engineBacked.has(key)) {
     const clean = normalizedNames(session);
     const next: ChatSession = { ...clean, messages: clean.messages.slice() };
@@ -837,12 +869,17 @@ export function deleteSession(sessionId: string): void {
   revisions.delete(sessionKey);
   // A draft typed in its last moments is not written back after it.
   unsavedDrafts.delete(sessionId);
+  // Nor the message its composer answered or the edit open in it (lib/keptReplies.ts, lib/keptEdits.ts), kept beside it
+  // while the app runs.
+  forgetKeptReply(sessionId);
+  forgetKeptEdit(sessionId);
   for (const key of [
     // So do the card and network tab the payment sheet last used with them (lib/chatPayments.ts), kept by their key.
     ...(lastOfPeer ? [`${getPrefix()}face_${peer}`, `${getPrefix()}payment_rail_${peer}`, `${getPrefix()}payment_network_${peer}`] : []),
     sessionKey,
     `${getPrefix()}read_${sessionId}`,
     `${getPrefix()}read_id_${sessionId}`,
+    `${getPrefix()}read_at_${sessionId}`,
     `${getPrefix()}unread_${sessionId}`,
     `${getPrefix()}invite_${sessionId}`,
     `${getPrefix()}pin_${sessionId}`,
@@ -900,9 +937,24 @@ export function getSessionDraft(id: string): string {
   flushSessionDraft(id);
   try { return localStorage.getItem(`${getPrefix()}draft_${id}`) ?? ""; } catch { return ""; }
 }
-export function setSessionDraft(id: string, text: string): void {
+/**
+ * `mentions`: the members picked with @ in a group's draft, kept beside its words so a chat opened again still names
+ * them (each is checked against the words when sent). Written with the words, so a draft cleared clears them too.
+ */
+export function setSessionDraft(id: string, text: string, mentions: readonly ChosenMention[] = []): void {
   unsavedDrafts.delete(id);
   try { const key=`${getPrefix()}draft_${id}`; if(text) localStorage.setItem(key,text); else localStorage.removeItem(key); } catch { /* Keep the in-memory draft if storage is unavailable. */ }
+  try {
+    const key = `${getPrefix()}draft_mentions_${id}`;
+    if (text && mentions.length) localStorage.setItem(key, JSON.stringify(mentions)); else localStorage.removeItem(key);
+  } catch { /* The words are kept without them. */ }
+}
+export function getSessionDraftMentions(id: string): ChosenMention[] {
+  flushSessionDraft(id);
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(`${getPrefix()}draft_mentions_${id}`) ?? "[]");
+    return Array.isArray(kept) ? kept.filter((m): m is ChosenMention => typeof m?.key === "string" && typeof m.label === "string" && (m.at === undefined || Number.isInteger(m.at))) : [];
+  } catch { return []; }
 }
 
 export function isSessionPinned(sessionId: string): boolean {
@@ -973,13 +1025,6 @@ export function pinnedOrder(): string[] {
 /** A place among the pinned chats: `index` from 0, the top. */
 export interface PinnedPlace { index: number; count: number }
 
-/** A pinned chat's place among the pinned ones, or undefined for a chat that is not pinned. */
-export function pinnedPlace(sessionId: string): PinnedPlace | undefined {
-  const order = pinnedOrder();
-  const index = order.indexOf(sessionId);
-  return index < 0 ? undefined : { index, count: order.length };
-}
-
 /** Pins a chat, at the top of the pinned ones, or unpins it. */
 export function setSessionPinned(sessionId: string, pinned: boolean): void {
   if (!loadSession(sessionId)) return;
@@ -1002,12 +1047,6 @@ export function movePinnedTo(sessionId: string, index: number): PinnedPlace | un
   writePinOrder(next);
   window.dispatchEvent(new Event("session-updated"));
   return { index: next.indexOf(sessionId), count: next.length };
-}
-
-/** Moves a pinned chat one place up or down; undefined at that end, or when it is not pinned. */
-export function movePinned(sessionId: string, direction: "up" | "down"): PinnedPlace | undefined {
-  const at = pinnedOrder().indexOf(sessionId);
-  return at < 0 ? undefined : movePinnedTo(sessionId, at + (direction === "up" ? -1 : 1));
 }
 
 /**
@@ -1355,7 +1394,17 @@ export function getLastReadId(sessionId: string): string | null {
   }
 }
 
-function setReadCount(sessionId: string, count: number, lastId?: string): void {
+/** The time of the message last read (`read_at_<id>`, beside `read_id_<id>`): none on a mark made before it was kept. */
+function getLastReadAt(sessionId: string): number | undefined {
+  try {
+    const value = Number(readKey(`${getPrefix()}read_at_${sessionId}`) ?? NaN);
+    return Number.isFinite(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setReadCount(sessionId: string, count: number, lastId?: string, lastAt?: number): void {
   try {
     const key = `${getPrefix()}read_${sessionId}`;
     const value = String(count);
@@ -1368,6 +1417,12 @@ function setReadCount(sessionId: string, count: number, lastId?: string): void {
         writeKey(idKey, lastId);
       }
     }
+    if (lastAt !== undefined) {
+      const atKey = `${getPrefix()}read_at_${sessionId}`;
+      if (unsaved.has(atKey) || localStorage.getItem(atKey) !== String(lastAt)) {
+        writeKey(atKey, String(lastAt));
+      }
+    }
     const unreadKey = `${getPrefix()}unread_${sessionId}`;
     if (unsaved.has(unreadKey) || localStorage.getItem(unreadKey) !== null) {
       forgetKey(unreadKey);
@@ -1377,16 +1432,77 @@ function setReadCount(sessionId: string, count: number, lastId?: string): void {
   }
 }
 
+let sessionReadListener: ((sessionId: string, upToTimestamp: number, messageId?: string) => void) | null = null;
+
+export function setSessionReadListener(
+  listener: ((sessionId: string, upToTimestamp: number, messageId?: string) => void) | null,
+): void {
+  sessionReadListener = listener;
+}
+
 export function markSessionAsRead(sessionId: string): void {
   const session = readShown(sessionId)?.parsed;
   if (!session) return;
+  const prevRead = getLastReadCount(sessionId);
   const total = (session.older ?? 0) + session.messages.length;
   // While session sync is active and this chat has not hydrated from the engine yet, never lower its stored read mark.
-  if (syncActive && !engineBacked.has(getKey(sessionId)) && total < getLastReadCount(sessionId)) {
+  if (syncActive && !engineBacked.has(getKey(sessionId)) && total < prevRead) {
     return;
   }
-  const lastId = session.messages[session.messages.length - 1]?.id;
-  setReadCount(sessionId, total, lastId);
+  const newest = session.messages[session.messages.length - 1];
+  setReadCount(sessionId, total, newest?.id, newest?.timestamp);
+  if (total > prevRead && newest && sessionReadListener) {
+    sessionReadListener(sessionId, newest.timestamp, newest.id);
+  }
+}
+
+/**
+ * Advances `sessionId`'s read mark for an inbound `companion-sync/1` `chat.read` cursor, never lowering an already
+ * higher local read mark. When `messageId` is held locally, advances to that row only; `upToTimestamp` is used only as
+ * fallback when `messageId` is absent or unknown locally.
+ */
+export function advanceSessionReadTo(sessionId: string, upToTimestamp: number, messageId?: string): boolean {
+  const session = readShown(sessionId)?.parsed;
+  if (!session || (upToTimestamp <= 0 && !messageId)) return false;
+  let idx = messageId ? session.messages.findIndex((m) => m.id === messageId) : -1;
+  if (idx < 0 && upToTimestamp > 0) {
+    for (let i = 0; i < session.messages.length; i++) {
+      if (session.messages[i]!.timestamp <= upToTimestamp) idx = i;
+    }
+  }
+  if (idx < 0) return false;
+  const nextRead = (session.older ?? 0) + idx + 1;
+  if (nextRead <= getLastReadCount(sessionId)) return false;
+  setReadCount(sessionId, nextRead, session.messages[idx]?.id, session.messages[idx]?.timestamp);
+  return true;
+}
+
+/**
+ * Puts a whole chat's read mark back on what was read. The mark counts rows (`read_<id>`), and a row deleted for
+ * everyone takes its place in that count with it only on a page that held it (`deleteMessages`): the extension's peer
+ * hears a delete with no tab open, and the next tab got the chat without the row, its old place still counted, so a
+ * message that came after read as read. Counted again here up to the message read (`read_id_<id>`), or, that one
+ * deleted too, up to its time (`read_at_<id>`; a mark made before that time was kept stays as it is). Never raised: a
+ * late row placed before the one read stays unread. Returns whether the mark moved.
+ */
+export function anchorReadMark(session: ChatSession): boolean {
+  if (session.older) return false;
+  const readId = getLastReadId(session.id);
+  const read = getLastReadCount(session.id);
+  if (!readId || read <= 0) return false;
+  const { messages } = session;
+  let count = -1;
+  // Mostly the newest row: looked for from the end.
+  for (let i = messages.length - 1; i >= 0 && count < 0; i--) if (messages[i]!.id === readId) count = i + 1;
+  const at = count > 0 ? messages[count - 1]!.timestamp : getLastReadAt(session.id);
+  if (count < 0) {
+    if (at === undefined) return false;
+    count = 0;
+    while (count < messages.length && messages[count]!.timestamp <= at) count++;
+  }
+  if (count >= read) return false;
+  setReadCount(session.id, count, messages[count - 1]?.id, at);
+  return true;
 }
 
 /**
@@ -1395,8 +1511,11 @@ export function markSessionAsRead(sessionId: string): void {
  */
 export function flushEngineUnreadCounts(): void {
   const prefix = getPrefix();
-  for (const [key, { session }] of engineSessions) {
+  for (const key of [...engineSessions.keys()]) {
     if (!key.startsWith(prefix)) continue;
+    // A chat whose record is gone (Clear all data, or deleted in another page) leaves no count behind.
+    const session = loadEngineSession(key);
+    if (!session) continue;
     const unread = getUnreadCount(session);
     const unreadKey = `${prefix}unread_${session.id}`;
     try {
@@ -1416,7 +1535,11 @@ export function flushEngineUnreadCounts(): void {
  */
 function countsAsUnread(message: ChatMessage): boolean {
   if (message.callEvent) return message.callEvent.type === "call_missed";
-  return message.sender !== "me" && message.systemEvent?.type !== "join";
+  return (
+    message.sender !== "me" &&
+    message.systemEvent?.type !== "join" &&
+    !isHiddenPlsEscrowProtocolMessage(message)
+  );
 }
 
 /** The most calls one line says it stands for: a stored count past it (a damaged or hand-edited copy) reads as this. */

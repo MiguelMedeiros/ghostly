@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { communityCommitHash, createIdentity, decodeCommunityLink, encodeCommunityLink, identityFromSeedB64, knockIdentity } from "@ghostly/core";
+import { afterEach, describe, expect, it } from "vitest";
+import { COMMUNITY_CHECKPOINT_WELCOMES, communityCommitHash, createIdentity, decodeCommunityLink, encodeCommunityLink, identityFromSeedB64, knockIdentity } from "@ghostly/core";
 import { CommunityWorld, RELAY_NETWORK, sameRun, seededRandom, type Peer } from "./communityWorld";
 // covers: groups.community.remove, groups.community.join, groups.community.send, groups.protocol.community-topology
 
@@ -32,6 +32,8 @@ async function removedWhileAway(): Promise<Scene> {
 
 const session = (peer: Peer, id: string) => peer.groups.communities.session(id)!;
 const edgesTo = (world: CommunityWorld, key: string, but: Peer) => [...world.peers.values()].filter(p => p !== but).flatMap(p => [...p.links.values()].filter(e => e.kind === "edge" && e.peer === key));
+
+afterEach(() => { COMMUNITY_CHECKPOINT_WELCOMES.taken = false; });
 
 describe("a community member removed while its app was closed", { timeout: 120_000 }, () => {
   it("is told when it comes back, by the commit that took it out and nothing after", async () => {
@@ -406,6 +408,69 @@ describe("a member that opens the link of a community it is in", { timeout: 120_
     // The group it kept stays as it was.
     expect(world.view(dave, id)).toMatchObject({ status: "removed", canSend: false });
     expect(world.texts(dave, id)).toEqual(["dave, while a member"]);
+  });
+
+  it("keeps its session and local group state when the door hub has applied an epoch checkpoint, and takes a newer compacted admission with the welcome's tip epoch", async () => {
+    COMMUNITY_CHECKPOINT_WELCOMES.taken = true;
+    const world = new CommunityWorld();
+    const admin = world.add("admin"), bob = world.add("bob"), carol = world.add("carol");
+    const id = await admin.groups.create("Open door");
+    const link = await admin.groups.enableLink(id);
+    for (const p of [bob, carol]) await p.groups.joinByLink(link);
+    await world.until(() => [bob, carol].every(p => world.member(p, id)), 10 * 60_000);
+    await world.run(10_000);
+
+    await admin.groups.send(id, "pinned welcome");
+    await world.run(5_000);
+    const msg = bob.messages.find(m => m.text === "pinned welcome")!;
+    expect(msg).toBeDefined();
+    await bob.groups.setPin(id, { id: msg.id, by: world.view(admin, id)!.myKey!, at: world.now, n: 1 });
+    await bob.groups.removed(id, "deleted-msg-id");
+    await admin.groups.rotate(id);
+    await world.run(5_000);
+
+    // Admin and Carol compact at cp1; active Bob stays uncompacted and checks the link.
+    const cp1Res = session(admin, id).createCheckpoint(session(admin, id).epoch, world.now);
+    if ("error" in cp1Res) throw new Error(cp1Res.error);
+    for (const p of [admin, carol]) {
+      expect(await session(p, id).applyCheckpoint(structuredClone(cp1Res.checkpoint))).toHaveProperty("checkpoint");
+    }
+    const bobBefore = session(bob, id);
+    await bob.groups.joinByLink(link);
+    await world.until(() => !(bob.groups.record(id)?.joining), 2 * 60_000);
+    expect(session(bob, id)).toBe(bobBefore);
+    expect(bob.messages.filter(m => m.event === "removed")).toHaveLength(0);
+    expect(bob.messages.filter(m => m.text === "You joined again")).toHaveLength(0);
+    expect(bob.groups.record(id)?.pin?.id).toBe(msg.id);
+    expect(bob.groups.record(id)?.removedIds).toContain("deleted-msg-id");
+
+    // Now Bob also compacts at cp1, goes offline, is removed and re-admitted under the same key before cp2 is applied,
+    // then opens the link: compacted cp1.admitted[bob] !== cp2.admitted[bob] so Bob takes the new welcome at cp2.e.
+    expect(await session(bob, id).applyCheckpoint(structuredClone(cp1Res.checkpoint))).toHaveProperty("checkpoint");
+    const bobKey = session(bob, id).myKey;
+    bob.online = false;
+    await world.run(5_000);
+    await admin.groups.remove(id, bobKey);
+    await world.run(5_000);
+    await session(admin, id).admit(bobKey, world.now);
+    await world.run(5_000);
+    const cp2Res = session(admin, id).createCheckpoint(session(admin, id).epoch, world.now);
+    if ("error" in cp2Res) throw new Error(cp2Res.error);
+    for (const p of [admin, carol]) {
+      expect(await session(p, id).applyCheckpoint(structuredClone(cp2Res.checkpoint))).toHaveProperty("checkpoint");
+    }
+    world.reopen(bob);
+    // Drop farewell commits to Bob until Bob's link check finishes so the welcome itself delivers the re-admission.
+    world.drop = (_from, to, frame) => to === bob && frame.t === "group-commit";
+    await bob.groups.joinByLink(link);
+    await world.until(() => !(bob.groups.record(id)?.joining), 2 * 60_000);
+    world.drop = () => false;
+    expect(session(bob, id)).not.toBe(bobBefore);
+    expect(session(bob, id).epoch).toBe(cp2Res.checkpoint.e);
+    const removedLine = bob.messages.find(m => m.event === "removed");
+    const rejoinedLine = bob.messages.find(m => m.text === "You joined again");
+    expect(removedLine?.id.startsWith(`event:${cp2Res.checkpoint.e}:removed:`)).toBe(true);
+    expect(rejoinedLine?.id.startsWith(`event:${cp2Res.checkpoint.e}:joined:`)).toBe(true);
   });
 });
 

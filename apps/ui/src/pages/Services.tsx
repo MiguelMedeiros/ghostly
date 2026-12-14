@@ -220,6 +220,12 @@ function ServiceCard({ service, online, contacts, accessAsked, onAccessAsked, on
   const [needsAccess, setNeedsAccess] = useState(false);
   // A no in the browser's question, said where Allow was pressed: dropped, it left the same card and nothing said.
   const [refused, setRefused] = useState<Problem | null>(null);
+  // Share on asks for the address as Allow does: a no there (or a refused turn) is said under the card while the app is
+  // not yet as the switch was pressed. Dropped, the switch stayed as it was and nothing said why.
+  const [notTurned, setNotTurned] = useState<{ on: boolean; problem: Problem } | null>(null);
+  // Once the app is as the switch asked (turned there from anywhere), that turn's no is done: kept, it came back when
+  // the app was turned on and off again outside this card.
+  useEffect(() => { setNotTurned(null); }, [service.enabled]);
   const accessId = useId();
   // A grant the engine refused (that contact already has as many apps as it can see): said under its switch.
   const [notGranted, setNotGranted] = useState<{ contact: string; problem: Problem } | null>(null);
@@ -239,8 +245,11 @@ function ServiceCard({ service, online, contacts, accessAsked, onAccessAsked, on
   const href = /^https?:\/\//.test(service.target) ? service.target : `http://${service.target}`;
   // What Allow asks the browser for: the whole host, as the extension's permission takes it, not only this port.
   const host = (() => { try { return new URL(href).hostname; } catch { return service.target; } })();
+  // One no per card, from the latest ask: Allow takes the switch's away (and the switch Allow's), or the two stacked
+  // with the same words, and the switch's still said to choose Allow once Allow was granted.
   const allow = () => {
     setRefused(null);
+    setNotTurned(null);
     void platform.allowLocalAccess?.(service.target).catch((e) => setRefused(problemText(e, t))).finally(onAccessAsked);
   };
   return (
@@ -261,12 +270,17 @@ function ServiceCard({ service, online, contacts, accessAsked, onAccessAsked, on
         </span>}>
           {needsAccess && <Button variant="primary" data-testid="service-allow" aria-label={t("services.allowNamed", { app: service.name })} aria-describedby={`${accessId}-status ${accessId}-next`} onClick={allow}>{t("settings.media.allow")}</Button>}
           <Button onClick={() => setShowPeople(!showPeople)} data-testid="service-people" aria-expanded={showPeople}>{showPeople ? t("services.peopleDone") : t("services.people")}</Button>
-          <Switch label={t("services.shareNamed", { app: service.name })} testId="service-sharing" checked={service.enabled} onChange={(on) => void platform.setServiceEnabled(service.id, on).catch(() => {}).finally(onAccessAsked)} />
+          <Switch label={t("services.shareNamed", { app: service.name })} testId="service-sharing" checked={service.enabled} onChange={(on) => {
+            setNotTurned(null);
+            setRefused(null);
+            void platform.setServiceEnabled(service.id, on).catch((e) => setNotTurned({ on, problem: problemText(e, t) })).finally(onAccessAsked);
+          }} />
           {!asking && <button type="button" aria-label={t("services.removeNamed", { app: service.name })} title={t("services.remove")} autoFocus={asked} onClick={() => { setAsking(true); setAsked(true); }} className="grid place-items-center w-10 h-10 rounded-lg text-text-muted hover:text-danger hover:bg-surface-alt transition-colors cursor-pointer">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" /></svg>
           </button>}
       </Row>
       {needsAccess && refused && <Notice problem={refused} testId="service-allow-problem" className="mx-4 mb-4 text-xs" />}
+      {notTurned && notTurned.on !== service.enabled && <Notice problem={notTurned.problem} testId="service-sharing-problem" className="mx-4 mb-4 text-xs" />}
       {asking && (
         <div role="group" aria-label={t("services.removeTitle", { app: service.name })} data-testid="service-remove-question" className="mx-4 mb-4 space-y-2"
           onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setAsking(false); } }}>

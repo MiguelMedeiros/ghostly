@@ -14,8 +14,9 @@ import { claimPlayback, registerVoicePlayer, releasePlayback } from "../../lib/v
 import { openStoredMedia, type StoredMedia } from "../../lib/storedMedia";
 import { canPlayVideo, videoBox, videoFormat as formatOf } from "../../lib/videoPlayer";
 import { localPoster, posterUrl } from "../../lib/videoPoster";
-import { FORCED_EDGE, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
+import { FORCED_EDGE, RefusalSaid, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
 import { useT } from "../../contexts/I18nContext";
+import { useIsLocked } from "../../contexts/LockScreenContext";
 import { NAME, withName } from "../apps/aroundName";
 import { problemLine, saveProblemLine } from "../../lib/problemText";
 import { FilesStillComing } from "../chat/FilesStillComing";
@@ -88,6 +89,9 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
   const mounted = useRef(false);
   /** A play started by a tap: the element gets the keyboard once it is there. */
   const focusOnStart = useRef(false);
+  const locked = useIsLocked();
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
 
   const meta = file.video;
   const width = meta?.width ?? local?.width;
@@ -163,6 +167,8 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
     // plays from what the page holds where nothing streams it.
     const source = await openStoredMedia(platform, file.id, file.mime, { bytes: fellBack.current || (!ready && sender !== "me") });
     if (!mounted.current) { if (source !== "no-room") source?.release(); return; }
+    // Locked while it opened: no player under the lock (see below).
+    if (lockedRef.current) { if (source !== "no-room") source?.release(); releasePlayback(file.id); setPhase("poster"); return; }
     // No room on the disk for the copy the player makes of it (Linux): it is offered to save instead.
     if (source === "no-room") { releasePlayback(file.id); setPhase("poster"); setProblem("no-room"); return; }
     if (!source) {
@@ -219,6 +225,11 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
     filled.current = theater;
     if (left && videoRef.current && document.activeElement === videoRef.current) (fullRef.current ?? rootRef.current)?.focus({ preventScroll: true });
   }, [theater]);
+
+  // The app locks: the player goes, paused too (the lock's pause stops only the one playing). A browser's own
+  // picture-in-picture window, which the page cannot close (Firefox's), closes with its element, and would otherwise
+  // stay over the lock with a play button. At the unlock it is offered again, from where it was.
+  useEffect(() => { if (locked && srcRef.current) unload(); }, [locked, unload]);
 
   // Another video or voice message starts: this one stops and lets go of its bytes, so only one is ever held.
   useEffect(() => registerVoicePlayer(file.id, { play: () => void play(), pause: () => { if (srcRef.current) unload(); } }), [file.id, play, unload]);
@@ -305,6 +316,8 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
 
   return (
     <div ref={bubbleRef} className="max-w-full rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" data-testid="video-bubble" data-stage={transfer?.stage ?? transfer?.state ?? (restoring ? "restoring" : "done")} data-phase={phase} data-playable={playable ? "true" : "false"}>
+      {/* Without a status line the refusal is on screen as an alert (at the foot), said already. */}
+      <RefusalSaid text={status ? actionError : ""} testId="video-refusal-said" />
       <div
         ref={rootRef}
         tabIndex={phase === "playing" ? 0 : -1}
@@ -386,7 +399,10 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
                   {!group && <button type="button" data-testid="video-decline" onClick={() => act("decline")} className="max-md:min-h-11 max-md:px-3 text-[12px] text-white/90 underline bg-transparent border-none cursor-pointer">{t("chat.file.decline")}</button>}
                 </>
               ) : showRing ? (
-                <ProgressRing percent={percent} paused={transfer?.stage === "paused" || transfer?.stage === "waiting" || !!transfer?.stalled} />
+                <ProgressRing percent={percent} paused={transfer?.stage === "paused" || transfer?.stage === "waiting" || !!transfer?.stalled} name={file.name}
+                  // Read as the status says it: on its way ("Sending" for one of mine), or what it waits for ("Paused · …").
+                  said={transfer.stage || transfer.stalled ? status ?? ""
+                    : t(sender === "me" ? "chat.video.sendingOf" : "chat.video.arrivingOf", { progress: t("chat.file.of", { done: `${percent}%`, size: statusSize(file.size, t) }) })} />
               ) : canPlay && !problem ? (
                 <button
                   type="button"
@@ -407,13 +423,14 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
               {durationMs ? formatVideoDuration(durationMs) : formatFileSize(file.size, t)}
             </span>
             {ready && (
+              // On a phone a tap lands on 44 × 44 px around it (.tap-target), all inside the video: 6 px from its corner.
               <button
                 type="button"
                 data-testid="video-save"
                 title={t("common.save")}
                 aria-label={t("chat.video.save")}
                 onClick={save}
-                className="absolute top-[6px] end-[6px] w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center border-none cursor-pointer"
+                className="tap-target absolute top-[6px] end-[6px] w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center border-none cursor-pointer"
               >
                 <DownloadIcon size={16} />
               </button>
@@ -447,8 +464,9 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
       )}
       {controls && !offered && !group && (canPause || pausedHere || canCancel) && (
         <div className="flex flex-wrap gap-1.5 mt-1 px-1">
-          {canPause && <button type="button" className={linkButton} data-testid="video-pause-transfer" onClick={() => act("pause")}>{t("chat.file.pause")}</button>}
-          {pausedHere && <button type="button" className={linkButton} data-testid="video-resume-transfer" onClick={() => act("resume")}>{t("chat.file.resume")}</button>}
+          {/* One button that turns from Pause to Resume and back: two, the focus on the one pressed went with it. */}
+          {(canPause || pausedHere) && <button type="button" className={linkButton} data-testid={pausedHere ? "video-resume-transfer" : "video-pause-transfer"}
+            onClick={() => act(pausedHere ? "resume" : "pause")}>{t(pausedHere ? "chat.file.resume" : "chat.file.pause")}</button>}
           {canCancel && <button type="button" className={linkButton} data-testid="video-cancel" onClick={() => act("cancel")}>{t("common.cancel")}</button>}
         </div>
       )}
@@ -484,12 +502,11 @@ function Spinner() {
   );
 }
 
-/** How much of it is here, around its percentage. */
-function ProgressRing({ percent, paused }: { percent: number; paused: boolean }) {
-  const t = useT();
+/** How much of it is here, around its percentage. Named by its file, as a file's bar; `said` is its value read out. */
+function ProgressRing({ percent, paused, name, said }: { percent: number; paused: boolean; name: string; said: string }) {
   const radius = 22, circumference = 2 * Math.PI * radius;
   return (
-    <div className="relative w-14 h-14 rounded-full bg-black/55 text-white flex items-center justify-center" data-testid="video-progress" role="progressbar" aria-label={t("chat.video.arriving")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+    <div className="relative w-14 h-14 rounded-full bg-black/55 text-white flex items-center justify-center" data-testid="video-progress" role="progressbar" aria-label={name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={said}>
       <svg width="56" height="56" viewBox="0 0 56 56" className="absolute inset-0 -rotate-90" aria-hidden="true">
         <circle cx="28" cy="28" r={radius} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
         <circle cx="28" cy="28" r={radius} fill="none" stroke="currentColor" strokeOpacity={paused ? 0.5 : 1} strokeWidth="3" strokeLinecap="round"

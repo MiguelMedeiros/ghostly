@@ -8,6 +8,7 @@
     "./src/lib/feedbackClaims.ts",
     "./src/lib/identities.ts",
     "./src/lib/layerHistory.ts",
+    "./src/lib/minimizedEscrowBars.ts",
     "./src/lib/parse/seedLists.ts",
     "./src/lib/apps/portRelay.worker.ts",
     "./src/lib/qrFrames.worker.ts",
