@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -25,6 +25,10 @@ use tokio::sync::oneshot;
 
 pub const SCHEME: &str = "ghostly-svc";
 pub(crate) const REQUEST_EVENT: &str = "ghostly-svc-request";
+/// The person tapped or typed in a viewer window (`heard_input`): the Ghostly window's lock screen counts it.
+pub(crate) const INPUT_EVENT: &str = "ghostly-svc-input";
+/// At most one `INPUT_EVENT` per window this often: the lock's time is a minute or more.
+const INPUT_EVERY: Duration = Duration::from_secs(5);
 #[cfg(not(test))]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// Short here so a test that expects a request to be refused fails at once when
@@ -966,6 +970,8 @@ struct Bound {
     /// Its content rule list is in, or it needs none: what it asks for is served (`wait_for_rules`). False from
     /// `open` until `rules_added` for a window opened with Hide my IP on, on macOS and Linux.
     rules_in: bool,
+    /// When the Ghostly window was last told of the person's input here (`heard_input`).
+    said: Option<Instant>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1180,6 +1186,7 @@ pub fn open<R: tauri::Runtime>(
                 unreachable: unreachable_text(unreachable),
                 relay_only,
                 rules_in: !(relay_only && RULES_HERE),
+                said: None,
             },
         );
 
@@ -1228,6 +1235,9 @@ pub fn open<R: tauri::Runtime>(
         return Err(format!("Window: {}", e));
     }
     crate::downloads::trim(&window, crate::downloads::Window::Contact);
+    // The person's taps and keys here go to the contact's page, never to the Ghostly window: its lock screen hears
+    // them from the system (`heard_input`), or it would lock them out mid-use and close this window.
+    watch_input(app, &window, &label);
     // With Hide my IP on, a rule list that blocks every HTTP(S) and WS(S) load goes in just after the window is
     // made, as an app window's filter on Linux (`app_sandbox::add_rules`); nothing is served to it before
     // (`handle`), so no page of the contact's runs there without it.
@@ -1551,6 +1561,115 @@ pub fn forget_window<R: tauri::Runtime>(app: &AppHandle<R>, label: &str) {
     }
 }
 
+/// The system gave the viewer window `label` a tap, click or key (GTK's or AppKit's own event, or Windows' own input
+/// with the window in front), which no script in the contact's page can make: the Ghostly window is told
+/// (`INPUT_EVENT`), at most every `INPUT_EVERY`, and its lock screen counts it as the person's activity. A window no
+/// longer bound (closed, or closed for the lock) tells nothing.
+#[cfg_attr(
+    not(any(test, target_os = "linux", target_os = "macos", windows)),
+    allow(dead_code)
+)]
+fn heard_input<R: tauri::Runtime>(app: &AppHandle<R>, label: &str, now: Instant) {
+    let Some(state) = app.try_state::<ViewerState>() else {
+        return;
+    };
+    let say = state.windows.lock().is_ok_and(|mut windows| {
+        windows.get_mut(label).is_some_and(|bound| {
+            let say = bound
+                .said
+                .is_none_or(|at| now.saturating_duration_since(at) >= INPUT_EVERY);
+            if say {
+                bound.said = Some(now);
+            }
+            say
+        })
+    });
+    if say {
+        let _ = app.emit_to("main", INPUT_EVENT, ());
+    }
+}
+
+/// Hears the system's own input in a viewer window: GTK's on Linux and AppKit's on macOS, as an app window's
+/// (`app_sandbox`), before the page gets it. WebView2 hands the window none, so on Windows the window is asked once a
+/// second while it is open: in front, with the system's last input just now.
+fn watch_input<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window: &tauri::WebviewWindow<R>,
+    label: &str,
+) {
+    let (app, label) = (app.clone(), label.to_string());
+    #[cfg(all(target_os = "linux", not(test)))]
+    let _ = window.with_webview(move |platform| {
+        crate::app_sandbox::webkitgtk::watch_input(&platform.inner(), move || {
+            heard_input(&app, &label, Instant::now())
+        })
+    });
+    #[cfg(all(target_os = "macos", not(test)))]
+    let _ = window.with_webview(move |platform| {
+        crate::app_sandbox::webkit::watch_input(platform.inner(), move || {
+            heard_input(&app, &label, Instant::now())
+        })
+    });
+    #[cfg(all(windows, not(test)))]
+    if let Ok(hwnd) = window.hwnd() {
+        let hwnd = hwnd.0 as usize;
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let bound = app
+                .try_state::<ViewerState>()
+                .and_then(|state| state.windows.lock().ok().map(|w| w.contains_key(&label)));
+            if bound != Some(true) {
+                return;
+            }
+            if win_input::just_now_in_front(hwnd, Duration::from_millis(1500)) {
+                heard_input(&app, &label, Instant::now());
+            }
+        });
+    }
+    #[cfg(any(test, not(any(target_os = "linux", target_os = "macos", windows))))]
+    let _ = (app, window, label);
+}
+
+/// Windows' own record of input: the window in front, and when the system last had a key, click or move.
+#[cfg(all(windows, not(test)))]
+mod win_input {
+    use std::time::Duration;
+
+    #[repr(C)]
+    struct LastInputInfo {
+        size: u32,
+        time: u32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> *mut std::ffi::c_void;
+        fn GetLastInputInfo(info: *mut LastInputInfo) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTickCount() -> u32;
+    }
+
+    /// Whether `hwnd` is the window in front and the system had input within `within`: the person's, as no page can
+    /// make the system's input.
+    pub fn just_now_in_front(hwnd: usize, within: Duration) -> bool {
+        if unsafe { GetForegroundWindow() } as usize != hwnd {
+            return false;
+        }
+        let mut info = LastInputInfo {
+            size: std::mem::size_of::<LastInputInfo>() as u32,
+            time: 0,
+        };
+        if unsafe { GetLastInputInfo(&mut info) } == 0 {
+            return false;
+        }
+        let since = unsafe { GetTickCount() }.wrapping_sub(info.time);
+        u128::from(since) < within.as_millis()
+    }
+}
+
 /// The page that opened the viewer windows is gone (a profile switch, a reload, the WebView back after its process
 /// died) or its profile locked: every one of them closes. The page there now would answer their requests over its own
 /// chat with that contact, with the other profile's cookies in the window, and a locked one would go on answering
@@ -1646,6 +1765,7 @@ mod tests {
                 unreachable: UNREACHABLE.into(),
                 relay_only: false,
                 rules_in: true,
+                said: None,
             },
         );
         let request = Request::builder()
@@ -1895,6 +2015,7 @@ mod routing_tests {
                 unreachable: UNREACHABLE.into(),
                 relay_only: false,
                 rules_in: true,
+                said: None,
             },
         );
     }
@@ -1915,6 +2036,37 @@ mod routing_tests {
             .header("content-type", "text/plain")
             .body(body.to_vec())
             .unwrap()
+    }
+
+    /// The person's taps and keys in a viewer window go to the contact's page, never to the Ghostly window: the
+    /// system's own input there tells it, so its lock screen counts it, at most once every five seconds. A window no
+    /// longer bound (closed, or closed for the lock) and a window that is no viewer tell nothing.
+    #[test]
+    fn the_systems_input_in_a_window_tells_the_ghostly_window_at_most_every_five_seconds() {
+        let app = app();
+        bind(&app, "svc-1");
+        let (tx, rx) = mpsc::channel();
+        app.listen_any(INPUT_EVENT, move |_| {
+            let _ = tx.send(());
+        });
+        let start = Instant::now();
+        let heard = |label: &str, ms: u64| {
+            heard_input(app.handle(), label, start + Duration::from_millis(ms))
+        };
+        let told =
+            || std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(100)).ok()).count();
+        heard("svc-1", 0);
+        assert_eq!(told(), 1);
+        heard("svc-1", 1_000);
+        heard("svc-1", 4_999);
+        assert_eq!(told(), 0);
+        heard("svc-1", 5_000);
+        assert_eq!(told(), 1);
+        heard("app-1", 20_000);
+        heard("main", 20_000);
+        forget_window(app.handle(), "svc-1");
+        heard("svc-1", 20_000);
+        assert_eq!(told(), 0);
     }
 
     #[test]
@@ -1992,6 +2144,7 @@ mod routing_tests {
                 unreachable: UNREACHABLE.into(),
                 relay_only: false,
                 rules_in: true,
+                said: None,
             }
         );
         assert_eq!(
@@ -2003,6 +2156,7 @@ mod routing_tests {
                 unreachable: "Este serviço não está acessível.".into(),
                 relay_only: false,
                 rules_in: true,
+                said: None,
             }
         );
     }
@@ -2019,6 +2173,7 @@ mod routing_tests {
                 unreachable: unreachable_text(Some("Este serviço não está acessível.".into())),
                 relay_only: false,
                 rules_in: true,
+                said: None,
             },
         );
         let response = tauri::async_runtime::block_on(handle(
@@ -2353,6 +2508,7 @@ mod routing_tests {
                     unreachable: UNREACHABLE.into(),
                     relay_only,
                     rules_in: true,
+                    said: None,
                 },
             );
             let asked = requests(&app);
@@ -2443,6 +2599,7 @@ mod routing_tests {
                 unreachable: UNREACHABLE.into(),
                 relay_only: true,
                 rules_in: true,
+                said: None,
             },
         );
     }

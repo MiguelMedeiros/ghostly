@@ -73,6 +73,7 @@ import { builtInAppOption } from "../lib/apps/builtIns";
 import { androidApp } from "../lib/touchOnly";
 import { activeProfileId } from "../lib/profiles";
 import { openedServices, type Opened } from "../lib/openedServices";
+import { appInput } from "../lib/apps/open";
 
 /**
  * Ghostly Desktop runs the same peer as the browser clients, in its WebView,
@@ -440,6 +441,9 @@ export function createDesktopHost(version: string, calls: NativeCallSupport | nu
   setLinkTraceSink((line) => void invoke("diagnostic_log", { line: `link ${line}` }).catch(() => {}));
   // A contact's app windows close when the profile locks; Rust closes them itself when this page is replaced.
   setServiceWindowsCloser(() => void invoke("close_service_windows").catch(() => {}));
+  // The person's taps and keys in one of them go to the contact's page, never here: Rust hears them from the system,
+  // which no page can fake, and says so, so the lock screen counts them and does not lock them out mid-use.
+  void listen("ghostly-svc-input", () => appInput());
   listenForAppCommands();
   // Kept running until Rust says which WebKitGTK this is: a sound before the answer must not freeze the page.
   setSoundsRelease(soundsRelease(null));

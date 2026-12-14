@@ -1867,7 +1867,7 @@ fn print_once(prepare: fn(&webkit2gtk::WebView)) -> (bool, bool) {
 /// the same rule list (public API, required), and `WebKitSettings` for DNS prefetch and WebRTC (public API,
 /// best effort). WebKitGTK has no switch for `<link rel=preconnect>`: the filter is what is measured for it.
 #[cfg(all(target_os = "linux", not(test)))]
-mod webkitgtk {
+pub(crate) mod webkitgtk {
     use super::{Guard, Rules};
     use std::cell::RefCell;
     use std::path::Path;
