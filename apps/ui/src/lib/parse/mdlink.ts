@@ -77,7 +77,14 @@ function hideFileNames(text: string): string {
  * before NFKC ("˙" would become a space and an accent) and after it ("･" becomes "・").
  */
 const DOTS =
-  /[\u00b0\u00b7\u02d9\u02f3\u0589\u0660\u06d4\u06f0\u0701\u0702\u0888\u0f0b\u0f0c\u1427\u16eb\u2022\u2024\u2027\u2218\u2219\u22c5\u25e6\u2d70\u2e1f\u2e30\u2e31\u2e33\u2e3c\u3002\u30fb\u318d\ua4f8\ua60e\ua78f\ufbb2\ufbb3\ufe45\uff0e\uff61\u{1091f}\u{10a50}\u{10af4}\u{10101}\u{11049}\u{1123a}\u{115c4}\u{11a41}\u{1f784}\u2981\u2b1d]/gu;
+  /[\u00b0\u00b7\u02d9\u02f3\u0589\u0660\u06f0\u0888\u0f0b\u0f0c\u1427\u16eb\u2022\u2024\u2027\u2218\u2219\u22c5\u25e6\u2d70\u2e1f\u2e30\u2e31\u2e33\u2e3c\u3002\u30fb\u318d\ua4f8\ua60e\ua78f\ufbb2\ufbb3\ufe45\uff0e\uff61\u{1091f}\u{10af4}\u{10101}\u{11049}\u{1123a}\u{115c4}\u{11a41}\u{1f784}\u2981\u2b1d]/gu;
+/**
+ * The dots that are right-to-left letters (the Arabic full stop, the Syriac supralinear and sublinear full stops, the
+ * Kharoshthi dot): on screen they turn the words around them over ("paypal.com\u06d4evil.net" draws as
+ * "evil.net\u06d4paypal.com"). Read as a dot and a grapheme joiner, so a host read through one is not ASCII and counts
+ * even as the link's own.
+ */
+const RTL_DOTS = /[\u06d4\u0701\u0702\u{10a50}]/gu;
 /**
  * Combining dots below a letter ("paypaḷcom") and the ring below, which draws as one at a label's size, several on one
  * letter included: they draw in one place, so they are one dot, and none beside a written one ("paypaḷ.com"). Only
@@ -109,6 +116,7 @@ function readDots(text: string): string {
   );
   return text
     .replace(DOTS, ".")
+    .replace(RTL_DOTS, ".͏")
     .replace(MARK_DOTS, (_, before?: string, after?: string) => (before || after ? (before ?? "") + (after ?? "") : "."));
 }
 
