@@ -3288,6 +3288,14 @@ export class CommunitySession {
    */
   syncFrame(to?: string): CommunitySyncFrame {
     if (to) { const now = this.hooks.clock?.() ?? Date.now(); this.asked.set(to, now); this.answering.set(to, now + ANSWER_WINDOW_MS); }
+    // To a key no commit I hold names (a hub's edge to a key in its lobby or the beacon, which anyone once given the
+    // rendezvous secret can write): my tip only. A member ahead of me answers it with the commits I lack, and nobody
+    // else learns who said what here, how much, or the commits before it.
+    if (to && !rosterHas(this.roster, to) && !this.isRecentMember(to) && !this.lostAt(to)) {
+      const open = this.answerOf.get(to);
+      this.answerOf.set(to, { have: {}, top: open?.top ?? {}, heard: open?.heard ?? false });
+      return { t: "group-sync", v: 2, g: this.id, e: this.epoch, h: this.topHash, have: {}, secrets: [] };
+    }
     const have: Record<string, Record<string, number>> = {};
     const recent = new Set(this.state.store.map(f => seenKey(f.e, f.h)));
     const now = this.hooks.clock?.() ?? Date.now();
