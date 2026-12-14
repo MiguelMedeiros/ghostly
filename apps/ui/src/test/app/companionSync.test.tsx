@@ -438,7 +438,8 @@ describe("Profile Companion Sync lazy UI", () => {
     }
   });
 
-  it("drops the password step of a pairing when the pairing form is cancelled", async () => {
+  /** A lock password is set and no companion is paired yet: Pair companion asks for the password after Confirm. */
+  async function seedLockedWithoutCompanions() {
     localStorage.setItem(
       "ghostly_app_settings",
       JSON.stringify({
@@ -466,6 +467,10 @@ describe("Profile Companion Sync lazy UI", () => {
       }),
     );
     fakeEngine.on("pairCompanion", () => makeStatus());
+  }
+
+  it("drops the password step of a pairing when the pairing form is cancelled", async () => {
+    await seedLockedWithoutCompanions();
 
     const { user } = renderApp(<Profile />);
     const card = await screen.findByTestId("profile-companion");
@@ -499,6 +504,35 @@ describe("Profile Companion Sync lazy UI", () => {
     await user.click(await screen.findByTestId("companion-pair-confirm-submit"));
     const askedAgain = await screen.findByTestId("companion-password-gate");
     expect(within(askedAgain).getByTestId("companion-lock-password")).toHaveValue("");
+    expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
+  });
+
+  it("drops the password step of a pairing when Pair companion closes the form", async () => {
+    await seedLockedWithoutCompanions();
+
+    const { user } = renderApp(<Profile />);
+    const card = await screen.findByTestId("profile-companion");
+    await user.click(within(card).getByTestId("companion-open"));
+
+    await user.type(
+      await screen.findByTestId("companion-input-code"),
+      `ghostly-companion:v1:${SECRET}:${PEER_KEY}:companion`,
+    );
+    await user.click(screen.getByTestId("companion-pair-submit"));
+    await user.click(await screen.findByTestId("companion-pair-confirm-submit"));
+    const gate = await screen.findByTestId("companion-password-gate");
+    await user.type(within(gate).getByTestId("companion-lock-password"), "correct-horse");
+
+    // Pair companion closes the form with the code still typed in: the waiting password step goes with it.
+    await user.click(screen.getByTestId("companion-pair-open"));
+    expect(screen.queryByTestId("companion-pair-form")).toBeNull();
+    expect(screen.queryByTestId("companion-password-gate")).toBeNull();
+    expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
+
+    // Reopening it does not bring the step back either.
+    await user.click(screen.getByTestId("companion-pair-open"));
+    expect(await screen.findByTestId("companion-pair-form")).toBeInTheDocument();
+    expect(screen.queryByTestId("companion-password-gate")).toBeNull();
     expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
   });
 
