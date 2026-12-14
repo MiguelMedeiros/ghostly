@@ -160,6 +160,8 @@
     "askingMember": "Lo chiedo a un membro che ce l'ha…",
     "askingThem": "In attesa che {{name}} accetti · {{size}}",
     "askingYou": "{{size}} · in attesa della tua risposta",
+    "blocked": "Hai bloccato questo contatto. Sbloccalo per riceverlo · {{progress}}",
+    "blockedNext": "Sbloccalo per riceverlo",
     "busyDone": "Occupato, nuovo tentativo a breve · {{done}} completato",
     "busySize": "Occupato, nuovo tentativo a breve · {{size}}",
     "cancelled": "Annullato",
