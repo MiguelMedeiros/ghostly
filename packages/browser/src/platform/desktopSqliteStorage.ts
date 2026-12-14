@@ -538,7 +538,7 @@ export class DesktopSqliteMessageStore implements DesktopMessageStoragePort {
     let nextCursor: MessageSearchCursor | undefined;
     while (collected.length < want) {
       const askLimit = Math.min(MAX_SEARCH_PAGE_LIMIT, want - collected.length);
-      const page = await this.query<MessageSearchPage>({
+      const page = await this.query<MessageSearchPage & { scanned?: number }>({
         op: "searchMessages",
         query,
         ...(linkId !== undefined ? { linkId } : {}),
@@ -555,7 +555,8 @@ export class DesktopSqliteMessageStore implements DesktopMessageStoragePort {
       nextCursor = page.nextCursor;
       if (!page.nextCursor || collected.length >= want || page.messages.length < askLimit) break;
       if (remScan !== undefined) {
-        remScan -= page.messages.length;
+        // Rows the store inspected, the ones that didn't match included; a page without the count spent the budget.
+        remScan -= page.scanned ?? remScan;
         if (remScan < 1) break;
       }
       const next = normalizeSearchCursor(page.nextCursor);
