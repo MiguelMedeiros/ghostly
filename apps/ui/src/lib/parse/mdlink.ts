@@ -244,6 +244,50 @@ function labelText(label: Segment[], revealed = false): string {
     .join("");
 }
 
+type MdLinkAtom = Atom<"md-link", MdLinkData>;
+
+/** How much text touching a link either side `checkTouchingLinks` reads before it shows the address instead. */
+const MAX_TOUCHING = 256;
+
+/**
+ * Links drawn touching each other or a word read as one text: "[paypal](…)[.com](…)" draws "paypal.com", each half
+ * passing alone. Each link whose text shows is read again with what touches it (no space between, across links,
+ * spans and plain text, as the bubble draws them), and shows its address when that whole text misleads. A paragraph's
+ * segments in, changed in place.
+ */
+export function checkTouchingLinks(segments: Segment[]): Segment[] {
+  let text = "";
+  const shown: { atom: MdLinkAtom; start: number; end: number }[] = [];
+  const walk = (segs: readonly Segment[]) => {
+    for (const s of segs) {
+      if (s.type === "span") {
+        if (s.style === "spoiler") text += SPOILER_PLAIN;
+        else walk(s.children);
+      } else if (s.type === "atom" && s.kind === "md-link") {
+        const atom = s as MdLinkAtom;
+        if (atom.data.showUrl) text += shownUrl(atom.data.url);
+        else {
+          const start = text.length;
+          text += labelText(atom.data.label, true);
+          shown.push({ atom, start, end: text.length });
+        }
+      } else text += s.text;
+    }
+  };
+  walk(segments);
+  for (const { atom, start, end } of shown) {
+    let from = start;
+    let to = end;
+    while (from > 0 && start - from <= MAX_TOUCHING && !/\s/u.test(text[from - 1])) from--;
+    while (to < text.length && to - end <= MAX_TOUCHING && !/\s/u.test(text[to])) to++;
+    if (from === start && to === end) continue;
+    // Longer than any host: the address shows, so thousands of touching links cost a bounded read each.
+    if (start - from > MAX_TOUCHING || to - end > MAX_TOUCHING || labelMisleads(text.slice(from, to), atom.data.url)) atom.data.showUrl = true;
+  }
+  return segments;
+}
+
+
 /**
  * `[text](https://…)`: the text as a link, over http(s) only (`[a](javascript:…)` stays text). The address may hold
  * one pair of brackets ("…/Foo_(bar)"); both parts are bounded, so the pattern stays linear.
