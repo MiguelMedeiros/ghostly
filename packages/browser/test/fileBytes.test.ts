@@ -237,6 +237,21 @@ describe("files on Desktop (Rust commands)", () => {
     expect(await bytes.save("c-out-1", "other")).toBe(false);
   });
 
+  // covers: files.download
+  it("a save names the page's language, so Rust titles the system's Save dialog in it", async () => {
+    const { invoke, bytes } = fakeRust();
+    vi.stubGlobal("document", { documentElement: { lang: "pt" } });
+    try {
+      await bytes.save("c-out-1", "keep.bin");
+      expect(invoke).toHaveBeenLastCalledWith("file_bytes_save", { space: "ghostly", id: "c-out-1", name: "keep.bin", lang: "pt" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // Where there is no page (a worker, a test in Node), the name of no language: Rust words it in English.
+    await bytes.save("c-out-1", "keep.bin");
+    expect(invoke).toHaveBeenLastCalledWith("file_bytes_save", { space: "ghostly", id: "c-out-1", name: "keep.bin", lang: "" });
+  });
+
   it("a received file too large to show is only saved, never read into memory", async () => {
     const { invoke, bytes } = fakeRust();
     invoke.mockImplementationOnce(async () => NATIVE_BLOB_MAX + 1);

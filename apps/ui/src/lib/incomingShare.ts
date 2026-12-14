@@ -51,9 +51,9 @@ export interface IncomingShare {
    * Keeps the share for the page that loads next (a profile switch restarts the app), which shows it in its picker
    * again. False where it could not be kept. Without it, the share goes with this page. Called with the share as it
    * is now: the names a later notice joined to it (`receiveShare`) and its `dropped` (those not kept counted since it
-   * came), which the next page says with it.
+   * came), which the next page says with it, and `to`: the profile that page is of (a switch's), else this page's own.
    */
-  carry?: (now: IncomingShare) => boolean;
+  carry?: (now: IncomingShare, to?: string) => boolean;
   /**
    * Told when the share is sent to a chat: it no longer waits in the picker, so a later share does not take its place
    * (the Android app's copies stay until that chat's composer reads them, or the page goes).
@@ -147,10 +147,10 @@ export function dropIncomingShare(): void {
  * shares that wait for a chat to be picked are kept for the next page, in their order, after those sent to a chat
  * whose composer has not taken them yet (the next page shows them in its picker again). Those kept are the next
  * page's, no longer this one's, so a second call keeps nothing twice. Whether the next page has one to show. Nothing
- * is redrawn: the page is going.
+ * is redrawn: the page is going. `to`: the profile the next page is of (a profile switch's): only a page of it gets them.
  */
-export function carryIncomingShare(): boolean {
-  const carry = (share: IncomingShare | null) => { try { return share?.carry?.(share) ?? false; } catch { return false; } };
+export function carryIncomingShare(to?: string): boolean {
+  const carry = (share: IncomingShare | null) => { try { return share?.carry?.(share, to) ?? false; } catch { return false; } };
   let sent = false;
   for (const [chat, shares] of forChat) {
     const left = shares.filter((share) => !carry(share));

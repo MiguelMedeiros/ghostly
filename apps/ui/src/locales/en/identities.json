@@ -292,6 +292,7 @@
     "noticeNote": "This note will be public on Nostr: sent to {{relays}}, readable by anyone, kept by relays for as long as they like. Deleting later is a request relays may ignore. The relays learn your IP address.",
     "noticeProfile": "Your profile will be public on Nostr: sent to {{relays}}, readable by anyone, kept by relays for as long as they like. Deleting later is a request relays may ignore. The relays learn your IP address.",
     "olderNotes": "Older notes",
+    "ownKeyProblem": "{{key}}: {{error}}",
     "picture": "Picture address",
     "pictureHost": "Their picture is on a host Ghostly does not fetch from.",
     "picturePlaceholder": "Picture https://… (unchanged if empty)",

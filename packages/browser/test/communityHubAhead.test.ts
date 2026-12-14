@@ -89,6 +89,8 @@ describe("a hub no commit names, listed in the beacon", { timeout: 300_000 }, ()
     for (const p of [bob, carol]) { await p.groups.joinByLink(link); await world.until(() => world.member(p, id), 5 * 60_000); }
     await world.run(2 * 60_000);
     const hub = [admin, bob, carol].find(p => p.groups.communities.isHub(id))!, others = [admin, bob, carol].filter(p => p !== hub);
+    await bob.groups.send(id, "before");
+    await world.until(() => world.texts(hub, id).includes("before"), 60_000);
     // An app that holds the group's rendezvous secret and a key of its own making lists itself as a hub, and keeps what comes.
     const key = createIdentity().pubKeyZ32, heard: Record<string, unknown>[] = [];
     const groups = {
@@ -114,8 +116,9 @@ describe("a hub no commit names, listed in the beacon", { timeout: 300_000 }, ()
       expect(membersOf(hub, id)).not.toContain(key);
     }
     for (const p of [admin, bob, carol]) expect(world.texts(p, id)).toContain("the hub says 3");
-    // Where the hub is, and nothing else.
+    // Where the hub is, and nothing else: no member it heard, nor how much, nor the commits before its tip.
     expect(new Set(heard.map(f => f.t))).toEqual(new Set(["group-sync"]));
+    for (const f of heard) expect({ have: f.have, loc: f.loc, secrets: f.secrets, mt: f.mt }).toEqual({ have: {}, loc: undefined, secrets: [], mt: undefined });
     for (let s = 0; s < 4 * 60; s += 5) { list(); await world.run(5_000); if (!edgeTo(hub, key)) break; }
     expect(edgeTo(hub, key), "the hub's edge to the key").toBeUndefined();
     expect(new Set(heard.map(f => f.t))).toEqual(new Set(["group-sync"]));

@@ -167,13 +167,14 @@ test("offline, the popover says so; the contact is offered Reconnect, and the ch
   await expect(alice.page.getByPlaceholder("Message…")).toBeDisabled();
   await alice.page.keyboard.press("Escape");
 
-  // The contact sees the link go, and gets a way to try again.
+  // The contact sees the link go, and clicking the header button reconnects directly on the first click;
+  // clicking again opens the popover while trying, with no harm while the other side is away.
   await expect(trigger(bob)).not.toHaveAccessibleName(/Connected/);
   await trigger(bob).click();
-  const reconnect = popover(bob).getByRole("button", { name: "Reconnect" });
+  await expect(bob.page.getByTestId("connection-menu")).not.toHaveAttribute("open");
+  await trigger(bob).click();
+  const reconnect = popover(bob).getByTestId("connection-reconnect");
   await expect(reconnect).toBeVisible();
-  // Trying while the other side is away does no harm.
-  await reconnect.click();
   await expect(popover(bob).getByRole("alert")).toHaveCount(0);
 
   await setOnline(alice, true);
@@ -193,14 +194,12 @@ test("Reconnect after the contact reloads: the link returns and messages flow", 
   await alice.page.reload();
   await expect(alice.page.getByPlaceholder("Message…")).toBeVisible();
 
-  // Bob's side notices the link went, and offers to bring it back.
-  await trigger(bob).click();
-  const reconnect = popover(bob).getByRole("button", { name: "Reconnect" });
-  await expect(reconnect.or(popover(bob).getByText("Connected · WebRTC")).first()).toBeVisible();
-  if (await reconnect.isVisible()) await reconnect.click().catch(() => {});
+  // Clicking the header button while disconnected reconnects on the first click without opening the popover.
+  if (!/Connected · /.test((await trigger(bob).getAttribute("aria-label")) ?? "")) {
+    await trigger(bob).click();
+  }
 
   for (const p of [alice, bob]) await expect(trigger(p)).toHaveAccessibleName("Connection options: Connected · WebRTC");
-  await expect(reconnect).toHaveCount(0);
   await say(alice, "reloaded and back");
   await expect(chat(bob).getByText("reloaded and back")).toBeVisible();
   await say(bob, "welcome back");
