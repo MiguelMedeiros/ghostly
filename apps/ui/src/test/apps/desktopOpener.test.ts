@@ -61,7 +61,7 @@ describe("opening an app on Desktop", () => {
     const { calls, open } = setup();
     await open(REF, LINK);
     await open(REF, null, { runAnyway: true });
-    const removed = { status: "removed", by: [{ name: "Ghostly" }] };
+    const removed = { status: "removed", by: [{ store: "s", name: "Ghostly" }] };
     stopTakenDown([{ ref: REF, digest: "d", run: removed }]);
     expect(calls.filter((c) => c.command === "app_close").map((c) => c.args.label)).toEqual(["app-1"]);
     stopTakenDown([{ ref: REF, digest: "d", run: { status: "revoked" } }]);

@@ -189,7 +189,6 @@
     "pausedBy": "Paused by {{name}}",
     "preparing": "Preparing… {{progress}}",
     "queuedHere": "Waiting its turn · {{done}} done",
-    "queuedThere": "Queued by {{name}} · {{done}} done",
     "rate": "{{size}}/s",
     "resendHint": "Offers it again. It goes on from what your contact already has.",
     "restoring": "Loading… · {{size}}",
