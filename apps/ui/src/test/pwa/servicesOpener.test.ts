@@ -3,7 +3,7 @@ import { ANSWER_BY_MS, CookieJar, MAX_PENDING_REQUESTS, READ_STALL_MS, MAX_WAITI
 import { closeServiceWindows, hostErrorText, serviceFrameTitle, serviceFraming, setServiceWindowsCloser } from "../../lib/serviceWindows";
 import { loadLocale, translatorFor } from "../../locales";
 import { onAppInput } from "../../lib/apps/open";
-import { ANSWER_AHEAD_BYTES, BRIDGE_OPEN_LINK, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_REQUEST_BYTES, SERVICE_VIEW_ID, closeServiceView, isServiceHostname, parseServicesHost, serviceOrigin, type ServiceReply, BRIDGE_PAGE, answerStatus, fromView, readRequest, BRIDGE_CLEAR, BRIDGE_CLEARED, BRIDGE_PORT, parseAppOrigin, CLEAR_COOKIES } from "../../../../web/src/svc/protocol";
+import { ANSWER_AHEAD_BYTES, ANSWER_CHUNK_BYTES, BRIDGE_OPEN_LINK, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_REQUEST_BYTES, SERVICE_VIEW_ID, closeServiceView, isServiceHostname, parseServicesHost, serviceOrigin, type ServiceReply, BRIDGE_PAGE, answerStatus, fromView, readRequest, BRIDGE_CLEAR, BRIDGE_CLEARED, BRIDGE_PORT, parseAppOrigin, CLEAR_COOKIES } from "../../../../web/src/svc/protocol";
 import { createHash } from "node:crypto";
 import { CHUNK_KIND, GhostlyHttpError, HttpClient, LIMITS, MAX_CHUNK_PAYLOAD_BYTES, decodeChunk, decodeControl, encodeChunk, type ClientRequest, type ClientResponse } from "@ghostly/core";
 import { precacheList } from "../../../../web/src/sw/policy";
@@ -521,6 +521,26 @@ describe("opening a contact's app", () => {
       expect(worker()).toBeLessThanOrEqual(ANSWER_AHEAD_BYTES + MAX_CHUNK_PAYLOAD_BYTES);
       cancel();
       await done;
+    });
+
+    it("counts each chunk it sends the worker ahead as at least what keeping it there costs: an answer in tiny chunks left unread stays on the link", async () => {
+      const { link, replies, cancel, done } = await flowing(false);
+      for (let i = 0; i < 20_000; i++) link.chunk(1, new Uint8Array(1), false);
+      await vi.waitFor(() => expect(replies.filter((r) => r.type === "chunk").length).toBe(ANSWER_AHEAD_BYTES / ANSWER_CHUNK_BYTES + 1));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(replies.filter((r) => r.type === "chunk").length).toBe(ANSWER_AHEAD_BYTES / ANSWER_CHUNK_BYTES + 1);
+      cancel();
+      await done;
+    });
+
+    it("sends an answer in tiny chunks whole to a frame that reads it", async () => {
+      const { link, replies, done } = await flowing(true);
+      for (let i = 0; i < 20_000; i++) link.chunk(1, Uint8Array.of(i & 0xff), i === 19_999);
+      await done;
+      const got = replies.flatMap((r) => (r.type === "chunk" ? [...r.bytes] : []));
+      expect(got.length).toBe(20_000);
+      expect(got.every((b, i) => b === (i & 0xff))).toBe(true);
+      expect(replies[replies.length - 1]).toEqual({ type: "end" });
     });
 
     it("sends the whole answer to a frame that reads it", async () => {

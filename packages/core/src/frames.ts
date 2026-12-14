@@ -58,6 +58,11 @@ export const LIMITS = {
    * One under its own bound is given `unreadStallMs` then, so many answers that arrive whole and unread cannot either.
    */
   maxClientUnreadResponseBytes: 64 * 1024 * 1024,
+  /**
+   * What a queued response chunk counts toward the two unread bounds at least, its payload however small: keeping one
+   * costs a few hundred bytes of heap, so an answer in 1-byte chunks counted by payload would hold ~250 times its bound.
+   */
+  minUnreadChunkBytes: 256,
   maxChatMessageBytes: 16 * 1024,
   maxFileBytes: 100 * 1024 * 1024,
   /** Files a peer may be sending us at once. */

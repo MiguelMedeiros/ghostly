@@ -4,7 +4,7 @@
  * from this page, where the peer runs. Closing it ends the app, its requests and its cookies.
  */
 import { GhostlyHttpError, viewerResponseHeaders, type ClientRequest, type ClientResponse } from "@ghostly/core";
-import { ANSWER_AHEAD_BYTES, BRIDGE_OPEN_LINK, BRIDGE_PAGE, BRIDGE_PORT, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_RESPONSE_BYTES, SERVICE_FRAME_ALLOW, SERVICE_VIEW_CLOSE, SERVICE_VIEW_ID, closeServiceView, readRequest, serviceOrigin, type ServiceReply, type ServiceRequestMessage, type ServicesHost } from "./protocol";
+import { ANSWER_AHEAD_BYTES, ANSWER_CHUNK_BYTES, BRIDGE_OPEN_LINK, BRIDGE_PAGE, BRIDGE_PORT, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_RESPONSE_BYTES, SERVICE_FRAME_ALLOW, SERVICE_VIEW_CLOSE, SERVICE_VIEW_ID, closeServiceView, readRequest, serviceOrigin, type ServiceReply, type ServiceRequestMessage, type ServicesHost } from "./protocol";
 import { SERVICE_LOCKED, callWindowOn, serviceWindowsClosedSince } from "../../../ui/src/lib/serviceWindows";
 import { appInput } from "../../../ui/src/lib/apps/open";
 import { isLocalHost } from "../../../ui/src/lib/parse/linkPreview";
@@ -276,13 +276,31 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
     let lost = null as Error | null;
     void answer.failed?.then((error) => { lost = error; wake(); });
     let sent = 0;
+    // What went ahead of the frame, each chunk counted as at least `ANSWER_CHUNK_BYTES`, and where each of those chunks
+    // ends in the answer: one comes off once the frame read past its end.
+    let ahead = 0;
+    const unread: { end: number; counted: number }[] = [];
+    let first = 0;
+    const aheadNow = () => {
+      while (first < unread.length && unread[first]!.end <= read) ahead -= unread[first++]!.counted;
+      if (first === unread.length || first >= 1024) {
+        unread.splice(0, first);
+        first = 0;
+      }
+      return ahead;
+    };
     for await (const chunk of body) {
       if (stop.signal.aborted) break;
       const bytes = ownsBuffer(chunk) ? chunk : chunk.slice();
       sent += bytes.byteLength;
+      if (request.flow) {
+        const counted = Math.max(bytes.byteLength, ANSWER_CHUNK_BYTES);
+        ahead += counted;
+        unread.push({ end: sent, counted });
+      }
       post({ type: "chunk", bytes }, [bytes.buffer]);
       // Not read on from the link until the frame takes what went ahead: left unread there, the engine lets it go.
-      while (request.flow && sent - read > ANSWER_AHEAD_BYTES && !stop.signal.aborted && !lost) {
+      while (request.flow && aheadNow() > ANSWER_AHEAD_BYTES && !stop.signal.aborted && !lost) {
         const before = read;
         let stalled: ReturnType<typeof setTimeout> | undefined;
         await new Promise<void>((resolve) => { readOn = resolve; stalled = setTimeout(wake, READ_STALL_MS); });

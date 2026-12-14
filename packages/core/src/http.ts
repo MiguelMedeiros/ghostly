@@ -773,8 +773,13 @@ interface ClientStream {
   maxBytes: number;
 }
 
+/** What a queued chunk counts toward the unread bounds: its payload, and at least what keeping it costs. */
+const countedBytes = (chunk: Uint8Array) => Math.max(chunk.length, LIMITS.minUnreadChunkBytes);
+
 class BodyQueue implements AsyncIterable<Uint8Array> {
   private chunks: Uint8Array[] = [];
+  /** The next chunk to read: read by index, as `shift` on a long queue takes time in its length for each one. */
+  private head = 0;
   private done = false;
   private error: Error | null = null;
   private wake: (() => void) | null = null;
@@ -797,6 +802,7 @@ class BodyQueue implements AsyncIterable<Uint8Array> {
    */
   private release(): void {
     this.chunks = [];
+    this.head = 0;
     this.all.held -= this.held;
     this.held = 0;
   }
@@ -805,8 +811,8 @@ class BodyQueue implements AsyncIterable<Uint8Array> {
     // Its reader left: nobody takes what still arrives, so it is neither kept nor counted.
     if (this.left) return;
     this.chunks.push(chunk);
-    this.held += chunk.length;
-    this.all.held += chunk.length;
+    this.held += countedBytes(chunk);
+    this.all.held += countedBytes(chunk);
     this.wake?.();
   }
 
@@ -833,10 +839,18 @@ class BodyQueue implements AsyncIterable<Uint8Array> {
   async *[Symbol.asyncIterator](): AsyncIterator<Uint8Array> {
     try {
       for (;;) {
-        while (this.chunks.length > 0) {
-          const chunk = this.chunks.shift()!;
-          this.held -= chunk.length;
-          this.all.held -= chunk.length;
+        while (this.head < this.chunks.length) {
+          const chunk = this.chunks[this.head++]!;
+          // Read to its end, the queue starts over; a long one read slowly sheds what was read now and then.
+          if (this.head === this.chunks.length) {
+            this.chunks = [];
+            this.head = 0;
+          } else if (this.head >= 1024 && this.head * 2 >= this.chunks.length) {
+            this.chunks = this.chunks.slice(this.head);
+            this.head = 0;
+          }
+          this.held -= countedBytes(chunk);
+          this.all.held -= countedBytes(chunk);
           this.taken += chunk.length;
           yield chunk;
         }
@@ -848,7 +862,7 @@ class BodyQueue implements AsyncIterable<Uint8Array> {
     } finally {
       // Left before the end (a `for await` broken out of, as the web opener does on "cancel"): what is queued goes, and
       // a later read gets an error rather than a body with a hole in it.
-      if (!this.done || this.chunks.length > 0) {
+      if (!this.done || this.head < this.chunks.length) {
         this.left = true;
         this.release();
         this.error ??= new GhostlyHttpError("aborted", "Response body let go");
