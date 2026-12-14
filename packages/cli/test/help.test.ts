@@ -290,6 +290,47 @@ describe("help", () => {
     expect(one.stdout).toContain("Usage: ghostly file save [<chat>] <file>");
   });
 
+  it("help refuses a global option with no value and an unknown option, as every command does", async () => {
+    // `help -p` and `help --jsn chat` printed the whole command list with exit 0.
+    const unknown = (option: string, near?: string) => `Unknown option ${option} for ghostly help (${near ? `did you mean ${near}? ` : ""}ghostly help help)`;
+    for (const [args, message] of [
+      [["help", "-p"], "--profile needs a value"],
+      [["help", "--profile"], "--profile needs a value"],
+      [["help", "--home"], "--home needs a value"],
+      [["help", "chat", "-p"], "--profile needs a value"],
+      [["help", "--pretty", "chat", "--home"], "--home needs a value"],
+      [["help", "-x"], unknown("-x")],
+      [["help", "-x", "chat"], unknown("-x")],
+      [["help", "--json", "chat"], unknown("--json")],
+      [["help", "--jsn", "chat"], unknown("--jsn")],
+      [["help", "-q", "chat"], unknown("-q")],
+      [["help", "--porfile", "bot", "chat"], unknown("--porfile", "--profile")],
+      [["help", "chat", "--prety"], unknown("--prety", "--pretty")],
+      [["help", "send", "--wiat"], unknown("--wiat", "--wait")],
+      [["help", "--wait", "send"], unknown("--wait")],
+      [["help", "--pretty=yes"], "--pretty takes no value"],
+    ] as const) {
+      const result = await ghostly([...args]);
+      expect(result.code, args.join(" ")).toBe(2);
+      expect(result.json, args.join(" ")).toEqual({ error: { code: "usage", message } });
+      expect(result.stdout, args.join(" ")).not.toContain("Usage: ghostly");
+    }
+    // The global options, and the topic's own after it (`help send --wait`, as `send --wait --help`), still go with it.
+    for (const [args, usage] of [
+      [["help", "--profile=ana"], "Usage: ghostly <command>"],
+      [["help", "-h", "chat"], "ghostly chat:"],
+      [["help", "chat", "--help"], "ghostly chat:"],
+      [["help", "send", "--wait"], "Usage: ghostly send "],
+      [["help", "send", "--wait", "sent", "-p", "ana"], "Usage: ghostly send "],
+      [["help", "chat", "history", "--limit", "5"], "Usage: ghostly chat history "],
+      [["help", "--", "-x"], "Usage: ghostly <command>"],
+    ] as const) {
+      const { code, stdout } = await ghostly([...args]);
+      expect(code, args.join(" ")).toBe(0);
+      expect(stdout, args.join(" ")).toContain(usage);
+    }
+  });
+
   it("version --pretty is indented, as every command's answer is", async () => {
     for (const args of [["version", "--pretty"], ["--pretty", "version"], ["--version", "--pretty"], ["--pretty", "--version"]]) {
       const { code, stdout } = await ghostly(args);

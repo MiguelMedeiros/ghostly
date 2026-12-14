@@ -210,7 +210,9 @@ The rows are in alphabetical order of their first command, and every command of 
 | `x401 key new` | A fresh P-256 holder key, one per credential: give its public JWK to the issuer. The 8 newest keys wait for a credential; a ninth drops the oldest (`dropped` names it) |
 
 Help: `ghostly help` lists every command; `ghostly help file` (or `ghostly file --help`) a group; `ghostly help file
-save` (or `ghostly file save --help`) one command, with its options. `-h` works too, except after `--`.
+save` (or `ghostly file save --help`) one command, with its options. `-h` works too, except after `--`. `help` takes the
+global options (and, after the command, that command's own): any other option, or `-p`/`--home` with no value, is a
+usage error (exit 2), as on every command.
 
 Arguments: an option's value is taken as is, even when it starts with `-`. So is an id in a positional that takes
 one (`<chat>`, `<group>`, `<message>`, `<file>`, `<payment>`, `<draft>`, `<id>`, …): drafts, payments and groups
