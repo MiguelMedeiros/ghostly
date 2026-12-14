@@ -301,7 +301,8 @@ export function forgetServiceWindows(which: { tag: string } | { profile: string 
 /**
  * Each chat the profile has, noted once (the profile's own mark says so): the apps its chats opened before the list
  * was kept go with Delete chat, Clear all data and Delete profile, which by then no longer know its chats. Once the
- * engine loaded them all (`transfersRestored`): a state it sends while it starts may list only some.
+ * engine loaded them all (`transfersRestored`): a state it sends while it starts may list only some. Then, at each
+ * start, those of chats and groups gone since go (`forgetServicesOfChatsGone`).
  */
 function noteChatsOnce(): void {
   const mark = () => `${getPrefix()}services_chats_noted`;
@@ -309,13 +310,25 @@ function noteChatsOnce(): void {
     const state = engine.state;
     if (!state?.transfersRestored) return;
     stop();
+    const profile = activeProfileId();
+    const tags = new Set([...state.links, ...(state.edges ?? [])].map((link) => viewerTag(link.myPubKeyZ32)));
     try {
-      if (localStorage.getItem(mark())) return;
-      const profile = activeProfileId();
-      for (const link of [...state.links, ...(state.edges ?? [])]) openedServiceWindows.note({ profile, tag: viewerTag(link.myPubKeyZ32) });
-      localStorage.setItem(mark(), "1");
+      if (!localStorage.getItem(mark())) {
+        for (const tag of tags) openedServiceWindows.note({ profile, tag });
+        localStorage.setItem(mark(), "1");
+      }
     } catch { /* storage full: noted at the next start */ }
+    forgetServicesOfChatsGone(profile, tags);
   });
+}
+
+/**
+ * The apps of the profile's chats and groups no longer here (`tags`: the `viewerTag` of each it has, every one of them),
+ * gone while no page saw them go (closed or stopped in between): their origins are cleared and their windows close, as
+ * the web app's `forgetServicesOfChatsGone` does at its start.
+ */
+function forgetServicesOfChatsGone(profile: string, tags: ReadonlySet<string>): void {
+  for (const tag of openedServiceWindows.gone(profile, tags)) void forgetServiceWindows({ tag }).catch(() => {});
 }
 
 /** `t()` in the profile's language, as it is now. */
