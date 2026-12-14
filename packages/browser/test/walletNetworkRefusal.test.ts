@@ -223,6 +223,7 @@ describe("a chat's ways of paying, per network", () => {
   it("the engine keeps each chat's networks, and tells the contact only the networks it has wallets on and the chat takes", async () => {
     const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { automaticWallets: false });
     node["emitState"] = () => {};
+    node["scheduleState"] = () => {};
     node["walletView"] = { ...node["walletView"], wallets: [
       { id: "cashu:mainnet", type: "cashu", network: "mainnet", config: {} }, { id: "cashu:testnet", type: "cashu", network: "testnet", config: {} },
       { id: "arkade:testnet", type: "arkade", network: "testnet", config: {} },

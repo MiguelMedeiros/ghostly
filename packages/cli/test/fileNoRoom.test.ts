@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { registerFileBytes } from "@ghostly/browser/shared/fileBytes";
 import { fileStore } from "@ghostly/browser/shared/idb";
-import type { EngineState, LinkView, FileTransferView, StoredMessage } from "@ghostly/browser/shared/types";
+import type { EngineState, GroupView, LinkView, FileTransferView, StoredMessage } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { chatViewOf, groupViewOf, transfersOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -26,9 +27,14 @@ beforeAll(async () => {
   registerFileBytes("native", async () => new NodeFileBytes(join(dir, "files")), true);
 });
 
+const group = { id: "g1", name: "Team", members: [], joined: true } as unknown as GroupView;
+
 function world(transfers: Record<string, FileTransferView>, messages: StoredMessage[] = []) {
   const node = {
-    getState: () => ({ links: [link], groups: [], settings: {}, transport: {}, transfers }) as unknown as EngineState,
+    getState: () => ({ links: [link], groups: [group], settings: {}, transport: {}, transfers }) as unknown as EngineState,
+    chatView: chatViewOf,
+    groupView: groupViewOf,
+    get transfers() { return transfersOf(this); },
     getMessages: vi.fn(async () => messages),
     fileMessages: vi.fn(async () => messages),
     fileAction: vi.fn(),
@@ -37,7 +43,10 @@ function world(transfers: Record<string, FileTransferView>, messages: StoredMess
   return { ctx, node };
 }
 
-const WORDS = "No room left on the disk for this file: free some space, then ask for it again";
+/** A chat's file comes again only when the contact sends it (`file request` of it is refused): the words name them. */
+const WORDS = "No room left on the disk for this file: free some space, then ask the contact to send it again";
+/** A group's file is asked for again with `file request`. */
+const GROUP_WORDS = "No room left on the disk for this file: free some space, then ask for it again (file request)";
 /** What the engine stores, a Node write's ENOSPC (since core names it) and the CLI store's own refusal. */
 const STORED = [
   "Could not store the file: QuotaExceededError: ENOSPC: no space left on device, write",
@@ -79,5 +88,13 @@ describe("a received file that failed for want of room", () => {
     await expect(callApi(ctx, "file.action", { file: id, action: "request" })).rejects.toMatchObject({ code: "refused", message: `It ended: ${WORDS}`, details: { reason: "no_space" } });
     await expect(callApi(ctx, "file.save", { file: id, dir })).rejects.toMatchObject({ code: "refused", message: `It ended: ${WORDS}`, details: { reason: "no_space" } });
     expect(node.fileAction).not.toHaveBeenCalled();
+  });
+
+  it("a chat's file names the contact as the way on, a group's file request", async () => {
+    const id = "chat-one-in-nr000006", groupFile = "group-g1-in-nr000007";
+    const { ctx } = world({ [id]: failed(id, STORED[0]), [groupFile]: failed(groupFile, STORED[0]) });
+    const chat = await callApi(ctx, "file.wait", { file: id, timeout: 5 }).then(() => undefined, (e: unknown) => e as { message: string });
+    expect(chat?.message).toContain("ask the contact to send it again");
+    await expect(callApi(ctx, "file.wait", { file: groupFile, timeout: 5 })).rejects.toMatchObject({ code: "unavailable", message: GROUP_WORDS, details: { file: groupFile, group: "g1", reason: "no_space" } });
   });
 });

@@ -30,6 +30,11 @@ export interface FakeEngineControl {
   /** Peers starting and stopping, in order: `start <database>`, `stop <database>`. */
   log: string[];
   ready: Promise<void>;
+  /**
+   * When the next peer's chats are restored (`GhostlyNode.restored`), what the document answers the worker's ping on:
+   * `ready` when unset, as a start whose links take no time.
+   */
+  restored?: Promise<void>;
   respond: (peer: string, service: string, init: EngineRequestInit) => Promise<EngineResponse>;
   /** The chats the peer's state lists (`getState().links`): what a contact shares, by name. */
   links?: { id?: string; peerPubKeyZ32: string; peerServices: { id: string; name: string }[] | null }[];
@@ -41,6 +46,8 @@ export interface FakeEngineControl {
   answer?: (method: string, params: unknown) => Promise<unknown> | undefined;
   /** Runs as a peer stops, before its stop is over: what the peer and its pages still do while it ends. */
   onShutdown?: () => Promise<void>;
+  /** The peer's own settings (`getSettings()`, `getState().settings`): what it holds now, whatever a page believes. */
+  settings?: { relayOnly?: boolean };
 }
 
 export function engineControl(): FakeEngineControl {
@@ -78,11 +85,14 @@ export class FakeEngineServer {
   /** The peer database the document had chosen when it started this peer (mock `shared/idb` to read it). */
   readonly database = databaseName();
   readonly node = {
+    /** Taken from the control as the peer is made, as `ready` is. */
+    restored: engineControl().restored ?? engineControl().ready,
     request: (peer: string, service: string, init: EngineRequestInit) => {
       this.requests.push({ peer, service, init });
       return engineControl().respond(peer, service, init);
     },
-    getState: () => ({ links: engineControl().links ?? [], services: (engineControl().services ?? []).map((s) => ({ ...s, requests: 0 })) }),
+    getSettings: () => engineControl().settings ?? {},
+    getState: () => ({ settings: engineControl().settings ?? {}, links: engineControl().links ?? [], services: (engineControl().services ?? []).map((s) => ({ ...s, requests: 0 })) }),
     chatView: (linkId: string) => engineControl().links?.find((link) => link.id === linkId),
     setServiceEnabled: ({ serviceId, enabled }: { serviceId: string; enabled: boolean }) => {
       const service = engineControl().services?.find((s) => s.id === serviceId);

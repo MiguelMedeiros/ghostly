@@ -34,10 +34,19 @@ function open(state: Parameters<ReturnType<typeof renderApp>["engine"]["update"]
 
 const theirs = () => within(screen.getByTestId("chat-identities-received")).getAllByTestId("chat-identity-received");
 const back = () => screen.getByTestId("chat-identity-back");
-/** Turns the contact's card over, as a click on it does. */
+/**
+ * Turns the contact's card over, as a click on it does, and waits until it is still. The turn starts a frame or two
+ * after the click (deck/useCardFlip.ts), and until it is over the back's buttons wait and the keys are not on it yet:
+ * a press on Check again before that reached nothing (a slow frame on a loaded CI runner).
+ */
 async function turnOver(user: ReturnType<typeof renderApp>["user"], i: number) {
   await user.click(theirs()[i]);
-  return back();
+  const card = back();
+  await vi.waitFor(() => {
+    expect(card.closest("[data-flipped]")).toHaveAttribute("data-settled");
+    expect(within(card).getByTestId("chat-identity-cards")).toHaveFocus();
+  });
+  return card;
 }
 const withReceived = (received: ReceivedIdentityView[]) => ({ links: [paired({ identities: identitiesView({ received }) })] });
 
@@ -298,6 +307,62 @@ describe("ContactIdentitiesPanel", () => {
       await turnOver(user, 0);
       await user.click(screen.getByTestId("chat-identity-recheck"));
       expect(await screen.findByTestId("chat-identities-error")).toHaveTextContent("Offline: this identity cannot be checked now");
+      // Said by the alert alone, not twice.
+      expect(screen.getByTestId("chat-identity-recheck-live")).toHaveTextContent(/^$/);
+    });
+
+    describe("says Check again out loud: Checking…, then what it found", () => {
+      async function recheck(after: ReceivedIdentityView) {
+        const { user, engine } = open(withReceived([receivedView({ id: "r1" })]));
+        let finish!: () => void;
+        engine.on("recheckIdentityProof", () => new Promise<void>(resolve => { finish = resolve; }));
+        await turnOver(user, 0);
+        // There before the press, so its first words are heard.
+        const live = screen.getByTestId("chat-identity-recheck-live");
+        expect(live).toHaveAttribute("role", "status");
+        expect(live).toHaveTextContent(/^$/);
+        screen.getByTestId("chat-identity-recheck").focus();
+        await user.keyboard("{Enter}");
+        expect(live).toHaveTextContent(/^Checking…$/);
+        await act(async () => { finish(); });
+        // The reply comes before the new state: the card as it was is not said as the result.
+        expect(live).toHaveTextContent(/^Checking…$/);
+        act(() => engine.update(withReceived([after])));
+        expect(screen.getByTestId("chat-identity-recheck-live")).toBe(live);
+        return live;
+      }
+
+      it("confirmed again", async () => {
+        expect(await recheck(receivedView({ id: "r1", checkedAt: now() }))).toHaveTextContent(/^Checked again: Verified$/);
+      });
+
+      it("failed, with why", async () => {
+        expect(await recheck(receivedView({ id: "r1", status: "unconfirmed", error: "DNS lookup failed", checkedAt: now() })))
+          .toHaveTextContent(/^Check failed: This proof couldn't be verified$/);
+      });
+
+      it("revoked, though Check again is gone then", async () => {
+        const live = await recheck(receivedView({ id: "r1", status: "revoked", checkedAt: now() }));
+        expect(screen.queryByTestId("chat-identity-recheck")).toBeNull();
+        expect(live).toHaveTextContent(/^Revoked/);
+      });
+
+      it("the same record (a check in the same second, same result): what it is, a second after the reply", async () => {
+        const same = receivedView({ id: "r1" });
+        const { user, engine } = open(withReceived([same]));
+        let finish!: () => void;
+        engine.on("recheckIdentityProof", () => new Promise<void>(resolve => { finish = resolve; }));
+        await turnOver(user, 0);
+        const live = screen.getByTestId("chat-identity-recheck-live");
+        await user.click(screen.getByTestId("chat-identity-recheck"));
+        vi.useFakeTimers();
+        onTestFinished(() => { vi.useRealTimers(); });
+        await act(async () => { finish(); });
+        act(() => engine.update(withReceived([{ ...same }])));
+        expect(live).toHaveTextContent(/^Checking…$/);
+        act(() => { vi.advanceTimersByTime(1000); });
+        expect(live).toHaveTextContent(/^Checked again: Verified$/);
+      });
     });
 
     it("holds the Nostr key's profile, follows and notes on the Nostr card's back, with a short relay note", async () => {
