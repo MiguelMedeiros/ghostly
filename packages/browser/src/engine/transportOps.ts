@@ -533,6 +533,8 @@ export class TransportOps {
     // the link says as it stops, taken for a chat no longer here, built every group's view again.
     const changed = () => { if (this.node.links.has(linkId)) this.node.chatChanged(linkId); else this.node.groupChanged(group); };
     let seen = false;
+    // The member's packet when it last said its name over the edge: a closed edge takes the name of a newer one only.
+    let nickPacketAt: number | undefined;
     // Native where one side has no WebRTC (WISP 902 § Transports): an edge back after a restart resumes on a native transport both run.
     const native = this.node["keepsGroupNative"](stored);
     // A transport chosen for the group (`setGroupTransport`): that one, with no WebRTC.
@@ -655,7 +657,7 @@ export class TransportOps {
           onPayment: (payment: Payment) => member() ? this.node.desk.onPayment(linkId, payment) : undefined,
           onPaymentResult: (result: PaymentResult) => member() ? this.node.desk.onPaymentResult(linkId, result) : undefined,
           // The member says its name on every session over the edge, and an empty one when it removed it.
-          onPeerNick: (nick: string | null) => this.node.groups.edgeNick(group, peer, nick ?? undefined),
+          onPeerNick: (nick: string | null) => { nickPacketAt = live.presence.lastPacketAt; this.node.groups.edgeNick(group, peer, nick ?? undefined); },
           // A group file's bytes (WISP 503): they belong to the group's message, never to the edge as a chat.
           onFilesFrame: (frame: Record<string, unknown>) => member() ? this.node.groups.filesFrame(group, peer, linkId, frame) : undefined,
           onFilesSession: (open: boolean) => this.node.groups.fileSession(group, peer, linkId, open),
@@ -666,8 +668,10 @@ export class TransportOps {
           const same = samePresence(live.presence, presence);
           live.presence = presence;
           // An open edge's name comes from `onPeerNick`. A closed one keeps the last name: an edge going down says no
-          // name, and taking that would drop the member's name and set it again on every drop and reopen.
-          if (!entry && presence.nick && !live.link?.isDataLinkOpen) this.node.groups.edgeNick(group, peer, presence.nick);
+          // name, and taking that would drop the member's name and set it again on every drop and reopen. Nor the name of a
+          // packet from before the one the member last said its name over the edge on: closing, the edge falls back to it,
+          // and a member who renamed and then left was named by the old name again for good.
+          if (!entry && presence.nick && !live.link?.isDataLinkOpen && (nickPacketAt === undefined || presence.lastPacketAt > nickPacketAt)) this.node.groups.edgeNick(group, peer, presence.nick);
           if (!entry) this.edgeRtcPresence(linkId, presence);
           // Every member's packet, read again at each of its republishes: only its own group's view is built again.
           if (!same) changed(); },
@@ -1305,7 +1309,8 @@ export class TransportOps {
         onPinSupport: supported => { if (supported) this.node.chatOps.flushPin(linkId); },
         // A blocked contact's shared apps reach no page and no app.
         onAppFrame: this.node.appOps.appsOn ? event => { if (!this.node.deviceOps.blockedChat(live.stored)) this.node.events.onAppFrame?.(linkId, event); } : undefined,
-        onAppRangeTask: this.node.appOps.appsOn ? task => this.node.deviceOps.blockedChat(live.stored) ? undefined : this.node.appRangeAsked(linkId, task) : undefined,
+        // A blocked contact's ask is refused, which frees the place it took among its app's asks.
+        onAppRangeTask: this.node.appOps.appsOn ? task => this.node.deviceOps.blockedChat(live.stored) ? live.link?.failAppRange(task, "gone") : this.node.appRangeAsked(linkId, task) : undefined,
         // Each way of paying is checked where it is used: what this chat does not allow is dropped or refused.
         // A blocked contact's request, ask or payment is not answered: its ecash stays its own to take back.
         onPaymentRequest: (request) => this.node.deviceOps.blockedChat(live.stored) ? undefined : this.node.desk.onPaymentRequest(linkId, request),
@@ -2182,16 +2187,20 @@ export class TransportOps {
   }
 
 
-  /** The chat on screen found every native slot busy: it tries again in a moment, while it stays on screen. */
-  activeSlotRetry: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * A chat on screen found every native slot busy: it tries again in a moment, while it stays on screen. One timer per
+   * chat: two tabs on two chats each count (`setOnScreen`), and one chat's retry no longer takes the other's away.
+   */
+  readonly activeSlotRetries = new Map<string, ReturnType<typeof setTimeout>>();
 
   retryActiveSlot(linkId: string): void {
-    if (this.activeSlotRetry) clearTimeout(this.activeSlotRetry);
+    clearTimeout(this.activeSlotRetries.get(linkId));
+    this.activeSlotRetries.delete(linkId);
     if (this.node.shuttingDown) return;
-    this.activeSlotRetry = setTimeout(() => {
-      this.activeSlotRetry = null;
+    this.activeSlotRetries.set(linkId, setTimeout(() => {
+      this.activeSlotRetries.delete(linkId);
       if (this.node.onScreen.has(linkId) && !this.node.shuttingDown) void this.node.ensureNativeEndpoints(linkId);
-    }, ACTIVE_SLOT_RETRY_MS);
+    }, ACTIVE_SLOT_RETRY_MS));
   }
 
 
@@ -2286,7 +2295,8 @@ export class TransportOps {
 
   stopTimers(): void {
     if (this.relayRetry) { clearTimeout(this.relayRetry); this.relayRetry = null; }
-    if (this.activeSlotRetry) { clearTimeout(this.activeSlotRetry); this.activeSlotRetry = null; }
+    for (const timer of this.activeSlotRetries.values()) clearTimeout(timer);
+    this.activeSlotRetries.clear();
     for (const timer of this.resumeTimers.values()) clearTimeout(timer);
     this.resumeTimers.clear();
     this.resumeLine?.clear();

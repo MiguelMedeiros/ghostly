@@ -419,6 +419,21 @@ describe("redeeming a token", () => {
     expect(await balance()).toBe(72);
   });
 
+  it("a redeem whose ecash stays pending is still let go after its hour when the device's clock is set back a day", async () => {
+    // Its next ask was written down on the wall clock: set back (a time sync, a manual change), the wallet held the
+    // redeem, and the request it pays, for the whole day, and its chat was never told it failed.
+    mintApi.completeSwap.mockRejectedValue(lost());
+    mintApi.checkProofsStates.mockResolvedValue([{ state: "PENDING" }]);
+    const { wallet, events } = setup();
+    await expect(wallet.receiveToken(TOKEN, "ecash-in", undefined, { payment: incoming })).rejects.toBeInstanceOf(SwapUnsettledError);
+    await pass(SETTLED_MS + 30_000);
+    expect(await swaps(), "asked now and then from here").toMatchObject([{ askAt: expect.any(Number) }]);
+    vi.setSystemTime(Date.now() - 86_400_000);
+    await pass(WATCH_MS);
+    expect(await swaps()).toEqual([]);
+    expect(events.onSwapSettled).toHaveBeenCalledWith(expect.objectContaining({ payment: expect.objectContaining({ id: "p1" }) }), false);
+  });
+
   it("the same coins sent again in another token (another memo) are one redeem, never a second swap counted again", async () => {
     mintApi.completeSwap.mockRejectedValue(lost());
     mintApi.checkProofsStates.mockResolvedValue([{ state: "PENDING" }]);

@@ -369,6 +369,23 @@ describe("group-edit frames (a private group)", () => {
     expect((alice.state.relayEdits ?? []).map(f => [f.n, f.v])).toEqual(ids.slice(-64).map((id, i) => [meshMessageRef(id)!.n, i === 63 ? 2 : 1]));
   });
 
+  it("a member handing an author's old edits on again, more than the log holds, does not hold back the author's next one", async () => {
+    const { mesh, alice, bob, carol } = await trio();
+    const ids: string[] = [];
+    for (let i = 0; i < 140; i++) { mesh.tick(400); ids.push(((await bob.sendText(`line ${i}`)) as { id: string }).id); }
+    for (const [i, id] of ids.entries()) { mesh.tick(400); await bob.sendEdit(id, { v: 1, ts: 10 + i, text: "edited" }); }
+    await mesh.settle();
+    const old = mesh.sent.filter(f => f.frame.t === GROUP_EDIT_FRAME && f.from === bob.myKey && f.to === carol.myKey).map(f => f.frame);
+    expect(old).toHaveLength(140);
+    // Carol hands them all to Alice again, twice over, at once: past the log's 64, each is one Alice no longer holds.
+    mesh.tick(10_000);
+    for (let round = 0; round < 2; round++) for (const f of old) await alice.handle(carol.myKey, clone(f));
+    const before = mesh.of(alice).length;
+    await bob.sendEdit(ids[0], { v: 2, ts: 10_000, text: "edited again" });
+    await mesh.settle();
+    expect(mesh.of(alice).slice(before).map(e => [e.id, e.e, e.m])).toEqual([[ids[0], 2, "edited again"]]);
+  });
+
   it("someone admitted after the message is not sent its edits, and could not open them", async () => {
     const { mesh, alice, bob, carol } = await trio();
     const id = ((await bob.sendText("old news")) as { id: string }).id;

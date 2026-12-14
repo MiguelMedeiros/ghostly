@@ -687,6 +687,23 @@ describe("the shares the worker holds and forwards", () => {
     ]);
   });
 
+  it("a share a page gave back for the profile it switches to goes to no page of another profile, not even one that forwards", async () => {
+    const leaving = page("leaving");
+    const waiting = page("waiting");
+    const next = page("next");
+    const worker = await startWorker(undefined, [leaving, waiting, next]);
+    worker.say({ type: "share-keep", item: item("for work"), profile: "work" }, leaving);
+    // A tab of the profile left, opened for a share of its own, takes over first: it asks, and asks to forward.
+    worker.say({ type: "share-ready", profile: "home" }, waiting);
+    expect(waiting.heard).toEqual([{ type: "share-none" }]);
+    worker.say({ type: "share-forward", profile: "home" }, waiting);
+    expect(waiting.heard).toEqual([{ type: "share-none" }, { type: "share-none" }]);
+    worker.say({ type: "share-ready" }, waiting);
+    expect(waiting.heard).toHaveLength(3);
+    worker.say({ type: "share-ready", profile: "work" }, next);
+    expect(next.heard).toEqual([{ type: "share", item: item("for work") }]);
+  });
+
   it("a profile's push worker holds nothing", async () => {
     const worker = await startWorker("https://app.ghostly.tools/push/default/");
     worker.say({ type: "share-keep", item: { title: "", text: "hi", url: "", files: [] } }, page("a"));
@@ -764,6 +781,25 @@ describe("the shares the worker holds and forwards", () => {
     const late = page("late");
     worker.say({ type: "share-forward", profile: "home" }, late);
     expect(late.heard).toEqual([{ type: "share-none" }]);
+  });
+
+  it("a share a tab asked to forward, dropped for one a page gives back with three held: that tab hears there is none", async () => {
+    const work = page("work");
+    const opened = page("opened");
+    const worker = await startWorker(undefined, [work, opened]);
+    await worker.post("one");
+    await worker.post("two");
+    worker.say({ type: "share-forward", profile: "work" }, work);
+    await worker.post("mine");
+    worker.say({ type: "share-forward", profile: "home" }, opened);
+    // No page of either profile yet: both wait (`looked` would wait for the shares posted, held until taken).
+    await vi.advanceTimersByTimeAsync(4 * SHARE_LOCK_LOOK_MS);
+    expect(opened.heard).toEqual([]);
+    // A page goes with a share in its picker: it waited before any posted since, so the newest posted goes in its place.
+    worker.say({ type: "share-keep", item: item("shown") }, page("leaving"));
+    // Without a word, the tab opened for it kept saying "Sharing…", or said "Sent" once another share was handed over.
+    expect(opened.heard).toEqual([{ type: "share-none" }]);
+    expect(work.heard).toEqual([]);
   });
 
   it("the app's page that went without a word (no pagehide, no share-away) lets go of its lock: the share goes to the live app tab", async () => {

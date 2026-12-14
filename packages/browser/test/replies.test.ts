@@ -124,6 +124,8 @@ describe("a received reply in a long history", () => {
     for (const row of rows) await db.putMessage(row);
     const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onMessageChanges: vi.fn(), onCallSignal: vi.fn() }, { automaticWallets: false });
     cleanup.push(async () => { await node.shutdown(); await db.deleteLink(linkId); });
+    // A group made of rows alone, with no session here: every member could read every line of it.
+    vi.spyOn(node["groups"], "couldRead").mockReturnValue(true);
     const whole = vi.spyOn(db, "getMessages");
     cleanup.push(async () => whole.mockRestore());
     const store = (node as unknown as { storeMessage(m: StoredMessage): Promise<void> }).storeMessage.bind(node);

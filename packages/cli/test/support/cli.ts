@@ -3,9 +3,10 @@ import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { expect } from "vitest";
+import { expect, onTestFinished } from "vitest";
+import { dropRuntimeFolder, privateFolder } from "../../src/privateFolder";
 import { testNetworkEnv } from "./network";
 
 /** The built CLI (test/support/build.ts builds it before the tests). */
@@ -156,3 +157,17 @@ export async function hyperdhtTestnet(): Promise<{ bootstrap: string; destroy():
 }
 
 export const home = (name: string) => mkdtempSync(join(tmpdir(), `ghostly-${name}-`));
+
+/**
+ * A profile's daemon socket, for a test that stands in for the daemon: its folder made as the daemon makes it (host.ts).
+ * Under a long temp folder (a Mac's /var/folders/…) the profile's path is too long for a socket, so it goes to a folder
+ * of its own (`runtimePath`) that nobody has made until a daemon starts, and a listen there fails (EACCES or ENOENT).
+ */
+export function daemonSocket(paths: { dir: string; socket: string }): string {
+  if (dirname(paths.socket) !== paths.dir) {
+    privateFolder(dirname(paths.socket), "the test's daemon will not put its socket there");
+    // As a daemon that stops removes it: after the test's own cleanups (afterEach), so the socket is gone by then.
+    onTestFinished(() => dropRuntimeFolder(paths.socket));
+  }
+  return paths.socket;
+}

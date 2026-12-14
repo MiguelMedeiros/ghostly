@@ -722,6 +722,8 @@ export interface EngineApi {
   appFetchFiles(params: { ref: string }): import("../engine/apps").AppRunStatus;
   /** The runner's entry, from the bundle checked again; refused when revoked, and when removed unless `runAnyway`. */
   appEntry(params: { ref: string; runAnyway?: boolean }): import("../engine/apps").AppRunEntry;
+  /** Refused with `stopped` once the version a frame runs (`digest`) is revoked, or removed unless run anyway: as its storage is. */
+  appRunnable(params: { ref: string; digest?: string }): void;
   /** One file of an installed app (`ghostly.file(path)`). */
   appFile(params: { ref: string; path: string; digest?: string }): Uint8Array;
   /** Where that file lies in this device's file storage, for a client that hands its bytes over itself; null where it cannot. */

@@ -85,7 +85,55 @@ test("search a long chat: case and accents, a file's name, next and previous lan
   await expect(page.locator("[data-search-match]")).toHaveCount(0);
 });
 
-test("search a group from its ⋮", { tag: ["@feature:groups.search"] }, async ({ peer }) => {
+test("↑ keeps the keyboard's focus when the search's last match goes, and the keys go on from there",{ tag: ["@feature:chat.search"] }, async ({ peer }) => {
+  test.setTimeout(2 * 60_000);
+  const alice = await peer("search-focus-alice");
+  const page = alice.page;
+  const mine = createLink().mine;
+  const id = await page.evaluate(({ mine }) => {
+    const id = crypto.randomUUID().replaceAll("-", "");
+    const start = Date.now() - 3_600_000;
+    const messages = [
+      { id: "a", sender: "me", timestamp: start, delivery: "delivered", text: "hello there" },
+      { id: "b", sender: "peer", timestamp: start + 60_000, text: "the only banana" },
+      { id: "c", sender: "me", timestamp: start + 120_000, delivery: "delivered", text: "bye" },
+    ];
+    localStorage.setItem(`ghostly_${id}`, JSON.stringify({ id, mySeedB64: mine.seedB64, peerPubKeyB64: mine.peerPubKeyZ32, encKeyB64: mine.encKeyB64, messages, createdAt: start }));
+    localStorage.setItem(`ghostly_join_${id}`, "true");
+    window.dispatchEvent(new Event("session-updated"));
+    location.hash = `/chat/${id}`;
+    return id;
+  }, { mine });
+  await expect(row(page, "c")).toBeVisible();
+  await chat(alice).click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press("ControlOrMeta+f");
+  await field(page).fill("banana");
+  await expect(count(page)).toHaveText("1 of 1");
+  // The field, ⓘ, then ↑.
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  const older = page.getByTestId("chat-search-older");
+  await expect(older).toBeFocused();
+
+  // The contact deletes it for everyone: its row leaves this side's storage. Disabled under the focus, ↑ dropped it to
+  // the page.
+  await page.evaluate((id) => {
+    const session = JSON.parse(localStorage.getItem(`ghostly_${id}`)!);
+    session.messages = session.messages.filter((m: { id: string }) => m.id !== "b");
+    localStorage.setItem(`ghostly_${id}`, JSON.stringify(session));
+    window.dispatchEvent(new Event("session-updated"));
+  }, id);
+  await expect(count(page)).toHaveText("No results");
+  await expect(older).toBeFocused();
+  await expect(older).toHaveAttribute("aria-disabled", "true");
+  // On past ↓ (off, out of the Tab order) to ✕, which puts the search away.
+  await page.keyboard.press("Tab");
+  await expect(page.getByTestId("chat-search-close")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(bar(page)).toHaveCount(0);
+});
+
+test("search a group from its ⋮",{ tag: ["@feature:groups.search"] }, async ({ peer }) => {
   test.setTimeout(3 * 60_000);
   const alice = await peer("search-group-alice");
   const page = alice.page;

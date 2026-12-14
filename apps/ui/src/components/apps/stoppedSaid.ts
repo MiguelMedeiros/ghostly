@@ -8,7 +8,7 @@ import { removedLine } from "./removedLine";
  */
 export function stopReason(run: AppRunStatus, t: Translate): string | null {
   if (run.status === "revoked") return run.reason ? t("apps.install.revokedReason", { reason: `\u2068${run.reason}\u2069` }) : t("apps.install.revoked");
-  if (run.status === "removed") return run.by.map((b) => removedLine(b.name, b.reason, t)).join(" ");
+  if (run.status === "removed") return run.by.map((b) => removedLine(b.name, b.reason, t, b.store)).join(" ");
   return null;
 }
 
