@@ -27,6 +27,8 @@ const stored = () => (JSON.parse(localStorage.getItem(settingsKeyFor(activeProfi
 const settle = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
 const ZWSP = "​";
 const FAMILY = "\u{1F468}‍\u{1F469}‍\u{1F467}‍\u{1F466}";
+/** A Nostr private key, 63 characters: whole in a name. */
+const NSEC = "nsec1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqstywftw";
 
 beforeEach(() => {
   localStorage.clear();
@@ -121,6 +123,49 @@ describe("Name in chats", () => {
     await user.paste(FAMILY.repeat(10));
     expect(input.value).toBe(FAMILY.repeat(9));
     await waitFor(() => expect(stored()).toBe(FAMILY.repeat(9)));
+  });
+
+  for (const [page, testId, render] of [["Profile", "account-nickname", () => <Profile />], ["Settings", null, () => <LockScreenProvider><UpdateProvider><Settings /></UpdateProvider></LockScreenProvider>]] as const) {
+    it(`${page}: a pasted private key is not kept as the name until Send anyway; Cancel keeps the name before`, async () => {
+      const { user } = renderApp(render());
+      const input = testId ? screen.getByTestId(testId) as HTMLInputElement : document.getElementById("settings-nickname") as HTMLInputElement;
+      await user.type(input, "Bob");
+      await waitFor(() => expect(stored()).toBe("Bob"));
+      await user.clear(input);
+      expect(stored()).toBe("");
+      await user.paste(NSEC);
+      expect(await screen.findByTestId("secret-guard")).toHaveAttribute("data-kind", "nsec");
+      expect(stored(), "nothing kept, so nothing sent, while it asks").toBe("");
+      await user.click(screen.getByTestId("secret-guard-cancel"));
+      expect(screen.queryByTestId("secret-guard")).toBeNull();
+      expect(stored()).toBe("");
+      expect(input.value).toBe("");
+
+      input.focus();
+      await user.paste(NSEC);
+      await user.click(await screen.findByTestId("secret-guard-send"));
+      await waitFor(() => expect(stored()).toBe(NSEC));
+    });
+  }
+});
+
+describe("the name step, a private key", () => {
+  beforeEach(() => { localStorage.setItem(NAME_STEP_TEST_KEY, "on"); askNameIn(""); });
+
+  it("asks before Continue keeps it, and Cancel keeps nothing", async () => {
+    const { user } = renderApp(<NameStep />);
+    await settle();
+    const input = await screen.findByTestId("name-step-input");
+    input.focus();
+    await user.paste(NSEC);
+    await user.click(screen.getByTestId("name-step-save"));
+    expect(await screen.findByTestId("secret-guard")).toHaveAttribute("data-kind", "nsec");
+    await user.click(screen.getByTestId("secret-guard-cancel"));
+    expect(stored()).toBe("");
+    expect(screen.getByTestId("name-step")).toBeInTheDocument();
+    await user.click(screen.getByTestId("name-step-save"));
+    await user.click(await screen.findByTestId("secret-guard-send"));
+    await waitFor(() => expect(stored()).toBe(NSEC));
   });
 });
 

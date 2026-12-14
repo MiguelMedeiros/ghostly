@@ -18,6 +18,7 @@ import { ForkRows } from "../components/devices/Forks";
 import { DomainProofSettings } from "../components/DomainProofSettings";
 import { MediaSettings } from "../components/MediaSettings";
 import { BlockedContacts } from "../components/settings/BlockedContacts";
+import { ProtectedPaymentsSettings } from "../components/settings/ProtectedPaymentsSettings";
 import { GroupDownloadsRow } from "../components/settings/GroupDownloads";
 import { StayConnectedRow } from "../components/settings/StayConnected";
 import { androidApp } from "../lib/touchOnly";
@@ -47,6 +48,7 @@ import { Select } from "../components/ui/Select";
 import { Toast } from "../components/ui/Toast";
 import { useToast } from "../hooks/useToast";
 import { useOwnNameField } from "../hooks/useOwnNameField";
+import { SecretGuardDialog } from "../components/SecretGuardDialog";
 import { FieldError } from "../components/ui/FieldError";
 import { focusLost, focusToRetype } from "../lib/focus";
 import { CATEGORY_PREVIEW, categoryOn } from "../lib/cues";
@@ -160,6 +162,10 @@ export function Settings() {
   // check starts on its own) can turn into Update and restart, and the next Enter would install. The row takes it then.
   const updateRow = useRef<HTMLDivElement>(null);
   useFocusKept(updateRow, () => updateRow.current?.querySelector<HTMLElement>("a[data-update-action]") ?? null);
+  // The language that did not load comes (Try again, or asked again by itself) while the line's Try again or Reload has
+  // the focus: the line goes with them, and the focus goes to the Language select, not to the page.
+  const languageRow = useRef<HTMLDivElement>(null);
+  useFocusKept(languageRow, () => languageRow.current?.querySelector<HTMLElement>('[data-testid="settings-language"]') ?? null);
   const chosenLanguageName = LANGUAGE_OPTIONS.find((option) => option.value === settings.language)?.native ?? settings.language;
   const install = useInstallState();
   // Wake-up push (WISP 401 § Wake-up push): the installed web app only.
@@ -704,8 +710,9 @@ export function Settings() {
         )}
         <Field label={t("settings.defaultNickname")} hint={t("settings.defaultNicknameHint")} htmlFor="settings-nickname">
           <InputGroup>
-            <input id="settings-nickname" type="text" {...nickname}
+            <input id="settings-nickname" type="text" {...nickname.field}
               placeholder={t("settings.nicknamePlaceholder")} className={field} />
+            {nickname.secret && <SecretGuardDialog {...nickname.secret} />}
             <button onClick={randomizeNickname} title={t("settings.randomizeName")} aria-label={t("settings.randomizeName")}
               className="tap-target grid place-items-center w-10 h-10 shrink-0 rounded-lg text-text-muted hover:text-text-primary hover:bg-surface-alt transition-colors cursor-pointer">
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
@@ -759,6 +766,7 @@ export function Settings() {
           </div>
         </Row>
         <TextSizeSetting />
+        <div ref={languageRow}>
         <Row label={t("settings.language")}
           hint={languageNotLoaded ? (
             // A new version found: a deploy replaced this build, whose language files are gone from the server, so asking
@@ -784,6 +792,7 @@ export function Settings() {
           <Select fit aria-label={t("settings.language")} data-testid="settings-language" value={settings.language} onChange={handleLanguageChange}
             options={LANGUAGE_OPTIONS.map((option) => ({ value: option.value, label: option.native, description: option.label === option.native ? undefined : option.label }))} />
         </Row>
+        </div>
         {translateOffered() && <TranslateSettings />}
         <Row label={t("settings.reduceMotion")} hint={t("settings.reduceMotionHint")}>
           <Switch testId="settings-reduce-motion" label={t("settings.reduceMotion")} checked={settings.reduceMotion} onChange={(on) => updateReduceMotion(on)} />
@@ -800,10 +809,10 @@ export function Settings() {
           const name = t(`settings.cues.${category}` as const), off = !settings.notifications.soundEnabled;
           return (
             <Row key={category} label={name} hint={t(`settings.cues.${category}Hint` as const)} testId={`settings-cues-${category}-row`}>
-              {/* On a phone a tap lands on 44 px around it: up to the switch's own area at its end, so further on its start side. */}
+              {/* On a touch screen a tap lands on 44 px around it: up to the switch's own area at its end, so further on its start side. */}
               <button type="button" data-testid={`settings-cues-${category}-preview`} disabled={off} onClick={() => playSound(CATEGORY_PREVIEW[category], { kind: "preview" })}
                 aria-label={t("settings.cues.preview", { name })} title={t("settings.cues.preview", { name })}
-                className="relative before:absolute before:content-[''] max-md:before:-inset-y-1.5 max-md:before:-start-3.5 max-md:before:end-0 grid place-items-center w-8 h-8 rounded-full text-text-secondary hover:text-accent hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+                className="relative before:absolute before:content-[''] touch:before:-inset-y-1.5 touch:before:-start-3.5 touch:before:end-0 grid place-items-center w-8 h-8 rounded-full text-text-secondary hover:text-accent hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" /></svg>
               </button>
               <Switch testId={`settings-cues-${category}`} label={name} disabled={off} checked={categoryOn(category, { ...settings.notifications, soundEnabled: true })}
@@ -902,6 +911,7 @@ export function Settings() {
           </Block>
         )}
       </Section>
+      <ProtectedPaymentsSettings />
       <BlockedContacts />
       </SettingsGroup>
 

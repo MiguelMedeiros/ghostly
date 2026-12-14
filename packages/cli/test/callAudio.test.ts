@@ -691,6 +691,31 @@ describe("a call's audio through Opus", () => {
     });
   }
 
+  for (const rate of [48000, 16000, 8000] as const) {
+    it(`hands on no audio at ${rate} Hz for a packet with no payload (header only, or padding only), nor a gap after it`, async () => {
+      const stack = await loadCallStack();
+      if (typeof stack === "string") throw new Error(stack);
+      const frames: Buffer[] = [];
+      let listener: (p: Buffer) => void = () => {};
+      const audio = new CallAudio({
+        rate, payloadType: 111, ssrc: 1, encoder: stack.opus(rate), decoder: stack.opus(rate), onFrame: (f) => frames.push(f),
+        track: { send: () => {}, onPacket: (l) => { listener = l; } },
+      });
+      const encoder = stack.opus(rate), writer = new RtpWriter(2, 111);
+      const speech = (k: number) => writer.packet(encoder.encode(tone(440, rate, 20, 0.3, (k * rate) / 50), rate / 50));
+      // RFC 3550 padding only: P set, the payload all padding, its last byte the count (a WebRTC bandwidth probe).
+      const paddingOnly = () => { const header = writer.packet(Buffer.alloc(0)); header[0] |= 0x20; return Buffer.concat([header, Buffer.from([0, 0, 0, 4])]); };
+      for (let k = 0; k < 10; k++) listener(speech(k));
+      for (let k = 0; k < 100; k++) listener(k % 2 ? paddingOnly() : writer.packet(Buffer.alloc(0)));
+      for (let k = 10; k < 20; k++) listener(speech(k));
+      // One 20 ms frame for each packet of speech: an empty packet is not libopus's loss concealment (up to 120 ms of
+      // made-up audio each), and the sequence numbers it took are no loss to conceal either.
+      expect(frames.length).toBe(20);
+      audio.stop();
+      encoder.delete?.();
+    });
+  }
+
   it("stops sending the program's audio the moment it is flushed", async () => {
     const { a, b, heard } = await pair(48000);
     a.queue.push(tone(440, 48000, 3000));
