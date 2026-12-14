@@ -52,7 +52,10 @@ interface ChatAppsProps {
   linkId: string;
   name: string;
   waiting?: string | null;
-  /** The contact is blocked here: `waiting` says so, and no app opens with them (their app frames are dropped). */
+  /**
+   * The contact is blocked here (their app frames are dropped), or the chat stopped on a key change: `waiting` says so,
+   * and no app opens with them.
+   */
   blocked?: boolean;
   /** Why an app opened here from the Apps page did not open: each failure its own object, so the same reason twice is two. */
   error?: { why: string } | null;

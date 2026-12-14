@@ -429,7 +429,11 @@ export class GroupOps {
   }
 
   inviteToGroup({ groupId, linkId }: { groupId: string; linkId: string }): Promise<void> {
-    if (!this.node.links.get(linkId)?.stored.profile || this.node.links.get(linkId)?.stored.group) throw new Error("Invite a paired contact");
+    const live = this.node.links.get(linkId);
+    if (!live?.stored.profile || live.stored.group) throw new Error("Invite a paired contact");
+    // A chat stopped on a key change: nothing goes to that contact until the person acts, an invitation neither.
+    const stop = this.node.chatOps.chatStopped(live);
+    if (stop) throw new Error(stop);
     return this.groups.invite(groupId, linkId);
   }
 

@@ -167,6 +167,9 @@ export class AppOps {
   async appOpen({ linkId, ref, version, digest }: { linkId: string; ref: string; version: string; digest?: string }): Promise<{ app: string }> {
     const { live, app } = this.appChatReaching(linkId, ref);
     if (!isAppVersion(version)) throw new Error("Not an app version");
+    // A chat stopped on a key change: no app opens with that contact until the person acts (`open` would go once it comes back).
+    const stop = this.node.chatOps.chatStopped(live);
+    if (stop) throw new Error(stop);
     // A version removed or revoked since it started says nothing more to the contact (WISP 1200 § Takedowns).
     // The calls run side by side: a close (or a later open) that came while this one read the store wins.
     const turn = this.appTurn(linkId, app);

@@ -1079,6 +1079,38 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     });
   });
 
+  it("sends nothing in a 1:1 chat stopped on a key change, and offers no such contact as a mediator", async () => {
+    const cerebroPub = toZ32(new Uint8Array(32).fill(12));
+    const omarchyPub = toZ32(new Uint8Array(32).fill(13));
+    const inviteSpy = vi.fn(async () => undefined);
+    fakeEngine.on("inviteToGroup", inviteSpy);
+    const stopped = { status: "error", keyMismatch: true, error: "This chat stopped: your contact's key changed." };
+    fakeEngine.setState({
+      settings: { nick: "Miguel" } as never,
+      links: [
+        { id: "link-cerebro", peerPubKeyZ32: cerebroPub, label: "Cerebro", profile: "paired-chat/1", dataLink: "idle", pairing: stopped } as never,
+        { id: "link-omarchy", peerPubKeyZ32: omarchyPub, label: "Omarchy", profile: "paired-chat/1", dataLink: "open" } as never,
+      ],
+      groups: [],
+    });
+    const { unmount } = renderApp(
+      <PlsEscrowStudio chat={{ linkId: "link-cerebro", contactName: "Cerebro" }} onClose={() => {}} />,
+      { route: "/chat/link-cerebro" },
+    );
+    fireEvent.change(screen.getByTestId("pls-protected-amount"), { target: { value: "50,000" } });
+    fireEvent.change(screen.getByTestId("pls-protected-description"), { target: { value: "Delivery of icon pack" } });
+    expect(screen.getByTestId("pls-protected-submit")).toBeDisabled();
+    unmount();
+
+    renderApp(
+      <PlsEscrowStudio chat={{ linkId: "link-omarchy", contactName: "Omarchy" }} onClose={() => {}} />,
+      { route: "/chat/link-omarchy" },
+    );
+    expect(screen.getByTestId("pls-protected-seller-name")).toHaveTextContent("Omarchy");
+    expect(screen.queryByTestId("pls-protected-arb-pill")?.textContent ?? "").not.toContain("Cerebro");
+    expect(inviteSpy).not.toHaveBeenCalled();
+  });
+
   it("names the group on a mediator shared in two groups from a 1:1 chat, and in the pill, so the request's group is known", async () => {
     const bobPub = toZ32(new Uint8Array(32).fill(31));
     const carolPub = toZ32(new Uint8Array(32).fill(32));

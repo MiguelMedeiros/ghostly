@@ -29,7 +29,10 @@ import type { Language } from "../../lib/settings";
 type ContactLink = Pick<
   LinkView,
   "id" | "label" | "peerNick" | "peerPubKeyZ32" | "profile" | "groups" | "dataLink" | "blocked"
->;
+> & {
+  /** The chat stopped as the contact's key changed (WISP 400): nothing goes to them until the person acts. */
+  keyChanged: boolean;
+};
 
 const pickContactLink = ({
   id,
@@ -40,6 +43,7 @@ const pickContactLink = ({
   groups,
   dataLink,
   blocked,
+  pairing,
 }: LinkView): ContactLink => ({
   id,
   label,
@@ -49,6 +53,7 @@ const pickContactLink = ({
   groups,
   dataLink,
   blocked,
+  keyChanged: !!pairing?.keyMismatch,
 });
 
 /** What this view reads of a group member: who they are and what they are called, not whether they are online. */
@@ -186,7 +191,7 @@ export function ProtectedPaymentView({
   );
 
   const pairedContacts = useMemo<ContactLink[]>(
-    () => (links ?? []).filter((l) => !l.id.startsWith("group:") && !l.blocked && Boolean(l.peerPubKeyZ32)),
+    () => (links ?? []).filter((l) => !l.id.startsWith("group:") && !l.blocked && !l.keyChanged && Boolean(l.peerPubKeyZ32)),
     [links],
   );
 
@@ -441,7 +446,9 @@ export function ProtectedPaymentView({
   const hasParticipants = useGroupRoster ? Boolean(activeGroup && activeSellerMember) : Boolean(activeContactSeller);
   // The card's title is the description on one line: the engine refuses one of only joiners, fillers or marks.
   const titleShows = cardLine(cleanSingleLineTitle(trimmedDescription), Infinity) !== undefined;
-  const canSubmit = Boolean(!chat?.blocked && hasParticipants && amountValid && titleShows);
+  // A chat stopped on a key change takes nothing either, as its composer's + → Protected Payment.
+  const chatKeyChanged = Boolean(chat?.linkId && links?.find((l) => l.id === chat.linkId)?.keyChanged);
+  const canSubmit = Boolean(!chat?.blocked && !chatKeyChanged && hasParticipants && amountValid && titleShows);
 
   const reusableSharedGroup = useMemo<GroupView | undefined>(() => {
     if (!useContactFlow || !activeContactSeller) return undefined;
