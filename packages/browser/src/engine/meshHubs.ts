@@ -184,6 +184,11 @@ interface HubLive {
   taken: Map<string, number>;
   /** As a hub: the reactions passed on per window from each member, as a member takes them (`REACTION_LIMITS.receive`). */
   reactionPace: Map<string, ReactionWindow>;
+  /**
+   * As a hub: each member's reactions past its window (`reactionPace`), the highest numbers (`REACTION_LIMITS.receive`
+   * of them), passed on highest first as it has room, each with the edge it came on.
+   */
+  reactionsWaiting: Map<string, Map<string, { from: string; frame: GroupReactedFrame }>>;
   /** As a hub: the edges it keeps (every other member), held for it in the budget of connections while they open. */
   need: number;
   /** Members that said on their own edge that they leave (`group-bye`): no hub of mine, whatever the beacon says, until the commit takes them out. */
@@ -226,7 +231,7 @@ export class MeshHubs {
       const clocks = new HubClocks(() => live!.me, HUB_CLOCK_READ_GAP_MS);
       this.live.set(groupId, (live = { started: now, epoch: -1, beacon: [], clocks, me: "", firstRead: false, epochRead: false, lastRead: 0, lastWrite: 0, lastTry: 0, publishAfter: 0, readAt: 0, stepUpAt: 0, hub: false, hubSince: 0,
       members: new Map(), lastLobbyPoll: 0, lobbyBusyUntil: 0, myHubs: [], lobbyWrites: new Map(), hubWaits: new Map(), avoided: new Map(), hubsUp: new Set(),
-      seenHubs: new Map(), claimed: new Map(), reach: new Map(), reachVia: new Map(), reachLegacy: new Map(), reachHeard: new Map(), takesHubs: new Set(), sentReach: "", lastReach: 0, met: new Map(), expect: new Set(), wantedSize: 0, primed: false, gone: new Map(), reactions: new Map(), taken: new Map(), reactionPace: new Map(), need: 0, departed: new Set(), unreached: new Map(), reachNone: new Map(), standFor: { at: "", mine: [] } }));
+      seenHubs: new Map(), claimed: new Map(), reach: new Map(), reachVia: new Map(), reachLegacy: new Map(), reachHeard: new Map(), takesHubs: new Set(), sentReach: "", lastReach: 0, met: new Map(), expect: new Set(), wantedSize: 0, primed: false, gone: new Map(), reactions: new Map(), taken: new Map(), reactionPace: new Map(), reactionsWaiting: new Map(), need: 0, departed: new Set(), unreached: new Map(), reachNone: new Map(), standFor: { at: "", mine: [] } }));
     }
     return live;
   }
@@ -476,6 +481,10 @@ export class MeshHubs {
    */
   async tick(groupId: string, session: GroupSession, group: StoredGroup, now: number): Promise<boolean> {
     const live = this.get(groupId, now);
+    for (const member of [...live.reactionsWaiting.keys()]) {
+      if (live.hub && session.status === "active" && rosterHas(session.roster, member)) this.passWaiting(groupId, session, live, member);
+      else live.reactionsWaiting.delete(member);
+    }
     if (session.status !== "active" || !this.large(session)) {
       const was = live.hub || live.myHubs.length > 0;
       if (live.hub) { live.hub = false; await this.publish(groupId, session, live, now, false).catch(() => {}); }
@@ -806,10 +815,38 @@ export class MeshHubs {
     const at = `${frame.k} ${frame.id}`, held = live.reactions.get(at);
     if (held && held.n >= frame.n) return;
     if (!live.hub) { if (held) live.reactions.set(at, frame); return; }
-    // Paced per member before it goes on, as each member would take them: past the window, not passed on at all.
-    let pace = live.reactionPace.get(frame.k);
-    if (!pace) live.reactionPace.set(frame.k, pace = new ReactionWindow(REACTION_LIMITS.receive, REACTION_LIMITS.windowMs));
-    if (!pace.take()) return;
+    // Paced per member before it goes on, as each member would take them. Past the window, the highest numbers wait for
+    // room and go first: a member's numbers only go up, so old copies said again (any member holds them) never keep a
+    // newer one of that member from going on. Dropped, the window went to whoever filled it first.
+    let waiting = live.reactionsWaiting.get(frame.k);
+    if (!waiting) live.reactionsWaiting.set(frame.k, waiting = new Map());
+    const known = waiting.get(at);
+    if (!known || known.frame.n < frame.n) waiting.set(at, { from, frame });
+    while (waiting.size > REACTION_LIMITS.receive) {
+      let lowest = at;
+      for (const [key, entry] of waiting) if (entry.frame.n < waiting.get(lowest)!.frame.n) lowest = key;
+      waiting.delete(lowest);
+    }
+    this.passWaiting(groupId, session, live, frame.k);
+  }
+
+  /** As a hub, a member's reactions that wait (`reactionsWaiting`) go on, highest number first, as its window has room. */
+  private passWaiting(groupId: string, session: GroupSession, live: HubLive, member: string): void {
+    const waiting = live.reactionsWaiting.get(member);
+    if (!waiting) return;
+    let pace = live.reactionPace.get(member);
+    if (!pace) live.reactionPace.set(member, pace = new ReactionWindow(REACTION_LIMITS.receive, REACTION_LIMITS.windowMs));
+    for (const [at, { from, frame }] of [...waiting].sort((a, b) => b[1].frame.n - a[1].frame.n)) {
+      const held = live.reactions.get(at);
+      if (held && held.n >= frame.n) { waiting.delete(at); continue; }
+      if (!pace.take()) break;
+      waiting.delete(at);
+      this.sendReaction(groupId, session, live, from, at, frame);
+    }
+    if (!waiting.size) live.reactionsWaiting.delete(member);
+  }
+
+  private sendReaction(groupId: string, session: GroupSession, live: HubLive, from: string, at: string, frame: GroupReactedFrame): void {
     live.reactions.delete(at);
     live.reactions.set(at, frame);
     while (live.reactions.size > REACTIONS_KEPT) live.reactions.delete(live.reactions.keys().next().value!);

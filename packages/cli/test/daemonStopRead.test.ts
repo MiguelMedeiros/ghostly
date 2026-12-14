@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import packageJson from "../package.json" with { type: "json" };
 import { greeting, HELLO, newDaemonSecret, proof, removeDaemonSecret } from "../src/daemonProof";
 import { createProfile, profilePaths } from "../src/profiles";
-import { error, ghostly, home, hyperdhtTestnet, localRelay, ok, type Result } from "./support/cli";
+import { daemonSocket, error, ghostly, home, hyperdhtTestnet, localRelay, ok, type Result } from "./support/cli";
 // covers: headless.daemon, headless.cli
 
 /**
@@ -53,7 +53,7 @@ describe.skipIf(process.platform === "win32")("a read the daemon left unanswered
         connection.write(JSON.stringify({ id, result }) + "\n");
       });
     });
-    await new Promise<void>((resolve) => server.listen(paths.socket, resolve));
+    await new Promise<void>((resolve) => server.listen(daemonSocket(paths), resolve));
     cleanups.push(() => { server.close(); rmSync(paths.socket, { force: true }); });
     return { dir, methods, asked };
   }

@@ -61,6 +61,8 @@ interface Circuit {
   trips: number;
   /** Left alone until then (0: closed). */
   openUntil: number;
+  /** Duration of the current open stretch, so a clock stepped back never stretches the wait past it. */
+  forMs: number;
   /** The one request allowed once the wait is over is out. */
   probing: boolean;
   kind?: RelayFailure;
@@ -76,6 +78,8 @@ export class RelayBreaker {
   private readonly now: () => number;
   /** When a relay was last asked because every relay was left alone. */
   private lastAllDownProbe = -Infinity;
+  /** Latest clock reading observed, used to shift waits when the device clock steps backward. */
+  private latest = -Infinity;
 
   constructor(private readonly options: RelayBreakerOptions = {}) {
     this.threshold = options.threshold ?? BREAKER_THRESHOLD;
@@ -85,17 +89,31 @@ export class RelayBreaker {
     this.now = options.now ?? Date.now;
   }
 
+  private clock(): number {
+    const now = this.now();
+    if (now < this.latest) {
+      const step = this.latest - now;
+      if (this.lastAllDownProbe > -Infinity) this.lastAllDownProbe = Math.min(this.lastAllDownProbe - step, now);
+      for (const circuit of this.circuits.values()) {
+        if (circuit.openUntil > 0) circuit.openUntil = Math.min(circuit.openUntil - step, now + circuit.forMs);
+      }
+    }
+    this.latest = now;
+    return now;
+  }
+
   private circuit(relay: string): Circuit {
     let circuit = this.circuits.get(relay);
-    if (!circuit) this.circuits.set(relay, circuit = { failures: 0, trips: 0, openUntil: 0, probing: false });
+    if (!circuit) this.circuits.set(relay, circuit = { failures: 0, trips: 0, openUntil: 0, forMs: 0, probing: false });
     return circuit;
   }
 
   /** How long the relay is still left alone, in ms; 0 when a request may go (closed, or its probe is due). */
   blockedFor(relay: string): number {
+    const now = this.clock();
     const circuit = this.circuits.get(relay);
     if (!circuit || circuit.openUntil === 0) return 0;
-    const left = circuit.openUntil - this.now();
+    const left = circuit.openUntil - now;
     if (left > 0) return left;
     // The wait is over: one probe at a time, the others wait for its answer.
     return circuit.probing ? this.baseMs : 0;
@@ -108,8 +126,9 @@ export class RelayBreaker {
 
   /** A request is going to the relay now: its probe, when the wait is over. Call only when `blockedFor` is 0. */
   begin(relay: string): void {
+    const now = this.clock();
     const circuit = this.circuits.get(relay);
-    if (circuit && circuit.openUntil !== 0 && circuit.openUntil <= this.now()) circuit.probing = true;
+    if (circuit && circuit.openUntil !== 0 && circuit.openUntil <= now) circuit.probing = true;
   }
 
   /**
@@ -118,7 +137,7 @@ export class RelayBreaker {
    * caller marks the request with `beginAllDown` when it really goes (a request its budget holds back is no probe).
    */
   allDownProbe(relays: string[]): string | null {
-    const now = this.now();
+    const now = this.clock();
     if (!relays.length || now - this.lastAllDownProbe < this.allDownProbeMs) return null;
     let pick: string | null = null, soonest = Infinity;
     for (const relay of relays) {
@@ -131,9 +150,10 @@ export class RelayBreaker {
 
   /** The probe `allDownProbe` named is going now: its answer closes the breaker, a failure trips it again. */
   beginAllDown(relay: string): void {
+    const now = this.clock();
     const circuit = this.circuits.get(relay);
     if (circuit) circuit.probing = true;
-    this.lastAllDownProbe = this.now();
+    this.lastAllDownProbe = now;
   }
 
   /**
@@ -159,7 +179,7 @@ export class RelayBreaker {
     if (!recovered) return;
     const others = relays.filter((r) => r !== relay).map((r) => this.circuits.get(r));
     if (others.length && others.every((other): other is Circuit => !!other && other.openUntil !== 0 && other.kind === "error")) {
-      const now = this.now();
+      const now = this.clock();
       for (const other of others) other.openUntil = Math.min(other.openUntil, now);
     }
     this.options.onRecover?.(relay);
@@ -170,19 +190,21 @@ export class RelayBreaker {
    * a failure is a request sent before it tripped (a start burst): already counted in, it trips nothing again.
    */
   failure(relay: string, kind: RelayFailure, reason: string): void {
+    const now = this.clock();
     const circuit = this.circuit(relay);
-    if (!circuit.probing && circuit.openUntil > this.now()) return;
+    if (!circuit.probing && circuit.openUntil > now) return;
     circuit.failures++;
     circuit.kind = kind;
     circuit.reason = reason;
-    if (circuit.probing || circuit.failures >= this.threshold) this.trip(relay, circuit);
+    if (circuit.probing || circuit.failures >= this.threshold) this.trip(relay, circuit, now);
   }
 
-  private trip(relay: string, circuit: Circuit): void {
+  private trip(relay: string, circuit: Circuit, now: number): void {
     // What just failed was an answer of sorts: the next early probe (`allDownProbe`) is a full interval away.
-    this.lastAllDownProbe = Math.max(this.lastAllDownProbe, this.now());
+    this.lastAllDownProbe = Math.max(this.lastAllDownProbe, now);
     const forMs = Math.min(this.baseMs * 2 ** circuit.trips, this.maxMs);
-    circuit.openUntil = this.now() + forMs;
+    circuit.forMs = forMs;
+    circuit.openUntil = now + forMs;
     circuit.trips++;
     circuit.failures = 0;
     circuit.probing = false;
@@ -191,15 +213,17 @@ export class RelayBreaker {
 
   /** How long until a relay left alone is asked again: its wait, or the next probe while every relay of `relays` is left alone. */
   askedAgainIn(relay: string, relays: string[]): number {
+    const now = this.clock();
     const wait = this.blockedFor(relay);
     if (!relays.every((r) => this.blockedFor(r) > 0)) return wait;
-    return Math.min(wait, Math.max(0, this.lastAllDownProbe + this.allDownProbeMs - this.now()));
+    return Math.min(wait, Math.max(0, this.lastAllDownProbe + this.allDownProbeMs - now));
   }
 
   /** A new network: every relay starts fresh. */
   reset(): void {
     this.circuits.clear();
     this.lastAllDownProbe = -Infinity;
+    this.latest = -Infinity;
   }
 
   /**
@@ -208,11 +232,12 @@ export class RelayBreaker {
    * `status` and the connection panel named a time up to 5 minutes after the relays were seen answering again.
    */
   health(relays: string[]): RelayHealth[] {
+    const now = this.clock();
     const allDown = relays.length > 0 && relays.every((relay) => this.blockedFor(relay) > 0 && this.circuits.get(relay)?.kind === "error");
     return relays.map((relay) => {
       const circuit = this.circuits.get(relay);
       if (!circuit || circuit.openUntil === 0 || this.blockedFor(relay) === 0) return { relay, state: "ok" };
-      const until = allDown ? this.now() + this.askedAgainIn(relay, relays) : Math.max(circuit.openUntil, this.now());
+      const until = allDown ? now + this.askedAgainIn(relay, relays) : Math.max(circuit.openUntil, now);
       return { relay, state: circuit.kind === "throttled" ? "throttled" : "failing", until, ...(circuit.reason && { reason: circuit.reason }) };
     });
   }
