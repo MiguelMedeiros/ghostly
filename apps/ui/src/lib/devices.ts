@@ -419,10 +419,14 @@ export function takeDeviceLinkFromAddress(): void {
 
 /** Wallets the lost device could spend from, as the checklist names them (WISP 06 § Removing a device, "Lost or stolen?"). */
 export function lostWalletLines(wallet: WalletView | undefined): { cashu: boolean; phrase: string[]; remote: string[] } {
-  const types = new Set((wallet?.wallets ?? []).map((w) => w.type));
+  // On-chain through Bitcoin Core is a node of the person's own, reached with its RPC password: a new wallet on that node
+  // stays in the lost device's reach, so its line is the remote one. BDK (or a source not read yet) is a phrase wallet.
+  const core = (w: WalletInstanceView) => w.type === "bitcoin" && wallet?.networks?.[w.network]?.bitcoin?.providerId === "bitcoind";
+  const wallets = wallet?.wallets ?? [];
+  const types = new Set(wallets.filter((w) => !core(w)).map((w) => w.type));
   const names: Record<string, string> = { arkade: "Ark", bark: "Bark", spark: "Spark", bitcoin: "Bitcoin", fedimint: "Fedimint", usdt: "USDT" };
   const phrase = Object.entries(names).filter(([type]) => types.has(type as never)).map(([, name]) => name);
-  const remote: string[] = [];
+  const remote: string[] = wallets.some(core) ? [names.bitcoin] : [];
   for (const network of Object.values(wallet?.networks ?? {})) {
     for (const card of network?.lightnings ?? []) {
       // The Cashu mints' card is the ecash line; Breez and Fedimint are phrase wallets; a WebLN wallet lives in the lost
