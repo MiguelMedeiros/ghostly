@@ -1,11 +1,12 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { appRef, type AppManifest } from "@ghostly/core";
+import { appRef, readAppBundle, type AppManifest } from "@ghostly/core";
 import type { EngineClientSink } from "@ghostly/browser/engine/server";
 import type { RpcResponse } from "@ghostly/browser/shared/rpc";
 import { callApi, type ApiContext } from "../src/api";
+import { publishApp } from "../src/apps";
 import { servedApps } from "../src/appServe";
 import { profilePaths } from "../src/profiles";
 import type { Runtime } from "../src/runtime/engine";
@@ -13,9 +14,10 @@ import { isolatedNetworkEnv } from "./support/network";
 // covers: headless.daemon
 
 /*
- * `app serve` (WISP 1200 § A bot on the other side): a profile serves an app from its signed bundle, each permission
- * the manifest asks answered by a `--grant`, and its engine then offers apps/1 with no store. The bundles are the
- * core's test vectors (packages/core/test/vectors/app-bundle.json).
+ * `app serve` (WISP 1200 § A bot on the other side): a profile serves an app from its signed bundle, chat and name
+ * answered by a `--grant` when the manifest asks them (internet and files never granted), and its engine then offers
+ * apps/1 with no store. The bundles are the core's test vectors (packages/core/test/vectors/app-bundle.json), and one
+ * published here that asks for chat and internet.
  */
 
 type Segment = { hex: string } | { fill: string; size: number };
@@ -81,6 +83,24 @@ describe("app serve", () => {
     expect(servedApps(dir)).toEqual([]);
     const { served } = await callApi(ctx, "app.serve", { bundle: file("picks", picks.bytes), grant: ["chat"] }) as { served: { granted: string[] } };
     expect(served.granted).toEqual(["chat"]);
+  });
+
+  it("serves an app that asks for chat and internet with --grant chat alone: internet is never granted here", async () => {
+    const { dir, ctx } = profile();
+    const read = readAppBundle(bytesOf(plain.bytes));
+    if (!read.ok) throw new Error("the entry-only vector does not read");
+    const { publisher: _p, files: _f, ghostlyApp: _g, ...draft } = read.bundle.manifest;
+    const source = mkdtempSync(join(tmpdir(), "ghostly-serve-net-"));
+    const keys = mkdtempSync(join(tmpdir(), "ghostly-serve-key-"));
+    dirs.push(source, keys);
+    writeFileSync(join(source, "ghostly-app.json"), JSON.stringify({ ...draft, permissions: ["chat", "internet"] }));
+    for (const [path, bytes] of read.bundle.files) { mkdirSync(dirname(join(source, path)), { recursive: true }); writeFileSync(join(source, path), bytes); }
+    const out = join(keys, "net.ghostlyapp");
+    await publishApp(source, join(keys, "publisher.pem"), out, undefined, dir);
+    await expect(callApi(ctx, "app.serve", { bundle: out, grant: ["chat", "internet"] })).rejects.toMatchObject({ code: "refused", message: expect.stringContaining("internet cannot be granted") });
+    expect(servedApps(dir)).toEqual([]);
+    const { served } = await callApi(ctx, "app.serve", { bundle: out, grant: ["chat"] }) as { served: { permissions: string[]; granted: string[] } };
+    expect(served).toMatchObject({ permissions: ["chat", "internet"], granted: ["chat"] });
   });
 
   it("refuses a card url with a query or fragment: a private file's read token would go to contacts", async () => {
