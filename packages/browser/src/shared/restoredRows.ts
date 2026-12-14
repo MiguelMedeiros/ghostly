@@ -115,3 +115,29 @@ export async function forgetRatchets(): Promise<void> {
   };
   return done;
 }
+
+/**
+ * A profile's shared services, for a restore that brought the database back whole (the headless CLI's): each one
+ * that was on is turned off. Its target is a loopback address of the machine the backup came from, and here the same
+ * address may answer as another app: the person turns each back on where they know what it reaches, its grants kept.
+ * Doing it twice changes nothing more.
+ */
+export async function turnOffServices(): Promise<void> {
+  const db = await openDb();
+  if (!db.objectStoreNames.contains(STORES.services)) return;
+  const tx = db.transaction([STORES.services], "readwrite");
+  const done = new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error("The restored services could not be read"));
+    tx.onerror = () => reject(tx.error ?? new Error("The restored services could not be read"));
+  });
+  const walk = tx.objectStore(STORES.services).openCursor();
+  walk.onsuccess = () => {
+    const cursor = walk.result;
+    if (!cursor) return;
+    const service = cursor.value as { enabled?: unknown };
+    if (service && typeof service === "object" && service.enabled !== false) cursor.update({ ...service, enabled: false });
+    cursor.continue();
+  };
+  return done;
+}

@@ -363,6 +363,8 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
       await rows.markLeftOutFiles(leftOutIn(restored));
       // Its chats' ratchets stay with the profile it came from (WISP 4xx), a backup from before they were left out too.
       await rows.forgetRatchets();
+      // Its services' targets are loopback addresses of the machine it came from: none is served here until turned on.
+      await rows.turnOffServices();
       await store.compact();
     } catch (error) {
       await closeStores().catch(() => {});
