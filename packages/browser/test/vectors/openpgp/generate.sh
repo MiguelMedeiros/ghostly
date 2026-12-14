@@ -45,6 +45,8 @@ at $SIGN --local-user "$A" --detach-sign --textmode --armor --output "$out/alice
 at $SIGN --local-user "$A" --clearsign --output "$out/alice-other-statement.asc" "$GNUPGHOME/other.txt"
 at $SIGN --local-user "$A" --clearsign --digest-algo SHA1 --output "$out/alice-sha1.asc" "$GNUPGHOME/statement.txt"
 at $SIGN --local-user "$A" --sign --armor --output "$out/alice-inline.asc" "$GNUPGHOME/statement.txt"
+# A signature with its own expiry, two days after it is made: the proof ends with it.
+clearsign "$A" alice-sig-expires-clearsign "$SIGN" --default-sig-expire 2d
 
 # Bob: RSA 3072, one key that signs with its primary.
 at $KEYS --quick-gen-key 'Bob Test <bob@example.org>' rsa3072 sign,cert never
