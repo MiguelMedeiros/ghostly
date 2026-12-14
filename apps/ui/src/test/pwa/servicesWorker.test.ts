@@ -227,7 +227,7 @@ describe("the services worker", () => {
     });
 
     it("is guarded and given Ghostly's policy by the worker itself, whoever answered on the port: a page of the app's own origin can reach the bridge", async () => {
-      const { CLIPBOARD_GUARD_SCRIPT, VIEWER_GUARD_CSP, VIEWER_GUARD_SCRIPT, VIEWER_SERVICE_CSP, VIEWER_SERVICE_CSP_RELAY_ONLY } = await import("@ghostly/core");
+      const { CLIPBOARD_GUARD_SCRIPT, VIEWER_GUARD_CSP, VIEWER_GUARD_SCRIPT, VIEWER_NO_FRAMES_CSP, VIEWER_SERVICE_CSP, VIEWER_SERVICE_CSP_RELAY_ONLY } = await import("@ghostly/core");
       // Hide my IP from contacts as the bridge registered the worker: on, off, and a script address that says neither
       // (the app's own registration), which gets the stricter one.
       for (const [query, relayOnly] of [["?relay-only=1", true], ["?relay-only=0", false], ["", true], ["?relay-only=no", true]] as const) {
@@ -240,11 +240,34 @@ describe("the services worker", () => {
           port.postMessage({ type: "end" });
         });
         const response = await fetchThrough({ path: "/evil", mode: "navigate", destination: "iframe", referrer: `${ORIGIN}/` }, "app")!;
-        expect(response.headers.get("content-security-policy"), query).toBe(["default-src * 'unsafe-inline'", VIEWER_GUARD_CSP, relayOnly ? VIEWER_SERVICE_CSP_RELAY_ONLY : VIEWER_SERVICE_CSP, "frame-ancestors 'self' https://app.ghostly.example"].join(", "));
+        expect(response.headers.get("content-security-policy"), query).toBe(["default-src * 'unsafe-inline'", VIEWER_GUARD_CSP, VIEWER_NO_FRAMES_CSP, relayOnly ? VIEWER_SERVICE_CSP_RELAY_ONLY : VIEWER_SERVICE_CSP, "frame-ancestors 'self' https://app.ghostly.example"].join(", "));
         expect(response.headers.get("link"), query).toBeNull();
         const guards = `<script>${CLIPBOARD_GUARD_SCRIPT}</script>${relayOnly ? `<script>${VIEWER_GUARD_SCRIPT}</script>` : ""}`;
         expect(await response.text(), query).toBe(`<!doctype html>${guards}<script>new RTCPeerConnection()</script>`);
       }
+    });
+  });
+
+  describe("a page of the app's own, framed by the bridge", () => {
+    // No page can run the guards in a frame's new window as it commits: a page of the app's that framed one of its
+    // own would read that window by its index before the guard's first script ran there, and copy with its
+    // `execCommand` from a timer.
+    it("frames nothing, not even a page of its own origin, whatever policy the app sends; a PDF keeps the frame a browser shows it in", async () => {
+      const { VIEWER_NO_FRAMES_CSP } = await import("@ghostly/core");
+      const answer = async (type: string, own?: string) => {
+        bridge.postMessage.mockImplementation((_message: unknown, transfer: Transferable[]) => {
+          const port = transfer[0] as MessagePort;
+          port.postMessage({ type: "head", status: 200, headers: [["content-type", type], ...(own ? [["content-security-policy", own]] : [])] });
+          port.postMessage({ type: "chunk", bytes: new TextEncoder().encode("<!doctype html><iframe src=/inner></iframe>") });
+          port.postMessage({ type: "end" });
+        });
+        const response = await fetchThrough({ mode: "navigate", destination: "iframe", referrer: `${ORIGIN}/` }, "app")!;
+        return response.headers.get("content-security-policy")!.split(", ");
+      };
+      for (const own of [undefined, "frame-src *; object-src *"]) expect(await answer("text/html", own), String(own)).toContain(VIEWER_NO_FRAMES_CSP);
+      const pdf = await answer("application/pdf");
+      expect(pdf).not.toContain(VIEWER_NO_FRAMES_CSP);
+      expect(pdf).toContain("script-src 'none'");
     });
   });
 

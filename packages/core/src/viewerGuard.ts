@@ -328,6 +328,14 @@ export const VIEWER_GUARD_CSP = "frame-src 'self'; object-src 'self'; require-tr
  */
 export const VIEWER_WORKER_GUARD_CSP = "frame-src 'self'; object-src 'self'";
 
+/**
+ * And for a page the guards are put in where nothing runs them in a frame's new window as it commits (the web's
+ * services worker, apps/web/src/svc/worker.ts): no frame and no object at all. The page reads a frame's window by its
+ * index (`window[0]`) from the moment a page of its origin commits there, before the guard's first script in it runs,
+ * and keeps that window's `execCommand`.
+ */
+export const VIEWER_NO_FRAMES_CSP = "frame-src 'none'; object-src 'none'";
+
 /** The `destination` of a worker's own script: its answer's policy is the worker's. */
 const WORKER_DESTINATIONS = new Set(["worker", "sharedworker", "serviceworker"]);
 
@@ -467,9 +475,10 @@ const LOOK_BYTES = 64 * 1024;
  * that is HTML gets the guards first in it, in their order; one they cannot be put in (another type, more than one type, a
  * compressed, UTF-16 or ISO-2022-JP body, a type with a quote or a backslash in it, an escape byte before the guard's
  * place) runs no script at all, and but for a PDF has an origin of its own (`OWN_ORIGIN_CSP`). Anything that is not a
- * page passes as it was. The caller adds Ghostly's own policy as before.
+ * page passes as it was. With `frames` false, a page the guards are put in frames nothing (`VIEWER_NO_FRAMES_CSP`). The
+ * caller adds Ghostly's own policy as before.
  */
-export async function guardViewerAnswer(headers: HeaderList, body: AsyncIterable<Uint8Array>, destination: string | null, guards: readonly PageGuard[] = [WEBRTC_GUARD]): Promise<{ headers: HeaderList; body: AsyncIterable<Uint8Array> }> {
+export async function guardViewerAnswer(headers: HeaderList, body: AsyncIterable<Uint8Array>, destination: string | null, guards: readonly PageGuard[] = [WEBRTC_GUARD], frames = true): Promise<{ headers: HeaderList; body: AsyncIterable<Uint8Array> }> {
   const hashes = guards.map((guard) => guard.hash);
   const out: HeaderList = headers.map(([name, value]) => [name, name.toLowerCase() === "content-security-policy" ? allowingViewerGuard(value, hashes) : value]);
   const worker = destination !== null && WORKER_DESTINATIONS.has(destination.toLowerCase());
@@ -530,5 +539,6 @@ export async function guardViewerAnswer(headers: HeaderList, body: AsyncIterable
   // Nothing to run in an empty answer (a HEAD, a 304): it stays empty.
   if (done && head.length === 0) return { headers: out, body: resumed(head) };
   const guarded = concatBytes(head.subarray(0, offset), utf8Encode(guards.map((guard) => `<script>${guard.script}</script>`).join("")), head.subarray(offset));
-  return { headers: out.filter(([name]) => name.toLowerCase() !== "content-length"), body: resumed(guarded) };
+  const kept = out.filter(([name]) => name.toLowerCase() !== "content-length");
+  return { headers: frames ? kept : [...kept, ["content-security-policy", VIEWER_NO_FRAMES_CSP]], body: resumed(guarded) };
 }

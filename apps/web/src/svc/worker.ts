@@ -59,9 +59,10 @@ export function withoutFrameAncestors(policy: string): string {
  * An answer's headers and body as the frame gets them. Put here, and not only in Ghostly's page: the answer comes on a
  * port the bridge hands on, and the bridge is on the app's own origin, where the app's pages can take a request's port
  * and answer it themselves. So whoever answered, the contact's headers are a viewer's (`viewerResponseHeaders`), each
- * page of the app runs the guards first (`guardViewerAnswer`), Ghostly's policy goes after the contact's own
- * (`viewerServicePolicy`; a browser enforces every policy it is sent), and only the bridge and the app's page frame it:
- * the app's own X-Frame-Options would refuse the bridge, so this policy takes its place.
+ * page of the app runs the guards first (`guardViewerAnswer`) and frames nothing (no page here can run them in a frame's
+ * new window as it commits, before the page that framed it reads that window), Ghostly's policy goes after the
+ * contact's own (`viewerServicePolicy`; a browser enforces every policy it is sent), and only the bridge and the app's
+ * page frame it: the app's own X-Frame-Options would refuse the bridge, so this policy takes its place.
  */
 async function guarded(headers: unknown, body: AsyncIterable<Uint8Array>, destination: string): Promise<{ headers: Headers; body: AsyncIterable<Uint8Array> }> {
   if (!Array.isArray(headers)) throw new TypeError("No headers");
@@ -72,7 +73,7 @@ async function guarded(headers: unknown, body: AsyncIterable<Uint8Array>, destin
     const kept = lower === "content-security-policy" ? withoutFrameAncestors(value) : value;
     if (kept) own.push([name, kept]);
   }
-  const answer = await guardViewerAnswer(own, body, destination, GUARDS);
+  const answer = await guardViewerAnswer(own, body, destination, GUARDS, false);
   const out = new Headers();
   for (const [name, value] of answer.headers) {
     try { out.append(name, value); } catch { /* not a header a Response takes */ }

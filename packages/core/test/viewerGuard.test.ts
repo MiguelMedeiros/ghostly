@@ -10,6 +10,7 @@ import {
   VIEWER_GUARD_CSP,
   VIEWER_GUARD_HASH,
   VIEWER_GUARD_SCRIPT,
+  VIEWER_NO_FRAMES_CSP,
   VIEWER_WORKER_GUARD_CSP,
   type HeaderList,
 } from "../src/index";
@@ -86,6 +87,20 @@ describe("the WebRTC guard of a contact's app (Hide my IP from contacts)", () =>
     // Its length changed: none is sent.
     expect(headers.map(([name]) => name)).not.toContain("content-length");
     expect(policies(headers)).toEqual([`script-src 'nonce-a' ${VIEWER_GUARD_HASH}`, VIEWER_GUARD_CSP]);
+  });
+
+  it("frames nothing in a page it is put in where nothing runs it in a frame's new window, and leaves a PDF its frames", async () => {
+    // The web's services worker: the page would read a frame's window as a page of its origin commits there, before
+    // the guard's first script in it ran.
+    const page = await guardViewerAnswer([["content-type", "text/html"]], chunks("<!doctype html><iframe src=/b></iframe>"), "iframe", undefined, false);
+    expect(await read(page.body)).toBe(`<!doctype html>${TAG}<iframe src=/b></iframe>`);
+    expect(VIEWER_NO_FRAMES_CSP).toBe("frame-src 'none'; object-src 'none'");
+    expect(policies(page.headers)).toEqual([VIEWER_GUARD_CSP, VIEWER_NO_FRAMES_CSP]);
+    // A PDF runs no script, and a browser shows it in a frame of its own.
+    const pdf = await guardViewerAnswer([["content-type", "application/pdf"]], chunks("%PDF-1.7"), "iframe", undefined, false);
+    expect(policies(pdf.headers)).toEqual([VIEWER_GUARD_CSP, "script-src 'none'"]);
+    // Where the guard runs in each frame as it commits (the extension, Desktop), the page keeps its own frames.
+    expect(policies((await guardViewerAnswer([["content-type", "text/html"]], chunks("<p>hi"), "iframe")).headers)).toEqual([VIEWER_GUARD_CSP]);
   });
 
   it("goes after a byte order mark that comes split across chunks, as after a whole one", async () => {
