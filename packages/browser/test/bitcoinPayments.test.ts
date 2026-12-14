@@ -136,6 +136,17 @@ it("the payer records a broadcast as pending, tells the contact the txid, and se
   expect(desk.payment("i4")).toMatchObject({ state: "failed", error: "Another transaction spent these coins" });
 });
 
+it("a request the contact closed while my payment of it waited to confirm reads paid, not closed, once it confirms", async () => {
+  seed("payments", [{ id: "r1", linkId: "l", kind: "request", direction: "in", amount: 300, unit: "sat", state: "pending", createdAt: 1, target: target() }]);
+  const { desk } = setup();
+  await desk.start();
+  await desk.recordBitcoin(review({ requestId: "r1" }));
+  await desk.onPaymentResult("l", { id: "r1", ok: false, closed: true, error: "your contact closed it" });
+  expect(desk.payment("r1")).toMatchObject({ state: "failed", closed: true });
+  await desk.recordBitcoin(review({ requestId: "r1", state: "settled" }));
+  expect(desk.payment("r1")).toMatchObject({ state: "settled", closed: undefined });
+});
+
 it("the payee settles a request from its own wallet: a confirmed receive on the request's address, receipt or not", async () => {
   const createdAt = Date.now(), a = target(), b = target();
   seed("payments", [
@@ -182,6 +193,36 @@ it("one transaction is one received payment: the same receipt under new payment 
   expect(host.storeMessage).toHaveBeenCalledTimes(1);
   expect(received, "the wallet is not asked again").toHaveBeenCalledTimes(asked);
   expect(sent.map((s) => s.frame), "the contact is told again that it is paid").toEqual(Array(6).fill({ id: "r1", ok: true }));
+});
+
+it("the money of a paid request is claimed for the others, and a request's own txid only for the others", async () => {
+  const createdAt = Date.now(), tx = (c: string) => c.repeat(64);
+  const [a, b, c] = [target(), target(), target()];
+  seed("payments", [
+    { id: "r1", linkId: "l", kind: "request", direction: "out", amount: 1_000, unit: "sat", state: "pending", createdAt, target: a },
+    { id: "r2", linkId: "l", kind: "request", direction: "out", amount: 1_000, unit: "sat", state: "pending", createdAt, target: b, txid: tx("e") },
+    { id: "r3", linkId: "l", kind: "request", direction: "out", amount: 1_000, unit: "sat", state: "pending", createdAt, target: c },
+    { id: "paid", linkId: "l", kind: "request", direction: "out", amount: 1_000, unit: "sat", state: "settled", createdAt, target: target(), txid: tx("f") },
+  ]);
+  const claimed: Record<string, string[]> = {};
+  const { desk } = setup({ received: async (t, _amount, set) => { claimed[t.address] = [...set].sort(); return t.address === a.address ? { txid: tx("a"), confirmations: 1 } : undefined; } });
+  await desk.start();
+  await desk.reconcileBitcoinReceipts();
+  expect(claimed).toEqual({ [a.address]: [tx("e"), tx("f")], [b.address]: [tx("a"), tx("f")], [c.address]: [tx("a"), tx("e"), tx("f")] });
+});
+
+it("a pass over 200 open requests reads the payments a few times, not once per request", async () => {
+  const createdAt = Date.now();
+  seed("payments", Array.from({ length: 200 }, (_, i) => ({ id: `r${i}`, linkId: "l", kind: "request", direction: "out", amount: 1_000, unit: "sat", state: "pending", createdAt, target: target(), ...(i % 2 ? { txid: i.toString(16).padStart(64, "0") } : {}) })));
+  const { desk, received } = setup();
+  await desk.start();
+  const book = (desk as unknown as { payments: Map<string, StoredPayment> }).payments;
+  const values = book.values.bind(book);
+  let walks = 0;
+  vi.spyOn(book, "values").mockImplementation(() => { walks++; return values(); });
+  await desk.reconcileBitcoinReceipts();
+  expect(received).toHaveBeenCalledTimes(200);
+  expect(walks).toBeLessThanOrEqual(2);
 });
 
 it("a contact's txid is no proof: with a Bitcoin Core source, a request settles only on a receive on its own address", async () => {

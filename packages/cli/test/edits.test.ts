@@ -21,6 +21,7 @@ function fake(result: { error: string | null; refused?: boolean; missing?: boole
     chatView: chatViewOf, groupView: groupViewOf, getState: () => ({ links: [link("chat-one", { label: "Alice" })], groups: [], settings: {}, transport: {} }) as unknown as EngineState,
     getMessages: vi.fn(async () => messages),
     getMessage: vi.fn(async (_linkId: string, id: string) => messages.find((m) => m.id === id)),
+    messagesByWireId: vi.fn(async (_linkId: string, wireId: string) => messages.filter((m) => m.wireId === wireId)),
     editMessage: vi.fn(async () => result),
   };
   const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
@@ -42,6 +43,8 @@ describe("ghostly edit", () => {
 
   it("goes to the engine, and says how many edits the message has and whether the contact confirmed the last", async () => {
     const { ctx, node } = fake();
+    // The first look at the message is before the edit (no edit yet), the next ones after (edit 1).
+    node.getMessage.mockResolvedValueOnce(row());
     expect(await callApi(ctx, "chat.edit", { chat: "Alice", message: "me_w", text: "Done" })).toEqual({ chat: "chat-one", messageId: "me_w", edits: 1, confirmed: true });
     expect(node.editMessage).toHaveBeenCalledWith({ linkId: "chat-one", messageId: "me_w", text: "Done" });
     const refused = fake({ error: "Only your own text messages can be edited", refused: true }, [row(), row({ id: "peer_x", sender: "peer" })]);
@@ -56,20 +59,22 @@ describe("ghostly edit", () => {
     await expect(callApi(ctx, "chat.edit", { chat: "Alice", message: "me_w", text: "nsec1qyqszqgpqyqszqgpqyqszqgp\u200bqyqszqgpqyqszqgpqyqszqgpqyqstywftw" })).rejects.toMatchObject({ code: "confirm" });
   });
 
-  it("a refused edit reads the one message by its id; only a wire id needs the history", async () => {
+  it("a refused edit reads the one message by its id, a wire id by its rows, never the history", async () => {
     const refused = fake({ error: "Only your own text messages can be edited", refused: true }, [row({ id: "peer_x", sender: "peer" })]);
     await expect(callApi(refused.ctx, "chat.edit", { chat: "Alice", message: "peer_x", text: "x" })).rejects.toMatchObject({ code: "refused" });
-    expect(refused.node.getMessages).not.toHaveBeenCalled();
+    expect(refused.node.messagesByWireId).not.toHaveBeenCalled();
     await expect(callApi(refused.ctx, "chat.edit", { chat: "Alice", message: "W".repeat(22), text: "x" })).rejects.toMatchObject({ code: "refused" });
-    expect(refused.node.getMessages).toHaveBeenCalledOnce();
+    expect(refused.node.messagesByWireId).toHaveBeenCalledWith("chat-one", "W".repeat(22));
+    expect(refused.node.getMessages).not.toHaveBeenCalled();
   });
 
-  it("a refused edit reads the one message by its id; only a wire id needs the history", async () => {
+  it("a refused edit reads the one message by its id, a wire id by its rows, never the history", async () => {
     const refused = fake({ error: "Only your own text messages can be edited", refused: true }, [row({ id: "peer_x", sender: "peer" })]);
     await expect(callApi(refused.ctx, "chat.edit", { chat: "Alice", message: "peer_x", text: "x" })).rejects.toMatchObject({ code: "refused" });
-    expect(refused.node.getMessages).not.toHaveBeenCalled();
+    expect(refused.node.messagesByWireId).not.toHaveBeenCalled();
     await expect(callApi(refused.ctx, "chat.edit", { chat: "Alice", message: "W".repeat(22), text: "x" })).rejects.toMatchObject({ code: "refused" });
-    expect(refused.node.getMessages).toHaveBeenCalledOnce();
+    expect(refused.node.messagesByWireId).toHaveBeenCalledWith("chat-one", "W".repeat(22));
+    expect(refused.node.getMessages).not.toHaveBeenCalled();
   });
 
   it("a refusal tells a missing message by the engine's answer, reading nothing again", async () => {
@@ -81,9 +86,10 @@ describe("ghostly edit", () => {
       await callApi(theirs.ctx, "chat.edit", { chat: "Alice", message: "peer_x", text: "x" }).catch((e: unknown) => e)];
     for (const { node } of [gone, theirs]) {
       expect(node.getMessages).not.toHaveBeenCalled();
-      expect(node.getMessage).not.toHaveBeenCalled();
+      // The look at the edit number before the edit only, as group edit's.
+      expect(node.getMessage.mock.calls).toHaveLength(1);
     }
-    expect(errors).toMatchObject([{ code: "not_found", message: `No message "${"W".repeat(22)}" in this chat (ghostly chat history Alice)` }, { code: "refused", message: "Only your own text messages can be edited" }]);
+    expect(errors).toMatchObject([{ code: "not_found", message: `No message "${"W".repeat(22)}" in this chat (ghostly chat history Alice)` }, { code: "refused", message: "Only your own text messages can be edited: to answer this one, reply to it (ghostly send Alice --reply peer_x <text>)" }]);
   });
 
   it("--wait confirmed times out while the contact has not confirmed", async () => {
@@ -135,6 +141,7 @@ describe("ghostly group edit", () => {
       chatView: chatViewOf, groupView: groupViewOf, getState: () => ({ links: [], groups: [group], settings: {}, transport: {} }) as unknown as EngineState,
       groupMessages: vi.fn(async () => messages),
       getMessage: vi.fn(async (_linkId: string, id: string) => messages.find((m) => m.id === id)),
+      messagesByWireId: vi.fn(async (_linkId: string, wireId: string) => messages.filter((m) => m.wireId === wireId)),
       editMessage: vi.fn(async () => result),
       groupTaken: vi.fn(() => 1),
     };
@@ -193,7 +200,7 @@ describe("ghostly group edit", () => {
       // The look at the edit number before the edit only.
       expect(node.getMessage.mock.calls).toHaveLength(1);
     }
-    expect(errors).toMatchObject([{ code: "not_found", message: 'No message "mekey:9:9" in this group (ghostly group history Crew)' }, { code: "refused", message: "Only your own text messages can be edited" }]);
+    expect(errors).toMatchObject([{ code: "not_found", message: 'No message "mekey:9:9" in this group (ghostly group history Crew)' }, { code: "refused", message: "Only your own text messages can be edited: to answer this one, reply to it (ghostly group send Crew --reply bobkey:1:0 <text>)" }]);
   });
 
   it("the text the message already has is no edit: nothing is said to have gone", async () => {

@@ -76,6 +76,14 @@ updates:
       hyperdht-relay:
         patterns: ["*"]
         update-types: [minor, patch]
+  - package-ecosystem: npm
+    directory: /infra/services/pkarr-relay
+    schedule: { interval: weekly, day: monday }
+    target-branch: dev
+    groups:
+      pkarr-relay:
+        patterns: ["*"]
+        update-types: [minor, patch]
   # The translation runtime (QVAC's Bergamot addon under Bare), downloaded by the Desktop as an archive of its own.
   - package-ecosystem: npm
     directory: /native/translation
@@ -100,6 +108,24 @@ updates:
       e2e-atproto-security:
         applies-to: security-updates
         patterns: ["*"]
+  # The e2e suite's group-call token mock (never shipped): livekit-client for its smoke page, as above.
+  # livekit-client itself moves with the app's (sfuToken.test.ts holds them equal): only what it pulls in is bumped
+  # here. Listing the update types keeps its security updates coming.
+  - package-ecosystem: npm
+    directory: /e2e/infra/sfu-token
+    schedule: { interval: weekly, day: monday }
+    target-branch: dev
+    allow:
+      - dependency-type: all
+    ignore:
+      - dependency-name: livekit-client
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+    groups:
+      e2e-sfu-token:
+        patterns: ["*"]
+      e2e-sfu-token-security:
+        applies-to: security-updates
+        patterns: ["*"]
   - package-ecosystem: cargo
     directory: /
     schedule: { interval: weekly, day: monday }
@@ -122,8 +148,19 @@ updates:
     schedule: { interval: weekly, day: monday }
     target-branch: dev
     open-pull-requests-limit: 0
+  # The Android app (Tauri's gen/android): AGP, the Kotlin plugin and the androidx libraries the APK takes, read from
+  # the folder of settings.gradle. Minor and patch updates in one group; a major one is a pull request of its own.
+  - package-ecosystem: gradle
+    directory: /apps/desktop/gen/android
+    schedule: { interval: weekly, day: monday }
+    target-branch: dev
+    groups:
+      gradle:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  # `/` reads .github/workflows and a root action.yml only: each composite action's folder is listed too.
   - package-ecosystem: github-actions
-    directory: /
+    directories: [/, /.github/actions/node-npm, /.github/actions/playwright-chromium]
     schedule: { interval: weekly, day: monday }
     target-branch: dev
     groups:
@@ -133,7 +170,7 @@ updates:
   # for the HyperDHT relay, a line that had already reached its end). A move to the next long-term
   # release is made by hand.
   - package-ecosystem: docker
-    directories: [/apps/web, /apps/website, /e2e/infra/atproto, /e2e/infra/sfu-token, /infra/services/hyperdht-relay]
+    directories: [/apps/web, /apps/website, /e2e/infra/atproto, /e2e/infra/sfu-token, /infra/services/hyperdht-relay, /infra/services/pkarr-relay]
     schedule: { interval: weekly, day: monday }
     target-branch: dev
     ignore:

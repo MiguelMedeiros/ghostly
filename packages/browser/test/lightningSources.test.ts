@@ -167,6 +167,24 @@ describe("the Cashu wallet reporting its own invoices and melts", () => {
   });
 });
 
+describe("a pending melt that fails with a fee the mint kept", () => {
+  it("writes the fee on the card's journal entry; a paid one, or one that cost nothing, carries none", async () => {
+    const { lightning } = await ready();
+    const lost = fakeInvoice(5, hash()), free = fakeInvoice(6, hash()), paid = fakeInvoice(7, hash());
+    const hashOf = (invoice: string) => decodeBolt11(invoice)!.paymentHash!;
+    const melt = { providerId: CASHU_MINT_SOURCE, selfSettled: true };
+    for (const invoice of [lost, free, paid]) await journal(op({ ...melt, paymentHash: hashOf(invoice), invoice }));
+    await lightning.reportPaymentResolved(lost, false, { fee: 1 });
+    await lightning.reportPaymentResolved(free, false, { fee: 0 });
+    await lightning.reportPaymentResolved(paid, true, { fee: 3 });
+    expect(await opOf(lightning, hashOf(lost))).toMatchObject({ state: "failed", fee: 1 });
+    expect((await opOf(lightning, hashOf(free)))?.fee).toBeUndefined();
+    expect((await opOf(lightning, hashOf(paid)))?.fee).toBeUndefined();
+    // The view the app reads (`pendingPayEnd`) carries it too.
+    expect(lightning.view.recent.find((o) => o.paymentHash === hashOf(lost))).toMatchObject({ state: "failed", fee: 1 });
+  });
+});
+
 describe("quoting an invoice to pay", () => {
   it("refuses what is not a payable invoice: garbage, no amount, expired", async () => {
     const { lightning } = await ready();
@@ -299,14 +317,18 @@ describe("reconciling what is open", () => {
     expect(events.resolved).not.toHaveBeenCalled();
   });
 
-  it("an open invoice is expired when the source says so, or a minute past its expiry", async () => {
+  it("an open invoice is expired a minute past its expiry, whatever the source says; the source's \"expired\" past the expiry waits for that minute, before it is final", async () => {
     const fake = new FakeLightningProvider();
     const { lightning } = await ready(fake);
     fake.invoiceStatus = async (invoice) => ({ state: invoice.paymentHash === "11" ? "open" : "expired" });
+    // Before the expiry, "expired" can only be the node's final word (cancelled, failed): at once.
     await journal(op({ direction: "in", paymentHash: "10", state: "open", expiresAt: Date.now() + 60_000 }));
+    // Past it, the source's clock or a payment settling at the boundary: its "expired" alone is not the end yet.
+    await journal(op({ direction: "in", paymentHash: "12", state: "open", expiresAt: Date.now() - 5_000 }));
     await journal(op({ direction: "in", paymentHash: "11", state: "open", expiresAt: Date.now() - 61_000 }));
+    await journal(op({ direction: "in", paymentHash: "13", state: "open", expiresAt: Date.now() - 61_000 }));
     await lightning.reconcile();
-    expect([(await opOf(lightning, "10"))?.state, (await opOf(lightning, "11"))?.state]).toEqual(["expired", "expired"]);
+    expect(await Promise.all(["10", "12", "11", "13"].map(async (h) => (await opOf(lightning, h))?.state))).toEqual(["expired", "open", "expired", "expired"]);
   });
 
   it("a payment the source says failed is failed, keeping the fee it already knew, and the chat is told", async () => {

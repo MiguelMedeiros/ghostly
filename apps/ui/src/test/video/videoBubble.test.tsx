@@ -648,7 +648,7 @@ describe("a video not here yet", () => {
     const file = video();
     show(file, { state: "transferring", stage: "asking", direction: "in", transferred: 0, size: file.size, room: 12 * 1024 * MB });
     expect(screen.getByTestId("video-accept")).toHaveTextContent("Download 35.0 MB");
-    expect(screen.getByTestId("video-room")).toHaveTextContent("Ana wants to send it · 12.0 GB free");
+    expect(screen.getByTestId("video-room")).toHaveTextContent("Ana wants to send it · 12.0 GB left");
     expect(screen.queryByTestId("video-play")).toBeNull();
     // The poster and length are there before a byte is.
     expect(screen.getByTestId("video-poster")).toBeInTheDocument();
@@ -656,6 +656,16 @@ describe("a video not here yet", () => {
     await waitFor(() => expect(fakeEngine.callsTo("fileAction")).toEqual([{ linkId: "chat1", fileId: file.id, action: "accept" }]));
     fireEvent.click(screen.getByTestId("video-decline"));
     await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))?.action).toBe("decline"));
+  });
+
+  // Decline was a bare 12 px word: a phone's tap landed on 16 px of height, under a file's 44 px Decline.
+  it("Download and Decline take a thumb's tap on a phone, as a file's do", () => {
+    const file = video();
+    show(file, { state: "transferring", stage: "asking", direction: "in", transferred: 0, size: file.size });
+    expect(screen.getByTestId("video-accept")).toHaveClass("max-md:min-h-11");
+    expect(screen.getByTestId("video-decline")).toHaveClass("max-md:min-h-11");
+    // Both fit the shortest frame only with no gap between them on a phone.
+    expect(screen.getByTestId("video-accept").parentElement).toHaveClass("max-md:gap-0");
   });
 
   it("Download keeps its size on one line, inside the frame", () => {
@@ -670,7 +680,7 @@ describe("a video not here yet", () => {
   it("an offer larger than the room shown says so, and still takes Download: the engine reads the room again", async () => {
     const file = video();
     show(file, { state: "transferring", stage: "asking", direction: "in", transferred: 0, size: file.size, room: 10 * MB });
-    expect(screen.getByTestId("video-room")).toHaveTextContent("Not enough space: 10.0 MB free");
+    expect(screen.getByTestId("video-room")).toHaveTextContent("Not enough space: 10.0 MB left");
     fireEvent.click(screen.getByTestId("video-accept"));
     await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))).toEqual({ linkId: "chat1", fileId: file.id, action: "accept" }));
   });

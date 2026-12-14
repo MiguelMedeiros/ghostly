@@ -345,7 +345,9 @@ export async function chooseDhtOnly(page: Page): Promise<void> {
  * Off leaves it for Automatic, or for the one transport a browser runs (which is Automatic there too).
  */
 export async function setDhtOnly(page: Page, on: boolean): Promise<void> {
-  if ((await page.getByTestId("connection-menu").getAttribute("open")) === null) await page.getByTestId("connection-options").click();
+  const menu = page.getByTestId("connection-menu"), trigger = page.getByTestId("connection-options");
+  if ((await menu.getAttribute("open")) === null) await trigger.click();
+  if ((await menu.getAttribute("open")) === null) await trigger.click();
   const panel = page.getByRole("dialog", { name: "Connection options" });
   const choice = panel.getByRole("radio", { name: "DHT only", exact: true });
   const back = panel.getByRole("radio", { name: "Automatic", exact: true }).or(panel.getByRole("radio", { name: "WebRTC", exact: true })).first();

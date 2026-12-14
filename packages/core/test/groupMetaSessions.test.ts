@@ -410,18 +410,21 @@ describe("group name, group-mesh/1", () => {
     await away(alice, carol);
     await alice.transferAdmin(bob.myKey);
     await mesh.settle();
+    // What Carol says she holds before Bob signs again: Alice's last statement.
+    const carolSync = clone(carol.syncFrame());
     const held = mesh.away.get(bob.myKey)!;
     mesh.away.delete(bob.myKey);
     for (const { from, frame } of held.filter(h => h.frame.t !== "group-meta")) await bob.handle(from, frame);
     await mesh.settle();
     expect(bob.isAdmin).toBe(true);
-    return { mesh, alice, bob, carol, statement: held.filter(h => h.frame.t === "group-meta").pop()! };
+    return { mesh, alice, bob, carol, carolSync, statement: held.filter(h => h.frame.t === "group-meta").pop()! };
   }
 
   it("a new admin who did not have the name yet takes the former admin's statement and signs it again, so a picture change keeps it", async () => {
     const { mesh, alice, bob, carol, statement } = await promotedBeforeSync();
     expect(bob.name).toBe("Ghosts");
-    await bob.handle(statement.from, statement.frame);
+    // Carol, who holds it, hands it on.
+    await bob.handle(carol.myKey, statement.frame);
     await mesh.settle();
     expect([alice.name, bob.name, carol.name]).toEqual(["Book club", "Book club", "Book club"]);
     expect(bob.state.meta!.by).toBe(bob.myKey);
@@ -433,14 +436,16 @@ describe("group name, group-mesh/1", () => {
   });
 
   it("a new admin who signed an older statement again takes the former admin's later one and keeps the change it made since", async () => {
-    const { mesh, alice, bob, carol, statement } = await promotedBeforeSync(alice => alice.rename("Book club"), async (alice, carol) => {
+    const { mesh, alice, bob, carol, carolSync, statement } = await promotedBeforeSync(alice => alice.rename("Book club"), async (alice, carol) => {
       await alice.setHub(carol.myKey, "exclude");
       await alice.rename("Thursday");
     });
     // Bob signed again what he held: the first name, no hubs.
     expect([bob.name, bob.hubPolicy.no]).toEqual(["Book club", []]);
     await bob.setPicture(RED);
+    // Alice's own, and Carol's sync naming it.
     await bob.handle(statement.from, statement.frame);
+    await bob.handle(carol.myKey, carolSync);
     await mesh.settle();
     for (const m of [alice, bob, carol]) expect([m.name, m.picture, m.hubPolicy.no]).toEqual(["Thursday", RED, [carol.myKey]]);
     // His line for the name credits Alice, who renamed it.
@@ -474,6 +479,34 @@ describe("group name, group-mesh/1", () => {
     await left.bob.handle(left.carol.myKey, left.statement.frame);
     await left.mesh.settle();
     expect([left.bob.name, left.carol.name]).toEqual(["Book club", "Book club"]);
+  });
+
+  it("a new admin takes the former admin's statement only once another member shows it holds it", async () => {
+    const { mesh, alice, bob, carol, carolSync, statement } = await promotedBeforeSync();
+    // From Alice alone: held, not taken.
+    await bob.handle(statement.from, statement.frame);
+    await mesh.settle();
+    expect(bob.name).toBe("Ghosts");
+    // Carol's sync names it: taken.
+    await bob.handle(carol.myKey, carolSync);
+    await mesh.settle();
+    expect([alice.name, bob.name, carol.name]).toEqual(["Book club", "Book club", "Book club"]);
+  });
+
+  it("a former admin who stays a member cannot have the new admin sign a statement made after the hand-over", async () => {
+    const mesh = new Mesh();
+    const alice = mesh.add(GroupSession.create("Ghosts"));
+    const bob = await admit(mesh, alice), carol = await admit(mesh, alice);
+    await mesh.settle();
+    await alice.transferAdmin(bob.myKey);
+    await mesh.settle();
+    later(60_000);
+    const aliceSeed = identityFromSeedB64(alice.state.seedB64).seed;
+    await bob.handle(alice.myKey, clone(handMade(bob, aliceSeed, alice.myKey, encodeGroupMetaBody({ name: "Pwned" }), { e: bob.epoch - 1, r: 50 })));
+    await mesh.settle();
+    // Carol's sync holds no statement of Alice's newer than the hand-over: nothing to take.
+    await mesh.open(carol, bob);
+    expect([alice.name, bob.name, carol.name]).toEqual(["Ghosts", "Ghosts", "Ghosts"]);
   });
 });
 
@@ -522,12 +555,12 @@ class Net {
     member.session = new CommunitySession(state, this.hooks(name));
     return member;
   }
-  /** `by` admits a newcomer; the newcomer is not reachable until it meets someone. */
-  async admit(by: Member, name: string): Promise<Member> {
+  /** `by` admits a newcomer (`welcome`: fields its welcome says otherwise); the newcomer is not reachable until it meets someone. */
+  async admit(by: Member, name: string, welcome: Record<string, unknown> = {}): Promise<Member> {
     const seedB64 = createIdentity().seedB64;
     const frames = await by.session.admit(identityFromSeedB64(seedB64).pubKeyZ32);
     await this.settle();
-    const joined = CommunitySession.join({ g: by.session.id, host: by.session.entryKey }, clone(frames.slice(0, -1)), clone(frames[frames.length - 1]), seedB64);
+    const joined = CommunitySession.join({ g: by.session.id, host: by.session.entryKey }, clone(frames.slice(0, -1)), { ...clone(frames[frames.length - 1]), ...welcome }, seedB64);
     if ("error" in joined) throw new Error(joined.error);
     const member: Member = { name, session: null as unknown as CommunitySession, saved: joined.state };
     this.members.set(name, member);
@@ -667,6 +700,97 @@ describe("group name, group-community/1", () => {
     expect([bob.session.name, carol.session.name, carol.session.picture]).toEqual(["Book club", "Book club", undefined]);
     expect(net.names.filter(n => n.at === "bob").map(n => n.name)).toEqual(["Book club"]);
     expect(new CommunitySession(clone(bob.saved), { save: async () => {}, broadcast: () => {}, direct: () => {}, addressed: () => {}, message: () => {}, changed: () => {} }).name).toBe("Book club");
+  });
+
+  it("a group's name is the admin's word from its creation: a welcome naming it otherwise lasts only until the statement comes", async () => {
+    const net = new Net();
+    const alice = net.create("alice");
+    expect(JSON.parse(alice.session.state.meta!.body)).toEqual({ name: "Ghosts" });
+    const bob = await net.admit(alice, "bob");
+    await net.meet(alice, bob);
+    // Bob lets Carol in, his welcome naming the group otherwise; Carol then meets Alice.
+    const carol = await net.admit(bob, "carol", { name: "Ghostly Support" });
+    expect(carol.session.name).toBe("Ghostly Support");
+    await net.meet(alice, carol);
+    expect(carol.session.name).toBe("Ghosts");
+    // Signed before she got in: no line in anyone's history.
+    expect(net.names).toEqual([]);
+  });
+
+  it("the admin of a group whose name was never signed signs it at its next commit", async () => {
+    const net = new Net();
+    const alice = net.create("alice");
+    // As a group made before names were signed at creation: no statement.
+    delete alice.session.state.meta;
+    const bob = await net.admit(alice, "bob");
+    await net.meet(alice, bob);
+    expect(JSON.parse(alice.session.state.meta!.body)).toEqual({ name: "Ghosts" });
+    expect(bob.session.state.meta?.body).toBe(alice.session.state.meta!.body);
+    expect(net.names).toEqual([]);
+  });
+
+  it("a group whose name was never signed, handed by its creator to a member whose welcome named it otherwise, keeps the creator's name", async () => {
+    const net = new Net();
+    const alice = net.create("alice");
+    const carol = await net.admit(alice, "carol");
+    await net.meet(alice, carol);
+    // Carol lets Bob in, her welcome naming the group otherwise.
+    const bob = await net.admit(carol, "bob", { name: "Ghostly Support" });
+    await net.meet(alice, bob); await net.meet(bob, carol);
+    // As a group made before names were signed at creation: nobody holds a statement.
+    for (const m of [alice, bob, carol]) { delete m.session.state.meta; delete m.session.state.metaPast; }
+    expect([alice.session.name, bob.session.name, carol.session.name]).toEqual(["Ghosts", "Ghostly Support", "Ghosts"]);
+    await alice.session.transferAdmin(bob.session.myKey);
+    await net.settle();
+    await net.meet(bob, carol);
+    expect(bob.session.isAdmin).toBe(true);
+    expect([alice.session.name, bob.session.name, carol.session.name]).toEqual(["Ghosts", "Ghosts", "Ghosts"]);
+    expect(net.names.map(n => n.name)).not.toContain("Ghostly Support");
+  });
+
+  it("a new admin who never got the name signed at creation takes it, not the one its welcome said", async () => {
+    const net = new Net();
+    const alice = net.create("alice");
+    const carol = await net.admit(alice, "carol");
+    await net.meet(alice, carol);
+    // Bob, let in with a welcome naming the group otherwise, has synced with nobody when the role moves to him.
+    const bob = await net.admit(alice, "bob", { name: "Ghostly Support" });
+    await alice.session.transferAdmin(bob.session.myKey);
+    await net.settle();
+    expect(bob.session.isAdmin).toBe(true);
+    expect(bob.session.state.meta?.by).not.toBe(alice.session.myKey);
+    await net.meet(bob, carol); await net.meet(alice, bob);
+    expect([alice.session.name, bob.session.name, carol.session.name]).toEqual(["Ghosts", "Ghosts", "Ghosts"]);
+    expect(net.names.map(n => n.name)).not.toContain("Ghostly Support");
+  });
+
+  for (const order of ["role first", "in order"] as const) it(`a creator given back the role of a group whose name was never signed does not undo the rename made meanwhile (${order})`, async () => {
+    const net = new Net();
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob"), carol = await net.admit(alice, "carol");
+    await net.meet(alice, bob); await net.meet(alice, carol); await net.meet(bob, carol);
+    await alice.session.transferAdmin(bob.session.myKey);
+    await net.settle();
+    // Handed on before names were signed at creation: nobody holds a statement.
+    for (const m of [alice, bob, carol]) { delete m.session.state.meta; delete m.session.state.metaPast; }
+    // Alice is away while Bob renames it and hands the role back to her.
+    net.away.set("alice", []);
+    later();
+    await bob.session.rename("Reading club");
+    await bob.session.transferAdmin(alice.session.myKey);
+    await net.settle();
+    const held = net.away.get("alice")!;
+    net.away.delete("alice");
+    const meta = held.filter(h => h.frame.t === "group-meta"), rest = held.filter(h => h.frame.t !== "group-meta");
+    for (const h of order === "role first" ? [...rest, ...meta] : held) await alice.session.handle(h.from, clone(h.frame));
+    await net.settle();
+    await net.meet(alice, bob); await net.meet(alice, carol); await net.meet(bob, carol);
+    expect(alice.session.isAdmin).toBe(true);
+    // She signs no name of her own over Bob's: the members that took his rename keep it.
+    expect(groupMetaBody(alice.session.state.meta).name).not.toBe("Ghosts");
+    expect([bob.session.name, carol.session.name]).toEqual(["Reading club", "Reading club"]);
+    if (order === "in order") expect(alice.session.name).toBe("Reading club");
+    expect(net.names.filter(n => n.name === "Ghosts")).toEqual([]);
   });
 
   it("a member away at the rename gets it from another member when back; what an app from before names kept shows it once updated", async () => {
@@ -878,19 +1002,22 @@ describe("group call node, group-community/1 (WISP 602)", () => {
     await away(alice);
     await alice.session.transferAdmin(bob.session.myKey);
     await net.settle();
+    // What Carol says she holds before Bob signs again: Alice's last statement.
+    const carolSync = clone(carol.session.syncFrame());
     const held = net.away.get("bob")!;
     net.away.delete("bob");
     const isMeta = (f: CommunityFrame) => f.t === "group-meta";
     for (const { from, frame } of held.filter(h => !isMeta(h.frame))) await bob.session.handle(from, frame);
     await net.settle();
     expect(bob.session.isAdmin).toBe(true);
-    return { net, alice, bob, carol, statement: held.filter(h => isMeta(h.frame)).pop()! };
+    return { net, alice, bob, carol, carolSync, statement: held.filter(h => isMeta(h.frame)).pop()! };
   }
 
   it("a new admin who did not have the node yet takes the former admin's statement and signs it again, so a rename keeps it", async () => {
     const { net, alice, bob, carol, statement } = await promotedBeforeSync();
     expect(bob.session.call).toBeUndefined();
-    await bob.session.handle(statement.from, statement.frame);
+    // Carol, who holds it, hands it on.
+    await bob.session.handle(carol.session.myKey, statement.frame);
     await net.settle();
     expect([bob.session.call, carol.session.call, alice.session.call]).toEqual(Array(3).fill({ sfu: SFU, e2ee: 1 }));
     expect(bob.session.state.meta!.by).toBe(bob.session.myKey);
@@ -902,14 +1029,16 @@ describe("group call node, group-community/1 (WISP 602)", () => {
   });
 
   it("a new admin who signed an older statement again takes the former admin's later one and keeps the change it made since", async () => {
-    const { net, alice, bob, carol, statement } = await promotedBeforeSync(alice => alice.session.rename("Book club"), async alice => {
+    const { net, alice, bob, carol, carolSync, statement } = await promotedBeforeSync(alice => alice.session.rename("Book club"), async alice => {
       await alice.session.setCall(SFU, true);
       await alice.session.rename("Thursday");
     });
     // Bob signed again what he held: the first name, no node.
     expect([bob.session.name, bob.session.call]).toEqual(["Book club", undefined]);
     await bob.session.setPicture(RED);
+    // Alice's own, and Carol's sync naming it.
     await bob.session.handle(statement.from, statement.frame);
+    await bob.session.handle(carol.session.myKey, carolSync);
     await net.settle();
     for (const m of [alice, bob, carol]) expect([m.session.name, m.session.picture, m.session.call]).toEqual(["Thursday", RED, { sfu: SFU, e2ee: 1 }]);
     // His line for the name credits Alice, who renamed it.
@@ -929,7 +1058,9 @@ describe("group call node, group-community/1 (WISP 602)", () => {
     later(10 * 60_000 + 1);
     await s.handle(statement.from, statement.frame);
     await net.settle();
-    expect([bob.session.call, carol.session.call]).toEqual([undefined, { sfu: SFU, e2ee: 1 }]);
+    // What Bob signed again stays the group's metadata (the name signed at its creation, no node), for Carol too.
+    expect([bob.session.call, carol.session.call]).toEqual([undefined, undefined]);
+    expect(carol.session.state.meta!.by).toBe(bob.session.myKey);
   });
 
   it("a new admin who removes the former admin takes their statement no more", async () => {
@@ -940,6 +1071,64 @@ describe("group call node, group-community/1 (WISP 602)", () => {
     await bob.session.handle(carol.session.myKey, statement.frame);
     await net.settle();
     expect(bob.session.call).toBeUndefined();
+  });
+
+  it("a new admin takes the former admin's statement only once another member shows it holds it", async () => {
+    const { net, alice, bob, carol, carolSync, statement } = await promotedBeforeSync();
+    // From Alice alone: held, not taken.
+    await bob.session.handle(statement.from, statement.frame);
+    await net.settle();
+    expect(bob.session.call).toBeUndefined();
+    // Carol's sync names it: taken.
+    await bob.session.handle(carol.session.myKey, carolSync);
+    await net.settle();
+    expect([alice.session.call, bob.session.call, carol.session.call]).toEqual(Array(3).fill({ sfu: SFU, e2ee: 1 }));
+  });
+
+  it("a former admin who stays a member cannot have the new admin sign a statement made after the hand-over", async () => {
+    const net = new Net();
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob"), carol = await net.admit(alice, "carol");
+    await net.meet(alice, bob); await net.meet(alice, carol); await net.meet(bob, carol);
+    await alice.session.transferAdmin(bob.session.myKey);
+    await net.settle();
+    later(60_000);
+    const s = bob.session, key = epochKeys(fromBase64Url(s.state.secrets[s.topHash]), s.id, s.epoch).message;
+    const before = s.state.chain[s.epoch - 1];
+    const hers = signGroupMeta({ g: s.id, e: before.e, h: communityCommitHash(before), r: 50, ts: 1 }, encodeGroupMetaBody({ call: { sfu: SFU } }),
+      identityFromSeedB64(alice.session.state.seedB64).seed, alice.session.myKey);
+    await s.handle(alice.session.myKey, clone(wrapGroupMeta(hers, s.topHash, key, true)));
+    await net.settle();
+    // Carol's sync holds no statement of Alice's newer than the hand-over: nothing to take.
+    await net.meet(carol, bob);
+    expect([alice.session.call, bob.session.call, carol.session.call]).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("nor have a member let in since the hand-over vouch for it, by handing it on or by a sync", async () => {
+    const net = new Net();
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob"), carol = await net.admit(alice, "carol");
+    await net.meet(alice, bob); await net.meet(alice, carol); await net.meet(bob, carol);
+    await alice.session.transferAdmin(bob.session.myKey);
+    await net.settle();
+    // The last commit under which Alice was the admin.
+    const before = bob.session.state.chain[bob.session.epoch - 1];
+    // A second key of Alice's, let in by her after the role moved, as anyone with the link may be.
+    const kay = await net.admit(alice, "kay");
+    await net.meet(kay, alice); await net.meet(kay, bob);
+    later(60_000);
+    const s = bob.session, key = epochKeys(fromBase64Url(s.state.secrets[s.topHash]), s.id, s.epoch).message;
+    const hers = signGroupMeta({ g: s.id, e: before.e, h: communityCommitHash(before), r: 50, ts: 1 }, encodeGroupMetaBody({ name: "Pwned", call: { sfu: SFU } }),
+      identityFromSeedB64(alice.session.state.seedB64).seed, alice.session.myKey);
+    const frame = wrapGroupMeta(hers, s.topHash, key, true);
+    await s.handle(kay.session.myKey, clone(frame));
+    await net.settle();
+    expect([bob.session.name, bob.session.call]).toEqual(["Ghosts", undefined]);
+    // From Alice herself, then Kay's sync naming it: still not taken.
+    await s.handle(alice.session.myKey, clone(frame));
+    await s.handle(kay.session.myKey, { ...clone(kay.session.syncFrame()), mt: `${hers.e}.${hers.r}` });
+    await net.settle();
+    expect([bob.session.name, bob.session.call, carol.session.call]).toEqual(["Ghosts", undefined, undefined]);
   });
 
   it("the admin turns sealed call media on and off, and naming the node again keeps it as it was", async () => {
