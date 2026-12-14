@@ -446,6 +446,25 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
     }
   });
 
+  it("asks before a dispute's evidence name that looks like a seed leaves (confirm, exit 5) unless --force", async () => {
+    const seed = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    const escrowDispute = vi.fn(async () => ({ escrow: { id: "esc_gate00001" } }));
+    const ctx = { runtime: { server: { node: { getState: () => baseEngineState(), escrowDispute } } } } as unknown as ApiContext;
+    const params = { escrow: "esc_gate00001", reason: "see the files", evidence: [`photo.jpg:${"a".repeat(64)}:10`, `${seed}:${"b".repeat(64)}:10`] };
+    let caught: unknown;
+    try {
+      await callApi(ctx, "escrow.dispute", params);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(CliError);
+    expect((caught as CliError).code).toBe("confirm");
+    expect((caught as CliError).message).toMatch(/evidence's name looks like a secret.*open the dispute with --force/);
+    expect(escrowDispute).not.toHaveBeenCalled();
+    await callApi(ctx, "escrow.dispute", { ...params, force: true });
+    expect(escrowDispute).toHaveBeenCalledOnce();
+  });
+
   describe("escrow propose's bounds and networks, as the engine takes them", () => {
     // The help and the CLI said 1 to 65535 timelock blocks and took 0 confirmations; the engine takes 0 to 52560 blocks
     // (1 or more is taproot-csv-v1) and 1 to 144 confirmations, and refused the rest in other words. `Mainnet` and

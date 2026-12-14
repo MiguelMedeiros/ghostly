@@ -1,4 +1,5 @@
 import {
+  ESCROW_LIMITS,
   ESCROW_ROLES,
   PlsEscrowError,
   type EscrowCollateralType,
@@ -353,8 +354,11 @@ export const ESCROW_METHODS: Record<string, Method> = {
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
     const reason = str(params, "reason", true);
-    guardText(reason, bool(params, "force"), "reason", "open the dispute");
+    const force = bool(params, "force");
+    guardText(reason, force, "reason", "open the dispute");
     const evidence = parseEvidenceSpecs(list(params, "evidence"));
+    // Each name goes in the signed frame to the other parties and the arbitrator, as `file send` sends a file's name.
+    for (const { name } of evidence.slice(0, ESCROW_LIMITS.maxEvidence)) guardText(name, force, "evidence's name", "open the dispute");
     const requestedSplit = parseSplitSpecs(list(params, "split"));
     try {
       return await node(ctx).escrowDispute({
