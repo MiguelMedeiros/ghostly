@@ -125,7 +125,9 @@ function callNode(raw: string, ref: string, groupId: string): string {
     if (url.protocol === "https:") origin = url.origin;
   } catch { /* no URL at all */ }
   // Said without its credentials (`user:password@`, `?token=`) and described when long (agents#8585).
-  const quoted = shownValue(shownRelay(raw));
+  // An address `shownRelay` cuts (`…`) is described by its length as given, not the cut's.
+  const shown = shownRelay(raw);
+  const quoted = shown.endsWith("…") && raw.length > 40 ? `(a ${raw.length}-character word)` : shownValue(shown);
   if (!origin) throw new CliError("bad_request", `${quoted} is not an https origin: a call node is like https://call.example.com`);
   if (origin.length > MAX_GROUP_CALL_SFU) throw new CliError("bad_request", `${quoted} is too long: a call node is an https origin of at most ${MAX_GROUP_CALL_SFU} characters`);
   throw new CliError("bad_request", `${quoted} is not in its one spelling (lower case, no default port, path, query or trailing /): ghostly group call ${shellWord(ref, groupId)} --sfu ${origin}`);
