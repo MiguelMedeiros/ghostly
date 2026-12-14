@@ -40,10 +40,11 @@ jobs:
         run: npm ci
 
       # The CLI's own suite, as the packages shards run it on x64 (its Vitest builds dist/ first). Skipped here as on
-      # x64: fedimint (a regtest federation) and payments (a test mint), which need the Docker e2e services, the long
-      # chat bench, and the ffmpeg comparisons in voicePeaks when ffmpeg is missing.
-      - name: jq for the Claude Code agent example
-        run: command -v jq || { sudo apt-get update && sudo apt-get install -y jq; }
+      # x64: fedimint (a regtest federation) and payments (a test mint), which need the Docker e2e services, and the long
+      # chat bench. The voice note tests that need ffmpeg (Opus against ffmpeg's own decode, AAC and MP3 through it, bytes
+      # it reads as no sound) skip on the x64 shards, whose runners have none: this night is where they run.
+      - name: jq for the Claude Code agent example, ffmpeg for the voice note tests
+        run: command -v jq && command -v ffmpeg || { sudo apt-get update && sudo apt-get install -y jq ffmpeg; }
 
       - name: CLI tests
         run: npm run test -w @ghostlytools/cli

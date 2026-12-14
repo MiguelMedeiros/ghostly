@@ -897,6 +897,12 @@ export class PaymentDesk {
       const current = this.current(payment);
       if (current.state === "pending") await this.save({ ...current, state: "settled", token: undefined });
       else if (current.state === "failed" && current.token) await this.save({ ...current, state: "settled", token: undefined, error: undefined });
+      else return undefined;
+      // It paid the request, closed by the contact while this ecash was on its way included, as the payee's copy reads it.
+      const request = current.requestId ? this.payments.get(current.requestId) : undefined;
+      if (request?.kind === "request" && request.direction === "in" && request.linkId === current.linkId && (request.state === "pending" || (request.state === "failed" && request.closed))) {
+        await this.save({ ...request, state: "settled", error: undefined });
+      }
       return undefined;
     }
   }

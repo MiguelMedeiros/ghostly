@@ -60,6 +60,15 @@ export function mintFailed(error:unknown):boolean{
 export function keysetRefused(error:unknown):boolean{
  return error instanceof Error && error.name==='StaleKeysetError' && mintRefused(error);
 }
+/**
+ * The mint refused outputs for their keyset, as cashu-ts says it (`keysetRefused`) or as the mint's own code (12xxx)
+ * when cashu-ts passes it on. Any other refusal says nothing of the outputs: a request with them may still be signed.
+ */
+export function outputsRefused(error:unknown):boolean{
+ if(keysetRefused(error))return true;
+ const code=error instanceof Error && error.name==='MintOperationError' ? (error as {code?:unknown}).code : undefined;
+ return typeof code==='number' && code>=12000 && code<13000;
+}
 export const NEVER_REACHED_MINT="The payment never reached the mint: nothing was sent, and the sats are back in your wallet. You can pay again.";
 
 /**

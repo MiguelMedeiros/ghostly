@@ -120,7 +120,9 @@ export function webPerson(actor: Actor): Person {
     snapshot: () => page().evaluate(() => document.body.innerText),
     connection: async () => (await page().getByTestId("connection-options").getAttribute("aria-label")) ?? "",
     preferTransport: async (preferred, fallback) => {
-      await page().getByTestId("connection-options").click();
+      const menu = page().getByTestId("connection-menu"), trigger = page().getByTestId("connection-options");
+      if ((await menu.getAttribute("open")) === null) await trigger.click();
+      if ((await menu.getAttribute("open")) === null) await trigger.click();
       const dialog = page().getByRole("dialog", { name: "Connection options" });
       const offered: string[] = [];
       for (const name of ["WebRTC", "Iroh", "HyperDHT"]) if (await dialog.getByRole("radio", { name, exact: true }).isEnabled()) offered.push(name);

@@ -41,11 +41,18 @@ export interface ReactionsHost {
   /** My member key in a private group's chat (none in a community or a 1:1 chat): a new one each time I am invited back. */
   memberKey?(chat: string): string | undefined;
   /**
-   * My highest reaction number in a chat as the chat keeps it (`StoredLink.reactionsLast`, written by the caller of
-   * `mine` with each one): the first reaction of mine in a run reads no history for it. Undefined where none is kept
-   * (a chat from before it was, a group): its history is read once in the run, as before.
+   * My highest reaction number in a chat or group as it keeps it (`StoredLink.reactionsLast`, `StoredGroup.reactionsLast`,
+   * written by the caller of `mine` with each one): the first reaction of mine in a run reads no history for it.
+   * Undefined where none is kept (one from before it was): its history is read once in the run, as before.
    */
   lastMine?(chat: string): number | undefined;
+  /**
+   * When I joined a private group under my member key `key`, as the group keeps it (`StoredGroup.joinedUnder`):
+   * undefined where none is kept under that key (a group from before it was, or one kept under a key I held before).
+   */
+  joinedKept?(chat: string, key: string): number | undefined;
+  /** When I joined under `key`, read from the history: the group keeps it, and the next run reads none for it. */
+  keepJoined?(chat: string, key: string, at: number): void;
   now?(): number;
 }
 
@@ -97,11 +104,10 @@ export const reactionNote = note;
 const noteSnippet = (message: StoredMessage) => replySnippet(withoutAppLink(message.text, message.card));
 
 /**
- * What a note's message is where its text is only an English fallback (`ReactionNote.kind`), for the chat list. A
- * group's only: the list holds a 1:1 chat's rows and reads it there, and a 1:1 chat's note is kept on its saved session.
+ * What a note's message is where its text is only an English fallback (`ReactionNote.kind`), for the chat list: a group's,
+ * whose rows the list never holds, and a 1:1 chat's, whose rows past its newest page it holds only once the chat opens.
  */
 function noteKind(message: StoredMessage): ReactionNoteKind | undefined {
-  if (!isGroup(message.linkId)) return undefined;
   const { card, file } = message;
   if (card?.kind === "app") return { app: { ref: card.ref, title: card.title, ...(card.version && { version: card.version }) } };
   if (file?.voice) return { voice: file.voice.duration };
@@ -232,15 +238,20 @@ export class Reactions {
   /**
    * When I joined a private group under the member key I hold now: removed and invited back, I hold a new one, and the
    * members keep a reaction of mine from before under the old one. Said again under the new key, a change or a take
-   * back left it standing for them, beside the new one. Read from the history once per key.
+   * back left it standing for them, beside the new one. What the group keeps (`joinedKept`), else read from the history
+   * once per key and kept: a one-shot `group react` that changed or took back one read the whole group each time, 0.13 s
+   * and 25 MB more at 20,000 messages.
    */
   private async joinedAt(chat: string, read: () => Promise<StoredMessage[]>): Promise<number> {
     const key = this.host.memberKey?.(chat);
     if (!key) return 0;
     const known = this.joined.get(chat);
     if (known?.key === key) return known.at;
+    const kept = this.host.joinedKept?.(chat, key);
+    if (kept !== undefined) { this.joined.set(chat, { key, at: kept }); return kept; }
     const messages = await read(), at = lastJoined(messages);
     this.joined.set(chat, { key, at });
+    this.host.keepJoined?.(chat, key, at);
     // Read whole already: my highest number in it is not read again.
     if (!this.last.has(chat)) this.last.set(chat, lastMine(messages));
     return at;
@@ -291,7 +302,7 @@ export class Reactions {
 
   /**
    * A reaction past what a group member's window takes: kept, the highest number per message, `REACTION_LIMITS.held` a
-   * group at most (the oldest go first), and taken when the window has room. The work stays what the window allows.
+   * group at most (the oldest of the member holding the most go first), and taken when the window has room. The work stays what the window allows.
    */
   private hold(chat: string, by: string, reaction: WireReaction, pace: ReactionWindow): ReactionOutcome {
     let group = this.held.get(chat);
@@ -304,10 +315,15 @@ export class Reactions {
     waiting.set(reaction.id, reaction);
     let count = 0;
     for (const member of group.values()) count += member.size;
-    for (const [member, reactions] of group) {
-      if (count <= REACTION_LIMITS.held) break;
-      while (count > REACTION_LIMITS.held && reactions.size) { reactions.delete(reactions.keys().next().value!); count--; }
-      if (!reactions.size && member !== by) group.delete(member);
+    // Past the room, the member holding the most gives its oldest (this one first among equals): one member's
+    // reactions leave the others theirs.
+    while (count > REACTION_LIMITS.held) {
+      let most = by;
+      for (const [member, reactions] of group) if (reactions.size > group.get(most)!.size) most = member;
+      const reactions = group.get(most)!;
+      reactions.delete(reactions.keys().next().value!);
+      count--;
+      if (!reactions.size && most !== by) group.delete(most);
     }
     this.takeLater(chat, by, pace);
     return waiting.has(reaction.id) ? "waiting" : "dropped";
@@ -360,7 +376,9 @@ export class Reactions {
     if (!id || !list.some(w => w.reaction.id === id)) return Promise.resolve();
     return this.run(async () => {
       const now = this.now(), all = (this.waiting.get(message.linkId) ?? []).filter(w => w.until > now);
-      const mine = all.filter(w => w.reaction.id === id).sort((a, b) => a.reaction.n - b.reaction.n);
+      // A group member's taken only while still one, as one that waited for its window (`takeHeld`).
+      const mine = all.filter(w => w.reaction.id === id && (!this.host.believed || !isGroup(message.linkId) || this.host.believed(message.linkId, w.by)))
+        .sort((a, b) => a.reaction.n - b.reaction.n);
       const rest = all.filter(w => w.reaction.id !== id);
       this.waiting.set(message.linkId, rest);
       // The message just kept is their row: written to directly (the patch keeps only a newer one), the chat not read.

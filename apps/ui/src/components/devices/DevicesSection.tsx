@@ -24,6 +24,11 @@ import { useFocusKept } from "../../hooks/useFocusKept";
 const WALLET_REFUSALS = new Set<string>(["wallet", "loading", "mainnet", "expiry", "call"]);
 /** A move that stopped on the way, with the profile still here: Try again moves it. */
 const STOPPED = new Set<string>(["stalled", "dropped", "damaged"]);
+/**
+ * A row's mark, gone when the page is under 10rem wide (a phone at 200 % text): it left the text a column narrower than
+ * one word of the link's state ("● Connected"), which does not wrap and ran past the card. The name says the kind.
+ */
+const MARK = "@max-[10rem]/page:hidden";
 
 type Device = DeviceSetView["devices"][number];
 /** Whether this platform keeps several profiles: joining another device's profile adds one. */
@@ -104,6 +109,23 @@ export function DevicesSection() {
     const at = document.activeElement;
     if (!at || at === document.body || !at.isConnected) runningBox.current?.focus({ preventScroll: true });
   }, [moveClosed, running, idle]);
+  // Those steps gone because the move stopped on its way (not a Cancel here): the stop is said, and a keyboard focus they
+  // had (their Cancel) goes to its row with Try again, not to the page. Not a move already stopped when the section opens.
+  const halted = thisActive && handoff?.role === "giver" && handoff.step === "failed" && !!handoff.failure && STOPPED.has(handoff.failure);
+  const isRunning = !!running;
+  const wasRunning = useRef(false);
+  const [haltSaid, setHaltSaid] = useState(false);
+  const stoppedBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const ended = wasRunning.current && !isRunning;
+    wasRunning.current = isRunning;
+    // Try again opens the Move dialog, which says how that try goes: once it is open, a stop said here is not said again.
+    if (isRunning || moving) { setHaltSaid(false); return; }
+    if (!ended || !halted) return;
+    setHaltSaid(true);
+    const at = document.activeElement;
+    if (!at || at === document.body || !at.isConnected) stoppedBox.current?.focus({ preventScroll: true });
+  }, [isRunning, halted, moving]);
   // The device a Remove here just took out of the set: its row goes in the render that adds its Removed row, not at the
   // next read of the set seconds later, so the list never offers Move to a device it also says is removed. Forgotten
   // once a read of the set no longer has it.
@@ -117,6 +139,9 @@ export function DevicesSection() {
   // The device a takeover stopped, while it is still in the set: what "Remove <device>" after the offer removes. Found by
   // its key: two devices may have the same name.
   const stopped = view?.secretOffer?.key ? devices.find((device) => !device.self && device.key === view.secretOffer!.key) : undefined;
+  // A Remove here moved the set to a new secret, which answers the takeover's offer: it goes with the removed row, not at
+  // the next read, so "New device secret" never starts a second move.
+  const offer = gone ? undefined : view?.secretOffer;
   const waiting = listNamesFor(view?.waiting?.map((w) => w.name) ?? [], language);
   // Not now or a new secret on the takeover's offer: its row goes at the next read, with the button that had the keyboard
   // focus. Once it is gone, the focus goes to the stopped device's row (Move to, else its ⋮), else to Add a device.
@@ -132,11 +157,15 @@ export function DevicesSection() {
   }, [answered, offered, devices]);
   // The handoff keeps the name the device had when it started: the set has its name after a Rename.
   const handoffDevice = handoff ? devices.find((device) => device.key === handoff.key)?.name || handoff.device : "";
+  const haltedDevice = handoffDevice || t("devices.join.otherDevice");
+  const haltedLabel = halted ? fillNames(t(FAILURES[handoff.failure!]), { device: haltedDevice }) : null;
   return (
     <Section title={t("devices.section.title")} testId="profile-devices">
       {/* A new secret, said: its notice has no role. Mounted before it, first in the card (a last child would draw a line
           under the one before it). */}
       <p role="status" className="sr-only" data-testid="device-secret-said">{secret.done ? t("devices.secret.done") : ""}</p>
+      {/* A move here that stopped on its way: its row below has no role. */}
+      <p role="status" className="sr-only" data-testid="handoff-stopped-said">{haltSaid && haltedLabel ? haltedLabel : ""}</p>
       {/* Four devices, the most a profile has (WISP 06): the button stays, off, and the line says why. Off with
           `aria-disabled`, as during a move: the 4th device just added, its dialog gives the keyboard focus back here, and a
           disabled button would drop it to the page. */}
@@ -164,26 +193,26 @@ export function DevicesSection() {
           onRemove={() => { setRemoved(null); setRemoving({ key: device.key, name: device.name }); }} />
       ))}
       {view?.unfinishedGrants?.map((grant) => (
-        <Row key={grant.key} testId="device-row-unfinished" leading={<DeviceGlyph name={grant.name} />} label={<bdi>{grant.name}</bdi>}
+        <Row key={grant.key} testId="device-row-unfinished" leading={<DeviceGlyph name={grant.name} />} leadingClassName={MARK} label={<bdi>{grant.name}</bdi>}
           hint={t("devices.section.unfinished")} info={t("devices.section.unfinishedInfo")} />
       ))}
       {removed && (
         <div ref={removedBox} tabIndex={-1} data-testid="device-removed" className="focus:outline-none">
-          <Row leading={<DeviceGlyph name={removed} />} label={<bdi>{removed}</bdi>} hint={t("devices.section.removed")} info={t("devices.remove.doneInfo")} />
+          <Row leading={<DeviceGlyph name={removed} />} leadingClassName={MARK} label={<bdi>{removed}</bdi>} hint={t("devices.section.removed")} info={t("devices.remove.doneInfo")} />
         </div>
       )}
       {view?.waiting?.length ? <Row testId="device-waiting" label={fillNames(t("devices.section.waiting", { devices: waiting[0] }), waiting[1])} /> : null}
       {view?.foreignSet && <Row testId="device-foreign-set" label={t("devices.section.foreign")} />}
-      {thisActive && view?.secretOffer && (
+      {thisActive && offer && (
         <Row testId="device-secret-offer" label={stopped ? fillNames(t("devices.secret.offer"), { device: stopped.name }) : t("devices.secret.offerUnnamed")} info={t("devices.secret.info")}>
-          {view.secretOffer.lost && <Button data-testid="device-secret-offer-lost" onClick={() => setLost(true)}>{t("devices.remove.lost")}</Button>}
+          {offer.lost &&<Button data-testid="device-secret-offer-lost" onClick={() => setLost(true)}>{t("devices.remove.lost")}</Button>}
           {stopped
             ? <Button variant="primary" data-testid="device-secret-offer-remove" onClick={() => setRemoving({ key: stopped.key, name: stopped.name })}>{fillNames(t("devices.secret.removeOffer"), { device: stopped.name })}</Button>
             : <Button variant="primary" data-testid="device-secret-offer-new" disabled={secret.busy} onClick={() => void newSecret(true)}>{t("devices.secret.button")}</Button>}
           <Button data-testid="device-secret-offer-dismiss" onClick={() => ask("dismiss", engine.call("deviceSecretOfferDismiss").then(() => setAnswered({ key: stopped?.key })))}>{t("devices.secret.notNow")}</Button>
         </Row>
       )}
-      {thisActive && view?.secretOffer && refused.dismiss && <div className="px-4 py-3"><Notice problem={refused.dismiss} testId="device-secret-offer-error" /></div>}
+      {thisActive && offer && refused.dismiss && <div className="px-4 py-3"><Notice problem={refused.dismiss} testId="device-secret-offer-error" /></div>}
       {/* On a Desktop with a standby device (WISP 06 § User experience): this device's own switch, never the profile's. Not on Android, where it would hold nothing. */}
       {keepAwakeForDevices() && hasStandby(view) && (
         <Row label={t("devices.section.keepAwake")} info={t("devices.section.keepAwakeHint")} testId="device-keep-awake">
@@ -210,14 +239,13 @@ export function DevicesSection() {
       )}
       {wrongPassword && refused.allow &&<div className="px-4 py-3"><Notice problem={refused.allow} testId="handoff-allow-error" /></div>}
       {/* A move whose copy stopped (WISP 06 § Handoff progress, Failures): the profile is still here; Try again moves it. */}
-      {thisActive && handoff?.role === "giver" && handoff.step === "failed" && handoff.failure && STOPPED.has(handoff.failure) && (() => {
-        const name = handoffDevice || t("devices.join.otherDevice");
-        return (
-          <Row testId="handoff-stopped" label={fillNames(t(FAILURES[handoff.failure]), { device: name })} hint={fillNames(nextOf(FAILURES[handoff.failure], t), { device: name })}>
-            <Button data-testid="handoff-try-again" onClick={() => setMoving({ key: handoff.key, name })}>{t("devices.handoff.tryAgain")}</Button>
+      {halted && haltedLabel && (
+        <div ref={stoppedBox} tabIndex={-1} data-testid="handoff-stopped" className="focus:outline-none">
+          <Row label={haltedLabel} hint={fillNames(nextOf(FAILURES[handoff.failure!], t), { device: haltedDevice })}>
+            <Button data-testid="handoff-try-again" onClick={() => setMoving({ key: handoff.key, name: haltedDevice })}>{t("devices.handoff.tryAgain")}</Button>
           </Row>
-        );
-      })()}
+        </div>
+      )}
       {/* A pull this device's wallets or a call on it kept from happening: what keeps the profile here (WISP 06 § Wallets). */}
       {handoff?.role === "giver" && handoff.step === "failed" && handoff.failure && WALLET_REFUSALS.has(handoff.failure) && (
         <Row testId="handoff-wallet-refusal" label={t(FAILURES[handoff.failure], { device: handoffDevice, wallet: walletNameOf(handoff.wallet) })}
@@ -278,7 +306,7 @@ function DeviceRow({ device, thisActive, busy, checked, focus, onFocused, onMove
   }, [focus, busy, onFocused]);
   const menuLabel = t("devices.section.menu", { device: name });
   return (
-    <Row testId="device-row" leading={<DeviceGlyph name={name} active={device.active} />} label={<bdi>{name}</bdi>}
+    <Row testId="device-row" leading={<DeviceGlyph name={name} active={device.active} />} leadingClassName={MARK} label={<bdi>{name}</bdi>}
       hint={<>
         <span data-testid="device-state">{state}</span>
         {!device.self && <>

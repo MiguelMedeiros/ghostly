@@ -12,7 +12,7 @@ import type { FileTransferView, MessageFile, MessageReply, StoredMessage } from 
 import { pairedWireReply, receivedPairedReply } from "../shared/replies";
 import { fileWire, pathSnapshot, withSend } from "./messageDetails";
 import { RESEND_POLICY } from "./outbox";
-import { type LiveLink, waitsForLive, sentNow, wireReply, floorOffer, outgoingFileId } from "./nodeTypes";
+import { type LiveLink, waitsForLive, sentNow, wireReply, floorOffer, outgoingFileId, PAYMENT_LINE_ID } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
 
 
@@ -133,11 +133,19 @@ export class FileOps {
     // Delete said sending stops. Its row would be refused (`deletedIds`), but it was offered, held or queued all the
     // same, and its copy stayed here. Nothing goes, and the copy goes too.
     if (live?.stored.deletedIds?.includes(`me_${timestamp}`)) { await removeStored(file.id).catch(() => {}); return; }
-    // The whole chat deleted meanwhile (`removedChats`; one not restored yet at a start is not): its files went with it,
-    // but this copy and its record were written after, under its id, and nothing would name or remove them again. They
-    // go, and the send is refused as before, with no transfer kept for a chat that is not here. Only a file of that chat:
-    // the id is checked further down, after this.
-    if (!live && this.node.removedChats.has(linkId) && file.id.startsWith(`${linkId}-out-`)) { await removeStored(file.id).catch(() => {}); throw new Error("You are offline"); }
+    // The whole chat deleted meanwhile (`removedChats`), or deleted before this engine started (the extension's engine
+    // starts again on its own, and a copy in goes on meanwhile): once the chats are restored (`transfersRestored`), every
+    // chat kept here is in `links`, so none of this id is. Before that, a chat not restored yet is not taken for gone.
+    // Its files went with it, but this copy and its record were written after, under its id, and nothing would name or
+    // remove them again. They go, and the send is refused as before, with no transfer kept for a chat that is not here.
+    // Only a file of that chat: the id is checked further down, after this, and the record must be filed under this
+    // chat (a group's file is filed under `group:<id>`, never a chat's id).
+    if (!live && file.id.startsWith(`${linkId}-out-`) && (this.node.removedChats.has(linkId)
+      || (this.node.transfersRestored && (await fileStore.get(file.id).catch(() => undefined))?.linkId === linkId))) {
+      await removeStored(file.id).catch(() => {});
+      if (this.transfers.delete(file.id)) this.node.metaChanged();
+      throw new Error("You are offline");
+    }
     const fail = (error: string) => {
       const transfer = { state: "failed" as const, transferred: 0, size: file.size, error };
       this.transfers.set(file.id, transfer);
@@ -261,6 +269,8 @@ export class FileOps {
    */
   async sendWaitingFile(linkId: string, message: StoredMessage, cancelled: () => boolean): Promise<void> {
     const live = this.node.links.get(linkId), file = message.file;
+    // Deleted here or for everyone, its row not gone yet (a delete the app stopped in): nothing of it goes.
+    if (this.deletedHere(linkId, message.id)) return;
     if (live?.link && file && !live.link.isDataLinkOpen) return this.node.sayFileOnFloor(live, message, cancelled);
     if (!live?.link?.isDataLinkOpen || !file) return;
     // Said on the floor before: it needs no more retries there, it goes live now.
@@ -348,12 +358,53 @@ export class FileOps {
    * A file of mine said on the floor and deleted here before it went live: the floor stops saying it (`withdrawDht`: a
    * new envelope without it takes its place, as for a text; only settled, the relays kept its offer for minutes and a
    * contact who read them then got its bubble), and the next session that carries files/3 tells a bubble the contact
-   * already has that it was cancelled (`sayWithdrawnFiles`).
+   * already has that it was cancelled (`sayWithdrawnFiles`). The chat keeps its id first (`noteWithdrawnFile`): a start
+   * after an app stopped while the floor's withdraw was on its way finishes it (`withdrawLeftOnFloor`).
    */
   async withdrawFloorFile(live: LiveLink, wireId: string): Promise<void> {
-    await this.withdrawFromFloor(live, dhtFileId(wireId));
+    await this.noteWithdrawnFile(live, wireId);
+    await this.fileLeavesFloor(live, wireId);
+  }
+
+
+  /** The floor stops saying the offer of a file of mine (`withdrawFromFloor`, by its floor id), kept in `leavingFloor` meanwhile. */
+  fileLeavesFloor(live: LiveLink, wireId: string): Promise<void> {
+    const leaving = this.withdrawFromFloor(live, dhtFileId(wireId));
+    this.leavingFloor.add(leaving);
+    void leaving.finally(() => this.leavingFloor.delete(leaving)).catch(() => {});
+    return leaving;
+  }
+
+
+  /** Floor withdraws of files deleted here still on their way (`forgetMessage` does not wait for them), which a one-shot's delete awaits. */
+  readonly leavingFloor = new Set<Promise<void>>();
+
+
+  /** A file of mine said on the floor is withdrawn: its id saved with the chat (`withdrawnFiles`, the newest 64). */
+  noteWithdrawnFile(live: LiveLink, wireId: string): Promise<void> {
     live.stored = { ...live.stored, withdrawnFiles: [...(live.stored.withdrawnFiles ?? []).filter(id => id !== wireId), wireId].slice(-64) };
-    await this.node.storage.patchLink(live.stored.id, { withdrawnFiles: live.stored.withdrawnFiles });
+    return this.node.storage.patchLink(live.stored.id, { withdrawnFiles: live.stored.withdrawnFiles });
+  }
+
+
+  /**
+   * At a chat's start, before its link runs: the floor's saved state still says the offer of a file withdrawn here (the
+   * app stopped while its withdraw waited behind a read of the away contact's mailbox). It lets go of it now, or the
+   * link published it again to the contact.
+   */
+  async withdrawLeftOnFloor(live: LiveLink): Promise<void> {
+    const pending = live.stored.dhtDeliveryState?.pending?.message[0];
+    if (pending && live.stored.withdrawnFiles?.some(id => dhtFileId(id) === pending)) await this.withdrawFromFloor(live, pending);
+  }
+
+
+  /**
+   * A waiting row of mine the chat lists as deleted here or for everyone (`deletedIds`, `removals`): its delete did not
+   * end (the app stopped before its row went). Nothing of it goes; a start removes it.
+   */
+  deletedHere(linkId: string, messageId: string): boolean {
+    const stored = this.node.links.get(linkId)?.stored;
+    return !!stored && (!!stored.deletedIds?.includes(messageId) || !!stored.removals?.some(r => r.id === messageId));
   }
 
 
@@ -393,6 +444,8 @@ export class FileOps {
     if (await this.node.namesMine(linkId, said.wireId)) return;
     const live = this.node.links.get(linkId);
     if (!live || this.node.deviceOps.blockedChat(live.stored)) return;
+    // An id a payment or request line takes: never a file's (`storeNewMessage`).
+    if (PAYMENT_LINE_ID.test(said.wireId)) return;
     const id = `peer_${said.wireId}`;
     if (live.stored.deletedIds?.includes(id) || live.files.wireIds.has(said.wireId)) return;
     const local = `${linkId}-in-${toBase64Url(randomBytes(12))}`;
@@ -625,12 +678,16 @@ export class FileOps {
   }
 
 
-  fileSettled(fileId: string | undefined, error?: string, linkId?: string): void {
+  /**
+   * A files/2 transfer ended. `direction` is the wire's: its view has none (no files/3 transfer to pause or cancel), so
+   * read from the view, a file received whole never played the "downloaded" sound.
+   */
+  fileSettled(fileId: string | undefined, error?: string, linkId?: string, direction?: "in" | "out"): void {
     if (!fileId) return;
     const transfer = this.transfers.get(fileId);
     if (!transfer) return;
     if (linkId) void this.node.noteFileEnd(linkId, fileId, error);
-    if (linkId && !error && transfer.direction === "in" && transfer.state === "transferring") this.node.cueFeedback({ cue: "downloaded", key: fileId }, this.node.chatOf(linkId));
+    if (linkId && !error && (direction ?? transfer.direction) === "in" && transfer.state === "transferring") this.node.cueFeedback({ cue: "downloaded", key: fileId }, this.node.chatOf(linkId));
     this.transfers.set(fileId, error ? { ...transfer, state: "failed", error } : { ...transfer, state: "done", transferred: transfer.size });
     const state = this.transfers.get(fileId)!;
     void fileStore.updateTransfer(fileId, state).catch(() => {});
