@@ -159,7 +159,9 @@ export function ChatAppPanelChrome({
   return (
     <>
       {modal && <TabTrap root={root} />}
-      {/* The header only while the app shows: the chat's own header is the only one otherwise. */}
+      {/* The header only while the app shows: the chat's own header is the only one otherwise. The contact's
+          picture is sized in px, as Back, Close and the title are and as the chat header's is: in rem it grew with the
+          browser's text size, 72 px at 200%, and took the title's room. */}
       {shown && <div className="chat-app-head h-14 header-safe flex items-center gap-2 max-md:gap-1 px-3 max-md:ps-1 max-md:pe-1 bg-panel-header border-b border-border shrink-0">
         {withBack && (
           <button ref={back} type="button" data-testid="mini-app-back" onClick={goBack}
@@ -168,7 +170,7 @@ export function ChatAppPanelChrome({
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="rtl:-scale-x-100"><path d="M15 19l-7-7 7-7" /></svg>
           </button>
         )}
-        <span data-testid="mini-app-avatar" className="relative w-9 h-9 rounded-full bg-surface-hover flex items-center justify-center shrink-0 [--ring:var(--theme-panel-header)]">
+        <span data-testid="mini-app-avatar" className="relative w-[36px] h-[36px] rounded-full bg-surface-hover flex items-center justify-center shrink-0 [--ring:var(--theme-panel-header)]">
           <PeerAvatar peerPubKey={peerKey} label={name} named={named} photo={photo} />
           {/* The app on the contact's corner: this is the app, with them. */}
           <span aria-hidden="true" className="absolute -bottom-1 -end-1 grid place-items-center w-[18px] h-[18px] rounded-md bg-accent text-on-accent ring-2 ring-panel-header">
