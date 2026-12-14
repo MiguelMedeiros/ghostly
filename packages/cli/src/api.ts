@@ -1,4 +1,4 @@
-import { AWAITING_PEER_MS, COMMUNITY_LIMITS, DHT_EDIT_FITS, DHT_PACKET_BUDGET, DHT_TEXT_FITS, decodeCommunityLink, decodeGroupEntryLink, ESCROW_LIMITS, GROUP_EDIT_TEXT_BYTES, GROUP_LIMITS, inviteLink, LIMITS, MENTION_EVERYONE, MENTION_LIMITS, normalizeRelayUrl, ownInviteRefusal, parseLinkPreview, relayUrlProblem, replySnippet, STATUS_CARD_LIMITS, statusCardBytes, TYPING_KINDS, type GroupMention, type LinkPreview, type TypingKind } from "@ghostly/core";
+import { AWAITING_PEER_MS, COMMUNITY_LIMITS, DHT_EDIT_FITS, DHT_PACKET_BUDGET, DHT_TEXT_FITS, decodeCommunityLink, decodeGroupEntryLink, ESCROW_LIMITS, GROUP_EDIT_TEXT_BYTES, GROUP_LIMITS, inviteLink, LIMITS, MENTION_EVERYONE, MENTION_LIMITS, normalizeRelayUrl, ownInviteRefusal, parseLinkPreview, PlsEscrowError, relayUrlProblem, replySnippet, STATUS_CARD_LIMITS, statusCardBytes, TYPING_KINDS, type GroupMention, type LinkPreview, type TypingKind } from "@ghostly/core";
 import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { iceServerProblem, iceServerSetting } from "@ghostly/browser/shared/ice";
 import { shownAddress } from "@ghostly/browser/shared/shownAddress";
@@ -11,7 +11,7 @@ import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PA
 import { asCliError, CliError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import {
-  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, state, str, transportOffered, waitForChat, waitForState,
+  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
   type ApiContext, type CallScope, type Lookup, type Method, type Params, type RefPlace,
 } from "./apiKit";
 import { FILE_METHODS, fileKept, waitForFile } from "./files";
@@ -562,6 +562,14 @@ const METHODS: Record<string, Method> = {
       // Settings does (a blank entry is no relay, as a blank line there); an empty list stays the engine's to refuse.
       const unread = key === "relays" ? (value as string[]).find((relay) => relay.trim() && !normalizeRelayUrl(relay)) : undefined;
       if (unread !== undefined) throw relayRefused(new Error(relayUrlProblem(unread) ?? ""), { relays: value });
+      // Checked as each escrow action checks it: a typo was taken with exit 0, and every fund, release, refund, sweep and
+      // arbitrate was refused after that. "" clears it.
+      if (key === "escrowOwnerChat" && (value as string).trim()) {
+        await node(ctx).escrowCheckOwnerChat(value as string).catch((error: unknown) => {
+          if (!(error instanceof PlsEscrowError)) throw error;
+          throw new CliError("bad_request", `escrowOwnerChat ${JSON.stringify(value)} names no 1:1 contact here: ${error.message.replace(/^Refused \(unsafe_owner_chat\): /u, "")}. Give the chat's id, the contact's key or the name you gave the contact (ghostly chat list)`, { reason: "unsafe_owner_chat" });
+        });
+      }
       // The name contacts see: `profile set --name`'s rule.
       if (key === "nick") { patch.nick = checkShownName(value, key); guardText(patch.nick, bool(params, "force"), "nick", "set it"); continue; }
       if (kind === "ice") {
@@ -968,7 +976,7 @@ const METHODS: Record<string, Method> = {
     if (message.sender !== "me") throw noMessage(messageId, place, { whose: "of yours", tail: ": only your own messages are sent again" });
     if (message.delivery === "delivered") throw new CliError("refused", "Nothing to send again: it was delivered");
     await node(ctx).retryMessage({ linkId: link.id, messageId });
-    return { chat: link.id, messageId };
+    return { chat: link.id, messageId, ...keptForJoin(ctx, link.id, "the message") };
   },
   // `--purge` folds the store even when the delete answers no (`foldsAnyway`): a message already gone, another's.
   "chat.delete": foldsAnyway(async (ctx, params) => {
@@ -1403,7 +1411,9 @@ const METHODS: Record<string, Method> = {
     if (method === "getState") return state(ctx);
     // Someone chose the chat on screen: an invite's mark no longer clears it.
     if (method === "setActiveLink") inviteShown.get(ctx)?.();
-    const target = (node(ctx) as unknown as Record<string, (p?: unknown) => unknown>)[method];
+    // A one-shot ends with its answer: its delete waits until the message is gone, as `message delete`'s does.
+    const called = method === "deleteMessage" && ctx.mode === "one-shot" ? "deleteMessageNow" : method;
+    const target = (node(ctx) as unknown as Record<string, (p?: unknown) => unknown>)[called];
     if (typeof target !== "function") throw new CliError("not_found", `The engine has no call ${method}`);
     if ((method === "removeLink" || toDht) && typeof args?.linkId === "string") await declineRingingIn(ctx, args.linkId);
     const removedPeer = method === "removeLink" ? state(ctx).links.find((link) => link.id === args?.linkId)?.peerPubKeyZ32 : undefined;
@@ -1982,7 +1992,19 @@ export async function startOnceFound(ctx: ApiContext, method: string, params: Pa
   await node(ctx).startDeferredChats();
 }
 
-export { findChat, findGroup, startNamedChats } from "./apiKit";
+/**
+ * `startNamedChats` (apiKit.ts) on the params as the call takes them, which it returns: a turn's id (`t_…`, turnRefs.ts)
+ * as the id its message is stored under. No row is kept under a turn's own id, so a one-shot `react` or `pin` that named
+ * its message by it only read the chat, left it unstarted and waited out its timeout for a confirmation that could not
+ * come (exit 4), where a daemon confirmed it in a second.
+ */
+export async function startNamedChats(ctx: ApiContext, method: string, params: Params, read = false): Promise<Params> {
+  const named = await withStoredIds(ctx, params);
+  await startChats(ctx, method, named, read);
+  return named;
+}
+
+export { findChat, findGroup } from "./apiKit";
 export { checkOneShotIdentityAdd, identityProvider } from "./identities";
 export type { ApiContext } from "./apiKit";
 export const API_METHODS: readonly string[] = Object.keys(METHODS);
