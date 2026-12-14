@@ -88,10 +88,10 @@ describe("every locale has the same keys as English", () => {
  * Arabic counted strings that need no `<key>_<category>` forms: the number stands alone, beside an adjective or a unit
  * written short ("عرض المزيد ({{count}})", "{{count}} نشطة", "{{n}} ك.ب"), the noun counts another number, or the
  * count is a fixed cap that takes the form the string is written in: 32, 64, 256 or 512 the 11-99 one ("حتى {{count}}
- * عضوًا"), 8 hubs and 5 devices the 3-10 one ("{{max}} أعضاء").
+ * عضوًا"), 8 hubs, 8 in a call without a node and 5 devices the 3-10 one ("{{max}} أعضاء").
  */
 const ARABIC_COUNT_ALONE = new Set([
-  "apps.files.askAgainMore", "apps.store.showMore", "calls.group.p2p.joinCount", "calls.timeline.audioMissedMany", "calls.timeline.videoMissedMany",
+  "apps.files.askAgainMore", "apps.store.showMore", "calls.group.p2p.info", "calls.group.p2p.joinCount", "calls.timeline.audioMissedMany", "calls.timeline.videoMissedMany",
   "cards.board.showMore", "cards.board.showOlder", "cards.panel.activeCount", "cards.panel.buttonCount", "cards.panel.failedCount",
   "cards.panel.finishedCount", "chat.announce.rowMoved", "chat.file.comingList", "chat.file.leftHours", "chat.file.leftMinutes",
   "chat.forward.partial", "chat.forward.pick", "chat.forward.selected",
@@ -106,7 +106,7 @@ const ARABIC_COUNT_ALONE = new Set([
   "group.create.communityHint", "group.link.full", "group.link.note",
   "group.link.noteCommunity", "group.members.missing", "group.members.missingOne", "group.readNote", "group.readNoteCommunity",
   "group.readNoteCommunityOff", "groupCallModeration.removed", "lockScreen.tooManyAttempts",
-  "messageDetails.unit.bytes", "messageDetails.unit.kbits", "messageDetails.unit.milliseconds", "messageDetails.unit.seconds",
+  "messageDetails.unit.kbits", "messageDetails.unit.milliseconds", "messageDetails.unit.seconds",
   "messageDetails.value.edits", "pairing.attempt", "payments.invoice.expiresHours", "payments.invoice.expiresMinutes",
   "payments.invoice.expiresSeconds", "profileSwitcher.unread", "pwa.sharePastLimit", "saved.rowLabel", "secretGuard.sat",
   "secretGuard.sats", "settings.storageParts.files", "sidebar.folder.unreadCount",
@@ -114,8 +114,11 @@ const ARABIC_COUNT_ALONE = new Set([
   "wallet.source.available",
 ]);
 
-/** The places a string's only number is handed in, besides `{{count}}`: translate.ts `pluralForm` counts by it too. */
-const NUMBER_PLACES = ["{{max}}", "{{n}}", "{{minutes}}", "{{hours}}", "{{seconds}}", "{{s}}", "{{ms}}"];
+/**
+ * The places a string's only number is handed in, besides `{{count}}`: translate.ts `pluralForm` counts by it too. Not
+ * `{{amount}}` or `{{fee}}`: most strings get them written with their unit ("1,000 sats", "5 minutes"), no number to it.
+ */
+const NUMBER_PLACES = ["{{max}}", "{{n}}", "{{minutes}}", "{{hours}}", "{{seconds}}", "{{s}}", "{{ms}}", "{{have}}", "{{blocks}}"];
 
 describe("Arabic counted strings", () => {
   const ar = flatten(LOCALES.ar);
@@ -159,6 +162,10 @@ describe("Arabic counted strings", () => {
     ["errors.group.legacyAppNext", { max: "8" }, "يقبل مجموعات من 8 أعضاء كحد أقصى."],
     ["errors.chat.editTooManyNext", { max: "100" }, "تقبل الرسالة 100 تعديل كحد أقصى."],
     ["errors.chat.editTooManyNext", { max: "5000" }, "تقبل الرسالة 5000 تعديل كحد أقصى."],
+    // The USDT review's note, at the engine's 2 confirmations (usdt.ts CONFIRMATIONS).
+    ["payments.review.note.usdt", { blocks: 2 }, "يُدفع الغاز بشكل منفصل بـ ETH وقد يتجاوز قيمة دفعة صغيرة. يتأكد بعد كتلتين."],
+    ["payments.review.note.usdtTest", { blocks: 2 }, "رمز اختبار محلي، وليس USDT صادرًا عن Tether. يُدفع الغاز بشكل منفصل بـ ETH وقد يتجاوز قيمة دفعة صغيرة. يتأكد بعد كتلتين."],
+    ["payments.review.note.usdt", { blocks: 12 }, "يُدفع الغاز بشكل منفصل بـ ETH وقد يتجاوز قيمة دفعة صغيرة. يتأكد بعد 12 كتلة."],
   ] as const)("%s says %o as a person reads it", (key, params, want) => {
     expect(t(key, params)).toBe(want);
   });

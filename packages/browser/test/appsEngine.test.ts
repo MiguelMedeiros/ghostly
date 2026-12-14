@@ -99,6 +99,16 @@ describe("apps in the engine (apps/1)", () => {
     await expect(call("appOpen", { linkId: "nope", ref, version: "1.0.0" })).rejects.toThrow("No such chat");
   });
 
+  it("on: a chat stopped on a key change opens no app with the contact, now or once it comes back", async () => {
+    const { server, call, contact, contactGot, id, ref } = await setup({ apps: true });
+    await vi.waitFor(() => expect(contact.supportsApps).toBe(true));
+    server.node["links"].get(id)!.pairing = { status: "error", keyMismatch: true, error: "This chat stopped: your contact's key changed." } as never;
+    await expect(call("appOpen", { linkId: id, ref, version: "1.0.0" })).rejects.toThrow("This chat stopped: your contact's key changed.");
+    expect(await call("appIsOpen", { linkId: id, ref })).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(contactGot).toEqual([]);
+  });
+
   it("on: the contact's app without apps/1 (an older app) gets no frame, and a send says so", async () => {
     const { call, contact, contactGot, id, ref } = await setup({ apps: true, contactApps: false });
     expect(contact.sessionOffers.peer).toContain(APPS_CAPABILITY);
@@ -120,6 +130,19 @@ describe("apps in the engine (apps/1)", () => {
     // Opened again afterwards, it opens.
     await call("appOpen", { linkId: id, ref, version: "1.0.0" });
     await vi.waitFor(() => expect(contactGot).toHaveLength(1));
+  });
+
+  it("on: says whether an app is open on this side in a chat, as its opens and closes left it", async () => {
+    const { server, call, id, ref } = await setup({ apps: true });
+    const isOpen = () => server.node.appIsOpen({ linkId: id, ref });
+    expect(isOpen()).toBe(false);
+    await call("appOpen", { linkId: id, ref, version: "1.0.0" });
+    expect(isOpen()).toBe(true);
+    await call("appOpen", { linkId: id, ref, version: "1.0.1" });
+    expect(isOpen()).toBe(true);
+    await call("appClose", { linkId: id, ref });
+    expect(isOpen()).toBe(false);
+    expect(() => server.node.appIsOpen({ linkId: "nope", ref })).toThrow("No such chat");
   });
 
   it("on: when the last page goes, its apps close and the contact hears it", async () => {
@@ -157,6 +180,19 @@ describe("apps in the engine (apps/1)", () => {
     await expect(call("appOpen", { linkId: id, ref, version: "1.0.1" })).rejects.toThrow(/^not-installed: /);
     await new Promise(resolve => setTimeout(resolve, 50));
     expect(contactGot.at(-1)).toEqual({ app, o: "close" });
+  });
+
+  it("on: an install is told to the pages, so another tab's Apps page and cards show it installed", async () => {
+    const net = new FakeNet();
+    const v1 = await bundle({ sources: [BUNDLE_URL] });
+    net.put(BUNDLE_URL, v1.bytes);
+    const { call, server } = await setup({ apps: true, appFetch: net.fetch, ref: `${keyOf(PUBLISHER)}/chess` });
+    const told: string[] = [];
+    server.attach({ post: message => { if (message.kind !== "response") told.push(message.kind); } });
+    await call("appPreview", { url: BUNDLE_URL });
+    expect(told).not.toContain("apps-checked");
+    await call("appInstall", { digest: v1.digest, grant: ["chat"] });
+    expect(told).toContain("apps-checked");
   });
 
   it("on: a waiting update installed is told to the pages, so another tab's screen drops its Update", async () => {

@@ -22,10 +22,10 @@ const LIVE_MAINNET = liveMainnetInvoice(2_100), LIVE_REGTEST = liveRegtestInvoic
 const ALL_ON = { cashu: true, lightning: true, arkade: true, bark: true, spark: true, bitcoin: true, usdt: true, fedimint: true };
 
 /** The bubble of payment "pay-1" in the chat with "peer". */
-function show(payment: Partial<PaymentView>, { wallet, link }: { wallet?: Partial<WalletView>; link?: Partial<LinkView> } = {}) {
+function show(payment: Partial<PaymentView>, { wallet, link, arrivedAt }: { wallet?: Partial<WalletView>; link?: Partial<LinkView>; arrivedAt?: number } = {}) {
   // Unless a test says otherwise, the profile has a Cashu wallet on each network: a request of either can be paid.
   fakeEngine.setState({ links: [linkView(link)], wallet: wallet ?? { mints: [mint(REAL_MINT, 0), mint(TEST_MINT, 0)] }, payments: { "pay-1": paymentView(payment) } });
-  return renderApp(<PaymentBubble paymentId="pay-1" peerPubKey="peer" fallbackText="[a payment]" />);
+  return renderApp(<PaymentBubble paymentId="pay-1" peerPubKey="peer" fallbackText="[a payment]" arrivedAt={arrivedAt} />);
 }
 /** A request from the contact, still to be paid. */
 const incomingRequest = (patch: Partial<PaymentView> = {}) => ({ kind: "request" as const, direction: "in" as const, ...patch });
@@ -210,6 +210,44 @@ describe("what the bubble says", () => {
   });
 });
 
+// A payment or request from the contact is dated by the contact's clock, ahead or behind: it is news when its message
+// reached this device, not when the contact says it was made, so it is marked once, and not again each time its bubble
+// is drawn as the chat opens or the row comes back into the page.
+describe("a payment dated by the contact's clock", () => {
+  const bubble = () => screen.getByTestId("payment-bubble");
+  const kinds = [
+    ["a payment", { kind: "payment", direction: "in", state: "settled" }, "animate-sats-shine"],
+    ["a request", incomingRequest({ state: "pending" }), "animate-nudge"],
+  ] as const;
+  const dates = [["an hour ahead", 3_600_000], ["6 minutes ahead", 360_000], ["2 minutes ahead", 120_000], ["on time", 0], ["30 seconds behind", -30_000], ["an hour behind", -3_600_000]] as const;
+
+  it.each(kinds.flatMap(([kind, patch, mark]) => dates.map(([when, by]) => [kind, when, patch, mark, by] as const)))(
+    "%s dated %s that just arrived is marked as new",
+    (_, _when, patch, mark, by) => {
+      show({ ...patch, createdAt: Date.now() + by }, { arrivedAt: Date.now() });
+      expect(bubble()).toHaveClass(mark);
+    },
+  );
+
+  it.each(kinds.flatMap(([kind, patch, mark]) => dates.map(([when, by]) => [kind, when, patch, mark, by] as const)))(
+    "%s dated %s that arrived a minute ago is not marked as new",
+    (_, _when, patch, mark, by) => {
+      show({ ...patch, createdAt: Date.now() + by }, { arrivedAt: Date.now() - 60_000 });
+      expect(bubble()).not.toHaveClass(mark);
+    },
+  );
+
+  it.each(kinds)("%s that arrived just past 8 seconds ago is not marked as new", (_, patch, mark) => {
+    show({ ...patch, createdAt: Date.now() }, { arrivedAt: Date.now() - 8_001 });
+    expect(bubble()).not.toHaveClass(mark);
+  });
+
+  it.each(kinds)("%s that arrived 7 seconds ago is still marked as new", (_, patch, mark) => {
+    show({ ...patch, createdAt: Date.now() - 60_000 }, { arrivedAt: Date.now() - 7_000 });
+    expect(bubble()).toHaveClass(mark);
+  });
+});
+
 describe("test sats", () => {
   // The unit beside the amount: a contact must not pass test sats off as money.
   const unit = () => screen.getByText(/^(test )?sats$/);
@@ -335,6 +373,24 @@ describe("paying a request with Cashu", () => {
     }]);
     // One review at a time.
     expect(payButton()).toBeDisabled();
+  });
+
+  it("shows the review Review payment asked for from its top, which comes in above that button; not one the chat opens with", async () => {
+    const into = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+    // Made earlier and not approved yet: back with the chat, where the chat opens, with nothing moved to it.
+    const earlier = { ...reviewOf({ target: { method: "cashu", network: "bitcoin", provider: REAL_MINT, asset: "BTC", unit: "sat", address: "pay-1", expiresAt: 0 }, amount: 21, feeCap: 10, payee: "peer", linkId: "link-1", requestId: "pay-1" }), state: "pending" as const };
+    const { unmount } = show(incomingRequest({ mints: [REAL_MINT] }), { wallet: { mints: [mint(REAL_MINT, 900)], intents: [earlier] } });
+    expect(screen.getByRole("region", { name: "Payment review" })).toBeInTheDocument();
+    expect(into).not.toHaveBeenCalled();
+    unmount();
+    const { user, engine } = show(incomingRequest({ mints: [REAL_MINT] }), { wallet: { mints: [mint(REAL_MINT, 900)] } });
+    engine.on("preparePayment", reviewOf);
+    await user.click(payButton());
+    const review = await screen.findByRole("region", { name: "Payment review" });
+    // Not in a chat's list here: the browser brings it into view.
+    expect(into.mock.contexts).toEqual([review]);
+    expect(into).toHaveBeenCalledWith({ block: "nearest" });
+    into.mockRestore();
   });
 
   it("names each shared mint by its own name, and one without a name by its host, never by its URL", async () => {

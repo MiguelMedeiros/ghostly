@@ -45,7 +45,7 @@ function stubNode(groups: Map<string, Member[]> = new Map()) {
       views: () => [],
     },
     storage: { getMessages: async () => [], getMessage: async () => undefined },
-    emitState: () => {},
+    metaChanged: () => {},
     sendMessage: async (params: { linkId: string; text: string; card?: unknown }) => {
       const messageId = `m${++seq}`;
       await ops.onStoredMessage({ id: messageId, wireId: `w${seq}`, linkId: params.linkId, sender: "me", text: params.text, timestamp: Date.now() + seq, ...(params.card ? { card: params.card } : {}) } as never);
@@ -187,4 +187,23 @@ it("gives the same summaries as each role's keys do, and makes the addresses aga
   ops.stop();
   expect(shown()).toEqual({ ...Object.fromEntries(Object.keys(after).map((id) => [id, undefined])) });
   expect((ops as unknown as { fallbackPayoutAddresses: Map<string, string> }).fallbackPayoutAddresses.size).toBe(0);
+});
+
+it("carries the escrow's own explorer in its summary and view, only once it validates", async () => {
+  const { ops } = stubNode();
+  await ops.escrowPropose({ linkId: "chat", title: "Own", network: "signet", amountSats: 10_000, terms: "Ship it.", payoutAddress: "", esploraUrl: " https://explorer.example/signet/api/ " });
+  await ops.escrowPropose({ linkId: "chat", title: "Default", network: "signet", amountSats: 10_000, terms: "Ship it.", payoutAddress: "" });
+  const byTitle = () => new Map(ops.summaries().map((s) => [s.title, s]));
+  expect(byTitle().get("Own")!.esploraUrl).toBe("https://explorer.example/signet/api");
+  expect("esploraUrl" in byTitle().get("Default")!).toBe(false);
+  const views = await ops.escrowList({ linkId: "chat" });
+  expect(views.find((v) => v.title === "Own")!.esploraUrl).toBe("https://explorer.example/signet/api");
+
+  // A stored URL that does not validate (credentials, a script, plain http off localhost) is never shown.
+  const own = [...recordsOf(ops).values()].find((r) => r.machine.title === "Own")!;
+  for (const bad of ["javascript:alert(1)", "https://user:pass@explorer.example/api", "http://explorer.example/api"]) {
+    own.esploraUrl = bad;
+    expect("esploraUrl" in byTitle().get("Own")!).toBe(false);
+  }
+  ops.stop();
 });

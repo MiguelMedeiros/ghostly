@@ -1,8 +1,8 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
+import type { AppPreview, BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
 import { Apps } from "../../pages/Apps";
-import { InstalledAppDialog } from "../../components/apps/AppInstallDialog";
+import { AppInstallDialog, InstalledAppDialog } from "../../components/apps/AppInstallDialog";
 import { setAppOpener } from "../../lib/apps/open";
 import { forgetAppsAvailable } from "../../lib/apps/flag";
 import { forgetInstalledApps, installedApps, refreshInstalledApps } from "../../lib/apps/installed";
@@ -14,7 +14,7 @@ import { renderApp } from "../render";
 vi.mock("../../lib/apps/runnerCheck", () => ({ runnerAvailable: vi.fn(async () => true), runnerPolicy: vi.fn(async () => true), forgetRunnerCheck: () => {}, isRunnerPolicy: () => true }));
 
 /**
- * An uninstall, files fetched again or a built-in app removed reads the installed list once after it: the engine tells
+ * An install, an uninstall, files fetched again or a built-in app removed reads the installed list once after it: the engine tells
  * every page it changed them (`apps-checked`, before it answers), and that read is the one awaited, not a second one.
  * An engine that tells nothing still gets the list read.
  */
@@ -26,6 +26,13 @@ const installed = (n: number, extra: Partial<InstalledAppView> = {}): InstalledA
   from: "https://raw.githubusercontent.com/ana/app/HEAD/app.ghostlyapp", icon: false, installedAt: n, updatedAt: n,
   run: { status: "ok" }, listedBy: [], unknownPublisher: true, ...extra,
 } as unknown as InstalledAppView);
+/** The install screen of `app`, as the engine shows it before Install. */
+const previewOf = (app: InstalledAppView): AppPreview => ({
+  digest: app.digest, ref: app.ref, publisher: KEY, fingerprint: app.fingerprint, from: app.from, icon: null, install: "new", asks: ["chat"],
+  run: { status: "ok" }, listedBy: [], unknownPublisher: true, stage: `${app.digest}\nscreen`,
+  manifest: { ghostlyApp: 1, publisher: KEY, name: app.name, version: app.version, sequence: app.sequence, kind: "mini-app", title: app.title, tagline: app.tagline,
+    entry: "index.html", permissions: ["chat"], runtime: { host: ">=1.2", clients: ["web", "desktop"] }, license: "MIT", files: [] },
+} as AppPreview);
 const tell = () => fakeEngine.emit({ kind: "apps-checked" });
 
 beforeEach(() => {
@@ -55,6 +62,39 @@ describe("the installed list read after a change", () => {
     await settle();
     expect(reads()).toEqual([1, 1]);
     expect(installedApps()).toEqual([]);
+  });
+
+  it("Install reads it once, the read the engine's tell asked", async () => {
+    const app = installed(1);
+    let list: InstalledAppView[] = [];
+    fakeEngine.on("appList", () => list).on("appBuiltIns", () => [])
+      .on("appPreview", () => previewOf(app))
+      .on("appInstall", () => { list = [app]; tell(); return app; });
+    await refreshInstalledApps();
+    const onInstalled = vi.fn();
+    const { user } = renderApp(<AppInstallDialog source={{ url: app.from }} onClose={() => {}} onInstalled={onInstalled} />);
+    const confirm = await screen.findByTestId("app-install-confirm");
+    await settle();
+    fakeEngine.calls.length = 0;
+    await user.click(confirm);
+    await waitFor(() => expect(onInstalled).toHaveBeenCalledWith(app));
+    await settle();
+    expect(reads()).toEqual([1, 1]);
+    expect(installedApps()).toEqual([app]);
+  });
+
+  it("an engine that tells nothing still has the list read after Install", async () => {
+    const app = installed(1);
+    let list: InstalledAppView[] = [];
+    fakeEngine.on("appList", () => list).on("appBuiltIns", () => [])
+      .on("appPreview", () => previewOf(app))
+      .on("appInstall", () => { list = [app]; return app; });
+    await refreshInstalledApps();
+    const onInstalled = vi.fn();
+    const { user } = renderApp(<AppInstallDialog source={{ url: app.from }} onClose={() => {}} onInstalled={onInstalled} />);
+    await user.click(await screen.findByTestId("app-install-confirm"));
+    await waitFor(() => expect(onInstalled).toHaveBeenCalledWith(app));
+    expect(installedApps()).toEqual([app]);
   });
 
   it("Fetch files reads it once", async () => {

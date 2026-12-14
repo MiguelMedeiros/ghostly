@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { searchMessages, searchable } from "../../../apps/ui/src/lib/chatSearch";
 import { ChatTextSearch } from "../src/engine/chatSearch";
+import { messageMatchesSearch, normalizeSearchQuery } from "../src/engine/storagePort";
 import { refusedRow } from "../src/shared/refusals";
 import { isJoinLine, isSystemLine } from "../src/shared/systemLines";
 import type { StoredMessage } from "../src/shared/types";
@@ -81,5 +82,14 @@ describe("the chat list's search, in the engine and in the pages", () => {
       expect(isSystemLine(row), row.id).toBe(shown.sender === "system");
       expect(isJoinLine(row), row.id).toBe(shown.systemEvent?.type === "join");
     }
+  });
+
+  it("finds my group message in join words: the group page shows it as mine, its joined line being the event row", async () => {
+    const mine: StoredMessage = { ...at("gm1", "👋 Bob joined", "me"), linkId: "group:g1" };
+    expect(isJoinLine(mine)).toBe(false);
+    expect(isSystemLine(mine)).toBe(false);
+    expect(messageMatchesSearch(mine, normalizeSearchQuery("bob"))).toBe(true);
+    const search = new ChatTextSearch(async () => [mine], async () => []);
+    expect(await search.found(["group:g1"], "bob")).toEqual(["group:g1"]);
   });
 });

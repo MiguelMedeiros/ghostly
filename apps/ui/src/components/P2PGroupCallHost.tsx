@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
@@ -12,7 +12,7 @@ import type { Problem } from "../lib/problemText";
 import { groupCallOf } from "../lib/groupCallPass";
 import type { GroupCall } from "../hooks/useGroupCall";
 import { authorName, groupPath } from "../lib/groups";
-import { P2PGroupCallButton, type CreateP2PGroupCall, type P2PGroupCallOptions } from "./P2PGroupCallButton";
+import { P2PGroupCallButton, type CreateP2PGroupCall, type P2PGroupCallGroup, type P2PGroupCallOptions } from "./P2PGroupCallButton";
 import { Toast } from "./ui/Toast";
 
 /*
@@ -69,7 +69,12 @@ export function P2PGroupCallSlot({ groupId }: { groupId: string }) {
 export function P2PGroupCallHost() {
   const { shown, calls } = useSyncExternalStore(subscribe, () => hosting);
   const ids = useMemo(() => [...new Set([...(shown ? [shown.groupId] : []), ...calls])], [shown, calls]);
-  const groups = useEngineValue((state) => ids.map((id) => state?.groups.find((g) => g.id === id)));
+  // What the calls read of their groups (`callGroup`), compared by content: a member typing, or a message counted
+  // missing, changes the group's state and none of it, so no call is drawn again for it.
+  const groups = useEngineValue((state) => ids.flatMap((id) => {
+    const group = state?.groups.find((g) => g.id === id);
+    return group?.status === "active" && !groupCallOf(group) && group.myKey ? [callGroup(group)] : [];
+  }));
   const [holder, setHolder] = useState<HTMLElement | null>(null);
   // Why a call in its small window ended, over the chat or page open now: its button is out of sight and goes with it.
   const { toast, show, dismiss } = useToast();
@@ -77,7 +82,7 @@ export function P2PGroupCallHost() {
   return (
     <>
       <div ref={setHolder} hidden data-testid="p2p-group-call-host">
-        {holder && groups.map((group) => group?.status === "active" && !groupCallOf(group) && group.myKey && (
+        {holder && groups.map((group) => (
           <Hosted key={group.id} group={group} place={shown?.groupId === group.id ? shown.slot : holder} pinned={shown?.groupId !== group.id} onEndedAway={endedAway} />
         ))}
       </div>
@@ -86,7 +91,14 @@ export function P2PGroupCallHost() {
   );
 }
 
-function Hosted({ group, place, pinned, onEndedAway }: { group: GroupView; place: HTMLElement; pinned: boolean; onEndedAway(why: Problem): void }) {
+/** What `P2PGroupCallButton` and its call read of `group`, and nothing else of it. */
+function callGroup(group: GroupView): P2PGroupCallGroup {
+  const { id, name, picture, profile, status, myKey, formerNames, p2pCall } = group;
+  return { id, name, picture, profile, status, myKey, formerNames, p2pCall, members: group.members.map(({ key, me, nick }) => ({ key, me, nick })) };
+}
+
+// Drawn again only when its own group, place or window size changes: not for the toast or another group's call.
+const Hosted = memo(function Hosted({ group, place, pinned, onEndedAway }: { group: P2PGroupCallGroup; place: HTMLElement; pinned: boolean; onEndedAway(why: Problem): void }) {
   const navigate = useNavigate();
   const { t } = useI18n();
   const [box] = useState(() => {
@@ -103,21 +115,26 @@ function Hosted({ group, place, pinned, onEndedAway }: { group: GroupView; place
   const createCall = useEngineCall(group, setSession);
   const here = group.p2pCall?.here;
   const occupants = useMemo(() => (group.p2pCall?.occupants ?? []).map((o) => ({ key: o.key, name: authorName(group, o.key, t) })), [group, t]);
+  const returnToChat = useCallback(() => navigate(groupPath(group.id)), [navigate, group.id]);
   return createPortal(
     <P2PGroupCallButton group={group} occupants={occupants} full={group.p2pCall?.full} elsewhere={!!here && here.sessionId !== session} createCall={createCall} pinned={pinned}
-      onReturnToChat={() => navigate(groupPath(group.id))} onEndedAway={onEndedAway} />,
+      onReturnToChat={returnToChat} onEndedAway={onEndedAway} />,
     box,
   );
-}
+});
 
-/** The call over the engine (`sendGroupP2PCallPresence`, `sendGroupP2PCallSignal`), asked for on every draw as a hook. */
-function useEngineCall(group: GroupView, joining: (sessionId: string) => void): CreateP2PGroupCall {
+/**
+ * The call over the engine (`sendGroupP2PCallPresence`, `sendGroupP2PCallSignal`), asked for on every draw as a hook.
+ * The same function, and the same port, until the group as the call reads it, the language or the settings change.
+ */
+function useEngineCall(group: P2PGroupCallGroup, joining: (sessionId: string) => void): CreateP2PGroupCall {
   const { t } = useI18n();
   /** The call as last drawn, and the session of its last join: a join the engine refused leaves that call. */
   const joined = useRef<{ call: GroupCall | null; session: string | null }>({ call: null, session: null });
-  return (active: boolean, options: P2PGroupCallOptions) => {
+  return useCallback((active: boolean, options: P2PGroupCallOptions) => {
     const groupId = group.id, myKey = group.myKey!;
-    const port: P2PGroupCallPort = {
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- called on every draw of the button, as a hook
+    const port = useMemo((): P2PGroupCallPort => ({
       myKey,
       myName: authorName(group, myKey, t),
       peers: (group.p2pCall?.occupants ?? []).map(({ key, sessionId, mic, camera, screen, screenSound }) => ({ key, name: authorName(group, key, t), sessionId, mic, camera, screen, ...(screenSound && { screenSound }) })),
@@ -127,15 +144,21 @@ function useEngineCall(group: GroupView, joining: (sessionId: string) => void): 
           joining(presence.sessionId);
         }
         void engine.call("sendGroupP2PCallPresence", { groupId, presence }).then((taken) => {
-          // The engine kept this side out (the call filled meanwhile, or another page is in it): the call leaves,
-          // unless a later join took its place.
-          if (taken === false && presence.action === "join" && joined.current.session === presence.sessionId) void joined.current.call?.leave();
+          // The engine kept this side out (the call filled meanwhile, or another page is in it): the call leaves and says
+          // why, as the group's call is now, unless a later join took its place.
+          if (taken === false && presence.action === "join" && joined.current.session === presence.sessionId) {
+            const now = engine.state?.groups.find((g) => g.id === groupId)?.p2pCall ?? group.p2pCall;
+            const there = now?.here?.sessionId;
+            const full = now?.full || (now?.occupants.length ?? 0) >= MAX_P2P_GROUP_CALL_PEERS;
+            options.takenOut(there && there !== presence.sessionId ? "elsewhere" : full ? "full" : "refused");
+          }
           // A heartbeat refused, the others holding every place: a join that crossed this one took its place (WISP 603).
           // Or another page of this engine is in the call with its own session: the engine started again (the extension's
           // offscreen peer) and that page joined before this one's heartbeat took the place back. Here, it goes on unheard.
           const here = group.p2pCall?.here?.sessionId;
-          const out = presence.action === "heartbeat" && ((group.p2pCall?.occupants.length ?? 0) >= MAX_P2P_GROUP_CALL_PEERS || (!!here && here !== presence.sessionId));
-          if (taken === false && out && joined.current.session === presence.sessionId) void joined.current.call?.leave();
+          const elsewhere = !!here && here !== presence.sessionId;
+          const out = presence.action === "heartbeat" && ((group.p2pCall?.occupants.length ?? 0) >= MAX_P2P_GROUP_CALL_PEERS || elsewhere);
+          if (taken === false && out && joined.current.session === presence.sessionId) options.takenOut(elsewhere ? "elsewhere" : "full");
         }).catch(() => {});
       },
       // The engine's false (the edge to that member is not up now): the call sends it again later.
@@ -143,7 +166,8 @@ function useEngineCall(group: GroupView, joining: (sessionId: string) => void): 
       subscribeSignals: (handler) => engine.onGroupP2PCallSignal((id, signal) => { if (id === groupId) handler(signal); }),
       iceServers: options.iceServers,
       relayOnly: options.relayOnly,
-    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- what `createCall` was made with: each change makes a new one, and its port
+    }), [group, t, joining, options]);
     // A call on keeps its button in the app while another chat is open.
     // eslint-disable-next-line react-hooks/rules-of-hooks -- called on every draw of the button, as a hook
     useEffect(() => { callOn(groupId, active); return () => callOn(groupId, false); }, [groupId, active]);
@@ -152,5 +176,5 @@ function useEngineCall(group: GroupView, joining: (sessionId: string) => void): 
     // eslint-disable-next-line react-hooks/rules-of-hooks -- the same
     useEffect(() => { joined.current.call = running; });
     return running;
-  };
+  }, [group, t, joining]);
 }

@@ -10,7 +10,7 @@ import { COMMANDS, idSlot, positionals } from "../src/commands";
 import { pairs } from "../src/commands/shared";
 import { asCliError } from "../src/errors";
 import { paymentJson } from "../src/wallets";
-import { chatViewOf } from "./support/chatView";
+import { chatViewOf, deskOf } from "./support/chatView";
 // covers: headless.wallets, headless.payments, headless.engine-passthrough
 
 /** The wallet and payment methods over a fake engine: what they refuse before the engine is asked. */
@@ -63,6 +63,9 @@ function fake() {
     bitcoinReceiveAddress: vi.fn(async (_: unknown) => "tb1q"),
     connect: vi.fn(async (_: unknown) => undefined),
     setChatPaymentMethods: vi.fn(async (_: unknown) => undefined),
+    // The payments and the wallet as the state lists them, read without it (`node.desk`, `node.walletView`).
+    get desk() { return deskOf(this); },
+    get walletView(): EngineState["wallet"] { return this.getState().wallet; },
   };
   const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {} }, mode: "daemon", version: "t" } as unknown as ApiContext;
   return { ctx, node };
@@ -585,6 +588,26 @@ describe("real money", () => {
     node.walletQuoteInvoice.mockResolvedValue({ quote: "q", mint: "m", amount: 10, feeReserve: 3 });
     await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", maxFee: 2 })).rejects.toMatchObject({ message: "The fee may reach 3 sats, more than the 2 allowed" });
     expect(node.walletPayQuote).not.toHaveBeenCalled();
+  });
+
+  it("a fraction of a sat is refused as a bad request, as the CLI's flags refuse it", async () => {
+    // Found in a bug hunt: over the socket `chat.pay {amount: 1.5}` reached the engine with the fraction (refused there
+    // as an engine error), and `pay {maxFee: 0.5}` was taken as a cap.
+    const { ctx, node } = fake();
+    node.walletQuoteInvoice.mockResolvedValue({ quote: "q", mint: "m", amount: 10, feeReserve: 0 });
+    Object.assign(node, { lnurlResolve: vi.fn(async () => ({ id: "l", domain: "example.com", minSat: 1, maxSat: 1000 })), lnurlInvoice: vi.fn(async () => ({ invoice: "lntbs10u1pxyz" })) });
+    const whole = (name: string, min: number) => ({ code: "bad_request", message: `${name} must be a whole number from ${min} to ${Number.MAX_SAFE_INTEGER}` });
+    await expect(callApi(ctx, "chat.pay", { chat: "Alice", amount: 1.5 })).rejects.toMatchObject(whole("amount", 1));
+    await expect(callApi(ctx, "chat.request", { chat: "Alice", amount: 2.5 })).rejects.toMatchObject(whole("amount", 1));
+    await expect(callApi(ctx, "wallet.receive", { amount: 100.5 })).rejects.toMatchObject(whole("amount", 1));
+    await expect(callApi(ctx, "pay", { target: "alice@example.com", amount: 10.5 })).rejects.toMatchObject(whole("amount", 1));
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", amount: 10.5 })).rejects.toMatchObject(whole("amount", 1));
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", maxFee: 0.5 })).rejects.toMatchObject(whole("maxFee", 0));
+    await expect(callApi(ctx, "chat.payRequest", { chat: "Alice", payment: "test", maxFee: 0.5 })).rejects.toMatchObject(whole("maxFee", 0));
+    for (const spy of [node.sendPayment, node.requestPayment, node.walletReceiveLightning, node.walletPayQuote, node.payRequest]) expect(spy).not.toHaveBeenCalled();
+    // A USDT amount given as text is still USDT, turned into base units.
+    await expect(callApi(ctx, "chat.request", { chat: "Alice", amount: "0.25", method: "usdt" })).resolves.toMatchObject({ paymentId: "r1" });
+    expect(node.requestPayment.mock.calls.at(-1)![0]).toMatchObject({ amount: 250_000 });
   });
 });
 

@@ -1,13 +1,17 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AccountBar } from "../../components/AccountBar";
+import { MobileTabBar } from "../../components/MobileTabBar";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { useAnchorHome, useAppNavigation } from "../../hooks/useAppNavigation";
 import { HOME, anchorTarget, plan, readNav, stackOf } from "../../lib/navigation";
+import { createProfile } from "../../lib/profiles";
 import { saveSession } from "../../lib/storage";
 import { SETTINGS_INDEX, searchSettings, sectionInView, settingsSection } from "../../lib/settingsSections";
 import { Settings } from "../../pages/Settings";
+import { fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
 import { windowIs } from "../viewport";
 import en from "../../locales/en";
@@ -229,6 +233,72 @@ describe("Settings on a phone", () => {
   });
 });
 
+describe("an option found by the search is on screen once its section opens", () => {
+  /**
+   * A tall page with no layout here: Network's top at 0, its "Domain lookups" line at 1,000-1,020 px, below any window's
+   * end, and its "Pkarr relays" line at 100-120 px, under its top. What each pick scrolled, and how.
+   */
+  const LINES: Record<string, [number, number]> = { "Domain lookups": [1_000, 1_020], "Pkarr relays": [100, 120], "Blocked contacts": [1_000, 1_020] };
+  function layout() {
+    const scrolled: { text: string; block?: ScrollLogicalPosition }[] = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element, options?: boolean | ScrollIntoViewOptions) {
+      scrolled.push({ text: this.id || this.textContent?.trim().slice(0, 30) || "", block: typeof options === "object" ? options.block : undefined });
+    });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const line = Object.entries(LINES).find(([label]) => this.textContent?.trim().startsWith(label));
+      const [top, bottom] = line?.[1] ?? [0, 20];
+      return { top, bottom, left: 0, right: 400, width: 400, height: bottom - top, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+    });
+    return scrolled;
+  }
+  const last = <T,>(list: T[]) => list[list.length - 1];
+  const pickResult = async (user: ReturnType<typeof renderSettings>["user"], search: string, query: string, label: string) => {
+    await user.clear(screen.getByTestId(search));
+    await user.type(screen.getByTestId(search), query);
+    await user.click(screen.getAllByTestId("settings-search-result").find((row) => row.textContent?.startsWith(label))!);
+  };
+
+  it("on a phone: an option below the window's end is scrolled to; one under its section's top leaves the section at its top", async () => {
+    windowIs(true);
+    const { user } = renderSettings("/settings");
+    const scrolled = layout();
+    await pickResult(user, "settings-search", "domain", "Domain lookups");
+    expect(where()).toBe("/settings/network");
+    await waitFor(() => expect(last(scrolled)).toEqual({ text: expect.stringMatching(/^Domain lookups/), block: "end" }));
+    // Its section's title keeps the focus, as for any section opened.
+    expect(screen.getByRole("heading", { level: 1, name: "Network" })).toHaveFocus();
+
+    await user.click(screen.getByTestId("page-back"));
+    scrolled.length = 0;
+    await pickResult(user, "settings-search", "pkarr", "Pkarr relays");
+    expect(where()).toBe("/settings/network");
+    expect(scrolled.filter((call) => /^Pkarr relays/.test(call.text))).toEqual([]);
+  });
+
+  it("on a wider screen, from both searches: an option below the window's end is scrolled to, the section's title focused", async () => {
+    windowIs(false);
+    const { user } = renderSettings("/settings");
+    const scrolled = layout();
+    for (const search of ["settings-index-search", "settings-page-search-field"]) {
+      scrolled.length = 0;
+      await pickResult(user, search, "domain", "Domain lookups");
+      expect(where()).toBe("/settings/network");
+      expect(last(scrolled), search).toEqual({ text: expect.stringMatching(/^Domain lookups/), block: "end" });
+      expect(screen.getByRole("heading", { level: 2, name: "Network" }), search).toHaveFocus();
+    }
+    // A card found by its own title (Blocked contacts' heading, not a line): the card goes to the top, its lines under it.
+    scrolled.length = 0;
+    await pickResult(user, "settings-index-search", "blocked", "Blocked contacts");
+    expect(where()).toBe("/settings/privacy");
+    expect(last(scrolled)).toEqual({ text: expect.stringMatching(/^Blocked contacts.+/), block: "start" });
+
+    // One under its section's top: the section goes to the top, as a pick in the index does.
+    scrolled.length = 0;
+    await pickResult(user, "settings-index-search", "pkarr", "Pkarr relays");
+    expect(last(scrolled)).toEqual({ text: "settings-section-network", block: "start" });
+  });
+});
+
 describe("Password found by the search", () => {
   /** The result named "Password" itself (the lock screen's line may be found too). */
   const passwordResult = () => screen.getAllByTestId("settings-search-result").find((row) => row.textContent?.startsWith("Password"))!;
@@ -262,6 +332,67 @@ describe("Password found by the search", () => {
     await user.click(passwordResult());
     expect(where()).toBe("/settings/privacy");
     expect(screen.getByTestId("settings-password-new")).toHaveFocus();
+  });
+});
+
+describe("Switch profile found by the search", () => {
+  beforeEach(() => {
+    fakeEngine.features = { ...fakeEngine.features, profiles: true };
+    createProfile("Work");
+  });
+  afterEach(() => { fakeEngine.features = { ...fakeEngine.features, profiles: false }; });
+
+  const switchResult = () => screen.getAllByTestId("settings-search-result").find((row) => row.textContent?.startsWith("Switch profile"))!;
+  const switcher = () => screen.getByRole("menu", { name: "Switch profile" });
+
+  it("on a phone: opens the switcher itself over the menu, the focus in it, and closing gives the focus back to the result", async () => {
+    windowIs(true);
+    const { user } = renderApp(<LockScreenProvider><UpdateProvider><Harness /><MobileTabBar /></UpdateProvider></LockScreenProvider>);
+    await user.click(screen.getByRole("button", { name: "Settings tab" }));
+    await user.type(screen.getByTestId("settings-search"), "switch profile");
+    await user.click(switchResult());
+    // Not the Profile section, which holds no switcher: the switcher, over the menu it was found in.
+    expect(where()).toBe("/settings");
+    expect(switcher()).toContainElement(document.activeElement as HTMLElement);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    expect(switchResult()).toHaveFocus();
+  });
+
+  it("on a wide screen: both searches open the account bar's switcher, the focus in it, and its Escape gives it back to the result", async () => {
+    windowIs(false);
+    const { user } = renderApp(<LockScreenProvider><UpdateProvider><AccountBar /><Harness /></UpdateProvider></LockScreenProvider>, { route: "/settings" });
+    for (const search of ["settings-index-search", "settings-page-search-field"]) {
+      await user.clear(screen.getByTestId(search));
+      await user.type(screen.getByTestId(search), "switch profile");
+      await user.click(switchResult());
+      expect(where(), search).toBe("/settings");
+      expect(switcher()).toContainElement(document.activeElement as HTMLElement);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+      expect(switchResult(), search).toHaveFocus();
+    }
+  });
+
+  it("is found by its own name in every language, and opens the switcher there too", () => {
+    for (const [language, strings] of Object.entries(locales) as [Language, (typeof locales)[Language]][]) {
+      const t = translateWith(strings, language);
+      const found = searchSettings(t("profileSwitcher.title"), t, () => true);
+      expect(found.map((entry) => entry.label), language).toContain("profileSwitcher.title");
+      expect(found.find((entry) => entry.label === "profileSwitcher.title")?.opens, language).toBe("profileSwitcher");
+    }
+  });
+
+  // Each option found lands where its label shows; the switcher, which the Profile section does not hold, opens where it is.
+  it("on a wide screen, the Profile section shows each option the search finds in it, but the switcher it opens", () => {
+    windowIs(false);
+    renderSettings("/settings");
+    const t = translateWith(locales.en, "en");
+    const section = document.getElementById("settings-section-profile")!;
+    for (const entry of SETTINGS_INDEX.filter((option) => option.section === "profile")) {
+      if (entry.opens === "profileSwitcher") expect(section, entry.label).not.toHaveTextContent(t(entry.label));
+      else expect(section, entry.label).toHaveTextContent(t(entry.label));
+    }
   });
 });
 
