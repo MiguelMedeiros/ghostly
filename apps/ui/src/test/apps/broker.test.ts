@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MINI_APP_LIMITS } from "@ghostly/core/miniApp";
-import { BROKER_REQUESTS, createBroker, PICK_AFTER_CANCEL_MS, PING_EVERY_MS, STOP_REQUESTS_PER_SECOND, UNRESPONSIVE_AFTER_MS, hasLoneSurrogate, jsonValueOf, runnerFor, watchApp, withoutLoneSurrogates, type AppLaunch, type AppStopReason } from "../../lib/apps/broker";
+import { BROKER_REQUESTS, createBroker, PICK_AFTER_CANCEL_MS, PING_EVERY_MS, STOP_REQUESTS_PER_SECOND, UNRESPONSIVE_AFTER_MS, hasLoneSurrogate, jsonValueOf, keysBytes, runnerFor, watchApp, withoutLoneSurrogates, type AppLaunch, type AppStopReason } from "../../lib/apps/broker";
 import { memoryAppId, memoryHost } from "../../lib/apps/memoryHost";
 
 // covers: apps.web-sandbox
@@ -314,6 +314,9 @@ describe("requests", () => {
     JSON.stringify = ((...args: Parameters<typeof stringify>) => { written++; return stringify(...args); }) as typeof stringify;
     const wide: Record<string, number> = {};
     for (let i = 0; i < 20_000; i++) wide[`k${i}`] = i;
+    // Members JSON leaves out are walked too: one object shared 2000 times takes a step per member, not 4 million free.
+    const hollow: Record<string, undefined> = {};
+    for (let i = 0; i < 2_000; i++) hollow[`k${i}`] = undefined;
     const requests: [unknown[], Record<string, unknown>, string][] = [
       [[new Uint8Array(16 * 1024 * 1024)], {}, "bad-request"],
       [[new Float64Array(8)], {}, "bad-request"],
@@ -322,6 +325,7 @@ describe("requests", () => {
       [[new Array(1_000_000)], {}, "too-large"],
       [["x".repeat(64 * 1024 * 1024)], {}, "too-large"],
       [[wide], {}, "too-large"],
+      [[new Array(2_000).fill(hollow)], {}, "too-large"],
       // A String object is no JSON: its 10 million index keys are not listed one by one (1.5 s), nor 30 million (threw).
       [[new String("x".repeat(10_000_000))], {}, "bad-request"],
       [[{ a: new String("x".repeat(30_000_000)) }], {}, "bad-request"],
@@ -415,6 +419,48 @@ describe("requests", () => {
     expect(stops).toEqual([]);
     clock.t += 1_001;
     expect(await ask("storage.keys")).toMatchObject({ ok: true });
+  });
+
+  it("counts its seconds on a clock the device's time cannot set back: an app at half the rate is never refused or stopped", async () => {
+    let wall = Date.parse("2026-12-12T10:00:00Z"), steady = 1_000;
+    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => wall);
+    const performanceNow = vi.spyOn(performance, "now").mockImplementation(() => steady);
+    try {
+      const host = memoryHost();
+      const posted: Record<string, unknown>[] = [];
+      const stops: AppStopReason[] = [];
+      // No `now`: the clock both clients' brokers count on.
+      const broker = createBroker({
+        host,
+        launch: { ref: REF, digest: "d", version: "1.0.0", title: "Cinema", permissions: ["files"], entry: "<p>app</p>", chat: null },
+        view: { theme: () => "dark", locale: () => "en" },
+        post: (message) => posted.push(message as Record<string, unknown>),
+        stopped: (reason) => stops.push(reason),
+      });
+      broker.load();
+      broker.message({ id: 0, type: "writing", args: [] });
+      broker.load();
+      broker.message({ id: 1, type: "files.pick", args: [] });
+      await vi.waitFor(() => expect(posted.find((p) => p.id === 1)).toMatchObject({ ok: false, error: "cancelled" }));
+      // The device's time set back an hour (a correction from the network, the person's own): seconds go on all the same.
+      wall -= 60 * 60_000;
+      let id = 2;
+      for (let second = 0; second < 12; second++) {
+        steady += 1_001;
+        wall += 1_001;
+        for (let i = 0; i < MINI_APP_LIMITS.requestsPerSecond - 5; i++) broker.message({ id: id++, type: "storage.get", args: ["k"] });
+      }
+      await vi.waitFor(() => expect(posted.filter((p) => typeof p.id === "number" && p.id >= 2)).toHaveLength(id - 2));
+      expect(stops).toEqual([]);
+      expect(posted.filter((p) => p.error === "too-fast")).toEqual([]);
+      // The wait after a cancelled pick ended with its ten seconds, not an hour later.
+      host.nextPick = [{ path: "a.mp4", bytes: new Uint8Array(1) }];
+      broker.message({ id, type: "files.pick", args: [] });
+      await vi.waitFor(() => expect(posted.find((p) => p.id === id)).toMatchObject({ ok: true }));
+    } finally {
+      dateNow.mockRestore();
+      performanceNow.mockRestore();
+    }
   });
 
   it("context: the version, the chat, the client's theme and language, the name only with its permission", async () => {
@@ -537,6 +583,31 @@ describe("requests", () => {
     clock.t += 1_001;
     broker.message({ id: 100, type: "storage.keys", args: [] });
     await vi.waitFor(() => expect(posted.find((p) => p.message.id === 100)?.message).toMatchObject({ ok: true }));
+  });
+
+  it("storage.keys answers count their UTF-8 bytes, as every answer: a CJK or emoji key is not counted low", async () => {
+    // 85 x U+4E2D is 255 bytes kept, 257 as JSON with its quotes, and the comma after it.
+    expect(keysBytes(["中".repeat(85)])).toBe(2 + 258);
+    // ASCII as before: its length, escapes included.
+    expect(keysBytes(["ab", "\u0001"])).toBe(2 + 5 + 9);
+    expect(keysBytes(["😀"])).toBe(2 + 7);
+    expect(keysBytes([])).toBe(2);
+  });
+
+  it("storage.keys: a full list of CJK keys spends the 16 MiB a second by its UTF-8 bytes, three times its UTF-16 length", async () => {
+    const { host, broker, run, posted, clock } = setup();
+    run();
+    const keys = Array.from({ length: 2_400 }, (_, i) => String.fromCodePoint(0x4e00 + i) + "中".repeat(84));
+    for (const key of keys) await host.storage.set(REF, LINK, key, 1);
+    const listBytes = new TextEncoder().encode(JSON.stringify(keys)).byteLength;
+    clock.t += 1_001;
+    for (let id = 1; id <= 50; id++) broker.message({ id, type: "storage.keys", args: [] });
+    await vi.waitFor(() => expect(posted.filter((p) => (p.message.id as number) >= 1).length).toBe(50));
+    const answers = posted.filter((p) => (p.message.id as number) >= 1).map((p) => p.message);
+    const lists = Math.ceil(MINI_APP_LIMITS.fileBytesPerSecond / listBytes);
+    expect(lists).toBeLessThan(50);
+    expect(answers.filter((a) => a.ok === true).length).toBe(lists);
+    expect(answers.filter((a) => a.error === "too-fast").length).toBe(50 - lists);
   });
 
   it("close ends the app, and closes it in the chat", async () => {
@@ -771,6 +842,46 @@ describe("linked files (WISP 1200 · Linked files)", () => {
       expect(await ask("files.pick", [options]), JSON.stringify(options)).toMatchObject({ ok: false, error: "bad-request" });
     }
     expect(host.calls.filter((c) => c.op === "files.pick")).toHaveLength(1);
+  });
+
+  it("are refused with `stopped` once the engine stops the version the frame runs, as its storage is", async () => {
+    const host = memoryHost();
+    let revoked = false;
+    const checks: { ref: string; digest: string }[] = [];
+    host.running = (digest) => ({
+      ...host,
+      runnable: async (ref) => { checks.push({ ref, digest }); if (revoked) throw new Error("stopped: Its publisher revoked this version"); },
+    });
+    const posted: Record<string, unknown>[] = [];
+    const broker = createBroker({
+      host,
+      launch: { ref: REF, digest: "d", version: "1.0.0", title: "Cinema", permissions: ["files"], entry: "<p>app</p>", chat: null },
+      view: { theme: () => "dark", locale: () => "pt-BR" },
+      post: (message) => posted.push(message as Record<string, unknown>),
+      stopped: () => {},
+    });
+    broker.load();
+    broker.message({ id: 0, type: "writing", args: [] });
+    broker.load();
+    let next = 1;
+    const ask = async (type: string, args: unknown[] = []) => {
+      const id = next++;
+      broker.message({ id, type, args });
+      await vi.waitFor(() => expect(posted.some((p) => p.id === id)).toBe(true));
+      return posted.find((p) => p.id === id)!;
+    };
+    host.nextPick = [{ path: "Films/Up.mp4", bytes: bytes(10) }];
+    const [link] = (await ask("files.pick")).value as { id: string }[];
+    expect(await ask("files.list")).toMatchObject({ ok: true });
+    expect(checks).toContainEqual({ ref: REF, digest: "d" });
+
+    revoked = true;
+    host.calls.length = 0;
+    host.nextPick = [{ path: "Films/Up.srt", bytes: bytes(3) }];
+    for (const [type, args] of [["files.pick", []], ["files.list", []], ["files.read", [link!.id, { offset: 0, length: 1 }]]] as const) {
+      expect(await ask(type, [...args]), type).toMatchObject({ ok: false, error: "stopped" });
+    }
+    expect(host.calls.filter((c) => c.op.startsWith("files."))).toEqual([]);
   });
 
   it("pick: one at a time, while the person is still deciding", async () => {
@@ -1055,6 +1166,107 @@ describe("the read lane (WISP 1200 § A read lane to the contact)", () => {
     await ask("files.serve", [id]);
     broker.stop();
     expect(said).toEqual([true, false, true, false]);
+  });
+
+  /** Holds the engine's next serve answer until `release`: the serve has its id, the app not yet. */
+  function holdServe(host: ReturnType<typeof setup>["host"]) {
+    const real = host.ranges!.serve;
+    let release!: () => void, answered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const reached = new Promise<void>((resolve) => { answered = resolve; });
+    host.ranges!.serve = async (...args) => {
+      const out = await real(...args);
+      answered();
+      await gate;
+      return out;
+    };
+    return { reached, release: () => { host.ranges!.serve = real; release(); } };
+  }
+
+  // The engine answers a file served again with the id it holds; an unserve of that id that overtook the serve ended
+  // it in the engine, and the serve then handed the app an id the engine no longer held: the contact read not-served
+  // while the panel said Sharing.
+  it("an unserve sent while a serve of the same file is answered waits for it: the id stays served", async () => {
+    const said: boolean[] = [];
+    const { ask, host, id } = await cinema(undefined, (on) => said.push(on));
+    const first = (await ask("files.serve", [id])).value as string;
+    const held = holdServe(host);
+    const again = ask("files.serve", [id]);
+    await held.reached;
+    const unserved = ask("files.unserve", [first]);
+    held.release();
+    expect((await again).value).toBe(first);
+    expect(await unserved).toMatchObject({ ok: true });
+    expect(host.serves.has(first)).toBe(true);
+    expect(said).toEqual([true]);
+    expect(await ask("files.unserve", [first])).toMatchObject({ ok: true });
+    expect(host.serves.has(first)).toBe(false);
+    expect(said).toEqual([true, false]);
+  });
+
+  it("a serve answered after the app stopped or the contact closed is not kept: the panel does not say Sharing", async () => {
+    const said: boolean[] = [];
+    const { ask, host, id, app, broker } = await cinema(undefined, (on) => said.push(on));
+    host.receive(LINK, { app, o: "open", v: "1.0.0" });
+    let held = holdServe(host);
+    const closed = ask("files.serve", [id]);
+    await held.reached;
+    host.receive(LINK, { app, o: "close" });
+    held.release();
+    expect(await closed).toMatchObject({ ok: false, error: "peer-closed" });
+    expect(said).toEqual([]);
+    held = holdServe(host);
+    // Sent as it is: a stopped app is answered nothing.
+    broker.message({ id: 9_000, type: "files.serve", args: [id] });
+    await held.reached;
+    broker.stop("unresponsive");
+    held.release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(said).toEqual([]);
+  });
+
+  // A stop that came while the serve's file was looked up, or while it waited behind another app's serve, was taken
+  // as the serve's start: it went to the engine after the stop and the stopped panel said Sharing.
+  it("a serve waiting behind another serve when the app stops is not sent", async () => {
+    const said: boolean[] = [];
+    const { ask, host, id, broker, posted } = await cinema(undefined, (on) => said.push(on));
+    host.nextPick = [{ path: "Films/Brave.mp4", bytes: film }];
+    const [other] = (await ask("files.pick")).value as { id: string }[];
+    const asked: string[] = [];
+    const serve = host.ranges!.serve;
+    host.ranges!.serve = (link, ref, file) => { asked.push(file); return serve(link, ref, file); };
+    const held = holdServe(host);
+    broker.message({ id: 9_001, type: "files.serve", args: [id] });
+    await held.reached;
+    broker.message({ id: 9_002, type: "files.serve", args: [other!.id] });
+    // The second one has its file and waits for the first one's turn.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    broker.stop("unresponsive");
+    held.release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(asked).toEqual([id]);
+    expect(said).toEqual([]);
+    expect(posted.filter((p) => (p.message.id as number) >= 9_001)).toEqual([]);
+  });
+
+  it("a serve whose file is still looked up when the app stops is not sent", async () => {
+    const said: boolean[] = [];
+    const { host, id, broker } = await cinema(undefined, (on) => said.push(on));
+    const entry = host.linkedFiles!.entry!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let looking = false;
+    host.linkedFiles!.entry = async (ref, file) => { looking = true; await gate; return entry(ref, file); };
+    const asked: string[] = [];
+    const serve = host.ranges!.serve;
+    host.ranges!.serve = (link, ref, file) => { asked.push(file); return serve(link, ref, file); };
+    broker.message({ id: 9_003, type: "files.serve", args: [id] });
+    await vi.waitFor(() => expect(looking).toBe(true));
+    broker.stop("unresponsive");
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(asked).toEqual([]);
+    expect(said).toEqual([]);
   });
 
   // Each serve kept an id in the broker (and a serve in the engine) until unserve or close, and every id it was ever

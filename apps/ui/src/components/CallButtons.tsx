@@ -1,3 +1,4 @@
+import type { Ref } from "react";
 import { useI18n } from "../contexts/I18nContext";
 import { useToast } from "../hooks/useToast";
 import { Toast } from "./ui/Toast";
@@ -10,13 +11,15 @@ interface CallButtonsProps {
   onCall: (withVideo: boolean) => void;
   /** A phone's header: the voice call alone, as large as ⋮ beside it; the video call is a row of the ⋮ menu. */
   phone?: boolean;
+  /** The voice call button: where the focus goes back when a call answered from elsewhere ends (CallOverlay's returnFocus). */
+  audioRef?: Ref<HTMLButtonElement>;
 }
 
 /**
  * The chat header's call buttons: a voice call and a video call. There is no button for the screen here: it is
  * shared from inside a call, voice or video (CallOverlay).
  */
-export function CallButtons({ blocked, busy, onCall, phone }: CallButtonsProps) {
+export function CallButtons({ blocked, busy, onCall, phone, audioRef }: CallButtonsProps) {
   const { t } = useI18n();
   // `aria-disabled`, not `disabled`: a disabled button gives up the keyboard focus, and the call that ends has nowhere
   // to give it back; nor is it reached at all, so the reason in its title (its description, the label being its name)
@@ -28,14 +31,18 @@ export function CallButtons({ blocked, busy, onCall, phone }: CallButtonsProps) 
     if (blocked) why.show(blocked);
     else if (!busy) onCall(withVideo);
   };
+  // The full header (a desktop, a wide column): a thumb's 44 px on any touch screen, a phone on its side or a tablet
+  // too, where `max-md` alone left them 34 px.
+  const wide = "p-2 touch:p-0 touch:w-[44px] touch:h-[44px] touch:flex touch:items-center touch:justify-center";
   const offLook = "aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:hover:text-text-secondary aria-disabled:hover:bg-transparent";
   return (
     <>
       {/* Audio call button */}
       <button
+        ref={audioRef}
         onClick={() => press(false)}
         aria-disabled={off || undefined}
-        className={`${phone ? "w-[44px] h-[44px] flex items-center justify-center" : "p-2 max-md:px-2 max-md:py-2.5"} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer ${offLook}`}
+        className={`${phone ? "w-[44px] h-[44px] flex items-center justify-center" : wide} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer ${offLook}`}
         title={blocked ?? t("calls.audio")}
         aria-label={t("calls.audio")}
         data-testid="call-audio"
@@ -57,7 +64,7 @@ export function CallButtons({ blocked, busy, onCall, phone }: CallButtonsProps) 
       {!phone && <button
         onClick={() => press(true)}
         aria-disabled={off || undefined}
-        className={`p-2 max-md:px-2 max-md:py-2.5 text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer ${offLook}`}
+        className={`${wide} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer ${offLook}`}
         title={blocked ?? t("calls.video")}
         aria-label={t("calls.video")}
         data-testid="call-video"

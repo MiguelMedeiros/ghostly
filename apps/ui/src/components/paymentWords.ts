@@ -5,7 +5,7 @@ import { groupPayStatus, groupPayTitle } from "../lib/groupPayments";
 import type { Translate } from "../contexts/I18nContext";
 import { formatAmount, formatDecimal, formatTokenAmount } from "../lib/amount";
 import { problemLine } from "../lib/problemText";
-import type { ChatPayment, WalletState } from "../lib/platform";
+import type { ChatPayment, WalletNetwork, WalletState } from "../lib/platform";
 import { satsIn } from "./NetworkTag";
 
 /** A payment's state in the app's language, as a review and a wallet's list of payments say it. */
@@ -75,6 +75,10 @@ export function paymentIsTest(payment: ChatPayment, state: WalletState | null | 
   return !!payment.invoice && (decodeBolt11(payment.invoice)?.network ?? "bitcoin") !== "bitcoin";
 }
 
+/** The network of a payment's money, as its bubble says it (paymentIsTest). */
+export const paymentNetwork = (payment: ChatPayment, state: WalletState | null | undefined): WalletNetwork =>
+  paymentIsTest(payment, state) ? "testnet" : "mainnet";
+
 /** What a payment's bubble is titled: who sent or asked whom. */
 export const paymentTitle = (t: Translate, payment: Pick<ChatPayment, "kind" | "direction">): string =>
   t(payment.kind === "request" ? (payment.direction === "out" ? "payments.bubble.title.youRequested" : "payments.bubble.title.requests") : payment.direction === "out" ? "payments.bubble.title.youSent" : "payments.bubble.title.sentYou");
@@ -92,9 +96,10 @@ export function paymentLine(t: Translate, payment: ChatPayment, state: WalletSta
 
 /**
  * Where a payment or a request stands, as its bubble's state line says it: "Paid", "Taken back · <why>", "Lightning
- * payment pending…". Empty for a request taken back with nothing to say (its bubble shows no state then).
+ * payment pending…". Empty for a request taken back with nothing to say (its bubble shows no state then). `network`:
+ * the payment's (paymentIsTest), for the sats its error names.
  */
-export function paymentStateLine(t: Translate, payment: ChatPayment, expired = false): string {
+export function paymentStateLine(t: Translate, payment: ChatPayment, expired = false, network?: WalletNetwork): string {
   const outgoing = payment.direction === "out";
   // An expired request says so and what is left to do; its old error is no longer the news.
   if (expired) return `${t("payments.bubble.state.request.expired")} · ${t(outgoing ? "payments.bubble.expiredNext.mine" : "payments.bubble.expiredNext.theirs")}`;
@@ -105,7 +110,7 @@ export function paymentStateLine(t: Translate, payment: ChatPayment, expired = f
     : payment.closed ? t("payments.bubble.state.closed")
     : payment.kind === "payment" ? t(`payments.bubble.state.payment.${payment.state}`)
     : payment.state === "reclaimed" ? "" : t(`payments.bubble.state.request.${payment.state}`);
-  return payment.error && payment.state !== "settled" ? `${label} · ${problemLine(payment.error, t)}` : label;
+  return payment.error && payment.state !== "settled" ? `${label} · ${problemLine(payment.error, t, "generic", network)}` : label;
 }
 
 /** How much a group's payment note is for: "21 test sats", "1.5 USDT". */
@@ -113,9 +118,12 @@ export const groupPayAmount = (note: GroupPayNote, t: Translate): string => note
   ? `${formatTokenAmount(note.amount, note.decimals, t.language)} ${note.unit === "testusdt" ? t("payments.group.testUsdt") : "USDT"}`
   : `${formatAmount(Number(note.amount), t.language)} ${satsIn(t, note.test ? "testnet" : "mainnet", Number(note.amount))}`;
 
-/** A group's payment note read out as it changes (MessageAnnouncer): who pays whom, how much, and where it stands now. */
-export const groupPayNoteLine = (note: GroupPayNote, group: GroupView, t: Translate): string =>
-  `${groupPayTitle(note, group, t)} · ${groupPayAmount(note, t)} · ${groupPayStatus(note, group, t).text}`;
+/**
+ * A group's payment note read out as it changes (MessageAnnouncer): who pays whom, how much, and where it stands now.
+ * `mine`: every key I held in the group (`groupPayTitle`).
+ */
+export const groupPayNoteLine = (note: GroupPayNote, group: GroupView, t: Translate, mine?: ReadonlySet<string>): string =>
+  `${groupPayTitle(note, group, t, mine)} · ${groupPayAmount(note, t)} · ${groupPayStatus(note, group, t, mine).text}`;
 
 /**
  * The English line the app keeps with a payment's message (Chat.tsx, the engine's payments.ts): "⚡ 1,000 sats",

@@ -1,9 +1,9 @@
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { quarantined } from "../../vitest.shared.ts";
-import { ALONE, WORKERS, appSuites, integrationFiles, integrationLeft, packages, reportTimes, slowWarnings, split, staleWarning, unlistedAlone } from "../test-shards.mjs";
+import { ALONE, SETUP, WORKERS, appSuites, integrationFiles, integrationLeft, packages, reportName, reportTimes, slowWarnings, split, staleWarning, unlistedAlone } from "../test-shards.mjs";
 
 const unit = (id: string, files: string[], alone = false) => ({ id, dir: id, files, alone });
 
@@ -51,6 +51,19 @@ describe("the packages shards", () => {
     // Every file once, and the same split whatever order the units come in.
     expect(shards.flatMap((s) => s.units.flatMap((u) => u.files)).sort()).toEqual(Object.keys(seconds).sort());
     expect(split([unit("d", ["d1"]), unit("c", ["c1"]), { ...big }], seconds, 3)).toEqual(shards);
+  });
+
+  it("cut a package that would take the least loaded shard over its share, even one lighter than the share", () => {
+    // 2026-12-06, the integration run on two runners: twoPeers alone (124 s, weighing 373), the CLI's files (666) and
+    // the browser's (523), each under the share (781). Whole, the browser went beside twoPeers: 896 s against 666, and
+    // the next medians took that runner to 956, over the 950 s pin below. Here: long, a and b, the same way.
+    const seconds = { a1: 200, a2: 180, a3: 160, a4: 100, b1: 160, b2: 140, b3: 120, b4: 80, long: 120 };
+    const shards = split([unit("a", ["a1", "a2", "a3", "a4"]), unit("b", ["b1", "b2", "b3", "b4"]), unit("long", ["long"], true)], seconds, 2);
+    expect(shards.map((s) => s.load)).toEqual([740, 760]);
+    expect(shards.map((s) => s.units.map((u) => [u.id, u.files, u.whole]))).toEqual([
+      [["long", ["long"], undefined], ["b", ["b1", "b2", "b4"], false]],
+      [["a", ["a1", "a2", "a3", "a4"], undefined], ["b", ["b3"], false]],
+    ]);
   });
 
   it("keep a cut package whole when all its files land on one shard", () => {
@@ -127,6 +140,18 @@ describe("the packages shards", () => {
     const runs = [report("a.json", [[file, 10], [other, 4]]), report("b.json", [[file, 40], [other, 6]]), report("c.json", [[file, 12]])];
     expect(reportTimes(runs)).toEqual({ [file]: 12, [other]: 5 });
   });
+
+  // `--record <artifact>/*.json`, as the warnings say it, reads only the reports right in each artifact: the CLI's and
+  // the SDK's (`@ghostlytools/`) went one folder down, `@ghostlytools/cli.json`, and their times were never recorded.
+  it("write each unit's report right in --report-dir, one name per unit", () => {
+    const units = [...packages().map((p) => unit(p.name, [])), ...appSuites().map((s) => unit(s.name, [])), ...ALONE.map((f) => unit(f, [f], true))];
+    const names = units.map(reportName);
+    expect(names.filter((name) => !/^[\w.-]+\.json$/.test(name))).toEqual([]);
+    expect(new Set(names).size).toBe(units.length);
+    expect(reportName(unit("@ghostlytools/cli", []))).toBe("cli.json");
+    expect(reportName(unit("test:ui", []))).toBe("ui.json");
+    expect(reportName(unit("packages/cli/test/twoPeers.test.ts", [], true))).toBe("twoPeers.json");
+  });
 });
 
 describe("the integration tests", () => {
@@ -145,12 +170,32 @@ describe("the integration tests", () => {
   it("are out of the shards' and the draft tier's Vitests (GHOSTLY_INTEGRATION=0) and in a plain npm test", () => {
     const cli = join(repo, "packages/cli");
     vi.stubEnv("GHOSTLY_INTEGRATION", "0");
-    expect(quarantined(undefined, cli)).toContain("test/twoPeers.test.ts");
-    expect(quarantined(undefined, cli)).not.toContain("test/connectionError.test.ts");
+    expect(quarantined(cli)).toContain("test/twoPeers.test.ts");
+    expect(quarantined(cli)).not.toContain("test/connectionError.test.ts");
     vi.stubEnv("GHOSTLY_INTEGRATION", "1");
-    expect(quarantined(undefined, cli)).not.toContain("test/twoPeers.test.ts");
+    expect(quarantined(cli)).not.toContain("test/twoPeers.test.ts");
     vi.stubEnv("GHOSTLY_INTEGRATION", undefined);
-    expect(quarantined(undefined, cli)).not.toContain("test/twoPeers.test.ts");
+    expect(quarantined(cli)).not.toContain("test/twoPeers.test.ts");
+  });
+
+  // 2026-11-23: on one runner (--integration 1 1) the job took a median 563 s over 88 green runs, the slowest of the run
+  // in 85 of them (Desktop on macOS, next, 428 s): twoPeers 125 s, the CLI's 226 s and the browser's 183 s one after
+  // another. Each runner of CI's job gets at most this much test time, about 5 minutes on the runner.
+  it("run on as many runners as ci.yml's Integration tests matrix lists, none with more than 950 s of test time", () => {
+    const ci = readFileSync(join(repo, ".github/workflows/ci.yml"), "utf8");
+    const job = /\n {2}integration-tests:\n([\s\S]*?)\n {2}\S/.exec(ci)?.[1] ?? "";
+    const runners = /\n {8}shard: \[([\d, ]+)\]/.exec(job)?.[1].split(",").map(Number) ?? [1];
+    const of = runners.length;
+    const seconds = JSON.parse(readFileSync(join(repo, "tools/scripts/test-durations.json"), "utf8"));
+    const list = integrationFiles();
+    const byPackage = [...new Set(list.filter((f) => !ALONE.includes(f)).map((f) => f.split("/").slice(0, 2).join("/")))];
+    const units = [...byPackage.map((dir) => unit(dir, list.filter((f) => f.startsWith(`${dir}/`) && !ALONE.includes(f)))), ...ALONE.map((f) => unit(f, [f], true))];
+    const shards = split(units, seconds, of);
+    expect(shards.map((s) => Math.round(s.load)).filter((load) => load > 950), `${of} runner(s)`).toEqual([]);
+    expect(shards[0].units[0].id).toBe(ALONE[0]);
+    expect(runners).toEqual(Array.from({ length: of }, (_, i) => i + 1));
+    expect(job).toContain(`name: Integration tests (\${{ matrix.shard }}/${of})`);
+    expect(job).toContain(`node tools/scripts/test-shards.mjs --integration \${{ matrix.shard }} ${of} `);
   });
 
   it("refuse a listed file no package's Vitest lists, but not one tools/scripts/quarantine.json holds", () => {
@@ -158,6 +203,28 @@ describe("the integration tests", () => {
     expect(integrationLeft([unit("cli", [a])], [a, b], [])).toEqual([b]);
     expect(integrationLeft([unit("cli", [a])], [a, b], [b])).toEqual([]);
     expect(integrationLeft([unit("cli", [a]), unit(b, [b], true)], [a, b], [])).toEqual([]);
+  });
+
+  it("warn of a slow or unrecorded file without shards on one runner, naming the artifacts CI's two runners upload, and as shards on more", () => {
+    // The integration tests on one runner (--integration 1 1, the nightly) have no shard to be uneven and upload no
+    // reports: their times come from ci.yml's two Integration runners, whose artifacts are "integration-test-reports-1"
+    // and "-2" (no "integration-test-reports"), half the files each. Split (--integration <shard> 2), they are shards.
+    const dir = mkdtempSync(join(tmpdir(), "test-shards-"));
+    const file = "packages/cli/test/twoPeers.test.ts";
+    const report = join(dir, "twoPeers.json");
+    writeFileSync(report, JSON.stringify({ testResults: [{ name: join(repo, file), status: "passed", startTime: 1000, endTime: 1000 + 300_000 }] }));
+    const warnings = (of: number) => [slowWarnings([report], { [file]: 100 }, "integration", of)[0], staleWarning([unit("@ghostly/cli", ["new1", "new2"])], {}, "integration", of)];
+    for (const warning of warnings(1)) {
+      expect(warning).toContain("so the integration run orders its packages by out-of-date times: ");
+      expect(warning).not.toMatch(/shards are uneven|integration-test-reports(?![-\w])|test-reports-\*/);
+    }
+    const [slow, stale] = warnings(1);
+    expect(stale).toContain("download the integration-test-reports-1 and integration-test-reports-2 artifacts of a green CI run (both: each holds half the files; the nightly uploads none)");
+    expect(stale).toMatch(/--record integration-test-reports-1\/\*\.json integration-test-reports-2\/\*\.json\.$/);
+    // A run on one runner with --report-dir has its own reports to record, not an artifact.
+    expect(slow).toContain("--record this run's reports (node tools/scripts/test-shards.mjs --record <report-dir>/*.json)");
+    for (const warning of warnings(2)) expect(warning).toContain("so the integration shards are uneven: ");
+    for (const warning of warnings(2)) expect(warning).toContain("integration-test-reports-* artifacts");
   });
 });
 
@@ -175,10 +242,28 @@ describe("the app shards", () => {
     const ui = { ...unit("test:ui", ["u1", "u2", "u3", "u4"]), whole: true };
     const shards = split([ui, { ...unit("test:matrix", ["m1"]), whole: true }, { ...unit("test:scripts", ["s1"]), whole: true }], seconds, 3);
     // The UI's 390 s are over the 150 s each shard gets: whole, one runner would take 390 and the others 60 and 1.
-    expect(shards.map((s) => s.load)).toEqual([121, 160, 170]);
+    // Each UI file weighs its setup too (SETUP): one of them on each of the first two shards, two on the third.
+    const setup = SETUP["test:ui"];
+    expect(shards.map((s) => s.load)).toEqual([121 + setup, 160 + setup, 170 + 2 * setup]);
     expect(shards.flatMap((s) => s.units.flatMap((u) => u.files)).sort()).toEqual(Object.keys(seconds).sort());
     expect(shards.every((s) => s.units.some((u) => u.id === "test:ui" && !u.whole))).toBe(true);
     const many = Array.from({ length: 5 }, (_, i) => `new${i}`);
     expect(staleWarning([unit("test:ui", many)], {}, "app")).toContain("so the app shards are uneven: download the app-test-reports-* artifacts");
+  });
+
+  it("weigh a UI file by its setup too, so the shard with test:scripts is not filled up with the lightest UI files", () => {
+    // 2026-12-10: by their records alone, the scripts' shard got 351 of the lightest UI files, the others 283 each, and
+    // it ran 40-80 s longer. Here: by records alone, the scripts' shard would get 30 light files, the other 10 and h1.
+    const light = Array.from({ length: 40 }, (_, i) => `l${String(i).padStart(2, "0")}`);
+    const seconds = { h1: 60, s1: 40, ...Object.fromEntries(light.map((f) => [f, 1])) };
+    const ui = { ...unit("test:ui", ["h1", ...light]), whole: true };
+    const shards = split([ui, { ...unit("test:scripts", ["s1"]), whole: true }], seconds, 2);
+    const uiFiles = (s: (typeof shards)[number]) => s.units.find((u) => u.id === "test:ui")?.files.length ?? 0;
+    const scripts = shards.find((s) => s.units.some((u) => u.id === "test:scripts"))!;
+    const other = shards.find((s) => s !== scripts)!;
+    expect([uiFiles(scripts), uiFiles(other)]).toEqual([24, 17]);
+    // Each shard's load is what it costs with every UI file's setup: within a file of each other.
+    expect(Math.abs(scripts.load - other.load)).toBeLessThanOrEqual(1 + SETUP["test:ui"]);
+    expect(scripts.load + other.load).toBeCloseTo(60 + 40 + 40 + 41 * SETUP["test:ui"]);
   });
 });

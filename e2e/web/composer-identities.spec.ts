@@ -1,4 +1,4 @@
-import type { Locator } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, test, type Peer } from "../support/fixtures";
 import { injectNostrSigner } from "../support/nostrSigner";
 import { closeIdentities, openIdentities, shareIdentity, theirFace, turnMine, turnTheirs } from "../support/identities";
@@ -297,4 +297,91 @@ test("on a 320 px phone the title and validity of an ID card's back are whole in
     expect(await cut(theirs), `${language}: the contact's card's back`).toEqual([]);
     await closeIdentities(bob);
   }
+});
+
+/** The theme as Settings sets it (as chat-lines-contrast.spec.ts does), once its colour transitions have run. */
+async function theme(page: Page, scheme: string, colorTheme: string) {
+  await page.evaluate(async ([scheme, colorTheme]) => {
+    document.documentElement.setAttribute("data-theme", scheme);
+    document.documentElement.setAttribute("data-color-theme", colorTheme);
+    document.documentElement.style.colorScheme = scheme;
+    await new Promise(requestAnimationFrame);
+    await Promise.all(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished.catch(() => {})));
+  }, [scheme, colorTheme]);
+}
+
+/**
+ * A line's words against the card as drawn behind them (WCAG 2 contrast), the lowest over its box: the back is a
+ * gradient, which axe leaves out. Every word of its paragraph is hidden for the shot of what is behind them: a line
+ * that wraps has a box over its neighbour's words too.
+ */
+async function contrast(line: Locator): Promise<number> {
+  const ink = await line.evaluate((el) => getComputedStyle(el).color);
+  const hide = (show: boolean) => line.evaluate((el, show) => {
+    const paragraph = el.closest("p") ?? el;
+    for (const at of [paragraph, ...paragraph.querySelectorAll<HTMLElement>("*")]) {
+      if (show) at.style.removeProperty("color"); else at.style.setProperty("color", "transparent", "important");
+    }
+  }, show);
+  await hide(false);
+  const shot = (await line.screenshot({ animations: "disabled" })).toString("base64");
+  await hide(true);
+  return line.page().evaluate(async ([shot, ink]) => {
+    const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${shot}`)).blob());
+    const canvas = document.createElement("canvas");
+    [canvas.width, canvas.height] = [image.width, image.height];
+    const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+    ctx.drawImage(image, 0, 0);
+    const pixels = ctx.getImageData(0, 0, image.width, image.height).data;
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = ink;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+    const luminance = (r: number, g: number, b: number) => {
+      const channel = (c: number) => ((c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+    };
+    const words = luminance(r, g, b);
+    let worst = Infinity;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const [hi, lo] = [words, luminance(pixels[i], pixels[i + 1], pixels[i + 2])].sort((x, y) => y - x);
+      worst = Math.min(worst, (hi + 0.05) / (lo + 0.05));
+    }
+    return Math.round(worst * 100) / 100;
+  }, [shot, ink] as const);
+}
+
+test("the turned card's coloured lines, verified by the contact and its last days, read at 4.5:1 on the dark card in every theme", { tag: ["@feature:proofs.composer", "@feature:proofs.expiry", "@feature:app.theme"] }, async ({ peer }) => {
+  const [alice, bob] = await Promise.all([peer("cid-ink-alice"), peer("cid-ink-bob")]);
+  await injectNostrSigner(alice);
+  await pair(alice, bob);
+  const withBob = await chatId(alice);
+  await go(alice, "#/identities");
+  await alice.page.getByTestId("identities-new").click();
+  const add = alice.page.getByTestId("add-identity");
+  await add.getByTestId("add-identity-nostr").click();
+  await choose(add.getByTestId("add-identity-validity"), "7");
+  await add.getByTestId("add-identity-start").click();
+  await expect(add).toHaveCount(0);
+  await go(alice, withBob);
+  await shareIdentity(alice, "Nostr");
+
+  // Six and a half days on, it is in its last day: the back says so beside "verified by your contact".
+  await alice.page.clock.setFixedTime(Date.now() + 6.5 * 86_400_000);
+  const mine = await turnMine(alice, "Nostr");
+  const lines = [mine.getByTestId("composer-identity-status"), mine.getByTestId("composer-identity-expiring")];
+  await expect(lines[0]).toHaveText("Shared · verified by your contact");
+  await expect(lines[1]).toContainText("Expires in 1 day");
+
+  const failures: string[] = [];
+  for (const colorTheme of ["classic", "cyan", "purple", "monochrome"]) {
+    for (const scheme of ["dark", "light"]) {
+      await theme(alice.page, scheme, colorTheme);
+      for (const line of lines) {
+        const ratio = await contrast(line);
+        if (ratio < 4.5) failures.push(`${colorTheme} ${scheme} "${(await line.textContent())?.trim()}": ${ratio}:1 < 4.5:1`);
+      }
+    }
+  }
+  expect(failures, failures.join("\n")).toEqual([]);
 });
