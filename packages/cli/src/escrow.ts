@@ -131,13 +131,19 @@ function parseEvidenceSpecs(raw: readonly string[]): EscrowEvidenceWire[] {
   return evidence;
 }
 
-function checkApprovalOutcome<T extends { status: string; preview?: { feeSats?: number } }>(res: T, action: string): T {
+function checkApprovalOutcome<T extends { status: string; preview?: { feeSats?: number; proposalId?: string } }>(
+  res: T,
+  action: string,
+): T {
   if (res.status === "approval_required") {
     // A deposit's confirm can name the fee shown, so the wallet never sends it at a higher one (`escrow.fund` `maxFee`).
+    // A co-sign's confirm names the proposal shown, so it never co-signs one put in its place.
     const confirm =
       action === "fund" && typeof res.preview?.feeSats === "number"
         ? `--confirm --max-fee ${res.preview.feeSats}`
-        : "--confirm";
+        : typeof res.preview?.proposalId === "string"
+          ? `--confirm --proposal-id ${res.preview.proposalId}`
+          : "--confirm";
     throw new CliError(
       "confirm",
       `Owner approval required for escrow ${action}: configure escrowOwnerChat (WISP 406) or pass ${confirm}`,

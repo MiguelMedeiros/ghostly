@@ -900,6 +900,81 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     for (const p of Object.values(peers)) p.ops.stop();
   });
 
+  it("co-signs on a confirm only the proposal its preview showed: a proposal swapped in before the confirm is shown again", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_150,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    peers.buyer.settings.escrowAutoApproveSats = 0;
+
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Confirm what was shown",
+      network: "signet",
+      amountSats: 60_000,
+      terms: "The buyer's confirm co-signs the award it was shown",
+    });
+    const escrowId = proposed.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.arbitrator.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+    });
+    const lockbox = (await peers.buyer.ops.escrowStatus({ id: escrowId })).recomputedAddress!;
+    chain.utxosByAddress.set(lockbox.toLowerCase(), [{ txid: "34".repeat(32), vout: 0, sats: 60_000, confirmations: 1 }]);
+    for (const p of [peers.buyer, peers.seller, peers.arbitrator]) await p.ops.pollEscrowNow(escrowId);
+    await peers.buyer.ops.escrowDispute({ id: escrowId, reason: "Not delivered" });
+
+    const fullAward = await peers.arbitrator.ops.escrowArbitrate({ id: escrowId, award: "buyer" });
+    expect(fullAward.status).toBe("proposed");
+
+    // The buyer is shown the award paying it the whole collateral.
+    const shown = await peers.buyer.ops.escrowRefund({ id: escrowId });
+    expect(shown.status).toBe("approval_required");
+    expect(shown.preview).toMatchObject({ action: "refund", proposalId: fullAward.proposalId });
+    const roles = peers.buyer.ops["records"].get(escrowId)!.machine.roles;
+    const buyerPayout = roles.buyer.payoutAddress!;
+    expect(shown.preview!.outputs).toEqual([{ address: buyerPayout, sats: 60_000 - shown.preview!.feeSats }]);
+
+    // Before the buyer confirms, the arbitrator replaces it with an award paying the buyer 546 sats.
+    const swapped = await peers.arbitrator.ops.escrowArbitrate({
+      id: escrowId,
+      outputs: [{ address: buyerPayout, sats: 546 }],
+      restTo: roles.seller.payoutAddress!,
+    });
+    expect(swapped.status).toBe("proposed");
+    expect(peers.buyer.ops["records"].get(escrowId)!.machine.arbitratorProposal?.proposalId).toBe(swapped.proposalId);
+
+    // A confirm that names no proposal co-signs none: the new award is shown instead.
+    const reshown = await peers.buyer.ops.escrowRefund({ id: escrowId, confirmedOwner: true });
+    expect(reshown.status).toBe("approval_required");
+    expect(reshown.preview).toMatchObject({ action: "refund", proposalId: swapped.proposalId });
+    expect(reshown.preview!.outputs).toContainEqual({ address: buyerPayout, sats: 546 });
+    // A confirm that names the award shown first, now gone, is refused and proposes nothing in its place.
+    const messagesBefore = peers.buyer.messages.get(groupLinkId)!.length;
+    await expect(
+      peers.buyer.ops.escrowRefund({ id: escrowId, proposalId: fullAward.proposalId, confirmedOwner: true }),
+    ).rejects.toThrow(PlsEscrowError);
+    expect(peers.buyer.messages.get(groupLinkId)!.length).toBe(messagesBefore);
+    expect(chain.broadcastedTxs).toEqual([]);
+
+    // A confirm that names the award shown co-signs it.
+    const done = await peers.buyer.ops.escrowRefund({
+      id: escrowId,
+      proposalId: reshown.preview!.proposalId,
+      confirmedOwner: true,
+    });
+    expect(done).toMatchObject({ status: "completed", proposalId: swapped.proposalId });
+    expect(chain.broadcastedTxs).toHaveLength(1);
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
   it("rejects spoofed group sender frames, latches addressMismatch on tampered cards/joins, and refuses Mainnet & address reuse", async () => {
     const chain: MockChainState = {
       tipHeight: 850_200,
@@ -3062,8 +3137,12 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     // Buyer + Seller co-sign cooperative release -> settles to Seller's fallbackPayoutAddress!
     peers.buyer.settings.escrowAutoApproveSats = 0;
     peers.seller.settings.escrowAutoApproveSats = 0;
-    await peers.buyer.ops.escrowRelease({ id: sweepEscrowId, confirmedOwner: true });
-    const relDone = await peers.seller.ops.escrowRelease({ id: sweepEscrowId, confirmedOwner: true });
+    const relProposed = await peers.buyer.ops.escrowRelease({ id: sweepEscrowId, confirmedOwner: true });
+    const relDone = await peers.seller.ops.escrowRelease({
+      id: sweepEscrowId,
+      proposalId: relProposed.proposalId,
+      confirmedOwner: true,
+    });
     expect(relDone.status).toBe("completed");
 
     const sellerFallbackAddr = (await peers.seller.ops.escrowStatus({ id: sweepEscrowId })).roles.seller
@@ -3172,8 +3251,12 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     ]);
     await peers.buyer.ops.escrowFund({ id: legacyId, txHex: legFundHex });
     await peers.seller.ops.pollEscrowNow(legacyId);
-    await peers.buyer.ops.escrowRelease({ id: legacyId, confirmedOwner: true });
-    const legRelDone = await peers.seller.ops.escrowRelease({ id: legacyId, confirmedOwner: true });
+    const legProposed = await peers.buyer.ops.escrowRelease({ id: legacyId, confirmedOwner: true });
+    const legRelDone = await peers.seller.ops.escrowRelease({
+      id: legacyId,
+      proposalId: legProposed.proposalId,
+      confirmedOwner: true,
+    });
     expect(legRelDone.status).toBe("completed");
     chain.utxosByAddress.set(legacyDerived.address.toLowerCase(), []);
     chain.outspends.set(`${legFundTxid}:0`, {

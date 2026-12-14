@@ -1225,6 +1225,57 @@ describe("Security & UX hardening invariants (< 3 keys, expectedContract, disput
     });
   });
 
+  it("confirms a release naming the proposal its preview showed, and shows a proposal that took its place before confirming again", async () => {
+    const fundedCard = makeCard({ state: "funded_confirmed", confirmations: 2 });
+    const fundedView = makeView(fundedCard, { state: "funded_confirmed", myRole: "buyer", confirmations: 2 });
+    const preview = (outputs: { address: string; sats: number }[], proposalId?: string) => ({
+      escrowId: fundedCard.id,
+      action: "release" as const,
+      network: "signet" as const,
+      amountSats: 85_000,
+      feeSats: 200,
+      outputs,
+      ...(proposalId ? { proposalId } : {}),
+    });
+    const shown = [
+      preview([{ address: SELLER_PAYOUT, sats: 84_800 }], "sp_shown00001"),
+      preview([{ address: SELLER_PAYOUT, sats: 546 }, { address: BUYER_PAYOUT, sats: 84_254 }], "sp_swapped001"),
+    ];
+    const releaseCalls: { proposalId?: string; confirmedOwner?: boolean }[] = [];
+    const { user, engine } = renderApp(<EscrowCard card={fundedCard} linkId="group:grp_test" />);
+    engine.on("escrowStatus", () => fundedView);
+    engine.on("escrowRelease", (params) => {
+      releaseCalls.push(params);
+      // The engine co-signs only the open proposal the confirm names: by the first confirm another one is open.
+      const open = releaseCalls.length === 1 ? shown[0]! : shown[1]!;
+      if (params.confirmedOwner && params.proposalId === open.proposalId) {
+        return { status: "completed", escrow: fundedView, txid: "ee".repeat(32) } satisfies EscrowActionResult;
+      }
+      return { status: "approval_required", escrow: fundedView, preview: open } satisfies EscrowActionResult;
+    });
+
+    await user.click(await screen.findByTestId("escrow-action-release"));
+    const confirmModal = await screen.findByTestId("escrow-action-modal");
+    await waitFor(() =>
+      expect(within(confirmModal).getByTestId("escrow-confirm-output-0")).toHaveTextContent("84,800 sats"),
+    );
+    await user.click(within(confirmModal).getByTestId("escrow-confirm-submit"));
+
+    await waitFor(() => expect(releaseCalls).toHaveLength(2));
+    expect(releaseCalls[1]).toMatchObject({ proposalId: "sp_shown00001", confirmedOwner: true });
+    // Asked again: the modal now shows the proposal that is open.
+    await waitFor(() =>
+      expect(within(screen.getByTestId("escrow-action-modal")).getByTestId("escrow-confirm-output-0")).toHaveTextContent(
+        "546 sats",
+      ),
+    );
+    await user.click(within(screen.getByTestId("escrow-action-modal")).getByTestId("escrow-confirm-submit"));
+
+    await waitFor(() => expect(releaseCalls).toHaveLength(3));
+    expect(releaseCalls[2]).toMatchObject({ proposalId: "sp_swapped001", confirmedOwner: true });
+    await waitFor(() => expect(screen.queryByTestId("escrow-action-modal")).not.toBeInTheDocument());
+  });
+
   it("rejects empty (0 B) and > 100 MiB evidence files before calling file.arrayBuffer()", async () => {
     const fundedCard = makeCard({ state: "funded_confirmed", confirmations: 2 });
     const fundedView = makeView(fundedCard, {

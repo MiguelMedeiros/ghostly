@@ -411,6 +411,8 @@ export interface EscrowActionResult {
     amountSats: number;
     feeSats: number;
     outputs: EscrowOutput[];
+    /** The open proposal a confirm co-signs; the confirm names it as `proposalId`. Absent when it proposes a new spend. */
+    proposalId?: string;
   };
 }
 
@@ -3247,6 +3249,7 @@ export class EscrowOps {
     amountSats: number;
     feeSats: number;
     outputs: EscrowOutput[];
+    proposalId?: string;
     ownerLinkId?: string;
     autoApproveSats?: number;
     approvalId?: string;
@@ -3478,6 +3481,7 @@ export class EscrowOps {
         amountSats: params.amountSats,
         feeSats: params.feeSats,
         outputs: params.outputs,
+        ...(params.proposalId !== undefined && { proposalId: params.proposalId }),
       },
     };
   }
@@ -4489,6 +4493,10 @@ export class EscrowOps {
         `Proposal ${params.proposalId} cannot be co-signed by ${myRole} for ${action}`,
       );
     }
+    // A proposal id already used names a proposal that has been replaced or closed: never a new proposal's id.
+    if (!matchedProposal && params.proposalId && m.seenProposalDigests?.[params.proposalId] !== undefined) {
+      throw new PlsEscrowError("invalid_transition", `Proposal ${params.proposalId} is no longer open`);
+    }
 
     if (matchedProposal) {
       const gate = await this.enforceOwnerApprovalGate({
@@ -4497,10 +4505,13 @@ export class EscrowOps {
         amountSats: totalInputs,
         feeSats: matchedProposal.feeSats,
         outputs: matchedProposal.outputs,
+        proposalId: matchedProposal.proposalId,
         ownerLinkId: params.ownerLinkId,
         autoApproveSats: params.autoApproveSats,
         approvalId: params.approvalId,
-        confirmedOwner: params.confirmedOwner,
+        // A confirm co-signs only the proposal it names (the one its preview showed): the slots can change between the
+        // preview and the confirm, so one that names none is shown the open proposal again.
+        confirmedOwner: params.confirmedOwner === true && params.proposalId === matchedProposal.proposalId,
         waitForApproval: params.waitForApproval,
         approvalTimeoutMs: params.approvalTimeoutMs,
       });

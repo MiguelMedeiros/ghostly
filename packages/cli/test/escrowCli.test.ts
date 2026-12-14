@@ -356,6 +356,40 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
     }
   });
 
+  it("escrow.refund and escrow.release ask the confirm to name the proposal shown, and pass it to the engine", async () => {
+    const escrowRefund = vi.fn(async (req: { confirmedOwner?: boolean; proposalId?: string }) =>
+      req.confirmedOwner && req.proposalId === "sp_shown000001"
+        ? { status: "completed", escrow: { id: "esc_gate00003" }, txid: "ab".repeat(32) }
+        : {
+            status: "approval_required",
+            escrow: { id: "esc_gate00003" },
+            preview: { escrowId: "esc_gate00003", action: "refund", feeSats: 150, outputs: [], proposalId: "sp_shown000001" },
+          },
+    );
+    const escrowRelease = vi.fn(async () => ({
+      status: "approval_required",
+      escrow: { id: "esc_gate00003" },
+      preview: { escrowId: "esc_gate00003", action: "release", feeSats: 150, outputs: [] },
+    }));
+    const ctx = {
+      runtime: { server: { node: { getState: () => baseEngineState(), escrowRefund, escrowRelease } } },
+    } as unknown as ApiContext;
+    const call = (method: string, params: Record<string, unknown>) =>
+      callApi(ctx, method, { escrow: "esc_gate00003", ...params }).catch((err: unknown) => err as CliError);
+
+    const asked = (await call("escrow.refund", {})) as CliError;
+    expect(asked).toMatchObject({ code: "confirm", details: { preview: { proposalId: "sp_shown000001" } } });
+    expect(asked.message).toContain("pass --confirm --proposal-id sp_shown000001");
+    await expect(call("escrow.refund", { confirm: true, proposalId: "sp_shown000001" })).resolves.toMatchObject({
+      status: "completed",
+    });
+    expect(escrowRefund.mock.calls[1]![0]).toMatchObject({ confirmedOwner: true, proposalId: "sp_shown000001" });
+
+    // A preview that proposes a new spend names no proposal: a plain --confirm.
+    const release = (await call("escrow.release", {})) as CliError;
+    expect(release.message).toMatch(/pass --confirm$/);
+  });
+
   it("escrow.fund --confirm --max-fee holds the deposit to the fee shown: the engine gets it as maxFeeSats, and a higher fee asks again naming it", async () => {
     const preview = (feeSats: number) => ({
       escrowId: "esc_gate00002",
