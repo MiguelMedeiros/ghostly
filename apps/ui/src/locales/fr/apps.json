@@ -66,6 +66,7 @@
     "title": "Apps avec {{name}}"
   },
   "errors": {
+    "callOn": "Un appel est en cours. Terminez-le pour ouvrir l'app.",
     "damaged": "Ses fichiers sur cet appareil sont endommagés. Récupérez ses fichiers à nouveau.",
     "equivocation": "Ce lien contient une autre copie d'une version que vous avez. Ghostly a gardé la vôtre.",
     "expired": "C'était trop long. Vérifiez l'app à nouveau.",
@@ -217,6 +218,8 @@
   },
   "title": "Apps",
   "view": {
+    "aloneTitle": "{{title}} · app de {{fingerprint}}",
+    "appBy": "App de {{fingerprint}}",
     "back": "Retour à la discussion",
     "beside": "Afficher la discussion",
     "full": "Pleine largeur",

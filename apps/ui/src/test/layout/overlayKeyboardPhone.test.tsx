@@ -56,9 +56,11 @@ type Screen = { width: number; height: number; pointer: "coarse" | "fine" };
 /** Whether `@media <query>` holds on that screen; only the features index.css uses. */
 function holds(query: string, at: Screen) {
   return query.replace(/^@media\s*/, "").split(/\s*,\s*/).some((part) => part.split(/\s+and\s+/).every((test) => {
-    const [, feature, value] = /^\(\s*([a-z-]+)\s*:\s*([^)]+?)\s*\)$/.exec(test.trim()) ?? [];
+    const [, feature, op, value] = /^\(\s*([a-z-]+)\s*(:|<=?|>=?)\s*([^)]+?)\s*\)$/.exec(test.trim()) ?? [];
     const px = parseFloat(value);
-    switch (feature) {
+    switch (op === ":" ? feature : `${feature} ${op}`) {
+      case "width <": return at.width < px;
+      case "width >=": return at.width >= px;
       case "pointer": return value === at.pointer;
       case "min-width": return at.width >= px;
       case "max-width": return at.width <= px;
