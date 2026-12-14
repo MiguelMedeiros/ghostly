@@ -3,9 +3,10 @@ import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { expect } from "vitest";
+import { expect, onTestFinished } from "vitest";
+import { dropRuntimeFolder, privateFolder } from "../../src/privateFolder";
 import { testNetworkEnv } from "./network";
 
 /** The built CLI (test/support/build.ts builds it before the tests). */
@@ -94,23 +95,47 @@ export class Running {
   }
 }
 
-/**
- * A Pkarr relay in this process (as e2e/support/relay.ts): the newest signed packet per key. `delayMs`: how long it
- * takes to answer each request, as a public relay that asks its DHT does.
- */
-export async function localRelay(delayMs = 0): Promise<{ url: string; server: Server; largest: Map<string, number> }> {
-  const packets = new Map<string, Buffer>();
+export interface LocalRelay {
+  url: string;
+  server: Server;
   /** The largest packet each key published, in bytes (its signature and timestamp included). */
-  const largest = new Map<string, number>();
-  const server = createServer((request, response) => {
+  largest: Map<string, number>;
+  /** Each request's method in the order they came ("PUT", "GET"): a test empties it, runs a command, reads it. */
+  requests: string[];
+  /** The key of each PUT, in the order they came. */
+  puts: string[];
+  /** How long it takes to answer each request, as a public relay that asks its DHT does. A test may change it. */
+  delayMs: number;
+  /** It takes each request (and logs it) and never answers it, as a relay that hangs does. */
+  silent: boolean;
+  /** Closes it, open connections (a silent relay's) included. */
+  close(): void;
+}
+
+/**
+ * A Pkarr relay in this process (as e2e/support/relay.ts), with the public relays' rules: a PUT under 72 bytes (a
+ * signature and a timestamp) is refused with 400, and a packet older than the one it has (its sequence at byte 64) is
+ * answered 204 and dropped, so a test sees a CLI that publishes an older or a cut packet as a relay would.
+ */
+export async function localRelay(delayMs = 0): Promise<LocalRelay> {
+  const packets = new Map<string, Buffer>();
+  const server = createServer();
+  const relay: LocalRelay = {
+    url: "", server, largest: new Map(), requests: [], puts: [], delayMs, silent: false,
+    close: () => { server.closeAllConnections(); server.close(); },
+  };
+  server.on("request", (request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (c: Buffer) => chunks.push(c));
     request.on("end", async () => {
-      if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
       const key = new URL(request.url ?? "/", "http://relay").pathname.slice(1);
+      relay.requests.push(request.method ?? "?");
+      if (request.method === "PUT") relay.puts.push(key);
+      if (relay.silent) return;
+      if (relay.delayMs) await new Promise((r) => setTimeout(r, relay.delayMs));
       if (request.method === "PUT") {
         const body = Buffer.concat(chunks), known = packets.get(key);
-        largest.set(key, Math.max(largest.get(key) ?? 0, body.length));
+        relay.largest.set(key, Math.max(relay.largest.get(key) ?? 0, body.length));
         if (body.length >= 72 && (!known || body.readBigUInt64BE(64) >= known.readBigUInt64BE(64))) packets.set(key, body);
         response.writeHead(body.length >= 72 ? 204 : 400).end();
         return;
@@ -120,7 +145,8 @@ export async function localRelay(delayMs = 0): Promise<{ url: string; server: Se
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, server, largest };
+  relay.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return relay;
 }
 
 /** A HyperDHT network on loopback: the value of GHOSTLY_HYPERDHT_BOOTSTRAP. */
@@ -131,3 +157,17 @@ export async function hyperdhtTestnet(): Promise<{ bootstrap: string; destroy():
 }
 
 export const home = (name: string) => mkdtempSync(join(tmpdir(), `ghostly-${name}-`));
+
+/**
+ * A profile's daemon socket, for a test that stands in for the daemon: its folder made as the daemon makes it (host.ts).
+ * Under a long temp folder (a Mac's /var/folders/…) the profile's path is too long for a socket, so it goes to a folder
+ * of its own (`runtimePath`) that nobody has made until a daemon starts, and a listen there fails (EACCES or ENOENT).
+ */
+export function daemonSocket(paths: { dir: string; socket: string }): string {
+  if (dirname(paths.socket) !== paths.dir) {
+    privateFolder(dirname(paths.socket), "the test's daemon will not put its socket there");
+    // As a daemon that stops removes it: after the test's own cleanups (afterEach), so the socket is gone by then.
+    onTestFinished(() => dropRuntimeFolder(paths.socket));
+  }
+  return paths.socket;
+}

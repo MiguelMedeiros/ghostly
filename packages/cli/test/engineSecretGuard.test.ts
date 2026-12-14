@@ -75,12 +75,13 @@ describe("ghostly engine and the secret guard", { timeout: 60_000 }, () => {
       ["escrowMarketPost", { linkId: "nope", listingType: "offer", title: "bike", summary: SEED }],
       ["escrowMarketPost", { linkId: "nope", listingType: "offer", title: "bike", description: SEED }],
       ["escrowDispute", { id: "nope", reason: SEED }],
+      ["escrowDispute", { id: "nope", reason: "see the files", evidence: [{ fileId: "pf_1", name: SEED, sha256: "a".repeat(64), size: 10 }] }],
       ["escrowCancel", { id: "nope", reason: SEED }],
     ];
     for (const [method, params] of escrows) {
       expect(error(await ghostly(["--home", dir, "engine", method, JSON.stringify(params)]), "confirm", 5).message, method).toMatch(new RegExp(`looks like a secret.*call ${method} with --force`));
     }
-    expect((await ghostly(["--home", dir, "engine", "escrowCancel", JSON.stringify(escrows[6][1]), "--force"])).code).not.toBe(5);
+    expect((await ghostly(["--home", dir, "engine", "escrowCancel", JSON.stringify(escrows[7][1]), "--force"])).code).not.toBe(5);
     expect((await ghostly(["--home", dir, "engine", "escrowCancel", JSON.stringify({ id: "nope", reason: "lunch" })])).code).not.toBe(5);
     // Terms leave the device only as their hash, so terms past 16 KiB are not refused by their size, as `escrow propose
     // --terms` takes them, but a seed in them still is.

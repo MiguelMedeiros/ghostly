@@ -20,6 +20,11 @@ vi.mock("../src/engine/paymentAdapters/persistence", async importOriginal => {
     unsealSeed: async (sealed: { ciphertext: number[] }, password: string) => new TextDecoder().decode(mix(new Uint8Array(sealed.ciphertext), password)),
   };
 });
+// Counted: a proof's statement and its hash, worked out again for every proof of the profile each time one was looked up.
+vi.mock("@ghostly/core", async importOriginal => {
+  const real = await importOriginal<typeof import("@ghostly/core")>();
+  return { ...real, identityStatement: vi.fn(real.identityStatement) };
+});
 
 /**
  * The person's own shares and stops, against the contact's per-chat limits: a paired session reads at most
@@ -136,6 +141,24 @@ describe("sharing and stopping many identities at once", () => {
     expect(p.dropped).toEqual({ a: 0, b: 0 });
   });
 
+  it("a profile of 32 proofs answers each challenge without hashing every proof's statement to find the one asked", async () => {
+    const p = pair();
+    const ids = await proofs(p.engines.a, 32);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    p.disconnect();
+    // The last 8 made (the end of the profile's list): each lookup walked the whole list before it.
+    const shared = ids.slice(-8);
+    for (const id of shared) await p.engines.a.share({ linkId: "chat", id });
+    const statements = vi.mocked(identityStatement);
+    statements.mockClear();
+    p.connect();
+    await until(() => p.ledgers.a.shared.every(s => s.status === "accepted"), 5 * MINUTE);
+    expect(statuses(p.ledgers.b.received)).toEqual({ verified: 8 });
+    // Each challenge: the statement presented, and the contact's check of it. It was 33 a challenge at the list's end
+    // (0.45 ms beside the presentation's 0.6 ms signature), for every chat on every reconnect.
+    expect(statements.mock.calls.length).toBeLessThanOrEqual(4 * shared.length);
+  });
+
   it("a stop the contact never answered is sent again, later each time and a bounded number of times; one answered late ends withdrawn", async () => {
     const p = pair();
     const [id] = await proofs(p.engines.a, 1);
@@ -204,6 +227,19 @@ describe("sharing and stopping many identities at once", () => {
     const took = await until(() => p.ledgers.a.shared[0]?.status === "accepted", 2 * IDENTITY_RESEND_MS);
     expect(p.ledgers.b.received[0]?.status).toBe("verified");
     expect(took, "not left for the dead session's resend a minute later").toBeLessThan(5_000);
+    p.disconnect();
+  });
+
+  it("a move to another transport (a new session, no close) keeps what the contact said it verifies: an app of 1.17.5 or older says it once a chat until a close", async () => {
+    const p = pair({ bVerifies: [fakeKey] });
+    await proofs(p.engines.a, 0);
+    p.connect();
+    await vi.waitFor(() => expect(p.engines.a.linkView("chat", true)!.contactProviders).toEqual(["fake-key"]));
+    // The move's session replaces the old one on both sides; the contact's app greets once per chat, so it says nothing.
+    p.state.session = "t".repeat(64);
+    p.engines.a.ready("chat");
+    await vi.waitFor(() => expect(p.sent.a.filter(f => f.t === "idp-hello")).toHaveLength(2));
+    expect(p.engines.a.linkView("chat", true)!.contactProviders).toEqual(["fake-key"]);
     p.disconnect();
   });
 
