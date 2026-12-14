@@ -4573,7 +4573,12 @@ mod tests {
         // `scanned` counts every row inspected, the ones that don't match included (a short query walks every row).
         let mut sparse_batch = Vec::with_capacity(41);
         for i in 0..40 {
-            sparse_batch.push(msg("chat-sparse", &format!("s_{i:04}"), 1_000 + i, "nothing here"));
+            sparse_batch.push(msg(
+                "chat-sparse",
+                &format!("s_{i:04}"),
+                1_000 + i,
+                "nothing here",
+            ));
         }
         sparse_batch.push(msg("chat-sparse", "s_old", 900, "zq at last"));
         store.put_messages(&sparse_batch).unwrap();
@@ -4583,7 +4588,14 @@ mod tests {
         assert!(sparse.messages.is_empty());
         assert_eq!(sparse.scanned, 30);
         let rest = store
-            .search_messages("zq", Some("chat-sparse"), None, 5, sparse.next_cursor.as_ref(), None)
+            .search_messages(
+                "zq",
+                Some("chat-sparse"),
+                None,
+                5,
+                sparse.next_cursor.as_ref(),
+                None,
+            )
             .unwrap();
         assert_eq!(rest.messages[0]["id"], "s_old");
         assert_eq!(rest.scanned, 11);
