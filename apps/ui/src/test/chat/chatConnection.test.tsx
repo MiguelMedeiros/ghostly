@@ -255,6 +255,25 @@ describe("ChatConnection: what the header says", () => {
     expect(within(screen.getByTestId("connection-summary")).getByText("Why").nextSibling).toHaveTextContent("You chose WebRTC for this chat; it is not available now, so the chat uses Iroh.");
   });
 
+  // On a phone at a large text size the name was cut to "…RTC" (Arabic) or "WebR…" (French) beside its mark. jsdom has
+  // no layout, so this pins the classes that keep the name whole; the browser check is in the e2e spec.
+  it("keeps the in-use transport's name whole and lets its mark go under it rather than squeeze beside it", () => {
+    banner({ pairing: ready(), transportRttMs: 13 });
+    const row = screen.getByTestId("connection-option-webrtc");
+    const name = within(row).getByText("WebRTC"), mark = within(row).getByTestId("connection-option-webrtc-mark");
+    expect(mark).toHaveTextContent(/^In use · 13 ms$/);
+    // The name's column never shrinks (only down to the row's width, truncated past that).
+    expect(name).toHaveClass("truncate");
+    expect(name.parentElement).toHaveClass("shrink-0", "max-w-full", "min-w-0");
+    expect(name.parentElement).not.toHaveClass("flex-[0_1_auto]");
+    // Name and mark share a wrapping line; the mark's floor is its longest word, so it goes under when that doesn't fit.
+    expect(mark.parentElement).toBe(name.parentElement!.parentElement);
+    expect(mark.parentElement).toHaveClass("flex-wrap", "min-w-0", "flex-1");
+    expect(mark).toHaveClass("flex-1");
+    expect(mark).not.toHaveClass("min-w-0");
+    expect(mark).not.toHaveClass("basis-0");
+  });
+
   it("keeps the rest under Details, closed: the keys, trust, the live path and the history", () => {
     banner({ pairing: ready(), peerParticipationKey: "saved", transportHistory: [{ at: Date.now(), kind: "live", transport: "webrtc/1", started: true }] }, {}, { myKey: "my-key" });
     const details = screen.getByTestId("connection-details") as HTMLDetailsElement;
@@ -1718,8 +1737,8 @@ describe("the connection Details of a contact with no name", () => {
 // On a phone the panel's own buttons kept the desktop's 36 px (Details 53 × 36, Verify 40-44 × 36, Connection history
 // 127 × 36) and the keys 40 px, while its transport rows are 44 px. happy-dom lays nothing out, so these pin the phone
 // floors, in px as phoneTargetsPx wants (#8056); e2e/web/phone-touch-targets.spec.ts measures them in Chromium.
-describe("ChatConnection on a phone: every button of the panel is a 44 px target", () => {
-  const TALL = "max-md:min-h-[44px]", WIDE = "max-md:min-w-[44px]";
+describe("ChatConnection on a phone or tablet: every button of the panel is a 44 px target", () => {
+  const TALL = "touch:min-h-[44px]", WIDE = "touch:min-w-[44px]";
 
   it("Reconnect", () => {
     banner({ dataLink: "idle", peerOnline: false, peerParticipationKey: "saved" });
@@ -1730,9 +1749,9 @@ describe("ChatConnection on a phone: every button of the panel is a 44 px target
     const many = Array.from({ length: 25 }, (_, i) => ({ at: Date.now() - (25 - i) * 1_000, kind: i % 2 ? "down" as const : "live" as const, transport: "webrtc/1" as const }));
     const { user } = banner({ pairing: ready(), transportHistory: many });
     // A <summary> is a block: the 12 px above and below keep its words in the middle of the 44.
-    expect(screen.getByTestId("connection-details-summary")).toHaveClass(TALL, WIDE, "max-md:py-[12px]");
+    expect(screen.getByTestId("connection-details-summary")).toHaveClass(TALL, WIDE, "touch:py-[12px]");
     const history = screen.getByTestId("connection-history");
-    expect(history.querySelector("summary")).toHaveClass(TALL, "max-md:py-[12px]");
+    expect(history.querySelector("summary")).toHaveClass(TALL, "touch:py-[12px]");
     await user.click(within(history).getByText("Connection history (25)"));
     expect(screen.getByTestId("connection-history-more")).toHaveClass(TALL);
   });
@@ -1742,7 +1761,7 @@ describe("ChatConnection on a phone: every button of the panel is a 44 px target
     // 56 × 43 in Arabic (e2e/web/phone-touch-targets.spec.ts). A margin may grow with the text size: rem is fine.
     banner({ dataLink: "idle", peerOnline: false, peerParticipationKey: "saved" });
     expect(screen.getByTestId("connection-reconnect")).toBeInTheDocument();
-    expect(screen.getByTestId("connection-details-summary")).toHaveClass("max-md:my-1");
+    expect(screen.getByTestId("connection-details-summary")).toHaveClass("touch:my-1");
   });
 
   it("Verify, 40 px wide in Arabic and 2 characters in ja/zh, then The codes match", async () => {

@@ -24,7 +24,7 @@ function blockOf(source: string, query: string): string {
 
 describe("ContactIdentitiesPanel phone sheet safe areas and 44px targets", () => {
   it("pads left, right, and bottom safe areas and bounds top safe-area height", () => {
-    const mobile = blockOf(css, "@media (max-width: 767px)");
+    const mobile = blockOf(css, "@media (width < 768px)");
     expect(mobile).toMatch(/padding-left:\s*env\(safe-area-inset-left\)/);
     expect(mobile).toMatch(/padding-right:\s*env\(safe-area-inset-right\)/);
     expect(mobile).toMatch(/padding-bottom:\s*env\(safe-area-inset-bottom\)/);
@@ -35,13 +35,13 @@ describe("ContactIdentitiesPanel phone sheet safe areas and 44px targets", () =>
   // A phone on its side is 768 px wide or more (874 × 402), as is a tablet: the panel lies beside or over the chat,
   // still under a thumb and over the home indicator.
   it("sizes the controls to 44px on a phone and on any touch screen, after their base sizes", () => {
-    const touch = blockOf(css, "@media (max-width: 767px), (pointer: coarse)");
+    const touch = blockOf(css, "@media (width < 768px), (pointer: coarse)");
     expect(touch).toMatch(/\.contact-panel-close\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px/);
     expect(touch).toMatch(/\.contact-card-action[^{]*\{[^}]*min-height:\s*44px/);
     expect(touch).toMatch(/\.contact-card-nostr\s+button[^{]*\{[^}]*min-height:\s*44px/);
     // Back to cards (FlipTurnButton) is 44 px tall only under 768 px of its own (max-md).
     expect(touch).toMatch(/\.contact-card-back\s+\.deck-flip-turn[^{]*\{[^}]*min-height:\s*44px/);
-    expect(css.indexOf("@media (max-width: 767px), (pointer: coarse)")).toBeGreaterThan(css.indexOf(".contact-card-nostr button"));
+    expect(css.indexOf("@media (width < 768px), (pointer: coarse)")).toBeGreaterThan(css.indexOf(".contact-card-nostr button"));
   });
 
   it("ends the scrolled body clear of the bottom safe area from 768px wide", () => {

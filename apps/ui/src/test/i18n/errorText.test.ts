@@ -617,6 +617,19 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ['That signature is for "git", not "ghostly": run the command with -n ghostly', `${BROWSER}/proofs/providers/ssh.ts`, "`That signature is for \"${parsed.namespace}\", not \"${SSHSIG_NAMESPACE}\": run the command with -n ${SSHSIG_NAMESPACE}`"],
   ["The signature is not over this statement: copy the command again and sign exactly what it shows", `${BROWSER}/proofs/providers/ssh.ts`],
   ...PROOF_REASONS,
+  // The identity engine's own refusals: Check again or Show profile offline, a 33rd identity, a share past expiry.
+  ["Offline: turn the network on to check again", `${BROWSER}/engine/identities.ts`],
+  ["Offline: turn the network on first", `${BROWSER}/engine/identities.ts`],
+  ["No public profile for this identity", `${BROWSER}/engine/identities.ts`],
+  ["No public profile found", `${BROWSER}/engine/identities.ts`],
+  ["Remove an identity first", `${BROWSER}/engine/identities.ts`],
+  ["This identity has expired. Make a new proof in your profile.", `${BROWSER}/engine/identities.ts`],
+  ["This proof was started too long ago. Start again.", `${BROWSER}/engine/identities.ts`],
+  ["Identities can be shared in paired chats only", `${BROWSER}/engine/identities.ts`],
+  ["Connect to this contact first", `${BROWSER}/engine/identities.ts`],
+  ["This profile's data was cleared", `${BROWSER}/engine/identities.ts`],
+  ["Unknown kind of identity", `${BROWSER}/engine/identities.ts`],
+  ["Choose between 1 and 365 days", `${BROWSER}/engine/identities.ts`, "`Choose between 1 and ${p.validity.maxDays} days`"],
   // What the Add dialog's field refuses (agents#2222).
   ["Enter a domain name, like example.com", `${CORE}/domainProofs.ts`],
   ["Enter only the domain name, without a path or port", `${CORE}/domainProofs.ts`],
@@ -672,18 +685,23 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["A contact's app does not open in the browser extension while Hide my IP from contacts is on", "apps/extension/src/background.ts"],
   ["A contact's app does not open in the web app while Hide my IP from contacts is on", "apps/web/src/host.ts"],
   ["The profile locked before the contact's app opened", "apps/ui/src/lib/serviceWindows.ts"],
-  ["Use an https:// relay address: http://relay.example.org/", `${BROWSER}/platform/irohWeb.ts`, "Use an https:// relay address: ${value}"],
-  ["Use an https:// relay address: http://push.example.org/", `${BROWSER}/shared/pushRelay.ts`, "Use an https:// relay address: ${url}"],
-  ["Not a relay address: https://relay.example.org/?key=1", `${BROWSER}/platform/irohWeb.ts`, "Not a relay address: ${value}"],
-  ["Not a relay address: ftp//x", `${BROWSER}/nostr/relays.ts`, "Not a relay address: ${value.slice(0, 40)}"],
+  ["Use an https:// relay address: http://relay.example.org/", `${BROWSER}/platform/irohWeb.ts`, "Use an https:// relay address: ${shownAddress(value)}"],
+  ["Use an https:// relay address: http://push.example.org/", `${BROWSER}/shared/pushRelay.ts`, "Use an https:// relay address: ${shownAddress(url)}"],
+  ["Not a relay address: https://relay.example.org/", `${BROWSER}/platform/irohWeb.ts`, "Not a relay address: ${shownAddress(value)}"],
+  ["Not a relay address: https://relay,example.org/", `${BROWSER}/platform/irohWeb.ts`, "relayHostname(new URL(value).hostname) ? null : `Not a relay address: ${shownAddress(value)}`"],
+  ["Not a relay address: https://push,example.org/", `${BROWSER}/shared/pushRelay.ts`, "relayHostname(parsed.hostname) ? null : `Not a relay address: ${shownAddress(url)}`"],
+  ["Not a relay address: ftp//x", `${BROWSER}/nostr/relays.ts`, "Not a relay address: ${shownAddress(value)}"],
+  ["Not a relay address: (hidden)", `${BROWSER}/nostr/relays.ts`, "Not a relay address: ${shownAddress(value)}"],
   ["Use an https:// relay address: wss://relay.example.org", `${CORE}/relay.ts`, "`Use an https:// relay address: ${line}`"],
   ["Not a relay address: not a url", `${CORE}/relay.ts`, "`Not a relay address: ${line}`"],
   // What Settings, Network refuses before Save, and the engine on it (agents#2373).
   ["Enter a relay address (wss://…)", `${BROWSER}/shared/hyperdhtRelay.ts`],
   ["Use a wss:// relay address", `${BROWSER}/shared/hyperdhtRelay.ts`],
-  ["Not a relay address: wss://relay.example.org/?key=1", `${BROWSER}/shared/hyperdhtRelay.ts`, "Not a relay address: ${url}"],
-  [`Use a shorter relay address: wss://${"a".repeat(121)}`, `${BROWSER}/shared/hyperdhtRelay.ts`, "Use a shorter relay address: ${url}"],
-  [`Use a shorter relay address: https://${"a".repeat(121)}`, `${BROWSER}/platform/irohWeb.ts`, "Use a shorter relay address: ${value}"],
+  ["Not a relay address: wss://relay.example.org/", `${BROWSER}/shared/hyperdhtRelay.ts`, "Not a relay address: ${shownAddress(url)}"],
+  ["Not a relay address: wss://relay,example.org/", `${BROWSER}/shared/hyperdhtRelay.ts`, "relayHostname(new URL(url).hostname) ? null : `Not a relay address: ${shownAddress(url)}`"],
+  [`Use a shorter relay address: wss://${"a".repeat(32)}…`, `${BROWSER}/shared/hyperdhtRelay.ts`, "Use a shorter relay address: ${shownAddress(url)}"],
+  [`Use a shorter relay address: https://${"a".repeat(32)}…`, `${BROWSER}/platform/irohWeb.ts`, "Use a shorter relay address: ${shownAddress(value)}"],
+  ["Use a shorter relay address: https://…", `${BROWSER}/platform/irohWeb.ts`, "Use a shorter relay address: ${shownAddress(value)}"],
   ["Enter a relay address (https://…)", `${BROWSER}/shared/pushRelay.ts`],
   ["Leave the user and password out of the address", `${BROWSER}/shared/pushRelay.ts`],
   ["Use at most five Iroh relays", `${BROWSER}/engine/node.ts`],
@@ -739,6 +757,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["The subkey that signed (0123456789ABCDEF0123456789ABCDEF01234567) has been revoked when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed (${sub.getFingerprint().toUpperCase()}) has been revoked${past}.`"],
   ["The subkey that signed expired on 2025-01-01.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed expired on ${expiry.toISOString().slice(0, 10)}${past}.`"],
   ["The subkey that signed expired on 2025-01-01 when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed expired on ${expiry.toISOString().slice(0, 10)}${past}.`"],
+  ["This signature expired on 2025-01-01. Sign the statement again.", `${BROWSER}/proofs/openpgp.ts`, "}. Sign the statement again.`"],
   ["The subkey that signed is not a valid signing subkey.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed is not a valid signing subkey${past}.`"],
   ["The subkey that signed is not a valid signing subkey when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed is not a valid signing subkey${past}.`"],
   ["The key that signed is not a valid signing key.", `${BROWSER}/proofs/openpgp.ts`, "`The key that signed is not a valid signing key${past}.`"],
@@ -1286,6 +1305,19 @@ describe("errors in the app's language", () => {
     expect(errorText(new Error("Relay said: rate limited"), translators.pt)).toBe("Relay said: rate limited");
     expect(errorText("plain", translators.fr)).toBe("plain");
     expect(errorText(42, translators.fr)).toBe("42");
+  });
+
+  // What an action pressed in an extension tab whose peer does not start was answered with, under the Reconnecting
+  // banner that says the tab keeps trying: "Reopen the extension to retry", which the tab already does by itself.
+  it("an extension peer that did not start says, as the Reconnecting banner does, that the tab keeps trying, not to reopen the extension", () => {
+    const notStarted = new Error("Error: The Ghostly peer did not start. Reopen the extension to retry.");
+    const unavailable = new Error("The Ghostly peer is unavailable. Reopen the extension to retry.");
+    expect(errorText(notStarted, translators.en)).toBe("Ghostly didn't start in this browser. This tab keeps trying. Try again once it's back.");
+    expect(errorText(unavailable, translators.en)).toBe("Ghostly isn't running in this browser. This tab keeps trying. Try again once it's back.");
+    expect(errorText(notStarted, translators.pt)).toBe("O Ghostly não iniciou neste navegador. Esta aba continua tentando. Tente de novo quando ele voltar.");
+    for (const language of LANGUAGES) {
+      for (const error of [notStarted, unavailable]) expect(errorText(error, translators[language])).not.toMatch(/extension|extensão|extensión|estensione|拡張機能|扩展|الإضافة/i);
+    }
   });
 
   // The Share form showed these as "Something went wrong." and the engine's English, in every language.
