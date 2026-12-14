@@ -4,7 +4,7 @@
  * from this page, where the peer runs. Closing it ends the app, its requests and its cookies.
  */
 import { GhostlyHttpError, viewerResponseHeaders, type ClientRequest, type ClientResponse } from "@ghostly/core";
-import { ANSWER_AHEAD_BYTES, BRIDGE_OPEN_LINK, BRIDGE_PAGE, BRIDGE_PORT, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_RESPONSE_BYTES, SERVICE_FRAME_ALLOW, SERVICE_VIEW_CLOSE, SERVICE_VIEW_ID, closeServiceView, readRequest, serviceOrigin, type ServiceReply, type ServiceRequestMessage, type ServicesHost } from "./protocol";
+import { ANSWER_AHEAD_BYTES, ANSWER_CHUNK_BYTES, BRIDGE_OPEN_LINK, BRIDGE_PAGE, BRIDGE_PORT, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_RESPONSE_BYTES, SERVICE_FRAME_ALLOW, SERVICE_VIEW_CLOSE, SERVICE_VIEW_ID, closeServiceView, readRequest, serviceOrigin, type ServiceReply, type ServiceRequestMessage, type ServicesHost } from "./protocol";
 import { SERVICE_LOCKED, callWindowOn, serviceWindowsClosedSince } from "../../../ui/src/lib/serviceWindows";
 import { appInput } from "../../../ui/src/lib/apps/open";
 import { isLocalHost } from "../../../ui/src/lib/parse/linkPreview";
@@ -50,6 +50,13 @@ export interface ContactPresence { offline: () => boolean; watch: (changed: () =
  * person reads is the profile's words in its language, never the worker's English.
  */
 export const ANSWER_BY_MS = HEAD_TIMEOUT_MS - 5_000;
+
+/**
+ * How long the page waits for the app's frame to read on (`flow`) before it lets go of the answer: an answer that
+ * arrived whole is past what the engine looks at, and the frame may stop reading with no `cancel` (a media element
+ * that stops, a fetch whose body is never read, the worker gone mid-body), which would keep the request's place.
+ */
+export const READ_STALL_MS = 30_000;
 
 /**
  * The label of one contact's app as this profile opens it: `viewerTag` (this side's key for the chat, so another
@@ -269,13 +276,41 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
     let lost = null as Error | null;
     void answer.failed?.then((error) => { lost = error; wake(); });
     let sent = 0;
+    // What went ahead of the frame, each chunk counted as at least `ANSWER_CHUNK_BYTES`, and where each of those chunks
+    // ends in the answer: one comes off once the frame read past its end.
+    let ahead = 0;
+    const unread: { end: number; counted: number }[] = [];
+    let first = 0;
+    const aheadNow = () => {
+      while (first < unread.length && unread[first]!.end <= read) ahead -= unread[first++]!.counted;
+      if (first === unread.length || first >= 1024) {
+        unread.splice(0, first);
+        first = 0;
+      }
+      return ahead;
+    };
     for await (const chunk of body) {
       if (stop.signal.aborted) break;
       const bytes = ownsBuffer(chunk) ? chunk : chunk.slice();
       sent += bytes.byteLength;
+      if (request.flow) {
+        const counted = Math.max(bytes.byteLength, ANSWER_CHUNK_BYTES);
+        ahead += counted;
+        unread.push({ end: sent, counted });
+      }
       post({ type: "chunk", bytes }, [bytes.buffer]);
       // Not read on from the link until the frame takes what went ahead: left unread there, the engine lets it go.
-      while (request.flow && sent - read > ANSWER_AHEAD_BYTES && !stop.signal.aborted && !lost) await new Promise<void>((resolve) => { readOn = resolve; });
+      while (request.flow && aheadNow() > ANSWER_AHEAD_BYTES && !stop.signal.aborted && !lost) {
+        const before = read;
+        let stalled: ReturnType<typeof setTimeout> | undefined;
+        await new Promise<void>((resolve) => { readOn = resolve; stalled = setTimeout(wake, READ_STALL_MS); });
+        clearTimeout(stalled);
+        if (read === before && !stop.signal.aborted && !lost) {
+          // The link's request goes too, so the contact stops sending what nobody will read.
+          stop.abort();
+          throw new GhostlyHttpError("unread", "The app's frame stopped reading");
+        }
+      }
       if (lost) throw lost;
     }
     post({ type: "end" });
@@ -578,7 +613,14 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
     window.open(link, "_blank", "noopener,noreferrer");
   };
   let offeredLink: string | null = null;
+  /**
+   * The link the offer named when the person pressed it, until the press ends: the press takes the focus out of the
+   * app's frame, which the app sees and can ask for another site on, still within this input's `OWN_INPUT_MS`. Asked
+   * meanwhile, it is not offered: the click opens what the press was on.
+   */
+  let pressed: string | null = null;
   const hold = (link: string) => {
+    if (pressed !== null) return;
     offeredLink = link;
     // Its site as the address bar shows it (a lookalike name in its punycode), in its own direction.
     site.textContent = `⁨${new URL(link).host}⁩`;
@@ -589,6 +631,15 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
     offer.hidden = false;
   };
   offer.addEventListener("click", () => { if (offeredLink && linksOpened < LINKS_PER_VIEW) openTab(offeredLink); });
+  const press = (event: Event) => {
+    if (event instanceof KeyboardEvent && event.key !== "Enter" && event.key !== " ") return;
+    pressed = offeredLink;
+  };
+  // Let go after its click, which comes in the same task as the pointerup or Space's keyup.
+  const letGo = () => { if (pressed !== null) setTimeout(() => { pressed = null; }); };
+  offer.addEventListener("pointerdown", press);
+  offer.addEventListener("keydown", press);
+  const LET_GO = ["pointerup", "pointercancel", "keyup"] as const;
   const onMessage = (event: MessageEvent) => {
     if (event.source !== frame.contentWindow || event.origin !== origin) return;
     const message = event.data as { type?: unknown; reason?: unknown; url?: unknown } | null;
@@ -639,6 +690,7 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
     removeEventListener("keydown", onKey, true);
     removeEventListener("popstate", onPop);
     for (const type of OWN_INPUTS) removeEventListener(type, onOwnInput, true);
+    for (const type of LET_GO) removeEventListener(type, letGo, true);
     for (const port of ports) port.close();
     bridge.abort();
     view.remove();
@@ -668,6 +720,8 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
   addEventListener("keydown", onKey, true);
   addEventListener("popstate", onPop);
   for (const type of OWN_INPUTS) addEventListener(type, onOwnInput, true);
+  // Anywhere: a press dragged off the offer ends there, with no click.
+  for (const type of LET_GO) addEventListener(type, letGo, true);
   close.addEventListener("click", end);
   view.addEventListener(SERVICE_VIEW_CLOSE, end);
   frame.src = src;
