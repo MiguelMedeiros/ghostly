@@ -6,8 +6,8 @@ import { forgetDevice, readDeviceRecord } from "@ghostly/browser/devices/store";
 import { handoffProfileHost } from "@ghostly/browser/devices/handoffHost";
 import { databaseExists } from "@ghostly/browser/backup/database";
 import { LEGACY_JOIN_PREFIX, forgetUnsaved, getStorageProfile, keyOwner } from "./storage";
-import { activeProfileId, listProfiles, registryKey } from "./profiles";
-import { keysOfSpace, profileDatabase } from "./profileData";
+import { listProfiles, registryKey } from "./profiles";
+import { keysOfSpace, pageProfileId, profileDatabase } from "./profileData";
 import { clearPeek } from "./profilePeek";
 import { linkedFilesDatabase } from "./apps/linkedFilesDb";
 import { stopRunningApps } from "./apps/open";
@@ -44,10 +44,14 @@ export const CLEAR_ENGINE_MS = 15_000;
 export function clearAllData(): Promise<void> {
   // The shares this page holds are the profile's too: the reload after the clear would carry them to the next page.
   resetIncomingShare();
+  if (clearing) return clearing;
+  // Never the profile another tab made the one in use: that one may be locked, and is not this page's to clear.
+  const own = pageProfileId();
+  if (own === undefined) return Promise.reject(new Error("This page's profile is no longer on this device"));
   // Its apps running stop first, as at the lock (Desktop's windows of their own too): one left running would go on
   // writing its storage and picking files into the profile while it is emptied, and stay open if the clear fails.
   stopRunningApps();
-  clearing ??= clearProfile(activeProfileId()).finally(() => { clearing = null; });
+  clearing = clearProfile(own).finally(() => { clearing = null; });
   return clearing;
 }
 

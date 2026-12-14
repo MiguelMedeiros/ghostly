@@ -10,6 +10,7 @@ import { DEVICE_INVITE_LIFETIME_S, TURN_NAME_BYTES, inviteLink, inviteQrSegments
 import { utf8Bytes } from "./fitText";
 import { reloadPage } from "./layerHistory";
 import { handOverUnlock } from "./lockHandover";
+import { pageProfileId } from "./profileData";
 import { activeProfileId, createProfile, currentProfile, settingsKeyFor, switchProfile } from "./profiles";
 import { protocolLinkCode } from "./url";
 import { useShownPoll } from "../hooks/useShownPoll";
@@ -181,11 +182,13 @@ const lockHashOf = (id: string): string | null => {
 /**
  * Starts the app again into the gate: where the engine outlives the page (the extension), it starts again too.
  * `keepUnlocked`: the lock this tab passed carries across this one reload (a device just added, one that took over or
- * read at start that it was replaced, `handOverUnlock`). Never from a page whose lock is closed (`useLockPassedNow`).
+ * read at start that it was replaced, `handOverUnlock`). Never from a page whose lock is closed (`useLockPassedNow`),
+ * and only for this page's own profile: when another tab made another profile the one in use, the reload opens on its lock.
  */
 export async function reloadIntoGate(options: { keepUnlocked?: boolean } = {}): Promise<void> {
   try { await getBrowserHost().restartEngine?.(); } catch { /* the reload says what is wrong now */ }
-  if (options.keepUnlocked) handOverUnlock(activeProfileId(), lockHashOf(activeProfileId()));
+  const own = pageProfileId();
+  if (options.keepUnlocked && own !== undefined && own === activeProfileId()) handOverUnlock(own, lockHashOf(own));
   reloadPage();
 }
 

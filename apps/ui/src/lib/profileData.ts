@@ -9,7 +9,7 @@ import { dropBreezDatabasesOf } from "@ghostly/browser/engine/paymentAdapters/pr
 import { satsInOpenOnchainSwaps, swapRange } from "@ghostly/browser/engine/cashuOnchainRows";
 import { ESCROW_MASTER_SEED_KEY, isSpendableEscrowRecord } from "@ghostly/browser/shared/idb";
 import { activeProfileId, chosenProfileId, forgetProfileHere, homeDatabaseOf, listProfiles, namespaceOf, prefixOf, registryKey, settingsKeyFor, unregisterProfile } from "./profiles";
-import { LEGACY_JOIN_PREFIX, originalKeyOwner, retryUnsaved, unreadUnder } from "./storage";
+import { LEGACY_JOIN_PREFIX, getStorageProfile, originalKeyOwner, retryUnsaved, unreadUnder } from "./storage";
 import { clearPeek, peekFresh, storeKey as peekStoreKey } from "./profilePeek";
 import { lockRetryAt, tryLockPassword, waitMessage } from "./lockAttempts";
 import { pushPlatform } from "./wakePush";
@@ -324,11 +324,22 @@ async function storedAvatar(dbName: string): Promise<string | undefined> {
 }
 
 /**
+ * The profile this page runs as: the one whose storage it runs on. Mostly the one in use; not on an extension page that
+ * finishes a restore or a clear before it follows another tab's switch. None when no listed profile is it any more.
+ */
+export function pageProfileId(): string | undefined {
+  const own = getStorageProfile(), active = activeProfileId();
+  return namespaceOf(active) === own ? active : listProfiles().find((p) => namespaceOf(p.id) === own)?.id;
+}
+
+/**
  * Another profile's data is only read or removed from here with its lock password, when it has a lock:
  * being able to open one profile must not open the others. Wrong passwords are paced as on that profile's lock screen.
+ * This page's own profile is the one whose storage it runs on: an extension page finishing a restore or a clear before
+ * it follows another tab's switch still runs as its own, while the profile in use is already the other tab's.
  */
 export async function assertUnlocked(id: string, password?: string): Promise<void> {
-  if (id === activeProfileId()) return;
+  if (id === activeProfileId() && namespaceOf(id) === getStorageProfile()) return;
   const hash = profileLock(id);
   if (!hash) return;
   const waiting = lockRetryAt(id);

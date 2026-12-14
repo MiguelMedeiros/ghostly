@@ -16,7 +16,7 @@ import { FILE_BYTES_STEP, SMALL_FILE_BYTES, checkFileId, fileBytes, fileBytesOf,
 import { restoreArkDatabase, snapshotArkDatabase, type ArkDatabaseSnapshot } from "@ghostly/browser/engine/paymentAdapters/backup";
 import { LIGHT_FILE_BYTES, LIGHT_VOICE_BYTES, keptInLight, type LightMark } from "@ghostly/browser/backup/light";
 import { getPrefix, getStorageProfile, keyOwner } from "./storage";
-import { assertUnlocked, identityKeysOf, profileIdentityKeys } from "./profileData";
+import { assertUnlocked, identityKeysOf, pageProfileId, profileIdentityKeys } from "./profileData";
 import { holdRestore, noteRestore, sweepInterruptedRestores, undoRestore } from "./restoreJournal";
 import { builtInNameBefore, currentProfile, hasBuiltInName, listProfiles, namespaceOf, newProfileId, registerProfile, registryKey, storedProfileName, type ProfileEntry } from "./profiles";
 import { NAME_STEP_SUFFIX } from "./nameStep";
@@ -386,7 +386,7 @@ export async function writeProfileBackup(sink: BackupSink, { passphrase, id, loc
     progress.stage = "writing";
     tell();
 
-    const profileId = active ? currentProfile().id : id!;
+    const profileId = active ? pageProfileId() ?? currentProfile().id : id!;
     const name = storedProfileName(profileId) ?? "Profile";
     // Never a record a restore refuses (`recordFits`), nor records whose values add up to more than it takes
     // (`recordParser`): the backup is refused now, not when it is restored.
