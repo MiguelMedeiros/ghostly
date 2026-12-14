@@ -108,6 +108,8 @@ export function asCliError(error: unknown): CliError {
  */
 const ENGINE_CODES: Record<string, ErrorCode> = {
   mintUnreachable: "unavailable", lnurlUnreachable: "unavailable", hostUnreachable: "unavailable", networkUnreachable: "unavailable", usdtRpcUnavailable: "unavailable", mintFailedInvoice: "unavailable",
+  // A mint that failed `pay`'s quote or `wallet faucet` (a 500, no answer): try again later, as `wallet receive`'s.
+  mintFailedQuote: "unavailable", mintFailedFaucet: "unavailable",
   groupCallBusy: "unavailable", groupCallFailed: "unavailable",
   groupCallNotMember: "refused", groupNoCall: "refused", groupCallRefused: "refused",
   hostTimedOut: "timeout", networkTimedOut: "timeout",
