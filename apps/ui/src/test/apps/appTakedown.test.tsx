@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { DEFAULT_STORE_KEY } from "@ghostly/browser/engine/appDefaults";
 import type { InstalledAppView } from "@ghostly/browser/engine/apps";
 import { ChatAppPanel, ChatAppResume } from "../../components/apps/ChatAppPanel";
 import { setAppOpener, takedownText, type AppOpener } from "../../lib/apps/open";
@@ -107,7 +108,7 @@ describe("an app running when its version is taken down", () => {
   it("in a chat: removed by a store stops it, unless the person chose Run anyway", async () => {
     chatPanel();
     await act(() => open(REF, "link-1", { runAnyway: true }));
-    const removed: InstalledAppView["run"] = { status: "removed", by: [{ store: "k", name: "Ghostly", reason: "Malware", at: 1 }] };
+    const removed: InstalledAppView["run"] = { status: "removed", by: [{ store: DEFAULT_STORE_KEY, name: "Ghostly", reason: "Malware", at: 1 }] };
     await checked(removed);
     expect(started[0]!.stop).not.toHaveBeenCalled();
     act(() => chatApp("link-1")!.running.stop());
@@ -253,20 +254,26 @@ describe("an app the watchdog stopped", () => {
     expect(chatApp("link-1")?.wide).toBe(true);
   });
 
-  it("in a chat: one a store removed, run anyway, opens again as it was run, and a removed check leaves it running", async () => {
+  // Run anyway was the person's for that run, after its details said who removed it and why: Open again starts a new
+  // one, of the version installed by then, which a store may have removed for another reason. It asks as a plain Open.
+  it("in a chat: one a store removed, run anyway, opens again without Run anyway: still removed, it is refused with its store's line", async () => {
     setAppOpener(open);
     const { user } = chatPanel();
-    const removed: InstalledAppView["run"] = { status: "removed", by: [{ store: "k", name: "Ghostly", reason: "Malware", at: 1 }] };
+    const removed: InstalledAppView["run"] = { status: "removed", by: [{ store: DEFAULT_STORE_KEY, name: "Ghostly", reason: "Malware", at: 1 }] };
     run = removed;
     await act(() => open(REF, "link-1", { runAnyway: true }));
+    await checked(removed);
+    expect(started[0]!.stop).not.toHaveBeenCalled();
     act(() => started[0]!.stop("unresponsive"));
     const app = screen.getByTestId("mini-app");
+    // The engine refuses a removed version asked without Run anyway.
+    entryWaits = Promise.reject(new Error("removed: Removed by Ghostly: Malware"));
+    entryWaits.catch(() => {});
     await user.click(within(app).getByRole("button", { name: "Open again" }));
-    await waitFor(() => expect(started).toHaveLength(2));
-    expect(anyway).toEqual([true, true]);
-    await checked(removed);
-    expect(started[1]!.stop).not.toHaveBeenCalled();
-    expect(within(app).queryByTestId("mini-app-stopped")).not.toBeInTheDocument();
+    await waitFor(() => expect(within(app).queryByRole("alert")).toHaveTextContent("A store you added removed this app."));
+    expect(anyway).toEqual([true, false]);
+    expect(started).toHaveLength(1);
+    expect(panelSaid(app)).toHaveTextContent(UNRESPONSIVE);
   });
 
   it("in a chat: Open again that fails says why under it, in the person's language, and the panel stays", async () => {
@@ -312,6 +319,27 @@ describe("an app the watchdog stopped", () => {
     expect(started).toHaveLength(1);
     expect(chatApp("link-1")).toBeUndefined();
     expect(app).not.toBeVisible();
+  });
+
+  it("in a chat: Open again that a newer open overtook leaves the focus in the app the person went into", async () => {
+    setAppOpener(open);
+    const { user } = chatPanel();
+    await act(() => open(REF, "link-1"));
+    act(() => started[0]!.stop("unresponsive"));
+    const app = screen.getByTestId("mini-app");
+    let go!: () => void;
+    entryWaits = new Promise((resolve) => { go = resolve; });
+    await user.click(within(app).getByRole("button", { name: "Open again" }));
+    // Opened from the chat's Apps meanwhile, it starts first, and the person goes into its frame.
+    entryWaits = null;
+    await act(() => open(REF, "link-1"));
+    expect(started).toHaveLength(2);
+    act(() => started[1]!.frame.focus());
+    await act(async () => { go(); await new Promise((r) => setTimeout(r, 10)); });
+    expect(started).toHaveLength(2);
+    expect(chatApp("link-1")?.running).toBeDefined();
+    expect(app).toContainElement(started[1]!.frame);
+    expect(started[1]!.frame).toHaveFocus();
   });
 
   const en = translateWith(locales.en, "en");

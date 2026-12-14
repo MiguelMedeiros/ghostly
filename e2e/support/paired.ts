@@ -16,7 +16,9 @@ export async function pair(host: Peer, guest: Peer) {
 
 /** The connection panel's Details, where verification, keys and history are: opened, with the panel. */
 export async function connectionDetails(peer: Peer): Promise<void> {
-  if ((await peer.page.getByTestId("connection-menu").getAttribute("open")) === null) await peer.page.getByTestId("connection-options").click();
+  const menu = peer.page.getByTestId("connection-menu"), trigger = peer.page.getByTestId("connection-options");
+  if ((await menu.getAttribute("open")) === null) await trigger.click();
+  if ((await menu.getAttribute("open")) === null) await trigger.click();
   const more = peer.page.getByTestId("connection-details");
   if ((await more.getAttribute("open")) === null) await peer.page.getByTestId("connection-details-summary").click();
 }

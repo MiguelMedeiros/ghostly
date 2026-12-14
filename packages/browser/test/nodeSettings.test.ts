@@ -468,13 +468,13 @@ describe("messages", () => {
   it("a deleted message stays deleted when the contact sends it again", async () => {
     const { node, events } = engine();
     const chat = await addChat(node, stubLink());
-    const message = { linkId: chat.id, id: "peer_1", text: "hi", sender: "peer" as const, timestamp: 1, via: "datalink" as const };
+    const message = { linkId: chat.id, id: "peer_msg1", text: "hi", sender: "peer" as const, timestamp: 1, via: "datalink" as const };
     await node["storeMessage"](message);
-    node.deleteMessage({ linkId: chat.id, messageId: "peer_1" });
+    node.deleteMessage({ linkId: chat.id, messageId: "peer_msg1" });
     await vi.waitFor(async () => expect(await db.getMessages(chat.id)).toEqual([]));
     await node["storeMessage"](message);
     expect(await db.getMessages(chat.id)).toEqual([]);
-    expect((await saved(chat.id))?.deletedIds).toEqual(["peer_1"]);
+    expect((await saved(chat.id))?.deletedIds).toEqual(["peer_msg1"]);
     expect(events.onMessages).toHaveBeenLastCalledWith(chat.id, []);
   });
 
