@@ -416,6 +416,28 @@ describe("Join keeps a refused paste in the field", () => {
     expect(field).toHaveFocus();
   });
 
+  it("a second paste of a group link refused asynchronously still takes focus back to the field and describes only the refusal text", async () => {
+    const groupLink = encodeGroupEntryLink({ g: "AbCdEfGhIjKlMnOpQrStUv", host: createIdentity().pubKeyZ32 });
+    const onJoinGroup = vi.fn(async () => { throw new Error("Connection reset by peer at 127.0.0.1:9999"); });
+    const { user, engine } = renderApp(<JoinDialog onJoin={() => {}} onJoinGroup={onJoinGroup} onClose={() => {}} />);
+    engine.readClipboardText = vi.fn(async () => "hello there");
+    const paste = screen.getByRole("button", { name: "Paste from clipboard" });
+    await user.click(paste);
+    await screen.findByRole("alert");
+
+    engine.readClipboardText = vi.fn(async () => groupLink);
+    await user.click(paste);
+    await waitFor(() => expect(onJoinGroup).toHaveBeenCalledTimes(1));
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Invite code" });
+    await waitFor(() => expect(field).toHaveFocus());
+    expect(field).toHaveValue(groupLink);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([groupLink.length, groupLink.length]);
+    // Notice carries an ⓘ button for raw engine errors: the field's accessible description must not include "More info".
+    expect(screen.getByRole("button", { name: "More info" })).toBeInTheDocument();
+    expect(field.getAttribute("aria-describedby")).toBeTruthy();
+    expect(document.getElementById(field.getAttribute("aria-describedby")!)?.querySelector("button")).toBeNull();
+  });
+
   it("an unreadable clipboard leaves the field empty, described by the error but not marked invalid", async () => {
     const { user, engine } = renderApp(<JoinDialog onJoin={() => {}} onClose={() => {}} />);
     engine.readClipboardText = async () => { throw new Error("Not allowed from this window"); };
@@ -462,6 +484,25 @@ describe("Join's Scan and Cancel by keyboard", () => {
     await user.keyboard("{Enter}");
     await waitFor(() => expect(screen.getByRole("button", { name: "Scan QR", hidden: true })).toHaveFocus());
     expect(track.stop).toHaveBeenCalled();
+  });
+
+  it("clicking Scan without focusing it first (WebKit pointer click) still hands focus to Cancel and back to Scan, and traps Linux Shift+Tab", async () => {
+    vi.stubGlobal("navigator", { ...navigator, mediaDevices: { getUserMedia: vi.fn(() => new Promise(() => {})) } });
+    renderApp(<JoinDialog onJoin={() => {}} onClose={() => {}} />);
+    // Join opens with Paste focused; in WebKit a pointer click on Scan leaves activeElement on Paste before Scan unmounts it.
+    expect(screen.getByRole("button", { name: "Paste from clipboard", hidden: true })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Scan QR", hidden: true }));
+    const cancel = await screen.findByRole("button", { name: "Cancel", hidden: true });
+    await waitFor(() => expect(cancel).toHaveFocus());
+    fireEvent.click(cancel);
+    const scan = await screen.findByRole("button", { name: "Scan QR", hidden: true });
+    await waitFor(() => expect(scan).toHaveFocus());
+
+    // WebKitGTK's ISO_Left_Tab sends key "Unidentified" with code "Tab" and shiftKey true from the dialog's first stop.
+    const close = screen.getByRole("button", { name: "Close join", hidden: true });
+    close.focus();
+    expect(fireEvent.keyDown(close, { key: "Unidentified", code: "Tab", keyCode: 9, shiftKey: true })).toBe(false);
+    expect(screen.getByLabelText("Open image")).toHaveFocus();
   });
 });
 
