@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import {
-  DEVICE_INVITE_LIFETIME_S, ENROLL_GRANT, enrollCancelFrame, fromBase64Url, identityFromSeed, randomBytes, readTurnPacket, sign, signTurnPacket, toBase64Url, turnKeys,
+  DEVICE_INVITE_LIFETIME_S, ENROLL_GRANT, MAX_IROH_RELAYS, enrollCancelFrame, fromBase64Url, identityFromSeed, randomBytes, readTurnPacket, sign, signTurnPacket, toBase64Url, turnKeys,
   type DeviceFrame, type LinkParams, type Signer, type TurnRecord,
 } from "@ghostly/core";
 import {
@@ -652,6 +652,15 @@ describe("what the security review asked for", () => {
     expect((await readDeviceRecord(B))!.network).toEqual(settings);
     // Its own (a new install's defaults) are not written over them.
     expect(ownSettings).toBe(0);
+  });
+
+  it("a person with as many Iroh relays as Settings takes still adds a device", async () => {
+    const settings = { irohRelays: Array.from({ length: MAX_IROH_RELAYS }, (_, i) => `https://iroh${i}.person.example`) };
+    const a = new EnrollInviter({ profile: A, network, open: pipe.openInviter, didSeed: async () => didSeed, name: "MacBook", sleep: noSleep, timing: quick, forceSeed: true, networkSettings: () => settings });
+    const b = joiner();
+    await toDigits(a, b); await a.confirm(true); await until(() => a.ended && b.ended);
+    expect(b.view.step).toBe("done");
+    expect((await readDeviceRecord(B))!.network).toEqual(settings);
   });
 
   it("a grant whose done never came back is noted on the active device and shown as Not finished", async () => {
