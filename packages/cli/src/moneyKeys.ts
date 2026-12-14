@@ -4,7 +4,7 @@ import { onlyKeys, type Params } from "./apiKit";
  * The escrow gate's keys (WISP 208 § Owner approval, WISP 406): who approves, up to what, and how long a call waits for
  * the owner's tap. Sent by every escrow command that signs or broadcasts.
  */
-const OWNER_GATE = ["ownerChat", "autoApproveSats", "approvalId", "confirm", "waitApproval", "timeout"] as const;
+const OWNER_GATE = ["ownerChat", "autoApproveSats", "approvalId", "confirm", "confirmReal", "waitApproval", "timeout"] as const;
 
 /**
  * What each socket method that moves money (or decides where it may come from) takes: the keys its command sends, which

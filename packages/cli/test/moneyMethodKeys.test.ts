@@ -15,7 +15,7 @@ import { asCliError, type CliError } from "../src/errors";
 
 const INVOICE = "lntbs10n1qqqqqq";
 const STATE = { links: [], groups: [], payments: {}, settings: {}, wallet: { wallets: [], offers: [], networks: {} } } as unknown as EngineState;
-const GATE = ["ownerChat", "autoApproveSats", "approvalId", "confirm", "waitApproval", "timeout"];
+const GATE = ["ownerChat", "autoApproveSats", "approvalId", "confirm", "confirmReal", "waitApproval", "timeout"];
 
 /** What each method takes, in the order its command sends it: the contract, pinned here. */
 const TAKES: Record<string, string[]> = {
@@ -43,7 +43,7 @@ const TAKES: Record<string, string[]> = {
 
 const ADDR = "tb1p0nhum0qksu4ryzq7z03vgvf3hth0j4r8yhtgpcmma8ms704f97wq74qx9k";
 const HEX64 = "ab".repeat(32);
-const GATE_FLAGS = ["--owner-chat", "owner", "--auto-approve-sats", "1000", "--approval-id", "ap_1", "--confirm", "--wait-approval", "--timeout", "30"];
+const GATE_FLAGS = ["--owner-chat", "owner", "--auto-approve-sats", "1000", "--approval-id", "ap_1", "--confirm", "--confirm-real", "--wait-approval", "--timeout", "30"];
 
 /** Each method's command with every flag it has (the `--stdin` and `--terms-file` forms are read into a key it takes before the call: escrowCli.test.ts). */
 const FULL: Record<string, [command: string, argv: string[]]> = {
