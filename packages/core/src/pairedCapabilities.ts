@@ -87,7 +87,7 @@ export const APP_RANGES_CAPABILITY = "app-ranges/1";
 
 /**
  * Non-custodial 2-of-3 Bitcoin Taproot escrow and agent settlement frames on this session (WISP 208, `plsEscrow.ts`).
- * Restricted to Signet, Mutinynet and Testnet while `ESCROW_MAINNET_ENABLED` is false.
+ * Test networks by default; Mainnet (`bitcoin`) only with a caller's `allowMainnet`, which a profile's `escrowMainnetBeta` sets.
  */
 export const PLS_ESCROW_CAPABILITY = "pls-escrow/1";
 
