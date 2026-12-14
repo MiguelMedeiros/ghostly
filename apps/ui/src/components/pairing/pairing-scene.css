@@ -153,7 +153,9 @@
 
 /* Words. */
 .ps-names { display: flex; justify-content: space-between; margin-top: -2px; font-size: 11px; line-height: 14px; color: var(--ps-muted); }
-.ps-names span { width: 28.75%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
+/* Each name stays under its ghost, on up to two lines: on one, a narrow phone cut a new chat's "Contact · 8uruaw" to
+   "Contact · 8u…", and in Arabic to its first word, losing the letters that tell two such chats apart. */
+.ps-names span { width: 28.75%; overflow: hidden; overflow-wrap: anywhere; text-align: center; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .ps-caption { margin-top: 8px; }
 .ps-label { margin: 0; font-size: 14px; font-weight: 600; line-height: 20px; }
 .ps-time { margin: 2px 0 0; font-size: 12px; color: var(--ps-muted); font-variant-numeric: tabular-nums; }

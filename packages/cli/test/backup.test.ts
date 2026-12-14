@@ -10,6 +10,7 @@ import type { ApiContext } from "../src/apiKit";
 import { holdOf, resumeHolds } from "../src/holds";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
 import { BIN, error, ghostly, home, ok, testEnv } from "./support/cli";
+import { chatViewOf } from "./support/chatView";
 // covers: headless.backup, backup.light
 
 const PASS = { GHOSTLY_BACKUP_PASSPHRASE: "correct horse battery staple" };
@@ -492,6 +493,7 @@ function startRestored(dir: string, chats: string[]) {
   let links = chats.map((id) => ({ id, profile: "paired-chat/1", deliveryMode: "dht", runnableTransports: ["webrtc/1"] }));
   const released: Record<string, unknown>[] = [];
   const node = {
+    chatView: chatViewOf,
     getState: () => ({ links }),
     setDeliveryMode: vi.fn(async ({ linkId, mode }: { linkId: string; mode: string }) => { links = links.map((l) => (l.id === linkId ? { ...l, deliveryMode: mode } : l)); }),
   };
