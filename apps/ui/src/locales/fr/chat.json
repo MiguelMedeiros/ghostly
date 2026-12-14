@@ -29,15 +29,18 @@
     "save": "Enregistrer l'audio",
     "tooLarge": "Trop volumineux pour être lu ici. Téléchargez-le pour l'écouter."
   },
+  "block": {
+    "blocked": "Vous avez bloqué ce contact",
+    "body": "Cette personne ne peut plus vous appeler ni rien vous envoyer, et rien ne l’en avertit. La conversation reste. Débloquez-la depuis ce menu ou dans Réglages → Confidentialité et sécurité.",
+    "confirm": "Bloquer",
+    "title": "Bloquer {{name}} ?"
+  },
   "compat": {
     "burned": "La discussion a été détruite",
     "continued": "Vous avez invité votre contact dans une nouvelle discussion.",
     "hint": "Cette discussion a été créée avec un code Ghostly 0.4. Le texte et les appels continuent de fonctionner dans les deux sens ; une nouvelle discussion ajoute les fichiers, les paiements et les messages retenus.",
     "label": "Discussion de compatibilité · ancien Ghostly",
-    "open": "Ouvrir la nouvelle discussion",
-    "overLimit": "Impossible de publier le message : limite de la DHT dépassée.",
-    "sendFailed": "Échec de l'envoi du message. Vérifiez votre connexion.",
-    "tooLarge": "Trop long pour la DHT ({{bytes}} sur {{max}} octets). Raccourcissez ou envoyez un lien."
+    "open": "Ouvrir la nouvelle discussion"
   },
   "connecting": "connexion",
   "createdHere": "Vous avez créé cette discussion",
@@ -45,6 +48,8 @@
   "deleteForEveryone": "Supprimer pour tous",
   "deleteForEveryoneGroupHint": "Supprimé aussi sur les appareils des membres. Les anciennes applis affichent « Message supprimé » ; les copies gardées restent.",
   "deleteForEveryoneHint": "Supprimé aussi sur les appareils de votre contact. Les anciennes applis affichent « Message supprimé » ; les copies gardées restent.",
+  "deleteForEveryoneHintDhtContact": "Supprimé ici maintenant. Les appareils de votre contact le suppriment seulement si la discussion retrouve une liaison directe dans la semaine : la discussion de votre contact est en DHT seule, jusqu'à ce qu'il l'autorise à nouveau. Les anciennes applis affichent « Message supprimé » ; les copies gardées restent.",
+  "deleteForEveryoneHintDhtYou": "Supprimé ici maintenant. Les appareils de votre contact le suppriment seulement si la discussion retrouve une liaison directe dans la semaine : cette discussion est en DHT seule, changez-le depuis l'icône de connexion. Les anciennes applis affichent « Message supprimé » ; les copies gardées restent.",
   "deleteMessage": "Supprimer le message",
   "deleteMessageHint": "Supprimé uniquement ici. Votre contact garde sa copie.",
   "deleteSendingFileHint": "Supprimé uniquement ici. L'envoi s'arrête ; votre contact ne recevra pas le fichier.",
@@ -61,15 +66,19 @@
       "sent": "Envoyé. Pas encore d'accusé.",
       "sentGroup": "Envoyé au groupe. Les groupes n'ont pas d'accusé.",
       "waiting": "Part tout seul quand votre contact est en ligne.",
+      "waitingBehind": "Part tout seul après les messages précédents.",
       "waitingLiveContact": "Les fichiers ont besoin d'une liaison directe. La discussion de votre contact est en DHT seule : il part quand il l'autorise à nouveau.",
-      "waitingLiveYou": "Les fichiers ont besoin d'une liaison directe. Cette discussion est en DHT seule : changez-le depuis l'icône de connexion."
+      "waitingLiveYou": "Les fichiers ont besoin d'une liaison directe. Cette discussion est en DHT seule : changez-le depuis l'icône de connexion.",
+      "waitingPaced": "Votre contact reçoit un nombre limité de messages à la fois. Part tout seul dès qu'il peut en recevoir plus."
     },
     "offline": "Vous êtes hors ligne",
     "retry": "Non envoyé. Renvoyer",
     "sending": "Envoi en cours",
     "sent": "Envoyé",
     "waiting": "En attente que votre contact soit en ligne",
-    "waitingLive": "En attente d'une liaison directe"
+    "waitingBehind": "En attente des messages précédents",
+    "waitingLive": "En attente d'une liaison directe",
+    "waitingPaced": "En attente que votre contact puisse recevoir plus de messages"
   },
   "disabledPlaceholder": "Message…",
   "edit": {
@@ -166,7 +175,9 @@
     "gone": "N'est plus disponible",
     "leftHours": "{{hours}} h restantes",
     "leftHoursMinutes": "{{hours}} h {{minutes}} min restantes",
+    "leftHours_one": "{{hours}} h restante",
     "leftMinutes": "{{minutes}} min restantes",
+    "leftMinutes_one": "{{minutes}} min restante",
     "leftUnderMinute": "moins d'une minute restante",
     "noRoomDevice": "Espace insuffisant : il reste {{size}} sur cet appareil",
     "nobodyHas": "Personne à qui vous êtes connecté n'a encore ce fichier",
@@ -180,7 +191,7 @@
     "pausedBy": "Mis en pause par {{name}}",
     "preparing": "Préparation… {{progress}}",
     "queuedHere": "En attente de son tour · {{done}} fait",
-    "queuedThere": "En file chez {{name}} · {{done}} fait",
+    "rate": "{{size}}/s",
     "resendHint": "Le propose à nouveau. Reprend à partir de ce que votre contact a déjà.",
     "restoring": "Chargement… · {{size}}",
     "resume": "Reprendre",
@@ -219,6 +230,7 @@
     "search": "Rechercher des discussions",
     "select": "Sélectionner",
     "selected": "{{count}} sélectionnés",
+    "selected_one": "{{count}} sélectionné",
     "send": "Envoyer",
     "sentTo": "Envoyé à {{names}}",
     "title": "Transférer à…"
@@ -230,11 +242,11 @@
     "contactOnSession": "Contact : affiché une fois la session établie",
     "heldMany": "{{count}} éléments gardés pour {{name}} · {{used}} Mo sur {{max}} Mo",
     "heldOne": "1 élément gardé pour {{name}} · {{used}} Mo sur {{max}} Mo",
-    "intro": "Pendant l'absence de {{name}}, ce que vous envoyez attend dans votre propre stockage, scellé pour que seule cette personne puisse l'ouvrir, jusqu'à {{days}} jours. Textes, images et demandes de paiement ; jamais d'ecash. Elle doit aussi l'autoriser.",
+    "intro": "Pendant l'absence de {{name}}, ce que vous envoyez attend dans votre propre stockage, scellé pour que seule cette personne puisse l'ouvrir, jusqu'à {{days}} jours après l'envoi, moins si vous restez hors ligne. Textes, fichiers et messages vocaux jusqu'à {{size}}, et demandes de paiement ; jamais d'ecash. Elle doit aussi l'autoriser.",
     "noStorage": "Stockage : non configuré. Configurez un stockage S3 dans Profil → Sauvegardes pour garder des messages ; récupérer les siens n'en demande pas.",
     "nothing": "Gardé : rien",
     "off": "Désactivé dans cette discussion",
-    "privacy": "Votre stockage et les relais ne voient que des éléments scellés, leur taille et le moment où ils bougent. Un élément gardé peut être récupéré jusqu'à sept jours après votre dernière connexion.",
+    "privacy": "Votre stockage et les relais ne voient que des éléments scellés, leur taille et le moment où ils bougent.",
     "quota": "Gardé pour {{name}} : {{count}} sur {{max}} éléments · {{bytes}} sur {{maxBytes}}",
     "refusedMany": "{{count}} éléments gardés de {{name}} n'ont pas pu être vérifiés et ont été refusés.",
     "refusedOne": "1 élément gardé de {{name}} n'a pas pu être vérifié et a été refusé.",
@@ -247,6 +259,7 @@
   "jump": {
     "bottom": "Aller en bas",
     "count": "{{count}} nouveaux",
+    "count_one": "{{count}} nouveau",
     "new": "{{count}} nouveaux messages, aller en bas",
     "newOne": "1 nouveau message, aller en bas"
   },
@@ -273,6 +286,7 @@
     "wantsToSend": "{{name}} veut l'envoyer · il reste {{size}}"
   },
   "menu": {
+    "block": "Bloquer le contact",
     "continueNew": "Continuer dans une nouvelle discussion",
     "hold": "Retenir les messages…",
     "more": "Plus…",
@@ -282,6 +296,7 @@
     "pin": "Épingler la discussion",
     "refresh": "Actualiser",
     "techInfo": "Infos techniques",
+    "unblock": "Débloquer le contact",
     "unpin": "Désépingler la discussion"
   },
   "message": {
@@ -355,6 +370,7 @@
     "arkAddress": "Adresse Ark",
     "bitcoinAddress": "₿ Adresse Bitcoin",
     "ecash": "⚡ Ecash",
+    "escrow": "🔒 Séquestre Taproot",
     "invoice": "⚡ Facture Lightning",
     "lightningAddress": "Adresse Lightning",
     "lightningOffer": "⚡ Offre Lightning",
@@ -383,8 +399,12 @@
     "payment": "Impossible de recevoir un paiement : {{reason}}",
     "sats": "Impossible de recevoir {{amount}} sats : {{reason}}",
     "satsFedimint": "Impossible de recevoir {{amount}} sats via Fedimint : {{reason}}",
+    "satsFedimint_one": "Impossible de recevoir {{amount}} sat via Fedimint : {{reason}}",
+    "sats_one": "Impossible de recevoir {{amount}} sat : {{reason}}",
     "testSats": "Impossible de recevoir {{amount}} sats de test : {{reason}}",
-    "testSatsFedimint": "Impossible de recevoir {{amount}} sats de test via Fedimint : {{reason}}"
+    "testSatsFedimint": "Impossible de recevoir {{amount}} sats de test via Fedimint : {{reason}}",
+    "testSatsFedimint_one": "Impossible de recevoir {{amount}} sat de test via Fedimint : {{reason}}",
+    "testSats_one": "Impossible de recevoir {{amount}} sat de test : {{reason}}"
   },
   "reply": {
     "cancel": "Annuler la réponse",
@@ -503,13 +523,14 @@
     "label": "Non confirmé"
   },
   "video": {
-    "arriving": "En cours d'arrivée",
+    "arrivingOf": "En cours d'arrivée, {{progress}}",
     "cantPlay": "Cet appareil ne peut pas lire cette vidéo ({{format}}). Téléchargez-la pour la regarder.",
     "exitFullScreen": "Quitter le plein écran",
     "fullScreen": "Plein écran",
     "label": "Vidéo, {{length}}",
     "play": "Lire la vidéo",
     "save": "Enregistrer la vidéo",
+    "sendingOf": "Envoi en cours, {{progress}}",
     "tooLarge": "Trop volumineux pour être lu ici. Téléchargez-le pour le regarder."
   },
   "voice": {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EngineState, LinkView } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
-import { chatViewOf } from "./support/chatView";
+import { chatViewOf, servicesOf } from "./support/chatView";
 // covers: headless.services
 
 /**
@@ -16,6 +16,7 @@ function fake() {
   const node = {
     chatView: chatViewOf, getState: () => ({ links, groups: [], settings: {}, transport: {},
       services: [{ id: "svc-1", name: "Notes", target: "http://127.0.0.1:8080", enabled: true, sharedWith: [KEY], requests: 0 }] }) as unknown as EngineState,
+    get services() { return servicesOf(this); },
     setServiceShared: vi.fn(async () => {}),
     setServiceEnabled: vi.fn(async () => {}),
   };

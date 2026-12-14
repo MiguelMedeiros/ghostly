@@ -75,7 +75,7 @@ describe("the payment sheet's step back", () => {
   const list = themes();
 
   it("is the deck's turn button in the sheet's head", () => {
-    expect(COMPOSER).toMatch(/<ComposerSheetHead[^>]*before=\{onBack && <button type="button" className="deck-flip-turn" data-testid="payment-recipient-change"/);
+    expect(COMPOSER).toMatch(/<ComposerSheetHead[^>]*before=\{onBack && <button type="button" className="deck-flip-turn touch:min-h-\[44px\] touch:min-w-\[44px\]" data-testid="payment-recipient-change"/);
   });
 
   it("shows its chevron and its focus ring at 3:1 or more on the sheet, in every colour theme", () => {

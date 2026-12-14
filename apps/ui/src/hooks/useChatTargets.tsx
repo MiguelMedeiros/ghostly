@@ -17,11 +17,12 @@ const subscribeEngine = (listener: () => void) => engine.subscribe(listener);
 
 /** What the list is made of from the engine's state: each chat's link by its contact's key, and the groups to send to. */
 interface TargetInputs {
-  links: readonly (readonly [string, string])[];
+  links: readonly (readonly [string, string, number])[];
   groups: readonly Pick<GroupView, "id" | "name" | "picture" | "lastMessageAt">[];
 }
 let held: { state: unknown; inputs: TargetInputs } | null = null;
-const sameLinks = (a: TargetInputs["links"], b: TargetInputs["links"]) => a.length === b.length && a.every(([key, id], i) => key === b[i]![0] && id === b[i]![1]);
+const sameLinks = (a: TargetInputs["links"], b: TargetInputs["links"]) =>
+  a.length === b.length && a.every(([key, id, at], i) => key === b[i]![0] && id === b[i]![1] && at === b[i]![2]);
 const sameGroups = (a: TargetInputs["groups"], b: TargetInputs["groups"]) => a.length === b.length
   && a.every((g, i) => g.id === b[i]!.id && g.name === b[i]!.name && g.picture === b[i]!.picture && g.lastMessageAt === b[i]!.lastMessageAt);
 
@@ -32,7 +33,7 @@ const sameGroups = (a: TargetInputs["groups"], b: TargetInputs["groups"]) => a.l
 function targetInputs(): TargetInputs {
   const state = engine.state;
   if (held && held.state === state) return held.inputs;
-  const links = (state?.links ?? []).map((link) => [link.peerPubKeyZ32, link.id] as const);
+  const links = (state?.links ?? []).map((link) => [link.peerPubKeyZ32, link.id, link.lastMessageAt ?? 0] as const);
   const groups = (state?.groups ?? []).filter((group) => !group.invitation && group.canSend)
     .map(({ id, name, picture, lastMessageAt }) => ({ id, name, picture, lastMessageAt }));
   const inputs = held && sameLinks(held.inputs.links, links) && sameGroups(held.inputs.groups, groups) ? held.inputs : { links, groups };
@@ -76,14 +77,15 @@ export function useChatTargets(): ChatTarget[] {
   const { links, groups } = useSyncExternalStore(subscribeEngine, targetInputs);
   const sessions = useStoredSessions(listShownSessions, sameSessions);
   return useMemo(() => {
-    const linkOf = new Map(links);
+    const linkOf = new Map(links.map(([peer, id, at]) => [peer, { id, at }] as const));
     const chats = sessions.map((session): ChatTarget => {
       const face = faceOf(session.peerPubKeyB64);
       const shown = shownContactName({ nickname: session.label, face, nick: session.nick, fallback: t("common.unnamedContact", { key: contactTag(session.peerPubKeyB64) }) });
       const last = session.messages[session.messages.length - 1]?.timestamp;
+      const link = linkOf.get(session.peerPubKeyB64);
       return {
-        kind: "chat", chat: session.id, target: linkOf.get(session.peerPubKeyB64), path: chatPath(session.id),
-        name: shown.name, at: last ?? session.lastSyncAt ?? session.createdAt, paired: session.profile === "paired-chat/1",
+        kind: "chat", chat: session.id, target: link?.id, path: chatPath(session.id),
+        name: shown.name, at: Math.max(last ?? 0, session.lastSyncAt ?? 0, link?.at ?? 0) || session.createdAt, paired: session.profile === "paired-chat/1",
         avatar: <PeerAvatar peerPubKey={session.peerPubKeyB64} label={shown.name} named={shown.from !== "key"} photo={face?.photo} />,
       };
     });

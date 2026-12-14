@@ -1,3 +1,4 @@
+import type { FileTransferRecord } from "@ghostly/core";
 import { FILE_BYTES_STEP, fileBytesOf, type FileBytes } from "./fileBytes";
 import { fileStore, type StoredFile } from "./idb";
 import type { FileTransferView } from "./types";
@@ -15,6 +16,30 @@ export function storedSize(file: StoredFile): number {
 export function waitingGroupFile(file: StoredFile | undefined): FileTransferView | null {
   if (!file?.group || file.direction !== "in" || file.transfer?.state !== "transferring") return null;
   return { state: "transferring", stage: "asking", transferred: 0, size: file.metadata?.size ?? file.transfer.size, direction: "in" };
+}
+
+/**
+ * The view of a files/3 transfer that ended other than done (failed, declined, cancelled), from its record alone: what
+ * the engine shows while it keeps one (`FileDesk.view`), the same fields in the same order. Null for any other.
+ */
+export function endedTransfer(record: FileTransferRecord | undefined): FileTransferView | null {
+  if (!record) return null;
+  const base = { transferred: record.confirmed, size: record.file.size, direction: record.direction };
+  switch (record.state) {
+    case "failed": return { ...base, state: "failed", error: record.error, retry: record.direction === "out" };
+    case "declined": case "cancelled": return { ...base, state: "failed", error: record.error };
+    default: return null;
+  }
+}
+
+/**
+ * A 1:1 file that ended other than done, read from its record: the engine keeps no view of one that ended before this
+ * run, and lets one that ended in it go once newer ones ended (`FileDesk.finished`): one for every file a chat ever had
+ * cancelled, declined or failed went into every state it built. The app's bubble and the CLI read it here. Null for
+ * any other file.
+ */
+export function endedFileTransfer(file: Pick<StoredFile, "wire3" | "group"> | undefined): FileTransferView | null {
+  return file && !file.group ? endedTransfer(file.wire3) : null;
 }
 
 async function backend(file: StoredFile): Promise<FileBytes | null> {
