@@ -72,8 +72,10 @@
 .identity-tip-row>.badge-mark{border-radius:999px}
 .identity-tip-row>.badge-mark>.badge-mark-tile{border-radius:999px}
 .identity-tip-text{display:grid;min-width:0}
-.identity-tip-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600;line-height:1.3}
-.identity-tip-sub,.identity-tip-source{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--theme-text-secondary)}
+/* A name and a subject wrap rather than lose their end, which is what tells two domains apart. */
+.identity-tip-name{overflow-wrap:anywhere;font-size:13px;font-weight:600;line-height:1.3}
+.identity-tip-sub{overflow-wrap:anywhere;color:var(--theme-text-secondary)}
+.identity-tip-source{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--theme-text-secondary)}
 .identity-tip-source{color:var(--theme-text-muted)}
 .identity-tip-state{display:inline-flex;align-items:center;gap:3px;color:var(--theme-text-muted)}
 .identity-tip-state[data-good]{color:var(--theme-accent)}

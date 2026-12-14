@@ -17,7 +17,7 @@ import { GhostlyNode, type NodeOptions } from "../src/engine/node";
 import { LinkMap, newLiveLink } from "../src/engine/nodeTypes";
 import { db } from "../src/engine/db";
 import { STORES, transact } from "../src/shared/idb";
-import type { EngineState, StoredGroup, StoredLink } from "../src/shared/types";
+import type { EngineState, StoredGroup, StoredLink, StoredMessage } from "../src/shared/types";
 // covers: core.peer-keys, chat.paired.send, groups.protocol.link-frames, groups.protocol.community-topology
 
 type Recorded = {
@@ -325,7 +325,8 @@ describe("granular EngineState invalidation", () => {
       machine: {
         id: "esc_card0001",
         state: "proposed",
-        roles: { buyer: { peer: "p1", label: "Alice" }, seller: { peer: "*:seller" }, arbitrator: { peer: "*:arbitrator" } },
+        // Its proposer is chatA's contact: only the proposer's card is checked.
+        roles: { buyer: { peer: chatA.pairedPeerKey ?? chatA.peerPubKeyZ32, label: "Alice" }, seller: { peer: "*:seller" }, arbitrator: { peer: "*:arbitrator" } },
         verifiedUtxos: [],
         updatedAt: 1_700_000_000_000,
       },
@@ -339,7 +340,8 @@ describe("granular EngineState invalidation", () => {
     const groupViewSpy = vi.spyOn(node as unknown as { groupStateView(...args: unknown[]): unknown }, "groupStateView");
     const scheduleSpy = vi.spyOn(node as unknown as { scheduleState(ms: number): void }, "scheduleState");
 
-    await node.escrowOps.onPeerCardObserved(chatA.id, { kind: "escrow", id: "esc_card0001", state: "proposed", address: "tb1pspoofed" });
+    const fromContact = { id: "card_1", linkId: chatA.id, sender: "peer", text: "", timestamp: 1 } as StoredMessage;
+    await node.escrowOps.onPeerCardObserved(fromContact, { kind: "escrow", id: "esc_card0001", state: "proposed", address: "tb1pspoofed" });
     expect(fullEmit).not.toHaveBeenCalled();
     expect(scheduleSpy).toHaveBeenCalled();
     const next = flushScheduled(node);

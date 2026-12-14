@@ -242,7 +242,9 @@ describe("what a session hands a hub to pass on", { timeout: 60_000 }, () => {
     expect(await bob.handle(erin, clone(old))).toEqual([old]);
     await alice.handle(bob.myKey, clone(old)); await mesh.settle();
     expect(alice.roster.some(([k]) => k === erin)).toBe(false);
-    // Alice invites her back. Bob says the old leave again: nobody takes it, nor passes it on.
+    // Alice invites her back under the same key (an admin's app from before, which let a former key in again). Bob
+    // says the old leave again: nobody takes it, nor passes it on.
+    alice.hadMember = () => false;
     const back = await invite();
     expect(old.e).toBeLessThan(alice.epoch);
     expect(await alice.handle(bob.myKey, clone(old))).toEqual([]);

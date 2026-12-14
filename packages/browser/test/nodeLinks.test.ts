@@ -7,7 +7,7 @@ import { setJoinTraceSink } from "../src/engine/joinTrace";
 import { EditQueue } from "../src/engine/edits";
 import { mayReach } from "../src/engine/serviceAccess";
 import { STORES, fileStore, transact } from "../src/shared/idb";
-import { storedBlob } from "../src/shared/storedFiles";
+import { endedFileTransfer, storedBlob } from "../src/shared/storedFiles";
 import type { GroupEdgeView, StoredLink } from "../src/shared/types";
 // covers: core.peer-keys, chat.paired.send, chat.paired.receipts, chat.paired.nickname-sync, files.paired.send, files.size-limit, files.persistence, delivery.hold.text, delivery.hold.picture, groups.protocol.link-frames, chat.waiting, chat.caps-record
 
@@ -253,6 +253,30 @@ describe("a chat as the contact drives it", () => {
     const view = (id: string) => node.getState().links.find((l) => l.id === id)!;
     expect(view(legacy.id).peerAck).toBe(42);
     expect(view(paired.id).peerAck).toBe(0);
+  });
+
+  it("the contact's wake target said again on a new session is not written again; the chat is drawn again only when it gains or loses one", async () => {
+    const chat = row();
+    const { node, linkOf } = await started(chat);
+    const writes = vi.spyOn(node["storage"], "patchLink");
+    const drawn = vi.spyOn(node as never as { chatChanged(linkId: string): void }, "chatChanged");
+    const wakeWrites = () => writes.mock.calls.filter(([id, patch]) => id === chat.id && "peerWake" in patch).length;
+    const redraws = () => drawn.mock.calls.filter(([id]) => id === chat.id).length;
+    const target = { endpoint: "https://web.push.apple.com/QAB", p256dh: "p", auth: "a", vapid: { publicKey: "vp", privateKey: "vk" }, token: "t".repeat(22) };
+    const { onPeerWake } = linkOf(chat.id).options.events;
+    onPeerWake(target);
+    // The same target with its members in another order (a row read back) is the same.
+    onPeerWake({ token: target.token, vapid: { privateKey: "vk", publicKey: "vp" }, auth: "a", p256dh: "p", endpoint: target.endpoint });
+    expect([wakeWrites(), redraws()]).toEqual([1, 1]);
+    expect(node.getState().links.find((l) => l.id === chat.id)?.peerWakes).toBe(true);
+    // Another target is kept, but the chat shows the same: it is not drawn again.
+    onPeerWake({ ...target, token: "u".repeat(22) });
+    expect([wakeWrites(), redraws()]).toEqual([2, 1]);
+    await vi.waitFor(async () => expect((await saved(chat.id))?.peerWake?.token).toBe("u".repeat(22)));
+    onPeerWake(null);
+    onPeerWake(null);
+    expect([wakeWrites(), redraws()]).toEqual([3, 2]);
+    expect(node.getState().links.find((l) => l.id === chat.id)?.peerWakes).toBe(false);
   });
 
   it("a call's fast poll reads a legacy chat's record, never a paired one's: its signals go only over the session", async () => {
@@ -623,6 +647,38 @@ describe("an app restarting (WISP 100, Back after a restart)", () => {
       holders[3].canReleaseEndpoint.mockReturnValue(true);
       await vi.waitFor(() => expect(linkOf("chat-z").registerEndpoint).toHaveBeenCalled(), { timeout: 10_000 });
       expect(holders.filter((h) => h.releaseEndpoint.mock.calls.length > 0)).toEqual([holders[3]]);
+    }, 15_000);
+
+    it("two chats on screen in two tabs each get one as soon as one is free, when every one was busy as they opened", async () => {
+      // The extension's tabs each count (`setOnScreen`): the second chat that found no slot took the first's retry away.
+      const rows = [...older().slice(0, 8), row({ ...paired(), id: "chat-y" }), row({ ...paired(), id: "chat-z" })];
+      const { node, linkOf } = await nativeStarted(...rows);
+      const holders = rows.slice(0, 8).map((r) => linkOf(r.id));
+      for (const holder of holders) holder.canReleaseEndpoint.mockReturnValue(false);
+      node.setOnScreen(["chat-y"], "chat-y");
+      await node["nativeQueue"];
+      node.setOnScreen(["chat-y", "chat-z"], "chat-z");
+      await node["nativeQueue"];
+      for (const id of ["chat-y", "chat-z"]) expect(node.getState().links.find((l) => l.id === id)?.transportErrors?.["iroh/1"]).toMatch(/slots are in use/);
+      holders[3].canReleaseEndpoint.mockReturnValue(true);
+      holders[5].canReleaseEndpoint.mockReturnValue(true);
+      await vi.waitFor(() => {
+        expect(linkOf("chat-y").registerEndpoint).toHaveBeenCalled();
+        expect(linkOf("chat-z").registerEndpoint).toHaveBeenCalled();
+      }, { timeout: 10_000 });
+    }, 15_000);
+
+    it("a chat opened again while every one is busy keeps one retry, not one more per opening", async () => {
+      const rows = [...older().slice(0, 8), row({ ...paired(), id: "chat-y" })];
+      const { node, linkOf } = await nativeStarted(...rows);
+      for (const r of rows.slice(0, 8)) linkOf(r.id).canReleaseEndpoint.mockReturnValue(false);
+      for (let i = 0; i < 3; i++) {
+        node.setOnScreen(["chat-y"], "chat-y");
+        await node["nativeQueue"];
+      }
+      const tries = vi.spyOn(node as never as { ensureNativeEndpoints(linkId: string): Promise<void> }, "ensureNativeEndpoints");
+      await new Promise((resolve) => setTimeout(resolve, 3_500));
+      expect(tries.mock.calls.filter(([id]) => id === "chat-y")).toHaveLength(1);
     }, 15_000);
 
     describe("every listener carrying a live session (a Linux Desktop or a CLI bot talking to more contacts than that)", () => {
@@ -1336,8 +1392,8 @@ describe("files a contact sends", () => {
     expect(linkOf(chat.id).options.events.onFileIncoming({ id: "a", name: "x", size: 1, mime: "", timestamp: 3 })).toBe("duplicate file id");
   });
 
-  it("files finished before a restart carry no transfer in the state, after the session opens too; failed ones keep theirs", async () => {
-    // A view for each finished file went into every state the engine built: its cost grew with the chat's file history.
+  it("files that ended before a restart carry no transfer in the state, after the session opens too; a failed one's record says how", async () => {
+    // A view for each ended file went into every state the engine built: its cost grew with the chat's file history.
     const chat = row();
     await db.putLink(chat);
     const blob = new Blob([new Uint8Array(8)]);
@@ -1350,7 +1406,8 @@ describe("files a contact sends", () => {
     const { transfers } = node.getState();
     expect(transfers[`${chat.id}-in-old`]).toBeUndefined();
     expect(transfers[`${chat.id}-in-w3`]).toBeUndefined();
-    expect(transfers[`${chat.id}-in-bad`]).toMatchObject({ state: "failed", error: "Damaged" });
+    expect(transfers[`${chat.id}-in-bad`]).toBeUndefined();
+    expect(endedFileTransfer(await fileStore.get(`${chat.id}-in-bad`))).toMatchObject({ state: "failed", error: "Damaged" });
   });
 
   it("asked whether it holds a file, a chat that never took it reads none of its stored files", async () => {
@@ -1675,6 +1732,30 @@ describe("text in a chat", () => {
 
   it("Cancel sending once a waiting file's offer was said on the DHT floor withdraws it", async () => {
     await cancelOnFloor("said before the cancel");
+  });
+
+  /**
+   * A one-shot CLI ends with its answer. `deleteMessage` answers before its work is done, and a waiting file's delete
+   * withdraws its offer from the floor before its row goes: the one-shot left in between, so the message stayed and its
+   * offer went when the contact came back. `deleteMessageNow` answers once the row is gone.
+   */
+  it("deleteMessageNow answers once a waiting file said on the DHT floor is gone and withdrawn", async () => {
+    const chat = row();
+    const { node, linkOf } = await started(chat);
+    const link = linkOf(chat.id), wireId = "floorslow", messageId = "me_5";
+    let withdraw = () => {};
+    link.withdrawDht.mockImplementation(() => new Promise<void>((resolve) => { withdraw = resolve; }));
+    await db.addMessage({ linkId: chat.id, id: messageId, text: "📎 a.txt", sender: "me", timestamp: 5, via: "datalink", delivery: "waiting", fileOnFloor: "sent",
+      file: { id: `${chat.id}-out-${wireId}`, name: "a.txt", size: 1, mime: "text/plain" } });
+    let answered = false;
+    const answer = node.deleteMessageNow({ linkId: chat.id, messageId }).then((result) => { answered = true; return result; });
+    await vi.waitFor(() => expect(link.withdrawDht).toHaveBeenCalledWith(dhtFileId(wireId)));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(answered).toBe(false);
+    withdraw();
+    expect(await answer).toEqual({ everyone: false });
+    expect(await db.getMessage(chat.id, messageId)).toBeUndefined();
+    expect((await saved(chat.id))?.withdrawnFiles).toEqual([wireId]);
   });
 
   /**
@@ -2199,6 +2280,15 @@ describe("private groups through the engine", () => {
     await node.updateSettings({ settings: { online: false } });
     await expect(node.joinGroupByLink({ link: "ghostly://group" })).rejects.toThrow("Go online");
     expect(await node.sendGroupMessage({ groupId: "g", text: 1 as never })).toEqual({ error: "Nothing to send" });
+  });
+
+  it("invites no contact whose chat stopped on a key change", async () => {
+    const contact = row();
+    const { node } = await started(contact);
+    const { groupId } = await node.createGroup({ name: "Friends", profile: "mesh" });
+    node["links"].get(contact.id)!.pairing = { status: "error", keyMismatch: true, error: "This chat stopped: your contact's key changed." } as never;
+    expect(() => node.inviteToGroup({ groupId, linkId: contact.id })).toThrow("This chat stopped: your contact's key changed.");
+    expect((await db.getGroups()).find((g) => g.id === groupId)?.invited).toBeUndefined();
   });
 
   it("a group's edge is a link the engine runs, pinned to the member, never shown or exported as a chat", async () => {
@@ -2974,6 +3064,34 @@ describe("private groups through the engine", () => {
     events.onPresence({ online: true, lastPacketAt: 5, services: null, nick: "Cee" });
     expect(await nick()).toBe("Cee");
     expect(changes).toBe(4);
+  });
+
+  it("a name the member said over its edge stays when the edge closes on a packet from before it", async () => {
+    // The member renamed over the open edge, then left: the edge closed on the packet it published before the rename,
+    // whose name took the new one's place, for good, in every member's history.
+    const { node } = await started();
+    const { groupId } = await node.createGroup({ name: "Friends", profile: "mesh" });
+    const state = (await db.getGroups()).find((g) => g.id === groupId)!.state;
+    const member = createIdentity().pubKeyZ32;
+    const edgeId = await openEdge(node, state, member);
+    const edge = links.find((l) => l.options.params.id === edgeId)!;
+    const session = node["groups"]["sessions"].get(groupId)!;
+    const nick = async () => { await session["serialize"](async () => {}); return session.state.nicks[member]; };
+    const { events } = edge.options;
+    edge.isDataLinkOpen = true;
+    events.onPresence({ online: true, lastPacketAt: 10, services: null, nick: "Bob" });
+    events.onPeerNick?.("Bob");
+    expect(await nick()).toBe("Bob");
+    events.onPeerNick?.("Robert");
+    events.onPresence({ online: true, lastPacketAt: 10, services: null, nick: "Robert" });
+    expect(await nick()).toBe("Robert");
+    // Closed: GhostLink's presence holds the name of the packet read before the rename again.
+    edge.isDataLinkOpen = false;
+    events.onPresence({ online: false, lastPacketAt: 10, services: null, nick: "Bob" });
+    expect(await nick()).toBe("Robert");
+    // A packet the member published since brings its name.
+    events.onPresence({ online: false, lastPacketAt: 11, services: null, nick: "Rob" });
+    expect(await nick()).toBe("Rob");
   });
 
   it("a community group is what a group is by default; its link is group2 and every member's", async () => {
