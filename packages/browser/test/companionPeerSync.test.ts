@@ -40,9 +40,19 @@ import {
 } from "../src/engine/companionPeer";
 import { db } from "../src/engine/db";
 import { GhostlyNode } from "../src/engine/node";
-import { STORES, clearProfileStores, committed, setDatabaseName, store, wrap } from "../src/shared/idb";
+import { COMPANION_SYNC_META_KEY, COMPANION_SYNC_RANGE, STORES, clearProfileStores, committed, setDatabaseName, store, wrap } from "../src/shared/idb";
 import type { EngineState, Settings, StoredLink } from "../src/shared/types";
 // covers: devices.companion.app, devices.companion.protocol
+
+/** The saved companion state as it is at rest: its small row, and every row of that state (the small one too). */
+async function storedCompanionRows(): Promise<{ meta: Record<string, unknown>; rows: unknown[] }> {
+  const s = await store(STORES.settings, "readonly");
+  const [meta, rows] = await Promise.all([
+    wrap<Record<string, unknown>>(s.get(COMPANION_SYNC_META_KEY)),
+    wrap<unknown[]>(s.getAll(COMPANION_SYNC_RANGE())),
+  ]);
+  return { meta, rows };
+}
 
 const FAST_POLL: PollIntervals = { active: 30, idle: 60, fast: 20, background: 80, connected: 200 };
 
@@ -335,10 +345,10 @@ describe("CompanionPeerManager pairing codes, sealed storage, and safety boundar
 
       // Verify IndexedDB record seals both deviceSeed and deviceSetSecret (never plaintext!).
       const rawStored = await wrap<Record<string, unknown>>(
-        (await store(STORES.settings, "readonly")).get(COMPANION_SYNC_STORE_KEY),
+        (await store(STORES.settings, "readonly")).get(COMPANION_SYNC_META_KEY),
       );
       expect(rawStored).toBeDefined();
-      const rawText = JSON.stringify(rawStored);
+      const rawText = JSON.stringify(await storedCompanionRows());
       expect(rawText).not.toContain(secretB64);
       expect(rawStored.deviceSeed).toHaveProperty("sealed");
       expect(rawStored.deviceSetSecret).toHaveProperty("sealed");
@@ -461,10 +471,8 @@ describe("CompanionPeerManager pairing codes, sealed storage, and safety boundar
     await expect(manager.markRead({ scope: "cashu:proofs", upToTimestamp: 500 })).rejects.toThrow(/walletMainnetForbidden/);
 
     // Verify seeded state never captured S3 credentials, mints, inviteCode, or wakeToken.
-    const rawStored = await wrap<Record<string, unknown>>(
-      (await store(STORES.settings, "readonly")).get(COMPANION_SYNC_STORE_KEY),
-    );
-    const dumped = JSON.stringify(rawStored);
+    await manager.flushSave();
+    const dumped = JSON.stringify(await storedCompanionRows());
     expect(dumped).not.toContain("SUPER_SECRET_S3_KEY");
     expect(dumped).not.toContain("AKIA_SECRET");
     expect(dumped).not.toContain("ghostly1secretinvite");
@@ -1292,20 +1300,40 @@ describe("GhostlyNode <-> Headless CLI Companion E2E catch-up, convergence, and 
     await node.shutdown();
     activeNodes.length = 0;
 
-    const rawStored = await wrap<{ snapshot: { scopes: Record<string, unknown>; droppedScopes?: string[] } }>(
-      (await store(STORES.settings, "readonly")).get(COMPANION_SYNC_STORE_KEY),
-    );
-    const dumped = JSON.stringify(rawStored);
+    const stored = await storedCompanionRows();
+    const dumped = JSON.stringify(stored);
     expect(dumped).not.toContain("PRIVATE_CHAT_MSG");
     expect(dumped).not.toContain("PRIVATE_GROUP_MSG");
     expect(dumped).not.toContain("RESURRECT_ATTEMPT_CHAT");
     expect(dumped).not.toContain("RESURRECT_ATTEMPT_GROUP");
     expect(dumped).not.toContain("SIBLING_LEAK_ATTEMPT");
-    expect(rawStored.snapshot.droppedScopes).toEqual(expect.arrayContaining([chatScope, groupScope]));
+    const head = stored.meta.engine as { droppedScopes?: string[] };
+    expect(head.droppedScopes).toEqual(expect.arrayContaining([chatScope, groupScope]));
+    // A purged scope keeps no log at rest (at most the revision floors, as the single record kept them).
+    for (const row of stored.rows as { scope?: string; engine?: unknown }[]) {
+      if (row.scope === chatScope || row.scope === groupScope) expect(row.engine).toBeUndefined();
+    }
 
-    // 4) Tamper with stored snapshot (`wallet:mainnet`): profile starts cleanly, surfaces `walletMainnetForbidden`
-    // on `companionStatus`, and refuses `pairCompanion` without overwriting the stored credentials!
-    rawStored.snapshot.scopes["wallet:mainnet"] = { headSeq: 1, minRetainedSeq: 1, log: [] };
+    // 4) Tamper with stored snapshot (`wallet:mainnet`), as the single record an earlier version kept: profile starts
+    // cleanly, surfaces `walletMainnetForbidden` on `companionStatus`, and refuses `pairCompanion` without overwriting
+    // the stored credentials!
+    const { engine: engineHead, scopes: savedScopes, saveId: _saveId, ...rest } = stored.meta as Record<string, unknown> & {
+      engine: Record<string, unknown>;
+      scopes: string[];
+    };
+    const scopeRows = stored.rows.filter((row): row is { scope: string; engine?: unknown } => (row as { scope?: unknown }).scope !== undefined);
+    expect(scopeRows.map((row) => row.scope).sort()).toEqual([...savedScopes].sort());
+    const rawStored = {
+      ...rest,
+      revisions: {},
+      snapshot: {
+        ...engineHead,
+        scopes: {
+          ...Object.fromEntries(scopeRows.filter((row) => row.engine).map((row) => [row.scope, row.engine])),
+          "wallet:mainnet": { headSeq: 1, minRetainedSeq: 1, log: [] },
+        },
+      },
+    };
     const rw = await store(STORES.settings, "readwrite");
     await committed(rw.put(rawStored, COMPANION_SYNC_STORE_KEY));
 

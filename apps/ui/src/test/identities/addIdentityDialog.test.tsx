@@ -272,7 +272,7 @@ describe("AddIdentityDialog", () => {
       await user.type(screen.getByTestId("add-identity-field-bunker"), "bunker://abc");
       screen.getByTestId("add-identity-start").focus();
       await user.keyboard("{Enter}");
-      expect(await screen.findByTestId("add-identity-error")).toHaveTextContent("Invalid bunker connection URL");
+      expect(await screen.findByTestId("add-identity-error")).toHaveTextContent("That bunker:// link is not valid");
       // The secret is not kept, so Continue cannot be pressed again: the link's field takes the keys.
       expect(screen.getByTestId("add-identity-start")).toBeDisabled();
       expect(screen.getByTestId("add-identity-field-bunker")).toHaveFocus();
