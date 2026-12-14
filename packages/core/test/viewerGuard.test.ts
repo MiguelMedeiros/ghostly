@@ -354,6 +354,78 @@ describe("the WebRTC guard's look at frames as one loads, once the page rewrote 
   });
 });
 
+describe("the WebRTC guard in a frame's window that keeps it for a new document", () => {
+  /**
+   * A window with WebRTC, as `rewritable`'s, whose document is swapped for a new one with the window kept: Chromium does
+   * so for a frame written in the page's HTML, once the guard ran in it on its first, empty document. A document's
+   * `load` listeners are what a frame of it loading fires.
+   */
+  function swappable() {
+    const loads = new Map<object, (() => void)[]>();
+    const frames: Record<string, unknown>[] = [];
+    class List { get length() { return 0; } }
+    class Doc { querySelectorAll() { return new List(); } }
+    const w: Record<string, unknown> = {
+      RTCPeerConnection: class {},
+      TypeError,
+      Document: Doc,
+      EventTarget: { prototype: { addEventListener(this: object, type: string, listener: () => void) {
+        const listeners = loads.get(this) ?? [];
+        if (type === "load" && !listeners.includes(listener)) listeners.push(listener);
+        loads.set(this, listeners);
+      } } },
+      Element: { prototype: {} },
+      DocumentFragment: { prototype: { querySelectorAll() { return new List(); } } },
+      NodeList: { prototype: List.prototype },
+      MutationObserver: class { observe() {} },
+      get length() { return frames.length; },
+      open() {},
+      document: new Doc(),
+    };
+    Object.defineProperty(Doc.prototype, "defaultView", { get(this: Doc) { return this === w.document ? w : null; } });
+    /** A frame of the current document loads `inner` (by default a page of the origin the guard is not put in). */
+    const load = (at: number, inner: Record<string, unknown> = { RTCPeerConnection: class {} }) => {
+      frames[at] = inner;
+      w[at] = inner;
+      for (const listener of [...(loads.get(w.document as object) ?? [])]) listener();
+      return "RTCPeerConnection" in inner;
+    };
+    return {
+      w,
+      load,
+      listeners: () => loads.get(w.document as object) ?? [],
+      swap: () => { w.document = new Doc(); },
+      guard: () => new Function("window", VIEWER_GUARD_SCRIPT)(w),
+    };
+  }
+
+  it("goes into a frame of a frame whose window it ran in on its first document, once that window has a new one", () => {
+    // covers: settings.network.relay-only
+    const page = swappable();
+    const frame = swappable();
+    page.guard();
+    expect(page.load(0, frame.w)).toBe(false);
+    expect(frame.load(0)).toBe(false);
+    // The frame's window keeps the guard, with no WebRTC left in it, and gets a new document.
+    frame.swap();
+    expect(page.load(0, frame.w)).toBe(false);
+    expect(frame.listeners()).toHaveLength(1);
+    expect(frame.load(1)).toBe(false);
+    // Each look over the page's frames finds that document watched already: nothing twice.
+    page.load(0, frame.w);
+    expect(frame.listeners()).toHaveLength(1);
+    // Desktop runs the guard in each document itself: there it only watches the new one, wrapping nothing twice.
+    const opener = frame.w.open;
+    frame.swap();
+    frame.guard();
+    expect(frame.w.open).toBe(opener);
+    expect(frame.listeners()).toHaveLength(1);
+    expect(frame.load(2)).toBe(false);
+    // The page cannot put its own in place of what the guard left in the window.
+    expect(() => { frame.w.ghostlyWebRtcGuard = () => {}; }).toThrow(TypeError);
+  });
+});
+
 describe("the WebRTC guard's Trusted Types default policy", () => {
   type Rules = Record<string, ((input: string, type: string, sink: string) => string | null) | undefined>;
   class Policy { constructor(readonly name: string, readonly rules: Rules) {} }

@@ -13,6 +13,10 @@ import type { HeaderList } from "./frames";
  *   `contentDocument`, `getSVGDocument`) is guarded first, in a shadow tree too, and the frames of the document are
  *   gone over as one loads (an empty frame's first load fires as it is put in the page) and as the page changes,
  *   passing by a frame of another origin without touching it (its prototype reads as null);
+ * - watches a window's new document when the window keeps what it ran there (Chromium keeps a frame's window, written in
+ *   the page's HTML, for the document that comes after its first, empty one; Desktop runs it again in each): it leaves
+ *   `ghostlyWebRtcGuard` in the window (fixed in place), which the look over the frames and a run there again call to
+ *   listen for frames' loads on the window's current document and watch it, with what it took when it first ran;
  * - puts itself first in each `srcdoc` frame, in the shadow trees the page makes too, and, with `VIEWER_GUARD_CSP`,
  *   refuses `javascript:` URLs (its own Trusted Types default policy: one passes every other string on as it is, or,
  *   once the page made its own `default` policy, to that one's rules: the page's `createPolicy("default")` gets the
@@ -55,6 +59,8 @@ export const VIEWER_GUARD_SCRIPT = `(function noWebRtc(w) {
     for (const name of Object.getOwnPropertyNames(w)) {
       if (/^(webkit)?RTC/.test(name)) { try { delete w[name]; } catch (e) {} }
     }
+    const again = Object.getOwnPropertyDescriptor(w, "ghostlyWebRtcGuard");
+    if (again) { if (typeof again.value === "function") again.value(); return; }
     const types = w.trustedTypes;
     let passing = false;
     if (types && !types.defaultPolicy) {
@@ -94,7 +100,12 @@ export const VIEWER_GUARD_SCRIPT = `(function noWebRtc(w) {
     const define = Object.defineProperty;
     const above = Object.getPrototypeOf;
     const shut = (inner) => {
-      try { if (inner && inner !== w && apply(above, null, [inner]) !== null && ("RTCPeerConnection" in inner || "webkitRTCPeerConnection" in inner)) noWebRtc(inner); } catch (e) {}
+      try {
+        if (!inner || inner === w || apply(above, null, [inner]) === null) return;
+        if ("RTCPeerConnection" in inner || "webkitRTCPeerConnection" in inner) return noWebRtc(inner);
+        const again = describe(inner, "ghostlyWebRtcGuard");
+        if (again && typeof again.value === "function") apply(again.value, undefined, []);
+      } catch (e) {}
     };
     const count = describe(w, "length").get;
     const view = describe(w.Document.prototype, "defaultView").get;
@@ -103,7 +114,7 @@ export const VIEWER_GUARD_SCRIPT = `(function noWebRtc(w) {
       try { for (let i = apply(count, w, []); i-- > 0;) shut(w[i]); } catch (e) {}
     };
     const listen = w.EventTarget.prototype.addEventListener;
-    const home = w.document;
+    let home = w.document;
     const away = (doc) => {
       const there = apply(view, doc, []);
       return there !== null && there !== w ? there : null;
@@ -306,13 +317,23 @@ export const VIEWER_GUARD_SCRIPT = `(function noWebRtc(w) {
         }
       } catch (e) {}
     }
-    apply(listen, home, ["load", sweep, true]);
-    watch(home, w.Document.prototype.querySelectorAll);
+    const all = w.Document.prototype.querySelectorAll;
+    const enter = () => {
+      apply(listen, home, ["load", sweep, true]);
+      watch(home, all);
+    };
+    try {
+      define(w, "ghostlyWebRtcGuard", { value: () => {
+        const doc = w.document;
+        if (doc !== home) { home = doc; enter(); }
+      } });
+    } catch (e) {}
+    enter();
   } catch (e) {}
 })(window)`;
 
 /** `VIEWER_GUARD_SCRIPT`'s hash, as a CSP source: a contact's own policy that would refuse it is given it (`allowingViewerGuard`). */
-export const VIEWER_GUARD_HASH = "'sha256-MqKMlAkESW8mzMW3Iv2QI5mG7JPJskHzws+CD6yFN6g='";
+export const VIEWER_GUARD_HASH = "'sha256-XdydGdiA/luiNhJCnI/f9AEJiKKU5MO9fDbwXvYHT5k='";
 
 /**
  * With the guard, where it is put in the page and not run by the viewer in every frame: frames only from the app's own

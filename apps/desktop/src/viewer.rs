@@ -67,7 +67,8 @@ const SERVICE_CSP_RELAY_ONLY: &str = "default-src 'self' data: blob: 'unsafe-inl
 /// of the window (`initialization_script_for_all_frames`): it deletes the WebRTC constructors, opens new
 /// windows with `noopener`, and guards a frame's window before the page holds it (what a frame element
 /// hands out, the frames of a document as one loads or the page changes, each `srcdoc`), for a frame the
-/// WebView did not run it in, and starts a worker made from a `blob:` URL of the page's from a script that makes a
+/// WebView did not run it in; run again in a window that kept it for a new document, it only watches that one;
+/// and it starts a worker made from a `blob:` URL of the page's from a script that makes a
 /// pass-through Trusted Types `default` policy in it first. It takes out each `<script type="speculationrules">`
 /// as it is put in the page: Chromium (WebView2) would prefetch or prerender the pages it lists on a server the
 /// contact names, outside the policy, and `'unsafe-inline'` lets it in. Its Trusted Types default policy refuses
@@ -82,6 +83,8 @@ const SERVICE_GUARD: &str = r#"(function noWebRtc(w) {
     for (const name of Object.getOwnPropertyNames(w)) {
       if (/^(webkit)?RTC/.test(name)) { try { delete w[name]; } catch (e) {} }
     }
+    const again = Object.getOwnPropertyDescriptor(w, "ghostlyWebRtcGuard");
+    if (again) { if (typeof again.value === "function") again.value(); return; }
     const types = w.trustedTypes;
     let passing = false;
     if (types && !types.defaultPolicy) {
@@ -121,7 +124,12 @@ const SERVICE_GUARD: &str = r#"(function noWebRtc(w) {
     const define = Object.defineProperty;
     const above = Object.getPrototypeOf;
     const shut = (inner) => {
-      try { if (inner && inner !== w && apply(above, null, [inner]) !== null && ("RTCPeerConnection" in inner || "webkitRTCPeerConnection" in inner)) noWebRtc(inner); } catch (e) {}
+      try {
+        if (!inner || inner === w || apply(above, null, [inner]) === null) return;
+        if ("RTCPeerConnection" in inner || "webkitRTCPeerConnection" in inner) return noWebRtc(inner);
+        const again = describe(inner, "ghostlyWebRtcGuard");
+        if (again && typeof again.value === "function") apply(again.value, undefined, []);
+      } catch (e) {}
     };
     const count = describe(w, "length").get;
     const view = describe(w.Document.prototype, "defaultView").get;
@@ -130,7 +138,7 @@ const SERVICE_GUARD: &str = r#"(function noWebRtc(w) {
       try { for (let i = apply(count, w, []); i-- > 0;) shut(w[i]); } catch (e) {}
     };
     const listen = w.EventTarget.prototype.addEventListener;
-    const home = w.document;
+    let home = w.document;
     const away = (doc) => {
       const there = apply(view, doc, []);
       return there !== null && there !== w ? there : null;
@@ -333,8 +341,18 @@ const SERVICE_GUARD: &str = r#"(function noWebRtc(w) {
         }
       } catch (e) {}
     }
-    apply(listen, home, ["load", sweep, true]);
-    watch(home, w.Document.prototype.querySelectorAll);
+    const all = w.Document.prototype.querySelectorAll;
+    const enter = () => {
+      apply(listen, home, ["load", sweep, true]);
+      watch(home, all);
+    };
+    try {
+      define(w, "ghostlyWebRtcGuard", { value: () => {
+        const doc = w.document;
+        if (doc !== home) { home = doc; enter(); }
+      } });
+    } catch (e) {}
+    enter();
   } catch (e) {}
 })(window)"#;
 
