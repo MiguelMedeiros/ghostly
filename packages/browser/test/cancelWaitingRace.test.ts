@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createIdentity, createLink, createRelayPayload, DhtDelivery, parseRelayPayload, RelayTransport } from "@ghostly/core";
 import { GhostlyNode } from "../src/engine/node";
 import { db } from "../src/engine/db";
+import { wireReply } from "../src/engine/nodeTypes";
 // covers: chat.waiting, chat.paired.delete-message
 
 /*
@@ -129,6 +130,28 @@ it("Cancel sending once the retry handed the text to the link: it may be out, so
   await vi.waitFor(() => expect(t.node.removalPending({ linkId: t.linkId, messageId: first })).toBe(true), { timeout: 5_000, interval: 100 });
   expect(await t.row(first)).toBeUndefined();
   expect(await t.deleted(first)).toBe(true);
+}, 60_000);
+
+it("Cancel sending on a waiting text a waiting reply quotes: the reply goes without its line", async () => {
+  const t = await chat();
+  t.relays.refuse(true);
+  const now = Date.now();
+  const first = await t.send("cancel me", now);
+  const sent = await t.node.sendMessage({ linkId: t.linkId, text: "about it", timestamp: now + 1, replyTo: first });
+  expect(sent.error).toBeNull();
+  const reply = sent.messageId!;
+  expect((await t.row(reply))?.delivery).toBe("waiting");
+  expect((await t.row(reply))?.replyTo?.snippet).toBe("cancel me");
+  expect(t.node.deleteMessage({ linkId: t.linkId, messageId: first })).toEqual({ everyone: false });
+  await vi.waitFor(async () => expect(await t.row(first)).toBeUndefined(), { timeout: 5_000, interval: 20 });
+  // Its quote says a message was deleted, as Delete for everyone leaves it: no line of a text the contact never got.
+  expect((await t.row(reply))?.replyTo).toMatchObject({ snippet: "", messageId: first });
+  // The outbox sends the reply as its row reads when it goes: over the live link its quote carries no line.
+  expect(JSON.stringify(wireReply((await t.row(reply))!))).not.toContain("cancel me");
+  t.relays.refuse(false);
+  await t.contact.start();
+  await settled(t, "about it");
+  expect(t.got("cancel me")).toBe(false);
 }, 60_000);
 
 it("Delete for everyone on a waiting text, as the retry marks it sending: never sent, or its removal goes after it", async () => {

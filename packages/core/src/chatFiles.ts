@@ -107,6 +107,11 @@ export const FILE_LIMITS = {
    * no byte came for this long while a session was open (`ChatFiles.sweep`).
    */
   offerTtlMs: 7 * 24 * 60 * 60 * 1000,
+  /**
+   * How long after its sender began an offer's week the offer may arrive, and the sender's `pf-abort` at that week's
+   * end still read here as the week running out (`ChatFiles.ranOutThere`): a live session delivers it in seconds.
+   */
+  offerLatencyMs: 60 * 60 * 1000,
   /** While a session is open, its files are swept (`ChatFiles.sweep`) this often. */
   sweepEveryMs: 60 * 60 * 1000,
   /**
@@ -512,6 +517,10 @@ interface Outgoing {
   wake?: ReturnType<typeof setTimeout>;
   /** Chunks sent and not confirmed yet, in order: where each ended, when it went, and the chat's bytes in flight then. */
   sends: { end: number; at: number; flight: number; generation: number }[];
+  /** The contact holds no offer of it: paused before it was offered, or refused as one too many and waiting its turn. */
+  unoffered?: boolean;
+  /** Refused as one too many asked about there: offered again once fewer of this side's files wait for an answer there. */
+  waitsForAnswer?: boolean;
 }
 
 interface Incoming {
@@ -544,7 +553,19 @@ interface Entry {
   record: FileTransferRecord;
   out?: Outgoing;
   in?: Incoming;
+  /** Its place among the chat's files (`ChatFiles.place`): the order they came in, which goes first when turns free up. */
+  order?: number;
+  /** What it adds to `ChatFiles.takenEnded`, as of its last `track`. */
+  takenEnded?: number;
 }
+
+/** A file received here taken without asking that is kept, or on its way: what counts against the contact's limit. */
+const countsUnasked = (record: FileTransferRecord): boolean =>
+  record.direction === "in" && !record.consented && record.state !== "asking" && record.state !== "failed" && record.state !== "declined" && record.state !== "cancelled";
+
+/** A file arriving that holds one of the turns of the files arriving at once (`maxActiveIncoming`). */
+const arriving = (entry: Entry): boolean =>
+  entry.record.direction === "in" && (entry.record.state === "active" || entry.record.state === "verifying" || !!entry.in?.starting);
 
 const key = (direction: "in" | "out", id: string) => `${direction}:${id}`;
 const isInt = (value: unknown, max = Number.MAX_SAFE_INTEGER): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= max;
@@ -637,6 +658,26 @@ export class ChatFiles {
    */
   private readonly unended = new Set<Entry>();
   /**
+   * Bytes of the files that ended here taken without asking (`takenUnasked`), kept as they end, come back, or go: each
+   * offer added up every file the chat ever had.
+   */
+  private takenEnded = 0;
+  /** The next file's place (`Entry.order`). */
+  private places = 0;
+  /**
+   * Incoming files whose target is being opened (`startIncoming`), each by what it was opened for: one cancelled
+   * meanwhile still holds its turn until that settles, and is no longer among `unended`.
+   */
+  private readonly opening = new Map<Incoming, Entry>();
+  /**
+   * Files sent from here, not ended, that the contact was offered (not `queued`): what its receiver counts among a
+   * contact's unfinished files (`maxUnfinishedIncoming`). Offered all at once, 300 files lost the 41 past its limit
+   * (`too-many`): the rest wait here as `queued`, and go as these end (`offerNext`).
+   */
+  private readonly there = new Set<Entry>();
+  /** How many of `there` the contact takes on this session: its limit, or fewer once it refused one as too many. */
+  private offerLimit: number = FILE_LIMITS.maxUnfinishedIncoming;
+  /**
    * Files this side cancelled while no session carried the cancel (`pf-abort`), said on the next one. The session also
    * goes for a moment when a move swaps it (its capabilities are agreed again): unsaid, the receiver showed the file
    * moving, its bytes kept, until its idle nudge asked 30 s later.
@@ -676,10 +717,19 @@ export class ChatFiles {
       if (record.direction === "out") entry.out = { next: record.confirmed, sent: 0, generation: 0, sends: [] };
       else entry.in = { written: record.confirmed, stored: record.confirmed, acked: record.confirmed, checkpointed: record.confirmed, writing: Promise.resolve(), quietState: record.state };
       const replaced = this.entries.get(key(record.direction, record.id));
-      if (replaced) this.unended.delete(replaced);
-      this.entries.set(key(record.direction, record.id), entry);
+      this.place(entry, replaced);
+      if (replaced) this.track(replaced);
       this.track(entry);
     }
+  }
+
+  /**
+   * Puts a file among the chat's. One that replaces another keeps its place, as in `entries`: the files waiting their
+   * turn go in that order (`startNext`), read from `unended`, whose own order is when each last came back.
+   */
+  private place(entry: Entry, replaced?: Entry): void {
+    entry.order = replaced?.order ?? this.places++;
+    this.entries.set(key(entry.record.direction, entry.record.id), entry);
   }
 
   get live(): boolean { return this.attached; }
@@ -687,6 +737,8 @@ export class ChatFiles {
   get peerRoom(): number | null { return this.attached ? this.peerRoomValue : null; }
 
   records(): FileTransferRecord[] { return [...this.entries.values()].map((e) => ({ ...e.record })); }
+  /** The records not ended: what a session opening or closing can change, not every file the chat ever had. */
+  unendedRecords(): FileTransferRecord[] { return [...this.unended].map((e) => ({ ...e.record })); }
   /** Bytes still to come of the files taken here, not ended (one still asked about is not taken yet). */
   stillToCome(): number {
     let due = 0;
@@ -700,10 +752,8 @@ export class ChatFiles {
   }
   /** Bytes of the files received here that were taken without asking and are kept (or on their way). */
   takenUnasked(): number {
-    let taken = 0;
-    for (const { record } of this.entries.values()) {
-      if (record.direction === "in" && !record.consented && record.state !== "asking" && record.state !== "failed" && record.state !== "declined" && record.state !== "cancelled") taken += record.file.size;
-    }
+    let taken = this.takenEnded;
+    for (const { record } of this.unended) if (countsUnasked(record)) taken += record.file.size;
     return taken;
   }
   get(direction: "in" | "out", id: string): FileTransferRecord | undefined {
@@ -757,11 +807,18 @@ export class ChatFiles {
 
   /**
    * Keeps `unended` to the entries of this chat not ended. Each change of a record's state is reported (`changed`),
-   * so that is where a file that ended leaves it, and one taken or sent again comes back.
+   * so that is where a file that ended leaves it, and one taken or sent again comes back. A file that ended adds what
+   * it counts to `takenEnded` here, and takes it back once it comes back or leaves the chat.
    */
   private track(entry: Entry): void {
-    if (!transferEnded(entry.record) && this.entries.get(key(entry.record.direction, entry.record.id)) === entry) this.unended.add(entry);
+    const current = this.entries.get(key(entry.record.direction, entry.record.id)) === entry;
+    if (!transferEnded(entry.record) && current) this.unended.add(entry);
     else this.unended.delete(entry);
+    if (entry.out && this.unended.has(entry) && entry.record.state !== "queued" && !entry.out.unoffered) this.there.add(entry);
+    else this.there.delete(entry);
+    const taken = current && !this.unended.has(entry) && countsUnasked(entry.record) ? entry.record.file.size : 0;
+    this.takenEnded += taken - (entry.takenEnded ?? 0);
+    entry.takenEnded = taken;
   }
 
   private send(frame: Record<string, unknown>): boolean {
@@ -780,6 +837,7 @@ export class ChatFiles {
     // Another session may be another path.
     this.pace.reset();
     this.refill = 0;
+    this.offerLimit = FILE_LIMITS.maxUnfinishedIncoming;
     this.host.uplink?.join(this);
     void this.sayRoom();
     for (const id of this.unsaid) if (this.send({ t: "pf-abort", id })) this.unsaid.delete(id);
@@ -791,9 +849,11 @@ export class ChatFiles {
     // A headless app (the CLI) is not kept running for it.
     (this.sweeper as { unref?: () => void }).unref?.();
     this.sweep();
-    for (const entry of this.entries.values()) {
+    // Only the files not ended: walking every one the chat kept cost each switch of path 8 ms at 100,000 files.
+    for (const entry of [...this.unended]) {
       if (transferEnded(entry.record)) continue;
-      if (entry.record.direction === "out") this.announce(entry);
+      // Paused here before the contact was offered it: it is offered once resumed.
+      if (entry.record.direction === "out") { if (entry.record.state === "queued") this.offerIfRoom(entry); else if (!entry.out!.unoffered) this.announce(entry); }
       else if (entry.record.state === "queued") this.startIncoming(entry);
       // The sender offers again on its own; one that does not (an older app, one stuck) is asked.
       else if (entry.record.state === "active") this.armNudge(entry);
@@ -816,7 +876,8 @@ export class ChatFiles {
     clearInterval(this.sweeper);
     this.sweeper = undefined;
     const now = this.now();
-    for (const entry of this.entries.values()) {
+    // One that ended has no timer left and nothing in flight (`end`).
+    for (const entry of [...this.unended]) {
       if (entry.out) { entry.out.generation++; clearTimeout(entry.out.timer); clearTimeout(entry.out.wake); entry.out.next = entry.record.confirmed; entry.out.block = undefined; }
       if (entry.in) { clearTimeout(entry.in.timer); clearTimeout(entry.in.ackTimer); entry.in.ackTimer = undefined; }
       if (entry.in && !transferEnded(entry.record)) {
@@ -843,7 +904,8 @@ export class ChatFiles {
   sweep(): void {
     const now = this.now();
     let freed = false;
-    for (const entry of this.entries.values()) {
+    // Only the files not ended: walking every one the chat kept cost each session opened 5 ms at 100,000 files.
+    for (const entry of [...this.unended]) {
       const { record } = entry;
       if (record.direction === "in" && record.state === "active") {
         const incoming = entry.in!;
@@ -872,6 +934,21 @@ export class ChatFiles {
     if (freed) this.startNext();
   }
 
+  /**
+   * Whether the sender's `pf-abort` for an offer still asked about here is its week running out there (`sweep`), not
+   * its person's Cancel: the frame says neither. Never answered here, it was never taken there either, so a Cancel
+   * comes before the sweep that ends it a week after the sender offered it (`offer`, `retry`), which was before it
+   * arrived here (`since`, this side's own clock; not the file's time, which may be days older). From
+   * `offerLatencyMs` before this side's own week ends, an abort reads as that end: a Cancel only there, when this
+   * side's sweep would end it as expired within the hour anyway. One that arrived late (offered while this side was
+   * away) began its week there earlier, so its end reads as a Cancel, as before. Only a reason in `pf-abort` could tell
+   * those apart. `since` is the wall clock, kept across restarts: set forward, it ends the week early here as `sweep` does.
+   */
+  private ranOutThere(record: FileTransferRecord): boolean {
+    if (record.direction !== "in" || record.state !== "asking") return false;
+    return this.now() >= record.since + FILE_LIMITS.offerTtlMs - FILE_LIMITS.offerLatencyMs;
+  }
+
   private async sayRoom(): Promise<void> {
     const room = await this.host.room?.().catch(() => null);
     const max = typeof room === "number" ? coarseRoom(room) : null;
@@ -893,10 +970,62 @@ export class ChatFiles {
       record: { id: file.id, direction: "out", file, state: "queued", confirmed: 0, since: this.now(), ...(digest && { digest }) },
       out: { next: 0, sent: 0, generation: 0, sends: [] },
     };
-    this.entries.set(key("out", file.id), entry);
+    this.place(entry);
     this.changed(entry);
-    if (this.attached) this.announce(entry);
+    this.offerIfRoom(entry);
     return { ...entry.record };
+  }
+
+  /** A file the contact was not offered yet goes now if it has room for one more of this side's (`there`); else it waits as `queued`. */
+  private offerIfRoom(entry: Entry): void {
+    if (this.attached && this.there.size < this.offerLimit) this.announce(entry);
+  }
+
+  /**
+   * One of this side's files there ended, or was answered: the ones waiting for room go, in the order they were sent.
+   * One refused as one too many asked about goes only once fewer of this side's wait for an answer there.
+   */
+  private offerNext(): void {
+    if (!this.attached) return;
+    let answers = FILE_LIMITS.maxWaitingOffers - this.askingThere();
+    for (const entry of this.unended) {
+      if (this.there.size >= this.offerLimit) return;
+      if (!entry.out || entry.record.state !== "queued") continue;
+      if (entry.out.waitsForAnswer) { if (answers <= 0) continue; answers--; }
+      this.announce(entry);
+    }
+  }
+
+  /** This side's files there that wait for the person there to answer: the receiver takes `maxWaitingOffers` of them. */
+  private askingThere(except?: Entry): number {
+    let count = 0;
+    for (const entry of this.there) if (entry !== except && entry.record.state === "asking" && entry.record.waitingFor === "consent") count++;
+    return count;
+  }
+
+  /**
+   * Refused as one too many there: it waits as `queued`, offered again once another of this side's files there ends.
+   * With `maxWaitingOffers` of them asked about there, it is that limit (a file to be asked about): it goes once one of
+   * those is answered, and the files taken without asking still go. Else it is the contact's unfinished files: no more
+   * than the others there are offered on this session. With none of them there, nothing would end: false, it fails.
+   */
+  private waitForRoom(entry: Entry): boolean {
+    const { record } = entry, out = entry.out!;
+    const others = this.there.size - (this.there.has(entry) ? 1 : 0);
+    if (!others) return false;
+    // Narrowed for it, a photo after a video nobody answered waited for that answer, a week at most.
+    if (this.askingThere(entry) >= FILE_LIMITS.maxWaitingOffers) out.waitsForAnswer = true;
+    else this.offerLimit = Math.min(this.offerLimit, others);
+    out.unoffered = true;
+    out.generation++; out.next = record.confirmed; out.block = undefined; clearTimeout(out.timer);
+    this.moving.delete(entry); this.held.delete(entry);
+    // Its sender's pause holds: resumed, it is offered again.
+    if (record.state !== "paused" || record.pausedBy !== "me") { record.state = "queued"; record.pausedBy = record.waitingFor = undefined; }
+    // Nothing is agreed there any more: unoffered, its week ends it (`sweep`).
+    record.agreed = undefined;
+    this.changed(entry);
+    this.wakeHeld();
+    return true;
   }
 
   private offerFrame(record: FileTransferRecord, paused: boolean): Record<string, unknown> {
@@ -910,6 +1039,7 @@ export class ChatFiles {
     out.next = record.confirmed;
     const paused = record.state === "paused" && record.pausedBy === "me";
     if (!this.send(this.offerFrame(record, paused))) return;
+    if (out.unoffered || out.waitsForAnswer) { out.unoffered = out.waitsForAnswer = undefined; this.track(entry); }
     // Every byte was confirmed: it stays so (`sentWhole`), the receiver answers with its check (`pf-done`) or its offset.
     // As `offered`, an empty file was one nobody had answered yet, and its Cancel left it cancelled here, kept there.
     if (!paused && record.state !== "offered" && record.state !== "verifying") { record.state = "offered"; record.pausedBy = undefined; this.changed(entry); }
@@ -1041,16 +1171,30 @@ export class ChatFiles {
 
   // ─── Receiving ──────────────────────────────────────────────────────────
 
+  // Read from the files not ended (`unended`): an offer, and each file that ended arriving, read every file the chat
+  // ever had, at 100,000 files about 10 ms an offer.
   private waitingOffers(): number {
-    return [...this.entries.values()].filter((e) => e.record.direction === "in" && e.record.state === "asking").length;
+    let count = 0;
+    for (const { record } of this.unended) if (record.direction === "in" && record.state === "asking") count++;
+    return count;
   }
 
   private unfinishedIncoming(): number {
-    return [...this.entries.values()].filter((e) => e.record.direction === "in" && !transferEnded(e.record)).length;
+    let count = 0;
+    for (const { record } of this.unended) if (record.direction === "in" && !transferEnded(record)) count++;
+    return count;
   }
 
   private activeIncoming(except: Entry): number {
-    return [...this.entries.values()].filter((e) => e !== except && e.record.direction === "in" && (e.record.state === "active" || e.record.state === "verifying" || e.in?.starting)).length;
+    let count = 0;
+    for (const entry of this.unended) if (entry !== except && arriving(entry)) count++;
+    // One that ended while its target opened holds its turn until that settles (`startIncoming`).
+    for (const [incoming, entry] of this.opening) {
+      // Taken again from the start, or gone from the chat: it never counts again.
+      if (entry.in !== incoming || this.entries.get(key("in", entry.record.id)) !== entry) { this.opening.delete(incoming); continue; }
+      if (entry !== except && incoming.starting && !this.unended.has(entry)) count++;
+    }
+    return count;
   }
 
   /**
@@ -1093,10 +1237,12 @@ export class ChatFiles {
       return;
     }
     incoming.starting = true;
+    this.opening.set(incoming, entry);
     void this.target(entry).then(() => {
       incoming.starting = false;
-      // Ended, paused or cut off while it opened: its turn goes to the next one.
-      if (transferEnded(entry.record) || !this.attached || (entry.record.state === "paused" && entry.record.pausedBy === "me")) { this.startNext(); return; }
+      this.opening.delete(incoming);
+      // Ended, paused (here or by its sender) or cut off while it opened: its turn goes to the next one.
+      if (transferEnded(entry.record) || !this.attached || entry.record.state === "paused") { this.startNext(); return; }
       entry.record.state = "active";
       entry.record.pausedBy = undefined;
       entry.in!.gapAt = undefined;
@@ -1106,6 +1252,7 @@ export class ChatFiles {
       this.armNudge(entry);
     }, (error) => {
       incoming.starting = false;
+      this.opening.delete(incoming);
       this.end(entry, "failed", storeFailure(error));
       this.send({ t: "pf-refuse", id: entry.record.id, why: "no-room" });
       this.startNext();
@@ -1117,7 +1264,13 @@ export class ChatFiles {
    * each end, n files at once made about n²/2 frames, and their sender stored its record for each.
    */
   private startNext(): void {
-    for (const entry of this.entries.values()) {
+    // Not attached, none starts (`startIncoming`).
+    if (!this.attached) return;
+    // In the order the files came in (`place`), as before when it read every file the chat had.
+    const waiting: Entry[] = [];
+    for (const entry of this.unended) if (entry.record.direction === "in" && entry.record.state === "queued" && !entry.in!.starting) waiting.push(entry);
+    if (waiting.length > 1) waiting.sort((a, b) => a.order! - b.order!);
+    for (const entry of waiting) {
       if (entry.record.direction !== "in" || entry.record.state !== "queued" || entry.in!.starting) continue;
       if (this.activeIncoming(entry) >= FILE_LIMITS.maxActiveIncoming) return;
       this.startIncoming(entry);
@@ -1168,26 +1321,31 @@ export class ChatFiles {
       }
       if (record.state === "paused" && record.pausedBy === "me") { this.send({ t: "pf-wait", id, why: "paused" }); return; }
       if (paused) {
-        if (record.state !== "paused") { record.state = "paused"; record.pausedBy = "peer"; this.changed(existing); void this.checkpoint(existing); }
+        // Paused there while it arrived, it gives its turn here to the next one waiting, as a pause here does (`pause`).
+        if (record.state !== "paused") { record.state = "paused"; record.pausedBy = "peer"; this.changed(existing); void this.checkpoint(existing); this.startNext(); }
         return;
       }
       if (record.state === "paused") { record.state = "queued"; record.pausedBy = undefined; this.changed(existing); }
       this.startIncoming(existing);
       return;
     }
-    if (this.waitingOffers() >= FILE_LIMITS.maxWaitingOffers || this.unfinishedIncoming() >= FILE_LIMITS.maxUnfinishedIncoming) {
+    // The offers waiting for an answer count only against another one asked about: a file taken without asking (a photo
+    // after a few videos nobody answered yet) was refused as one too many waiting. One this large is always asked about.
+    const asksTooMany = () => this.waitingOffers() >= FILE_LIMITS.maxWaitingOffers;
+    if (this.unfinishedIncoming() >= FILE_LIMITS.maxUnfinishedIncoming || (file.size > FILE_LIMITS.askAboveBytes && asksTooMany())) {
       this.send({ t: "pf-refuse", id, why: "too-many" }); return;
     }
     let decision: OfferDecision;
     try { decision = await this.host.decide(file); } catch { decision = { refuse: "invalid" }; }
     if (this.entries.has(key("in", id))) return;
     if (typeof decision === "object") { this.refuseOffer(id, decision); return; }
+    if (decision === "ask" && asksTooMany()) { this.send({ t: "pf-refuse", id, why: "too-many" }); return; }
     const entry: Entry = {
       record: { id, direction: "in", file, state: decision === "ask" ? "asking" : paused ? "paused" : "queued", confirmed: 0, since: this.now(),
         ...(decision !== "ask" && { agreed: true }), ...(paused && decision !== "ask" && { pausedBy: "peer" as const }) },
       in: { written: 0, stored: 0, acked: 0, checkpointed: 0, writing: Promise.resolve() },
     };
-    this.entries.set(key("in", id), entry);
+    this.place(entry);
     this.changed(entry);
     if (decision === "ask") this.send({ t: "pf-wait", id, why: "consent" });
     else if (!paused) this.startIncoming(entry);
@@ -1249,6 +1407,9 @@ export class ChatFiles {
     }
     const bytes = binary ? data : fromBase64Url(data);
     if (!bytes.length || bytes.length > FILE_LIMITS.chunkBytes || offset + bytes.length > record.file.size) return;
+    // A sender never has more than its window unconfirmed, so no more waits to be written: past it, the bytes are not
+    // held but asked for again (the gap above) once the storage caught up.
+    if (incoming.written - incoming.stored >= FILE_LIMITS.chatWindowBytes) return;
     incoming.written += bytes.length;
     const target = incoming.target;
     incoming.writing = incoming.writing.then(async () => {
@@ -1389,9 +1550,11 @@ export class ChatFiles {
     if (frame.t === "pf-sum") { if (incoming) void this.onSum(incoming, frame); return; }
     if (frame.t === "pf-abort") {
       if (incoming && !transferEnded(incoming.record)) {
+        const ranOut = this.ranOutThere(incoming.record);
         await this.discardStored(incoming);
-        incoming.record.abortedBySender = true;
-        this.end(incoming, "cancelled", "Cancelled by the sender");
+        // The frame says only that it ended: one whose week ran out there ends as it would have here.
+        if (ranOut) this.end(incoming, "failed", "The offer expired");
+        else { incoming.record.abortedBySender = true; this.end(incoming, "cancelled", "Cancelled by the sender"); }
         this.startNext();
       }
       return;
@@ -1409,6 +1572,7 @@ export class ChatFiles {
         if (!isInt(frame.offset, record.file.size)) return;
         // Paused here before the person there answered: it stays so, and their side hears it is paused.
         if (record.state === "paused" && record.pausedBy === "me") { this.send(this.offerFrame(record, true)); return; }
+        const answered = record.state === "asking";
         out.generation++;
         record.confirmed = frame.offset;
         out.next = frame.offset;
@@ -1420,6 +1584,8 @@ export class ChatFiles {
         this.wakeHeld();
         if (record.confirmed === record.file.size) void this.sendSum(outgoing);
         else { this.armStall(outgoing); void this.pump(outgoing); }
+        // Answered there: one waiting for an answer to be given goes.
+        if (answered) this.offerNext();
         return;
       }
       case "pf-wait": {
@@ -1468,6 +1634,7 @@ export class ChatFiles {
         return;
       }
       case "pf-refuse": {
+        if (frame.why === "too-many" && this.waitForRoom(outgoing)) return;
         const { state, error } = refusalText(String(frame.why), isInt(frame.room) ? frame.room : undefined);
         this.end(outgoing, state, error);
         return;
@@ -1494,7 +1661,7 @@ export class ChatFiles {
       void incoming.writing.finally(() => { if (transferEnded(record)) incoming.target = undefined; });
     }
     this.changed(entry);
-    if (entry.out) this.wakeHeld();
+    if (entry.out) { this.wakeHeld(); this.offerNext(); }
   }
 
   // ─── What the person does ───────────────────────────────────────────────
@@ -1535,7 +1702,7 @@ export class ChatFiles {
     const entry = this.entries.get(key("in", id));
     if (!entry || transferEnded(entry.record)) return;
     this.entries.delete(key("in", id));
-    this.unended.delete(entry);
+    this.track(entry);
     const incoming = entry.in!;
     entry.record.state = "failed";
     clearTimeout(incoming.timer);
@@ -1552,9 +1719,12 @@ export class ChatFiles {
     if (direction === "in" && record.state === "asking") return;
     // Arrived whole (offered again after a restart or a switch while it was checked there): paused, it could be cancelled.
     if (sentWhole(record)) return;
+    // Not offered yet (waiting its turn): it stays so, paused here alone, and is offered once resumed.
+    if (entry.out && record.state === "queued") entry.out.unoffered = true;
     record.state = "paused";
     record.pausedBy = "me";
-    if (entry.out) { entry.out.generation++; entry.out.next = record.confirmed; entry.out.block = undefined; clearTimeout(entry.out.timer); this.send(this.offerFrame(record, true)); }
+    if (entry.out?.unoffered) entry.out.generation++;
+    else if (entry.out) { entry.out.generation++; entry.out.next = record.confirmed; entry.out.block = undefined; clearTimeout(entry.out.timer); this.send(this.offerFrame(record, true)); }
     else { this.send({ t: "pf-wait", id, why: "paused" }); void this.checkpoint(entry); this.startNext(); }
     this.changed(entry);
     if (entry.out) this.wakeHeld();
@@ -1567,7 +1737,8 @@ export class ChatFiles {
     record.state = "queued";
     if (direction === "in") record.since = this.now();
     this.changed(entry);
-    if (direction === "out") { if (this.attached) this.announce(entry); }
+    // One the contact was never offered waits its turn, as when it was sent.
+    if (direction === "out") { if (entry.out!.unoffered) this.offerIfRoom(entry); else if (this.attached) this.announce(entry); }
     else this.startIncoming(entry);
   }
 
@@ -1594,7 +1765,7 @@ export class ChatFiles {
     clearTimeout(entry.out!.timer); clearTimeout(entry.out!.wake);
     entry.out = { next: 0, sent: 0, generation: entry.out!.generation + 1, sends: [] };
     this.changed(entry);
-    if (this.attached) this.announce(entry);
+    this.offerIfRoom(entry);
   }
 
   /**
@@ -1608,7 +1779,9 @@ export class ChatFiles {
     if (transferEnded(record)) return false;
     if (record.state === "paused" && record.pausedBy === "me") { this.resume("out", id); return this.attached; }
     if (!this.attached) return false;
-    this.announce(entry);
+    // Not offered yet: it waits its turn, offered past the others it would be refused as one too many.
+    if (record.state === "queued") this.offerIfRoom(entry);
+    else this.announce(entry);
     return true;
   }
 
@@ -1637,6 +1810,7 @@ export class ChatFiles {
     if (!entry) return;
     if (!transferEnded(entry.record)) this.cancel(direction, id);
     this.entries.delete(key(direction, id));
-    this.unended.delete(entry);
+    // Out of `unended`, and what it counted among the files taken without asking with it.
+    this.track(entry);
   }
 }

@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -25,6 +25,10 @@ use tokio::sync::oneshot;
 
 pub const SCHEME: &str = "ghostly-svc";
 pub(crate) const REQUEST_EVENT: &str = "ghostly-svc-request";
+/// The person tapped or typed in a viewer window (`heard_input`): the Ghostly window's lock screen counts it.
+pub(crate) const INPUT_EVENT: &str = "ghostly-svc-input";
+/// At most one `INPUT_EVENT` per window this often: the lock's time is a minute or more.
+const INPUT_EVERY: Duration = Duration::from_secs(5);
 #[cfg(not(test))]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// Short here so a test that expects a request to be refused fails at once when
@@ -63,7 +67,8 @@ const SERVICE_CSP_RELAY_ONLY: &str = "default-src 'self' data: blob: 'unsafe-inl
 /// of the window (`initialization_script_for_all_frames`): it deletes the WebRTC constructors, opens new
 /// windows with `noopener`, and guards a frame's window before the page holds it (what a frame element
 /// hands out, the frames of a document as one loads or the page changes, each `srcdoc`), for a frame the
-/// WebView did not run it in, and starts a worker made from a `blob:` URL of the page's from a script that makes a
+/// WebView did not run it in; run again in a window that kept it for a new document, it only watches that one;
+/// and it starts a worker made from a `blob:` URL of the page's from a script that makes a
 /// pass-through Trusted Types `default` policy in it first. It takes out each `<script type="speculationrules">`
 /// as it is put in the page: Chromium (WebView2) would prefetch or prerender the pages it lists on a server the
 /// contact names, outside the policy, and `'unsafe-inline'` lets it in. Its Trusted Types default policy refuses
@@ -78,6 +83,8 @@ const SERVICE_GUARD: &str = r#"(function noWebRtc(w) {
     for (const name of Object.getOwnPropertyNames(w)) {
       if (/^(webkit)?RTC/.test(name)) { try { delete w[name]; } catch (e) {} }
     }
+    const again = Object.getOwnPropertyDescriptor(w, "ghostlyWebRtcGuard");
+    if (again) { if (typeof again.value === "function") again.value(); return; }
     const types = w.trustedTypes;
     let passing = false;
     if (types && !types.defaultPolicy) {
@@ -115,8 +122,14 @@ const SERVICE_GUARD: &str = r#"(function noWebRtc(w) {
     w.open = opener;
     const describe = Object.getOwnPropertyDescriptor;
     const define = Object.defineProperty;
+    const above = Object.getPrototypeOf;
     const shut = (inner) => {
-      try { if (inner && inner !== w && ("RTCPeerConnection" in inner || "webkitRTCPeerConnection" in inner)) noWebRtc(inner); } catch (e) {}
+      try {
+        if (!inner || inner === w || apply(above, null, [inner]) === null) return;
+        if ("RTCPeerConnection" in inner || "webkitRTCPeerConnection" in inner) return noWebRtc(inner);
+        const again = describe(inner, "ghostlyWebRtcGuard");
+        if (again && typeof again.value === "function") apply(again.value, undefined, []);
+      } catch (e) {}
     };
     const count = describe(w, "length").get;
     const view = describe(w.Document.prototype, "defaultView").get;
@@ -125,10 +138,16 @@ const SERVICE_GUARD: &str = r#"(function noWebRtc(w) {
       try { for (let i = apply(count, w, []); i-- > 0;) shut(w[i]); } catch (e) {}
     };
     const listen = w.EventTarget.prototype.addEventListener;
-    const home = w.document;
+    let home = w.document;
+    const away = (doc) => {
+      const there = apply(view, doc, []);
+      return there !== null && there !== w ? there : null;
+    };
     const reopen = w.Document.prototype.open;
     w.Document.prototype.open = function () {
       if (arguments.length > 2) return apply(opener, w, [arguments[0], arguments[1]]);
+      const there = away(this);
+      if (there !== null) return apply(there.Document.prototype.open, this, arguments);
       const got = apply(reopen, this, arguments);
       if (this === home) { try { apply(listen, home, ["load", sweep, true]); } catch (e) {} }
       return got;
@@ -149,6 +168,7 @@ const SERVICE_GUARD: &str = r#"(function noWebRtc(w) {
       };
     }
     let tail = "";
+    const blank = w.Document.prototype.write;
     for (const name of ["write", "writeln"]) {
       const real = w.Document.prototype[name];
       if (typeof real !== "function") continue;
@@ -157,6 +177,12 @@ const SERVICE_GUARD: &str = r#"(function noWebRtc(w) {
         for (let i = 0; i < arguments.length; i++) checked += text(arguments[i]);
         if (shadowed(tail + checked)) refuse();
         tail = apply(slice, tail + checked, [-16]);
+        const there = away(this);
+        if (there !== null) return apply(there.Document.prototype[name], this, [checked]);
+        if (this === home) {
+          apply(blank, home, [""]);
+          try { apply(listen, home, ["load", sweep, true]); } catch (e) {}
+        }
         return apply(real, this, [checked]);
       };
     }
@@ -192,20 +218,60 @@ const SERVICE_GUARD: &str = r#"(function noWebRtc(w) {
     };
     const Observer = w.MutationObserver;
     const observe = Observer.prototype.observe;
+    const getter = (kind, name) => {
+      try {
+        const found = describe(kind.prototype, name);
+        return found && typeof found.get === "function" ? found.get : null;
+      } catch (e) { return null; }
+    };
+    const kindOf = getter(w.MutationRecord, "type");
+    const targetOf = getter(w.MutationRecord, "target");
+    const addedOf = getter(w.MutationRecord, "addedNodes");
+    const nodeType = getter(w.Node, "nodeType");
+    const { matches, querySelectorAll: within } = w.Element.prototype;
+    const piecemeal = kindOf !== null && targetOf !== null && addedOf !== null && nodeType !== null && typeof matches === "function" && typeof within === "function";
+    const framed = "iframe[srcdoc]";
+    const check = (node) => {
+      if (apply(nodeType, node, []) !== 1) return false;
+      if (apply(matches, node, [framed])) first(node);
+      else if (apply(matches, node, ["script"])) unruled(node);
+      return true;
+    };
+    const each = (node) => {
+      if (!check(node)) return;
+      const frames = apply(within, node, [framed]);
+      for (let i = apply(size, frames, []); i-- > 0;) first(frames[i]);
+      const scripts = apply(within, node, ["script"]);
+      for (let i = apply(size, scripts, []); i-- > 0;) unruled(scripts[i]);
+    };
     const watch = (root, all) => {
-      const scan = () => {
+      const look = () => {
         try {
-          const frames = apply(all, root, ["iframe[srcdoc]"]);
+          const frames = apply(all, root, [framed]);
           for (let i = apply(size, frames, []); i-- > 0;) first(frames[i]);
         } catch (e) {}
         try {
           const scripts = apply(all, root, ["script"]);
           for (let i = apply(size, scripts, []); i-- > 0;) unruled(scripts[i]);
         } catch (e) {}
+      };
+      const changed = (records) => {
+        let whole = !piecemeal;
+        try {
+          for (let r = 0; !whole && r < records.length; r++) {
+            const record = records[r];
+            check(apply(targetOf, record, []));
+            if (apply(kindOf, record, []) !== "childList") continue;
+            const added = apply(addedOf, record, []);
+            for (let i = apply(size, added, []); i-- > 0;) each(added[i]);
+          }
+        } catch (e) { whole = true; }
+        if (whole) look();
         sweep();
       };
-      apply(observe, new Observer(scan), [root, { subtree: true, childList: true, attributes: true, attributeFilter: ["srcdoc"] }]);
-      scan();
+      apply(observe, new Observer(changed), [root, { subtree: true, childList: true, attributes: true, attributeFilter: ["srcdoc", "type"] }]);
+      look();
+      sweep();
       return root;
     };
     const inShadow = w.DocumentFragment.prototype.querySelectorAll;
@@ -275,8 +341,18 @@ const SERVICE_GUARD: &str = r#"(function noWebRtc(w) {
         }
       } catch (e) {}
     }
-    apply(listen, home, ["load", sweep, true]);
-    watch(home, w.Document.prototype.querySelectorAll);
+    const all = w.Document.prototype.querySelectorAll;
+    const enter = () => {
+      apply(listen, home, ["load", sweep, true]);
+      watch(home, all);
+    };
+    try {
+      define(w, "ghostlyWebRtcGuard", { value: () => {
+        const doc = w.document;
+        if (doc !== home) { home = doc; enter(); }
+      } });
+    } catch (e) {}
+    enter();
   } catch (e) {}
 })(window)"#;
 
@@ -295,8 +371,9 @@ const CLIPBOARD_GUARD: &str = r#"(function noClipboardWrites(w) {
     const home = w.document;
     const exec = describe(proto, "execCommand");
     const fresh = !!exec && exec.configurable === true && typeof exec.value === "function";
-    const watched = !!describe(home, "ghostlyClipboardGuard");
-    if (!fresh && watched) return;
+    const mark = describe(home, "ghostlyClipboardGuard");
+    const watched = !!mark;
+    if (!fresh && watched) return !!exec && exec.configurable === false && mark.configurable === false;
     if (!watched) define(home, "ghostlyClipboardGuard", { value: true });
     const own = "<script>(" + noClipboardWrites + ")(window)<" + "/script>";
     const close = "<" + "/script>";
@@ -306,8 +383,18 @@ const CLIPBOARD_GUARD: &str = r#"(function noClipboardWrites(w) {
     const slice = text.prototype.slice;
     const index = text.prototype.indexOf;
     const listen = w.EventTarget.prototype.addEventListener;
+    const above = w.Object.getPrototypeOf;
+    const Known = w.WeakSet;
+    const known = typeof Known === "function" ? new Known() : null;
+    const has = known && Known.prototype.has;
+    const add = known && Known.prototype.add;
     const shut = (inner) => {
-      try { if (inner && inner !== w) noClipboardWrites(inner); } catch (e) {}
+      try {
+        if (!inner || inner === w || apply(above, null, [inner]) === null) return;
+        const doc = inner.document;
+        if (known !== null && apply(has, known, [doc])) return;
+        if (noClipboardWrites(inner) === true && known !== null) apply(add, known, [doc]);
+      } catch (e) {}
     };
     const count = describe(w, "length").get;
     const view = describe(proto, "defaultView").get;
@@ -336,17 +423,54 @@ const CLIPBOARD_GUARD: &str = r#"(function noClipboardWrites(w) {
     };
     const Observer = w.MutationObserver;
     const observe = Observer.prototype.observe;
+    const getter = (kind, name) => {
+      try {
+        const found = describe(kind.prototype, name);
+        return found && typeof found.get === "function" ? found.get : null;
+      } catch (e) { return null; }
+    };
+    const kindOf = getter(w.MutationRecord, "type");
+    const targetOf = getter(w.MutationRecord, "target");
+    const addedOf = getter(w.MutationRecord, "addedNodes");
+    const nodeType = getter(w.Node, "nodeType");
+    const matches = elements.matches;
+    const within = elements.querySelectorAll;
+    const piecemeal = kindOf !== null && targetOf !== null && addedOf !== null && nodeType !== null && typeof matches === "function" && typeof within === "function";
+    const framed = "iframe[srcdoc]";
+    const each = (node) => {
+      if (apply(nodeType, node, []) !== 1) return;
+      if (apply(matches, node, [framed])) first(node);
+      const frames = apply(within, node, [framed]);
+      for (let i = apply(size, frames, []); i-- > 0;) first(frames[i]);
+    };
     const watch = (root, all) => {
-      const scan = () => {
+      const look = () => {
         try {
-          const frames = apply(all, root, ["iframe[srcdoc]"]);
+          const frames = apply(all, root, [framed]);
           for (let i = apply(size, frames, []); i-- > 0;) first(frames[i]);
         } catch (e) {}
+      };
+      const changed = (records) => {
+        let whole = !piecemeal;
+        try {
+          for (let r = 0; !whole && r < records.length; r++) {
+            const record = records[r];
+            const target = apply(targetOf, record, []);
+            if (apply(kindOf, record, []) !== "childList") {
+              if (apply(nodeType, target, []) === 1 && apply(matches, target, [framed])) first(target);
+              continue;
+            }
+            const added = apply(addedOf, record, []);
+            for (let i = apply(size, added, []); i-- > 0;) each(added[i]);
+          }
+        } catch (e) { whole = true; }
+        if (whole) look();
         sweep();
       };
-      apply(observe, new Observer(scan), [root, { subtree: true, childList: true, attributes: true, attributeFilter: ["srcdoc"] }]);
+      apply(observe, new Observer(changed), [root, { subtree: true, childList: true, attributes: true, attributeFilter: ["srcdoc"] }]);
       apply(listen, root, ["load", sweep, true]);
-      scan();
+      look();
+      sweep();
       return root;
     };
     if (fresh) {
@@ -407,14 +531,17 @@ const CLIPBOARD_GUARD: &str = r#"(function noClipboardWrites(w) {
         for (let i = 0; i < shutters.length; i++) { try { shutters[i](); } catch (e) {} }
       };
       const taps = ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "touchstart", "touchend", "keydown", "keypress", "keyup"];
-      for (let i = 0; i < taps.length; i++) apply(listen, w, [taps[i], seen, true]);
       const followed = (event) => {
         if (open === 0) return;
         const found = trust(event);
         if (found !== null) follows = { event: event, trusted: found, at: tapped, next: follows };
       };
-      apply(listen, w, ["submit", followed, true]);
-      apply(listen, w, ["change", followed, true]);
+      const hear = () => {
+        for (let i = 0; i < taps.length; i++) apply(listen, w, [taps[i], seen, true]);
+        apply(listen, w, ["submit", followed, true]);
+        apply(listen, w, ["change", followed, true]);
+      };
+      hear();
       const tapping = () => {
         if (tap !== null && dispatching(tap, trusted) && recent(tapped)) return true;
         for (let f = follows; f !== null; f = f.next) if (dispatching(f.event, f.trusted) && recent(f.at)) return true;
@@ -425,9 +552,50 @@ const CLIPBOARD_GUARD: &str = r#"(function noClipboardWrites(w) {
         if (name === "paste" || ((name === "copy" || name === "cut") && !tapping())) return false;
         const args = [name];
         for (let i = 1; i < arguments.length; i++) args[i] = arguments[i];
-        return apply(run, this, args);
+        try { return apply(run, this, args); } finally { sweep(); }
       };
       define(proto, "execCommand", { value: guarded, writable: false, enumerable: exec.enumerable, configurable: false });
+      const trim = text.prototype.trim;
+      const jar = describe(proto, "cookie");
+      if (jar && jar.configurable === true && typeof jar.set === "function") {
+        const put = jar.set;
+        const hostOnly = function cookie(value) {
+          const line = text(value);
+          let at = apply(index, line, [";"]);
+          let kept = at < 0 ? line : apply(slice, line, [0, at]);
+          while (at >= 0) {
+            const next = apply(index, line, [";", at + 1]);
+            const part = next < 0 ? apply(slice, line, [at + 1]) : apply(slice, line, [at + 1, next]);
+            const named = apply(index, part, ["="]);
+            if (apply(lower, apply(trim, named < 0 ? part : apply(slice, part, [0, named]), []), []) !== "domain") kept += ";" + part;
+            at = next;
+          }
+          return apply(put, this, [kept]);
+        };
+        define(proto, "cookie", { get: jar.get, set: hostOnly, enumerable: jar.enumerable, configurable: false });
+      }
+      const store = w.CookieStore && w.CookieStore.prototype;
+      const fields = ["name", "value", "expires", "path", "sameSite", "partitioned", "maxAge"];
+      const changes = ["set", "delete"];
+      for (let i = 0; store && i < changes.length; i++) {
+        const real = store[changes[i]];
+        if (typeof real !== "function") continue;
+        const ownHost = function (options) {
+          const args = [];
+          for (let j = 0; j < arguments.length; j++) args[j] = arguments[j];
+          if (options !== null && (typeof options === "object" || typeof options === "function")) {
+            const given = { __proto__: null };
+            for (let f = 0; f < fields.length; f++) {
+              const found = options[fields[f]];
+              if (found !== undefined) given[fields[f]] = found;
+            }
+            args[0] = given;
+          }
+          return apply(real, this, args);
+        };
+        define(ownHost, "name", { value: changes[i] });
+        define(store, changes[i], { value: ownHost, writable: false, enumerable: true, configurable: false });
+      }
       const types = w.trustedTypes;
       if (types && !types.defaultPolicy) {
         try {
@@ -515,10 +683,25 @@ const CLIPBOARD_GUARD: &str = r#"(function noClipboardWrites(w) {
           }
         } catch (e) {}
       }
+      const reheard = (doc, opening) => {
+        try {
+          if (apply(view, doc, []) === w) {
+            if (opening) apply(opening, doc, [""]);
+            apply(listen, doc, ["load", sweep, true]);
+            hear();
+          }
+        } catch (e) {}
+      };
+      const away = (doc) => {
+        const there = apply(view, doc, []);
+        return there !== null && there !== w ? there : null;
+      };
       const reopen = proto.open;
       proto.open = function () {
+        const there = away(this);
+        if (there !== null) return apply(there.Document.prototype.open, this, arguments);
         const got = apply(reopen, this, arguments);
-        try { if (apply(view, this, []) === w) apply(listen, this, ["load", sweep, true]); } catch (e) {}
+        reheard(this, null);
         return got;
       };
       const shadowed = (html) => apply(index, apply(lower, html, []), ["shadowrootmode"]) >= 0;
@@ -537,6 +720,7 @@ const CLIPBOARD_GUARD: &str = r#"(function noClipboardWrites(w) {
         };
       }
       let tail = "";
+      const blank = proto.write;
       const writes = ["write", "writeln"];
       for (let i = 0; i < writes.length; i++) {
         const real = proto[writes[i]];
@@ -546,6 +730,9 @@ const CLIPBOARD_GUARD: &str = r#"(function noClipboardWrites(w) {
           for (let j = 0; j < arguments.length; j++) checked += text(arguments[j]);
           if (shadowed(tail + checked)) refuse();
           tail = apply(slice, tail + checked, [-16]);
+          const there = away(this);
+          if (there !== null) return apply(there.Document.prototype[writes[i]], this, [checked]);
+          reheard(this, blank);
           return apply(real, this, [checked]);
         };
       }
@@ -567,6 +754,31 @@ const CLIPBOARD_GUARD: &str = r#"(function noClipboardWrites(w) {
           try { define(owner, name, found); } catch (e) {}
         }
       }
+      const inserts = [
+        [w.Node, ["appendChild", "insertBefore", "replaceChild"]],
+        [w.Element, ["append", "prepend", "before", "after", "replaceWith", "replaceChildren", "insertAdjacentElement", "insertAdjacentHTML", "setHTMLUnsafe", "setHTML", "innerHTML", "outerHTML"]],
+        [w.CharacterData, ["before", "after", "replaceWith"]],
+        [w.DocumentType, ["before", "after", "replaceWith"]],
+        [w.Document, ["append", "prepend", "replaceChildren", "write", "writeln", "body"]],
+        [w.Range, ["insertNode", "surroundContents"]],
+        [w.HTMLTableElement, ["caption", "tHead", "tFoot"]],
+        [w.HTMLSelectElement, ["add"]],
+        [w.HTMLOptionsCollection, ["add"]],
+      ];
+      for (let k = 0; k < inserts.length; k++) {
+        const owner = inserts[k][0] && inserts[k][0].prototype;
+        const names = inserts[k][1];
+        for (let n = 0; n < names.length; n++) {
+          const found = owner && describe(owner, names[n]);
+          const key = found && found.set ? "set" : "value";
+          if (!found || typeof found[key] !== "function") continue;
+          const real = found[key];
+          found[key] = function () {
+            try { return apply(real, this, arguments); } finally { sweep(); }
+          };
+          try { define(owner, names[n], found); } catch (e) {}
+        }
+      }
       const inShadow = w.DocumentFragment.prototype.querySelectorAll;
       if (attachShadow) {
         elements.attachShadow = function () {
@@ -577,6 +789,112 @@ const CLIPBOARD_GUARD: &str = r#"(function noClipboardWrites(w) {
       }
     }
     if (!watched) watch(home, proto.querySelectorAll);
+  } catch (e) {}
+})(window)"#;
+
+/// Nor does any keep it off the async Clipboard API: WebKit lets `navigator.clipboard.writeText` and `write` write the
+/// system clipboard from a timer seconds after a tap in the page, and `readText` and `read` read it, whatever the
+/// `clipboard-write=()` and `clipboard-read=()` the window is sent (`PERMISSIONS_POLICY`). This runs in every frame of
+/// the window after the guards, whatever the setting, and in each frame of the page's it reaches: a write only while
+/// the person's own input in that frame is being dispatched (`CLIPBOARD_GUARD`'s test for a copy), never a read. The
+/// web needs none: there the browser keeps the app's frames off the API.
+const ASYNC_CLIPBOARD_GUARD: &str = r#"(function noAsyncClipboard(w) {
+  "use strict";
+  try {
+    const apply = w.Reflect.apply;
+    const describe = w.Object.getOwnPropertyDescriptor;
+    const define = w.Object.defineProperty;
+    const board = w.Clipboard && w.Clipboard.prototype;
+    if (!board || describe(board, "ghostlyAsyncClipboard")) return;
+    define(board, "ghostlyAsyncClipboard", { value: true });
+    const listen = w.EventTarget.prototype.addEventListener;
+    const phase = describe(w.Event.prototype, "eventPhase").get;
+    const stamp = describe(w.Event.prototype, "timeStamp").get;
+    const clock = w.performance;
+    const tick = clock && clock.now;
+    const time = () => { try { return apply(tick, clock, []); } catch (e) { return NaN; } };
+    let tap = null;
+    let trusted = null;
+    let tapped = NaN;
+    const seen = (event) => {
+      try {
+        const found = describe(event, "isTrusted");
+        if (!found || !found.get || apply(found.get, event, []) !== true) return;
+        let at = time();
+        try {
+          const given = apply(stamp, event, []);
+          if (given >= 0 && given < at) at = given;
+        } catch (e) {}
+        tap = event;
+        trusted = found.get;
+        tapped = at;
+      } catch (e) {}
+    };
+    const taps = ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "touchstart", "touchend", "keydown", "keypress", "keyup"];
+    for (let i = 0; i < taps.length; i++) apply(listen, w, [taps[i], seen, true]);
+    const tapping = () => {
+      try { return tap !== null && apply(trusted, tap, []) === true && apply(phase, tap, []) !== 0 && time() - tapped <= 1000; } catch (e) { return false; }
+    };
+    const Refused = w.DOMException;
+    const Promised = w.Promise;
+    const reject = Promised.reject;
+    const refuse = () => apply(reject, Promised, [new Refused("The app may not use the clipboard here", "NotAllowedError")]);
+    const calls = [["write", true], ["writeText", true], ["read", false], ["readText", false]];
+    for (let i = 0; i < calls.length; i++) {
+      const name = calls[i][0];
+      const writes = calls[i][1];
+      const found = describe(board, name);
+      if (!found || typeof found.value !== "function") continue;
+      const real = found.value;
+      const guarded = function () {
+        if (!writes || !tapping()) return refuse();
+        return apply(real, this, arguments);
+      };
+      define(guarded, "name", { value: name });
+      define(board, name, { value: guarded, writable: false, enumerable: found.enumerable, configurable: false });
+    }
+    const shut = (inner) => {
+      try { if (inner && inner !== w) noAsyncClipboard(inner); } catch (e) {}
+    };
+    const count = describe(w, "length").get;
+    const view = describe(w.Document.prototype, "defaultView").get;
+    const sweep = () => {
+      try { for (let i = apply(count, w, []); i-- > 0;) shut(w[i]); } catch (e) {}
+    };
+    const kinds = ["HTMLIFrameElement", "HTMLFrameElement", "HTMLObjectElement", "HTMLEmbedElement"];
+    const reads = ["contentWindow", "contentDocument", "getSVGDocument"];
+    for (let k = 0; k < kinds.length; k++) {
+      const owner = w[kinds[k]] && w[kinds[k]].prototype;
+      for (let r = 0; r < reads.length; r++) {
+        const name = reads[r];
+        const found = owner && describe(owner, name);
+        const key = found && found.get ? "get" : "value";
+        if (!found || typeof found[key] !== "function") continue;
+        const read = found[key];
+        found[key] = function () {
+          const got = apply(read, this, arguments);
+          try { shut(name === "contentWindow" ? got : apply(view, got, [])); } catch (e) {}
+          return got;
+        };
+        try { define(owner, name, found); } catch (e) {}
+      }
+    }
+    const Observer = w.MutationObserver;
+    const observe = Observer.prototype.observe;
+    const watch = (root) => {
+      apply(observe, new Observer(sweep), [root, { subtree: true, childList: true }]);
+      apply(listen, root, ["load", sweep, true]);
+    };
+    const attachShadow = w.Element.prototype.attachShadow;
+    if (attachShadow) {
+      w.Element.prototype.attachShadow = function () {
+        const root = apply(attachShadow, this, arguments);
+        try { watch(root); } catch (e) {}
+        return root;
+      };
+    }
+    watch(w.document);
+    sweep();
   } catch (e) {}
 })(window)"#;
 
@@ -670,6 +988,8 @@ struct Bound {
     /// Its content rule list is in, or it needs none: what it asks for is served (`wait_for_rules`). False from
     /// `open` until `rules_added` for a window opened with Hide my IP on, on macOS and Linux.
     rules_in: bool,
+    /// When the Ghostly window was last told of the person's input here (`heard_input`).
+    said: Option<Instant>,
 }
 
 #[derive(Clone, Serialize)]
@@ -799,8 +1119,8 @@ fn is_local_host(url: &url::Url) -> bool {
     }
 }
 
-/// Least time between two links a viewer window opens outside. A browser opens a new window only on a click, but
-/// WebView2 lets a page open one from script; this keeps an app from filling the browser with tabs.
+/// Least time between two links a viewer window opens outside, even ones the person tapped: this keeps an app from
+/// filling the browser with tabs.
 const EXTERNAL_LINK_SPACING: Duration = Duration::from_secs(2);
 
 /// Most links one viewer window opens outside in its life: past them, a page that keeps opening tabs opens no more.
@@ -818,14 +1138,139 @@ struct OpenedOutside {
 }
 
 impl OpenedOutside {
-    /// Whether one more may open now; counted when it may.
-    fn take(&mut self, now: std::time::Instant) -> bool {
-        if self.count >= EXTERNAL_LINKS_PER_WINDOW || !may_open_now(self.last, now) {
+    /// Whether one more may open now: only one the person asked for with a tap or a key in the window
+    /// (`by_the_person`), never one the page opened by itself, as it loads or from a timer. Counted when it may.
+    fn take(&mut self, now: std::time::Instant, by_the_person: bool) -> bool {
+        if !by_the_person
+            || self.count >= EXTERNAL_LINKS_PER_WINDOW
+            || !may_open_now(self.last, now)
+        {
             return false;
         }
         self.last = Some(now);
         self.count += 1;
         true
+    }
+}
+
+/// Most new-window requests `Asked` keeps that no `on_new_window` took yet.
+#[cfg(any(windows, test))]
+const ASKED_KEPT: usize = 32;
+
+/// The new-window requests WebView2 made in a viewer window (`NewWindowRequested`), oldest first, each with whether
+/// a tap or a key in the window made it (`IsUserInitiated`). WebView2 has no popup blocker: it asks for a window a
+/// script opened as it loads just as for a click, and wry does not pass on which it was. The window's own handler
+/// (`windows::tell`) is added after wry's, which hands the request to `on_new_window` only once the event is over,
+/// so the answer is here by then. A request not found here (one made before the handler was in) opens nothing.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct Asked(std::collections::VecDeque<(String, bool)>);
+
+#[cfg(any(windows, test))]
+impl Asked {
+    fn tell(&mut self, uri: String, by_the_person: bool) {
+        if self.0.len() >= ASKED_KEPT {
+            self.0.pop_front();
+        }
+        self.0.push_back((uri, by_the_person));
+    }
+
+    /// Whether the person made the oldest request for `to` still here; it is taken.
+    fn by_the_person(&mut self, to: &url::Url) -> bool {
+        let found = self
+            .0
+            .iter()
+            .position(|(uri, _)| url::Url::parse(uri).is_ok_and(|uri| &uri == to));
+        found
+            .and_then(|at| self.0.remove(at))
+            .is_some_and(|(_, by_the_person)| by_the_person)
+    }
+}
+
+/// WebView2's word on every new-window request of a viewer window, kept in `asked`.
+#[cfg(windows)]
+mod windows {
+    use std::sync::{Arc, Mutex};
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller;
+    use webview2_com::NewWindowRequestedEventHandler;
+
+    pub(super) fn tell(controller: ICoreWebView2Controller, asked: Arc<Mutex<super::Asked>>) {
+        unsafe {
+            let Ok(core) = controller.CoreWebView2() else {
+                return;
+            };
+            let handler = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut uri = windows_core::PWSTR::null();
+                args.Uri(&mut uri)?;
+                let uri = webview2_com::take_pwstr(uri);
+                let mut by_the_person = windows_core::BOOL::default();
+                args.IsUserInitiated(&mut by_the_person)?;
+                if let Ok(mut asked) = asked.lock() {
+                    asked.tell(uri, by_the_person.as_bool());
+                }
+                Ok(())
+            }));
+            let mut token = 0i64;
+            let _ = core.add_NewWindowRequested(&handler, &mut token);
+        }
+    }
+}
+
+/// On macOS a page's script may open windows with no click (`javaScriptCanOpenWindowsAutomatically` is YES there):
+/// off, WebKit asks for a new window only on a tap or a key in the page, as WebKitGTK does (`viewer_settings`).
+/// False when the window has no preferences to turn it off in.
+#[cfg(target_os = "macos")]
+fn no_script_windows(webview: *mut std::ffi::c_void) -> bool {
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, Bool};
+    let Some(webview) = (unsafe { (webview as *mut AnyObject).as_ref() }) else {
+        return false;
+    };
+    let configuration: Option<Retained<AnyObject>> = unsafe { msg_send![webview, configuration] };
+    let preferences: Option<Retained<AnyObject>> =
+        configuration.and_then(|c| unsafe { msg_send![&*c, preferences] });
+    match preferences {
+        Some(preferences) => {
+            let _: () = unsafe {
+                msg_send![&*preferences, setJavaScriptCanOpenWindowsAutomatically: Bool::NO]
+            };
+            true
+        }
+        None => {
+            crate::diagnostics::log("viewer: no preferences, no link opens outside");
+            false
+        }
+    }
+}
+
+/// Whether the person asked for a new window the page wants: on Windows, WebView2's word on that request
+/// (`Asked`); on macOS and Linux, whether script windows are off yet (`settle`): from then on the engine asks
+/// only on a tap or a key in the page. Nothing opens before.
+#[derive(Clone, Default)]
+struct ByThePerson {
+    #[cfg(windows)]
+    asked: std::sync::Arc<Mutex<Asked>>,
+    #[cfg(not(windows))]
+    script_windows_off: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ByThePerson {
+    fn asked_for(&self, to: &url::Url) -> bool {
+        #[cfg(windows)]
+        {
+            self.asked
+                .lock()
+                .is_ok_and(|mut asked| asked.by_the_person(to))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = to;
+            self.script_windows_off.load(Ordering::SeqCst)
+        }
     }
 }
 
@@ -839,10 +1284,28 @@ pub fn may_download(event: &tauri::webview::DownloadEvent<'_>) -> bool {
 
 /// The window's `WebKitSettings` on Linux. Never element full screen: it would take the title bar, and with it the
 /// "— Ghostly" that says whose page this is, and WebKitGTK 2.50 aborts the whole app on it (`fullscreen.rs`).
+/// Never a window a script opens by itself (`ByThePerson`): off by default, and kept so.
 #[cfg(target_os = "linux")]
 fn viewer_settings(settings: &webkit2gtk::Settings) {
     use webkit2gtk::SettingsExt;
     settings.set_enable_fullscreen(false);
+    settings.set_javascript_can_open_windows_automatically(false);
+}
+
+/// The window's web view on Linux, as it is made, before the page runs: its settings, and no print dialog. Whether
+/// the settings are in (`ByThePerson` opens nothing outside until they are).
+#[cfg(target_os = "linux")]
+fn viewer_webview(webview: &webkit2gtk::WebView) -> bool {
+    use webkit2gtk::WebViewExt;
+    let settled = match WebViewExt::settings(webview) {
+        Some(settings) => {
+            viewer_settings(&settings);
+            true
+        }
+        None => false,
+    };
+    crate::app_sandbox::no_print(webview);
+    settled
 }
 
 pub fn open<R: tauri::Runtime>(
@@ -874,6 +1337,7 @@ pub fn open<R: tauri::Runtime>(
                 unreachable: unreachable_text(unreachable),
                 relay_only,
                 rules_in: !(relay_only && RULES_HERE),
+                said: None,
             },
         );
 
@@ -883,6 +1347,8 @@ pub fn open<R: tauri::Runtime>(
         .map_err(|e| format!("URL: {}", e))?;
     let (link_site, link_service) = (site.clone(), service.clone());
     let opened_outside = Mutex::new(OpenedOutside::default());
+    let by_the_person = ByThePerson::default();
+    let asked = by_the_person.clone();
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::CustomProtocol(url));
     // On Windows the app keeps its storage in a WebView2 profile of its own, gone whole once it is forgotten.
     #[cfg(windows)]
@@ -897,12 +1363,13 @@ pub fn open<R: tauri::Runtime>(
         // The window itself never leaves its origin: a plain link to another site, a script or a frame that
         // goes there is refused, with no click to tell them apart.
         .on_navigation(move |to| may_navigate(to, &site, &service))
-        // A link that asks for a new window (`target="_blank"`, a click) opens in the system browser. No window
-        // is ever made here.
+        // A link the person opens in a new window (`target="_blank"`, a tap or a key) opens in the system
+        // browser; one the page opens by itself opens nothing. No window is ever made here.
         .on_new_window(move |to, _| {
             if let Some(target) = external_target(&to, &link_site, &link_service) {
+                let by_the_person = asked.asked_for(&to);
                 if let Ok(mut opened) = opened_outside.lock() {
-                    if opened.take(std::time::Instant::now()) {
+                    if opened.take(std::time::Instant::now(), by_the_person) {
                         let _ = crate::commands::launch(&target);
                     }
                 }
@@ -917,11 +1384,14 @@ pub fn open<R: tauri::Runtime>(
         .inner_size(1100.0, 760.0)
         .build()
         .map_err(|e| format!("Window: {}", e))?;
-    if let Err(e) = no_element_fullscreen(&window) {
+    if let Err(e) = settle(&window, by_the_person) {
         let _ = window.close();
         return Err(format!("Window: {}", e));
     }
     crate::downloads::trim(&window, crate::downloads::Window::Contact);
+    // The person's taps and keys here go to the contact's page, never to the Ghostly window: its lock screen hears
+    // them from the system (`heard_input`), or it would lock them out mid-use and close this window.
+    watch_input(app, &window, &label);
     // With Hide my IP on, a rule list that blocks every HTTP(S) and WS(S) load goes in just after the window is
     // made, as an app window's filter on Linux (`app_sandbox::add_rules`); nothing is served to it before
     // (`handle`), so no page of the contact's runs there without it.
@@ -940,32 +1410,46 @@ pub fn open<R: tauri::Runtime>(
 }
 
 /// The scripts the app's every frame runs before its own code, in this order: the clipboard guard always, then the
-/// WebRTC guard with Hide my IP from contacts on (the web runner's order).
+/// WebRTC guard with Hide my IP from contacts on (the web runner's order), then the Desktop's async clipboard guard.
 fn frame_guards(relay_only: bool) -> Vec<&'static str> {
     if relay_only {
-        vec![CLIPBOARD_GUARD, SERVICE_GUARD]
+        vec![CLIPBOARD_GUARD, SERVICE_GUARD, ASYNC_CLIPBOARD_GUARD]
     } else {
-        vec![CLIPBOARD_GUARD]
+        vec![CLIPBOARD_GUARD, ASYNC_CLIPBOARD_GUARD]
     }
 }
 
 /// No element full screen, before the page has a click to ask for it. On macOS wry turns it on as it builds the
 /// webview, so it goes off again here, as in an app window. WebView2's only fills the webview: the title stays.
-fn no_element_fullscreen<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
+/// And what tells a link the person opened from one the page opened by itself (`ByThePerson`): script windows off
+/// on macOS and Linux, WebView2's word on each request on Windows.
+fn settle<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    by_the_person: ByThePerson,
+) -> tauri::Result<()> {
     #[cfg(target_os = "linux")]
-    let done = window.with_webview(|platform| {
-        use webkit2gtk::WebViewExt;
-        if let Some(settings) = WebViewExt::settings(&platform.inner()) {
-            viewer_settings(&settings);
+    let done = window.with_webview(move |platform| {
+        if viewer_webview(&platform.inner()) {
+            by_the_person
+                .script_windows_off
+                .store(true, Ordering::SeqCst);
         }
     });
     #[cfg(target_os = "macos")]
-    let done = window.with_webview(|platform| {
-        crate::app_sandbox::webkit::no_element_fullscreen(platform.inner())
+    let done = window.with_webview(move |platform| {
+        crate::app_sandbox::webkit::no_element_fullscreen(platform.inner());
+        if no_script_windows(platform.inner()) {
+            by_the_person
+                .script_windows_off
+                .store(true, Ordering::SeqCst);
+        }
     });
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    let done = window
+        .with_webview(move |platform| windows::tell(platform.controller(), by_the_person.asked));
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     let done = {
-        let _ = window;
+        let _ = (window, by_the_person);
         Ok(())
     };
     done
@@ -1022,10 +1506,18 @@ pub fn respond<R: tauri::Runtime>(app: &AppHandle<R>, id: u64, response: Service
     }
 }
 
+/// The policy of Ghostly's own answers on the app's origin (`plain`): nothing loads from them. The app could frame
+/// one and fetch or load through it, under this policy instead of `SERVICE_CSP`. The web runner's `ownPolicy` in
+/// `apps/web/src/svc/worker.ts`.
+const OWN_ANSWER_CSP: &str =
+    "frame-ancestors 'self'; default-src 'none'; form-action 'none'; base-uri 'none'";
+
 fn plain(status: StatusCode, message: &str) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
         .header("content-type", "text/plain; charset=utf-8")
+        .header("content-security-policy", OWN_ANSWER_CSP)
+        .header("x-content-type-options", "nosniff")
         .body(message.as_bytes().to_vec())
         .expect("static response")
 }
@@ -1242,6 +1734,115 @@ pub fn forget_window<R: tauri::Runtime>(app: &AppHandle<R>, label: &str) {
     }
 }
 
+/// The system gave the viewer window `label` a tap, click or key (GTK's or AppKit's own event, or Windows' own input
+/// with the window in front), which no script in the contact's page can make: the Ghostly window is told
+/// (`INPUT_EVENT`), at most every `INPUT_EVERY`, and its lock screen counts it as the person's activity. A window no
+/// longer bound (closed, or closed for the lock) tells nothing.
+#[cfg_attr(
+    not(any(test, target_os = "linux", target_os = "macos", windows)),
+    allow(dead_code)
+)]
+fn heard_input<R: tauri::Runtime>(app: &AppHandle<R>, label: &str, now: Instant) {
+    let Some(state) = app.try_state::<ViewerState>() else {
+        return;
+    };
+    let say = state.windows.lock().is_ok_and(|mut windows| {
+        windows.get_mut(label).is_some_and(|bound| {
+            let say = bound
+                .said
+                .is_none_or(|at| now.saturating_duration_since(at) >= INPUT_EVERY);
+            if say {
+                bound.said = Some(now);
+            }
+            say
+        })
+    });
+    if say {
+        let _ = app.emit_to("main", INPUT_EVENT, ());
+    }
+}
+
+/// Hears the system's own input in a viewer window: GTK's on Linux and AppKit's on macOS, as an app window's
+/// (`app_sandbox`), before the page gets it. WebView2 hands the window none, so on Windows the window is asked once a
+/// second while it is open: in front, with the system's last input just now.
+fn watch_input<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window: &tauri::WebviewWindow<R>,
+    label: &str,
+) {
+    let (app, label) = (app.clone(), label.to_string());
+    #[cfg(all(target_os = "linux", not(test)))]
+    let _ = window.with_webview(move |platform| {
+        crate::app_sandbox::webkitgtk::watch_input(&platform.inner(), move || {
+            heard_input(&app, &label, Instant::now())
+        })
+    });
+    #[cfg(all(target_os = "macos", not(test)))]
+    let _ = window.with_webview(move |platform| {
+        crate::app_sandbox::webkit::watch_input(platform.inner(), move || {
+            heard_input(&app, &label, Instant::now())
+        })
+    });
+    #[cfg(all(windows, not(test)))]
+    if let Ok(hwnd) = window.hwnd() {
+        let hwnd = hwnd.0 as usize;
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let bound = app
+                .try_state::<ViewerState>()
+                .and_then(|state| state.windows.lock().ok().map(|w| w.contains_key(&label)));
+            if bound != Some(true) {
+                return;
+            }
+            if win_input::just_now_in_front(hwnd, Duration::from_millis(1500)) {
+                heard_input(&app, &label, Instant::now());
+            }
+        });
+    }
+    #[cfg(any(test, not(any(target_os = "linux", target_os = "macos", windows))))]
+    let _ = (app, window, label);
+}
+
+/// Windows' own record of input: the window in front, and when the system last had a key, click or move.
+#[cfg(all(windows, not(test)))]
+mod win_input {
+    use std::time::Duration;
+
+    #[repr(C)]
+    struct LastInputInfo {
+        size: u32,
+        time: u32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> *mut std::ffi::c_void;
+        fn GetLastInputInfo(info: *mut LastInputInfo) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTickCount() -> u32;
+    }
+
+    /// Whether `hwnd` is the window in front and the system had input within `within`: the person's, as no page can
+    /// make the system's input.
+    pub fn just_now_in_front(hwnd: usize, within: Duration) -> bool {
+        if unsafe { GetForegroundWindow() } as usize != hwnd {
+            return false;
+        }
+        let mut info = LastInputInfo {
+            size: std::mem::size_of::<LastInputInfo>() as u32,
+            time: 0,
+        };
+        if unsafe { GetLastInputInfo(&mut info) } == 0 {
+            return false;
+        }
+        let since = unsafe { GetTickCount() }.wrapping_sub(info.time);
+        u128::from(since) < within.as_millis()
+    }
+}
+
 /// The page that opened the viewer windows is gone (a profile switch, a reload, the WebView back after its process
 /// died) or its profile locked: every one of them closes. The page there now would answer their requests over its own
 /// chat with that contact, with the other profile's cookies in the window, and a locked one would go on answering
@@ -1337,6 +1938,7 @@ mod tests {
                 unreachable: UNREACHABLE.into(),
                 relay_only: false,
                 rules_in: true,
+                said: None,
             },
         );
         let request = Request::builder()
@@ -1519,13 +2121,59 @@ mod tests {
         let mut opened = OpenedOutside::default();
         let start = std::time::Instant::now();
         for n in 0..EXTERNAL_LINKS_PER_WINDOW {
-            assert!(opened.take(start + EXTERNAL_LINK_SPACING * n), "{n}");
+            assert!(opened.take(start + EXTERNAL_LINK_SPACING * n, true), "{n}");
         }
-        assert!(!opened.take(start + EXTERNAL_LINK_SPACING * 100));
+        assert!(!opened.take(start + EXTERNAL_LINK_SPACING * 100, true));
         // And the spacing still holds before the cap.
         let mut fresh = OpenedOutside::default();
-        assert!(fresh.take(start));
-        assert!(!fresh.take(start + Duration::from_millis(1999)));
+        assert!(fresh.take(start, true));
+        assert!(!fresh.take(start + Duration::from_millis(1999), true));
+    }
+
+    #[test]
+    fn a_link_the_page_opens_by_itself_opens_nothing_outside() {
+        let mut opened = OpenedOutside::default();
+        let start = std::time::Instant::now();
+        // As it loads, from a timer, many times over: never, and none of it counts.
+        for n in 0..EXTERNAL_LINKS_PER_WINDOW * 2 {
+            assert!(
+                !opened.take(start + EXTERNAL_LINK_SPACING * n, false),
+                "{n}"
+            );
+        }
+        assert_eq!(opened.count, 0);
+        assert!(opened.take(start, true));
+        assert!(!opened.take(start + EXTERNAL_LINK_SPACING, false));
+        // Before the window knows how to tell the two apart, nothing is the person's.
+        let link = url::Url::parse("https://example.org/").unwrap();
+        assert!(!ByThePerson::default().asked_for(&link));
+    }
+
+    #[test]
+    fn webview2s_word_on_each_new_window_request_says_whether_the_person_made_it() {
+        let url = |s: &str| url::Url::parse(s).unwrap();
+        let mut asked = Asked::default();
+        // A request WebView2 never told of (made before the window's handler was in) is no one's.
+        assert!(!asked.by_the_person(&url("https://example.org/")));
+        asked.tell("https://example.org/".into(), false);
+        asked.tell("https://example.com/docs".into(), true);
+        asked.tell("https://example.org/".into(), true);
+        assert!(asked.by_the_person(&url("https://example.com/docs")));
+        // Each word is taken once.
+        assert!(!asked.by_the_person(&url("https://example.com/docs")));
+        // Oldest first: the script's request, then the tapped one.
+        assert!(!asked.by_the_person(&url("https://example.org/")));
+        assert!(asked.by_the_person(&url("https://example.org/")));
+        assert!(!asked.by_the_person(&url("https://example.org/")));
+        // As `url` writes it, which is what `on_new_window` gets.
+        asked.tell("https://München.de/straße".into(), true);
+        assert!(asked.by_the_person(&url("https://xn--mnchen-3ya.de/stra%C3%9Fe")));
+        // What is never taken does not pile up.
+        for n in 0..ASKED_KEPT * 2 {
+            asked.tell(format!("https://example.org/{n}"), true);
+        }
+        assert_eq!(asked.0.len(), ASKED_KEPT);
+        assert!(!asked.by_the_person(&url("https://example.org/0")));
     }
 
     #[test]
@@ -1586,6 +2234,7 @@ mod routing_tests {
                 unreachable: UNREACHABLE.into(),
                 relay_only: false,
                 rules_in: true,
+                said: None,
             },
         );
     }
@@ -1606,6 +2255,37 @@ mod routing_tests {
             .header("content-type", "text/plain")
             .body(body.to_vec())
             .unwrap()
+    }
+
+    /// The person's taps and keys in a viewer window go to the contact's page, never to the Ghostly window: the
+    /// system's own input there tells it, so its lock screen counts it, at most once every five seconds. A window no
+    /// longer bound (closed, or closed for the lock) and a window that is no viewer tell nothing.
+    #[test]
+    fn the_systems_input_in_a_window_tells_the_ghostly_window_at_most_every_five_seconds() {
+        let app = app();
+        bind(&app, "svc-1");
+        let (tx, rx) = mpsc::channel();
+        app.listen_any(INPUT_EVENT, move |_| {
+            let _ = tx.send(());
+        });
+        let start = Instant::now();
+        let heard = |label: &str, ms: u64| {
+            heard_input(app.handle(), label, start + Duration::from_millis(ms))
+        };
+        let told =
+            || std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(100)).ok()).count();
+        heard("svc-1", 0);
+        assert_eq!(told(), 1);
+        heard("svc-1", 1_000);
+        heard("svc-1", 4_999);
+        assert_eq!(told(), 0);
+        heard("svc-1", 5_000);
+        assert_eq!(told(), 1);
+        heard("app-1", 20_000);
+        heard("main", 20_000);
+        forget_window(app.handle(), "svc-1");
+        heard("svc-1", 20_000);
+        assert_eq!(told(), 0);
     }
 
     #[test]
@@ -1683,6 +2363,7 @@ mod routing_tests {
                 unreachable: UNREACHABLE.into(),
                 relay_only: false,
                 rules_in: true,
+                said: None,
             }
         );
         assert_eq!(
@@ -1694,6 +2375,7 @@ mod routing_tests {
                 unreachable: "Este serviço não está acessível.".into(),
                 relay_only: false,
                 rules_in: true,
+                said: None,
             }
         );
     }
@@ -1710,6 +2392,7 @@ mod routing_tests {
                 unreachable: unreachable_text(Some("Este serviço não está acessível.".into())),
                 relay_only: false,
                 rules_in: true,
+                said: None,
             },
         );
         let response = tauri::async_runtime::block_on(handle(
@@ -2044,6 +2727,7 @@ mod routing_tests {
                     unreachable: UNREACHABLE.into(),
                     relay_only,
                     rules_in: true,
+                    said: None,
                 },
             );
             let asked = requests(&app);
@@ -2134,6 +2818,7 @@ mod routing_tests {
                 unreachable: UNREACHABLE.into(),
                 relay_only: true,
                 rules_in: true,
+                said: None,
             },
         );
     }
@@ -2164,8 +2849,32 @@ mod routing_tests {
     /// after it with Hide my IP on: the order the web runner puts them in a page.
     #[test]
     fn every_frame_runs_the_clipboard_guard_first() {
-        assert_eq!(frame_guards(false), vec![CLIPBOARD_GUARD]);
-        assert_eq!(frame_guards(true), vec![CLIPBOARD_GUARD, SERVICE_GUARD]);
+        assert_eq!(
+            frame_guards(false),
+            vec![CLIPBOARD_GUARD, ASYNC_CLIPBOARD_GUARD]
+        );
+        assert_eq!(
+            frame_guards(true),
+            vec![CLIPBOARD_GUARD, SERVICE_GUARD, ASYNC_CLIPBOARD_GUARD]
+        );
+    }
+
+    /// Every frame of the window, whatever the setting, also runs the Desktop's own guard of the async Clipboard API
+    /// after the others: its two writes go through only in the person's tap, its two reads never.
+    #[test]
+    fn every_frame_keeps_the_async_clipboard_to_a_tap() {
+        for relay_only in [false, true] {
+            assert_eq!(
+                frame_guards(relay_only).last(),
+                Some(&ASYNC_CLIPBOARD_GUARD)
+            );
+        }
+        assert!(ASYNC_CLIPBOARD_GUARD.starts_with("(function noAsyncClipboard(w) {"));
+        assert!(ASYNC_CLIPBOARD_GUARD.contains(
+            r#"const calls = [["write", true], ["writeText", true], ["read", false], ["readText", false]];"#
+        ));
+        assert!(ASYNC_CLIPBOARD_GUARD.contains("if (!writes || !tapping()) return refuse();"));
+        assert!(ASYNC_CLIPBOARD_GUARD.contains("configurable: false"));
     }
 
     /// The clipboard guard is the web runner's, word for word.
@@ -2420,6 +3129,103 @@ mod routing_tests {
         );
     }
 
+    /// Ghostly's own answers on the app's origin (not ready, too much waiting, too large, no answer, an answer it
+    /// could not make) let nothing load from them: the app could frame one and load through it, under its policy.
+    #[test]
+    fn ghostlys_own_answers_on_the_apps_origin_let_nothing_load_from_them() {
+        let own = |response: &Response<Vec<u8>>, what: &str| {
+            assert_eq!(
+                response.headers()["content-security-policy"],
+                "frame-ancestors 'self'; default-src 'none'; form-action 'none'; base-uri 'none'",
+                "{what}"
+            );
+            assert_eq!(
+                response.headers()["x-content-type-options"],
+                "nosniff",
+                "{what}"
+            );
+        };
+        let app = app();
+        let asked = requests(&app);
+        let url = format!("{SCHEME}://atlas.{PEER}.{TAG}/");
+        let served = |label: &str, body: &[u8]| {
+            tauri::async_runtime::block_on(handle(
+                app.handle().clone(),
+                label.into(),
+                request("POST", &url, body),
+            ))
+        };
+
+        // Not ready: a window with Hide my IP on whose rule list is not in.
+        open(
+            app.handle(),
+            PEER.into(),
+            "atlas".into(),
+            TAG.into(),
+            "Atlas".into(),
+            None,
+            Some(true),
+        )
+        .unwrap();
+        let not_ready = served("svc-0", b"");
+        assert_eq!(not_ready.status(), StatusCode::SERVICE_UNAVAILABLE);
+        own(&not_ready, "not ready");
+
+        bind(&app, "svc-1");
+        let too_large = served("svc-1", &vec![0u8; MAX_REQUEST_BODY_BYTES + 1]);
+        assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        own(&too_large, "too large");
+
+        let state = app.state::<ViewerState>();
+        let held = Room::take(&state, "svc-1", MAX_PENDING_BODY_BYTES).unwrap();
+        let waiting = served("svc-1", b"x");
+        assert_eq!(waiting.status(), StatusCode::SERVICE_UNAVAILABLE);
+        own(&waiting, "too many waiting");
+        drop(held);
+        assert!(asked.try_recv().is_err());
+
+        let timeout = served("svc-1", b"");
+        assert_eq!(timeout.status(), StatusCode::GATEWAY_TIMEOUT);
+        own(&timeout, "no answer");
+        asked.try_recv().unwrap();
+
+        // An answer the contact made so that it cannot be passed on.
+        let pending = tauri::async_runtime::spawn(handle(
+            app.handle().clone(),
+            "svc-1".into(),
+            request("GET", &url, b""),
+        ));
+        let id = asked.recv_timeout(Duration::from_secs(5)).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        respond(
+            app.handle(),
+            id,
+            ServiceResponse {
+                status: 200,
+                headers: vec![("bad header".into(), "x".into())],
+                body_b64: String::new(),
+            },
+        );
+        let invalid = tauri::async_runtime::block_on(pending).unwrap();
+        assert_eq!(invalid.status(), StatusCode::BAD_GATEWAY);
+        own(&invalid, "invalid answer");
+
+        // Another origin in the window, or a window that shows no service.
+        let other = handle(
+            app.handle().clone(),
+            "svc-1".into(),
+            request("GET", &format!("{SCHEME}://notes.{PEER}.{TAG}/"), b""),
+        );
+        own(&tauri::async_runtime::block_on(other), "another origin");
+        own(&served("svc-9", b""), "no service");
+        // And the one no test here can reach (`Ghostly is not running`), made the same way.
+        own(
+            &plain(StatusCode::BAD_GATEWAY, "Ghostly is not running."),
+            "not running",
+        );
+    }
+
     #[test]
     fn a_closed_or_unknown_window_is_served_nothing() {
         let app = app();
@@ -2554,19 +3360,35 @@ mod download_tests {
     /// The window never goes full screen on its own (WebKitGTK has `enable-fullscreen` on by default): its title
     /// bar, with "— Ghostly", stays.
     #[test]
-    fn a_contacts_page_has_no_element_full_screen() {
+    fn a_contacts_page_has_no_element_full_screen_and_opens_no_window_by_itself() {
         use webkit2gtk::glib::translate::from_glib_full;
         use webkit2gtk::SettingsExt;
         // A WebKitSettings reads GTK's own settings, and GTK stops the process without a display (CI's runners).
         if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
-            eprintln!("a_contacts_page_has_no_element_full_screen: no display, not run");
+            eprintln!("a_contacts_page_has_no_element_full_screen_and_opens_no_window_by_itself: no display, not run");
             return;
         }
         // A plain GObject: no display, so not `Settings::new`, which wants GTK started.
         let settings: webkit2gtk::Settings =
             unsafe { from_glib_full(webkit2gtk::ffi::webkit_settings_new()) };
         assert!(settings.enables_fullscreen(), "WebKitGTK's default");
+        // Nor does a script open a window by itself, with no tap or key in the page (`ByThePerson`), whatever
+        // turned it on before. In this test: two WebKitSettings on two test threads at once crash WebKit.
+        settings.set_javascript_can_open_windows_automatically(true);
         viewer_settings(&settings);
         assert!(!settings.enables_fullscreen());
+        assert!(!settings.is_javascript_can_open_windows_automatically());
+    }
+
+    /// A contact's page that calls `print()` gets it back at once, and no print dialog is up: WebKitGTK's own is
+    /// modal to every window of the app.
+    #[test]
+    #[ignore = "needs a display and a process of its own (app_sandbox::print_in)"]
+    fn a_contacts_page_shows_no_print_dialog() {
+        let (returned, dialog) = crate::app_sandbox::print_in(|webview| {
+            viewer_webview(webview);
+        });
+        assert!(!dialog, "a print dialog was up");
+        assert!(returned, "print() did not return");
     }
 }

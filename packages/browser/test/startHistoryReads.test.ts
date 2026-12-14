@@ -50,9 +50,13 @@ it("a start reads each chat's and each group's whole history once, and still que
   await stop();
 
   const whole = vi.spyOn(db, "getMessages");
+  const pages = vi.spyOn(db, "getMessagePage");
   const node = await start();
-  const reads = (linkId: string) => whole.mock.calls.filter(([read]) => read === linkId).length;
-  expect(Object.fromEntries([...chats, ...groups].map((id) => [id, reads(id)]))).toEqual(Object.fromEntries([...chats, ...groups].map((id) => [id, 1])));
+  const wholeReads = (linkId: string) => whole.mock.calls.filter(([read]) => read === linkId).length;
+  const pageReads = (linkId: string) => pages.mock.calls.filter(([read, opts]) => read === linkId && opts.limit > 1).length;
+  expect(Object.fromEntries([...chats, ...groups].map((id) => [id, wholeReads(id)]))).toEqual(Object.fromEntries([...chats, ...groups].map((id) => [id, 0])));
+  expect(Object.fromEntries([...chats, ...groups].map((id) => [id, pageReads(id)]))).toEqual(Object.fromEntries([...chats, ...groups].map((id) => [id, 1])));
+  pages.mockRestore();
   whole.mockRestore();
 
   // What the second reads were for: the message sent with no receipt is queued again, and each chat and group shows

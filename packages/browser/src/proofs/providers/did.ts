@@ -4,9 +4,10 @@ import {
   type DidCurve, type DidKey, type IdentityStatement,
 } from "@ghostly/core";
 import { englishSay, type ExternalToolSigner, type IdentityProofProvider, type ProviderSay, type PublishSigner, type SignerInstructions, type SubjectPreview } from "../contract";
-import { fetchDidWebFile, lastDidResolution, resolveDid, type DidResolution } from "../did";
+import { fetchDidWebFile, forgetDidDocument, lastDidResolution, resolveDid, type DidResolution } from "../did";
 import { ownDid } from "../ownDid";
-import { boundedIdentityFetch } from "../verify";
+import { uiIdentityFetch as uiFetch } from "../uiFetch";
+import { shortDomain } from "./domain";
 
 /**
  * A decentralized identifier (W3C DID Core), draft WISP 311-did. The subject is the DID; the statement is
@@ -32,20 +33,32 @@ const validVm = (vm: unknown): vm is string => typeof vm === "string" && vm.leng
 
 export { setOwnDidSource } from "../ownDid";
 
-/** The add dialog's checks run in the UI, with the same bounded fetch the engine uses. */
-const uiFetch = boundedIdentityFetch({ online: () => globalThis.navigator?.onLine !== false });
-
 /** `#key-1`, shortened when a multibase fragment is long. */
 const fragment = (id: string) => {
   const f = id.slice(id.indexOf("#"));
   return f.length > 20 ? `${f.slice(0, 11)}…${f.slice(-4)}` : f;
 };
 
+/**
+ * A DID as a card shows it, from what tells one apart from another: did:web's host by its end and its whole path (a
+ * shared host's tenants differ only there); did:jwk's key (`x`), not the JSON around it, which reads `eyJjcnYi…` for
+ * every key; did:key's past its fixed prefix (`z6Mk`).
+ */
 function shortDid(did: string): string {
   if (did.length <= 30) return did;
   const { method, id } = parseDidSafe(did);
-  if (method === "web") return `did:web:${id.split(":")[0]}${id.includes(":") ? ":…" : ""}`;
-  return `did:${method}:${id.slice(0, 8)}…${id.slice(-4)}`;
+  if (method === "web") {
+    const [host = "", ...path] = id.split(":");
+    return `did:web:${[shortDomain(host), ...path].join(":")}`;
+  }
+  if (method === "jwk") {
+    try {
+      const { curve, publicKey } = staticDidDocument(did).keys[0]!;
+      const x = toBase64Url(curve === "Ed25519" ? publicKey : publicKey.subarray(1));
+      return `did:jwk x:${x.slice(0, 8)}…${x.slice(-4)}`;
+    } catch { /* not a key: its characters, below */ }
+  }
+  return `did:${method}:${id.slice(0, method === "key" ? 12 : 8)}…${id.slice(-4)}`;
 }
 const parseDidSafe = (did: string) => { try { return parseDid(did); } catch { return { did, method: did.split(":")[1] ?? "", id: did.split(":").slice(2).join(":") }; } };
 
@@ -122,6 +135,9 @@ const signer: ExternalToolSigner<DidEvidence> = {
   async parse(pasted, statement) {
     const did = statement.binding.subject;
     const paste = parseDidSignaturePaste(pasted);
+    // Runs in the add dialog's realm, which resolves the DID itself (to name the key that signed), and whose cache holds
+    // the preview's read from before the key was added: read as it is now. The engine's check reads afresh on its own.
+    forgetDidDocument(did);
     const { document } = await resolveDid(did, { fetch: uiFetch });
     const messages = didSignedMessages(statement.text);
     if (paste.kind === "jws") return { method: "jws", vm: checkDidJws(paste.jws, messages, document).key.id, jws: paste.jws };
@@ -233,6 +249,9 @@ export const did: IdentityProofProvider<DidEvidence> = {
     if (normalizeDid(subject) !== subject) throw new DidError("The DID is not in canonical form");
     if ((evidence.method === "file" || evidence.method === "service") && method !== "web") throw new DidError("Only a did:web can publish its proof");
     const options = { fetch: ctx.fetch, signal: ctx.signal, now: () => ctx.now * 1000 };
+    // The person's own Check, perhaps right after adding the service entry or the key: read here, where it is checked,
+    // as it is now. A contact's checks of one DID keep sharing one read.
+    if (ctx.own) forgetDidDocument(subject);
     const { document, host } = await resolveDid(subject, options);
     const messages = didSignedMessages(statement.text);
     if (evidence.method === "jws" || evidence.method === "sig") {

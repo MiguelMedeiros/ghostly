@@ -53,6 +53,11 @@ export const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
  * app never reads, does not pull the whole answer off the contact into the worker's memory.
  */
 export const ANSWER_AHEAD_BYTES = 1024 * 1024;
+/**
+ * What a chunk sent ahead counts toward `ANSWER_AHEAD_BYTES` at least, its payload however small: keeping one in the
+ * worker costs a few hundred bytes, so an answer in 1-byte chunks counted by payload would hold millions of them there.
+ */
+export const ANSWER_CHUNK_BYTES = 256;
 /** How long the worker waits for an answer's status line: the engine gives up at 60 s, so this only catches a page gone. */
 export const HEAD_TIMEOUT_MS = 75_000;
 
@@ -184,6 +189,14 @@ export function readRequest(data: unknown): ServiceRequestMessage | null {
     ...(flow === true ? { flow } : {}),
   };
 }
+
+/**
+ * What every answer on a contact's app origin sends as `Origin-Agent-Cluster`: the bridge's files (nginx-services.conf)
+ * and every one the services worker makes. The apps' origins share one site (the services host), so a browser would put
+ * two contacts' apps open at once in one agent cluster, where `document.domain` joins them and they may share a process;
+ * keyed by origin, each stays alone.
+ */
+export const ORIGIN_AGENT_CLUSTER = "?1";
 
 /** Statuses a Response has no body for. */
 export const NULL_BODY = new Set([101, 103, 204, 205, 304]);

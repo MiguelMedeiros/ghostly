@@ -1,0 +1,1 @@
+The escrow index (`escrowBlocks`, the peer database's list of the messages that carry an escrow or marketplace block, from database version 19) travels empty, as the store of file pieces does, and a restore writes none of its rows should a bundle carry some: the restored profile builds it from its own messages on first use. The bundle's format does not change.

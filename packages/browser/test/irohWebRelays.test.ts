@@ -14,7 +14,7 @@ import { DEFAULT_IROH_RELAYS, MAX_IROH_RELAYS, createIrohWebEndpoint, irohRelayP
  */
 function fakeWasm({ home = 0, refuse = (_relays: string[]) => false } = {}) {
   const started: string[][] = [], dialled: unknown[] = [];
-  const conn = { binding: () => ({ transport: "iroh/1" as const, context: "00", identities: ["a", "b"] as [string, string] }), send: async () => {}, recv: () => new Promise<undefined>(() => {}), rtt: () => -1, close() {}, free() {} };
+  const conn = { binding: () => ({ transport: "iroh/1" as const, context: "00", identities: ["a", "b"] as [string, string] }), send: async () => {}, sendBinary: async () => {}, recv: () => new Promise<undefined>(() => {}), rtt: () => -1, close() {}, free() {} };
   const load = async (): Promise<IrohWasm> => ({
     IrohNode: {
       start: async (_seed, relays) => {
@@ -53,8 +53,8 @@ it("refuses a relay address a contact would drop with the whole descriptor, and 
   const long = [`https://${"a".repeat(60)}.example.com/${"p".repeat(60)}`, `http://127.0.0.1:3340/${"p".repeat(101)}`];
   const wasm = fakeWasm();
   for (const bad of long) {
-    // Said as what to do: it is a relay address, one too long (not a typo to look for in it).
-    expect(irohRelayProblem(bad)).toBe(`Use a shorter relay address: ${bad}`);
+    // Said as what to do: it is a relay address, one too long (not a typo to look for in it), cut at 32 characters.
+    expect(irohRelayProblem(bad)).toBe(`Use a shorter relay address: ${bad.replace(/^(\w+:\/\/.{32}).+/, "$1…")}`);
     const endpoint = await createIrohWebEndpoint(seed, { load: wasm.load, relays: [bad] });
     expect(checkedDescriptors({ "iroh/1": endpoint.descriptor })["iroh/1"]).toBeUndefined();
     await endpoint.close();
@@ -259,7 +259,7 @@ it("moves the endpoints on the measured home alone where the measuring one moved
   try {
     const started: string[][] = [];
     let measured = DEFAULT_IROH_RELAYS[1] as string;
-    const conn = { binding: () => ({ transport: "iroh/1" as const, context: "00", identities: ["a", "b"] as [string, string] }), send: async () => {}, recv: () => new Promise<undefined>(() => {}), rtt: () => -1, close() {}, free() {} };
+    const conn = { binding: () => ({ transport: "iroh/1" as const, context: "00", identities: ["a", "b"] as [string, string] }), send: async () => {}, sendBinary: async () => {}, recv: () => new Promise<undefined>(() => {}), rtt: () => -1, close() {}, free() {} };
     const load = async (): Promise<IrohWasm> => ({
       IrohNode: {
         start: async (_seed, relays) => {

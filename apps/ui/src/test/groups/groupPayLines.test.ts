@@ -11,6 +11,8 @@ const ME = "me".padEnd(52, "y"), ALICE = "alice".padEnd(52, "y"), BOB = "bob".pa
 const member = (patch: Partial<GroupMemberView>): GroupMemberView => ({ key: ME, role: "member", me: false, online: true, missing: 0, ...patch });
 const group = groupView({ status: "active", epoch: 1, myKey: ME, members: [member({ key: ME, me: true }), member({ key: ALICE, nick: "Alice", role: "admin" }), member({ key: BOB, nick: "Bob" })] });
 const note = (patch: Partial<GroupPayNote>): GroupPayNote => ({ id: "req-1", kind: "request", from: BOB, to: ALICE, amount: "21", unit: "sat", decimals: 0, rail: "cashu", test: true, memo: "tacos", createdAt: 1_700_000_000_000, state: "open", ...patch });
+/** A line as the app says it: each member's name isolated (groupPayNamesIsolated.test.tsx); the tables below name them plainly. */
+const marked = (line: string) => line.replace(/Alice|Bob|Carol/g, name => `\u2068${name}\u2069`);
 
 /**
  * A group payment's line when I pay or am paid: each language words it its own way. "You" slotted into the line about
@@ -40,13 +42,13 @@ describe("a group payment's line where I am the payer or payee", () => {
   it.each(Object.keys(lines) as Language[])("in %s", async (language) => {
     await loadLocale(language);
     const t = translatorFor(language);
-    expect(mine.map(patch => groupPayTitle(note(patch), group, t))).toEqual(lines[language]);
+    expect(mine.map(patch => groupPayTitle(note(patch), group, t))).toEqual(lines[language].map(marked));
   });
 
   it("between two other members, names both", () => {
-    expect(groupPayTitle(note({}), group)).toBe("Alice asked Bob");
-    expect(groupPayTitle(note({ ask: true }), group)).toBe("Bob is paying Alice");
-    expect(groupPayTitle(note({ kind: "payment" }), group)).toBe("Bob sent Alice");
+    expect(groupPayTitle(note({}), group)).toBe(marked("Alice asked Bob"));
+    expect(groupPayTitle(note({ ask: true }), group)).toBe(marked("Bob is paying Alice"));
+    expect(groupPayTitle(note({ kind: "payment" }), group)).toBe(marked("Bob sent Alice"));
   });
 });
 
@@ -74,7 +76,7 @@ describe("a group payment's status where I am the payer or payee", () => {
   it.each(Object.keys(lines) as Language[])("in %s", async (language) => {
     await loadLocale(language);
     const t = translatorFor(language);
-    expect(mine.map(patch => groupPayStatus(note(patch), group, t).text)).toEqual(lines[language]);
+    expect(mine.map(patch => groupPayStatus(note(patch), group, t).text)).toEqual(lines[language].map(marked));
   });
 
   /** A request to the group that I paid, once its payee says so: "دفعه أنت", "あなた が支払い済み" and "由 你 支付" before. */
@@ -88,9 +90,9 @@ describe("a group payment's status where I am the payer or payee", () => {
   });
 
   it("between two other members, names both", () => {
-    expect(groupPayStatus(note({ from: "*", state: "paid", by: BOB }), group).text).toBe("Paid by Bob");
-    expect(groupPayStatus(note({ claims: [BOB] }), group).text).toBe("Bob says they paid · waiting for Alice's wallet");
-    expect(groupPayStatus(note({ kind: "payment", state: "sent" }), group).text).toBe("Sent · waiting for Alice");
+    expect(groupPayStatus(note({ from: "*", state: "paid", by: BOB }), group).text).toBe(marked("Paid by Bob"));
+    expect(groupPayStatus(note({ claims: [BOB] }), group).text).toBe(marked("Bob says they paid · waiting for Alice's wallet"));
+    expect(groupPayStatus(note({ kind: "payment", state: "sent" }), group).text).toBe(marked("Sent · waiting for Alice"));
   });
 });
 
@@ -118,6 +120,6 @@ describe("a group payment's status when several members say they paid", () => {
   it.each(Object.keys(lines) as Language[])("in %s", async (language) => {
     await loadLocale(language);
     const t = translatorFor(language);
-    expect(claims.map(patch => groupPayStatus(note(patch), four, t).text)).toEqual(lines[language]);
+    expect(claims.map(patch => groupPayStatus(note(patch), four, t).text)).toEqual(lines[language].map(marked));
   });
 });
