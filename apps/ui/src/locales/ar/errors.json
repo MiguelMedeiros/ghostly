@@ -748,6 +748,8 @@
     "pgpRevokedSigning": "كان هذا المفتاح ملغى عندما وقّع",
     "pgpSeveralSigners": "لهذا التوقيع عدة موقّعين",
     "pgpSeveralSignersNext": "وقّع بمفتاح واحد فقط.",
+    "pgpSignatureExpired": "انتهت صلاحية هذا التوقيع في {{date}}",
+    "pgpSignatureExpiredNext": "وقّع البيان من جديد.",
     "pgpSignatureTooLarge": "هذا التوقيع كبير جدًا",
     "pgpSignatureTooLargeNext": "الصق مخرجات gpg --clearsign فقط.",
     "pgpSignatureTooLargeToShare": "هذا التوقيع أكبر من أن يُشارَك",

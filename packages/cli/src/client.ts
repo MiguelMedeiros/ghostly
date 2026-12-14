@@ -113,11 +113,13 @@ export class DaemonClient {
   /** This client closed the connection: what was still unanswered is its own doing, not a daemon that stopped. */
   private leaving = false;
   private eventListener: ((event: GhostlyEvent) => void) | null = null;
-  private closedListener: (() => void) | null = null;
+  private closedListener: ((ownClose: boolean) => void) | null = null;
   /** While paused: the events of the chunk already read, given to the listener on resume. */
   private held: GhostlyEvent[] | null = null;
   private greeted = false;
   private verified = false;
+  /** The release the daemon's hello answer named; none from a daemon before it did. */
+  private daemonVersion: unknown;
   private refusal: CliError | null = null;
   private readonly ready: Promise<void>;
   private settle!: { resolve: () => void; reject: (error: CliError) => void };
@@ -153,7 +155,12 @@ export class DaemonClient {
         if (message?.id !== HELLO_ID) return;
         // The secret is read once a listener answered: the daemon wrote it before it listened.
         const secret = readDaemonSecret(this.address.dir);
-        if (!message.error && secret && provesDaemon(secret, nonce, message.result)) { this.verified = true; this.settle.resolve(); return; }
+        if (!message.error && secret && provesDaemon(secret, nonce, message.result)) {
+          this.daemonVersion = (message.result as { version?: unknown }).version;
+          this.verified = true;
+          this.settle.resolve();
+          return;
+        }
         this.refuse(!secret);
         return;
       }
@@ -170,7 +177,7 @@ export class DaemonClient {
       if (!this.verified) this.settle.reject(why);
       for (const waiting of this.pending.values()) waiting.reject(waiting.written && !this.refusal && !this.leaving ? stoppedUnanswered(waiting.method) : why);
       this.pending.clear();
-      this.closedListener?.();
+      this.closedListener?.(this.leaving);
     });
     socket.on("error", () => {});
   }
@@ -225,8 +232,20 @@ export class DaemonClient {
     });
   }
 
-  /** Events after `since` (replayed from the journal), then every new one, until the connection closes. */
-  async subscribe(since: number | undefined, listener: (event: GhostlyEvent) => void, onClosed?: () => void): Promise<{ lastSeq: number }> {
+  /**
+   * The release the daemon runs, as its hello's answer says, once it proved itself (a refusal rejects, as a call is);
+   * `undefined` from a daemon whose answer did not say it, one of a release before it did.
+   */
+  async version(): Promise<unknown> {
+    await this.ready;
+    return this.daemonVersion;
+  }
+
+  /**
+   * Events after `since` (replayed from the journal), then every new one, until the connection closes. `onClosed` is
+   * told whether this client closed it (`close`, `destroy`, a call that timed out) rather than the daemon.
+   */
+  async subscribe(since: number | undefined, listener: (event: GhostlyEvent) => void, onClosed?: (ownClose: boolean) => void): Promise<{ lastSeq: number }> {
     this.eventListener = listener;
     this.closedListener = onClosed ?? null;
     return this.call("events.subscribe", since === undefined ? {} : { since }) as Promise<{ lastSeq: number }>;

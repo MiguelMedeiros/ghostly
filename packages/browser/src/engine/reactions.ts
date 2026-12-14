@@ -290,7 +290,7 @@ export class Reactions {
 
   /**
    * A reaction past what a group member's window takes: kept, the highest number per message, `REACTION_LIMITS.held` a
-   * group at most (the oldest go first), and taken when the window has room. The work stays what the window allows.
+   * group at most (the oldest of the member holding the most go first), and taken when the window has room. The work stays what the window allows.
    */
   private hold(chat: string, by: string, reaction: WireReaction, pace: ReactionWindow): ReactionOutcome {
     let group = this.held.get(chat);
@@ -303,10 +303,15 @@ export class Reactions {
     waiting.set(reaction.id, reaction);
     let count = 0;
     for (const member of group.values()) count += member.size;
-    for (const [member, reactions] of group) {
-      if (count <= REACTION_LIMITS.held) break;
-      while (count > REACTION_LIMITS.held && reactions.size) { reactions.delete(reactions.keys().next().value!); count--; }
-      if (!reactions.size && member !== by) group.delete(member);
+    // Past the room, the member holding the most gives its oldest (this one first among equals): one member's
+    // reactions leave the others theirs.
+    while (count > REACTION_LIMITS.held) {
+      let most = by;
+      for (const [member, reactions] of group) if (reactions.size > group.get(most)!.size) most = member;
+      const reactions = group.get(most)!;
+      reactions.delete(reactions.keys().next().value!);
+      count--;
+      if (!reactions.size && most !== by) group.delete(most);
     }
     this.takeLater(chat, by, pace);
     return waiting.has(reaction.id) ? "waiting" : "dropped";

@@ -73,11 +73,13 @@ export const GLOBAL_OPTIONS: Record<string, OptionSpec> = {
  */
 export function parseArgs(argv: readonly string[], spec: Record<string, OptionSpec>, idSlot: (index: number) => boolean = () => false, parsing?: ParseFor): Parsed {
   const all = { ...GLOBAL_OPTIONS, ...spec };
+  // Own keys only: `all[name]` found `constructor`, `toString` or `__proto__` on every object, taken as options.
+  const optionNamed = (name: string): OptionSpec | undefined => (Object.hasOwn(all, name) ? all[name] : undefined);
   const byShort = new Map(Object.entries(all).filter(([, s]) => s.short).map(([name, s]) => [s.short!, name]));
   const isOption = (arg: string) => {
     if (!arg.startsWith("--")) return arg.length === 2 && byShort.has(arg.slice(1));
     const name = arg.slice(2).split("=")[0];
-    return Object.hasOwn(all, name) || (name.startsWith("no-") && all[name.slice(3)]?.type === "boolean");
+    return Object.hasOwn(all, name) || (name.startsWith("no-") && optionNamed(name.slice(3))?.type === "boolean");
   };
   const positionals: string[] = [];
   const lonely: { index: number; word: string; refusal: CliError }[] = [];
@@ -108,13 +110,13 @@ export function parseArgs(argv: readonly string[], spec: Record<string, OptionSp
         if (!long) throw unknownOption(arg, all, parsing);
         name = long;
       }
-      if (name.startsWith("no-") && all[name.slice(3)]?.type === "boolean") {
+      if (name.startsWith("no-") && optionNamed(name.slice(3))?.type === "boolean") {
         // `--no-pretty=true` was an unknown option whose nearest name was `--no-pretty`, the word typed.
         if (inline !== undefined) throw new CliError("usage", `--${name} takes no value`);
         setBoolean(name.slice(3), false);
         continue;
       }
-      const option = all[name];
+      const option = optionNamed(name);
       if (!option) throw unknownOption(`--${name}`, all, parsing);
       if (option.type === "boolean") {
         if (inline !== undefined && !["true", "false"].includes(inline)) throw new CliError("usage", `--${name} takes no value`);
