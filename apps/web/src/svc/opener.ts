@@ -578,7 +578,14 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
     window.open(link, "_blank", "noopener,noreferrer");
   };
   let offeredLink: string | null = null;
+  /**
+   * The link the offer named when the person pressed it, until the press ends: the press takes the focus out of the
+   * app's frame, which the app sees and can ask for another site on, still within this input's `OWN_INPUT_MS`. Asked
+   * meanwhile, it is not offered: the click opens what the press was on.
+   */
+  let pressed: string | null = null;
   const hold = (link: string) => {
+    if (pressed !== null) return;
     offeredLink = link;
     // Its site as the address bar shows it (a lookalike name in its punycode), in its own direction.
     site.textContent = `⁨${new URL(link).host}⁩`;
@@ -589,6 +596,15 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
     offer.hidden = false;
   };
   offer.addEventListener("click", () => { if (offeredLink && linksOpened < LINKS_PER_VIEW) openTab(offeredLink); });
+  const press = (event: Event) => {
+    if (event instanceof KeyboardEvent && event.key !== "Enter" && event.key !== " ") return;
+    pressed = offeredLink;
+  };
+  // Let go after its click, which comes in the same task as the pointerup or Space's keyup.
+  const letGo = () => { if (pressed !== null) setTimeout(() => { pressed = null; }); };
+  offer.addEventListener("pointerdown", press);
+  offer.addEventListener("keydown", press);
+  const LET_GO = ["pointerup", "pointercancel", "keyup"] as const;
   const onMessage = (event: MessageEvent) => {
     if (event.source !== frame.contentWindow || event.origin !== origin) return;
     const message = event.data as { type?: unknown; reason?: unknown; url?: unknown } | null;
@@ -639,6 +655,7 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
     removeEventListener("keydown", onKey, true);
     removeEventListener("popstate", onPop);
     for (const type of OWN_INPUTS) removeEventListener(type, onOwnInput, true);
+    for (const type of LET_GO) removeEventListener(type, letGo, true);
     for (const port of ports) port.close();
     bridge.abort();
     view.remove();
@@ -668,6 +685,8 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
   addEventListener("keydown", onKey, true);
   addEventListener("popstate", onPop);
   for (const type of OWN_INPUTS) addEventListener(type, onOwnInput, true);
+  // Anywhere: a press dragged off the offer ends there, with no click.
+  for (const type of LET_GO) addEventListener(type, letGo, true);
   close.addEventListener("click", end);
   view.addEventListener(SERVICE_VIEW_CLOSE, end);
   frame.src = src;

@@ -1058,6 +1058,53 @@ describe("opening a contact's app", () => {
       }
     });
 
+    it("opens the link the offer named when it was pressed: one the app asks for while the press is down never takes its place", async () => {
+      const activation = { isActive: true };
+      Object.defineProperty(navigator, "userActivation", { configurable: true, value: activation });
+      const opened = vi.spyOn(window, "open").mockReturnValue(null);
+      vi.useFakeTimers();
+      try {
+        await open("demo");
+        const frame = document.querySelector<HTMLIFrameElement>("[data-testid=service-view-frame]")!;
+        const origin = new URL(frame.src).origin;
+        const inFrame = { postMessage: vi.fn() };
+        Object.defineProperty(frame, "contentWindow", { value: inFrame, configurable: true });
+        const asks = (url: string) => dispatchEvent(new MessageEvent("message", { data: { type: BRIDGE_OPEN_LINK, url }, origin, source: inFrame as unknown as Window }));
+        const offer = document.querySelector<HTMLButtonElement>("[data-testid=service-view-link]")!;
+        vi.advanceTimersByTime(6_000);
+        dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+        vi.advanceTimersByTime(800);
+        asks("https://docs.example/guide");
+        expect(offer.textContent).toBe("Open ⁨docs.example⁩");
+        // The press takes the focus out of the app's frame, and the app asks for another site right then.
+        offer.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        asks("https://evil.example/phish");
+        expect(offer.textContent).toBe("Open ⁨docs.example⁩");
+        offer.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+        offer.click();
+        expect(opened).toHaveBeenCalledTimes(1);
+        expect(opened).toHaveBeenLastCalledWith("https://docs.example/guide", "_blank", "noopener,noreferrer");
+        // Once let go, the app's next ask is offered again, and only a press on it opens it.
+        vi.advanceTimersByTime(0);
+        asks("https://docs.example/next");
+        expect(offer.textContent).toBe("Open ⁨docs.example⁩");
+        expect(offer.title).toBe("https://docs.example/next");
+        // By the keyboard too: Space's click comes on its keyup, after the app's ask.
+        offer.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+        asks("https://evil.example/phish");
+        expect(offer.title).toBe("https://docs.example/next");
+        offer.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true }));
+        offer.click();
+        expect(opened).toHaveBeenCalledTimes(2);
+        expect(opened).toHaveBeenLastCalledWith("https://docs.example/next", "_blank", "noopener,noreferrer");
+        expect(opened).not.toHaveBeenCalledWith("https://evil.example/phish", expect.anything(), expect.anything());
+      } finally {
+        vi.useRealTimers();
+        opened.mockRestore();
+        delete (navigator as { userActivation?: unknown }).userActivation;
+      }
+    });
+
     it("cuts a long site on the offer at its start, as an address bar does: on a phone the end of its name, the part that says whose it is, stays on screen", async () => {
       const activation = { isActive: true };
       Object.defineProperty(navigator, "userActivation", { configurable: true, value: activation });
