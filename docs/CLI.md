@@ -184,7 +184,12 @@ call of the app's engine. `ghostly engine --list` and `ghostly engine <method> '
   when it answers. An https:// bridge whose TLS fails (a self-signed certificate, or a plain http server) is held the
   same way, and stderr names the failure ("failed TLS (DEPTH_ZERO_SELF_SIGNED_CERT)") and the way out: give it as
   `http://` (it is on this machine), or restart `listen` with `NODE_EXTRA_CA_CERTS` set to the certificate that signed
-  the bridge's. An event the bridge refuses (another 4xx, or a redirect) is said on stderr and passed. These lines
+  the bridge's. With `--exec` too, the command runs first, then the event is posted. A stop while the bridge holds an
+  event whose command already ran says so ("stopped while the webhook at … held event N (…) after --exec ran on it")
+  and writes `<cursor>.exec` next to the cursor, holding that event's number. The next start posts the event without
+  running the command on it again ("--exec ran on event N (…) before listen stopped: not run again"), and the file is
+  removed once the cursor passes the event. Only a command the stop ended runs again. An older ghostly ignores the
+  file and runs that one command again. An event the bridge refuses (another 4xx, or a redirect) is said on stderr and passed. These lines
   name the bridge by its origin only (`http://127.0.0.1:8787`), never its path or query, so its token stays off stderr.
 - With no daemon running, `listen` becomes the daemon, so a hook can answer with `ghostly send`.
 - A `listen` started while a daemon runs follows that daemon across a `daemon restart`. When the daemon stays gone
