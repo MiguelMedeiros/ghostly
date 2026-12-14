@@ -16,14 +16,14 @@
    For a thumb's 44px where `max-md` alone left those at the mouse's 40. A block: the one-line form takes the comma
    as a list of two variants, and wrote `(pointer: coarse)` into the selector. */
 @custom-variant touch {
-  @media (max-width: 767px), (pointer: coarse) {
+  @media (width < 768px), (pointer: coarse) {
     @slot;
   }
 }
 
 @theme {
   /* Tailwind's breakpoints in px, as the app's own media queries and its JS layout queries are (`MOBILE_QUERY` is
-     767px, hooks/useIsMobile.ts). In rem they followed the browser's font size: at Very large (24px) a 1024px window was
+     `width < 768px`, hooks/useIsMobile.ts). In rem they followed the browser's font size: at Very large (24px) a 1024px window was
      under `md` but not a phone to JS, and showed the list and the chat side by side with the phone's CSS on both. */
   --breakpoint-sm: 640px;
   --breakpoint-md: 768px;
@@ -50,7 +50,6 @@
      1.4.11). The border tokens are 1.0-1.7:1 there, so a field's fill alone, close to the panel's, left it no edge. */
   --color-field-border: var(--theme-text-muted);
   --color-accent: var(--theme-accent);
-  --color-accent-dim: var(--theme-accent-dim);
   --color-accent-hover: var(--theme-accent-hover);
   /* The keyboard focus's ring around a field: the accent, 3:1 or more on what is around it (WCAG 2.4.13). */
   --color-focus-ring: var(--theme-accent);
@@ -91,8 +90,6 @@
   --color-member-11: var(--theme-member-11);
   --color-input-bg: var(--theme-input-bg);
   --color-search-bg: var(--theme-search-bg);
-  --color-unread: var(--theme-accent);
-  --color-chat-pattern: var(--theme-chat-pattern);
 }
 
 /* ============================================
@@ -118,12 +115,10 @@
   --theme-received-bg: #202c33;
   --theme-input-bg: #2a3942;
   --theme-search-bg: #202c33;
-  --theme-chat-pattern: #0d1418;
   --theme-scrollbar: #374151;
   --theme-scrollbar-hover: #4b5563;
   /* Its words (Join, a link, a chosen tab) read at 4.5:1 on every surface, a chosen row and its own tints (a pill at 15 %). */
   --theme-accent: #15c099;
-  --theme-accent-dim: #005c4b;
   --theme-accent-hover: #06cf9c;
   --theme-sent-bg: #005c4b;
   /* Shared by every dark theme: at least 4.5:1 (link) and 3:1 (danger) on each one's bubbles. */
@@ -165,13 +160,11 @@
   --theme-received-bg: #ffffff;
   --theme-input-bg: #f0f2f5;
   --theme-search-bg: #f0f2f5;
-  --theme-chat-pattern: #d9dbd5;
   --theme-scrollbar: #c5c6c8;
   --theme-scrollbar-hover: #9a9b9d;
   /* Words in the accent (links, section titles, a chosen tab, Real money) read at 4.5:1 on white, the greys, the
      chat's beige and the accent's own tints, and white words on it as well. */
   --theme-accent: #006954;
-  --theme-accent-dim: #dcf8c6;
   --theme-accent-hover: #005c4b;
   --theme-sent-bg: #d9fdd3;
   /* Shared by every light theme, as for dark. */
@@ -219,11 +212,9 @@
   --theme-received-bg: #1a1a1a;
   --theme-input-bg: #2a2a2a;
   --theme-search-bg: #1a1a1a;
-  --theme-chat-pattern: #121212;
   --theme-scrollbar: #3a3a3a;
   --theme-scrollbar-hover: #4a4a4a;
   --theme-accent: #ffffff;
-  --theme-accent-dim: #404040;
   --theme-accent-hover: #e0e0e0;
   --theme-sent-bg: #333333;
 }
@@ -245,11 +236,9 @@
   --theme-received-bg: #ffffff;
   --theme-input-bg: #f5f5f5;
   --theme-search-bg: #f5f5f5;
-  --theme-chat-pattern: #eeeeee;
   --theme-scrollbar: #d0d0d0;
   --theme-scrollbar-hover: #b0b0b0;
   --theme-accent: #0a0a0a;
-  --theme-accent-dim: #e8e8e8;
   --theme-accent-hover: #2a2a2a;
   --theme-sent-bg: #e8e8e8;
   --theme-on-accent: #ffffff;
@@ -276,11 +265,9 @@
   --theme-received-bg: #0c1929;
   --theme-input-bg: #142840;
   --theme-search-bg: #0c1929;
-  --theme-chat-pattern: #08121c;
   --theme-scrollbar: #1a3050;
   --theme-scrollbar-hover: #264060;
   --theme-accent: #22d3ee;
-  --theme-accent-dim: #0e5c6b;
   --theme-accent-hover: #67e8f9;
   --theme-sent-bg: #0e4d5a;
 }
@@ -301,13 +288,11 @@
   --theme-received-bg: #ffffff;
   --theme-input-bg: #ecfeff;
   --theme-search-bg: #ecfeff;
-  --theme-chat-pattern: #d5f5f8;
   --theme-scrollbar: #a5f3fc;
   --theme-scrollbar-hover: #67e8f9;
   /* Words in the accent (links, section titles, a chosen tab) read at 4.5:1 on white, on the cyan panels and on the
      accent's own tints (a pill at 10-20 %), and white words on it as well. */
   --theme-accent: #0b6680;
-  --theme-accent-dim: #cffafe;
   --theme-accent-hover: #155e75;
   --theme-sent-bg: #cffafe;
   --theme-on-accent: #ffffff;
@@ -334,11 +319,9 @@
   --theme-received-bg: #1a1625;
   --theme-input-bg: #2a2438;
   --theme-search-bg: #1a1625;
-  --theme-chat-pattern: #120f1a;
   --theme-scrollbar: #3d3455;
   --theme-scrollbar-hover: #4d4465;
   --theme-accent: #a78bfa;
-  --theme-accent-dim: #4c3a70;
   --theme-accent-hover: #c4b5fd;
   --theme-sent-bg: #3b2d5c;
 }
@@ -359,12 +342,10 @@
   --theme-received-bg: #ffffff;
   --theme-input-bg: #faf5ff;
   --theme-search-bg: #faf5ff;
-  --theme-chat-pattern: #f0e5f8;
   --theme-scrollbar: #e9d5ff;
   --theme-scrollbar-hover: #d8b4fe;
   /* 4.5:1 or more on its own tints too (a pill at 10-15 %). */
   --theme-accent: #6d28d9;
-  --theme-accent-dim: #f3e8ff;
   --theme-accent-hover: #5b21b6;
   --theme-sent-bg: #f3e8ff;
   --theme-on-accent: #ffffff;
@@ -1003,7 +984,7 @@ html[data-standalone="true"] {
   to { transform: translateY(0); }
 }
 
-@media (max-width: 767px) {
+@media (width < 768px) {
   html,
   body {
     overscroll-behavior: none;
@@ -1154,7 +1135,7 @@ html[data-standalone="true"] {
 
 /* An incoming call on a phone on its side (320-480px high): that padding left no room for End and answer's words under
    its button. The screen scrolls if it still does not fit. */
-@media (max-width: 767px) and (max-height: 480px) {
+@media (width < 768px) and (max-height: 480px) {
   .incoming-call {
     padding-top: calc(1.5rem + env(safe-area-inset-top));
     padding-bottom: calc(1.5rem + env(safe-area-inset-bottom));
@@ -1250,7 +1231,7 @@ html[data-standalone="true"] {
   pointer-events: none;
 }
 
-@media (max-width: 767px) {
+@media (width < 768px) {
   .toast-place {
     bottom: calc(3.5rem + 0.75rem + env(safe-area-inset-bottom));
   }
@@ -1265,7 +1246,7 @@ html[data-standalone="true"] {
   bottom: 1.5rem;
 }
 
-@media (max-width: 767px) {
+@media (width < 768px) {
   .toast-place.toast-place-page,
   html[data-keyboard="true"] .toast-place.toast-place-page {
     bottom: 0.75rem;
@@ -1299,7 +1280,7 @@ html[data-standalone="true"] {
    open with a field, and centred on the whole screen their Save, Delete and Sign and publish were under the keyboard.
    A sheet (Apps → Add, Add identity, New wallet) stands on the keyboard by its own rule and is left out: it is fixed,
    so `max-height: 100%` would be the whole screen's and lift its cap. */
-@media (pointer: coarse) and (max-width: 767px) {
+@media (pointer: coarse) and (width < 768px) {
   html[data-keyboard="true"] .fixed.inset-0:has(> [aria-modal="true"]:not(.sheet)) {
     bottom: calc(100% - var(--app-height, 100%));
     padding-top: max(0.5rem, env(safe-area-inset-top));
@@ -2042,7 +2023,7 @@ button[data-held] { opacity: 0.4; }
     padding-bottom: 0;
   }
 }
-@media (pointer: coarse) and (max-width: 767px) {
+@media (pointer: coarse) and (width < 768px) {
   /* Its `height: 100%` would win over `bottom`. */
   html[data-keyboard="true"] .chat-app-panel {
     bottom: calc(100% - var(--app-height, 100%));

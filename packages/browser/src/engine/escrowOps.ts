@@ -7,6 +7,7 @@ import {
   ESCROW_ROLES,
   PLS_MARKET_KIND,
   PlsEscrowError,
+  RateWindow,
   buildPlsUnsignedContract,
   buildSignedEscrowPsbtMetadata,
   bytesEqual,
@@ -63,6 +64,7 @@ import {
   type EscrowMachineState,
   type EscrowNetwork,
   type EscrowOutput,
+  type EscrowPolicyOptions,
   type EscrowProposeFrame,
   type EscrowPsbtMetaWire,
   type EscrowRole,
@@ -95,6 +97,33 @@ import type { GhostlyNode } from "./node";
 import { LIMITED_MODE_ERROR, participationKeyOf } from "./nodeTypes";
 
 export { ESCROW_MARKET_SEED_KEY, ESCROW_MASTER_SEED_KEY };
+
+/** Minimum Bitcoin Mainnet settlement fee rate in sat/vB (`>= 1 sat/vB` relay floor). */
+export const MAINNET_MIN_SETTLEMENT_SAT_PER_VB = 1;
+/** Maximum Bitcoin Mainnet settlement fee rate accepted from live Esplora `/fee-estimates` or per-call `feeRate` (sat/vB). */
+export const MAINNET_MAX_SETTLEMENT_SAT_PER_VB = 500;
+/** Safe fallback Bitcoin Mainnet settlement fee rate (sat/vB) when `/fee-estimates` returns no positive entries. */
+export const MAINNET_FALLBACK_SETTLEMENT_SAT_PER_VB = 2;
+/** Bitcoin consensus P2TR Taproot output dust floor in satoshis (`ESCROW_LIMITS.p2trOutputDustSats` = 546 is `>= 330`). */
+export const TAPROOT_CONSENSUS_DUST_SATS = 330;
+
+function addrProofNet(network: EscrowNetwork): "mainnet" | "testnet" {
+  return network === "bitcoin" ? "mainnet" : "testnet";
+}
+
+function satsUnitWord(network: EscrowNetwork): "sats" | "test sats" {
+  return network === "bitcoin" ? "sats" : "test sats";
+}
+
+export function clampMainnetSettlementFeeRate(rawEstimate: number | undefined): number {
+  if (typeof rawEstimate !== "number" || !Number.isFinite(rawEstimate) || rawEstimate <= 0) {
+    return MAINNET_FALLBACK_SETTLEMENT_SAT_PER_VB;
+  }
+  return Math.min(
+    MAINNET_MAX_SETTLEMENT_SAT_PER_VB,
+    Math.max(MAINNET_MIN_SETTLEMENT_SAT_PER_VB, rawEstimate),
+  );
+}
 
 const ESCROW_USED_ADDRESSES_KEY = "escrowUsedAddresses";
 const ESCROW_PROCESSED_MSGS_KEY = "escrowProcessedMsgs";
@@ -135,6 +164,9 @@ const SECP256K1_ORDER = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e
 const BASE_POLL_MS = 15_000;
 const MAX_BACKOFF_MS = 120_000;
 const APPROVAL_TTL_MS = 30 * 60_000;
+/** New escrow proposals kept from one member of one chat in a minute, and never joined at once (as payment requests). */
+const PROPOSALS_PER_MINUTE = 20;
+const OPEN_PROPOSALS = 50;
 
 /**
  * Esplora poll interval for an escrow that has gone `quietMs` without a change: 15 s right after one, then backing
@@ -163,6 +195,12 @@ export interface EscrowStoredRecord {
   addressMismatch: boolean;
   addressMismatchReason?: string;
   claimedCardAddress?: string;
+  /**
+   * Set when the proposer's card shows an address this engine does not derive. Unlike `addressMismatch` it refuses only
+   * what a card's address can mislead (join, contract signing, funding), never a spend or the watcher: those use the
+   * address derived here.
+   */
+  cardAddressMismatchReason?: string;
   usesFallbackPayout?: boolean;
   payoutSweptTxid?: string;
   explorerUrls: string[];
@@ -409,6 +447,8 @@ export interface EscrowActionResult {
     amountSats: number;
     feeSats: number;
     outputs: EscrowOutput[];
+    /** The open proposal a confirm co-signs; the confirm names it as `proposalId`. Absent when it proposes a new spend. */
+    proposalId?: string;
   };
 }
 
@@ -526,7 +566,7 @@ export function deriveTaprootKeyPathPayout(
     tweakedXonly = numberToBytesBE(outputPoint.x, 32);
   }
   const scriptPubKey = concatBytes(Uint8Array.of(0x51, 0x20), tweakedXonly);
-  const hrp = network === "regtest" ? "bcrt" : "tb";
+  const hrp = network === "bitcoin" ? "bc" : network === "regtest" ? "bcrt" : "tb";
   const address = bech32m.encode(hrp, [1, ...bech32m.toWords(tweakedXonly)]);
   return {
     internalXonly,
@@ -554,6 +594,8 @@ export function escrowWalletNetwork<N extends string>(
   sourceId?: string,
 ): N | undefined {
   switch (escrowNetwork) {
+    case "bitcoin":
+      return sourceNetwork === "bitcoin" || sourceNetwork === "mainnet" ? sourceNetwork : undefined;
     case "regtest":
     case "signet":
       return sourceNetwork === escrowNetwork ? sourceNetwork : undefined;
@@ -576,6 +618,7 @@ export function buildSignedTaprootKeyPathSweepTx(params: {
   feeRate?: number;
   maxFeePercent?: number;
   tweaked?: boolean;
+  allowMainnet?: boolean;
 }): {
   txHex: string;
   txid: string;
@@ -600,7 +643,19 @@ export function buildSignedTaprootKeyPathSweepTx(params: {
       `feeRate must be >= ${ESCROW_LIMITS.minRelaySatPerVb} sat/vB`,
     );
   }
-  const destCheck = validateEscrowPayoutAddress(params.toAddress, params.network);
+  if (
+    params.network === "bitcoin" &&
+    params.feeRate !== undefined &&
+    params.feeRate > MAINNET_MAX_SETTLEMENT_SAT_PER_VB
+  ) {
+    throw new PlsEscrowError(
+      "fee_above_cap",
+      `Mainnet feeRate (${params.feeRate} sat/vB) exceeds safety cap (${MAINNET_MAX_SETTLEMENT_SAT_PER_VB} sat/vB)`,
+    );
+  }
+  const destCheck = validateEscrowPayoutAddress(params.toAddress, params.network, {
+    allowMainnet: params.allowMainnet,
+  });
   if (!destCheck.ok) {
     throw new PlsEscrowError(destCheck.code, destCheck.reason);
   }
@@ -613,7 +668,8 @@ export function buildSignedTaprootKeyPathSweepTx(params: {
       "Sweep destination must be an external wallet address, not the fallback payout address itself",
     );
   }
-  const destSpk = decodeBitcoinAddress(destCheck.address, "testnet").scriptPubKey;
+  const destInfo = decodeBitcoinAddress(destCheck.address, addrProofNet(params.network));
+  const destSpk = destInfo.scriptPubKey;
 
   const totalInputSats = params.utxos.reduce((sum, u) => sum + u.sats, 0);
   const baseInputs = params.utxos.map((u) => ({
@@ -623,7 +679,11 @@ export function buildSignedTaprootKeyPathSweepTx(params: {
     sequence: 0xfffffffd,
     witness: [] as Uint8Array[],
   }));
-  const dummyOut: TxOutput = { value: BigInt(ESCROW_LIMITS.dustSats), script: destSpk };
+  const minOutSats = Math.max(
+    TAPROOT_CONSENSUS_DUST_SATS,
+    destInfo.type === "p2tr" ? ESCROW_LIMITS.p2trOutputDustSats : ESCROW_LIMITS.dustSats,
+  );
+  const dummyOut: TxOutput = { value: BigInt(minOutSats), script: destSpk };
   const baseBytes = encodeTx({ version: 2, lockTime: 0, inputs: baseInputs, outputs: [dummyOut] }).length;
   const totalBytes = encodeTx({
     version: 2,
@@ -632,7 +692,10 @@ export function buildSignedTaprootKeyPathSweepTx(params: {
     outputs: [dummyOut],
   }).length;
   const vsize = Math.ceil((baseBytes * 3 + totalBytes) / 4);
-  const rate = Math.max(ESCROW_LIMITS.minRelaySatPerVb, params.feeRate ?? 1.2);
+  const rate = Math.max(
+    ESCROW_LIMITS.minRelaySatPerVb,
+    params.feeRate ?? (params.network === "bitcoin" ? MAINNET_FALLBACK_SETTLEMENT_SAT_PER_VB : 1.2),
+  );
   const feeSats = Math.ceil(vsize * rate);
   const maxFeePct = params.maxFeePercent ?? ESCROW_LIMITS.defaultMaxFeePercent;
   const feeCapSats = Math.max(Math.ceil(vsize * 2.5), Math.floor((totalInputSats * maxFeePct) / 100));
@@ -643,10 +706,10 @@ export function buildSignedTaprootKeyPathSweepTx(params: {
     );
   }
   const outputSats = totalInputSats - feeSats;
-  if (outputSats < ESCROW_LIMITS.dustSats) {
+  if (outputSats < minOutSats) {
     throw new PlsEscrowError(
       "dust_amount",
-      `Sweep output (${outputSats} sats after ${feeSats}-sat fee) is below ${ESCROW_LIMITS.dustSats}-sat dust floor`,
+      `Sweep output (${outputSats} sats after ${feeSats}-sat fee) is below ${minOutSats}-sat dust floor`,
     );
   }
 
@@ -684,11 +747,29 @@ export function buildSignedTaprootKeyPathSweepTx(params: {
   };
 }
 
+/**
+ * The intent of the verified proposal whose transaction is `settlementTxid` (its PSBT's unsigned tx has that txid), or
+ * `undefined` when no proposal held here is that spend: a CSV recovery, or a spend signed outside these proposals.
+ */
+function settlementResolutionOf(m: EscrowMachineState, settlementTxid: string): EscrowSpendIntent | undefined {
+  const want = settlementTxid.toLowerCase();
+  for (const proposal of [m.activeProposal, m.arbitratorProposal, m.clientProposal]) {
+    if (!proposal) continue;
+    for (const meta of proposal.psbtsMetadata) {
+      const decoded = decodeEscrowPsbt(meta.psbtHex);
+      if (decoded.ok && toHex(Uint8Array.from(txHash(decoded.psbt.tx)).reverse()) === want) return proposal.intent;
+    }
+  }
+  return undefined;
+}
+
 function roleMayHaveReceivedSettlement(
   m: EscrowMachineState,
   role: "buyer" | "seller",
   payoutAddress: string,
 ): boolean {
+  // A spend made outside the verified proposals may have paid anyone.
+  if (m.resolution === undefined) return true;
   const lowerAddr = payoutAddress.toLowerCase();
   const matchingProposal =
     m.resolution === "dispute_award"
@@ -751,6 +832,7 @@ export function formatPlsEscrowBlock(frame: EscrowWireFrame, summary?: string): 
 export function parsePlsEscrowBlock(
   text: string,
   now = Date.now(),
+  options?: EscrowPolicyOptions,
 ): { ok: true; frame: EscrowWireFrame } | { ok: false; code: EscrowErrorCode; reason: string } {
   if (typeof text !== "string" || utf8Encode(text).length > ESCROW_LIMITS.maxFrameBytes * 2) {
     return { ok: false, code: "invalid_frame", reason: "pls-escrow message is empty or exceeds size limit" };
@@ -762,7 +844,7 @@ export function parsePlsEscrowBlock(
   if (bodies.length > 1) {
     return { ok: false, code: "invalid_frame", reason: "Multiple ```pls-escrow blocks in one message are rejected" };
   }
-  return parseEscrowFrame(bodies[0]!.trim(), now);
+  return parseEscrowFrame(bodies[0]!.trim(), now, options);
 }
 
 function extractInlineEscrowCards(text: string): Record<string, unknown>[] {
@@ -791,6 +873,7 @@ function finalizeCosignedEscrowSpend(params: {
   expectedOutputs: readonly EscrowOutput[];
   psbtsMetadata: readonly EscrowPsbtMetaWire[];
   maxFeePercent?: number;
+  allowMainnet?: boolean;
 }): {
   complete: boolean;
   finalizedTxHex?: string;
@@ -798,17 +881,21 @@ function finalizeCosignedEscrowSpend(params: {
   leaf?: PlsTaprootLeaf;
 } {
   const myXonly = escrowXonlyPubkeyFromSecret(params.secretKey);
-  const spendCheck = validateEscrowSpendPlan({
-    derived: params.derived,
-    utxos: params.utxos.map((u) => ({ ...u, scriptPubKeyHex: u.scriptPubKeyHex ?? params.derived.scriptPubKeyHex })),
-    outputs: params.expectedOutputs,
-    maxFeePercent: params.maxFeePercent,
-  });
+  const spendCheck = validateEscrowSpendPlan(
+    {
+      derived: params.derived,
+      utxos: params.utxos.map((u) => ({ ...u, scriptPubKeyHex: u.scriptPubKeyHex ?? params.derived.scriptPubKeyHex })),
+      outputs: params.expectedOutputs,
+      maxFeePercent: params.maxFeePercent,
+    },
+    { allowMainnet: params.allowMainnet },
+  );
   if (!spendCheck.ok) {
     throw new PlsEscrowError(spendCheck.code, spendCheck.reason);
   }
+  const proofNet = addrProofNet(params.derived.network);
   const expectedSpks = params.expectedOutputs.map(
-    (o) => decodeBitcoinAddress(o.address, "testnet").scriptPubKey,
+    (o) => decodeBitcoinAddress(o.address, proofNet).scriptPubKey,
   );
   const utxoByOutpoint = new Map<string, EscrowUtxo>();
   for (const u of params.utxos) {
@@ -927,6 +1014,7 @@ function buildFinalizedCsvRecoveryTx(params: {
   utxos: readonly EscrowUtxo[];
   outputs: readonly EscrowOutput[];
   maxFeePercent?: number;
+  allowMainnet?: boolean;
 }): { finalizedTxHex: string; txid: string } {
   const myXonly = escrowXonlyPubkeyFromSecret(params.secretKey);
   const csvLeaf = params.derived.leaves.find(
@@ -935,16 +1023,20 @@ function buildFinalizedCsvRecoveryTx(params: {
   if (!csvLeaf) {
     throw new PlsEscrowError("invalid_timelock", "Contract has no buyer CSV recovery leaf");
   }
-  const spendCheck = validateEscrowSpendPlan({
-    derived: params.derived,
-    utxos: params.utxos.map((u) => ({ ...u, scriptPubKeyHex: u.scriptPubKeyHex ?? params.derived.scriptPubKeyHex })),
-    outputs: params.outputs,
-    candidateLeaves: [csvLeaf],
-    maxFeePercent: params.maxFeePercent,
-  });
+  const spendCheck = validateEscrowSpendPlan(
+    {
+      derived: params.derived,
+      utxos: params.utxos.map((u) => ({ ...u, scriptPubKeyHex: u.scriptPubKeyHex ?? params.derived.scriptPubKeyHex })),
+      outputs: params.outputs,
+      candidateLeaves: [csvLeaf],
+      maxFeePercent: params.maxFeePercent,
+    },
+    { allowMainnet: params.allowMainnet },
+  );
   if (!spendCheck.ok) {
     throw new PlsEscrowError(spendCheck.code, spendCheck.reason);
   }
+  const proofNet = addrProofNet(params.derived.network);
   const unsignedTx: Tx = {
     version: 2,
     lockTime: 0,
@@ -957,7 +1049,7 @@ function buildFinalizedCsvRecoveryTx(params: {
     })),
     outputs: params.outputs.map((o) => ({
       value: BigInt(o.sats),
-      script: decodeBitcoinAddress(o.address, "testnet").scriptPubKey,
+      script: decodeBitcoinAddress(o.address, proofNet).scriptPubKey,
     })),
   };
   const witnessUtxos: TxOutput[] = params.utxos.map((u) => ({
@@ -1003,6 +1095,7 @@ export class EscrowOps {
   private readonly records = new Map<string, EscrowStoredRecord>();
   private readonly approvals = new Map<string, PendingEscrowApproval>();
   private readonly usedAddresses = new Map<string, string>(); // address -> first contractId
+  private readonly proposalsFrom = new Map<string, RateWindow>(); // `${linkId}\n${peer}` -> its proposals lately
   private readonly processedMessageKeys = new Set<string>();
   private readonly acceptedProtocolMsgKeys = new Set<string>();
   private readonly pendingFramesByEscrow = new Map<
@@ -1044,6 +1137,8 @@ export class EscrowOps {
   private abortController = new AbortController();
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlightPolls = new Map<string, Promise<EscrowView | undefined>>();
+  /** Intent of a spend this engine built and broadcast outside any proposal (CSV recovery), by txid. */
+  private ownSpendIntents = new Map<string, EscrowSpendIntent>();
   /** The last poll of each escrow that failed (cleared when one answers): a refresh says it instead of passing off the stored state. */
   private readonly pollErrors = new Map<string, EscrowRefreshError>();
   /** When each escrow last changed (a frame or a chain change), pacing its Esplora polls by `watchIntervalMs`. */
@@ -1070,6 +1165,53 @@ export class EscrowOps {
   /** Allows tests to override the Esplora HTTP fetch implementation cleanly. */
   setEsploraClient(client: EscrowEsploraClient): void {
     (this as { esplora: EscrowEsploraClient }).esplora = client;
+  }
+
+  get isMainnetBetaEnabled(): boolean {
+    return this.node.settings.escrowMainnetBeta === true;
+  }
+
+  private async resolveSettlementFeeRate(
+    network: EscrowNetwork,
+    explicitFeeRate: number | undefined,
+    esploraUrl?: string,
+  ): Promise<number> {
+    if (explicitFeeRate !== undefined) {
+      if (!Number.isFinite(explicitFeeRate) || explicitFeeRate < ESCROW_LIMITS.minRelaySatPerVb) {
+        throw new PlsEscrowError(
+          "fee_below_relay_floor",
+          `feeRate must be >= ${ESCROW_LIMITS.minRelaySatPerVb} sat/vB`,
+        );
+      }
+      if (network === "bitcoin" && explicitFeeRate > MAINNET_MAX_SETTLEMENT_SAT_PER_VB) {
+        throw new PlsEscrowError(
+          "fee_above_cap",
+          `Mainnet feeRate (${explicitFeeRate} sat/vB) exceeds safety cap (${MAINNET_MAX_SETTLEMENT_SAT_PER_VB} sat/vB)`,
+        );
+      }
+      return explicitFeeRate;
+    }
+    if (network !== "bitcoin") {
+      return 1.2;
+    }
+    try {
+      const { feeEstimates } = await this.esplora.fetchFeeEstimates({
+        network: "bitcoin",
+        esploraUrl,
+        signal: this.abortController.signal,
+        allowMainnet: true,
+      });
+      const picked =
+        feeEstimates["3"] ??
+        feeEstimates["6"] ??
+        feeEstimates["2"] ??
+        feeEstimates["1"] ??
+        feeEstimates["12"] ??
+        Object.values(feeEstimates)[0];
+      return clampMainnetSettlementFeeRate(picked);
+    } catch {
+      return MAINNET_FALLBACK_SETTLEMENT_SAT_PER_VB;
+    }
   }
 
   private serial<T>(work: () => Promise<T>): Promise<T> {
@@ -1418,19 +1560,22 @@ export class EscrowOps {
   }
 
   private async tryConnectedWalletReceiveAddress(network: EscrowNetwork): Promise<string | undefined> {
-    const bitcoinSvc = (
+    type BitcoinSlotLike = {
+      sources?: {
+        active?: { info: () => Promise<{ network: string }> };
+        activeId?: string;
+      };
+      receiveAddress?: () => Promise<string>;
+    };
+    const bitcoins = (
       this.node as {
         bitcoins?: {
-          testnet?: {
-            sources?: {
-              active?: { info: () => Promise<{ network: string }> };
-              activeId?: string;
-            };
-            receiveAddress?: () => Promise<string>;
-          };
+          mainnet?: BitcoinSlotLike;
+          testnet?: BitcoinSlotLike;
         };
       }
-    ).bitcoins?.testnet;
+    ).bitcoins;
+    const bitcoinSvc = network === "bitcoin" ? bitcoins?.mainnet : bitcoins?.testnet;
     const active = bitcoinSvc?.sources?.active;
     if (!bitcoinSvc || !active || typeof bitcoinSvc.receiveAddress !== "function") {
       return undefined;
@@ -1442,7 +1587,7 @@ export class EscrowOps {
       }
       const addr = (await bitcoinSvc.receiveAddress())?.trim();
       if (!addr) return undefined;
-      const checked = validateEscrowPayoutAddress(addr, network);
+      const checked = validateEscrowPayoutAddress(addr, network, { allowMainnet: network === "bitcoin" });
       return checked.ok ? checked.address : undefined;
     } catch {
       return undefined;
@@ -1554,18 +1699,21 @@ export class EscrowOps {
   private buildDerivedTree(machine: EscrowMachineState): PlsEscrowTaprootTree | undefined {
     const { buyer, seller, arbitrator } = machine.roles;
     if (!buyer.xonly || !seller.xonly || !arbitrator.xonly) return undefined;
-    return derivePlsEscrowTaproot({
-      buyerXonly: buyer.xonly,
-      sellerXonly: seller.xonly,
-      arbitratorXonly: arbitrator.xonly,
-      quorum: 1,
-      termsHash: machine.termsHash,
-      amountSats: machine.amountSats,
-      sellerBondSats: machine.sellerBondSats,
-      timelockBlocks: machine.timelockBlocks,
-      collateralType: machine.collateralType,
-      network: machine.network,
-    });
+    return derivePlsEscrowTaproot(
+      {
+        buyerXonly: buyer.xonly,
+        sellerXonly: seller.xonly,
+        arbitratorXonly: arbitrator.xonly,
+        quorum: 1,
+        termsHash: machine.termsHash,
+        amountSats: machine.amountSats,
+        sellerBondSats: machine.sellerBondSats,
+        timelockBlocks: machine.timelockBlocks,
+        collateralType: machine.collateralType,
+        network: machine.network,
+      },
+      { allowMainnet: machine.network === "bitcoin" },
+    );
   }
 
   private nextFrameTs(record?: EscrowStoredRecord): number {
@@ -1696,6 +1844,9 @@ export class EscrowOps {
 
   private summaryOf(record: EscrowStoredRecord, views: GroupViewMemo = new Map()): EscrowSummaryView {
     const m = record.machine;
+    // A card's mark shows only while a card's address is what anyone acts on: once funded, the coins are at the address
+    // derived here and every action spends from it.
+    const cardMismatch = m.state === "proposed" || m.state === "joined" ? record.cardAddressMismatchReason : undefined;
     const primary = m.verifiedUtxos[0];
     const me = this.myPeerKeyIn(record.linkId, views);
     const buildSlot = (role: EscrowRole) => {
@@ -1764,8 +1915,10 @@ export class EscrowOps {
       timelockBlocks: m.timelockBlocks,
       termsHash: m.termsHash,
       ...(m.recomputedAddress && { recomputedAddress: m.recomputedAddress }),
-      addressMismatch: record.addressMismatch,
-      ...(record.addressMismatchReason && { addressMismatchReason: record.addressMismatchReason }),
+      addressMismatch: record.addressMismatch || Boolean(cardMismatch),
+      ...((record.addressMismatchReason ?? cardMismatch) && {
+        addressMismatchReason: record.addressMismatchReason ?? cardMismatch,
+      }),
       ...(myRole && { myRole }),
       ...(record.cardMessageId && { cardMessageId: record.cardMessageId }),
       ...(primary && { fundingTxid: primary.txid, fundingVout: primary.vout }),
@@ -1806,22 +1959,33 @@ export class EscrowOps {
     };
   }
 
-  /** Inspects a peer's `kind: "escrow"` card (live message or edit) and latches `addressMismatch` on any spoofed address. */
-  async onPeerCardObserved(linkId: string, rawCard: unknown): Promise<void> {
+  /**
+   * Inspects a peer's `kind: "escrow"` card (live message or edit) and marks `cardAddressMismatchReason` on any spoofed
+   * address. Only the proposer's cards count: any other member of the chat can post card-shaped text. And only before
+   * funding, while the card's address is what a depositor reads. The mark refuses joining and funding only: release,
+   * refund, award, sweep and the watcher spend from or watch the address derived here, so a card can never stop them.
+   */
+  async onPeerCardObserved(message: StoredMessage, rawCard: unknown): Promise<void> {
     if (!rawCard || typeof rawCard !== "object" || Array.isArray(rawCard)) return;
     const card = rawCard as Record<string, unknown>;
     if (card.kind !== "escrow" || typeof card.id !== "string") return;
     const claimedAddr = typeof card.address === "string" ? card.address.trim() : undefined;
     if (!claimedAddr) return;
 
+    const { linkId } = message;
+    const senderPeer = this.senderPeerOf(message);
+    if (!senderPeer) return;
+
     await this.serial(async () => {
       const record = this.records.get(card.id as string);
       if (!record || record.linkId !== linkId) return;
-      record.claimedCardAddress = claimedAddr;
+      // Only Buyer proposes (`applyAuthenticatedFrame`), so the proposer is the buyer slot's pinned peer.
+      if (record.machine.roles.buyer.peer !== senderPeer) return;
       const m = record.machine;
-      if (card.state === "proposed") {
-        record.addressMismatch = true;
-        record.addressMismatchReason =
+      if (m.state !== "proposed" && m.state !== "joined") return;
+      record.claimedCardAddress = claimedAddr;
+      if (card.state === "proposed" && m.state === "proposed") {
+        record.cardAddressMismatchReason =
           "Card published a Taproot funding address while contract is still in proposed state";
         await this.persist();
         this.node.metaChanged();
@@ -1850,10 +2014,10 @@ export class EscrowOps {
           network: m.network,
         },
         claimedAddr,
+        { allowMainnet: m.network === "bitcoin" },
       );
       if (!verified.ok) {
-        record.addressMismatch = true;
-        record.addressMismatchReason = verified.reason;
+        record.cardAddressMismatchReason = verified.reason;
         await this.persist();
         this.node.metaChanged();
       }
@@ -1861,10 +2025,11 @@ export class EscrowOps {
   }
 
   /** Inspects peer-edited message text for inline `pls-escrow-card` blocks so tampered in-place edits latch `addressMismatch`. */
-  async onPeerTextCardEdited(linkId: string, text: string): Promise<void> {
+  async onPeerTextCardEdited(message: StoredMessage): Promise<void> {
+    const { text } = message;
     if (this.stopped || typeof text !== "string" || !text.includes("```pls-escrow-card")) return;
     for (const inlineCard of extractInlineEscrowCards(text)) {
-      await this.onPeerCardObserved(linkId, inlineCard);
+      await this.onPeerCardObserved(message, inlineCard);
     }
   }
 
@@ -1878,7 +2043,7 @@ export class EscrowOps {
     const msgKey = `${message.linkId}\n${message.id}`;
     if (message.card?.kind === "escrow") {
       if (message.sender === "peer") {
-        await this.onPeerCardObserved(message.linkId, message.card);
+        await this.onPeerCardObserved(message, message.card);
       }
       const cardId = typeof message.card.id === "string" ? message.card.id : "";
       if (message.sender === "me" && this.pendingOwnProtocolCardIds.has(cardId)) {
@@ -2218,10 +2383,10 @@ export class EscrowOps {
     // 2. Check `kind: "escrow"` status card or inline `pls-escrow-card` block for spoofed addresses.
     if (message.sender === "peer") {
       if (message.card?.kind === "escrow") {
-        await this.onPeerCardObserved(message.linkId, message.card);
+        await this.onPeerCardObserved(message, message.card);
       }
       for (const inlineCard of extractInlineEscrowCards(message.text)) {
-        await this.onPeerCardObserved(message.linkId, inlineCard);
+        await this.onPeerCardObserved(message, inlineCard);
       }
     }
     if (message.card?.kind === "escrow" && isPurePlsEscrowEnvelope(message)) {
@@ -2303,7 +2468,8 @@ export class EscrowOps {
     const malformedTargetIds: string[] = [];
     for (const body of rawBodies) {
       const trimmed = body.trim();
-      const parsed = parseEscrowFrame(trimmed, refNow);
+      // Parse inbound peer protocol frames even when local Mainnet Beta is off so proposals still display in chat.
+      const parsed = parseEscrowFrame(trimmed, refNow, { allowMainnet: true });
       if (parsed.ok) {
         frames.push(parsed.frame);
       } else {
@@ -2539,6 +2705,25 @@ export class EscrowOps {
     }
   }
 
+  /**
+   * Whether a member has room for one more stored proposal in this chat: `PROPOSALS_PER_MINUTE`, and fewer than
+   * `OPEN_PROPOSALS` of theirs here that never reached `joined` (still `proposed`, or cancelled before it, so
+   * cancelling frees nothing). One past either is not stored (rejected).
+   */
+  private roomForProposal(linkId: string, peer: string): boolean {
+    let open = 0;
+    for (const r of this.records.values()) {
+      const m = r.machine;
+      const neverJoined =
+        (m.state === "proposed" || m.state === "cancelled") && !ESCROW_ROLES.every((role) => m.roles[role].contractSig);
+      if (r.linkId === linkId && neverJoined && m.roles.buyer.peer === peer && ++open >= OPEN_PROPOSALS) return false;
+    }
+    const key = `${linkId}\n${peer}`;
+    let recent = this.proposalsFrom.get(key);
+    if (!recent) this.proposalsFrom.set(key, recent = new RateWindow(PROPOSALS_PER_MINUTE, 60_000));
+    return recent.take();
+  }
+
   private async applyAuthenticatedFrame(
     linkId: string,
     _messageId: string,
@@ -2557,11 +2742,14 @@ export class EscrowOps {
       if (frame.roles.buyer.peer !== senderPeer) {
         return { changed: false, accepted: false, pollNow: false, checkAutoSign: false };
       }
-      const created = createEscrowMachineState(senderPeer, frame);
+      const created = createEscrowMachineState(senderPeer, frame, { allowMainnet: true });
       if (!created.ok) {
         return { changed: false, accepted: false, pollNow: false, checkAutoSign: false };
       }
       const me = this.myPeerKeyIn(linkId);
+      if (senderPeer !== me && !this.roomForProposal(linkId, senderPeer)) {
+        return { changed: false, accepted: false, pollNow: false, checkAutoSign: false };
+      }
       const record: EscrowStoredRecord = {
         id: frame.id,
         linkId,
@@ -2594,6 +2782,7 @@ export class EscrowOps {
       const late = reduceEscrowState(
         { ...existing.machine, state: "settling" },
         { type: "wire", authorPeer: senderPeer, frame },
+        { allowMainnet: existing.machine.network === "bitcoin" },
       );
       const accepted =
         late.ok && frame.settlementTxid.toLowerCase() === existing.machine.settlementTxid?.toLowerCase();
@@ -2601,22 +2790,22 @@ export class EscrowOps {
       return { changed: !accepted, accepted, pollNow: false, checkAutoSign: false };
     }
 
-    const reduced = reduceEscrowState(existing.machine, {
-      type: "wire",
-      authorPeer: senderPeer,
-      frame,
-    });
+    const reduced = reduceEscrowState(
+      existing.machine,
+      {
+        type: "wire",
+        authorPeer: senderPeer,
+        frame,
+      },
+      { allowMainnet: existing.machine.network === "bitcoin" },
+    );
     if (!reduced.ok) {
       if (allowDefer && this.shouldDeferAgainstExisting(existing, senderPeer, frame, reduced)) {
         return { changed: false, accepted: false, deferred: true, pollNow: false, checkAutoSign: false };
       }
+      // A refused frame changes nothing on the machine, so it does not latch `addressMismatch` either: a self-signed
+      // join for an open slot with a wrong `recomputedAddress` would otherwise freeze the record for every party.
       existing.rejectedFrames++;
-      if (reduced.code === "address_mismatch") {
-        existing.addressMismatch = true;
-        existing.addressMismatchReason = reduced.reason;
-        this.queueCardEditIfMine(existing);
-        return { changed: true, accepted: false, pollNow: false, checkAutoSign: false };
-      }
       return { changed: true, accepted: false, pollNow: false, checkAutoSign: false };
     }
 
@@ -2629,8 +2818,7 @@ export class EscrowOps {
         existing.addressMismatchReason = `Recomputed Taproot address ${derived.address} differs from ${nextMachine.recomputedAddress}`;
       }
       if (existing.claimedCardAddress && existing.claimedCardAddress.toLowerCase() !== derived.address) {
-        existing.addressMismatch = true;
-        existing.addressMismatchReason = `Claimed card address ${existing.claimedCardAddress} differs from recomputed ${derived.address}`;
+        existing.cardAddressMismatchReason = `Claimed card address ${existing.claimedCardAddress.slice(0, 100)} differs from recomputed ${derived.address}`;
       }
       const priorOwner = this.usedAddresses.get(derived.address);
       if (priorOwner && priorOwner !== existing.id && !existing.allowSharedAddress) {
@@ -2661,13 +2849,14 @@ export class EscrowOps {
   private async maybeAutoCompleteMyContractSig(escrowId: string): Promise<void> {
     if (this.stopped || this.inFlightAutoContractSigs.has(escrowId)) return;
     const record = this.records.get(escrowId);
-    if (!record || record.addressMismatch || record.machine.state !== "proposed") return;
+    if (!record || record.addressMismatch || record.cardAddressMismatchReason || record.machine.state !== "proposed") return;
     const myRole = this.myRoleIn(record);
     if (!myRole) return;
     const m = record.machine;
     if (!m.roles.buyer.xonly || !m.roles.seller.xonly || !m.roles.arbitrator.xonly) return;
     const mySlot = m.roles[myRole];
     if (!mySlot.xonly || mySlot.contractSig) return;
+    if (m.network === "bitcoin" && !this.isMainnetBetaEnabled) return;
 
     this.inFlightAutoContractSigs.add(escrowId);
     try {
@@ -2675,18 +2864,22 @@ export class EscrowOps {
       const myDerivedXonly = escrowXonlyPubkeyFromSecret(mySk);
       if (mySlot.xonly !== myDerivedXonly) return;
 
-      const built = buildPlsUnsignedContract({
-        buyerXonly: m.roles.buyer.xonly,
-        sellerXonly: m.roles.seller.xonly,
-        arbitratorXonly: m.roles.arbitrator.xonly,
-        quorum: 1,
-        termsHash: m.termsHash,
-        amountSats: m.amountSats,
-        sellerBondSats: m.sellerBondSats,
-        timelockBlocks: m.timelockBlocks,
-        collateralType: m.collateralType,
-        network: m.network,
-      });
+      const policy: EscrowPolicyOptions = { allowMainnet: m.network === "bitcoin" && this.isMainnetBetaEnabled };
+      const built = buildPlsUnsignedContract(
+        {
+          buyerXonly: m.roles.buyer.xonly,
+          sellerXonly: m.roles.seller.xonly,
+          arbitratorXonly: m.roles.arbitrator.xonly,
+          quorum: 1,
+          termsHash: m.termsHash,
+          amountSats: m.amountSats,
+          sellerBondSats: m.sellerBondSats,
+          timelockBlocks: m.timelockBlocks,
+          collateralType: m.collateralType,
+          network: m.network,
+        },
+        policy,
+      );
 
       const priorContract = this.usedAddresses.get(built.derived.address);
       if (priorContract && priorContract !== m.id && !record.allowSharedAddress) {
@@ -2721,12 +2914,17 @@ export class EscrowOps {
         termsHash: m.termsHash,
       });
       const payoutBind = effectivePayout
-        ? signEscrowPayoutBind(mySk, {
-            contractId: m.id,
-            role: myRole,
-            payoutAddress: effectivePayout,
-            termsHash: m.termsHash,
-          })
+        ? signEscrowPayoutBind(
+            mySk,
+            {
+              contractId: m.id,
+              role: myRole,
+              payoutAddress: effectivePayout,
+              termsHash: m.termsHash,
+              network: m.network,
+            },
+            policy,
+          )
         : undefined;
       const contractSig = signPlsContractDigest(mySk, built.digest).signature;
       const joinFrame: EscrowJoinFrame = {
@@ -2759,6 +2957,9 @@ export class EscrowOps {
 
   private isWatchable(rec: EscrowStoredRecord): boolean {
     if (rec.addressMismatch || !rec.machine.recomputedAddress) return false;
+    // A Mainnet (Beta) address is looked up only by the contract's parties, whatever the setting: a member who is not
+    // one never sends it to a public explorer. A party keeps watching after turning the setting off, so it can settle.
+    if (rec.machine.network === "bitcoin" && !this.myRoleIn(rec)) return false;
     const s = rec.machine.state;
     return (
       s === "joined" ||
@@ -2847,6 +3048,7 @@ export class EscrowOps {
     const address = record.machine.recomputedAddress!;
     const network = record.machine.network;
     const esploraUrl = overrideEsploraUrl ?? record.esploraUrl;
+    const allowMainnet = network === "bitcoin";
 
     try {
       const { utxos } = await this.esplora.fetchAddressUtxos({
@@ -2854,16 +3056,21 @@ export class EscrowOps {
         address,
         esploraUrl,
         signal: this.abortController.signal,
+        allowMainnet,
       });
 
       let changed = false;
+      // Verified outpoints that are neither unspent nor spent any more: their deposit left the chain.
+      let goneVerified = 0;
+      let anyVerifiedSpent = false;
 
       // 1. Check if previously verified collateral UTXOs were spent on-chain (`outspend` proof required across ALL collateral UTXOs).
       if (record.machine.verifiedUtxos.length > 0) {
         const currentVerified = [...record.machine.verifiedUtxos];
-        const anyMissingFromUnspent = currentVerified.some(
+        const missingFromUnspent = currentVerified.map(
           (v) => !utxos.some((u) => u.txid === v.txid && u.vout === v.vout),
         );
+        const anyMissingFromUnspent = missingFromUnspent.some(Boolean);
         if (anyMissingFromUnspent || record.machine.peerClaimedTxid) {
           const outspends = await Promise.all(
             currentVerified.map((v) =>
@@ -2874,10 +3081,13 @@ export class EscrowOps {
                   vout: v.vout,
                   esploraUrl,
                   signal: this.abortController.signal,
+                  allowMainnet,
                 })
                 .then((r) => r.outspend),
             ),
           );
+          anyVerifiedSpent = outspends.some((o) => o.spent);
+          goneVerified = outspends.filter((o, i) => missingFromUnspent[i] && !o.spent).length;
           if (outspends.length > 0 && outspends.every((o) => o.spent)) {
             const primary = currentVerified[0]!;
             let settlementTxid = outspends.find((o) => typeof o.txid === "string" && /^[0-9a-f]{64}$/.test(o.txid))?.txid;
@@ -2889,6 +3099,7 @@ export class EscrowOps {
                 prevVout: primary.vout,
                 esploraUrl,
                 signal: this.abortController.signal,
+                allowMainnet,
               });
               if (verifiedSpend) {
                 settlementTxid = record.machine.peerClaimedTxid;
@@ -2896,20 +3107,22 @@ export class EscrowOps {
             }
             if (settlementTxid) {
               const minSpendConfs = Math.min(...outspends.map((o) => o.confirmations));
-              const resolution: EscrowSpendIntent =
-                record.machine.activeProposal?.intent ??
-                record.machine.arbitratorProposal?.intent ??
-                record.machine.clientProposal?.intent ??
-                (record.machine.dispute ? "dispute_award" : "release");
+              const resolution =
+                this.ownSpendIntents.get(settlementTxid.toLowerCase()) ??
+                settlementResolutionOf(record.machine, settlementTxid);
               const deferredPatchesAfterSettle: { linkId: string; messageId: string; accepted: boolean }[] = [];
               await this.serial(async () => {
-                const settled = reduceEscrowState(record.machine, {
-                  type: "chain.settlement_verified",
-                  at: Date.now(),
-                  settlementTxid,
-                  resolution,
-                  confirmations: minSpendConfs,
-                });
+                const settled = reduceEscrowState(
+                  record.machine,
+                  {
+                    type: "chain.settlement_verified",
+                    at: Date.now(),
+                    settlementTxid,
+                    resolution,
+                    confirmations: minSpendConfs,
+                  },
+                  { allowMainnet },
+                );
                 if (settled.ok) {
                   record.machine = settled.state;
                   const expUrl = escrowExplorerTxUrl(network, settlementTxid, esploraUrl);
@@ -2936,7 +3149,22 @@ export class EscrowOps {
 
       // 2. Check funding UTXOs and confirmation progress (including while `settling` or `disputed` after a 0-conf dispute!).
       const totalSats = utxos.reduce((sum, u) => sum + u.sats, 0);
-      if (
+      if (goneVerified > 0 && !anyVerifiedSpent && totalSats < record.machine.totalCollateralSats) {
+        // The deposit was replaced, double-spent, dropped or reorged out: the collateral is no longer locked.
+        await this.serial(async () => {
+          const lost = reduceEscrowState(record.machine, {
+            type: "chain.funding_lost",
+            at: Date.now(),
+            address,
+          });
+          if (lost.ok) {
+            record.machine = lost.state;
+            changed = true;
+            this.queueCardEditIfMine(record);
+            await this.persist();
+          }
+        });
+      } else if (
         utxos.length > 0 &&
         totalSats >= record.machine.totalCollateralSats &&
         (record.machine.state === "joined" ||
@@ -2956,12 +3184,16 @@ export class EscrowOps {
         await this.serial(async () => {
           const prevState = record.machine.state;
           const prevConfs = record.machine.confirmations;
-          const funded = reduceEscrowState(record.machine, {
-            type: "chain.funding_verified",
-            at: Date.now(),
-            address,
-            utxos: enriched,
-          });
+          const funded = reduceEscrowState(
+            record.machine,
+            {
+              type: "chain.funding_verified",
+              at: Date.now(),
+              address,
+              utxos: enriched,
+            },
+            { allowMainnet },
+          );
           if (funded.ok) {
             record.machine = funded.state;
             this.usedAddresses.set(address, record.id);
@@ -3015,7 +3247,9 @@ export class EscrowOps {
     let explorer = err instanceof EscrowExplorerError ? err.explorer : undefined;
     if (explorer === undefined) {
       try {
-        const endpoints = this.esplora.resolveEndpoints(network, esploraUrl);
+        const endpoints = this.esplora.resolveEndpoints(network, esploraUrl, {
+          allowMainnet: network === "bitcoin",
+        });
         explorer = endpoints[endpoints.length - 1];
       } catch {
         // No explorer to name (a regtest escrow without one): the message says why.
@@ -3139,6 +3373,7 @@ export class EscrowOps {
     amountSats: number;
     feeSats: number;
     outputs: EscrowOutput[];
+    proposalId?: string;
     ownerLinkId?: string;
     autoApproveSats?: number;
     approvalId?: string;
@@ -3157,9 +3392,11 @@ export class EscrowOps {
         preview: NonNullable<EscrowActionResult["preview"]>;
       }
   > {
+    const isMainnet = params.record.machine.network === "bitcoin";
     const settingAuto = this.node.settings.escrowAutoApproveSats;
+    // `escrowAutoApproveSats` applies only to test sats; Mainnet (real BTC) always requires explicit human confirmation.
     const settingThreshold =
-      typeof settingAuto === "number" && Number.isSafeInteger(settingAuto) && settingAuto >= 0
+      !isMainnet && typeof settingAuto === "number" && Number.isSafeInteger(settingAuto) && settingAuto >= 0
         ? settingAuto
         : 0;
     if (
@@ -3269,13 +3506,15 @@ export class EscrowOps {
         outputs: params.outputs,
         nonce,
       });
+      const unit = satsUnitWord(params.record.machine.network);
       const outLines = params.outputs
-        .map((o) => `  - ${o.address}: ${o.sats} test sats`)
+        .map((o) => `  - ${o.address}: ${o.sats} ${unit}`)
         .join("\n");
+      const mainnetHeader = isMainnet ? "MAINNET BETA - REAL BITCOIN\n" : "";
       const promptText =
-        `🔒 PLS Escrow Owner Approval (${params.record.id})\n` +
+        `${mainnetHeader}🔒 PLS Escrow Owner Approval (${params.record.id})\n` +
         `Action: ${params.action} on ${params.record.machine.network}\n` +
-        `Amount: ${params.amountSats} test sats (miner fee: ${params.feeSats} sats)\n` +
+        `Amount: ${params.amountSats} ${unit} (miner fee: ${params.feeSats} sats)\n` +
         `Outputs:\n${outLines}\n` +
         `Nonce: ${nonce}\n` +
         `Tap Approve or Reject.`;
@@ -3366,6 +3605,7 @@ export class EscrowOps {
         amountSats: params.amountSats,
         feeSats: params.feeSats,
         outputs: params.outputs,
+        ...(params.proposalId !== undefined && { proposalId: params.proposalId }),
       },
     };
   }
@@ -3471,12 +3711,16 @@ export class EscrowOps {
     return rec;
   }
 
-  private assertNotMismatched(rec: EscrowStoredRecord): void {
+  /** `card`: the action reads the address a depositor sees (join, fund), so a mismatched proposer card refuses it too. */
+  private assertNotMismatched(rec: EscrowStoredRecord, card = false): void {
     if (rec.addressMismatch) {
       throw new PlsEscrowError(
         "address_mismatch",
         rec.addressMismatchReason ?? `Escrow ${rec.id} failed independent Taproot address verification`,
       );
+    }
+    if (card && rec.cardAddressMismatchReason) {
+      throw new PlsEscrowError("address_mismatch", rec.cardAddressMismatchReason);
     }
   }
 
@@ -3487,9 +3731,10 @@ export class EscrowOps {
         "escrow.propose requires proposer role buyer; sellers advertise via pls-market and join via escrow.join",
       );
     }
-    const network = assertAllowedEscrowNetwork(params.network ?? "mutinynet");
+    const policy: EscrowPolicyOptions = { allowMainnet: this.isMainnetBetaEnabled };
+    const network = assertAllowedEscrowNetwork(params.network ?? "mutinynet", policy);
     if (params.esploraUrl) {
-      this.esplora.resolveEndpoints(network, params.esploraUrl);
+      this.esplora.resolveEndpoints(network, params.esploraUrl, policy);
     }
     const mePeer = this.myPeerKeyIn(params.linkId);
     if (!mePeer) {
@@ -3518,7 +3763,7 @@ export class EscrowOps {
     const explicitPayout = params.payoutAddress?.trim();
     const payoutAddress =
       explicitPayout || (await this.resolveAutoPayoutAddress(network, id, "buyer"));
-    const payoutCheck = validateEscrowPayoutAddress(payoutAddress, network);
+    const payoutCheck = validateEscrowPayoutAddress(payoutAddress, network, policy);
     if (!payoutCheck.ok) throw new PlsEscrowError(payoutCheck.code, payoutCheck.reason);
 
     const roleBind = signEscrowRoleBind(mySk, {
@@ -3527,12 +3772,17 @@ export class EscrowOps {
       ghostlyPeerKey: mePeer,
       termsHash,
     });
-    const payoutBind = signEscrowPayoutBind(mySk, {
-      contractId: id,
-      role: "buyer",
-      payoutAddress: payoutCheck.address,
-      termsHash,
-    });
+    const payoutBind = signEscrowPayoutBind(
+      mySk,
+      {
+        contractId: id,
+        role: "buyer",
+        payoutAddress: payoutCheck.address,
+        termsHash,
+        network,
+      },
+      policy,
+    );
 
     // Determine counterparty peer slots: in 1:1 chats the contact takes the seller slot; in groups use `"open:<role>"`.
     let defaultSeller: string | undefined;
@@ -3616,7 +3866,7 @@ export class EscrowOps {
 
       const frameText = formatPlsEscrowBlock(
         proposeFrame,
-        `🔒 Proposed 2-of-3 Taproot escrow ${id} (${params.amountSats} test sats on ${network})`,
+        `🔒 Proposed 2-of-3 Taproot escrow ${id} (${params.amountSats} ${satsUnitWord(network)} on ${network})`,
       );
       const frameSent = await this.publishChatOrGroupMessage(params.linkId, frameText);
       if (frameSent.error) {
@@ -3639,7 +3889,7 @@ export class EscrowOps {
 
   async escrowJoin(params: EscrowJoinRequest): Promise<EscrowCommandResult> {
     const rec = await this.requireRecordAsync(params.id, params.linkId);
-    this.assertNotMismatched(rec);
+    this.assertNotMismatched(rec, true);
     if (params.allowSharedAddress) rec.allowSharedAddress = true;
     if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
 
@@ -3647,6 +3897,8 @@ export class EscrowOps {
     if (!mePeer) throw new Error("Cannot resolve authenticated sender key for this chat or group");
 
     const m = rec.machine;
+    const policy: EscrowPolicyOptions = { allowMainnet: this.isMainnetBetaEnabled };
+    assertAllowedEscrowNetwork(m.network, policy);
     if (m.state !== "proposed") {
       throw new PlsEscrowError("invalid_transition", `Escrow ${m.id} is already in state ${m.state}`);
     }
@@ -3669,7 +3921,7 @@ export class EscrowOps {
       explicitPayout ||
       m.roles[params.role].payoutAddress?.trim() ||
       (await this.resolveAutoPayoutAddress(m.network, m.id, params.role));
-    const payoutCheck = validateEscrowPayoutAddress(payoutAddress, m.network);
+    const payoutCheck = validateEscrowPayoutAddress(payoutAddress, m.network, policy);
     if (!payoutCheck.ok) throw new PlsEscrowError(payoutCheck.code, payoutCheck.reason);
 
     // Check if joining completes all 3 x-only keys so we can compute and sign `UnsignedContract` immediately.
@@ -3699,28 +3951,36 @@ export class EscrowOps {
       ghostlyPeerKey: mePeer,
       termsHash: m.termsHash,
     });
-    const payoutBind = signEscrowPayoutBind(mySk, {
-      contractId: m.id,
-      role: params.role,
-      payoutAddress: payoutCheck.address,
-      termsHash: m.termsHash,
-    });
+    const payoutBind = signEscrowPayoutBind(
+      mySk,
+      {
+        contractId: m.id,
+        role: params.role,
+        payoutAddress: payoutCheck.address,
+        termsHash: m.termsHash,
+        network: m.network,
+      },
+      policy,
+    );
 
     let recomputedAddress: string | undefined;
     let contractSig: string | undefined;
     if (nextXonly.buyer && nextXonly.seller && nextXonly.arbitrator) {
-      const built = buildPlsUnsignedContract({
-        buyerXonly: nextXonly.buyer,
-        sellerXonly: nextXonly.seller,
-        arbitratorXonly: nextXonly.arbitrator,
-        quorum: 1,
-        termsHash: m.termsHash,
-        amountSats: m.amountSats,
-        sellerBondSats: m.sellerBondSats,
-        timelockBlocks: m.timelockBlocks,
-        collateralType: m.collateralType,
-        network: m.network,
-      });
+      const built = buildPlsUnsignedContract(
+        {
+          buyerXonly: nextXonly.buyer,
+          sellerXonly: nextXonly.seller,
+          arbitratorXonly: nextXonly.arbitrator,
+          quorum: 1,
+          termsHash: m.termsHash,
+          amountSats: m.amountSats,
+          sellerBondSats: m.sellerBondSats,
+          timelockBlocks: m.timelockBlocks,
+          collateralType: m.collateralType,
+          network: m.network,
+        },
+        policy,
+      );
       const priorOwner = this.usedAddresses.get(built.derived.address);
       if (priorOwner && priorOwner !== m.id && !rec.allowSharedAddress) {
         throw new PlsEscrowError(
@@ -3735,6 +3995,7 @@ export class EscrowOps {
             address: built.derived.address,
             esploraUrl: rec.esploraUrl,
             signal: this.abortController.signal,
+            allowMainnet: policy.allowMainnet,
           })
           .then((r) => r.utxos)
           .catch(() => []);
@@ -3797,12 +4058,13 @@ export class EscrowOps {
 
   async escrowFund(params: EscrowFundRequest): Promise<EscrowActionResult> {
     const rec = await this.requireRecordAsync(params.id, params.linkId);
-    this.assertNotMismatched(rec);
+    this.assertNotMismatched(rec, true);
     if (params.allowSharedAddress) rec.allowSharedAddress = true;
     if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
 
     const m = rec.machine;
-    assertAllowedEscrowNetwork(m.network);
+    const policy: EscrowPolicyOptions = { allowMainnet: this.isMainnetBetaEnabled };
+    assertAllowedEscrowNetwork(m.network, policy);
     const myRole = this.myRoleIn(rec);
     if (myRole !== "buyer" && !(myRole === "seller" && m.sellerBondSats > 0)) {
       throw new PlsEscrowError("invalid_transition", "Only buyer (or seller when sellerBondSats > 0) may fund collateral");
@@ -3828,6 +4090,7 @@ export class EscrowOps {
         network: m.network,
       },
       m.recomputedAddress,
+      policy,
     );
     if (!verifyRes.ok) {
       rec.addressMismatch = true;
@@ -3849,6 +4112,7 @@ export class EscrowOps {
         address: derived.address,
         esploraUrl: rec.esploraUrl,
         signal: this.abortController.signal,
+        allowMainnet: policy.allowMainnet,
       })
       .then((r) => r.utxos)
       .catch(() => []);
@@ -3885,10 +4149,14 @@ export class EscrowOps {
         );
       }
       foundVout = matchIdx;
-    } else if (!this.node.bitcoins.testnet.sources.active) {
-      throw new Error(
-        `No Testnet on-chain Bitcoin source connected and no --tx-hex provided; fund ${derived.address} with ${depositSats} test sats on ${m.network}`,
-      );
+    } else {
+      const bitcoinSlot = m.network === "bitcoin" ? this.node.bitcoins?.mainnet : this.node.bitcoins?.testnet;
+      if (!bitcoinSlot?.sources?.active) {
+        const tierLabel = m.network === "bitcoin" ? "Mainnet" : "Testnet";
+        throw new Error(
+          `No ${tierLabel} on-chain Bitcoin source connected and no --tx-hex provided; fund ${derived.address} with ${depositSats} ${satsUnitWord(m.network)} on ${m.network}`,
+        );
+      }
     }
 
     const outputs: EscrowOutput[] = [{ address: derived.address, sats: depositSats }];
@@ -3896,7 +4164,7 @@ export class EscrowOps {
     // The approval states the miner fee the deposit really pays (WISP 208 § 2.4), so it is known before the gate: the
     // connected wallet prepares (and reserves the coins of) the transaction first, and a pasted one is priced from the
     // coins it spends.
-    type WalletAdapter = typeof this.node.bitcoins.testnet.adapter;
+    type WalletAdapter = NonNullable<typeof this.node.bitcoins>["testnet"]["adapter"];
     let walletSend:
       | {
           wallet: WalletAdapter;
@@ -3915,11 +4183,20 @@ export class EscrowOps {
         : undefined;
     let feeSats: number;
     if (decodedTx) {
-      feeSats = (await this.rawFundingFeeSats(m.network, decodedTx, rec.esploraUrl)) ?? 0;
+      // An unknown fee is not 0: no approval or `maxFeeSats` can stand for a fee nobody has seen.
+      const rawFee = await this.rawFundingFeeSats(m.network, decodedTx, rec.esploraUrl, policy.allowMainnet);
+      if (rawFee === undefined) {
+        throw new PlsEscrowError(
+          "invalid_psbt_or_tx",
+          "The miner fee of this funding transaction is unknown: Esplora could not show every coin it spends. Nothing was broadcast; try again once Esplora answers",
+        );
+      }
+      feeSats = rawFee;
     } else {
       // The deposit is addressed on the network the paying source names this chain (the same pairs the payout
       // address accepts): the in-app BDK wallet calls Mutinynet `mutinynet`, Bitcoin Core on it `signet`.
-      const sources = this.node.bitcoins.testnet.sources;
+      const bitcoinSlot = (m.network === "bitcoin" ? this.node.bitcoins.mainnet : this.node.bitcoins.testnet)!;
+      const sources = bitcoinSlot.sources;
       const sourceNetwork = (await sources.active!.info()).network;
       const paymentNet = escrowWalletNetwork(sourceNetwork, m.network, sources.activeId);
       if (!paymentNet) throw new Error(`Your Bitcoin source is on ${sourceNetwork}, not ${m.network}`);
@@ -3933,7 +4210,7 @@ export class EscrowOps {
         expiresAt: Date.now() + 15 * 60_000,
       };
       const feeCap = Math.min(Math.max(2_000, Math.ceil(depositSats * 0.1)), approvedFee ?? Infinity);
-      const wallet = this.node.bitcoins.testnet.adapter;
+      const wallet = bitcoinSlot.adapter;
       const prep = await wallet.prepare(target, depositSats, feeCap);
       feeSats = prep.fee;
       walletSend = {
@@ -3989,6 +4266,15 @@ export class EscrowOps {
       return { status: "approval_required", escrow: this.viewOf(rec), preview: gate.preview };
     }
 
+    // Mainnet (Beta) may have been turned off while the deposit waited for the owner's approval: read it again.
+    const allowMainnet = this.isMainnetBetaEnabled;
+    try {
+      assertAllowedEscrowNetwork(m.network, { allowMainnet });
+    } catch (err) {
+      await releaseWalletSend();
+      throw err;
+    }
+
     let broadcastTxid: string | undefined;
 
     if (params.txHex !== undefined) {
@@ -3997,6 +4283,7 @@ export class EscrowOps {
         txHex: params.txHex,
         esploraUrl: rec.esploraUrl,
         signal: this.abortController.signal,
+        allowMainnet,
       });
       broadcastTxid = bcast.txid;
     } else {
@@ -4016,7 +4303,7 @@ export class EscrowOps {
       rec.linkId,
       formatPlsEscrowBlock(
         txStatusFrame,
-        `⛓️ Broadcast ${depositSats} test sats deposit to Taproot escrow ${m.id} (${broadcastTxid!.slice(0, 12)}...)`,
+        `⛓️ Broadcast ${depositSats} ${satsUnitWord(m.network)} deposit to Taproot escrow ${m.id} (${broadcastTxid!.slice(0, 12)}...)`,
       ),
     );
     await this.pollEscrowNow(rec.id, params.esploraUrl);
@@ -4032,7 +4319,12 @@ export class EscrowOps {
    * The miner fee a pasted funding transaction pays: the coins it spends (looked up on Esplora) minus its outputs, or
    * `undefined` when one of those coins can't be read.
    */
-  private async rawFundingFeeSats(network: EscrowNetwork, tx: Tx, esploraUrl?: string): Promise<number | undefined> {
+  private async rawFundingFeeSats(
+    network: EscrowNetwork,
+    tx: Tx,
+    esploraUrl?: string,
+    allowMainnet?: boolean,
+  ): Promise<number | undefined> {
     if (tx.inputs.length === 0 || tx.inputs.length > 64) return undefined;
     const inputs = await Promise.all(
       tx.inputs.map((input) =>
@@ -4042,6 +4334,7 @@ export class EscrowOps {
           vout: input.vout,
           esploraUrl,
           signal: this.abortController.signal,
+          allowMainnet,
         }),
       ),
     );
@@ -4104,14 +4397,18 @@ export class EscrowOps {
     recipientAddress: string;
     feeRate?: number;
     maxFeePercent?: number;
+    allowMainnet?: boolean;
   }): { outputs: EscrowOutput[]; feeSats: number } {
     const totalInputs = params.utxos.reduce((sum, u) => sum + u.sats, 0);
+    const policy: EscrowPolicyOptions = { allowMainnet: params.allowMainnet };
     const outInfo = validateEscrowPayoutAddress(
       params.recipientAddress,
-      params.derived.network as EscrowNetwork,
+      params.derived.network,
+      policy,
     );
     if (!outInfo.ok) throw new PlsEscrowError(outInfo.code, outInfo.reason);
-    const outSpkLen = decodeBitcoinAddress(outInfo.address, "testnet").scriptPubKey.length;
+    const decodedOut = decodeBitcoinAddress(outInfo.address, addrProofNet(params.derived.network));
+    const outSpkLen = decodedOut.scriptPubKey.length;
     const maxVsize = Math.max(
       ...params.derived.leaves.map((leaf) =>
         estimateEscrowSpendVsize({
@@ -4124,13 +4421,26 @@ export class EscrowOps {
     const rate = Math.max(ESCROW_LIMITS.minRelaySatPerVb, params.feeRate ?? 1.2);
     const feeSats = Math.ceil(maxVsize * rate);
     const payoutSats = totalInputs - feeSats;
+    const minOutSats = Math.max(
+      TAPROOT_CONSENSUS_DUST_SATS,
+      decodedOut.type === "p2tr" ? ESCROW_LIMITS.p2trOutputDustSats : ESCROW_LIMITS.dustSats,
+    );
+    if (payoutSats < minOutSats) {
+      throw new PlsEscrowError(
+        "dust_amount",
+        `Settlement output (${payoutSats} sats after ${feeSats}-sat fee) is below ${minOutSats}-sat dust floor`,
+      );
+    }
     const outputs: EscrowOutput[] = [{ address: outInfo.address, sats: payoutSats }];
-    const check = validateEscrowSpendPlan({
-      derived: params.derived,
-      utxos: params.utxos.map((u) => ({ ...u, scriptPubKeyHex: u.scriptPubKeyHex ?? params.derived.scriptPubKeyHex })),
-      outputs,
-      maxFeePercent: params.maxFeePercent,
-    });
+    const check = validateEscrowSpendPlan(
+      {
+        derived: params.derived,
+        utxos: params.utxos.map((u) => ({ ...u, scriptPubKeyHex: u.scriptPubKeyHex ?? params.derived.scriptPubKeyHex })),
+        outputs,
+        maxFeePercent: params.maxFeePercent,
+      },
+      policy,
+    );
     if (!check.ok) throw new PlsEscrowError(check.code, check.reason);
     return { outputs, feeSats: check.feeSats };
   }
@@ -4150,6 +4460,8 @@ export class EscrowOps {
 
     const utxos = await this.ensureVerifiedUtxos(rec, params.esploraUrl, true);
     const m = rec.machine;
+    // Already-funded contracts remain releasable/refundable/recoverable even if the user later toggles Mainnet Beta off.
+    const allowMainnet = m.network === "bitcoin";
     const derived = this.buildDerivedTree(m);
     if (!derived) throw new PlsEscrowError("incomplete_signatures", "Missing role keys");
 
@@ -4173,12 +4485,18 @@ export class EscrowOps {
       }
       const recipient =
         m.roles.buyer.payoutAddress ?? (await this.resolveAutoPayoutAddress(m.network, m.id, "buyer"));
+      const effectiveFeeRate = await this.resolveSettlementFeeRate(
+        m.network,
+        params.feeRate,
+        params.esploraUrl ?? rec.esploraUrl,
+      );
       const { outputs, feeSats } = this.computeDefaultSinglePayoutOutputs({
         derived,
         utxos,
         recipientAddress: recipient,
-        feeRate: params.feeRate,
+        feeRate: effectiveFeeRate,
         maxFeePercent: params.maxFeePercent,
+        allowMainnet,
       });
       // Pre-validate & build CSV witness transaction BEFORE `enforceOwnerApprovalGate` so invalid calls never consume an approval.
       const finalizedCsv = buildFinalizedCsvRecoveryTx({
@@ -4187,6 +4505,7 @@ export class EscrowOps {
         utxos,
         outputs,
         maxFeePercent: params.maxFeePercent,
+        allowMainnet,
       });
 
       const gate = await this.enforceOwnerApprovalGate({
@@ -4214,7 +4533,9 @@ export class EscrowOps {
         txHex: finalizedCsv.finalizedTxHex,
         esploraUrl: rec.esploraUrl,
         signal: this.abortController.signal,
+        allowMainnet,
       });
+      this.ownSpendIntents.set(bcast.txid.toLowerCase(), "refund");
       const settledFrame = signEscrowSettled(mySk, {
         contractId: m.id,
         ts: this.nextFrameTs(rec),
@@ -4231,11 +4552,12 @@ export class EscrowOps {
     }
 
     // Inspect both dual proposal slots (`clientProposal`, `arbitratorProposal`, plus `activeProposal`) so neither hides the other!
+    const proofNet = addrProofNet(m.network);
     const myBoundPayout = m.roles[myRole].payoutAddress;
     let myBoundPayoutSpk: Uint8Array | undefined;
     if (myBoundPayout) {
       try {
-        myBoundPayoutSpk = decodeBitcoinAddress(myBoundPayout, "testnet").scriptPubKey;
+        myBoundPayoutSpk = decodeBitcoinAddress(myBoundPayout, proofNet).scriptPubKey;
       } catch {
         myBoundPayoutSpk = undefined;
       }
@@ -4260,7 +4582,7 @@ export class EscrowOps {
       return cand.outputs.some((o) => {
         if (o.sats <= 0) return false;
         try {
-          return bytesEqual(decodeBitcoinAddress(o.address, "testnet").scriptPubKey, myBoundPayoutSpk!);
+          return bytesEqual(decodeBitcoinAddress(o.address, proofNet).scriptPubKey, myBoundPayoutSpk!);
         } catch {
           return false;
         }
@@ -4279,6 +4601,7 @@ export class EscrowOps {
             expectedOutputs: cand.outputs,
             psbtsMetadata: [meta],
             maxFeePercent: params.maxFeePercent ?? cand.maxFeePercent,
+            allowMainnet,
           });
           return dec.complete;
         } catch {
@@ -4302,6 +4625,10 @@ export class EscrowOps {
         `Proposal ${params.proposalId} cannot be co-signed by ${myRole} for ${action}`,
       );
     }
+    // A proposal id already used names a proposal that has been replaced or closed: never a new proposal's id.
+    if (!matchedProposal && params.proposalId && m.seenProposalDigests?.[params.proposalId] !== undefined) {
+      throw new PlsEscrowError("invalid_transition", `Proposal ${params.proposalId} is no longer open`);
+    }
 
     if (matchedProposal) {
       const gate = await this.enforceOwnerApprovalGate({
@@ -4310,10 +4637,13 @@ export class EscrowOps {
         amountSats: totalInputs,
         feeSats: matchedProposal.feeSats,
         outputs: matchedProposal.outputs,
+        proposalId: matchedProposal.proposalId,
         ownerLinkId: params.ownerLinkId,
         autoApproveSats: params.autoApproveSats,
         approvalId: params.approvalId,
-        confirmedOwner: params.confirmedOwner,
+        // A confirm co-signs only the proposal it names (the one its preview showed): the slots can change between the
+        // preview and the confirm, so one that names none is shown the open proposal again.
+        confirmedOwner: params.confirmedOwner === true && params.proposalId === matchedProposal.proposalId,
         waitForApproval: params.waitForApproval,
         approvalTimeoutMs: params.approvalTimeoutMs,
       });
@@ -4331,6 +4661,7 @@ export class EscrowOps {
         expectedOutputs: matchedProposal.outputs,
         psbtsMetadata: matchedProposal.psbtsMetadata,
         maxFeePercent: params.maxFeePercent ?? matchedProposal.maxFeePercent,
+        allowMainnet,
       });
       if (!finalized.complete || !finalized.finalizedTxHex || !finalized.txid) {
         throw new PlsEscrowError("incomplete_signatures", "PSBT still requires an additional co-signature");
@@ -4341,6 +4672,7 @@ export class EscrowOps {
         txHex: finalized.finalizedTxHex,
         esploraUrl: rec.esploraUrl,
         signal: this.abortController.signal,
+        allowMainnet,
       });
       const settledFrame = signEscrowSettled(mySk, {
         contractId: m.id,
@@ -4383,12 +4715,18 @@ export class EscrowOps {
     if (!recipient) {
       throw new PlsEscrowError("invalid_address", `Role ${payeeRole} has no bound payoutAddress`);
     }
+    const effectiveFeeRate = await this.resolveSettlementFeeRate(
+      m.network,
+      params.feeRate,
+      params.esploraUrl ?? rec.esploraUrl,
+    );
     const { outputs, feeSats } = this.computeDefaultSinglePayoutOutputs({
       derived,
       utxos,
       recipientAddress: recipient,
-      feeRate: params.feeRate,
+      feeRate: effectiveFeeRate,
       maxFeePercent: params.maxFeePercent,
+      allowMainnet,
     });
 
     const gate = await this.enforceOwnerApprovalGate({
@@ -4411,12 +4749,15 @@ export class EscrowOps {
       return { status: "approval_required", escrow: this.viewOf(rec), preview: gate.preview };
     }
 
-    const psbtsMetadata = buildSignedEscrowPsbtMetadata({
-      derived,
-      secretKey: mySk,
-      utxos,
-      outputs,
-    });
+    const psbtsMetadata = buildSignedEscrowPsbtMetadata(
+      {
+        derived,
+        secretKey: mySk,
+        utxos,
+        outputs,
+      },
+      { allowMainnet },
+    );
     const proposalId = params.proposalId ?? generateProposalId();
     const cosignFrame: EscrowCosignFrame = {
       t: "escrow",
@@ -4497,6 +4838,13 @@ export class EscrowOps {
     }
     const derived = this.buildDerivedTree(m);
     if (!derived) throw new PlsEscrowError("incomplete_signatures", "Missing role keys");
+    const allowMainnet = m.network === "bitcoin";
+    const proofNet = addrProofNet(m.network);
+    const effectiveFeeRate = await this.resolveSettlementFeeRate(
+      m.network,
+      params.feeRate,
+      params.esploraUrl ?? rec.esploraUrl,
+    );
 
     const totalInputs = utxos.reduce((sum, u) => sum + u.sats, 0);
     let outputs: EscrowOutput[];
@@ -4511,20 +4859,25 @@ export class EscrowOps {
         derived,
         utxos,
         recipientAddress: winnerAddr,
-        feeRate: params.feeRate,
+        feeRate: effectiveFeeRate,
         maxFeePercent: params.maxFeePercent,
+        allowMainnet,
       });
       outputs = computed.outputs;
       feeSats = computed.feeSats;
     } else if (params.outputs && params.outputs.length > 0) {
       const fixedOutputs = [...params.outputs];
+      for (const fo of fixedOutputs) {
+        const foCheck = validateEscrowPayoutAddress(fo.address, m.network, { allowMainnet });
+        if (!foCheck.ok) throw new PlsEscrowError(foCheck.code, foCheck.reason);
+      }
       if (params.restTo) {
-        const restCheck = validateEscrowPayoutAddress(params.restTo, m.network);
+        const restCheck = validateEscrowPayoutAddress(params.restTo, m.network, { allowMainnet });
         if (!restCheck.ok) throw new PlsEscrowError(restCheck.code, restCheck.reason);
         const fixedSum = fixedOutputs.reduce((s, o) => s + o.sats, 0);
         const outSpkLengths = [
-          ...fixedOutputs.map((o) => decodeBitcoinAddress(o.address, "testnet").scriptPubKey.length),
-          decodeBitcoinAddress(restCheck.address, "testnet").scriptPubKey.length,
+          ...fixedOutputs.map((o) => decodeBitcoinAddress(o.address, proofNet).scriptPubKey.length),
+          decodeBitcoinAddress(restCheck.address, proofNet).scriptPubKey.length,
         ];
         const maxVsize = Math.max(
           ...derived.leaves.map((leaf) =>
@@ -4535,17 +4888,20 @@ export class EscrowOps {
             }),
           ),
         );
-        const rate = Math.max(ESCROW_LIMITS.minRelaySatPerVb, params.feeRate ?? 1.2);
+        const rate = Math.max(ESCROW_LIMITS.minRelaySatPerVb, effectiveFeeRate);
         const estFee = Math.ceil(maxVsize * rate);
         const remainder = totalInputs - fixedSum - estFee;
         fixedOutputs.push({ address: restCheck.address, sats: remainder });
       }
-      const check = validateEscrowSpendPlan({
-        derived,
-        utxos: utxos.map((u) => ({ ...u, scriptPubKeyHex: u.scriptPubKeyHex ?? derived.scriptPubKeyHex })),
-        outputs: fixedOutputs,
-        maxFeePercent: params.maxFeePercent,
-      });
+      const check = validateEscrowSpendPlan(
+        {
+          derived,
+          utxos: utxos.map((u) => ({ ...u, scriptPubKeyHex: u.scriptPubKeyHex ?? derived.scriptPubKeyHex })),
+          outputs: fixedOutputs,
+          maxFeePercent: params.maxFeePercent,
+        },
+        { allowMainnet },
+      );
       if (!check.ok) throw new PlsEscrowError(check.code, check.reason);
       outputs = fixedOutputs;
       feeSats = check.feeSats;
@@ -4574,13 +4930,16 @@ export class EscrowOps {
     }
 
     const mySk = await this.contractSecretKey(m.id, "arbitrator");
-    const psbtsMetadata = buildSignedEscrowPsbtMetadata({
-      derived,
-      secretKey: mySk,
-      utxos,
-      outputs,
-      leafKinds: ["buyer_dispute", "seller_dispute"],
-    });
+    const psbtsMetadata = buildSignedEscrowPsbtMetadata(
+      {
+        derived,
+        secretKey: mySk,
+        utxos,
+        outputs,
+        leafKinds: ["buyer_dispute", "seller_dispute"],
+      },
+      { allowMainnet },
+    );
     const proposalId = params.proposalId ?? generateProposalId();
     const cosignFrame: EscrowCosignFrame = {
       t: "escrow",
@@ -4642,7 +5001,8 @@ export class EscrowOps {
     if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
 
     const m = rec.machine;
-    assertAllowedEscrowNetwork(m.network);
+    const allowMainnet = m.network === "bitcoin";
+    assertAllowedEscrowNetwork(m.network, { allowMainnet });
     if (m.state !== "settled") {
       throw new PlsEscrowError(
         "invalid_transition",
@@ -4671,17 +5031,20 @@ export class EscrowOps {
     const resolvedDest =
       params.toAddress?.trim() || (await this.tryConnectedWalletReceiveAddress(m.network));
     if (!resolvedDest) {
+      const tierLabel = m.network === "bitcoin" ? "Mainnet" : "Testnet/Signet";
       throw new PlsEscrowError(
         "invalid_address",
-        "Provide a destination Testnet/Signet Bitcoin address (or connect a Testnet Bitcoin wallet first)",
+        `Provide a destination ${tierLabel} Bitcoin address (or connect a ${tierLabel} Bitcoin wallet first)`,
       );
     }
 
+    const effectiveEsplora = params.esploraUrl ?? rec.esploraUrl;
     const { utxos } = await this.esplora.fetchAddressUtxos({
       network: m.network,
       address: matched.address,
-      esploraUrl: params.esploraUrl ?? rec.esploraUrl,
+      esploraUrl: effectiveEsplora,
       signal: this.abortController.signal,
+      allowMainnet,
     });
     if (utxos.length === 0) {
       throw new PlsEscrowError(
@@ -4690,6 +5053,12 @@ export class EscrowOps {
       );
     }
 
+    const effectiveFeeRate = await this.resolveSettlementFeeRate(
+      m.network,
+      params.feeRate,
+      effectiveEsplora,
+    );
+
     // Build and verify every BIP-341 key-path Schnorr signature BEFORE `enforceOwnerApprovalGate` so invalid calls never consume an approval.
     const signedSweep = buildSignedTaprootKeyPathSweepTx({
       secretKey: payoutSecretKey,
@@ -4697,8 +5066,9 @@ export class EscrowOps {
       network: m.network,
       utxos,
       toAddress: resolvedDest,
-      feeRate: params.feeRate,
+      feeRate: effectiveFeeRate,
       maxFeePercent: params.maxFeePercent,
+      allowMainnet,
     });
 
     const gate = await this.enforceOwnerApprovalGate({
@@ -4724,8 +5094,9 @@ export class EscrowOps {
     const bcast = await this.esplora.broadcastTx({
       network: m.network,
       txHex: signedSweep.txHex,
-      esploraUrl: params.esploraUrl ?? rec.esploraUrl,
+      esploraUrl: effectiveEsplora,
       signal: this.abortController.signal,
+      allowMainnet,
     });
     await this.serial(async () => {
       rec.payoutSweptTxid = bcast.txid;

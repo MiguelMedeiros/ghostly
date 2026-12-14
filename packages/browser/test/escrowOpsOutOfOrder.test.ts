@@ -77,6 +77,12 @@ function createEsplora(chain: MockChain): EscrowEsploraClient {
           { status: 200 },
         );
       }
+      const txLookupMatch = /\/tx\/([0-9a-f]{64})$/iu.exec(url);
+      if (txLookupMatch && (!init?.method || init.method === "GET")) {
+        const found = fixturePrevTxs.get(txLookupMatch[1].toLowerCase());
+        if (!found) return new Response("Not found", { status: 404 });
+        return new Response(JSON.stringify(found), { status: 200 });
+      }
       if (url.endsWith("/tx") && init?.method === "POST") {
         const hex = String(init.body ?? "").trim().toLowerCase();
         const decoded = decodeTx(fromHex(hex));
@@ -88,12 +94,16 @@ function createEsplora(chain: MockChain): EscrowEsploraClient {
   });
 }
 
+const fixturePrevTxs = new Map<string, { vin: never[]; vout: { value: number }[] }>();
+
 function buildFundingTxHex(scriptPubKeyHex: string, sats: number): { txHex: string; txid: string } {
+  const prev = new Uint8Array(32).fill(0x33);
+  fixturePrevTxs.set(toHex(prev), { vin: [], vout: [{ value: sats + 200 }] });
   const tx = {
     version: 2,
     inputs: [
       {
-        txid: new Uint8Array(32).fill(0x33),
+        txid: prev,
         vout: 0,
         scriptSig: new Uint8Array(0),
         sequence: 0xfffffffd,
@@ -511,6 +521,74 @@ describe("EscrowOps out-of-order P2P and offline store-and-forward convergence",
       stopAll();
     }
   });
+
+  it("keeps at most 20 new proposals a minute and 50 still proposed from one member of a chat; others' proposals still land", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const chain: MockChain = { tipHeight: 900_300, utxosByAddress: new Map(), outspends: new Map() };
+    const { groupLinkId, peers, stopAll } = createMeshHarness(chain);
+    const fromAttacker = async () =>
+      (await peers.observer.ops.escrowList({ linkId: groupLinkId })).filter((e) => e.roles.buyer.peer === peers.attacker.key).length;
+    try {
+      for (let minute = 0; minute < 3; minute++) {
+        for (let i = 0; i < 25; i++) {
+          await peers.attacker.ops.escrowPropose({
+            linkId: groupLinkId,
+            title: `Flood ${minute}-${i}`,
+            network: "mutinynet",
+            amountSats: 10_000,
+            terms: "Never joined.",
+          });
+        }
+        expect(await fromAttacker()).toBe(Math.min(50, 20 * (minute + 1)));
+        vi.setSystemTime(Date.now() + 61_000);
+      }
+      await peers.attacker.ops.escrowPropose({ linkId: groupLinkId, title: "Past the cap", network: "mutinynet", amountSats: 10_000, terms: "Never joined." });
+      expect(await fromAttacker()).toBe(50);
+      // The proposer's own device keeps all of them.
+      expect((await peers.attacker.ops.escrowList({ linkId: groupLinkId })).length).toBe(76);
+
+      const proposed = await peers.buyer.ops.escrowPropose({
+        linkId: groupLinkId,
+        title: "Real contract",
+        network: "mutinynet",
+        amountSats: 25_000,
+        terms: "Another member's proposal is kept.",
+      });
+      expect((await peers.observer.ops.escrowStatus({ id: proposed.escrow.id })).state).toBe("proposed");
+    } finally {
+      stopAll();
+      vi.useRealTimers();
+    }
+  }, 120_000);
+
+  it("counts a member's cancelled never-joined proposals toward the 50: proposing and cancelling 20 a minute stops at 50", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const chain: MockChain = { tipHeight: 900_400, utxosByAddress: new Map(), outspends: new Map() };
+    const { groupLinkId, peers, stopAll } = createMeshHarness(chain);
+    const fromAttacker = async () =>
+      (await peers.observer.ops.escrowList({ linkId: groupLinkId })).filter((e) => e.roles.buyer.peer === peers.attacker.key).length;
+    try {
+      for (let minute = 0; minute < 5; minute++) {
+        for (let i = 0; i < 20; i++) {
+          const proposed = await peers.attacker.ops.escrowPropose({
+            linkId: groupLinkId,
+            title: `Churn ${minute}-${i}`,
+            network: "mutinynet",
+            amountSats: 10_000,
+            terms: "Cancelled at once.",
+          });
+          await peers.attacker.ops.escrowCancel({ id: proposed.escrow.id, linkId: groupLinkId });
+        }
+        expect(await fromAttacker()).toBe(Math.min(50, 20 * (minute + 1)));
+        vi.setSystemTime(Date.now() + 61_000);
+      }
+      const kept = (await peers.observer.ops.escrowList({ linkId: groupLinkId })).filter((e) => e.roles.buyer.peer === peers.attacker.key);
+      expect(kept.every((e) => e.state === "cancelled")).toBe(true);
+    } finally {
+      stopAll();
+      vi.useRealTimers();
+    }
+  }, 120_000);
 
   it("still reaches joined after a restart while the seller's signed join waits for the arbitrator's, without applying a frame twice", async () => {
     const chain: MockChain = { tipHeight: 900_300, utxosByAddress: new Map(), outspends: new Map() };

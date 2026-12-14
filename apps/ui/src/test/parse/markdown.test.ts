@@ -240,7 +240,9 @@ describe("[text](url) links", () => {
       "\u30fb", "\uff65", "\ua4f8", "\ua60e", "\ua78f", "\u{10a50}", "\u{1d16d}", "\u2981", "\u0323",
     ]) {
       expect(labelMisleads(`paypal${dot}com`, "https://evil.example/login"), `U+${dot.codePointAt(0)!.toString(16)}`).toBe(true);
-      expect(labelMisleads(`ghostly${dot}tools`, "https://ghostly.tools"), `U+${dot.codePointAt(0)!.toString(16)}`).toBe(false);
+      // The right-to-left ones count even in the link's own host (mdlinkRtlDot.test.ts).
+      const rtl = dot === "܂" || dot === "\u{10a50}";
+      expect(labelMisleads(`ghostly${dot}tools`, "https://ghostly.tools"), `U+${dot.codePointAt(0)!.toString(16)}`).toBe(rtl);
     }
     expect(link("[paypal\ua4f8com](https://evil.example/login)")).toMatchObject({ data: { showUrl: true } });
   });

@@ -117,10 +117,11 @@ test("voice messages: hold to record, the contact plays it", { tag: ["@feature:f
   await expect(received).toHaveAttribute("data-state", "idle", { timeout: 15_000 });
   await expect(received.getByTestId("voice-time")).toHaveText(/^0:0[2-3]$/);
 
-  // Scrubbing: a tap three quarters along the waveform moves the position there.
+  // Scrubbing: a tap half along the waveform moves the position there. Half, not three quarters: under load the
+  // recording runs up to ~3.5 s, and three quarters of that is past 2.5 s, which the slider rounds to its end (3).
   const wave = received.getByTestId("voice-waveform");
   const box = (await wave.boundingBox())!;
-  await bob.page.mouse.click(box.x + box.width * 0.75, box.y + box.height / 2);
+  await bob.page.mouse.click(box.x + box.width * 0.5, box.y + box.height / 2);
   await expect(wave).toHaveAttribute("aria-valuenow", /^[12]$/);
   await expect(received.getByTestId("voice-time")).toHaveText(/^0:0[12]$/);
   // It plays on from there (seeking works in a recorder's WebM, which has no index), not from the start.

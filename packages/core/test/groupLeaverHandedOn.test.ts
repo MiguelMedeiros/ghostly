@@ -123,6 +123,8 @@ describe("a member who left is not believed from another member", { timeout: 60_
     const { mesh, alice, bob, carol, dave } = await daveAway(true);
     await bob.sendText("before removal", 2_000); await mesh.settle();
     await alice.remove(bob.myKey); await mesh.settle();
+    // Let back in under the same key: an admin's app from before, which let a former key in again.
+    alice.hadMember = () => false;
     const invite = alice.inviteFrame(), welcome = await alice.admit(bob.myKey);
     const joined = GroupSession.join({ name: invite.name, admin: invite.admin }, welcome.slice(0, -1), welcome[welcome.length - 1], bob.state.seedB64);
     if ("error" in joined) throw new Error(joined.error);
