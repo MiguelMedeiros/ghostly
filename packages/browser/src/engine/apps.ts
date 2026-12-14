@@ -2459,15 +2459,16 @@ export class Apps {
     // The publisher's revocations are read before a candidate is taken: a version revoked before this check is not installed.
     const revokeRead = new Set<string>();
     const reach: RevocationsReach = { answered: false, failed: false };
+    // Judged with the record's and those read in this check; the record takes only those that stop one of its versions.
     let before = await this.readRevocations(app.ref, revocationUrlsOf(app), revokeRead, reach, new Set(formerOf(app)));
-    app = withRevocations(app, before ?? []);
+    const held = () => [...(app.revocations ?? []), ...(before ?? [])];
     // The ones this profile kept (`APP_REVOCATIONS_KEY`) judge too: one that dropped a waiting update stops it from
     // being taken again, once the record keeps it no more and its store's next index does not carry it.
     const kept = await this.keptRevocationsOf(app.ref);
-    const judge = (version: AppVersion) => this.runStatus(version, this.storeViews(stores), [...(app.revocations ?? []), ...kept]);
+    const judge = (version: AppVersion) => this.runStatus(version, this.storeViews(stores), [...held(), ...kept]);
     // A waiting update its publisher revoked, or a store of the person's removed, goes too: Accept would refuse it.
     if (app.pending && judge(versionOf(app.pending.manifest, app.pending.digest)).status !== "ok") {
-      const stops = stopping([versionOf(app.pending.manifest, app.pending.digest)], [...(app.revocations ?? []), ...stores.flatMap((s) => s.index?.revoked ?? [])]);
+      const stops = stopping([versionOf(app.pending.manifest, app.pending.digest)], [...held(), ...stores.flatMap((s) => s.index?.revoked ?? [])]);
       if (stops.length) {
         const tx = (await openDb()).transaction(STORES.settings, "readwrite");
         keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, stops]]));
@@ -2539,10 +2540,10 @@ export class Apps {
       // Its publisher's revocations beside where it was found and the sources it names too, before it is taken: one revoked
       // there is not installed over the version that runs now.
       const beside = await this.readRevocations(app.ref, [url, ...(bundle.manifest.sources ?? []).slice(0, APP_BUNDLE_LIMITS.sources)], revokeRead, reach);
-      if (beside) { before = [...(before ?? []), ...beside]; app = withRevocations(app, beside); }
+      if (beside) before = [...(before ?? []), ...beside];
       if (judge(version).status !== "ok") { skip(); continue; }
       // Judged again with the stores as held now: a store's index read while the bundle downloaded may revoke it.
-      if (this.runStatus(version, await this.heldViews(), app.revocations).status !== "ok") { skip(); continue; }
+      if (this.runStatus(version, await this.heldViews(), held()).status !== "ok") { skip(); continue; }
       if (app.pending && version.sequence < app.pending.sequence) { skip(); continue; }
       // A write refused (a full disk) takes nothing, but the check goes on: the revocations it read are kept below, so a
       // version revoked meanwhile stops even while its update cannot be stored. The next candidate would be refused too.
@@ -2586,7 +2587,7 @@ export class Apps {
     const versions = this.versionsOf(app);
     const stays = revocations ? stopping(versions, app.revocations ?? []) : app.revocations ?? [];
     const carried = stopping(versions, stores.flatMap((s) => s.index?.revoked ?? []));
-    const merged = new Map([...stays, ...(revocations ?? []), ...carried].map((r) => [canonicalJson(r), r]));
+    const merged = new Map([...stays, ...stopping(versions, revocations ?? []), ...carried].map((r) => [canonicalJson(r), r]));
     // Removed meanwhile: not put back, and the files this check fetched go too. Pinned, moved or unpinned meanwhile: the
     // record keeps the store it has at the write.
     const current = await this.app(app.ref);
@@ -2595,7 +2596,8 @@ export class Apps {
     // not marked checked, so the check at start does not take it as fresh and the scheduled one tries again soon. One
     // not there is an answer; a file at a commit is none (it cannot hold anything new).
     const unreached = storesUnreached || (reach.failed && !reach.answered);
-    app = { ...app, ...(merged.size && { revocations: [...merged.values()] }), ...(!unreached && { checkedAt: this.now() }) };
+    const { revocations: _r, ...bare } = app;
+    app = { ...bare, ...(merged.size && { revocations: [...merged.values()] }), ...(!unreached && { checkedAt: this.now() }) };
     // Nothing new but when it was checked, marked recently (or not marked again): not written (each Apps page visit
     // checks, and a write drops the record held for the app's calls). The mark is kept fresh enough for a reload to skip
     // the check at start.
