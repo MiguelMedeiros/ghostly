@@ -24,7 +24,7 @@ export interface LazyAppsOptions {
   fetchOnline: () => boolean;
   isChat(scope: string): boolean;
   online(): boolean;
-  checked?(results: AppCheckResult[]): void;
+  checked?(results: AppCheckResult[], stores?: boolean): void;
   now?: () => number;
   readBuiltIn?(app: BuiltInApp): Promise<Uint8Array>;
 }

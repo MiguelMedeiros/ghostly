@@ -220,11 +220,11 @@ function Privacy({ from, internet, carried }: { from?: string; internet: boolean
   );
 }
 
-function Shell({ titleId, describedBy, onClose, children, testId, box }: { titleId: string; describedBy?: string; onClose: () => void; children: ReactNode; testId: string; box?: RefObject<HTMLDivElement | null> }) {
+function Shell({ titleId, describedBy, onClose, children, testId, box, fallback }: { titleId: string; describedBy?: string; onClose: () => void; children: ReactNode; testId: string; box?: RefObject<HTMLDivElement | null>; fallback?: RefObject<HTMLElement | null> }) {
   const backdrop = useBackdropDismiss(onClose);
   const own = useRef<HTMLDivElement>(null);
   const ref = box ?? own;
-  useDialogFocus(ref, onClose);
+  useDialogFocus(ref, onClose, undefined, fallback);
   // Over the whole window: opened from a card in the chat's timeline, whose scrolling box would hold a fixed layer.
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 sm:p-4 animate-fade-in" {...backdrop}>
@@ -285,7 +285,7 @@ function cannotInstall(p: AppPreview): boolean {
  * The install screen for an app to fetch (a pasted URL, a store's listing, a chat card): fetched and checked when it
  * opens, which is when the person pressed Install or chose it, and stored only on Install.
  */
-export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onInstalled, openAfter }: {
+export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onInstalled, openAfter, fallback }: {
   source: AppSource;
   /** Already fetched and checked for this screen (a pasted URL read to see whether it is an app). */
   fetched?: AppPreview;
@@ -297,6 +297,8 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
   onInstalled?: (app: InstalledAppView) => void;
   /** The button says "Install and open" (from a chat card, where installing opens it there). */
   openAfter?: boolean;
+  /** Where the focus goes as the screen closes when the control that opened it is gone (a listing's Install, a row's Open). */
+  fallback?: RefObject<HTMLElement | null>;
 }) {
   const { t } = useI18n();
   const titleId = useId();
@@ -386,7 +388,8 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
   };
   const grant = async (shown: AppPreview) => {
     const app = await engine.call("appInstall", { stage: shown.stage, digest: shown.digest, grant: [...shown.manifest.permissions], asks: [...shown.asks] });
-    await forgetLinkedFilesOnGrant(app.ref, shown.asks);
+    // Only what this press granted: one another tab installed first (and picked a folder for since) keeps its links.
+    await forgetLinkedFilesOnGrant(app.ref, app.granted ?? shown.asks);
     return app;
   };
   const install = async () => {
@@ -471,7 +474,7 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
     : stale ? t(staleFor === "expired" ? "apps.errors.expired" : staleFor === "store" ? "apps.errors.storeChanged" : preview.install === "update" ? "apps.errors.permissionsChanged" : "apps.install.asksChanged")
       : t(preview.install === "update" ? "apps.install.readyUpdate" : "apps.install.ready");
   return (
-    <Shell titleId={titleId} describedBy={saidId} onClose={close} testId="app-install" box={box}>
+    <Shell titleId={titleId} describedBy={saidId} onClose={close} testId="app-install" box={box} fallback={fallback}>
       <p id={saidId} role="status" className="sr-only" data-testid="app-install-said">{said}</p>
       <Head titleId={titleId} title={shownTitle} version={preview?.manifest.version} tagline={preview?.manifest.tagline} icon={preview?.icon} />
       {!preview && !error && <p className="text-sm text-text-muted" data-testid="app-install-checking">{t("apps.install.fetching")}</p>}
@@ -653,7 +656,7 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
           {app.pending.added.length > 0 && <Permissions asks={app.pending.added} update />}
           {/* Update grants only the update listed here: another one found since is refused, and the list read again shows it. */}
           <div className="flex justify-end">
-            <Button variant="primary" data-testid="app-update-accept" disabled={busy} loading={pending === "update"} onClick={() => void act(async () => { const added = [...app.pending!.added]; await engine.call("appUpdateAccept", { ref: app.ref, sequence: app.pending!.sequence, added }); await forgetLinkedFilesOnGrant(app.ref, added); }, false, "update", appUpdateErrorView)}>{t("apps.install.update")}</Button>
+            <Button variant="primary" data-testid="app-update-accept" disabled={busy} loading={pending === "update"} onClick={() => void act(async () => { const added = [...app.pending!.added]; const now = await engine.call("appUpdateAccept", { ref: app.ref, sequence: app.pending!.sequence, added }); await forgetLinkedFilesOnGrant(app.ref, now.granted ?? added); }, false, "update", appUpdateErrorView)}>{t("apps.install.update")}</Button>
           </div>
         </div>
       )}
