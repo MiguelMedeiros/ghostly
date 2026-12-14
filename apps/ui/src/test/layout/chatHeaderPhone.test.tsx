@@ -81,20 +81,25 @@ describe("a chat's header on a phone", () => {
 
   it("names the contact in the connection's panel as the header does, by the name given on this device", async () => {
     const { user, engine } = openChat();
+    engine.on("connect", () => undefined);
     // The contact shared a name of their own; the chat was named here, which the engine's link does not carry.
     engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "connecting" }, dataLink: "idle",
       peerParticipationKey: "saved", liveDialer: "contact", peerNick: "Bea" } as never)] });
-    await user.click(await screen.findByTestId("connection-options"));
+    const trigger = await screen.findByTestId("connection-options");
+    await user.click(trigger);
+    await user.click(trigger);
     expect(screen.getByTestId("connection-not-live")).toHaveTextContent("Cérebro (Mac)'s app connects to this one: this app answers.");
   });
 
   it("says your contact in the connection's panel of a chat that has only the contact's key", async () => {
     saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: PEER, encKeyB64: "a2V5", messages: [], createdAt: 1_700_000_000_000 });
     const { user, engine } = renderApp(<Chat sessionId="chat-1" visible onCallChange={() => {}} callLayer={null} />);
-    engine.on("ensureLink", () => ({ linkId: "link-1" })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null }));
+    engine.on("ensureLink", () => ({ linkId: "link-1" })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null })).on("connect", () => undefined);
     engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "connecting" }, dataLink: "idle",
       peerParticipationKey: "saved", liveDialer: "contact", peerNick: "" } as never)] });
-    await user.click(await screen.findByTestId("connection-options"));
+    const trigger = await screen.findByTestId("connection-options");
+    await user.click(trigger);
+    await user.click(trigger);
     // Not the header's "Contact · peerpp" dropped into the sentence.
     expect(screen.getByTestId("connection-not-live")).toHaveTextContent("Your contact's app connects to this one: this app answers.");
   });

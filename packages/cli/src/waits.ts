@@ -149,6 +149,28 @@ export async function waitForGroupFrame(ctx: ApiContext, groupId: string, messag
 }
 
 /**
+ * Waits until an edge took the community link I just replaced or turned off (`groupLinkTaken`): until one does, every
+ * member still lets people in with the old link. 0 at once with nobody else in the group (nobody to tell), or for a
+ * private group (only the admin's app answers its link). `link`: the new one (null: turned off), said again at a timeout,
+ * which is no failure to make it: a bot that resets again would only replace it once more.
+ */
+export async function waitForLinkTaken(ctx: ApiContext, groupId: string, link: Record<string, unknown>, ms: number): Promise<number> {
+  const until = performance.now() + ms;
+  for (;;) {
+    const taken = node(ctx).groupLinkTaken({ groupId });
+    if (taken === null || taken > 0) return taken ?? 0;
+    const group = groupIn(ctx, groupId);
+    if (!group?.members.some((m) => !m.me)) return 0;
+    if (performance.now() >= until || stopped(ctx)) {
+      const what = link.link ? "the new link" : "the link turned off";
+      throw new CliError("timeout", `${ended(ctx, ms)}: no member's edge took ${what} yet, and until one does the members still let people in with the old link. It ${goesOn(ctx)}`, known(ctx, link));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (callGone()?.aborted) throw connectionClosed();
+  }
+}
+
+/**
  * A one-shot whose text went over the live link waits this long for its receipt before it leaves (`waitForMessage`).
  * Left at `sent`, the engine stopping took the text for unconfirmed, the next start sent it again on the DHT, and that
  * copy took the chat's one DHT text awaiting a receipt: a script's next one-shot send waited 30 s behind it, every 5-8
