@@ -115,6 +115,27 @@ describe("installed bundles read back", () => {
     expect(reads()).toBe(4);
   });
 
+  it("apps opened before the device clock was set back keep no bundle once another is used for minutes", async () => {
+    const installed = await installMany(4);
+    let now = NOW_MS;
+    const { store, reads } = freshEngine(() => now);
+    const kept = store as unknown as { verified: Map<string, unknown> };
+    for (const { ref } of installed) {
+      await store.entry({ ref });
+      now += 8_000;
+    }
+    // The clock set back an hour: the others' last use now reads as ahead of it.
+    now -= 60 * 60_000;
+    const { ref } = installed[installed.length - 1];
+    for (let round = 0; round < 12; round++) {
+      now += 10_000;
+      await store.file({ ref, path: "data/openings.json" });
+    }
+    // Before: every bundle used before the step stayed (4, up to 16 MiB each) until the clock caught up, an hour later.
+    expect(kept.verified.size).toBe(2);
+    expect(reads()).toBe(4);
+  });
+
   it("four cards of one app drawn at once read its icon once", async () => {
     const [{ ref, icon }] = await installMany(1);
     const { store, iconReads } = freshEngine();
