@@ -38,6 +38,11 @@ const FIELD_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/
  * `requestMs`: how long a client has to send a whole request (headers and body) before the connection is closed.
  */
 export const DEFAULT_LIMITS = { bodyBytes: 8 * 1024, perMinute: 30, perEndpoint: 30, tracked: 10_000, requestMs: 15_000 }
+/**
+ * Connections one address (an IPv6 /64, see rateKey) may hold that have not sent a whole request's headers yet. A
+ * client sends its request as it connects; a proxy in front sends each one's at once too.
+ */
+export const WAITING_PER_ADDRESS = 64
 /** RFC 8292's `vapid t=<JWT>, k=<key>`: a request without one is not a Web Push the relay would forward. */
 const VAPID = /^vapid t=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+, ?k=[A-Za-z0-9_-]+$/
 
@@ -367,6 +372,7 @@ export function startRelay ({ port = 0, host = '127.0.0.1', origins = [], hosts 
       }
     })
   })
+  awaitFirstRequest(server, requestMs, !proxies)
 
   return new Promise((resolve, reject) => {
     // A port in use, a port it may not take, a host it cannot listen on: the caller says which (listenProblem).
@@ -399,6 +405,47 @@ export function startRelay ({ port = 0, host = '127.0.0.1', origins = [], hosts 
 }
 
 /**
+ * Closes a connection of `server` that has not sent a whole request's headers within `requestMs` of connecting, and
+ * one past WAITING_PER_ADDRESS from an address when `capped`: Node's own timeouts start only once a request line is
+ * in, so a connection that sent nothing was held for ever, and enough of them took every file descriptor the process
+ * had. Behind a proxy each connection comes from the proxy, which reads a request before it connects: not capped.
+ * The HyperDHT and Pkarr relays have the same; the services ship separately.
+ */
+function awaitFirstRequest (server, requestMs, capped) {
+  // address -> its connections with no request yet; socket -> what counts it out of there
+  const waiting = new Map()
+  const settles = new WeakMap()
+  server.on('connection', socket => {
+    const key = rateKey(socket.remoteAddress ?? '')
+    const count = waiting.get(key) ?? 0
+    if (capped && count >= WAITING_PER_ADDRESS) { socket.destroy(); return }
+    waiting.set(key, count + 1)
+    // Answered as Node answers a request past its headersTimeout, ahead of Node's own listener, which only closes it.
+    const expire = () => { if (socket.writable) socket.write('HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n'); socket.destroy() }
+    const settle = () => {
+      if (!settles.delete(socket)) return
+      socket.off('timeout', expire)
+      const left = waiting.get(key) - 1
+      if (left > 0) waiting.set(key, left)
+      else waiting.delete(key)
+    }
+    settles.set(socket, settle)
+    socket.setTimeout(requestMs)
+    socket.prependListener('timeout', expire)
+    socket.once('close', settle)
+  })
+  // Ahead of the relay's own listeners: Node sets a kept-alive connection's idle timeout once its response ends.
+  const first = request => {
+    const settle = settles.get(request.socket)
+    if (!settle) return
+    request.socket.setTimeout(0)
+    settle()
+  }
+  server.prependListener('request', first)
+  server.prependListener('upgrade', first)
+}
+
+/**
  * An entry of GHOSTLY_RELAY_ORIGINS as a browser writes it in `Origin`: scheme and host in lower case, a default port
  * left out, no trailing `/` (`HTTPS://App.Example:443/` is `https://app.example`). An extension's or an app's own
  * scheme (`chrome-extension://<id>`, `tauri://localhost`) keeps its host as written. Null for an entry that is no
@@ -418,6 +465,37 @@ export function originOf (entry) {
  */
 const originShown = origin => (origin === undefined ? '(none)' : JSON.stringify(String(origin).slice(0, 200)))
 
+/** URLs with the parts that can hold a secret (user and password, query, fragment) as `***`: the refusal goes to the log. */
+const withoutSecrets = text => {
+  const ws = /^\s$/
+  let s1 = '', start = 0
+  for (let i = 0; i <= text.length; i++) {
+    const end = i === text.length, c = end ? '' : text[i]
+    if (end || ws.test(c) || c === '/' || c === '?' || c === '#') {
+      const seg = text.slice(start, i), at = seg.lastIndexOf('@')
+      s1 += (at === -1 ? seg : '***@' + seg.slice(at + 1)) + c
+      start = i + 1
+    }
+  }
+  let s2 = ''
+  for (let i = 0; i < s1.length;) {
+    if (s1[i] === '?' && i + 1 < s1.length && !ws.test(s1[i + 1]) && s1[i + 1] !== ',' && s1[i + 1] !== '#') {
+      let j = i + 2
+      while (j < s1.length && !ws.test(s1[j]) && s1[j] !== ',' && s1[j] !== '#') j++
+      s2 += '?***'; i = j
+    } else { s2 += s1[i]; i++ }
+  }
+  let s3 = ''
+  for (let i = 0; i < s2.length;) {
+    if (s2[i] === '#' && i + 1 < s2.length && !ws.test(s2[i + 1]) && s2[i + 1] !== ',') {
+      let j = i + 2
+      while (j < s2.length && !ws.test(s2[j]) && s2[j] !== ',') j++
+      s3 += '#***'; i = j
+    } else { s3 += s2[i]; i++ }
+  }
+  return s3
+}
+
 /**
  * One setting from the environment: absent gives `fallback`; present, it must read as `kind` says, or the start stops
  * with one line naming it (an empty `PORT=` in an env file, `GHOSTLY_RELAY_PROXIES=one`), never a quiet default.
@@ -426,7 +504,8 @@ function setting (env, name, fallback, kind) {
   const raw = env[name]
   if (raw === undefined) return fallback
   const value = raw.trim()
-  const fail = expected => { throw new Error(`${name}=${JSON.stringify(raw)}: expected ${expected}`) }
+  const shown = kind === 'origins' ? withoutSecrets(raw) : raw
+  const fail = expected => { throw new Error(`${name}=${JSON.stringify(shown)}: expected ${expected}`) }
   if (kind === 'port') return /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 65535 ? Number(value) : fail('a port from 1 to 65535')
   if (kind === 'count') return /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : fail('a whole number of 0 or more')
   if (kind === 'positive') return /^\d+$/.test(value) && Number(value) > 0 && Number.isSafeInteger(Number(value)) ? Number(value) : fail('a whole number above 0')
@@ -435,7 +514,7 @@ function setting (env, name, fallback, kind) {
   if (kind === 'origins') {
     const entries = list(value)
     const wrong = entries.find(entry => !originOf(entry))
-    if (wrong !== undefined) fail(`origins like https://app.example, comma-separated: a scheme, a host and a port only (${JSON.stringify(wrong)} is not one)`)
+    if (wrong !== undefined) fail(`origins like https://app.example, comma-separated: a scheme, a host and a port only (${JSON.stringify(withoutSecrets(wrong))} is not one)`)
     return [...new Set(entries.map(originOf))]
   }
   return value

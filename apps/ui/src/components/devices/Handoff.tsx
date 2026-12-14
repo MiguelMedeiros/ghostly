@@ -90,10 +90,14 @@ export function HandoffProgress({ view, onCancel }: { view: HandoffView; onCance
   };
   return (
     <div ref={root} tabIndex={-1} data-testid="handoff-progress" data-step={view.step} data-role={view.role} data-failure={view.failure} data-woken={view.woken ? "true" : undefined} className="space-y-3 text-start focus:outline-none">
+      {/* The step now, and the end, said from one line there the whole move: a status that comes with its text, as each
+          step's line did, is often not read. Not a failure: its notice is an alert. Mounted first (a last child would put
+          the space under the one before it). */}
+      <p role="status" className="sr-only" data-testid="handoff-said">{failed ? "" : line}</p>
       <p className="font-semibold text-text-primary">{t("devices.handoff.title")}</p>
       {failed || done || !current ? (
         failed ? <Notice testId="handoff-line" tone="error" className="" title={line} next={fillNames(nextOf(FAILURES[view.failure ?? "failed"], t, { wallet: walletNameOf(view.wallet), date: view.expiresAt !== undefined ? dayText(view.expiresAt, language) : "" }), { device })} />
-          : <p data-testid="handoff-line" role="status" className="text-text-primary">{line}</p>
+          : <p data-testid="handoff-line" className="text-text-primary">{line}</p>
       ) : (
         <ol className="space-y-1.5" aria-label={t("devices.handoff.title")}>
           {STEPS.map((step, index) => {
@@ -107,7 +111,7 @@ export function HandoffProgress({ view, onCancel }: { view: HandoffView; onCance
                   <span className="min-w-0 flex-1 space-y-1.5">
                     <span className="flex items-start gap-1.5">
                       <span className="min-w-0 break-words text-text-primary">
-                        <span data-testid="handoff-line" role="status">{line}</span>
+                        <span data-testid="handoff-line">{line}</span>
                         {amount && <span data-testid="handoff-amount"> · {amount}</span>}
                       </span>
                       {step === "settling" && <InfoButton open={why} onToggle={() => setWhy(!why)} controls={whyId} testId="handoff-settle-info" className="mt-px" />}
@@ -173,8 +177,11 @@ export function UseHereDialog({ device, onClose, onStarted }: { device: string; 
     }
     finally { setBusy(false); }
   };
+  // While the pull starts × and Escape do nothing, as on Take over: closing would not stop it, and a refusal would be
+  // said nowhere.
+  const close = () => { if (!busy) onClose(); };
   return (
-    <DeviceDialog title={t("devices.handoff.useHereTitle")} onClose={onClose} testId="handoff-use-here-dialog">
+    <DeviceDialog title={t("devices.handoff.useHereTitle")} onClose={close} testId="handoff-use-here-dialog">
       <p className="text-text-secondary">{fillNames(t("devices.handoff.passwordHint"), { device })}</p>
       <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <input ref={passwordInput} type="password" autoFocus autoComplete="current-password" data-testid="handoff-password" aria-label={t("devices.password.current")} placeholder={t("devices.password.current")}
@@ -227,13 +234,23 @@ export function MoveDialog({ device, deviceKey, onClose }: { device: string; dev
   const [error, setError] = useState<Problem | null>(null);
   const [started, setStarted] = useState(false);
   const view = useHandoffView(started);
+  // One push per opening: a language chosen while it is open gives a new `t`, which sent the push again, and React's
+  // strict mode runs the effect twice. The refusal is said in the language shown when it comes.
+  const tRef = useRef(t);
+  tRef.current = t;
+  const pushed = useRef(false);
   useEffect(() => {
+    if (pushed.current) return;
+    pushed.current = true;
     void engine.call("deviceHandoffPush", { key: deviceKey }).then(() => setStarted(true), (cause: unknown) => {
-      setError(handoffProblem(cause, t, { device }) ?? problemText(cause, t));
+      setError(handoffProblem(cause, tRef.current, { device }) ?? problemText(cause, tRef.current));
     });
-  }, [deviceKey, device, t]);
+  }, [deviceKey, device]);
+  // Until the other device takes or refuses the push × and Escape do nothing, as on Use here: closing would not stop
+  // it, and a refusal would be said nowhere. Once the move runs, closing leaves it running in the section.
+  const close = () => { if (started || error) onClose(); };
   return (
-    <DeviceDialog title={fillNames(t("devices.handoff.moveTo"), { device })} onClose={onClose} testId="handoff-move-dialog">
+    <DeviceDialog title={fillNames(t("devices.handoff.moveTo"), { device })} onClose={close} testId="handoff-move-dialog">
       {error && <Notice problem={error} testId="handoff-move-error" className="" />}
       {!error && !view && <p role="status" className="text-text-secondary">{fillNames(t("devices.handoff.waitingOffer"), { device })}</p>}
       {view && <HandoffProgress view={view} onCancel={() => engine.call("deviceHandoffCancel")} />}

@@ -753,6 +753,21 @@ const RULES: readonly Rule[] = [
   exact("Your contact keeps a newer proof of this identity from you", "errors.proof.contactNewer"),
   exact("That identity is no longer in your profile", "errors.proof.notInProfile"),
   exact("Your contact could not verify it", "errors.proof.contactRefused"),
+  // The identity engine's own refusals (engine/identities.ts; the offline line also publicActivity.ts, nostrSocial.ts):
+  // Check again or Show profile with the network off, a provider with no public profile, a 33rd identity, a share
+  // racing the proof's expiry, a proof whose draft was dropped (too old, cancelled, a fifth begun).
+  exact("Offline: turn the network on to check again", "errors.proof.offlineRecheck"),
+  exact("Offline: turn the network on first", "errors.proof.offlineFirst"),
+  exact("No public profile for this identity", "errors.proof.noPublicProfile"),
+  exact("No public profile found", "errors.proof.publicProfileNotFound"),
+  exact("Remove an identity first", "errors.proof.profileFull", "errors.proof.profileFullNext"),
+  exact("This identity has expired. Make a new proof in your profile.", "errors.proof.identityExpired", "errors.proof.identityExpiredNext"),
+  exact("This proof was started too long ago. Start again.", "errors.proof.draftGone", "errors.proof.draftGoneNext"),
+  exact("Identities can be shared in paired chats only", "errors.proof.pairedOnly"),
+  exact("Connect to this contact first", "errors.proof.connectFirst"),
+  exact("This profile's data was cleared", "errors.proof.profileCleared"),
+  exact("Unknown kind of identity", "errors.proof.unsupportedKind"),
+  { match: /^Choose between 1 and (?<max>\d+) days$/, key: "errors.proof.validityDays" },
   // A check that could not run (IdentityCheckUnavailable: sshForges.ts, providers/atproto.ts, atproto/resolve.ts, pubky.ts,
   // did.ts, domain.ts, core didDht.ts, engine/identities.ts): a host, resolver or relay down says nothing about the proof,
   // so it reads as that and "try again later", never as the proof fallback's "couldn't be verified" (agents#3781). The
@@ -843,6 +858,7 @@ const RULES: readonly Rule[] = [
   { match: /^The subkey that signed \([0-9A-F]+\) has been revoked when it signed\.$/, key: "errors.proof.pgpSubkeyRevokedSigning", detail: true },
   { match: /^The subkey that signed expired on (?<date>\d{4}-\d{2}-\d{2})\.$/, key: "errors.proof.pgpSubkeyExpired" },
   { match: /^The subkey that signed expired on (?<date>\d{4}-\d{2}-\d{2}) when it signed\.$/, key: "errors.proof.pgpSubkeyExpiredSigning" },
+  { match: /^This signature expired on (?<date>\d{4}-\d{2}-\d{2})\. Sign the statement again\.$/, key: "errors.proof.pgpSignatureExpired", next: "errors.proof.pgpSignatureExpiredNext" },
   exact("The subkey that signed is not a valid signing subkey.", "errors.proof.pgpSubkeyInvalid"),
   exact("The subkey that signed is not a valid signing subkey when it signed.", "errors.proof.pgpSubkeyInvalidSigning"),
   exact("The key that signed is not a valid signing key.", "errors.proof.pgpSignerInvalid"),

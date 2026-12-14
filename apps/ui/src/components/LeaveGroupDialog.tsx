@@ -64,12 +64,13 @@ export function LeaveGroupDialog({ group, onClose, onConfirm, returnFocus, forge
     try { await onConfirm(); } catch (e) { leaving.current = undefined; setError(e instanceof Error ? problemText(e, t) : { tone: "error", title: t("group.error.generic") }); setBusy(false); }
   };
   return createPortal(<dialog ref={dialog} {...backdrop} onCancel={e => { e.preventDefault(); close(); }} aria-labelledby={`${id}-title`} aria-describedby={`${id}-body`}
-    data-testid="group-leave-dialog" className="m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
+    data-testid="group-leave-dialog" className="m-auto w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))] max-w-sm max-h-[min(90dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
     {/* The group's and the next admin's names keep their own direction in a line in the page's (`withName`). */}
     <h2 id={`${id}-title`} className="break-words text-base font-semibold">{forget
       ? group.name ? withName(t("group.leave.forgetTitle", { name: NAME }), group.name) : t("group.leave.forgetTitleUnnamed")
       : group.name ? withName(t("group.leave.title", { name: NAME }), group.name) : t("group.leave.titleUnnamed")}</h2>
-    <div id={`${id}-body`} className="mt-2 space-y-2 text-sm text-text-muted">
+    {/* A member's name of one long word (up to 64 characters) breaks at the dialog's side, as the title's does. */}
+    <div id={`${id}-body`} className="mt-2 space-y-2 break-words text-sm text-text-muted">
       {forget && <p>{t("group.leave.forgetBody")}</p>}
       {/* The last one in has no way back: nobody is left to answer the link or let anyone in. */}
       <p>{t(others.length === 0 ? "group.leave.bodyLast" : community ? "group.leave.bodyCommunity" : "group.leave.body")}</p>
