@@ -65,6 +65,13 @@ describe("a mark's state", () => {
     expect(badgeState(receivedView({ status: "previous-key" }), t)).toBeUndefined();
   });
 
+  it("is expiring in the last week of a proof made long ago and checked here just now, as its owner's card is", () => {
+    // Shared in a new chat 85 days into a 90-day proof: this device checked it an hour ago.
+    const t = now();
+    expect(badgeState(receivedView({ issuedAt: t - 85 * DAY, verifiedAt: t - 3600, expiresAt: t + 5 * DAY }), t)).toBe("expiring");
+    expect(badgeState(receivedView({ issuedAt: t - 85 * DAY, verifiedAt: t - 3600, expiresAt: t + 8 * DAY }), t)).toBe("verified");
+  });
+
   it("is named with its provider, its subject and when", () => {
     const t = now();
     const [badge] = contactBadges([receivedView({ provider: "ssh-github", subject: "mmedeiros", verified: { subject: "mmedeiros", source: "SSH" }, checkedAt: t - 2 * 3600 })], { now: t });
@@ -138,7 +145,7 @@ describe("IdentityStack (the chat's header)", () => {
     expect(screen.getByTestId("chat-identity-more-2")).toHaveTextContent("+5");
     expect(screen.getByTestId("chat-identity-more-1")).toHaveTextContent("+6");
     for (const n of [1, 2, 3]) expect(screen.getByTestId(`chat-identity-check-${n}`)).toBeInTheDocument();
-    expect(stack).toHaveAccessibleName(/^Identities with Alice: Domain: example.org · verified .*; GitHub \(SSH key\): octocat · verified/);
+    expect(stack).toHaveAccessibleName(/^Identities with \u2068Alice\u2069: Domain: example.org · verified .*; GitHub \(SSH key\): octocat · verified/);
     // Proofs take the Ghostly mark's place: it is for a contact who shared none.
     expect(screen.queryByTestId("chat-identity-ghostly-mark")).not.toBeInTheDocument();
     await user.click(stack);
@@ -210,7 +217,8 @@ function Header() {
 }
 
 describe("IdentityStack for a contact who shared no proof", () => {
-  const NOTHING = "Their Ghostly identity. Nothing else shared by Alice yet.";
+  // The contact's name between isolate marks: in an attribute and a plain line it cannot have a <bdi>.
+  const NOTHING = "Their Ghostly identity. Nothing else shared by \u2068Alice\u2069 yet.";
 
   it("still has a mark, their Ghostly identity: quiet, no check, no +N, named for what it opens", () => {
     const { engine } = renderApp(<IdentityStack peerKey="peer" name="Alice" onOpen={() => {}} />);
@@ -219,7 +227,7 @@ describe("IdentityStack for a contact who shared no proof", () => {
       if (received) act(() => engine.update(withReceived(received)));
       const stack = screen.getByTestId("chat-identity-badges");
       expect(stack).toHaveAttribute("data-count", "0");
-      expect(stack).toHaveAccessibleName(`Identities with Alice: ${NOTHING}`);
+      expect(stack).toHaveAccessibleName(`Identities with \u2068Alice\u2069: ${NOTHING}`);
       const mark = within(stack).getByTestId("chat-identity-ghostly-mark");
       expect(mark).toHaveAttribute("data-icon", "ghostly");
       expect(mark.querySelector(".badge-mark-plain")).not.toBeNull();
