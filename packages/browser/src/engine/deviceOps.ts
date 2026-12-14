@@ -38,7 +38,7 @@ import { lightningPaying } from "./paymentAdapters/providers/lightningService";
 import { COUNTER_RAISE_KEY, GROUP_ADMIN_OFF_KEY, PENDING_RAISE_KEY, applyCounterRaise, isCounterRaise, isGroupAdminOff, isPendingRaise, type PendingRaise } from "../devices/raise";
 import { FILE_BYTES_STEP, fileBytes } from "../shared/fileBytes";
 import { readStored, removeStored, storedSize } from "../shared/storedFiles";
-import type { CompanionPairParams, CompanionStatusView, CompanionSyncResultView, MessageFile, StoredLink, NetworkWalletsView, WalletView } from "../shared/types";
+import type { CompanionPairParams, CompanionStatusView, CompanionSyncResultView, MessageFile, StoredLink, StoredMessage, NetworkWalletsView, WalletView } from "../shared/types";
 import type { PushRelayRefused, WakeSubscription } from "../shared/types";
 import { receivedPairedReply, replyRef } from "../shared/replies";
 import { pinOfFormerMember, pinnedRow } from "./pins";
@@ -157,16 +157,12 @@ export class DeviceOps {
         return true;
       },
       noteSyncedMessage: async (linkId, message, previous) => {
-        await this.node.storage.putMessage(message);
         if (linkId.startsWith("group:")) {
+          await this.node.storage.putMessage(message);
           await this.node.groups.noteSyncedMessage(linkId.slice(6), message, previous);
           this.node.historyChanged(linkId);
         } else {
-          const live = this.node.links.get(linkId);
-          if (live) {
-            live.lastMessageAt = Math.max(live.lastMessageAt, message.timestamp);
-            this.node.chatChanged(linkId);
-          }
+          await this.syncedChatMessage(linkId, message);
         }
       },
       noteSyncedDelete: async (linkId, messageId, existed) => {
@@ -379,6 +375,19 @@ export class DeviceOps {
 
   restoreTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /**
+   * A 1:1 chat's row synced from my other device: stored, and a contact row in the "joined" words clears the chat's
+   * `joinLooked` so the next start looks for it again.
+   */
+  async syncedChatMessage(linkId: string, message: StoredMessage): Promise<void> {
+    await this.node.storage.putMessage(message);
+    await this.node.chatOps.contactRowSynced(linkId, message);
+    const live = this.node.links.get(linkId);
+    if (live) {
+      live.lastMessageAt = Math.max(live.lastMessageAt, message.timestamp);
+      this.node.chatChanged(linkId);
+    }
+  }
 
   /**
    * Reads the turn at the address of the first device-set secret, from the DID key this copy holds: what the restore
