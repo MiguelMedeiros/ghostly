@@ -3630,7 +3630,7 @@ export class EscrowOps {
   /** Keeps a command's Esplora URL for `rec`'s watcher once it passes the check `escrowPropose` makes; else throws `invalid_frame`. */
   private takeEsploraUrl(rec: EscrowStoredRecord, esploraUrl: string | undefined): void {
     if (!esploraUrl) return;
-    this.esplora.resolveEndpoints(rec.machine.network, esploraUrl);
+    this.esplora.resolveEndpoints(rec.machine.network, esploraUrl, { allowMainnet: rec.machine.network === "bitcoin" });
     rec.esploraUrl = esploraUrl;
   }
 

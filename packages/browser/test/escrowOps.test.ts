@@ -3690,4 +3690,39 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
 
     for (const p of Object.values(peers)) p.ops.stop();
   });
+
+  it("takes on a Mainnet escrow the same Esplora URL its propose took, and still refuses a bad one", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_000,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    for (const p of Object.values(peers)) p.settings.escrowMainnetBeta = true;
+    const esploraUrl = "https://my-esplora.example/api";
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Mainnet Esplora",
+      network: "bitcoin",
+      amountSats: 40_000,
+      terms: "Deliver the icons.",
+      esploraUrl,
+    });
+    const id = proposed.escrow.id;
+
+    await expect(
+      peers.seller.ops.escrowJoin({ linkId: groupLinkId, id, role: "seller", esploraUrl: "http://esplora.example/api" }),
+    ).rejects.toMatchObject({ code: "invalid_frame" });
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id, role: "seller", esploraUrl });
+    expect(peers.seller.ops["records"].get(id)!.esploraUrl).toBe(esploraUrl);
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id, role: "arbitrator" });
+    await vi.waitFor(async () => expect((await peers.arbitrator.ops.escrowStatus({ id })).state).toBe("joined"));
+    await peers.arbitrator.ops.escrowStatus({ id, esploraUrl });
+    expect(peers.arbitrator.ops["records"].get(id)!.esploraUrl).toBe(esploraUrl);
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
 });
