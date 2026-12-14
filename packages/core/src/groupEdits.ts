@@ -62,10 +62,16 @@ export function meshMessageRef(id: string): { s: string; e: number; n: number } 
   return { s: match[1], e: Number(match[2]), n: Number(match[3]) };
 }
 
+/** A community's message id (`<sender>:<epoch>:<commit>:<seq>`), split; null when it is not one. */
+export function communityMessageRef(id: string): { s: string; e: number; h: string; n: number } | null {
+  const match = COMMUNITY_ID.exec(id);
+  if (!match || !MEMBER_KEY.test(match[1])) return null;
+  return { s: match[1], e: Number(match[2]), h: match[3], n: Number(match[4]) };
+}
+
 /** Whose message a community's id names (`<sender>:<epoch>:<commit>:<seq>`); null when it is not one. */
 export function communityMessageAuthor(id: string): string | null {
-  const match = COMMUNITY_ID.exec(id);
-  return match && MEMBER_KEY.test(match[1]) ? match[1] : null;
+  return communityMessageRef(id)?.s ?? null;
 }
 
 /** A text an edit may carry: trimmed, not empty, within the bound. */

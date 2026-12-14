@@ -121,8 +121,10 @@ function changedFiles() {
   }
   mergeBase = git("merge-base", base, "HEAD").trim();
   // Committed since the base, staged, unstaged and untracked: what the push would carry once it is committed.
-  const tracked = git("diff", "--name-only", "--no-renames", mergeBase).split("\n");
-  const untracked = git("ls-files", "--others", "--exclude-standard").split("\n");
+  // -z: each name as it is, NUL after it. Without it git quotes a name with a byte above 0x7f, a `"`, a `\` or a
+  // control character ("caf\303\251.ts"), which is no file on disk, so it read as deleted and selected nothing.
+  const tracked = git("diff", "-z", "--name-only", "--no-renames", mergeBase).split("\0");
+  const untracked = git("ls-files", "-z", "--others", "--exclude-standard").split("\0");
   return { from: `${base} (merge base ${mergeBase.slice(0, 8)}) + working tree`, files: [...tracked, ...untracked] };
 }
 const IGNORED = [/^notes-local\//, /(^|\/)tsconfig\.tsbuildinfo$/];

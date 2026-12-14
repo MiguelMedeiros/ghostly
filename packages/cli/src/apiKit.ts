@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { groupName, INVITE_TAKEN, isZ32Key, MAX_GROUP_NAME_BYTES, MAX_GROUP_NAME_LENGTH, sanitizeDisplayText, type PairedTransport } from "@ghostly/core";
+import { GROUP_ID, groupName, INVITE_TAKEN, isZ32Key, MAX_GROUP_NAME_BYTES, MAX_GROUP_NAME_LENGTH, sanitizeDisplayText, type PairedTransport } from "@ghostly/core";
 import type { GhostlyNode } from "@ghostly/browser/engine/node";
 import { replyRef } from "@ghostly/browser/shared/replies";
 import type { EngineState, GroupView, LinkView, PaymentView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
@@ -191,13 +191,24 @@ export function cleanName(name: string, max: number): string | undefined {
 }
 
 /**
+ * UTF-16 units of a name as given, per character of its bound, past which nothing of it is read: what cleaning drops
+ * (spaces, invisible characters) never takes that many, so a 64-character name is refused past 4096 units.
+ */
+export const RAW_PER_CHARACTER = 64;
+
+/**
  * `name` as `cleanName` stores it, or the one refusal every name kind gives (`bad_request`), so a chat's, the profile's
  * and a group's name read alike. `subject` starts the sentence ("A chat's name", "nick"); `empty` follows "needs a
  * character that shows" (what an empty name does instead, when it does something). Too long says the count as stored,
  * in code points as the engine counts, and the largest character of several code points in it (a joined emoji or a
- * flag counts as several): the person sees what to cut, and a bot reads `details.length` and `details.max`.
+ * flag counts as several): the person sees what to cut, and a bot reads `details.length` and `details.max`. A name
+ * far past `max` as given (`RAW_PER_CHARACTER` UTF-16 units a character) is refused before it is cleaned, counted as
+ * given: a 10 MiB name was cleaned whole first, seconds the daemon answered no one else.
  */
 export function shownName(name: string, max: number, subject: string, empty = ""): string {
+  if (name.length > max * RAW_PER_CHARACTER) {
+    throw new CliError("bad_request", `${subject} is up to ${max} characters as stored (this one is ${name.length} as given)`, { given: name.length, max });
+  }
   const clean = cleanName(name, Infinity) ?? "";
   const length = [...clean].length;
   if (length > max) {
@@ -337,13 +348,18 @@ export function findOwnNamedChat(links: readonly LinkView[], ref: string, groups
   return chat.link;
 }
 
+/** The most distinct refs `call auto on --from` and `group auto on --from` (`call.auto`, `group.auto`) take at once. */
+export const AUTO_FROM_CHATS = 256;
+
 /**
  * `findOwnNamedChat` for each chat a grant names (`call auto` / `group auto on --from`), each chat once: a ref given twice
  * is read once, and a chat named by its id and its label too is kept once: 50,000 copies of one ref from a script were
- * each resolved (8 s of the daemon's thread), and `call auto` kept them all.
+ * each resolved (8 s of the daemon's thread), and `call auto` kept them all. More than `AUTO_FROM_CHATS` distinct refs
+ * are refused before any is read: each is a lookup over every chat.
  */
 export function findOwnNamedChats(links: readonly LinkView[], refs: readonly string[], groups: readonly GroupView[] = [], onlyChat?: string): LinkView[] {
   const unique = new Set(refs);
+  if (unique.size > AUTO_FROM_CHATS) throw new CliError("bad_request", `At most ${AUTO_FROM_CHATS} chats in --from; got ${unique.size}.`);
   const chats = new Map<string, LinkView>();
   for (const ref of unique) {
     const link = findOwnNamedChat(links, ref, groups, onlyChat);
@@ -381,6 +397,10 @@ export function findGroup(groups: readonly GroupView[], given: string): GroupVie
   if (!ref.trim()) throw new CliError("bad_request", `${shownValue(given)} names no group`);
   const exact = groups.find((group) => group.id === ref);
   if (exact) return exact;
+  // A group's id no group has (one left or forgotten since: a bot kept it from an event) is no group. Its former members
+  // know it, so one could name another group so and take every later command sent by it. Tested as names are read
+  // (cleaned, any case), so a space or an invisible character more is still only an id.
+  if (GROUP_ID.test(cleanName(ref, Infinity) ?? "")) throw new CliError("not_found", `No group ${shownValue(given)} (ghostly group list)`);
   const key = nameKey(ref);
   for (const among of [groups.filter((group) => !invitedOnly(group)), groups.filter(invitedOnly)]) {
     const found = among.filter((group) => namedAs(key, group.name) || group.id.startsWith(ref));
@@ -463,6 +483,9 @@ export async function startNamedChats(ctx: ApiContext, method: string, params: P
   const ofFile = file === undefined ? undefined : links.find((l) => file.startsWith(`${l.id}-in-`) || file.startsWith(`${l.id}-out-`));
   if (ofFile) await (read ? node(ctx).readDeferredChat(ofFile.id) : node(ctx).startDeferredChat(ofFile.id));
   if (read) return;
+  // A group's file named by its id alone (main.ts `groupFileOnly`): the group whose id it starts with.
+  const ofGroup = file === undefined ? undefined : groups.find((g) => file.startsWith(`group-${g.id}-in-`) || file.startsWith(`group-${g.id}-out-`));
+  if (ofGroup) node(ctx).startDeferredGroup(ofGroup.id);
   if (typeof params.group === "string") {
     try { node(ctx).startDeferredGroup(findGroup(groups, params.group).id); } catch { /* the call says so itself */ }
   }
