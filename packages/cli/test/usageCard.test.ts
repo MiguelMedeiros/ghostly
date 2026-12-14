@@ -95,7 +95,7 @@ describe("usage send", () => {
   it("refuses a --resets or --also date with no year or milliseconds before 2000, where the card said 2001 or 1970", () => {
     const refused = (argv: string[], flag: string, value: string) => expect(() => params(["Miguel", "--left", "40", ...argv])).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(new RegExp(`^--${flag} takes a date with its year, or milliseconds from 2000: .*, not ${JSON.stringify(value)}$`)) }));
     refused(["--resets", "Nov 8"], "resets", "Nov 8");
-    refused(["--resets", "2026"], "resets", "2026");
+    refused(["--resets", "100000000000"], "resets", "100000000000");
     refused(["--also", "week=80@Dec 25 10:00"], "also", "Dec 25 10:00");
     refused(["--also", "week=80@-5"], "also", "-5");
   });
