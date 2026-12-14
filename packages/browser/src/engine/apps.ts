@@ -2063,7 +2063,7 @@ export class Apps {
         }
         const { bundle, bytes } = fresh ? kept : await this.fetchBundle(url);
         judge(versionOf(bundle.manifest, bundle.digest));
-        return this.stage(bundle, bytes, url, fromStore);
+        return this.stage(bundle, bytes, url, fromStore, false, urls);
       } catch (error) { if (!passing(last) || passing(error)) last = error; }
     }
     throw last instanceof Error ? last : new Error(String(last));
@@ -2107,14 +2107,16 @@ export class Apps {
     }
   }
 
-  private async stage(bundle: AppBundle, bytes: Uint8Array, from: string, fromStore?: string, carried = false): Promise<AppPreview> {
+  private async stage(bundle: AppBundle, bytes: Uint8Array, from: string, fromStore?: string, carried = false, listed: readonly string[] = []): Promise<AppPreview> {
     const { manifest, digest } = bundle;
     const version = versionOf(manifest, digest);
     // A fetched version is checked against its publisher's revocations before Install, as the update check does: beside
-    // the URL it came from and beside each source it names (beside a pinned commit, the file is that commit's). A version
-    // this build carries makes no request here: `install` reads them. Over an installed version, beside every place it
-    // and the earlier ones came from too: a version naming only other URLs does not take the reads away from there.
-    const read = carried ? [] : await this.readStopping(version, [from, ...(manifest.sources ?? []), ...revocationUrlsOf(await this.app(version.ref))]);
+    // the URL it came from, beside the other URLs its store's listing names (`listed`: a commit's copy, fetched first, is
+    // not where the publisher revokes later) and beside each source it names (beside a pinned commit, the file is that
+    // commit's). A version this build carries makes no request here: `install` reads them. Over an installed version,
+    // beside every place it and the earlier ones came from too: a version naming only other URLs does not take the reads
+    // away from there.
+    const read = carried ? [] : await this.readStopping(version, [from, ...listed, ...(manifest.sources ?? []), ...revocationUrlsOf(await this.app(version.ref))]);
     const revocations = [...await this.keptRevocationsOf(version.ref), ...read];
     const [installed, stores] = await Promise.all([this.app(version.ref), this.stores()]);
     // What a store's index revokes of it is kept too (the person is shown it revoked): the store removed, or its next index
@@ -2299,12 +2301,12 @@ export class Apps {
       }
       fail("unlisted", "The store no longer lists this update");
     }
-    // Its publisher's revocations beside where it waits and the sources it names are read now, as Install reads a
-    // carried version's: one revoked there since the check found it is not installed. Beside every place the installed
-    // version and the earlier ones came from too, as its install screen and the check read: a version naming only other
-    // URLs does not take the reads away from there.
+    // Its publisher's revocations beside where it waits, the sources it names, the URLs its store's listing names and
+    // every place the installed version and the earlier ones came from are read now, as Install reads a carried version's:
+    // one revoked there since the check found it is not installed, and a version naming only other URLs does not take the
+    // reads away from there.
     const version = versionOf(read.bundle.manifest, pending.digest);
-    const beside = await this.readStopping(version, revocationUrlsOf(installed));
+    const beside = await this.readStopping(version, [...revocationUrlsOf(installed), ...(this.pinnedListing(installed, stores)?.urls ?? [])]);
     // With the ones this profile kept too (`APP_REVOCATIONS_KEY`): an install screen that showed it revoked kept them.
     const run = this.runStatus(version, this.storeViews(stores), [...(installed.revocations ?? []), ...beside, ...await this.keptRevocationsOf(ref)]);
     // Refused for good: it goes now, as the check drops it (the store's revocations that stop it kept, as there). Kept,
@@ -2488,7 +2490,8 @@ export class Apps {
     const reach: RevocationsReach = { answered: false, failed: false };
     let updateHeld = false;
     // Judged with the record's and those read in this check; the record takes only those that stop one of its versions.
-    let before = await this.readRevocations(app.ref, revocationUrlsOf(app), revokeRead, reach, new Set(formerOf(app)));
+    // For one installed from a store, beside every URL that store's listing names too, as Install read them.
+    let before = await this.readRevocations(app.ref, [...revocationUrlsOf(app), ...(this.pinnedListing(app, stores)?.urls ?? [])], revokeRead, reach, new Set(formerOf(app)));
     const held = () => [...(app.revocations ?? []), ...(before ?? [])];
     // The ones this profile kept (`APP_REVOCATIONS_KEY`) judge too: one that dropped a waiting update stops it from
     // being taken again, once the record keeps it no more and its store's next index does not carry it.
