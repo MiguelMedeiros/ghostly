@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { formatVoiceDuration, type VoiceMeta } from "@ghostly/core";
 import { useOptionalI18n, useT } from "../../contexts/I18nContext";
+import { useFileActions } from "../../hooks/useFileActions";
 import { useFocusKept } from "../../hooks/useFocusKept";
 import { useTransfer } from "../../hooks/useServicesPlatform";
 import { languageTag } from "../../lib/documentLanguage";
@@ -24,18 +25,19 @@ import { forgetPosition, holdPlayback, playingFrom, rememberPosition, remembered
 import { decodeToWav } from "../../lib/voiceDecode";
 import { followSpeaker } from "../../lib/mediaDevices";
 import { claimMediaSession, mediaSessionPosition, mediaSessionState, releaseMediaSession, type MediaSessionPlayer } from "../../lib/mediaSession";
-import { FORCED_EDGE, ProgressRing, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
+import { FORCED_EDGE, ProgressRing, RefusalSaid, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
 import { NAME, withName } from "../apps/aroundName";
 import { PROGRESS_STEP_MS, Waveform } from "./Waveform";
 import "./voice.css";
 import { problemLine, saveProblemLine } from "../../lib/problemText";
 import { downloadFile, downloadName } from "../../lib/fileDownload";
+import { FilesStillComing } from "../chat/FilesStillComing";
 
 type PlayState = "idle" | "loading" | "playing" | "paused";
 
 const FORMATS: Record<string, string> = { "audio/webm": "WebM", "audio/ogg": "Ogg", "audio/mp4": "M4A", "audio/x-m4a": "M4A", "audio/mpeg": "MP3", "audio/aac": "AAC", "audio/wav": "WAV" };
-/** A file answer under the waveform (Decline, Pause, Resume, Cancel): on a phone 44 px tall, as FileBubble's. */
-const pill = `text-xs px-2.5 py-0.5 max-md:min-h-11 max-md:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
+/** A file answer under the waveform (Decline, Pause, Resume, Cancel): on any touch screen 44 px tall, as FileBubble's. */
+const pill = `text-xs px-2.5 py-0.5 touch:min-h-11 touch:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
 const formatOf = (mime: string) => FORMATS[mime.split(";")[0]!.trim().toLowerCase()] ?? (mime || "unknown");
 
 /** What went wrong, for whoever debugs the next failure: the console in dev builds, `data-error` always. */
@@ -68,7 +70,8 @@ export function VoiceBubble({ file, sender, peerName: named, timestamp }: { file
   const [problem, setProblem] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [saveUrl, setSaveUrl] = useState<string | null>(null);
-  const [retryError, setRetryError] = useState("");
+  // Download refused for the files still coming (`heldRoom`): which ones, from which chat, show under the offer (AudioBubble).
+  const { act, actionError, setActionError, heldRoom, acceptRef } = useFileActions(platform, file.id);
   /** A resend or a request asked for, until the transfer answers by moving on. */
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState(false);
@@ -76,7 +79,8 @@ export function VoiceBubble({ file, sender, peerName: named, timestamp }: { file
   useEffect(() => setBusy(false), [transfer?.state, transfer?.stalled]);
 
   const rootRef = useRef<HTMLDivElement>(null);
-  useFocusKept(rootRef);
+  // A Cancel in the list of files still coming, or the ⓘ, gone with the refusal: the focus goes to Download.
+  useFocusKept(rootRef, () => acceptRef.current);
   const playRef = useRef<HTMLButtonElement>(null);
   const waveRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -435,7 +439,7 @@ export function VoiceBubble({ file, sender, peerName: named, timestamp }: { file
   const failed = transfer?.state === "failed";
   const canRetry = canRetryFile(file, transfer, platform);
   // The engine's words (why it failed, why a click did not work) are behind the ⓘ, not in the bubble.
-  const reason = retryError ? { text: retryError } : failedReason(transfer, t);
+  const reason = actionError ? { text: actionError } : failedReason(transfer, t);
   const hint = reason ? null : groupFileHint(file, transfer, t);
   // Answered as an audio file is (AudioBubble): one the engine asks about gets Download (and Decline, but a group's:
   // WISP 503), and one on its way Pause, Resume and Cancel (not a group's).
@@ -448,11 +452,11 @@ export function VoiceBubble({ file, sender, peerName: named, timestamp }: { file
   const canPause = controls && !group && !offered && !pausedHere && transfer.stage !== "verifying" && transfer.stage !== "preparing" && transfer.stage !== "asking" && !sentWhole(transfer);
   const canCancel = controls && !group && !offered && !sentWhole(transfer);
   const moving = transfer?.state === "transferring" && !transfer.stalled && !offered;
+  /** A resend or a request: the ring turns until the transfer moves, or the request comes back without moving it. */
   const run = (action: () => Promise<unknown>) => {
-    setRetryError("");
+    setActionError("");
     setBusy(true);
-    // The ring turns until the transfer moves, or the request comes back without moving it.
-    void action().catch((error: Error) => setRetryError(problemLine(error, t))).finally(() => setBusy(false));
+    void action().catch((error: Error) => setActionError(problemLine(error, t))).finally(() => setBusy(false));
   };
   /**
    * Save on one that will not play here: the same path as Download in the message's menu, the system's save dialog
@@ -485,6 +489,7 @@ export function VoiceBubble({ file, sender, peerName: named, timestamp }: { file
       data-played={played ? "true" : "false"}
       style={{ ["--voice-fill" as string]: sender === "me" ? "var(--color-text-primary)" : "var(--color-accent-hover)" }}
     >
+      <RefusalSaid text={actionError} testId="voice-refusal-said" />
       <div className="flex items-center gap-1.5">
         {canRetry ? (
           <RoundRetry danger busy={busy} testId="voice-retry" label={t("chat.message.retry")} hint={t("chat.file.notSentHint")}
@@ -536,7 +541,8 @@ export function VoiceBubble({ file, sender, peerName: named, timestamp }: { file
             onPointerCancel={onScrubEnd}
             onKeyDown={onWaveKey}
           />
-          {/* One line under the waveform, all inside the bubble: what it is and how long; while it plays, the speed in the mic's place. */}
+          {/* One line under the waveform, all inside the bubble: what it is and how long; while it plays, the speed in the mic's place.
+              The status wraps under the time, as an audio file's: cut with … on a phone, it lost its end (how far it is, its size). */}
           <div className="flex items-center gap-1 mt-1 min-h-[18px] chat-text-media-meta text-text-primary/75" data-testid="voice-meta">
             {active ? (
               <SpeedPill rate={rate} locale={locale} onGone={() => playRef.current?.focus()} />
@@ -554,35 +560,37 @@ export function VoiceBubble({ file, sender, peerName: named, timestamp }: { file
                 <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z" />
               </svg>
             )}
-            <span data-testid="voice-time" className={`tabular-nums ${unplayed ? "text-accent-hover font-medium" : ""}`}>
+            <span data-testid="voice-time" className={`tabular-nums shrink-0 whitespace-nowrap ${unplayed ? "text-accent-hover font-medium" : ""}`}>
               {active ? formatVoiceDuration(position * 1000) : formatVoiceDuration(file.voice.duration)}
             </span>
-            {status && <span data-testid="voice-status" className={`min-w-0 truncate ${failed ? "text-danger-ink" : ""}`}>· <bdi>{status}</bdi></span>}
+            {status && <span data-testid="voice-status" className={`min-w-0 [overflow-wrap:anywhere] ${failed ? "text-danger-ink" : ""}`}>· <bdi>{status}</bdi></span>}
             {(reason || hint) && <WhyButton open={why} onToggle={() => setWhy(!why)} controls={whyId} testId="voice-why" danger={!!reason} />}
           </div>
         </div>
       </div>
       {offered && (
         <div className="mt-1.5 px-1" data-testid="voice-offer">
-          <div className="flex items-center gap-2">
-            <button type="button" data-testid="voice-download" onClick={() => run(() => platform!.fileAction!(file.id, "accept"))}
-              className={`text-xs px-3 py-1 max-md:min-h-11 max-md:px-4 rounded-full bg-accent text-on-accent border-none ${FORCED_EDGE} cursor-pointer`}>
+          <div className="flex flex-wrap items-center gap-2">
+            <button ref={acceptRef} type="button" data-testid="voice-download" onClick={() => act("accept")}
+              className={`text-xs px-3 py-1 touch:min-h-11 touch:px-4 rounded-full bg-accent text-on-accent border-none ${FORCED_EDGE} cursor-pointer`}>
               {t("chat.media.downloadSize", { size: formatFileSize(file.size, t) })}
             </button>
-            {!group && <button type="button" data-testid="voice-decline" onClick={() => run(() => platform!.fileAction!(file.id, "decline"))} className={pill}>{t("chat.file.decline")}</button>}
+            {!group && <button type="button" data-testid="voice-decline" onClick={() => act("decline")} className={pill}>{t("chat.file.decline")}</button>}
           </div>
           {typeof transfer.room === "number" && (
             <p className={`chat-text-media-meta m-0 mt-1 ${noRoom ? "text-danger-ink" : "text-text-primary/75"}`} data-testid="voice-room">
               {noRoom ? t("chat.media.noRoom", { size: formatFileSize(transfer.room, t) }) : withName(t("chat.media.wantsToSend", { name: NAME, size: formatFileSize(transfer.room, t) }), peerName)}
             </p>
           )}
+          {!group && (heldRoom || noRoom) && <FilesStillComing except={file.id} open={heldRoom} accept={acceptRef} />}
         </div>
       )}
       {(canPause || pausedHere || canCancel) && (
-        <div className="flex gap-1.5 mt-1 px-1">
-          {canPause && <button type="button" className={pill} data-testid="voice-pause-transfer" onClick={() => run(() => platform!.fileAction!(file.id, "pause"))}>{t("chat.file.pause")}</button>}
-          {pausedHere && <button type="button" className={pill} data-testid="voice-resume-transfer" onClick={() => run(() => platform!.fileAction!(file.id, "resume"))}>{t("chat.file.resume")}</button>}
-          {canCancel && <button type="button" className={pill} data-testid="voice-cancel" onClick={() => run(() => platform!.fileAction!(file.id, "cancel"))}>{t("common.cancel")}</button>}
+        <div className="flex flex-wrap gap-1.5 mt-1 px-1">
+          {/* One button that turns from Pause to Resume and back: two, the focus on the one pressed went with it. */}
+          {(canPause || pausedHere) && <button type="button" className={pill} data-testid={pausedHere ? "voice-resume-transfer" : "voice-pause-transfer"}
+            onClick={() => act(pausedHere ? "resume" : "pause")}>{t(pausedHere ? "chat.file.resume" : "chat.file.pause")}</button>}
+          {canCancel && <button type="button" className={pill} data-testid="voice-cancel" onClick={() => act("cancel")}>{t("common.cancel")}</button>}
         </div>
       )}
       {problem && (
@@ -620,9 +628,9 @@ export function SpeedPill({ rate, locale, onGone }: { rate: number; locale: stri
       data-rate={rate}
       aria-label={t("chat.voice.speed", { speed: label })}
       onClick={() => nextVoiceRate()}
-      // The pill is as tall as the line it sits on; its touch area reaches a little past it. On a phone that area is
-      // 44 px tall and at least 44 px wide, grown toward the time only: on the play button's side it would cut into its.
-      className={`relative shrink-0 min-w-[34px] h-[18px] px-1.5 rounded-full border-none ${FORCED_EDGE} bg-black/25 text-text-primary/85 text-[11px] font-semibold leading-none cursor-pointer hover:bg-black/35 tabular-nums before:content-[''] before:absolute before:-start-1 before:-end-1 before:-inset-y-1 max-md:before:start-0 max-md:before:-end-3 max-md:before:-inset-y-[13px]`}
+      // The pill is as tall as the line it sits on; its touch area reaches a little past it. On a touch screen that area
+      // is 44 px tall and at least 44 px wide, grown toward the time only: on the play button's side it would cut into its.
+      className={`relative shrink-0 min-w-[34px] h-[18px] px-1.5 rounded-full border-none ${FORCED_EDGE} bg-black/25 text-text-primary/85 text-[11px] font-semibold leading-none cursor-pointer hover:bg-black/35 tabular-nums before:content-[''] before:absolute before:-start-1 before:-end-1 before:-inset-y-1 touch:before:start-0 touch:before:-end-3 touch:before:-inset-y-[13px]`}
     >
       {label}
     </button>

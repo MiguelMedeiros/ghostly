@@ -1,9 +1,9 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DHT_POLL_INTERVALS, RELAY_POLL_INTERVALS, newDeviceSetSecret, toBase64Url, type PkarrTransport, type PollIntervals } from "@ghostly/core";
+import { DEFAULT_RELAYS, DHT_POLL_INTERVALS, RELAY_POLL_INTERVALS, newDeviceSetSecret, toBase64Url, type PkarrTransport, type PollIntervals } from "@ghostly/core";
 import { openDeviceGate, resetDeviceGates } from "../src/devices/gate";
 import { DeviceLinkOnlyServer } from "../src/devices/linkOnly";
-import { deviceNetworkOf, saveDeviceNetwork, standbyNetwork } from "../src/devices/network";
+import { deviceNetworkOf, grantedNetwork, saveDeviceNetwork, standbyNetwork } from "../src/devices/network";
 import { createPeerServer, standbyEngine } from "../src/devices/peer";
 import { NATIVE_RETRY_MAX_MS, NATIVE_RETRY_MS } from "../src/devices/links";
 import { DEVICE_KEYS_DB, closeDeviceKeysDb, createDeviceSigningKey } from "../src/devices/signingKey";
@@ -71,6 +71,8 @@ describe("the copy of the network settings", () => {
     expect(deviceNetworkOf({ online: false, ...NETWORK } as never)).toEqual({ off: true, ...NETWORK });
     expect(deviceNetworkOf({ online: true, relays: ["https://a.test"], readRelays: false, iceServers: [] })).toEqual({ relays: ["https://a.test"] });
     expect(deviceNetworkOf({ online: true, relays: [], iceServers: [], hyperdhtRelay: " " })).toEqual({});
+    expect(deviceNetworkOf({ online: true, relays: [], iceServers: [], relayOnly: true })).toEqual({ relayOnly: true });
+    expect(deviceNetworkOf({ online: true, relays: [], iceServers: [], relayOnly: false })).toEqual({});
   });
 
   it("is written into the record of a profile with a device set, only when it changed, and never for one with none", async () => {
@@ -99,7 +101,7 @@ describe("a standby's network", () => {
     const configure = vi.fn();
     const given = { configure } as unknown as PkarrTransport;
     expect(standbyNetwork(NETWORK, given).transport).toBe(given);
-    expect(configure).toHaveBeenCalledWith({ relays: NETWORK.relays, readRelays: true });
+    expect(configure).toHaveBeenCalledWith({ relays: NETWORK.relays, readRelays: true, dhtDirect: true });
     const configs: RTCConfiguration[] = [];
     vi.stubGlobal("RTCPeerConnection", function RTCPeerConnection(config: RTCConfiguration) { configs.push(config); return {}; });
     standbyNetwork(NETWORK).createPeerConnection!();
@@ -108,6 +110,35 @@ describe("a standby's network", () => {
     const defaults = standbyNetwork(undefined);
     expect(defaults.transport.describe().relays.length).toBeGreaterThan(0);
     expect(defaults.irohRelays).toBeUndefined();
+  });
+
+  it("closes a standby Desktop's DHT with Hide my IP from contacts on, and opens it again with it off, relays chosen or not", () => {
+    const configure = vi.fn();
+    const given = { configure } as unknown as PkarrTransport;
+    standbyNetwork({ relayOnly: true }, given);
+    expect(configure).toHaveBeenLastCalledWith({ relays: DEFAULT_RELAYS, readRelays: false, dhtDirect: false });
+    standbyNetwork({ relays: ["https://r.test"], relayOnly: true }, given);
+    expect(configure).toHaveBeenLastCalledWith({ relays: ["https://r.test"], readRelays: false, dhtDirect: false });
+    // Off (a folder that kept the switch on disk from when it was on): the DHT node opens again.
+    standbyNetwork({ readRelays: true }, given);
+    expect(configure).toHaveBeenLastCalledWith({ relays: DEFAULT_RELAYS, readRelays: true, dhtDirect: true });
+    expect(configure).toHaveBeenCalledTimes(3);
+    // No copy (a restored standby's record): the transport keeps the folder's remembered choice, DHT closed or not.
+    standbyNetwork(undefined, given);
+    expect(configure).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps an enrollment grant's push relay and Hide my IP from contacts, but not a push relay Settings would refuse", () => {
+    expect(grantedNetwork({ relays: ["https://r.test"], pushRelay: "https://push.test", relayOnly: true })).toEqual({ relays: ["https://r.test"], pushRelay: "https://push.test", relayOnly: true });
+    expect(grantedNetwork({ pushRelay: "http://push.test" })).toEqual({});
+    expect(grantedNetwork({ pushRelay: "https://user:secret@push.test" })).toEqual({});
+  });
+
+  it("drops an Iroh relay Settings would refuse (plain http, a login in it), as an enrollment's grant may name one", () => {
+    const network = { irohRelays: ["http://iroh.person.test", "https://user:secret@iroh.person.test", "https://iroh.person.test"] };
+    expect(standbyNetwork(network).irohRelays).toEqual(["https://iroh.person.test"]);
+    // None left: the app's defaults, as with none at all.
+    expect(standbyNetwork({ irohRelays: ["http://iroh.person.test"] }).irohRelays).toBeUndefined();
   });
 
   it("homes the links' Iroh endpoints on the person's Iroh relays", async () => {
@@ -223,6 +254,32 @@ describe("a standby's network", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("reads the relays at a browser's pace on a Desktop with Hide my IP from contacts on, as its engine does", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    // The relay reads of a Desktop standby (the DHT's pace, a transport it can tell to keep off the DHT) over ten minutes.
+    const linkReads = async (network: DeviceNetwork) => {
+      setDeviceMirror(null); resetDeviceGates();
+      await closeDevicesDb(); await closeDeviceKeysDb(); await dropDevicesDatabase(); await dropKeys();
+      await standbyRecord(network);
+      const gate = await openDeviceGate("ghostly");
+      const pkarr = new MemoryPkarr(DESKTOP_NETWORK);
+      const engine = (await standbyEngine(gate, { transport: { ...pkarr.transport(), configure: () => {} }, pollIntervals: DHT_POLL_INTERVALS }))!;
+      await engine.start({ gate, show: () => {} });
+      for (let i = 0; i < 600; i++) await vi.advanceTimersByTimeAsync(1_000);
+      const reads = pkarr.reads;
+      const stopping = engine.stop();
+      for (let i = 0; i < 40; i++) await vi.advanceTimersByTimeAsync(100);
+      await stopping;
+      return reads;
+    };
+    try {
+      const dht = await linkReads({});
+      const hidden = await linkReads({ relayOnly: true });
+      expect(hidden).toBeGreaterThan(0);
+      expect(hidden).toBeLessThan(dht);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("asks nothing of anyone with the network off: no relay, no DHT, no link, no turn read", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     try {
@@ -272,6 +329,8 @@ describe("the active device's engine", () => {
     expect((await readDeviceRecord("ghostly"))!.network).toMatchObject({ irohRelays: NETWORK.irohRelays, iceServers: NETWORK.iceServers });
     await server.node.updateSettings({ settings: { online: false } });
     expect((await readDeviceRecord("ghostly"))!.network).toMatchObject({ off: true });
+    await server.node.updateSettings({ settings: { relayOnly: true } });
+    expect((await readDeviceRecord("ghostly"))!.network).toMatchObject({ relayOnly: true });
     // A change of something else writes nothing.
     const saved = (await readDeviceRecord("ghostly"))!.saved;
     await server.node.updateSettings({ settings: { nick: "Miguel" } });

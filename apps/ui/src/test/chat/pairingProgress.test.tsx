@@ -521,6 +521,14 @@ describe("the connection icon while pairing (the header's only connection elemen
     expect(screen.getByTestId("connection-menu")).not.toHaveAttribute("open");
   });
 
+  // It kept the desktop's 36 px on a phone, under the transport rows' 44: in px, as phoneTargetsPx wants (#8056).
+  it("Show pairing progress is a 44 px target on a phone", async () => {
+    const { engine, user } = renderApp(<Pairing inviter onShow={() => {}} />);
+    show(published, engine);
+    await user.click(icon());
+    expect(screen.getByTestId("connection-show-pairing")).toHaveClass("touch:min-h-[44px]");
+  });
+
   it("goes back to the plain icon once live", () => {
     const { engine } = renderApp(<Pairing inviter />);
     for (const link of [published, knocked, connecting, live]) show(link, engine);
@@ -857,6 +865,20 @@ describe("a chat that already delivers over the DHT ends its scene, whatever the
     show(live, engine);
     expect(scene()).toBeNull();
     expect(icon()).toHaveAccessibleName("Connection options: Connected · WebRTC");
+  });
+
+  // The wait is timed, not read off the clock: a clock set back an hour during it (the system's time corrected) kept the
+  // pairing steps up for that hour, the chat behind them, though its texts already went over the DHT.
+  it("after the same short wait when the clock is set back during it", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const { engine } = renderApp(<Chat />);
+    show({ ...published, textDelivery: "dht" }, engine);
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(scene()).not.toBeNull();
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    act(() => vi.advanceTimersByTime(7_100));
+    expect(scene()).toBeNull();
+    expect(icon()).toHaveAttribute("data-pairing", "on-dht");
   });
 
   it("the inviter too, once its contact is there and texts go over the DHT", () => {
