@@ -70,9 +70,6 @@ export function enrollDigits(transcriptHash: string, inviterKey: Uint8Array, joi
   return String(bits % 1_000_000).padStart(6, "0");
 }
 
-/** "482913" as people read it: "482 913". */
-export const formatEnrollDigits = (digits: string): string => `${digits.slice(0, 3)} ${digits.slice(3)}`;
-
 /** What a hello says of the device that joins. */
 export interface EnrollHello {
   key: Uint8Array;
@@ -129,6 +126,10 @@ export interface EnrollNetwork {
   /** The relay a browser reaches the HyperDHT through (a new standby web app's device links offer HyperDHT through it). */
   hyperdhtRelay?: string;
   iceServers?: { urls: string; username?: string; credential?: string }[];
+  /** The push relay a standby web app wakes another device through. */
+  pushRelay?: string;
+  /** "Hide my IP from contacts" is on: a standby Desktop keeps its DHT node closed. */
+  relayOnly?: boolean;
 }
 
 const texts = (value: unknown, max: number): value is string[] => Array.isArray(value) && value.length <= max && value.every((v) => typeof v === "string" && v.length <= 2048);
@@ -142,6 +143,8 @@ function readEnrollNetwork(value: unknown): EnrollNetwork | null {
   if (n.relays !== undefined && !texts(n.relays, 16)) return null;
   if (n.irohRelays !== undefined && !texts(n.irohRelays, 4)) return null;
   if (n.hyperdhtRelay !== undefined && (typeof n.hyperdhtRelay !== "string" || n.hyperdhtRelay.length > 2048)) return null;
+  if (n.pushRelay !== undefined && (typeof n.pushRelay !== "string" || n.pushRelay.length > 2048)) return null;
+  if (n.relayOnly !== undefined && typeof n.relayOnly !== "boolean") return null;
   if (n.iceServers !== undefined) {
     if (!Array.isArray(n.iceServers) || n.iceServers.length > 8) return null;
     for (const server of n.iceServers as Record<string, unknown>[]) {
@@ -156,6 +159,8 @@ function readEnrollNetwork(value: unknown): EnrollNetwork | null {
     ...(n.irohRelays ? { irohRelays: [...n.irohRelays as string[]] } : {}),
     ...(n.hyperdhtRelay ? { hyperdhtRelay: n.hyperdhtRelay as string } : {}),
     ...(n.iceServers ? { iceServers: (n.iceServers as Record<string, string>[]).map((s) => ({ urls: s.urls, ...(s.username !== undefined ? { username: s.username } : {}), ...(s.credential !== undefined ? { credential: s.credential } : {}) })) } : {}),
+    ...(n.pushRelay ? { pushRelay: n.pushRelay as string } : {}),
+    ...(n.relayOnly === true ? { relayOnly: true } : {}),
   };
 }
 

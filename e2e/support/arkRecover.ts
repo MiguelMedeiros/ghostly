@@ -43,9 +43,13 @@ export async function recoverExpiredArk(panel: Locator, who: string, balance: ()
 /**
  * Expired sats swept but too few for a recovery of their own (`ark-small`): still the wallet's, recovered with the
  * next coins that expire. A receiver gets these when a small payment was made from coins about to expire.
+ * 0 too when the row goes while it is read: the wallet's poll saw more coins expire and shows Recover instead
+ * (`ark-recoverable`), which the next `recoverExpiredArk` presses.
  */
 export async function smallExpiredArk(panel: Locator): Promise<number> {
   const row = panel.getByTestId("ark-small");
   if (!(await row.isVisible())) return 0;
-  return Number(/\d[\d.,\s]*/.exec(await row.innerText())?.[0].replace(/[^\d]/g, "") ?? NaN);
+  const text = await row.innerText({ timeout: 1_000 }).catch(() => null);
+  if (text === null) return 0;
+  return Number(/\d[\d.,\s]*/.exec(text)?.[0].replace(/[^\d]/g, "") ?? NaN);
 }

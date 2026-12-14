@@ -334,11 +334,22 @@ export function withViewerPolicy(headers: HeaderList, relayOnly = false): Header
 }
 
 /**
+ * Whether `url` is on the target's origin, or on the same scheme and port under another loopback name: an app that
+ * builds its redirects from its own base URL says `127.0.0.1` while the contact shared `localhost`. The location only
+ * goes back as a path, and the next request still goes to the target, so it reaches nothing else.
+ */
+function onTargetOrigin(url: URL, target: LocalTarget): boolean {
+  if (url.origin === target.origin) return true;
+  const own = new URL(target.origin);
+  return url.protocol === own.protocol && url.port === own.port && LOOPBACK_HOSTS.has(url.hostname);
+}
+
+/**
  * Turns `http://localhost:3400/base/x` into `/x` so the client never learns or
  * follows the local address. Null when the location is not on the target origin
- * and under its base path. A relative one (`edit`, `?page=2`, `../x`) is read
- * against `from`, the local URL of the request it answers, as a browser reads it;
- * without one, against the base path.
+ * (or its port under another loopback name) and under its base path. A relative
+ * one (`edit`, `?page=2`, `../x`) is read against `from`, the local URL of the
+ * request it answers, as a browser reads it; without one, against the base path.
  */
 export function relativizeLocation(location: string, target: LocalTarget, from?: string): string | null {
   let url: URL;
@@ -347,7 +358,7 @@ export function relativizeLocation(location: string, target: LocalTarget, from?:
   } catch {
     return null;
   }
-  if (url.origin !== target.origin || url.username || url.password) return null;
+  if (!onTargetOrigin(url, target) || url.username || url.password) return null;
   let path = url.pathname;
   if (target.basePath) {
     if (path !== target.basePath && !path.startsWith(`${target.basePath}/`)) return null;
@@ -409,6 +420,7 @@ interface HostStream {
   frame: HttpRequestFrame;
   service: HostedHttpService;
   url: string;
+  /** Full slabs of `BODY_SLAB_BYTES` and the one being filled: a body costs its bytes, however small its chunks. */
   body: Uint8Array[];
   bodyBytes: number;
   /** Body bytes since the pace was last checked. */
@@ -416,6 +428,29 @@ interface HostStream {
   abort: AbortController;
   started: boolean;
   paceTimer?: ReturnType<typeof setTimeout>;
+}
+
+const BODY_SLAB_BYTES = 64 * 1024;
+
+/** Copied into the last slab, not kept as its own array: a body in 1-byte chunks would weigh many times its size. */
+function appendBody(stream: HostStream, payload: Uint8Array): void {
+  for (let at = 0; at < payload.length; ) {
+    const filled = stream.bodyBytes % BODY_SLAB_BYTES;
+    if (filled === 0) stream.body.push(new Uint8Array(BODY_SLAB_BYTES));
+    const n = Math.min(payload.length - at, BODY_SLAB_BYTES - filled);
+    stream.body[stream.body.length - 1]!.set(payload.subarray(at, at + n), filled);
+    at += n;
+    stream.bodyBytes += n;
+  }
+}
+
+function joinBody(stream: HostStream): Uint8Array {
+  const body = new Uint8Array(stream.bodyBytes);
+  stream.body.forEach((slab, i) => {
+    const offset = i * BODY_SLAB_BYTES;
+    body.set(slab.subarray(0, Math.min(BODY_SLAB_BYTES, body.length - offset)), offset);
+  });
+  return body;
 }
 
 export class HttpHost {
@@ -485,10 +520,9 @@ export class HttpHost {
       this.end(stream);
       return this.fail(chunk.id, 503, "busy", "Too many request bodies at once.");
     }
-    stream.bodyBytes += bytes;
+    appendBody(stream, chunk.payload);
     this.heldBodyBytes += bytes;
     stream.movedBytes += bytes;
-    if (chunk.payload.length > 0) stream.body.push(chunk.payload.slice());
     if (chunk.end) void this.run(stream);
   }
 
@@ -554,6 +588,7 @@ export class HttpHost {
   private release(stream: HostStream): void {
     this.live.delete(stream);
     this.heldBodyBytes -= stream.bodyBytes;
+    stream.body = [];
     stream.bodyBytes = 0;
   }
 
@@ -584,8 +619,8 @@ export class HttpHost {
     const { frame, service } = stream;
     const timeout = setTimeout(() => stream.abort.abort(), LIMITS.requestTimeoutMs);
     let headersSent = false;
-    // The chunks go once joined, so a body is held once while the local service reads it.
-    const body = stream.body.length > 0 ? concatBytes(...stream.body) : null;
+    // The slabs go once joined, so a body is held once while the local service reads it.
+    const body = stream.bodyBytes > 0 ? joinBody(stream) : null;
     stream.body = [];
 
     try {
@@ -732,6 +767,11 @@ export interface ClientResponse {
   body: AsyncIterable<Uint8Array>;
   /** Collects the whole body, bounded by `maxResponseBytes`. */
   bytes(): Promise<Uint8Array>;
+  /**
+   * Settles with the error the body ends in (let go unread, reset, timed out, the link closed), read up to it or not:
+   * a reader that waits on someone else before reading on learns of it. Never settles for a body that arrived whole.
+   */
+  failed?: Promise<Error>;
 }
 
 export class GhostlyHttpError extends Error {
@@ -749,61 +789,108 @@ interface ClientStream {
   headersTimer?: ReturnType<typeof setTimeout>;
   idleTimer?: ReturnType<typeof setTimeout>;
   unreadCheck?: ReturnType<typeof setTimeout>;
+  paceTimer?: ReturnType<typeof setTimeout>;
   queue: BodyQueue | null;
   received: number;
+  /** Bytes received since the last pace check (`watchPace`). */
+  movedBytes: number;
   maxBytes: number;
 }
 
+/** What a queued chunk counts toward the unread bounds: its payload, and at least what keeping it costs. */
+const countedBytes = (chunk: Uint8Array) => Math.max(chunk.length, LIMITS.minUnreadChunkBytes);
+
 class BodyQueue implements AsyncIterable<Uint8Array> {
   private chunks: Uint8Array[] = [];
+  /** The next chunk to read: read by index, as `shift` on a long queue takes time in its length for each one. */
+  private head = 0;
   private done = false;
   private error: Error | null = null;
   private wake: (() => void) | null = null;
+  /** Its reader stopped reading before the end. */
+  private left = false;
   /** Bytes received and not yet read. */
   held = 0;
   /** Bytes read so far, all told. */
   taken = 0;
+  private fail!: (error: Error) => void;
+  /** `ClientResponse.failed`. */
+  readonly failed = new Promise<Error>((resolve) => (this.fail = resolve));
 
   /** `all`: what every queue of the same client holds, kept with this one's. */
   constructor(private readonly all: { held: number }) {}
 
+  /**
+   * The one way queued bytes leave unread (an error end, `drop`, a reader that left): they come off the client's total
+   * as `held` goes to 0 with them, so a second end takes nothing more off.
+   */
+  private release(): void {
+    this.chunks = [];
+    this.head = 0;
+    this.all.held -= this.held;
+    this.held = 0;
+  }
+
   push(chunk: Uint8Array): void {
+    // Its reader left: nobody takes what still arrives, so it is neither kept nor counted.
+    if (this.left) return;
     this.chunks.push(chunk);
-    this.held += chunk.length;
-    this.all.held += chunk.length;
+    this.held += countedBytes(chunk);
+    this.all.held += countedBytes(chunk);
     this.wake?.();
   }
 
+  /**
+   * Ends the body. One that ends in an error (let go, reset, timed out, the link closed) is read no further: what it
+   * still holds goes at once, as with `drop`, and the reader gets the error.
+   */
   finish(error?: Error): void {
     if (this.done) return;
+    if (error) return this.drop(error);
     this.done = true;
-    this.error = error ?? null;
     this.wake?.();
   }
 
   /** Lets go of what was not read yet, ended or not: the reader gets `error` in its place. */
   drop(error: Error): void {
-    this.chunks = [];
-    this.all.held -= this.held;
-    this.held = 0;
+    this.release();
     this.done = true;
     this.error = error;
+    this.fail(error);
     this.wake?.();
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<Uint8Array> {
-    for (;;) {
-      while (this.chunks.length > 0) {
-        const chunk = this.chunks.shift()!;
-        this.held -= chunk.length;
-        this.all.held -= chunk.length;
-        this.taken += chunk.length;
-        yield chunk;
+    try {
+      for (;;) {
+        while (this.head < this.chunks.length) {
+          const chunk = this.chunks[this.head++]!;
+          // Read to its end, the queue starts over; a long one read slowly sheds what was read now and then.
+          if (this.head === this.chunks.length) {
+            this.chunks = [];
+            this.head = 0;
+          } else if (this.head >= 1024 && this.head * 2 >= this.chunks.length) {
+            this.chunks = this.chunks.slice(this.head);
+            this.head = 0;
+          }
+          this.held -= countedBytes(chunk);
+          this.all.held -= countedBytes(chunk);
+          this.taken += chunk.length;
+          yield chunk;
+        }
+        if (this.error) throw this.error;
+        if (this.done) return;
+        await new Promise<void>((resolve) => (this.wake = resolve));
+        this.wake = null;
       }
-      if (this.error) throw this.error;
-      if (this.done) return;
-      await new Promise<void>((resolve) => (this.wake = resolve));
-      this.wake = null;
+    } finally {
+      // Left before the end (a `for await` broken out of, as the web opener does on "cancel"): what is queued goes, and
+      // a later read gets an error rather than a body with a hole in it.
+      if (!this.done || this.head < this.chunks.length) {
+        this.left = true;
+        this.release();
+        this.error ??= new GhostlyHttpError("aborted", "Response body let go");
+      }
     }
   }
 }
@@ -864,6 +951,7 @@ export class HttpClient {
         reject,
         queue: null,
         received: 0,
+        movedBytes: 0,
         maxBytes: request.maxResponseBytes ?? LIMITS.maxResponseBodyBytes,
       };
       this.streams.set(id, stream);
@@ -916,10 +1004,12 @@ export class HttpClient {
       headers: frame.h,
       body: queue,
       bytes: async () => {
+        if (this.streams.get(frame.id) === stream && !stream.paceTimer) this.watchPace(frame.id, stream);
         const parts: Uint8Array[] = [];
         for await (const part of queue) parts.push(part);
         return concatBytes(...parts);
       },
+      failed: queue.failed,
     });
   }
 
@@ -928,13 +1018,16 @@ export class HttpClient {
     if (!stream?.queue) return;
 
     stream.received += chunk.payload.length;
+    stream.movedBytes += chunk.payload.length;
     if (stream.received > stream.maxBytes) {
       return this.abort(chunk.id, new GhostlyHttpError("response-too-large", "Response body too large"));
     }
     if (chunk.payload.length > 0) stream.queue.push(chunk.payload.slice());
-    if (stream.queue.held > LIMITS.maxUnreadResponseBytes) {
-      // Many responses read slowly add up: past the client's bound, one over its own is let go without a turn.
-      if (this.unread.held > LIMITS.maxClientUnreadResponseBytes) return this.dropUnread(chunk.id, stream.queue);
+    const clientOver = this.unread.held > LIMITS.maxClientUnreadResponseBytes;
+    if (stream.queue.held > LIMITS.maxUnreadResponseBytes || clientOver) {
+      // Many responses read slowly add up: past the client's bound, one over its own is let go without a turn, and one
+      // under it (answers that arrive whole, each under the bound, and are never read) gets `unreadStallMs`.
+      if (clientOver && stream.queue.held > LIMITS.maxUnreadResponseBytes) return this.dropUnread(chunk.id, stream.queue);
       this.checkUnread(chunk.id, stream, stream.queue);
     }
     if (chunk.end) this.finish(chunk.id);
@@ -944,15 +1037,16 @@ export class HttpClient {
   /**
    * Nothing tells the peer to slow down, and its last chunk frees the slot: a reader that stalls (a contact's page that
    * never reads what it fetched) would have the whole body held here, one per request it leaves unread. Past the bound
-   * the reader gets `unreadStallMs`, as a link that hands over many chunks at once leaves it no turn: one that took
-   * something in it is looked at again, one that took nothing has the response reset and what it held let go.
+   * (its own, or the client's for all its responses) the reader gets `unreadStallMs`, as a link that hands over many
+   * chunks at once leaves it no turn: one that took something in it is looked at again, one that took nothing has the
+   * response reset and what it held let go.
    */
   private checkUnread(id: number, stream: ClientStream, queue: BodyQueue): void {
     if (stream.unreadCheck) return;
     const taken = queue.taken;
     stream.unreadCheck = setTimeout(() => {
       stream.unreadCheck = undefined;
-      if (queue.held <= LIMITS.maxUnreadResponseBytes) return;
+      if (queue.held <= LIMITS.maxUnreadResponseBytes && (queue.held === 0 || this.unread.held <= LIMITS.maxClientUnreadResponseBytes)) return;
       if (queue.taken > taken) return this.checkUnread(id, stream, queue);
       this.dropUnread(id, queue);
     }, LIMITS.unreadStallMs);
@@ -984,11 +1078,24 @@ export class HttpClient {
     );
   }
 
+  /**
+   * A body read whole (`bytes()`) that brings less than `minResponseBodyBytesPerIdle` in a `bodyIdleTimeoutMs` is let
+   * go, even if it trickles: its reader passed no signal (a viewer's answer), so nothing else would free the slot.
+   */
+  private watchPace(id: number, stream: ClientStream): void {
+    stream.movedBytes = 0;
+    stream.paceTimer = setTimeout(() => {
+      if (stream.movedBytes >= LIMITS.minResponseBodyBytesPerIdle) return this.watchPace(id, stream);
+      this.abort(id, new GhostlyHttpError("timeout", "Response body timed out"));
+    }, LIMITS.bodyIdleTimeoutMs);
+  }
+
   private finish(id: number): void {
     const stream = this.streams.get(id);
     if (!stream) return;
     clearTimeout(stream.headersTimer);
     clearTimeout(stream.idleTimer);
+    clearTimeout(stream.paceTimer);
     this.streams.delete(id);
     stream.queue?.finish();
     this.release();
@@ -999,6 +1106,7 @@ export class HttpClient {
     if (!stream) return;
     clearTimeout(stream.headersTimer);
     clearTimeout(stream.idleTimer);
+    clearTimeout(stream.paceTimer);
     this.streams.delete(id);
     if (stream.queue) stream.queue.finish(error);
     else stream.reject(error);

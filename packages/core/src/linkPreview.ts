@@ -54,8 +54,12 @@ const LINK_CLOSERS: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
 export const LINK_STOP_CHARS = "、。〈-】！（），：；？،؛؟۔";
 const LINK_STOP = new RegExp(`[${LINK_STOP_CHARS}]`);
 
-/** What a link leaves out at its end: a sentence's punctuation ("…", "»", "”" too), never a path's "/". */
-export const LINK_TRAILING = /[.,;:!?'"*_>…»’”]/;
+/**
+ * What a link leaves out at its end: a sentence's punctuation ("…", "»", "”" too), never a path's "/". The closing
+ * quotes are each language's: "“", "‘", "«" and "‹" close a quote in German, Czech or Danish ("„…“", "»…«"), "›" a
+ * Swiss or French one ("‹…›").
+ */
+export const LINK_TRAILING = /[.,;:!?'"*_>…»’”“‘«‹›]/;
 
 /**
  * What a chat puts right after a link with no space and no address ends with: an emoji ("https://x.example/a🔥", with
@@ -91,7 +95,9 @@ export function linkStop(url: string): string {
 /**
  * A link ends where the sentence around it takes over: trailing punctuation ("see https://x.example/a.", in any of
  * the app's languages), an emoji or invisible character (`linkTail`) and a closing bracket or quote the link did not
- * open ("(https://x.example/a)") are left as text. The same rule as the message bubble's links.
+ * open ("(https://x.example/a)") are left as text, and so is a doubled `~~` or `||` closing the strike or spoiler the
+ * link sits in. The message bubble's links, the composer's preview and the receiver's check of it all end a link here,
+ * so a card opens the link the bubble does.
  */
 export function linkEnd(whole: string): string {
   return trimEnd(whole, true);
@@ -117,9 +123,11 @@ function trimEnd(whole: string, tails: boolean): string {
     const opener = LINK_CLOSERS[last];
     const tail = tails ? linkTail(url, end) : directionTail(url, end);
     if (tail) { end -= tail; continue; }
-    if (!LINK_TRAILING.test(last) && !(opener && count[last] > count[opener])) break;
-    if (opener) count[last]--;
-    end--;
+    if (LINK_TRAILING.test(last) || (opener && count[last] > count[opener])) {
+      if (opener) count[last]--;
+      end--;
+    } else if ((last === "~" || last === "|") && url[end - 2] === last) end -= 2;
+    else break;
   }
   return url.slice(0, end);
 }

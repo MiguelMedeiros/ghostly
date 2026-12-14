@@ -5,6 +5,8 @@
     "boarding": "可从任何 Bitcoin 钱包发送。确认后会自动转入 Ark，这需要 Ghostly 保持打开。",
     "boardingRegtest": "在本地 regtest 服务器上，存款需手动结算到 Ark。",
     "expired": "{{amount}} {{unit}} 在续期前已过期。它们仍然属于你：取回后即可再次使用。",
+    "expired_one": "{{amount}} {{unit}} 在续期前已过期。它仍然属于你：取回后即可再次使用。",
+    "expired_other": "{{amount}} {{unit}} 在续期前已过期。它们仍然属于你：取回后即可再次使用。",
     "explorer": "Bitcoin 浏览器 API",
     "incoming": "{{amount}} {{unit}} 正从链上存款转入",
     "networkLabel": "Ark 网络",
@@ -16,8 +18,12 @@
     "renewalRegtest": "在 regtest 上关闭",
     "small": "{{amount}} {{unit}} 已过期，数额太小，无法单独取回。它们会与下一批过期的币一起取回。",
     "smallInfo": "一次取回只生成一枚币，而 Ark 服务器不会生成低于最小面额的币。这些 sats 仍然属于你。",
+    "small_one": "{{amount}} {{unit}} 已过期，数额太小，无法单独取回。它会与下一批过期的币一起取回。",
+    "small_other": "{{amount}} {{unit}} 已过期，数额太小，无法单独取回。它们会与下一批过期的币一起取回。",
     "sweeping": "{{amount}} {{unit}} 已过期。Ark 服务器清扫其批次后即可取回。",
     "sweepingInfo": "已过期的币仍然属于你。Ark 服务器会先把它们的批次收回到链上，通常要一小时以上。之后，“取回”会把它们移入新的批次。",
+    "sweeping_one": "{{amount}} {{unit}} 已过期。Ark 服务器清扫其批次后即可取回。",
+    "sweeping_other": "{{amount}} {{unit}} 已过期。Ark 服务器清扫其批次后即可取回。",
     "useProvider": "使用此服务商"
   },
   "away": {
@@ -87,6 +93,8 @@
     "networkReal": "真实比特币，在 Second 的服务器上",
     "onchain": "{{amount}} {{unit}} 在链上，尚未转入 Ark。转移是一笔链上交易：会扣除其手续费。",
     "onchainNote": "从任何 Bitcoin 钱包发送，确认后再转入 Ark。",
+    "onchain_one": "{{amount}} {{unit}} 在链上，尚未转入 Ark。转移是一笔链上交易：会扣除其手续费。",
+    "onchain_other": "{{amount}} {{unit}} 在链上，尚未转入 Ark。转移是一笔链上交易：会扣除其手续费。",
     "pending": "{{amount}} {{unit}} 待处理（一轮、一次登船或一笔 Lightning 付款）：属于你，但暂不可用",
     "phraseNote": "短语可找回 Second 的服务器为此钱包保存的内容；付款记录来自备份文件。",
     "read": "查看",
@@ -198,7 +206,10 @@
       "noFee": "无手续费",
       "none": "暂无记录",
       "note": {
+        "notSent": "一笔付款未发出",
+        "paidRequest": "已支付联系人的请求",
         "paymentFailed": "一笔闪电网络付款失败",
+        "paymentFailedFor": "付款失败：{{note}}",
         "requestPaid": "通过闪电网络支付的请求",
         "testCoins": "来自测试铸币所的测试币"
       }
@@ -210,8 +221,57 @@
     "mints": "铸币厂",
     "mintsHint": "铸币厂保管你的 sats。只放零花钱。",
     "newAmount": "更改金额",
+    "onchain": {
+      "bdkBadge": "我的比特币钱包",
+      "cashuSpent": "消耗的 Cashu 凭证总额",
+      "changeTarget": "更改",
+      "confirmWhat": "{{amount}} {{unit}} 至比特币（手续费：{{fee}} {{feeUnit}}）",
+      "copyTxid": "复制 txid",
+      "destinationLabel": "比特币一层目标地址",
+      "errorNext": "请检查余额与网络连接后重试。",
+      "errorTitle": "无法准备比特币提现。",
+      "explorerLink": "在区块浏览器查看",
+      "feeAboveCap": "网络或铸币厂手续费超出此次提现预算。",
+      "heading": "提现至比特币一层",
+      "invalidAddress": "不是有效的比特币链上地址。",
+      "minAmount": "此路径最低金额：{{amount}} {{unit}}。",
+      "mintFeeReserve": "铸币厂闪电 / 熔毁手续费预留",
+      "mintNoOnchain": "此铸币厂无法直接支付到比特币。",
+      "mintNoOnchainNext": "请使用支持链上支付的铸币厂，或通过闪电网络发送。",
+      "netArriving": "一层实际到账净额",
+      "networkMismatchMainnet": "这是测试网比特币地址。请切换到测试网 Cashu 钱包进行支付。",
+      "networkMismatchTestnet": "这是主网比特币地址。请切换到主网 Cashu 钱包进行支付。",
+      "noBitcoinWallet": "请先配置您的比特币钱包卡片，或直接粘贴比特币地址。",
+      "notEnoughAtOneMint": "没有一个铸币厂有足够的 sats 完成此次提现。",
+      "notEnoughAtOneMintMost": "一次提现只从一个铸币厂支付，能支付的铸币厂最多持有 {{amount}} {{unit}}。请降低金额。",
+      "notEnoughAtOneMintNext": "一次提现只从一个铸币厂支付。请降低金额。",
+      "quoteExpired": "该报价已过期：手续费和汇率会变动。",
+      "quoteExpiredNext": "请重新查看提现报价以获取新的报价。",
+      "quoting": "正在获取报价…",
+      "recover": "重试 / 恢复",
+      "recovering": "正在恢复…",
+      "reviewQuote": "查看提现报价",
+      "routeBoltz": "非托管 Taproot 原子互换 (Boltz v2)",
+      "routeNut05": "铸币厂直接链上熔毁 (NUT-05)",
+      "sendToMyBitcoin": "发送到我的比特币钱包",
+      "settledDone": "提现交易已广播至比特币一层。",
+      "stateClaimed": "已在比特币一层认领",
+      "stateClaiming": "正在广播一层认领交易…",
+      "stateFailed": "互换已停止",
+      "stateFailedRecoverable": "已暂停：可重试或恢复",
+      "stateLockupSeen": "链上已锁定 Taproot HTLC…",
+      "stateMelting": "正在铸币厂熔毁 ecash…",
+      "stateQuoting": "正在计算路径报价…",
+      "stateRefunded": "已过期并退回",
+      "swapAndMinerFee": "互换服务费 + L1 认领矿工费 ({{rate}} sat/vB)",
+      "swapsHeading": "一层互换进度",
+      "txidCopied": "已复制！",
+      "txidLabel": "一层 txid",
+      "withdrawButton": "提现 {{amount}} {{unit}}",
+      "withdrawing": "正在提现…"
+    },
     "paid": "已付款。",
-    "pastePlaceholder": "粘贴 Lightning 发票、Lightning 地址或 ecash 代币",
+    "pastePlaceholder": "粘贴闪电网络发票、比特币地址、闪电地址或 ecash 代币",
     "payAmount": "支付 {{amount}} {{unit}}",
     "payFailed": "付款失败：收款方没有收到付款。",
     "payFailedBack": "为这笔付款预留的金额已回到你的余额。",
@@ -249,6 +309,7 @@
       "fee": "失败付款的手续费",
       "lightningIn": "通过 Lightning 收款",
       "lightningOut": "通过 Lightning 付款",
+      "onchainOut": "已提现至比特币",
       "reclaimed": "取回了一笔付款"
     },
     "unconfirmed": "{{amount}} {{unit}} 未确认",
@@ -314,6 +375,7 @@
     "kindChat": "{{kind}} · 聊天",
     "leave": "退出",
     "leaveHint": "仅当其中没有资金且没有进行中的付款时",
+    "left": "你已退出 {{name}}。",
     "line": "{{name}} · {{network}}",
     "lineTest": "{{name}} · {{network}} · 测试币，没有价值",
     "lnHint": "让 Lightning 卡通过此联盟付款和收款",
@@ -703,7 +765,8 @@
               "bip84": "原生 SegWit (BIP84, bc1q…)"
             }
           }
-        }
+        },
+        "label": "BDK 钱包"
       },
       "bitcoind": {
         "description": "你自己的 Bitcoin Core 节点上的钱包，通过其 RPC 连接。密钥由你的节点持有并签名。需要桌面应用。",
@@ -730,7 +793,8 @@
         "description": "通过 Breez SDK 使用的 Spark 自托管 Lightning 钱包。其恢复短语密封在本设备上；sats 由你持有。"
       },
       "cashu-mint": {
-        "description": "发票款项存入你的 Cashu 余额，也从中支付。sats 由 mint 保管。"
+        "description": "发票款项存入你的 Cashu 余额，也从中支付。sats 由 mint 保管。",
+        "label": "Cashu 铸币厂"
       },
       "core-lightning": {
         "description": "你自己的 Core Lightning 节点，通过 Commando 和 rune 连接。sats 由你的节点持有。Web 应用只能通过 wss:// 访问它。",
@@ -767,7 +831,8 @@
             "help": "LND 的 REST 端口（restlisten，默认 8080）。在浏览器中，节点必须用 restcors 允许本应用，并拥有浏览器信任的证书；桌面应用两者都不需要。",
             "label": "REST 地址"
           }
-        }
+        },
+        "label": "LND 节点"
       },
       "nwc": {
         "description": "通过 NWC URI 连接的钱包（Alby Hub、节点的 NWC 服务、托管钱包）。sats 由该钱包持有，手续费上限也由它自己设定：是否托管取决于钱包。",
@@ -779,7 +844,8 @@
         }
       },
       "webln": {
-        "description": "本浏览器中的 Lightning 钱包（Alby 等）。sats 由该钱包持有，付款前它会先询问你。"
+        "description": "本浏览器中的 Lightning 钱包（Alby 等）。sats 由该钱包持有，付款前它会先询问你。",
+        "label": "浏览器钱包（WebLN）"
       }
     },
     "reconfigured": "{{name}} 现在使用该服务器。",
