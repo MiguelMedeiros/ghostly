@@ -224,6 +224,7 @@ function textResponse(body: string, status = 200): Response {
 }
 
 const SIGNET_GENESIS = "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6";
+const MUTINYNET_BLOCK_1 = "000002855893a0a9b24eaffc5efc770558a326fee4fc10c9da22fc19cd2954f9";
 
 /** Block 0 of the chain a test Esplora serves (`/block-height/0`): local ones are regtest, public ones by host and path. */
 function blockZero(url: string): Response {
@@ -1756,8 +1757,9 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     let boltzTimeoutHeight = 1_020; // delta = 20 < 36 when tip = 1000!
     const tipCheckFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
-      // This local Esplora stands for a Mutinynet one: a signet's block 0.
+      // This local Esplora stands for a Mutinynet one: a signet's block 0, and Mutinynet's block 1.
       if (url.endsWith("/block-height/0")) return textResponse(SIGNET_GENESIS);
+      if (url.endsWith("/block-height/1")) return textResponse(MUTINYNET_BLOCK_1);
       if (url === `${esploraUrl}/fee-estimates`) return jsonResponse({ "3": 2 });
       if (url === `${esploraUrl}/blocks/tip/height`) {
         return esploraTipOk ? textResponse("1000") : textResponse("down", 503);
