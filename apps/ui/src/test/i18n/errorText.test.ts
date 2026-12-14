@@ -756,6 +756,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["The subkey that signed (0123456789ABCDEF0123456789ABCDEF01234567) has been revoked when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed (${sub.getFingerprint().toUpperCase()}) has been revoked${past}.`"],
   ["The subkey that signed expired on 2025-01-01.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed expired on ${expiry.toISOString().slice(0, 10)}${past}.`"],
   ["The subkey that signed expired on 2025-01-01 when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed expired on ${expiry.toISOString().slice(0, 10)}${past}.`"],
+  ["This signature expired on 2025-01-01. Sign the statement again.", `${BROWSER}/proofs/openpgp.ts`, "}. Sign the statement again.`"],
   ["The subkey that signed is not a valid signing subkey.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed is not a valid signing subkey${past}.`"],
   ["The subkey that signed is not a valid signing subkey when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed is not a valid signing subkey${past}.`"],
   ["The key that signed is not a valid signing key.", `${BROWSER}/proofs/openpgp.ts`, "`The key that signed is not a valid signing key${past}.`"],
