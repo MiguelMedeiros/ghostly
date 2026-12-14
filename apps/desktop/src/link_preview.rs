@@ -63,22 +63,19 @@ pub fn is_public(ip: IpAddr) -> bool {
                 return is_public_v4(v4);
             }
             let first = v6.segments()[0];
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                // fc00::/7 unique local, fe80::/10 link-local, 2001:db8::/32 documentation
-                || (first & 0xfe00) == 0xfc00
-                || (first & 0xffc0) == 0xfe80
-                // fec0::/10 site-local: deprecated, still routed inside some networks
-                || (first & 0xffc0) == 0xfec0
-                || (first == 0x2001 && v6.segments()[1] == 0x0db8)
-                // ::/96 IPv4-compatible, 64:ff9b::/32 NAT64 (64:ff9b::/96 and the local-use
-                // 64:ff9b:1::/48), 2002::/16 6to4 and 2001::/32 Teredo all carry an IPv4
-                // address that a gateway may reach: refused whole.
-                || v6.segments()[..6].iter().all(|s| *s == 0)
-                || (first == 0x0064 && v6.segments()[1] == 0xff9b)
-                || first == 0x2002
-                || (first == 0x2001 && v6.segments()[1] == 0))
+            // Only 2000::/3 is global unicast. Everything outside it is refused: loopback,
+            // unspecified, multicast, fc00::/7 unique local, fe80::/10 link-local, fec0::/10
+            // site-local, ::/96 IPv4-compatible, ::ffff:0:0/96 IPv4-translated, 64:ff9b::/32
+            // NAT64, 100::/64 discard and the unassigned rest.
+            (first & 0xe000) == 0x2000
+                && !(
+                    // 2001:db8::/32 documentation
+                    (first == 0x2001 && v6.segments()[1] == 0x0db8)
+                    // 2002::/16 6to4 and 2001::/32 Teredo carry an IPv4 address that a
+                    // gateway may reach: refused whole.
+                    || first == 0x2002
+                    || (first == 0x2001 && v6.segments()[1] == 0)
+                )
         }
     }
 }
@@ -295,6 +292,31 @@ mod tests {
         }
         // Neighbours of those ranges stay public.
         for public in ["2001:4860:4860::8888", "2003::1", "2a00:1450::1"] {
+            assert!(is_public(public.parse().unwrap()), "{public}");
+        }
+    }
+
+    #[test]
+    fn only_global_unicast_ipv6_is_public() {
+        // Only 2000::/3 is global unicast, as core's isPublicAddress and the UI's isLocalHost say.
+        for private in [
+            // ::ffff:0:0/96 IPv4-translated (SIIT): 127.0.0.1 and 192.168.1.1
+            "::ffff:0:7f00:1",
+            "::ffff:0:c0a8:101",
+            // 100::/64 discard
+            "100::1",
+            "100::ffff:7f00:1",
+            // the rest of ::/8
+            "0:0:0:0:1::1",
+            "::1:0:0:7f00:1",
+            // unassigned, outside 2000::/3
+            "4000::1",
+            "5f00::1",
+            "e000::1",
+        ] {
+            assert!(!is_public(private.parse().unwrap()), "{private}");
+        }
+        for public in ["2000::1", "2c0f:fb50::1"] {
             assert!(is_public(public.parse().unwrap()), "{public}");
         }
     }

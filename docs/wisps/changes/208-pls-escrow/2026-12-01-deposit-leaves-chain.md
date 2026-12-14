@@ -1,0 +1,1 @@
+A deposit that leaves the chain unspent (replaced, dropped or reorged out) takes the escrow back to `joined` (a `disputed` escrow stays `disputed`), empties `verifiedUtxos`, sets `confirmations` to 0 and drops pending proposals, instead of keeping it funded.

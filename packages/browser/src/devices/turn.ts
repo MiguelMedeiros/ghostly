@@ -256,6 +256,12 @@ interface Held {
 /** `patch`: other fields of the device record, written in the same write as the record (enrollment drops its note there). */
 type WriteOptions = { turn?: number; release?: TurnRelease; slots?: (DeviceSlot | null)[]; patch?: DevicePatch };
 
+/**
+ * Whether a turn read made `at` is at most `maxAgeMs` old at `now`. One later than now was made before the device clock
+ * went back: it is not fresh, or it would stay so for as long as the clock went back.
+ */
+export const readWithin = (at: number | null, now: number, maxAgeMs: number): boolean => at !== null && at <= now && now - at <= maxAgeMs;
+
 export class TurnKeeper {
   private readonly store: TurnStore;
   private readonly now: () => number;
@@ -277,10 +283,10 @@ export class TurnKeeper {
 
   /**
    * Whether the last good read is at most `maxAgeMs` old (WISP 06 § When a device checks: a Mainnet spend, opening
-   * a single-writer wallet, a group commit and door duty need one under 60 seconds old).
+   * a single-writer wallet, a group commit and door duty need one under 60 seconds old; `readWithin`).
    */
   goodWithin(maxAgeMs = 60_000): boolean {
-    return this.lastGoodAt !== null && this.now() - this.lastGoodAt <= maxAgeMs;
+    return readWithin(this.lastGoodAt, this.now(), maxAgeMs);
   }
 
   /** What this device holds for the profile, or null for a `single` profile. Throws when the record cannot carry a turn. */
@@ -327,10 +333,12 @@ export class TurnKeeper {
       // and its mark (that set's own tombstone, often) belongs to no record any more. Kept, it would close the new one.
       // The read is a cheap early exit; the check that counts is made inside the write, behind a move still being
       // written. The record held stays the old one then, so nothing this check goes on to store lands on the new one.
+      // Checked against the secret the read's keys are of: the record held may be the new one already (a settle write
+      // made after the set-update landed hands it back).
       const fresh = await this.store.read(this.options.profile);
-      if (!fresh || fresh.d === held.record.d) {
-        const written = await this.store.amend(this.options.profile, { seenSequence: kept }, held.record.d);
-        if (written.d === held.record.d) held.record = written;
+      if (!fresh || fresh.d === held.d) {
+        const written = await this.store.amend(this.options.profile, { seenSequence: kept }, held.d);
+        if (written.d === held.d) held.record = written;
       }
     }
     return read;
@@ -355,9 +363,9 @@ export class TurnKeeper {
     });
   }
 
-  /** Whether a put now would be sent within `P` of the start of the read it acts on. */
+  /** Whether a put now would be sent within `P` of the start of the read it acts on (`readWithin`). */
   private readIsFresh(): boolean {
-    return this.readStartedAt !== null && this.now() - this.readStartedAt <= TURN_PUT_WINDOW_MS;
+    return readWithin(this.readStartedAt, this.now(), TURN_PUT_WINDOW_MS);
   }
 
   private async put(held: Held, payload: Uint8Array, conditions: TurnConditions, raising = held.record.state === "taking"): Promise<TurnPutReport> {
@@ -742,7 +750,9 @@ export class TurnKeeper {
         if (read.result === "other" && !read.known && read.record && read.payload && !!listed && toBase64Url(listed.key) === toBase64Url(held.ownKey)) {
           // A new device secret taken while this read was out (a `set-update`, `setUpdate.ts`): the read was of the old
           // address, and its packet is no record at the new one. Checked in the same write, so none can land between.
-          const secret = held.record.d;
+          // Against the secret the read's keys are of: the record held may be the new one already (a settle write
+          // made after the set-update landed hands it back).
+          const secret = held.d;
           held.record = await this.store.amend(this.options.profile, { turn: read.record.turn, rev: read.record.rev, turnPacket: toBase64Url(read.payload), activeSlot: read.record.active, deviceSet: adoptedSet(held.record.deviceSet, held.storedRecord, read.record, held.record.activeSlot) }, secret);
           if (held.record.d !== secret) return { kind: "wait", read };
         }

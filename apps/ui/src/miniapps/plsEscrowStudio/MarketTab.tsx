@@ -39,6 +39,7 @@ export function MarketTab({
   canSendToChat,
   sendingToChat,
   onCopyBlock,
+  onCopySecret,
   onSendBlockToChat,
   s,
   language,
@@ -49,7 +50,10 @@ export function MarketTab({
   canSendToChat: boolean;
   sendingToChat: boolean;
   onCopyBlock: (text: string) => Promise<boolean>;
-  onSendBlockToChat: (text: string) => void;
+  /** Copies the signing key as a secret; false when it was not copied. */
+  onCopySecret: (text: string) => Promise<boolean>;
+  /** Sends a signed block, with the key it was signed with: a block that holds that key is asked about first. */
+  onSendBlockToChat: (text: string, signingKey: string) => void;
   s: StudioTranslate;
   language: Language;
 }) {
@@ -499,7 +503,15 @@ export function MarketTab({
               >
                 {showSecret ? pubSecretHex : "•".repeat(32)}
               </code>
-              <CopyButton data-testid="pls-pub-copy-secret" onCopy={() => onCopyBlock(pubSecretHex)}>
+              <CopyButton
+                data-testid="pls-pub-copy-secret"
+                onCopy={async () => {
+                  // A refused sensitive copy is not made unmarked: the key is shown, to select and copy by hand.
+                  const copied = await onCopySecret(pubSecretHex);
+                  if (!copied) setShowSecret(true);
+                  return copied;
+                }}
+              >
                 {s("market.copySecretKey")}
               </CopyButton>
             </div>
@@ -520,7 +532,7 @@ export function MarketTab({
                   variant="primary"
                   data-testid="pls-pub-send-chat"
                   loading={sendingToChat}
-                  onClick={() => onSendBlockToChat(signedBlock)}
+                  onClick={() => onSendBlockToChat(signedBlock, pubSecretHex)}
                 >
                   {s("market.sendMarketToChat")}
                 </Button>
