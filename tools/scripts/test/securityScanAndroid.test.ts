@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { APK_BUILD, apkPackages, crateGradleFiles, gradlePackages, mavenNewer, tauriAndroidPackages } from "../security-scan.mjs";
+// covers: android.app.boot
 
 /**
  * The APK links more than its own build file names: each Tauri crate it builds with (tauri, the tauri-plugin-* ones)

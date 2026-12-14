@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { APPIMAGE_RUNTIME, APPIMAGE_TOOLS, download, elfSections, prepare, runtimeProblem, sha256, unexpectedTools } from "../appimage-tools.mjs";
+// covers: desktop.bundle-wiring
 
 const ROOT = join(import.meta.dirname, "../../..");
 const release = readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8");

@@ -4,6 +4,7 @@ import { irohRelayProblem } from "../src/platform/irohWeb";
 import { iceServerProblem } from "../src/shared/ice";
 import { hyperdhtRelayProblem } from "../src/shared/hyperdhtRelay";
 import { pushRelayProblem } from "../src/shared/pushRelay";
+// covers: settings.network.iroh-relays, settings.network.hyperdht-relay, push.wake.send
 
 /** What a refusal says, thrown or returned. */
 const said = (refuse: () => string | null): string => { try { return refuse() ?? ""; } catch (error) { return (error as Error).message; } };
