@@ -2392,8 +2392,9 @@ export class Apps {
 
   /**
    * One app's part of the update check (`checkNow`): its record as written; null when it is not installed any more.
-   * `unreached` when none of its publisher's files answered, every read failing for a reason that may pass, or when a
-   * store could not be read (`storesUnreached`).
+   * `unreached` when none of its publisher's files answered, every read failing for a reason that may pass, when a
+   * store could not be read (`storesUnreached`), or when an update that installs by itself was held because one of them
+   * failed so.
    */
   private async checkApp(listed: InstalledApp, stores: AddedAppStore[], storesUnreached = false): Promise<{ app: InstalledApp; outcome: AppCheckOutcome; unreached?: true } | null> {
     if (!(await this.hasBundle(listed.bytes, listed.digest, listed.manifest))) await this.fetchFiles({ ref: listed.ref }).catch(() => {});
@@ -2459,6 +2460,7 @@ export class Apps {
     // The publisher's revocations are read before a candidate is taken: a version revoked before this check is not installed.
     const revokeRead = new Set<string>();
     const reach: RevocationsReach = { answered: false, failed: false };
+    let updateHeld = false;
     // Judged with the record's and those read in this check; the record takes only those that stop one of its versions.
     let before = await this.readRevocations(app.ref, revocationUrlsOf(app), revokeRead, reach, new Set(formerOf(app)));
     const held = () => [...(app.revocations ?? []), ...(before ?? [])];
@@ -2545,6 +2547,9 @@ export class Apps {
       // Judged again with the stores as held now: a store's index read while the bundle downloaded may revoke it.
       if (this.runStatus(version, await this.heldViews(), held()).status !== "ok") { skip(); continue; }
       if (app.pending && version.sequence < app.pending.sequence) { skip(); continue; }
+      // One that installs by itself is taken only when its publisher's files answered (a file, or none there): one that
+      // failed for a reason that may pass may revoke it. The installed version stays, and the check is tried again soon.
+      if (plan.action === "install" && reach.failed) { updateHeld = true; break; }
       // A write refused (a full disk) takes nothing, but the check goes on: the revocations it read are kept below, so a
       // version revoked meanwhile stops even while its update cannot be stored. The next candidate would be refused too.
       let files: BundleFile;
@@ -2594,8 +2599,9 @@ export class Apps {
     if (current?.store !== stored.store) { const { store: _s, ...rest } = app; app = { ...rest, ...(current?.store !== undefined && { store: current.store }) }; }
     // None of its publisher's files answered (no network on the device, the host's own trouble), or a store did not:
     // not marked checked, so the check at start does not take it as fresh and the scheduled one tries again soon. One
-    // not there is an answer; a file at a commit is none (it cannot hold anything new).
-    const unreached = storesUnreached || (reach.failed && !reach.answered);
+    // not there is an answer; a file at a commit is none (it cannot hold anything new). An update held because one of
+    // them failed so is tried again as soon.
+    const unreached = storesUnreached || (reach.failed && !reach.answered) || updateHeld;
     const { revocations: _r, ...bare } = app;
     app = { ...bare, ...(merged.size && { revocations: [...merged.values()] }), ...(!unreached && { checkedAt: this.now() }) };
     // Nothing new but when it was checked, marked recently (or not marked again): not written (each Apps page visit
