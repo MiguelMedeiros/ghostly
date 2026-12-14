@@ -17,6 +17,7 @@ import type {
   EscrowSummaryView,
   EscrowView,
 } from "@ghostly/browser/engine/escrowOps";
+import { escrowExplorerTxUrl } from "@ghostly/browser/engine/escrowEsplora";
 import { ActiveEscrowBar } from "../../components/ActiveEscrowBar";
 import { ChatRow, type ChatRowProps } from "../../components/ChatRow";
 import { CreateEscrowModal } from "../../components/CreateEscrowModal";
@@ -1366,10 +1367,64 @@ describe("Security & UX hardening invariants (< 3 keys, expectedContract, disput
     expect(screen.getByTestId("escrow-card-title")).not.toHaveTextContent(
       "PRIVATE OTHER CHAT ESCROW TITLE",
     );
-    expect(screen.queryByTestId("escrow-settlement-link")).not.toBeInTheDocument();
+    expect(screen.getByTestId("escrow-settlement-link")).toHaveAttribute(
+      "href",
+      escrowExplorerTxUrl("signet", "ee".repeat(32)),
+    );
     expect(screen.getByTestId("escrow-settlement-txid")).toHaveAttribute(
       "translate",
       "no",
+    );
+  });
+
+  it("links the funding and settlement txids to the network's explorer, never to the sender's card.links", async () => {
+    const fundingTxid = "ab".repeat(32);
+    const settlementTxid = "cd".repeat(32);
+    const settledCard = makeCard({
+      state: "settled",
+      fundingTxid,
+      fundingVout: 0,
+      settlementTxid,
+      links: [
+        { label: "Funding TX", url: `https://fake-explorer.example/tx/${fundingTxid}` },
+        { label: "Settlement TX", url: `https://fake-explorer.example/tx/${settlementTxid}` },
+      ],
+    });
+    const roleKeys = {
+      buyerXonly: BUYER_XONLY,
+      sellerXonly: SELLER_XONLY,
+      arbitratorXonly: ARBITRATOR_XONLY,
+    };
+    const first = renderApp(
+      <EscrowCard card={settledCard} roleKeys={roleKeys} myRoleOverride="buyer" />,
+    );
+    expect(screen.getByTestId("escrow-settlement-link")).toHaveAttribute(
+      "href",
+      escrowExplorerTxUrl("signet", settlementTxid),
+    );
+    fireEvent.click(screen.getByTestId("escrow-details-toggle"));
+    expect(screen.getByRole("link", { name: `${fundingTxid}:0` })).toHaveAttribute(
+      "href",
+      escrowExplorerTxUrl("signet", fundingTxid),
+    );
+    first.unmount();
+
+    // The engine's own explorer URL for the txid (a custom esplora) is used when it has one.
+    const { engine } = renderApp(
+      <EscrowCard card={settledCard} linkId="group:grp_test" roleKeys={roleKeys} myRoleOverride="buyer" />,
+    );
+    engine.on("escrowStatus", () =>
+      makeView(settledCard, {
+        state: "settled",
+        settlementTxid,
+        explorerUrls: [`https://esplora.example/tx/${settlementTxid}`],
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("escrow-settlement-link")).toHaveAttribute(
+        "href",
+        `https://esplora.example/tx/${settlementTxid}`,
+      ),
     );
   });
 });

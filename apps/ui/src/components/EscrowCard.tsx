@@ -27,6 +27,7 @@ import type {
   EscrowGatedAction,
   EscrowView,
 } from "@ghostly/browser/engine/escrowOps";
+import { escrowExplorerTxUrl } from "@ghostly/browser/engine/escrowEsplora";
 import { engine } from "@ghostly/browser/platform/engine";
 import { useT } from "../contexts/I18nContext";
 import { useAppNavigation } from "../hooks/useAppNavigation";
@@ -1168,22 +1169,16 @@ export function EscrowCard({
     ? e("roles.youRole", { role: roleLabelFor(myRole) })
     : e("roles.observer");
 
-  const settlementLink = safeHttpsUrl(
-    card.links?.find(
-      (l) =>
-        l.label === e("card.settlementTx") ||
-        l.label?.toLowerCase().includes("settle") ||
-        (effectiveSettlementTxid ? l.url.includes(effectiveSettlementTxid) : false),
-    )?.url,
-  );
-  const fundingLink = safeHttpsUrl(
-    card.links?.find(
-      (l) =>
-        l.label === e("card.fundingTx") ||
-        l.label?.toLowerCase().includes("fund") ||
-        (effectiveFundingTxid ? l.url.includes(effectiveFundingTxid) : false),
-    )?.url,
-  );
+  // Built from the txid itself, never from the card's `links`: a sender could point the real-looking
+  // txid at any https host. The engine's own explorer URL for this txid (custom esplora) wins.
+  const txExplorerLink = (txid: string | undefined) => {
+    const clean = txid?.trim().toLowerCase();
+    if (!clean) return undefined;
+    const own = scopedView?.explorerUrls.find((u) => u.toLowerCase().endsWith(`/tx/${clean}`));
+    return safeHttpsUrl(own ?? escrowExplorerTxUrl(effectiveNetwork, clean, summary?.esploraUrl));
+  };
+  const settlementLink = txExplorerLink(effectiveSettlementTxid);
+  const fundingLink = txExplorerLink(effectiveFundingTxid);
 
   const faucetUrl = safeHttpsUrl(networkFaucetUrl(effectiveNetwork));
   const depositTargetSats =
