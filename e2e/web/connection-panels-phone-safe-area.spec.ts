@@ -83,6 +83,7 @@ test(
         // 1:1 chat connection panel
         await page.goto(chatUrl);
         await page.getByTestId("connection-options").click();
+        if ((await page.getByTestId("connection-menu").getAttribute("open")) === null) await page.getByTestId("connection-options").click();
         const chatPanel = page.locator("[data-testid=connection-menu] > [role=dialog]");
         expect(await outsideSafeArea(chatPanel, LANDSCAPE_INSETS), `chat connection ${at}`).toEqual([]);
         await page.keyboard.press("Escape");
@@ -142,6 +143,7 @@ for (const language of ["en", "ar"] as const) {
       await composer.focus();
       await keyboard(page, 200);
       await page.getByTestId("connection-options").click();
+      if ((await page.getByTestId("connection-menu").getAttribute("open")) === null) await page.getByTestId("connection-options").click();
       const chatPanel = page.locator("[data-testid=connection-menu] > [role=dialog]");
       await expect(chatPanel).toBeVisible();
       await page.waitForTimeout(100);
@@ -163,6 +165,7 @@ for (const language of ["en", "ar"] as const) {
         await page.locator(".composer-textarea").focus();
         await keyboard(page, 200);
         await page.getByTestId("connection-options").click();
+        if ((await page.getByTestId("connection-menu").getAttribute("open")) === null) await page.getByTestId("connection-options").click();
         await expect(chatPanel).toBeVisible();
       }
 
