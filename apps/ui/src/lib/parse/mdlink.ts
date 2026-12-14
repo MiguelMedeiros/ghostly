@@ -33,11 +33,11 @@ const NOT_A_TLD = /\.(?:[cm]?js|jsx|tsx?|json|css|html?|txt|log|csv|png|jpe?g|gi
 const FILE_IN_PATH = /\.(?:md|py|rs|sh)$/i;
 /**
  * Characters a browser reads as the dot between a host's labels, and ones that only look like it (Unicode's
- * confusables of "." and the middle, raised and word-separator dots fonts draw like it). Read before NFKC ("˙" would
- * become a space and an accent) and after it ("･" becomes "・").
+ * confusables of "." and the middle, raised, baseline, low, ring, sesame and word-separator dots fonts draw like it). Read
+ * before NFKC ("˙" would become a space and an accent) and after it ("･" becomes "・").
  */
 const DOTS =
-  /[\u00b7\u02d9\u0660\u06d4\u06f0\u0701\u0702\u0f0b\u0f0c\u1427\u16eb\u2022\u2024\u2027\u2219\u22c5\u2e30\u2e31\u2e33\u2e3c\u3002\u30fb\u318d\ua4f8\ua60e\ua78f\uff0e\uff61\u{10a50}\u{10101}\u2981\u2b1d]/gu;
+  /[\u00b0\u00b7\u02d9\u02f3\u0589\u0660\u06d4\u06f0\u0701\u0702\u0888\u0f0b\u0f0c\u1427\u16eb\u2022\u2024\u2027\u2218\u2219\u22c5\u25e6\u2d70\u2e1f\u2e30\u2e31\u2e33\u2e3c\u3002\u30fb\u318d\ua4f8\ua60e\ua78f\ufbb2\ufbb3\ufe45\uff0e\uff61\u{1091f}\u{10a50}\u{10af4}\u{10101}\u{11049}\u{1123a}\u{115c4}\u{11a41}\u{1f784}\u2981\u2b1d]/gu;
 /**
  * Combining dots below a letter ("paypaḷcom") and the ring below, which draws as one at a label's size, several on one
  * letter included: they draw in one place, so they are one dot, and none beside a written one ("paypaḷ.com"). Only
@@ -80,10 +80,27 @@ function readDots(text: string): string {
 const SPACE_BY_DOT = /[\u2000-\u200a\u202f\u205f]+(?=\.)|(?<=\.)[\u2000-\u200a\u202f\u205f]+/gu;
 /**
  * Bars a font can draw as an "l" ("paypa\u2223.com"): the vertical line, divides, Hebrew paseq, the vertical line extension,
- * the broken-circle bar, box drawing light vertical, the light vertical bar and the danda. Read after NFKC, which makes
- * the fullwidth and halfwidth ones two of these.
+ * the vertical box lines, the bracket and parenthesis extensions, the broken-circle bar, box drawing light, heavy and
+ * double vertical, the light, medium and heavy vertical bars, the dandas and shads of Devanagari and other scripts, the
+ * Aegean word separator line, the musical single barline, the CJK stroke, the broken bar, the extra-low tone bar and
+ * the vertical and side one-eighth blocks. Read after NFKC, which makes the fullwidth and halfwidth ones two of these.
  */
-const BARS = /[|\u2223\u05c0\u23d0\u23fd\u2502\u2758\u0964]/gu;
+const BARS =
+  /[|\u00a6\u02e9\u05c0\u0964\u0965\u0f0d\u0f0e\u2223\u239c\u239f\u23a2\u23a5\u23aa\u23b8\u23b9\u23d0\u23fd\u2502\u2503\u2551\u258f\u2595\u2758\u2759\u275a\u31d1\ua8ce\uaa5d\u{10100}\u{10a56}\u{11047}\u{110c0}\u{11141}\u{111c5}\u{11238}\u{1144b}\u{115c2}\u{11641}\u{11c41}\u{16a6e}\u{1d100}\u{1fb70}-\u{1fb75}]/gu;
+/**
+ * Rings a font draws like an "o" ("paypal.c\u25cbm"): the white, large, heavy and medium bold white circles, the medium
+ * small white circle, the ring operator, the white bullet and the degree sign. Some are dots too (`DOTS`): a label is
+ * read with them as written and as an "o", before NFKC, and either reading naming another host counts.
+ */
+const RINGS = /[\u00b0\u2218\u25cb\u25e6\u25ef\u26ac\u2b58\u{1f785}]/gu;
+/** The presentation forms for vertical dashes, drawn as a bar: NFKC makes them dashes, so they are read as one before. */
+const VERTICAL_DASHES = /[\ufe31-\ufe33]/gu;
+/**
+ * A mark on an ASCII letter that composes no letter with it (NFC leaves it apart: "paypal\u1dfacom", a nukta on an
+ * "l"), before a letter or digit of the same word: drawn beside the letter, it reads as the dot between a host's labels
+ * at least as well as one below. "Configurações" composes. Variation selectors and the keycap are an emoji's.
+ */
+const STRAY_MARK = /(?<=[A-Za-z\d])[^\P{M}\ufe00-\ufe0f\u20e3\u{e0100}-\u{e01ef}]+(?=[\p{L}\p{N}])/gu;
 /**
  * The same spaces between two letters or digits too ("paypal.c om"), a mark beside the space included (a
  * one-character look either side, so a run of marks costs no more than a run of letters). Some of them read as no
@@ -130,15 +147,24 @@ const CONTROL = /(?!\t)\p{Cc}/u;
  */
 export function labelMisleads(label: string, url: string): boolean {
   // A letter with a dot below ("ḷ") is drawn as the letter and U+0323, which reads as a dot: split it into both.
-  label = label.normalize("NFD");
+  const composed = label.normalize("NFC");
+  label = label.normalize("NFD").replace(VERTICAL_DASHES, "|");
   const target = hostOf(url);
   if (!target) return true;
   if (CONTROL.test(label) || new RegExp(INVISIBLE.source, "u").test(label.replace(EMOJI, ""))) return true;
-  const read = (spaces: RegExp) => readDots(readDots(label).replace(spaces, "").normalize("NFKC"));
+  // A mark that composes no letter with the ASCII letter it sits on is read as written and as a dot: only then, so a
+  // text without one costs no more readings.
+  const dotted = composed.replace(STRAY_MARK, ".");
+  const texts = dotted === composed ? [label] : [label, dotted.normalize("NFD").replace(VERTICAL_DASHES, "|")];
+  // A ring reads as an "o" in some fonts and as a ring or a dot in others: read it both ways, only when there is one.
+  const ringed = texts.map((text) => text.replace(RINGS, "o"));
+  if (ringed[0] !== label) texts.push(...ringed);
+  const read = (text: string, spaces: RegExp) => readDots(readDots(text).replace(spaces, "").normalize("NFKC"));
   // Two kinds of those spaces in one text can be one gap the eye sees and one it does not: read it at each width too.
   // Only then, so a text with one kind costs two readings.
   const kinds = new Set(label.match(TYPO_SPACE));
-  const readings = new Set([read(SPACE_BY_DOT), read(NARROW_SPACE), ...(kinds.size > 1 ? BY_WIDTH.map(read) : [])]);
+  const spaces = [SPACE_BY_DOT, NARROW_SPACE, ...(kinds.size > 1 ? BY_WIDTH : [])];
+  const readings = new Set(texts.flatMap((text) => spaces.map((s) => read(text, s))));
   // A bar reads as an "l" in some fonts and as a bar in others: either reading naming another host counts.
   for (const text of readings) for (const t of new Set([text, text.replace(BARS, "l")])) if (namesAnotherHost(t, target)) return true;
   return false;
