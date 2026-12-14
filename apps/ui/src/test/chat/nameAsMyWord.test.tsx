@@ -47,6 +47,8 @@ describe("a name that is the app's word for me", () => {
     for (const name of ["Voce", "VOCÊ", "you", "Y‍ou", "ｙｏｕ", "انت", "Tu"]) expect(othersName(name)).toBe(`“${name}”`);
     // A letter of another alphabet that looks the same: Cyrillic о, Greek ο and υ, Cyrillic у and Т, Greek Τ.
     for (const name of ["Yоu", "Yοu", "Yoυ", "уou", "Тu", "Τu", "Vосê"]) expect(othersName(name)).toBe(`“${name}”`);
+    // Armenian ս and օ, Lisu ꓬꓳꓴ, Cherokee Ꭹ, a small capital ᴜ, Coptic ⲟ, and a letter of a script no list holds.
+    for (const name of ["Yoս", "Yօս", "ꓬꓳꓴ", "Ꭹou", "Yoᴜ", "Yⲟu", "Youഠ"]) expect(othersName(name)).toBe(`“${name}”`);
     for (const name of ["Youssef", "Your mom", "Alice", "Tu Anh", "Me"]) expect(othersName(name)).toBe(name);
   });
 
@@ -109,7 +111,7 @@ describe("a group whose admin or member is named as the app calls me", () => {
     expect(authorName(group, ADMIN)).toBe("“you”");
     expect(authorName(group, ME)).toBe("You");
     expect(authorName({ ...group, formerNames: { [BOB]: "You" } }, BOB)).toBe("“You”");
-    expect(groupPayTitle({ kind: "payment", id: "p", from: ADMIN, to: OTHER } as never, group)).toBe("“you” sent Carol");
+    expect(groupPayTitle({ kind: "payment", id: "p", from: ADMIN, to: OTHER } as never, group)).toBe("\u2068“you”\u2069 sent \u2068Carol\u2069");
   });
 });
 

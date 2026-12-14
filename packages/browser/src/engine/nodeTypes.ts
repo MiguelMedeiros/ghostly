@@ -19,7 +19,7 @@ import { type StoredFile } from "../shared/idb";
 import { type DeviceGateView } from "../devices/gate";
 import { isRefusalId } from "../shared/refusals";
 import { storedSize } from "../shared/storedFiles";
-import type { EngineState, LinkView, MessageDetails, MessageFile, GroupView, Settings, StoredLink, StoredMessage, StoredPin } from "../shared/types";
+import type { EngineState, LinkView, MessageDetails, MessageFile, GroupP2PCallSignalIn, GroupView, Settings, StoredLink, StoredMessage, StoredPin } from "../shared/types";
 import { type MessageChanges } from "../shared/messageChanges";
 import { pairedWireReply } from "../shared/replies";
 import { isJoinNotice } from "../shared/edits";
@@ -100,6 +100,13 @@ export const NATIVE_FAILED_MAX_MS = 5 * 60_000;
 
 /** "Clear all data": how long taking things back from the network may hold up the clear, in all. */
 export const CLEAR_WITHDRAW_MS = 6_000;
+
+/**
+ * The app stopping right after the admin replaced a community's link (or turned it off), before any edge took that
+ * change: how long it waits for one. Without it every member kept letting people in with the old link until the
+ * admin's app ran again.
+ */
+export const LINK_OUT_MS = 5_000;
 
 /**
  * How soon the chat on screen tries again for a native slot when every one was busy (each dialling, or carrying a
@@ -818,6 +825,8 @@ export interface NodeEvents {
   /** Only what changed in a chat's or group's history; without it, `onMessages` gets the whole history on each change. */
   onMessageChanges?(linkId: string, changes: MessageChanges): void;
   onCallSignal(linkId: string, signal: string): void;
+  /** A member's WebRTC signal for this side's session in a private group's call (WISP 603), checked; never stored. */
+  onGroupP2PCallSignal?(groupId: string, signal: GroupP2PCallSignalIn): void;
   /** A contact's mini-app frame in a 1:1 chat, already checked (`apps/1`, WISP 1200 § In a chat); never stored. */
   onAppFrame?(linkId: string, event: AppFrameEvent): void;
   /** The contact's app asks for a range of a file this side's app serves (`app-ranges/1`): a page answers with `appRangeAnswer`. */

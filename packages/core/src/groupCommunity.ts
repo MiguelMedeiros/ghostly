@@ -47,6 +47,13 @@ import {
  */
 export const COMMUNITY_PROFILE = "group-community/1" as const;
 
+/**
+ * Whether a joiner takes a welcome that carries a checkpoint (WISP 903). A joiner has no known state to hold a checkpoint
+ * against, so one a former admin signed on a copy that leaves its hand-over out verifies. No app signs checkpoints yet:
+ * off until a joiner can check one; the compaction tests turn it on.
+ */
+export const COMMUNITY_CHECKPOINT_WELCOMES = { taken: false };
+
 export const COMMUNITY_LIMITS = {
   members: 256,
   chain: 2048,
@@ -1051,6 +1058,20 @@ export interface CommunityState {
   metaPast?: GroupMeta[];
 }
 
+/** My counter as `CommunitySessionHooks.saveSeq` saves it alone: my next sequence number under the commit `seqH` (full hash). */
+export interface CommunitySeq { seq: number; seqH: string }
+
+/**
+ * The state as it was last saved whole, its counter raised to the one saved alone since (`CommunitySessionHooks.saveSeq`)
+ * under the same commit: what a fleeting frame spent after the last whole save is never sealed again. One under another
+ * commit is older than the state's (a fleeting frame saves the counter alone only under the commit the state was last
+ * saved whole with) and counts for nothing; so does one below the state's.
+ */
+export function communitySeqAtLoad(state: CommunityState, saved: CommunitySeq | undefined): CommunityState {
+  if (saved && saved.seqH === state.seqH && Number.isSafeInteger(saved.seq) && saved.seq > state.seq) state.seq = saved.seq;
+  return state;
+}
+
 /**
  * `frame`: the frame the message came in, as it is kept to hand on to a member who missed it (without a live mark). An
  * app may keep it with the message it stores.
@@ -1070,6 +1091,13 @@ export interface CommunityIncomingPair { id: string; sender: string; epoch: numb
 
 export interface CommunitySessionHooks {
   save(state: CommunityState): Promise<void>;
+  /**
+   * My counter alone (`seq` under the commit `seqH`), saved for a fleeting frame I send (`fleeting`: a call's presence
+   * and signals, every few seconds through a call): its number is spent, and nothing else it changes is kept. Durable
+   * once it resolves, as `save`; the app raises the saved state's counter to it when it opens again
+   * (`communitySeqAtLoad`). Absent: the whole state is saved for each, as before.
+   */
+  saveSeq?(counter: CommunitySeq): Promise<void>;
   /** To everyone this member has an edge to (hubs relay it on). Returns how many edges took it; nothing when the host does not say. */
   broadcast(frame: CommunityFrame): number | void;
   /** To the member at the other end of an edge, if there is one: `false` when the edge did not take it. */
@@ -1164,13 +1192,23 @@ const seenKey = (e: number, h: string) => `${e}:${h}`;
  * be handed again. A place that moves no more for `COMMUNITY_LIMITS.pendingMs` (no catch-up holds it any longer) is let go.
  */
 const MESSAGE_BURST = { frames: COMMUNITY_LIMITS.store + COMMUNITY_LIMITS.lasting, bytes: COMMUNITY_LIMITS.storeBytes + COMMUNITY_LIMITS.lasting * COMMUNITY_LIMITS.textBytes * 2 };
+/** An author's commits whose let-go places a `MessagePace` keeps (they change on a rekey). */
+const GONE_KEYS = 4;
 class MessagePace {
   private frames: number = MESSAGE_BURST.frames;
   private bytes: number = MESSAGE_BURST.bytes;
   private at: number | undefined;
   private held = new Map<string, { low: number; top: number; at: number }>();
+  /**
+   * Places refused that never come again (`letGo`), per key, held up or not: a hold that goes up later, on a place
+   * below them, passes them too. As runs `[from, to]` in order, apart (a burst of a call's signals is one run however
+   * long), at most `COMMUNITY_LIMITS.replay` of them per key, of the last `GONE_KEYS` keys: while a hold is up, those
+   * nearest its `low`, so the walk from it never stops on one forgotten below others kept; else the highest.
+   */
+  private gone = new Map<string, [number, number][]>();
 
-  take(key: string, n: number, bytes: number, now: number): boolean {
+  /** `had`: whether place `n` under `key` was taken already (a later one may have come before an earlier one). */
+  take(key: string, n: number, bytes: number, now: number, had: (n: number) => boolean): boolean {
     let held = this.held.get(key);
     if (held && now - held.at >= COMMUNITY_LIMITS.pendingMs) { this.held.delete(key); held = undefined; }
     if (held && n > held.low) { held.top = Math.max(held.top, n); return false; }
@@ -1179,16 +1217,55 @@ class MessagePace {
     this.frames = Math.min(MESSAGE_BURST.frames, this.frames + elapsed * COMMUNITY_LIMITS.messagesPerAuthor);
     this.bytes = Math.min(MESSAGE_BURST.bytes, this.bytes + elapsed * COMMUNITY_LIMITS.messageBytesPerAuthor);
     if (this.frames < 1 || this.bytes < bytes) {
-      if (held) held.low = n;
-      else this.held.set(key, { low: n, top: n, at: now });
+      // A hold already up is never lowered to a late one refused below it: the places between were taken or never
+      // held, and the walk up from it could stop on one that never comes again (a fleeting one let go, or lost). Its gap
+      // is still in what a sync says I have, so it comes again in a catch-up.
+      if (!held) this.held.set(key, { low: n, top: n, at: now });
       return false;
     }
     this.frames -= 1; this.bytes -= bytes;
-    if (held && n === held.low) {
-      if (held.top > n) { held.low = n + 1; held.at = now; }
-      else this.held.delete(key);
-    }
+    if (held && n === held.low) { held.at = now; this.passTo(key, held, n + 1, had); }
     return true;
+  }
+  /** The place `n` just refused never comes again (a fleeting frame): it holds none of the author's frames after it. */
+  letGo(key: string, n: number, had: (n: number) => boolean): void {
+    let gone = this.gone.get(key);
+    if (gone) this.gone.delete(key);
+    else gone = [];
+    this.gone.set(key, gone);
+    let i = 0;
+    while (i < gone.length && gone[i][1] < n - 1) i++;
+    const run = gone[i];
+    if (!run || run[0] > n + 1) gone.splice(i, 0, [n, n]);
+    else {
+      run[0] = Math.min(run[0], n); run[1] = Math.max(run[1], n);
+      const next = gone[i + 1];
+      if (next && next[0] === run[1] + 1) { run[1] = next[1]; gone.splice(i + 1, 1); }
+    }
+    let held = this.held.get(key);
+    if (held && n === held.low) { this.passTo(key, held, n + 1, had); held = this.held.get(key); }
+    // Over the cap, the farthest from the hold goes: those below it first, then the highest.
+    if (gone.length > COMMUNITY_LIMITS.replay) {
+      if (held && gone[0][1] >= held.low) gone.pop();
+      else gone.shift();
+    }
+    for (const old of this.gone.keys()) if (this.gone.size > GONE_KEYS) this.gone.delete(old);
+  }
+  /**
+   * The hold moves up to `low`, past the places let go and those taken already: a place above the hold may have been
+   * taken before the hold went up (frames come in any order), and it never comes again.
+   */
+  private passTo(key: string, held: { low: number; top: number }, low: number, had: (n: number) => boolean): void {
+    const gone = this.gone.get(key) ?? [];
+    let i = 0;
+    while (low <= held.top) {
+      while (i < gone.length && gone[i][1] < low) i++;
+      if (i < gone.length && gone[i][0] <= low) low = gone[i][1] + 1;
+      else if (had(low)) low++;
+      else break;
+    }
+    if (low > held.top) this.held.delete(key);
+    else held.low = low;
   }
 }
 /** One of a member's frames, among its own. */
@@ -1252,6 +1329,7 @@ function readWelcome(link: { g: string }, pieces: unknown[], welcome: unknown): 
   if (!welcome || typeof welcome !== "object") return { error: "Malformed welcome" };
   const w = welcome as Record<string, unknown>;
   if (w.t !== "group-welcome" || w.v !== 2 || w.g !== link.g || !Array.isArray(w.commits) || !Array.isArray(w.secrets) || !isSealed(w.rv) || !isSealed(w.entry)) return { error: "Malformed welcome" };
+  if (w.checkpoint !== undefined && !COMMUNITY_CHECKPOINT_WELCOMES.taken) return { error: "This welcome carries a checkpoint, which this app does not take" };
   const commits = [...pieces.flatMap(p => (p && typeof p === "object" && Array.isArray((p as CommunityChainFrame).commits)) ? (p as CommunityChainFrame).commits : []), ...w.commits];
   if (commits.length > COMMUNITY_LIMITS.chain) return { error: "Membership chain too long" };
   return { welcome: w, commits };
@@ -1292,6 +1370,8 @@ export class CommunitySession {
   private known = new Map<string, CommunityCommit>();
   /** Commit hash → roster after it, for the window of the main branch and the side commits. */
   private rosters = new Map<string, Roster>();
+  /** Commit hash → roster after it, for every window-th commit of the main branch (`rosterAt`). */
+  private markers = new Map<string, Roster>();
   /**
    * Who was in the roster after each main-branch commit, from one replay of the branch: key → the places where it came in
    * and went out, in turn (an open last span while it is in). `through` commits are counted, the last one `top`.
@@ -1328,9 +1408,16 @@ export class CommunitySession {
   private queue = Promise.resolve();
   /** When the commit I follow last changed (`adopt`), by `hooks.clock`. */
   private chainMovedAt = 0;
+  /** The tip the held leave requests were last checked at (`chooseBranch`); none yet in this run or since a checkpoint. In memory only. */
+  private leavesCheckedAt: string | undefined;
   /** My frames said again in this run (`e:h16:n`) → the id of the message they first were. In memory only. */
   private resealedFrom = new Map<string, string>();
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * The commit my counter counted under in the last whole state written in this run (`save`): while it is the one I send
+   * under, a fleeting frame saves the counter alone (`CommunitySessionHooks.saveSeq`). In memory only.
+   */
+  private savedSeqH: string | undefined;
   /** Metadata frames naming a commit or a secret I do not have yet, one signed by the admin and one by anyone else (`waitMeta`): tried again when the chain or my secrets move. */
   private pendingMeta: { admin?: WaitingMeta; other?: WaitingMeta } = {};
   /** The admin as of the last `metaFollowsChain`. In memory only. */
@@ -1755,7 +1842,7 @@ export class CommunitySession {
    * commit by commit when it was accepted: its signatures are not checked again.
    */
   private rebuild(): void {
-    this.known.clear(); this.rosters.clear(); this.mainIndex.clear();
+    this.known.clear(); this.rosters.clear(); this.markers.clear(); this.mainIndex.clear();
     const cp = this.state.checkpoint;
     let roster: Roster | null = null;
     const keepFrom = Math.max(0, this.state.chain.length - 1 - COMMUNITY_LIMITS.window);
@@ -1790,15 +1877,24 @@ export class CommunitySession {
   }
 
   private rosterOf(h: string): Roster | undefined { return this.rosterAt(h); }
-  /** The roster after a commit: cached for the window and the side, replayed for an older commit of the main branch. */
+  /**
+   * The roster after a commit: cached for the window and the side, replayed for an older commit of the main branch. The
+   * replay starts from the nearest marker below it, the roster after every window-th commit of the main branch, kept
+   * while that commit stays on it: at most a window long, not one from the start for every old commit asked about.
+   */
   private rosterAt(h: string): Roster | undefined {
     const cached = this.rosters.get(h);
     if (cached) return cached;
     const i = this.mainIndex.get(h);
     if (i === undefined) return undefined;
-    const cp = this.state.checkpoint;
-    let roster: Roster | null = cp ? cp.roster : null;
-    for (let j = cp ? 1 : 0; j <= i; j++) roster = communityRoster(roster, this.state.chain[j], true);
+    const cp = this.state.checkpoint, chain = this.state.chain, every = COMMUNITY_LIMITS.window;
+    let j = i - i % every, roster: Roster | null | undefined;
+    for (; j > 0; j -= every) if ((roster = this.markers.get(this.hashOf(chain[j])))) break;
+    if (j <= 0) { j = 0; roster = cp ? cp.roster : communityRoster(null, chain[0], true); }
+    for (j++; j <= i; j++) {
+      roster = communityRoster(roster ?? null, chain[j], true);
+      if (roster && j % every === 0) this.markers.set(this.hashOf(chain[j]), roster);
+    }
     if (roster) this.rosters.set(h, roster);
     return roster ?? undefined;
   }
@@ -1934,7 +2030,15 @@ export class CommunitySession {
     const p = (raw as { p?: unknown }).p, e = (raw as { e?: unknown }).e;
     if (typeof p !== "string" || !Number.isSafeInteger(e)) return false;
     if (this.state.checkpoint && (e as number) <= this.state.checkpoint.e) return false;
-    const parent = this.known.get(p), parentRoster = parent ? this.rosterAt(p) : undefined;
+    const parent = this.known.get(p);
+    // After an older commit of the main branch, its roster is replayed (`rosterAt`): only for a new commit whose signature
+    // holds, or any frame naming an old hash would have me replay the branch for nothing.
+    const replays = !!parent && !this.rosters.has(p);
+    if (replays) {
+      const commit = parseCommit(raw);
+      if (!commit || commit.g !== this.id || commit.e !== parent.e + 1 || this.known.has(communityCommitHash(commit)) || !verify(...commitSignature(commit))) return false;
+    }
+    const parentRoster = parent ? this.rosterAt(p) : undefined;
     if (!parent || !parentRoster) {
       // Its parent is not here yet. Nothing says whether it follows one, so only its shape and its signature can be
       // checked: signed, I ask for what comes before; signed by someone who is or was the admin, it is also kept for a
@@ -1957,7 +2061,7 @@ export class CommunitySession {
     const parsed = parseCommit(raw);
     if (!parsed || this.known.has(communityCommitHash(parsed))) return false;
     const cp = this.state.checkpoint;
-    const result = verifyCommunityCommit(raw, parent, parentRoster, this.id, this.ancestry(p), cp);
+    const result = replays ? verifyCommunityCommitUnsigned(raw, parent, parentRoster, this.id, this.ancestry(p), cp) : verifyCommunityCommit(raw, parent, parentRoster, this.id, this.ancestry(p), cp);
     if ("error" in result) return false;
     // A derived epoch's tag, checked here when I hold its parent's secret, as a welcome's is: one that does not match
     // opens an epoch nobody can derive, its signer included, and followed it would leave the whole group unable to send.
@@ -2037,10 +2141,17 @@ export class CommunitySession {
     if (this.state.status === "lost" && rosterHas(this.roster, this.myKey)) { this.state.status = "active"; delete this.state.statusReason; }
     this.followEntry();
     this.pruneSide();
-    // A held request goes once the branch I follow takes its member out (its leave or a removal), as committing it drops
-    // it on a hub: a member who never commits kept up to 64 for members long gone, and handed them on in every sync answer.
+    // A held request goes once the branch I follow takes its member out (its leave or a removal), or lets that key back
+    // in under a newer admission (`leaveStands`), as committing it drops it on a hub: a member who never commits kept up
+    // to 64 for members long gone, and handed them on in every sync answer.
     // One a lost fork drops is held again from the dropped commit (`holdDroppedLeaves`).
-    this.state.pendingLeaves = this.state.pendingLeaves.filter(r => rosterHas(this.roster, r.s));
+    // Past the tip they were last checked at, only an `add` of its member changes a request's answer: each one checked
+    // again at every commit walked the history down to its member's admission and checked that signature, so a catch-up
+    // of 1,000 commits while holding 64 was 64,000 checks (~1.3 ms each in JavaScript).
+    const from = this.leavesCheckedAt === undefined ? undefined : this.mainIndex.get(this.leavesCheckedAt);
+    const admitted = from === undefined ? undefined : new Set(this.state.chain.slice(from + 1).filter(c => c.k === "add").map(c => c.s));
+    this.state.pendingLeaves = this.state.pendingLeaves.filter(r => rosterHas(this.roster, r.s) && ((admitted && !admitted.has(r.s)) || leaveStands({ g: this.id, ...r }, this.ancestry(this.topHash), this.state.checkpoint)));
+    this.leavesCheckedAt = this.topHash;
     // Saved at once only when my place in the group changed (removed, left, lost, back in); otherwise within a second, as
     // messages are. Each commit of a catch-up saved the whole state: 1,000 commits were 1,051 whole-record writes, 241 MB
     // of journal on the CLI store (agents#1767). A save lost to a crash is asked again at the next sync: the commits are on
@@ -2149,6 +2260,7 @@ export class CommunitySession {
       }
       if (!keep.has(h)) { this.known.delete(h); this.rosters.delete(h); void c; }
     }
+    for (const h of this.markers.keys()) if (!this.mainIndex.has(h)) this.markers.delete(h);
     this.pruneSecrets();
     this.pruneSeen();
   }
@@ -2240,7 +2352,12 @@ export class CommunitySession {
   }
   private persist(): Promise<void> {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = undefined; }
-    return this.hooks.save(this.toSave());
+    return this.saveWhole();
+  }
+  /** The whole state saved; once written, the commit its counter counts under is the one saved (`savedSeqH`). */
+  private saveWhole(): Promise<void> {
+    const state = this.toSave();
+    return this.hooks.save(state).then(() => { this.savedSeqH = state.seqH; });
   }
   /** The state as it is saved: a copy, without the frames the app holds with their messages (`onRows`). */
   private toSave(): CommunityState {
@@ -2253,7 +2370,7 @@ export class CommunitySession {
    */
   private persistSoon(): void {
     if (this.saveTimer) return;
-    this.saveTimer = setTimeout(() => { this.saveTimer = undefined; void this.hooks.save(this.toSave()); }, 1000);
+    this.saveTimer = setTimeout(() => { this.saveTimer = undefined; void this.saveWhole(); }, 1000);
   }
   /** Writes what is waiting to be saved now (before a restart, in tests). */
   async flush(): Promise<void> { if (this.saveTimer) await this.persist(); }
@@ -2427,6 +2544,8 @@ export class CommunitySession {
       else delete this.state.compacted;
       this.state.checkpoint = cp;
       this.state.chain = this.state.chain.slice(idx);
+      // A leave past a checkpoint holds only with its admission's `ls3`: every held request is checked again.
+      this.leavesCheckedAt = undefined;
       if (this.state.metaPast) {
         const keptPast = this.state.metaPast.filter(m => m.e >= cp.e);
         if (keptPast.length) this.state.metaPast = keptPast;
@@ -2469,7 +2588,7 @@ export class CommunitySession {
       if (rosterHas(this.roster, memberKey)) throw new Error("Already a member");
       if (this.roster.length >= COMMUNITY_LIMITS.members) throw new Error(`The group is full (${COMMUNITY_LIMITS.members} members)`);
       const { hash } = await this.commit("add", { s: memberKey }, now);
-      return this.welcomeFor(memberKey, hash);
+      return await this.welcomeFor(memberKey, hash);
     });
   }
 
@@ -2484,19 +2603,25 @@ export class CommunitySession {
       const cp = this.state.checkpoint;
       for (let i = this.state.chain.length - 1; i >= (cp ? 1 : 0); i--) {
         const c = this.state.chain[i];
-        if (c.k === "add" && c.s === memberKey) return this.welcomeFor(memberKey, this.hashOf(c));
+        if (c.k === "add" && c.s === memberKey) return await this.welcomeFor(memberKey, this.hashOf(c));
       }
       if (cp && rosterHas(cp.roster, memberKey) && cp.admitted[memberKey] !== communityCommitHash(cp.genesis))
-        return this.welcomeFor(memberKey, cp.h);
+        return await this.welcomeFor(memberKey, cp.h);
       throw new Error("Not a member");
     });
   }
 
-  /** The chain, the secrets from the admitting commit on, the rendezvous secret and the entry seed, for one newcomer. */
-  private welcomeFor(memberKey: string, admittedAt: string): (CommunityChainFrame | CommunityWelcomeFrame)[] {
+  /**
+   * The chain, the secrets from the admitting commit on, the rendezvous secret and the entry seed, for one newcomer. The
+   * secrets sealed a slice at a time, as a commit's (`commit`): a welcome sent again 63 admissions on held the page 100 ms.
+   */
+  private async welcomeFor(memberKey: string, admittedAt: string): Promise<(CommunityChainFrame | CommunityWelcomeFrame)[]> {
     const chain = this.state.chain, cp = this.state.checkpoint, from = this.mainIndex.get(admittedAt)!;
-    const secrets = chain.slice(from).map(c => this.hashOf(c)).filter(h => this.state.secrets[h])
-      .map(h => ({ h, s: sealSecret(memberKey, fromBase64Url(this.state.secrets[h]), secretAad(this.id, h, memberKey)) }));
+    const secrets: { h: string; s: SealedSecret }[] = [], pause = pacer(SEAL_SLICE_MS);
+    for (const h of chain.slice(from).map(c => this.hashOf(c)).filter(h => this.state.secrets[h])) {
+      secrets.push({ h, s: sealSecret(memberKey, fromBase64Url(this.state.secrets[h]), secretAad(this.id, h, memberKey)) });
+      await pause();
+    }
     const wireCommits = cp ? chain.slice(1) : chain;
     const piece = COMMUNITY_LIMITS.chainPiece, frames: (CommunityChainFrame | CommunityWelcomeFrame)[] = [];
     for (let i = 0; i < wireCommits.length - piece; i += piece) frames.push({ t: "group-chain", v: 2, g: this.id, commits: wireCommits.slice(i, i + piece) });
@@ -2785,18 +2910,22 @@ export class CommunitySession {
   /**
    * An application frame to everyone in the group (a note about a payment, a request anyone may pay): sealed to
    * the epoch like text, signed, kept and caught up like text, and handed to the other members' `app` hook
-   * instead of their history. A fleeting one (`CommunitySessionHooks.fleeting`) is only said to those up now.
+   * instead of their history. A fleeting one (`CommunitySessionHooks.fleeting`) is only said to those up now, and may be
+   * as large as a text (a call's SDP, WISP 603): it is never kept, so it takes no room among what a member catches up.
    */
   sendApp(frame: Record<string, unknown>, nick?: string, now = Date.now()): Promise<{ id: string } | { error: string }> {
     return this.serialize(async () => {
       if (!this.isMember) return { error: this.state.statusReason ?? "You are not in this group" };
-      if (!isObject(frame) || utf8Encode(JSON.stringify(frame)).length > COMMUNITY_LIMITS.appBytes) return { error: "Too large for the group" };
-      const fleeting = this.hooks.fleeting?.(frame) === true;
+      const fleeting = isObject(frame) && this.hooks.fleeting?.(frame) === true;
+      if (!isObject(frame) || utf8Encode(JSON.stringify(frame)).length > (fleeting ? COMMUNITY_LIMITS.textBytes : COMMUNITY_LIMITS.appBytes)) return { error: "Too large for the group" };
       const sent = await this.sendPayload(() => ({ x: frame }), nick, now, !fleeting);
       if ("error" in sent) return sent;
       if (fleeting) {
-        // Its sequence number is spent: saved before it goes, so it is never sealed twice.
-        await this.persist();
+        // Its sequence number is spent: saved before it goes, so it is never sealed twice. Nothing else it changes is kept,
+        // so the counter alone is saved (`saveSeq`), while the state last saved whole counts under the same commit: one
+        // under an older commit, or none yet in this run, would not say which commit the counter goes with.
+        if (this.hooks.saveSeq && this.savedSeqH === this.state.seqH) await this.hooks.saveSeq({ seq: this.state.seq, seqH: this.state.seqH });
+        else await this.persist();
         this.hooks.broadcast(sent.frame);
         return { id: sent.id };
       }
@@ -3179,6 +3308,14 @@ export class CommunitySession {
    */
   syncFrame(to?: string): CommunitySyncFrame {
     if (to) { const now = this.hooks.clock?.() ?? Date.now(); this.asked.set(to, now); this.answering.set(to, now + ANSWER_WINDOW_MS); }
+    // To a key no commit I hold names (a hub's edge to a key in its lobby or the beacon, which anyone once given the
+    // rendezvous secret can write): my tip only. A member ahead of me answers it with the commits I lack, and nobody
+    // else learns who said what here, how much, or the commits before it.
+    if (to && !rosterHas(this.roster, to) && !this.isRecentMember(to) && !this.lostAt(to)) {
+      const open = this.answerOf.get(to);
+      this.answerOf.set(to, { have: {}, top: open?.top ?? {}, heard: open?.heard ?? false });
+      return { t: "group-sync", v: 2, g: this.id, e: this.epoch, h: this.topHash, have: {}, secrets: [] };
+    }
     const have: Record<string, Record<string, number>> = {};
     const recent = new Set(this.state.store.map(f => seenKey(f.e, f.h)));
     const now = this.hooks.clock?.() ?? Date.now();
@@ -3362,7 +3499,13 @@ export class CommunitySession {
     // At its author's pace, once it is known to be theirs: past it, neither kept nor passed on (it comes again in a catch-up).
     let pace = this.messagePace.get(raw.s);
     if (!pace) this.messagePace.set(raw.s, pace = new MessagePace());
-    if (!pace.take(seenKey(raw.e, raw.h), raw.n, raw.c.length, this.hooks.clock?.() ?? Date.now())) return false;
+    const had = (n: number) => this.isDuplicate({ ...raw, n });
+    if (!pace.take(seenKey(raw.e, raw.h), raw.n, raw.c.length, this.hooks.clock?.() ?? Date.now(), had)) {
+      // A call's presence or signal (fleeting) never comes again in a catch-up: refused, it holds none of its author's
+      // frames after it, or the call would lose its author here (and behind me, as a hub) for `pendingMs`.
+      if (this.isFleeting(raw, found.hash, roster)) pace.letGo(seenKey(raw.e, raw.h), raw.n, had);
+      return false;
+    }
     this.handedInAnswer(from, raw, now);
     // From before I was let in: nothing for me to read, but its author may have reached nobody else yet (it wrote
     // before it heard of me, with no edge up, and I am its hub). Kept and passed on like any frame, never opened, so
@@ -3403,9 +3546,10 @@ export class CommunitySession {
     const nick = typeof parsed.nick === "string" ? sanitizeNick(parsed.nick) : undefined;
     // Only from a frame newer than the one the name I hold came from: a catch-up's older message, or one said again
     // under a newer commit, never brings back a name the member changed since.
+    let renamed = false;
     if (nick && raw.ts > (this.state.nickAt?.[raw.s] ?? 0)) {
       (this.state.nickAt ??= {})[raw.s] = raw.ts;
-      if (this.state.nicks[raw.s] !== nick) { this.state.nicks[raw.s] = nick; this.hooks.changed(); }
+      if (this.state.nicks[raw.s] !== nick) { this.state.nicks[raw.s] = nick; renamed = true; this.hooks.changed(); }
     }
     let onRow: boolean | void = false, fleeting = false;
     if (text !== undefined) {
@@ -3443,8 +3587,11 @@ export class CommunitySession {
     // A hint (`hooks.fleeting`) is passed on, never kept.
     if (!fleeting) this.keep(raw);
     if (onRow === true) this.onRows.set(storeKey(raw), id);
-    // The message itself is stored already; what changed here (seen, store) is saved in a batch.
-    this.persistSoon();
+    // The message itself is stored already; what changed here (seen, store) is saved in a batch. A hint changes only
+    // `seen`, which goes with the next save: a call's heartbeats wrote the whole record (the chain, up to ~0.9 MB) about
+    // once a second on every member for the whole call. Lost to a kill, its number is a gap no one fills, as for a
+    // member away during the call.
+    if (!fleeting || renamed) this.persistSoon();
     return true;
   }
 
@@ -3464,6 +3611,16 @@ export class CommunitySession {
     this.persistSoon();
   }
   private isDuplicate(f: { s: string; e: number; h: string; n: number }): boolean { return seenIn(this.state.seen, f); }
+  /** Whether a frame under commit `hash` is a fleeting application frame (`hooks.fleeting`), as far as I can read it. */
+  private isFleeting(raw: CommunityMessageFrame, hash: string, roster: Roster): boolean {
+    const secret = this.state.secrets[hash];
+    if (!this.hooks.fleeting || !secret || !rosterHas(roster, this.myKey)) return false;
+    const payload = decryptText(epochKeys(fromBase64Url(secret), this.id, raw.e).message, messageAad(raw), raw.nn, raw.c);
+    try {
+      const parsed = payload === null ? null : JSON.parse(payload) as { x?: unknown; o?: unknown } | null;
+      return isObject(parsed) && parsed.o === undefined && isObject(parsed.x) && this.hooks.fleeting(parsed.x) === true;
+    } catch { return false; }
+  }
   /**
    * What a sync says I have of a sender under a commit: below the lowest number missing, not the highest seen. A live
    * frame raises the highest above that sender's frames still coming in a catch-up answer, and when the rest of the
@@ -3586,18 +3743,26 @@ export class CommunitySession {
     }
     // Nothing of the epoch that took them out or later, on any branch (`readsAt`).
     const out = this.outEpoch(from);
+    // Each secret sealed to them is an agreement, as a commit's (`commit`): a slice at a time, or a member back 63
+    // admissions on held the page 130 ms in one go.
+    const pause = pacer(SEAL_SLICE_MS);
     for (let i = start; i < this.state.chain.length; i++) {
       const commit = this.state.chain[i], h = this.hashOf(commit);
       answer.push({ t: "group-commit", v: 2, g: this.id, commit });
       const secret = this.state.secrets[h];
-      if (secret && this.readsAt(h, from, out) && FRESH.has(commit.k))
+      if (secret && this.readsAt(h, from, out) && FRESH.has(commit.k)) {
         answer.push({ t: "group-secret", v: 2, g: this.id, to: from, h, s: sealSecret(from, fromBase64Url(secret), secretAad(this.id, h, from)) });
+        await pause();
+      }
     }
     // Secrets of the window they were in and lack (derived ones included: they may lack the parent).
     const held = new Set(Array.isArray(frame.secrets) ? frame.secrets.filter(x => typeof x === "string") : []);
-    const secrets = this.state.chain.slice(-COMMUNITY_LIMITS.window - 1).map(c => this.hashOf(c))
-      .filter(h => this.state.secrets[h] && !held.has(shortHash(h)) && this.readsAt(h, from, out))
-      .map(h => ({ h, s: sealSecret(from, fromBase64Url(this.state.secrets[h]), secretAad(this.id, h, from)) }));
+    const secrets: { h: string; s: SealedSecret }[] = [];
+    for (const h of this.state.chain.slice(-COMMUNITY_LIMITS.window - 1).map(c => this.hashOf(c))) {
+      if (!this.state.secrets[h] || held.has(shortHash(h)) || !this.readsAt(h, from, out)) continue;
+      secrets.push({ h, s: sealSecret(from, fromBase64Url(this.state.secrets[h]), secretAad(this.id, h, from)) });
+      await pause();
+    }
     if (secrets.length) answer.push({ t: "group-secrets", v: 2, g: this.id, secrets: secrets.slice(-COMMUNITY_LIMITS.secrets) });
     // What was said while they were away, by anyone, for epochs they were in.
     const have = frame.have && typeof frame.have === "object" ? frame.have as Record<string, Record<string, unknown>> : {};

@@ -73,6 +73,8 @@ export interface GroupCall extends GroupCallState {
    * another device (one that took over while this one had not read it yet) or another window. LiveKit keeps one per key.
    */
   joinedElsewhere: boolean;
+  /** From the join until the microphone and camera it opens by itself are on, or refused: their permission asks may be up. */
+  joinAsking: boolean;
   /** Your microphone's capture, muted or not; null before it was first turned on. Never played: the device checks read it. */
   micTrack: MediaStreamTrack | null;
   toggleMic: () => Promise<void>;
@@ -358,8 +360,9 @@ function admit(pub: RemoteTrackPublication): void {
  * `GROUP_CALL_MUTED_ABOVE` people. A new url or token leaves the old room first; unmounting leaves it too. `relayOnly`
  * turned on during a call joins the room again under the relay policy, with the microphone and camera as they were. With
  * `e2ee` set, the room is joined sealed with LiveKit's E2EE (a shared key per epoch, `GroupCallKeyProvider`), or not
- * at all: never unsealed. Sealing turned on or off for the group joins the room again; turned on before its key is here
- * (`e2ee` null), the unsealed room is left at once and joined sealed when the key comes, or failed after `KEY_WAIT_MS`.
+ * at all: never unsealed. Sealing turned on or off for the group joins the room again, the microphone and camera as they
+ * were; turned on before its key is here (`e2ee` null), the unsealed room is left at once and joined sealed when the
+ * key comes, or failed after `KEY_WAIT_MS`.
  */
 export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, newest, loadLivekit, sealWaitMs = SEAL_WAIT_MS, keyWaitMs = KEY_WAIT_MS }: UseGroupCallOptions): GroupCall {
   const [state, setState] = useState<Snapshot>(EMPTY);
@@ -367,6 +370,7 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
   const [error, setError] = useState<GroupCallError | null>(null);
   const [removedByAdmin, setRemovedByAdmin] = useState(false);
   const [joinedElsewhere, setJoinedElsewhere] = useState(false);
+  const [joinAsking, setJoinAsking] = useState(false);
   const session = useRef<Session | null>(null);
   // Read at the join: a new array for the same pass is not a new call.
   const ice = useRef(iceServers);
@@ -420,6 +424,7 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
     setError(null);
     setRemovedByAdmin(false);
     setJoinedElsewhere(false);
+    setJoinAsking(true);
 
     void (async () => {
       try {
@@ -555,8 +560,10 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
           if (!s.sealedStill()) return;
           s.refresh();
         }
+        if (live) setJoinAsking(false);
       } catch (cause) {
         if (!live) return;
+        setJoinAsking(false);
         await endSession(s);
         setStatus("failed");
         setError({ action: "join", message: messageOf(cause), cause });
@@ -568,11 +575,11 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
       clearTimeout(keyTimer);
       wasOn.current = !s.ended;
       if (!s.ended) {
-        // Sealing turned on in the room: joined again sealed with the microphone and camera as they were, through the
-        // wait for its key too (a session with no room yet passes them on).
+        // Sealing turned on or off in the room, or its key gone: joined again with the microphone and camera as they
+        // were, through the wait for its key too (a session with no room yet passes them on).
         const me = s.room?.localParticipant;
         if (!me) carry.current ??= kept;
-        else if (!sealed && seal.current !== undefined) carry.current = { mic: me.isMicrophoneEnabled, camera: me.isCameraEnabled };
+        else if (sealed !== (seal.current !== undefined) || keyed !== !!seal.current) carry.current = { mic: me.isMicrophoneEnabled, camera: me.isCameraEnabled };
       }
       void endSession(s);
       if (session.current === s) session.current = null;
@@ -702,5 +709,5 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
     setStatus("left");
   }, []);
 
-  return { ...state, status, error, removedByAdmin, joinedElsewhere, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave };
+  return { ...state, status, error, removedByAdmin, joinedElsewhere, joinAsking, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave };
 }

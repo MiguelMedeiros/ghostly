@@ -36,6 +36,17 @@ function written({ format, loose }: Held, at: number): string {
 }
 
 const clocks = new Map<string, Held>();
+const formats = new Map<string, Held>();
+
+/**
+ * Drops the formatters kept by `clockTime` and `formatAt`: each writes in the time zone it was built in, so after a change
+ * of the device's zone (a trip) a kept one would name a day found in the new zone by the old zone's date. Called where
+ * the zone change is seen (`rowDaysReader`, `useZone`); the next call builds them again in the new zone.
+ */
+export function forgetFormats(): void {
+  clocks.clear();
+  formats.clear();
+}
 
 /**
  * A time of day ("14:05", "2:05 PM", "٢:٠٥ م") in the app's language when one is given, else as this device writes it,
@@ -50,8 +61,6 @@ export function clockTime(at: number, language?: Language): string {
   if (!clock) { clock = hold(new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" })); clocks.set(key, clock); }
   return written(clock, at);
 }
-
-const formats = new Map<string, Held>();
 
 /**
  * A date or time written with `options` in the app's language when one is given, else as this device writes it (the

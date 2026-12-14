@@ -22,6 +22,7 @@ import { LeftFilesFetcher, type LeftFilesStore } from "../devices/handoffFiles";
 import { handoffLinks, profileRecords } from "../devices/handoffStandby";
 import { handoffPakeReady, isHandoffVerifier, makeHandoffVerifier, provesHandoffPassword, type HandoffVerifier } from "../devices/handoffPake";
 import { deviceIdentity, openTurnKeeper } from "../devices/setup";
+import { readWithin } from "../devices/turn";
 import { moveSet, resumeSetMove, type SetMovePorts } from "../devices/remove";
 import { renameDevice, renamedDeviceName } from "../devices/rename";
 import { newDeviceSecretDue } from "../devices/rotate";
@@ -31,11 +32,11 @@ import { afterStop, money, planHandoffWallets, type HandoffTakerFacts, type Hand
 import { clearWalletHomes, readWalletHomes, writeWalletHomes } from "../devices/walletHomes";
 import { setAwayWallets } from "./paymentAdapters/away";
 import { PushRelayRefusal, postPush, profileWakeAfter, profileWakeOnRemoval, wakeOwnerOf } from "../devices/push";
-import { MAX_ALLOWED_TOKENS, forkTimes } from "../devices/state";
+import { MAX_ALLOWED_TOKENS, forkTimes, type DeviceRecord } from "../devices/state";
 import { lightningPaying } from "./paymentAdapters/providers/lightningService";
 import { COUNTER_RAISE_KEY, GROUP_ADMIN_OFF_KEY, PENDING_RAISE_KEY, applyCounterRaise, isCounterRaise, isGroupAdminOff, isPendingRaise, type PendingRaise } from "../devices/raise";
 import { FILE_BYTES_STEP, fileBytes } from "../shared/fileBytes";
-import { readStored, storedSize } from "../shared/storedFiles";
+import { readStored, removeStored, storedSize } from "../shared/storedFiles";
 import type { CompanionPairParams, CompanionStatusView, CompanionSyncResultView, MessageFile, StoredLink, NetworkWalletsView, WalletView } from "../shared/types";
 import type { PushRelayRefused, WakeSubscription } from "../shared/types";
 import { receivedPairedReply, replyRef } from "../shared/replies";
@@ -45,7 +46,7 @@ import { HoldEngine, holdStoragePlace } from "./hold";
 import { lazyCompanionPeer } from "./lazyCompanionPeer";
 import { S3Store } from "../backup/s3";
 import type { HoldStore } from "../backup/storage";
-import { type LiveLink, STARTUP_QUIET_MS, type StartCheck, LIMITED_MODE_ERROR, blockedKeys, linkPinShown, wireReply, withDeletedId, withRemovedRef, ACTIVE_TURN_JITTER_MS, HANDOFF_VERIFIER } from "./nodeTypes";
+import { type LiveLink, STARTUP_QUIET_MS, type StartCheck, LIMITED_MODE_ERROR, blockedKeys, linkPinShown, wireReply, withDeletedId, withRemovedRef, PAYMENT_LINE_ID, ACTIVE_TURN_JITTER_MS, HANDOFF_VERIFIER } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
 
 
@@ -265,10 +266,16 @@ export class DeviceOps {
       details: { wire: { frame: "GHLD bundle", protocol: "hold/1", plaintextBytes: utf8Encode(message.text).length, ...(held && { wireBytes: held.bytes }) }, ...(held && { hold: held }) } }),
     receiveFile: async (linkId, wire, bytes, digest, held) => {
       if (await this.node.namesMine(linkId, wire.wireId)) return "duplicate file id";
+      // Under the id of a row of theirs already (a text): its message would never be stored, so neither are its bytes,
+      // as an offer's (`FileDesk.weigh`) and the DHT floor's (`fileAnnounced`). Checked before the ones below, so no
+      // wait comes between them and the id taken.
+      if (await this.node.storage.hasMessage(linkId, `peer_${wire.wireId}`)) return "duplicate file id";
       const live = this.node.links.get(linkId);
       if (!live) return "unknown chat";
       // A blocked contact's: taken as a deleted one is, and nothing of it stored.
       if (this.blockedChat(live.stored)) return null;
+      // An id a payment or request line takes: never a file's (`storeNewMessage`).
+      if (PAYMENT_LINE_ID.test(wire.wireId)) return "invalid file id";
       if (live.files.wireIds.has(wire.wireId)) return "duplicate file id";
       if (live.files.receivedBytes + wire.size > LIMITS.maxStoredIncomingBytesPerPeer) return "no room for more files";
       // Taken without asking, as files/2 is (`receiveFile`): files/3 files taken that way count too.
@@ -296,6 +303,21 @@ export class DeviceOps {
       await this.node.storeMessage({ linkId, id: `peer_${wire.wireId}`, text: fileMessageText(file), sender: "peer", timestamp: wire.timestamp, via: "hold", file,
         ...(wire.reply && { replyTo: receivedPairedReply(wire.reply) }), ...(wire.forwarded && { forwarded: wire.forwarded }),
         details: { wire: { frame: "GHLD bundle", protocol: "hold/1", plaintextBytes: wire.size, ...(held && { wireBytes: held.bytes }) }, ...(held && { hold: held }), completedAt: Date.now() } });
+      // Deleted for everyone by its sender, or the contact blocked, while its bytes were written: the removal found no
+      // row to take, and the row was refused; as it is when another row of theirs took the id meanwhile (a text). A file
+      // with no row of its own to show or delete it goes, as an offer's does then (`FileDesk.deletedMeanwhile`); the
+      // item stays taken, as a deleted one is.
+      if ((await this.node.storage.getMessage(linkId, `peer_${wire.wireId}`))?.file?.id !== file.id) {
+        this.node.transfers.delete(file.id);
+        // A removal that came after its row was written took the file with it, and gave its bytes back, before the row
+        // went (`forgetMessage`): only a record still here is this one's to remove and give back, once.
+        if (await fileStore.get(file.id)) {
+          live.files.wireIds.delete(wire.wireId);
+          live.files.receivedBytes -= wire.size;
+          await removeStored(file.id).catch(() => {});
+        }
+        this.node.chatChanged(linkId);
+      }
       return null;
     },
     // A blocked contact's: no record either, as live (`onPaymentRequest`).
@@ -604,7 +626,7 @@ export class DeviceOps {
   /** Whether this device needs no read now: a profile on one device has no turn, and a good read under 60 seconds old counts. */
   turnFresh(): boolean {
     if (this.node.options.singleDevice || knownDeviceGate()?.state !== "active") return true;
-    return this.turnGoodAt !== null && Date.now() - this.turnGoodAt <= 60_000;
+    return readWithin(this.turnGoodAt, Date.now(), 60_000);
   }
 
 
@@ -752,6 +774,8 @@ export class DeviceOps {
     if (!next.length) delete this.node.settings.blockedContacts;
     await this.node.storage.putSettings(this.node.settings);
     for (const live of chats) {
+      // Its apps here stop reaching it, and theirs read as closed (open again once unblocked).
+      this.node.appOps.appsBlocked(live.stored.id, live, blocked);
       // An offer heard before the block rings no more, and holds no handoff back.
       if (blocked) this.offersWaiting.delete(live.stored.id);
       if (blocked && live.stored.wakeToken) { live.stored = { ...live.stored, wakeToken: undefined }; await this.node.storage.patchLink(live.stored.id, { wakeToken: undefined }); }
@@ -761,7 +785,8 @@ export class DeviceOps {
     for (const live of this.node.links.values()) {
       if (!live.stored.group && live.stored.peerPubKeyZ32 === peerPubKeyZ32) this.node.chatChanged(live.stored.id);
     }
-    this.node.metaChanged();
+    // Its shared services: answers still on their way stop, and every link advertises again (none to it while blocked).
+    this.node.appOps.servicesChanged();
   }
 
 
@@ -1053,6 +1078,9 @@ export class DeviceOps {
     this.node.reactionNotes.delete(linkId);
     this.node.reactionNotesBefore.delete(linkId);
     this.node.reactionNotesWhole.delete(linkId);
+    // And what the reactions kept of it: joined again by its link (the same id, the same member keys), the catch-up
+    // hands back the members' reactions, and each member's newest ones, still counted as taken, came back stale.
+    this.node.reactions.forget(linkId);
     this.node.chatOps.chatSearch.forget(linkId);
     this.node.chatOps.forgetCardPresses(linkId);
     this.node.appOps.appShelf?.forgetScope(linkId);
@@ -1603,8 +1631,10 @@ export class DeviceOps {
       const record = remove === undefined ? null : await readDeviceRecord(databaseName()).catch(() => null);
       if (record?.state === "active" && record.earlierSets.some((set) => set.removed === remove) && !record.deviceSet.some((slot) => slot?.key === remove)) return false;
       const ports = await this.node.setMovePorts();
-      if (!ports) throw new Error("remove-state: This device cannot sign for its device set.");
-      await moveSet(ports, remove === undefined ? {} : { remove });
+      const keeper = await this.deviceLinks?.turnKeeper();
+      if (!ports || !keeper) throw new Error("remove-state: This device cannot sign for its device set.");
+      // The turn is read before the move writes (`moveSet`): another device may have taken over since this one last read it.
+      await moveSet({ ...ports, keeper }, remove === undefined ? {} : { remove });
       return true;
     })();
     this.settingMove = work;
@@ -1661,6 +1691,7 @@ export class DeviceOps {
     const profile = databaseName();
     const record = await readDeviceRecord(profile);
     if (record?.state !== "active") return;
+    await this.wakeForSet(record);
     const done = new Set<string>();
     for (const set of record.earlierSets) {
       if (set.removed === undefined || done.has(set.removed)) continue;
@@ -1671,6 +1702,26 @@ export class DeviceOps {
     const now = await readDeviceRecord(profile);
     if (now?.state !== "active") return;
     await amendDevice(profile, { earlierSets: now.earlierSets.map(({ removed, ...set }) => (removed === undefined || done.has(removed) ? set : { ...set, removed })) });
+  }
+
+
+  /**
+   * The same for devices no earlier set names: a set of its own leaves every other device of the old set behind. The
+   * profile hands out no subscription of a device the set does not list (contacts are told to forget it), asks such a
+   * device for nothing, and makes its own again when a device that knew it is out (`push.renew`).
+   */
+  private async wakeForSet(record: DeviceRecord): Promise<void> {
+    const listed = new Set(record.deviceSet.flatMap((slot) => (slot ? [slot.key] : [])));
+    const wake = this.node.settings.wake;
+    if (wake?.device && !listed.has(wake.device)) await this.replaceProfileWake(undefined, { rotated: true });
+    const asked = this.node.settings.wakeRenew;
+    if (asked && Object.keys(asked).some((key) => !listed.has(key))) {
+      const kept = Object.fromEntries(Object.entries(asked).filter(([key]) => listed.has(key)));
+      this.node.settings = { ...this.node.settings, wakeRenew: Object.keys(kept).length ? kept : undefined };
+      if (!this.node.settings.wakeRenew) delete this.node.settings.wakeRenew;
+      await this.node.storage.putSettings(this.node.settings);
+    }
+    if (record.push?.renew && this.ownDeviceKey && this.node.settings.wake?.device === this.ownDeviceKey) await this.node.rotateWake();
   }
 
 

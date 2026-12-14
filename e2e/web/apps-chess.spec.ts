@@ -405,7 +405,7 @@ test("a version a store removed stays stopped until Run anyway", { tag: ["@featu
 
   await row.getByRole("button", { name: /^\u2068Chess\u2069 .*: details$/ }).click();
   const details = ana.page.getByTestId("app-details");
-  await expect(details.getByTestId("app-run-line")).toHaveText(`Removed by \u2068${STORE_NAME}\u2069: \u2068Sends your moves to a server\u2069`);
+  await expect(details.getByTestId("app-run-line")).toHaveText(new RegExp(`^Removed by \\u2068${STORE_NAME}\\u2069 \\u2066([a-z0-9]{4} ){3}[a-z0-9]{4}\\u2069: \\u2068Sends your moves to a server\\u2069$`));
   await expect(details.getByTestId("app-open")).toHaveCount(0);
   await details.getByTestId("app-keep-stopped").click();
   await expect(miniApp(ana.page)).toBeHidden();

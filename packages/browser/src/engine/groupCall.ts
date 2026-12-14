@@ -1,5 +1,5 @@
 import {
-  GROUP_CALL_SKEW_S, GROUP_CALL_SOURCES, engineError, isZ32Key, parseGroupCallOccupancy, randomBytes, sign, signGroupCallModeration, signGroupCallOccupancy, toBase64Url,
+  GROUP_CALL_SKEW_S, GROUP_CALL_SOURCES, engineError, isLocalHost, isZ32Key, parseGroupCallOccupancy, randomBytes, sign, signGroupCallModeration, signGroupCallOccupancy, toBase64Url,
   utf8Encode, type GroupCallModerationAct, type GroupCallOccupancy, type GroupCallSource, type GroupMeta,
 } from "@ghostly/core";
 
@@ -68,14 +68,18 @@ export function signGroupCallRequest(sfu: string, fields: { g: string; k: string
 }
 
 /**
- * Where a pass may send its LiveKit client: `wss://`, as a relay's address. LiveKit puts the token in the address, so a
- * `ws://` one would hand the pass to the path. `ws://` to this machine only with `loopback` (the e2e suite's LiveKit):
- * the group's node names the address, and a plain request to a local port is not its to make.
+ * Where a pass may send its LiveKit client: a `wss://` origin on the public internet, as a relay's address. LiveKit puts
+ * the token in the address, so a `ws://` one would hand the pass to the path. The group's node names the address, and a
+ * request to this machine or the member's network (`isLocalHost`), or to a path or with credentials of its choosing, is
+ * not its to make. `ws://` to this machine only with `loopback` (the e2e suite's LiveKit).
  */
 function passUrlHolds(url: string, loopback: boolean): boolean {
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "wss:" || (loopback && parsed.protocol === "ws:" && ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname));
+    if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) return false;
+    if (loopback) return ["ws:", "wss:"].includes(parsed.protocol) && ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)
+      || parsed.protocol === "wss:" && !isLocalHost(parsed.hostname);
+    return parsed.protocol === "wss:" && !isLocalHost(parsed.hostname);
   } catch { return false; }
 }
 
@@ -90,12 +94,20 @@ export function parseGroupCallPass(raw: unknown, room: string, identity: string,
   return { url: r.url, token: r.token, room, identity, expiresIn: Math.min(r.expiresIn, MAX_EXPIRES_IN), ...(iceServers?.length ? { iceServers } : {}) };
 }
 
+/**
+ * A pass's ICE server, as `callRtcConfig` takes a profile's: STUN and TURN URLs only, and a TURN server only with its
+ * username and credential. A browser refuses to make the connection at all with a bad entry in its list.
+ */
 function iceServer(raw: unknown): RTCIceServer[] {
   if (!raw || typeof raw !== "object") return [];
   const s = raw as Record<string, unknown>;
-  const urls = typeof s.urls === "string" ? [s.urls] : Array.isArray(s.urls) ? s.urls.filter((u): u is string => typeof u === "string") : [];
+  const urls = (typeof s.urls === "string" ? [s.urls] : Array.isArray(s.urls) ? s.urls : [])
+    .filter((u): u is string => typeof u === "string" && /^(stuns?|turns?):\S+$/i.test(u));
   if (!urls.length) return [];
-  return [{ urls, ...(typeof s.username === "string" && { username: s.username }), ...(typeof s.credential === "string" && { credential: s.credential }) }];
+  const username = typeof s.username === "string" && s.username.trim() ? s.username : undefined;
+  const credential = typeof s.credential === "string" && s.credential.trim() ? s.credential : undefined;
+  if (urls.some((u) => /^turns?:/i.test(u)) && (!username || !credential)) return [];
+  return [{ urls, ...(username && { username }), ...(credential && { credential }) }];
 }
 
 export interface GroupCallAsk {

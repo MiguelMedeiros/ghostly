@@ -1,5 +1,5 @@
 import { sha256 } from "@noble/hashes/sha2.js";
-import { isZ32Key as isValidZ32PeerKey } from "@ghostly/core";
+import { isZ32Key as isValidZ32PeerKey, stripHidden } from "@ghostly/core";
 import {
   ESCROW_LIMITS,
   ESCROW_MAINNET_ENABLED,
@@ -210,11 +210,6 @@ export function sha256HexUtf8(text: string): string {
   return sha256HexBytes(studioUtf8Encode(text));
 }
 
-export function shortHex(hex: string, edge = 8): string {
-  if (hex.length <= edge * 2 + 3) return hex;
-  return `${hex.slice(0, edge)}...${hex.slice(-edge)}`;
-}
-
 /**
  * Validates an optional Bitcoin payout address in the Studio builder.
  * Explicitly flags Mainnet SegWit (`bc1...`) and Mainnet Base58 (`1...`, `3...`) inputs as `mainnet_disabled`,
@@ -378,6 +373,12 @@ export function verifyStudioDisputeSig(params: {
  * When a proposer secret key matching `buyerXonly` is available, embeds a BIP-340 `roleBindSig` (and `payoutBindSig`
  * when `buyerPayoutAddress` is set) proposer-slot-isolated `escrow.propose` wire frame with open counterparty slots.
  */
+/**
+ * Whether a contract title fits the escrow card's title as the engine counts it (`cleanLine`): code points, once the
+ * hidden characters it drops are gone, so 🎨 is one. UTF-16 units counted it as two: 60 of them filled the title.
+ */
+export const fitsContractTitle = (title: string) => [...stripHidden(title)].length <= ESCROW_LIMITS.maxTitleChars;
+
 export function formatPlsEscrowBlock(params: {
   id?: string;
   ts?: number;
@@ -407,7 +408,7 @@ export function formatPlsEscrowBlock(params: {
     cleanTitle += c < 0x20 || (c >= 0x7f && c <= 0x9f) ? " " : params.title[i]!;
   }
   cleanTitle = cleanTitle.replace(/\s+/g, " ").trim();
-  if (!cleanTitle || cleanTitle.length > ESCROW_LIMITS.maxTitleChars) {
+  if (!cleanTitle || !fitsContractTitle(cleanTitle)) {
     throw new PlsEscrowError("invalid_frame", "Missing or invalid contract title");
   }
   const minConfirmations = params.minConfirmations ?? 1;
@@ -895,15 +896,18 @@ export function parsePlsEscrowBlock(input: string, now = Date.now()): ParsePlsEs
     if (col.type !== "taproot-v0" && col.type !== "taproot-csv-v1") {
       return { ok: false, code: "invalid_collateral_type", reason: `Unsupported collateral.type: ${String(col.type)}` };
     }
-    if (clients.length !== 2 || arbitrators.length < 1) {
-      return { ok: false, code: "invalid_quorum", reason: "Contract must list 2 clients and at least 1 arbitrator" };
+    if (clients.length !== 2 || arbitrators.length !== 1) {
+      return { ok: false, code: "invalid_quorum", reason: "Contract must list 2 clients and 1 arbitrator" };
+    }
+    if (col.arbitratorsQuorum !== undefined && col.arbitratorsQuorum !== 1) {
+      return { ok: false, code: "invalid_quorum", reason: "Contract arbitratorsQuorum must be 1" };
     }
     const claimedAddress = typeof col.multisigAddress === "string" ? col.multisigAddress.trim() : "";
     const spec: PlsEscrowSpec = {
       buyerXonly: String(clients[0] ?? ""),
       sellerXonly: String(clients[1] ?? ""),
       arbitrators: arbitrators.map((a) => String(a)),
-      quorum: typeof col.arbitratorsQuorum === "number" ? col.arbitratorsQuorum : 1,
+      quorum: 1,
       termsHash: String(doc.fileHash ?? ""),
       amountSats: ESCROW_LIMITS.dustSats,
       collateralType: col.type,
@@ -1091,14 +1095,16 @@ export function buildStudioEvidenceFromBytes(name: string, bytes: Uint8Array, in
 
 /**
  * Hashes a local `File` (`1 B .. 100 MiB`) incrementally in `1 MiB` slices using `sha256.create()` / `.update()`,
- * yielding between chunks so large evidence files never read whole into memory or block the UI thread.
+ * yielding between chunks so large evidence files never read whole into memory or block the UI thread. Once `signal`
+ * aborts (the Studio closed), it reads no further slice and rejects with the abort's reason.
  */
-export async function hashFileChunkedEvidence(file: File, index: number): Promise<EscrowEvidenceWire> {
+export async function hashFileChunkedEvidence(file: File, index: number, signal?: AbortSignal): Promise<EscrowEvidenceWire> {
   if (!file || file.size <= 0 || file.size > MAX_EVIDENCE_FILE_BYTES) {
     throw new PlsEscrowError("invalid_frame", "Evidence file size must be between 1 byte and 100 MiB");
   }
   const hasher = sha256.create();
   for (let offset = 0; offset < file.size; offset += EVIDENCE_HASH_CHUNK_BYTES) {
+    signal?.throwIfAborted();
     const end = Math.min(offset + EVIDENCE_HASH_CHUNK_BYTES, file.size);
     const chunkBuf = await file.slice(offset, end).arrayBuffer();
     hasher.update(new Uint8Array(chunkBuf));

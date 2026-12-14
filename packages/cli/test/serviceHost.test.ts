@@ -135,7 +135,7 @@ describe("opening a service on a given port", () => {
     const [first, second] = await Promise.all([openOn(), openOn()]);
     expect(second.url).toBe(first.url);
     await SERVICE_METHODS["service.close"](ctx, { chat: link.id, service: "app" });
-    await expect(fetch(first.url, { redirect: "manual" })).rejects.toThrow();
+    await expect(get({ host: new URL(first.url).host } as OpenedService, "/")).rejects.toThrow(/ECONNREFUSED/);
     // One whose port could not be taken is not left in the way of the next open.
     const taken = createNetServer();
     await new Promise<void>((r) => taken.listen(0, "127.0.0.1", r));
@@ -144,6 +144,24 @@ describe("opening a service on a given port", () => {
     expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
     await new Promise((r) => taken.close(r));
     expect(portOf((await openOn()).url)).toBeGreaterThan(0);
+  });
+
+  it("open already, once the contact no longer shares it (taken back, or not live): not_found as for a first open, and its port is closed", async () => {
+    const shared = link.peerServices;
+    const { url } = await openOn();
+    try {
+      for (const gone of [[], undefined]) {
+        link.peerServices = gone as typeof shared;
+        await expect(openOn()).rejects.toMatchObject({ code: "not_found", message: "The contact shares no service app (or is not live)" });
+        await expect(get({ host: new URL(url).host } as OpenedService, "/")).rejects.toThrow(/ECONNREFUSED/);
+        await expect(SERVICE_METHODS["service.close"](ctx, { chat: link.id, service: "app" })).rejects.toMatchObject({ code: "not_found" });
+      }
+      // Shared again: it opens anew.
+      link.peerServices = shared;
+      expect(portOf((await openOn()).url)).toBeGreaterThan(0);
+    } finally {
+      link.peerServices = shared;
+    }
   });
 
   it("the API takes a whole number only, for a socket caller too", async () => {
@@ -312,7 +330,7 @@ describe("an opened service's host and link", () => {
 
   it("each HTML page of the app runs the clipboard guard first, its hash allowed by the contact's policy; a page it cannot go into runs no script, on an origin of its own", async () => {
     const pages: Record<string, [string, string][]> = {
-      "/": [["content-type", "text/html; charset=utf-8"], ["content-security-policy", "script-src 'self'"], ["content-length", "28"]],
+      "/": [["content-type", "text/html; charset=utf-8"], ["content-security-policy", "script-src 'self'"], ["content-length", "24"]],
       "/utf16": [["content-type", "text/html; charset=utf-16"]],
       "/gzip": [["content-type", "text/html"], ["content-encoding", "gzip"]],
       "/untyped": [],

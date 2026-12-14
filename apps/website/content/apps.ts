@@ -5,6 +5,9 @@ import { APP_URL } from "./shell";
 export const STORE_REPO_URL = "https://github.com/MiguelMedeiros/ghostly-store";
 export const SUBMIT_URL = `${STORE_REPO_URL}/blob/main/CONTRIBUTING.md`;
 
+/** A store's or a publisher's words inside a sentence of the site's, in their own direction (FSI ... PDI). */
+const isolate = (text: string) => `\u2068${text}\u2069`;
+
 export const apps = {
   meta: {
     title: "Apps",
@@ -26,9 +29,11 @@ export const apps = {
     unavailable: "The store could not be read when this page was built. Open Ghostly to see its apps.",
     stale: (readAt: string, expires: string) =>
       `This list is the store as read on ${readAt}, and that copy lapsed on ${expires}. Ghostly reads the store itself.`,
-    signed: "Signed by the store key",
+    signed: (store: string) => `${isolate(store)}. Signed by the store key`,
   },
   app: {
+    /** The page's title and its share card's: an RTL title or one ending in punctuation came out of order beside ours. */
+    title: (title: string) => `${isolate(title)}: Ghostly app`,
     back: "All apps",
     by: "By",
     version: "Version",
@@ -39,11 +44,14 @@ export const apps = {
     fromPublisher: "From the publisher",
     install: {
       title: "Install it in Ghostly",
-      steps: (title: string, fingerprint: string, release: string) => [
+      // The last step as Apps opens it (apps/ui pages/Apps.tsx): a `chat` app asks for a chat, a `full` one opens alone.
+      steps: (title: string, fingerprint: string, release: string, view: AppViewMode) => [
         `Open Ghostly ${release} or later: in your browser, or the desktop app on macOS or Linux.`,
         "Go to Apps. The Ghostly Store is there already.",
-        `Find ${title}, check that its publisher key starts with ${fingerprint}, and press Install.`,
-        "Press Open and pick a chat, or start it from Apps in a chat. It runs with your contact, live.",
+        `Find ${isolate(title)}, check that its publisher key starts with ${fingerprint}, and press Install.`,
+        view === "full"
+          ? "Press Open: it opens full screen, on its own. From a chat, start it from Apps there."
+          : "Press Open and pick a chat, or start it from Apps in a chat. It runs with your contact, live.",
       ],
       open: "Open Ghostly",
       link: "Or add it by its link: Apps, Add, then paste",
@@ -57,9 +65,10 @@ export const apps = {
     details: "Details",
     license: "License",
     source: "Source",
+    website: "Website",
     support: "Support",
     notes: "What's new",
-    listed: (store: string) => `Listed by ${store}, reviewed by its maintainers.`,
+    listed: (store: string) => `Listed by ${isolate(store)}, reviewed by its maintainers.`,
   },
 };
 
