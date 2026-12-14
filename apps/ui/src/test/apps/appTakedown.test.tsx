@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { DEFAULT_STORE_KEY } from "@ghostly/browser/engine/appDefaults";
 import type { InstalledAppView } from "@ghostly/browser/engine/apps";
 import { ChatAppPanel, ChatAppResume } from "../../components/apps/ChatAppPanel";
 import { setAppOpener, takedownText, type AppOpener } from "../../lib/apps/open";
@@ -107,7 +108,7 @@ describe("an app running when its version is taken down", () => {
   it("in a chat: removed by a store stops it, unless the person chose Run anyway", async () => {
     chatPanel();
     await act(() => open(REF, "link-1", { runAnyway: true }));
-    const removed: InstalledAppView["run"] = { status: "removed", by: [{ store: "k", name: "Ghostly", reason: "Malware", at: 1 }] };
+    const removed: InstalledAppView["run"] = { status: "removed", by: [{ store: DEFAULT_STORE_KEY, name: "Ghostly", reason: "Malware", at: 1 }] };
     await checked(removed);
     expect(started[0]!.stop).not.toHaveBeenCalled();
     act(() => chatApp("link-1")!.running.stop());
@@ -256,7 +257,7 @@ describe("an app the watchdog stopped", () => {
   it("in a chat: one a store removed, run anyway, opens again as it was run, and a removed check leaves it running", async () => {
     setAppOpener(open);
     const { user } = chatPanel();
-    const removed: InstalledAppView["run"] = { status: "removed", by: [{ store: "k", name: "Ghostly", reason: "Malware", at: 1 }] };
+    const removed: InstalledAppView["run"] = { status: "removed", by: [{ store: DEFAULT_STORE_KEY, name: "Ghostly", reason: "Malware", at: 1 }] };
     run = removed;
     await act(() => open(REF, "link-1", { runAnyway: true }));
     act(() => started[0]!.stop("unresponsive"));
