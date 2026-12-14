@@ -65,6 +65,13 @@ describe("a mark's state", () => {
     expect(badgeState(receivedView({ status: "previous-key" }), t)).toBeUndefined();
   });
 
+  it("is expiring in the last week of a proof made long ago and checked here just now, as its owner's card is", () => {
+    // Shared in a new chat 85 days into a 90-day proof: this device checked it an hour ago.
+    const t = now();
+    expect(badgeState(receivedView({ issuedAt: t - 85 * DAY, verifiedAt: t - 3600, expiresAt: t + 5 * DAY }), t)).toBe("expiring");
+    expect(badgeState(receivedView({ issuedAt: t - 85 * DAY, verifiedAt: t - 3600, expiresAt: t + 8 * DAY }), t)).toBe("verified");
+  });
+
   it("is named with its provider, its subject and when", () => {
     const t = now();
     const [badge] = contactBadges([receivedView({ provider: "ssh-github", subject: "mmedeiros", verified: { subject: "mmedeiros", source: "SSH" }, checkedAt: t - 2 * 3600 })], { now: t });

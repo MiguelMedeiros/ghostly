@@ -63,12 +63,20 @@ export function canRemove(message: Pick<StoredMessage, "paymentId" | "event" | "
 export function withEdit(message: StoredMessage, edit: { seq: number; at: number; heardAt?: number; text: string; preview?: LinkPreview; card?: StatusCard; pending?: boolean }): StoredMessage {
   const before = message.edit?.history ?? [];
   const sent = shownTime(message);
-  const cardUpdate = !!edit.card && edit.card.kind !== "buttons" && !!message.card && message.card.kind !== "buttons";
+  const cardUpdate = !!edit.card && edit.card.kind !== "buttons" && message.card?.kind === edit.card.kind;
   const history = edit.text === message.text || cardUpdate ? before
     : trimHistory([...before, { at: message.edit ? Math.max(message.edit.at, sent + 1) : sent, text: message.text }]);
   const next: MessageEdit = { seq: edit.seq, at: edit.at, ...(edit.heardAt !== undefined && { heardAt: edit.heardAt }), history, ...(edit.pending && { pending: true as const }) };
-  const { preview: _old, card: _card, ...rest } = message;
-  return { ...rest, text: edit.text, edit: next, ...(edit.preview && { preview: edit.preview }), ...(edit.card && { card: edit.card }) };
+  const { preview: _old, card: _card, escrowProtocol: _escrowProto, ...rest } = message;
+  const keepEscrowProtocol = message.escrowProtocol === true && cardUpdate && edit.card?.kind === "escrow";
+  return {
+    ...rest,
+    text: edit.text,
+    edit: next,
+    ...(edit.preview && { preview: edit.preview }),
+    ...(edit.card && { card: edit.card }),
+    ...(keepEscrowProtocol ? { escrowProtocol: true } : message.escrowProtocol === false ? { escrowProtocol: false } : {}),
+  };
 }
 
 /** The first version (the text as it came) always stays; of the rest, the newest that fit. */

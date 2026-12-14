@@ -1,9 +1,13 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { MessageBubble } from "../../components/MessageBubble";
 import { previewText } from "../../lib/chatList";
 import type { ChatMessage } from "../../lib/types";
 import { renderApp } from "../render";
+import { plainSpaces } from "../timeSpaces";
 
 // covers: chat.rich.format, chat.rich.code, chat.rich.spoiler, chat.rich.blob, chat.rich.time, chats.list.rows
 
@@ -230,6 +234,23 @@ describe("long blobs", () => {
     await user.click(within(blob).getByTestId("rich-blob-copy"));
     expect(writeText).toHaveBeenCalledWith(KEY);
   });
+
+  it("are inline, so the one line break typed after one starts the next line right under it", () => {
+    bubble(`key ${KEY}\nfrom the Mac`);
+    // The message's text, pre-wrap, keeps its "\n": a block blob ended a line itself, and the "\n" drew one more, empty.
+    expect(text().textContent).toMatch(/Copy\nfrom the Mac$/);
+    const css = readFileSync(join(fileURLToPath(import.meta.url), "../../../components/rich/rich-text.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const rule = /\.rich-blob\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/display:\s*inline-flex;/);
+    expect(rule).toMatch(/(^|[;\s])width:\s*100%;/);
+    // On a touch screen Copy's 46px hit area reaches 13px under the key's line: the next line's time must stay off it.
+    // The room is kept under the very query that grows the hit areas (a phone on its side and a tablet too).
+    const touch = "@media (width < 768px), (pointer: coarse)";
+    const hitArea = css.split(touch).slice(1).some((block) => /^\s*\{[^@]*\.rich-action\.tap-target::after\s*\{[^}]*min-height:\s*46px/.test(block));
+    expect(hitArea).toBe(true);
+    const room = css.split(touch).slice(1).map((block) => /^\s*\{\s*\.rich-blob\s*\{([^}]*)\}/.exec(block)?.[1]).find(Boolean) ?? "";
+    expect(room).toMatch(/margin-block-end:\s*14px;/);
+  });
 });
 
 describe("times", () => {
@@ -237,12 +258,13 @@ describe("times", () => {
     const { user } = bubble("standup at 14:00 UTC");
     const time = screen.getByTestId("rich-time");
     const button = within(time).getByRole("button", { name: "14:00 UTC" });
-    const local = new Date(Date.UTC(2026, 8, 25, 14)).toLocaleString([], { hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
-    expect(button).toHaveAttribute("title", `${local} your time`);
+    // Its spaces aside (timeSpaces.ts): the space before "AM"/"PM" is held by the app on one runtime and not another.
+    const local = plainSpaces(new Date(Date.UTC(2026, 8, 25, 14)).toLocaleString([], { hour: "2-digit", minute: "2-digit", timeZoneName: "short" }));
+    expect(plainSpaces(button.getAttribute("title")!)).toBe(`${local} your time`);
     expect(time.querySelector("time")).toHaveAttribute("datetime", "2026-09-25T14:00:00.000Z");
     expect(screen.queryByTestId("rich-time-local")).toBeNull();
     await user.click(button);
-    expect(screen.getByTestId("rich-time-local")).toHaveTextContent(`(${local} your time)`);
+    expect(plainSpaces(screen.getByTestId("rich-time-local").textContent!)).toContain(`(${local} your time)`);
   });
 
   it("leaves a time without a zone alone", () => {

@@ -20,6 +20,10 @@ const REFUSED = [
 ];
 
 describe("ghostly device", { timeout: 60_000 }, () => {
+  it("its words are the ones the CLI keeps", () => {
+    expect(SINGLE_DEVICE).toBe(WORDS);
+  });
+
   it("help says a CLI profile is on this one device only, and how to run it on another machine (exit 0)", async () => {
     for (const args of [["device", "--help"], ["help", "device"], ["device", "list", "--help"]]) {
       const { code, stdout } = await ghostly(args);
@@ -71,7 +75,6 @@ describe("the engine's device calls on a CLI profile", { timeout: 120_000 }, () 
   });
 
   it("every device call either answers or is refused, and the engine's own refusal reads as the same one", () => {
-    expect(SINGLE_DEVICE).toBe(WORDS);
     expect([...SINGLE_DEVICE_REFUSED].sort()).toEqual([...REFUSED].sort());
     const device = ENGINE_METHODS.filter((method) => method.startsWith("device"));
     expect(device.filter((method) => !SINGLE_DEVICE_REFUSED.has(method) && !SINGLE_DEVICE_ANSWERS.has(method))).toEqual([]);

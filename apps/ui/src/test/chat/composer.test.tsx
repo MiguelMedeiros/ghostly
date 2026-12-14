@@ -227,7 +227,7 @@ describe("the + menu", () => {
     expect(screen.getByTestId("menu-backdrop")).toBeInTheDocument();
     await user.click(screen.getByTestId("composer-identities-button"));
     expect(screen.queryByTestId("composer-menu")).not.toBeInTheDocument();
-    expect(screen.getByTestId("composer-identities")).toBeInTheDocument();
+    expect(await screen.findByTestId("composer-identities")).toBeInTheDocument();
   });
 
   it("in a group, offers only what groups carry", async () => {
@@ -326,6 +326,21 @@ describe("the emoji/GIF panel", () => {
     expect(screen.getByTestId("emoji-category-people")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByPlaceholderText("Search emoji")).toBeInTheDocument();
     expect(within(screen.getByTestId("emoji-section-people")).getByRole("button", { name: "😀" })).toBeInTheDocument();
+  });
+
+  it("makes the tab shown the panel its switch's tab controls, by name, on emoji and on GIFs", async () => {
+    gifCities();
+    const { user } = composer();
+    await user.click(smiley());
+    // Before, two tabs that controlled nothing: no tab panel, and no aria-controls to one.
+    for (const [id, name] of [["emoji", "Emoji"], ["gif", "GIF"]] as const) {
+      if (id === "gif") await user.click(screen.getByTestId("expression-tab-gif"));
+      const shown = screen.getByRole("tabpanel", { name });
+      expect(shown).toBe(screen.getByTestId(`${id}-tab`));
+      expect(screen.getByTestId(`expression-tab-${id}`)).toHaveAttribute("aria-controls", shown.id);
+      // The other tab's panel is not drawn: its tab names none.
+      expect(screen.getByTestId(`expression-tab-${id === "emoji" ? "gif" : "emoji"}`)).not.toHaveAttribute("aria-controls");
+    }
   });
 
   it("puts an emoji where the caret is, keeps the panel open, and lists it first under Recent next time", async () => {
@@ -873,36 +888,32 @@ describe("the composer counts a message's bytes", () => {
     expect(onSend).toHaveBeenCalledWith("👻".repeat(4_096));
   });
 
-  it("off the live link, the DHT's count turns amber where the packet stops carrying a text, not only past 256 B", () => {
-    // Its envelope takes about 8 of the 256 bytes once sealed: a 252 B text read "252 / 256 B" in muted ink, then the
-    // DHT refused it (or kept it for live) as one past 256 B.
-    composer({ softBytes: 256 });
+  it("off the live link, the DHT's count is on the text as its packet carries it, escaped", () => {
+    // A new line takes two bytes there: 245 B with four of them is 249 in the packet, past the about 248 it carries.
+    composer({ softBytes: 248, softTitle: "Past what the DHT carries" });
     fireEvent.change(field(), { target: { value: "x".repeat(248) } });
     expect(screen.getByTestId("dht-byte-count")).toHaveClass("text-text-muted");
     expect(screen.getByTestId("dht-byte-count")).not.toHaveAttribute("title");
-    fireEvent.change(field(), { target: { value: "x".repeat(252) } });
-    expect(screen.getByTestId("dht-byte-count")).toHaveTextContent("252 / 256 B");
+    fireEvent.change(field(), { target: { value: `${"x".repeat(60)}\n`.repeat(4) + "x" } });
+    expect(screen.getByTestId("dht-byte-count")).toHaveTextContent("249 / 248 B");
     expect(screen.getByTestId("dht-byte-count")).toHaveClass("text-warn-ink");
-    expect(screen.getByTestId("dht-byte-count")).toHaveAttribute("title", "About 248 bytes fit the DHT once sealed: shorten it to send it there");
+    expect(screen.getByTestId("dht-byte-count")).toHaveAttribute("title", "Past what the DHT carries");
   });
 
   it("the count's warning reaches the field and is said once as it changes, not only as a mouse tooltip", () => {
     // Its sentence was a `title` on a span no keyboard reaches: a screen reader typing on heard nothing as the count
-    // turned amber at about 248 B, nor past 256 B, where the text silently waits for live.
-    composer({ softBytes: 256 });
+    // turned amber past the about 248 B the DHT packet carries, where the text silently waits for live.
+    composer({ softBytes: 248 });
     const live = () => screen.getByTestId("composer-count-said");
     fireEvent.change(field(), { target: { value: "x".repeat(240) } });
     expect(field()).not.toHaveAccessibleDescription();
     expect(live()).toHaveTextContent("");
     fireEvent.change(field(), { target: { value: "x".repeat(252) } });
-    expect(field()).toHaveAccessibleDescription("About 248 bytes fit the DHT once sealed: shorten it to send it there");
-    expect(live()).toHaveTextContent("About 248 bytes fit the DHT once sealed: shorten it to send it there");
-    fireEvent.change(field(), { target: { value: "x".repeat(300) } });
-    expect(field()).toHaveAccessibleDescription("Over the 256 bytes the DHT carries: it is sent when you are live");
-    expect(live()).toHaveTextContent("Over the 256 bytes the DHT carries: it is sent when you are live");
+    expect(field()).toHaveAccessibleDescription("Over the 248 bytes the DHT carries: it is sent when you are live");
+    expect(live()).toHaveTextContent("Over the 248 bytes the DHT carries: it is sent when you are live");
     // Each keystroke within a state says nothing new.
     live().textContent = "";
-    fireEvent.change(field(), { target: { value: "x".repeat(301) } });
+    fireEvent.change(field(), { target: { value: "x".repeat(300) } });
     expect(live()).toHaveTextContent("");
     fireEvent.change(field(), { target: { value: "x".repeat(10) } });
     expect(field()).not.toHaveAccessibleDescription();
@@ -1083,6 +1094,22 @@ describe("the composer in forced colors", () => {
   });
 });
 
+// covers: app.mobile-layout, settings.text-size
+describe("the composer's placeholder at a larger text size (composer.css)", () => {
+  /**
+   * The field is one line tall. On a 320px phone at 150% of the browser's text size, "Mensagem…" or "メッセージ…" wrapped
+   * and its second line was cut through. The placeholder stays on its one line, cut at the field's edge (Chromium
+   * draws no "…" for a textarea's placeholder).
+   */
+  const CSS = readFileSync(join(fileURLToPath(import.meta.url), "../../../components/composer/composer.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+
+  it("the placeholder never wraps to a second line", () => {
+    const placeholder = CSS.match(/\.composer-textarea::placeholder\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(placeholder).toMatch(/white-space:\s*nowrap;/);
+    expect(placeholder).toMatch(/overflow:\s*hidden;/);
+  });
+});
+
 // covers: chat.paired.send
 describe("a refusal above the composer", () => {
   /** What a group answers a file it paces, and a text over 16 KiB, in the languages slowest to read. */
@@ -1212,18 +1239,18 @@ describe("Send files on a phone", () => {
 
   it("Cancel and Send are 44 px tall, with one file or several", async () => {
     const several = await pasteFiles([picture(), notes(1)]);
-    for (const id of ["attachment-cancel", "attachment-send"]) expect(within(several).getByTestId(id), id).toHaveClass("max-md:min-h-11");
+    for (const id of ["attachment-cancel", "attachment-send"]) expect(within(several).getByTestId(id), id).toHaveClass("touch:min-h-11");
     fireEvent.click(within(several).getByTestId("attachment-cancel"));
     expect(screen.queryByTestId("attachment-sheet")).toBeNull();
   });
 
   it("one file alone: Cancel and Send are 44 px tall too", async () => {
     const one = await pasteFiles([notes(1)]);
-    for (const id of ["attachment-cancel", "attachment-send"]) expect(within(one).getByTestId(id), id).toHaveClass("max-md:min-h-11");
+    for (const id of ["attachment-cancel", "attachment-send"]) expect(within(one).getByTestId(id), id).toHaveClass("touch:min-h-11");
   });
 
   it("a .tap-target placed with absolute stays where it is: the phone rule makes only the others relative", () => {
-    const phone = INDEX_CSS.match(/@media \(width < 768px\) \{\n((?: {2}[^\n]*\n)*?\s*\.tap-target::after[^\n]*\n)\}/)?.[1] ?? "";
+    const phone = INDEX_CSS.match(/@media \(width < 768px\), \(pointer: coarse\) \{\n((?: {2}[^\n]*\n)*?\s*\.tap-target::after[^\n]*\n)\}/)?.[1] ?? "";
     expect(phone).toMatch(/\.tap-target::after \{/);
     expect(phone).toMatch(/\.tap-target:not\(\.absolute\) \{ position: relative; \}/);
     expect(phone).not.toMatch(/\.tap-target \{[^}]*position/);

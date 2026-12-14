@@ -573,6 +573,59 @@ describe("a contact's app open as the profile before", () => {
     await expectClosed(tabId);
   });
 
+  describe("a tab that locks alone (it started locked, or its own time away was up)", () => {
+    /** Another Ghostly tab, unlocked: it holds its lock until the returned function lets it go. */
+    async function otherTabUnlocked(): Promise<() => void> {
+      let letGo!: () => void;
+      world.within("page", () => void navigator.locks.request("ghostly-unlocked:other", () => new Promise<void>((resolve) => (letGo = resolve))));
+      await settle(5);
+      return letGo;
+    }
+    const lockAlone = async () => {
+      await world.load("page", () => import("../src/host.ts"));
+      const { closeServiceWindows } = await world.load("page", () => import("../../ui/src/lib/serviceWindows.ts"));
+      closeServiceWindows("page");
+      await settle(5);
+    };
+
+    it("leaves the contact's app open while another tab is unlocked: that one is in use", async () => {
+      const tabId = await openViewer(world);
+      await otherTabUnlocked();
+      await lockAlone();
+      expect(world.callsTo("tabs.remove")).toEqual([]);
+      expect(world.tabs.has(tabId)).toBe(true);
+    });
+
+    it("closes it when no other tab is unlocked", async () => {
+      const tabId = await openViewer(world);
+      const letGo = await otherTabUnlocked();
+      letGo();
+      await settle(5);
+      await lockAlone();
+      await expectClosed(tabId);
+    });
+
+    it("closes it when this tab was the one unlocked: its own lock does not count", async () => {
+      const tabId = await openViewer(world);
+      const { holdUnlocked } = await world.load("page", () => import("../../ui/src/lib/serviceWindows.ts"));
+      const letGo = await world.load("page", async () => holdUnlocked());
+      await settle(5);
+      letGo();
+      await lockAlone();
+      await expectClosed(tabId);
+    });
+
+    it("Lock Now closes it even while another tab is unlocked: it locks that one too", async () => {
+      const tabId = await openViewer(world);
+      await otherTabUnlocked();
+      await world.load("page", () => import("../src/host.ts"));
+      const { closeServiceWindows } = await world.load("page", () => import("../../ui/src/lib/serviceWindows.ts"));
+      closeServiceWindows("profile");
+      await settle(5);
+      await expectClosed(tabId);
+    });
+  });
+
   it("does not open from a page of the profile before a switch: that page starts again instead", async () => {
     const reload = vi.fn();
     Object.assign(globalThis, { window: new EventTarget(), location: { reload }, history: { replaceState: vi.fn() } });
