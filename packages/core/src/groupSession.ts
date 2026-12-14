@@ -646,6 +646,9 @@ export class GroupSession {
   private overPace = new Set<string>();
   private owedHeld = new Map<string, Set<string>>();
   private editPace = new Map<string, AuthorPace>();
+  /** Edits no newer than the newest of their author's I took (`pacedEdit`), and that newest one's time. In memory only. */
+  private olderEditPace = new Map<string, AuthorPace>();
+  private newestEdit = new Map<string, number>();
   private queue = Promise.resolve();
   /** Metadata frames that name a commit or an epoch I do not have yet, one signed by the admin and one by anyone else (`waitMeta`): tried again when the chain moves. */
   private pendingMeta: { admin?: WaitingMeta; other?: WaitingMeta } = {};
@@ -2127,7 +2130,7 @@ export class GroupSession {
     const commit = this.state.chain[raw.e];
     if (!commit || !rosterHas(commit.m, raw.s)) return;
     // At its author's pace (`AuthorPace`), as a message is.
-    if (!this.paced(this.editPace, raw.s, raw.c.length + 400, raw.s !== from && (this.awaitsAnswer(from) || waited))) return;
+    if (!this.pacedEdit(raw, raw.s !== from && (this.awaitsAnswer(from) || waited))) return;
     // Of an epoch from before I was let in (a hub let in after the message): nothing for me to read, but the author's
     // signed word for the members who can, kept and passed on as is while the author is in the roster. Hubs change, and
     // most members of that epoch reach the author only through whoever is a hub now. An author out of the roster: kept
@@ -2200,10 +2203,28 @@ export class GroupSession {
     this.ask(from);
   }
 
-  private paced(paces: Map<string, AuthorPace>, author: string, bytes: number, answer: boolean): boolean {
+  private paced(paces: Map<string, AuthorPace>, author: string, bytes: number, answer: boolean, spend = false): boolean {
     let pace = paces.get(author);
-    if (!pace) paces.set(author, pace = new AuthorPace(paces === this.editPace ? AUTHOR_OWED.edits : AUTHOR_OWED.messages));
-    return pace.take(bytes, this.now(), answer);
+    if (!pace) paces.set(author, pace = new AuthorPace(paces === this.messagePace ? AUTHOR_OWED.messages : AUTHOR_OWED.edits));
+    return pace.take(bytes, this.now(), answer, spend);
+  }
+
+  /**
+   * An edit at its author's pace, with an allowance of its own for those no newer (by the author's signed time) than the
+   * newest of the author's I took or hold: a member keeps every edit it was handed and may hand them all on again, and
+   * past the log (`relayEdits`) each is one I no longer hold. Spent on the one allowance, they would refuse the author's
+   * next edit for as long as that member keeps it up. A newer one spends the other allowance too, so the two together go
+   * no faster than one.
+   */
+  private pacedEdit(raw: GroupEditFrame, answer: boolean): boolean {
+    const bytes = raw.c.length + 400;
+    let newest = this.newestEdit.get(raw.s) ?? -Infinity;
+    for (const f of this.state.relayEdits ?? []) if (f.s === raw.s && f.ts > newest) newest = f.ts;
+    if (raw.ts <= newest) return this.paced(this.olderEditPace, raw.s, bytes, answer);
+    if (!this.paced(this.editPace, raw.s, bytes, answer)) return false;
+    this.paced(this.olderEditPace, raw.s, bytes, answer, true);
+    this.newestEdit.set(raw.s, raw.ts);
+    return true;
   }
 
   private wholeSigned(raw: GroupMessageFrame): boolean {
