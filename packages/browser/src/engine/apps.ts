@@ -900,6 +900,18 @@ export class Apps {
     for (const old of this.refusedReads.keys()) { if (this.refusedReads.size <= REFUSED_READS_KEPT) break; this.refusedReads.delete(old); }
   }
   /**
+   * What a URL at a commit (`isPinnedAppUrl`) held when an install screen read it whole and refused it (another app, an
+   * older version, another build than named): such a URL never changes, so the screen opened again judges this and does
+   * not download it again. At most `REFUSED_READS_KEPT`, the oldest going first.
+   */
+  private readonly pinnedHolds = new Map<string, { ref: string; sequence: number; digest: string }>();
+
+  private holdPinned(url: string, { ref, sequence, digest }: AppVersion): void {
+    this.pinnedHolds.delete(url);
+    this.pinnedHolds.set(url, { ref, sequence, digest });
+    if (this.pinnedHolds.size > REFUSED_READS_KEPT) this.pinnedHolds.delete(this.pinnedHolds.keys().next().value!);
+  }
+  /**
    * The index a store's own URL served at its last read when it was not taken (behind the copy the person took, at a
    * commit): by store key, with that URL. The same bytes there again are not checked whole at every refresh.
    */
@@ -2118,15 +2130,15 @@ export class Apps {
       try {
         const kept = expect?.digest !== undefined ? this.staged.get(stagedKey(expect.digest, url, fromStore)) : undefined;
         const fresh = kept && this.checkedWithin(kept.at, STAGED.ms);
-        // A listing's URL that may have moved on (not at a commit: tried once the pinned ones failed) is peeked first, as
-        // the update check does: a raw HEAD holding a newer version is not downloaded whole (up to 16 MiB) only to be
-        // refused, at each Try again while the pinned copy's host has trouble.
-        if (!fresh && expect?.exact && !isPinnedAppUrl(url)) {
-          const peek = await this.peekAt(url);
-          if (peek) judge(peek);
-        }
+        // A URL that may have moved on (not at a commit), a listing's or a card's, is peeked first, as the update check
+        // does: one holding another app, an older version or another build than named is not downloaded whole (up to
+        // 16 MiB) only to be refused, at each open of the install screen or Try again. One at a commit never changes:
+        // what it held when refused whole is judged again instead (`pinnedHolds`).
+        const held = fresh || !expect ? undefined : isPinnedAppUrl(url) ? this.pinnedHolds.get(url) : await this.peekAt(url);
+        if (held) judge(held);
         const { bundle, bytes } = fresh ? kept : await this.fetchBundle(url);
-        judge(versionOf(bundle.manifest, bundle.digest));
+        const version = versionOf(bundle.manifest, bundle.digest);
+        try { judge(version); } catch (error) { if (isPinnedAppUrl(url)) this.holdPinned(url, version); throw error; }
         return this.stage(bundle, bytes, url, fromStore, false, urls);
       } catch (error) { if (!passing(last) || passing(error)) last = error; }
     }
@@ -2551,10 +2563,17 @@ export class Apps {
     // `holds`: what a source's peek showed it holds; `sequence`: the number its listing or its peek names.
     const candidates = new Map<string, { sequence: number; digest?: string; peek?: true; miss?: [string, string]; holds?: AppVersion }>();
     const newer = (v: { ref: string; sequence: number; digest: string }) => v.ref === app.ref && (v.sequence > highest || (v.sequence >= app.sequence && !known.has(v.digest)));
+    // A listed version a store of the person's revokes or removed in its index is not peeked when the app is pinned to
+    // that store: only the listed digest could be taken, so the peek would only show it to be refused below, at every
+    // check (one request per URL). One under a number held still is: it marks the app. An app installed by link takes
+    // whatever newer version the URL holds, which may be past the one listed (a HEAD that moved on): it is still peeked.
+    const views = this.storeViews(stores);
     for (const s of stores) {
       if (pinned !== undefined && s.key !== pinned) continue;
       const listing = s.index?.apps.find((a) => a.ref === app.ref);
       if (!listing || !newer(listing)) continue;
+      const numberHeld = listing.sequence === app.sequence || listing.sequence === app.pending?.sequence;
+      if (pinned !== undefined && !numberHeld && this.runStatus(listing, views).status !== "ok") continue;
       // What the miss was judged against: the pin decides whether only the listed digest is taken, and the versions held
       // what is newer. Either changed (the store removed, the app installed again by link or at another version), the
       // URL is peeked again.

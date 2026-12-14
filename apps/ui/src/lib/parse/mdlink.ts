@@ -268,6 +268,29 @@ const BY_WIDTH = ["\u200a", "\u2006", "\u2009\u202f", "\u2008\u205f", "\u2005", 
   },
 );
 
+/** A run of letters and their marks, read on its own as a Vietnamese syllable or not. */
+const LETTER_RUN = /[\p{L}\p{M}]+/gu;
+/**
+ * A Vietnamese syllable in the low tone, decomposed (NFD) and in lower case: its dot below is a tone mark on its vowel
+ * ("Bệnh", "Mạng", "Lịch"), not a dot. Initial consonant, up to two vowels, the toned vowel (horn, dot below, then
+ * circumflex or breve: NFD's order), then one ending: "ch" and "nh" only after a, ê, i or y, "ng" never after i or y,
+ * as the language writes them. A syllable carries one tone, so no other tone mark (grave, acute, hook, tilde) fits.
+ */
+const VIETNAMESE_LOW_TONE =
+  /^(?:ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdđghklmnprstvx])?(?:(?:a[\u0302\u0306]?|e\u0302?|o[\u0302\u031b]?|u\u031b?|i|y)){0,2}(?:(?:a\u0323|e\u0323\u0302|i\u0323|y\u0323)(?:ch|nh)|(?:a\u0323[\u0302\u0306]?|e\u0323\u0302?|o\u031b?\u0323\u0302?|u\u031b?\u0323)ng|(?:a\u0323[\u0302\u0306]?|e\u0323\u0302?|o\u031b?\u0323\u0302?|u\u031b?\u0323|i\u0323|y\u0323)[cmnptaeiouy]?)$/;
+
+/**
+ * A text decomposed (NFD), so a letter with a dot below ("ḷ") is the letter and U+0323, which reads as a dot; a
+ * Vietnamese word keeps its letters whole ("Lịch" is a word, not "li.ch"). The presentation forms for vertical dashes
+ * are read as a bar.
+ */
+function splitDotsBelow(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(LETTER_RUN, (word) => (VIETNAMESE_LOW_TONE.test(word.toLowerCase()) ? word.normalize("NFC") : word))
+    .replace(VERTICAL_DASHES, "|");
+}
+
 /**
  * A whole emoji: a keycap ("1️⃣"), a flag drawn from tags (🏴 and its tag letters), or pictographs joined by zero-width
  * joiners, each with its variation selector or skin tone ("❤️", "👩🏽‍💻"). Their invisible parts are drawn as part of
@@ -296,14 +319,14 @@ export function labelMisleads(label: string, url: string): boolean {
   // would make them a space and a mark.
   const hidden = hideFileNames(label).replace(/゛/gu, "゙").replace(/゜/gu, "゚");
   const composed = hidden.normalize("NFC");
-  label = hidden.normalize("NFD").replace(VERTICAL_DASHES, "|");
+  label = splitDotsBelow(hidden);
   const target = hostOf(url);
   if (!target) return true;
   if (CONTROL.test(label) || new RegExp(INVISIBLE.source, "u").test(label.replace(EMOJI, ""))) return true;
   // A mark that composes no letter with the ASCII letter it sits on is read as written and as a dot: only then, so a
   // text without one costs no more readings.
   const dotted = composed.replace(STRAY_MARK, ".");
-  const texts = dotted === composed ? [label] : [label, dotted.normalize("NFD").replace(VERTICAL_DASHES, "|")];
+  const texts = dotted === composed ? [label] : [label, splitDotsBelow(dotted)];
   // A ring reads as an "o" in some fonts and as a ring or a dot in others: read it both ways, only when there is one.
   const ringed = texts.map((text) => text.replace(RINGS, "o"));
   if (ringed[0] !== label) texts.push(...ringed);
