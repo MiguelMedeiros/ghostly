@@ -10,6 +10,7 @@ import {
   VIEWER_GUARD_CSP,
   VIEWER_GUARD_HASH,
   VIEWER_GUARD_SCRIPT,
+  VIEWER_NO_FRAMES_CSP,
   VIEWER_WORKER_GUARD_CSP,
   type HeaderList,
 } from "../src/index";
@@ -86,6 +87,20 @@ describe("the WebRTC guard of a contact's app (Hide my IP from contacts)", () =>
     // Its length changed: none is sent.
     expect(headers.map(([name]) => name)).not.toContain("content-length");
     expect(policies(headers)).toEqual([`script-src 'nonce-a' ${VIEWER_GUARD_HASH}`, VIEWER_GUARD_CSP]);
+  });
+
+  it("frames nothing in a page it is put in where nothing runs it in a frame's new window, and leaves a PDF its frames", async () => {
+    // The web's services worker: the page would read a frame's window as a page of its origin commits there, before
+    // the guard's first script in it ran.
+    const page = await guardViewerAnswer([["content-type", "text/html"]], chunks("<!doctype html><iframe src=/b></iframe>"), "iframe", undefined, false);
+    expect(await read(page.body)).toBe(`<!doctype html>${TAG}<iframe src=/b></iframe>`);
+    expect(VIEWER_NO_FRAMES_CSP).toBe("frame-src 'none'; object-src 'none'");
+    expect(policies(page.headers)).toEqual([VIEWER_GUARD_CSP, VIEWER_NO_FRAMES_CSP]);
+    // A PDF runs no script, and a browser shows it in a frame of its own.
+    const pdf = await guardViewerAnswer([["content-type", "application/pdf"]], chunks("%PDF-1.7"), "iframe", undefined, false);
+    expect(policies(pdf.headers)).toEqual([VIEWER_GUARD_CSP, "script-src 'none'"]);
+    // Where the guard runs in each frame as it commits (the extension, Desktop), the page keeps its own frames.
+    expect(policies((await guardViewerAnswer([["content-type", "text/html"]], chunks("<p>hi"), "iframe")).headers)).toEqual([VIEWER_GUARD_CSP]);
   });
 
   it("goes after a byte order mark that comes split across chunks, as after a whole one", async () => {
@@ -204,6 +219,210 @@ describe("the WebRTC guard of a contact's app (Hide my IP from contacts)", () =>
       const answer = await guardViewerAnswer([["content-type", "text/javascript"]], chunks("go()"), destination);
       expect(policies(answer.headers), String(destination)).toContain(VIEWER_GUARD_CSP);
     }
+  });
+});
+
+describe("the WebRTC guard's look at frames as one loads, once the page rewrote itself", () => {
+  /**
+   * A window with the guard run in it, whose frames' windows have WebRTC until the guard goes into them. The document's
+   * `load` listeners are what a frame's load (its first, empty one as it is put in the page too) fires; the open steps
+   * (`document.open()`, or a write with no insertion point) take them away, unless the browser ignores the call.
+   */
+  function rewritable() {
+    const loads: (() => void)[] = [];
+    const frames: Record<string, unknown>[] = [];
+    let parsing = false;
+    let clears = true;
+    let parse: (() => void) | null = null;
+    const written: [string, string][] = [];
+    const openSteps = (doc: unknown) => {
+      if (!clears || doc !== w.document) return;
+      loads.length = 0;
+      parsing = true;
+    };
+    class List { get length() { return 0; } }
+    // As `tapWindow`'s: another window's method reaches a document's own `opened`, `parsed` and `own`.
+    class Doc {
+      querySelectorAll() { return new List(); }
+      open() { this.opened(); return this; }
+      opened() { openSteps(this); }
+      own() { return this === w.document ? w : null; }
+      close() { parsing = false; }
+      write(html: string) { this.parsed("write", html); }
+      writeln(html: string) { this.parsed("writeln", html); }
+      parsed(name: string, html: string) {
+        if (!parsing) openSteps(this);
+        written.push([name, html]);
+        if (html !== "") parse?.();
+      }
+    }
+    const w: Record<string, unknown> = {
+      TypeError,
+      Document: Doc,
+      EventTarget: { prototype: { addEventListener(this: unknown, type: string, listener: () => void) {
+        if (this === w.document && type === "load" && !loads.includes(listener)) loads.push(listener);
+      } } },
+      Element: { prototype: {} },
+      DocumentFragment: { prototype: { querySelectorAll() { return new List(); } } },
+      NodeList: { prototype: List.prototype },
+      MutationObserver: class { observe() {} },
+      get length() { return frames.length; },
+      open() {},
+      document: null,
+    };
+    Object.defineProperty(Doc.prototype, "defaultView", { get(this: Doc) { return this.own(); } });
+    w.document = new Doc();
+    new Function("window", VIEWER_GUARD_SCRIPT)(w);
+    /** A frame loads a page of the origin the guard is not put in (its first, empty one, or a `blob:` one). */
+    const load = (at: number) => {
+      frames[at] = { RTCPeerConnection: class {} };
+      w[at] = frames[at];
+      for (const listener of [...loads]) listener();
+      return "RTCPeerConnection" in frames[at];
+    };
+    return {
+      loads,
+      written,
+      load,
+      /** The window's document and its `Document` (what another window reads as `frame.contentWindow.Document`). */
+      document: w.document as object,
+      Document: Doc,
+      rewrite: (on: object = w.document as object) => (Doc.prototype.open as (this: object) => unknown).call(on),
+      /** As `tapWindow`'s: after load, then `document.close()`; `during` runs as a script it wrote. */
+      write: (name: "write" | "writeln", on: object = w.document as object, during: (() => void) | null = null, clearing = true) => {
+        parse = during;
+        clears = clearing;
+        (Doc.prototype[name] as (this: object, html: string) => unknown).call(on, "<iframe></iframe>");
+        clears = true;
+        parse = null;
+        (on as Doc).close();
+      },
+      newDocument: () => new Doc(),
+    };
+  }
+
+  it("goes into a frame that loads after a document.write() once the page loaded, and into one the write puts in", () => {
+    // covers: settings.network.relay-only
+    for (const name of ["write", "writeln"] as const) {
+      const page = rewritable();
+      expect(page.load(0), name).toBe(false);
+      const sweep = page.loads[0];
+      // The frame the written HTML puts in fires its first load inside the write, and a script written after it reads
+      // its window by its index there.
+      let during: boolean | undefined;
+      page.write(name, undefined, () => { during = page.load(0); });
+      expect(during, name).toBe(false);
+      expect(page.loads, name).toEqual([sweep]);
+      // The frame goes to a page the guard is not in, later.
+      expect(page.load(0), name).toBe(false);
+      // The page's own text goes to the browser once, by the page's own call.
+      expect(page.written, name).toEqual([["write", ""], [name, "<iframe></iframe>"]]);
+      // One the browser ignores takes nothing away and adds nothing twice; a document that is not the page's, nothing.
+      page.write(name, undefined, null, false);
+      page.write(name, page.newDocument());
+      expect(page.loads, name).toEqual([sweep]);
+      expect(page.load(1), name).toBe(false);
+    }
+    // document.open(), as before.
+    const page = rewritable();
+    page.rewrite();
+    expect(page.loads).toHaveLength(1);
+    expect(page.load(0)).toBe(false);
+  });
+
+  it("goes into a frame of a frame whose document the page opened or wrote with its own method", () => {
+    // `Document.prototype.write.call(frame.contentDocument, …)` in the page runs the frame's open steps: the page's guard
+    // hands the call to the frame's own method, so the frame's guard listens for its own frames' loads again.
+    for (const call of ["open", "write", "writeln"] as const) {
+      const page = rewritable();
+      const frame = rewritable();
+      const sweep = frame.loads[0];
+      if (call === "open") page.rewrite(frame.document);
+      else page.write(call, frame.document);
+      expect(frame.loads, call).toEqual([sweep]);
+      expect(frame.load(0), call).toBe(false);
+      if (call !== "open") expect(frame.written, call).toEqual([["write", ""], [call, "<iframe></iframe>"]]);
+      expect(page.written, call).toEqual([]);
+    }
+    // A frame whose own method the page made the page's: the call never reaches the browser.
+    const page = rewritable();
+    const frame = rewritable();
+    frame.Document.prototype.write = page.Document.prototype.write;
+    expect(() => page.write("write", frame.document)).toThrow(RangeError);
+    expect(frame.written).toEqual([]);
+    expect(frame.loads).toHaveLength(1);
+  });
+});
+
+describe("the WebRTC guard in a frame's window that keeps it for a new document", () => {
+  /**
+   * A window with WebRTC, as `rewritable`'s, whose document is swapped for a new one with the window kept: Chromium does
+   * so for a frame written in the page's HTML, once the guard ran in it on its first, empty document. A document's
+   * `load` listeners are what a frame of it loading fires.
+   */
+  function swappable() {
+    const loads = new Map<object, (() => void)[]>();
+    const frames: Record<string, unknown>[] = [];
+    class List { get length() { return 0; } }
+    class Doc { querySelectorAll() { return new List(); } }
+    const w: Record<string, unknown> = {
+      RTCPeerConnection: class {},
+      TypeError,
+      Document: Doc,
+      EventTarget: { prototype: { addEventListener(this: object, type: string, listener: () => void) {
+        const listeners = loads.get(this) ?? [];
+        if (type === "load" && !listeners.includes(listener)) listeners.push(listener);
+        loads.set(this, listeners);
+      } } },
+      Element: { prototype: {} },
+      DocumentFragment: { prototype: { querySelectorAll() { return new List(); } } },
+      NodeList: { prototype: List.prototype },
+      MutationObserver: class { observe() {} },
+      get length() { return frames.length; },
+      open() {},
+      document: new Doc(),
+    };
+    Object.defineProperty(Doc.prototype, "defaultView", { get(this: Doc) { return this === w.document ? w : null; } });
+    /** A frame of the current document loads `inner` (by default a page of the origin the guard is not put in). */
+    const load = (at: number, inner: Record<string, unknown> = { RTCPeerConnection: class {} }) => {
+      frames[at] = inner;
+      w[at] = inner;
+      for (const listener of [...(loads.get(w.document as object) ?? [])]) listener();
+      return "RTCPeerConnection" in inner;
+    };
+    return {
+      w,
+      load,
+      listeners: () => loads.get(w.document as object) ?? [],
+      swap: () => { w.document = new Doc(); },
+      guard: () => new Function("window", VIEWER_GUARD_SCRIPT)(w),
+    };
+  }
+
+  it("goes into a frame of a frame whose window it ran in on its first document, once that window has a new one", () => {
+    // covers: settings.network.relay-only
+    const page = swappable();
+    const frame = swappable();
+    page.guard();
+    expect(page.load(0, frame.w)).toBe(false);
+    expect(frame.load(0)).toBe(false);
+    // The frame's window keeps the guard, with no WebRTC left in it, and gets a new document.
+    frame.swap();
+    expect(page.load(0, frame.w)).toBe(false);
+    expect(frame.listeners()).toHaveLength(1);
+    expect(frame.load(1)).toBe(false);
+    // Each look over the page's frames finds that document watched already: nothing twice.
+    page.load(0, frame.w);
+    expect(frame.listeners()).toHaveLength(1);
+    // Desktop runs the guard in each document itself: there it only watches the new one, wrapping nothing twice.
+    const opener = frame.w.open;
+    frame.swap();
+    frame.guard();
+    expect(frame.w.open).toBe(opener);
+    expect(frame.listeners()).toHaveLength(1);
+    expect(frame.load(2)).toBe(false);
+    // The page cannot put its own in place of what the guard left in the window.
+    expect(() => { frame.w.ghostlyWebRtcGuard = () => {}; }).toThrow(TypeError);
   });
 });
 

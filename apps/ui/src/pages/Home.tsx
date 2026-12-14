@@ -1,4 +1,4 @@
-import { createPairedChat } from "../lib/pairedChat";
+import { startNewChat } from "../lib/newChat";
 import { useState } from "react";
 import { JoinDialog } from "../components/JoinDialog";
 import { useI18n } from "../contexts/I18nContext";
@@ -9,6 +9,7 @@ import { chatPath } from "../lib/url";
 import { groupPath } from "../lib/groups";
 import { engine } from "@ghostly/browser/platform/engine";
 import { useAppNavigation } from "../hooks/useAppNavigation";
+import { useEngineValue } from "../lib/engineState";
 
 export function Home() {
   const nav = useAppNavigation();
@@ -17,16 +18,18 @@ export function Home() {
 
   const [joining, setJoining] = useState(false);
   // A new profile, on a device the person adds to a profile they already have (WISP 06 § User experience). The dialog
-  // opens over the whole app (`JoinHost`): on a phone this pane is never shown.
-  const fresh = listSessions().length === 0;
+  // opens over the whole app (`JoinHost`): on a phone this pane is never shown. A group or a community counts as a chat,
+  // as on the chat list's empty state; held while the groups load, so it never shows in a profile that has some.
+  const noGroups = useEngineValue((state) => !!state?.groupsLoaded && !state.groups.length);
+  const fresh = noGroups && listSessions().length === 0;
 
   const handleCreate = async () => {
     if (isCreating) return;
     setIsCreating(true);
+    // Not stored (no room left): `createPairedChat` said so for the whole app. Already being made from the chat list or
+    // the app's menu: that chat opens, once.
     try {
-      nav.conversation(chatPath(await createPairedChat()));
-    } catch {
-      // Not stored (no room left): `createPairedChat` said so for the whole app.
+      await startNewChat((id) => nav.conversation(chatPath(id)));
     } finally { setIsCreating(false); }
   };
 
@@ -99,7 +102,8 @@ export function Home() {
             {t("devices.join.already")}
           </button>
         )}
-        {joining && <JoinDialog onClose={() => setJoining(false)} onJoin={keys => {const id = ensureSession(keys); setJoining(false); nav.conversation(chatPath(id));}}
+        {/* The chat list beside reads the new chat at once (`session-updated`), as after the list's own Join. */}
+        {joining && <JoinDialog onClose={() => setJoining(false)} onJoin={keys => {const id = ensureSession(keys); window.dispatchEvent(new Event("session-updated")); setJoining(false); nav.conversation(chatPath(id));}}
           onOpenChat={id => { setJoining(false); nav.conversation(chatPath(id)); }}
           onJoinGroup={async link => { const { groupId } = await engine.call("joinGroupByLink", { link }); setJoining(false); nav.conversation(groupPath(groupId)); }} />}
       </div>

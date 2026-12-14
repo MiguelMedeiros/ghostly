@@ -146,6 +146,9 @@ export function SourcePicker({ kind, view, onSet, onClear, onRetry, onReconfigur
 
   return (
     <Section title={t("wallet.source.title")} testId={`${kind}-source`}>
+      {/* A save or a changed server, said: the success notice has no role, and the keys go to the select or Change
+          server, whose names stay the same. Mounted before the press, first in the card. */}
+      <p role="status" className="sr-only" data-testid={`${kind}-source-saved-said`}>{saved}</p>
       <Row testId={`${kind}-source-current`}
         label={view.providerId ? <>{name ?? view.providerId}{view.isDefault && onSet && <span className="text-accent ms-2 text-[10px] uppercase tracking-wider">{t("wallet.source.default")}</span>}</> : t("wallet.source.none")}
         hint={<span ref={status} tabIndex={-1} className="focus:outline-none" data-testid={`${kind}-source-status`}>{sourceStatus(t, view)}</span>}>

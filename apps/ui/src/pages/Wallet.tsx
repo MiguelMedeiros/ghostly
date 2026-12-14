@@ -70,6 +70,7 @@ export function Wallet() {
   const { t } = useI18n();
   // The page draws again when the wallets change, not on every engine state (a file moving, a chat, a call).
   const wallet = useWalletPlatform();
+  useEffect(() => { void wallet?.loadProviders?.().catch(() => {}); }, [wallet]);
   const state = wallet?.getState();
   const cards = state ? walletCards(state, { t }) : [];
   // The tab chosen on this visit; before that, the one shown last on this device while it has wallets (another
@@ -109,7 +110,8 @@ export function Wallet() {
   // Whether the panel's field (Cashu's amount) takes the focus: when a person chose the wallet (a click, a tap or Enter
   // on its card, a link to it), never as the page opens or as its card comes up under the pointer passing over the
   // deck, a key moving along it or a swipe settling. The field is below the deck: a focus there would move the focus
-  // away from where the person is (and in WebKit, the page down to the field).
+  // away from where the person is (and in WebKit, the page down to the field). Only the chosen card's panel takes it:
+  // the one before, still there for a render, would take the focus and lose it to the page as it goes.
   const [focusPanel, setFocusPanel] = useState(false);
   const show = (next: WalletNetwork) => {
     if (next !== network) setSwap(NETWORKS.indexOf(next) > NETWORKS.indexOf(network) ? "next" : "prev");
@@ -262,7 +264,7 @@ export function Wallet() {
               {panel && awayWallet(state, panel) && <WalletAway wallet={awayWallet(state, panel)!} platform={cardWallet(wallet, parseCardId(panel)!)} />}
               {/* Test coins only when asked for: Receive never fills a Testnet wallet by itself. */}
               {panel && !awayWallet(state, panel) && parseCardId(panel)?.network === "testnet" && <TestCoins key={`coins-${panel}`} rail={parseCardId(panel)!.rail} network="testnet" wallet={cardWallet(wallet, parseCardId(panel)!)} state={networkState(state, "testnet", parseCardId(panel)!.card)} />}
-              {panel && !awayWallet(state, panel) && <WalletPanel id={panel} wallet={wallet} state={state} sharedWith={parseCardId(panel) && sharedSources(state, parseCardId(panel)!.network, cards).get(panel)} focus={focusPanel} backup={backup === panel} onOpen={select} />}
+              {panel && !awayWallet(state, panel) && <WalletPanel id={panel} wallet={wallet} state={state} sharedWith={parseCardId(panel) && sharedSources(state, parseCardId(panel)!.network, cards).get(panel)} focus={focusPanel && panel === selected.id} backup={backup === panel} onOpen={select} onRemoved={() => removed(panel)} />}
               {panel && !awayWallet(state, panel) && parseCardId(panel) && <RemoveWalletSection key={panel} type={parseCardId(panel)!.rail} network={parseCardId(panel)!.network} card={parseCardId(panel)!.card} wallet={wallet} state={state} onOpen={select} onRemoved={() => removed(panel)} />}
             </div>}
           </div>
@@ -284,14 +286,17 @@ function awayWallet(state: WalletState, id: string): WalletInstanceView | undefi
   return wallet?.home ? wallet : undefined;
 }
 
-/** The chosen wallet's panel, on its own network: its calls and its state are that network's. */
-function WalletPanel({ id, wallet, state, sharedWith, focus, backup, onOpen }: { id: string; wallet: WalletPlatform; state: WalletState; sharedWith?: string; focus: boolean; backup: boolean; onOpen: (id: InstanceCard["id"]) => void }) {
+/**
+ * The chosen wallet's panel, on its own network: its calls and its state are that network's. `onRemoved` when the
+ * wallet went from inside it (Cashu's last mint), as from Remove below it.
+ */
+function WalletPanel({ id, wallet, state, sharedWith, focus, backup, onOpen, onRemoved }: { id: string; wallet: WalletPlatform; state: WalletState; sharedWith?: string; focus: boolean; backup: boolean; onOpen: (id: InstanceCard["id"]) => void; onRemoved: () => void }) {
   const card = parseCardId(id);
   if (!card) return null;
   const { rail, network } = card;
   const scoped = cardWallet(wallet, card), shown = networkState(state, network, card.card);
   switch (rail) {
-    case "cashu": case "lightning": return <CashuWallet key={id} wallet={scoped} state={shown} rail={rail} sharedWith={sharedWith} onOpenCashu={() => onOpen(cardId("cashu", network))} focusAmount={focus} />;
+    case "cashu": case "lightning": return <CashuWallet key={id} wallet={scoped} state={shown} rail={rail} sharedWith={sharedWith} onOpenCashu={() => onOpen(cardId("cashu", network))} onRemoved={onRemoved} focusAmount={focus} />;
     case "arkade": return <ArkWalletPanel key={id} wallet={scoped} state={shown} backupNow={backup} />;
     case "bark": return <BarkWalletPanel key={id} wallet={scoped} state={shown} backupNow={backup} />;
     case "spark": return <SparkWalletPanel key={id} wallet={scoped} state={shown} backupNow={backup} />;
