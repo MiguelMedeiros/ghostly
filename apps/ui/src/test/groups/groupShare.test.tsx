@@ -141,6 +141,25 @@ describe("the group header on a phone", () => {
     openGroup(admin({ entryLink: LINK }));
     expect(screen.getByTestId("group-share")).toBeInTheDocument();
   });
+
+  // A 1:1 chat's header with a mouse takes the phone's in a column of 20 rem or less (usePhoneHeader's `mouse`); a
+  // group's keeps the column for a touch screen only, and its Share link in the row.
+  it("keeps Share link in the row with a mouse at a 24 px browser font in a 400 px column", () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query: string) =>
+      query === "(any-pointer: coarse)" || query === "(any-pointer: fine)" ? ({ ...matchMedia(query), matches: query === "(any-pointer: fine)" } as MediaQueryList) : matchMedia(query));
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === "group-chat" ? 400 : 0;
+    });
+    document.documentElement.style.fontSize = "24px";
+    try {
+      viewport(820, 800);
+      openGroup(admin({ entryLink: LINK }));
+      expect(screen.getByTestId("group-share")).toBeInTheDocument();
+    } finally {
+      document.documentElement.style.fontSize = "";
+    }
+  });
 });
 
 // In a narrow mouse pane (a Desktop window at 900x700 leaves a 479 px column beside the list), Share stays in the row
