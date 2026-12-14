@@ -31,6 +31,8 @@
     "invitedByUnknown": "Invited by a contact · {{members}}",
     "inviterAway": "{{contact}} is not connected yet. Try again in a moment.",
     "inviterAwayUnknown": "The contact who invited you is not connected yet. Try again in a moment.",
+    "inviterBlocked": "You blocked {{contact}}. Unblock them to accept, or decline.",
+    "inviterBlockedUnknown": "You blocked the contact who invited you. Unblock them to accept, or decline.",
     "letting": "A member is letting you in…",
     "linkUnanswered": "The link did not answer",
     "others": "Another group has this id: pick one",

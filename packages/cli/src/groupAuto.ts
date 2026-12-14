@@ -74,7 +74,10 @@ export class GroupAutoJoin {
    */
   autoJoins(chat: string): boolean {
     const grant = this.grants.find((g) => g.chat === chat);
-    return !!grant && this.host.engine.getState().links.find((link) => link.id === chat)?.peerPubKeyZ32 === grant.contact;
+    if (!grant) return false;
+    const link = this.host.engine.getState().links.find((l) => l.id === chat);
+    // A blocked contact's chat is not one this profile accepts over (`check`): its invitations make no room.
+    return !!link && link.peerPubKeyZ32 === grant.contact && !link.blocked;
   }
 
   /** A chat removed from this device leaves the list; the last one gone turns auto-join off. */
@@ -101,7 +104,9 @@ export class GroupAutoJoin {
       this.grants = this.grants.filter((g) => !changed.includes(g));
       this.save();
     }
-    const granted = (chat: string) => this.grants.some((g) => g.chat === chat && links.get(chat)?.peerPubKeyZ32 === g.contact);
+    // Not over a chat whose contact is blocked here: my accept is not sent there (the engine refuses it), and taking its
+    // invitation in place of another contact's (`switchGroup`) would turn that one down for nothing.
+    const granted = (chat: string) => !links.get(chat)?.blocked && this.grants.some((g) => g.chat === chat && links.get(chat)?.peerPubKeyZ32 === g.contact);
     for (const group of state.groups) {
       if (this.accepting.has(group.id)) continue;
       const invitation = waiting(group);
