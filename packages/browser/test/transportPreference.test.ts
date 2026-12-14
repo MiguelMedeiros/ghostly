@@ -228,8 +228,8 @@ it("HyperDHT chosen out of DHT only answers once its own listener is up, not aft
 it("Iroh chosen out of DHT only with its listener failing is refused, and the chat keeps the choice it had", async () => {
   const s = await leftDhtOnly("dht-only-left-for-failing-iroh", false, true);
   try {
-    // Refused saying why, as its listener failed: the apps' Connection panel showed "Transport unavailable" in English in
-    // every language, with no next step, and `chat transport iroh` answered it after 10 s (bug hunt, 2026-12-02).
+    // Refused saying why, as its listener failed: the apps' Connection panel said only that the transport was not
+    // available, with no word about Iroh's relays, the one thing to check.
     await expect(s.node.setChatTransport({ linkId: s.row.id, transport: "iroh/1" })).rejects.toThrow(/^Iroh relay unreachable$/);
     // Refused, it said Iroh was chosen all the same, here and in the store, while the link ran on Automatic: nothing
     // applied it once Iroh's listener came back, until the next start did.
