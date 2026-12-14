@@ -255,6 +255,25 @@ describe("ChatConnection: what the header says", () => {
     expect(within(screen.getByTestId("connection-summary")).getByText("Why").nextSibling).toHaveTextContent("You chose WebRTC for this chat; it is not available now, so the chat uses Iroh.");
   });
 
+  // On a phone at a large text size the name was cut to "…RTC" (Arabic) or "WebR…" (French) beside its mark. jsdom has
+  // no layout, so this pins the classes that keep the name whole; the browser check is in the e2e spec.
+  it("keeps the in-use transport's name whole and lets its mark go under it rather than squeeze beside it", () => {
+    banner({ pairing: ready(), transportRttMs: 13 });
+    const row = screen.getByTestId("connection-option-webrtc");
+    const name = within(row).getByText("WebRTC"), mark = within(row).getByTestId("connection-option-webrtc-mark");
+    expect(mark).toHaveTextContent(/^In use · 13 ms$/);
+    // The name's column never shrinks (only down to the row's width, truncated past that).
+    expect(name).toHaveClass("truncate");
+    expect(name.parentElement).toHaveClass("shrink-0", "max-w-full", "min-w-0");
+    expect(name.parentElement).not.toHaveClass("flex-[0_1_auto]");
+    // Name and mark share a wrapping line; the mark's floor is its longest word, so it goes under when that doesn't fit.
+    expect(mark.parentElement).toBe(name.parentElement!.parentElement);
+    expect(mark.parentElement).toHaveClass("flex-wrap", "min-w-0", "flex-1");
+    expect(mark).toHaveClass("flex-1");
+    expect(mark).not.toHaveClass("min-w-0");
+    expect(mark).not.toHaveClass("basis-0");
+  });
+
   it("keeps the rest under Details, closed: the keys, trust, the live path and the history", () => {
     banner({ pairing: ready(), peerParticipationKey: "saved", transportHistory: [{ at: Date.now(), kind: "live", transport: "webrtc/1", started: true }] }, {}, { myKey: "my-key" });
     const details = screen.getByTestId("connection-details") as HTMLDetailsElement;
