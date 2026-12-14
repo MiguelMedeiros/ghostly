@@ -2391,6 +2391,52 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     expect(await again.nextMessage()).toMatchObject({ op: "subscribed", count: 2 });
   }, 10_000);
 
+  it("bounds uncached key checks over all addresses by keyChecksPerMinute and keeps serving held keys", async () => {
+    const relay = await boot({
+      proxies: 1,
+      limits: { keyChecksPerMinute: 512, bytesPerSecondPerIp: 4 * 1024 * 1024, burstBytesPerIp: 4 * 1024 * 1024 },
+    });
+    const base = `http://127.0.0.1:${relay.port}`;
+    const held = makePacket();
+    expect((await fetch(`${base}/${held.key}`, { method: "PUT", body: held.payload, headers: { "X-Forwarded-For": "198.51.100.60" } })).status).toBe(204);
+
+    // 16 addresses (one /64 each) send one 64-key batch of fresh keys: each stays under keyChecksPerMinutePerIp.
+    const statuses: number[] = [];
+    let retryAfter = 0;
+    for (let n = 0; n < 16; n++) {
+      const keys = Array.from({ length: 64 }, () => createIdentity().pubKeyZ32);
+      const res = await fetch(`${base}/batch?keys=${keys.join(",")}`, { headers: { "X-Forwarded-For": `2001:db8:0:${n}::1` } });
+      statuses.push(res.status);
+      if (res.status === 503) retryAfter = Number(res.headers.get("retry-after"));
+      await res.arrayBuffer();
+    }
+    expect(relay.stats().curveChecks).toBeLessThanOrEqual(512);
+    expect(statuses.filter((s) => s === 200).length).toBe(7);
+    expect(statuses.filter((s) => s === 503).length).toBe(9);
+    expect(retryAfter).toBeGreaterThanOrEqual(1);
+
+    // What is left of the minute's total (1 + 7 * 64 spent) still goes, to the last check.
+    const rest = Array.from({ length: 63 }, () => createIdentity().pubKeyZ32);
+    expect((await fetch(`${base}/batch?keys=${rest.join(",")}`, { headers: { "X-Forwarded-For": "2001:db8:0:16::1" } })).status).toBe(200);
+    expect(relay.stats().curveChecks).toBe(512);
+
+    // An uncached single key is refused the same way from a fresh address, on HTTP and on a push subscribe.
+    const single = await fetch(`${base}/${createIdentity().pubKeyZ32}`, { headers: { "X-Forwarded-For": "2001:db8:0:99::1" } });
+    expect(single.status).toBe(503);
+    const ws = await openWs(`ws://127.0.0.1:${relay.port}/subscribe`, { "X-Forwarded-For": "2001:db8:0:98::1" });
+    closers.push(async () => ws.ws.close());
+    ws.ws.send(JSON.stringify({ op: "subscribe", keys: [createIdentity().pubKeyZ32], initial: false }));
+    expect(await ws.nextMessage()).toMatchObject({ op: "error", code: "rate_limited" });
+    expect(relay.stats().curveChecks).toBeLessThanOrEqual(512);
+
+    // A held key costs no check and is still served, to anyone.
+    const get = await fetch(`${base}/${held.key}`, { headers: { "X-Forwarded-For": "2001:db8:0:97::1" } });
+    expect(get.status).toBe(200);
+    expect(Buffer.from(await get.arrayBuffer()).equals(held.payload)).toBe(true);
+    ws.ws.send(JSON.stringify({ op: "subscribe", keys: [held.key], initial: false }));
+    expect(await ws.nextMessage()).toMatchObject({ op: "subscribed", count: 1 });
+  }, 20_000);
+
   it("parses settings, flags typos, formats listenProblem, and shuts down server.mjs cleanly on SIGTERM", async () => {
     expect(readSettings({})).toEqual({
       port: 49490,

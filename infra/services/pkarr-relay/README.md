@@ -181,6 +181,7 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_BURST_BYTES_PER_IP` | `262144` (256 KiB) | Burst per-IP byte budget for inbound and outbound traffic (never reset on reconnect). |
 | `GHOSTLY_RELAY_NEW_KEYS_PER_MINUTE_PER_IP` | `128` | Max unseen (new) keys one IP may introduce per minute via `PUT` or `PUT /batch`. |
 | `GHOSTLY_RELAY_KEY_CHECKS_PER_MINUTE_PER_IP` | `1024` | Max uncached Ed25519 curve checks one IP may trigger per minute across HTTP, WS, and SSE (syntax and key-count caps run before curve math). |
+| `GHOSTLY_RELAY_KEY_CHECKS_PER_MINUTE` | `8192` | Max uncached Ed25519 curve checks per minute over all addresses (about 1 s of one core); past it, uncached keys get `503` + `Retry-After` (a WS `subscribe` gets `rate_limited`) while held and cached keys keep being served. |
 | `GHOSTLY_RELAY_MAX_CACHE_ENTRIES` | `10000` | Max cached packets held in Segmented LRU memory (20% one-shot probation, 80% established protected). |
 | `GHOSTLY_RELAY_MAX_HIGH_WATER_ENTRIES` | `160000` | Max per-key monotonic high-water marks held in Segmented LRU memory (scales to `16x` `maxCacheEntries` when only cache size is overridden). |
 | `GHOSTLY_RELAY_CACHE_TTL_MS` | `300000` (5 min) | Cache TTL before refreshing from upstream (unused in standalone mode, where records stay until SLRU eviction). |

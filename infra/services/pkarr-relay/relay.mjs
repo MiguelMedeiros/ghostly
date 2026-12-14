@@ -79,6 +79,8 @@ export const DEFAULT_LIMITS = Object.freeze({
   newKeysPerMinutePerIp: 128,
   /** Maximum uncached Ed25519 curve checks one IP may trigger per minute across HTTP, WS, and SSE. */
   keyChecksPerMinutePerIp: 1024,
+  /** Maximum uncached Ed25519 curve checks per minute over all addresses (about 1 s of one core; 503 past it). */
+  keyChecksPerMinute: 8192,
   /** Maximum cached Pkarr packets held in memory (Segmented LRU: one-shot probation vs established protected). */
   maxCacheEntries: 10_000,
   /** Maximum per-key monotonic high-water marks held in memory (defaults to 16x maxCacheEntries when scaled). */
@@ -499,6 +501,32 @@ function minuteCounts (perMinute, tracked) {
   }
 }
 
+/** Monotonic sliding-minute counter of one total, kept as `[time, count]` per take (at most `perMinute` held). */
+function minuteTotal (perMinute) {
+  const entries = []
+  let head = 0
+  let total = 0
+  const expire = now => {
+    while (head < entries.length && now - entries[head][0] >= 60_000) total -= entries[head++][1]
+    if (head > 1024 && head * 2 > entries.length) { entries.splice(0, head); head = 0 }
+  }
+  return {
+    check (count, now) {
+      expire(now)
+      if (total + count <= perMinute) return { ok: true, retryAfterSec: 0 }
+      let freed = 0
+      let i = head
+      while (i < entries.length && total - freed + count > perMinute) freed += entries[i++][1]
+      const oldestBlocking = entries[i - 1]?.[0] ?? now
+      return { ok: false, retryAfterSec: Math.max(1, Math.ceil((60_000 - (now - oldestBlocking)) / 1000)) }
+    },
+    take (count, now) {
+      entries.push([now, count])
+      total += count
+    },
+  }
+}
+
 /**
  * Shared per-IP byte token bucket that persists across all requests, concurrent sockets, and reconnects.
  * Prevents both multi-socket amplification and disconnect/reconnect burst resets.
@@ -861,6 +889,7 @@ export function startRelay ({
   const reqCounts = minuteCounts(limits.requestsPerMinute, limits.trackedIps)
   const newKeyCounts = minuteCounts(limits.newKeysPerMinutePerIp, limits.trackedIps)
   const curveCheckCounts = minuteCounts(limits.keyChecksPerMinutePerIp, limits.trackedIps)
+  const curveCheckTotal = minuteTotal(limits.keyChecksPerMinute)
   const upstreamCounts = minuteCounts(limits.upstreamFetchesPerMinutePerIp, limits.trackedIps)
   const upstreamRefreshCounts = minuteCounts(limits.upstreamRefreshPerMinutePerIp, limits.trackedIps)
   const connectCounts = minuteCounts(limits.connectsPerMinutePerIp, limits.trackedIps)
@@ -913,9 +942,31 @@ export function startRelay ({
   }
 
   /**
+   * Charges `count` uncached curve checks to `ip` (`keyChecksPerMinutePerIp`, code `rate_limited`) and to the relay
+   * (`keyChecksPerMinute` over all addresses, code `busy`), so no number of addresses can spend more than the total.
+   */
+  function takeKeyChecks (ip, count, now) {
+    const total = curveCheckTotal.check(count, now)
+    if (!total.ok) return { ok: false, code: 'busy', retryAfterSec: total.retryAfterSec }
+    const rate = curveCheckCounts.takeMany(ip, count, now)
+    if (!rate.ok) return { ok: false, code: 'rate_limited', retryAfterSec: rate.retryAfterSec }
+    curveCheckTotal.take(count, now)
+    return { ok: true }
+  }
+
+  /** Answers an HTTP request refused by `takeKeyChecks`: 429 past the address's budget, 503 past the relay's. */
+  function refuseKeyChecks (refuse, curve) {
+    const retry = { 'Retry-After': String(curve.retryAfterSec) }
+    if (curve.code === 'busy') {
+      return refuse('key check total', 503, { error: 'Too many uncached keys on this relay' }, `(${limits.keyChecksPerMinute} uncached key checks a minute over all addresses)`, retry)
+    }
+    return refuse('key check rate', 429, { error: 'Too many uncached keys' }, `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`, retry)
+  }
+
+  /**
    * Validates canonical Ed25519 curve points for keys that already passed cheap z32 spelling.
-   * Known or cached keys cost zero curve math; uncached keys are bounded per IP by `keyChecksPerMinutePerIp`
-   * before running BigInt modular exponentiation, and valid keys enter the SLRU cache only once all keys pass.
+   * Known or cached keys cost zero curve math; uncached keys are bounded by `takeKeyChecks` before running BigInt
+   * modular exponentiation, and valid keys enter the SLRU cache only once all keys pass.
    */
   function validateKeysOnCurve (ip, keys, now) {
     const uncached = []
@@ -928,10 +979,8 @@ export function startRelay ({
       uncached.push(key)
     }
     if (uncached.length === 0) return { ok: true }
-    const rate = curveCheckCounts.takeMany(ip, uncached.length, now)
-    if (!rate.ok) {
-      return { ok: false, code: 'rate_limited', retryAfterSec: rate.retryAfterSec }
-    }
+    const rate = takeKeyChecks(ip, uncached.length, now)
+    if (!rate.ok) return rate
     const passed = []
     for (const key of uncached) {
       const bytes = decodeZ32PublicKey(key)
@@ -1425,6 +1474,10 @@ export function startRelay ({
     if (uniqueNew.length > 0) {
       const curve = validateKeysOnCurve(sub.ip, uniqueNew, monotonicNow())
       if (!curve.ok) {
+        if (curve.code === 'busy') {
+          refusals.refuse('key check total', `(${limits.keyChecksPerMinute} uncached key checks a minute over all addresses)`)
+          return { ok: false, code: 'rate_limited', error: 'Too many uncached keys on this relay', retryAfterSec: curve.retryAfterSec }
+        }
         if (curve.code === 'rate_limited') {
           refusals.refuse('key check rate', `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`)
           return { ok: false, code: 'rate_limited', error: 'Too many uncached keys', retryAfterSec: curve.retryAfterSec }
@@ -1783,9 +1836,7 @@ export function startRelay ({
     }
     const curve = validateKeysOnCurve(ip, [key], nowGet)
     if (!curve.ok) {
-      if (curve.code === 'rate_limited') {
-        return refuse('key check rate', 429, { error: 'Too many uncached keys' }, `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`, { 'Retry-After': String(curve.retryAfterSec) })
-      }
+      if (curve.code !== 'invalid_key') return refuseKeyChecks(refuse, curve)
       return refuse('invalid key', 400, { error: 'Invalid public key' })
     }
     statsCounters.gets++
@@ -1851,9 +1902,7 @@ export function startRelay ({
     }
     const curve = validateKeysOnCurve(ip, [key], nowPutBudget)
     if (!curve.ok) {
-      if (curve.code === 'rate_limited') {
-        return refuse('key check rate', 429, { error: 'Too many uncached keys' }, `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`, { 'Retry-After': String(curve.retryAfterSec) })
-      }
+      if (curve.code !== 'invalid_key') return refuseKeyChecks(refuse, curve)
       return refuse('invalid key', 400, { error: 'Invalid public key' })
     }
     statsCounters.puts++
@@ -1962,9 +2011,7 @@ export function startRelay ({
     }
     const curve = validateKeysOnCurve(ip, keys, monotonicNow())
     if (!curve.ok) {
-      if (curve.code === 'rate_limited') {
-        return refuse('key check rate', 429, { error: 'Too many uncached keys' }, `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`, { 'Retry-After': String(curve.retryAfterSec) })
-      }
+      if (curve.code !== 'invalid_key') return refuseKeyChecks(refuse, curve)
       return refuse('invalid key', 400, { error: 'Invalid public key' })
     }
 
@@ -2139,16 +2186,8 @@ export function startRelay ({
       uncachedKeys.push(key)
     }
     if (uncachedKeys.length > 0) {
-      const curveRate = curveCheckCounts.takeMany(ip, uncachedKeys.length, nowPut)
-      if (!curveRate.ok) {
-        return refuse(
-          'key check rate',
-          429,
-          { error: 'Too many uncached keys' },
-          `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`,
-          { 'Retry-After': String(curveRate.retryAfterSec) },
-        )
-      }
+      const curveRate = takeKeyChecks(ip, uncachedKeys.length, nowPut)
+      if (!curveRate.ok) return refuseKeyChecks(refuse, curveRate)
     }
 
     const validEntries = []
@@ -2397,6 +2436,9 @@ export function startRelay ({
     ) {
       const curve = validateKeysOnCurve(ip, uniqueInitial, now)
       if (!curve.ok) {
+        if (curve.code === 'busy') {
+          return rejectUpgrade(503, 'Service Unavailable', 'key check total', `(${limits.keyChecksPerMinute} uncached key checks a minute over all addresses)`, { 'Retry-After': String(curve.retryAfterSec) })
+        }
         if (curve.code === 'rate_limited') {
           return rejectUpgrade(429, 'Too Many Requests', 'key check rate', `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`, { 'Retry-After': String(curve.retryAfterSec) })
         }
