@@ -416,10 +416,11 @@ function memberChats(state: EngineState | null, groupId: string) {
 }
 
 /**
- * Who is typing in the open group while it lasts, in place of `children` (the member count), as a 1:1 chat's header
- * does. Read here, not by the page: each start and stop draws this line, not the page with its rows.
+ * The line under the group's name, a button that opens Members: who is typing in the open group while it lasts, in
+ * place of `subtitle` (the member count), as a 1:1 chat's header does. Read here, not by the page: each start and stop
+ * draws this line, not the page with its rows.
  */
-function GroupTypingLine({ group, children }: { group: GroupView; children: ReactNode }) {
+function GroupMembersLine({ group, subtitle, onOpen }: { group: GroupView; subtitle: string | undefined; onOpen: () => void }) {
   const { t } = useI18n();
   const typing = useEngineValue(state => state?.groups.find(g => g.id === group.id)?.typing);
   const typers = useMemo(() => (typing ?? []).map(({ key, kind, status }): GroupTyper => {
@@ -427,11 +428,21 @@ function GroupTypingLine({ group, children }: { group: GroupView; children: Reac
     // Someone else types (`othersName`): a member named "You" reads "“You” is typing…", not as if I were.
     return { key, name: member ? othersName(memberName(member, t, sameNamed(group.members)), t) : t("group.member.unnamed", { key: key.slice(0, 8) }), ...(kind ? { kind } : {}), ...(status ? { status } : {}) };
   }), [typing, group, t]);
-  return <>
-    {/* Only who is typing is said by a screen reader: the count, inside the live region, was read again each time they stopped. */}
-    <span role="status" aria-live="polite">{typers.length > 0 && <GroupTypingText testId="group-typing" typers={typers} />}</span>
-    {!typers.length && children}
-  </>;
+  const typingNow = typers.length > 0;
+  // The button and who is typing share one cell: the button keeps the count as its name while it is hidden under the
+  // typing line (a voice's "click 3 members" still finds it), and the live region is beside it, not in it, where a
+  // button's children are presentational and some screen readers never said it. The cell is as wide as its text (the
+  // count, or the typing line when longer), not the name above it: the button's focus ring and tap area stay its own.
+  return <div className="grid grid-cols-1 w-fit max-w-full">
+    {/* On a phone where a tap lands reaches up over the name: the line alone is 24px tall, under a thumb's 44px. The
+        cut with … is inside it, so it does not clip that taller area. */}
+    <button onClick={onOpen} data-testid="group-members" aria-label={subtitle} className="relative block max-w-full [grid-area:1/1] text-start text-xs text-text-muted hover:text-accent cursor-pointer touch:min-h-[24px] touch:min-w-[44px] touch:before:absolute touch:before:inset-x-0 touch:before:bottom-0 touch:before:-top-[20px] touch:before:content-['']">
+      <span className={`block truncate ${typingNow ? "invisible" : ""}`}>{subtitle}</span>
+    </button>
+    {/* Only who is typing is said by a screen reader: the count, inside the live region, was read again each time they
+        stopped. Taps go through it to the button. */}
+    <span role="status" aria-live="polite" className="pointer-events-none block min-w-0 self-center truncate text-xs [grid-area:1/1]">{typingNow && <GroupTypingText testId="group-typing" typers={typers} />}</span>
+  </div>;
 }
 
 /** One private group: its members and roles behind the header, its history, and the composer. */
@@ -443,7 +454,7 @@ export function GroupChat() {
   // What the page shows of the engine's state, each compared by content (lib/engineState): the whole state drew the
   // open group, its header and its rows' authors on every change, up to 20 a second while a file moves.
   const started = useEngineValue(state => !!state);
-  // Who is typing changes all the time, and only the header's line shows it: that line reads it (`GroupTypingLine`).
+  // Who is typing changes all the time, and only the header's line shows it: that line reads it (`GroupMembersLine`).
   // Nor who is in its call: the call's button reads that (`P2PGroupCallHost`).
   const rosterGroup = useEngineValue(state => withoutTypingOrCall(state?.groups.find(g => g.id === groupId)));
   // An extension tab that lost its peer (the Reconnecting notice): who is reachable is the last thing it was told.
@@ -583,7 +594,8 @@ export function GroupChat() {
   const shareBack = useMemo(() => ({ get current() { return shareRef.current ?? noticeRef.current ?? optionsRef.current; } }), []);
   // On a phone held upright (or in a column as narrow on a touch screen, as Chat.tsx does), Back, the picture, the
   // connection, the call and ⋮ stay in the row and Share link is a row of ⋮, so the name keeps its room even at 150%
-  // browser text size.
+  // browser text size. With a mouse it stays in the row in any column (a chat's header, not a group's, takes the
+  // phone's with a mouse in a column of 20 rem or less: usePhoneHeader's `mouse`).
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const phoneHeader = usePhoneHeader(column);
   const { settings } = useSettings();
@@ -834,7 +846,8 @@ export function GroupChat() {
   // by a replaced link), I hold a new one, and the group refuses an edit or a deletion of what I wrote before.
   const underMyKey = (m: StoredMessage) => !group.myKey || m.id.startsWith(`${group.myKey}:`);
   // So does a reaction of mine from before (it stays under the old key): one row with it takes no other of mine.
-  let rejoinedAt = 0;
+  // A community's, only when it let me back in under a new key (`myKeySince`): under the same, the old one is still mine.
+  let rejoinedAt = group.myKeySince ?? 0;
   if (group.profile === "mesh") for (const m of messages) if (m.event === "joined" && !m.member) rejoinedAt = Math.max(rejoinedAt, m.timestamp);
   const reactedBefore = (m: StoredMessage) => !!m.reactions?.me?.e && m.reactions.me.at < rejoinedAt;
   // A line under a key I held before is still mine to read ("You renamed the group"), not to change (`underMyKey`).
@@ -1005,13 +1018,7 @@ export function GroupChat() {
               <h1 ref={headingRef} tabIndex={-1} dir="auto" className="text-[15px] font-normal m-0 leading-tight truncate text-text-primary outline-none" data-testid="group-name">{group.name || t("group.chat.unnamed")}</h1>
             </div>
             {noMembers ? <p data-testid="group-members" className="m-0 max-w-full text-xs text-text-muted truncate">{subtitle}</p>
-            // On a phone where a tap lands reaches up over the name: the line alone is 24px tall, under a thumb's 44px. The
-            // cut with … is inside it, so it does not clip that taller area.
-            : <button onClick={() => setShowMembers(true)} data-testid="group-members" className="relative block max-w-full text-start text-xs text-text-muted hover:text-accent cursor-pointer touch:min-h-[24px] touch:min-w-[44px] touch:before:absolute touch:before:inset-x-0 touch:before:bottom-0 touch:before:-top-[20px] touch:before:content-['']">
-              <span className="block truncate">
-              <GroupTypingLine group={group}>{subtitle}</GroupTypingLine>
-              </span>
-            </button>}
+            : <GroupMembersLine group={group} subtitle={subtitle} onOpen={() => setShowMembers(true)} />}
           </div>
         </div>
         <div className="flex items-center gap-1 touch:gap-[4px] shrink-0">
