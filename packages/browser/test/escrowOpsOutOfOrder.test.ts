@@ -505,4 +505,72 @@ describe("EscrowOps out-of-order P2P and offline store-and-forward convergence",
       stopAll();
     }
   });
+
+  it("keeps at most 20 new proposals a minute and 50 still proposed from one member of a chat; others' proposals still land", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const chain: MockChain = { tipHeight: 900_300, utxosByAddress: new Map(), outspends: new Map() };
+    const { groupLinkId, peers, stopAll } = createMeshHarness(chain);
+    const fromAttacker = async () =>
+      (await peers.observer.ops.escrowList({ linkId: groupLinkId })).filter((e) => e.roles.buyer.peer === peers.attacker.key).length;
+    try {
+      for (let minute = 0; minute < 3; minute++) {
+        for (let i = 0; i < 25; i++) {
+          await peers.attacker.ops.escrowPropose({
+            linkId: groupLinkId,
+            title: `Flood ${minute}-${i}`,
+            network: "mutinynet",
+            amountSats: 10_000,
+            terms: "Never joined.",
+          });
+        }
+        expect(await fromAttacker()).toBe(Math.min(50, 20 * (minute + 1)));
+        vi.setSystemTime(Date.now() + 61_000);
+      }
+      await peers.attacker.ops.escrowPropose({ linkId: groupLinkId, title: "Past the cap", network: "mutinynet", amountSats: 10_000, terms: "Never joined." });
+      expect(await fromAttacker()).toBe(50);
+      // The proposer's own device keeps all of them.
+      expect((await peers.attacker.ops.escrowList({ linkId: groupLinkId })).length).toBe(76);
+
+      const proposed = await peers.buyer.ops.escrowPropose({
+        linkId: groupLinkId,
+        title: "Real contract",
+        network: "mutinynet",
+        amountSats: 25_000,
+        terms: "Another member's proposal is kept.",
+      });
+      expect((await peers.observer.ops.escrowStatus({ id: proposed.escrow.id })).state).toBe("proposed");
+    } finally {
+      stopAll();
+      vi.useRealTimers();
+    }
+  }, 120_000);
+
+  it("counts a member's cancelled never-joined proposals toward the 50: proposing and cancelling 20 a minute stops at 50", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const chain: MockChain = { tipHeight: 900_400, utxosByAddress: new Map(), outspends: new Map() };
+    const { groupLinkId, peers, stopAll } = createMeshHarness(chain);
+    const fromAttacker = async () =>
+      (await peers.observer.ops.escrowList({ linkId: groupLinkId })).filter((e) => e.roles.buyer.peer === peers.attacker.key).length;
+    try {
+      for (let minute = 0; minute < 5; minute++) {
+        for (let i = 0; i < 20; i++) {
+          const proposed = await peers.attacker.ops.escrowPropose({
+            linkId: groupLinkId,
+            title: `Churn ${minute}-${i}`,
+            network: "mutinynet",
+            amountSats: 10_000,
+            terms: "Cancelled at once.",
+          });
+          await peers.attacker.ops.escrowCancel({ id: proposed.escrow.id, linkId: groupLinkId });
+        }
+        expect(await fromAttacker()).toBe(Math.min(50, 20 * (minute + 1)));
+        vi.setSystemTime(Date.now() + 61_000);
+      }
+      const kept = (await peers.observer.ops.escrowList({ linkId: groupLinkId })).filter((e) => e.roles.buyer.peer === peers.attacker.key);
+      expect(kept.every((e) => e.state === "cancelled")).toBe(true);
+    } finally {
+      stopAll();
+      vi.useRealTimers();
+    }
+  }, 120_000);
 });

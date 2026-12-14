@@ -7,6 +7,7 @@ import {
   ESCROW_ROLES,
   PLS_MARKET_KIND,
   PlsEscrowError,
+  RateWindow,
   buildPlsUnsignedContract,
   buildSignedEscrowPsbtMetadata,
   bytesEqual,
@@ -131,6 +132,9 @@ const SECP256K1_ORDER = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e
 const BASE_POLL_MS = 15_000;
 const MAX_BACKOFF_MS = 120_000;
 const APPROVAL_TTL_MS = 30 * 60_000;
+/** New escrow proposals kept from one member of one chat in a minute, and never joined at once (as payment requests). */
+const PROPOSALS_PER_MINUTE = 20;
+const OPEN_PROPOSALS = 50;
 
 /**
  * Esplora poll interval for an escrow that has gone `quietMs` without a change: 15 s right after one, then backing
@@ -1059,6 +1063,7 @@ export class EscrowOps {
   private readonly records = new Map<string, EscrowStoredRecord>();
   private readonly approvals = new Map<string, PendingEscrowApproval>();
   private readonly usedAddresses = new Map<string, string>(); // address -> first contractId
+  private readonly proposalsFrom = new Map<string, RateWindow>(); // `${linkId}\n${peer}` -> its proposals lately
   private readonly processedMessageKeys = new Set<string>();
   private readonly acceptedProtocolMsgKeys = new Set<string>();
   private readonly pendingFramesByEscrow = new Map<
@@ -2603,6 +2608,25 @@ export class EscrowOps {
     }
   }
 
+  /**
+   * Whether a member has room for one more stored proposal in this chat: `PROPOSALS_PER_MINUTE`, and fewer than
+   * `OPEN_PROPOSALS` of theirs here that never reached `joined` (still `proposed`, or cancelled before it, so
+   * cancelling frees nothing). One past either is not stored (rejected).
+   */
+  private roomForProposal(linkId: string, peer: string): boolean {
+    let open = 0;
+    for (const r of this.records.values()) {
+      const m = r.machine;
+      const neverJoined =
+        (m.state === "proposed" || m.state === "cancelled") && !ESCROW_ROLES.every((role) => m.roles[role].contractSig);
+      if (r.linkId === linkId && neverJoined && m.roles.buyer.peer === peer && ++open >= OPEN_PROPOSALS) return false;
+    }
+    const key = `${linkId}\n${peer}`;
+    let recent = this.proposalsFrom.get(key);
+    if (!recent) this.proposalsFrom.set(key, recent = new RateWindow(PROPOSALS_PER_MINUTE, 60_000));
+    return recent.take();
+  }
+
   private async applyAuthenticatedFrame(
     linkId: string,
     _messageId: string,
@@ -2626,6 +2650,9 @@ export class EscrowOps {
         return { changed: false, accepted: false, pollNow: false, checkAutoSign: false };
       }
       const me = this.myPeerKeyIn(linkId);
+      if (senderPeer !== me && !this.roomForProposal(linkId, senderPeer)) {
+        return { changed: false, accepted: false, pollNow: false, checkAutoSign: false };
+      }
       const record: EscrowStoredRecord = {
         id: frame.id,
         linkId,
