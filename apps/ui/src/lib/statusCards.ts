@@ -1,8 +1,9 @@
-import { ACTIVE_TASK_STATUSES, taskProgress, usageLeft, type AppCard, type EscrowCard, type RoutineCard, type RunResult, type StatusCard, type TaskCard, type TaskStatus, type UsageCard } from "@ghostly/core";
+import { ACTIVE_TASK_STATUSES, cardLinkHost, taskProgress, usageLeft, type AppCard, type EscrowCard, type RoutineCard, type RunResult, type StatusCard, type TaskCard, type TaskStatus, type UsageCard } from "@ghostly/core";
 import type { Translate } from "../contexts/I18nContext";
 import { installedApps } from "./apps/installed";
 import { sharedRows, sharedTail } from "./chatRows";
 import { isolate } from "./ownStatus";
+import { labelMisleads, shownUrl } from "./parse";
 
 /*
  * The status cards of a chat or group, as its Tasks panel lists them (WISP 405 · Status Cards): the newest message of
@@ -296,6 +297,15 @@ export function cardLine(card: ShownCard): string {
   if (card.kind === "escrow") return `🔒 ${card.title}`;
   if (card.kind === "usage") return `📊 ${card.label ? `${card.label} · ` : ""}${usageLeft(card)}%`;
   return card.kind === "task" ? card.title : `↻ ${card.name}`;
+}
+
+/**
+ * A card link's text: its label, or its host when it has none. A label that reads as another address than the link's
+ * (`labelMisleads`) is not shown: the address is, as a chat's `[text](url)` shows it.
+ */
+export function cardLinkText(link: { url: string; label?: string }): string {
+  if (link.label === undefined) return cardLinkHost(link.url);
+  return labelMisleads(link.label, link.url) ? shownUrl(link.url) : link.label;
 }
 
 /**

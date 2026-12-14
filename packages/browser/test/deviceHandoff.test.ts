@@ -866,7 +866,7 @@ describe("storage that refuses a write", () => {
 });
 
 describe("a copy that stops (WISP 06 § States and events)", () => {
-  const FAKE = { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] as const, shouldAdvanceTime: true };
+  const FAKE = { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"] as const, shouldAdvanceTime: true };
 
   it("nothing from the giver for 2 minutes, the link up: both fail as stalled, the giver stays active, and Try again goes on from the staged files", async () => {
     vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
@@ -1043,7 +1043,7 @@ describe("a copy that stops (WISP 06 § States and events)", () => {
 });
 
 describe("a staging namespace that is not installed (WISP 06 § Installing the staged state)", () => {
-  const FAKE = { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] as const, shouldAdvanceTime: true };
+  const FAKE = { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"] as const, shouldAdvanceTime: true };
 
   /** A pull that has staged some of the files, and goes on no further. */
   async function partlyStaged(w: World): Promise<string> {
@@ -1195,7 +1195,7 @@ describe("a push", () => {
 });
 
 describe("Try again on the active device after a move that stopped", () => {
-  const FAKE = { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] as const, shouldAdvanceTime: true };
+  const FAKE = { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"] as const, shouldAdvanceTime: true };
 
   it.each(["dropped", "silent"] as const)("a link cut during the copy (%s) until both say it stopped: Try again on the active device, Use here on the other, and the profile moves", { timeout: 30_000 }, async (how) => {
     vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
@@ -2398,5 +2398,127 @@ describe("the taker's Cancel at Ready, while the giver's quiesce runs", () => {
     await w.taker.receive(A, hello(id!));
     await settle();
     expect(cancels().map((s) => s.frame.why)).toEqual(["cancelled"]);
+  });
+});
+
+/*
+ * The device clock steps during a move (an NTP step, a clock that ran ahead set right by hand). `Date` is the device
+ * clock; timers and `performance.now()` are the monotonic one, which a step does not move.
+ */
+describe("a move while the device clock steps", () => {
+  const STEPS = [["not at all", 0], ["back 10 minutes", -10 * 60_000], ["back an hour", -60 * 60_000], ["forward an hour", 60 * 60_000]] as const;
+  const fakeClocks = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"], shouldAdvanceTime: true });
+  const stepClock = (by: number) => vi.setSystemTime(Date.now() + by);
+
+  /** B, `taking` under the staged name with the release, as the page that starts after the install finds it. */
+  async function installedTaker(w: World): Promise<void> {
+    const release = { turn: N + 1, to: B, h: toBase64Url(randomBytes(32)), s: toBase64Url(randomBytes(64)) };
+    w.storage.pointer = "ghostly_stage9";
+    w.takerRecords.record = { ...w.takerRecords.record, profile: "ghostly_stage9" };
+    await w.takerRecords.move("taking", { handoff: { role: "taking", step: "installed", id: "x".repeat(22), peer: A, from: N, staging: "ghostly_stage9", old: "ghostly", release, at: Date.now() } });
+  }
+
+  it.each(STEPS)("set %s while a payment goes through at quiesce: the giver gives up after its 30 seconds", async (_, by) => {
+    fakeClocks();
+    const w = world();
+    w.profile.add("f1", bytesOf(5_000));
+    let checks = 0, startedAt = 0;
+    (w.giver as unknown as { ports: GiverPorts }).ports.busy = async (taker) => {
+      w.asked.push(taker);
+      // The pull's own check finds nothing; from quiesce on a payment is going through, and the clock steps at its
+      // second check.
+      if (++checks === 1) return null;
+      if (checks === 2) startedAt = performance.now();
+      if (checks === 3) stepClock(by);
+      return "payment";
+    };
+    await w.taker.pull(PASSWORD);
+    while (w.giver.view()?.step !== "failed" && performance.now() - startedAt < 5 * 60_000) await vi.advanceTimersByTimeAsync(1_000);
+    expect(w.giver.view()).toMatchObject({ step: "failed", failure: "payment" });
+    const waited = performance.now() - startedAt;
+    expect(waited).toBeGreaterThanOrEqual(HANDOFF_TIMINGS.paymentMs);
+    expect(waited).toBeLessThan(HANDOFF_TIMINGS.paymentMs + 3_000);
+    expect(w.quiesced).toHaveLength(0);
+  });
+
+  it.each(STEPS)("set %s while the taker settles: Can't check which device is active comes after its 2 minutes", async (_, by) => {
+    fakeClocks();
+    const w = world();
+    await installedTaker(w);
+    let startedAt = -1;
+    w.takeOutcome = () => {
+      if (startedAt < 0) { startedAt = performance.now(); stepClock(by); }
+      return ({ kind: "wait", read: {} }) as unknown as TurnOutcome;
+    };
+    await reloadTaker(w);
+    expect(startedAt).toBeGreaterThanOrEqual(0);
+    while (w.taker.view()?.failure !== "settle" && performance.now() - startedAt < 10 * 60_000) await vi.advanceTimersByTimeAsync(1_000);
+    expect(w.taker.view()).toMatchObject({ step: "failed", failure: "settle" });
+    const waited = performance.now() - startedAt;
+    expect(waited).toBeGreaterThanOrEqual(HANDOFF_TIMINGS.settleMs - 1_000);
+    expect(waited).toBeLessThan(HANDOFF_TIMINGS.settleMs + 3_000);
+    expect(w.takerRecords.record.state).toBe("taking");
+  });
+
+  it.each(STEPS)("set %s while the link is down in pass 1: both fail as stalled after the same 2 minutes, not at once", async (_, by) => {
+    fakeClocks();
+    const w = world();
+    w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 40));
+    let pieces = 0;
+    w.link.meddle = (from, frame) => {
+      if (frame.t === "handoff-data" && ++pieces === 6) queueMicrotask(() => w.link.drop());
+      return frame;
+    };
+    await w.taker.pull(PASSWORD);
+    await until(() => !w.link.live);
+    stepClock(by);
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stuckMs / 2);
+    await settle();
+    expect([w.taker.view()?.step, w.giver.view()?.step]).not.toContain("failed");
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stuckMs * 3 / 4);
+    await settle();
+    expect([w.taker.view()?.step, w.giver.view()?.step]).toEqual(["failed", "failed"]);
+    expect(w.taker.view()!.failure).toBe("stalled");
+    expect(w.giver.view()!.failure).toBe("stalled");
+    expect(w.giverRecords.record.state).toBe("active");
+  });
+
+  it.each(STEPS)("set %s: progress keeps coming on both sides, at most every 250 ms", async (_, by) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const w = world();
+    const shown = { giver: 0, taker: 0 };
+    const sides = [["giver", w.giver], ["taker", w.taker]] as const;
+    for (const [key, side] of sides) {
+      (side as unknown as { changed(): void }).changed();
+      (side as unknown as { ports: { onChange?: (view: unknown) => void } }).ports.onChange = () => { shown[key] += 1; };
+    }
+    const progress = () => { for (const [, side] of sides) (side as unknown as { changedSoon(): void }).changedSoon(); };
+    stepClock(by);
+    for (let i = 0; i < 20; i++) { stepClock(300); progress(); }
+    expect(shown).toEqual({ giver: 20, taker: 20 });
+    // Still spaced after the step.
+    stepClock(100);
+    progress();
+    expect(shown).toEqual({ giver: 20, taker: 20 });
+  });
+
+  it.each(STEPS)("set %s: the taker says again what it holds when asked, at most every 2 seconds", async (_, by) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const w = world();
+    const taker = w.taker as unknown as { sayAgain(): Promise<void>; sendHave(): Promise<void> };
+    let said = 0;
+    taker.sendHave = async () => { said += 1; };
+    await taker.sayAgain();
+    stepClock(2_000);
+    stepClock(by);
+    await taker.sayAgain();
+    expect(said).toBe(2);
+    await taker.sayAgain();
+    stepClock(1_000);
+    await taker.sayAgain();
+    expect(said).toBe(2);
+    stepClock(1_000);
+    await taker.sayAgain();
+    expect(said).toBe(3);
   });
 });

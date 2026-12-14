@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import en from "../../locales/en";
 import { LOCALES } from "../i18n/locales";
 import { translateWith } from "../../locales/translate";
-import { appsBlock, appsComposerHint, appsUnavailable } from "../../lib/apps/availability";
+import { appsBlock, appsComposerHint, appsStopped, appsUnavailable } from "../../lib/apps/availability";
 import type { PeerLinkState } from "../../lib/platform";
 // covers: apps.chat.card
 
@@ -32,6 +32,17 @@ describe("+ → Apps", () => {
     expect(appsBlock(peer(true, ["calls/1", "files/3"]))).toBe("contact-cannot");
     expect(appsComposerHint(peer(true, ["calls/1", "files/3"]), "Olga", t)).toBe("⁨Olga⁩'s app can't run apps yet");
     expect(appsComposerHint(peer(true, null), "Olga", t)).toBe("⁨Olga⁩'s app can't run apps yet");
+  });
+
+  it("says the chat stopped on a key change, and opens nothing, rather than asking for you both online", () => {
+    const stopped = { ...peer(false, ["apps/1"]), pairing: { status: "error", keyMismatch: true } } as unknown as PeerLinkState;
+    expect(appsBlock(stopped)).toBe("key-changed");
+    expect(appsStopped(appsBlock(stopped))).toBe(true);
+    expect(appsComposerHint(stopped, "Olga", t)).toBe("This chat stopped: your contact's key changed.");
+    expect(appsUnavailable(appsBlock(stopped), "Chess", "Olga", t)).toBe("This chat stopped: your contact's key changed.");
+    // Blocked as well: the block is what is said.
+    expect(appsBlock({ ...stopped, blocked: true } as PeerLinkState)).toBe("blocked");
+    expect(appsStopped(appsBlock(peer(false, ["apps/1"])))).toBe(false);
   });
 
   it("says nothing in a chat whose own app does not offer apps/1", () => {
