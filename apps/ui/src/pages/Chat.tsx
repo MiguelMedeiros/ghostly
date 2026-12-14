@@ -15,17 +15,17 @@ import { setCallNoPath, useCallNoPath } from "../lib/callNoPath";
 import { asksEachAlone } from "../desktop/androidMediaDenied";
 import { createPortal } from "react-dom";
 import { ChatHoldDialog, ChatHoldLine } from "../components/ChatHoldDialog";
+import { lazyPart } from "../components/LazyPart";
 const ContactIdentitiesPanel = lazyPart(
   () => import("../components/identities/ContactIdentitiesPanel").then(m => m.ContactIdentitiesPanel),
   { dialog: true, closeOf: p => p.onClose },
 );
-import { lazyPart } from "../components/LazyPart";
 import { FaceCorner, IdentityMenuItem, IdentityStack } from "../components/identities/ContactMarks";
 import { shownContactName, useChosenProfile, useContactFace } from "../components/identities/contactFace";
 import { providerLabel } from "../lib/identities";
 import { IdentityShareLine } from "../components/identities/IdentityShareLine";
 import { ChatServicesDialog } from "../components/ChatServicesDialog";
-const ChatAppsDialog = lazy(() => import("../components/apps/ChatAppsDialog").then((m) => ({ default: m.ChatAppsDialog })));
+const ChatAppsDialog = lazyPart(() => import("../components/apps/ChatAppsDialog").then((m) => m.ChatAppsDialog), { dialog: true, closeOf: (p) => p.onClose });
 const LazyPlsEscrowStudioHost = lazy(() => import("../miniapps/PlsEscrowStudioHost").then((m) => ({ default: m.PlsEscrowStudioHost })));
 import { ChatAppResumeSlot, ChatAppSlot } from "../components/apps/ChatAppSlot";
 import { StudioLoading } from "../components/apps/StudioLoading";
@@ -1586,10 +1586,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       )}
 
       {showApps && appsOn && chatLink && params && (
-        <Suspense fallback={null}>
-          <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={appsStopped} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
-            waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
-        </Suspense>
+        <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={appsStopped} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
+          waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
       )}
       {showEscrowStudio && paired && chatLink && (
         <Suspense fallback={<StudioLoading onClose={() => setShowEscrowStudio(false)} />}>
