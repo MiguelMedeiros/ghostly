@@ -1,15 +1,13 @@
 import { dropLoneJoiners, hasVisible, stripHidden } from "@ghostly/core";
 import { STORES, transact } from "../../../shared/idb";
 import type { WalletMode } from "../../../shared/mints";
-import { CASHU_MINT_SOURCE } from "./cashuMint";
+import { BREEZ_SOURCE, CASHU_MINT_SOURCE, normalizePhrase, NWC_SOURCE, nwcWalletName } from "./ids";
 import type { LightningProviderDescriptor } from "./lightning";
 import { LightningService, readLightningJournal, type LightningEvents, type LightningOp, type LightningView } from "./lightningService";
 import { sourceKey } from "./sources";
 import { awayFrom } from "../away";
 import { breezDatabaseInUse } from "./breezDatabases";
-import { BreezLightning } from "./breez";
-import { nwc, nwcWalletName } from "./nwcProvider";
-import { normalizePhrase } from "./recoveryPhrase";
+import type { BreezLightning } from "./breez";
 import type { ProviderHost } from "./types";
 
 /**
@@ -95,7 +93,7 @@ const ALIAS_IN_NAME = 20;
  * ends, with "…", never in the middle of a word.
  */
 export function defaultCardName(providerId: string, alias: string | undefined, short: string): string {
-  const own = cleanName(alias && providerId === nwc.id ? nwcWalletName(alias) : alias ?? "");
+  const own = cleanName(alias && providerId === NWC_SOURCE ? nwcWalletName(alias) : alias ?? "");
   return own ? `${cutAtWord(own, ALIAS_IN_NAME)} (${short})` : short;
 }
 
@@ -181,10 +179,13 @@ export class LightningCards {
   /** The cards a person sees: the Cashu card only while the network has mints. In the order they were added. */
   private shown(): StoredLightningCard[] { return this.stored.cards.filter((c) => c.id !== CASHU_CARD || this.options.hasMints()); }
 
-  /** The default for receiving, or the first card shown when that one is not (the Cashu card of a network with no mints). */
+  /**
+   * The default for receiving, or the first card shown here when that one is not (the Cashu card of a network with no
+   * mints): a card at home on another device cannot receive here.
+   */
   get receivingId(): string {
     const shown = this.shown();
-    return shown.find((c) => c.id === this.stored.receive)?.id ?? shown[0]?.id ?? this.stored.receive;
+    return shown.find((c) => c.id === this.stored.receive)?.id ?? shown.find((c) => this.isHere(c.id))?.id ?? shown[0]?.id ?? this.stored.receive;
   }
   get receiving(): LightningService { return this.services.get(this.receivingId) ?? [...this.services.values()][0]; }
 
@@ -214,7 +215,7 @@ export class LightningCards {
   /** The card opened the Breez database the network's Spark wallet has open: one wallet behind both cards. */
   private isSpark(service: LightningService): boolean {
     const spark = this.options.sparkStorage?.(), active = service.sources.active;
-    return !!spark && active instanceof BreezLightning && active.storage === spark;
+    return !!spark && service.view.providerId === BREEZ_SOURCE && (active as BreezLightning | undefined)?.storage === spark;
   }
 
   /** The card holding this quote (each card quotes through its own source). */
@@ -279,7 +280,8 @@ export class LightningCards {
 
   /**
    * Removes a card: its source and sealed secrets go (refused while a payment through it has not ended). The default
-   * for receiving moves to the first card of the person's own left, else the mints' card. A network left with no card gets the Cashu card back, as before cards.
+   * for receiving moves to the first card of the person's own left on this device (one at home on another device
+   * cannot receive here), else the mints' card. A network left with no card gets the Cashu card back, as before cards.
    */
   remove(id: string): Promise<void> {
     return this.serial(async () => {
@@ -298,7 +300,7 @@ export class LightningCards {
         await added.start();
       }
       const shown = cards.filter((c) => c.id !== CASHU_CARD || this.options.hasMints());
-      const next = shown.find((c) => c.id !== CASHU_CARD) ?? shown[0] ?? cards[0];
+      const next = shown.find((c) => c.id !== CASHU_CARD && this.isHere(c.id)) ?? shown.find((c) => c.id === CASHU_CARD) ?? shown[0] ?? cards[0];
       const receive = this.stored.receive === id || !cards.some((c) => c.id === this.stored.receive) ? next.id : this.stored.receive;
       await this.save({ cards, receive });
       if (added) void added.ensureReady();
@@ -343,7 +345,7 @@ export class LightningCards {
     return (owner && this.services.get(owner)) || this.services.get(CASHU_CARD) || this.receiving;
   }
   async reportInvoicePaid(invoice: string, context: { paymentId?: string; mint?: string } = {}) { await (await this.ownerOf("in", invoice)).reportInvoicePaid(invoice, context); }
-  async reportPaymentResolved(invoice: string, paid: boolean, context: { paymentId?: string; mint?: string } = {}) { await (await this.ownerOf("out", invoice)).reportPaymentResolved(invoice, paid, context); }
+  async reportPaymentResolved(invoice: string, paid: boolean, context: { paymentId?: string; mint?: string; fee?: number } = {}) { await (await this.ownerOf("out", invoice)).reportPaymentResolved(invoice, paid, context); }
 
   // -- Lightning addresses: resolved by one card, and the invoice asked by that same one --------
 
@@ -371,7 +373,8 @@ export class LightningCards {
   }
 
   /** The cards whose source is opened on this device: not one at home on another device (WISP 06 § Wallets that stay home). */
-  private here(): LightningService[] { return [...this.services].filter(([id]) => awayFrom(`lightning:${this.network}:${id}`) === undefined).map(([, s]) => s); }
+  private here(): LightningService[] { return [...this.services].filter(([id]) => this.isHere(id)).map(([, s]) => s); }
+  private isHere(id: string): boolean { return awayFrom(`lightning:${this.network}:${id}`) === undefined; }
   async reconcile() { await Promise.all(this.here().map((s) => s.reconcile())); }
   /** The screen shows this invoice of ours: the card that made it asks about it at the fast pace a while longer. */
   async watch(invoice: string): Promise<boolean> { return (await Promise.all(this.here().map((s) => s.watch(invoice)))).some(Boolean); }

@@ -36,6 +36,7 @@ The [WISP catalogue](wisps/README.md) and [composable map](wisps/MAP.md) describ
 | [`native/transports`](../native/transports) | Native Iroh (Rust), the HyperDHT endpoint and sidecar (Node) and the Iroh wasm crate |
 | [`infra/services/hyperdht-relay`](../infra/services/hyperdht-relay) | The HyperDHT relay for browsers (dht-relay over WebSocket) |
 | [`infra/services/push-relay`](../infra/services/push-relay) | A reference push relay for browsers that cannot post a wake-up themselves |
+| [`infra/services/pkarr-relay`](../infra/services/pkarr-relay) | A self-hostable Pkarr relay: the standard `GET`/`PUT /<key>`, batches and push (WebSocket, SSE), in front of other Pkarr relays or on its own |
 | [`apps/website`](../apps/website) | ghostly.tools |
 | [`e2e`](../e2e) | End-to-end tests. See [TESTING.md](TESTING.md) |
 | [`packages/sdk/examples/adapter`](../packages/sdk/examples/adapter) | A complete SDK adapter project |

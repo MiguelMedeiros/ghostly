@@ -207,6 +207,31 @@ describe("community sessions", { timeout: 60_000 }, () => {
     expect(alice.session.state.nicks[carol.session.myKey]).toBe("carol");
   });
 
+  it("a member's older message that comes after a newer one keeps the member's newer name, after a restart too", async () => {
+    const net = new Net();
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob");
+    const carol = await net.admit(alice, "carol");
+    await net.meet(alice, bob); await net.meet(alice, carol); await net.meet(bob, carol);
+    bob.online = false;
+    for (const [text, nick, at] of [["hi", "Carol Old", 1000], ["hi again", "Carol New", 2000]] as const) {
+      const sent = await carol.session.sendText(text, nick, at);
+      if ("error" in sent) throw new Error(sent.error);
+    }
+    await net.settle();
+    const [older, newer] = carol.session.state.store.filter(f => f.s === carol.session.myKey).slice(-2);
+    bob.online = true;
+    await bob.session.handle(carol.session.myKey, clone(newer));
+    await bob.session.handle(carol.session.myKey, clone(older));
+    expect(net.texts(bob)).toEqual(expect.arrayContaining(["hi", "hi again"]));
+    expect(bob.session.state.nicks[carol.session.myKey]).toBe("Carol New");
+    // The time the name came from is saved with it: the older one, handed again after a restart, still names nobody.
+    await net.restart(bob);
+    delete bob.session.state.seen[carol.session.myKey];
+    await bob.session.handle(carol.session.myKey, clone(older));
+    expect(bob.session.state.nicks[carol.session.myKey]).toBe("Carol New");
+  });
+
   it("adding derives the next secret: members compute it, the newcomer cannot go back", async () => {
     const net = new Net();
     const alice = net.create("alice");
@@ -1418,6 +1443,105 @@ describe("admissions by members while the admin is away", { timeout: 120_000 }, 
     const erin = await net.admit(bob, "erin");
     expect(keys(alice)).toContain(erin.session.myKey);
     expect(COMMUNITY_LIMITS.memberAdmissions).toBe(bound);
+  });
+
+  it("a key a member let in that leaves soon after counts too, and the admin's admission does not clear it", async () => {
+    const net = new Net();
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob"), mallory = await net.admit(alice, "mallory");
+    await net.meet(bob, mallory);
+    alice.online = false;
+    const g = mallory.session.id;
+    // Mallory lets in a key it made up, then commits that key's own leave: the roster stays as it was.
+    const churn = async () => {
+      const { seed, pubKeyZ32: s } = createIdentity();
+      await mallory.session.admit(s);
+      const h = communityCommitHash(mallory.session.top);
+      mallory.session.state.pendingLeaves = [{ s, ls: toBase64Url(sign(leaveStatement(g, s), seed)), ls3: toBase64Url(sign(leaveStatement3(g, s, h), seed)) }];
+      expect(await mallory.session.commitPendingLeaves()).toBe(1);
+    };
+    const pairs = async () => {
+      let n = 0;
+      for (; n < bound; n++) { try { await churn(); } catch (e) { expect(String(e)).toMatch(/admin/); break; } }
+      await net.settle();
+      return n;
+    };
+    expect(await pairs()).toBe(bound / 2);
+    expect(bob.session.roster).toHaveLength(3);
+    const past = forge(mallory, mallory.session.top, mallory.session.roster, { k: "add", s: madeUp() }).commit;
+    expect(await bob.session.handle(mallory.session.myKey, commitFrame(past))).toBe(false);
+    // The admin back lets the next ones in at the door: the leaves still count, so each admission opens the members'
+    // door only for what they leave of the bound, and once as many keys left as the bound, not at all.
+    alice.online = true;
+    await net.meet(alice, bob); await net.meet(alice, mallory);
+    let left = bound / 2, rounds = 0;
+    for (let n = 1; n; rounds++) { await net.admit(alice, `door${rounds}`); left += n = await pairs(); }
+    expect(left).toBe(bound);
+    expect(rounds).toBeLessThan(8);
+    await expect(mallory.session.admit(madeUp())).rejects.toThrow(/admin/);
+    const again = forge(mallory, mallory.session.top, mallory.session.roster, { k: "add", s: madeUp() }).commit;
+    expect(await bob.session.handle(mallory.session.myKey, commitFrame(again))).toBe(false);
+    expect(bob.session.roster).toHaveLength(3 + rounds);
+  });
+
+  it("the people a former admin let in leaving after the hand-over do not hold the members' door", async () => {
+    const net = new Net();
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob"), carol = await net.admit(alice, "carol");
+    await net.meet(bob, carol);
+    const g = alice.session.id;
+    // Alice, the admin, lets people in at the door: as many as the bound.
+    const joined: { s: string; seed: Uint8Array; h: string }[] = [];
+    for (let i = 0; i < bound; i++) {
+      const { seed, pubKeyZ32: s } = createIdentity();
+      await alice.session.admit(s);
+      joined.push({ s, seed, h: communityCommitHash(alice.session.top) });
+    }
+    await net.settle();
+    await alice.session.transferAdmin(bob.session.myKey);
+    await net.settle();
+    expect(carol.session.admin).toBe(bob.session.myKey);
+    // They leave (Bob, the admin now, commits their leaves).
+    for (const { s, seed, h } of joined) {
+      bob.session.state.pendingLeaves = [{ s, ls: toBase64Url(sign(leaveStatement(g, s), seed)), ls3: toBase64Url(sign(leaveStatement3(g, s, h), seed)) }];
+      expect(await bob.session.commitPendingLeaves()).toBe(1);
+    }
+    await net.settle();
+    expect(carol.session.roster).toHaveLength(3);
+    // No member let any of them in: Carol's door is open, at her app and at every member's.
+    await carol.session.admit(madeUp());
+    await net.settle();
+    expect(bob.session.roster).toHaveLength(4);
+  });
+
+  it("the people a member let in leaving after a hand-over still count, the new admin's own as a member included", async () => {
+    const net = new Net();
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob"), carol = await net.admit(alice, "carol");
+    await net.meet(bob, carol);
+    const g = alice.session.id;
+    // Bob, a member, lets in keys he made up: as many as the bound.
+    const joined: { s: string; seed: Uint8Array; h: string }[] = [];
+    for (let i = 0; i < bound; i++) {
+      const { seed, pubKeyZ32: s } = createIdentity();
+      await bob.session.admit(s);
+      joined.push({ s, seed, h: communityCommitHash(bob.session.top) });
+    }
+    await net.settle();
+    // Alice hands the role to Bob: the run ends there, the leaves after it still count his admissions.
+    await alice.session.transferAdmin(bob.session.myKey);
+    await net.settle();
+    expect(carol.session.admin).toBe(bob.session.myKey);
+    for (const { s, seed, h } of joined) {
+      bob.session.state.pendingLeaves = [{ s, ls: toBase64Url(sign(leaveStatement(g, s), seed)), ls3: toBase64Url(sign(leaveStatement3(g, s, h), seed)) }];
+      expect(await bob.session.commitPendingLeaves()).toBe(1);
+    }
+    await net.settle();
+    expect(carol.session.roster).toHaveLength(3);
+    await expect(carol.session.admit(madeUp())).rejects.toThrow(/admin/);
+    const past = forge(carol, carol.session.top, carol.session.roster, { k: "add", s: madeUp() }).commit;
+    expect(await alice.session.handle(carol.session.myKey, commitFrame(past))).toBe(false);
+    expect(alice.session.roster).toHaveLength(3);
   });
 
   it("the admin removing a member takes out everyone that member let in, and whom those let in, and no one else", async () => {

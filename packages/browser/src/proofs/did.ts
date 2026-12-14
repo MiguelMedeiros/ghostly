@@ -5,6 +5,7 @@ import {
 import type { IdentityFetch } from "./contract";
 import { assertPublicHost, chosenResolver, DomainCheckError, type DohResolverId } from "./domain";
 import { pkarrRelays } from "./pkarrRelays";
+import { joinLookup } from "./sharedLookup";
 
 /**
  * Network side of DID proofs: resolving a DID to the keys its document lists, under the same limits as the
@@ -41,12 +42,19 @@ export interface DidResolveOptions {
 
 /** Resolutions are shared for this long: back-to-back checks and the add dialog's preview, never a stale key for long. */
 const CACHE_MS = 30_000;
-const cache = new Map<string, { until: number; result: Promise<DidResolution> }>();
+const cache = new Map<string, { until: number; signal?: AbortSignal; result: Promise<DidResolution> }>();
 /** The last document seen per DID, without expiry, for the signer's instructions (which cannot wait). */
 const seen = new Map<string, DidResolution>();
 
 /** Tests only. */
 export function clearDidCache(): void { cache.clear(); seen.clear(); }
+
+/**
+ * Drops what was read of `did` (canonical, as a statement's subject), so its next resolution reads it again: the
+ * person's own Check, right after they edited their DID document (added the service entry, or the key they sign with).
+ * A contact's checks never call this: theirs keep sharing one lookup.
+ */
+export function forgetDidDocument(did: string): void { cache.delete(did); }
 
 /** What this app last resolved for `did`, if anything: the add dialog's instructions name its keys. */
 export const lastDidResolution = (did: string): DidResolution | undefined => seen.get(did);
@@ -82,7 +90,8 @@ async function resolve(did: string, method: DidMethod, options: DidResolveOption
     return { method, document: parseDidDocument(did, raw), host: didWebHost(did), documentUrl };
   }
   // No relay answered (not reached, or an error status): this side's network, which says nothing of the DID.
-  const found = await (options.dht ?? resolveDidDht)(did, { fetch: options.fetch, signal: options.signal, relays: pkarrRelays() })
+  const fetch: IdentityFetch = (url, init) => options.fetch(url, { ...init, ownPkarrRelay: true });
+  const found = await (options.dht ?? resolveDidDht)(did, { fetch, signal: options.signal, relays: pkarrRelays() })
     .catch((e: unknown) => { throw e instanceof DidDhtError && e.code === "unreachable" ? new IdentityCheckUnavailable(e.message) : e; });
   if (found.metadata.deactivated) throw new DidError("This DID is deactivated: its owner retired it");
   return { method, document: parseDidDocument(did, found.document), relay: found.relay };
@@ -93,8 +102,10 @@ export async function resolveDid(input: string, options: DidResolveOptions): Pro
   const { did, method } = parseDid(input);
   const now = options.now ?? Date.now;
   const hit = cache.get(did);
-  if (hit && hit.until > now()) return hit.result;
-  const entry = { until: now() + CACHE_MS, result: resolve(did, method, options) };
+  if (hit && hit.until > now()) {
+    return joinLookup(hit.result, hit.signal, options.signal, () => { if (cache.get(did) === hit) cache.delete(did); }, () => resolveDid(did, options));
+  }
+  const entry = { until: now() + CACHE_MS, signal: options.signal, result: resolve(did, method, options) };
   cache.set(did, entry);
   if (cache.size > 64) cache.delete(cache.keys().next().value!);
   try {

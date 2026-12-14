@@ -125,7 +125,7 @@ describe("the task commands", () => {
     usage("task send", pr("--pr-number", "0"), /^--pr-number takes a whole number from 1 to 1000000000, not 0$/);
     for (const flag of ["additions", "deletions", "files"]) usage("task send", pr(`--${flag}`, "-3"), new RegExp(`^--${flag} takes a whole number from 0 to 1000000000, not -3$`));
     usage("task update", ["g1", "t", "--additions", "2.5"], /^--additions takes a whole number from 0 to 1000000000, not 2.5$/);
-    usage("task send", send("--steps", "99999999999999999999/99999999999999999999"), /^--steps takes done\/total of at most 1000000000 steps, like 2\/5, not "99999999999999999999\/99999999999999999999"$/);
+    usage("task send", send("--steps", "99999999999999999999/99999999999999999999"), /^--steps takes done\/total of at most 1000000000 steps, like 2\/5, not \(a 41-character word\)$/);
     expect(params("task send", pr("--pr-number", "7", "--additions", "0", "--files", "1000000000", "--steps", "1000000000/1000000000")).card).toMatchObject({ pr: { number: 7, additions: 0, files: 1e9 }, done: 1e9, total: 1e9 });
     usage("task update", ["g1", "t", "--pr-state", "weird"], /^--pr-state takes draft, open, merged or closed, not "weird"$/);
     usage("task update", ["g1", "t", "--pr-checks", "green"], /^--pr-checks takes passing, failing or pending, not "green"$/);
@@ -388,6 +388,16 @@ describe("a task's pull request state, checks, tags and parent", () => {
     await expect(callApi(ctx, "task.send", { chat: "Sala de Máquinas", card: { title: "Codec", parent: "epic-1" } })).resolves.toMatchObject({ group: "g1" });
   });
 
+  it("describe a secret given as the task or its parent, not say it back", async () => {
+    const { ctx } = fake();
+    const nsec = `nsec1${"q".repeat(58)}`;
+    await expect(callApi(ctx, "task.update", { chat: "Coordinator", task: nsec, card: { progress: 10 } })).rejects.toMatchObject({ code: "not_found",
+      message: "No task (a private key) of yours in this chat: send it first with ghostly task send" });
+    // Past the card's own secret check (--force): the parent's refusal still does not say it.
+    await expect(callApi(ctx, "task.send", { chat: "Coordinator", card: { title: "Codec", parent: nsec }, force: true })).rejects.toMatchObject({ code: "not_found",
+      message: "--parent: no task (a private key) of yours in this chat: send the parent first" });
+  });
+
   it("an update sets them, merges the pull request field by field, and replaces the tags", async () => {
     const { ctx, rows } = fake();
     await callApi(ctx, "task.send", { chat: "Coordinator", card: { id: "codec", title: "Codec", pr: { url: "https://github.com/o/r/pull/612", number: 612, state: "draft" }, tags: ["core"] } });
@@ -631,6 +641,8 @@ describe("routines", () => {
     // Unix seconds are refused with the milliseconds they mean: they were a card dated January 1970.
     expect(() => params("routine send", ["g1", "--name", "Backup", "--schedule", "every hour", "--next", "1791849403"])).toThrow(expect.objectContaining({ code: "usage", message: "--next takes milliseconds, not seconds: 1791849403000" }));
     expect(params("routine update", ["g1", "nightly", "--next", "1791849403000"])).toMatchObject({ card: { nextRunAt: 1791849403000 } });
+    // So were a year alone and a date without its dashes.
+    for (const next of ["2027", "20261225"]) expect(() => params("routine update", ["g1", "nightly", "--next", next])).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(new RegExp(`^--next takes a time in milliseconds or a date: .*, not "${next}"$`)) }));
     expect(() => params("routine send", ["g1"])).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(/^--name and --schedule are needed/) }));
     expect(() => params("routine send", ["g1", "--name", "Nightly"])).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(/^--schedule is needed/) }));
   });

@@ -45,7 +45,8 @@ describe("invite cards", () => {
     const { inviteCode } = createChatInvite();
     const { user } = bubble(`Here: ${inviteLink(inviteCode)} see you`);
     const card = screen.getByTestId("entity-invite");
-    expect(card).toHaveTextContent("From ~Alice");
+    // The contact's name is isolated (FSI…PDI), so "C++" or "Bob!" keep their punctuation in an Arabic line.
+    expect(card).toHaveTextContent("From ~\u2068Alice\u2069");
     // The text stays as it was, link and all.
     expect(screen.getByTestId("message-text")).toHaveTextContent(`Here: ${inviteLink(inviteCode)} see you`);
     expect(listSessions()).toHaveLength(0);
@@ -341,8 +342,12 @@ describe("Nostr cards", () => {
   it("draws what the person wrote in its own direction: their name, about and note", async () => {
     const pubkey = hex(), id = hex();
     const profile = bubble(`nostr:${npubEncode(pubkey)}`, { language: "ar" });
-    profile.engine.on("nostrLookup", () => ({ fetchedAt: 0, relays: ["wss://relay.one.example"], found: true, profile: { name: "Alice (dev)", about: "مرحبا بكم!", hasPicture: false, eventAt: 0, eventId: "e" } }));
+    profile.engine.on("nostrLookup", () => ({ fetchedAt: 0, relays: ["wss://relay.one.example"], found: true, profile: { name: "Alice (dev)", handle: "alice", nip05: "_@example.com", about: "مرحبا بكم!", hasPicture: false, eventAt: 0, eventId: "e" } }));
     await profile.user.click(screen.getByTestId("entity-nostr-load"));
+    // In Arabic "@alice · npub…" was drawn with its "@" past the npub, "_@example.com" with its "_@" past NIP-05
+    // (measured in Chromium): each is a run of its own.
+    expect((await screen.findByText("@alice")).tagName).toBe("BDI");
+    expect(screen.getByText("_@example.com")).toHaveAttribute("dir", "ltr");
     // In the app's direction, "Alice (dev)" in Arabic was drawn "(Alice (dev", an Arabic about in English with its "!" at the far end.
     const title = (await screen.findByTestId("entity-nostr-title")).closest("p")!;
     expect(title).toHaveAttribute("dir", "auto");
@@ -387,6 +392,23 @@ describe("Nostr cards", () => {
       expect(card).not.toHaveTextContent(/ago|just now/);
       unmount();
     }
+  });
+
+  // The relays as the language lists them, each its own <bdi>: an English ", " between them read wrong in Japanese and Arabic.
+  it.each([
+    ["ja", "あなたのリレー（relay.one.example、relay.two.example）に問い合わせます", "relay.one.example、relay.two.example から "],
+    ["ar", "مرحّلاتك (relay.one.example وrelay.two.example)،", "من relay.one.example وrelay.two.example "],
+  ] as const)("in %s, names the relays it asks and the ones that answered the way the language lists them", async (language, asked, from) => {
+    const relays = ["wss://relay.one.example", "wss://relay.two.example"];
+    const { user, engine } = bubble(npubEncode(hex()), { language });
+    engine.update({ nostr: { own: [], settings: { relays, autoLoadProfiles: false, publish: false } } });
+    engine.on("nostrLookup", () => ({ fetchedAt: Math.floor(Date.now() / 1000), relays, found: true, profile: { name: "Alice", hasPicture: false, eventAt: 0, eventId: "e" } }));
+    const card = screen.getByTestId("entity-nostr");
+    await waitFor(() => expect(within(card).getByTestId("entity-nostr-where").textContent).toContain(asked));
+    await user.click(within(card).getByTestId("entity-nostr-load"));
+    const source = await within(card).findByTestId("entity-nostr-source");
+    expect(source.textContent).toContain(from);
+    expect([...source.querySelectorAll("bdi")].map((b) => b.textContent)).toEqual(["relay.one.example", "relay.two.example"]);
   });
 
   it("says when the relays could not be asked", async () => {
@@ -494,6 +516,43 @@ describe("identity cards", () => {
     expect(asked.every(url => /^https:\/\/pkarr\.pubky\.(org|app)\//.test(url))).toBe(true);
   });
 
+  it("Look up pressed from the keyboard keeps the focus while it runs", async () => {
+    const pending: ((error: Error) => void)[] = [];
+    const asked = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise((_, reject) => { pending.push(reject); }));
+    const { user } = bubble(`pubky://${toZ32(randomBytes(32))}`);
+    const resolve = screen.getByTestId("entity-identity-resolve");
+    resolve.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    expect(resolve).toBeEnabled();
+    expect(resolve).toHaveAttribute("aria-disabled", "true");
+    const calls = asked.mock.calls.length;
+    await user.keyboard("{Enter}");
+    expect(asked.mock.calls.length).toBe(calls);
+    await act(async () => { for (const refuse of pending) refuse(new TypeError("offline in tests")); });
+    expect(await screen.findByTestId("entity-identity-error")).toHaveTextContent("Could not resolve it");
+    expect(resolve).not.toHaveAttribute("aria-disabled");
+    expect(resolve).toHaveFocus();
+  });
+
+  it.each([
+    ["ja", "Pkarr リレー（⁨pkarr.pubky.org⁩、⁨pkarr.pubky.app⁩）に問い合わせます"],
+    ["ar", "Pubky (⁨pkarr.pubky.org⁩ و⁨pkarr.pubky.app⁩)،"],
+  ] as const)("in %s, names Pubky's Pkarr relays the way the language lists them, each on its own", (language, text) => {
+    bubble(`pubky://${toZ32(randomBytes(32))}`, { language });
+    expect(screen.getByTestId("entity-identity-where").textContent).toContain(text);
+  });
+
+  // The server is whoever wrote the DID's choice: its own <bdi>, or in Arabic a port at its edge ("example.com:8443")
+  // takes the sentence's direction and reads on the other side of the name.
+  it.each([[false], [true]])("in Arabic, keeps a did:web's server in its own direction (Hide my IP on: %s)", (hideIp) => {
+    const { engine } = bubble("did:web:example.com%3A8443", { language: "ar" });
+    if (hideIp) act(() => engine.update({ settings: { ...engine.state.settings, relayOnly: true } }));
+    const where = screen.getByTestId("entity-identity-where");
+    expect([...where.querySelectorAll("bdi")].map(bdi => bdi.textContent)).toEqual(["example.com:8443"]);
+    expect(where.textContent).not.toContain("{{");
+  });
+
   it("with Hide my IP on, offers no lookup of a did:web someone else chose, and asks its server nothing", async () => {
     const asked: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async input => { asked.push(String(input)); throw new TypeError("offline in tests"); });
@@ -511,6 +570,31 @@ describe("identity cards", () => {
     const { engine } = bubble("did:web:mine.example.com", { mine: true });
     act(() => engine.update({ settings: { ...engine.state.settings, relayOnly: true } }));
     expect(within(screen.getByTestId("entity-identity")).getByTestId("entity-identity-resolve")).toBeInTheDocument();
+  });
+
+  it.each([["did:web:contact.example.com"], [`did:dht:${toZ32(randomBytes(32))}`], [`pubky://${toZ32(randomBytes(32))}`]])("with Ghostly's network off, Look up on %s asks nothing", async (subject) => {
+    const asked: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => { asked.push(String(input)); throw new TypeError("offline in tests"); });
+    const { engine, user } = bubble(subject);
+    act(() => engine.update({ settings: { ...engine.state.settings, online: false } }));
+    const card = screen.getByTestId("entity-identity");
+    await user.click(within(card).getByTestId("entity-identity-resolve"));
+    expect(await within(card).findByTestId("entity-identity-error")).toBeInTheDocument();
+    expect(asked).toEqual([]);
+  });
+
+  it.each([["did:web:contact.example.com"], [`pubky://${toZ32(randomBytes(32))}`]])("Look up on %s goes through the host's identity fetch (Ghostly Desktop's), never the page's", async (subject) => {
+    const page = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("the page's fetch"));
+    const host = vi.fn<typeof fetch>().mockRejectedValue(new TypeError("refused: not a public address"));
+    (fakeEngine as { identityFetch?: typeof fetch }).identityFetch = host;
+    try {
+      const { user } = bubble(subject);
+      const card = screen.getByTestId("entity-identity");
+      await user.click(within(card).getByTestId("entity-identity-resolve"));
+      expect(await within(card).findByTestId("entity-identity-error")).toBeInTheDocument();
+      expect(host).toHaveBeenCalled();
+      expect(page).not.toHaveBeenCalled();
+    } finally { delete (fakeEngine as { identityFetch?: typeof fetch }).identityFetch; }
   });
 });
 
@@ -561,6 +645,47 @@ describe("EntityCardFrame: the label and the subtitle", () => {
       const back = over(rgb(text), alpha(card, "bg"), rgb(bubble));
       for (const line of [label, subtitle])
         expect(contrast(over(rgb(text), alpha(line, "text"), back), back), `${line.textContent} on ${bubble}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  /**
+   * The cards' own small lines under the frame: where a lookup goes, what it found, where a Nostr profile or note came
+   * from and how old it is. At 65% they read 3.5:1 on classic dark's sent bubble and 4.1-4.4:1 on both of cyan light's.
+   */
+  it("so do the identity and Nostr cards' lines under them, on every theme's bubbles", async () => {
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(private fire: IntersectionObserverCallback) {}
+      observe() { queueMicrotask(() => this.fire([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver)); }
+      disconnect() {}
+    });
+    const tinted: Element[] = [];
+    const keep = (card: HTMLElement) => tinted.push(...[...card.querySelectorAll("*")].filter(el => /(?:^|\s)text-text-primary\/\d+(?:\s|$)/.test(el.getAttribute("class") ?? "")));
+    const now = Math.floor(Date.now() / 1000), id = hex(), author = hex();
+    try {
+      const did = bubble(DID_KEY);
+      const identity = screen.getByTestId("entity-identity");
+      await within(identity).findByTestId("entity-identity-facts");
+      keep(identity);
+      did.unmount();
+      const where = bubble(npubEncode(hex()));
+      keep(screen.getByTestId("entity-nostr"));
+      where.engine.on("nostrLookup", () => ({ fetchedAt: now, relays: ["wss://relay.one.example"], found: true, profile: { name: "Alice", nip05: "_@example.com", hasPicture: false, eventAt: 0, eventId: "e" } }));
+      await where.user.click(screen.getByTestId("entity-nostr-load"));
+      await screen.findByTestId("entity-nostr-source");
+      keep(screen.getByTestId("entity-nostr"));
+      where.unmount();
+      const note = bubble(neventEncode({ id, author }));
+      note.engine.on("nostrLookup", () => ({ fetchedAt: now, relays: ["wss://relay.one.example"], found: true, note: { id, author, createdAt: now - 60, reply: false, content: "hi", muted: false } }));
+      await note.user.click(screen.getByTestId("entity-nostr-load"));
+      await screen.findByTestId("entity-nostr-age");
+      keep(screen.getByTestId("entity-nostr"));
+    } finally { vi.unstubAllGlobals(); }
+    // The identity card's facts and where, the Nostr card's where, source, NIP-05 and age: each tinted line once at least.
+    expect(new Set(tinted.map(el => el.textContent)).size).toBeGreaterThanOrEqual(6);
+    for (const [name, { text, received, sent }] of themes()) for (const bubbleBg of [received, sent]) {
+      const back = over(rgb(text), alpha(card, "bg"), rgb(bubbleBg));
+      for (const line of tinted)
+        expect(contrast(over(rgb(text), alpha(line, "text"), back), back), `"${line.textContent}" on ${name} ${bubbleBg}`).toBeGreaterThanOrEqual(4.5);
     }
   });
 });

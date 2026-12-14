@@ -20,6 +20,20 @@ export const CLEAR_COOKIES = `${BRIDGE_DIR}clear-cookies`;
 export const WORKER_SCRIPT = "/ghostly-services-sw.js";
 
 /**
+ * The address the bridge registers the worker from: its query says whether Hide my IP from contacts is on, the one
+ * thing the worker cannot read from the app's answers (its pages can reach the bridge, and so answer a request
+ * themselves) nor keep anywhere the app cannot write.
+ */
+export function workerScript(relayOnly: boolean): string {
+  return `${WORKER_SCRIPT}?relay-only=${relayOnly ? 1 : 0}`;
+}
+
+/** Whether the worker at `href` keeps to Hide my IP from contacts: unless its address says it is off, it does. */
+export function workerRelayOnly(href: string): boolean {
+  try { return new URL(href).searchParams.get("relay-only") !== "0"; } catch { return true; }
+}
+
+/**
  * What the view's frame and the bridge's frame of the contact's app allow: nothing. No `fullscreen`: in full screen the
  * app would cover the view's bar, the one thing that says it is the contact's app and not Ghostly (as a mini-app's
  * frame, WISP 1200). No `clipboard-write`: once tapped, the contact's code could replace what the person copied (an
@@ -39,6 +53,11 @@ export const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
  * app never reads, does not pull the whole answer off the contact into the worker's memory.
  */
 export const ANSWER_AHEAD_BYTES = 1024 * 1024;
+/**
+ * What a chunk sent ahead counts toward `ANSWER_AHEAD_BYTES` at least, its payload however small: keeping one in the
+ * worker costs a few hundred bytes, so an answer in 1-byte chunks counted by payload would hold millions of them there.
+ */
+export const ANSWER_CHUNK_BYTES = 256;
 /** How long the worker waits for an answer's status line: the engine gives up at 60 s, so this only catches a page gone. */
 export const HEAD_TIMEOUT_MS = 75_000;
 
@@ -99,7 +118,7 @@ export interface ServiceRequestMessage {
   path: string;
   headers: [string, string][];
   body: ArrayBuffer | null;
-  /** The request's `destination` ("iframe", "script", …): whether the answer is a page (`guardViewerAnswer`). */
+  /** The request's `destination` ("iframe", "script", …), as the browser said it to the worker. */
   destination?: string;
   /** The worker says what the frame read (`ServiceRead`): the page sends only `ANSWER_AHEAD_BYTES` past it. */
   flow?: true;
@@ -170,6 +189,14 @@ export function readRequest(data: unknown): ServiceRequestMessage | null {
     ...(flow === true ? { flow } : {}),
   };
 }
+
+/**
+ * What every answer on a contact's app origin sends as `Origin-Agent-Cluster`: the bridge's files (nginx-services.conf)
+ * and every one the services worker makes. The apps' origins share one site (the services host), so a browser would put
+ * two contacts' apps open at once in one agent cluster, where `document.domain` joins them and they may share a process;
+ * keyed by origin, each stays alone.
+ */
+export const ORIGIN_AGENT_CLUSTER = "?1";
 
 /** Statuses a Response has no body for. */
 export const NULL_BODY = new Set([101, 103, 204, 205, 304]);

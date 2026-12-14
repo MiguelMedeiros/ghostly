@@ -48,12 +48,22 @@ export interface GroupMetaBody {
   pic?: string;
   /** Private groups: members the admin pins as hubs, and excludes (WISP 902 · Group Mesh § Hubs). Apps from before ignore it. */
   hubs?: MeshHubPolicy;
-  /** Community groups: the node that forwards the group's calls (WISP 602 § The group names its node). Apps from before ignore it. */
-  call?: { sfu: string };
+  /**
+   * Community groups: the node that forwards the group's calls (WISP 602 § The group names its node), and `e2ee: 1` when
+   * the admin turned on sealed call media (WISP 602 § End-to-end encryption). Apps from before ignore it.
+   */
+  call?: { sfu: string; e2ee?: 1 };
 }
 
 /** Longest call node origin a group may name, in characters (WISP 602). */
 export const MAX_GROUP_CALL_SFU = 200;
+
+/**
+ * Whether a `call`'s `e2ee` turns sealed call media on (WISP 602 § End-to-end encryption): `1`, as every writer writes
+ * it, or `true`, read as on so a body that says it as a JSON flag never leaves a call unsealed. Anything else is off.
+ * Read either way, it is kept and written again as `1`.
+ */
+export const groupCallE2ee = (raw: unknown): boolean => raw === 1 || raw === true;
 
 /**
  * A group's call node as WISP 602 takes it: an `https` origin in its one spelling (`new URL(sfu).origin`: lower-case
@@ -136,7 +146,7 @@ export function encodeGroupMetaBody(body: GroupMetaBody): string {
   if (body.call) {
     const sfu = groupCallSfu(body.call.sfu);
     if (!sfu) throw new Error("A group's call node is an https origin");
-    out.call = { sfu };
+    out.call = groupCallE2ee(body.call.e2ee) ? { sfu, e2ee: 1 } : { sfu };
   }
   return JSON.stringify(out);
 }
@@ -165,7 +175,8 @@ export function parseGroupMetaBody(body: string): GroupMetaBody | null {
   // A `call` that does not hold is no `call` (WISP 602): the group has no calls, its name and picture still show.
   const call = (parsed as Record<string, unknown>).call;
   const sfu = call && typeof call === "object" ? groupCallSfu((call as Record<string, unknown>).sfu) : undefined;
-  if (sfu) out.call = { sfu };
+  // Sealing is on for `1` or `true`, kept as `1`; any other value is off (WISP 602 § End-to-end encryption), kept as off.
+  if (sfu) out.call = groupCallE2ee((call as Record<string, unknown>).e2ee) ? { sfu, e2ee: 1 } : { sfu };
   return out;
 }
 

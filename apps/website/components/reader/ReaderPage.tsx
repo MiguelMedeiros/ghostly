@@ -70,7 +70,7 @@ export async function ReaderPage({ reference, requested }: { reference: Referenc
       .filter((x) => x.group === g.id)
       .map((x) => ({ id: x.id, slug: x.slug, number: x.number, name: x.name, child: Boolean(x.parent), assigned: x.assigned })),
   })).filter((g) => g.items.length > 0);
-  const sourceUrl = `${REPO_URL}/blob/dev/${reference.sourcePath}`;
+  const sourceUrl = `${REPO_URL}/blob/main/${reference.sourcePath}`;
 
   return (
     <Shell>
@@ -213,12 +213,17 @@ export async function ReaderPage({ reference, requested }: { reference: Referenc
               </details>
             )}
 
-            <div className="reader-prose" lang="en">
-              {legacyHeadings.map((id) => (
+            <ReferenceMarkdown
+              className="reader-prose"
+              lang="en"
+              lead={legacyHeadings.map((id) => (
                 <span key={id} id={id} />
               ))}
-              <ReferenceMarkdown body={body} sourcePath={reference.sourcePath} repoLabel={t.repo} belowTitle />
-            </div>
+              body={body}
+              sourcePath={reference.sourcePath}
+              repoLabel={t.repo}
+              belowTitle
+            />
 
             <footer className="reader-foot">
               <div className="reader-source">

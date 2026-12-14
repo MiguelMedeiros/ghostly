@@ -112,10 +112,6 @@ async function devicesDbExists(): Promise<boolean> {
   try { return await within(probe(), DEVICE_READ_TIMINGS.existsMs, "The list of databases"); } catch { return false; }
 }
 
-/** Whether the last write was made with strict durability. False where the engine does not know the option (an old WebView). */
-let lastWriteStrict = false;
-export const lastDeviceWriteWasStrict = (): boolean => lastWriteStrict;
-
 /**
  * The last record a read checked, per profile: its write count, everything but its file lists (`heldFiles`,
  * `leftFiles`, up to some 1 MB on a standby) as JSON, and on Desktop the file text it was found equal to. A standby
@@ -179,7 +175,6 @@ function swap(profile: string, expected: number | null, record: DeviceRecord | n
 async function swapMany(writes: { profile: string; expected: number | null; record: DeviceRecord | null }[]): Promise<void> {
   const db = await openDevicesDb();
   const tx = db.transaction(STORE, "readwrite", { durability: "strict" });
-  lastWriteStrict = tx.durability === "strict";
   await new Promise<void>((resolve, reject) => {
     let refused: Error | null = null;
     tx.oncomplete = () => resolve();
@@ -264,9 +259,12 @@ export async function enrollDevice(profile: string, state: "active" | "standby",
   return change(profile, (current) => transition(current, profile, state, patch));
 }
 
-/** A legal change of state (see `state.ts`), written durably before it resolves. Throws `DeviceTransitionError` otherwise. */
-export async function moveDevice(profile: string, to: StoredDeviceState, patch: DevicePatch = {}): Promise<DeviceRecord> {
-  return change(profile, (current) => transition(current, profile, to, patch));
+/**
+ * A legal change of state (see `state.ts`), written durably before it resolves. Throws `DeviceTransitionError` otherwise.
+ * `ifSecret`: made only when the record still holds that device-set secret as the write runs; otherwise nothing changes.
+ */
+export async function moveDevice(profile: string, to: StoredDeviceState, patch: DevicePatch = {}, ifSecret?: string): Promise<DeviceRecord> {
+  return change(profile, (current) => (current && ifSecret !== undefined && current.d !== ifSecret ? current : transition(current, profile, to, patch)));
 }
 
 /**

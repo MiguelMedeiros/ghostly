@@ -151,8 +151,19 @@ describe("a one-shot group join", () => {
     }
   });
 
-  it("through a daemon, answers at once as before", async () => {
-    expect(await callApi(oneShot("daemon").ctx, "group.join", { link: LINK })).toEqual({ group: "g9" });
+  // Found in a bug hunt: through a daemon it answered {"group": id} only, so a script could not tell in from knocking
+  // without a second `group show`. The daemon goes on knocking: it answers at once, with the stage it is at now.
+  it("through a daemon, answers at once with whether it is in and at what stage", async () => {
+    vi.useFakeTimers();
+    try {
+      const answer = callApi(oneShot("daemon").ctx, "group.join", { link: LINK });
+      await vi.advanceTimersByTimeAsync(1_000);
+      // Found in a bug hunt: not in yet, it named no way to follow the knock (the one-shot gives one).
+      expect(await Promise.race([answer, Promise.resolve("still waiting")])).toEqual({ group: "g9", joined: false, stage: "knocking",
+        warning: "Not in yet: the daemon goes on knocking at the group's link until a member's app lets you in: ghostly group show g9 follows it, ghostly group decline g9 stops it" });
+      const active = { ...knocking("knocking"), status: "active", invitation: undefined } as unknown as GroupView;
+      expect(await callApi(oneShot("daemon", active).ctx, "group.join", { link: LINK })).toEqual({ group: "g9", joined: true, stage: null });
+    } finally { vi.useRealTimers(); }
   });
 
   // Found in a bug hunt: an accepted contact's invitation to the group, still waiting for its welcome, keeps its place
@@ -178,18 +189,24 @@ describe("a one-shot group join of a link for a group id already held", () => {
   const code = encodeGroupEntryLink({ g: id, host });
   const url = `https://ghostly.tools/#/join/${code}`;
   const inGroup = { id, name: "Crew", createdAt: 1, profile: "mesh", status: "active", isAdmin: false, canSend: true, lastMessageAt: 0, invited: [], memberLinks: {}, members: [] } as unknown as GroupView;
-  function held(before: GroupView, after: GroupView) {
+  function held(before: GroupView, after: GroupView, mode: "one-shot" | "daemon" = "one-shot") {
     let groups = [before];
     const getState = () => ({ links: [], groups, settings: {}, transport: {} }) as unknown as EngineState;
     const node = { getState, joinGroupByLink: vi.fn(async () => { groups = [after]; return { groupId: id }; }) };
-    return { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "one-shot", version: "test" } as unknown as ApiContext;
+    return { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode, version: "test" } as unknown as ApiContext;
   }
-  const pick = `keep the one you are in (ghostly engine keepGroup '{"groupId":"${id}"}') or take the link's instead (ghostly engine switchGroup '{"groupId":"${id}","to":"<its link, from group show --show-secret>"}')`;
+  const pick = `keep the one you are in (ghostly engine keepGroup '{"groupId":"${id}"}') or take the link's instead, which leaves the one you are in and deletes its history on this device (ghostly engine switchGroup '{"groupId":"${id}","to":"<its link, from group show --show-secret>"}' --yes)`;
 
   it("another's link, kept beside the group held: joined false at once, and says how to pick between them", async () => {
     const answer = await callApi(held(inGroup, { ...inGroup, others: [{ link: code }] }), "group.join", { link: url });
     expect(answer).toMatchObject({ group: id, joined: false, stage: null });
     expect(answer).toEqual({ group: id, joined: false, stage: null,
+      warning: `Not joined: you are in a group under this link's id already, and only a group's welcome says whose a link is, so the link was kept beside that group and knocks nowhere. ghostly group show ${id} lists it under "others": ${pick}` });
+  });
+
+  // Found in a bug hunt: through a daemon it answered {"group": id} only, and nothing said the link was only kept.
+  it("through a daemon, another's link kept beside the group held: says so, as the one-shot does", async () => {
+    expect(await callApi(held(inGroup, { ...inGroup, others: [{ link: code }] }, "daemon"), "group.join", { link: url })).toEqual({ group: id, joined: false, stage: null,
       warning: `Not joined: you are in a group under this link's id already, and only a group's welcome says whose a link is, so the link was kept beside that group and knocks nowhere. ghostly group show ${id} lists it under "others": ${pick}` });
   });
 
@@ -358,9 +375,109 @@ describe("group link", () => {
     await expect(callApi(ctx, "group.link", { group: "Crew" })).rejects.toMatchObject({ code: "refused", message: "You are not in this group" });
     expect(enableGroupLink).not.toHaveBeenCalled();
     expect(disableGroupLink).not.toHaveBeenCalled();
-    // A community member who lost its hubs is still in it: it asks to be let in again by itself.
-    out("lost");
-    expect(await callApi(ctx, "group.link", { group: "Crew" })).toEqual({ group: "g1", link: LINK, url: expect.stringMatching(/#\/join\//) });
+    // A community member counted out (`lost`: two members let people in at once and its admission did not count) is not
+    // in the roster either, and its link may be one the admin has reset since: refused with why, as `pin` is.
+    out("lost", "Two members let people in at the same moment and yours did not count. Asking to be let in again…");
+    await expect(callApi(ctx, "group.link", { group: "Crew" })).rejects.toMatchObject({ code: "refused", message: "Two members let people in at the same moment and yours did not count. Asking to be let in again…" });
+    expect(enableGroupLink).not.toHaveBeenCalled();
+  });
+
+  it("refuses every admin change of a member removed from a community, or counted out (lost), never the engine's code", async () => {
+    // Before, remove, admin, hub, rename, rotate, picture and invite went to the engine, whose community answers the
+    // group's reason in words alone: `engine` (a bot retries it), while send and link said `refused`. A `lost` profile
+    // (let in, then not counted when two members let people in at once) got `engine` from all of them, link and call too.
+    const lost = "Two members let people in at the same moment and yours did not count. Asking to be let in again…";
+    for (const [status, statusReason] of [["removed", "You were removed from this group"], ["left", "You left this group"], ["lost", lost]]) {
+      const { ctx, node } = fake();
+      const engine = vi.fn(async () => { throw new Error(statusReason); });
+      Object.assign(node, { removeGroupMember: engine, makeGroupAdmin: engine, setGroupHub: engine, renameGroup: engine, rotateGroup: engine, setGroupPicture: engine, inviteToGroup: engine, enableGroupLink: engine, disableGroupLink: engine, setGroupCall: engine });
+      node.getState = () => ({ links: [], groups: [{ ...group, profile: "community", isAdmin: false, canSend: false, status, statusReason }], settings: {}, transport: {} }) as unknown as EngineState;
+      const asked: [string, Record<string, unknown>][] = [
+        ["group.remove", { member: "Ana" }], ["group.admin", { member: "Ana" }], ["group.hub", { member: "Ana", role: "pin" }],
+        ["group.rename", { name: "X" }], ["group.rotate", {}], ["group.picture", { clear: true }], ["group.invite", { chat: "Ana" }],
+        ["group.link", {}], ["group.call", { sfu: "https://sfu.example" }],
+      ];
+      for (const [method, params] of asked)
+        await expect(callApi(ctx, method, { group: "Crew", ...params }), `${status} ${method}`).rejects.toMatchObject({ code: "refused", message: statusReason });
+      expect(engine, status).not.toHaveBeenCalled();
+    }
+  });
+
+  // Found in a bug hunt: a member asking for a community's link the admin turned off was told "Only the admin can
+  // replace or turn off the group's link", which it had not asked; the app tells it the link is off.
+  it("a community member asking for a link the admin turned off is told so, as the app says it", async () => {
+    const { ctx, node } = fake();
+    const enableGroupLink = vi.fn(async () => { throw new Error("Only the admin can replace or turn off the group's link"); });
+    Object.assign(node, { enableGroupLink });
+    node.getState = () => ({ links: [], groups: [{ ...group, profile: "community", isAdmin: false, status: "active", entryLink: undefined }], settings: {}, transport: {} }) as unknown as EngineState;
+    await expect(callApi(ctx, "group.link", { group: "Crew" })).rejects.toMatchObject({ code: "refused",
+      message: "The admin turned the link off: nobody can join with it, and the link shared before will not work again. Only the admin can make a new one." });
+    expect(enableGroupLink).not.toHaveBeenCalled();
+  });
+
+  // A community's new link (or the link turned off) reaches the members as a commit, through an edge: a one-shot's
+  // engine stopped before any took it, exit 0, and every member kept letting people in with the old link.
+  describe("a community's link replaced or turned off", () => {
+    function admin(mode: "one-shot" | "daemon", took: () => number | null, members = group.members) {
+      const { ctx, node } = fake();
+      const enableGroupLink = vi.fn(async () => ({ link: LINK })), disableGroupLink = vi.fn(async () => undefined), groupLinkTaken = vi.fn(took);
+      Object.assign(node, { enableGroupLink, disableGroupLink, groupLinkTaken });
+      node.getState = () => ({ links: [], groups: [{ ...group, profile: "community", isAdmin: true, status: "active", members }], settings: {}, transport: {} }) as unknown as EngineState;
+      Object.assign(ctx, { mode });
+      return { ctx, enableGroupLink, disableGroupLink, groupLinkTaken };
+    }
+
+    it("a one-shot waits until an edge took it, and says how many did", async () => {
+      let looks = 0;
+      const { ctx, enableGroupLink, groupLinkTaken } = admin("one-shot", () => (++looks > 2 ? 1 : 0));
+      expect(await callApi(ctx, "group.link", { group: "Crew", reset: true })).toEqual({ group: "g1", link: LINK, url: expect.stringMatching(/#\/join\//), sent: true, edges: 1 });
+      expect(enableGroupLink).toHaveBeenCalledWith({ groupId: "g1", reset: true });
+      expect(groupLinkTaken).toHaveBeenLastCalledWith({ groupId: "g1" });
+      expect(looks).toBe(3);
+      looks = 0;
+      expect(await callApi(ctx, "group.link", { group: "Crew", on: false })).toEqual({ group: "g1", link: null, sent: true, edges: 1 });
+    });
+
+    it("a one-shot that no edge answers in time exits as timeout, saying the old link still lets people in", async () => {
+      const { ctx } = admin("one-shot", () => 0);
+      await expect(callApi(ctx, "group.link", { group: "Crew", reset: true, timeout: 1 })).rejects.toMatchObject({ code: "timeout",
+        message: expect.stringContaining("no member's edge took the new link yet, and until one does the members still let people in with the old link"), details: { group: "g1", link: LINK } });
+      await expect(callApi(ctx, "group.link", { group: "Crew", on: false, timeout: 1 })).rejects.toMatchObject({ code: "timeout",
+        message: expect.stringContaining("no member's edge took the link turned off yet"), details: { group: "g1", link: null } });
+    });
+
+    it("with a daemon (or --wait none) it answers at once with what took it so far; nobody else in it, nothing to wait for", async () => {
+      const { ctx, groupLinkTaken } = admin("daemon", () => 0);
+      expect(await callApi(ctx, "group.link", { group: "Crew", reset: true })).toMatchObject({ sent: false, edges: 0 });
+      expect(groupLinkTaken).toHaveBeenCalledOnce();
+      const none = admin("one-shot", () => 0);
+      expect(await callApi(none.ctx, "group.link", { group: "Crew", reset: true, wait: "none" })).toMatchObject({ sent: false, edges: 0 });
+      const alone = admin("one-shot", () => 0, group.members.filter(m => m.me));
+      expect(await callApi(alone.ctx, "group.link", { group: "Crew", reset: true })).toMatchObject({ sent: false, edges: 0 });
+      // The link shown again, not replaced: nothing changed, nothing to wait for.
+      const shown = admin("one-shot", () => 0);
+      expect(await callApi(shown.ctx, "group.link", { group: "Crew" })).toEqual({ group: "g1", link: LINK, url: expect.stringMatching(/#\/join\//) });
+      expect(shown.groupLinkTaken).not.toHaveBeenCalled();
+    });
+  });
+
+  it("says in its help that it prints the link, and that anyone who has it can join", () => {
+    expect(COMMANDS["group link"].summary).toBe("Print the group's link (anyone who has it can join); --reset: a new one, the old one stops working; --off");
+    expect(COMMANDS["group create"].summary).toContain("anyone who has its link can join");
+  });
+});
+
+describe("group hub", () => {
+  // Found in a bug hunt: on a community it answered the engine's "A community group chooses its hubs by itself" as
+  // `engine` (a fault worth a retry), admin or not; `group call` refuses the wrong profile before the engine.
+  it("is refused on a community before the engine, saying what it is for", async () => {
+    const { ctx, node } = fake();
+    const setGroupHub = vi.fn(async () => undefined);
+    Object.assign(node, { setGroupHub });
+    node.getState = () => ({ links: [], groups: [{ ...group, profile: "community" }], settings: {}, transport: {} }) as unknown as EngineState;
+    await expect(callApi(ctx, "group.hub", { group: "Crew", member: "Ana", role: "pin" })).rejects.toMatchObject({ code: "refused",
+      message: "Crew is a community: it chooses its hubs by itself; group hub is for a private group past 16 members" });
+    expect(setGroupHub).not.toHaveBeenCalled();
   });
 });
 
@@ -419,14 +536,65 @@ describe("group remove", () => {
   });
 });
 
+describe("an admin-only command from a member who is not the admin", () => {
+  // Found in a bug hunt: `group admin <g> Ana` told a plain member to use Ana's key, `group remove <g> <a name nobody
+  // has>` that there is no such member, and only then (the key given) did the engine refuse; a community's engine
+  // says just "Only the admin can do that" to remove, admin and rotate.
+  it("is refused before the member is looked up, in words that say what only the admin does", async () => {
+    for (const profile of ["mesh", "community"] as const) {
+      const { ctx, node } = fake();
+      const engine = vi.fn(async () => { throw new Error("Only the admin can do that"); });
+      Object.assign(node, { removeGroupMember: engine, makeGroupAdmin: engine, rotateGroup: engine, setGroupHub: engine });
+      const members = group.members.map((m) => ({ ...m, role: m.key === "anakey" ? "admin" : "member" }));
+      node.getState = () => ({ links: [], groups: [{ ...group, profile, isAdmin: false, members }], settings: {}, transport: {} }) as unknown as EngineState;
+      for (const [method, params, message] of [
+        ["group.remove", { member: "Ana" }, "Only the admin can change the members of this group"],
+        ["group.remove", { member: "nobody" }, "Only the admin can change the members of this group"],
+        ["group.admin", { member: "Ana" }, "Only the admin can hand the admin role over"],
+        ["group.admin", { member: "bokey" }, "Only the admin can hand the admin role over"],
+        ["group.rotate", {}, "Only the admin can renew the group's secret"],
+        ["group.hub", { member: "Ana", role: "pin" }, profile === "mesh" ? "Only the admin can choose the group's hubs"
+          : "Crew is a community: it chooses its hubs by itself; group hub is for a private group past 16 members"],
+      ] as const) await expect(callApi(ctx, method, { group: "Crew", ...params }), `${profile} ${method} ${JSON.stringify(params)}`).rejects.toMatchObject({ code: "refused", message });
+      expect(engine).not.toHaveBeenCalled();
+    }
+  });
+
+  // `isAdmin` is false too for a profile out of the group: a member removed, or the admin of a group that forked. Those
+  // are told why, as the engine said it before, never that only the admin can do it.
+  it("out of the group, the admin too, is told why, not that only the admin can", async () => {
+    for (const profile of ["mesh", "community"] as const) {
+      for (const [status, statusReason, admin] of [
+        ["removed", "You were removed from this group", false],
+        ["forked", "The admin signed two different changes after epoch 4. Membership changes are halted; the admin must re-form the group.", true],
+      ] as const) {
+        const { ctx, node } = fake();
+        const engine = vi.fn(async () => { throw new Error("Only the admin can do that"); });
+        Object.assign(node, { removeGroupMember: engine, makeGroupAdmin: engine, rotateGroup: engine, setGroupHub: engine });
+        const members = group.members.map((m) => ({ ...m, role: (m.me ? admin : m.key === "anakey") ? "admin" : "member" }));
+        node.getState = () => ({ links: [], groups: [{ ...group, profile, status, statusReason, isAdmin: false, members }], settings: {}, transport: {} }) as unknown as EngineState;
+        const methods = [["group.remove", { member: "nobody" }], ["group.admin", { member: "Ana" }], ["group.rotate", {}], ...(profile === "mesh" ? [["group.hub", { member: "Ana", role: "pin" }]] as const : [])] as const;
+        for (const [method, params] of methods) {
+          await expect(callApi(ctx, method, { group: "Crew", ...params }), `${profile} ${status} ${method}`).rejects.toMatchObject({ code: "refused", message: statusReason });
+        }
+        expect(engine).not.toHaveBeenCalled();
+      }
+    }
+  });
+});
+
 describe("group call", () => {
   const SFU = "https://call.example.com";
   const thursday = { ...group, id: "g7", name: "Thursday", profile: "community", entryLink: undefined } as unknown as GroupView;
   /** A community whose view names the node the last `setGroupCall` set, as the engine's does once the statement is signed. */
   function community(admin = true) {
     const { ctx, node } = fake();
-    let call: { sfu: string } | undefined;
-    const setGroupCall = vi.fn(async ({ sfu }: { groupId: string; sfu: string | null }) => { call = sfu === null ? undefined : { sfu }; });
+    let call: { sfu: string; e2ee?: 1 } | undefined;
+    // Left out, `e2ee` stays as it was, as the engine's `setCall` keeps it.
+    const setGroupCall = vi.fn(async ({ sfu, e2ee }: { groupId: string; sfu: string | null; e2ee?: boolean }) => {
+      const sealed = e2ee ?? call?.e2ee === 1;
+      call = sfu === null ? undefined : sealed ? { sfu, e2ee: 1 } : { sfu };
+    });
     Object.assign(node, { setGroupCall, getState: () => ({ links: [], groups: [{ ...thursday, isAdmin: admin, ...(call && { call }) }, group], settings: {}, transport: {} }) as unknown as EngineState });
     return { ctx, setGroupCall };
   }
@@ -437,10 +605,38 @@ describe("group call", () => {
     expect((await show(ctx)).call).toBeNull();
     expect(await callApi(ctx, "group.call", { group: "Thursday", sfu: SFU })).toMatchObject({ id: "g7", call: { sfu: SFU } });
     expect(setGroupCall).toHaveBeenLastCalledWith({ groupId: "g7", sfu: SFU });
-    expect((await show(ctx)).call).toEqual({ sfu: SFU });
+    expect((await show(ctx)).call).toEqual({ sfu: SFU, e2ee: false });
     expect(await callApi(ctx, "group.call", { group: "Thursday", clear: true })).toMatchObject({ id: "g7", call: null });
     expect(setGroupCall).toHaveBeenLastCalledWith({ groupId: "g7", sfu: null });
     expect((await show(ctx)).call).toBeNull();
+  });
+
+  it("--e2ee turns sealed call media on with the node or alone, --no-e2ee off, and group show prints call.e2ee", async () => {
+    const { ctx, setGroupCall } = community();
+    await expect(callApi(ctx, "group.call", { group: "Thursday", e2ee: true })).rejects.toMatchObject({ code: "refused", message: "Thursday has no call node: ghostly group call Thursday --sfu <https origin> --e2ee" });
+    expect(setGroupCall).not.toHaveBeenCalled();
+    expect(await callApi(ctx, "group.call", { group: "Thursday", sfu: SFU, e2ee: true })).toMatchObject({ call: { sfu: SFU, e2ee: true } });
+    expect(setGroupCall).toHaveBeenLastCalledWith({ groupId: "g7", sfu: SFU, e2ee: true });
+    // The node named again without a word on e2ee: the engine keeps it on.
+    await callApi(ctx, "group.call", { group: "Thursday", sfu: SFU });
+    expect(setGroupCall).toHaveBeenLastCalledWith({ groupId: "g7", sfu: SFU });
+    expect((await show(ctx)).call).toEqual({ sfu: SFU, e2ee: true });
+    expect(await callApi(ctx, "group.call", { group: "Thursday", e2ee: false })).toMatchObject({ call: { sfu: SFU, e2ee: false } });
+    expect(setGroupCall).toHaveBeenLastCalledWith({ groupId: "g7", sfu: SFU, e2ee: false });
+    await callApi(ctx, "group.call", { group: "Thursday", e2ee: true });
+    expect(setGroupCall).toHaveBeenLastCalledWith({ groupId: "g7", sfu: SFU, e2ee: true });
+    await expect(callApi(ctx, "group.call", { group: "Thursday", e2ee: "yes" })).rejects.toMatchObject({ code: "bad_request", message: "e2ee must be true or false" });
+  });
+
+  it("an empty --sfu with --e2ee or --no-e2ee is refused as it is alone, not read as no --sfu", async () => {
+    // `--sfu "$NODE" --no-e2ee` with NODE unset: before, the group's old node was signed again and the command answered 0.
+    const { ctx, setGroupCall } = community();
+    await callApi(ctx, "group.call", { group: "Thursday", sfu: SFU });
+    setGroupCall.mockClear();
+    for (const e2ee of [true, false]) {
+      await expect(callApi(ctx, "group.call", { group: "Thursday", sfu: "", e2ee }), String(e2ee)).rejects.toMatchObject({ code: "bad_request", message: "sfu is required" });
+    }
+    expect(setGroupCall).not.toHaveBeenCalled();
   });
 
   it("refuses a member who is not the admin, and a private group, before the engine signs anything", async () => {
@@ -451,17 +647,42 @@ describe("group call", () => {
     expect(setGroupCall).not.toHaveBeenCalled();
   });
 
+  it("refuses a profile out of the community with why, as rename and picture do, not as one who is not its admin", async () => {
+    // Before: "Only the admin of Thursday sets its call node" to a member removed, and to the admin who left it.
+    const { ctx, node } = fake();
+    for (const [status, statusReason, message] of [
+      ["removed", "You were removed from this group", "You were removed from this group"],
+      ["left", undefined, "You are not in this group"],
+    ] as const) {
+      node.getState = () => ({ links: [], groups: [{ ...thursday, isAdmin: false, status, statusReason }, group], settings: {}, transport: {} }) as unknown as EngineState;
+      for (const params of [{ sfu: SFU }, { clear: true }]) {
+        await expect(callApi(ctx, "group.call", { group: "Thursday", ...params }), status).rejects.toMatchObject({ code: "refused", message });
+      }
+    }
+  });
+
   it("refuses anything but an https origin in its one spelling before signing, naming the origin when there is one", async () => {
     const { ctx, setGroupCall } = community();
+    // A valid https origin of 202 characters, as the hunt typed it.
+    const longOrigin = `https://${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.example.com`;
     for (const [sfu, message] of [
       ["http://call.example.com", "\"http://call.example.com\" is not an https origin: a call node is like https://call.example.com"],
       ["wss://call.example.com", "\"wss://call.example.com\" is not an https origin: a call node is like https://call.example.com"],
       ["call.example.com", "\"call.example.com\" is not an https origin: a call node is like https://call.example.com"],
-      [`https://${"a".repeat(200)}.com`, `"https://${"a".repeat(200)}.com" is not an https origin: a call node is like https://call.example.com`],
-      ["https://call.example.com/sfu", "\"https://call.example.com/sfu\" is not an origin (no path, query or trailing /): ghostly group call Thursday --sfu https://call.example.com"],
-      ["https://call.example.com/", "\"https://call.example.com/\" is not an origin (no path, query or trailing /): ghostly group call Thursday --sfu https://call.example.com"],
-      ["https://Call.Example.com:443", "\"https://Call.Example.com:443\" is not an origin (no path, query or trailing /): ghostly group call Thursday --sfu https://call.example.com"],
-      ["https://call.example.com?x=1", "\"https://call.example.com?x=1\" is not an origin (no path, query or trailing /): ghostly group call Thursday --sfu https://call.example.com"],
+      // Before: told "not an https origin" (no word of the limit), and capitals or :443 of a path, query or trailing /.
+      // A word that long is described, not said back (agents#8585).
+      [`https://${"a".repeat(200)}.com`, "(a 212-character word) is too long: a call node is an https origin of at most 200 characters"],
+      [longOrigin, "(a 202-character word) is too long: a call node is an https origin of at most 200 characters"],
+      ["HTTPS://Call.Example.com", "\"HTTPS://Call.Example.com\" is not in its one spelling (lower case, no default port, path, query or trailing /): ghostly group call Thursday --sfu https://call.example.com"],
+      ["https://call.example.com:443", "\"https://call.example.com:443\" is not in its one spelling (lower case, no default port, path, query or trailing /): ghostly group call Thursday --sfu https://call.example.com"],
+      // A short origin under a long path is told that origin, not the limit.
+      [`https://call.example.com/${"p".repeat(200)}`, "(a 225-character word) is not in its one spelling (lower case, no default port, path, query or trailing /): ghostly group call Thursday --sfu https://call.example.com"],
+      ["https://call.example.com/sfu", "\"https://call.example.com/sfu\" is not in its one spelling (lower case, no default port, path, query or trailing /): ghostly group call Thursday --sfu https://call.example.com"],
+      ["https://call.example.com/", "\"https://call.example.com/\" is not in its one spelling (lower case, no default port, path, query or trailing /): ghostly group call Thursday --sfu https://call.example.com"],
+      ["https://Call.Example.com:443", "\"https://Call.Example.com:443\" is not in its one spelling (lower case, no default port, path, query or trailing /): ghostly group call Thursday --sfu https://call.example.com"],
+      // A query or a user:password@ (a node's token or credentials) is not said back (agents#8585).
+      ["https://call.example.com?x=1", "\"https://call.example.com\" is not in its one spelling (lower case, no default port, path, query or trailing /): ghostly group call Thursday --sfu https://call.example.com"],
+      ["https://alice:hunter2@call.example.com", "\"https://call.example.com\" is not in its one spelling (lower case, no default port, path, query or trailing /): ghostly group call Thursday --sfu https://call.example.com"],
     ] as const) await expect(callApi(ctx, "group.call", { group: "Thursday", sfu }), sfu).rejects.toMatchObject({ code: "bad_request", message });
     expect(setGroupCall).not.toHaveBeenCalled();
     // A port that is not the default one is part of the origin.
@@ -469,13 +690,43 @@ describe("group call", () => {
     expect(setGroupCall).toHaveBeenLastCalledWith({ groupId: "g7", sfu: "https://call.example.com:8443" });
   });
 
-  it("takes --sfu or --clear, one of them", () => {
+  it("refuses sfu with clear on the socket, as the command line refuses --sfu with --clear, before anything is signed", async () => {
+    // Before: `clear` won, the node was cleared and `call: null` came back, exit 0.
+    const { ctx, setGroupCall } = community();
+    await callApi(ctx, "group.call", { group: "Thursday", sfu: SFU });
+    setGroupCall.mockClear();
+    await expect(callApi(ctx, "group.call", { group: "Thursday", sfu: SFU, clear: true })).rejects.toMatchObject({ code: "bad_request", message: "clear removes the call node: not with sfu" });
+    await expect(callApi(ctx, "group.call", { group: "Thursday", e2ee: false, clear: true })).rejects.toMatchObject({ code: "bad_request", message: "clear removes the call node: not with e2ee" });
+    expect(setGroupCall).not.toHaveBeenCalled();
+    expect((await show(ctx)).call).toEqual({ sfu: SFU, e2ee: false });
+  });
+
+  it("takes --sfu or --clear, one of them, and --e2ee or --no-e2ee with --sfu or alone", () => {
     const command = COMMANDS["group call"];
     const params = (argv: string[]) => { const parsed = parseArgs(argv, command.options ?? {}, idSlot(command)); return command.params!(parsed, positionals(command, parsed.positionals)); };
     expect(params(["Thursday", "--sfu", SFU])).toEqual({ group: "Thursday", sfu: SFU });
     expect(params(["Thursday", "--clear"])).toEqual({ group: "Thursday", clear: true });
-    expect(() => params(["Thursday"])).toThrow("Missing --sfu: ghostly group call <group> --sfu <https origin> | --clear");
+    // Every form the usage line takes, `--e2ee` or `--no-e2ee` alone too: before, only --sfu and --clear (agents#6029).
+    expect(() => params(["Thursday"])).toThrow("Missing --sfu, --e2ee, --no-e2ee or --clear: ghostly group call <group> --sfu <https origin> [--e2ee | --no-e2ee] | --e2ee | --no-e2ee | --clear");
     expect(() => params(["Thursday", "--sfu", SFU, "--clear"])).toThrow("--clear removes the call node: not with --sfu");
+    expect(params(["Thursday", "--sfu", SFU, "--e2ee"])).toEqual({ group: "Thursday", sfu: SFU, e2ee: true });
+    expect(params(["Thursday", "--no-e2ee"])).toEqual({ group: "Thursday", e2ee: false });
+    expect(() => params(["Thursday", "--clear", "--e2ee"])).toThrow("--clear removes the call node: not with --e2ee or --no-e2ee");
+    expect(() => params(["Thursday", "--e2ee", "--no-e2ee"])).toThrow("--e2ee or --no-e2ee, not both");
+  });
+});
+
+describe("a picture", () => {
+  it("refuses path with clear on the socket, as the command line refuses a <jpeg> with --clear, before the engine is asked", async () => {
+    // Before: `clear` won and the picture was removed, exit 0.
+    const { ctx, node } = fake();
+    const setGroupPicture = vi.fn(async () => undefined), updateSettings = vi.fn(async () => undefined);
+    Object.assign(node, { setGroupPicture, updateSettings });
+    for (const [method, params] of [["group.picture", { group: "Crew" }], ["profile.picture", {}]] as const) {
+      await expect(callApi(ctx, method, { ...params, path: "/tmp/me.jpg", clear: true }), method).rejects.toMatchObject({ code: "bad_request", message: "clear removes the picture: not with path" });
+    }
+    expect(setGroupPicture).not.toHaveBeenCalled();
+    expect(updateSettings).not.toHaveBeenCalled();
   });
 });
 
@@ -504,16 +755,145 @@ describe("an invitation not yet joined", () => {
   });
 });
 
+describe("a group not joined yet, said the same by every command", () => {
+  // Found in a bug hunt: `group leave` on an invitation answered the engine's "Group not found" of a group `group show`
+  // listed; send, react, pin and typing said "You are not in this group (yet)" with no way in; a group joined by its
+  // link, which has no name yet, read "You are not in  yet: you accepted its invitation", an invitation nobody sent.
+  const invited = { id: "g2", name: "Lab group", createdAt: 1, profile: "mesh", isAdmin: false, canSend: false, lastMessageAt: 0, invited: [], memberLinks: {}, members: [],
+    invitation: { linkId: "chat-ana", contact: "anakey", admin: "anakey", members: 2, accepted: false } } as unknown as GroupView;
+  const knocking = { ...invited, id: "ZmoZar972sOso_z8IAP0ng", name: "", invitation: { linkId: "l1", contact: "", admin: "anakey", members: 0, accepted: true, viaLink: true, stage: "knocking" } } as unknown as GroupView;
+  // Its admin left, forgot it or handed the role on: `group accept` answers "This invitation was taken back", and only
+  // `group decline` drops it from `group list`. Before, it was told `ghostly group accept` like a live one.
+  const takenBack = { ...invited, invitation: { ...invited.invitation, takenBack: true } } as unknown as GroupView;
+  function notIn(held: GroupView) {
+    const { ctx, node } = fake();
+    node.getState = () => ({ links: [], groups: [group, held], settings: {}, transport: {} }) as unknown as EngineState;
+    Object.assign(node, {
+      sendGroupMessage: vi.fn(async () => ({ error: "You are not in this group yet" })),
+      react: vi.fn(async () => ({ error: "You are not in this group", refused: true })),
+      pinMessage: vi.fn(async () => ({ error: "You are not in this group", refused: true })),
+      chatView: () => undefined,
+      leaveGroup: vi.fn(async () => { throw new Error("Group not found"); }),
+    });
+    return ctx;
+  }
+
+  it("names the way in, or out for leave, keeping each command's code", async () => {
+    for (const [held, ref, message, out] of [
+      [invited, "Lab group", "You are not in Lab group yet: ghostly group accept 'Lab group' joins it", "You are not in Lab group yet: ghostly group decline 'Lab group' turns it down"],
+      [knocking, knocking.id, "You are not in this group yet: you opened its link, and no member's app has let you in", `You are not in this group yet: ghostly group decline ${knocking.id} turns it down`],
+      [takenBack, "Lab group", "Its invitation to Lab group was taken back: ghostly group decline 'Lab group' drops it", "You are not in Lab group yet: ghostly group decline 'Lab group' turns it down"],
+    ] as const) {
+      const ctx = notIn(held);
+      await expect(callApi(ctx, "group.send", { group: ref, text: "hi" }), ref).rejects.toMatchObject({ code: "unavailable", message });
+      await expect(callApi(ctx, "group.react", { group: ref, message: "m1", emoji: "👍" }), ref).rejects.toMatchObject({ code: "refused", message });
+      await expect(callApi(ctx, "chat.pin", { chat: `group:${held.id}`, message: "m1" }), ref).rejects.toMatchObject({ code: "refused", message: message.replace(`'${ref}'`, `group:${held.id}`) });
+      await expect(callApi(ctx, "group.typing", { group: ref }), ref).rejects.toMatchObject({ code: "refused", message });
+      await expect(callApi(ctx, "group.rotate", { group: ref }), ref).rejects.toMatchObject({ code: "refused", message });
+      await expect(callApi(ctx, "group.leave", { group: ref, yes: true }), ref).rejects.toMatchObject({ code: "engine", message: out });
+    }
+  });
+
+  it("edit and delete --everyone say it too, not that the message is not there", async () => {
+    // Found in a bug hunt: an invitation holds no message, so both answered "No message … in group" (not_found, exit 3),
+    // as if the id were mistyped, where send, react and pin named the way in.
+    for (const [held, ref, message] of [
+      [invited, "Lab group", "You are not in Lab group yet: ghostly group accept 'Lab group' joins it"],
+      [knocking, knocking.id, "You are not in this group yet: you opened its link, and no member's app has let you in"],
+      [takenBack, "Lab group", "Its invitation to Lab group was taken back: ghostly group decline 'Lab group' drops it"],
+    ] as const) {
+      const ctx = notIn(held);
+      const node = (ctx as unknown as { runtime: { server: { node: Record<string, unknown> } } }).runtime.server.node;
+      const removeMessage = vi.fn(async () => ({ error: null, e: 1 }));
+      Object.assign(node, { getMessage: vi.fn(async () => undefined), editMessage: vi.fn(async () => ({ error: "You are not in this group", refused: true })), removeMessage });
+      // Same code as before (not_found, exit 3): only the words change.
+      await expect(callApi(ctx, "group.edit", { group: ref, message: "m1", text: "fixed" }), ref).rejects.toMatchObject({ code: "not_found", message });
+      await expect(callApi(ctx, "chat.delete", { chat: `group:${held.id}`, message: "m1", everyone: true }), ref).rejects.toMatchObject({ code: "not_found", message: message.replace(`'${ref}'`, `group:${held.id}`) });
+      expect(removeMessage).not.toHaveBeenCalled();
+    }
+  });
+
+  it("an admin alone online is told the command that hands the role on", async () => {
+    const { ctx, node } = fake();
+    Object.assign(node, { leaveGroup: vi.fn(async () => { throw new Error("You are the admin and nobody else in the group is online to take over. Try again when a member is, or make someone the admin first."); }) });
+    await expect(callApi(ctx, "group.leave", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "engine",
+      message: "You are the admin and nobody else in Crew is online to take over: try again when a member is, or make one the admin first (ghostly group admin Crew <member key>)" });
+  });
+
+  describe("a community nobody is connected to", () => {
+    // Found in a bug hunt: a one-shot's `group leave` has no edge yet, so a community's leave was always refused with the
+    // engine's "Try again in a moment", code `engine`, which no retry could pass.
+    const NOBODY = "Nobody in the group is connected right now to take your leave. Try again in a moment.";
+    const community = (isAdmin: boolean, connected: number) => ({ ...group, profile: "community", status: "active", isAdmin, community: { hub: false, hubs: 0, connected },
+      members: group.members.map((m) => ({ ...m, role: m.me === isAdmin ? "admin" : "member", online: m.me || connected > 0 })) }) as unknown as GroupView;
+    function held(view: GroupView, mode: "one-shot" | "daemon", refuse: boolean) {
+      const { ctx, node } = fake();
+      node.getState = () => ({ links: [], groups: [view], settings: {}, transport: {} }) as unknown as EngineState;
+      const engine = { leaveGroup: vi.fn(async () => { if (refuse) throw new Error(NOBODY); return {}; }), forgetGroup: vi.fn(async () => { if (refuse) throw new Error(NOBODY); }) };
+      Object.assign(node, engine);
+      return { ctx: { ...ctx, mode } as ApiContext, ...engine };
+    }
+
+    it("a leave says it waits for a member online, with the step a one-shot needs", async () => {
+      for (const isAdmin of [true, false]) {
+        await expect(callApi(held(community(isAdmin, 0), "one-shot", true).ctx, "group.leave", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "engine",
+          message: "Nobody in Crew is connected to take your leave, and a command without a daemon has no connection yet: keep this profile online (ghostly daemon --detach), then ghostly group leave Crew --yes once a member is (ghostly group show Crew says who is)" });
+        await expect(callApi(held(community(isAdmin, 0), "daemon", true).ctx, "group.leave", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "engine",
+          message: "Nobody in Crew is connected to take your leave: try again when a member is online (ghostly group show Crew says who is)" });
+      }
+      // The admin's forget is the same leave first, refused the same way.
+      await expect(callApi(held(community(true, 0), "daemon", true).ctx, "group.forget", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "engine",
+        message: "Nobody in Crew is connected to take your leave: try again when a member is online (ghostly group show Crew says who is)" });
+    });
+  });
+
+  it("a link to a group held here names the CLI's command, not the app's menu", async () => {
+    const id = "AbCdEfGhIjKlMnOpQrStUv";
+    const link = `https://ghostly.tools/#/join/${encodeGroupEntryLink({ g: id, host: createIdentity().pubKeyZ32 })}`;
+    const answer = (error: Error) => ({ getState: () => ({ links: [], groups: [], settings: {}, transport: {} }) as unknown as EngineState, joinGroupByLink: vi.fn(async () => { throw error; }) });
+    const ctx = (node: ReturnType<typeof answer>) => ({ runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" }) as unknown as ApiContext;
+    await expect(callApi(ctx(answer(new Error("You are out of this group and its history is still here. Delete it from this device to join with a link."))), "group.join", { link })).rejects.toMatchObject({ code: "engine",
+      message: `You are out of this group and its history is still here: ghostly group forget ${id} --yes deletes it from this device, then join with the link` });
+    // The engine says this only of an invitation taken back (a live one goes on with the link), which `group accept`
+    // refuses: before, the line offered `ghostly group accept` first.
+    await expect(callApi(ctx(answer(new Error("You have an invitation to this group. Answer it first."))), "group.join", { link })).rejects.toMatchObject({ code: "engine",
+      message: `Its invitation to this group was taken back: ghostly group decline ${id} drops it, then join with the link` });
+  });
+});
+
 describe("an invitation that will not go on by itself", () => {
   it("says a link join nobody answered and an invitation taken back, which read as a live invitation", () => {
     const invited = (invitation: Record<string, unknown>) => ({ ...group, status: undefined, isAdmin: false, members: [], canSend: false, entryLink: undefined,
       invitation: { linkId: "l1", contact: "", admin: "anakey", members: 2, accepted: false, ...invitation } }) as unknown as GroupView;
     expect(groupJson(invited({ accepted: true, viaLink: true, stage: "knocked", unanswered: true })).invitation)
-      .toEqual({ chat: "l1", accepted: true, viaLink: true, stage: "knocked", unanswered: true });
+      .toEqual({ chat: null, accepted: true, viaLink: true, stage: "knocked", unanswered: true,
+        note: "You opened its link and nobody let you in: ghostly group accept g1 knocks again, ghostly group decline g1 drops it" });
     expect(groupJson(invited({ linkId: "chat-ana", takenBack: true })).invitation)
       .toEqual({ chat: "chat-ana", accepted: false, viaLink: false, stage: null, takenBack: true });
     // One still going on is as before, with neither.
     expect(groupJson(invited({ linkId: "chat-ana" })).invitation).toEqual({ chat: "chat-ana", accepted: false, viaLink: false, stage: null });
+  });
+
+  // Found in a bug hunt: a link join read `status: "invited"` with no reason, nobody having invited it, and nothing
+  // named the way to stop knocking.
+  it("a link join's invitation carries a note that says it knocks at the link and how to stop it", () => {
+    const knock = (invitation: Record<string, unknown>) => groupJson({ ...group, id: "g9", status: undefined, isAdmin: false, members: [], canSend: false, entryLink: undefined,
+      invitation: { linkId: "fhm4bwkoccyq54h5", contact: "", admin: "", members: 0, accepted: true, viaLink: true, ...invitation } } as unknown as GroupView);
+    // Its `chat` was the engine's id for the knock, which `chat show` does not know.
+    expect(knock({ stage: "knocked" })).toMatchObject({ status: "invited", statusReason: null, invitation: { chat: null, viaLink: true, stage: "knocked",
+      note: "You opened its link and knock until a member's app lets you in (stage says how far): ghostly group decline g9 stops it" } });
+    // A contact's invitation has nothing to add: it is one.
+    expect(groupJson({ ...group, status: undefined, invitation: { linkId: "chat-ana", contact: "Ana", admin: "anakey", members: 2, accepted: false } } as unknown as GroupView).invitation).not.toHaveProperty("note");
+  });
+});
+
+describe("a community's member whose signed leave this profile holds", () => {
+  // Listed like any member offline: a bot had no way to leave them out of `group admin`, which does not hand them the role.
+  it("says leaving: true, and no other member carries the field", () => {
+    const view = { ...group, profile: "community", members: group.members.map(m => m.key === "anakey" ? { ...m, online: false, leaving: true } : m) } as unknown as GroupView;
+    const members = groupJson(view).members;
+    expect(members.find(m => m.key === "anakey")).toEqual({ key: "anakey", name: "Ana", role: "member", me: false, online: false, leaving: true });
+    expect(members.filter(m => "leaving" in m).map(m => m.key)).toEqual(["anakey"]);
   });
 });
 
