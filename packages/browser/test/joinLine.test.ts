@@ -211,9 +211,7 @@ describe("a 1:1 chat's joined line", () => {
     await longChat();
     const one = await started();
     await vi.waitFor(async () => expect((await db.getLinks()).find((l) => l.id === CHAT)?.joinLooked).toBe(1));
-    const synced = theirs("j", "👋 Alice joined");
-    await db.putMessage(synced);
-    await one.server.node.chatOps.contactRowSynced(CHAT, synced);
+    await one.server.node.deviceOps.syncedChatMessage(CHAT, theirs("j", "👋 Alice joined"));
     await one.server.node.shutdown();
     await started();
     expect(await joinLine("peer_j")).toBe(true);
