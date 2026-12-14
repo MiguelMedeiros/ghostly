@@ -167,10 +167,12 @@ describe("a one-shot about one chat", { timeout: 180_000 }, () => {
       "identity.providers", "saved.list"]) expect(readsNoHistory(method), method).toBe(true);
     // `events` reads the event journal: its start read every 1:1 chat whole, 0.6 to 1.1 s instead of 0.42 s at 50,000 messages.
     expect(readsNoHistory("events.replay")).toBe(true);
-    // `call auto` and `group auto` with no on|off say what is kept in the profile.
+    // `call auto` and `group auto` with or without on|off: what is kept in the profile, read or written. `--from` finds
+    // its chats in the chat list, where an unstarted chat is too (autoSettingsOneShot.test.ts).
     for (const method of ["call.auto", "group.auto"]) {
       expect(readsNoHistory(method, {}), method).toBe(true);
-      expect(readsNoHistory(method, { on: true, from: ["carol"] }), method).toBe(false);
+      expect(readsNoHistory(method, { on: true, from: ["carol"] }), method).toBe(true);
+      expect(readsNoHistory(method, { on: false }), method).toBe(true);
     }
     // The escrow engine reads its blocks from the store itself: the start read every 1:1 chat whole before it did. Not
     // `escrow status --refresh`, which goes online.
@@ -313,6 +315,23 @@ describe("a one-shot about one group", { timeout: 300_000 }, () => {
     expect(forget.keys).toBeLessThan(6);
   });
 
+  it("group leave and group link start the group they name only, and a group that is none starts nothing", async () => {
+    const { groups } = ok(await ghostly(["--home", dave, "group", "list"], { env: daveEnv })) as { groups: { id: string; name: string }[] };
+    const left = groups.find((g) => g.name === "Five")!.id;
+    const leave = await counted(["group", "leave", left, "--yes"]);
+    expect(ok(leave.result)).toMatchObject({ left });
+    // A link is the admin's to share: a group of Dave's own.
+    const own = ok(await ghostly(["--home", dave, "group", "create", "Links", "--mesh"], { env: daveEnv })).group as string;
+    const link = await counted(["group", "link", own]);
+    expect(ok(link.result)).toMatchObject({ group: own, link: expect.stringMatching(/^group1\//) });
+    const off = await counted(["group", "link", own, "--off"]);
+    expect(ok(off.result)).toMatchObject({ group: own, link: null });
+    const unknown = await counted(["group", "leave", "nosuchgroup", "--yes"]);
+    expect(unknown.result.code).toBe(3);
+    // 13 chats and the groups' edges started asked the relay about 33 keys, a refusal too; the group alone about 2.
+    for (const [name, keys] of [["group leave", leave.keys], ["group link", link.keys], ["group link --off", off.keys], ["group leave of no group", unknown.keys]] as const) expect(keys, name).toBeLessThan(6);
+  });
+
   it("file wait and file save given a group's file's id alone start that group only", async () => {
     // A file Dave sent to the group, then named by its id alone, as `file wait <file>` takes it.
     const path = join(dave, "crew.txt");
@@ -383,6 +402,8 @@ describe("a one-shot about one group", { timeout: 300_000 }, () => {
     for (const method of ["group.rename", "group.picture", "group.call", "group.hub", "group.rotate"]) expect(oneGroupOnly(method), method).toBe(true);
     // A group forgotten: its leave goes over its edges, and what a 1:1 chat carries for it is said on that chat's next session.
     expect(oneGroupOnly("group.forget")).toBe(true);
+    // So does a leave (the same leave `group forget` says), and the group's link, kept in the group's own row.
+    for (const method of ["group.leave", "group.link"]) expect(oneGroupOnly(method), method).toBe(true);
     // An invitation goes over the contact's 1:1 chat, and an answer to one over the chat it came by. A removal tells the
     // one removed over the chat that invited them, and a new admin takes back the invitations still out, over theirs.
     for (const method of ["group.invite", "group.accept", "group.decline", "group.join", "group.remove", "group.admin", "chat.send"]) expect(oneGroupOnly(method), method).toBe(false);

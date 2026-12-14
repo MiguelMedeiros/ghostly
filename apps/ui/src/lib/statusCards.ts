@@ -1,8 +1,10 @@
-import { ACTIVE_TASK_STATUSES, taskProgress, usageLeft, type AppCard, type EscrowCard, type RoutineCard, type RunResult, type StatusCard, type TaskCard, type TaskStatus, type UsageCard } from "@ghostly/core";
+import { ACTIVE_TASK_STATUSES, cardLinkHost, taskProgress, usageLeft, type AppCard, type EscrowCard, type RoutineCard, type RunResult, type StatusCard, type TaskCard, type TaskStatus, type UsageCard } from "@ghostly/core";
 import type { Translate } from "../contexts/I18nContext";
+import { formatAmount } from "./amount";
 import { installedApps } from "./apps/installed";
 import { sharedRows, sharedTail } from "./chatRows";
 import { isolate } from "./ownStatus";
+import { labelMisleads, shownUrl } from "./parse";
 
 /*
  * The status cards of a chat or group, as its Tasks panel lists them (WISP 405 · Status Cards): the newest message of
@@ -278,9 +280,13 @@ export function taskElapsed(card: TaskCard, now: number, end?: number): TaskElap
   return { kind: card.status, ms: Math.max(0, now - card.startedAt) };
 }
 
-/** What a screen reader says of a card as a whole: "Task: Fix relay rotation, Running, 67%", "Routine: Nightly, Paused". */
+/**
+ * What a screen reader says of a card as a whole: "Task: Fix relay rotation, Running, 67%", "Routine: Nightly, Paused".
+ * A Protected Payment's amount is written as the reader's language writes it, with its word for that count: "85 000
+ * sats" in French ("85,000" there reads as 85 point zero), "1 sat".
+ */
 export function cardLabel(t: Translate, card: ShownCard): string {
-  if (card.kind === "escrow") return `🔒 ${isolate(card.title)} · ${card.amountSats.toLocaleString("en-US")} sats`;
+  if (card.kind === "escrow") return `🔒 ${isolate(card.title)} · ${formatAmount(card.amountSats, t.language)} ${t("wallet.sats.mainnet", { count: card.amountSats })}`;
   if (card.kind === "usage") return t("cards.usage.label", { name: card.label ?? t("cards.usage.title"), left: usageLeft(card) });
   if (card.kind === "routine") return t("cards.routine.label", { name: card.name, state: t(`cards.routine.state.${card.state}`) });
   const progress = taskProgress(card);
@@ -296,6 +302,15 @@ export function cardLine(card: ShownCard): string {
   if (card.kind === "escrow") return `🔒 ${card.title}`;
   if (card.kind === "usage") return `📊 ${card.label ? `${card.label} · ` : ""}${usageLeft(card)}%`;
   return card.kind === "task" ? card.title : `↻ ${card.name}`;
+}
+
+/**
+ * A card link's text: its label, or its host when it has none. A label that reads as another address than the link's
+ * (`labelMisleads`) is not shown: the address is, as a chat's `[text](url)` shows it.
+ */
+export function cardLinkText(link: { url: string; label?: string }): string {
+  if (link.label === undefined) return cardLinkHost(link.url);
+  return labelMisleads(link.label, link.url) ? shownUrl(link.url) : link.label;
 }
 
 /**
