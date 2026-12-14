@@ -109,8 +109,9 @@ function ChatAppsList({ linkId, name, waiting, blocked = false, error: failed = 
   }
   // Two apps with one title (a copy of a known app from another publisher) would draw two identical rows: each says whose it
   // is (its publisher's fingerprint, as the install screen shows it), and a stranger's says so first, as the Apps page does.
+  // The Studio's row, listed below, counts too: an app titled as it reads shows whose it is.
   const titles = new Map<string, number>();
-  for (const app of [...(installed ?? []), ...builtIns]) titles.set(sameTitle(app.title), (titles.get(sameTitle(app.title)) ?? 0) + 1);
+  for (const title of [...[...(installed ?? []), ...builtIns].map((app) => app.title), studioCopy.title]) titles.set(sameTitle(title), (titles.get(sameTitle(title)) ?? 0) + 1);
   const shared = (app: InstalledAppView) => (titles.get(sameTitle(app.title)) ?? 0) > 1;
   const stranger = (app: InstalledAppView) => app.unknownPublisher && !app.builtIn;
 
