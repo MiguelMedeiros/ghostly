@@ -214,7 +214,9 @@ export function LockScreen() {
     <dialog
       ref={screenRef}
       data-lock-screen=""
-      // Over everything the lock hides, the call window included: the whole window, not the card a dialog draws.
+      // Over everything the lock hides, the call window included: the whole window, not the card a dialog draws
+      // (`dialog:modal` in index.css shrinks card dialogs below the notch and 2rem short of `--app-height`).
+      style={{ top: 0, bottom: 0, maxHeight: "none" }}
       className="fixed inset-0 z-[60] m-0 h-full w-full max-h-none max-w-none border-0 p-0 bg-app-bg text-text-primary backdrop:bg-app-bg"
       aria-label={t("lockScreen.title")}
       // On a call, the screen says so as it opens: "On a call with …".
@@ -224,10 +226,14 @@ export function LockScreen() {
       {/* How a call that rang here ended ("Missed audio call"): its card goes, the focus back on the password, and the
           chat's own region is outside this modal dialog, which is all a screen reader hears. */}
       <p role="status" className="sr-only" data-testid="lock-call-end-spoken">{callEndSaid}</p>
-      {/* Centred in what the keyboard leaves (`--app-height`), not in the whole screen: on a phone the field and
-          Unlock sat under the keyboard. */}
-      <div className="flex items-center justify-center overflow-y-auto" data-app-height style={{ height: "var(--app-height, 100%)" }}>
-      <div className="w-full min-w-0 max-w-sm mx-4 py-4">
+      {/* Centred in what the keyboard leaves (`--app-height`) with `my-auto` so a short landscape screen starts at the
+          top safe area instead of pushing the heading above scrollTop 0, and never clips Unlock below the dialog. */}
+      <div
+        className="flex flex-col items-center overflow-y-auto pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] [[data-keyboard=true]_&]:pb-4 scroll-pt-[max(1rem,env(safe-area-inset-top))] scroll-pb-[max(1rem,env(safe-area-inset-bottom))] [[data-keyboard=true]_&]:scroll-pb-4 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]"
+        data-app-height
+        style={{ height: "var(--app-height, 100%)" }}
+      >
+      <div className="my-auto w-full min-w-0 max-w-sm">
         {call ? (
           <RingingCard call={call} cardRef={cardRef} profile={profile} />
         ) : onCall ? (
@@ -263,10 +269,10 @@ export function LockScreen() {
               placeholder={t("settings.password")}
               aria-invalid={error || undefined}
               aria-describedby={error || waitSeconds > 0 ? errorId : undefined}
-              className={`w-full bg-surface text-text-primary px-4 py-3 rounded-xl border focus:outline-none focus:ring-2 focus:ring-accent transition-all ${
+              className={`w-full bg-surface text-text-primary placeholder-text-muted px-4 py-3 rounded-xl border focus:outline-none focus:ring-2 focus:ring-accent transition-all ${
                 error
                   ? "border-danger animate-shake"
-                  : "border-border"
+                  : "border-field-border"
               }`}
               autoComplete="current-password"
             />
@@ -504,7 +510,9 @@ function OnCallCard({ call, labelId, profile }: { call: CallUnderLock; labelId: 
     : call.state === "connecting" ? t("calls.connecting")
     : call.state === "reconnecting" ? t("calls.reconnecting")
     : callTime(seconds);
-  const muteLabel = call.muted ? t("calls.unmute") : t("calls.mute");
+  // Muted by the group's admin: named so and inert, as the call window's button (Unmute couldn't give it back).
+  const held = !!call.mutedByAdmin;
+  const muteLabel = held ? t("calls.group.mutedByAdmin") : call.muted ? t("calls.unmute") : t("calls.mute");
   const endLabel = call.group ? t("calls.group.leave") : t("calls.end");
   return (
     <div className="text-center mb-6">
@@ -527,9 +535,9 @@ function OnCallCard({ call, labelId, profile }: { call: CallUnderLock; labelId: 
         </div>
         <div className="flex items-start justify-center gap-10 max-md:gap-6 pt-2">
           <div className="flex w-24 flex-col items-center gap-2">
-            <button type="button" onClick={call.toggleMute} data-testid="lock-on-call-mute" data-muted={call.muted || undefined}
-              title={muteLabel} aria-label={muteLabel}
-              className={`${MUTE} ${call.muted ? "bg-danger/15 text-danger-ink hover:bg-danger/25" : "bg-surface-hover text-text-primary hover:bg-surface"}`}>
+            <button type="button" onClick={held ? undefined : call.toggleMute} {...(held && { "aria-disabled": true })}
+              data-testid="lock-on-call-mute" data-muted={call.muted || undefined} title={muteLabel} aria-label={muteLabel}
+              className={`${MUTE} aria-disabled:opacity-50 aria-disabled:cursor-not-allowed ${call.muted ? "bg-danger/15 text-danger-ink hover:bg-danger/25" : "bg-surface-hover text-text-primary hover:bg-surface"}`}>
               {call.muted ? <MicOffIcon /> : <MicIcon />}
             </button>
             <span aria-hidden="true" className="text-text-secondary text-xs">{muteLabel}</span>

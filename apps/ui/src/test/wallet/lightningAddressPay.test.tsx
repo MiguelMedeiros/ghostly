@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { decodeBolt11 } from "@ghostly/core";
 import { MessageBubble } from "../../components/MessageBubble";
@@ -77,7 +77,7 @@ describe("paying a Lightning address keeps the keyboard's place", () => {
   const payThenDone = async (user: ReturnType<typeof renderApp>["user"], engine: ReturnType<typeof renderApp>["engine"]) => {
     engine.on("lnurlResolve", () => info).on("lnurlInvoice", () => ({ invoice: "lnbc-invoice", note: "Paid alice@example.com" }))
       .on("walletQuoteInvoice", () => ({ quote: "melt-1", mint: TEST_MINT, amount: 2_100, feeReserve: 3 })).on("walletPayQuote", () => ({ paid: true }));
-    await user.click(screen.getByTestId("lnurl-lookup"));
+    await user.click(await screen.findByTestId("lnurl-lookup"));
     await user.type(await screen.findByTestId("lnurl-amount"), "2100");
     await user.click(screen.getByTestId("lnurl-invoice"));
     await user.click(await screen.findByTestId("lnurl-pay"));
@@ -121,7 +121,7 @@ describe("paying a Lightning address, going back a step", () => {
     engine.on("lnurlResolve", () => info).on("lnurlInvoice", () => ({ invoice: "lnbc-invoice", note: "Paid alice@example.com" }))
       .on("walletQuoteInvoice", () => ({ quote: "melt-1", mint: TEST_MINT, amount: 2_100, feeReserve: 3 }))
       .on("walletPayQuote", () => { throw new Error("Invoice already paid"); });
-    await user.click(screen.getByTestId("lnurl-lookup"));
+    await user.click(await screen.findByTestId("lnurl-lookup"));
     await user.type(await screen.findByTestId("lnurl-amount"), "2100");
     await user.click(screen.getByTestId("lnurl-invoice"));
     await user.click(await screen.findByTestId("lnurl-pay"));
@@ -135,7 +135,7 @@ describe("paying a Lightning address, going back a step", () => {
   it("Back after a refused invoice: the look-up step shows no refusal", async () => {
     const { user, engine } = show();
     engine.on("lnurlResolve", () => info).on("lnurlInvoice", () => { throw new Error("example.com did not answer"); });
-    await user.click(screen.getByTestId("lnurl-lookup"));
+    await user.click(await screen.findByTestId("lnurl-lookup"));
     await user.type(await screen.findByTestId("lnurl-amount"), "2100");
     await user.click(screen.getByTestId("lnurl-invoice"));
     expect(await screen.findByTestId("lnurl-error")).toBeInTheDocument();
@@ -191,7 +191,7 @@ describe("the link a Lightning service leaves after a payment", () => {
     engine.on("lnurlResolve", () => info).on("lnurlInvoice", () => ({ invoice: "lnbc-invoice", note: "Paid alice@example.com", successAction }))
       .on("walletQuoteInvoice", () => ({ quote: "melt-1", mint: TEST_MINT, amount: 21, feeReserve: 1 }))
       .on("walletPayQuote", () => ({ paid: true }));
-    await user.click(screen.getByTestId("lnurl-lookup"));
+    await user.click(await screen.findByTestId("lnurl-lookup"));
     await user.type(await screen.findByTestId("lnurl-amount"), "21");
     await user.click(screen.getByTestId("lnurl-invoice"));
     await user.click(await screen.findByTestId("lnurl-pay"));
@@ -291,7 +291,7 @@ describe("a Lightning address or LNURL the mint leaves pending reads as waiting,
       fakeEngine.setState({ wallet: walletView({ mode: "testnet", mints: [mint(TEST_MINT, 5_000)], balance: 5_000 }) });
       const wallet: WalletPlatform = Object.assign(Object.create(servicesPlatform!.wallet.forNetwork("testnet")), methods("alice@example.com", false, source));
       const { user } = renderApp(<LightningAddressPay wallet={wallet} text="alice@example.com" />);
-      await user.click(screen.getByTestId("lnurl-lookup"));
+      await user.click(await screen.findByTestId("lnurl-lookup"));
       await user.type(await screen.findByTestId("lnurl-amount"), "5");
       await user.click(screen.getByTestId("lnurl-invoice"));
       await user.click(await screen.findByTestId("lnurl-pay"));
@@ -367,7 +367,7 @@ describe("a Lightning address or LNURL the mint leaves pending reads as waiting,
       fakeEngine.setState({ wallet: stateOf({}) });
       const wallet: WalletPlatform = Object.assign(Object.create(servicesPlatform!.wallet.forNetwork("testnet")), { ...methods("alice@example.com", false, "lnd"), lightningAddressInvoice: async () => ({ invoice: REGTEST_INVOICE, note: "Paid alice@example.com" }) });
       const { user, engine } = renderApp(<LightningAddressPay wallet={wallet} text="alice@example.com" />);
-      await user.click(screen.getByTestId("lnurl-lookup"));
+      await user.click(await screen.findByTestId("lnurl-lookup"));
       await user.type(await screen.findByTestId("lnurl-amount"), "5");
       await user.click(screen.getByTestId("lnurl-invoice"));
       await user.click(await screen.findByTestId("lnurl-pay"));
@@ -386,7 +386,7 @@ describe("a Lightning address or LNURL the mint leaves pending reads as waiting,
       fakeEngine.setState({ wallet: stateOf({ setAside: 6 } as Partial<WalletState>) });
       const wallet: WalletPlatform = Object.assign(Object.create(servicesPlatform!.wallet.forNetwork("testnet")), { ...methods("alice@example.com", false, "cashu-mint"), lightningAddressInvoice: async () => ({ invoice: REGTEST_INVOICE, note: "Paid alice@example.com" }) });
       const { user, engine } = renderApp(<LightningAddressPay wallet={wallet} text="alice@example.com" />);
-      await user.click(screen.getByTestId("lnurl-lookup"));
+      await user.click(await screen.findByTestId("lnurl-lookup"));
       await user.type(await screen.findByTestId("lnurl-amount"), "5");
       await user.click(screen.getByTestId("lnurl-invoice"));
       await user.click(await screen.findByTestId("lnurl-pay"));
@@ -402,7 +402,7 @@ describe("a Lightning address or LNURL the mint leaves pending reads as waiting,
       fakeEngine.setState({ wallet: stateOf({}) });
       const wallet: WalletPlatform = Object.assign(Object.create(servicesPlatform!.wallet.forNetwork("testnet")), { ...methods("alice@example.com", false, "lnd"), lightningAddressInvoice: async () => ({ invoice: REGTEST_INVOICE, note: "Paid alice@example.com" }) });
       const { user, engine } = renderApp(<LightningAddressPay wallet={wallet} text="alice@example.com" />);
-      await user.click(screen.getByTestId("lnurl-lookup"));
+      await user.click(await screen.findByTestId("lnurl-lookup"));
       await user.type(await screen.findByTestId("lnurl-amount"), "5");
       await user.click(screen.getByTestId("lnurl-invoice"));
       await user.click(await screen.findByTestId("lnurl-pay"));
@@ -413,6 +413,59 @@ describe("a Lightning address or LNURL the mint leaves pending reads as waiting,
       act(() => engine.setState({ wallet: withRecent(Array.from({ length: 20 }, (_, i) => ({ direction: "in", paymentHash: `h-${i}`, amount: 1, createdAt: Date.now() + i, state: "paid" }))) }));
       expect(screen.getByTestId("lnurl-paid")).toBeInTheDocument();
       expect(screen.queryByTestId("lnurl-pending")).toBeNull();
+    });
+
+    describe("its end is said while the keys are on Done", () => {
+      /**
+       * The keys on Done (Tab from the waiting line), the line that takes the waiting one's place is not focused, so it
+       * was read only once the focus came to it. The block's status, there from the waiting line on, now says it, once:
+       * when the keys were on the waiting line, its end takes them and is read there, and the status stays empty.
+       */
+      const saying = (words: string) => screen.queryAllByRole("status").filter((region) => region.textContent?.includes(words));
+      const doneFocused = async () => {
+        const engine = await pendingOnCashuCard();
+        const done = within(screen.getByTestId("lnurl-done")).getByRole("button", { name: "Done" });
+        act(() => done.focus());
+        return { engine, done };
+      };
+
+      it("failed: the status says the payee was not paid and the sats are back, Done keeps the keys", async () => {
+        const { engine, done } = await doneFocused();
+        act(() => engine.setState({ wallet: stateOf({}) }));
+        expect(await screen.findByTestId("lnurl-failed")).toBeInTheDocument();
+        await waitFor(() => expect(saying("The payment failed: the payee was not paid. What was set aside for it is back in your balance.")).toHaveLength(1));
+        expect(done).toHaveFocus();
+        expect(saying("The payment failed")).toHaveLength(1);
+      });
+
+      it("paid: the status says the paid line, Done keeps the keys", async () => {
+        const { engine, done } = await doneFocused();
+        act(() => engine.setState({ wallet: stateOf({ balance: 4_995, history: [out("lightning-out", 0)] }) }));
+        expect(await screen.findByTestId("lnurl-paid")).toBeInTheDocument();
+        await waitFor(() => expect(saying("Paid 5 test sats to alice@example.com")).toHaveLength(1));
+        expect(done).toHaveFocus();
+      });
+
+      it("the keys on the waiting line: its end takes them and the status says nothing more", async () => {
+        const engine = await pendingOnCashuCard();
+        await waitFor(() => expect(screen.getByTestId("lnurl-pending").parentElement).toHaveFocus());
+        act(() => engine.setState({ wallet: stateOf({}) }));
+        const line = await screen.findByTestId("lnurl-failed");
+        await waitFor(() => expect(line.parentElement).toHaveFocus());
+        expect(saying("The payment failed")).toHaveLength(0);
+      });
+
+      it("paid at once: the paid line takes the keys and the status stays empty", async () => {
+        fakeEngine.setState({ wallet: stateOf({}) });
+        const wallet: WalletPlatform = Object.assign(Object.create(servicesPlatform!.wallet.forNetwork("testnet")), methods("alice@example.com", true));
+        const { user } = renderApp(<LightningAddressPay wallet={wallet} text="alice@example.com" />);
+        await user.click(await screen.findByTestId("lnurl-lookup"));
+        await user.type(await screen.findByTestId("lnurl-amount"), "5");
+        await user.click(screen.getByTestId("lnurl-invoice"));
+        await user.click(await screen.findByTestId("lnurl-pay"));
+        await waitFor(() => expect(screen.getByTestId("lnurl-paid")).toHaveFocus());
+        expect(saying("Paid 5 test sats")).toHaveLength(0);
+      });
     });
   });
 
@@ -429,7 +482,7 @@ describe("a Lightning address or LNURL the mint leaves pending reads as waiting,
         lightningAddressInvoice: async () => ({ invoice: "lnbcrt-x", note: "Paid alice@example.com", successAction }),
       });
       const { user, engine } = renderApp(<LightningAddressPay wallet={wallet} text="alice@example.com" via="cashu" />);
-      await user.click(screen.getByTestId("lnurl-lookup"));
+      await user.click(await screen.findByTestId("lnurl-lookup"));
       await user.type(await screen.findByTestId("lnurl-amount"), "5");
       await user.click(screen.getByTestId("lnurl-invoice"));
       await user.click(await screen.findByTestId("lnurl-pay"));

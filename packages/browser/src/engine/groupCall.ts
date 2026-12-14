@@ -1,5 +1,5 @@
 import {
-  GROUP_CALL_SKEW_S, GROUP_CALL_SOURCES, engineError, isZ32Key, parseGroupCallOccupancy, randomBytes, sign, signGroupCallModeration, signGroupCallOccupancy, toBase64Url,
+  GROUP_CALL_SKEW_S, GROUP_CALL_SOURCES, engineError, isLocalHost, isZ32Key, parseGroupCallOccupancy, randomBytes, sign, signGroupCallModeration, signGroupCallOccupancy, toBase64Url,
   utf8Encode, type GroupCallModerationAct, type GroupCallOccupancy, type GroupCallSource, type GroupMeta,
 } from "@ghostly/core";
 
@@ -68,14 +68,18 @@ export function signGroupCallRequest(sfu: string, fields: { g: string; k: string
 }
 
 /**
- * Where a pass may send its LiveKit client: `wss://`, as a relay's address. LiveKit puts the token in the address, so a
- * `ws://` one would hand the pass to the path. `ws://` to this machine only with `loopback` (the e2e suite's LiveKit):
- * the group's node names the address, and a plain request to a local port is not its to make.
+ * Where a pass may send its LiveKit client: a `wss://` origin on the public internet, as a relay's address. LiveKit puts
+ * the token in the address, so a `ws://` one would hand the pass to the path. The group's node names the address, and a
+ * request to this machine or the member's network (`isLocalHost`), or to a path or with credentials of its choosing, is
+ * not its to make. `ws://` to this machine only with `loopback` (the e2e suite's LiveKit).
  */
 function passUrlHolds(url: string, loopback: boolean): boolean {
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "wss:" || (loopback && parsed.protocol === "ws:" && ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname));
+    if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) return false;
+    if (loopback) return ["ws:", "wss:"].includes(parsed.protocol) && ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)
+      || parsed.protocol === "wss:" && !isLocalHost(parsed.hostname);
+    return parsed.protocol === "wss:" && !isLocalHost(parsed.hostname);
   } catch { return false; }
 }
 
@@ -90,12 +94,20 @@ export function parseGroupCallPass(raw: unknown, room: string, identity: string,
   return { url: r.url, token: r.token, room, identity, expiresIn: Math.min(r.expiresIn, MAX_EXPIRES_IN), ...(iceServers?.length ? { iceServers } : {}) };
 }
 
+/**
+ * A pass's ICE server, as `callRtcConfig` takes a profile's: STUN and TURN URLs only, and a TURN server only with its
+ * username and credential. A browser refuses to make the connection at all with a bad entry in its list.
+ */
 function iceServer(raw: unknown): RTCIceServer[] {
   if (!raw || typeof raw !== "object") return [];
   const s = raw as Record<string, unknown>;
-  const urls = typeof s.urls === "string" ? [s.urls] : Array.isArray(s.urls) ? s.urls.filter((u): u is string => typeof u === "string") : [];
+  const urls = (typeof s.urls === "string" ? [s.urls] : Array.isArray(s.urls) ? s.urls : [])
+    .filter((u): u is string => typeof u === "string" && /^(stuns?|turns?):\S+$/i.test(u));
   if (!urls.length) return [];
-  return [{ urls, ...(typeof s.username === "string" && { username: s.username }), ...(typeof s.credential === "string" && { credential: s.credential }) }];
+  const username = typeof s.username === "string" && s.username.trim() ? s.username : undefined;
+  const credential = typeof s.credential === "string" && s.credential.trim() ? s.credential : undefined;
+  if (urls.some((u) => /^turns?:/i.test(u)) && (!username || !credential)) return [];
+  return [{ urls, ...(username && { username }), ...(credential && { credential }) }];
 }
 
 export interface GroupCallAsk {
@@ -126,14 +138,15 @@ export async function fetchGroupCallToken(ask: GroupCallAsk): Promise<GroupCallP
   for (let attempt = 0; ; attempt++) {
     const request = signGroupCallRequest(ask.sfu, { g: ask.g, k: ask.k, ts: Math.floor(now() / 1000), n: toBase64Url(randomBytes(16)), name }, ask.seed);
     let response: Response;
+    const signal = AbortSignal.timeout(GROUP_CALL_TIMEOUT_MS);
     try {
       // No redirect: one would send my key, name and signed request to a host the group never named.
       response = await doFetch(`${ask.sfu}/sfu/group-token`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request), signal: AbortSignal.timeout(GROUP_CALL_TIMEOUT_MS),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request), signal,
         redirect: "error", credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store",
       });
     } catch (error) {
-      throw (error as { name?: string } | null)?.name === "TimeoutError" ? engineError("hostTimedOut", { host }) : engineError("hostUnreachable", { host });
+      throw timedOut(error, signal) ? engineError("hostTimedOut", { host }) : engineError("hostUnreachable", { host });
     }
     if (response.status === 403 && attempt < GROUP_CALL_RETRY_MS.length) {
       await sleep(GROUP_CALL_RETRY_MS[attempt]);
@@ -147,6 +160,17 @@ export async function fetchGroupCallToken(ask: GroupCallAsk): Promise<GroupCallP
     if (!pass) throw engineError("groupCallFailed", { host });
     return pass;
   }
+}
+
+/**
+ * Whether a request failed because its time ran out. A browser's `fetch` rejects with the signal's reason, a
+ * `TimeoutError`; Node's `https.request` (the CLI's fetch, packages/cli groupCallFetch.ts) with an `AbortError` whose
+ * `cause` is that `TimeoutError`; and a fetch may say only `AbortError` once the signal timed out. Moderation and
+ * occupancy say both ways with one code, so only the token request asks.
+ */
+function isTimeout(error: unknown): boolean { return (error as { name?: unknown } | null)?.name === "TimeoutError"; }
+function timedOut(error: unknown, signal: AbortSignal): boolean {
+  return isTimeout(error) || isTimeout((error as { cause?: unknown } | null)?.cause) || (signal.aborted && isTimeout(signal.reason));
 }
 
 /** The room's state after an act (WISP 602 § Moderation, the reply): the sources taken from each key, and who is banned. */

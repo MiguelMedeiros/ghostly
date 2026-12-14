@@ -105,14 +105,15 @@ test("every row of the chat, group and New menus is one line and whole, in every
         await close(page, moreMenu);
       } else await close(page, chatMenu);
 
-      // The group's ⋮: Members, Mute notifications, Move to folder…, Search, Rotate keys, Leave group, Delete from this device.
+      // The group's ⋮: Share link on a phone, then Members, Mute notifications, Move to folder…, Search, Rotate keys, Leave group, Delete from this device.
       await go(groupHash);
       await page.getByTestId("group-options").click();
       const groupMenu = page.getByTestId("group-options-menu");
       await expect(groupMenu).toHaveAttribute("data-menu", sheet);
+      await expect(groupMenu.getByTestId("group-share"), `group-share, ${at}`).toHaveCount(viewport === PHONE ? 1 : 0);
       await expect(groupMenu.getByTestId("chat-folder-open")).toBeVisible();
       await expect(groupMenu.getByTestId("chat-search-open")).toBeVisible();
-      await oneLineEach(groupMenu, 7, `group menu, ${at}`);
+      await oneLineEach(groupMenu, viewport === PHONE ? 8 : 7, `group menu, ${at}`);
       await close(page, groupMenu);
 
       // New ▾: Chat, Group and Folder, each with a line saying what it is.

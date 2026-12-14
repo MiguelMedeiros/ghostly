@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { hasVisible, stripHidden } from "@ghostly/core";
 import type { LinkView, ReceivedIdentityView } from "@ghostly/browser/shared/types";
 import { engine, linkOfPeer } from "@ghostly/browser/platform/engine";
-import { hasPublicProfile } from "@ghostly/browser/profiles/readers";
+import { hasPublicProfile } from "@ghostly/browser/profiles/proof";
 import { badgeState, isGood } from "./contactBadges";
 import { receivedByKey } from "./contactLinks";
 import { useProofClock } from "./proofClock";
