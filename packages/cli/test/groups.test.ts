@@ -814,6 +814,16 @@ describe("a group not joined yet, said the same by every command", () => {
     }
   });
 
+  it("a community's knock is left as before: the engine forgets it", async () => {
+    const ctx = notIn({ ...knocking, profile: "community" } as unknown as GroupView);
+    const node = (ctx as unknown as { runtime: { server: { node: Record<string, unknown> } } }).runtime.server.node;
+    const leaveGroup = vi.fn(async () => ({}));
+    Object.assign(node, { leaveGroup });
+    await expect(callApi(ctx, "group.leave", { group: knocking.id })).rejects.toMatchObject({ code: "confirm" });
+    expect(await callApi(ctx, "group.leave", { group: knocking.id, yes: true })).toEqual({ left: knocking.id });
+    expect(leaveGroup).toHaveBeenCalledWith({ groupId: knocking.id });
+  });
+
   it("edit and delete --everyone say it too, not that the message is not there", async () => {
     // Found in a bug hunt: an invitation holds no message, so both answered "No message … in group" (not_found, exit 3),
     // as if the id were mistyped, where send, react and pin named the way in.

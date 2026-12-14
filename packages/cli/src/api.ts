@@ -1354,8 +1354,9 @@ const METHODS: Record<string, Method> = {
   async "group.leave"(ctx, params) {
     const group = groupOf(ctx, params);
     const ref = str(params, "group", true);
-    // Not in yet: nothing to leave, and nothing deleted by being refused, so no --yes is asked first.
-    const yet = notInYet(group, ref, true);
+    // A private group not in yet: nothing to leave, and nothing deleted by being refused, so no --yes is asked first. A
+    // community's knock is left as before: the engine forgets it.
+    const yet = group.profile !== "community" ? notInYet(group, ref, true) : undefined;
     if (yet) throw new CliError("refused", yet);
     if (!bool(params, "yes")) throw new CliError("confirm", "Leaving a group deletes its history and files on this device; pass --yes (yes: true over the socket) to go on");
     const { admin } = await node(ctx).leaveGroup({ groupId: group.id }).catch((error) => { throw leaveRefused(ctx, group, ref, error); });
