@@ -12,7 +12,7 @@ import { useGroupCallDevices } from "../hooks/useCallDevices";
 import { useHandler } from "../hooks/useHandler";
 import { useCallService } from "../lib/callService";
 import { useCallOnLockScreen } from "../lib/callUnderLock";
-import { askGroupCallPass, groupCallOf, groupCallProblem, PASS_REFRESH_LEAD_S, passRefreshInMs, passRefused, type GroupCallPass } from "../lib/groupCallPass";
+import { askGroupCallPass, groupCallProblem, passRefreshInMs, passRefused, type GroupCallPass } from "../lib/groupCallPass";
 import { focus } from "../lib/connection";
 import { askGroupCallKey, canSealCallMedia, groupCallSealed, groupCallSealProblem } from "../lib/groupCallPass";
 import { useEngineValue } from "../lib/engineState";
@@ -54,13 +54,10 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
   /** The pass the room was joined with: it stays while in the room, since a new token would leave and join again. */
   const [joined, setJoined] = useState<GroupCallPass | null>(null);
   /**
-   * The newest pass, asked again before it runs out, for joining again after a drop without asking the node. Only while
-   * the group's node is still the one it came from: the admin naming another one makes the next Join call ask that one.
+   * The newest pass, asked again before it runs out, for joining the same room again while in the call (`newest`).
+   * Join call never takes it: each asks the node, which applies what the admin did since (WISP 602 § Moderation).
    */
-  const held = useRef<{ pass: GroupCallPass; until: number; sfu: string | undefined } | null>(null);
-  const sfu = groupCallOf(group)?.sfu;
-  const sfuNow = useRef(sfu);
-  sfuNow.current = sfu;
+  const held = useRef<{ pass: GroupCallPass; until: number } | null>(null);
   const [asking, setAsking] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [askEnd, setAskEnd] = useState(false);
@@ -104,9 +101,9 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
 
   useEffect(() => { if (!relayOnly) setNoRelay(false); }, [relayOnly]);
 
-  const hold = (pass: GroupCallPass, from: string | undefined) => { held.current = { pass, until: Date.now() + pass.expiresIn * 1000, sfu: from }; };
+  const hold = (pass: GroupCallPass) => { held.current = { pass, until: Date.now() + pass.expiresIn * 1000 }; };
   const enter = (pass: GroupCallPass) => {
-    // A 1:1 call answered while the pass was asked for: it ends first, as on pressing Join call, the pass kept for it.
+    // A 1:1 call answered while the pass was asked for: it ends first, as on pressing Join call, and the node is asked again then.
     if (otherCallOn(key)) return setAskEnd(true);
     if (!relayOnly || groupCallRelayConfig(pass.iceServers).iceServers?.length) return setJoined(pass);
     setNoRelay(true);
@@ -116,14 +113,11 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
     setProblem(null);
     if (unsealable) return setProblem(noSealingProblem);
     if (sealed && !(await takeKey())) return;
-    const kept = held.current;
-    if (kept && kept.sfu === sfu && kept.until - Date.now() > PASS_REFRESH_LEAD_S * 1000) return enter(kept.pass);
     setAsking(true);
     try {
-      const from = sfu;
       const pass = await askGroupCallPass(groupId);
       setRemoved(false);
-      hold(pass, from);
+      hold(pass);
       enter(pass);
     } catch (cause) {
       setProblem(removed && passRefused(cause) ? removedProblem : groupCallProblem(cause, t));
@@ -140,7 +134,7 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
     else void join();
   };
   // Pressed while in the call (its small window leaves the header in reach): the window opens whole again. Joining
-  // anew would take the newer pass held, so the room was left and joined again in front of everyone.
+  // anew would take a new pass, so the room was left and joined again in front of everyone.
   const [raised, setRaised] = useState(0);
   const press = () => {
     if (asking) return;
@@ -163,10 +157,9 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
     let timer: ReturnType<typeof setTimeout>;
     const ask = async () => {
       try {
-        const from = sfuNow.current;
         const pass = await askGroupCallPass(groupId);
         if (!live) return;
-        hold(pass, from);
+        hold(pass);
         timer = setTimeout(ask, passRefreshInMs(pass.expiresIn));
       } catch {
         if (live) timer = setTimeout(ask, REFRESH_RETRY_MS);
