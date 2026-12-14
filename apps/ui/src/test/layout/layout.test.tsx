@@ -76,7 +76,7 @@ describe("a row's ⓘ", () => {
     expect(screen.queryByRole("button", { name: "More info" })).toBeNull();
   });
 
-  it("works on a Field too, whose label names its field and whose trailing sits beside the label", async () => {
+  it("works on a Field too, whose label names its field and whose trailing sits beside the label, or under it when both do not fit", async () => {
     const { user } = renderApp(
       <Field label="Pkarr relays" htmlFor="relays" hint="One per line" info="What relays see." trailing={<button>Reset</button>}>
         <textarea id="relays" />
@@ -84,6 +84,15 @@ describe("a row's ⓘ", () => {
     );
     expect(screen.getByLabelText("Pkarr relays").tagName).toBe("TEXTAREA");
     expect(screen.getByRole("button", { name: "Reset" })).toBeInTheDocument();
+    const label = screen.getByText("Pkarr relays");
+    const info = screen.getByRole("button", { name: "More info" });
+    // The ⓘ shares one box with the label, so the line wraps before Reset, never between the label and its ⓘ.
+    expect(info.parentElement).toBe(label.parentElement);
+    const line = label.parentElement!.parentElement!;
+    expect(line).toHaveClass("flex", "flex-wrap");
+    const reset = screen.getByRole("button", { name: "Reset" }).parentElement!;
+    expect(reset.parentElement).toBe(line);
+    expect(reset).toHaveClass("ms-auto", "shrink-0");
     await user.click(screen.getByRole("button", { name: "More info" }));
     expect(screen.getByText("What relays see.")).toBeInTheDocument();
   });

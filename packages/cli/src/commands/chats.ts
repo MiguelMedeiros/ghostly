@@ -1,7 +1,10 @@
 import { CliError } from "../errors";
 import type { OptionSpec } from "../args";
 import { TRANSPORT_NAMES } from "../words";
-import { type Command, CONNECT_SECONDS, force, groupWait, cursor, HOLD_MINUTES, inRange, LONG_WAIT_SECONDS, needs, pageLimit, prLinked, quota, reaction, refs, routineFields, routineOptions, runOf, secret, showInvite, taskFields, taskOptions, timeout, translate, typingFor, typingKind, typingWords, usageFields, usageOptions, wait } from "./shared";
+import { type Command, chatLabel, CONNECT_SECONDS, force, groupWait, cursor, HOLD_MINUTES, inRange, LONG_WAIT_SECONDS, needs, pageLimit, prLinked, quota, reaction, refs, routineFields, routineOptions, runOf, secret, showInvite, taskFields, taskOptions, timeout, translate, typingFor, typingKind, typingWords, usageFields, usageOptions, wait } from "./shared";
+
+const CHAT_VERIFY = "chat verify <chat> --code <code>";
+const FORWARD = "forward <chat|group> <message>... --to <chat|group>... [--force] [--wait none|sent] [--timeout s]";
 
 /** `react` and `pin` in a 1:1 chat: until the contact confirmed it, by default without a daemon (the process leaves). */
 const confirmWait: Record<string, OptionSpec> = {
@@ -23,6 +26,7 @@ const usageWait: Record<string, OptionSpec> = {
   timeout: groupWait.timeout,
 };
 const BUTTON_UPDATE = "button update <chat|group> <message> [--chosen <button>] [--close] [--text <text>] [--force] [--wait none|confirmed|sent] [--timeout s]";
+const PIN = "pin <chat|group> <message> | --remove [--wait none|confirmed|sent] [--timeout s]";
 
 /** Invites, chats and messages: one entry per command, in alphabetical order (test/commands.test.ts checks). */
 export const commands: Record<string, Command> = {
@@ -77,13 +81,13 @@ export const commands: Record<string, Command> = {
     options: { yes: { type: "boolean", description: "Confirm" }, force: { type: "boolean", description: "Remove it even if a message you deleted for everyone has not reached the contact yet" } },
     params: ({ options }, { chat }) => ({ chat, yes: options.yes === true, force: options.force === true }),
   },
-  "chat rename": { method: "chat.rename", usage: "chat rename <chat> [name...]", summary: "Name a chat on this side (empty: the contact's name)", args: ["chat", "name...?"], params: (_, { chat, name }) => ({ chat, name: name ?? "" }) },
+  "chat rename": { method: "chat.rename", usage: "chat rename <chat> [name...]", summary: "Name a chat on this side (empty: the contact's name)", args: ["chat", "name...?"], params: (_, { chat, name }) => ({ chat, name: chatLabel(name, "<name>") ?? "" }) },
   "chat show": { method: "chat.get", usage: "chat show <chat> [--show-secret]", summary: "One chat and its connection (its pending invite code only with --show-secret)", args: ["chat"], options: showInvite, params: ({ options }, { chat }) => ({ chat, ...secret(options) }) },
   "chat transport": { method: "chat.transport", usage: "chat transport <chat> <auto|dht|webrtc|iroh|hyperdht>", summary: "Choose what carries a chat", args: ["chat", "transport"], words: { transport: Object.keys(TRANSPORT_NAMES) }, params: (_, a) => ({ chat: a.chat, transport: a.transport }) },
   "chat verify": {
-    method: "chat.verify", usage: "chat verify <chat> --code <code>", summary: "Mark a contact verified after comparing codes", args: ["chat"],
+    method: "chat.verify", usage: CHAT_VERIFY, summary: "Mark a contact verified after comparing codes", args: ["chat"],
     options: { code: { type: "string", description: "The code the contact reads out: the comparisonCode their chat show prints (spaces or hyphens between its groups, or none)" } }, params: ({ options }, { chat }) => {
-      if (typeof options.code !== "string" || !options.code.trim()) throw new CliError("usage", "--code is needed: ghostly chat verify <chat> --code <code>");
+      if (typeof options.code !== "string" || !options.code.trim()) throw new CliError("usage", `--code is needed: ghostly ${CHAT_VERIFY}`);
       return { chat, code: options.code };
     },
   },
@@ -93,7 +97,7 @@ export const commands: Record<string, Command> = {
     params: ({ options }, { chat }) => ({ chat, until: options.until, timeout: timeout(options, LONG_WAIT_SECONDS) }),
   },
   "forward": {
-    method: "chat.forward", usage: "forward <chat|group> <message>... --to <chat|group>... [--force] [--wait none|sent] [--timeout s]",
+    method: "chat.forward", usage: FORWARD,
     summary: "Forward messages (texts, files from the bytes here) to up to 5 chats and groups, as new messages of yours",
     args: ["chat", "message..."],
     options: {
@@ -103,7 +107,7 @@ export const commands: Record<string, Command> = {
       timeout: groupWait.timeout,
     },
     params: ({ options }, a) => {
-      if (!Array.isArray(options.to) || !options.to.length) throw new CliError("usage", "Missing --to: ghostly forward <chat|group> <message>... --to <chat|group>... [--force] [--wait none|sent] [--timeout s]");
+      if (!Array.isArray(options.to) || !options.to.length) throw new CliError("usage", `Missing --to: ghostly ${FORWARD}`);
       refs(options.to, "to", "chat or group");
       return { chat: a.chat, messages: (a.message ?? "").split(" ").filter(Boolean), to: options.to, force: options.force === true, wait: options.wait, timeout: timeout(options) };
     },
@@ -111,12 +115,12 @@ export const commands: Record<string, Command> = {
   "invite create": {
     method: "invite.create", usage: "invite create [--label <name>]", summary: "A new chat's ghostly1 invite and its link",
     options: { label: { type: "string", description: "A name for the chat on this side" } },
-    params: ({ options }) => ({ label: options.label }),
+    params: ({ options }) => ({ label: chatLabel(options.label as string | undefined, "--label") }),
   },
   "invite join": {
     method: "invite.join", usage: "invite join [<invite-or-link> | -] [--label <name>]", summary: "Join a chat from its invite; stdin keeps it out of ps (without a daemon it waits up to 60 s for the inviter)",
     args: ["invite?"], options: { label: { type: "string", description: "A name for the chat on this side" } },
-    params: ({ options }, { invite }) => ({ invite, label: options.label }),
+    params: ({ options }, { invite }) => ({ invite, label: chatLabel(options.label as string | undefined, "--label") }),
   },
   "message delete": {
     method: "chat.delete", usage: "message delete <chat|group> <message> [--everyone [--wait none|confirmed|sent] [--timeout s]] [--purge]",
@@ -136,7 +140,7 @@ export const commands: Record<string, Command> = {
   "message details": { method: "chat.details", usage: "message details <chat|group> <message>", summary: "How a message travelled", args: ["chat", "message"], params: (_, a) => ({ chat: a.chat, message: a.message }) },
   "message retry": { method: "chat.retry", usage: "message retry <chat> <message>", summary: "Send a failed message again", args: ["chat", "message"], params: (_, a) => ({ chat: a.chat, message: a.message }) },
   "pin": {
-    method: "chat.pin", usage: "pin <chat|group> <message> | --remove [--wait none|confirmed|sent] [--timeout s]", summary: "Pin a message at the top of a chat or group (one per chat: it replaces the pinned one); --remove unpins",
+    method: "chat.pin", usage: PIN, summary: "Pin a message at the top of a chat or group (one per chat: it replaces the pinned one); --remove unpins",
     args: ["chat", "message...?"],
     options: {
       remove: { type: "boolean", description: "Unpin the chat's pinned message (it names no message)" },
@@ -147,8 +151,8 @@ export const commands: Record<string, Command> = {
       // --remove names no message: the chat has one pin. One given beside it was taken and not read, so a script that
       // meant "unpin X" unpinned whatever was pinned: refused. One given as "" (an unset variable in a script) is
       // missing too, as for `react`: before, a one-shot went online to refuse it.
-      if (!a.message && options.remove !== true) throw new CliError("usage", "Missing <message>: ghostly pin <chat|group> <message> | --remove");
-      if (a.message?.includes(" ")) throw new CliError("usage", "Too many arguments: ghostly pin <chat|group> <message> | --remove");
+      if (!a.message && options.remove !== true) throw new CliError("usage", `Missing <message>: ghostly ${PIN}`);
+      if (a.message?.includes(" ")) throw new CliError("usage", `Too many arguments: ghostly ${PIN}`);
       if (a.message && options.remove === true) throw new CliError("usage", "--remove names no message, it unpins whatever is pinned: ghostly pin <chat|group> --remove");
       return { chat: a.chat, message: a.message, remove: options.remove === true, wait: options.wait, timeout: timeout(options) };
     },

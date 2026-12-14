@@ -558,6 +558,22 @@ describe("choosing several", () => {
     expect(screen.queryByTestId("select-bar")).toBeNull();
   });
 
+  it("at a phone's largest text size the buttons can go under the line: the select bar and Forward to…'s footer wrap, the buttons at the end", async () => {
+    // Kept on one line, Forward ran off the screen and the dialog's hint was squeezed to nothing (e2e: forward-text-size).
+    const { user } = renderApp(<Timeline messages={messages} />);
+    await user.click(screen.getAllByTestId("message-options")[2]!);
+    await user.click(screen.getByTestId("message-select-start"));
+    expect(screen.getByTestId("select-bar")).toHaveClass("flex", "flex-wrap");
+    expect(screen.getByTestId("select-forward")).toHaveClass("ms-auto");
+    await user.click(screen.getByTestId("select-forward"));
+    const buttons = screen.getByTestId("forward-send").parentElement!;
+    expect(screen.getByTestId("forward-cancel").parentElement).toBe(buttons);
+    expect(buttons).toHaveClass("ms-auto", "flex", "flex-wrap", "justify-end");
+    expect(buttons.parentElement).toHaveClass("flex", "flex-wrap");
+    // The hint keeps 6rem beside the buttons before they go under it.
+    expect(screen.getByTestId("forward-chosen").parentElement).toHaveClass("flex-1", "basis-24");
+  });
+
   it("Select starts it; rows become checkboxes, a payment cannot be chosen, Forward takes them in order", async () => {
     const { user } = renderApp(<Timeline messages={messages} />);
     await user.click(screen.getAllByTestId("message-options")[2]!);

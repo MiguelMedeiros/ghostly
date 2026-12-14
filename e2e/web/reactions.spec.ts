@@ -116,6 +116,12 @@ test("1:1 reactions: add, change, the same one from the contact, take back; who 
   await box.press("Enter");
   await expect(row(bob.page, "see you at one")).toBeVisible({ timeout: 60_000 });
   await expect(bobNote).toHaveText('\u2068Alice\u2069 reacted 🎉 to "\u2068see you at one\u2069"', { timeout: 30_000 });
+
+  // Alice takes her 🎉 back: no reaction stands after the last message, so Bob's chat list shows that message again.
+  await chip(row(alice.page, "see you at one"), "🎉").click();
+  await expect(chip(row(bob.page, "see you at one"), "🎉")).toHaveCount(0, { timeout: 60_000 });
+  await expect(bobNote).toHaveCount(0, { timeout: 30_000 });
+  await expect(bob.page.getByTestId("chat-row").first()).toContainText("see you at one");
 });
 
 test("a message taller than the chat: the bar and the + panel open at the React button, in sight", { tag: ["@feature:chat.reactions"] }, async ({ peer }) => {

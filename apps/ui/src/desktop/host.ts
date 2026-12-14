@@ -54,7 +54,15 @@ import type { Translate } from "../locales/translate";
 import { webkitGtkSoundsRelease } from "../lib/webkitGtk";
 import { dockBadge } from "./dockBadge";
 import { engine } from "@ghostly/browser/platform/engine";
+import {
+  createDesktopSqliteStoragePort,
+  dropDesktopSqliteSpace,
+  readDesktopSqliteMessagesIfPresent,
+  registerExternalMessagesReader,
+  type DesktopSqliteInvoke,
+} from "@ghostly/browser/platform/desktopSqliteStorage";
 import { fileSpace, registerFileBytes } from "@ghostly/browser/shared/fileBytes";
+import { registerMessageSpaceDropper } from "@ghostly/browser/shared/idb";
 import { NativeFileBytes, type NativeInvoke } from "@ghostly/browser/shared/fileBytesNative";
 import { setWindowThemeSink } from "../lib/windowTheme";
 import { hostErrorText, serviceFraming, setServiceWindowsCloser } from "../lib/serviceWindows";
@@ -65,6 +73,7 @@ import { builtInAppOption } from "../lib/apps/builtIns";
 import { androidApp } from "../lib/touchOnly";
 import { activeProfileId } from "../lib/profiles";
 import { openedServices, type Opened } from "../lib/openedServices";
+import { appInput } from "../lib/apps/open";
 
 /**
  * Ghostly Desktop runs the same peer as the browser clients, in its WebView,
@@ -91,7 +100,9 @@ export function createTauriTransport(): PkarrTransport {
   // about when the 2 s are up, as it may be the last for a while.
   let asks = 0;
   const refresh = (read = false) => {
-    const wait = read && !status?.path ? 0 : askedAt + STATUS_EVERY_MS - Date.now();
+    // A last ask that reads as ahead (the clock was set back since) is as good as 2 s old: it held the next one as long.
+    const since = Date.now() - askedAt;
+    const wait = (read && !status?.path) || since < 0 ? 0 : STATUS_EVERY_MS - since;
     if (wait > 0) { later ??= setTimeout(() => { later = null; refresh(); }, wait); return; }
     askedAt = Date.now();
     const ask = ++asks;
@@ -290,7 +301,8 @@ export function forgetServiceWindows(which: { tag: string } | { profile: string 
 /**
  * Each chat the profile has, noted once (the profile's own mark says so): the apps its chats opened before the list
  * was kept go with Delete chat, Clear all data and Delete profile, which by then no longer know its chats. Once the
- * engine loaded them all (`transfersRestored`): a state it sends while it starts may list only some.
+ * engine loaded them all (`transfersRestored`): a state it sends while it starts may list only some. Then, at each
+ * start, those of chats and groups gone since go (`forgetServicesOfChatsGone`).
  */
 function noteChatsOnce(): void {
   const mark = () => `${getPrefix()}services_chats_noted`;
@@ -298,13 +310,25 @@ function noteChatsOnce(): void {
     const state = engine.state;
     if (!state?.transfersRestored) return;
     stop();
+    const profile = activeProfileId();
+    const tags = new Set([...state.links, ...(state.edges ?? [])].map((link) => viewerTag(link.myPubKeyZ32)));
     try {
-      if (localStorage.getItem(mark())) return;
-      const profile = activeProfileId();
-      for (const link of [...state.links, ...(state.edges ?? [])]) openedServiceWindows.note({ profile, tag: viewerTag(link.myPubKeyZ32) });
-      localStorage.setItem(mark(), "1");
+      if (!localStorage.getItem(mark())) {
+        for (const tag of tags) openedServiceWindows.note({ profile, tag });
+        localStorage.setItem(mark(), "1");
+      }
     } catch { /* storage full: noted at the next start */ }
+    forgetServicesOfChatsGone(profile, tags);
   });
+}
+
+/**
+ * The apps of the profile's chats and groups no longer here (`tags`: the `viewerTag` of each it has, every one of them),
+ * gone while no page saw them go (closed or stopped in between): their origins are cleared and their windows close, as
+ * the web app's `forgetServicesOfChatsGone` does at its start.
+ */
+function forgetServicesOfChatsGone(profile: string, tags: ReadonlySet<string>): void {
+  for (const tag of openedServiceWindows.gone(profile, tags)) void forgetServiceWindows({ tag }).catch(() => {});
 }
 
 /** `t()` in the profile's language, as it is now. */
@@ -430,6 +454,9 @@ export function createDesktopHost(version: string, calls: NativeCallSupport | nu
   setLinkTraceSink((line) => void invoke("diagnostic_log", { line: `link ${line}` }).catch(() => {}));
   // A contact's app windows close when the profile locks; Rust closes them itself when this page is replaced.
   setServiceWindowsCloser(() => void invoke("close_service_windows").catch(() => {}));
+  // The person's taps and keys in one of them go to the contact's page, never here: Rust hears them from the system,
+  // which no page can fake, and says so, so the lock screen counts them and does not lock them out mid-use.
+  void listen("ghostly-svc-input", () => appInput());
   listenForAppCommands();
   // Kept running until Rust says which WebKitGTK this is: a sound before the answer must not freeze the page.
   setSoundsRelease(soundsRelease(null));
@@ -439,6 +466,13 @@ export function createDesktopHost(version: string, calls: NativeCallSupport | nu
   // Files sent and received are real files in the app's data folder, written and read through Rust. Android's IPC is
   // JSON only: there the bytes go as base64url.
   registerFileBytes("native", async () => new NativeFileBytes(invoke as NativeInvoke, { jsonIpc: androidApp() }), true);
+  const sqliteInvoke = invoke as DesktopSqliteInvoke;
+  const desktopSqliteOn = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window && !androidApp();
+  if (!androidApp()) {
+    registerMessageSpaceDropper((space) => dropDesktopSqliteSpace(sqliteInvoke, space));
+    registerExternalMessagesReader((space) => (desktopSqliteOn() ? readDesktopSqliteMessagesIfPresent(sqliteInvoke, space) : Promise.resolve(null)));
+  }
+  const desktopStorage = androidApp() ? undefined : createDesktopSqliteStoragePort({ invoke: sqliteInvoke, available: desktopSqliteOn });
   // The unread count, as the web app's icon has it (muted chats left out), on the Dock icon.
   setAppBadgeTarget(dockBadge());
   // WebKitGTK names another app's dragged files to the page by their address only: Rust says when such a drag is over
@@ -450,7 +484,7 @@ export function createDesktopHost(version: string, calls: NativeCallSupport | nu
   // Android opens no contact's app (`viewer` is Desktop's).
   if (!androidApp()) noteChatsOnce();
   const apps = desktopApps(appsPlatform());
-  const node: NodeOptions = { nativeTransports: { "iroh/1": createIrohEndpoint, "hyperdht/1": createHyperEndpoint }, nativeIrohRelays: true, transport: createTauriTransport(), pollIntervals: DHT_POLL_INTERVALS, localFetch: tauriLocalFetch, platform: "desktop", invoke,
+  const node: NodeOptions = { ...(desktopStorage && { storage: desktopStorage }), nativeTransports: { "iroh/1": createIrohEndpoint, "hyperdht/1": createHyperEndpoint }, nativeIrohRelays: true, transport: createTauriTransport(), pollIntervals: DHT_POLL_INTERVALS, localFetch: tauriLocalFetch, platform: "desktop", invoke,
     // Wake-ups go from Rust: push services answer without CORS, which a WebView would enforce (WISP 401 § Wake-up push).
     pushSend: (request) => invoke<number>("push_send", { url: request.url, headers: Object.entries(request.headers), body: toBase64Url(request.body) }),
     // A Lightning address service, its redirects and its callback are asked from Rust, on public addresses only.

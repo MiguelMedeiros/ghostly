@@ -47,6 +47,37 @@ describe("an update installed by the check, its own places", () => {
     expect(net.requests.filter((u) => u === NEXT_REVOKE)).toHaveLength(1);
   });
 
+  it("one whose revocations there did not answer for now is not installed, nor the check marked done", async () => {
+    const { v1, v2, store } = await listed();
+    net.put(NEXT_REVOKE, canonicalJsonBytes([await revocation(v2.ref, [v2.digest], "Signed with a stolen key")]));
+    // The file beside the installed place is not there (an answer); the one beside the update is busy for now.
+    const answer = net.fetch.getMockImplementation()!;
+    for (const status of [503, 429]) {
+      net.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) =>
+        String(input) === NEXT_REVOKE ? new Response("busy", { status }) : answer(input, init));
+      expect((await store.checkUpdates())[0]!.outcome).not.toBe("updated");
+      expect((await store.list())[0]).toMatchObject({ sequence: 1, digest: v1.digest });
+      expect((await store.list())[0]!.checkedAt).toBeUndefined();
+      expect(await store.runCheck({ ref: v1.ref })).toEqual({ status: "ok" });
+    }
+    // Once it answers, the revocation is read and the installed version still runs.
+    net.fetch.mockImplementation(answer);
+    expect((await store.checkUpdates())[0]!.outcome).not.toBe("updated");
+    expect((await store.list())[0]).toMatchObject({ sequence: 1, digest: v1.digest });
+    expect(await store.runCheck({ ref: v1.ref })).toEqual({ status: "ok" });
+  });
+
+  it("one not revoked whose revocations there did not answer for now is installed at the next check", async () => {
+    const { v2, store } = await listed();
+    const answer = net.fetch.getMockImplementation()!;
+    net.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input) === NEXT_REVOKE ? new Response("busy", { status: 503 }) : answer(input, init));
+    expect((await store.checkUpdates())[0]!.outcome).not.toBe("updated");
+    net.fetch.mockImplementation(answer);
+    expect((await store.checkUpdates())[0]!.outcome).toBe("updated");
+    expect((await store.list())[0]).toMatchObject({ sequence: 2, digest: v2.digest });
+  });
+
   it("one not revoked is installed, as before", async () => {
     const { v2, store } = await listed();
     expect((await store.checkUpdates())[0]!.outcome).toBe("updated");

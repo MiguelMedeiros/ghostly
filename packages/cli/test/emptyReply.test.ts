@@ -34,7 +34,7 @@ describe("an empty --reply or --chosen", { timeout: 60_000 }, () => {
       [["task", "send", "bob", "--title", "Build", "--id="], "--id needs a card id"],
       [["routine", "send", "bob", "--name", "Backup", "--schedule", "every day 01:00", "--id", ""], "--id needs a card id"],
       [["usage", "send", "bob", "--left", "50", "--id", ""], "--id needs a card id"],
-      [["pin", "bob", ""], "Missing <message>: ghostly pin <chat|group> <message> | --remove"],
+      [["pin", "bob", ""], "Missing <message>: ghostly pin <chat|group> <message> | --remove [--wait none|confirmed|sent] [--timeout s]"],
       [["payment", "list", "--chat", ""], "--chat needs a chat"],
     ] as const) {
       expect(error(await ghostly(["--home", dir, ...args]), "usage", 2).message, args.join(" ")).toBe(message);

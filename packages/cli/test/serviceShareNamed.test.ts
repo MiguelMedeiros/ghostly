@@ -3,7 +3,7 @@ import type { EngineState, LinkView } from "@ghostly/browser/shared/types";
 import { engineError } from "@ghostly/core";
 import { callApi, type ApiContext } from "../src/api";
 import { asCliError } from "../src/errors";
-import { chatViewOf } from "./support/chatView";
+import { chatViewOf, servicesOf } from "./support/chatView";
 // covers: headless.services
 
 /**
@@ -21,6 +21,7 @@ function fake() {
   const node = {
     chatView: chatViewOf, getState: () => ({ links, groups: [], settings: {}, transport: {},
       services: [{ id: "svc-1", name: "Notes", target: "http://127.0.0.1:8080", enabled: true, sharedWith: [], requests: 0 }] }) as unknown as EngineState,
+    get services() { return servicesOf(this); },
     setServiceShared: vi.fn(async () => {}),
   };
   const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;

@@ -21,6 +21,8 @@ export interface CallUnderLock {
   /** When it connected, by the device's clock: the lock screen counts its time from then. */
   startedAt: number | null;
   muted: boolean;
+  /** A group's call whose admin took this device's microphone (WISP 602 § Moderation): Mute can't give it back. */
+  mutedByAdmin?: boolean;
   /** The call's own Mute, as its window's button. */
   toggleMute: () => void;
   /** The call's own hang-up (a group's: Leave call), as its window's button. */
@@ -65,7 +67,7 @@ export function useCallsUnderLock(): readonly CallUnderLock[] {
 export function useCallOnLockScreen(call: CallUnderLock | null): void {
   const latest = useRef(call);
   latest.current = call;
-  const key = call ? JSON.stringify([call.id, call.name, call.named, call.peerPubKey, call.photo, call.group, call.state, call.startedAt, call.muted]) : null;
+  const key = call ? JSON.stringify([call.id, call.name, call.named, call.peerPubKey, call.photo, call.group, call.state, call.startedAt, call.muted, call.mutedByAdmin]) : null;
   const id = call?.id;
   useEffect(() => {
     const now = latest.current;

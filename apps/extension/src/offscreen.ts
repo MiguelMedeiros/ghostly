@@ -5,6 +5,7 @@ import { copyingSink } from "@ghostly/browser/engine/copyingSink";
 import { createPeerServer } from "@ghostly/browser/devices/peer";
 import type { PeerServer } from "@ghostly/browser/devices/linkOnly";
 import type { ClientMessage } from "@ghostly/browser/shared/rpc";
+import { ATTACH_NEWEST } from "@ghostly/browser/shared/attach";
 import { setDatabaseName } from "@ghostly/browser/shared/idb";
 import { defaultWalletsAllowed } from "@ghostly/browser/platform/walletSetupSwitch";
 import { uiPortMark, VIEWER_PORT, type EngineStatus, type HttpRequest, type HttpRequestReply, type RuntimeMessage, type ViewerAsk, type ViewerReply, type ViewerTaken } from "./messages";
@@ -27,13 +28,6 @@ const STOP_GRACE_MS = 3_000;
  * its database: `CLEAR_WITHDRAW_MS` and a little more), as long as the page gives it (clearData.ts `CLEAR_ENGINE_MS`).
  */
 const CLEAR_GRACE_MS = 15_000;
-/**
- * Each chat's newest rows a page gets when it connects (`EngineServer.attach`'s `newest`), not its whole history: this
- * port carries JSON, and every chat's whole history went across to each tab opened or reloaded (about 20 MiB for 50
- * chats of 2,000 messages). Twice what a page keeps of a chat (`STORED_MESSAGES`, 200): a chat that got fewer than 200
- * while no tab showed it needs nothing more. A page asks for the rest of a chat it shows whole.
- */
-const ATTACH_NEWEST = 400;
 /** A contact's app refused while Hide my IP from contacts is on: the words of background.ts `RELAY_ONLY_REFUSED`. */
 const RELAY_ONLY_CODE = "relay-only";
 const RELAY_ONLY_REFUSED = "A contact's app does not open in the browser extension while Hide my IP from contacts is on";
@@ -113,7 +107,7 @@ chrome.runtime.onConnect.addListener((port) => {
   // Listeners go on at once, so nothing a page sends while the peer waits for its lock is lost.
   withPeer((s) => {
     const engine = engineOf(s);
-    if (engine) engine.attach(client, undefined, { newest: ATTACH_NEWEST, marks: true, since: page.since });
+    if (engine) engine.attach(client, undefined, { newest: ATTACH_NEWEST, marks: true, since: page.since, restored: true });
     else s.attach(client);
   });
   port.onDisconnect.addListener(() => withPeer((s) => s.detach(client)));
@@ -244,8 +238,13 @@ let clearing: Promise<void> | null = null;
  * data" stopped is not stopped again: nothing it held is written over the emptied database. One clearing stops once
  * its clear is over: a switch in another tab no longer leaves its database half emptied.
  */
-/** Stopping, cleared, or its start failed a while ago (`FAILED_KEPT_MS`): the worker replaces this document. */
-const stoppedForGood = () => cleared || stopping !== null || (failedAt !== null && Date.now() - failedAt >= FAILED_KEPT_MS);
+/**
+ * Stopping, cleared, or its start failed a while ago (`FAILED_KEPT_MS`): the worker replaces this document. A failure
+ * dated after now (the device clock went back since) is long ago: kept, the failed peer would stay for as long as the
+ * clock went back, and Try again would get it again.
+ */
+const stoppedForGood = () => cleared || stopping !== null || (failedAt !== null && !failedJustNow(Date.now() - failedAt));
+const failedJustNow = (since: number) => since >= 0 && since < FAILED_KEPT_MS;
 
 const stopPeer = () => (stopping ??= cleared ? Promise.resolve() : clearing ?? (running ? running.stop() : server.then((s) => s.stop())).catch(() => {}));
 
@@ -257,7 +256,10 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
     // (`start-failed`). Before, no answer came and the page got "The Ghostly peer did not start" after five seconds.
     // A peer that stopped for good says so, and the worker starts another in its place: one whose start failed too, so
     // the person who freed some space and pressed Try again gets a new start, not this one again until Chrome restarts.
-    void server.then((s) => s.ready.catch(() => {}), () => {}).then(() => {
+    // Answered once the chats are restored, not once every link started too (seconds at hundreds of chats): the page
+    // connects then and is sent them (`attach`'s `restored`); what it sends waits for the start as before, and a start
+    // that fails later still reaches it (`start-failed`). The registry is read then, so a switch made meanwhile counts.
+    void server.then((s) => (engineOf(s)?.node.restored ?? s.ready).catch(() => {}), () => {}).then(() => {
       sendResponse({ profile, active: activeNamespace(), activeId: activeProfileId(), stopped: stoppedForGood() } satisfies EngineStatus);
     });
     return true;

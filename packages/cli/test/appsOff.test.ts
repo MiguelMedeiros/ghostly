@@ -57,4 +57,33 @@ describe("the CLI's engine with APPS_ENABLED on", () => {
       for (const method of methods) expect(await errorOf(method, {}), method).toBe("Apps do not run on this client");
     } finally { server.detach(page); }
   });
+
+  it("skips app-side companion startup and refuses app companion RPCs so ghostly companion stays the single CLI runtime", async () => {
+    const server = runtime!.server;
+    expect(server.node.getState().companion).toBeUndefined();
+    const answers = new Map<number, RpcResponse>();
+    const page: EngineClientSink = { post: (message) => { if (message.kind === "response") answers.set(message.id, message); } };
+    server.attach(page);
+    let next = 100;
+    const errorOf = async (method: string, params?: unknown) => {
+      const request = { kind: "request" as const, id: ++next, method, params } as Parameters<typeof server.handle>[1];
+      await server.handle(page, request);
+      return answers.get(request.id)?.error;
+    };
+    try {
+      const companionMethods = [
+        "companionStatus",
+        "pairCompanion",
+        "revokeCompanion",
+        "companionSetEnabled",
+        "syncCompanionNow",
+        "companionMarkRead",
+      ] as const;
+      for (const method of companionMethods) {
+        expect(await errorOf(method, {}), method).toBe("Use ghostly companion on the CLI");
+      }
+    } finally {
+      server.detach(page);
+    }
+  });
 });

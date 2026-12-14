@@ -3,11 +3,12 @@ import type { StatusCard } from "@ghostly/core";
 import type { GroupPayNote } from "@ghostly/browser/shared/types";
 import { useI18n, type Translate } from "../../contexts/I18nContext";
 import { useOnline } from "../../hooks/useOnline";
+import { useEngineValue } from "../../lib/engineState";
 import { fileMoment, fileMomentLine, fileOfferLine, type FileMoment } from "../../lib/fileAnnounce";
 import { isGroupFile } from "../../lib/fileStatus";
 import { servicesPlatform, type ChatPayment } from "../../lib/platform";
 import type { ChatFile } from "../../lib/types";
-import { paymentLine, paymentStateLine } from "../paymentWords";
+import { paymentLine, paymentNetwork, paymentStateLine } from "../paymentWords";
 import { appCardsShown } from "../../lib/statusCards";
 import { useAppsAvailable } from "../../lib/apps/flag";
 import { short, spoken } from "./spokenMessage";
@@ -69,8 +70,9 @@ interface PaymentHeard { paymentId: string; line: string | null; language?: stri
 /** A message whose payment's state is followed: a group's note says its own (`noteLine`). */
 const paid = (m: Announceable): m is Announceable & { paymentId: string } => !!m.paymentId && !m.groupPay;
 const paymentNow = (paymentId: string, t: Translate): PaymentHeard => {
-  const payment = servicesPlatform?.wallet?.getPayment(paymentId);
-  return { paymentId, line: payment ? paymentStateLine(t, payment) : null, language: t.language, payment: payment ?? undefined };
+  const wallet = servicesPlatform?.wallet;
+  const payment = wallet?.getPayment(paymentId);
+  return { paymentId, line: payment ? paymentStateLine(t, payment, false, paymentNetwork(payment, wallet!.getState())) : null, language: t.language, payment: payment ?? undefined };
 };
 
 /** Where a group's payment note stands, in no language: a member named again is no step of it. */
@@ -86,11 +88,12 @@ const noteOpen = (note: GroupPayNote) => note.state !== "paid" && note.state !==
  *
  * A 1:1 file says more, in the same line: an offer that waits for this person's answer says so as it arrives, and
  * each later step its person did not take is read out once (the contact accepted, declined, paused, went on or
- * cancelled; it arrived; it failed), never its progress. A step within the arrival window of a file just in the chat
+ * cancelled; it stopped moving and offers Send again or Ask again; it arrived; it failed), never its progress. A step within the arrival window of a file just in the chat
  * is part of how it arrived (a small file done at once), not news of its own.
  *
  * A text of mine says only the steps that need me: it turned not sent, or it started waiting for the contact to be
- * online (said only while this device is online: offline, every text waits for this device instead). Sent, delivered
+ * online (said only while this device is online and Ghostly's own network switch is on: otherwise every text waits for
+ * this device instead, as its mark says, `useDeliveryWords`). Sent, delivered
  * and read are not said. What the chat had as it opened is not said either; steps that come together are one line,
  * a count when there are several.
  *
@@ -121,7 +124,8 @@ export function MessageAnnouncer({ chat, linkId, messages, nameOf, noteLine, act
   ready?: boolean;
 }) {
   const { t } = useI18n();
-  const online = useOnline();
+  const ghostlyOnline = useEngineValue((state) => state?.settings.online ?? true);
+  const online = useOnline() && ghostlyOnline;
   const [text, setText] = useState("");
   /** `at`: where `last` was, so rows that came or went above it are noticed. */
   const seen = useRef<{ chat: string; ids: Set<string>; last?: string; at: number } | null>(null);
@@ -185,7 +189,7 @@ export function MessageAnnouncer({ chat, linkId, messages, nameOf, noteLine, act
       const payment = wallet?.getPayment(heard.paymentId);
       if (!payment || (payment === heard.payment && heard.language === t.language)) continue;
       heard.payment = payment;
-      const line = paymentStateLine(t, payment);
+      const line = paymentStateLine(t, payment, false, paymentNetwork(payment, wallet!.getState()));
       if (line === heard.line && heard.language === t.language) continue;
       const before = heard.line, sameLanguage = heard.language === t.language;
       heard.line = line;
