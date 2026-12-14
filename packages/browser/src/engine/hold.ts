@@ -1,5 +1,5 @@
 import type { RatchetBox } from "@ghostly/core";
-import { budgetRetryMs, decodeControl, fromBase64Url, isDiscoveryBudgetError, parseImageMeta, publishedNowhere, parseVideoMeta, parseVoiceMeta, HOLD_DATED_BACK_MS, HOLD_LIMITS, HoldKeys, HoldRefusedError, isHoldUrl, ratchetSessionOf, newHoldMailbox, pairedReplyAuthor, readForwarded, readManifest, readReply, sanitizeFileName, sanitizeMime, utf8Decode, utf8Encode, type HoldPointer, type PaymentMethodName, type PaymentRequest, type PkarrTransport, type ImageMeta, type VideoMeta, type VoiceMeta, type WireReply } from "@ghostly/core";
+import { budgetRetryMs, decodeControl, fromBase64Url, isDiscoveryBudgetError, parseImageMeta, publishedNowhere, parseVideoMeta, parseVoiceMeta, HOLD_DATED_BACK_MS, HOLD_HEADER_ROOM, HOLD_LIMITS, HoldKeys, HoldRefusedError, isHoldUrl, ratchetSessionOf, newHoldMailbox, pairedReplyAuthor, readForwarded, readManifest, readReply, sanitizeFileName, sanitizeMime, utf8Decode, utf8Encode, type HoldPointer, type PaymentMethodName, type PaymentRequest, type PkarrTransport, type ImageMeta, type VideoMeta, type VoiceMeta, type WireReply } from "@ghostly/core";
 import { heldName, manifestName, type HoldStore } from "../backup/storage";
 import type { HeldEntry, HoldState, LinkHoldView, StoredLink } from "../shared/types";
 
@@ -275,7 +275,7 @@ export class HoldEngine {
       const hold = this.state(linkId);
       const outstanding = hold.outbox.filter((e) => e.state !== "failed");
       if (outstanding.length >= HOLD_LIMITS.maxMailboxBundles) return fail(`At most ${HOLD_LIMITS.maxMailboxBundles} items can wait for this contact. Wait until some are picked up.`);
-      if (item.bytes > HOLD_LIMITS.maxBundleBytes - 4096) return fail(`An item held for an away contact is at most ${Math.round(HOLD_LIMITS.maxBundleBytes / 1024 / 1024)} MB.`);
+      if (item.bytes > HOLD_LIMITS.maxBundleBytes - HOLD_HEADER_ROOM) return fail(`An item held for an away contact is at most ${Math.round(HOLD_LIMITS.maxBundleBytes / 1024 / 1024)} MB.`);
       if (outstanding.reduce((sum, e) => sum + e.bytes, 0) + item.bytes > HOLD_LIMITS.maxMailboxBytes) return fail(`Items waiting for this contact would exceed ${Math.round(HOLD_LIMITS.maxMailboxBytes / 1024 / 1024)} MB. Wait until some are picked up.`);
       const mailbox = hold.mailbox ?? newHoldMailbox();
       const seq = hold.outSeq + 1;

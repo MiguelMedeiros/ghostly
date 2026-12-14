@@ -88,9 +88,9 @@ export async function purgeMessage(ctx: ApiContext, message: StoredMessage): Pro
 
 /**
  * `message delete --purge` that the delete answers no to (`not_found`, `refused`): the store folds all the same, so
- * the error says so in its words and `details.purged`. A message no longer here (the contact deleted it for everyone,
- * or a delete here without `--purge` took it) and another member's group message (only its author deletes it, and
- * once they do it is gone here) answered no and folded nothing: what a deleted copy said stayed in `db/journal.bin`
+ * the error says so in its words and `details.purged`. A message no longer here (`not_found`: the contact deleted it
+ * for everyone, or a delete here without `--purge` took it) and a contact's or another member's message (`refused`:
+ * only its author deletes it for everyone) answered no and folded nothing: what a deleted copy said stayed in `db/journal.bin`
  * and rows.db's WAL until the fold within the hour. A usage mistake (`bad_request`) folds nothing.
  */
 export function foldsAnyway(method: Method): Method {

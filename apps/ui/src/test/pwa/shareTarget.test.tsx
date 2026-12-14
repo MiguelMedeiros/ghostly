@@ -54,13 +54,14 @@ describe("a share into the app", () => {
       expect(shareText(share({ text: "See https://x.example/?u=https://a.example", url: "https://a.example" })))
         .toBe("See https://x.example/?u=https://a.example\nhttps://a.example");
       // Nor right after a quote or bracket inside that longer address: the bubble draws only the first link there.
-      for (const text of ["https://r.example/»https://a.example/p", "See https://r.example/”https://a.example/p", "See https://r.example/(https://a.example/p)", "See HTTPS://R.EXAMPLE/«https://a.example/p"]) {
+      for (const text of ["See https://r.example/(https://a.example/p)", "See HTTPS://R.EXAMPLE/«https://a.example/p"]) {
         expect(shareText(share({ text, url: "https://a.example/p" }))).toBe(`${text}\nhttps://a.example/p`);
       }
-      expect(shareText(share({ text: "See https://r.example/»https://a.example/Bücher", url: "https://a.example/B%C3%BCcher" })))
-        .toBe("See https://r.example/»https://a.example/Bücher\nhttps://a.example/B%C3%BCcher");
-      // But a markdown link or a code span ends the earlier address before it: the bubble draws the link on its own.
-      for (const text of ["[docs](https://r.example/)(https://a.example/p)", "`https://r.example/`(https://a.example/p)", "See `see https://r.example/`»https://a.example/p"]) {
+      expect(shareText(share({ text: "See https://r.example/«https://a.example/Bücher", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("See https://r.example/«https://a.example/Bücher\nhttps://a.example/B%C3%BCcher");
+      // But a markdown link, a code span or a closing quote the earlier address did not open ends it before the link:
+      // the bubble draws the link on its own.
+      for (const text of ["[docs](https://r.example/)(https://a.example/p)", "`https://r.example/`(https://a.example/p)", "See `see https://r.example/`»https://a.example/p", "https://r.example/»https://a.example/p", "See https://r.example/”https://a.example/p"]) {
         expect(shareText(share({ text, url: "https://a.example/p" }))).toBe(text);
       }
       // A backtick that closes no code span ends nothing.

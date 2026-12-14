@@ -281,6 +281,11 @@ export interface StoredGroup {
    * from then has my lines under them, still mine.
    */
   myFormerKeys?: string[];
+  /**
+   * A community: let back in under a member key other than the one I held (its link replaced while I was out), when.
+   * The group keeps a reaction of mine from before under the old key, so it is no longer mine to change.
+   */
+  myKeySince?: number;
   /** Removed, then invited again: the removed group as it was, which a Decline puts back (with the history it kept). */
   previous?: StoredGroup;
   /**
@@ -516,6 +521,8 @@ export interface GroupView {
   myKey?: string;
   /** Private groups: removed and invited back, the member keys I held before `myKey` (`StoredGroup.myFormerKeys`). */
   myFormerKeys?: string[];
+  /** Communities: let back in under a new member key, since when I hold `myKey` (`StoredGroup.myKeySince`). */
+  myKeySince?: number;
   isAdmin: boolean;
   /**
    * Admin work is off for this group on this device (WISP 06 § Forced takeover): no commit is signed and no door duty
@@ -733,6 +740,13 @@ export interface FileTransferView {
    */
   unoffered?: true;
   pausedBy?: "me" | "peer";
+  /**
+   * files/3, receiving, unfinished, from a contact blocked here (`setContactBlocked`): `paused`, held where it stands
+   * (the contact is answered nothing, as if this app were closed). It is not asked for, resumed or taken while they stay
+   * blocked (`fileAction` refuses, `BLOCKED_FILE`), and it holds no room among the files still coming. Its part stays:
+   * unblocked, it can be asked for again.
+   */
+  blocked?: true;
   /** Bytes per second lately, while moving. */
   rate?: number;
   /** Receiving, `asking`: bytes this device can still take for files, when it says. */

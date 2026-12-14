@@ -21,7 +21,7 @@ import { mediaProblemKeys } from "../lib/mediaProblemText";
 import { ownDirection } from "../lib/ownDirection";
 import { isolate } from "../lib/ownStatus";
 import { openAppSettings } from "../desktop/androidCameraRefusal";
-import { DeviceMenu, DeviceNoticeBar } from "./CallOverlay";
+import { DeviceMenu, DeviceNoticeBar, CALL_BUTTON } from "./CallOverlay";
 import { InfoButton } from "./layout/Section";
 import { useCallModeration, type GroupCallModerator } from "../hooks/useCallModeration";
 import { ModerationProblem, RemovedFromCall, RemoveQuestion, TileModerationMenu, type RemoveAsk } from "./GroupCallModerationMenu";
@@ -276,11 +276,14 @@ function TrackAudio({ track, speaker, volume = 1, testId = "group-call-audio" }:
   return <audio ref={ref} autoPlay className="hidden" data-testid={testId} />;
 }
 
-/** Muted, or muted by the admin (`byAdmin`): ringed, and named so, on the tile and to a screen reader. */
+/**
+ * Muted, or muted by the admin (`byAdmin`): ringed, and named so, on the tile and to a screen reader. On the window's own
+ * colour, as the call's buttons are: danger's red on a black tint was about 1.1:1 in a light theme, where that red is dark.
+ */
 function MutedMark({ label, byAdmin = false }: { label: string; byAdmin?: boolean }) {
   return (
     <span data-testid="group-call-muted" data-by-admin={byAdmin} role="img" aria-label={label} title={label}
-      className={`grid place-items-center w-6 h-6 rounded-full bg-black/60 text-danger shrink-0 ${byAdmin ? "ring-2 ring-danger forced-colors:border forced-colors:border-[color:CanvasText]" : ""}`}>
+      className={`grid place-items-center w-6 h-6 rounded-full bg-chat-bg text-danger shrink-0 ${byAdmin ? "ring-2 ring-danger forced-colors:border forced-colors:border-[color:CanvasText]" : ""}`}>
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <line x1="1" y1="1" x2="23" y2="23" />
         <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6M17 16.95A7 7 0 0 1 5 12v-2m14 0v2c0 .76-.13 1.49-.35 2.17M12 19v4" />
@@ -481,7 +484,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
   // Over a shared screen the buttons sit on the picture, in the whole window and in the small one (which shows it too):
   // white at 10% vanished over a bright one.
   const overPicture = !!presenter;
-  const plainLook = overPicture ? "bg-black/70 text-white hover:bg-black/80" : "bg-white/10 text-white hover:bg-white/20";
+  const plainLook = overPicture ? "bg-black/70 text-white hover:bg-black/80" : `${CALL_BUTTON} hover:bg-border-bright`;
   const screenLabel = held?.screen ? t("calls.group.offByAdmin") : local.screen ? t("calls.stopSharing") : t("calls.shareScreen");
   return createPortal(
     <div
@@ -618,7 +621,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
             </svg>
           </button>
         )}
-        {anyHeld && !mini && <InfoButton open={heldInfo} onToggle={() => setHeldInfo(!heldInfo)} controls={heldInfoId} testId="group-call-by-admin-info" className="text-white/80" />}
+        {anyHeld && !mini && <InfoButton open={heldInfo} onToggle={() => setHeldInfo(!heldInfo)} controls={heldInfoId} testId="group-call-by-admin-info" />}
         <button onClick={onLeave} data-testid="group-call-leave" title={t("calls.group.leave")}
           className="call-compact-keep w-16 h-16 max-md:w-[72px] max-md:h-[72px] rounded-full bg-danger-fill flex items-center justify-center text-white hover:bg-danger-fill/80 transition-colors cursor-pointer">
           <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

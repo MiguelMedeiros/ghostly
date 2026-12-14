@@ -203,7 +203,7 @@ describe("a shared screen", () => {
 
   // White at 10% under white icons was invisible over a bright shared screen, which reaches under the Small window
   // button and the controls once it fills the window: a white document left only Hang up and a red mic or camera.
-  it("draws the controls and the Small window button over the picture on a black backing, and as before over the faces alone", () => {
+  it("draws the controls and the Small window button over the picture on a black backing, and in the theme's colours over the faces alone", () => {
     const call = state(0, { local: person("me", { camera: true, tracks: { camera: video() } }), participants: [person("ana", { screen: true, tracks: { screen: video() } })] });
     const { rerenderWith } = view(call, { devices: devicesWith(null) });
     const buttons = () => ["group-call-minimize", "group-call-mic", "group-call-camera", "call-devices", "group-call-screen"].map((id) => screen.getByTestId(id));
@@ -213,8 +213,8 @@ describe("a shared screen", () => {
     }
     rerenderWith({ ...call, participants: [person("ana")] });
     for (const button of buttons()) {
-      expect(button).toHaveClass("bg-white/10", "text-white", "hover:bg-white/20");
-      expect(button).not.toHaveClass("bg-black/70");
+      expect(button).toHaveClass("bg-surface-hover", "text-text-primary", "hover:bg-border-bright");
+      expect(button).not.toHaveClass("bg-black/70", "text-white");
     }
   });
 

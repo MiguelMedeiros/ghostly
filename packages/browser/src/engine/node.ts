@@ -381,9 +381,9 @@ export class GhostlyNode implements EngineImplementation {
     this.emitState();
     for (const row of links) {
       if (row.group) continue;
-      await this.chatOps.settleHistory(row.id);
+      const newestAt = await this.chatOps.settleHistory(row.id);
       if (this.deferredChats.has(row.id)) {
-        this.links.set(row.id, newLiveLink(row, (await this.storage.getMessagePage(row.id, { limit: 1 })).messages[0]?.timestamp ?? 0));
+        this.links.set(row.id, newLiveLink(row, newestAt));
         this.chatOps.chatRestores.set(row.id, null);
         continue;
       }
@@ -1333,4 +1333,5 @@ export class GhostlyNode implements EngineImplementation {
   escrowMarketPost(params: EscrowMarketPostRequest): Promise<EscrowMarketPostResult> { return this.escrowOps.escrowMarketPost(params); }
   escrowMarketList(params?: { linkId?: string; listingType?: PlsMarketListingType; search?: string }): Promise<PlsMarketListingFrame[]> { return this.escrowOps.escrowMarketList(params); }
   escrowMarketClose(params: { linkId: string; id: string }): Promise<EscrowMarketPostResult> { return this.escrowOps.escrowMarketClose(params); }
+  escrowCheckOwnerChat(rawOwner: string): Promise<void> { return this.escrowOps.escrowCheckOwnerChat(rawOwner); }
 }
