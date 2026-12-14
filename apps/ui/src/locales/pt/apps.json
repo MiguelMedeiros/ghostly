@@ -66,6 +66,7 @@
     "title": "Apps com {{name}}"
   },
   "errors": {
+    "callOn": "Há uma chamada em andamento. Encerre-a para abrir o app.",
     "damaged": "Os arquivos dele neste dispositivo estão danificados. Baixe os arquivos de novo.",
     "equivocation": "Este link tem uma cópia diferente de uma versão que você tem. O Ghostly manteve a sua.",
     "expired": "Demorou demais. Verifique o app de novo.",
@@ -85,6 +86,7 @@
     "notStore": "Esse link não tem uma loja válida.",
     "offline": "Você está offline.",
     "otherApp": "O link tem outro app.",
+    "otherCopy": "Este link tem outra cópia da versão que o cartão indicou.",
     "permissionsChanged": "Esta atualização agora adiciona outras permissões. Veja-as de novo antes de atualizar.",
     "privateLink": "Este link tem uma parte depois de ? ou #, onde fica o token de um repositório privado, e ela chegaria aos seus contatos junto com o app. Publique o app em um repositório público e cole esse link.",
     "refused": "O Ghostly não vai instalar",
@@ -215,6 +217,8 @@
   },
   "title": "Apps",
   "view": {
+    "aloneTitle": "{{title}} · app de {{fingerprint}}",
+    "appBy": "App de {{fingerprint}}",
     "back": "Voltar à conversa",
     "beside": "Mostrar a conversa",
     "full": "Largura total",

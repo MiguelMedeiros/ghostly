@@ -11,12 +11,14 @@ import { browserPrompts, reconsiderPersist, requestPersist, useStorageProtection
 import { storageBreakdown, useDesktopStorage } from "../lib/desktopStorage";
 import { isNoPushService, noPushService, pushPlatform, pushUnavailable, setWake, setWakeOnline, useNoPushService, useWakeOn, useWakeOnline, wakeIsOn } from "../lib/wakePush";
 import { noticePlace, noticeSettings, notificationPermission, openNoticeSettings, requestNotifications, type NoticePermission } from "../lib/notifications";
+import { forgetChatNotices } from "../lib/chatNotices";
 import { getVersion } from "@tauri-apps/api/app";
 import { NetworkSettings } from "../components/NetworkSettings";
 import { ForkRows } from "../components/devices/Forks";
 import { DomainProofSettings } from "../components/DomainProofSettings";
 import { MediaSettings } from "../components/MediaSettings";
 import { BlockedContacts } from "../components/settings/BlockedContacts";
+import { ProtectedPaymentsSettings } from "../components/settings/ProtectedPaymentsSettings";
 import { GroupDownloadsRow } from "../components/settings/GroupDownloads";
 import { StayConnectedRow } from "../components/settings/StayConnected";
 import { androidApp } from "../lib/touchOnly";
@@ -46,6 +48,7 @@ import { Select } from "../components/ui/Select";
 import { Toast } from "../components/ui/Toast";
 import { useToast } from "../hooks/useToast";
 import { useOwnNameField } from "../hooks/useOwnNameField";
+import { SecretGuardDialog } from "../components/SecretGuardDialog";
 import { FieldError } from "../components/ui/FieldError";
 import { focusLost, focusToRetype } from "../lib/focus";
 import { CATEGORY_PREVIEW, categoryOn } from "../lib/cues";
@@ -578,7 +581,8 @@ export function Settings() {
     // A call that only rings in holds no chat back: it is declined before its chat goes (lib/chatsOnCall.ts).
     declineAllRingsIn();
     // What plays on from one of them (the now-playing bar) stops with it, as with a chat deleted from the chat list.
-    for (const session of listSessions()) stopPlayingFrom(chatPath(session.id), false);
+    // And their notifications, as one chat's go with it.
+    for (const session of listSessions()) { stopPlayingFrom(chatPath(session.id), false); forgetChatNotices(session.id, chatPath(session.id)); }
     deleteAllSessions();
     // Confirm goes and Delete comes back off (no chat left): the focus goes on to the next row's button.
     focusDataButton.current = confirmClearData ? "clearCancel" : "clear";
@@ -706,8 +710,9 @@ export function Settings() {
         )}
         <Field label={t("settings.defaultNickname")} hint={t("settings.defaultNicknameHint")} htmlFor="settings-nickname">
           <InputGroup>
-            <input id="settings-nickname" type="text" {...nickname}
+            <input id="settings-nickname" type="text" {...nickname.field}
               placeholder={t("settings.nicknamePlaceholder")} className={field} />
+            {nickname.secret && <SecretGuardDialog {...nickname.secret} />}
             <button onClick={randomizeNickname} title={t("settings.randomizeName")} aria-label={t("settings.randomizeName")}
               className="tap-target grid place-items-center w-10 h-10 shrink-0 rounded-lg text-text-muted hover:text-text-primary hover:bg-surface-alt transition-colors cursor-pointer">
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
@@ -906,6 +911,7 @@ export function Settings() {
           </Block>
         )}
       </Section>
+      <ProtectedPaymentsSettings />
       <BlockedContacts />
       </SettingsGroup>
 

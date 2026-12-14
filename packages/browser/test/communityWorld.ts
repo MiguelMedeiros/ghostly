@@ -2,7 +2,7 @@ import { DiscoveryBudgetError, identityFromSeedB64, type GhostRecord } from "@gh
 import { Groups, meshEdgeScale, type GroupStore, type GroupsHost } from "../src/engine/groups";
 import { communityEdgeScale } from "../src/engine/communityEdgePace";
 import { COMMUNITY_TIMINGS, type CommunityTimings } from "../src/engine/community";
-import type { GroupLight, GroupLive, StoredGroup, StoredMessage } from "../src/shared/types";
+import type { CommunitySeq, GroupLight, GroupLive, StoredGroup, StoredMessage } from "../src/shared/types";
 
 /**
  * Headless peers running the real group engine (`Groups` → `Communities` → `CommunitySession`),
@@ -141,9 +141,12 @@ export function sameRun(world: CommunityWorld, seed: number, start = Date.UTC(20
   };
 }
 
-/** With the private groups' small rows (`GroupLive`) and pin and deletion rows (`GroupLight`), as the engine's database keeps them. */
+/**
+ * With the private groups' small rows (`GroupLive`) and pin and deletion rows (`GroupLight`), and the communities'
+ * counter rows (`CommunitySeq`), as the engine's database keeps them.
+ */
 function memoryStore(messages: StoredMessage[]): GroupStore {
-  const groups = new Map<string, StoredGroup>(), live = new Map<string, GroupLive>(), light = new Map<string, GroupLight>();
+  const groups = new Map<string, StoredGroup>(), live = new Map<string, GroupLive>(), light = new Map<string, GroupLight>(), seqs = new Map<string, CommunitySeq>();
   return {
     getGroups: async () => [...groups.values()].map(g => structuredClone(g)),
     putGroup: async (g, row) => {
@@ -151,13 +154,15 @@ function memoryStore(messages: StoredMessage[]): GroupStore {
       if (row !== undefined) light.delete(g.id);
       if (row) live.set(g.id, structuredClone(row)); else if (row === null) live.delete(g.id);
     },
-    deleteGroup: async id => { groups.delete(id); live.delete(id); light.delete(id); for (let i = messages.length - 1; i >= 0; i--) if (messages[i].linkId === `group:${id}`) messages.splice(i, 1); },
+    deleteGroup: async id => { groups.delete(id); live.delete(id); light.delete(id); seqs.delete(id); for (let i = messages.length - 1; i >= 0; i--) if (messages[i].linkId === `group:${id}`) messages.splice(i, 1); },
     getMessages: async linkId => messages.filter(m => m.linkId === linkId).sort((a, b) => a.timestamp - b.timestamp),
     getMessage: async (linkId, id) => messages.find(m => m.linkId === linkId && m.id === id),
     getGroupLive: async () => structuredClone(live),
     putGroupLive: async (id, row) => { live.set(id, structuredClone(row)); },
     getGroupLight: async () => structuredClone(light),
     putGroupLight: async (id, row) => { light.set(id, structuredClone(row)); },
+    getCommunitySeqs: async () => structuredClone(seqs),
+    putCommunitySeq: async (id, row) => { seqs.set(id, structuredClone(row)); },
   };
 }
 
@@ -553,10 +558,11 @@ export class CommunityWorld {
 
   /**
    * A peer's app starts again: a new engine on what it stored (its groups, messages and links), as an app's after a
-   * quit, with nothing of the last run's memory; its links start over as `reopen` says.
+   * quit, with nothing of the last run's memory; its links start over as `reopen` says. `killed`: the app was killed,
+   * not stopped, so what its sessions would have saved within a second is not written first.
    */
-  async restart(peer: Peer): Promise<void> {
-    await peer.groups.flush();
+  async restart(peer: Peer, killed = false): Promise<void> {
+    if (!killed) await peer.groups.flush();
     peer.groups = new Groups(peer.host, peer.store, undefined, this.timings, this.random);
     await peer.groups.load();
     this.reopen(peer);

@@ -5,7 +5,7 @@ import { CallOverlay } from "../../components/CallOverlay";
 import { GroupCallView, type GroupCallParticipant } from "../../components/GroupCallView";
 import { renderApp } from "../render";
 
-// covers: calls.mini-window, calls.group
+// covers: calls.mini-window, calls.group, calls.group.p2p
 
 /**
  * A call in its small window while another chat is open, ended from that window by keyboard. What opened the call is

@@ -24,6 +24,8 @@ export interface Command {
   args?: string[];
   /** The words a positional takes, by its name in `args`: any other is a usage error before the profile opens. */
   words?: Record<string, readonly string[]>;
+  /** What to do instead, said after that usage error for a word another command takes (`wallet faucet bitcoin`). */
+  wordHints?: Record<string, (word: string) => string | undefined>;
   params?: (parsed: Parsed, args: Record<string, string | undefined>) => Record<string, unknown>;
   /**
    * A command that runs here, on files, with no profile or daemon (the publisher tools of WISP 1200): its answer is

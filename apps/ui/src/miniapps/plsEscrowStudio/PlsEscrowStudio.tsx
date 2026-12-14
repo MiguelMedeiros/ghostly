@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
+import { SecretGuardDialog } from "../../components/SecretGuardDialog";
 import { useI18n, type Translate } from "../../contexts/I18nContext";
 import { textDirection } from "../../lib/documentLanguage";
 import { knownErrorParts } from "../../lib/errorText";
 import { sentences } from "../../lib/problemText";
 import { isolate } from "../../lib/ownStatus";
-import { copyText as copyToClipboard } from "../../lib/shareLink";
+import { findSecret, type SecretFinding } from "../../lib/parse/secrets";
+import { copySecret, copyText as copyToClipboard } from "../../lib/shareLink";
 import { Notice, chosenInForcedColors } from "../../components/wallet/ui";
 import { AppGlyph } from "../../components/apps/AppIcon";
 import {
@@ -104,15 +106,19 @@ export function PlsEscrowStudio({
   onClose,
   initialTab,
   initialMode,
+  headingId: hostHeadingId,
 }: {
   chat?: StudioChatContext | null;
   onClose: () => void;
   initialTab?: StudioTabId;
   initialMode?: StudioMode;
+  /** The id of the visible heading, given by the host whose dialog it names. */
+  headingId?: string;
 }) {
   const { t } = useI18n();
   const { s, language } = useStudioI18n();
-  const headingId = useId();
+  const ownHeadingId = useId();
+  const headingId = hostHeadingId ?? ownHeadingId;
   const tabRefs = useRef<Record<StudioTabId, HTMLButtonElement | null>>({
     builder: null,
     inspector: null,
@@ -135,6 +141,8 @@ export function PlsEscrowStudio({
   // A send to the chat that failed: an error with what to do next, never a line in the status that says what went right.
   const [sendError, setSendError] = useState<SendFailure | null>(null);
   const [sendingToChat, setSendingToChat] = useState(false);
+  // A send to the chat held for the question the composer asks (SecretGuardDialog): its text holds a secret.
+  const [guardedSend, setGuardedSend] = useState<{ text: string; finding: SecretFinding } | null>(null);
   // Each line said (a status, a failed Copy or send) counted, and the line keyed on it: a second Copy, or the same send
   // failure again, is then a new line, read out again. The same words left in place say nothing to a screen reader.
   const [said, setSaid] = useState(0);
@@ -346,13 +354,12 @@ export function PlsEscrowStudio({
     }
   }, [draft, s, chatBuyerPeer]);
 
-  // The app's copy (lib/shareLink.ts), with its older route where a WebView refuses the Clipboard API. Resolves to
-  // whether the text is on the clipboard, for the Copy's own label (CopyButton).
-  const copyText = useCallback(
-    async (text: string): Promise<boolean> => {
+  /** Copies `text` with `write`, and says whether it was copied: a failed copy is an error with what to do next. */
+  const copyWith = useCallback(
+    async (write: (text: string) => Promise<void>, text: string): Promise<boolean> => {
       let copied = false;
       try {
-        await copyToClipboard(text);
+        await write(text);
         copied = true;
         setCopyErrorDetails(null);
         setSendError(null);
@@ -368,11 +375,30 @@ export function PlsEscrowStudio({
     [s],
   );
 
+  // The app's copy (lib/shareLink.ts), with its older route where a WebView refuses the Clipboard API. Resolves to
+  // whether the text is on the clipboard, for the Copy's own label (CopyButton).
+  const copyText = useCallback((text: string) => copyWith(copyToClipboard, text), [copyWith]);
+
+  /** A signing key: the app's sensitive copy, never the page's clipboard. A refused copy is not made unmarked. */
+  const copySecretText = useCallback((text: string) => copyWith(copySecret, text), [copyWith]);
+
   const canSendToChat = Boolean(chat?.linkId && !chat.blocked);
 
+  /**
+   * Sends `text` to the chat. Text that holds a secret (`findSecret`), or the `signingKey` it was signed with, is asked
+   * about first, as the composer asks: it is sent only once confirmed.
+   */
   const sendToChat = useCallback(
-    async (text: string) => {
+    async (text: string, { signingKey, confirmed = false }: { signingKey?: string; confirmed?: boolean } = {}) => {
       if (!chat?.linkId || chat.blocked) return;
+      const key = signingKey?.trim().toLowerCase();
+      const finding = confirmed
+        ? null
+        : findSecret(text) ?? (key && text.toLowerCase().includes(key) ? { kind: "hex-key" as const } : null);
+      if (finding) {
+        setGuardedSend({ text, finding });
+        return;
+      }
       setSendingToChat(true);
       try {
         const res = await engine.call("sendMessage", {
@@ -523,14 +549,13 @@ export function PlsEscrowStudio({
         )}
         <ProtectedPaymentView
           chat={chat}
-          marketEntries={marketEntries}
           onClose={onClose}
           s={s}
           language={language}
         />
       </div>
       {mode === "advanced" && (
-        <div data-testid="pls-studio-body" className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3.5 min-w-0">
+        <div data-testid="pls-studio-body" className="@container/studio flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3.5 min-w-0">
           <p className="text-xs text-text-secondary [overflow-wrap:anywhere]">{s("subtitle")}</p>
           {/* Persistent Testnet / Signet Only Policy Banner */}
           <div
@@ -581,12 +606,14 @@ export function PlsEscrowStudio({
             )}
           </div>
 
-          {/* 4-View Navigation Tabs (2x2 on narrow phones, 4-across on >=640px) */}
+          {/* 4-View Navigation Tabs. A column holds a tab's longest word (Italian "Controversia", 4.7rem) and its
+              padding, about 6rem; sized in rem, a larger text size gives fewer columns: 2x2 on a phone, one column
+              there at 32px text, 4 across once the body is 30rem wide. */}
           <div
             role="tablist"
             aria-label={s("tabsLabel")}
             onKeyDown={onTabKeyDown}
-            className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 rounded-xl bg-surface p-1.5 border border-border min-w-0"
+            className="grid grid-cols-1 @min-[13.25rem]/studio:grid-cols-2 @min-[30rem]/studio:grid-cols-4 gap-1.5 rounded-xl bg-surface p-1.5 border border-border min-w-0"
           >
             {(
               [
@@ -675,7 +702,8 @@ export function PlsEscrowStudio({
               canSendToChat={canSendToChat}
               sendingToChat={sendingToChat}
               onCopyBlock={copyText}
-              onSendBlockToChat={(txt) => void sendToChat(txt)}
+              onCopySecret={copySecretText}
+              onSendBlockToChat={(txt, signingKey) => void sendToChat(txt, { signingKey })}
               s={s}
               language={language}
             />
@@ -694,6 +722,17 @@ export function PlsEscrowStudio({
             />
           </div>
         </div>
+      )}
+      {guardedSend && (
+        <SecretGuardDialog
+          finding={guardedSend.finding}
+          recipient={chat?.contactName}
+          onCancel={() => setGuardedSend(null)}
+          onConfirm={() => {
+            setGuardedSend(null);
+            void sendToChat(guardedSend.text, { confirmed: true });
+          }}
+        />
       )}
     </div>
   );

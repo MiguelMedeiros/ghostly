@@ -2,13 +2,13 @@
   "iroh": "1.5.0",
   "wasmBindgen": "0.2.106",
   "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
-  "source": "696384fcae1780a9c0ffe74bbc9263647da8ca15df46cfc7be340399c2c3bbd2",
-  "sha256": "a4f2473bdc7997a44febaf6736179a4ae7737de27960b60ddaa4a805b86e9928",
-  "bytes": 2776969,
-  "gzipBytes": 1050510,
+  "source": "9cc8a66f44a8aa72a86a7f8c2c9f635a44f687aba2a9576df8531628610122b8",
+  "sha256": "5cd2d0fead0de82f1aa37a3500ade49900ff94bc70e5cbaecf5f2485b3884494",
+  "bytes": 2779371,
+  "gzipBytes": 1050970,
   "files": {
-    "ghostly_iroh_web.d.ts": "2f0d8b05025d3cbeea5fbb1ca0f95cc7d0f443a4dbc3632a1920930764af6ac8",
-    "ghostly_iroh_web.js": "786baef49b1ee8b96ecf846cc2696d42af8807da778c9e6690113223733ecc59",
-    "ghostly_iroh_web_bg.wasm.d.ts": "db0843bab5497ada1c4ed5075f89fc18f22271104f89817d7952d7314ab8b784"
+    "ghostly_iroh_web.d.ts": "6cd76f21d28b226d4430d3cb60b38ffee3d487f5417455792bbf8fc19e478384",
+    "ghostly_iroh_web.js": "69366cfea7ce985b9d14b2c5e47ba8268d48b6ea512ee34ebab3e03903ed0878",
+    "ghostly_iroh_web_bg.wasm.d.ts": "c898b502d3664353e9be63e41312abaa53199b128ca456358a6e6bfbe8eb02e2"
   }
 }

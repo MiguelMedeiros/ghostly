@@ -78,8 +78,10 @@ export class LeftFilesServer {
       && listedInSet(record, from)
       && this.ports.checkTurn
     ) {
-      if (!this.turnCheck && (this.lastTurnCheck === null || this.now() - this.lastTurnCheck >= TURN_CHECK_EVERY_MS)) {
-        this.lastTurnCheck = this.now();
+      // A check later than now was made before the device clock went back: one is due, or none would run for that long.
+      const now = this.now();
+      if (!this.turnCheck && (this.lastTurnCheck === null || this.lastTurnCheck > now || now - this.lastTurnCheck >= TURN_CHECK_EVERY_MS)) {
+        this.lastTurnCheck = now;
         const run = Promise.resolve().then(() => this.ports.checkTurn!()).catch(() => {}).finally(() => {
           if (this.turnCheck === run) this.turnCheck = null;
         });

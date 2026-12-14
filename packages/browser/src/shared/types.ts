@@ -273,6 +273,11 @@ export interface StoredGroup {
    * since go on naming what they wrote.
    */
   formerNames?: Record<string, string>;
+  /**
+   * Removed and invited back: the member keys I held here before the one I hold now, oldest first. The history kept
+   * from then has my lines under them, still mine.
+   */
+  myFormerKeys?: string[];
   /** Removed, then invited again: the removed group as it was, which a Decline puts back (with the history it kept). */
   previous?: StoredGroup;
   /**
@@ -328,6 +333,12 @@ export interface StoredGroup {
    */
   reactionsLast?: number;
   /**
+   * A private group's: the ids of my rows with an edit (or a deletion for everyone) not said to the group yet, as a 1:1
+   * chat keeps them (`StoredLink.pendingEdits`), in its `GroupLight` row: a run's first edit reads those rows, not the
+   * group's whole history. Absent where it keeps none (from before, past 500, a community): read whole once.
+   */
+  pendingEdits?: string[];
+  /**
    * When the latest message of another member (`peer`) and the latest one that names me (`mention`) reached this
    * device, where that is later than the message's own time (`cameAt`), plus the row ids that moved the group's marks
    * (`lastId`, `peerId`, `mentionId`) so bounded boot hydration recovers marks >1,024 rows back.
@@ -366,6 +377,14 @@ export interface StoredGroup {
 }
 
 /**
+ * A community's counter (`CommunityState.seq` under the commit `seqH`), in a row of its own (settings store,
+ * `communitySeqKey`): a fleeting frame (a call's presence and signals, a `group-have`) spends a number and changes
+ * nothing else that is kept, so it writes this row alone, not the whole record. At load the record's counter is raised
+ * to it under the same commit (`communitySeqAtLoad`).
+ */
+export type { CommunitySeq } from "@ghostly/core";
+
+/**
  * What a message sent or received changes of a private group's state, in a row of its own (settings store,
  * `groupLiveKey`): written alone at each message, while the group's record (its chain, its secrets) is written only when
  * they change (`engine/groupRows.ts`). `top`: the signature of the last commit of the chain it goes with.
@@ -398,6 +417,7 @@ export interface GroupLight {
   unresolvedQuotesOverflowed?: true;
   reactionShown?: StoredGroup["reactionShown"];
   reactionsLast?: StoredGroup["reactionsLast"];
+  pendingEdits?: StoredGroup["pendingEdits"];
   of?: string;
 }
 
@@ -481,6 +501,8 @@ export interface GroupView {
   statusReason?: string;
   epoch?: number;
   myKey?: string;
+  /** Private groups: removed and invited back, the member keys I held before `myKey` (`StoredGroup.myFormerKeys`). */
+  myFormerKeys?: string[];
   isAdmin: boolean;
   /**
    * Admin work is off for this group on this device (WISP 06 § Forced takeover): no commit is signed and no door duty
@@ -556,6 +578,8 @@ export interface GroupView {
   };
   /** Private groups: the members typing now, in the order they started (WISP 902 · Group Mesh § Typing). Never stored. */
   typing?: GroupTypingView[];
+  /** Private groups: the call without a call node (WISP 603), while someone is in it. Never stored. */
+  p2pCall?: GroupP2PCallView;
   /** Private groups: this side's wake-up tokens, one per member it shared its subscription with (the push worker's table). */
   wakeTokens?: string[];
   /** Private groups: its members were told not to wake this side while the group is muted (`setWakeMuted`). */
@@ -569,6 +593,41 @@ export interface GroupView {
 
 /** A member typing in a group: `kind` when it is not plain typing, and a bot's status line, sanitized as in a 1:1 chat. */
 export interface GroupTypingView { key: string; kind?: Exclude<TypingKind, "typing">; status?: string }
+
+/**
+ * A group's call without a call node (WISP 603): the others in it, as their last presence said (this side is
+ * never among them), and whether it has no room for another (8 with this side, while it is in the call). `here`:
+ * this side is in the call, with that session. One engine can serve several pages (the extension's tabs): a page
+ * whose own session is not `here.sessionId` is not the one in the call.
+ */
+export interface GroupP2PCallView {
+  occupants: { key: string; name?: string; sessionId: string; mic: boolean; camera: boolean; screen: boolean; screenSound?: boolean }[];
+  full: boolean;
+  here?: { sessionId: string };
+}
+
+/** What this side says of itself in a group's call: it came in, it is still there (with what it sends), or it left. */
+export interface GroupP2PCallPresence {
+  action: "join" | "heartbeat" | "leave";
+  sessionId: string;
+  mic: boolean;
+  camera: boolean;
+  screen: boolean;
+  screenSound?: boolean;
+}
+
+/** A WebRTC signal for one member in a group's call: `offer` and `answer` carry an SDP, `restart` carries an SDP or asks for one without it, and `candidates` carry their lines. */
+export interface GroupP2PCallSignal {
+  to: string;
+  fromSessionId: string;
+  toSessionId?: string;
+  signalType: "offer" | "answer" | "restart" | "candidates" | "bye";
+  sdp?: string;
+  candidates?: string[];
+}
+
+/** A signal that came for this side's session in a group's call, from `from`, its SDP and candidates checked. */
+export type GroupP2PCallSignalIn = Omit<GroupP2PCallSignal, "to"> & { from: string };
 
 /** One item held in this device's storage for the contact, or on its way there. */
 export interface HeldEntry {
@@ -592,6 +651,12 @@ export interface HeldEntry {
    * contact moved to another device or restored), it is sealed again there. Absent: plain, or sealed by an older build.
    */
   sid?: string;
+  /**
+   * A pointer that may have landed listed it (its publish failed, but not before every relay: a timeout, a server error),
+   * or an earlier pointer still out led to the manifest that listed it: the contact may have picked it up under this
+   * sequence, so a retry keeps it. Absent: it cannot have gone out.
+   */
+  listed?: true;
 }
 
 /** Everything store-and-forward keeps per chat: the switch, what the contact said, sequences and the outbox. */
@@ -649,6 +714,11 @@ export interface FileTransferView {
   stage?: "preparing" | "waiting" | "asking" | "queued" | "paused" | "verifying";
   /** files/3: the transfer can be paused, resumed and cancelled from here. */
   direction?: "in" | "out";
+  /**
+   * Sent, `queued`: not offered yet, it waits for room in the contact's limit, which only their answers to this side's
+   * other files, or those files' ends, make. Nothing of it moves meanwhile.
+   */
+  unoffered?: true;
   pausedBy?: "me" | "peer";
   /** Bytes per second lately, while moving. */
   rate?: number;
@@ -1701,6 +1771,8 @@ export interface Settings {
   escrowAutoApproveSats?: number;
   /** Private owner chat (`linkId`, contact key/name, or `group:<id>`) where WISP 406 approval prompts are posted for PLS escrow actions above `escrowAutoApproveSats`. */
   escrowOwnerChat?: string;
+  /** Per-profile opt-in for Protected Payments on Bitcoin Mainnet (Beta). Absent or false restricts Protected Payments to test networks. */
+  escrowMainnetBeta?: boolean;
 }
 
 /** A browser push subscription and the VAPID key pair it was made with. */
@@ -1924,7 +1996,10 @@ export interface ReceivedIdentityView {
   checkedAt: number;
   expiresAt: number;
   error?: string;
-  /** The provider's checks can go stale and the last one is old enough to repeat. */
+  /**
+   * The app re-checks this proof on its own now (`autoRecheckDue`): its provider's checks can go stale, it reads verified or
+   * unconfirmed, and its last check is a day old (or the provider's interval, when longer). "Check again" works at any time.
+   */
   recheckDue: boolean;
   /** Its public profile, while the proof is verified and current (PUBLIC-PROFILES.md). */
   publicProfile?: PublicProfileView;
@@ -2160,6 +2235,10 @@ export interface CompanionPairParams {
   peerRole?: CompanionPeerRole;
   role?: CompanionPeerRole;
   showSecret?: boolean;
+  /** Take a code whose secret replaces this device set's while other companions are paired (they must pair again). */
+  replaceSecret?: boolean;
+  /** Pair again a device revoked on this one. */
+  readmitRevoked?: boolean;
 }
 
 export interface CompanionSyncResultDevice extends CompanionPeerDeviceView {

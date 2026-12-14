@@ -38,7 +38,7 @@ import { isRestoreUnchecked, type TurnPeek } from "../devices/restoreGuard";
 import { type HandoffTakerFacts, type HandoffWalletPlan } from "../devices/handoffWallets";
 import { type GroupCallModerationResult, type GroupCallOccupancyResult, type GroupCallPass } from "./groupCall";
 import type { CashuOnchainQuoteRequest, CashuOnchainQuoteView, CashuOnchainSwapView, CashuOnchainWithdrawRequest, CompanionPairParams, CompanionStatusView, CompanionSyncResultView, ContactLinkView, EngineState, GroupEdgeView, LinkView, MessageDetailsView, MessageFile, CardIndexRow, PendingOnchainSwapView, SavedMessage, MessagePage, MessageReply, GroupView, Settings, SettingsPatch, StoredLink, StoredMessage, StoredPin, StoredService, WalletCreate, WalletRemove, WalletTestCoins, TestCoinsResult, WalletInstanceView, WalletTx, WalletType, WalletView, PublicGraphView, PublicPostImageView, PublicPostsView } from "../shared/types";
-import type { WakeSubscription } from "../shared/types";
+import type { GroupP2PCallPresence, GroupP2PCallSignal, WakeSubscription } from "../shared/types";
 import { EditQueue } from "./edits";
 import { type RemovedQuotes } from "./removals";
 import { idbStoragePort, type MessageSearchCursor, type MessageSearchPage, type StoragePort } from "./db";
@@ -54,7 +54,7 @@ import { CATCH_UP_SLACK_MS, CLOCK_SAMPLES, messageAttention, writtenAt } from ".
 import { DEFAULT_HYPERDHT_RELAY, hyperdhtRelayProblem } from "../shared/hyperdhtRelay";
 import { pushRelayProblem } from "../shared/pushRelay";
 import { MAX_IROH_RELAYS, irohRelayProblem } from "../platform/irohWeb";
-import { CLEAR_WITHDRAW_MS, DEFAULT_SETTINGS, FEEDBACK_KEPT, type LiveLink, LinkMap, linkFilesFrom, type SpareInvite, STARTUP_QUIET_MS, newLiveLink, type NodeOptions, type NodeEvents, refusingWhileLimited, blockedKeys, outgoingFileId } from "./nodeTypes";
+import { CLEAR_WITHDRAW_MS, LINK_OUT_MS, DEFAULT_SETTINGS, FEEDBACK_KEPT, type LiveLink, LinkMap, linkFilesFrom, type SpareInvite, STARTUP_QUIET_MS, newLiveLink, type NodeOptions, type NodeEvents, refusingWhileLimited, blockedKeys, outgoingFileId } from "./nodeTypes";
 import { StateSnapshot } from "./stateSnapshot";
 import { IdentityOps } from "./identityOps";
 import { DeviceOps } from "./deviceOps";
@@ -360,8 +360,10 @@ export class GhostlyNode implements EngineImplementation {
       else if (!row.groupEntry) this.deferredGroups.add(row.group);
     }
     for (const row of links) if (row.group) this.links.set(row.id, newLiveLink(row, 0, linkFilesFrom(row.id, [], [])));
-    for (const group of await this.storage.getGroups()) await this.chatOps.settleHistory(`group:${group.id}`);
-    await this.groups.load(this.limitedMode, !!this.options.offline || !!this.options.deferGroups);
+    // Read and opened once (decrypted on an encrypted profile): settling a history writes its messages, not the record.
+    const groups = await this.storage.getGroups();
+    for (const group of groups) await this.chatOps.settleHistory(`group:${group.id}`);
+    await this.groups.load(this.limitedMode, !!this.options.offline || !!this.options.deferGroups, groups);
     if (!this.limitedMode) await this.deviceOps.dropUnheldGroupMutes();
     this.groupsLoaded = true;
     this.groupsLoadedNow();
@@ -404,6 +406,10 @@ export class GhostlyNode implements EngineImplementation {
 
   async shutdown(options: { quiet?: boolean; quitting?: boolean } = {}): Promise<void> {
     const quiet = options.quiet === true || this.deviceOps.gatedOut;
+    // A community's link replaced or turned off here and not yet taken by any edge: it goes now, or nobody learns it
+    // until this app runs again, and the members keep letting people in with the old link (`LINK_OUT_MS`).
+    // Awaited only then: the goodbyes below go out at once otherwise, as the stop's first step.
+    if (!quiet && this.groups.linksUntaken().length) await this.linksOut(LINK_OUT_MS);
     this.shuttingDown = true;
     this.stopBegan();
     const deviceLinks = this.deviceOps.stopTimers();
@@ -435,6 +441,12 @@ export class GhostlyNode implements EngineImplementation {
       this.chatOps.stopOutboxes().then(() => this.hold.stop()),
     ]);
     await this.chatOps.waitDeletions();
+  }
+
+  /** Waits up to `ms` until an edge took every community link change made here (`Groups.linksUntaken`). */
+  private async linksOut(ms: number): Promise<void> {
+    const until = performance.now() + ms;
+    while (this.groups.linksUntaken().length && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
   }
 
   async clearProfileData(): Promise<void> {
@@ -685,6 +697,10 @@ export class GhostlyNode implements EngineImplementation {
       if (!this.settings.escrowOwnerChat) delete this.settings.escrowOwnerChat;
       await this.storage.putSettings(this.settings);
     }
+    if (settings.escrowMainnetBeta !== undefined) {
+      if (settings.escrowMainnetBeta !== true) delete this.settings.escrowMainnetBeta;
+      await this.storage.putSettings(this.settings);
+    }
     if (settings.holdStorage !== undefined) {
       if (!this.settings.holdStorage) delete this.settings.holdStorage;
       await this.storage.putSettings(this.settings);
@@ -862,6 +878,7 @@ export class GhostlyNode implements EngineImplementation {
   appRunCheck(params: { ref: string }): Promise<AppRunStatus> { return this.appOps.appRunCheck(params); }
   appFetchFiles(params: { ref: string }): Promise<AppRunStatus> { return this.appOps.appFetchFiles(params); }
   appEntry(params: { ref: string; runAnyway?: boolean }): Promise<AppRunEntry> { return this.appOps.appEntry(params); }
+  appRunnable(params: { ref: string; digest?: string }): Promise<void> { return this.appOps.appRunnable(params); }
   appFile(params: { ref: string; path: string; digest?: string }): Promise<Uint8Array> { return this.appOps.appFile(params); }
   appFileAt(params: { ref: string; path: string; digest?: string }): Promise<AppFileAt | null> { return this.appOps.appFileAt(params); }
   appStorageGet(params: { ref: string; scope: string; key: string; digest?: string }): Promise<{ value: import("@ghostly/core").JsonValue } | null> { return this.appOps.appStorageGet(params); }
@@ -1017,6 +1034,7 @@ export class GhostlyNode implements EngineImplementation {
   switchGroup(arg0: { groupId: string; to: string }): Promise<void> { return this.groupOps.switchGroup(arg0); }
   enableGroupLink(arg0: { groupId: string; reset?: boolean }): Promise<{ link: string }> { return this.groupOps.enableGroupLink(arg0); }
   disableGroupLink(arg0: { groupId: string }): Promise<void> { return this.groupOps.disableGroupLink(arg0); }
+  groupLinkTaken(arg0: { groupId: string }): number | null { return this.groupOps.groupLinkTaken(arg0); }
   joinGroupByLink(arg0: { link: string }): Promise<{ groupId: string }> { return this.groupOps.joinGroupByLink(arg0); }
   sendGroupMessage(arg0: { groupId: string; text: string; mentions?: GroupMention[]; replyTo?: string; card?: unknown; button?: string }): Promise<{ error: string | null; messageId?: string; refused?: boolean }> { return this.groupOps.sendGroupMessage(arg0); }
   sendGroupFile(arg0: { groupId: string; file: MessageFile; caption?: string; replyTo?: string; forwarded?: number }): Promise<{ error: string | null; messageId?: string; refused?: boolean }> { return this.groupOps.sendGroupFile(arg0); }
@@ -1060,6 +1078,8 @@ export class GhostlyNode implements EngineImplementation {
   callOfferHeld(arg0: { linkId: string; ts: number }): void { return this.chatOps.callOfferHeld(arg0); }
   setTyping(arg0: { linkId: string; typing: boolean; kind?: TypingKind; status?: string }): void { return this.chatOps.setTyping(arg0); }
   setGroupTyping(arg0: { groupId: string; typing: boolean; kind?: TypingKind; status?: string }): void { return this.groupOps.setGroupTyping(arg0); }
+  sendGroupP2PCallPresence(arg0: { groupId: string; presence: GroupP2PCallPresence }): boolean { return this.groupOps.sendGroupP2PCallPresence(arg0); }
+  sendGroupP2PCallSignal(arg0: { groupId: string; signal: GroupP2PCallSignal }): boolean { return this.groupOps.sendGroupP2PCallSignal(arg0); }
   get idleTimer(): ReturnType<typeof setTimeout> | undefined { return this.chatOps.idleTimer; }
   set idleTimer(value: ReturnType<typeof setTimeout> | undefined) { this.chatOps.idleTimer = value; }
   setPresence(arg0: { presence: Presence | null }): void { return this.chatOps.setPresence(arg0); }

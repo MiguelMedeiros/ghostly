@@ -22,6 +22,7 @@ import {
   PUSH_MAX_KEYS_PER_CONNECTION,
   PUSH_PING_INTERVAL_MS,
   PUSH_RECONNECT_BASE_MS,
+  PUSH_UNSUPPORTED_STATUSES,
   PUSH_WS_BUDGET_TRIPS_BEFORE_SSE,
   PushCapabilityCache,
   RELAY_PAYLOAD_MIN_BYTES,
@@ -462,6 +463,8 @@ describe("RelayPushSubscriber wire helpers and verifyPushUpdate", () => {
     }
     expect(isPushUnsupportedStatus(429)).toBe(false);
     expect(isPushUnsupportedStatus(503)).toBe(false);
+    expect(PUSH_UNSUPPORTED_STATUSES).toEqual([404, 405, 501, 426]);
+    for (const status of PUSH_UNSUPPORTED_STATUSES) expect(isPushUnsupportedStatus(status)).toBe(true);
   });
 
   it("enforces canonical z32, BEP44 size bounds (84..1072 B), seq matching, future skew, monotonic guard, and Ed25519 signature", () => {

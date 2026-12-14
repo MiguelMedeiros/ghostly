@@ -1,12 +1,14 @@
 import { identityStatement, type IdentityBinding, type IdentityStatement } from "@ghostly/core";
 import { IDENTITY_PROVIDERS } from "@ghostly/browser/proofs/registry";
 import { parseProofBunker } from "@ghostly/browser/proofs/nostr";
+import { DomainCheckError } from "@ghostly/browser/proofs/domain";
 import { SignerTimeout, type IdentityProofProvider, type IdentitySigner, type SignerField, type SignerInstructions } from "@ghostly/browser/proofs/contract";
 import type { IdentityProofView } from "@ghostly/browser/shared/types";
-import { IDENTITY_DRAFT_TTL_MS, IDENTITY_MAX_DRAFTS } from "@ghostly/browser/engine/identities";
+import { IDENTITY_DRAFT_TTL_MS, IDENTITY_MAX_DRAFTS, IdentityDraftGone } from "@ghostly/browser/engine/identities";
 import { chatOf, node, num, ownChatOf, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { nearest, shownWord } from "./args";
 import { CliError, shownValue } from "./errors";
+import { shellWord } from "./shellWord";
 
 /**
  * Identity proofs (WISP 300, WISP 1100 phase 3b), as the Identities page makes them: the engine draws the proof key
@@ -26,7 +28,8 @@ import { CliError, shownValue } from "./errors";
 interface Draft { draftId: string; provider: string; signer: string; binding: IdentityBinding; createdAt: number }
 /**
  * Drafts per daemon: a proof made in two steps needs the same process for both. Kept as long as the engine keeps them,
- * and the oldest dropped when a fifth begins as the engine drops it, so what `identity add` promises still completes.
+ * and the oldest dropped when a fifth begins as the engine drops it (an in-app proof's too: `makeRoom`), so what
+ * `identity add` promises still completes.
  */
 const drafts = new Map<string, Draft>();
 const NO_DRAFT = `No such draft here: it is kept by the daemon that made it, for ${IDENTITY_DRAFT_TTL_MS / 60_000} minutes and while fewer than ${IDENTITY_MAX_DRAFTS} newer ones wait`;
@@ -65,7 +68,8 @@ const keep = (verb: string) => (verb[0] === verb[0].toUpperCase() ? "Keep" : "ke
  */
 const APP_WORDS: [RegExp, (...m: string[]) => string][] = [
   [/press Check/g, () => "finish it with the last step"],
-  [/\b(paste|copy) (it|the [\w ]+?) into Ghostly/gi, (_, verb, what) => `${keep(verb)} ${what} for the last step`],
+  // What is pasted never runs past an "and": Electrum's "copy the Signature and paste it into Ghostly" keeps its copy.
+  [/\b(paste|copy) (it|the (?:(?! and )[\w ])+?) into Ghostly/gi, (_, verb, what) => `${keep(verb)} ${what} for the last step`],
   [/\b(paste) (?=what it prints|the whole signature it prints|the <file>\.sig it writes)/gi, (_, verb) => `${keep(verb)} `],
 ];
 const inCliWords = (text: string) => APP_WORDS.reduce((t, [pattern, words]) => t.replace(pattern, words), text);
@@ -137,6 +141,15 @@ export function checkIdentityAdd(provider: string, signer: string | undefined, s
 
 function pruneDrafts(now = Date.now()) {
   for (const [id, draft] of drafts) if (now - draft.createdAt > IDENTITY_DRAFT_TTL_MS) drafts.delete(id);
+}
+
+/**
+ * What the engine's `begin` drops, dropped here when a draft began there: the old ones, then the oldest while as many
+ * as it keeps wait. An in-app proof's draft takes one of the engine's places too, though it is never kept here.
+ */
+function makeRoom() {
+  pruneDrafts();
+  while (drafts.size >= IDENTITY_MAX_DRAFTS) drafts.delete(drafts.keys().next().value!);
 }
 
 function canonical(p: IdentityProofProvider, subject: string): string {
@@ -233,13 +246,61 @@ const ownProofs = (ctx: ApiContext): IdentityProofView[] => node(ctx).identities
 
 /** The proof `identity remove` or `share` names: the engine does nothing for an id it does not know, and says nothing. */
 function ownProof(ctx: ApiContext, params: Params): string {
+  return ownProofView(ctx, params).id;
+}
+function ownProofView(ctx: ApiContext, params: Params): IdentityProofView {
   const id = str(params, "id", true);
-  if (!ownProofs(ctx).some((p) => p.id === id)) throw new CliError("not_found", `No identity proof ${shownValue(id)} (ghostly identity list)`);
-  return id;
+  const found = ownProofs(ctx).find((p) => p.id === id);
+  if (!found) throw new CliError("not_found", `No identity proof ${shownValue(id)} (ghostly identity list)`);
+  return found;
+}
+
+/**
+ * How a hint says to make a new proof of `proof`'s identity: the `identity add` line that proves it again (its subject
+ * given, as a proof made in two steps needs it), or the app when no signer of its provider runs here (a sign-in). An
+ * in-app signer's fields the subject does not fill are named as `identity add` asks for them: a NIP-46 signer's link
+ * on stdin. Without them the line was refused with a usage error.
+ */
+function remakeHint(proof: IdentityProofView): string {
+  const p = IDENTITY_PROVIDERS.find((found) => found.id === proof.provider);
+  const signer = p?.signers.find(headless);
+  if (!p || !signer) return "make a new one in the app and share that";
+  const line = `ghostly identity add ${p.id} ${shellWord(proof.subject, "<subject>")}`;
+  const needs = signer.kind === "in-app" ? (signer.fields ?? []).filter((f) => !f.optional && !(f.kind !== "secret" && f.label === p.subject?.label)) : [];
+  if (!needs.length) return `make a new one (${line}) and share that`;
+  const secrets = needs.filter((f) => f.kind === "secret");
+  const flags = needs.filter((f) => f.kind !== "secret").map((f) => ` --field ${f.name}=...`).join("");
+  const lines = secrets.map((f) => `the ${f.label.toLowerCase()} as a ${f.name}=... line`).join(" and ");
+  return `make a new one (${line} --signer ${signer.id}${flags}${secrets.length ? ` --stdin, with ${lines}` : ""}) and share that`;
+}
+
+/**
+ * The engine's check and keeping of a new proof (`completeIdentityProof`). Its refusals of the person's proof reached a
+ * bot as `engine`, a Ghostly failure to retry: a domain that does not publish the proof (a record not up yet) and a
+ * profile that holds as many proofs as it can are `refused`. A check that could not run is `unavailable` (errors.ts).
+ * A draft of `identity complete` the engine no longer keeps (it dropped it for an in-app proof's, which this map cannot
+ * always tell) is `not_found` as one this map does not hold, and is forgotten: it failed as `engine` on every retry.
+ */
+async function completed(ctx: ApiContext, draft: { draftId: string; evidence: unknown }): Promise<IdentityProofView> {
+  try { return await node(ctx).completeIdentityProof(draft); } catch (error) {
+    if (error instanceof IdentityDraftGone && drafts.delete(draft.draftId)) throw new CliError("not_found", NO_DRAFT);
+    if (error instanceof DomainCheckError) throw new CliError("refused", error.message);
+    if (error instanceof Error && error.message === "Remove an identity first") throw new CliError("refused", `${error.message} (ghostly identity list, then ghostly identity remove <id>)`);
+    throw error;
+  }
+}
+
+/**
+ * The proof `identity remove` names, as the chats it is still shared in: a one-shot starts those alone (api.ts
+ * `startOnceFound`). It started every saved chat and group, though the removal tells no other chat and no group holds
+ * a proof: 34 relay requests with 12 chats and 3 groups saved, for a proof shared nowhere that needs none.
+ */
+function removedFrom(ctx: ApiContext, params: Params): string[] {
+  return node(ctx).identities.sharedIn(ownProof(ctx, params));
 }
 
 /** What a one-shot looks up before any chat starts (api.ts `startOnceFound`). */
-export const IDENTITY_LOOKUPS: Record<string, Lookup> = { "identity.remove": ownProof };
+export const IDENTITY_LOOKUPS: Record<string, Lookup> = { "identity.remove": removedFrom };
 
 export const IDENTITY_METHODS: Record<string, Method> = {
   async "identity.providers"() {
@@ -286,10 +347,11 @@ export const IDENTITY_METHODS: Record<string, Method> = {
           throw new CliError("bad_request", `${signer.label} holds ${shown(subject)}, not ${shown(expected)}: nothing was signed`);
         }
         const { draftId, binding } = await begin(ctx, p, subject, params);
+        makeRoom();
         try {
           const evidence = await session.sign(identityStatement(binding));
           signed = true;
-          return await node(ctx).completeIdentityProof({ draftId, evidence });
+          return await completed(ctx, { draftId, evidence });
         } catch (error) {
           try { await node(ctx).cancelIdentityProof({ draftId }); } catch { /* already gone */ }
           throw error;
@@ -308,10 +370,24 @@ export const IDENTITY_METHODS: Record<string, Method> = {
       subject: checked.subject,
       ...(checked.days ? { validityDays: checked.days } : {}),
     });
+    // The engine dropped its oldest draft as this one began, refused next or not: this map forgets it too.
+    makeRoom();
     const statement = identityStatement(binding);
-    while (drafts.size >= IDENTITY_MAX_DRAFTS) drafts.delete(drafts.keys().next().value!);
+    const steps = signer.instructions(statement);
+    // A tool's steps with nothing to run or sign say why it cannot (a wallet and an address type it does not sign for):
+    // the app shows that beside its picker, the CLI refuses with the signers that can, and keeps no draft.
+    const signs = (i: SignerInstructions) => i.steps.some((s) => s.copy);
+    if (signer.kind === "external-tool" && !signs(steps)) {
+      try { await node(ctx).cancelIdentityProof({ draftId }); } catch { /* already gone */ }
+      const can = p.signers.filter((s) => {
+        if (s.kind !== "external-tool" || s.id === signer.id || !headless(s)) return false;
+        try { return signs(s.instructions(statement)); } catch { return false; }
+      });
+      const reason = inCliWords(steps.steps[0]?.text ?? `${signer.label} cannot make this proof`).replace(/\.$/, "");
+      throw new CliError("unavailable", `${reason}${can.length ? ` (here: --signer ${can.map((s) => s.id).join(" or ")})` : ""}`);
+    }
     drafts.set(draftId, { draftId, provider: p.id, signer: signer.id, binding, createdAt: Date.now() });
-    return { done: false, draft: draftId, provider: p.id, signer: signer.id, statement: statement.text, instructions: instructionsJson(signer, signer.instructions(statement), draftId), expiresInSeconds: IDENTITY_DRAFT_TTL_MS / 1000 };
+    return { done: false, draft: draftId, provider: p.id, signer: signer.id, statement: statement.text, instructions: instructionsJson(signer, steps, draftId), expiresInSeconds: IDENTITY_DRAFT_TTL_MS / 1000 };
   },
 
   /** Finishes a two-step proof: what the tool printed (external-tool), or nothing (publish: the engine looks it up). */
@@ -335,7 +411,7 @@ export const IDENTITY_METHODS: Record<string, Method> = {
       if (error instanceof CliError) throw error;
       throw new CliError("bad_request", error instanceof Error ? error.message : String(error));
     }
-    const proof = await node(ctx).completeIdentityProof({ draftId: draft.draftId, evidence });
+    const proof = await completed(ctx, { draftId: draft.draftId, evidence });
     drafts.delete(draft.draftId);
     return { done: true, proof: proofJson(proof) };
   },
@@ -357,7 +433,19 @@ export const IDENTITY_METHODS: Record<string, Method> = {
   async "identity.share"(ctx, params) {
     // The contact keeps the proof: a contact's own name or a prefix of its id never names the chat.
     const link = ownChatOf(ctx, params);
-    const id = ownProof(ctx, params);
+    const proof = ownProofView(ctx, params), id = proof.id;
+    // The engine refuses an expired proof in the app's words ("Make a new proof in your profile") as `engine`, a
+    // Ghostly failure to a script: said here as the refusal it is, with how to make a new one. At its end, as the engine.
+    if (proof.expiresAt <= Date.now() / 1000) {
+      const at = new Date(proof.expiresAt * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+      throw new CliError("refused", `This proof expired at ${at}, so it is not shown to a contact: ${remakeHint(proof)}`);
+    }
+    // The contact's app said which kinds it verifies: another one it would refuse, so it is refused here, as the app's picker does.
+    const verifies = link.identities?.contactProviders;
+    if (verifies && !verifies.includes(proof.provider)) {
+      const kind = IDENTITY_PROVIDERS.find((p) => p.id === proof.provider)?.label ?? proof.provider;
+      throw new CliError("refused", `Your contact's app cannot verify ${kind} yet, so this proof is not shown to them: share another kind (ghostly identity list)`);
+    }
     await node(ctx).shareIdentityProof({ linkId: link.id, id });
     return { chat: link.id, shared: id };
   },
@@ -386,7 +474,11 @@ export const IDENTITY_METHODS: Record<string, Method> = {
     const link = chatOf(ctx, params);
     const id = str(params, "id", true);
     if (!link.identities?.received.some((r) => r.id === id)) throw new CliError("not_found", `No identity proof ${shownValue(id)} from this contact (ghostly identity contact ${link.id})`);
-    await node(ctx).recheckIdentityProof({ linkId: link.id, id });
+    // The engine checks nothing without the network: try again once it is on, not a Ghostly failure.
+    await node(ctx).recheckIdentityProof({ linkId: link.id, id }).catch((error: unknown) => {
+      if (error instanceof Error && error.message.startsWith("Offline: ")) throw new CliError("unavailable", error.message);
+      throw error;
+    });
     return IDENTITY_METHODS["identity.contact"](ctx, { chat: link.id });
   },
 };

@@ -1,5 +1,6 @@
 import { REACTION_LIMITS, ReactionWindow, nextReactionNumber, reactionEmoji, reactionIsNewer, replySnippet, withoutAppLink, type WireReaction } from "@ghostly/core";
 import { replyRef } from "../shared/replies";
+import { isSystemLine } from "../shared/systemLines";
 import type { ReactionNote, ReactionNoteKind, StoredMessage, WaitingReaction } from "../shared/types";
 
 /*
@@ -199,7 +200,9 @@ export class Reactions {
       if (e === null) return { error: "A reaction is one emoji" };
       const target = await this.named(chat, messageId);
       const group = isGroup(chat), id = target && replyRef(target, group);
-      if (!target || !id) return { error: `That message is not in this ${group ? "group" : "chat"}, or takes no reaction` };
+      // A line the chat draws as the app's own (its joined line) takes none, as the app offers none on it (`replyTarget`);
+      // one said before it was refused can still be taken back.
+      if (!target || !id || (e && isSystemLine(target))) return { error: `That message is not in this ${group ? "group" : "chat"}, or takes no reaction` };
       const current = target.reactions?.me;
       if (!e && !current?.e) return { error: "No reaction of yours to take back" };
       let history: StoredMessage[] | undefined;
@@ -264,9 +267,11 @@ export class Reactions {
       if (seen.size > SEEN_PER_MEMBER) seen.delete(seen.keys().next().value!);
       // One already shown (a copy the newest above no longer holds) gives its place back. One that waits for its
       // message, or found no room to, is not shown: said again once its wait is over, it is taken, not called stale.
+      // Nor is a copy of one that waits still (`wait` calls it stale): that one too may be let go unshown.
       return this.take(chat, by, reaction).then(outcome => {
         if (outcome === "stale") pace.giveBack();
-        else if (outcome !== "applied" && seen.get(reaction.id) === reaction.n) seen.delete(reaction.id);
+        const unshown = outcome === "stale" ? this.waits(chat, by, reaction) : outcome !== "applied";
+        if (unshown && seen.get(reaction.id) === reaction.n) seen.delete(reaction.id);
         return outcome;
       });
     }
@@ -285,7 +290,7 @@ export class Reactions {
 
   /**
    * A reaction past what a group member's window takes: kept, the highest number per message, `REACTION_LIMITS.held` a
-   * group at most (the oldest go first), and taken when the window has room. The work stays what the window allows.
+   * group at most (the oldest of the member holding the most go first), and taken when the window has room. The work stays what the window allows.
    */
   private hold(chat: string, by: string, reaction: WireReaction, pace: ReactionWindow): ReactionOutcome {
     let group = this.held.get(chat);
@@ -298,10 +303,15 @@ export class Reactions {
     waiting.set(reaction.id, reaction);
     let count = 0;
     for (const member of group.values()) count += member.size;
-    for (const [member, reactions] of group) {
-      if (count <= REACTION_LIMITS.held) break;
-      while (count > REACTION_LIMITS.held && reactions.size) { reactions.delete(reactions.keys().next().value!); count--; }
-      if (!reactions.size && member !== by) group.delete(member);
+    // Past the room, the member holding the most gives its oldest (this one first among equals): one member's
+    // reactions leave the others theirs.
+    while (count > REACTION_LIMITS.held) {
+      let most = by;
+      for (const [member, reactions] of group) if (reactions.size > group.get(most)!.size) most = member;
+      const reactions = group.get(most)!;
+      reactions.delete(reactions.keys().next().value!);
+      count--;
+      if (!reactions.size && most !== by) group.delete(most);
     }
     this.takeLater(chat, by, pace);
     return waiting.has(reaction.id) ? "waiting" : "dropped";
@@ -464,6 +474,26 @@ export class Reactions {
     this.joined.delete(chat);
     clearTimeout(this.lookups.get(chat)?.timer);
     this.lookups.delete(chat);
+  }
+
+  /**
+   * `receive` for a group member's reaction, as the group's hubs count it taken or not (`MeshHubs.tookReaction`): a
+   * copy of one that still waits, for its message or for room, is `waiting` too, since the one it copies may yet be let
+   * go unshown.
+   */
+  async receiveInGroup(chat: string, by: string, reaction: WireReaction): Promise<ReactionOutcome> {
+    const outcome = await this.receive(chat, by, reaction);
+    return outcome === "stale" && this.waits(chat, by, reaction) ? "waiting" : outcome;
+  }
+
+  /**
+   * Whether `by`'s reaction to that message, numbered `reaction.n` or higher, still waits here (`receiveInGroup`); a
+   * hub's copy of it changes nothing until that wait ends (`GroupsHost.groupReactionWaits`).
+   */
+  waits(chat: string, by: string, reaction: WireReaction): boolean {
+    const now = this.now(), held = this.held.get(chat)?.get(by)?.get(reaction.id);
+    if (held && held.n >= reaction.n) return true;
+    return (this.waiting.get(chat) ?? []).some(w => w.by === by && w.reaction.id === reaction.id && w.reaction.n >= reaction.n && w.until > now);
   }
 
   /** A reaction to a message not here yet waits for it: in a 1:1 chat, on disk before it is confirmed (`keep`). */

@@ -67,7 +67,7 @@ export const EVERYTHING = ["package.json", "package-lock.json", "tools/patches/*
  * change outside `sources` still runs the tests whose relative imports reach it (testsReaching).
  * A test that reads a file from disk by its name (a config, a doc, a crate's Rust) is in no import graph: a change to
  * that file runs it (testsReading). `reads` (scripts only, whose tests name repository paths as data): the files its
- * tests read, listed instead.
+ * tests read outside `sources`, listed instead; its own files (a JSON list, a fixture) are found by their names.
  */
 export const UNIT_PROJECTS = [
   {
@@ -132,7 +132,7 @@ export const UNIT_PROJECTS = [
       "apps/desktop/src/{translate,translate_models}.rs": ["translationRuntimes"],
       "e2e/playwright.config.ts": ["e2eWorkflow"],
       ".github/security-allowlist.json": ["securityScanAllowlist"],
-      "rust-toolchain.toml": ["rustToolchain"],
+      "rust-toolchain.toml": ["rustToolchain", "irohWebBuild"],
       ".github/actions/node-npm/action.yml": ["npmCacheWorkflow"],
       "Cargo.toml": ["androidNativeWorkflow"],
       "{apps/desktop/tauri.e2e.conf.json,tsconfig.json}": ["desktopMacBuild"],
@@ -143,7 +143,7 @@ export const UNIT_PROJECTS = [
       "{eslint.config.mjs,tools/eslint/**}": ["eslintRules"],
       // The relays' servers run in their own folder (`spawn(process.execPath, ["server.mjs"], { cwd })`): no import.
       "infra/services/{push-relay,hyperdht-relay}/server.mjs": ["relayListen", "relayLogWriteError", "relaySettings", "relayStop"],
-      "infra/services/pkarr-relay/server.mjs": ["pkarrRelay"],
+      "{infra/services/pkarr-relay/server.mjs,packages/core/test/vectors/turn-record.json}": ["pkarrRelay"],
       "infra/services/hyperdht-relay/README.md": ["hyperdhtRelayLimitLines"],
       "infra/services/hyperdht-relay/{Dockerfile,docker-compose.yml}": ["relaySettings"],
       "apps/desktop/gen/android/app/src/main/AndroidManifest.xml": ["androidConfigChanges", "androidTaskAffinity"],
@@ -152,7 +152,10 @@ export const UNIT_PROJECTS = [
       "apps/web/public/app-frame.html": ["webAppsTestFlag"],
       "e2e/desktop/compat.spec.ts": ["fetchCompatDesktop"],
       "e2e/infra/docker-compose.yml": ["e2eInfra"],
-      "e2e/infra/sfu-token/package.json": ["sfuToken"],
+      // The macOS Desktop gate's test follows what the macOS specs, their setup and support and the voice check import
+      // and name.
+      "{e2e/desktop-macos/**,e2e/playwright.desktop-macos.config.ts,e2e/support/**,e2e/matrix/**,tools/scripts/voice-media/**}": ["ci-changes"],
+      "{e2e/infra/sfu-token,e2e/infra/atproto,infra/services/hyperdht-relay,infra/services/pkarr-relay}/{package.json,package-lock.json,Dockerfile}": ["sfuToken"],
       // Named through a list or a parameter, so the by-name guard can't see them.
       "{infra/docker-compose.yml,apps/website/docker-compose.yml}": ["composePorts"],
       "{packages/browser,packages/cli,native/transports/hyperdht,infra/services/hyperdht-relay}/{package.json,package-lock.json}": ["hyperdhtOneVersion"],
@@ -651,14 +654,29 @@ export function namedPaths(file, text) {
  * @returns {string[]} those test files, sorted
  */
 export function testsReading(changed, files) {
+  return filesNaming(changed, files, isTest);
+}
+
+/**
+ * The files in `files` that `keep` takes and that name one of `changed` by path (namedPaths), as testsReading.
+ *
+ * @param {string[]} changed
+ * @param {Record<string, string>} files  path → text
+ * @param {(path: string) => boolean} keep
+ * @param {boolean} [folders]  a folder named counts for the files in it (false: only the file's own name counts)
+ * @returns {string[]} sorted
+ */
+export function filesNaming(changed, files, keep, folders = true) {
   if (!changed.length) return [];
   const exact = new Set(changed);
-  // A test is read only when it holds the name of a changed file or of a folder one is in.
-  const words = [...new Set(changed.flatMap((p) => p.split("/")))];
+  // A file is read only when it holds the name of a changed file or of a folder one is in.
+  const words = [...new Set(changed.flatMap((p) => (folders ? p.split("/") : [p.split("/").pop()])))];
+  // The folders a changed file is in, at every depth: one lookup per folder named, not one pass over `changed`.
+  const above = new Set(folders ? changed.flatMap((p) => p.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))) : []);
   const out = [];
   for (const [path, text] of Object.entries(files)) {
-    if (!isTest(path) || !words.some((w) => text.includes(w))) continue;
-    if (namedPaths(path, text).some((n) => exact.has(n.path) || (n.dir && changed.some((c) => c.startsWith(`${n.path}/`))))) out.push(path);
+    if (!keep(path) || !words.some((w) => text.includes(w))) continue;
+    if (namedPaths(path, text).some((n) => exact.has(n.path) || (n.dir && above.has(n.path)))) out.push(path);
   }
   return out.sort();
 }
@@ -839,11 +857,23 @@ export function plan({ changed: all, inventory, e2eFiles, codeFiles, packages, s
     // deleted (or renamed away: the diff has no renames) inside `sources`: vitest is given only files that exist.
     const outside = [...code.filter((c) => !c.exists || !match(p.sources, c.path)).map((c) => c.path), ...coreDependents.filter((f) => !match(p.sources, f))];
     const viaPath = outside.length && codeFiles ? testsReaching(outside, codeFiles, p.tests, packages).filter((f) => !direct.includes(f) && !viaCore.includes(f)) : [];
+    // Its own files are read from disk too (test-durations.json, a fixture, a shell script a test runs): `vitest
+    // related` finds no test for those, so a changed one under `sources` runs the tests naming it, and the tests
+    // importing a script that names a changed non-code one (test-shards.mjs reads integration-tests.json). Found, not
+    // listed: `reads` holds only the files outside `sources`, whose names its tests also write as made-up data. By the
+    // file's own name only: a test naming tools/scripts or its test folder as a whole would run on every change.
+    const own = p.reads && codeFiles ? all.map((c) => c.path).filter((f) => match(p.sources, f)) : [];
+    const ownReaders = own.length
+      ? [
+        ...filesNaming(own, codeFiles, (f) => isTest(f) && match(p.tests, f), false),
+        ...testsReaching(filesNaming(own.filter((f) => !/\.[cm]?[jt]sx?$/.test(f)), codeFiles, (f) => !isTest(f) && match(p.sources, f), false), codeFiles, p.tests, packages),
+      ]
+      : [];
     // A deleted file counts too: the test that reads it fails. So does a package.json whose "scripts" alone changed.
     const read = Object.entries(p.reads ?? {})
       .filter(([glob]) => all.some((c) => match([glob], c.path)))
       .flatMap(([, names]) => names.map((n) => `tools/scripts/test/${n}.test.ts`))
-      .concat(p.reads ? [] : readers.filter((f) => match(p.tests, f)))
+      .concat(p.reads ? ownReaders : readers.filter((f) => match(p.tests, f)))
       .filter((f, i, all) => all.indexOf(f) === i && !direct.includes(f) && !viaCore.includes(f) && !viaPath.includes(f));
     const strings = p.strings && codeFiles ? usingStrings(changed.map((c) => c.path), codeFiles, p.strings).filter((f) => ![...direct, ...viaCore, ...viaPath, ...read].includes(f)) : [];
     const files = [...direct, ...viaCore, ...viaPath, ...read, ...strings];

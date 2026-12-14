@@ -12,7 +12,7 @@ import { useGroupCallDevices } from "../hooks/useCallDevices";
 import { useHandler } from "../hooks/useHandler";
 import { useCallService } from "../lib/callService";
 import { useCallOnLockScreen } from "../lib/callUnderLock";
-import { askGroupCallPass, groupCallOf, groupCallProblem, PASS_REFRESH_LEAD_S, passRefreshInMs, passRefused, type GroupCallPass } from "../lib/groupCallPass";
+import { askGroupCallPass, groupCallOf, groupCallProblem, passRefreshInMs, passRefused, type GroupCallPass } from "../lib/groupCallPass";
 import { focus } from "../lib/connection";
 import { askGroupCallKey, canSealCallMedia, groupCallSealed, groupCallSealProblem } from "../lib/groupCallPass";
 import { useEngineValue } from "../lib/engineState";
@@ -54,8 +54,8 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
   /** The pass the room was joined with: it stays while in the room, since a new token would leave and join again. */
   const [joined, setJoined] = useState<GroupCallPass | null>(null);
   /**
-   * The newest pass, asked again before it runs out, for joining again after a drop without asking the node. Only while
-   * the group's node is still the one it came from: the admin naming another one makes the next Join call ask that one.
+   * The newest pass, asked again before it runs out, for joining the same room again while in the call (`newest`).
+   * Join call never takes it: each asks the node, which applies what the admin did since (WISP 602 § Moderation).
    */
   const held = useRef<{ pass: GroupCallPass; until: number; sfu: string | undefined } | null>(null);
   const sfu = groupCallOf(group)?.sfu;
@@ -105,9 +105,12 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
   useEffect(() => { if (!relayOnly) setNoRelay(false); }, [relayOnly]);
 
   const hold = (pass: GroupCallPass, from: string | undefined) => { held.current = { pass, until: Date.now() + pass.expiresIn * 1000, sfu: from }; };
-  const enter = (pass: GroupCallPass) => {
-    // A 1:1 call answered while the pass was asked for: it ends first, as on pressing Join call, the pass kept for it.
+  /** The node the room was joined through: the in-call refresh asks only that one. */
+  const joinedFrom = useRef<string | undefined>(undefined);
+  const enter = (pass: GroupCallPass, from: string | undefined) => {
+    // A 1:1 call answered while the pass was asked for: it ends first, as on pressing Join call, and the node is asked again then.
     if (otherCallOn(key)) return setAskEnd(true);
+    joinedFrom.current = from;
     if (!relayOnly || groupCallRelayConfig(pass.iceServers).iceServers?.length) return setJoined(pass);
     setNoRelay(true);
     setProblem(noRelayProblem);
@@ -116,15 +119,14 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
     setProblem(null);
     if (unsealable) return setProblem(noSealingProblem);
     if (sealed && !(await takeKey())) return;
-    const kept = held.current;
-    if (kept && kept.sfu === sfu && kept.until - Date.now() > PASS_REFRESH_LEAD_S * 1000) return enter(kept.pass);
+
     setAsking(true);
     try {
       const from = sfu;
       const pass = await askGroupCallPass(groupId);
       setRemoved(false);
       hold(pass, from);
-      enter(pass);
+      enter(pass, from);
     } catch (cause) {
       setProblem(removed && passRefused(cause) ? removedProblem : groupCallProblem(cause, t));
     } finally {
@@ -140,7 +142,7 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
     else void join();
   };
   // Pressed while in the call (its small window leaves the header in reach): the window opens whole again. Joining
-  // anew would take the newer pass held, so the room was left and joined again in front of everyone.
+  // anew would take a new pass, so the room was left and joined again in front of everyone.
   const [raised, setRaised] = useState(0);
   const press = () => {
     if (asking) return;
@@ -157,13 +159,19 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
   // Only the group's admin moderates its call; the node checks it again on its roster.
   const moderator = group.isAdmin ? { groupId, inGroup } : undefined;
 
+  // The next pass is asked only of the node the room was joined through: another one the admin names meanwhile is
+  // asked on the next Join call, after Hide my IP's question for it, never by this refresh on its own.
   useEffect(() => {
     if (!joined) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     const ask = async () => {
+      const from = sfuNow.current;
+      if (from !== joinedFrom.current) {
+        timer = setTimeout(ask, REFRESH_RETRY_MS);
+        return;
+      }
       try {
-        const from = sfuNow.current;
         const pass = await askGroupCallPass(groupId);
         if (!live) return;
         hold(pass, from);
@@ -268,12 +276,13 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
       {/* A phone with its label, in the call's colour (as Answer): a camera alone read as "start a video call". The label
           folds away in a header under 640 px, the phone in its pill staying: under it, beside Share link's label, it
           left a long group name 35 px in Portuguese at 540. In forced colors the tint is dropped: its border, see-through until then, keeps the pill, in the room it always
-          took, so nothing beside it moves. With nobody in the call, the phone alone, as a 1:1 chat's call button. */}
+          took, so nothing beside it moves. With nobody in the call, the phone alone, as a 1:1 chat's call button. A thumb's
+          44 px on any touch screen (`touch:`), a phone on its side too, as the header's Share and ⋮. */}
       <button ref={button} type="button" onClick={press} {...working(asking)} {...(blocked && { "aria-disabled": true })} data-testid="group-call-join" data-call={look}
         title={inCall ?? label} aria-label={label} aria-describedby={described}
         className={look === "off"
-          ? `inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-full border border-transparent text-text-secondary transition-colors hover:bg-surface-hover hover:text-accent aria-disabled:opacity-40 forced-colors:border-[color:ButtonText] forced-colors:aria-disabled:border-[color:GrayText] max-md:min-h-[44px] max-md:min-w-[44px] ${focus}`
-          : `inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent/15 px-[11px] text-sm font-semibold text-accent transition-colors hover:bg-accent/20 hover:text-accent-hover aria-disabled:opacity-40 forced-colors:border-[color:ButtonText] forced-colors:aria-disabled:border-[color:GrayText] max-md:min-h-[44px] max-md:min-w-[44px] max-md:px-[9px] ${focus}`}>
+          ? `inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-full border border-transparent text-text-secondary transition-colors hover:bg-surface-hover hover:text-accent aria-disabled:opacity-40 forced-colors:border-[color:ButtonText] forced-colors:aria-disabled:border-[color:GrayText] touch:min-h-[44px] touch:min-w-[44px] ${focus}`
+          : `inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent/15 px-[11px] text-sm font-semibold text-accent transition-colors hover:bg-accent/20 hover:text-accent-hover aria-disabled:opacity-40 forced-colors:border-[color:ButtonText] forced-colors:aria-disabled:border-[color:GrayText] touch:min-h-[44px] touch:min-w-[44px] touch:px-[9px] ${focus}`}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
           <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
         </svg>
@@ -286,9 +295,9 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
       {problem && <div id={`${id}-problem`} data-testid="group-call-problem" className="absolute end-0 top-full max-md:fixed max-md:left-[max(0.5rem,env(safe-area-inset-left))] max-md:right-[max(0.5rem,env(safe-area-inset-right))] max-md:top-[calc(3.5rem_+_env(safe-area-inset-top))] max-md:w-auto z-40 mt-2 w-[min(18rem,calc(100vw-1rem))] max-h-[calc(100dvh_-_4.5rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))] overflow-y-auto rounded-xl border border-border bg-panel-header p-3 shadow-xl">
         <Notice problem={problem} testId="group-call-problem-notice" />
         <div className="mt-2 flex flex-wrap justify-end gap-2 text-xs">
-          <button type="button" onClick={() => { setProblem(null); button.current?.focus(); }} className={`min-h-8 rounded-md px-2 text-text-secondary hover:bg-surface-hover max-md:min-h-11 ${focus}`}>{t("common.close")}</button>
+          <button type="button" onClick={() => { setProblem(null); button.current?.focus(); }} className={`min-h-8 rounded-md px-2 text-text-secondary hover:bg-surface-hover touch:min-h-11 ${focus}`}>{t("common.close")}</button>
           {/* It goes with the box as it asks again: the focus on Join call first, as Close's, or it fell to the page. */}
-          {!blocked && <button type="button" onClick={() => { button.current?.focus(); void join(); }} data-testid="group-call-retry" className={`min-h-8 rounded-md px-2 font-semibold text-accent hover:bg-surface-hover max-md:min-h-11 ${focus}`}>{t("calls.group.retry")}</button>}
+          {!blocked && <button type="button" onClick={() => { button.current?.focus(); void join(); }} data-testid="group-call-retry" className={`min-h-8 rounded-md px-2 font-semibold text-accent hover:bg-surface-hover touch:min-h-11 ${focus}`}>{t("calls.group.retry")}</button>}
         </div>
       </div>}
       {joined && <GroupCallView call={call} groupName={group.name || t("group.chat.unnamed")} canShareScreen={canShareScreen} nameOf={nameOf} raised={raised} moderator={moderator} connected={call.status === "connected"} devices={devices}
@@ -343,3 +352,6 @@ function EndOtherCallDialog({ onClose, onConfirm }: { onClose(): void; onConfirm
     </div>
   </dialog>, document.body);
 }
+
+// Re-exported so the group-call buttons are found together; the P2P one is wired into a screen in a later change.
+export { P2PGroupCallButton } from "./P2PGroupCallButton";

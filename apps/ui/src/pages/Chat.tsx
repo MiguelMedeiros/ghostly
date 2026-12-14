@@ -154,7 +154,8 @@ import { RoutineStack } from "../components/chat/RoutineCard";
 import { scrollIntoViewGently } from "../lib/motion";
 import { MessageAnnouncer } from "../components/chat/MessageAnnouncer";
 import { usePageShown } from "../hooks/usePageShown";
-import { clearChatNotification, clearExtensionNotices } from "../lib/notifications";
+import { clearChatNotification } from "../lib/notifications";
+import { forgetChatNotices } from "../lib/chatNotices";
 import { closeWakeNotices } from "../lib/wakePush";
 import { useWindowAway, windowAway } from "../lib/windowAway";
 import { showChatOnScreen } from "../lib/appBadge";
@@ -645,29 +646,31 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const appCovers = useChatAppCovers(appHere);
   // An app the person opened here from the Apps page (its chat picker): opened once this chat shows, as + → Apps opens
   // one. What went wrong shows in + → Apps; while an app covers the chat (+ → Apps with it), on a card over that app.
-  const [appsError, setAppsError] = useState<string | null>(null);
+  // Each failure is its own object: + → Apps, open meanwhile, says the same reason again for another open that failed.
+  const [appsError, setAppsError] = useState<{ why: string } | null>(null);
   const { toast: appWhy, show: showAppWhy, dismiss: dismissAppWhy } = useToast();
   const sayAppWhy = useCallback((why: string, title: string) => {
     if (appHere) showAppWhy(why, { title: appWithContact(title, appHere, t) });
   }, [appHere, showAppWhy, t]);
   const openRequested = useOpenRequested(appHere);
-  const blockedNow = useRef(!!chatLink?.blocked);
-  blockedNow.current = !!chatLink?.blocked;
+  // Nothing opens with a blocked contact, nor in a chat stopped on a key change (`chatStop`): + → Apps says why.
+  const appsStopped = !!chatLink?.blocked || !!chatStop;
+  const blockedNow = useRef(appsStopped);
+  blockedNow.current = appsStopped;
   useEffect(() => {
     if (!visible || !appHere || !openRequested) return;
     const request = takeOpenRequest(appHere);
     if (!request) return;
-    // Nothing opens with a blocked contact: + → Apps says why.
-    if (chatLink?.blocked) { setShowApps(true); return; }
+    if (appsStopped) { setShowApps(true); return; }
     void openAppInChat(request.app, appHere, request.options).catch(async (e: unknown) => {
       // Refused as the contact was blocked meanwhile (the chat did not close): + → Apps says only that.
       if (blockedNow.current) { setShowApps(true); return; }
       const { appErrorText } = await import("../lib/apps/errors");
       const why = appErrorText(e, t);
       if (chatAppOver(appHere)) sayAppWhy(why, request.app.title);
-      else { setAppsError(why); setShowApps(true); }
+      else { setAppsError({ why }); setShowApps(true); }
     });
-  }, [visible, appHere, openRequested, chatLink?.blocked, t, sayAppWhy]);
+  }, [visible, appHere, openRequested, appsStopped, t, sayAppWhy]);
   /**
    * The message of mine the composer edits (WISP 400 § Edits): a paired chat's only. Only while the chat has it: deleted
    * meanwhile (from its own ⋮, or for everyone), the edit ends, its words with it, and the draft set aside comes back.
@@ -935,10 +938,16 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   // in the chat's notice, as a group's, for the chat it was about (another chat opened on this page shows none).
   const [refused, setRefused] = useState<{ sessionId: string; problem: Problem } | null>(null);
   const refusal = refused?.sessionId === sessionId ? refused.problem : null;
+  // Gone once the chat is left, as a group's: the page stays for each chat opened, and said it again hours later.
+  useEffect(() => { if (!visible) setRefused(null); }, [visible]);
+  // So is one the engine answers once the chat was left: nobody saw it asked, and it came back with the chat.
+  const onScreen = useRef(visible);
+  onScreen.current = visible;
   const sayRefusal = (call: Promise<{ error?: string | null }>) => {
     const about = sessionId;
     setRefused(null);
-    void call.then(result => { if (result.error) throw new Error(result.error); }).catch(e => setRefused({ sessionId: about, problem: problemText(e, t) }));
+    void call.then(result => { if (result.error) throw new Error(result.error); })
+      .catch(e => { if (onScreen.current) setRefused({ sessionId: about, problem: problemText(e, t) }); });
   };
   // Reactions (WISP 400 § Reactions): the engine keeps them and tells the contact; a failure leaves the chips as they were.
   const react = useHandler((messageId: string, emoji: string) => {
@@ -969,8 +978,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       if (ringsIn) webrtc.rejectCall();
       deleteSession(params.sessionId);
       setChatFolder(params.sessionId, undefined);
-      // Chrome keeps the extension's notifications past the page: a click on one opened a chat that is not there.
-      void clearExtensionNotices(params.sessionId);
+      // Its notifications stay in the system's list past the page (the chat may be off screen, under a ringing card):
+      // a tap on one opened a chat that is not there.
+      forgetChatNotices(params.sessionId, chatPath(params.sessionId));
       stopPlayingFrom(chatPath(params.sessionId), true);
       // The chat list keeps its own copy: without this it shows the deleted chat until its next refresh.
       window.dispatchEvent(new Event("session-updated"));
@@ -1094,7 +1104,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         <div className="flex items-center gap-3 max-md:gap-1 min-w-0">
           <button
             onClick={nav.up}
-            className={`md:hidden ${phoneHeader ? "w-[44px] max-[340px]:w-[36px] h-[44px] tap-target" : "w-9 h-11"} flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0`}
+            className={`md:hidden ${phoneHeader ? "w-[44px] max-[340px]:w-[36px] h-[44px] tap-target" : "w-[44px] h-[44px]"} flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0`}
             title={t("common.back")}
             data-testid="chat-back"
           >
@@ -1208,13 +1218,14 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
           <CallButtons audioRef={callButtonRef} phone={phoneHeader} blocked={callBlocked} busy={callBusy} onCall={startCall} />
           {/* Only while a bot's card is here (WISP 405 · Status Cards). */}
           <TasksButton rows={cardRows} open={tasksOpen} onOpenChange={setTasksOpen} returnFocus={phoneHeader ? optionsRef : undefined} />
-          {/* Options dropdown */}
+          {/* Options dropdown. With every button in the row, a thumb's 44 px on a touch screen (`touch:`: a phone on its
+              side, a tablet). */}
           <div className="relative" ref={menuRef}>
             <button
               ref={optionsRef}
               onClick={() => setMenuOpen(!menuOpen)}
               onKeyDown={openOnArrow(() => setMenuOpen(true))}
-              className={`relative ${phoneHeader ? "w-[44px] h-[44px] flex items-center justify-center" : "p-2 max-md:px-1.5 max-md:py-2.5"} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer`}
+              className={`relative ${phoneHeader ? "w-[44px] h-[44px] flex items-center justify-center" : "p-2 touch:p-0 touch:w-[44px] touch:h-[44px] touch:flex touch:items-center touch:justify-center"} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer`}
               title={t("chat.options")}
               aria-haspopup="true"
               aria-expanded={menuOpen}
@@ -1576,7 +1587,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
 
       {showApps && appsOn && chatLink && params && (
         <Suspense fallback={null}>
-          <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={!!chatLink.blocked} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
+          <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={appsStopped} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
             waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
         </Suspense>
       )}

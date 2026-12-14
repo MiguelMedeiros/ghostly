@@ -325,6 +325,30 @@ describe("MessageBubble: a picture link under each shell's img-src", () => {
     expect(fetched).toHaveBeenCalledTimes(2);
   });
 
+  it("my own picture link that failed is asked again when the clock was set back since, and kept failed within its wait otherwise", async () => {
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 404 }));
+    const url = "https://cdn.example.com/photos/cat.png";
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const draw = async () => {
+      const { unmount } = bubble({ text: url, sender: "me" });
+      expect(await screen.findByRole("link", { name: url })).toHaveAttribute("href", url);
+      // The failure is dated once the read is done.
+      await act(async () => {});
+      unmount();
+    };
+    await draw();
+    expect(fetched).toHaveBeenCalledTimes(1);
+    // Four minutes on, the clock untouched: the failure is still kept.
+    now += 4 * 60_000;
+    await draw();
+    expect(fetched).toHaveBeenCalledTimes(1);
+    // The device's clock goes back an hour: the failure is dated after now, and is not kept for the whole hour.
+    now -= 60 * 60_000;
+    await draw();
+    expect(fetched).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ["a chat", {}],
     ["a group", { linkId: "group:g1" }],

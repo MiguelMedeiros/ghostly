@@ -12,7 +12,7 @@ import type { SparkNetwork, WalletNetwork } from "@ghostly/core";
 import type { ProfileChoice } from '../profiles/public';
 import type { ProofChallenge, ProofEvidence, ProofAdapter } from "@ghostly/core";
 import type { LinkParams, LinkPreview, PairedTransport, DeliveryMode } from "@ghostly/core";
-import type { CardIndexRow, CashuInspection, CashuOnchainQuoteRequest, CashuOnchainQuoteView, CashuOnchainSwapView, CashuOnchainWithdrawRequest, CompanionPairParams, CompanionStatusView, CompanionSyncResultView, EngineState, MessageDetailsView, MessageFile, MessagePage, PendingOnchainSwapView, PublicGraphView, PublicPostImageView, PublicPostsView, SavedMessage, SettingsPatch, StoredMessage, WalletCreate, WalletInstanceView, WalletRemove, WalletTestCoins, WalletType, TestCoinsResult, WakeSubscription } from "./types";
+import type { CardIndexRow, CashuInspection, CashuOnchainQuoteRequest, CashuOnchainQuoteView, CashuOnchainSwapView, CashuOnchainWithdrawRequest, CompanionPairParams, CompanionStatusView, CompanionSyncResultView, EngineState, GroupP2PCallPresence, GroupP2PCallSignal, GroupP2PCallSignalIn, MessageDetailsView, MessageFile, MessagePage, PendingOnchainSwapView, PublicGraphView, PublicPostImageView, PublicPostsView, SavedMessage, SettingsPatch, StoredMessage, WalletCreate, WalletInstanceView, WalletRemove, WalletTestCoins, WalletType, TestCoinsResult, WakeSubscription } from "./types";
 import type { NostrDraft, NostrDraftRequest, NostrLookupRequest, NostrLookupResult, NostrNoteView, NostrPublishResult } from "../nostr/types";
 import type { MessageChanges } from "./messageChanges";
 import type { GroupCallModerationAct, GroupCallSource, PlsMarketListingFrame, PlsMarketListingType } from "@ghostly/core";
@@ -387,6 +387,18 @@ export interface EngineApi {
    */
   setGroupTyping(params: { groupId: string; typing: boolean; kind?: TypingKind; status?: string }): void;
   /**
+   * This side came into a group's call without a call node, is still there (every 10 s, and whenever what it
+   * sends changes), or left it (WISP 603): said sealed on the group's open edges, never stored. False when a join finds
+   * the call full, or the group cannot carry it (a community, not active).
+   */
+  sendGroupP2PCallPresence(params: { groupId: string; presence: GroupP2PCallPresence }): boolean;
+  /**
+   * A WebRTC signal for one member in that call, on the edge to it alone; its SDP and candidates checked first (relay
+   * candidates alone with Hide my IP). False when it did not go. The members' signals for this side come as
+   * `group-call-p2p-signal` events.
+   */
+  sendGroupP2PCallSignal(params: { groupId: string; signal: GroupP2PCallSignal }): boolean;
+  /**
    * The person is using the app (`active`, on input: a key, a click, a touch), or a page knows they left (`idle`). The
    * engine says `idle` by itself 10 minutes after the last `active` (WISP 401 § Presence and status). Nothing is said
    * before a page's first word, nor while Settings `sharePresence` is off. `null` takes it back: frames say no
@@ -710,6 +722,8 @@ export interface EngineApi {
   appFetchFiles(params: { ref: string }): import("../engine/apps").AppRunStatus;
   /** The runner's entry, from the bundle checked again; refused when revoked, and when removed unless `runAnyway`. */
   appEntry(params: { ref: string; runAnyway?: boolean }): import("../engine/apps").AppRunEntry;
+  /** Refused with `stopped` once the version a frame runs (`digest`) is revoked, or removed unless run anyway: as its storage is. */
+  appRunnable(params: { ref: string; digest?: string }): void;
   /** One file of an installed app (`ghostly.file(path)`). */
   appFile(params: { ref: string; path: string; digest?: string }): Uint8Array;
   /** Where that file lies in this device's file storage, for a client that hands its bytes over itself; null where it cannot. */
@@ -828,6 +842,8 @@ export type EngineEvent =
   /** What changed in a history the client was sent whole already (`applyMessageChanges`): only those rows. */
   | ({ kind: "message-changes"; linkId: string } & MessageChanges)
   | { kind: "call-signal"; linkId: string; signal: string }
+  /** A member's WebRTC signal for this side's session in a group's call without a call node (WISP 603), checked; never stored. */
+  | { kind: "group-call-p2p-signal"; groupId: string; signal: GroupP2PCallSignalIn }
   /** Another page on this engine answered or declined the contact's call ringing in that chat: it rings here no more. */
   | { kind: "call-handled"; linkId: string }
   /** A contact's mini-app frame in a 1:1 chat (`apps/1`, WISP 1200 § In a chat), already checked; never stored. */

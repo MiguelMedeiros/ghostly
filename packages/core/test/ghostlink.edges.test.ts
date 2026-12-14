@@ -13,6 +13,10 @@ import { createChannelPair } from "./helpers";
 import { SESSION_RECEIVE_PENDING } from "../src/pairedSession";
 import { IDENTITY_FRAME_LIMIT, IDENTITY_FRAME_WINDOW_MS } from "../src/identityProofs";
 import { CALL_RATE_WINDOW_MS, CALL_RECEIVE_LIMIT } from "../src/pairedCalls";
+import { SESSION_CAPABILITIES_FRAME } from "../src/pairedCapabilities";
+import { reactionFrame } from "../src/reactions";
+import { pinFrame } from "../src/pins";
+import { editFrame } from "../src/pairedEdits";
 
 // covers: chat.paired.session, chat.paired.send, chat.paired.receipts, chat.paired.reconnect, chat.paired.nickname-sync, chat.legacy.send, core.liveness, core.capabilities, transport.switch, payments.chat.frames
 
@@ -1476,14 +1480,27 @@ describe("native transports", () => {
 describe("changing transport on an open session", () => {
   const binding: NativeBinding = { transport: "iroh/1", context: "d".repeat(64), identities: ["a".repeat(64), "b".repeat(64)] };
 
-  /** Two links open over WebRTC that can also reach each other over iroh, through an in-memory "network". */
-  function switchable(dialFails = false, side: Side = {}) {
+  /**
+   * Two links open over WebRTC that can also reach each other over iroh, through an in-memory "network". The frame kinds
+   * in `held` that A sends on iroh wait until `release()`. `sideB` is B's alone, over `side`.
+   */
+  function switchable(dialFails = false, side: Side = {}, held = new Set<string>(), sideB: Side = {}) {
     const invitation = createLink();
     const onPairingStateA = vi.fn(), onPairingStateB = vi.fn(), onMessageB = vi.fn(), onPeerNickB = vi.fn();
+    const onReactionB = vi.fn(async () => true), onPinB = vi.fn(async () => true), onMessageEditB = vi.fn(async () => true);
+    const onGroupFrameB = vi.fn(), onGroupsSupportB = vi.fn();
     const links = [
       makeLink(invitation.mine, { ...side, native: { preferred: "webrtc/1", fallback: true }, events: { onMessage: vi.fn(), onPairingState: onPairingStateA } }),
-      makeLink(invitation.invite, { ...side, native: { preferred: "webrtc/1", fallback: true }, events: { onMessage: onMessageB, onPairingState: onPairingStateB, onPeerNick: onPeerNickB } }),
+      makeLink(invitation.invite, { ...side, ...sideB, native: { preferred: "webrtc/1", fallback: true }, events: { onMessage: onMessageB, onPairingState: onPairingStateB, onPeerNick: onPeerNickB, onReaction: onReactionB, onPin: onPinB, onMessageEdit: onMessageEditB, onGroupFrame: onGroupFrameB, onGroupsSupport: onGroupsSupportB } }),
     ];
+    const waiting: (() => void)[] = [];
+    const hold = (end: FrameChannel) => {
+      const send = end.send.bind(end);
+      end.send = data => {
+        if (typeof data === "string" && held.has(data.match(/^{"t":"([^"]+)"/)?.[1] ?? "")) waiting.push(() => send(data));
+        else send(data);
+      };
+    };
     /** Each side's end of the iroh connection, once one was dialled. */
     const iroh: (FrameChannel | undefined)[] = [undefined, undefined];
     const endpoints = links.map(() => ({ transport: "iroh/1" as const, descriptor: IROH_N, onConnection: null, onDescriptor: null,
@@ -1495,6 +1512,7 @@ describe("changing transport on an open session", () => {
         if (dialFails) throw new Error("iroh: no route");
         const [mine, theirs] = createChannelPair();
         iroh[i] = mine; iroh[1 - i] = theirs;
+        hold(iroh[0]!);
         queueMicrotask(() => endpoints[1 - i].onConnection({ channel: theirs, binding }));
         return { channel: mine, binding };
       };
@@ -1503,7 +1521,8 @@ describe("changing transport on an open session", () => {
     const [ca, cb] = createChannelPair();
     (links[0] as unknown as Internal).attach(ca);
     (links[1] as unknown as Internal).attach(cb);
-    return { a: links[0], b: links[1], ca, cb, dials, iroh, onPairingStateA, onPairingStateB, onMessageB, onPeerNickB };
+    const release = () => { held.clear(); for (const send of waiting.splice(0)) send(); };
+    return { a: links[0], b: links[1], ca, cb, dials, iroh, onPairingStateA, onPairingStateB, onMessageB, onPeerNickB, onReactionB, onPinB, onMessageEditB, onGroupFrameB, onGroupsSupportB, release };
   }
   const transportOf = (state: ReturnType<typeof vi.fn>) => state.mock.lastCall?.[0]?.transport;
 
@@ -1622,6 +1641,59 @@ describe("changing transport on an open session", () => {
     expect(t.onPeerNickB).toHaveBeenLastCalledWith("Alice newest");
     expect(t.b.presence.nick).toBe("Alice newest");
   }, 60_000);
+
+  it("a reaction, a pin and an edit the contact sent on the old session are read while it retires, before the contact says its features on the new one", async () => {
+    const t = switchable(false, { reactionsSupport: true, pinSupport: true, editSupport: true }, new Set([SESSION_CAPABILITIES_FRAME]));
+    await vi.waitFor(() => { expect(t.b.supportsReactions && t.b.supportsPins && t.b.supportsEdits).toBe(true); });
+    await t.a.setTransportPreference("iroh/1", false);
+    await vi.waitFor(() => { expect(transportOf(t.onPairingStateA)).toBe("iroh/1"); expect(transportOf(t.onPairingStateB)).toBe("iroh/1"); });
+    // B moved and forgot what A offers; A's word on iroh has not come yet. A's last frames on WebRTC come now.
+    expect(t.b.supportsReactions).toBe(false);
+    const id = newId();
+    t.ca.send(reactionFrame({ id, e: "❤️", n: 1 }));
+    t.ca.send(pinFrame({ id, n: Date.now() }));
+    t.ca.send(editFrame({ id, e: 1, ts: Date.now(), m: "fixed" }));
+    const barrier = newId();
+    t.ca.send(JSON.stringify({ t: "paired-message", id: barrier, ts: 1, m: "barrier" }));
+    await vi.waitFor(() => expect(t.onMessageB).toHaveBeenCalledWith(expect.objectContaining({ id: barrier })));
+    t.release();
+    await vi.waitFor(() => expect(t.b.supportsReactions).toBe(true));
+    expect([t.onReactionB, t.onPinB, t.onMessageEditB].map(f => f.mock.calls.length)).toEqual([1, 1, 1]);
+  });
+
+  it("a group's frames the member sent on the old session are read while it retires, and nothing else of the group's upkeep", async () => {
+    const t = switchable(false, { groupsSupport: true });
+    await vi.waitFor(() => expect(t.b.groupsSupport).toBe(true));
+    const g = "g".repeat(22);
+    t.ca.send(JSON.stringify({ t: "group-msg", g, n: 0 }));
+    await vi.waitFor(() => expect(t.onGroupFrameB).toHaveBeenCalledTimes(1));
+    await t.a.setTransportPreference("iroh/1", false);
+    await vi.waitFor(() => { expect(transportOf(t.onPairingStateA)).toBe("iroh/1"); expect(transportOf(t.onPairingStateB)).toBe("iroh/1"); });
+    // B moved; A's last frames on WebRTC come now: a message, a reaction, an edit, a pin, its sync and its typing.
+    const kinds = ["group-msg", "group-react", "group-edit", "group-pin", "group-sync", "group-typing"];
+    kinds.forEach((kind, n) => t.ca.send(JSON.stringify({ t: kind, g, n: n + 1 })));
+    // Not a group's frame: what the contact says of its groups is the session's, and the old one's word is not read.
+    t.ca.send(JSON.stringify({ t: "paired-groups", v: [2] }));
+    const barrier = newId();
+    t.ca.send(JSON.stringify({ t: "paired-message", id: barrier, ts: 1, m: "barrier" }));
+    await vi.waitFor(() => expect(t.onMessageB).toHaveBeenCalledWith(expect.objectContaining({ id: barrier })));
+    expect(t.onGroupFrameB.mock.calls.slice(1).map(([frame]) => frame)).toEqual(kinds.map((kind, n) => ({ t: kind, g, n: n + 1 })));
+    expect(t.b.groupsSupport).toBe(true);
+    expect(t.onGroupsSupportB).not.toHaveBeenCalledWith(false);
+  });
+
+  it("a group frame on the old session is still dropped when the contact never said groups", async () => {
+    const t = switchable(false, {}, new Set(), { groupsSupport: true });
+    await vi.waitFor(() => expect(t.a.isDataLinkOpen && t.b.isDataLinkOpen).toBe(true));
+    expect(t.b.groupsSupport).toBe(false);
+    await t.a.setTransportPreference("iroh/1", false);
+    await vi.waitFor(() => { expect(transportOf(t.onPairingStateA)).toBe("iroh/1"); expect(transportOf(t.onPairingStateB)).toBe("iroh/1"); });
+    t.ca.send(JSON.stringify({ t: "group-msg", g: "g".repeat(22), n: 1 }));
+    const barrier = newId();
+    t.ca.send(JSON.stringify({ t: "paired-message", id: barrier, ts: 1, m: "barrier" }));
+    await vi.waitFor(() => expect(t.onMessageB).toHaveBeenCalledWith(expect.objectContaining({ id: barrier })));
+    expect(t.onGroupFrameB).not.toHaveBeenCalled();
+  });
 });
 
 describe("dialling on its own", () => {

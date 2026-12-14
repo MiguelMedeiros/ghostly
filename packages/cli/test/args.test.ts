@@ -20,6 +20,13 @@ describe("the argument parser", () => {
     expect(parseArgs([`--label=${HYPHEN_KEY}`], { label: { type: "string", description: "" } }).options.label).toBe(HYPHEN_KEY);
   });
 
+  it("refuses an option named like a member every object has as unknown, not as one the command takes", () => {
+    const list = COMMANDS["chat list"];
+    for (const argv of [["--constructor", "x"], ["--toString"], ["--valueOf"], ["--__proto__", "x"], ["--hasOwnProperty=1"], ["--no-constructor"], ["--no-toString"], ["--no-__proto__"]]) {
+      expect(() => parseArgs(argv, list.options ?? {}, idSlot(list), { command: "chat list" }), argv.join(" ")).toThrow(new RegExp(`^Unknown option ${argv[0].split("=")[0]} for ghostly chat list`));
+    }
+  });
+
   it("refuses a text positional that starts with a dash, unless it comes after --", () => {
     expect(() => parseArgs(["chat", "-oops"], {})).toThrow(/Unknown option -oops/);
     expect(parseArgs(["--profile", "bot", "--", "chat", "-a dash"], {})).toEqual({ positionals: ["chat", "-a dash"], options: { profile: "bot" } });
@@ -406,7 +413,8 @@ describe("the argument parser", () => {
     const refused = (name: string, values: string[], message: string) =>
       expect(() => positionals(COMMANDS[name], values), `${name} ${values.join(" ")}`).toThrow(new CliError("usage", message));
     const types = "cashu, lightning, arkade, bark, spark, bitcoin, fedimint or usdt";
-    for (const name of ["wallet create", "wallet remove", "wallet faucet"]) refused(name, ["weird"], `<type> takes ${types}, not "weird"`);
+    for (const name of ["wallet create", "wallet remove"]) refused(name, ["weird"], `<type> takes ${types}, not "weird"`);
+    refused("wallet faucet", ["weird"], "<type> takes cashu, lightning or usdt, not \"weird\"");
     refused("wallet create", ["Cashu"], `<type> takes ${types}, not "Cashu"`);
     refused("wallet address", ["cashu"], "<type> takes bitcoin, arkade, spark or usdt, not \"cashu\"");
     refused("chat accept", ["bob", "weird"], "<method> takes cashu, lightning, arkade, usdt, bark, bitcoin, fedimint or spark, not \"weird\"");
@@ -521,8 +529,11 @@ describe("the argument parser", () => {
     usage("group create", ["--mesh"], "Missing <name>: ghostly group create <name...> [--mesh] [--force]");
     usage("group rename", ["g1"], "Missing <name>: ghostly group rename <group> <name...> [--force] [--show-secret]");
     usage("lightning rename", ["c1"], "Missing <name>: ghostly lightning rename <card> <name...> [--network testnet]");
-    usage("profile picture", [], "Missing <jpeg>: ghostly profile picture <jpeg> | --clear");
-    usage("group picture", ["g1"], "Missing <jpeg>: ghostly group picture <group> <jpeg> | --clear");
+    usage("profile picture", [], `Missing <jpeg>: ghostly ${COMMANDS["profile picture"].usage}`);
+    usage("group picture", ["g1"], `Missing <jpeg>: ghostly ${COMMANDS["group picture"].usage}`);
+    // app send's own check of its message sits behind the positional one (which prints the same line): called directly.
+    expect(() => COMMANDS["app send"].params!(parseArgs([], {}), { chat: "bob", ref: "chess", data: undefined }))
+      .toThrow(new CliError("usage", `The message is needed, as JSON or - for stdin: ghostly ${COMMANDS["app send"].usage}`));
     usage("forward", ["g1"], `Missing <message>: ghostly ${COMMANDS.forward.usage}`);
     usage("forward", ["g1", "m1"], `Missing --to: ghostly ${COMMANDS.forward.usage}`);
     // Auto-answer's chats and rate are only kept when it goes on: elsewhere they would be dropped without a word.
@@ -565,8 +576,8 @@ describe("the argument parser", () => {
     };
     usage("button update", ["alice", "m1"], `Give --chosen, --close or --text: ghostly ${COMMANDS["button update"].usage}`);
     usage("button update", ["alice", "m1", "--wait", "confirmed", "--text", ""], `Give --chosen, --close or --text: ghostly ${COMMANDS["button update"].usage}`);
-    usage("chat verify", ["alice"], "--code is needed: ghostly chat verify <chat> --code <code>");
-    usage("chat verify", ["alice", "--code", " "], "--code is needed: ghostly chat verify <chat> --code <code>");
+    usage("chat verify", ["alice"], `--code is needed: ghostly ${COMMANDS["chat verify"].usage}`);
+    usage("chat verify", ["alice", "--code", " "], `--code is needed: ghostly ${COMMANDS["chat verify"].usage}`);
     for (const [name, target] of [["typing", "alice"], ["group typing", "g1"]] as const) {
       usage(name, [target, "--for", "9999"], "--for takes a number of seconds from 1 to 600, not 9999");
       usage(name, [target, "--for", "0"], "--for takes a number of seconds from 1 to 600, not 0");
@@ -644,6 +655,14 @@ describe("the argument parser", () => {
     expect(params("file send", ["alice", sound, "--voice"])).toMatchObject({ voice: true, peaks: undefined });
     expect(params("file send", ["alice", sound, "--voice", "900000", "--peaks", "0,40,255"])).toMatchObject({ voice: 900000, peaks: ["0", "40", "255"] });
     expect(params("file send", ["alice", sound])).toMatchObject({ voice: undefined, peaks: undefined });
+    // A --mime that is no type went as application/octet-stream with exit 0: the contact got a file to download, not
+    // the picture or the text asked for, and nothing said why.
+    const mime = "--mime takes a type such as text/plain or image/png, with no parameters, not";
+    usage("file send", ["alice", "a.txt", "--mime", "text"], `${mime} "text"`);
+    usage("file send", ["alice", "a.txt", "--mime", "bad mime"], `${mime} "bad mime"`);
+    usage("file send", ["alice", "a.txt", "--mime", "text/plain; charset=utf-8"], `${mime} "text/plain; charset=utf-8"`);
+    usage("file send", ["alice", "a.txt", "--mime", ""], "--mime needs a type");
+    expect(params("file send", ["alice", sound, "--mime", "Text/Markdown"])).toMatchObject({ mime: "Text/Markdown" });
     // Each of the three is enough for an update, and a code is taken as typed.
     expect(params("button update", ["alice", "m1", "--chosen", "yes"])).toMatchObject({ chosen: "yes", close: false });
     expect(params("button update", ["alice", "m1", "--close"])).toMatchObject({ close: true });
@@ -792,6 +811,17 @@ describe("errors", () => {
     ]) expect(asCliError(new Error(message)).toJSON(), message).toEqual({ code: "refused", message });
     const community = "Share the group's link with them: anyone who opens it joins";
     expect(asCliError(new Error(community)).toJSON()).toEqual({ code: "bad_request", message: community });
+  });
+
+  // A community's engine says a profile out of the group in its own words: a removal (or a lost place) learned after the
+  // CLI's own check, while the command waited for the engine, came back as `engine`, which a bot retries.
+  it("say a community's reason a profile is out of the group as refused", () => {
+    for (const message of [
+      "You were removed from this group", "You left this group", "You are not in this group",
+      "Two members let people in at the same moment and yours did not count. Asking to be let in again…",
+    ]) expect(asCliError(new Error(message)).toJSON(), message).toEqual({ code: "refused", message });
+    // Only the words as the engine throws them: a longer line that merely starts the same stays the engine's.
+    expect(asCliError(new Error("You were removed from this group's relay list")).code).toBe("engine");
   });
 
   // `group invite`'s other refusals were `engine` too: a bot that retries on `unavailable` never retried a contact

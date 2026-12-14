@@ -1,6 +1,9 @@
 import { useBackdropDismiss, useBackCloses } from "../hooks/useDismiss";
 import { useEffect, useId, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import { decodeCommunityLink, decodeGroupEntryLink, readDeviceInvite } from "@ghostly/core";
+import { mediaProblem } from "@ghostly/react";
+import { mediaDeniedOnAndroid } from "../desktop/androidMediaDenied";
+import { openAppSettings } from "../desktop/androidCameraRefusal";
 import { enrollErrorKey, failureKey, offerDeviceLink } from "../lib/devices";
 import { INVITE_REFUSAL_MESSAGE, classifyInvite, readInvite } from "../lib/url";
 import { unwrapPasted } from "@ghostly/core";
@@ -74,6 +77,15 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
     if (qrReaderFailures() < 2) return said(t("join.qrReaderNotLoaded"));
     const problem = said(t("join.qrReaderReload"));
     setReloadProblem(problem);
+    return problem;
+  };
+  // The camera refused in the Android app: once Android stops asking, only its settings for Ghostly allow it again.
+  const [settingsProblem, setSettingsProblem] = useState<Problem | null>(null);
+  const cameraFailed = (cause: unknown): Problem => {
+    if (cause instanceof QrReaderNotLoaded) return readerFailed();
+    if (!mediaDeniedOnAndroid() || mediaProblem(cause) !== "denied") return said(t(onDevice ? "devices.join.cameraUnavailable" : "join.cameraUnavailable"));
+    const problem = said(t("composer.cameraBlocked"));
+    setSettingsProblem(problem);
     return problem;
   };
   const backdrop = useBackdropDismiss(close);
@@ -202,7 +214,7 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
     } catch (cause) {
       if (current !== generation.current) return;
       stop();
-      setError(cause instanceof QrReaderNotLoaded ? readerFailed() : { tone: "error", title: t(onDevice ? "devices.join.cameraUnavailable" : "join.cameraUnavailable") }); setManual(true);
+      setError(cameraFailed(cause)); setManual(true);
     } finally { decode.close(); }
   };
   // `weighed`: a picture the app read from the clipboard, already checked there (`platformPastedImage`).
@@ -269,7 +281,8 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
     else if (file) { clearOwn(); setError({ tone: "error", title: t("join.imageFailed") }); }
   };
   const button = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 disabled:cursor-not-allowed";
-  return <dialog ref={dialog} {...backdrop} onCancel={event => { event.preventDefault(); close(); }}
+  // Only the dialog's own cancel (Escape): Open image's picker closed with nothing picked sends one too, and it bubbles.
+  return <dialog ref={dialog} {...backdrop} onCancel={event => { event.preventDefault(); if (event.target === event.currentTarget) close(); }}
     onPaste={pastedImage} onDragOver={draggedOver} onDrop={droppedImage}
     onKeyDown={event => {
       if (event.key !== "Tab") return;
@@ -309,12 +322,13 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
     {error && <div id={errorId}><Notice problem={error} className="mt-3 text-sm" /></div>}
     {/* A chat's Join comes back open, Scan focused (`#/scan`, the "Scan invite" shortcut); a device's code where it was. */}
     {error && error === reloadProblem && <ReloadButton testId="join-reload" to={onDevice ? undefined : "#/scan"} className={`${button} mt-3 w-full border border-border aria-disabled:opacity-60 aria-disabled:cursor-not-allowed`} noteClassName="mt-2 text-center text-sm text-text-secondary" />}
+    {error && error === settingsProblem && <button type="button" data-testid="join-camera-settings" onClick={() => void openAppSettings()} className={`${button} mt-3 w-full border border-border`}>{t("settings.noticesOpenSettings")}</button>}
     {own && <div data-testid="join-own-invite" className="mt-3 rounded-lg border border-border bg-input-bg p-3">
       <p role="alert" className="text-sm text-text-primary">{t("join.own")}</p>
       <button ref={openChat} type="button" data-testid="join-open-chat" onClick={() => { joined.current = true; stop(); (onOpenChat ?? onClose)(own); }} className={`${button} mt-3 w-full bg-accent text-panel-header forced-colors:border forced-colors:border-[color:ButtonText]`}>{t("join.openChat")}</button>
     </div>}
     {manual && <form className="mt-3" onSubmit={event => { event.preventDefault(); if (!busyRef.current) accept(input.trim()); }}>
-      <textarea ref={manualInput} aria-label={onDevice ? t("devices.join.code") : t("join.invite")} autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-invalid={error && input.trim() ? true : undefined} aria-describedby={error ? errorId : undefined} value={input} onChange={event => { setInput(event.target.value); setError(null); }} placeholder={onDevice ? t("devices.join.codePlaceholder") : t("join.placeholder")} rows={3} className="w-full resize-none rounded-lg bg-input-bg p-3 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-accent" />
+      <textarea ref={manualInput} aria-label={onDevice ? t("devices.join.code") : t("join.invite")} autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-invalid={error && input.trim() ? true : undefined} aria-describedby={error ? errorId : undefined} value={input} onChange={event => { setInput(event.target.value); setError(null); }} placeholder={onDevice ? t("devices.join.codePlaceholder") : t("join.placeholder")} rows={3} className="w-full resize-none rounded-lg bg-input-bg p-3 border border-field-border placeholder-text-muted font-mono text-xs focus:outline-none focus:ring-2 focus:ring-accent" />
       <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,7rem),1fr))] gap-3"><button type="button" onClick={close} className={`${button} border border-border`}>{t("common.cancel")}</button><FocusSafeButton disabled={!input.trim() || busy || starting || scanning} className={`${button} bg-accent forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] text-panel-header`}>{onDevice ? t("devices.join.anotherButton") : t("join.submit")}</FocusSafeButton></div>
     </form>}
   </dialog>;

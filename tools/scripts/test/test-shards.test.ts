@@ -53,6 +53,19 @@ describe("the packages shards", () => {
     expect(split([unit("d", ["d1"]), unit("c", ["c1"]), { ...big }], seconds, 3)).toEqual(shards);
   });
 
+  it("cut a package that would take the least loaded shard over its share, even one lighter than the share", () => {
+    // 2026-12-06, the integration run on two runners: twoPeers alone (124 s, weighing 373), the CLI's files (666) and
+    // the browser's (523), each under the share (781). Whole, the browser went beside twoPeers: 896 s against 666, and
+    // the next medians took that runner to 956, over the 950 s pin below. Here: long, a and b, the same way.
+    const seconds = { a1: 200, a2: 180, a3: 160, a4: 100, b1: 160, b2: 140, b3: 120, b4: 80, long: 120 };
+    const shards = split([unit("a", ["a1", "a2", "a3", "a4"]), unit("b", ["b1", "b2", "b3", "b4"]), unit("long", ["long"], true)], seconds, 2);
+    expect(shards.map((s) => s.load)).toEqual([740, 760]);
+    expect(shards.map((s) => s.units.map((u) => [u.id, u.files, u.whole]))).toEqual([
+      [["long", ["long"], undefined], ["b", ["b1", "b2", "b4"], false]],
+      [["a", ["a1", "a2", "a3", "a4"], undefined], ["b", ["b3"], false]],
+    ]);
+  });
+
   it("keep a cut package whole when all its files land on one shard", () => {
     const seconds = { b1: 50, b2: 50, c1: 10 };
     const shards = split([{ ...unit("big", ["b1", "b2"]), whole: true }, unit("c", ["c1"])], seconds, 1);
@@ -157,12 +170,12 @@ describe("the integration tests", () => {
   it("are out of the shards' and the draft tier's Vitests (GHOSTLY_INTEGRATION=0) and in a plain npm test", () => {
     const cli = join(repo, "packages/cli");
     vi.stubEnv("GHOSTLY_INTEGRATION", "0");
-    expect(quarantined(undefined, cli)).toContain("test/twoPeers.test.ts");
-    expect(quarantined(undefined, cli)).not.toContain("test/connectionError.test.ts");
+    expect(quarantined(cli)).toContain("test/twoPeers.test.ts");
+    expect(quarantined(cli)).not.toContain("test/connectionError.test.ts");
     vi.stubEnv("GHOSTLY_INTEGRATION", "1");
-    expect(quarantined(undefined, cli)).not.toContain("test/twoPeers.test.ts");
+    expect(quarantined(cli)).not.toContain("test/twoPeers.test.ts");
     vi.stubEnv("GHOSTLY_INTEGRATION", undefined);
-    expect(quarantined(undefined, cli)).not.toContain("test/twoPeers.test.ts");
+    expect(quarantined(cli)).not.toContain("test/twoPeers.test.ts");
   });
 
   // 2026-11-23: on one runner (--integration 1 1) the job took a median 563 s over 88 green runs, the slowest of the run

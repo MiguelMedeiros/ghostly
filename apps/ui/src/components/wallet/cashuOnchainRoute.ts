@@ -53,6 +53,14 @@ const ALLOWED_BIP21_REQ_PARAMS = new Set(["req-amount", "req-label", "req-messag
 const CANDIDATE_ADDRESS_RE =
   /^(?:(?:bc|tb|bcrt)1[02-9ac-hj-np-z]{6,90}|(?:BC|TB|BCRT)1[02-9AC-HJ-NP-Z]{6,90}|[123mn][1-9A-HJ-NP-Za-km-z]{24,36})$/;
 const BECH32_PREFIX_RE = /^(?:bc|tb|bcrt)1/i;
+/**
+ * The exact shape of a legacy base58 address of either network family: P2PKH `1…` (mainnet) or `m…`/`n…` (test
+ * networks), 34 characters (a mainnet `1…` may be shorter), and P2SH `3…` (mainnet, 34) or `2…` (test networks, 35).
+ * One that fails its checksum is a mistyped address, never a Lightning invoice, LNURL, Lightning address, ecash
+ * token or Nostr key (none of which take this shape).
+ */
+const BASE58_ADDRESS_SHAPE_RE =
+  /^(?:1[1-9A-HJ-NP-Za-km-z]{24,33}|[3mn][1-9A-HJ-NP-Za-km-z]{33}|2[1-9A-HJ-NP-Za-km-z]{34})$/;
 
 function decodeBip21ParamValue(raw: string): string {
   try {
@@ -146,7 +154,8 @@ export function detectCashuOnchainInput(input: string, walletMode: WalletNetwork
         addressMode: walletMode === "mainnet" ? "testnet" : "mainnet",
       };
     }
-    if (BECH32_PREFIX_RE.test(trimmed)) {
+    // A mistyped address, bech32 or base58, says so (of either network: its checksum fails, so its network is unknown).
+    if (BECH32_PREFIX_RE.test(trimmed) || BASE58_ADDRESS_SHAPE_RE.test(trimmed)) {
       return { kind: "invalid-address", reason: validated.reason };
     }
     return { kind: "none" };

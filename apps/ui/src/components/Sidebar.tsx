@@ -46,7 +46,7 @@ import {
 import { startNewChat } from "../lib/newChat";
 import { chatPath, decodePart } from "../lib/url";
 import { stopPlayingFrom } from "../lib/nowPlaying";
-import { clearExtensionNotices } from "../lib/notifications";
+import { forgetChatNotices } from "../lib/chatNotices";
 import type { ChatSession } from "../lib/types";
 import { useAppNavigation } from "../hooks/useAppNavigation";
 import { useRowReorder } from "../hooks/useRowReorder";
@@ -71,10 +71,11 @@ import { areSessionsHydrated } from "../lib/sessionHydration";
 
 const NO_GROUPS: ListedGroup[] = [];
 /**
- * A group as the list reads it (`ListedGroup`): a member typing, coming online or reconnecting draws nothing, nor does a
- * change to a member the row does not name. Only the reaction line shown names one (`SameGroupRow`), after the latest message.
+ * A group as the list reads it (`ListedGroup`): a member typing, coming online or reconnecting draws nothing, nor does
+ * anyone coming into or out of its call, nor a change to a member the row does not name. Only the reaction line shown
+ * names one (`SameGroupRow`), after the latest message.
  */
-const listedGroup = ({ members, typing: _typing, community: _community, ...group }: GroupView): ListedGroup => {
+const listedGroup = ({ members, typing: _typing, community: _community, p2pCall: _p2pCall, ...group }: GroupView): ListedGroup => {
   const by = group.lastReaction && group.lastReaction.at > group.lastMessageAt ? group.lastReaction.by : undefined;
   const reactors = by ? authorRoster(members, by, group.formerNames).map(({ key, me, nick }) => ({ key, me, nick })) : [];
   return { ...group, memberCount: members.length, reactors };
@@ -690,7 +691,7 @@ export function Sidebar() {
         name={(() => { const target=sessions.find(s=>s.id===confirmDeleteId); return `${target?.label || target?.nick || t("common.unnamedContact", { key: contactTag(target?.peerPubKeyB64 ?? confirmDeleteId) })} · ${publicKeyLabel(target?.peerPubKeyB64 ?? confirmDeleteId)}`; })()}
         onClose={() => setConfirmDeleteId(null)}
         callOn={deleteOnCall}
-        onConfirm={() => { const id=confirmDeleteId; if (chatOnCall(id)) return; declineRingIn(id); deleteSession(id); setChatFolder(id, undefined); void clearExtensionNotices(id); stopPlayingFrom(chatPath(id), activeSessionId===id); setConfirmDeleteId(null); refreshSessions(); window.dispatchEvent(new Event("session-updated")); if(activeSessionId===id) nav.home(); }} />}
+        onConfirm={() => { const id=confirmDeleteId; if (chatOnCall(id)) return; declineRingIn(id); deleteSession(id); setChatFolder(id, undefined); forgetChatNotices(id, chatPath(id)); stopPlayingFrom(chatPath(id), activeSessionId===id); setConfirmDeleteId(null); refreshSessions(); window.dispatchEvent(new Event("session-updated")); if(activeSessionId===id) nav.home(); }} />}
       {!isMobile && <AccountBar rail={collapsed} />}
 
       {/* Resize Handle */}

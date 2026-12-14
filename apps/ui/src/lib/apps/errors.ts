@@ -20,7 +20,10 @@ const KEYS: Record<string, TranslationKey> = {
   "too-large": "apps.errors.tooLarge",
   "other-app": "apps.errors.otherApp",
   rollback: "apps.errors.rollback",
+  // Install's clash with a version you have: Ghostly kept yours.
   equivocation: "apps.errors.equivocation",
+  // A card's link holding another build under the number it named: nothing is installed, so nothing was kept.
+  "other-copy": "apps.errors.otherCopy",
   expired: "apps.errors.expired",
   revoked: "apps.errors.revoked",
   removed: "apps.errors.removed",
@@ -48,6 +51,8 @@ const KEYS: Record<string, TranslationKey> = {
   "not-carried": "apps.errors.notCarried",
   // A built-in app installed or removed meanwhile (another tab): nothing was refused either.
   "not-offered": "apps.errors.notOffered",
+  // A full-screen app opened alone over a call on screen (webOpener.ts): it would cover the call, so it is not drawn.
+  "call-on": "apps.errors.callOn",
 };
 
 /**

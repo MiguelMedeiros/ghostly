@@ -33,7 +33,8 @@ interface Pending { draftId: string; statement: IdentityStatement; instructions?
  * Identities → Add. Renders any provider from its descriptor: pick the kind of identity, the
  * signer, the subject and how long it lasts; then the signer's flow by its kind. The engine verifies the
  * evidence exactly as a contact will before anything is saved. Closed, the focus goes back to what opened it, or to
- * `fallback` once that is gone (a Renew leaves with its proof's panel when the new proof comes up).
+ * `fallback` once that is gone (a Renew leaves with its proof's panel when the new proof comes up; an interrupted
+ * sign-in's Try again goes with its notice as the dialog opens).
  */
 export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; fallback?: RefObject<HTMLElement | null> }) {
   const { t } = useI18n();

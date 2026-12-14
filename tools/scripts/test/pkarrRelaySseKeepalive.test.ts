@@ -1,8 +1,7 @@
 // covers: transport.pkarr-relay
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createIdentity } from "../../../packages/core/src/identity";
-/** The relay's SSE keepalive turn the app waits on (dev exports it from core relaySubscribe as PUSH_SSE_KEEPALIVE_MS). */
-const PUSH_SSE_KEEPALIVE_MS = 30_000;
+import { PUSH_SSE_KEEPALIVE_MS } from "../../../packages/core/src/relaySubscribe";
 import { startRelay } from "../../../infra/services/pkarr-relay/relay.mjs";
 
 const closers: Array<() => Promise<void> | void> = [];

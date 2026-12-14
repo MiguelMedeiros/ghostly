@@ -369,11 +369,14 @@ export const PROFILE_STORES = [STORES.links, STORES.messages, STORES.escrowBlock
  * with their keys and revocations and when the contacts' were last looked up for one (and which, of a lookup under way), its own Nostr data, the public profiles it read, the built-in mini-apps it removed
  * (`BUILT_IN_APPS_KEY` of `engine/apps.ts`), the digests of the mini-app bundles it may hold (`APP_BUNDLES_KEY`) and the mini-app revocations it verified (`APP_REVOCATIONS_KEY`), its x401 credentials and their keys (`engine/x401.ts`), its contact links
  * (`engine/contactLinks.ts`), the requests it sent through others' (`engine/contactAsks.ts`) and its saved messages
- * (`engine/saved.ts`), and the mark its goodbye left for the next start (`DEPARTED_KEY`). A list of what goes
+ * (`engine/saved.ts`), the paid invoices a chat is still to be told of (`engine/payments.ts`), the groups whose admin work
+ * it turned off (`GROUP_ADMIN_OFF_KEY`), the escrow replay it owes (`ESCROW_REPLAY_OWED_KEY`), its lock password's
+ * handoff verifier (`HANDOFF_VERIFIER` of `engine/nodeTypes.ts`) and the mark its goodbye left for the next start
+ * (`DEPARTED_KEY`). A list of what goes
  * rather than of what stays, on purpose: every other record of that store is a wallet's (seeds, configuration, pending
  * operations), and a wallet record a newer version adds must never be deleted by mistake.
  */
-export const PROFILE_SETTINGS_KEYS = ["profileDid", "identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound", "identityWithdrawnLookups", "nostrSocial", "publicProfiles", "appBuiltIns", "appBundles", "appRevocations", "x401Credentials", "contactLinks", "contactAsks", "savedMessages", "companionSync", "escrowMarketSeed", "escrowApprovals", "escrowProcessedMsgs", "departedAtStop"] as const;
+export const PROFILE_SETTINGS_KEYS = ["profileDid", "identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound", "identityWithdrawnLookups", "nostrSocial", "publicProfiles", "appBuiltIns", "appBundles", "appRevocations", "x401Credentials", "contactLinks", "contactAsks", "savedMessages", "companionSync", "escrowMarketSeed", "escrowApprovals", "escrowProcessedMsgs", "invoicePaidClaims", "groupAdminOff", "escrowReplayOwed", "handoffVerifier", "departedAtStop"] as const;
 /** The mark this app's goodbye leaves in the settings store for its next start (`GhostlyNode.lastRunDeparted`). */
 export const DEPARTED_KEY = "departedAtStop";
 
@@ -383,6 +386,9 @@ export const GROUP_LIVE_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLiveKe
 /** A private group's pin and deletions for everyone, while its record is behind on them (`GroupLight`): the profile's too. */
 export const groupLightKey = (groupId: string): string => `groupLight:${groupId}`;
 export const GROUP_LIGHT_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLightKey(""), `${groupLightKey("")}￿`);
+/** A community's counter, ahead of its record after a fleeting frame (`CommunitySeq`): the profile's too. */
+export const communitySeqKey = (groupId: string): string => `communitySeq:${groupId}`;
+export const COMMUNITY_SEQ_RANGE = (): IDBKeyRange => IDBKeyRange.bound(communitySeqKey(""), `${communitySeqKey("")}￿`);
 
 /**
  * The fields of the peer's `settings` record that are a wallet's, kept by "Clear all data": the mint list, the first-run
@@ -407,7 +413,11 @@ const SPENDABLE_ESCROW_STATES: ReadonlySet<string> = new Set([
   "disputed",
 ]);
 
-function isSpendableEscrowRecord(rec: unknown): rec is Record<string, unknown> {
+/**
+ * Whether an escrow record may still hold coins this profile's escrow keys spend: what "Clear all data" keeps, and what
+ * Delete profile names as going with the profile.
+ */
+export function isSpendableEscrowRecord(rec: unknown): rec is Record<string, unknown> {
   if (!rec || typeof rec !== "object") return false;
   const machine = (rec as { machine?: unknown }).machine;
   if (!machine || typeof machine !== "object") return false;
@@ -434,11 +444,31 @@ function isSpendableEscrowRecord(rec: unknown): rec is Record<string, unknown> {
   return false;
 }
 
+/**
+ * What a kept escrow holds once the profile is cleared: what a spend needs (keys, addresses, outpoints, proposals) and
+ * what its counterparts' frames are checked against (their peer keys, bound by their role signatures, and its chat).
+ * Its title, the contacts' names, the card it was shown in and every reason written in it (dispute, its evidence's
+ * file names, cancel) go: words a spend never reads. A list of what goes: a free-text field a newer record adds
+ * belongs here too.
+ */
 function scrubRetainedEscrowRecord(rec: Record<string, unknown>): Record<string, unknown> {
   const cloned = structuredClone(rec);
   delete cloned.cardMessageId;
   const machine = cloned.machine as Record<string, unknown> | undefined;
   if (machine && typeof machine === "object") {
+    if (typeof machine.title === "string") machine.title = "";
+    delete machine.cancelReason;
+    const approvals = machine.cancelApprovals as Record<string, Record<string, unknown>> | undefined;
+    if (approvals && typeof approvals === "object") {
+      for (const approval of Object.values(approvals)) if (approval && typeof approval === "object") delete approval.reason;
+    }
+    const dispute = machine.dispute as Record<string, unknown> | undefined;
+    if (dispute && typeof dispute === "object") {
+      dispute.reason = "";
+      if (Array.isArray(dispute.evidence)) {
+        for (const item of dispute.evidence) if (item && typeof item === "object") (item as Record<string, unknown>).name = "";
+      }
+    }
     const roles = machine.roles as Record<string, Record<string, unknown>> | undefined;
     if (roles && typeof roles === "object") {
       for (const slot of Object.values(roles)) {
@@ -488,6 +518,7 @@ async function clearStoresOf(db: IDBDatabase): Promise<void> {
     for (const key of PROFILE_SETTINGS_KEYS) settings.delete(key);
     settings.delete(GROUP_LIVE_RANGE());
     settings.delete(GROUP_LIGHT_RANGE());
+    settings.delete(COMMUNITY_SEQ_RANGE());
     const read = settings.get("settings");
     read.onsuccess = () => {
       const record = read.result as Record<string, unknown> | undefined;

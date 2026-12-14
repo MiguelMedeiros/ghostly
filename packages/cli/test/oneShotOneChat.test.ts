@@ -167,10 +167,12 @@ describe("a one-shot about one chat", { timeout: 180_000 }, () => {
       "identity.providers", "saved.list"]) expect(readsNoHistory(method), method).toBe(true);
     // `events` reads the event journal: its start read every 1:1 chat whole, 0.6 to 1.1 s instead of 0.42 s at 50,000 messages.
     expect(readsNoHistory("events.replay")).toBe(true);
-    // `call auto` and `group auto` with no on|off say what is kept in the profile.
+    // `call auto` and `group auto` with or without on|off: what is kept in the profile, read or written. `--from` finds
+    // its chats in the chat list, where an unstarted chat is too (autoSettingsOneShot.test.ts).
     for (const method of ["call.auto", "group.auto"]) {
       expect(readsNoHistory(method, {}), method).toBe(true);
-      expect(readsNoHistory(method, { on: true, from: ["carol"] }), method).toBe(false);
+      expect(readsNoHistory(method, { on: true, from: ["carol"] }), method).toBe(true);
+      expect(readsNoHistory(method, { on: false }), method).toBe(true);
     }
     // The escrow engine reads its blocks from the store itself: the start read every 1:1 chat whole before it did. Not
     // `escrow status --refresh`, which goes online.
@@ -193,7 +195,7 @@ describe("a one-shot about one chat", { timeout: 180_000 }, () => {
     for (const method of ["wallet.create", "wallet.mint.add", "wallet.receive", "wallet.faucet", "wallet.redeem", "pay"]) expect(readsNoHistory(method), method).toBe(true);
     // A setting of this device only, which no contact hears of: each read every 1:1 chat whole first, with 30 chats and
     // 30,000 messages 0.54 s and 193 MB instead of 0.35 s and 145 MB. The name and the relays are the contacts' to hear.
-    for (const key of ["sendTyping", "autoDownloads", "serveFiles", "daemonPresence", "escrowAutoApproveSats", "escrowOwnerChat"]) {
+    for (const key of ["sendTyping", "autoDownloads", "serveFiles", "daemonPresence", "escrowAutoApproveSats", "escrowOwnerChat", "escrowMainnetBeta"]) {
       expect(readsNoHistory("settings.set", { [key]: false, force: true }), key).toBe(true);
     }
     for (const key of ["nick", "relays"]) expect(readsNoHistory("settings.set", { [key]: "x" }), key).toBe(false);
