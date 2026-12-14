@@ -172,15 +172,17 @@ it.each(["webrtc/1", "auto"] as const)("on an app with WebRTC, %s chosen out of 
 /**
  * An app with WebRTC on DHT only, Iroh's relay out of reach: after DHT only, Iroh's listener starts only at `irohUp`
  * (never, unless the test says so), HyperDHT's at `hyperUp` when `heldHyperdht`. What `chat show` reads and what the
- * store keeps for the next start.
+ * store keeps for the next start. `rtc` false: an app with no WebRTC, where Automatic out of DHT only waits for every
+ * native listener.
  */
-async function leftDhtOnly(id: string, heldHyperdht: boolean, irohFails = false) {
+async function leftDhtOnly(id: string, heldHyperdht: boolean, irohFails = false, rtc = true) {
   const row: StoredLink = { id, profile: "paired-chat/1", createdAt: 1,
     seedB64: createIdentity().seedB64, encKeyB64: createIdentity().seedB64,
     participationSeed: createIdentity().seedB64, peerPubKeyZ32: createIdentity().pubKeyZ32, pairedPeerKey: createIdentity().pubKeyZ32 };
   await db.putSettings({ online: true, nick: "", relays: [], iceServers: [], mints: [], mintsInitialized: true });
   await db.putLink(row);
-  vi.stubGlobal("RTCPeerConnection", vi.fn(function () { throw new Error("No handshake in this test"); }));
+  vi.stubGlobal("RTCPeerConnection", rtc ? vi.fn(function () { throw new Error("No handshake in this test"); }) : undefined);
+  const webrtc: PairedTransport[] = rtc ? ["webrtc/1"] : [];
   const endpoint = (transport: NativeTransport): NativeEndpoint => ({ transport, descriptor: {}, connect: async () => { throw new Error("offline"); },
     close: async () => {}, onConnection: null, onDescriptor: null });
   let irohUp!: () => void, hyperUp!: () => void, dhtOnly = false;
@@ -205,9 +207,9 @@ async function leftDhtOnly(id: string, heldHyperdht: boolean, irohFails = false)
     end: async () => { irohUp(); hyperUp(); await s.node.shutdown(); await db.deleteLink(row.id); vi.unstubAllGlobals(); } };
   await s.node.start();
   s.node.setActiveLink({ linkId: row.id });
-  await vi.waitFor(() => expect(s.current().availableTransports).toEqual(["webrtc/1", "iroh/1", "hyperdht/1"]));
+  await vi.waitFor(() => expect(s.current().availableTransports).toEqual([...webrtc, "iroh/1", "hyperdht/1"]));
   await s.node.setChatTransport({ linkId: row.id, transport: "dht" });
-  await vi.waitFor(() => expect(s.current().availableTransports).toEqual(["webrtc/1"]));
+  await vi.waitFor(() => expect(s.current().availableTransports).toEqual(webrtc));
   dhtOnly = true;
   return s;
 }
@@ -435,4 +437,36 @@ it("Fallback switched while Iroh picked out of DHT only waits for its listener i
     expect(s.current().transportFallback).toBe(false);
     expect(await s.stored()).toMatchObject({ preferredTransport: "iroh/1", transportFallback: false });
   } finally { await s.end(); }
+}, 5000);
+
+it("Fallback switched on Automatic while its pick out of DHT only waits for every listener (no WebRTC) is taken once HyperDHT is up, refused before", async () => {
+  // HyperDHT's listener up, Iroh's held: the link takes the switch, so the store and the link agree on it.
+  const s = await leftDhtOnly("dht-only-auto-no-rtc-then-fallback", false, false, false);
+  try {
+    const pick = s.node.setChatTransport({ linkId: s.row.id, transport: "auto" });
+    expect(await s.settled(pick)).toBe(false);
+    await vi.waitFor(() => expect(s.current().availableTransports).toEqual(["hyperdht/1"]));
+    expect(s.current()).toMatchObject({ deliveryMode: "stream", transportAutomatic: true });
+    const told = vi.spyOn(s.node.links.get(s.row.id)!.link!, "setTransportPreference");
+    // Refused before, it said "Choose another transport, or use Automatic." to a chat already on Automatic.
+    await s.node.setTransportPreference({ linkId: s.row.id, preferred: "hyperdht/1", fallback: false });
+    expect(told).toHaveBeenCalledWith("hyperdht/1", false, true, false);
+    expect(s.current()).toMatchObject({ transportAutomatic: true, transportFallback: false });
+    expect(await s.stored()).toMatchObject({ transportFallback: false });
+    expect((await s.stored()).preferredTransport).toBeUndefined();
+    s.irohUp();
+    await pick;
+  } finally { await s.end(); }
+  // No listener up yet: Automatic names a transport the link does not have, and the link would refuse it.
+  const none = await leftDhtOnly("dht-only-auto-no-rtc-none-up-then-fallback", true, false, false);
+  try {
+    const pick = none.node.setChatTransport({ linkId: none.row.id, transport: "auto" });
+    expect(await none.settled(pick)).toBe(false);
+    const told = vi.spyOn(none.node.links.get(none.row.id)!.link!, "setTransportPreference");
+    await expect(none.node.setTransportPreference({ linkId: none.row.id, preferred: "hyperdht/1", fallback: false })).rejects.toThrow(/^Transport unavailable$/);
+    expect(told).not.toHaveBeenCalled();
+    expect((await none.stored()).transportFallback).toBeUndefined();
+    none.hyperUp(); none.irohUp();
+    await pick;
+  } finally { await none.end(); }
 }, 5000);
