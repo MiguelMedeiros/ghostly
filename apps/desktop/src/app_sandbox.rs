@@ -877,6 +877,15 @@ fn stop_flooded<R: Runtime>(app: &AppHandle<R>, label: &str) {
     }
 }
 
+/// The webview `label` posted an IPC message past `message_limit` (`ipc_limit`). The runner never does (it refuses a
+/// request past `MAX_REQUEST_BYTES` with "too-large" first), so an app window that does went around it, and stops as
+/// one that asked too fast does (`stop_flooded`). Any other window is left open: its posts are dropped from then on.
+pub fn posted_too_large<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    if is_app_label(label) {
+        stop_flooded(app, label);
+    }
+}
+
 /// The Ghostly window's page was replaced (a profile switch, a reload, the WebView back after its process died): the
 /// brokers of the app windows it opened went with it. Those windows close, and their state goes with every request
 /// still waiting, so none keeps showing the page before's app or asking a broker that is not there. The test
@@ -2612,6 +2621,48 @@ mod tests {
                 &state,
                 &label,
                 json!({"id": 2, "type": "context", "args": []})
+            )
+            .unwrap_err(),
+            "Not an app window"
+        );
+        let heard: Vec<Value> = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|payload| serde_json::from_str(payload).unwrap())
+            .collect();
+        assert_eq!(heard, [json!({"label": label, "reason": "protocol"})]);
+    }
+
+    /// An app window that posts past its IPC limit went around the runner: it stops as a flooded one does. Another
+    /// window that does is left as it is (its posts are dropped, `ipc_limit`).
+    #[test]
+    fn an_app_that_posts_past_its_limit_is_stopped() {
+        let app = app();
+        let request = OpenRequest {
+            app: "ana/chess".into(),
+            title: "Chess".into(),
+            entry: "<p>chess</p>".into(),
+            internet: false,
+            view: AppView::Chat,
+        };
+        let label = open(app.handle(), request).unwrap();
+        let state = app.state::<AppSandboxState>();
+        state.with(&label, |window| window.ready = true);
+        started(&state, &label);
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let into = heard.clone();
+        app.listen_any(CLOSED_EVENT, move |event| {
+            into.lock().unwrap().push(event.payload().to_string());
+        });
+        posted_too_large(app.handle(), "svc-1");
+        assert!(heard.lock().unwrap().is_empty());
+        posted_too_large(app.handle(), &label);
+        assert_eq!(
+            admitted(
+                &state,
+                &label,
+                json!({"id": 1, "type": "context", "args": []})
             )
             .unwrap_err(),
             "Not an app window"
