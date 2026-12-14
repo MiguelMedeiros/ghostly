@@ -114,6 +114,117 @@ describe("the CLI's npm-shrinkwrap.json from a lockfile", () => {
   });
 });
 
+describe("the CLI's npm-shrinkwrap.json and peer dependencies", () => {
+  /**
+   * `a` has a peer it needs (peer), an optional peer only the root's dev tools install (types, which reaches
+   * types-helper) and an optional peer other dependencies bring (leaf). npm installs an optional peer only when
+   * something else brings it, but installs every shrinkwrap entry as written: the types-only peer must stay out.
+   */
+  function withPeers(): Lock {
+    const lock = fixture();
+    lock.packages[""]!.devDependencies = { vite: "^8.0.0", types: "^5.0.0" };
+    lock.packages["node_modules/a"] = {
+      ...lock.packages["node_modules/a"]!,
+      peerDependencies: { peer: "^1.0.0", types: ">=5.0.0", leaf: "^1.0.0" },
+      peerDependenciesMeta: { types: { optional: true }, leaf: { optional: true } },
+    };
+    lock.packages["node_modules/peer"] = tarball("peer", "1.0.0");
+    lock.packages["node_modules/types"] = { ...tarball("types", "5.9.3"), dev: true, dependencies: { "types-helper": "^1.0.0" } };
+    lock.packages["node_modules/types-helper"] = { ...tarball("types-helper", "1.0.0"), dev: true };
+    return lock;
+  }
+
+  it("leaves out a package only an optional peer names, and what it reaches", () => {
+    const placed = cliShrinkwrap(withPeers()).packages as Record<string, Entry>;
+    expect(Object.keys(placed)).not.toContain("node_modules/types");
+    expect(Object.keys(placed)).not.toContain("node_modules/types-helper");
+  });
+
+  it("keeps a peer that is not optional, as a package the CLI needs", () => {
+    const placed = cliShrinkwrap(withPeers()).packages as Record<string, Entry>;
+    expect(placed["node_modules/peer"]).toMatchObject({ version: "1.0.0" });
+    expect(placed["node_modules/peer"]!.optional).toBeUndefined();
+  });
+
+  it("keeps an optional peer another dependency brings, as a package the CLI needs", () => {
+    const placed = cliShrinkwrap(withPeers()).packages as Record<string, Entry>;
+    expect(placed["node_modules/leaf"]).toMatchObject({ version: "1.1.0" });
+    expect(placed["node_modules/leaf"]!.optional).toBeUndefined();
+  });
+
+  it("refuses a tree where a left-out optional peer would find another copy of that name", () => {
+    const lock = withPeers();
+    lock.packages["packages/cli"]!.dependencies = { a: "^1.0.0", shared: "^2.0.0", types: "^4.0.0" };
+    lock.packages["packages/cli/node_modules/types"] = tarball("types", "4.0.0");
+    expect(() => cliShrinkwrap(lock)).toThrow(/node_modules\/a -> types: node_modules\/types in package-lock\.json, packages\/cli\/node_modules\/types under the CLI/);
+  });
+});
+
+/**
+ * The root hoists a package only one other uses (`hs`, for `relay`) to the top, where it cannot see its user's nested
+ * `crypto` and `native`, so the lockfile gives it a second copy of each: a 14 MB native package installed twice.
+ */
+describe("a package only one other uses, carrying its own copies of what that one has nested", () => {
+  function hoisted(): Lock {
+    return {
+      lockfileVersion: 3,
+      packages: {
+        "": { name: "ghostly", workspaces: ["packages/*"] },
+        "packages/cli": { name: "@ghostlytools/cli", version: "1.2.3", dependencies: { relay: "^1.0.0", crypto: "^5.0.0" } },
+        "node_modules/relay": { ...tarball("relay", "1.0.0"), dependencies: { hs: "^3.0.0", crypto: "^4.0.0" } },
+        "node_modules/relay/node_modules/crypto": { ...tarball("crypto", "4.0.1"), dependencies: { native: "^4.0.0" } },
+        "node_modules/relay/node_modules/native": tarball("native", "4.3.3"),
+        "node_modules/hs": { ...tarball("hs", "3.1.0"), dependencies: { crypto: "^4.0.0", util: "^1.0.0" } },
+        "node_modules/hs/node_modules/crypto": { ...tarball("crypto", "4.0.1"), dependencies: { native: "^4.0.0" } },
+        "node_modules/hs/node_modules/native": tarball("native", "4.3.3"),
+        "node_modules/crypto": { ...tarball("crypto", "5.0.1"), dependencies: { native: "^5.0.0" } },
+        "node_modules/native": tarball("native", "5.2.1"),
+        "node_modules/util": tarball("util", "1.0.0"),
+      },
+    };
+  }
+  const placed = (lock: Lock) => Object.keys(cliShrinkwrap(lock).packages).filter(Boolean).sort();
+
+  it("goes under its user, which has the same copies, and each copy is installed once", () => {
+    const lock = hoisted();
+    const out = cliShrinkwrap(lock).packages as Record<string, Entry>;
+    expect(Object.keys(out).filter(Boolean).sort()).toEqual([
+      "node_modules/crypto",
+      "node_modules/native",
+      "node_modules/relay",
+      "node_modules/relay/node_modules/crypto",
+      "node_modules/relay/node_modules/hs",
+      "node_modules/relay/node_modules/native",
+      "node_modules/util",
+    ]);
+    expect(out["node_modules/relay/node_modules/hs"]).toEqual(lock.packages["node_modules/hs"]);
+  });
+
+  it("stays where the root has it when another package uses it too", () => {
+    const lock = hoisted();
+    lock.packages["node_modules/crypto"]!.dependencies = { native: "^5.0.0", hs: "^3.0.0" };
+    expect(placed(lock)).toContain("node_modules/hs/node_modules/native");
+    expect(placed(lock)).toContain("node_modules/hs");
+  });
+
+  it("keeps its own copies when its user's are not the same package all the way down", () => {
+    const lock = hoisted();
+    // Same crypto tarball, but the relay's resolves another native.
+    lock.packages["node_modules/relay/node_modules/native"] = tarball("native", "4.3.2");
+    expect(placed(lock)).toEqual([
+      "node_modules/crypto",
+      "node_modules/hs",
+      "node_modules/hs/node_modules/crypto",
+      "node_modules/hs/node_modules/native",
+      "node_modules/native",
+      "node_modules/relay",
+      "node_modules/relay/node_modules/crypto",
+      "node_modules/relay/node_modules/native",
+      "node_modules/util",
+    ]);
+  });
+});
+
 describe("the CLI's npm-shrinkwrap.json from this repository's package-lock.json", () => {
   const lock = json("package-lock.json") as Lock;
   const out = cliShrinkwrap(lock) as Lock;
@@ -125,10 +236,24 @@ describe("the CLI's npm-shrinkwrap.json from this repository's package-lock.json
     expect(named("zod").map(([at, entry]) => `${at} ${entry.version}`)).toEqual([`node_modules/zod ${override}`]);
   });
 
+  it("installs each version of sodium-native once: it ships 14 MB of prebuilds", () => {
+    const versions = named("sodium-native").map(([, entry]) => entry.version);
+    expect(versions.length).toBeGreaterThan(0);
+    expect(versions).toEqual([...new Set(versions)]);
+  });
+
   it("has hyperdht at the version the lockfile and the CLI pin", () => {
     const version = lock.packages["node_modules/hyperdht"]!.version;
     expect(json("packages/cli/package.json").dependencies.hyperdht).toBe(version);
     expect(named("hyperdht").map(([at, entry]) => `${at} ${entry.version}`)).toEqual([`node_modules/hyperdht ${version}`]);
+  });
+
+  it("carries no package only an optional peer names: no TypeScript, no browser fallback for sodium", () => {
+    // nostr-tools names typescript and sodium-universal names sodium-javascript as optional peers; in Node,
+    // sodium-universal loads sodium-native.
+    expect(named("typescript")).toEqual([]);
+    expect(named("sodium-javascript")).toEqual([]);
+    expect(named("sodium-native").length).toBeGreaterThan(0);
   });
 
   it("is made only of packages the lockfile has, with the same tarball and integrity", () => {

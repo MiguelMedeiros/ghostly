@@ -2,12 +2,12 @@
 
 Tests for the shared UI (`apps/ui/src/`) and the hooks in `packages/react`, with Vitest, Testing Library and
 happy-dom. `npm run test:ui` runs them alone; `npm run test:app` (part of `npm test`) runs them too, and so
-does CI's "Frontend tests (app)" job. Config: `apps/ui/vitest.ui.config.ts`. `npm run test:affected` runs only the ones
+do CI's "Frontend tests (app)" shards, a third of the files each. Config: `apps/ui/vitest.ui.config.ts`. `npm run test:affected` runs only the ones
 your change can break ([docs/TESTING.md](../../../../docs/TESTING.md#testing-only-what-changed)).
 
-They render the UI as the **web app** builds it: `ghostlyPlatformModules()` swaps `apps/ui/src/lib/platform.ts` and
-the other platform modules for the browser peer's (`packages/browser/src/platform/`), exactly as
-`apps/web/vite.config.ts` does. That peer's `engine` connects to `fakeEngine`, a `BrowserHost` the test scripts:
+They render the UI as the **web app** builds it: `setup.ts` registers `browserPlatformHost`
+(`packages/browser/src/platform/adapter.ts`) via `registerPlatformHost()`, matching `apps/web/src/main.tsx`.
+That peer's `engine` connects to `fakeEngine`, a `BrowserHost` the test scripts:
 no engine, network, IndexedDB or Tauri is involved.
 
 | File | What it gives a test |
@@ -22,11 +22,10 @@ import { screen } from "@testing-library/react";
 import { linkView } from "../test/fakeEngine";
 import { renderApp } from "../test/render";
 
-it("reconnects from the connection menu", async () => {
+it("reconnects from the header when not connected", async () => {
   const { user, engine } = renderApp(<ChatConnection peerKey="peer" />);
   engine.on("connect", () => undefined).update({ links: [linkView({ pairing: { status: "error", error: "Relay refused" } })] });
   await user.click(screen.getByTestId("connection-options"));
-  await user.click(screen.getByRole("button", { name: "Reconnect" }));
   expect(engine.callsTo("connect")).toEqual([{ linkId: "link-1" }]);
 });
 ```

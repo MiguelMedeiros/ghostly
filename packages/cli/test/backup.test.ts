@@ -10,6 +10,7 @@ import type { ApiContext } from "../src/apiKit";
 import { holdOf, resumeHolds } from "../src/holds";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
 import { BIN, error, ghostly, home, ok, testEnv } from "./support/cli";
+import { chatViewOf } from "./support/chatView";
 // covers: headless.backup, backup.light
 
 const PASS = { GHOSTLY_BACKUP_PASSPHRASE: "correct horse battery staple" };
@@ -218,6 +219,24 @@ it("a path that is wrong on this machine is named as the person typed it: a fold
   const under = error(await ghostly(["--home", dir, "profile", "backup", "--out", join(notes, "b.bin"), "--no-passphrase"], { env: NO_PASS }), "not_found", 3).message;
   expect(under).toBe(`${notes} is a file, not a folder`);
   expect(readFileSync(notes, "utf8")).toBe("NOTES");
+});
+
+// The backup is written beside --out under a name of its own first: a folder it may not write named that file
+// (`x.ghostly-backup.partial-<pid>-<hex>`, never there), and a name of 227 to 255 bytes, which the file system takes,
+// was refused as too long once that name's ~28 bytes were added to it.
+it("--out that cannot be written is named as the person typed it, and a name the file system takes is written", async () => {
+  const dir = home("backup-out-names");
+  ok(await ghostly(["--home", dir, "profile", "set", "--name", "Bot"]));
+  const locked = join(dir, "ro");
+  mkdirSync(locked, { mode: 0o500 });
+  const denied = join(locked, "x.ghostly-backup");
+  expect(error(await ghostly(["--home", dir, "profile", "backup", "--out", denied, "--no-passphrase"], { env: NO_PASS }), "refused", 1).message).toBe(`Not allowed to write or read ${denied}`);
+  expect(readdirSync(locked)).toEqual([]);
+  const long = join(dir, `${"b".repeat(255 - ".ghostly-backup".length)}.ghostly-backup`);
+  expect(ok(await ghostly(["--home", dir, "profile", "backup", "--out", long, "--no-passphrase"], { env: NO_PASS }))).toMatchObject({ path: long, protection: "none" });
+  const tooLong = join(dir, `${"c".repeat(256 - ".ghostly-backup".length)}.ghostly-backup`);
+  expect(error(await ghostly(["--home", dir, "profile", "backup", "--out", tooLong, "--no-passphrase"], { env: NO_PASS }), "bad_request", 1).message).toBe(`A name in ${tooLong} is too long for this file system (at most 255 bytes)`);
+  expect(readdirSync(dir).filter((name) => name.includes("partial")), "no half-written file left").toEqual([]);
 });
 
 // A passphrase file that was a folder named no path, one given as "" (an unset variable) said "No such file or folder: "
@@ -471,6 +490,7 @@ function startRestored(dir: string, chats: string[]) {
   let links = chats.map((id) => ({ id, profile: "paired-chat/1", deliveryMode: "dht", runnableTransports: ["webrtc/1"] }));
   const released: Record<string, unknown>[] = [];
   const node = {
+    chatView: chatViewOf,
     getState: () => ({ links }),
     setDeliveryMode: vi.fn(async ({ linkId, mode }: { linkId: string; mode: string }) => { links = links.map((l) => (l.id === linkId ? { ...l, deliveryMode: mode } : l)); }),
   };

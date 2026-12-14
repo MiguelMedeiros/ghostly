@@ -95,12 +95,51 @@ export function desktopOnlyFiles(bundle: Iterable<{ type: string; fileName: stri
  * node hands out, WISP 602). 3 MiB of the build: cached the first time one is used, not at install.
  */
 const ONLINE_ONLY_MODULES = [
-  "/node_modules/@synonymdev/pubky/", "/node_modules/keet-identity-key/", "/node_modules/@serenity-kit/opaque/", "/node_modules/@arkade-os/sdk/",
+  "/node_modules/@synonymdev/pubky/", "/proofs/pubky.ts", "/node_modules/keet-identity-key/", "/node_modules/@serenity-kit/opaque/", "/node_modules/@arkade-os/sdk/",
   "/paymentAdapters/usdt.ts", "/paymentAdapters/arkade.ts", "/hooks/groupCallLivekit.ts",
 ];
 
-/** A language's dictionary, a chunk of its own (`loadLocale`). English is in the entry. */
-const LANGUAGE_MODULE = /\/apps\/ui\/src\/locales\/([a-z]{2})\/index\.ts$/;
+/**
+ * The PLS Escrow Studio's strings in one language, a chunk of its own (`loadStudioLocale`). English is in the Studio's
+ * chunk. The build names these `plsEscrowStudio_<language>-<hash>.js` (`chunkFileName`): left to their module's name
+ * they were `fr-<hash>.js`, the name of the app's own French, and one language's files looked like another's.
+ */
+export const STUDIO_LANGUAGE_MODULE = /\/apps\/ui\/src\/miniapps\/plsEscrowStudio\/i18n\/([a-z]{2})\.json$/;
+
+/**
+ * The escrow card's strings in one language (the bar and the create dialog, `loadEscrowCardLocale`), named
+ * `escrowCard_<language>-<hash>.js` the same way. English is in the card's chunk.
+ */
+export const ESCROW_CARD_LANGUAGE_MODULE = /\/apps\/ui\/src\/components\/escrowCard\/i18n\/([a-z]{2})\.json$/;
+
+/**
+ * The emoji's names and keywords in one language (CLDR's, `loadEmojiNames` in apps/ui/src/lib/emoji.ts), named
+ * `emojiNames_<language>-<hash>.js` the same way. English is emoji-mart's data set, which the emoji panel loads.
+ */
+export const EMOJI_NAMES_LANGUAGE_MODULE = /\/apps\/ui\/src\/lib\/emojiNames\/([a-z]{2})\.json$/;
+
+/**
+ * A language's dictionaries, each a chunk of its own: the app's (`loadLocale`; English is in the entry), the Studio's,
+ * the escrow card's and the emoji's names. Their chunks are the app's to precache, so their languages are the
+ * language's files: the install takes the person's own, and they open offline in it.
+ */
+const LANGUAGE_MODULES = [/\/apps\/ui\/src\/locales\/([a-z]{2})\/index\.ts$/, STUDIO_LANGUAGE_MODULE, ESCROW_CARD_LANGUAGE_MODULE, EMOJI_NAMES_LANGUAGE_MODULE];
+
+/** The file name of the languages that are not the app's own, by their module. */
+const NAMED_LANGUAGES: readonly [RegExp, string][] = [[STUDIO_LANGUAGE_MODULE, "plsEscrowStudio"], [ESCROW_CARD_LANGUAGE_MODULE, "escrowCard"], [EMOJI_NAMES_LANGUAGE_MODULE, "emojiNames"]];
+
+/**
+ * A chunk's file name in the web build: `assets/[name]-[hash].js`, Vite's own, but a Studio, escrow card or emoji names language's
+ * (see `STUDIO_LANGUAGE_MODULE`).
+ */
+export function chunkFileName(chunk: { facadeModuleId?: string | null }): string {
+  const id = chunk.facadeModuleId?.replace(/\\/g, "/") ?? "";
+  for (const [module, name] of NAMED_LANGUAGES) {
+    const language = module.exec(id)?.[1];
+    if (language) return `assets/${name}_${language}-[hash].js`;
+  }
+  return "assets/[name]-[hash].js";
+}
 
 /** The language every build carries in its entry, so it has no files of its own to precache. */
 export const ENTRY_LANGUAGE = "en";
@@ -140,7 +179,7 @@ export function optionalFiles(bundle: Iterable<BundleFile>): { onlineOnly: strin
   const files = [...bundle];
   const chunks = new Map(files.filter((file) => file.type === "chunk").map((file) => [file.fileName, file]));
   const facade = (file: BundleFile) => file.facadeModuleId?.replace(/\\/g, "/") ?? "";
-  const languageOf = (file: BundleFile) => LANGUAGE_MODULE.exec(facade(file))?.[1];
+  const languageOf = (file: BundleFile) => LANGUAGE_MODULES.map((module) => module.exec(facade(file))?.[1]).find(Boolean);
   const door = (file: BundleFile) => languageOf(file) !== undefined || ONLINE_ONLY_MODULES.some((id) => facade(file).includes(id));
   const walk = (from: readonly string[], seen: Set<string>, stopAtDoors: boolean) => {
     const queue = [...from];
@@ -158,7 +197,9 @@ export function optionalFiles(bundle: Iterable<BundleFile>): { onlineOnly: strin
   for (const file of chunks.values()) {
     const language = languageOf(file);
     if (language === undefined || kept.has(file.fileName)) continue;
-    languages[language] = [...walk([file.fileName], new Set(), false)].filter((name) => !kept.has(name)).sort();
+    // A language may have several (the app's and the Studio's): its files are all of theirs.
+    const own = [...walk([file.fileName], new Set(), false)].filter((name) => !kept.has(name));
+    languages[language] = [...new Set([...(languages[language] ?? []), ...own])].sort();
   }
   const ofLanguages = new Set(Object.values(languages).flat());
   const onlineChunks = [...chunks.keys()].filter((name) => !kept.has(name) && !ofLanguages.has(name));

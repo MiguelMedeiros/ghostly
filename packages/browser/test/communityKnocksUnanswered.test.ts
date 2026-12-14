@@ -27,6 +27,23 @@ function flood(world: CommunityWorld, entry: GroupEntryLink) {
 
 const told = (world: CommunityWorld, p: Peer, id: string) => !!world.view(p, id)?.community?.unansweredKnocks;
 
+/** The same 15 keys, no app behind them, spread over the knock records and written straight onto Pkarr, dated `ts`. */
+function fifteen(world: CommunityWorld, entry: GroupEntryLink) {
+  const keys = Array.from({ length: 15 }, () => createIdentity().pubKeyZ32);
+  return (ts: number) => {
+    for (let n = 0; n < KNOCK_SHARDS; n++) {
+      const mine = n === 0 ? keys.slice(0, 6) : keys.slice(6 + 3 * (n - 1), 9 + 3 * (n - 1));
+      world.pkarr.set(knockIdentity(record(entry, n)).pubKeyZ32, knockRecords(record(entry, n), mine.map(key => ({ key, ts }))));
+    }
+  };
+}
+
+/** Entry sessions the peer opened, counted each time one appears among its links. */
+function entryOpens(p: Peer) {
+  let seen = new Set<string>(), opens = 0;
+  return { look: () => { const now = new Set([...p.links.keys()].filter(id => id.startsWith("entry:"))); for (const id of now) if (!seen.has(id)) opens++; seen = now; }, get opens() { return opens; } };
+}
+
 describe("knocks whose entry sessions never come up", { timeout: 300_000 }, () => {
   it("the admin is told nobody gets in, and a new link lets the next joiner in", async () => {
     const world = new CommunityWorld();
@@ -48,6 +65,35 @@ describe("knocks whose entry sessions never come up", { timeout: 300_000 }, () =
     expect(world.member(carol, id)).toBe(true);
     await step(3 * 60_000);
     expect(told(world, alice, id)).toBe(false);
+  });
+
+  it("knocks dated ahead of the clock are nobody: written once, the door opens nothing for them", async () => {
+    const world = new CommunityWorld();
+    const alice = world.add("alice");
+    const id = await alice.groups.create("Door");
+    const entry = decodeCommunityLink(await alice.groups.enableLink(id))!;
+    await world.run(5_000);
+    fifteen(world, entry)(world.now + 10 * 365 * 24 * 3_600_000);
+    const count = entryOpens(alice);
+    const end = world.now + 10 * 60_000;
+    while (world.now < end) { await world.run(1_000, 1_000); count.look(); }
+    expect(count.opens).toBe(0);
+  });
+
+  it("the same few keys knocking again and again, their sessions never up, tell the admin", async () => {
+    const world = new CommunityWorld();
+    const alice = world.add("alice");
+    const id = await alice.groups.create("Door");
+    const entry = decodeCommunityLink(await alice.groups.enableLink(id))!;
+    await world.run(5_000);
+    const write = fifteen(world, entry);
+    let last = -Infinity;
+    const end = world.now + 10 * 60_000;
+    while (world.now < end && !told(world, alice, id)) {
+      if (world.now - last >= 60_000) { last = world.now; write(world.now); }
+      await world.run(1_000, 1_000);
+    }
+    expect(told(world, alice, id)).toBe(true);
   });
 
   it("a busy link, a few joiners closing their app before they are in, tells nothing", async () => {

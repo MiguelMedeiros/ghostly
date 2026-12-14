@@ -2,6 +2,7 @@ import type { Translate } from "../contexts/I18nContext";
 import { didRefusal } from "./didRefusals";
 import { DESKTOP_SAVE_REFUSED, knownErrorParts, rawError, readable } from "./errorText";
 import { english } from "./english";
+import type { WalletNetwork } from "./platform";
 
 /*
  * An error as the app shows it (components/ui/Notice.tsx): a title of a few words saying what happened, maybe a next
@@ -69,8 +70,8 @@ export type ProblemFallback = "connect" | "generic" | "proof";
 
 const FALLBACK_TITLE = { connect: "errors.problem.connectFailed", generic: "errors.generic", proof: "errors.proof.checkFailed" } as const;
 
-/** `cause` as a notice says it (see above). */
-export function problemText(cause: unknown, t: Translate = english, fallback: ProblemFallback = "generic"): Problem {
+/** `cause` as a notice says it (see above). `network`: the money's, where the place knows it (errorText). */
+export function problemText(cause: unknown, t: Translate = english, fallback: ProblemFallback = "generic", network?: WalletNetwork): Problem {
   const raw = rawError(cause);
   const relays = relayCause(raw);
   if (relays) {
@@ -83,7 +84,7 @@ export function problemText(cause: unknown, t: Translate = english, fallback: Pr
   if (DIAL_TIMEOUTS.some((timeout) => timeout.test(raw))) return { tone: "wait", title: t("errors.problem.connectFailed"), next: t("errors.problem.retrying"), detail: raw };
   // A known error is said in the app's language: its English in an ⓘ only when part of it (a reason) is not said.
   // Known also without the final period a message around it took ("…: <reason>. Nothing was saved").
-  const parts = knownErrorParts(raw, t) ?? (raw && !raw.endsWith(".") ? knownErrorParts(`${raw}.`, t) : null);
+  const parts = knownErrorParts(raw, t, network) ?? (raw && !raw.endsWith(".") ? knownErrorParts(`${raw}.`, t, network) : null);
   if (parts) return { tone: "error", ...parts };
   // A DID's or a DID signature's refusal (lib/didRefusals.ts): said in the language too, never as the engine's English.
   const did = didRefusal(raw, t);
@@ -97,8 +98,8 @@ export function problemText(cause: unknown, t: Translate = english, fallback: Pr
 }
 
 /** A problem as one line, where only a line fits (a status under a name, a hint): its title and next line together. */
-export function problemLine(cause: unknown, t: Translate = english, fallback: ProblemFallback = "generic"): string {
-  const { title, next: said, detail } = problemText(cause, t, fallback);
+export function problemLine(cause: unknown, t: Translate = english, fallback: ProblemFallback = "generic", network?: WalletNetwork): string {
+  const { title, next: said, detail } = problemText(cause, t, fallback, network);
   // A line has no ⓘ: an error nothing here knows keeps its words after the generic title, never a bare "Something went
   // wrong" in their place (an identity check's "No Ghostly TXT record at _ghostly.…" was lost that way, 2026-10-07).
   // A proof's reason is the exception: its English is never shown (see ProblemFallback).
