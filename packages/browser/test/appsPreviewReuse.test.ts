@@ -6,7 +6,8 @@ import { BUNDLE_URL, FakeNet, NOW_MS, PINNED_URL, REPO, STORE_URL, apps, bundle,
 /*
  * An install screen opened again on the version it showed a moment ago (a store's listing, a contact's card that names
  * its digest) takes the bundle already read and checked, kept by digest for 10 minutes, instead of downloading it whole
- * again. Only the publisher's revocations are read again. A pasted link names no digest, so it is read again.
+ * again. Only the publisher's revocations are read again. A pasted link names no digest, so it is read again. A card's
+ * or listing's raw link is peeked first.
  */
 
 beforeEach(async () => { await emptyProfile(); });
@@ -36,7 +37,8 @@ describe("an install screen opened again", () => {
     const a = apps(net);
     const card = { ref: app.ref, url: BUNDLE_URL, sequence: app.sequence, digest: app.digest };
     for (let i = 0; i < 3; i++) expect((await a.preview({ card })).digest).toBe(app.digest);
-    expect(reads(net, BUNDLE_URL)).toBe(1);
+    // Peeked first (a raw HEAD may have moved on), then read whole, once.
+    expect(reads(net, BUNDLE_URL)).toBe(2);
   });
 
   it("reads the bundle again for a pasted link, a card from another URL or of another digest, and after 10 minutes", async () => {
@@ -55,13 +57,13 @@ describe("an install screen opened again", () => {
     await a.preview({ card: { ...card, url: PINNED_URL } });
     expect(reads(net, PINNED_URL)).toBe(1);
 
-    // A card naming no digest is read from its URL.
+    // A card naming no digest is read from its URL (peeked first, then whole).
     await a.preview({ card: { ref: app.ref, url: BUNDLE_URL, sequence: app.sequence } });
-    expect(reads(net, BUNDLE_URL)).toBe(3);
+    expect(reads(net, BUNDLE_URL)).toBe(4);
 
     // Past the 10 minutes a checked bundle is kept, the card reads it again.
     now += 10 * 60 * 1000 + 1;
     await a.preview({ card });
-    expect(reads(net, BUNDLE_URL)).toBe(4);
+    expect(reads(net, BUNDLE_URL)).toBe(6);
   });
 });
