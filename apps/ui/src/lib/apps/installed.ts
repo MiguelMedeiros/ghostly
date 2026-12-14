@@ -75,8 +75,21 @@ export async function refreshInstalledAppsAfter<T>(work: () => Promise<T>, alsoR
     if (alsoRefused && told === before) void refreshInstalledApps();
     throw e;
   }
-  await (told !== before ? loading : refreshInstalledApps());
+  await readInstalledAppsSince(before);
   return done;
+}
+
+/** How many reads the engine's tell asked so far: what `readInstalledAppsSince` is given before work it may tell of. */
+export function installedAppsTold(): number {
+  return told;
+}
+
+/**
+ * The list read after work begun when `installedAppsTold` was `since` (an Open, which fetches an app's missing files):
+ * the read the engine's tell asked meanwhile, else a read of its own. Not a second whole list once the engine told.
+ */
+export function readInstalledAppsSince(since: number): Promise<void> {
+  return told !== since ? loading ?? Promise.resolve() : refreshInstalledApps();
 }
 
 /** For tests: forget what was read. */
