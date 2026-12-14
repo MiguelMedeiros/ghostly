@@ -133,6 +133,11 @@ export interface StoredLink {
    * as the engine starts.
    */
   peerSpoke?: true;
+  /**
+   * 1:1 chats without `peerSpoke`: a start looked through the whole history for the contact's row in the joined line's
+   * words and found none, so the next start does not again (`settleJoinLine`).
+   */
+  joinLooked?: 1;
   /** My messages I deleted for everyone, their removal on its way to the contact (`engine/removals.ts`). */
   removals?: Removal[];
   /** My edits still on their way to the contact whose message I deleted here (`engine/keptEdits.ts`). */
