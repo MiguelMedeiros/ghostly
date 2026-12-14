@@ -527,7 +527,6 @@ export function PlsEscrowStudio({
         )}
         <ProtectedPaymentView
           chat={chat}
-          marketEntries={marketEntries}
           onClose={onClose}
           s={s}
           language={language}
