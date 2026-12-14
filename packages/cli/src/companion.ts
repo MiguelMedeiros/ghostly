@@ -783,6 +783,9 @@ export class CompanionManager {
       })),
     ];
 
+    const currentSecret = roster.deviceSetSecret;
+    const secretChanged = nextSecret !== undefined && !bytesEqual(nextSecret, currentSecret);
+    currentSecret.fill(0);
     const secretToUse = nextSecret ?? roster.deviceSetSecret;
     const roleChanged = nextRole !== this.role;
     this.role = nextRole;
@@ -802,6 +805,8 @@ export class CompanionManager {
         peerDeviceId: revId,
       });
     }
+    // An open link keeps the pairing it was built from: on a new secret, every link reopens on it.
+    if (secretChanged) await this.closeAllPeerLinks(false);
 
     const wasEnabled = this.enabled;
     this.enabled = true;
