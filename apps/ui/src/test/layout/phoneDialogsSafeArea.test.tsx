@@ -59,18 +59,18 @@ describe("phone dialogs clear the safe areas and have 44px targets", () => {
     const dialog = await screen.findByTestId("delete-profile");
     expectSafeLayer(dialog);
     for (const name of ["Download a backup first", "Cancel", "Delete"]) {
-      expect(within(dialog).getByRole("button", { name })).toHaveClass("min-h-10", "max-md:min-h-11");
+      expect(within(dialog).getByRole("button", { name })).toHaveClass("min-h-10", "touch:min-h-11");
     }
     await user.click(within(dialog).getByRole("button", { name: "Download a backup first" }));
-    expect(within(dialog).getByRole("button", { name: "Save" })).toHaveClass("max-md:min-h-11");
+    expect(within(dialog).getByRole("button", { name: "Save" })).toHaveClass("touch:min-h-11");
   });
 
   it("Hold messages: its layer clears the safe areas, and Cancel and Save are 44px on a phone", () => {
     renderApp(<ChatHoldDialog peer={{} as PeerLinkState} name="Ana" onSave={vi.fn()} onClose={vi.fn()} />);
     const dialog = screen.getByTestId("chat-hold");
     expectSafeLayer(dialog);
-    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveClass("max-md:min-h-11");
-    expect(screen.getByTestId("chat-hold-save")).toHaveClass("max-md:min-h-11");
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveClass("touch:min-h-11");
+    expect(screen.getByTestId("chat-hold-save")).toHaveClass("touch:min-h-11");
   });
 
   it("Shared services: its layer clears the safe areas, and Open and Done are 44px on a phone", async () => {
@@ -80,8 +80,8 @@ describe("phone dialogs clear the safe areas and have 44px targets", () => {
       renderApp(<ChatServicesDialog peerPubKey="peer" name="Ana" onClose={() => {}} />);
       const dialog = screen.getByTestId("chat-services");
       expectSafeLayer(dialog);
-      expect(await screen.findByTestId("chat-service-open")).toHaveClass("max-md:min-h-11");
-      expect(within(dialog).getByRole("button", { name: "Done" })).toHaveClass("max-md:min-h-11");
+      expect(await screen.findByTestId("chat-service-open")).toHaveClass("touch:min-h-11");
+      expect(within(dialog).getByRole("button", { name: "Done" })).toHaveClass("touch:min-h-11");
     } finally {
       fakeEngine.features = { ...fakeEngine.features, openServices: false };
     }
