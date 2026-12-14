@@ -9,7 +9,7 @@ import { parseArgs } from "../src/args";
 import { COMMANDS, idSlot, positionals } from "../src/commands";
 import { pairs } from "../src/commands/shared";
 import { asCliError } from "../src/errors";
-import { paymentJson } from "../src/wallets";
+import { payShape, paymentJson } from "../src/wallets";
 import { chatViewOf, deskOf } from "./support/chatView";
 // covers: headless.wallets, headless.payments, headless.engine-passthrough
 
@@ -654,8 +654,8 @@ describe("payments in one millisecond", () => {
 });
 
 describe("a wallet or payment param sent as null", () => {
-  // Found in a bug hunt: a null went past an `undefined` check to `oneOf` and `num`, read as Testnet, Cashu, Lightning or
-  // 0: a null network listed Testnet only, a null maxFee refused any fee, a null via paid over Lightning.
+  // A null went past an `undefined` check to `oneOf` and `num`, read as Testnet, Cashu, Lightning or 0: a null network
+  // listed Testnet only, a null maxFee refused any fee, a null via paid over Lightning.
   it("is left out, as on the command line", async () => {
     const { ctx, node } = fake();
     const listed = await callApi(ctx, "wallet.list", { network: null }) as { offers: { type: string; network: string }[] };
@@ -673,6 +673,9 @@ describe("a wallet or payment param sent as null", () => {
     expect(node.setChatPaymentMethods).toHaveBeenCalledTimes(1);
 
     await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", maxFee: null })).resolves.toMatchObject({ feeReserve: 3, paid: true });
+    // A null chat names none: it was looked up as a chat (refused), and next to an address refused as an invoice's chat.
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", chat: null })).resolves.toMatchObject({ paid: true });
+    expect(payShape({ target: "bob@example.com", chat: null })).toMatchObject({ text: "bob@example.com" });
 
     await callApi(ctx, "chat.request", { chat: "Alice", amount: 10, method: null, rail: null });
     expect(node.requestPayment.mock.lastCall![0]).not.toHaveProperty("method");

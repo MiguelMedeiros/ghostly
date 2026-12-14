@@ -362,11 +362,11 @@ export function readOnly(method: string, params: Record<string, unknown>): boole
   if (method === "engine.call") return typeof params.method === "string" && ENGINE_READS.includes(params.method);
   if (method === "escrow.status") return params.refresh !== true;
   // `call auto` with no on|off says what auto-answer is.
-  if (method === "call.auto") return params.on === undefined;
+  if (method === "call.auto") return params.on === undefined || params.on === null;
   // `group auto` with no on|off says what auto-join is.
-  if (method === "group.auto") return params.on === undefined;
+  if (method === "group.auto") return params.on === undefined || params.on === null;
   // `chat accept <chat>` with no method says what the chat takes.
-  if (method === "chat.accept") return params.method === undefined;
+  if (method === "chat.accept") return params.method === undefined || params.method === null;
   return READS.has(method);
 }
 

@@ -528,7 +528,7 @@ const METHODS: Record<string, Method> = {
   },
   async "profile.set"(ctx, params) {
     const patch: Partial<Settings> = {};
-    if (params.name !== undefined) patch.nick = checkShownName(params.name);
+    if (given(params, "name")) patch.nick = checkShownName(params.name);
     // Every contact reads it, as a message's text.
     guardText(patch.nick, bool(params, "force"), "name", "set it");
     if (given(params, "shareProfile")) patch.shareProfile = bool(params, "shareProfile");
@@ -689,7 +689,7 @@ const METHODS: Record<string, Method> = {
     const ref = str(params, "chat", true);
     const dhtOnly = message?.delivery === "waiting" ? dhtOnlyWait(link, text, ref, ctx) : undefined;
     // An explicit `--wait` still waits as asked, and a wait that ends short says that note, not that the text goes by itself.
-    if (wait !== "none" && !(dhtOnly && params.wait === undefined)) {
+    if (wait !== "none" && !(dhtOnly && !given(params, "wait"))) {
       message = await waitForMessage(ctx, link.id, result.messageId, wait, ms).catch((error: unknown) => { throw dhtOnlyTimeout(ctx, link.id, text, ref, ms, error); });
     }
     return {
@@ -742,7 +742,7 @@ const METHODS: Record<string, Method> = {
     const typing = !bool(params, "stop");
     const { kind, status } = typingWord(params, typing);
     const word = { ...(kind !== "typing" ? { kind } : {}), ...(status ? { status } : {}) };
-    const seconds = params.for === undefined ? 0 : num(params, "for", 0, { min: 1, max: 600 });
+    const seconds = !given(params, "for") ? 0 : num(params, "for", 0, { min: 1, max: 600 });
     if (!typing && seconds) throw new CliError("bad_request", "for keeps typing on: not with stop");
     endTyping(ctx, { linkId: link.id }, false);
     node(ctx).setTyping({ linkId: link.id, typing, ...word });
@@ -888,7 +888,7 @@ const METHODS: Record<string, Method> = {
     const wait = oneOf(params, "wait", ["none", "sent"] as const, "none");
     // A one-shot leaves once its command is done, and its groups with it: a group's copy waits for an edge by default,
     // as `group send` does.
-    const groupWait = params.wait === undefined && ctx.mode === "one-shot" ? "sent" : wait;
+    const groupWait = !given(params, "wait") && ctx.mode === "one-shot" ? "sent" : wait;
     const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
     let results;
     try { ({ results } = await node(ctx).forwardMessages({ linkId: from.linkId, messageIds, to: to.map((t) => t.linkId) })); }
@@ -1299,7 +1299,7 @@ const METHODS: Record<string, Method> = {
     const typing = !bool(params, "stop");
     const { kind, status } = typingWord(params, typing);
     const word = { ...(kind !== "typing" ? { kind } : {}), ...(status ? { status } : {}) };
-    const seconds = params.for === undefined ? 0 : num(params, "for", 0, { min: 1, max: 600 });
+    const seconds = !given(params, "for") ? 0 : num(params, "for", 0, { min: 1, max: 600 });
     if (!typing && seconds) throw new CliError("bad_request", "for keeps typing on: not with stop");
     // Removed or gone, as `group send` says it: `refused`, with the group's reason; not in yet, with the next step.
     if (typing && group.status !== "active") throw new CliError("refused", group.statusReason ?? notInYet(group, str(params, "group", true)) ?? "You are not in this group");
@@ -1572,7 +1572,7 @@ async function react(ctx: ApiContext, linkId: string, params: Params, place: Ref
 function typingWord(params: Params, typing: boolean): { kind: TypingKind; status?: string } {
   const kind = oneOf(params, "kind", TYPING_KINDS, "typing");
   const raw = str(params, "status");
-  if (!typing && (params.kind !== undefined || raw?.trim())) throw new CliError("bad_request", "kind and status go with a start, not with stop");
+  if (!typing && (given(params, "kind") || raw?.trim())) throw new CliError("bad_request", "kind and status go with a start, not with stop");
   const status = typingStatus(raw, "status", "bad_request");
   return status ? { kind, status } : { kind };
 }

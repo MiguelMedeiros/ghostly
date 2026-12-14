@@ -1903,8 +1903,8 @@ describe("settings set relays or irohRelays while a variable pins them", () => {
 });
 
 describe("a param sent as null", () => {
-  // Found in a bug hunt: the methods that checked `undefined` alone handed a null to `bool` and `num`, which read it as
-  // false and 0. A bot that writes every field (null for the ones it leaves out) turned these off with exit 0.
+  // The methods that checked `undefined` alone handed a null to `bool` and `num`, which read it as false and 0. A bot
+  // that writes every field (null for the ones it leaves out) turned these off with exit 0.
   it("is left out, as every helper reads it: nothing is turned off, wiped or made 0", async () => {
     const { ctx, node } = fake();
     const calls = Object.assign(node, {
@@ -1934,5 +1934,26 @@ describe("a param sent as null", () => {
 
     await callApi(ctx, "status.set", { text: "hi", until: null });
     expect(calls.setOwnStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("is left out for a name, a typing kind or length, a buttons id and a sync timeout too: nothing refused, no default made up", async () => {
+    const { ctx, node } = fake();
+    // A null name keeps the name: it was refused as no text.
+    await callApi(ctx, "profile.set", { name: null, shareProfile: false });
+    expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { shareProfile: false } });
+
+    // A stop with a null kind and length is a stop: it was refused as a kind given with stop.
+    await callApi(ctx, "chat.typing", { chat: "Alice", stop: true, kind: null, for: null });
+    expect(node.setTyping).toHaveBeenLastCalledWith({ linkId: "chat-one", typing: false });
+
+    // No buttons and a null buttons id is a plain text: it was refused as an id with no buttons.
+    await callApi(ctx, "chat.send", { chat: "Alice", text: "plain", buttonsId: null });
+    expect(node.sendMessage).toHaveBeenCalledTimes(1);
+
+    // A null timeout lets the companion pick its own: it became the CLI's default.
+    const sync = vi.fn(async () => ({ synced: true }));
+    Object.assign(ctx, { companion: { sync } });
+    await callApi(ctx, "companion.sync", { timeout: null });
+    expect(sync).toHaveBeenLastCalledWith({ device: undefined, scopes: [], timeoutSeconds: undefined });
   });
 });

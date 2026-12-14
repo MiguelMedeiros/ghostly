@@ -126,6 +126,9 @@ describe("what a wait says", () => {
       stopped: "file f1's transfer goes on while this profile is online",
     });
     expect(waitNotice("file.save", { file: "f1", wait: true, timeout: 9 }, "one-shot")?.waiting).toContain("up to 9 s");
+    // A null wait is left out, as the socket reads it: the one-shot's own wait, and its notice.
+    expect(waitNotice("chat.send", { chat: "bob", wait: null }, "one-shot")).toEqual(waitNotice("chat.send", { chat: "bob" }, "one-shot"));
+    expect(waitNotice("chat.send", { chat: "bob", wait: null }, "one-shot")).not.toBeNull();
   });
 
   it("names a chat's state in words that read: --until text is a chat that can carry text", () => {

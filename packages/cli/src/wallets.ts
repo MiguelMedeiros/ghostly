@@ -227,7 +227,7 @@ export function payShape(params: Params): { comment?: string; text: string; card
   const card = cardParam(params);
   // The chat the invoice was found in: on Testnet its contact is told it was paid, as a chat card's Pay tells it. A test
   // mint says every invoice is paid, so one from `wallet receive` is credited only on its payer's word.
-  if (params.chat !== undefined && !isInvoice(text)) throw new CliError("usage", "--chat names the chat an invoice came from: an address's or LNURL's invoice is its server's");
+  if (given(params, "chat") && !isInvoice(text)) throw new CliError("usage", "--chat names the chat an invoice came from: an address's or LNURL's invoice is its server's");
   if (!isInvoice(text) && !isLnurl(text)) throw new CliError("bad_request", "Not a Lightning invoice, Lightning address or LNURL");
   return { comment, text, card };
 }
@@ -602,7 +602,7 @@ const WALLETS: Record<string, Method> = {
     const rawMint = str(params, "mint");
     const mint = rawMint !== undefined ? mintUrlShape({ url: rawMint }) : undefined;
     const address = str(params, "address")?.trim() || undefined;
-    const feeRate = params.feeRate === undefined ? undefined : num(params, "feeRate", 0, { min: 1, max: 5000 });
+    const feeRate = !given(params, "feeRate") ? undefined : num(params, "feeRate", 0, { min: 1, max: 5000 });
     await federationsOpen(ctx);
     const base = {
       amountSats: amount,
@@ -649,7 +649,7 @@ const WALLETS: Record<string, Method> = {
     let invoice = text.replace(/^lightning:/i, "");
     let note: string | undefined;
     // Its contact is told it was paid: a contact's own name or a prefix of its id never names the chat.
-    const chat = params.chat === undefined ? undefined : ownChatOf(ctx, params);
+    const chat = !given(params, "chat") ? undefined : ownChatOf(ctx, params);
     if (chat) inviteTaken(chat);
     // Which wallet pays is named, never guessed from the invoice: test mints issue `lnbc` invoices too, and a guess
     // must never be what makes real money move. Testnet unless `network` says mainnet.
