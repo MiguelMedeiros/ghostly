@@ -16,7 +16,8 @@ import { chatViewOf, groupViewOf } from "./support/chatView";
  * A one-shot `file send <group>` waits until a member's edge took the file's message (`--wait sent`). Its timeout named
  * only the message, so a bot that retried on exit 4 staged and announced a second copy; it names the file, as a 1:1
  * chat's does. Taken by an edge, the file is still fetched from this device, which the one-shot leaves at once: its
- * `note` says the members get it while the profile is online. It waits 30 s by default, as `group send` does.
+ * `note` says the members get it while the profile is online. It waits 30 s by default, as `group send` does. An explicit
+ * `--wait sent` waits through a daemon too.
  */
 const group = { id: "g1", name: "Team", status: "active", profile: "mesh", members: [{ key: "pme", me: true }, { key: "pbob", me: false }] } as unknown as GroupView;
 
@@ -98,5 +99,16 @@ describe("a one-shot file send to a group", () => {
     const answer = await callApi(ctx, "file.send", { chat: "group:g2", path: file("alone.bin"), wait: "none" }) as Record<string, unknown>;
     expect(answer).toMatchObject({ sent: false, edges: 0 });
     expect(answer).not.toHaveProperty("note");
+  });
+});
+
+describe("file send --wait sent to a group", () => {
+  // A usage error in 1.18.0; it now waits for a member's edge, in a one-shot and through a daemon alike.
+  it("waits for a member's edge, with or without a daemon", async () => {
+    for (const mode of ["one-shot", "daemon"] as const) {
+      const { ctx } = contextFor(0);
+      const error = await callApi({ ...ctx, mode }, "file.send", { chat: "group:g1", path: file(`sent-${mode}.bin`), wait: "sent", timeout: 1 }).then(() => undefined, asCliError);
+      expect(error?.code, mode).toBe("timeout");
+    }
   });
 });
