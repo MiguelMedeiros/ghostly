@@ -544,12 +544,25 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
       }
     });
 
-    it("refuses Mainnet spelled any way as Mainnet (refused, mainnet_disabled), and keeps none", { timeout: 60_000 }, async () => {
+    it("refuses Mainnet spelled any way as Mainnet (refused, mainnet_disabled), names the setting that turns it on, and keeps none", { timeout: 60_000 }, async () => {
       for (const spelling of ["mainnet", "Mainnet", " mainnet ", "MAINNET", "Bitcoin", "BITCOIN_MAINNET"]) {
         const refused = error(await propose(`Mainnet ${spelling}`, "--network", spelling), "refused", 1) as { message: string; details?: { reason?: string } };
         expect(refused.details?.reason, JSON.stringify(spelling)).toBe("mainnet_disabled");
         expect(refused.message).toMatch(/Mainnet escrow is disabled/);
+        // A terminal has no Settings screen: the step is the CLI's own.
+        expect(refused.message).toContain("ghostly settings set escrowMainnetBeta true");
+        expect(refused.message).not.toMatch(/in Settings/);
+        expect(refused.message).toContain("Mainnet moves real bitcoin: only the profile's owner turns it on");
       }
+      // A Mainnet payout address on a test network is mainnet_disabled too, but turning Mainnet on would not help there:
+      // it keeps the engine's words.
+      const address = error(
+        await propose("Mainnet payout", "--network", "mutinynet", "--role", "buyer", "--payout-address", "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq"),
+        "refused",
+        1,
+      ) as { message: string; details?: { reason?: string } };
+      expect(address.details?.reason).toBe("mainnet_disabled");
+      expect(address.message).toBe("Mainnet Bitcoin address is disabled by policy");
       expect((error(await propose("Unknown", "--network", "mainnet2"), "bad_request", 1) as { details?: { reason?: string } }).details?.reason).toBe("unknown_network");
       const listed = ok(await ghostly(["--home", dir, "escrow", "list"])) as { escrows: { network: string }[] };
       expect(listed.escrows.filter((e) => !["testnet", "signet", "mutinynet"].includes(e.network))).toEqual([]);
