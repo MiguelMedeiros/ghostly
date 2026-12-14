@@ -33,6 +33,12 @@ let asked = 0;
 /** How many reads the engine's tell asked (`refreshInstalledAppsAfter`). */
 let told = 0;
 
+/**
+ * How many times the engine's tell had the list read: one that moved while work ran says the engine told the pages of
+ * it, so what that work changed is being read already (the Apps page's stores, after a store's Add, Refresh, Remove).
+ */
+export const appsTold = (): number => told;
+
 /** An app is the same app from one read to the next by its ref. */
 const byRef = (app: { ref: string }) => app.ref;
 /**
