@@ -1,6 +1,6 @@
 import { takedownText, type AppOpener } from "../../ui/src/lib/apps/open";
 import { appErrorText } from "../../ui/src/lib/apps/errors";
-import { idbPickStore, linkedFilesDatabase, pickSheetText, webLinkedFiles } from "../../ui/src/lib/apps/webFiles";
+import { idbPickStore, linkedFilesDatabase, linkedFilesTabs, pickSheetText, webLinkedFiles } from "../../ui/src/lib/apps/webFiles";
 import { webOpener } from "../../ui/src/lib/apps/webOpener";
 import { nameInChat } from "../../ui/src/lib/apps/nameInChat";
 import { servicesPlatform, type LinkedFilesHost } from "../../ui/src/lib/platform";
@@ -16,14 +16,17 @@ import "../../ui/src/components/apps/ChatAppPanel";
  * header chrome; the chrome's mount effect captures focus once `React.lazy` resolves.
  */
 export function createWebAppsRuntime(profileTranslator: () => Translate): { linkedFiles: LinkedFilesHost; open: AppOpener } {
+  const database = () => linkedFilesDatabase(profileDatabase(activeProfileId()));
   const linkedFiles = webLinkedFiles({
     text: () => pickSheetText(profileTranslator()),
-    store: idbPickStore(() => linkedFilesDatabase(profileDatabase(activeProfileId()))),
+    store: idbPickStore(database),
+    tabs: linkedFilesTabs(database),
   });
   const open = webOpener({
     apps: () => servicesPlatform?.apps,
     nameIn: nameInChat,
     closeLabel: () => profileTranslator()("common.close"),
+    appByLabel: (fingerprint) => profileTranslator()("apps.view.appBy", { fingerprint }),
     stoppedLabel: (title, takedown) => takedownText(title, takedown, profileTranslator()),
     openAgainLabel: () => profileTranslator()("apps.view.openAgain"),
     errorText: (error) => appErrorText(error, profileTranslator()),

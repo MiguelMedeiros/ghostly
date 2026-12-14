@@ -9,6 +9,7 @@ import { useCopyKey } from "../../hooks/useCopyKey";
 import { idCard } from "./idCard";
 import { ProviderMark, StatusPill } from "./ProviderMark";
 import { problemLine, problemText } from "../../lib/problemText";
+import { textDirection } from "../../lib/documentLanguage";
 import { InfoLine } from "../devices/DeviceDialog";
 
 /**
@@ -19,7 +20,7 @@ import { InfoLine } from "../devices/DeviceDialog";
 export function PublicDid({ state }: { state: Pick<EngineState, "did" | "identityProofs"> & { settings: Pick<EngineState["settings"], "online"> } }) {
   const { t } = useI18n();
   const did = state.did;
-  const { copied, failed, copy } = useCopyKey(did?.id ?? "");
+  const { copied, failed, copy, status: copyStatus } = useCopyKey(did?.id ?? "");
   const [qr, setQr] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -44,6 +45,7 @@ export function PublicDid({ state }: { state: Pick<EngineState, "did" | "identit
       <Block>
         <code dir="ltr" className="block text-left break-all select-all bg-surface-alt rounded-lg p-2 text-[11px] text-text-primary" data-testid="did-id">{did.id}</code>
         <div className="flex flex-wrap items-center gap-3">
+          {copyStatus}
           <Button data-testid="did-copy" onClick={copy}>{copied ? t("identities.ghostly.copied") : t("identities.did.copy")}</Button>
           <Button data-testid="did-qr-toggle" aria-expanded={qr} onClick={() => setQr(v => !v)}>{qr ? t("identities.did.hideQr") : t("identities.did.showQr")}</Button>
         </div>
@@ -65,11 +67,11 @@ export function PublicDid({ state }: { state: Pick<EngineState, "did" | "identit
               <div key={p.id} data-testid="did-identity" data-proof-id={p.id} className="flex items-center gap-3">
                 <ProviderMark provider={p.provider} subject={card.bound} />
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm text-text-primary break-words">{card.label} <span className="text-text-muted">{card.short}</span></p>
-                  <p className="text-xs text-text-muted break-all">{current ? p.publicUri : t("identities.did.expired")}</p>
+                  <p className="text-sm text-text-primary break-words">{card.label} <bdi dir="ltr" className="text-text-muted">{card.short}</bdi></p>
+                  <p className="text-xs text-text-muted break-all">{current ? <bdi dir="ltr">{p.publicUri}</bdi> : t("identities.did.expired")}</p>
                 </div>
                 <Switch testId="did-list" checked={listed} disabled={(!!busy && busy !== p.id) || (!listed && !current)} busy={busy === p.id}
-                  label={t("identities.did.listOne", { identity: `${card.label} ${card.short}` })} onChange={next => list(p.id, next)} />
+                  label={t("identities.did.listOne", { identity: textDirection(t.language ?? "en") === "rtl" ? `${card.label} \u2066${card.short}\u2069` : `${card.label} ${card.short}` })} onChange={next => list(p.id, next)} />
               </div>
             );
           })}

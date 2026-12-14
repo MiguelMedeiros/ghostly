@@ -7,6 +7,28 @@ import { WebSocketServer } from 'ws'
 // rate windows, cache TTLs, or circuit-breaker cooldowns.
 const monotonicNow = () => performance.now()
 
+/**
+ * A wall clock (ms) for packet dates that never runs back while the relay runs: the host's clock, or the latest time
+ * it read carried forward by the monotonic clock when the host's is now behind that. The far-ahead rule
+ * (`comparePacketSeq`) needs wall time, and a host clock set back (by hand, a restored VM, a step after a resume) would
+ * make every packet dated by a right clock look far ahead and lose to the older one the relay holds.
+ */
+export function forwardWallClock (wallNow = () => Date.now(), monoNow = monotonicNow) {
+  let wall = wallNow()
+  let mono = monoNow()
+  return () => {
+    const nowWall = wallNow()
+    const nowMono = monoNow()
+    const carried = wall + Math.max(0, nowMono - mono)
+    if (nowWall >= carried) {
+      wall = nowWall
+      mono = nowMono
+      return nowWall
+    }
+    return Math.floor(carried)
+  }
+}
+
 /** Mainline DHT (BEP44) caps the value of a mutable item at 1000 bytes. */
 export const MAX_DNS_PACKET_BYTES = 1000
 /** Minimum valid DNS header length (12 bytes). */
@@ -23,6 +45,11 @@ export const BATCH_PER_KEY_MAX_BYTES = 2048
 export const batchResponseMaxBytes = keyCount => BATCH_RESPONSE_OVERHEAD_BYTES + Math.max(1, keyCount) * BATCH_PER_KEY_MAX_BYTES
 /** How far ahead of wall-clock time a packet timestamp may be before a current-time packet may replace it. */
 export const PKARR_FUTURE_SKEW_MS = 10 * 60_000
+/**
+ * 2020-01-01 in microseconds: a sequence below it is no packet time but a counter (the device-set turn record's
+ * `turn * 2^20 + rev * 4 + slot`), and such a sequence never takes a far-ahead packet's place.
+ */
+export const PKARR_DATED_SEQ_FLOOR = 1_577_836_800_000_000n
 /**
  * The header a Pkarr relay sets on a 404 for an item under the key that is no signed packet, naming its sequence. Same
  * name as `INVALID_PACKET_SEQ_HEADER` in packages/core/src/relay.ts (this service ships alone and cannot import it).
@@ -43,6 +70,11 @@ const ROOM_MS = 10_000
  * (core `PUSH_SSE_KEEPALIVE_MS`) as dead at a return to the app, and past its 75 s idle timeout at any time.
  */
 const SSE_KEEPALIVE_MAX_MS = 30_000
+/**
+ * Connections one address (an IPv6 /64, see rateKey) may hold that have not sent a whole request's headers yet. A
+ * client sends its request as it connects; a proxy in front sends each one's at once too.
+ */
+export const WAITING_PER_ADDRESS = 64
 
 export const DEFAULT_LIMITS = Object.freeze({
   /** Maximum keys allowed in a single Batch GET or Batch PUT request. */
@@ -69,6 +101,8 @@ export const DEFAULT_LIMITS = Object.freeze({
   newKeysPerMinutePerIp: 128,
   /** Maximum uncached Ed25519 curve checks one IP may trigger per minute across HTTP, WS, and SSE. */
   keyChecksPerMinutePerIp: 1024,
+  /** Maximum uncached Ed25519 curve checks per minute over all addresses (about 1 s of one core; 503 past it). */
+  keyChecksPerMinute: 8192,
   /** Maximum cached Pkarr packets held in memory (Segmented LRU: one-shot probation vs established protected). */
   maxCacheEntries: 10_000,
   /** Maximum per-key monotonic high-water marks held in memory (defaults to 16x maxCacheEntries when scaled). */
@@ -91,6 +125,8 @@ export const DEFAULT_LIMITS = Object.freeze({
   unsubscribedIdleMs: 15_000,
   /** Maximum incoming WebSocket frame payload size (bytes). */
   wsMaxPayloadBytes: 32 * 1024,
+  /** Fragments one incoming WebSocket message may arrive in: the app's clients send each message whole (ws's default is 16,384). */
+  wsMaxFragments: 16,
   /** Maximum buffered outbound bytes per push subscriber before dropping as slow consumer (cached snapshots wait for the client instead). */
   wsQueuedBytes: 256 * 1024,
   /** Per-request timeout when talking to an upstream Pkarr relay (ms). */
@@ -312,7 +348,8 @@ function samePayload (a, b) {
 
 /**
  * Compares a newly verified packet against an existing cached packet or high-water mark using Ghostly's
- * monotonic + future-skew rule. Returns 'newer', 'same', or 'stale'.
+ * monotonic + future-skew rule. Returns 'newer', 'same', or 'stale'. The far-ahead packet loses only to a dated one
+ * (at or above `PKARR_DATED_SEQ_FLOOR`); against a counter sequence the larger sequence wins, as on any Pkarr relay.
  */
 export function comparePacketSeq (existing, incoming, nowMs = Date.now()) {
   if (!existing) return 'newer'
@@ -320,7 +357,9 @@ export function comparePacketSeq (existing, incoming, nowMs = Date.now()) {
   const limit = BigInt(nowMs + PKARR_FUTURE_SKEW_MS) * 1000n
   const existingAhead = existing.seq > limit
   const incomingAhead = incoming.seq > limit
-  if (existingAhead !== incomingAhead) return existingAhead ? 'newer' : 'stale'
+  if (existingAhead !== incomingAhead && (existingAhead ? incoming : existing).seq >= PKARR_DATED_SEQ_FLOOR) {
+    return existingAhead ? 'newer' : 'stale'
+  }
   return incoming.seq > existing.seq ? 'newer' : 'stale'
 }
 
@@ -483,6 +522,32 @@ function minuteCounts (perMinute, tracked) {
     prune,
     take: (key, now) => takeMany(key, 1, now),
     takeMany,
+  }
+}
+
+/** Monotonic sliding-minute counter of one total, kept as `[time, count]` per take (at most `perMinute` held). */
+function minuteTotal (perMinute) {
+  const entries = []
+  let head = 0
+  let total = 0
+  const expire = now => {
+    while (head < entries.length && now - entries[head][0] >= 60_000) total -= entries[head++][1]
+    if (head > 1024 && head * 2 > entries.length) { entries.splice(0, head); head = 0 }
+  }
+  return {
+    check (count, now) {
+      expire(now)
+      if (total + count <= perMinute) return { ok: true, retryAfterSec: 0 }
+      let freed = 0
+      let i = head
+      while (i < entries.length && total - freed + count > perMinute) freed += entries[i++][1]
+      const oldestBlocking = entries[i - 1]?.[0] ?? now
+      return { ok: false, retryAfterSec: Math.max(1, Math.ceil((60_000 - (now - oldestBlocking)) / 1000)) }
+    },
+    take (count, now) {
+      entries.push([now, count])
+      total += count
+    },
   }
 }
 
@@ -774,6 +839,47 @@ function upstreamKeyUrl (upstream, key, networkOnly = false) {
   return target.href
 }
 
+/**
+ * Closes a connection of `server` that has not sent a whole request's headers within `requestMs` of connecting, and
+ * one past WAITING_PER_ADDRESS from an address when `capped`: Node's own timeouts start only once a request line is
+ * in, so a connection that sent nothing was held for ever, and enough of them took every file descriptor the process
+ * had. Behind a proxy each connection comes from the proxy, which reads a request before it connects: not capped.
+ * The push and HyperDHT relays have the same; the services ship separately.
+ */
+function awaitFirstRequest (server, requestMs, capped) {
+  // address -> its connections with no request yet; socket -> what counts it out of there
+  const waiting = new Map()
+  const settles = new WeakMap()
+  server.on('connection', socket => {
+    const key = rateKey(socket.remoteAddress ?? '')
+    const count = waiting.get(key) ?? 0
+    if (capped && count >= WAITING_PER_ADDRESS) { socket.destroy(); return }
+    waiting.set(key, count + 1)
+    // Answered as Node answers a request past its headersTimeout, ahead of Node's own listener, which only closes it.
+    const expire = () => { if (socket.writable) socket.write('HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n'); socket.destroy() }
+    const settle = () => {
+      if (!settles.delete(socket)) return
+      socket.off('timeout', expire)
+      const left = waiting.get(key) - 1
+      if (left > 0) waiting.set(key, left)
+      else waiting.delete(key)
+    }
+    settles.set(socket, settle)
+    socket.setTimeout(requestMs)
+    socket.prependListener('timeout', expire)
+    socket.once('close', settle)
+  })
+  // Ahead of the relay's own listeners: Node sets a kept-alive connection's idle timeout once its response ends.
+  const first = request => {
+    const settle = settles.get(request.socket)
+    if (!settle) return
+    request.socket.setTimeout(0)
+    settle()
+  }
+  server.prependListener('request', first)
+  server.prependListener('upgrade', first)
+}
+
 export function startRelay ({
   port = 0,
   host = '127.0.0.1',
@@ -802,11 +908,15 @@ export function startRelay ({
       ? Math.max(limits.maxCacheEntries * 16, limits.maxCacheEntries)
       : Math.max(limits.maxHighWaterEntries, limits.maxCacheEntries)
   const highWater = createSegmentedLru(highWaterMax)
+  // The wall time every packet-order check reads (forwardWallClock): a host clock set back never turns this relay's
+  // packets dated now into far-ahead ones.
+  const wallNow = forwardWallClock()
   const validKeys = createSegmentedLru(VALID_Z32_CACHE_MAX)
   const negativeCache = createNegativeCache(limits.maxCacheEntries, limits.negativeCacheTtlMs)
   const reqCounts = minuteCounts(limits.requestsPerMinute, limits.trackedIps)
   const newKeyCounts = minuteCounts(limits.newKeysPerMinutePerIp, limits.trackedIps)
   const curveCheckCounts = minuteCounts(limits.keyChecksPerMinutePerIp, limits.trackedIps)
+  const curveCheckTotal = minuteTotal(limits.keyChecksPerMinute)
   const upstreamCounts = minuteCounts(limits.upstreamFetchesPerMinutePerIp, limits.trackedIps)
   const upstreamRefreshCounts = minuteCounts(limits.upstreamRefreshPerMinutePerIp, limits.trackedIps)
   const connectCounts = minuteCounts(limits.connectsPerMinutePerIp, limits.trackedIps)
@@ -843,6 +953,7 @@ export function startRelay ({
   let hintedProxy = false
   let hintedCloudflare = false
   let nearbyHinted = false
+  let hintedMissing = false
   let trusted = proxies
   const allowedOrigins = new Set(origins.map(o => originOf(o) ?? o))
 
@@ -858,9 +969,31 @@ export function startRelay ({
   }
 
   /**
+   * Charges `count` uncached curve checks to `ip` (`keyChecksPerMinutePerIp`, code `rate_limited`) and to the relay
+   * (`keyChecksPerMinute` over all addresses, code `busy`), so no number of addresses can spend more than the total.
+   */
+  function takeKeyChecks (ip, count, now) {
+    const total = curveCheckTotal.check(count, now)
+    if (!total.ok) return { ok: false, code: 'busy', retryAfterSec: total.retryAfterSec }
+    const rate = curveCheckCounts.takeMany(ip, count, now)
+    if (!rate.ok) return { ok: false, code: 'rate_limited', retryAfterSec: rate.retryAfterSec }
+    curveCheckTotal.take(count, now)
+    return { ok: true }
+  }
+
+  /** Answers an HTTP request refused by `takeKeyChecks`: 429 past the address's budget, 503 past the relay's. */
+  function refuseKeyChecks (refuse, curve) {
+    const retry = { 'Retry-After': String(curve.retryAfterSec) }
+    if (curve.code === 'busy') {
+      return refuse('key check total', 503, { error: 'Too many uncached keys on this relay' }, `(${limits.keyChecksPerMinute} uncached key checks a minute over all addresses)`, retry)
+    }
+    return refuse('key check rate', 429, { error: 'Too many uncached keys' }, `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`, retry)
+  }
+
+  /**
    * Validates canonical Ed25519 curve points for keys that already passed cheap z32 spelling.
-   * Known or cached keys cost zero curve math; uncached keys are bounded per IP by `keyChecksPerMinutePerIp`
-   * before running BigInt modular exponentiation, and valid keys enter the SLRU cache only once all keys pass.
+   * Known or cached keys cost zero curve math; uncached keys are bounded by `takeKeyChecks` before running BigInt
+   * modular exponentiation, and valid keys enter the SLRU cache only once all keys pass.
    */
   function validateKeysOnCurve (ip, keys, now) {
     const uncached = []
@@ -873,10 +1006,8 @@ export function startRelay ({
       uncached.push(key)
     }
     if (uncached.length === 0) return { ok: true }
-    const rate = curveCheckCounts.takeMany(ip, uncached.length, now)
-    if (!rate.ok) {
-      return { ok: false, code: 'rate_limited', retryAfterSec: rate.retryAfterSec }
-    }
+    const rate = takeKeyChecks(ip, uncached.length, now)
+    if (!rate.ok) return rate
     const passed = []
     for (const key of uncached) {
       const bytes = decodeZ32PublicKey(key)
@@ -917,7 +1048,9 @@ export function startRelay ({
     if (!proxies && !cloudflare && !hintedProxy && req.headers['x-forwarded-for'] !== undefined) {
       hintedProxy = true
       log('requests carry X-Forwarded-For but GHOSTLY_RELAY_PROXIES is not set: every client counts as the proxy')
-    } else if (!cloudflare && !hintedCloudflare && req.headers['cf-connecting-ip'] !== undefined) {
+    } else if (!proxies && !cloudflare && !hintedCloudflare && req.headers['cf-connecting-ip'] !== undefined) {
+      // Not behind GHOSTLY_RELAY_PROXIES: there each client counts by X-Forwarded-For, and a client writes this header
+      // itself (nginx or Caddy pass it on), so the line would be wrong and its advice would let clients choose their address.
       hintedCloudflare = true
       log('requests carry CF-Connecting-IP but GHOSTLY_RELAY_CLOUDFLARE is not set: every client counts as the proxy')
     } else if (proxies) {
@@ -927,7 +1060,14 @@ export function startRelay ({
         log(fewerHops(entries, proxies))
       }
     }
-    return rateKey(forwardedAddress(req, trusted, cloudflare) ?? req.socket.remoteAddress ?? '')
+    const forwarded = forwardedAddress(req, trusted, cloudflare)
+    // Told of Cloudflare but the header is not there (a tunnel or proxy that does not write it, or the relay reached
+    // directly): every such client counts as the socket's address and shares its limits. Said once, naming no address.
+    if (cloudflare && forwarded === null && !hintedMissing) {
+      hintedMissing = true
+      log('requests arrive without CF-Connecting-IP though GHOSTLY_RELAY_CLOUDFLARE is set: each counts as the proxy, so have the proxy write it or leave the setting out')
+    }
+    return rateKey(forwarded ?? req.socket.remoteAddress ?? '')
   }
 
   function maybeHintNearby (req) {
@@ -996,7 +1136,7 @@ export function startRelay ({
    * any negative 404 cache entry, and fans out to subscribers when newer.
    * Returns `{ status: 'newer' | 'same' | 'stale', seq }`.
    */
-  function storeAndFanout (key, verified, nowMono = monotonicNow(), nowWall = Date.now()) {
+  function storeAndFanout (key, verified, nowMono = monotonicNow(), nowWall = wallNow()) {
     const existing = knownGuard(key)
     const cmp = comparePacketSeq(existing, verified, nowWall)
     if (cmp === 'stale') return { status: 'stale', seq: existing.seq }
@@ -1063,7 +1203,7 @@ export function startRelay ({
   function retainedFallback (key) {
     const retained = cache.peek(key)
     const guard = highWater.get(key)
-    if (retained && (!guard || comparePacketSeq(guard, retained) !== 'stale')) {
+    if (retained && (!guard || comparePacketSeq(guard, retained, wallNow()) !== 'stale')) {
       return { status: 'ok', payload: retained.payload, seq: retained.seq }
     }
     return null
@@ -1361,6 +1501,10 @@ export function startRelay ({
     if (uniqueNew.length > 0) {
       const curve = validateKeysOnCurve(sub.ip, uniqueNew, monotonicNow())
       if (!curve.ok) {
+        if (curve.code === 'busy') {
+          refusals.refuse('key check total', `(${limits.keyChecksPerMinute} uncached key checks a minute over all addresses)`)
+          return { ok: false, code: 'rate_limited', error: 'Too many uncached keys on this relay', retryAfterSec: curve.retryAfterSec }
+        }
         if (curve.code === 'rate_limited') {
           refusals.refuse('key check rate', `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`)
           return { ok: false, code: 'rate_limited', error: 'Too many uncached keys', retryAfterSec: curve.retryAfterSec }
@@ -1587,7 +1731,7 @@ export function startRelay ({
     maxSubscribeKeys: limits.maxKeysPerConnection,
   })
 
-  const wss = new WebSocketServer({ noServer: true, maxPayload: limits.wsMaxPayloadBytes })
+  const wss = new WebSocketServer({ noServer: true, maxPayload: limits.wsMaxPayloadBytes, maxFragments: limits.wsMaxFragments })
 
   const server = createServer(
     {
@@ -1599,6 +1743,7 @@ export function startRelay ({
       void handleHttp(req, res)
     },
   )
+  awaitFirstRequest(server, limits.requestMs, !proxies && !cloudflare)
 
   function writeJson (res, status, value, extraHeaders = {}) {
     if (res.writableEnded || res.destroyed) return
@@ -1718,9 +1863,7 @@ export function startRelay ({
     }
     const curve = validateKeysOnCurve(ip, [key], nowGet)
     if (!curve.ok) {
-      if (curve.code === 'rate_limited') {
-        return refuse('key check rate', 429, { error: 'Too many uncached keys' }, `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`, { 'Retry-After': String(curve.retryAfterSec) })
-      }
+      if (curve.code !== 'invalid_key') return refuseKeyChecks(refuse, curve)
       return refuse('invalid key', 400, { error: 'Invalid public key' })
     }
     statsCounters.gets++
@@ -1786,9 +1929,7 @@ export function startRelay ({
     }
     const curve = validateKeysOnCurve(ip, [key], nowPutBudget)
     if (!curve.ok) {
-      if (curve.code === 'rate_limited') {
-        return refuse('key check rate', 429, { error: 'Too many uncached keys' }, `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`, { 'Retry-After': String(curve.retryAfterSec) })
-      }
+      if (curve.code !== 'invalid_key') return refuseKeyChecks(refuse, curve)
       return refuse('invalid key', 400, { error: 'Invalid public key' })
     }
     statsCounters.puts++
@@ -1802,7 +1943,7 @@ export function startRelay ({
     if (breakers.length === 0 && !checkIfMatch(ifMatch, cache.peek(key))) {
       return refuse('precondition', 412, { error: 'Precondition failed' })
     }
-    const cmp = comparePacketSeq(existing, verified)
+    const cmp = comparePacketSeq(existing, verified, wallNow())
     if (cmp === 'stale') {
       return refuse('stale', 409, { error: 'Stale packet' })
     }
@@ -1897,9 +2038,7 @@ export function startRelay ({
     }
     const curve = validateKeysOnCurve(ip, keys, monotonicNow())
     if (!curve.ok) {
-      if (curve.code === 'rate_limited') {
-        return refuse('key check rate', 429, { error: 'Too many uncached keys' }, `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`, { 'Retry-After': String(curve.retryAfterSec) })
-      }
+      if (curve.code !== 'invalid_key') return refuseKeyChecks(refuse, curve)
       return refuse('invalid key', 400, { error: 'Invalid public key' })
     }
 
@@ -2074,16 +2213,8 @@ export function startRelay ({
       uncachedKeys.push(key)
     }
     if (uncachedKeys.length > 0) {
-      const curveRate = curveCheckCounts.takeMany(ip, uncachedKeys.length, nowPut)
-      if (!curveRate.ok) {
-        return refuse(
-          'key check rate',
-          429,
-          { error: 'Too many uncached keys' },
-          `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`,
-          { 'Retry-After': String(curveRate.retryAfterSec) },
-        )
-      }
+      const curveRate = takeKeyChecks(ip, uncachedKeys.length, nowPut)
+      if (!curveRate.ok) return refuseKeyChecks(refuse, curveRate)
     }
 
     const validEntries = []
@@ -2108,7 +2239,7 @@ export function startRelay ({
         results[key] = { status: 'precondition_failed' }
         continue
       }
-      const cmp = comparePacketSeq(existing, verified)
+      const cmp = comparePacketSeq(existing, verified, wallNow())
       if (cmp === 'stale') {
         results[key] = { status: 'stale' }
         continue
@@ -2332,6 +2463,9 @@ export function startRelay ({
     ) {
       const curve = validateKeysOnCurve(ip, uniqueInitial, now)
       if (!curve.ok) {
+        if (curve.code === 'busy') {
+          return rejectUpgrade(503, 'Service Unavailable', 'key check total', `(${limits.keyChecksPerMinute} uncached key checks a minute over all addresses)`, { 'Retry-After': String(curve.retryAfterSec) })
+        }
         if (curve.code === 'rate_limited') {
           return rejectUpgrade(429, 'Too Many Requests', 'key check rate', `(${limits.keyChecksPerMinutePerIp} uncached key checks a minute from one address)`, { 'Retry-After': String(curve.retryAfterSec) })
         }
@@ -2450,9 +2584,11 @@ export function startRelay ({
         const size = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength
         const spend = byteBuckets.spend(ip, size, monotonicNow())
         if (!spend.ok) {
+          // Let go at once: a peer that never answers a close would keep its slot and have every later frame read.
           refusals.refuse('ws byte rate')
+          unregisterSubscriber(sub)
           sendWs({ op: 'error', code: 'rate_limited', error: 'Rate limit exceeded' })
-          ws.close(1008, 'Rate limit exceeded')
+          ws.terminate()
           return
         }
         if (isBinary) {
@@ -2730,11 +2866,43 @@ export function upstreamOf (entry) {
 
 const list = value => (value ?? '').split(',').map(item => item.trim()).filter(Boolean)
 
+/** URLs with the parts that can hold a secret (user and password, query, fragment) as `***`: the refusal goes to the log. */
+const withoutSecrets = text => {
+  const ws = /^\s$/
+  let s1 = '', start = 0
+  for (let i = 0; i <= text.length; i++) {
+    const end = i === text.length, c = end ? '' : text[i]
+    if (end || ws.test(c) || c === '/' || c === '?' || c === '#') {
+      const seg = text.slice(start, i), at = seg.lastIndexOf('@')
+      s1 += (at === -1 ? seg : '***@' + seg.slice(at + 1)) + c
+      start = i + 1
+    }
+  }
+  let s2 = ''
+  for (let i = 0; i < s1.length;) {
+    if (s1[i] === '?' && i + 1 < s1.length && !ws.test(s1[i + 1]) && s1[i + 1] !== ',' && s1[i + 1] !== '#') {
+      let j = i + 2
+      while (j < s1.length && !ws.test(s1[j]) && s1[j] !== ',' && s1[j] !== '#') j++
+      s2 += '?***'; i = j
+    } else { s2 += s1[i]; i++ }
+  }
+  let s3 = ''
+  for (let i = 0; i < s2.length;) {
+    if (s2[i] === '#' && i + 1 < s2.length && !ws.test(s2[i + 1]) && s2[i + 1] !== ',') {
+      let j = i + 2
+      while (j < s2.length && !ws.test(s2[j]) && s2[j] !== ',') j++
+      s3 += '#***'; i = j
+    } else { s3 += s2[i]; i++ }
+  }
+  return s3
+}
+
 function setting (env, name, fallback, kind) {
   const raw = env[name]
   if (raw === undefined) return fallback
   const value = raw.trim()
-  const fail = expected => { throw new Error(`${name}=${JSON.stringify(raw)}: expected ${expected}`) }
+  const shown = kind === 'origins' || kind === 'upstreams' ? withoutSecrets(raw) : raw
+  const fail = expected => { throw new Error(`${name}=${JSON.stringify(shown)}: expected ${expected}`) }
   if (kind === 'port') return /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 65535 ? Number(value) : fail('a port from 1 to 65535')
   if (kind === 'count') return /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : fail('a whole number of 0 or more')
   if (kind === 'positive') return /^\d+$/.test(value) && Number(value) > 0 && Number.isSafeInteger(Number(value)) ? Number(value) : fail('a whole number above 0')
@@ -2745,13 +2913,13 @@ function setting (env, name, fallback, kind) {
   if (kind === 'origins') {
     const entries = list(value)
     const wrong = entries.find(entry => !originOf(entry))
-    if (wrong !== undefined) fail(`origins like https://app.example, comma-separated: a scheme, a host and a port only (${JSON.stringify(wrong)} is not one)`)
+    if (wrong !== undefined) fail(`origins like https://app.example, comma-separated: a scheme, a host and a port only (${JSON.stringify(withoutSecrets(wrong))} is not one)`)
     return [...new Set(entries.map(originOf))]
   }
   if (kind === 'upstreams') {
     const entries = list(value)
     const wrong = entries.find(entry => !upstreamOf(entry))
-    if (wrong !== undefined) fail(`HTTP(S) upstream Pkarr relay URLs, comma-separated (${JSON.stringify(wrong)} is not one)`)
+    if (wrong !== undefined) fail(`HTTP(S) upstream Pkarr relay URLs, comma-separated, with no user, password, query or fragment (${JSON.stringify(withoutSecrets(wrong))} is not one)`)
     return [...new Set(entries.map(upstreamOf))]
   }
   return value

@@ -47,8 +47,9 @@ describe("a profile's initial", () => {
     }
     const place = screen.getByTestId("mobile-tab-profile");
     const classes = place.className.split(/\s+/);
-    // The icon is 24px wide: a 14px dot held 10px past its right edge starts 20px in, as `left-5` does.
-    expect(classes).toEqual(expect.arrayContaining(["absolute", "bottom-0", "left-5"]));
+    // The icon is 24px wide: a 14px dot held 10px past its right edge starts 20px in. In px, as the icon is: a rem
+    // offset grows with the browser's text size and leaves the icon (e2e/web/tab-profile-text-size.spec.ts).
+    expect(classes).toEqual(expect.arrayContaining(["absolute", "bottom-0", "left-[20px]"]));
     expect(classes.filter((name) => /^-?(right|end|inset)-/.test(name))).toEqual([]);
     expect(place.querySelector("[data-initial]")).not.toBeNull();
   });

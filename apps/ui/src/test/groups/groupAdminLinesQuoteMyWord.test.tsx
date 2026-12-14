@@ -3,10 +3,10 @@ import { describe, expect, it } from "vitest";
 import type { GroupMemberView } from "@ghostly/browser/shared/types";
 import { GroupMembersDialog } from "../../components/GroupMembersDialog";
 import { LeaveGroupDialog } from "../../components/LeaveGroupDialog";
-import { fakeEngine, groupView } from "../fakeEngine";
+import { fakeEngine, groupView, linkView } from "../fakeEngine";
 import { renderApp } from "../render";
 
-// covers: groups.remove-member, groups.admin-change, groups.hubs, groups.leave
+// covers: groups.remove-member, groups.admin-change, groups.hubs, groups.leave, groups.invite
 
 /*
  * A member who calls themselves "You" (or Você, Tú…) is named in quotes in every line about them, as the typing line and
@@ -68,5 +68,38 @@ describe.each(LANGUAGES)("in $language, a member named $nick", ({ language, nick
     const group = groupView({ status: "active", isAdmin: true, myKey: ME, name: "Club", members: roster(nick) });
     renderApp(<LeaveGroupDialog group={group} onClose={() => {}} onConfirm={async () => {}} />, { language });
     expect(screen.getByTestId("group-leave-successor").textContent).toBe(next);
+  });
+});
+
+/*
+ * A contact whose chat is named "You" (or Você) is quoted the same way where the admin's list names them: the Invite
+ * button a screen reader reads ("Invite You"), and handing the admin role over while my invitation to them is pending
+ * ("Your invitation to You is withdrawn").
+ */
+const CONTACT_LINES = [
+  { language: "en", contact: "You", withdrawn: "Your invitation to “You” is withdrawn. Bob can invite them again.", invite: "Invite \u2068“You”\u2069" },
+  { language: "pt", contact: "Você", withdrawn: "Seu convite para “Você” é cancelado. Bob pode enviar um novo.", invite: "Convidar \u2068“Você”\u2069" },
+] as const;
+
+describe.each(CONTACT_LINES)("in $language, a contact named $contact", ({ language, contact, withdrawn, invite }) => {
+  const contactLink = linkView({ id: "link-you", profile: "paired-chat/1", groups: true, label: contact });
+  function open(invited: string[]) {
+    const group = groupView({ status: "active", isAdmin: true, myKey: ME, members: [member({ key: ME, me: true, role: "admin" }), member({ key: BOB, nick: "Bob" })], invited });
+    fakeEngine.update({ groups: [group], links: [contactLink] });
+    return renderApp(<GroupMembersDialog group={group} onClose={() => {}} />, { language });
+  }
+
+  it("is quoted by their Invite's name", () => {
+    open([]);
+    const button = within(screen.getByTestId("group-invite-contact")).getByTestId("group-invite");
+    expect(button).toHaveAccessibleName(invite);
+  });
+
+  it("is quoted where handing the admin role over withdraws my invitation to them", async () => {
+    const { user } = open(["link-you"]);
+    const row = screen.getAllByTestId("group-member").find(r => r.dataset.key === BOB)!;
+    await user.click(within(row).getByTestId("group-make-admin"));
+    const body = screen.getByTestId("group-make-admin-dialog").querySelector("p")!;
+    expect(body).toHaveTextContent(withdrawn);
   });
 });

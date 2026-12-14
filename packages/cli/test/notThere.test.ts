@@ -3,7 +3,7 @@ import type { EngineState, LinkView, StoredMessage } from "@ghostly/browser/shar
 import { callApi, type ApiContext } from "../src/api";
 import { noFile } from "../src/apiKit";
 import { noProfile } from "../src/profiles";
-import { chatViewOf, identitiesOf } from "./support/chatView";
+import { chatViewOf, deskOf, identitiesOf, servicesOf } from "./support/chatView";
 // covers: headless.services, headless.identities, headless.chat
 
 /**
@@ -22,13 +22,16 @@ function fake() {
   const node = {
     chatView: chatViewOf, getState: () => ({ links: [link], groups: [], settings: {}, transport: {},
       services: [{ id: "svc-1", name: "Notes", target: "http://127.0.0.1:8080", enabled: true, sharedWith: [], requests: 0 }],
-      identityProofs: [{ id: "proof-1", provider: "github", subject: "ana", verified: true, issuedAt: 1, expiresAt: 2, sharedWith: [] }],
+      identityProofs: [{ id: "proof-1", provider: "github", subject: "ana", verified: true, issuedAt: 1, expiresAt: 4_102_444_800, sharedWith: [] }],
       payments: { "pay-1": { id: "pay-1", linkId: "chat-one", kind: "request", direction: "in", state: "pending", amount: 21, createdAt: 1 },
         "sent-1": { id: "sent-1", linkId: "chat-one", kind: "payment", direction: "out", state: "settled", amount: 5, createdAt: 2 },
         "got-1": { id: "got-1", linkId: "chat-one", kind: "payment", direction: "in", state: "settled", amount: 7, createdAt: 3 },
         "elsewhere-1": { id: "elsewhere-1", linkId: "chat-two", kind: "request", direction: "in", state: "pending", amount: 9, createdAt: 4 } },
       wallet: { networks: { testnet: { lightnings: [{ card: "main", name: "Main", receive: true }] } } } }) as unknown as EngineState,
     get identities() { return identitiesOf(this); },
+    get services() { return servicesOf(this); },
+    // The payments as the state lists them, read without it (`node.desk`).
+    get desk() { return deskOf(this); },
     getMessage: vi.fn(async (linkId: string, id: string) => rows.find((m) => m.linkId === linkId && m.id === id)),
     removeService: vi.fn(), setServiceEnabled: vi.fn(), setServiceShared: vi.fn(),
     removeIdentityProof: vi.fn(async () => {}), withdrawIdentityProof: vi.fn(async () => {}), cancelIdentityProof: vi.fn(),
@@ -107,7 +110,9 @@ describe("a payment, a proof or a Lightning card that is not there", () => {
     await expect(callApi(ctx, "identity.share", { chat: "Alice", id: "nope" })).rejects.toMatchObject({ code: "not_found", message: 'No identity proof "nope" (ghostly identity list)' });
     await expect(callApi(ctx, "identity.recheck", { chat: "Alice", id: "nope" })).rejects.toMatchObject({ code: "not_found", message: 'No identity proof "nope" from this contact (ghostly identity contact chat-one)' });
     await expect(callApi(ctx, "payment.check", { chat: "Alice", payment: "nope" })).rejects.toMatchObject({ code: "not_found", message: 'No payment "nope" in this chat (ghostly payment list --chat chat-one)' });
-    await expect(callApi(ctx, "payment.reclaim", { payment: "nope" })).rejects.toMatchObject({ code: "not_found", message: 'No payment "nope" (ghostly payment list)' });
+    // A name every object has (the payments are a plain record) is not a payment either: before, the engine was asked.
+    for (const payment of ["nope", "constructor", "toString", "__proto__"])
+      await expect(callApi(ctx, "payment.reclaim", { payment })).rejects.toMatchObject({ code: "not_found", message: `No payment "${payment}" (ghostly payment list)` });
     await expect(callApi(ctx, "lightning.default", { card: "nope" })).rejects.toMatchObject({ code: "not_found", message: 'No Lightning card "nope" on testnet (ghostly wallet list)' });
     await expect(callApi(ctx, "lightning.rename", { card: "nope", name: "x" })).rejects.toMatchObject({ code: "not_found", message: 'No Lightning card "nope" on testnet (ghostly wallet list)' });
     // A card of another network is not this one's.

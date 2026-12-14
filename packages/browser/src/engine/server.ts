@@ -8,6 +8,12 @@ import type { PeerServer, PeerStopOptions } from "../devices/linkOnly";
 import { GhostlyNode, LIMITED_MODE_ERROR, LIMITED_MODE_METHODS, type NodeOptions } from "./node";
 
 /**
+ * How long after a page's hang-up its `null` is still that hang-up's clear: a page sends it 5 s after (useWebRTC), later
+ * in a tab whose timers are held back, and never as late as a call that rings since rings out (a minute).
+ */
+const HANG_UP_CLEAR_MS = 30_000;
+
+/**
  * The peer plus what it takes to serve UI clients: answer their calls, and
  * tell every one of them what changes. How clients are attached (an extension
  * port, a function call in the same page) is the host's business.
@@ -38,6 +44,11 @@ export class EngineServer implements PeerServer {
    * it too: the extension's peer runs with no tab open, and a tab opened during the ring used to show no call.
    */
   private readonly offers = new Map<string, string>();
+  /**
+   * Per client, the chats whose last call signal from it was a hang-up, and when (on the monotonic clock). The `null`
+   * that clears it a few seconds later (`HANG_UP_CLEAR_MS`) is about that call: it leaves a call that rings since alone.
+   */
+  private readonly hungUp = new WeakMap<EngineClientSink, Map<string, number>>();
   /**
    * The clients a call is on in (`setCallOn`): the engine hears whether any is, so a handoff waits for every page's
    * call (WISP 06 § States and events). A client that goes away (a tab closed mid-call) is taken out with it.
@@ -405,11 +416,23 @@ export class EngineServer implements PeerServer {
    * the call or declining it: the other pages (the extension's tabs share one engine) stop ringing. Before, they rang
    * on to their timeout and then wrote "Missed call" into the history of a call that was on, and a Decline pressed in
    * one of them ended it.
+   * A clear (`null`) is no page taking the call, and is told nothing. One that rings out forgets the offer, so a page
+   * opened later does not ring it again; the clear a page sends a few seconds after its own hang-up does not: the
+   * contact may be calling right back, and a page that answers that call later must still stop the others ringing it.
    */
   private callHandled(from: EngineClientSink, params: unknown): void {
     const { linkId, signal } = (params ?? {}) as { linkId?: unknown; signal?: unknown };
-    if (typeof linkId !== "string" || !this.offers.delete(linkId)) return;
+    if (typeof linkId !== "string") return;
     const kind = typeof signal === "string" ? signalKind(signal) : undefined;
+    let hungUp = this.hungUp.get(from);
+    const hungUpAt = hungUp?.get(linkId);
+    hungUp?.delete(linkId);
+    if (kind === "h") {
+      if (!hungUp) this.hungUp.set(from, (hungUp = new Map()));
+      hungUp.set(linkId, performance.now());
+    }
+    const clearsHangUp = signal === null && hungUpAt !== undefined && performance.now() - hungUpAt < HANG_UP_CLEAR_MS;
+    if (clearsHangUp || !this.offers.delete(linkId)) return;
     if (kind !== "a" && kind !== "h") return;
     this.unheardRingEnded(linkId);
     for (const client of [...this.clients]) if (client !== from) this.post(client, { kind: "call-handled", linkId });

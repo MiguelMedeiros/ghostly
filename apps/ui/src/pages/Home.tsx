@@ -9,6 +9,7 @@ import { chatPath } from "../lib/url";
 import { groupPath } from "../lib/groups";
 import { engine } from "@ghostly/browser/platform/engine";
 import { useAppNavigation } from "../hooks/useAppNavigation";
+import { useEngineValue } from "../lib/engineState";
 
 export function Home() {
   const nav = useAppNavigation();
@@ -17,8 +18,10 @@ export function Home() {
 
   const [joining, setJoining] = useState(false);
   // A new profile, on a device the person adds to a profile they already have (WISP 06 § User experience). The dialog
-  // opens over the whole app (`JoinHost`): on a phone this pane is never shown.
-  const fresh = listSessions().length === 0;
+  // opens over the whole app (`JoinHost`): on a phone this pane is never shown. A group or a community counts as a chat,
+  // as on the chat list's empty state; held while the groups load, so it never shows in a profile that has some.
+  const noGroups = useEngineValue((state) => !!state?.groupsLoaded && !state.groups.length);
+  const fresh = noGroups && listSessions().length === 0;
 
   const handleCreate = async () => {
     if (isCreating) return;
