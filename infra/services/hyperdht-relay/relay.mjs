@@ -836,6 +836,82 @@ export function addressKey(address) {
 }
 
 /**
+ * The /`bits` prefix (48 or 56) holding an addressKey's IPv6 /64: one subscriber is often given a whole /48 or /56, so
+ * many /64s cost no more than one. Any other key (an IPv4 address) is its own.
+ */
+export function prefixKey(key, bits) {
+  const groups = /^([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4})::\/64$/.exec(key)?.slice(1)
+  if (!groups || bits >= 64) return key
+  if (bits <= 48) return `${groups.slice(0, 3).join(':')}::/48`
+  return `${groups.slice(0, 3).join(':')}:${(parseInt(groups[3], 16) & 0xff00).toString(16)}::/56`
+}
+
+/** An addressKey's /48, its /56 and itself (prefixKey), widest first: an IPv4 address is its own at each. */
+export const prefixesOf = key => [prefixKey(key, 48), prefixKey(key, 56), key]
+
+/**
+ * The clients each /48 holds, by its /56s and theirs by their /64s (prefixesOf), counted as clients come and go: a full
+ * relay looks for the heaviest prefix on every upgrade it is sent, refused ones too, so grouping every holder anew there
+ * would let a client that already holds its share keep the relay busy at a fraction of the upgrades.
+ */
+export function prefixShares () {
+  // /48 → { size, inner: /56 → { size, inner: /64 → its clients } }. A /64's clients are the Map the relay keeps for
+  // it (oldest first), so its size is read from there.
+  const wide = new Map()
+  const most = groups => {
+    let heaviest = null
+    for (const group of groups) if (!heaviest || group.size > heaviest.size) heaviest = group
+    return heaviest
+  }
+  // A prefix's /64 holding the most, in plain loops: a /48 holding the relay is 512 /64s to look through on an upgrade.
+  const mostSixtyFour = group => {
+    if (!group.inner) return group
+    let heaviest = null
+    for (const middle of group.inner.values()) {
+      if (!middle.inner) { if (!heaviest || middle.size > heaviest.size) heaviest = middle; continue }
+      for (const held of middle.inner.values()) if (!heaviest || held.size > heaviest.size) heaviest = held
+    }
+    return heaviest
+  }
+  return {
+    /** One more client from `prefixes`, whose /64's clients are `held`. */
+    gain ([p48, p56, p64], held) {
+      let outer = wide.get(p48)
+      if (!outer) wide.set(p48, outer = { size: 0, inner: new Map() })
+      let middle = outer.inner.get(p56)
+      if (!middle) outer.inner.set(p56, middle = { size: 0, inner: new Map() })
+      outer.size++; middle.size++
+      middle.inner.set(p64, held)
+    },
+    /** One client fewer from `prefixes`, already gone from its /64's clients. */
+    lose ([p48, p56, p64]) {
+      const outer = wide.get(p48)
+      const middle = outer.inner.get(p56)
+      outer.size--; middle.size--
+      if (!middle.inner.get(p64).size) middle.inner.delete(p64)
+      if (!middle.size) outer.inner.delete(p56)
+      if (!outer.size) wide.delete(p48)
+    },
+    /**
+     * The clients (of one /64) to take one from for a newcomer from `prefixes`, or null: at each width, from the widest
+     * in, the prefix holding the most, if it would still hold more than the newcomer's own after; else the same within
+     * the newcomer's own prefix. Of the prefix found, its /64 holding the most.
+     */
+    heaviest (prefixes) {
+      let level = wide
+      for (const prefix of prefixes) {
+        const own = level.get(prefix)
+        const found = most(level.values())
+        if (found && found.size > (own?.size ?? 0) + 1) return mostSixtyFour(found)
+        if (!own?.inner) return null
+        level = own.inner
+      }
+      return null
+    },
+  }
+}
+
+/**
  * The relay's lines about refusals and drops (`refused address`, `refused listen KEYPAIR_ALREADY_USED`, `dropped idle`):
  * the first `most` of each kind in a minute, then, once a minute while it goes on, one line with how many were left out
  * (`refused address (812 more this minute, not logged)`). A client repeating what it is refused for would otherwise write
@@ -1048,16 +1124,23 @@ export async function startRelay(options = {}) {
    * oldest client: every address that comes gets a share, down to an even split, and a household behind one address
    * still gets in. An address makes room once per `ROOM_MS`, so one that closes each client it opens bounces nobody
    * faster than that.
+   *
+   * The share is held across an IPv6 /48 first (prefixKey), then within the newcomer's own /48 across /56s, then within
+   * its /56 across /64s: a /48 is 65,536 /64s, so counted only per /64, one subscriber's prefix could take every slot.
+   * A newcomer whose /48 already holds as many as any other takes only from its own /48. The `ROOM_MS` wait is per /48
+   * for the same reason.
    */
   const madeRoom = new Map()
-  const makeRoom = address => {
-    if (monotonicNow() - (madeRoom.get(address) ?? -Infinity) < ROOM_MS) return null
-    const own = perAddress.get(address)?.size ?? 0
-    let most = null
-    for (const held of perAddress.values()) if (!most || held.size > most.size) most = held
-    if (!most || most.size <= own + 1) return null
-    const [[, evict]] = most
-    return () => { madeRoom.set(address, monotonicNow()); evict() }
+  // perAddress's clients counted by their /48 and /56 too.
+  const shares = prefixShares()
+  const makeRoom = prefixes => {
+    const [widest] = prefixes
+    if (monotonicNow() - (madeRoom.get(widest) ?? -Infinity) < ROOM_MS) return null
+    const heaviest = shares.heaviest(prefixes)
+    if (!heaviest) return null
+    // Its oldest client.
+    const [[, evict]] = heaviest
+    return () => { madeRoom.set(widest, monotonicNow()); evict() }
   }
   /**
    * The listens and dials each address has started in the last minute, over all its clients, the ones it has closed too:
@@ -1149,7 +1232,8 @@ export async function startRelay(options = {}) {
     }
     if (stopping) return refuse('503 Service Unavailable', 'stopping', 'Retry-After: 1\r\n')
     if (origins.size && !origins.has(origin)) { refusedOrigin(origin); return refuse('403 Forbidden') }
-    const room = clients.size >= limits.clients ? makeRoom(address) : undefined
+    const prefixes = prefixesOf(address)
+    const room = clients.size >= limits.clients ? makeRoom(prefixes) : undefined
     if (room === null) return refuse('503 Service Unavailable', 'full')
     if ((perAddress.get(address)?.size ?? 0) >= limits.clientsPerAddress) {
       // A proxy that writes no header and was not named: every browser behind it is this one address, and the hints
@@ -1160,10 +1244,10 @@ export async function startRelay(options = {}) {
       return refuse('429 Too Many Requests', 'address')
     }
     // Room is made once the upgrade is through (ws calls back at once then, or never): one it refuses drops nobody.
-    wss.handleUpgrade(request, socket, head, ws => { room?.(); accept(ws, address) })
+    wss.handleUpgrade(request, socket, head, ws => { room?.(); accept(ws, address, prefixes) })
   })
 
-  function accept(ws, address) {
+  function accept(ws, address, prefixes) {
     stats.accepted++
     clients.add(ws)
     let dropped = false
@@ -1179,9 +1263,11 @@ export async function startRelay(options = {}) {
       const held = perAddress.get(address)
       held.delete(ws)
       if (!held.size) perAddress.delete(address)
+      shares.lose(prefixes)
     }
     if (!perAddress.has(address)) perAddress.set(address, new Map())
     perAddress.get(address).set(ws, () => { drop('room'); release() })
+    shares.gain(prefixes, perAddress.get(address))
     // What each of the client's HyperDHT streams held toward its far peer when last weighed (see unsent), and their sum.
     // A stream is weighed as the client writes to it, so a weight only grows then; one past a bound is weighed again
     // with all the others before anyone is closed or dropped for it.
