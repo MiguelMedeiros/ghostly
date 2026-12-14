@@ -159,9 +159,9 @@ export function ChatAppPanelChrome({
   return (
     <>
       {modal && <TabTrap root={root} />}
-      {/* The header only while the app shows: the chat's own header is the only one otherwise. Back, the contact's
-          picture and Close are sized in px, as the title is and as the chat header's are: in rem they grew with the
-          browser's text size and left the title one letter at 200%. */}
+      {/* The header only while the app shows: the chat's own header is the only one otherwise. The contact's
+          picture is sized in px, as Back, Close and the title are and as the chat header's is: in rem it grew with the
+          browser's text size, 72 px at 200%, and took the title's room. */}
       {shown && <div className="chat-app-head h-14 header-safe flex items-center gap-2 max-md:gap-1 px-3 max-md:ps-1 max-md:pe-1 bg-panel-header border-b border-border shrink-0">
         {withBack && (
           <button ref={back} type="button" data-testid="mini-app-back" onClick={goBack}

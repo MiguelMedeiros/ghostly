@@ -6,8 +6,8 @@ import { STORE_URL, serveStore, testStore } from "../support/appStore";
 
 /**
  * An app open in a chat on a 375px phone at 150% and 200% of the browser's text size. Its title and "With <name>" are
- * 15px and 12px at any text size, but Back, the contact's picture and Close were sized in rem and grew with it: at 200%
- * they took the row and "Chess" showed as "C…". They stay their size now, as the chat header's do (#7336).
+ * 15px and 12px at any text size, and Back, connection and Close 44px; the contact's picture was sized in rem and grew
+ * with it, to 72px at 200%. It stays 36px now, as the chat header's does (#7336).
  */
 const PHONE = { width: 375, height: 812 };
 
@@ -36,7 +36,7 @@ async function setNickname(peer: Peer, nick: string): Promise<void> {
 /** What a line shows against what it holds: cut short with an ellipsis when `shown` < `whole`. */
 const room = (line: Locator) => line.evaluate((el) => ({ text: el.textContent, shown: Math.round(el.clientWidth), whole: Math.round(el.scrollWidth) }));
 
-test("on a 375px phone at 150% and 200% text size, an app's header in a chat shows its title and the contact's name whole", { tag: ["@feature:apps.view", "@feature:app.mobile-layout", "@feature:app.accessibility"] }, async ({ peer }) => {
+test("on a 375px phone at 150% and 200% text size, an app's header in a chat keeps the contact's picture 36px and shows its title and the contact's name whole", { tag: ["@feature:apps.view", "@feature:app.mobile-layout", "@feature:app.accessibility"] }, async ({ peer }) => {
   const store = await testStore();
   const [ana, bob] = await Promise.all([peer("ana"), peer("bob")]);
   await serveStore(ana.context, store);
@@ -70,6 +70,8 @@ test("on a 375px phone at 150% and 200% text size, an app's header in a chat sho
         const measured = await room(app.getByTestId(id));
         expect.soft(measured.whole, `${language} ${px}px ${id}: ${JSON.stringify(measured)}`).toBeLessThanOrEqual(measured.shown);
       }
+      const avatar = (await app.getByTestId("mini-app-avatar").boundingBox())!;
+      expect.soft([Math.round(avatar.width), Math.round(avatar.height)], `${language} ${px}px mini-app-avatar`).toEqual([36, 36]);
       // Every header button is whole, a 44px target, and on the screen.
       for (const id of ["mini-app-back", "app-connection-options", "mini-app-close"]) {
         const box = (await app.getByTestId(id).boundingBox())!;

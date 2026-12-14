@@ -521,8 +521,8 @@ describe("a mini-app in a chat (WISP 1200 § Per client, web)", () => {
     expect(back).not.toHaveClass("w-9");
   });
 
-  it("on a phone, its Back, the contact's picture and Close are sized in px, not rem: the title keeps its room at a large text size", async () => {
-    // In rem they grew with the browser's text size (88 px at 200 %) and left the 15 px title one letter, "C…"
+  it("on a phone, the contact's picture is sized in px, as Back and Close are: it stays 36 px at a large text size", async () => {
+    // In rem (`w-9`) it grew with the browser's text size, 72 px at 200 %, and took the 15 px title's room
     // (e2e/web/apps-panel-text-size-phone.spec.ts measures it in Chromium; happy-dom lays nothing out).
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query: string) => query === MOBILE_QUERY || query === PHONE_HEADER_QUERY
