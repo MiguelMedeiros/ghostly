@@ -98,7 +98,8 @@ export function ProfileSwitcherMenu({ variant, glances, onClose }: {
   const onKeyDown = (e: KeyboardEvent) => {
     const list = items(), at = list.indexOf(document.activeElement as HTMLElement);
     const move = (to: number) => { e.preventDefault(); list[(to + list.length) % list.length]?.focus(); };
-    if (e.key === "ArrowDown") move(at < 0 ? 0 : at + 1);
+    // With the menu itself focused (a press on its title), ArrowUp starts from its last row, as ArrowDown from its first.
+    if (e.key === "ArrowDown") move(at + 1);
     else if (e.key === "ArrowUp") move(at < 0 ? list.length - 1 : at - 1);
     else if (e.key === "Home") move(0);
     else if (e.key === "End") move(list.length - 1);
