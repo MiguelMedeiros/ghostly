@@ -56,6 +56,17 @@ export function heldFileBytes(file: { size: number; video?: { poster?: string } 
   return file.size + (file.video?.poster?.length ?? 0);
 }
 
+/** What a sender keeps below `maxBundleBytes` for a held item's header: a name, a reply and its other fields. */
+export const HOLD_HEADER_ROOM = 4096;
+
+/**
+ * Whether a file fits one held bundle (`heldFileBytes`): held for an away contact, or else it waits for a live chat.
+ * The sender's choice and every word said about it read this one rule.
+ */
+export function holdsFile(file: { size: number; video?: { poster?: string } }): boolean {
+  return heldFileBytes(file) <= HOLD_LIMITS.maxBundleBytes - HOLD_HEADER_ROOM;
+}
+
 export type HoldKind = "text" | "file" | "pay-req" | "manifest";
 const KINDS: readonly string[] = ["text", "file", "pay-req", "manifest"];
 const WIRE_ID = /^[A-Za-z0-9_-]{8,64}$/;
