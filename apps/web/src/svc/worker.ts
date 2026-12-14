@@ -59,9 +59,10 @@ export function withoutFrameAncestors(policy: string): string {
  * An answer's headers and body as the frame gets them. Put here, and not only in Ghostly's page: the answer comes on a
  * port the bridge hands on, and the bridge is on the app's own origin, where the app's pages can take a request's port
  * and answer it themselves. So whoever answered, the contact's headers are a viewer's (`viewerResponseHeaders`), each
- * page of the app runs the guards first (`guardViewerAnswer`), Ghostly's policy goes after the contact's own
- * (`viewerServicePolicy`; a browser enforces every policy it is sent), and only the bridge and the app's page frame it:
- * the app's own X-Frame-Options would refuse the bridge, so this policy takes its place.
+ * page of the app runs the guards first (`guardViewerAnswer`) and frames nothing (no page here can run them in a frame's
+ * new window as it commits, before the page that framed it reads that window), Ghostly's policy goes after the
+ * contact's own (`viewerServicePolicy`; a browser enforces every policy it is sent), and only the bridge and the app's
+ * page frame it: the app's own X-Frame-Options would refuse the bridge, so this policy takes its place.
  */
 async function guarded(headers: unknown, body: AsyncIterable<Uint8Array>, destination: string): Promise<{ headers: Headers; body: AsyncIterable<Uint8Array> }> {
   if (!Array.isArray(headers)) throw new TypeError("No headers");
@@ -72,7 +73,7 @@ async function guarded(headers: unknown, body: AsyncIterable<Uint8Array>, destin
     const kept = lower === "content-security-policy" ? withoutFrameAncestors(value) : value;
     if (kept) own.push([name, kept]);
   }
-  const answer = await guardViewerAnswer(own, body, destination, GUARDS);
+  const answer = await guardViewerAnswer(own, body, destination, GUARDS, false);
   const out = new Headers();
   for (const [name, value] of answer.headers) {
     try { out.append(name, value); } catch { /* not a header a Response takes */ }
@@ -94,12 +95,15 @@ function isolated(headers: HeadersInit): Headers {
 }
 
 /**
- * The policy of an answer of the worker's own, with nothing to run or load. Such a page is on the app's origin, and an
- * app's page that frames it could reach anywhere through its window (its `fetch`, an image of its document) under no
- * policy but the page's own: never past Ghostly's viewer policy, nor past Hide my IP from contacts.
+ * The policy of an answer of the worker's own, with nothing to run or load, and an origin of its own (an empty
+ * `sandbox`). On the app's origin, an app's page that frames it could reach anywhere through its window (its `fetch`,
+ * an image of its document) under no policy but the page's own: never past Ghostly's viewer policy, nor past Hide my
+ * IP from contacts. And the guards never run in it, while that page reads its window by index from the moment it
+ * commits: its `execCommand` would copy on a timer, as no page of the app's may (`OWN_ORIGIN_CSP` in
+ * packages/core/src/viewerGuard.ts).
  */
 function ownPolicy(): string {
-  return `${frameAncestors()}; default-src 'none'; form-action 'none'; base-uri 'none'`;
+  return `${frameAncestors()}; default-src 'none'; form-action 'none'; base-uri 'none'; sandbox`;
 }
 
 function plain(status: number, text: string): Response {
@@ -110,7 +114,8 @@ const escape = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCode
 
 /**
  * The app's words for a request it could not answer, as a page in the profile's language and direction (`lang`,
- * `dir`, from the app's page), in place of a plain-text one: no script, nothing loaded, its style its own.
+ * `dir`, from the app's page), in place of a plain-text one: no script, nothing loaded, its style its own, an origin of
+ * its own (`ownPolicy`).
  */
 export function said(status: number, text: string, lang?: string, dir?: string): Response {
   if (!lang && !dir) return plain(status, text);
@@ -119,7 +124,7 @@ export function said(status: number, text: string, lang?: string, dir?: string):
   const html = `<!doctype html><html${language}${direction}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>${escape(text)}</title>`
     + `<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;font:15px/1.5 system-ui,sans-serif;text-align:center}p{max-width:32em;margin:0}</style>`
     + `</head><body><p>${escape(text)}</p></body></html>`;
-  return new Response(html, { status, headers: isolated({ "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": `${frameAncestors()}; default-src 'none'; style-src 'unsafe-inline'` }) });
+  return new Response(html, { status, headers: isolated({ "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": `${frameAncestors()}; default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; sandbox` }) });
 }
 
 /**
@@ -161,15 +166,22 @@ const MAX_KEPT = 4;
 
 /** The query key the "go on" page puts its token under, on its own address: the next navigation's referrer. */
 export const GO_KEY = "ghostly-go";
-/** The "go on" page's one script: its token into its own address, then the same navigation again, with a referrer. */
-export const GO_SCRIPT = `(()=>{const to=location.href,at=new URL(to);at.searchParams.set("${GO_KEY}",document.currentScript.dataset.go);history.replaceState(null,"",at);location.replace(to)})()`;
+/**
+ * The "go on" page's one script: its token into its own address, then the same navigation again, with a referrer. Only
+ * inside the view the bridge frames, at any depth of this origin's own frames: a frame this origin's pages sent off the
+ * bridge is framed by the app itself (whose location it cannot read), and there it would go on to whichever bridge of
+ * this origin is open, in another tab too.
+ */
+export const GO_SCRIPT = `(()=>{try{for(let w=parent;;w=w.parent){if(w===top)return;if(w.location.pathname==="${BRIDGE_PAGE}")break}}catch{return}const to=location.href,at=new URL(to);at.searchParams.set("${GO_KEY}",document.currentScript.dataset.go);history.replaceState(null,"",at);location.replace(to)})()`;
 let goHash: Promise<string> | undefined;
 
 /**
  * A frame's navigation nothing places (`startedHere`), answered with a page of this worker's own in place of the
  * contact's: one that renders only inside Ghostly (`frame-ancestors`), so in another site's frame nothing runs and
  * nothing reaches the contact. Inside Ghostly its script asks again, now with this origin's referrer and a token, and
- * the request kept here goes as it was made (a form's POST and its body too). Kept once, for a little while.
+ * the request kept here goes as it was made (a form's POST and its body too). Kept once, for a little while. It stays
+ * on this origin (the next navigation needs this origin's referrer, `takeKept`), where the app's page can read its
+ * window by index: the guards run in it first, as in each of the app's pages (`GUARDS`).
  */
 async function goOn(request: Request): Promise<Response> {
   const body = await readBody(request);
@@ -180,8 +192,8 @@ async function goOn(request: Request): Promise<Response> {
   kept.set(token, { url: request.url, method: request.method, headers: new Headers(request.headers), body, until: now + KEPT_MS });
   goHash ??= crypto.subtle.digest("SHA-256", new TextEncoder().encode(GO_SCRIPT))
     .then((digest) => `'sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}'`);
-  const html = `<!doctype html><meta charset="utf-8"><script data-go="${token}">${GO_SCRIPT}</script>`;
-  return new Response(html, { status: 200, headers: isolated({ "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "same-origin", "content-security-policy": `${frameAncestors()}; default-src 'none'; script-src ${await goHash}` }) });
+  const html = `<!doctype html><meta charset="utf-8">${GUARDS.map((guard) => `<script>${guard.script}</script>`).join("")}<script data-go="${token}">${GO_SCRIPT}</script>`;
+  return new Response(html, { status: 200, headers: isolated({ "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "same-origin", "content-security-policy": `${frameAncestors()}; default-src 'none'; script-src ${GUARDS.map((guard) => guard.hash).join(" ")} ${await goHash}; form-action 'none'; base-uri 'none'` }) });
 }
 
 /** The navigation a "go on" page asked for again (its token in the referrer, the same address): taken, once. */
@@ -306,8 +318,8 @@ async function forward(event: FetchEvent): Promise<Response> {
         const status = answerStatus(reply.status);
         const empty = NULL_BODY.has(status) || request.method === "HEAD";
         guarded(reply.headers, empty ? nothing : incoming, request.destination).then((answer) => {
-          if (!settle(() => new Response(empty ? null : streamOf(answer.body), { status, headers: answer.headers }))) drop();
-          else if (empty) port.close();
+          // A body the page may still have for it goes with the port: it says so, or the page keeps the request's place.
+          if (!settle(() => new Response(empty ? null : streamOf(answer.body), { status, headers: answer.headers })) || empty) drop();
         }, () => { settle(() => plain(502, "The request failed.")); drop(); });
       } else if (reply?.type === "chunk" && answered && !last) {
         waiting.push(reply.bytes);

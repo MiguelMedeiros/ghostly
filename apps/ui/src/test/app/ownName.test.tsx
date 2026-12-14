@@ -1,6 +1,6 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
-import { sanitizeNick } from "@ghostly/core";
+import { MAX_NICK_LENGTH, sanitizeNick } from "@ghostly/core";
 import { NameStep } from "../../components/NameStep";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
 import { UpdateProvider } from "../../contexts/UpdateContext";
@@ -17,7 +17,7 @@ import { renderApp } from "../render";
 /*
  * The person's own name in chats is cleaned as a contact cleans it (`sanitizeNick`), in the name step, Profile and
  * Settings alike: hidden characters gone, spaces collapsed and trimmed, a name with nothing visible is no name, and
- * the 20 characters are counted as seen, never cut inside an emoji.
+ * the name is as long as a contact keeps it (`MAX_NICK_LENGTH`), never cut inside an emoji.
  */
 
 /** happy-dom has no <dialog> modal; the dialog only needs to open. */
@@ -27,6 +27,8 @@ const stored = () => (JSON.parse(localStorage.getItem(settingsKeyFor(activeProfi
 const settle = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
 const ZWSP = "​";
 const FAMILY = "\u{1F468}‍\u{1F469}‍\u{1F467}‍\u{1F466}";
+/** A Nostr private key, 63 characters: whole in a name. */
+const NSEC = "nsec1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqstywftw";
 
 beforeEach(() => {
   localStorage.clear();
@@ -49,7 +51,7 @@ describe("the name step", () => {
     expect(stored()).toBe("");
   });
 
-  it("keeps two emoji families whole: the 20 are counted as characters seen, not UTF-16 units", async () => {
+  it("keeps two emoji families whole: the field counts characters, not UTF-16 units", async () => {
     const { user } = renderApp(<NameStep />);
     await settle();
     const input = await screen.findByTestId("name-step-input");
@@ -58,6 +60,16 @@ describe("the name step", () => {
     expect((input as HTMLInputElement).value).toBe(`${FAMILY}${FAMILY}`);
     await user.click(screen.getByTestId("name-step-save"));
     await waitFor(() => expect(stored()).toBe(`${FAMILY}${FAMILY}`));
+  });
+
+  it("says the limit a contact keeps, and takes a name that long", async () => {
+    const { user } = renderApp(<NameStep />);
+    await settle();
+    const input = await screen.findByTestId("name-step-input");
+    expect(screen.getByTestId("name-step-limit")).toHaveTextContent(`Up to ${MAX_NICK_LENGTH} letters.`);
+    input.focus();
+    await user.paste("a".repeat(70));
+    expect((input as HTMLInputElement).value).toBe("a".repeat(MAX_NICK_LENGTH));
   });
 
   it("saves the name without its hidden characters", async () => {
@@ -90,13 +102,70 @@ describe("Name in chats", () => {
     });
   }
 
-  it("counts 20 characters as seen: 20 emoji fit, the 21st does not", async () => {
+  it("takes as long a name as a contact keeps, 64 characters, and cuts it there", async () => {
     const { user } = renderApp(<Profile />);
     const input = screen.getByTestId("account-nickname") as HTMLInputElement;
     input.focus();
-    await user.paste("👻".repeat(25));
-    expect(input.value).toBe("👻".repeat(20));
-    await waitFor(() => expect(stored()).toBe("👻".repeat(20)));
+    await user.paste("a".repeat(70));
+    expect(input.value).toBe("a".repeat(MAX_NICK_LENGTH));
+    await waitFor(() => expect(stored()).toBe("a".repeat(MAX_NICK_LENGTH)));
+    expect(sanitizeNick(stored())).toBe(stored());
+  });
+
+  it("counts an emoji as the characters a contact counts: 64 ghosts fit, families stay whole", async () => {
+    const { user } = renderApp(<Profile />);
+    const input = screen.getByTestId("account-nickname") as HTMLInputElement;
+    input.focus();
+    await user.paste("👻".repeat(70));
+    expect(input.value).toBe("👻".repeat(MAX_NICK_LENGTH));
+    await user.clear(input);
+    // A family is 7 characters: 9 of them (63) fit, the 10th is left out whole.
+    await user.paste(FAMILY.repeat(10));
+    expect(input.value).toBe(FAMILY.repeat(9));
+    await waitFor(() => expect(stored()).toBe(FAMILY.repeat(9)));
+  });
+
+  for (const [page, testId, render] of [["Profile", "account-nickname", () => <Profile />], ["Settings", null, () => <LockScreenProvider><UpdateProvider><Settings /></UpdateProvider></LockScreenProvider>]] as const) {
+    it(`${page}: a pasted private key is not kept as the name until Send anyway; Cancel keeps the name before`, async () => {
+      const { user } = renderApp(render());
+      const input = testId ? screen.getByTestId(testId) as HTMLInputElement : document.getElementById("settings-nickname") as HTMLInputElement;
+      await user.type(input, "Bob");
+      await waitFor(() => expect(stored()).toBe("Bob"));
+      await user.clear(input);
+      expect(stored()).toBe("");
+      await user.paste(NSEC);
+      expect(await screen.findByTestId("secret-guard")).toHaveAttribute("data-kind", "nsec");
+      expect(stored(), "nothing kept, so nothing sent, while it asks").toBe("");
+      await user.click(screen.getByTestId("secret-guard-cancel"));
+      expect(screen.queryByTestId("secret-guard")).toBeNull();
+      expect(stored()).toBe("");
+      expect(input.value).toBe("");
+
+      input.focus();
+      await user.paste(NSEC);
+      await user.click(await screen.findByTestId("secret-guard-send"));
+      await waitFor(() => expect(stored()).toBe(NSEC));
+    });
+  }
+});
+
+describe("the name step, a private key", () => {
+  beforeEach(() => { localStorage.setItem(NAME_STEP_TEST_KEY, "on"); askNameIn(""); });
+
+  it("asks before Continue keeps it, and Cancel keeps nothing", async () => {
+    const { user } = renderApp(<NameStep />);
+    await settle();
+    const input = await screen.findByTestId("name-step-input");
+    input.focus();
+    await user.paste(NSEC);
+    await user.click(screen.getByTestId("name-step-save"));
+    expect(await screen.findByTestId("secret-guard")).toHaveAttribute("data-kind", "nsec");
+    await user.click(screen.getByTestId("secret-guard-cancel"));
+    expect(stored()).toBe("");
+    expect(screen.getByTestId("name-step")).toBeInTheDocument();
+    await user.click(screen.getByTestId("name-step-save"));
+    await user.click(await screen.findByTestId("secret-guard-send"));
+    await waitFor(() => expect(stored()).toBe(NSEC));
   });
 });
 

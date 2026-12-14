@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readStatusCard, statusCardText, type RoutineCard, type StatusCard, type TaskCard } from "@ghostly/core";
@@ -58,6 +61,27 @@ describe("a task card in the chat", () => {
     toggle.focus();
     await user.keyboard("{Enter}");
     expect(screen.queryByTestId("status-card-details")).not.toBeInTheDocument();
+  });
+
+  it("wraps an unbroken step, branch and link label inside the card, as its title and items do", async () => {
+    const branch = `feature/${"b".repeat(52)}`;
+    const c = card({ step: "a".repeat(64), branch, links: [{ url: "https://ci.example/run/1", label: "c".repeat(40) }] });
+    const { user } = renderApp(<MessageBubble message={message(c)} peerPubKey="peer" />);
+    await user.click(screen.getByTestId("status-card-toggle"));
+    const details = screen.getByTestId("status-card-details");
+    const wraps = (el: Element) => el.closest("p, li")!.className;
+    expect(wraps(within(details).getByTestId("status-card-step"))).toContain("[overflow-wrap:anywhere]");
+    expect(wraps(within(details).getByText(branch))).toContain("[overflow-wrap:anywhere]");
+    expect(wraps(within(details).getByTestId("status-card-link"))).toContain("[overflow-wrap:anywhere]");
+  });
+
+  it("shows a link's address, not its label, when the label reads as another host", async () => {
+    const c = card({ links: [{ url: "https://evil.example/login", label: "https://paypal.com/signin" }, { url: "https://ci.example/run/1", label: "CI run" }] });
+    const { user } = renderApp(<MessageBubble message={message(c)} peerPubKey="peer" />);
+    await user.click(screen.getByTestId("status-card-toggle"));
+    const links = within(screen.getByTestId("status-card-details")).getAllByTestId("status-card-link");
+    expect(links.map(a => [a.getAttribute("href"), a.textContent])).toEqual([["https://evil.example/login", "https://evil.example/login"], ["https://ci.example/run/1", "CI run"]]);
+    expect(screen.getByTestId("status-card-details")).not.toHaveTextContent("paypal.com");
   });
 
   it("draws its strings as plain text: no Markdown, no links found in a line", () => {
@@ -127,6 +151,74 @@ describe("a task card in the chat", () => {
     renderApp(<MessageBubble message={{ id: "m", text: "just words", sender: "peer", timestamp: 1 }} peerPubKey="peer" />);
     expect(screen.queryByTestId("status-card")).not.toBeInTheDocument();
     expect(screen.getByTestId("message-text")).toHaveTextContent("just words");
+  });
+});
+
+// covers: app.accessibility
+describe("an opened task card's small print, on every theme", () => {
+  /*
+   * An opened task card draws each link's host after the link, its "started" line and a pending, running or skipped
+   * step's mark in a tint of the text colour. The host and the started line are 11-12 px text: 4.5:1 or more. A step's
+   * mark is the only sign of its state besides its words, a graphic: 3:1 or more. At 50% the host and the marks read
+   * 2.98:1 on Cyan light's received bubble, the default theme. The card stands on a received bubble's colour on both
+   * sides (`.status-card-surface`); the sent bubble's colour is checked too. Tints from the classes, colours from index.css.
+   */
+  const CSS = readFileSync(join(fileURLToPath(import.meta.url), "../../../index.css"), "utf8");
+
+  const rgb = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  const luminance = (c: number[]) => {
+    const [r, g, b] = c.map(v => v / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: number[], b: number[]) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const over = (top: number[], alpha: number, base: number[]) => top.map((v, i) => v * alpha + base[i] * (1 - alpha));
+
+  function themes(): [string, { text: string; received: string; sent: string }][] {
+    const found = new Map<string, { text: string; received: string; sent: string }>();
+    for (const [, mode, color, body] of CSS.matchAll(/\[data-theme="(dark|light)"\]\[data-color-theme="(\w+)"\]\s*\{([^}]*)\}/g)) {
+      const token = (name: string) => body.match(new RegExp(`--theme-${name}:\\s*(#[0-9a-f]{6});`))?.[1];
+      const [text, received, sent] = [token("text-primary"), token("received-bg"), token("sent-bg")];
+      if (text && received && sent && !found.has(`${color} ${mode}`)) found.set(`${color} ${mode}`, { text, received, sent });
+    }
+    return [...found];
+  }
+
+  /** The alpha of an element's `text-text-primary/N` class. */
+  const alpha = (el: Element) => {
+    const match = el.getAttribute("class")!.match(/(?:^|\s)text-text-primary(?:\/(\d+))?(?:\s|$)/);
+    expect(match, `text-text-primary on ${el.getAttribute("class")}`).not.toBeNull();
+    return match![1] ? Number(match![1]) / 100 : 1;
+  };
+
+  /** A task card with a step in every state, a start, a pull request and a link, opened. */
+  function opened() {
+    const c = card({ startedAt: NOW - 3 * 60_000, items: (["pending", "running", "skipped", "done", "failed"] as const).map(state => ({ text: state, state })),
+      pr: { url: "https://github.com/o/r/pull/612", number: 612 }, links: [{ url: "https://ci.example/run/1", label: "CI run" }] });
+    renderApp(<MessageBubble message={message(c)} peerPubKey="peer" />);
+    fireEvent.click(screen.getByTestId("status-card-toggle"));
+    const details = screen.getByTestId("status-card-details");
+    const hosts = within(details).getAllByTestId("status-card-link").map(a => a.nextElementSibling!);
+    const marks = within(details).getAllByTestId("status-card-item").filter(li => li.getAttribute("data-state")!.match(/^(pending|running|skipped)$/)).map(li => li.querySelector("[aria-hidden]")!);
+    return { hosts, marks, started: within(details).getByTestId("status-card-started") };
+  }
+
+  it("the scan finds all four colour themes, dark and light, and the card's host, marks and started line", () => {
+    expect(themes().map(([name]) => name).sort()).toEqual(
+      ["classic dark", "classic light", "cyan dark", "cyan light", "monochrome dark", "monochrome light", "purple dark", "purple light"]);
+    const { hosts, marks, started } = opened();
+    expect(hosts.map(h => h.textContent!.trim())).toEqual(["github.com", "ci.example"]);
+    expect(marks.map(m => m.textContent)).toEqual(["○", "◐", "–"]);
+    expect(started).toHaveTextContent(/3/);
+  });
+
+  it.each(themes())("the host and the started line read at 4.5:1, the step marks at 3:1, on %s's received and sent bubbles", (_, { text, received, sent }) => {
+    const { hosts, marks, started } = opened();
+    for (const bubble of [received, sent]) {
+      const back = rgb(bubble);
+      const ratio = (el: Element) => contrast(over(rgb(text), alpha(el), back), back);
+      for (const line of [...hosts, started]) expect(ratio(line), `"${line.textContent!.trim()}" on ${bubble}`).toBeGreaterThanOrEqual(4.5);
+      for (const mark of marks) expect(ratio(mark), `mark ${mark.textContent} on ${bubble}`).toBeGreaterThanOrEqual(3);
+    }
   });
 });
 
@@ -343,6 +435,24 @@ describe("a routine card in the chat", () => {
     expect(screen.getAllByTestId("status-card-run").map(r => r.dataset.result)).toEqual(["ok", "skipped"]);
     expect(screen.getByTestId("status-card-details")).toHaveTextContent("Cron0 1 * * *");
     expect(screen.getByTestId("status-card-details")).toHaveTextContent("Scheduleevery day 01:00");
+  });
+
+  it("wraps an opened card's unbroken cron line inside the card, with its text unchanged", async () => {
+    const cron = "0,5,10,15,20,25,30,35,40,45,50,55,1,2,3,4,6,7,8,9,11,12,13,14,16";
+    expect(cron).toHaveLength(64);
+    const { user } = renderApp(<MessageBubble message={message(routine({ cron }))} peerPubKey="peer" />);
+    await user.click(screen.getByTestId("status-card-toggle"));
+    const line = screen.getByTestId("status-card-cron");
+    expect(line.className).toContain("[overflow-wrap:anywhere]");
+    expect(line.textContent).toBe(cron);
+  });
+
+  it("shows a link's address, not its label, when the label reads as another host", async () => {
+    const { user } = renderApp(<MessageBubble message={message(routine({ links: [{ url: "https://evil.example/login", label: "paypal.com/signin" }, { url: "https://ci.example/run/1", label: "CI run" }] }))} peerPubKey="peer" />);
+    await user.click(screen.getByTestId("status-card-toggle"));
+    const links = within(screen.getByTestId("status-card-details")).getAllByTestId("status-card-link");
+    expect(links.map(a => [a.getAttribute("href"), a.textContent])).toEqual([["https://evil.example/login", "https://evil.example/login"], ["https://ci.example/run/1", "CI run"]]);
+    expect(screen.getByTestId("status-card-details")).not.toHaveTextContent("paypal.com");
   });
 
   it("says so when it has not run yet", () => {
@@ -645,6 +755,16 @@ describe("routines in a row in the chat", () => {
     expect(read(list)).toBe(stacks);
   });
 
+  it("are not read again for an old text changed in its place (a reaction on it)", () => {
+    const reads = { n: 0 };
+    const read = routineStacksReader<ReturnType<typeof msg>, ReturnType<typeof msg>>(m => { reads.n++; return m; });
+    const rows = Array.from({ length: 1_000 }, (_, i) => i % 10 < 4 ? msg(`m${i}`, r(`${i}`)) : msg(`m${i}`, undefined));
+    const first = read(rows);
+    reads.n = 0;
+    expect(read(rows.map((m, i) => (i === 105 ? { ...m } : m)))).toBe(first);
+    expect(reads.n).toBeLessThan(5);
+  });
+
   it("read as a chat's list changes, are what routineStacks finds, whatever happens to the list", () => {
     // A small generator with a fixed seed: the same lists on every run.
     let seed = 5;
@@ -660,6 +780,9 @@ describe("routines in a row in the chat", () => {
       // The newest rows handed out anew, or one deleted.
       () => { list = [...list.slice(0, -3), ...list.slice(-3).map(m => ({ ...m }))]; },
       () => { list = list.filter((_, i) => i !== pick(list.length || 1)); },
+      // An old row changed in its place, or turned into a routine or a text there.
+      () => { const k = pick(list.length || 1); list = list.map((m, i) => (i === k ? { ...m } : m)); },
+      () => { const k = pick(list.length || 1); list = list.map((m, i) => (i === k ? msg(m.id, pick(2) ? r(`${next++}`) : undefined, pick(2) ? "z" : "o") : m)); },
     ];
     for (let k = 0; k < 800; k++) {
       steps[pick(steps.length)]();

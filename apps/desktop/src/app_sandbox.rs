@@ -283,7 +283,20 @@ const RUNNER: &str = r#"<!doctype html>
         return result;
       } });
     }
+    // The app writes no markup once its entry is written, as on the web: after the parse a write opens the document
+    // again, and the scripts in it run before the guard above goes back on, so one of the app's copy listeners would
+    // come first. A write the app took while the entry was parsed is this one too, and refused the same.
+    let written = false;
+    const refuseWrite = DOMException;
+    for (const name of ["write", "writeln"]) {
+      const writes = Document.prototype[name];
+      Object.defineProperty(Document.prototype, name, { configurable: true, writable: true, value: function () {
+        if (written) throw new refuseWrite("document.write is not available to apps", "NotSupportedError");
+        return reflectApply(writes, this, arguments);
+      } });
+    }
     document.write(entry);
+    written = true;
     document.close();
   }, () => stop("broker")), (error) => {
     if (String(error).includes("Not ready") && tries < 400) setTimeout(() => begin(tries + 1), 25);
@@ -528,7 +541,7 @@ pub fn is_app_label(label: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric())
 }
 
-/// The largest IPC message the webview `label` may post, for `tauri::ipc::set_post_message_limit`: the Ghostly
+/// The largest IPC message the webview `label` may post, for `ipc_limit::guard`: the Ghostly
 /// window's is not bounded, an app window's has room for the broker, and every other window's is tiny.
 pub fn message_limit(label: &str) -> Option<usize> {
     if label == "main" {
@@ -874,6 +887,15 @@ fn stop_flooded<R: Runtime>(app: &AppHandle<R>, label: &str) {
             CLOSED_EVENT,
             json!({ "label": label, "reason": "protocol" }),
         );
+    }
+}
+
+/// The webview `label` posted an IPC message past `message_limit` (`ipc_limit`). The runner never does (it refuses a
+/// request past `MAX_REQUEST_BYTES` with "too-large" first), so an app window that does went around it, and stops as
+/// one that asked too fast does (`stop_flooded`). Any other window is left open: its posts are dropped from then on.
+pub fn posted_too_large<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    if is_app_label(label) {
+        stop_flooded(app, label);
     }
 }
 
@@ -1783,11 +1805,91 @@ fn app_settings(settings: &webkit2gtk::Settings, guard: Guard) {
     }
 }
 
+/// An app window's web view on Linux, as it is made, before its page runs: its settings, and no print dialog.
+#[cfg(target_os = "linux")]
+fn app_webview(webview: &webkit2gtk::WebView, guard: Guard) {
+    use webkit2gtk::WebViewExt;
+    if let Some(settings) = WebViewExt::settings(webview) {
+        app_settings(&settings, guard);
+    }
+    no_print(webview);
+}
+
+/// No print dialog for the page of an app or contact window on Linux: the page's `print()` returns at once, with
+/// nothing shown. WebKitGTK's own dialog is modal to the whole app, and the page's `print()` waits on it: a page that
+/// calls it again at each Cancel would keep every Ghostly window from a click.
+#[cfg(target_os = "linux")]
+pub fn no_print(webview: &webkit2gtk::WebView) {
+    use webkit2gtk::WebViewExt;
+    webview.connect_print(|_, _| true);
+}
+
+/// Whether a page's `print()` returned and whether a print dialog was up, in a web view `prepare` was given. GTK and
+/// WebKit belong to the first thread that uses them, so a test that calls this needs a display and a process of its
+/// own: `xvfb-run -a cargo test --manifest-path apps/desktop/Cargo.toml --lib -- --ignored --exact <test>`.
+/// GTK runs on a thread that never ends: WebKit stops the process when the thread it started on does.
+#[cfg(all(test, target_os = "linux"))]
+pub fn print_in(prepare: fn(&webkit2gtk::WebView)) -> (bool, bool) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(print_once(prepare));
+        loop {
+            std::thread::park();
+        }
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the page never ran")
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn print_once(prepare: fn(&webkit2gtk::WebView)) -> (bool, bool) {
+    use gtk::glib;
+    use gtk::prelude::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use webkit2gtk::WebViewExt;
+    gtk::init().expect("GTK");
+    let window = gtk::OffscreenWindow::new();
+    let webview = webkit2gtk::WebView::new();
+    window.add(&webview);
+    window.show_all();
+    prepare(&webview);
+    webview.load_html(
+        "<script>window.print(); document.title = 'returned';</script>",
+        Some("https://example.test/"),
+    );
+    // A dialog that is up is cancelled, so its nested main loop gives the page's `print()` back.
+    let dialog = Rc::new(Cell::new(false));
+    let seen = dialog.clone();
+    let watch = glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+        for toplevel in gtk::Window::list_toplevels() {
+            if toplevel.type_().name() != "GtkPrintUnixDialog" {
+                continue;
+            }
+            seen.set(true);
+            if let Ok(shown) = toplevel.downcast::<gtk::Dialog>() {
+                shown.response(gtk::ResponseType::Cancel);
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let returned = || webview.title().is_some_and(|title| title == "returned");
+    while !returned() && std::time::Instant::now() < deadline {
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    watch.remove();
+    let result = (returned(), dialog.get());
+    unsafe { window.destroy() };
+    result
+}
+
 /// The WebKitGTK side of an app window on Linux, the counterpart of `webkit`: a user content filter made from
 /// the same rule list (public API, required), and `WebKitSettings` for DNS prefetch and WebRTC (public API,
 /// best effort). WebKitGTK has no switch for `<link rel=preconnect>`: the filter is what is measured for it.
 #[cfg(all(target_os = "linux", not(test)))]
-mod webkitgtk {
+pub(crate) mod webkitgtk {
     use super::{Guard, Rules};
     use std::cell::RefCell;
     use std::path::Path;
@@ -1846,9 +1948,7 @@ mod webkitgtk {
         store: &Path,
         done: impl FnOnce(Result<(), String>) + 'static,
     ) {
-        if let Some(settings) = WebViewExt::settings(webview) {
-            super::app_settings(&settings, guard);
-        }
+        super::app_webview(webview, guard);
         if !guard.rules {
             return done(Ok(()));
         }
@@ -2387,8 +2487,7 @@ mod tests {
             let other = message_limit(label).expect(label);
             assert!(refused <= other && other <= 4 * 1024, "{label}");
         }
-        assert!(include_str!("lib.rs")
-            .contains("tauri::ipc::set_post_message_limit(app_sandbox::message_limit);"));
+        assert!(include_str!("lib.rs").contains(".plugin(ipc_limit::guard())"));
     }
 
     /// WISP 1200: 50 requests a second per app, every call counted, refused ones too; the 51st inside the
@@ -2535,6 +2634,48 @@ mod tests {
                 &state,
                 &label,
                 json!({"id": 2, "type": "context", "args": []})
+            )
+            .unwrap_err(),
+            "Not an app window"
+        );
+        let heard: Vec<Value> = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|payload| serde_json::from_str(payload).unwrap())
+            .collect();
+        assert_eq!(heard, [json!({"label": label, "reason": "protocol"})]);
+    }
+
+    /// An app window that posts past its IPC limit went around the runner: it stops as a flooded one does. Another
+    /// window that does is left as it is (its posts are dropped, `ipc_limit`).
+    #[test]
+    fn an_app_that_posts_past_its_limit_is_stopped() {
+        let app = app();
+        let request = OpenRequest {
+            app: "ana/chess".into(),
+            title: "Chess".into(),
+            entry: "<p>chess</p>".into(),
+            internet: false,
+            view: AppView::Chat,
+        };
+        let label = open(app.handle(), request).unwrap();
+        let state = app.state::<AppSandboxState>();
+        state.with(&label, |window| window.ready = true);
+        started(&state, &label);
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let into = heard.clone();
+        app.listen_any(CLOSED_EVENT, move |event| {
+            into.lock().unwrap().push(event.payload().to_string());
+        });
+        posted_too_large(app.handle(), "svc-1");
+        assert!(heard.lock().unwrap().is_empty());
+        posted_too_large(app.handle(), &label);
+        assert_eq!(
+            admitted(
+                &state,
+                &label,
+                json!({"id": 1, "type": "context", "args": []})
             )
             .unwrap_err(),
             "Not an app window"
@@ -2960,6 +3101,34 @@ mod tests {
         }
     }
 
+    /// Once the entry is written the app writes no markup, as on the web: a write after the parse opens the document
+    /// again and runs its scripts before the copy guard goes back on. The gate wraps what the shared block left, so a
+    /// write the app took while the entry was parsed is refused too, and the entry's own writes still go in.
+    #[test]
+    fn the_runner_refuses_a_write_once_the_entry_is_written() {
+        let shared = RUNNER
+            .find("        keepListeners();\n        return result;\n      } });\n    }\n")
+            .unwrap();
+        let gate = RUNNER
+            .find(r#"for (const name of ["write", "writeln"]) {"#)
+            .unwrap();
+        let written = RUNNER.find("document.write(entry);").unwrap();
+        assert!(shared < gate && gate < written);
+        let section = &RUNNER[gate..written];
+        for line in [
+            "const writes = Document.prototype[name];",
+            r#"if (written) throw new refuseWrite("document.write is not available to apps", "NotSupportedError");"#,
+            "return reflectApply(writes, this, arguments);",
+        ] {
+            assert!(section.contains(line), "{line}");
+        }
+        let taken = "let written = false;\n    const refuseWrite = DOMException;\n";
+        assert!(RUNNER[..gate].contains(taken));
+        let closed = "document.write(entry);\n    written = true;\n    document.close();\n";
+        assert!(RUNNER.contains(closed));
+        assert_eq!(RUNNER.matches("written = true;").count(), 1);
+    }
+
     /// An app that opens its document again (`document.open` with no close, or a write once the page is parsed) erases
     /// the window's listeners and runs on: each runner puts every listener it adds after its own `document.open` back on
     /// as the document opens, not only the copy guard. On the web: the one that keeps other frames' messages out and the
@@ -3219,6 +3388,18 @@ mod tests {
             app_settings(&settings, Guard::parse(guard).unwrap());
             assert!(!settings.enables_fullscreen(), "{guard}");
         }
+    }
+
+    /// An app window's page that calls `print()` gets it back at once, and no print dialog is up: WebKitGTK's own is
+    /// modal to every window of the app. What `webkitgtk::harden` does to the web view, whatever the guard.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a display and a process of its own (print_in)"]
+    fn an_app_window_on_linux_shows_no_print_dialog() {
+        let (returned, dialog) =
+            print_in(|webview| app_webview(webview, Guard::parse("full").unwrap()));
+        assert!(!dialog, "a print dialog was up");
+        assert!(returned, "print() did not return");
     }
 
     /// The same on macOS, where wry turns it on at build: what `webkit::no_element_fullscreen` does to a

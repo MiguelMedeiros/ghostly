@@ -68,6 +68,130 @@ function forget(bundleId: string): void {
   for (const path of libraryPaths(bundleId)) rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
+/**
+ * The WebKit processes in `lsof +c 0 -F pc` output (`p<pid>`, then `c<command>`): the pids of those holding a file open.
+ * Only WebKit's are the app's own, writing what its page stored; another (Spotlight, say) is never waited for.
+ */
+export function webKitHolders(lsofOutput: string): number[] {
+  const pids = new Set<number>();
+  let pid: number | null = null;
+  for (const line of lsofOutput.split("\n")) {
+    if (line.startsWith("p")) pid = Number(line.slice(1));
+    else if (line.startsWith("ccom.apple.WebKit.") && pid !== null) pids.add(pid);
+  }
+  return [...pids];
+}
+
+/** The WebKit processes holding a file of what an app with this bundle id stored (its storage, its cookies) open. */
+function storageHolders(bundleId: string): number[] {
+  const library = join(homedir(), "Library");
+  const pids = new Set<number>();
+  for (const dir of [join(library, "WebKit", bundleId), join(library, "HTTPStorages", bundleId)].filter((dir) => existsSync(dir))) {
+    let out: string;
+    try {
+      out = execFileSync("lsof", ["+c", "0", "-F", "pc", "+D", dir], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: SYSTEM_TOOL_TIMEOUT });
+    } catch (error) {
+      // lsof exits 1 when no process holds a file there.
+      const { status, stdout } = error as { status?: number | null; stdout?: string };
+      if (typeof status !== "number") throw error;
+      out = stdout ?? "";
+    }
+    for (const pid of webKitHolders(out)) pids.add(pid);
+  }
+  return [...pids];
+}
+
+/**
+ * Waits until no WebKit process holds what the app that just quit stored, so a copy opened on the same data is the only
+ * one using it. What the page wrote just before the quit is a matter for `untilStoredOnDisk`, which runs first.
+ */
+export async function untilStorageLetGo(holders: () => number[], { timeoutMs = 20_000, intervalMs = 250 } = {}): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const held = holders();
+    if (held.length === 0) return;
+    if (Date.now() >= deadline) {
+      throw new Error(`WebKit (pid ${held.join(", ")}) still holds the app's storage ${timeoutMs / 1000} s after it quit: opened again now, the app would read it as it was before its last writes`);
+    }
+    await new Promise((done) => setTimeout(done, intervalMs));
+  }
+}
+
+/**
+ * What one of WebKit's localStorage databases holds, from `sqlite3 -json … "select key, hex(value) as value from
+ * ItemTable"`: WebKit keeps each value as UTF-16 (little-endian) in a blob. sqlite3 prints nothing for no rows.
+ */
+export function storedValues(sqliteJson: string): Record<string, string> {
+  const values: Record<string, string> = {};
+  if (!sqliteJson.trim()) return values;
+  for (const { key, value } of JSON.parse(sqliteJson) as { key: string; value: string }[]) {
+    values[key] = Buffer.from(value, "hex").toString("utf16le");
+  }
+  return values;
+}
+
+/**
+ * The keys whose value in the page is not yet in any of the databases on disk (one per origin): written by the page,
+ * not yet committed by WebKit. A key the page removed is not looked for.
+ */
+export function unwrittenKeys(page: Record<string, string>, disk: Record<string, string>[]): string[] {
+  return Object.entries(page).filter(([key, value]) => !disk.some((stored) => stored[key] === value)).map(([key]) => key);
+}
+
+/** Every localStorage database WebKit keeps for an app with this bundle id (one per origin), as committed on disk. */
+function localStorageOnDisk(bundleId: string): Record<string, string>[] {
+  const root = join(homedir(), "Library", "WebKit", bundleId, "WebsiteData", "Default");
+  if (!existsSync(root)) return [];
+  const files: string[] = [];
+  for (const salted of readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory())) {
+    for (const origin of readdirSync(join(root, salted.name), { withFileTypes: true }).filter((entry) => entry.isDirectory())) {
+      const file = join(root, salted.name, origin.name, "LocalStorage", "localstorage.sqlite3");
+      if (existsSync(file)) files.push(file);
+    }
+  }
+  // Read only: what the network process has committed, never what it has yet to. A file busy at that moment reads as
+  // empty, and is read again at the next try.
+  return files.map((file) => {
+    try {
+      return storedValues(execFileSync("sqlite3", ["-readonly", "-json", file, "select key, hex(value) as value from ItemTable"],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: SYSTEM_TOOL_TIMEOUT }));
+    } catch {
+      return {};
+    }
+  });
+}
+
+/**
+ * Waits until what the page holds in localStorage is on disk, before a quit that keeps it. WebKit's network process
+ * commits the page's writes in a transaction it closes 500 ms after the first (SQLiteStorageArea's
+ * `transactionDuration`), and an app quit inside that window loses them: SIGTERM, and Cmd+Q (`NSApp terminate:`) as
+ * well. A Mac with a WKWebView that wrote a value and quit 250-400 ms later read the older value back after 6 of
+ * 24 quits (12 of each); quit once the value was in its database (500-700 ms after the write), 25 of 25 read it back.
+ * That is how menu-language.spec.ts chose Portuguese, quit and came back to a page in English.
+ */
+export async function untilStoredOnDisk(unwritten: () => Promise<string[]>, { timeoutMs = 10_000, intervalMs = 100 } = {}): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const keys = await unwritten();
+    if (keys.length === 0) return;
+    if (Date.now() >= deadline) {
+      throw new Error(`WebKit has not written ${keys.join(", ")} to disk ${timeoutMs / 1000} s after the page stored it: quit now, the app would lose it`);
+    }
+    await new Promise((done) => setTimeout(done, intervalMs));
+  }
+}
+
+/**
+ * Quits an app whose data is kept for opening it again: once what its page stored is on disk (`unwritten` empty), then
+ * the quit, then until WebKit lets go of the files (`holders` empty).
+ */
+export async function quitKeeping(steps: { unwritten: () => Promise<string[]>; quit: () => Promise<void>; holders: () => number[] },
+  options: { storedTimeoutMs?: number; letGoTimeoutMs?: number; intervalMs?: number } = {}): Promise<void> {
+  await untilStoredOnDisk(steps.unwritten, { timeoutMs: options.storedTimeoutMs, intervalMs: options.intervalMs });
+  await steps.quit();
+  await untilStorageLetGo(steps.holders, { timeoutMs: options.letGoTimeoutMs, intervalMs: options.intervalMs });
+}
+
 const LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 /** A synchronous command blocks the worker, so the test's own timeout cannot end it: without this a hang names no test. */
@@ -137,6 +261,11 @@ export class MacDriver implements DesktopApp {
 
   async menu(id: string): Promise<boolean> {
     return (await this.request("POST", "/menu", id)) as boolean;
+  }
+
+  /** The menu bar's titles as they stand (`GET /menu`): each submenu's title with its items', separators left out. */
+  async menuTitles(): Promise<[string, string[]][]> {
+    return (await this.request("GET", "/menu")) as [string, string[]][];
   }
 
   /**
@@ -311,7 +440,10 @@ export interface MacDesktop {
   log: string[];
   /** The app's own process (its WKWebView runs in WebKit processes of their own). */
   pid?: number;
-  /** Quits the app. `keep` leaves its data, for opening the same copy again with `open`. */
+  /**
+   * Quits the app. `keep` leaves its data, for opening the same copy again with `keepData`: the quit waits until WebKit
+   * has written what the page stored (`untilStoredOnDisk`), and returns once WebKit let go of it (`untilStorageLetGo`).
+   */
   stop(options?: { keep?: boolean }): Promise<void>;
 }
 
@@ -341,16 +473,33 @@ export async function openMacDesktop(options: MacDesktopOptions): Promise<MacDes
   let exited: number | null | undefined;
   const gone = new Promise<void>((done) => child.on("exit", (code) => { exited = code; done(); }));
 
-  const cleanup = async ({ keep = false } = {}) => {
-    if (exited === undefined) {
-      child.kill("SIGTERM");
-      await Promise.race([gone, new Promise((done) => setTimeout(done, 5_000))]);
-      if (exited === undefined) { child.kill("SIGKILL"); await gone; }
+  const app = new MacDriver(`http://127.0.0.1:${options.port}`, token);
+  const kill = async () => {
+    if (exited !== undefined) return;
+    child.kill("SIGTERM");
+    await Promise.race([gone, new Promise((done) => setTimeout(done, 5_000))]);
+    if (exited === undefined) { child.kill("SIGKILL"); await gone; }
+  };
+  // What the page holds in localStorage and WebKit has not committed to disk yet. Nothing when the app is gone, or its
+  // page does not answer: there is nothing left to wait for then.
+  const unwritten = async (): Promise<string[]> => {
+    if (exited !== undefined) return [];
+    let page: Record<string, string>;
+    try {
+      page = await app.execute<Record<string, string>>(
+        `const all = {}; for (let i = 0; i < localStorage.length; i++) { const key = localStorage.key(i); all[key] = localStorage.getItem(key); } return all;`);
+    } catch {
+      return [];
     }
-    if (!keep) { forget(copy.bundleId); copy.remove(); }
+    return unwrittenKeys(page, localStorageOnDisk(copy.bundleId));
   };
 
-  const app = new MacDriver(`http://127.0.0.1:${options.port}`, token);
+  const cleanup = async ({ keep = false } = {}) => {
+    // Kept for opening again: quit once WebKit has written what the page stored, and opened again once it let go of it.
+    if (keep) await quitKeeping({ unwritten, quit: kill, holders: () => storageHolders(copy.bundleId) });
+    else { await kill(); forget(copy.bundleId); copy.remove(); }
+  };
+
   try {
     // The driver listens as soon as the app is set up; the page answers once it has loaded.
     const deadline = Date.now() + 60_000;

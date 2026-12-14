@@ -161,6 +161,9 @@ export function RemoveWalletDialog({ removal, wallet, source, lead, onClose, onR
       {removal.pending > 0 && <Notice tone="error" testId="wallet-remove-pending">{t("wallet.remove.pending", { count: removal.pending })}</Notice>}
       {offerBackup && (
         <div className="space-y-2" data-testid="wallet-remove-backup">
+          {/* Copied or none to copy, said: the notice has no role, and the keys stay on Copy ecash. Mounted before the
+              press, emptied at each one so a second copy is said again. */}
+          <p role="status" className="sr-only" data-testid="wallet-remove-notice-said">{notice}</p>
           <h3 className="text-xs font-semibold uppercase tracking-wide text-text-muted">{t("wallet.remove.backupFirst")}</h3>
           {removal.backup === "phrase" ? (
             <div className="bg-surface rounded-xl divide-y divide-border">
@@ -169,7 +172,7 @@ export function RemoveWalletDialog({ removal, wallet, source, lead, onClose, onR
           ) : removal.backup === "tokens" ? (
             <Block>
               <p className="text-xs text-text-secondary">{t("wallet.remove.tokensHint")}</p>
-              <Button data-testid="wallet-remove-copy-tokens" disabled={backup.busy || busy} onClick={() => void backup.run(async () => { const tokens = await wallet.exportTokens(); await copySecret(tokens.map((token) => token.token).join("\n")); setNotice(tokens.length ? t("wallet.remove.tokensCopied") : t("wallet.remove.noTokens")); })}>{t("wallet.remove.copyTokens")}</Button>
+              <Button data-testid="wallet-remove-copy-tokens" disabled={backup.busy || busy} onClick={() => void backup.run(async () => { setNotice(""); const tokens = await wallet.exportTokens(); await copySecret(tokens.map((token) => token.token).join("\n")); setNotice(tokens.length ? t("wallet.remove.tokensCopied") : t("wallet.remove.noTokens")); })}>{t("wallet.remove.copyTokens")}</Button>
             </Block>
           ) : (
             <Notice testId="wallet-remove-no-backup">{t("wallet.remove.noBackup")}</Notice>
