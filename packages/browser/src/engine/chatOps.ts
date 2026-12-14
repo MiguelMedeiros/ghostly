@@ -2987,6 +2987,11 @@ export class ChatOps {
     const kept = () => this.node.removedChats.get(chat) === deletes && !live?.stored.deletedIds?.includes(id) && !(group && this.node.groups.isRemoved(group, id))
       && !(theirs && this.node.deviceOps.blockedChat(live?.stored));
     if (!kept()) return false;
+    // Under an id a payment or request line takes (`PAYMENT_LINE_ID`): a held text names any 8 to 64 characters, a
+    // plain number too. Never a contact's text, as a removal never takes one (`receiveEdit`), or it would hold the place
+    // of the line of a payment or request the contact sends next. Files: by their offer (`FileDesk.weigh`), the hold
+    // (`receiveFile`) and the DHT floor (`fileAnnounced`); a files/2 one goes by its time, and moves off a taken id.
+    if (theirs && !message.paymentId && !message.notice && !message.file && live?.stored.profile && !live.stored.group && id.startsWith("peer_") && PAYMENT_LINE_ID.test(id.slice("peer_".length))) return false;
     // Whether it may be the chat's joined line, decided before anything is awaited: rows are taken in the order they come.
     const first = live ? this.firstContactRow(live, message) : false;
     // A paired contact knows my wire ids, and what names one (a pin, a quote, a reaction) looks for their row first: a

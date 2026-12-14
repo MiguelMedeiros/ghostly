@@ -45,7 +45,7 @@ import { HoldEngine, holdStoragePlace } from "./hold";
 import { lazyCompanionPeer } from "./lazyCompanionPeer";
 import { S3Store } from "../backup/s3";
 import type { HoldStore } from "../backup/storage";
-import { type LiveLink, STARTUP_QUIET_MS, type StartCheck, LIMITED_MODE_ERROR, blockedKeys, linkPinShown, wireReply, withDeletedId, withRemovedRef, ACTIVE_TURN_JITTER_MS, HANDOFF_VERIFIER } from "./nodeTypes";
+import { type LiveLink, STARTUP_QUIET_MS, type StartCheck, LIMITED_MODE_ERROR, blockedKeys, linkPinShown, wireReply, withDeletedId, withRemovedRef, PAYMENT_LINE_ID, ACTIVE_TURN_JITTER_MS, HANDOFF_VERIFIER } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
 
 
@@ -273,6 +273,8 @@ export class DeviceOps {
       if (!live) return "unknown chat";
       // A blocked contact's: taken as a deleted one is, and nothing of it stored.
       if (this.blockedChat(live.stored)) return null;
+      // An id a payment or request line takes: never a file's (`storeNewMessage`).
+      if (PAYMENT_LINE_ID.test(wire.wireId)) return "invalid file id";
       if (live.files.wireIds.has(wire.wireId)) return "duplicate file id";
       if (live.files.receivedBytes + wire.size > LIMITS.maxStoredIncomingBytesPerPeer) return "no room for more files";
       // Taken without asking, as files/2 is (`receiveFile`): files/3 files taken that way count too.
