@@ -4,7 +4,7 @@ import { engine } from "@ghostly/browser/platform/engine";
 import { clearAllData } from "../../lib/clearData";
 import { appsRunning, lockedSince, registerRunningApp } from "../../lib/apps/open";
 
-// covers: app.clear-data, apps.running
+// covers: app.clear-data, apps.view
 
 vi.mock("@ghostly/browser/shared/fileBytes", async (importOriginal) => ({ ...await importOriginal<object>(), removeFileBytes: vi.fn(async () => {}) }));
 vi.mock("../../lib/wakePush", async (importOriginal) => ({ ...await importOriginal<object>(), pushPlatform: () => null }));
