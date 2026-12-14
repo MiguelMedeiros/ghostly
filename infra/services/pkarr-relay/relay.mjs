@@ -2795,11 +2795,18 @@ export function upstreamOf (entry) {
 
 const list = value => (value ?? '').split(',').map(item => item.trim()).filter(Boolean)
 
+/** URLs with the parts that can hold a secret (user and password, query, fragment) as `***`: the refusal goes to the log. */
+const withoutSecrets = text => text
+  .replace(/[^\s,/?#]*(?:,[^\s,/?#]*)*@/g, '***@')
+  .replace(/\?[^\s,#]+/g, '?***')
+  .replace(/#[^\s,]+/g, '#***')
+
 function setting (env, name, fallback, kind) {
   const raw = env[name]
   if (raw === undefined) return fallback
   const value = raw.trim()
-  const fail = expected => { throw new Error(`${name}=${JSON.stringify(raw)}: expected ${expected}`) }
+  const shown = kind === 'origins' || kind === 'upstreams' ? withoutSecrets(raw) : raw
+  const fail = expected => { throw new Error(`${name}=${JSON.stringify(shown)}: expected ${expected}`) }
   if (kind === 'port') return /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 65535 ? Number(value) : fail('a port from 1 to 65535')
   if (kind === 'count') return /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : fail('a whole number of 0 or more')
   if (kind === 'positive') return /^\d+$/.test(value) && Number(value) > 0 && Number.isSafeInteger(Number(value)) ? Number(value) : fail('a whole number above 0')
@@ -2810,13 +2817,13 @@ function setting (env, name, fallback, kind) {
   if (kind === 'origins') {
     const entries = list(value)
     const wrong = entries.find(entry => !originOf(entry))
-    if (wrong !== undefined) fail(`origins like https://app.example, comma-separated: a scheme, a host and a port only (${JSON.stringify(wrong)} is not one)`)
+    if (wrong !== undefined) fail(`origins like https://app.example, comma-separated: a scheme, a host and a port only (${JSON.stringify(withoutSecrets(wrong))} is not one)`)
     return [...new Set(entries.map(originOf))]
   }
   if (kind === 'upstreams') {
     const entries = list(value)
     const wrong = entries.find(entry => !upstreamOf(entry))
-    if (wrong !== undefined) fail(`HTTP(S) upstream Pkarr relay URLs, comma-separated (${JSON.stringify(wrong)} is not one)`)
+    if (wrong !== undefined) fail(`HTTP(S) upstream Pkarr relay URLs, comma-separated, with no user, password, query or fragment (${JSON.stringify(withoutSecrets(wrong))} is not one)`)
     return [...new Set(entries.map(upstreamOf))]
   }
   return value
