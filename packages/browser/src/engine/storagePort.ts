@@ -4,6 +4,7 @@ import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import { isSealedField } from "../shared/profileKey";
 import { isSystemLine } from "../shared/systemLines";
 import type {
+  CommunitySeq,
   GroupLight,
   GroupLive,
   MessagePage,
@@ -213,6 +214,9 @@ export interface StoragePort {
   putGroupLive(groupId: string, live: GroupLive): Promise<void>;
   getGroupLight(): Promise<Map<string, GroupLight>>;
   putGroupLight(groupId: string, light: GroupLight): Promise<void>;
+  /** A community's counter, written alone for a fleeting frame (`CommunitySeq`); `deleteGroup` deletes it. */
+  getCommunitySeqs(): Promise<Map<string, CommunitySeq>>;
+  putCommunitySeq(groupId: string, seq: CommunitySeq): Promise<void>;
   deleteGroup(groupId: string): Promise<void>;
 
   // -- Services ------------------------------------------------------------------------------------------------------

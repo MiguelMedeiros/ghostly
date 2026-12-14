@@ -113,17 +113,23 @@ export const STUDIO_LANGUAGE_MODULE = /\/apps\/ui\/src\/miniapps\/plsEscrowStudi
 export const ESCROW_CARD_LANGUAGE_MODULE = /\/apps\/ui\/src\/components\/escrowCard\/i18n\/([a-z]{2})\.json$/;
 
 /**
- * A language's dictionaries, each a chunk of its own: the app's (`loadLocale`; English is in the entry), the Studio's
- * and the escrow card's. Their chunks are the app's to precache, so their languages are the language's files: the
- * install takes the person's own, and they open offline in it.
+ * The emoji's names and keywords in one language (CLDR's, `loadEmojiNames` in apps/ui/src/lib/emoji.ts), named
+ * `emojiNames_<language>-<hash>.js` the same way. English is emoji-mart's data set, which the emoji panel loads.
  */
-const LANGUAGE_MODULES = [/\/apps\/ui\/src\/locales\/([a-z]{2})\/index\.ts$/, STUDIO_LANGUAGE_MODULE, ESCROW_CARD_LANGUAGE_MODULE];
-
-/** The file name of the languages that are not the app's own, by their module. */
-const NAMED_LANGUAGES: readonly [RegExp, string][] = [[STUDIO_LANGUAGE_MODULE, "plsEscrowStudio"], [ESCROW_CARD_LANGUAGE_MODULE, "escrowCard"]];
+export const EMOJI_NAMES_LANGUAGE_MODULE = /\/apps\/ui\/src\/lib\/emojiNames\/([a-z]{2})\.json$/;
 
 /**
- * A chunk's file name in the web build: `assets/[name]-[hash].js`, Vite's own, but a Studio or escrow card language's
+ * A language's dictionaries, each a chunk of its own: the app's (`loadLocale`; English is in the entry), the Studio's,
+ * the escrow card's and the emoji's names. Their chunks are the app's to precache, so their languages are the
+ * language's files: the install takes the person's own, and they open offline in it.
+ */
+const LANGUAGE_MODULES = [/\/apps\/ui\/src\/locales\/([a-z]{2})\/index\.ts$/, STUDIO_LANGUAGE_MODULE, ESCROW_CARD_LANGUAGE_MODULE, EMOJI_NAMES_LANGUAGE_MODULE];
+
+/** The file name of the languages that are not the app's own, by their module. */
+const NAMED_LANGUAGES: readonly [RegExp, string][] = [[STUDIO_LANGUAGE_MODULE, "plsEscrowStudio"], [ESCROW_CARD_LANGUAGE_MODULE, "escrowCard"], [EMOJI_NAMES_LANGUAGE_MODULE, "emojiNames"]];
+
+/**
+ * A chunk's file name in the web build: `assets/[name]-[hash].js`, Vite's own, but a Studio, escrow card or emoji names language's
  * (see `STUDIO_LANGUAGE_MODULE`).
  */
 export function chunkFileName(chunk: { facadeModuleId?: string | null }): string {

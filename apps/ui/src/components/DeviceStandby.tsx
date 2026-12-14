@@ -13,7 +13,7 @@ import { RemoveHereDialog } from "./devices/RemoveHereDialog";
 import { DeviceGlyph } from "./devices/DeviceGlyph";
 import { SCREEN_BUTTON, SCREEN_QUIET } from "./devices/DeviceDialog";
 import { InfoButton } from "./layout/Section";
-import { useHandoffView } from "../lib/handoff";
+import { handoffProblem, useHandoffView } from "../lib/handoff";
 import { activeProfileId, listProfiles, switchProfile } from "../lib/profiles";
 import { deviceWakeWords, useStandbyPush } from "../lib/wakePush";
 import { useComputerAwake } from "../lib/keepAwake";
@@ -191,6 +191,27 @@ function StandbyHandoff({ gate }: { gate: DeviceGateView }) {
     wasOffered.current = offered;
     if (was && !offered) focusMove(box.current);
   }, [offered]);
+  // The turn checked again (Try again after a settle that failed): its button goes once the check runs, and the keyboard
+  // focus goes to the move's steps, not to the page.
+  const settleFailed = gate.state === "taking" && view?.step === "failed" && view.failure === "settle";
+  const wasSettleFailed = useRef(settleFailed);
+  useEffect(() => {
+    const was = wasSettleFailed.current;
+    wasSettleFailed.current = settleFailed;
+    if (was && !settleFailed) focusMove(box.current);
+  }, [settleFailed]);
+  // Try again on a forced takeover that could not check the turn: its button goes once the check runs, and the keyboard
+  // focus goes to the line that says it is checking, not to the page.
+  const unsettled = !view && gate.state === "taking" && !!gate.unsettled;
+  const wasUnsettled = useRef(unsettled);
+  useEffect(() => {
+    const was = wasUnsettled.current;
+    wasUnsettled.current = unsettled;
+    if (!was || unsettled) return;
+    focusMove(box.current);
+    if (document.activeElement && document.activeElement !== document.body) return;
+    box.current?.querySelector<HTMLElement>('[data-testid="handoff-line"]')?.focus();
+  }, [unsettled]);
   if (!view && gate.state === "releasing") return null;
   // Not while the new device list waits for an answer: "If this list looks wrong, do not use this device". A replaced
   // device takes the profile back the same way (WISP 06 § User experience): what only it holds stays, in Data and storage.
@@ -199,11 +220,16 @@ function StandbyHandoff({ gate }: { gate: DeviceGateView }) {
     <div ref={box} className="space-y-3" data-testid="handoff-standby">
       {view?.step === "offer" && <div className={PANEL}><HandoffOffer view={view} /></div>}
       {view && view.step !== "offer" && <div className={PANEL}><HandoffProgress view={view} onCancel={() => engine.call("deviceHandoffCancel")} /></div>}
-      {!view && gate.state === "taking" && <p data-testid="handoff-line" className="text-sm text-text-secondary">{t("devices.handoff.step.settling")}</p>}
-      {/* Installed, and the turn could not be checked within 2 minutes: Try again checks it again. */}
-      {gate.state === "taking" && view?.step === "failed" && view.failure === "settle" && (
-        <Actions><button type="button" data-testid="handoff-settle-retry" onClick={() => void engine.call("deviceHandoffSettle").catch(() => {})} className={SCREEN_BUTTON}>{t("devices.handoff.tryAgain")}</button></Actions>
+      {!view && gate.state === "taking" && !unsettled && <p data-testid="handoff-line" tabIndex={-1} className="text-sm text-text-secondary outline-none">{t("devices.handoff.step.settling")}</p>}
+      {/* A forced takeover whose settle read could not be made within 2 minutes: Try again checks for 2 minutes more. */}
+      {unsettled && (
+        <>
+          <p data-testid="handoff-line" role="alert" className="text-sm text-text-secondary">{t("devices.handoff.fail.settle")}</p>
+          <Actions><button type="button" data-testid="takeover-settle-retry" onClick={() => void engine.call("deviceTurnCheck", { again: true }).catch(() => {})} className={SCREEN_BUTTON}>{t("devices.handoff.tryAgain")}</button></Actions>
+        </>
       )}
+      {/* Installed, and the turn could not be checked within 2 minutes: Try again checks it again. */}
+      {settleFailed && <SettleRetry device={device} />}
       {/* After a move that failed, the same button starts it again: the files already copied are not sent twice. */}
       {useHere && <Actions><button type="button" data-testid="handoff-use-here" onClick={() => { setFollow(false); setAsking(true); }} className={SCREEN_BUTTON}>{view?.step === "failed" ? t("devices.handoff.tryAgain") : t("devices.handoff.useHere")}</button></Actions>}
       {asking && <UseHereDialog device={device} onClose={() => setAsking(false)} onStarted={() => setFollow(true)} />}
@@ -218,6 +244,29 @@ function focusMove(box: HTMLElement | null): void {
   (find("handoff-cancel") ?? find("handoff-progress") ?? find("handoff-use-here"))?.focus();
 }
 
+/**
+ * Try again after a settle that failed: checks the turn once more. Its button keeps the keyboard focus while the engine
+ * answers (`aria-disabled`, and a second press does nothing); a refusal is said under it, in this device's words.
+ */
+function SettleRetry({ device }: { device: string }) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Problem | null>(null);
+  const retry = () => {
+    if (busy) return;
+    setBusy(true); setError(null);
+    void engine.call("deviceHandoffSettle")
+      .catch((cause: unknown) => setError(handoffProblem(cause, t, { device }) ?? problemText(cause, t)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="space-y-3">
+      <Actions><button type="button" data-testid="handoff-settle-retry" aria-disabled={busy || undefined} aria-busy={busy || undefined} onClick={retry} className={`${SCREEN_BUTTON} ${BUSY}`}>{t("devices.handoff.tryAgain")}</button></Actions>
+      {error && <Notice problem={error} testId="handoff-settle-error" className="text-sm" />}
+    </div>
+  );
+}
+
 /** How often coming back to the front may read the turn: the relays' budget is shared with everything else. */
 const RETURN_READ_EVERY_MS = 30_000;
 
@@ -226,7 +275,9 @@ function useTurnReadOnReturn(on: boolean): void {
     if (!on) return;
     let last = Date.now();
     const back = () => {
-      if (document.visibilityState !== "visible" || Date.now() - last < RETURN_READ_EVERY_MS) return;
+      // A last read later than now (the device clock went back since) is long ago, or no return would read for as long.
+      const since = Date.now() - last;
+      if (document.visibilityState !== "visible" || (since >= 0 && since < RETURN_READ_EVERY_MS)) return;
       last = Date.now();
       void engine.call("deviceTurnCheck").catch(() => {});
     };

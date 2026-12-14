@@ -5,7 +5,7 @@ import { toBase64Url, utf8Encode } from "../src/bytes";
 import { confirmationTag, epochKeys, newEpochSecret } from "../src/groupCrypto";
 import {
   // covers: groups.protocol.community-commits, groups.community.join, groups.community.leave, groups.community.remove
-  COMMUNITY_CHECKPOINT_TAG, COMMUNITY_LIMITS, CommunitySession, communityCheckpointHash, communityCommitHash,
+  COMMUNITY_CHECKPOINT_TAG, COMMUNITY_CHECKPOINT_WELCOMES, COMMUNITY_LIMITS, CommunitySession, communityCheckpointHash, communityCommitHash,
   communityGroupId, communityKeepsRoom, communityRoster, communityUntaggedHash, createCommunityCheckpoint,
   leaveStatement, leaveStatement3, rosterHash, signCommunity,
   verifyCommunityChain, verifyCommunityChainFromCheckpoint, verifyCommunityChainFromCheckpointPaced,
@@ -22,6 +22,7 @@ const savedHandovers = limits.handovers;
 afterEach(() => {
   limits.chain = savedChain;
   limits.handovers = savedHandovers;
+  COMMUNITY_CHECKPOINT_WELCOMES.taken = false;
   setVerifyFastPath(null);
 });
 
@@ -488,7 +489,39 @@ describe("WISP 903 signed epoch checkpoints", { timeout: 20_000 }, () => {
     expect(validAdvance).toHaveProperty("checkpoint");
   });
 
+  it("a newcomer refuses a welcome that carries a checkpoint: it has no known state to hold a former admin's one against", async () => {
+    const net = new MiniNet();
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob");
+    await net.admit(alice, "carol");
+
+    // Alice keeps a copy from before she hands the role to Bob; the link stays the same.
+    const aliceCopy = new CommunitySession(clone(alice.session.state), silentHooks);
+    await alice.session.transferAdmin(bob.session.myKey);
+    await net.settle();
+    await bob.session.rotate();
+    await net.settle();
+
+    // On the copy she still signs as admin: a checkpoint past the real epoch that leaves the hand-over out, then a newcomer.
+    for (let i = 0; i < 5; i++) await aliceCopy.rotate();
+    const cp = aliceCopy.createCheckpoint();
+    if ("error" in cp) throw new Error(cp.error);
+    expect(await aliceCopy.applyCheckpoint(clone(cp.checkpoint))).toHaveProperty("checkpoint");
+    const daveSeed = createIdentity().seedB64;
+    const frames = await aliceCopy.admit(identityFromSeedB64(daveSeed).pubKeyZ32);
+    const welcome = frames[frames.length - 1] as { checkpoint?: unknown };
+    expect(welcome.checkpoint).toBeDefined();
+
+    const link = { g: bob.session.id, host: bob.session.entryKey };
+    expect(link.host).toBe(aliceCopy.entryKey);
+    const joined = CommunitySession.join(link, clone(frames.slice(0, -1)), clone(welcome), daveSeed);
+    const paced = await CommunitySession.joinPaced(link, clone(frames.slice(0, -1)), clone(welcome), daveSeed);
+    expect(joined).toEqual({ error: "This welcome carries a checkpoint, which this app does not take" });
+    expect(paced).toEqual({ error: "This welcome carries a checkpoint, which this app does not take" });
+  });
+
   it("lifts the 2,048-commit ceiling in CommunitySession via compaction, preserves keepsRoom, joins newcomers and blocks ls replay", async () => {
+    COMMUNITY_CHECKPOINT_WELCOMES.taken = true;
     limits.chain = 22;
     const net = new MiniNet();
     const alice = net.create("alice");
@@ -704,6 +737,7 @@ describe("WISP 903 signed epoch checkpoints", { timeout: 20_000 }, () => {
   });
 
   it("preserves wasRemoved, outAt, outKind, heardAfterOut, farewell and former-admin removal across compaction and welcomes", async () => {
+    COMMUNITY_CHECKPOINT_WELCOMES.taken = true;
     const net = new MiniNet();
     const alice = net.create("alice");
     const bob = await net.admit(alice, "bob");

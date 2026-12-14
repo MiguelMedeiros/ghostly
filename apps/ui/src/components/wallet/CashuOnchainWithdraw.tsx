@@ -162,6 +162,7 @@ export function CashuOnchainWithdrawPanel({
   state,
   target,
   spendableBalance,
+  maxSendSats,
   onClearTarget,
   onSwapCreated,
 }: {
@@ -169,6 +170,8 @@ export function CashuOnchainWithdrawPanel({
   state: WalletState;
   target: CashuOnchainTarget;
   spendableBalance: number;
+  /** The most one withdrawal can spend: it is paid from a single mint, so the fullest mint's balance. */
+  maxSendSats: number;
   onClearTarget: () => void;
   onSwapCreated: (swap: PendingOnchainSwapView) => void;
 }) {
@@ -187,6 +190,8 @@ export function CashuOnchainWithdrawPanel({
   const [confirming, setConfirming] = useState(false);
   const [panelError, setPanelError] = useState<{ title: string; next?: string; details: string } | null>(null);
   const [settledSwap, setSettledSwap] = useState<PendingOnchainSwapView | null>(null);
+  // A quote that ran out of time while shown: said, so it doesn't just vanish from under the person reading it.
+  const [quoteExpired, setQuoteExpired] = useState(false);
   const autoQuotedKey = useRef<string | null>(null);
 
   const panelRef = useRef<HTMLDivElement>(null);
@@ -203,6 +208,8 @@ export function CashuOnchainWithdrawPanel({
   const validPositiveSats = Number.isSafeInteger(parsedAmount) && parsedAmount > 0;
   const belowMinGuard = amountMode === "receive" && validPositiveSats && parsedAmount < routeMinSats;
   const over = quoteView ? holdsLess("cashu", state, quoteView.quote.totalCashuSats) : undefined;
+  // Never over a withdrawal that is sending: a press in the same instant as the expiry may still have started it.
+  const sayExpired = quoteExpired && running !== "onchain-withdraw";
 
   // Hand focus into the amount field when this panel replaces SendScan (e.g. after pressing the BDK pill).
   useLayoutEffect(() => {
@@ -254,6 +261,7 @@ export function CashuOnchainWithdrawPanel({
       }
       setQuoteView(null);
       setConfirming(false);
+      setQuoteExpired(true);
     }, QUOTE_EXPIRY_MS);
     return () => clearTimeout(timer);
   }, [quoteView, busy]);
@@ -261,6 +269,7 @@ export function CashuOnchainWithdrawPanel({
   const requestQuote = (satsAmount: number, mode: "receive" | "send") => {
     if (!wallet.quoteCashuToOnchain) return;
     setPanelError(null);
+    setQuoteExpired(false);
     setConfirming(false);
     void run(async () => {
       try {
@@ -312,6 +321,12 @@ export function CashuOnchainWithdrawPanel({
           bitcoinNetwork: quoteView.bitcoinNetwork,
           feeRateSatPerVb: quoteView.feeRateSatPerVb,
           route: quoteView.route,
+          // Held to what was reviewed: Boltz's pair as quoted; on a mint's own on-chain melt, its total and payout too
+          // (a Boltz preview can't know the Lightning melt's fee reserve, so its total is not a ceiling).
+          ...(quoteView.route === "nut05_onchain"
+            ? { maxTotalCashuSats: quoteView.quote.totalCashuSats, minPayoutSats: quoteView.quote.netReceiveOnchainSats }
+            : {}),
+          ...(quoteView.boltzPairHash ? { boltzPairHash: quoteView.boltzPairHash } : {}),
           confirmedReal,
           ...(noteParam ? { note: noteParam } : {}),
         });
@@ -335,18 +350,28 @@ export function CashuOnchainWithdrawPanel({
     }, "onchain-withdraw");
   };
 
+  const settledLine = !settledSwap
+    ? ""
+    : settledSwap.state === "claimed" || settledSwap.state === "claim_pending"
+      ? t("wallet.cashu.onchain.settledDone")
+      : swapStepText(t, settledSwap.state, Boolean(settledSwap.error));
+  // Done takes the keys when the withdrawal goes through, so only a line that was there, empty, before its text says
+  // how it went. First in both views (each a `div` root), so it stays the same node across the change; the Notice
+  // below is only drawn, so the line is said once.
+  const settledStatus = (
+    <p role="status" className="sr-only" data-testid="cashu-onchain-settled-status">
+      {settledLine}
+    </p>
+  );
+
   if (settledSwap) {
-    const broadcastOrClaimed = settledSwap.state === "claimed" || settledSwap.state === "claim_pending";
     return (
       <div className="space-y-3" data-testid="cashu-onchain-settled">
+        {settledStatus}
         <Notice
           tone={settledSwap.state === "claimed" ? "success" : "wait"}
           testId="cashu-onchain-settled-notice"
-          title={
-            broadcastOrClaimed
-              ? t("wallet.cashu.onchain.settledDone")
-              : swapStepText(t, settledSwap.state, Boolean(settledSwap.error))
-          }
+          title={settledLine}
         />
         {settledSwap.txid && (
           <TxidInlineActions
@@ -378,6 +403,7 @@ export function CashuOnchainWithdrawPanel({
 
   return (
     <div ref={panelRef} className="space-y-3" data-testid="cashu-onchain-panel">
+      {settledStatus}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-alt px-3 py-2">
         <div className="min-w-0 flex-1 space-y-0.5" data-testid="cashu-onchain-target">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -412,6 +438,18 @@ export function CashuOnchainWithdrawPanel({
         </Button>
       </div>
 
+      {/* Always on the page, so the expiry is said as it appears; above the amount and Review, where to go on. While
+          empty it is `sr-only`, not hidden: still in the accessibility tree, and out of the flow, so it adds no gap. */}
+      <div role="status" data-testid="cashu-onchain-quote-expired-region" className={sayExpired ? undefined : "sr-only"}>
+        {sayExpired && (
+          <Notice
+            testId="cashu-onchain-quote-expired"
+            title={t("wallet.cashu.onchain.quoteExpired")}
+            next={t("wallet.cashu.onchain.quoteExpiredNext")}
+          />
+        )}
+      </div>
+
       <form
         className="space-y-3"
         onSubmit={(e) => {
@@ -428,6 +466,7 @@ export function CashuOnchainWithdrawPanel({
             setQuoteView(null);
             setConfirming(false);
             setPanelError(null);
+            setQuoteExpired(false);
           }}
           unit={unit}
           testId="cashu-onchain-amount"
@@ -438,17 +477,18 @@ export function CashuOnchainWithdrawPanel({
           <span className="text-text-muted">
             {t("wallet.send.balance", { amount: formatAmount(spendableBalance, t.language), unit })}
           </span>
-          {spendableBalance >= CASHU_ONCHAIN_LIMITS.minDustSats && (
+          {maxSendSats >= CASHU_ONCHAIN_LIMITS.minDustSats && (
             <FocusSafeButton
               type="button"
               data-testid="cashu-onchain-max"
               disabled={busy}
               onClick={() => {
-                setAmountText(String(spendableBalance));
+                setAmountText(String(maxSendSats));
                 setAmountMode("send");
                 setQuoteView(null);
                 setConfirming(false);
                 setPanelError(null);
+                setQuoteExpired(false);
               }}
               className="min-h-6 max-md:min-h-11 rounded-md px-2.5 py-1 font-bold text-text-primary bg-surface-alt hover:bg-border cursor-pointer disabled:opacity-40"
             >

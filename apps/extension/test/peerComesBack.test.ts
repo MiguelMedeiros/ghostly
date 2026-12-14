@@ -298,6 +298,19 @@ describe("a peer whose start failed is not kept", () => {
     await vi.waitFor(() => expect(engineControl().servers).toHaveLength(3));
     expect(documents()).toBe(3);
   });
+
+  /**
+   * The device clock went back after the failure (an NTP step, a clock that ran ahead set right): the failed peer was
+   * kept for as long as the clock went back, and Try again got it again, an hour's step back an hour long.
+   */
+  it("Try again starts a new peer after the clock went back", async () => {
+    await failedAtBoot();
+    engineControl().ready = Promise.resolve();
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    await tryAgain();
+    expect(documents()).toBe(2);
+    expect(engineControl().servers[1].attached).toHaveLength(1);
+  });
 });
 
 describe("a peer that runs is left alone", () => {

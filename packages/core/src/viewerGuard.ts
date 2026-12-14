@@ -13,6 +13,10 @@ import type { HeaderList } from "./frames";
  *   `contentDocument`, `getSVGDocument`) is guarded first, in a shadow tree too, and the frames of the document are
  *   gone over as one loads (an empty frame's first load fires as it is put in the page) and as the page changes,
  *   passing by a frame of another origin without touching it (its prototype reads as null);
+ * - watches a window's new document when the window keeps what it ran there (Chromium keeps a frame's window, written in
+ *   the page's HTML, for the document that comes after its first, empty one; Desktop runs it again in each): it leaves
+ *   `ghostlyWebRtcGuard` in the window (fixed in place), which the look over the frames and a run there again call to
+ *   listen for frames' loads on the window's current document and watch it, with what it took when it first ran;
  * - puts itself first in each `srcdoc` frame, in the shadow trees the page makes too, and, with `VIEWER_GUARD_CSP`,
  *   refuses `javascript:` URLs (its own Trusted Types default policy: one passes every other string on as it is, or,
  *   once the page made its own `default` policy, to that one's rules: the page's `createPolicy("default")` gets the
@@ -55,6 +59,8 @@ export const VIEWER_GUARD_SCRIPT = `(function noWebRtc(w) {
     for (const name of Object.getOwnPropertyNames(w)) {
       if (/^(webkit)?RTC/.test(name)) { try { delete w[name]; } catch (e) {} }
     }
+    const again = Object.getOwnPropertyDescriptor(w, "ghostlyWebRtcGuard");
+    if (again) { if (typeof again.value === "function") again.value(); return; }
     const types = w.trustedTypes;
     let passing = false;
     if (types && !types.defaultPolicy) {
@@ -94,7 +100,12 @@ export const VIEWER_GUARD_SCRIPT = `(function noWebRtc(w) {
     const define = Object.defineProperty;
     const above = Object.getPrototypeOf;
     const shut = (inner) => {
-      try { if (inner && inner !== w && apply(above, null, [inner]) !== null && ("RTCPeerConnection" in inner || "webkitRTCPeerConnection" in inner)) noWebRtc(inner); } catch (e) {}
+      try {
+        if (!inner || inner === w || apply(above, null, [inner]) === null) return;
+        if ("RTCPeerConnection" in inner || "webkitRTCPeerConnection" in inner) return noWebRtc(inner);
+        const again = describe(inner, "ghostlyWebRtcGuard");
+        if (again && typeof again.value === "function") apply(again.value, undefined, []);
+      } catch (e) {}
     };
     const count = describe(w, "length").get;
     const view = describe(w.Document.prototype, "defaultView").get;
@@ -103,7 +114,7 @@ export const VIEWER_GUARD_SCRIPT = `(function noWebRtc(w) {
       try { for (let i = apply(count, w, []); i-- > 0;) shut(w[i]); } catch (e) {}
     };
     const listen = w.EventTarget.prototype.addEventListener;
-    const home = w.document;
+    let home = w.document;
     const away = (doc) => {
       const there = apply(view, doc, []);
       return there !== null && there !== w ? there : null;
@@ -306,13 +317,23 @@ export const VIEWER_GUARD_SCRIPT = `(function noWebRtc(w) {
         }
       } catch (e) {}
     }
-    apply(listen, home, ["load", sweep, true]);
-    watch(home, w.Document.prototype.querySelectorAll);
+    const all = w.Document.prototype.querySelectorAll;
+    const enter = () => {
+      apply(listen, home, ["load", sweep, true]);
+      watch(home, all);
+    };
+    try {
+      define(w, "ghostlyWebRtcGuard", { value: () => {
+        const doc = w.document;
+        if (doc !== home) { home = doc; enter(); }
+      } });
+    } catch (e) {}
+    enter();
   } catch (e) {}
 })(window)`;
 
 /** `VIEWER_GUARD_SCRIPT`'s hash, as a CSP source: a contact's own policy that would refuse it is given it (`allowingViewerGuard`). */
-export const VIEWER_GUARD_HASH = "'sha256-MqKMlAkESW8mzMW3Iv2QI5mG7JPJskHzws+CD6yFN6g='";
+export const VIEWER_GUARD_HASH = "'sha256-XdydGdiA/luiNhJCnI/f9AEJiKKU5MO9fDbwXvYHT5k='";
 
 /**
  * With the guard, where it is put in the page and not run by the viewer in every frame: frames only from the app's own
@@ -327,6 +348,14 @@ export const VIEWER_GUARD_CSP = "frame-src 'self'; object-src 'self'; require-tr
  * would refuse its every `importScripts`, `eval` and `new Function`.
  */
 export const VIEWER_WORKER_GUARD_CSP = "frame-src 'self'; object-src 'self'";
+
+/**
+ * And for a page the guards are put in where nothing runs them in a frame's new window as it commits (the web's
+ * services worker, apps/web/src/svc/worker.ts): no frame and no object at all. The page reads a frame's window by its
+ * index (`window[0]`) from the moment a page of its origin commits there, before the guard's first script in it runs,
+ * and keeps that window's `execCommand`.
+ */
+export const VIEWER_NO_FRAMES_CSP = "frame-src 'none'; object-src 'none'";
 
 /** The `destination` of a worker's own script: its answer's policy is the worker's. */
 const WORKER_DESTINATIONS = new Set(["worker", "sharedworker", "serviceworker"]);
@@ -467,9 +496,10 @@ const LOOK_BYTES = 64 * 1024;
  * that is HTML gets the guards first in it, in their order; one they cannot be put in (another type, more than one type, a
  * compressed, UTF-16 or ISO-2022-JP body, a type with a quote or a backslash in it, an escape byte before the guard's
  * place) runs no script at all, and but for a PDF has an origin of its own (`OWN_ORIGIN_CSP`). Anything that is not a
- * page passes as it was. The caller adds Ghostly's own policy as before.
+ * page passes as it was. With `frames` false, a page the guards are put in frames nothing (`VIEWER_NO_FRAMES_CSP`). The
+ * caller adds Ghostly's own policy as before.
  */
-export async function guardViewerAnswer(headers: HeaderList, body: AsyncIterable<Uint8Array>, destination: string | null, guards: readonly PageGuard[] = [WEBRTC_GUARD]): Promise<{ headers: HeaderList; body: AsyncIterable<Uint8Array> }> {
+export async function guardViewerAnswer(headers: HeaderList, body: AsyncIterable<Uint8Array>, destination: string | null, guards: readonly PageGuard[] = [WEBRTC_GUARD], frames = true): Promise<{ headers: HeaderList; body: AsyncIterable<Uint8Array> }> {
   const hashes = guards.map((guard) => guard.hash);
   const out: HeaderList = headers.map(([name, value]) => [name, name.toLowerCase() === "content-security-policy" ? allowingViewerGuard(value, hashes) : value]);
   const worker = destination !== null && WORKER_DESTINATIONS.has(destination.toLowerCase());
@@ -530,5 +560,6 @@ export async function guardViewerAnswer(headers: HeaderList, body: AsyncIterable
   // Nothing to run in an empty answer (a HEAD, a 304): it stays empty.
   if (done && head.length === 0) return { headers: out, body: resumed(head) };
   const guarded = concatBytes(head.subarray(0, offset), utf8Encode(guards.map((guard) => `<script>${guard.script}</script>`).join("")), head.subarray(offset));
-  return { headers: out.filter(([name]) => name.toLowerCase() !== "content-length"), body: resumed(guarded) };
+  const kept = out.filter(([name]) => name.toLowerCase() !== "content-length");
+  return { headers: frames ? kept : [...kept, ["content-security-policy", VIEWER_NO_FRAMES_CSP]], body: resumed(guarded) };
 }

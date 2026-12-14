@@ -289,6 +289,25 @@ describe("persistent IndexedDB", () => {
     } finally { server.close(); }
   }, 120_000);
 
+  it("runs a write queued behind reads that asked for nothing, with no other transaction to come after it", async () => {
+    // A transaction with no request ends inside its own start: it took its store for the pass first, so the write after
+    // it waited, and no end came to start it. A one-shot's engine wrote its stop so: it waited for the next transaction,
+    // and the close that came instead spun 5 s on one core for it (a `chat history` of 0.6 s took 5.8 s).
+    const dir = folder();
+    const store = await openPersistentIndexedDb(dir);
+    opened.push(store);
+    const d = await db(store.factory);
+    d.transaction("settings");
+    d.transaction("settings");
+    const write = tx(d, ["settings"], (s) => { s.settings.put({ at: 1 }, "departedAtStop"); });
+    const stuck = new Promise<string>((resolve) => setTimeout(() => resolve("stuck"), 1000));
+    expect(await Promise.race([write.then(() => "written"), stuck])).toBe("written");
+    await store.close();
+
+    const again = await db(await open(dir));
+    expect(await read(again.transaction("settings").objectStore("settings").get("departedAtStop"))).toEqual({ at: 1 });
+  });
+
   it("replays clears and range deletes, and keeps the key generator", async () => {
     const dir = folder();
     const first = await db(await open(dir));
@@ -309,32 +328,50 @@ describe("persistent IndexedDB", () => {
     expect(await read(second.transaction("messages").objectStore("messages").getAllKeys())).toEqual([["c", "9"]]);
   });
 
-  it("replays a long journal after a crash in about the time of a normal start, indexes right", async () => {
-    const dir = folder();
-    const store = await openPersistentIndexedDb(dir);
-    (await db(store.factory)).close();
-    await store.close();
+  it("replays a long journal after a crash in time linear in its length, indexes right", async () => {
     // What a daemon killed mid-chat leaves: every message written, then each one written again (a status, a receipt).
-    const { serialize } = await import("node:v8");
+    const crashed = async (n: number) => {
+      const dir = folder();
+      const store = await openPersistentIndexedDb(dir);
+      (await db(store.factory)).close();
+      await store.close();
+      const entry = (ops: unknown[]) => { const body = serialize(ops); const header = Buffer.alloc(4); header.writeUInt32BE(body.length); return Buffer.concat([header, body]); };
+      const put = (linkId: string, id: number) => ({ db: "ghostly", store: "messages", kind: "put", key: [linkId, String(id)], value: { linkId, id: String(id), text: "x".repeat(20) } });
+      const journal: Buffer[] = [];
+      for (let i = 0; i < n; i++) journal.push(entry([put("a", i)]));
+      for (let i = 0; i < n; i++) journal.push(entry([put("a", i)]));
+      journal.push(entry([{ db: "ghostly", store: "messages", kind: "delete", key: ["a", "0"] }, put("b", 1)]));
+      writeFileSync(join(dir, "journal.bin"), Buffer.concat(journal));
+      return dir;
+    };
+    const start = async (dir: string) => {
+      const started = performance.now();
+      const store = await openPersistentIndexedDb(dir);
+      return { took: performance.now() - started, store };
+    };
+    // A journal 4 times as long, in the same run: a replay that walks the store or an index at each write (#1640) takes
+    // about 16 times as long, one that does not at most 4. Not a time of its own: a busy CI runner took 2.3 s for a start
+    // of 0.1 s on a desktop. The best of 3 each: a pause of the runner lengthens one start, not every one. Both journals
+    // stay under the megabyte a start folds past (short texts): the two starts take the same path.
     const n = 2000;
-    const entry = (ops: unknown[]) => { const body = serialize(ops); const header = Buffer.alloc(4); header.writeUInt32BE(body.length); return Buffer.concat([header, body]); };
-    const put = (linkId: string, id: number) => ({ db: "ghostly", store: "messages", kind: "put", key: [linkId, String(id)], value: { linkId, id: String(id), text: "x".repeat(200) } });
-    const journal: Buffer[] = [];
-    for (let i = 0; i < n; i++) journal.push(entry([put("a", i)]));
-    for (let i = 0; i < n; i++) journal.push(entry([put("a", i)]));
-    journal.push(entry([{ db: "ghostly", store: "messages", kind: "delete", key: ["a", "0"] }, put("b", 1)]));
-    writeFileSync(join(dir, "journal.bin"), Buffer.concat(journal));
-
-    const started = performance.now();
-    const factory = await open(dir);
-    const took = performance.now() - started;
-    const second = await db(factory);
+    let short = Infinity, long = Infinity, last: PersistentIndexedDb | undefined;
+    for (let round = 0; round < 3; round++) {
+      const a = await start(await crashed(n / 4));
+      await a.store.close();
+      short = Math.min(short, a.took);
+      const b = await start(await crashed(n));
+      long = Math.min(long, b.took);
+      await last?.close();
+      last = b.store;
+    }
+    opened.push(last!);
+    const second = await db(last!.factory);
     const messages = second.transaction("messages").objectStore("messages");
     expect(await read(messages.count())).toBe(n);
     expect(await read(messages.index("byLink").count("a"))).toBe(n - 1);
     expect(await read(messages.index("byLink").getAllKeys("b"))).toEqual([["b", "1"]]);
-    expect(took).toBeLessThan(1500);
-  });
+    expect(long / short).toBeLessThan(8);
+  }, 60_000);
 
   it("ignores a torn last journal entry (the process died mid-write)", async () => {
     const dir = folder();
@@ -2015,6 +2052,33 @@ describe("messages kept in rows.db", () => {
     const again = await db(await open(dir));
     expect(await read(again.transaction("messages").objectStore("messages").getAllKeys())).toEqual(["a", "c"]);
   });
+
+  for (const [how, first] of [
+    ["its first put refused by a unique index", (s: IDBObjectStore) => { s.put({ u: 1 }, "b"); }],
+    ["abort() in its first request's success", (s: IDBObjectStore) => { s.put({ u: 3 }, "b").onsuccess = () => s.transaction.abort(); }],
+  ] as const) {
+    it(`a write queued behind one that aborts inside its start (${how}) on a store kept on disk waits for that abort and commits`, async () => {
+      // The aborted one's layer on the store goes with its `abort` event, a task later: started before it, the write
+      // after it met that layer and was aborted ("Two transactions wrote one store kept on disk at once").
+      const dir = folder();
+      const factory = await open(dir);
+      const d = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = factory.open("ghostly", 1);
+        request.onupgradeneeded = () => { request.result.createObjectStore("messages").createIndex("byU", "u", { unique: true }); };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      await tx(d, ["messages"], (s) => { s.messages.put({ u: 1 }, "a"); });
+      const aborted = d.transaction("messages", "readwrite");
+      first(aborted.objectStore("messages"));
+      const after = tx(d, ["messages"], (s) => { s.messages.put({ u: 2 }, "c"); });
+      await new Promise<void>((resolve) => { aborted.onabort = () => resolve(); });
+      await after;
+
+      const again = await db(await open(dir));
+      expect(await read(again.transaction("messages").objectStore("messages").getAllKeys())).toEqual(["a", "c"]);
+    });
+  }
 
   it("an index added by an upgrade to a store that holds messages is built in rows.db, and kept across a restart", async () => {
     const dir = folder();
