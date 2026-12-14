@@ -45,7 +45,7 @@ import { forgetSentOriginal } from "../lib/sentOriginals";
 import { useI18n, type Translate } from "../contexts/I18nContext";
 import { GroupInvitationCard, focusPastRow, rowAfter } from "../components/GroupInvitation";
 import { GroupOthers } from "../components/GroupOthers";
-import { authorName, forgetGroupLocal, groupPath, groupReadAt, groupStatusText, groupUnreadAt, markGroupRead, formerName, memberName, memberPhoto, myGroupKeys, othersName, sameNamed, withoutTypingOrCall } from "../lib/groups";
+import { authorName, forgetGroupLocal, groupPath, groupReadAt, groupStatusText, groupUnreadAt, markGroupRead, formerName, memberName, memberPhoto, myGroupKeys, othersName, sameNamed, withKeyEnd, withoutTypingOrCall } from "../lib/groups";
 import { NowPlayingChat, stopPlayingFrom } from "../lib/nowPlaying";
 import { clearChatNotification } from "../lib/notifications";
 import { closeWakeNotices } from "../lib/wakePush";
@@ -65,7 +65,7 @@ import { useHandler } from "../hooks/useHandler";
 import { useGroupTypingSender } from "../hooks/useTyping";
 import { GroupTypingText, type GroupTyper } from "../components/TypingIndicator";
 import { navOnly } from "../lib/navigation";
-import { mentionViews, type MentionCandidate } from "../lib/parse/mentions";
+import { mentionLabel, mentionViews, type MentionCandidate } from "../lib/parse/mentions";
 import { COMMUNITY_LIMITS, GROUP_FILE_LIMITS, GROUP_LIMITS, isPlayableVideoType, mayPin, replySnippet, type GroupMention, type RoutineCard, type VoiceMeta } from "@ghostly/core";
 import { servicesPlatform } from "../lib/platform";
 import { useEngineReconnecting, useEngineValue } from "../lib/engineState";
@@ -109,8 +109,8 @@ type Payments = Partial<EngineState["payments"]>;
 
 /** A roster's names as the history's rows read them: built once per roster, not once per message. */
 interface RosterNames {
-  /** Each member as a mention names them. */
-  members: { key: string; me: boolean; name: string }[];
+  /** Each member as a mention names them, what "@" writes for them, and how one who shares a name is told apart (`mentionViews`). */
+  members: { key: string; me: boolean; name: string; label?: string; apart?: (written: string) => string }[];
   /** Who wrote a message (`authorName`). */
   author: (key: string) => string;
 }
@@ -120,9 +120,13 @@ function rosterNames(group: Pick<GroupView, "profile" | "members" | "formerNames
   const byKey = new Map<string, string>();
   const same = sameNamed(group.members, myName);
   const members = group.members.map(m => {
-    const name = memberName(m, t, same);
-    if (!byKey.has(m.key)) byKey.set(m.key, m.me ? name : othersName(name, t));
-    return { key: m.key, me: m.me, name: m.me ? myName : name };
+    const name = m.me ? memberName(m, t, same) : othersName(memberName(m, t, same), t);
+    if (!byKey.has(m.key)) byKey.set(m.key, name);
+    return {
+      key: m.key, me: m.me, name: m.me ? myName : name,
+      ...(!m.me && m.nick && { label: mentionLabel(m.nick) }),
+      ...(same.has(m.key) && { apart: (written: string) => withKeyEnd(written, m.key) }),
+    };
   });
   // A former member's name is told apart from the roster's in a community (`authorName`).
   return { members, author: key => byKey.get(key) ?? authorName(group, key, t) };

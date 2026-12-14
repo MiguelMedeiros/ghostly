@@ -220,6 +220,8 @@
   },
   "title": "التطبيقات",
   "view": {
+    "aloneTitle": "{{title}} · تطبيق من {{fingerprint}}",
+    "appBy": "تطبيق من {{fingerprint}}",
     "back": "العودة إلى المحادثة",
     "beside": "إظهار المحادثة",
     "full": "العرض الكامل",

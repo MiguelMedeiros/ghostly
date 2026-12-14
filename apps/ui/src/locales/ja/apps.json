@@ -217,6 +217,8 @@
   },
   "title": "アプリ",
   "view": {
+    "aloneTitle": "{{title}} · {{fingerprint}} のアプリ",
+    "appBy": "{{fingerprint}} のアプリ",
     "back": "チャットに戻る",
     "beside": "チャットを表示",
     "full": "全幅で表示",

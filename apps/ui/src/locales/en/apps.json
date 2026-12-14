@@ -217,6 +217,8 @@
   },
   "title": "Apps",
   "view": {
+    "aloneTitle": "{{title}} · app by {{fingerprint}}",
+    "appBy": "App by {{fingerprint}}",
     "back": "Back to the chat",
     "beside": "Show the chat",
     "full": "Full width",

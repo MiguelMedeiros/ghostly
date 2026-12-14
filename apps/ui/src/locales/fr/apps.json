@@ -218,6 +218,8 @@
   },
   "title": "Apps",
   "view": {
+    "aloneTitle": "{{title}} · app de {{fingerprint}}",
+    "appBy": "App de {{fingerprint}}",
     "back": "Retour à la discussion",
     "beside": "Afficher la discussion",
     "full": "Pleine largeur",

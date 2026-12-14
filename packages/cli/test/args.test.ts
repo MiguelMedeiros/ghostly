@@ -655,6 +655,14 @@ describe("the argument parser", () => {
     expect(params("file send", ["alice", sound, "--voice"])).toMatchObject({ voice: true, peaks: undefined });
     expect(params("file send", ["alice", sound, "--voice", "900000", "--peaks", "0,40,255"])).toMatchObject({ voice: 900000, peaks: ["0", "40", "255"] });
     expect(params("file send", ["alice", sound])).toMatchObject({ voice: undefined, peaks: undefined });
+    // A --mime that is no type went as application/octet-stream with exit 0: the contact got a file to download, not
+    // the picture or the text asked for, and nothing said why.
+    const mime = "--mime takes a type such as text/plain or image/png, with no parameters, not";
+    usage("file send", ["alice", "a.txt", "--mime", "text"], `${mime} "text"`);
+    usage("file send", ["alice", "a.txt", "--mime", "bad mime"], `${mime} "bad mime"`);
+    usage("file send", ["alice", "a.txt", "--mime", "text/plain; charset=utf-8"], `${mime} "text/plain; charset=utf-8"`);
+    usage("file send", ["alice", "a.txt", "--mime", ""], "--mime needs a type");
+    expect(params("file send", ["alice", sound, "--mime", "Text/Markdown"])).toMatchObject({ mime: "Text/Markdown" });
     // Each of the three is enough for an update, and a code is taken as typed.
     expect(params("button update", ["alice", "m1", "--chosen", "yes"])).toMatchObject({ chosen: "yes", close: false });
     expect(params("button update", ["alice", "m1", "--close"])).toMatchObject({ close: true });
@@ -803,6 +811,17 @@ describe("errors", () => {
     ]) expect(asCliError(new Error(message)).toJSON(), message).toEqual({ code: "refused", message });
     const community = "Share the group's link with them: anyone who opens it joins";
     expect(asCliError(new Error(community)).toJSON()).toEqual({ code: "bad_request", message: community });
+  });
+
+  // A community's engine says a profile out of the group in its own words: a removal (or a lost place) learned after the
+  // CLI's own check, while the command waited for the engine, came back as `engine`, which a bot retries.
+  it("say a community's reason a profile is out of the group as refused", () => {
+    for (const message of [
+      "You were removed from this group", "You left this group", "You are not in this group",
+      "Two members let people in at the same moment and yours did not count. Asking to be let in again…",
+    ]) expect(asCliError(new Error(message)).toJSON(), message).toEqual({ code: "refused", message });
+    // Only the words as the engine throws them: a longer line that merely starts the same stays the engine's.
+    expect(asCliError(new Error("You were removed from this group's relay list")).code).toBe("engine");
   });
 
   // `group invite`'s other refusals were `engine` too: a bot that retries on `unavailable` never retried a contact

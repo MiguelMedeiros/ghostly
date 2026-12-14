@@ -246,7 +246,7 @@ async function liveListings(parsed) {
 /**
  * Reads the official store and everything its pages show, with `fetcher` (the network's `fetch` unless a test gives its
  * own), each read tried again after each of `retryDelays` (RETRY_DELAYS_MS). A revocation file that is not there is no
- * problem: most publishers have none.
+ * problem: most publishers have none. One read otherwise and not kept is named in `revocationsUnread`.
  */
 export async function fromStore(fetcher = fetch, { retryDelays = RETRY_DELAYS_MS } = {}) {
   const get = (url, limit) => read(url, limit, fetcher, retryDelays);
@@ -316,9 +316,11 @@ export async function fromStore(fetcher = fetch, { retryDelays = RETRY_DELAYS_MS
   const lastUse = new Map(uses.map(({ url }, i) => [url, i]));
   const answers = new Map();
   let judged = 0;
+  const missing = new Set();
   const judge = ({ publisher, url }, { bytes, error }) => {
     if (error) {
-      if (!failed.has(url) && !error?.missing) problems.push(String(error?.message ?? error));
+      if (error?.missing) missing.add(url);
+      else if (!failed.has(url)) problems.push(String(error?.message ?? error));
       failed.add(url);
       return;
     }
@@ -342,7 +344,10 @@ export async function fromStore(fetcher = fetch, { retryDelays = RETRY_DELAYS_MS
       else answers.set(use.url, answer.bytes && revocations[use.url] === undefined ? null : answer);
     }
   });
-  return { source: "store", index: b64(index), sig: b64(sig), bundles, sameAs, revocations, problems };
+  // A file that is not there revokes nothing; one that did not answer, or that no publisher's share kept, may: the pages
+  // leave out the listings that read it (lib/storeRead.ts), as they cannot say it revokes nothing.
+  const revocationsUnread = [...new Set(uses.map(({ url }) => url))].filter((url) => revocations[url] === undefined && !missing.has(url));
+  return { source: "store", index: b64(index), sig: b64(sig), bundles, sameAs, revocations, revocationsUnread, problems };
 }
 
 function fromFixture(dir) {

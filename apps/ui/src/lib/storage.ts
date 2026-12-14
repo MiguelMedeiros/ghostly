@@ -554,6 +554,16 @@ export function retryUnsaved(): void {
   if (!unsaved.size) tellUnsaved();
 }
 
+/**
+ * Drops what this page holds (`unsaved`) of the keys `owns` takes, as Clear all data removes them: a later
+ * `retryUnsaved` would write them back before the reload.
+ */
+export function forgetUnsaved(owns: (key: string) => boolean): void {
+  const held = unsaved.size > 0;
+  for (const key of [...unsaved.keys()]) if (owns(key)) unsaved.delete(key);
+  if (held && !unsaved.size) tellUnsaved();
+}
+
 /** While this page holds something, room made elsewhere is tried at once (`retryUnsaved`). */
 function watchForRoom(on: boolean): void {
   if (typeof window === "undefined") return;
@@ -1015,13 +1025,6 @@ export function pinnedOrder(): string[] {
 /** A place among the pinned chats: `index` from 0, the top. */
 export interface PinnedPlace { index: number; count: number }
 
-/** A pinned chat's place among the pinned ones, or undefined for a chat that is not pinned. */
-export function pinnedPlace(sessionId: string): PinnedPlace | undefined {
-  const order = pinnedOrder();
-  const index = order.indexOf(sessionId);
-  return index < 0 ? undefined : { index, count: order.length };
-}
-
 /** Pins a chat, at the top of the pinned ones, or unpins it. */
 export function setSessionPinned(sessionId: string, pinned: boolean): void {
   if (!loadSession(sessionId)) return;
@@ -1044,12 +1047,6 @@ export function movePinnedTo(sessionId: string, index: number): PinnedPlace | un
   writePinOrder(next);
   window.dispatchEvent(new Event("session-updated"));
   return { index: next.indexOf(sessionId), count: next.length };
-}
-
-/** Moves a pinned chat one place up or down; undefined at that end, or when it is not pinned. */
-export function movePinned(sessionId: string, direction: "up" | "down"): PinnedPlace | undefined {
-  const at = pinnedOrder().indexOf(sessionId);
-  return at < 0 ? undefined : movePinnedTo(sessionId, at + (direction === "up" ? -1 : 1));
 }
 
 /**
@@ -1514,8 +1511,11 @@ export function anchorReadMark(session: ChatSession): boolean {
  */
 export function flushEngineUnreadCounts(): void {
   const prefix = getPrefix();
-  for (const [key, { session }] of engineSessions) {
+  for (const key of [...engineSessions.keys()]) {
     if (!key.startsWith(prefix)) continue;
+    // A chat whose record is gone (Clear all data, or deleted in another page) leaves no count behind.
+    const session = loadEngineSession(key);
+    if (!session) continue;
     const unread = getUnreadCount(session);
     const unreadKey = `${prefix}unread_${session.id}`;
     try {

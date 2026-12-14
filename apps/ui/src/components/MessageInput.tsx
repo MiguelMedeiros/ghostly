@@ -34,6 +34,7 @@ import { AttachmentSheet } from "./composer/AttachmentSheet";
 import { dragCarriesFiles, droppedFiles, pastedFiles, pasteIsPictureOnly, pasteKeepsFiles, pasteNamesFiles, pasteShowsNothing, PLATFORM_PASTE_FILES, platformDroppedFiles, platformPastedFiles, someNames, type PlatformFiles } from "../lib/pastedFiles";
 import { keepEditWords, keptEditPicks, keptEditWords } from "../lib/keptEdits";
 import { keepShareFor, onShareChange, peekShareFor, shareFiles, shareText, takeShareFor, type IncomingShare } from "../lib/incomingShare";
+import { SEARCH_STATUS_SETTLE_MS } from "./ui/SearchStatus";
 import { fitFieldHeight, useFieldFitsView } from "./composer/fieldHeight";
 import { useKeptOnScreen } from "./composer/keptOnScreen";
 import { useComposition } from "../hooks/useComposition";
@@ -243,6 +244,13 @@ export function MessageInput({
   const [dropsReading, setDropsReading] = useState(0);
   /** A share from the "Share to…" picker waits for this chat's edit to end: said by the edit bar. */
   const [shareWaits, setShareWaits] = useState(false);
+  /**
+   * When a share last landed here (its text in the draft, its files on the sheet), the focus with it. As in the picker
+   * it came from, Enter sends it only once it has settled: the press that picked the chat (a key held down, a double
+   * tap) never sends what nobody saw yet.
+   */
+  const sharedAt = useRef(0);
+  const shareSettling = () => Date.now() - sharedAt.current < SEARCH_STATUS_SETTLE_MS;
   const [dragging, setDragging] = useState<HTMLElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -722,6 +730,8 @@ export function MessageInput({
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      // A key held down sends once, not again with each repeat; a share just in waits to be seen.
+      if (e.repeat || shareSettling()) return;
       if (previewOpen) submitTranslated(); else handleSubmit();
     }
   };
@@ -901,7 +911,8 @@ export function MessageInput({
    */
   const offerShared = (share: IncomingShare) => {
     shareFiles(share).then((files) => {
-      if (files.length && !offerRef.current(files) && draftId) { keepShareFor(draftId, { title: "", text: "", url: "", files }); setShareWaits(true); }
+      if (files.length && offerRef.current(files)) sharedAt.current = Date.now();
+      else if (files.length && draftId) { keepShareFor(draftId, { title: "", text: "", url: "", files }); setShareWaits(true); }
     }, (error: unknown) => showToast(problemLine(error, t)));
   };
   const offerSharedRef = useRef(offerShared); offerSharedRef.current = offerShared;
@@ -1007,6 +1018,7 @@ export function MessageInput({
       setShareWaits(!!waiting && editing);
       if (!waiting || editing || (waiting.files.length && !canAttach && !fileUnavailable)) return;
       const share = takeShareFor(draftId)!;
+      sharedAt.current = Date.now();
       const shared = shareText(share);
       // Longer than the field takes, or than one message can be once in the draft (counted in bytes, as Send counts):
       // whole, as a text file on the sheet, where files can go.
@@ -1149,6 +1161,20 @@ export function MessageInput({
 
   // With the sheet open the composer is behind its veil, outside the dialog: what it has to say is said on the sheet.
   const sheetOpen = !!attached && !locked;
+  // The Camera closes at the lock, its camera let go (CameraCapture's cleanup, a stream that comes later too): the app
+  // stays mounted under the lock, and the camera stayed on there, its light lit. The unlock leaves it closed, the focus
+  // where its close gives it back, the +.
+  const cameraByLock = useRef(false);
+  useEffect(() => {
+    if (locked) {
+      if (showCamera) { cameraByLock.current = true; setShowCamera(false); }
+      return;
+    }
+    if (!cameraByLock.current) return;
+    cameraByLock.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body) plusRef.current?.focus({ preventScroll: true });
+  }, [locked, showCamera]);
   // The card moves between the composer and the sheet, a new one: the pointer or the focus on the old one holds nothing.
   useEffect(() => {
     toastHeld.current = { pointer: false, focus: false };
@@ -1330,7 +1356,7 @@ export function MessageInput({
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => previewOpen ? submitTranslated() : handleSubmit()}
           disabled={disabled || !text.trim()}
-          className="composer-send w-11 h-11 max-md:w-12 max-md:h-12 flex items-center justify-center bg-accent rounded-full text-on-accent hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer shrink-0"
+          className="composer-send w-11 h-11 touch:w-12 touch:h-12 flex items-center justify-center bg-accent rounded-full text-on-accent hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer shrink-0"
         >
           {/* Points where the message goes: to the left where the app reads right to left. */}
           <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className="rtl:-scale-x-100">
@@ -1404,7 +1430,7 @@ export function MessageInput({
           }} />
       )}
       {sheetOpen && (
-        <AttachmentSheet files={attached} alert={toastBox} status={readingLine} returnFocus={textareaRef} onPaste={takePaste}
+        <AttachmentSheet files={attached} alert={toastBox} status={readingLine} returnFocus={textareaRef} onPaste={takePaste} settling={shareSettling}
           onRemove={(index) => setAttached((was) => was && was.length > 1 ? was.filter((_, i) => i !== index) : null)}
           onCancel={() => setAttached(null)}
           onSend={(caption) => void sendAttached(caption)} />
@@ -1416,7 +1442,7 @@ export function MessageInput({
             <DocumentGlyph />{t("composer.dropFiles")}
           </p>
         </div>, dragging)}
-      {showCamera && onSendFile && (
+      {showCamera && !locked && onSendFile && (
         <CameraCapture onClose={() => setShowCamera(false)} onSend={(file) => {
           setShowCamera(false);
           void onSendFile(file).then((err) => { if (err) showToast(err); });
