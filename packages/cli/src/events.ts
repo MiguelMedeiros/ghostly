@@ -86,6 +86,7 @@ export class EventHub {
   private reserved = 0;
   /** Typing changes told this run: a change's id carries it, as it takes no seq of its own (`emitLive`). */
   private typingChanges = 0;
+  /** A contact's status and presence changes told this run, for their ids as typing's (`emitLive`). */
   private statusChanges = 0;
   private journalLines = 0;
   private journalBytes = 0;
@@ -761,11 +762,12 @@ export class EventHub {
       if (shape.name !== before.name) this.emit("chat.renamed", `chat.renamed:${id}:${this.now()}`, { chat: id, name: shape.name });
       this.pinned("chat", id, before.pin, shape.pin);
       // The contact set or cleared a status, or their presence changed (active, idle, or none once the session ends;
-      // WISP 401 § Presence and status): as `chat show` has them now. Their app says it at most every 5 s, so it is
-      // journaled, as a rename is.
+      // WISP 401 § Presence and status): as `chat show` has them now. Live only, as typing: this side takes up to 15
+      // status frames a minute from a contact, which journaled would push the other chats' events out of the journal,
+      // and `chat show` always has the state now.
       if (shape.peerStatus !== before.peerStatus) {
         const view = chatJson(link);
-        this.emit("chat.status", `chat.status:${id}:${this.now()}:${++this.statusChanges}`, { chat: id, status: view.status, presence: view.presence });
+        this.emitLive("chat.status", `chat.status:${id}:${this.now()}:${++this.statusChanges}`, { chat: id, status: view.status, presence: view.presence });
       }
       // The contact started or stopped writing (WISP 401 § Typing): it stops by itself 6 s after its last word. What
       // it is doing (typing, recording, thinking, a bot's status) goes with the start, and a change while it lasts

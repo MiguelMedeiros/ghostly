@@ -252,6 +252,8 @@ describe("the event stream", () => {
       { type: "chat.status", chat: "c1", status: null, presence: null },
     ]);
     expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
+    // Live only, as typing: a contact who keeps changing it pushes nothing out of the journal.
+    expect(h.replay(0)).toEqual([]);
   });
 
   it("a contact's status reaching its until sends one chat.status with status null, as chat show has it then", async () => {
