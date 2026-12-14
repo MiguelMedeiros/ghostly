@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CallOverlay } from "../../components/CallOverlay";
 import { GroupCallView, type GroupCallParticipant } from "../../components/GroupCallView";
+import { MOBILE_QUERY } from "../../hooks/useIsMobile";
 import { useViewportHeight } from "../../hooks/useViewportHeight";
 import { renderApp } from "../render";
 
@@ -76,7 +77,7 @@ beforeEach(() => {
   Object.defineProperty(window, "innerHeight", { configurable: true, get: () => inner.h });
   Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, get: () => (touch ? 5 : 0) });
   vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
-    matches: query === "(pointer: coarse)" ? touch : query === "(pointer: fine)" ? !touch : false,
+    matches: query === "(pointer: coarse)" ? touch : query === "(pointer: fine)" ? !touch : query === MOBILE_QUERY ? inner.w < 768 : false,
     media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
   }) as MediaQueryList);
   const rect = HTMLElement.prototype.getBoundingClientRect;
@@ -295,6 +296,103 @@ describe("the small window's place with the keyboard up", () => {
     expect(whole).toHaveAttribute("data-mini", "false");
     expect(whole).not.toHaveAttribute("data-compact");
     expect(whole.style.top).toBe("");
+  });
+
+  it.each([{ label: "iOS visualViewport", page: false }, { label: "Android resizes-content", page: true }])(
+    "clamps a drag between the header and the keyboard and restores full size and bottom corner on close ($label)",
+    async ({ page }) => {
+      screenIs(UPRIGHT);
+      // Taller than the 229 px room between the header (64) and composer (293) once the 300 px keyboard is up.
+      localStorage.setItem("ghostly_call_window_box", JSON.stringify({ x: 103, y: 419, w: 264, h: 240 }));
+      renderApp(oneToOne());
+      expect(drawn("call-window")).toEqual({ x: 103, y: 419, w: 264, h: 240, top: 419, bottom: 659, left: 103, right: 367 });
+
+      await keyboard(UPRIGHT.keyboard, { page });
+      const lifted = drawn("call-window");
+      expect(lifted.h).toBe(229);
+      const win = screen.getByTestId("call-window");
+
+      // Drag left while trying to pull over the header, then down behind the keyboard.
+      act(() => {
+        win.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: lifted.x + 40, clientY: lifted.y + 40 }));
+        window.dispatchEvent(new PointerEvent("pointermove", { clientX: 48, clientY: 10 }));
+      });
+      expect(drawn("call-window").top).toBeGreaterThanOrEqual(HEADER + 8);
+
+      act(() => {
+        window.dispatchEvent(new PointerEvent("pointermove", { clientX: 20, clientY: 560 }));
+      });
+      expect(drawn("call-window").bottom).toBeLessThanOrEqual(composer.top - 8);
+      expect(drawn("call-window").left).toBe(8);
+
+      act(() => {
+        window.dispatchEvent(new PointerEvent("pointerup", { clientX: 20, clientY: 560 }));
+      });
+      expect(drawn("call-window").left).toBe(8);
+      expect(drawn("call-window").bottom).toBeLessThanOrEqual(composer.top - 8);
+
+      // Keyboard closes: the full 240 px height and bottom-left corner return.
+      await keyboardDown({ page, tall: UPRIGHT.h });
+      expect(drawn("call-window")).toMatchObject({ x: 8, y: 419, w: 264, h: 240 });
+      expect(JSON.parse(localStorage.getItem("ghostly_call_window_box")!)).toEqual({ x: 8, y: 419, w: 264, h: 240 });
+    },
+  );
+
+  it("stops corner resizes at safe-area cutouts and above an open keyboard without shifting the opposite corner", async () => {
+    const realComputed = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element, pseudo?: string | null) => {
+      const style = realComputed.call(window, el, pseudo);
+      if (el instanceof HTMLElement && el.style.position === "fixed" && el.style.visibility === "hidden" && el.style.pointerEvents === "none") {
+        return new Proxy(style, {
+          get(target, prop, receiver) {
+            if (prop === "paddingTop") return "59px";
+            if (prop === "paddingRight") return "0px";
+            if (prop === "paddingBottom") return "34px";
+            if (prop === "paddingLeft") return "44px";
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+      }
+      return style;
+    });
+    screenIs({ w: 430, h: 932, composer: { top: 866, bottom: 932 } });
+    localStorage.setItem("ghostly_call_window_box", JSON.stringify({ x: 120, y: 140, w: 264, h: 168 }));
+    renderApp(oneToOne());
+    const start = drawn("call-window");
+    const nw = screen.getByTestId("call-window").querySelector<HTMLElement>("[data-handle='nw']")!;
+
+    // Pull nw handle toward (0, 0), into the left cutout (44) and top Dynamic Island (59).
+    act(() => {
+      nw.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: start.left, clientY: start.top }));
+      window.dispatchEvent(new PointerEvent("pointermove", { clientX: 4, clientY: 12 }));
+    });
+    const mid = drawn("call-window");
+    expect(mid.left).toBeGreaterThanOrEqual(44 + 8);
+    expect(mid.top).toBeGreaterThanOrEqual(59 + 8);
+    expect([mid.right, mid.bottom]).toEqual([start.right, start.bottom]);
+
+    act(() => {
+      window.dispatchEvent(new PointerEvent("pointerup", { clientX: 4, clientY: 12 }));
+    });
+    const settled = drawn("call-window");
+    expect([settled.right, settled.bottom]).toEqual([start.right, start.bottom]);
+    expect(settled.left).toBe(52);
+    expect(settled.top).toBe(67);
+
+    // Open keyboard and pull se handle down toward the keyboard: stops above the composer.
+    await keyboard(336);
+    const beforeSe = drawn("call-window");
+    const se = screen.getByTestId("call-window").querySelector<HTMLElement>("[data-handle='se']")!;
+    act(() => {
+      se.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: beforeSe.right, clientY: beforeSe.bottom }));
+      window.dispatchEvent(new PointerEvent("pointermove", { clientX: beforeSe.right, clientY: 880 }));
+    });
+    expect(drawn("call-window").bottom).toBeLessThanOrEqual(composer.top - 8);
+    act(() => {
+      window.dispatchEvent(new PointerEvent("pointerup", { clientX: beforeSe.right, clientY: 880 }));
+    });
+    expect(drawn("call-window").bottom).toBeLessThanOrEqual(composer.top - 8);
   });
 });
 

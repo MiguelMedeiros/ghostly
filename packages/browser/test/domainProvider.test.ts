@@ -207,13 +207,22 @@ describe("a domain, short (badges and the ID card's face)", () => {
     expect(domain.subject.short!("proofs.example.com")).toBe("proofs.example.com");
     expect(shortDomain("github.com.account-security-verification-and-login-session-check.e2e-jq01xlo0.ghostly.tools")).toBe("…ghostly.tools");
     expect(shortDomain("a.b.c.d.e.f.g.h.i.j.k.l.m.example.com")).toBe("…h.i.j.k.l.m.example.com");
-    // Whole labels that would leave less than half the room (…example.org, …co.uk): the end's characters instead.
-    expect(shortDomain("github.com.login.alice-and-bob.example.org")).toBe("…ice-and-bob.example.org");
-    expect(shortDomain("github.com.averyveryverylongcompanyname.co.uk")).toBe("…rylongcompanyname.co.uk");
+    // Whole labels that would leave less than half the room (…example.org, …co.uk): the next label too, whole.
+    expect(shortDomain("github.com.login.alice-and-bob.example.org")).toBe("…alice-and-bob.example.org");
+    expect(shortDomain("github.com.averyveryverylongcompanyname.co.uk")).toBe("…averyveryverylongcompanyname.co.uk");
+    expect(shortDomain("anastasia-smith-photography.com")).toBe("anastasia-smith-photography.com");
     for (const name of ["github.com.account-security-verification-and-login-session-check.e2e-jq01xlo0.ghostly.tools", "github.com.averyveryverylongcompanyname.co.uk", "a.b.c.d.e.f.g.h.i.j.k.l.m.example.com"]) {
       const short = shortDomain(name);
-      expect(short.length, short).toBeLessThanOrEqual(24);
-      expect(name.endsWith(short.slice(1)), short).toBe(true);
+      expect(name.endsWith(`.${short.slice(1)}`), short).toBe(true);
     }
+  });
+
+  it("never cuts inside a label: two domains read alike only when their ends are the same labels", () => {
+    for (const [a, b] of [
+      ["anastasia-smith-photography.com", "zzastasia-smith-photography.com"],
+      ["blog.anastasia-photography.com", "xxastasia-photography.com"],
+      ["github.com.averyveryverylongcompanyname.co.uk", "xxrylongcompanyname.co.uk"],
+      ["anastasia-smith-photography.github.io", "zzastasia-smith-photography.github.io"],
+    ]) expect(domain.subject.short!(a!), a).not.toBe(domain.subject.short!(b!));
   });
 });

@@ -25,7 +25,7 @@ import { APPS_ENABLED } from "@ghostly/browser/shared/features";
 import { registerPlatformHost } from "../../ui/src/lib/platformHost";
 import { installLazyWebApps } from "./lazyWebApps";
 import { closeOnlineWakeNotices, closeWakeNotices, currentPush, pushSupported, subscribePush, syncWakeTable, syncWakeText, unsubscribePush } from "./pwa/push";
-import { SHARE_FORWARD_AFTER_MS, askForShare, followNewVersion, handShareOver, listenForShares, listenForTaps, openedForShare, registerServiceWorker } from "./pwa/serviceWorker";
+import { SHARE_FORWARD_AFTER_MS, askForShare, followNewVersion, handShareOver, listenForShares, listenForTaps, openedForShare, registerServiceWorker, shareCarriedOver } from "./pwa/serviceWorker";
 
 // A build for the e2e suite runs mini-apps through the real runner and broker before the app has a screen for them.
 if (import.meta.env.VITE_APPS_TEST === "1") void import("../../ui/src/lib/apps/testHook").then((hook) => hook.installAppsTestHook());
@@ -49,8 +49,9 @@ setPushPlatform({ supported: pushSupported, subscribe: subscribePush, current: c
 gateSounds();
 
 // Read once, as the page opened and before anything is awaited: a link that reaches it later (while it starts, or
-// waits behind another tab) takes the address, the share is still this page's.
-const sharing = openedForShare();
+// waits behind another tab) takes the address, the share is still this page's. Or the page before it in this tab gave
+// shares back to the worker as it went (a reload on its own route): this page asks for those the same way.
+const sharing = shareCarriedOver() || openedForShare();
 
 // The chosen local profile (WISP 04): its own chats, database, settings and single-peer lock. The
 // default profile keeps the original names, so nothing existing moves. A profile a handoff moved whose pointer was lost

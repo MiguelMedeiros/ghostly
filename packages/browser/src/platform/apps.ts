@@ -25,6 +25,7 @@ export function engineApps(runnerUrl: string, netRunnerUrl?: string, runnerServe
     ...(runnerServed ? { runnerServed: true } : {}),
     entry: (ref, runAnyway) => engine.call("appEntry", { ref, ...(runAnyway ? { runAnyway } : {}) }),
     running: (of) => engineApps(runnerUrl, netRunnerUrl, runnerServed, of),
+    runnable: (ref) => engine.call("appRunnable", { ref, ...runs }),
     file: (ref, path) => engine.call("appFile", { ref, path, ...runs }),
     fileAt: (ref, path) => engine.call("appFileAt", { ref, path, ...runs }),
     storage: {

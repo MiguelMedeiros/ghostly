@@ -212,6 +212,60 @@ describe("the app's height and the keyboard", () => {
     }
   });
 
+  it("keeps the carried keyboard up across suggestion-bar height changes and button taps that focus another field", () => {
+    vi.useFakeTimers();
+    renderHook(() => useViewportHeight());
+    const first = document.body.appendChild(document.createElement("textarea"));
+    const opener = document.body.appendChild(document.createElement("button"));
+    const second = document.body.appendChild(document.createElement("input"));
+    const plain = document.body.appendChild(document.createElement("button"));
+    try {
+      act(() => first.focus());
+      resize(471, 471);
+      expect(keyboard()).toBe("true");
+      // Turned on its side with the suggestion strip open (160 px left), then the strip hides (+36 px, keyboard still up).
+      resize(160, 160, 874);
+      expect(keyboard()).toBe("true");
+      resize(196, 196, 874);
+      expect(appHeight()).toBe("196px");
+      expect(keyboard()).toBe("true");
+      // The strip comes back (-36 px) and hides again (+36 px): still up.
+      resize(160, 160, 874);
+      resize(196, 196, 874);
+      expect(keyboard()).toBe("true");
+
+      // Tapping a button (Search, Reply, Forward) blurs the active field on pointerdown before click focuses the next field.
+      act(() => {
+        opener.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        first.blur();
+      });
+      expect(keyboard()).toBe("true");
+      act(() => {
+        opener.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+        opener.click();
+        second.focus();
+        vi.runAllTimers();
+      });
+      expect(keyboard()).toBe("true");
+
+      // Tapping a button that focuses no field clears the carried keyboard once the click settles.
+      act(() => {
+        plain.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        second.blur();
+        plain.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+        plain.click();
+        vi.runAllTimers();
+      });
+      expect(keyboard()).toBe("false");
+    } finally {
+      vi.useRealTimers();
+      first.remove();
+      opener.remove();
+      second.remove();
+      plain.remove();
+    }
+  });
+
   it("turned with the keyboard up on Android, which gives the whole height first: the keyboard goes down there", () => {
     // As the API 35 emulator reports it: upright 412×842, on its side 866×364, the keyboard laid out after the turn.
     viewport.width = 412;
@@ -402,8 +456,31 @@ describe("the app's height and the keyboard", () => {
       expect(appHeight()).toBe("334px");
       expect(keyboard()).toBe("true");
 
+      // Tapping a plain button (Reply, Clear, Search) also blurs on pointerdown before click focuses the next field.
+      vi.useFakeTimers();
+      const button = document.body.appendChild(document.createElement("button"));
+      try {
+        act(() => {
+          button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          second.blur();
+        });
+        expect(appHeight()).toBe("334px");
+        expect(keyboard()).toBe("true");
+        act(() => {
+          button.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+          button.click();
+          first.focus();
+          vi.runAllTimers();
+        });
+        expect(appHeight()).toBe("334px");
+        expect(keyboard()).toBe("true");
+      } finally {
+        button.remove();
+        vi.useRealTimers();
+      }
+
       // Leaving typing fields clears the bar synchronously, and focusing again starts clean.
-      act(() => second.blur());
+      act(() => first.blur());
       expect(appHeight()).toBe("402px");
       expect(keyboard()).toBe("false");
       act(() => first.focus());

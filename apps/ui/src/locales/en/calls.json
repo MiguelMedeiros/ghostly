@@ -80,7 +80,8 @@
     "start": "Start call",
     "unreachable": "Couldn't reach the group's call",
     "volumeNote": "Only you hear the change. At 0 they're muted for you.",
-    "volumeOf": "{{name}}'s volume"
+    "volumeOf": "{{name}}'s volume",
+    "yourScreen": "Your screen"
   },
   "incomingAudio": "Incoming audio call...",
   "incomingVideo": "Incoming video call...",

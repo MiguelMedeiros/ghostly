@@ -105,6 +105,30 @@ describe("a shared screen", () => {
     expect(within(screen.getByTestId("group-call-side")).getAllByTestId("group-call-tile").map((t) => t.dataset.identity)).toEqual(["me", "ana", "bo"]);
   });
 
+  it("names your own screen \"Your screen\", on the stage, beside it and in the small window, not \"You's screen\"", async () => {
+    const mine = { screen: true, tracks: { screen: video() } };
+    const { user, rerenderWith } = view(state(0, { local: person("me", mine), participants: [person("ana")] }));
+    const screens = () => screen.getAllByTestId("group-call-tile").filter((t) => t.dataset.kind === "screen");
+    expect(screens().map((t) => t.textContent)).toEqual(["Your screen"]);
+
+    // Ana shares after you: yours moves beside hers.
+    rerenderWith(state(0, { local: person("me", mine), participants: [person("ana", mine)] }));
+    expect(screens().find((t) => t.dataset.identity === "me")).toHaveTextContent(/^Your screen$/);
+
+    rerenderWith(state(0, { local: person("me", mine), participants: [person("ana")] }));
+    await user.click(screen.getByTestId("group-call-minimize"));
+    expect(screens().map((t) => t.textContent)).toEqual(["Your screen"]);
+  });
+
+  it("names a member called \"You\" by their name: only your own screen is \"Your screen\"", () => {
+    const sharing = { screen: true, tracks: { screen: video() } };
+    const { rerenderWith } = view(state(0, { local: person("me", sharing), participants: [person("x", { name: "You" })] }));
+    rerenderWith(state(0, { local: person("me", sharing), participants: [person("x", { name: "You", ...sharing })] }));
+    const nameOn = (id: string) => screen.getAllByTestId("group-call-tile").find((t) => t.dataset.kind === "screen" && t.dataset.identity === id);
+    expect(nameOn("x")).toHaveTextContent(/^You's screen$/);
+    expect(nameOn("me")).toHaveTextContent(/^Your screen$/);
+  });
+
   // Laid out between the name row, the faces and the controls, a 1920 × 1080 screen had 60% of a 1280 × 800 window and
   // 22% of a phone's (measured in Chromium against the viewport): fitted to the window, 90% and 26%.
   it("fills the whole window edge to edge, fitted whole, with the faces drawn over it, on a phone too", () => {
@@ -151,6 +175,35 @@ describe("a shared screen", () => {
     expect(screen.getByTestId("group-call-info")).not.toHaveClass("text-white");
     expect(screen.getByTestId("group-call-info-text")).toHaveClass("text-text-secondary");
     expect(screen.getByTestId("group-call-info-text")).not.toHaveClass("bg-black/70");
+  });
+
+  // White at 10% under white icons was invisible over a bright shared screen, which reaches under the Small window
+  // button and the controls once it fills the window: a white document left only Hang up and a red mic or camera.
+  it("draws the controls and the Small window button over the picture on a black backing, and as before over the faces alone", () => {
+    const call = state(0, { local: person("me", { camera: true, tracks: { camera: video() } }), participants: [person("ana", { screen: true, tracks: { screen: video() } })] });
+    const { rerenderWith } = view(call, { devices: devicesWith(null) });
+    const buttons = () => ["group-call-minimize", "group-call-mic", "group-call-camera", "call-devices", "group-call-screen"].map((id) => screen.getByTestId(id));
+    for (const button of buttons()) {
+      expect(button).toHaveClass("bg-black/70", "text-white", "hover:bg-black/80");
+      expect(button).not.toHaveClass("bg-white/10");
+    }
+    rerenderWith({ ...call, participants: [person("ana")] });
+    for (const button of buttons()) {
+      expect(button).toHaveClass("bg-white/10", "text-white", "hover:bg-white/20");
+      expect(button).not.toHaveClass("bg-black/70");
+    }
+  });
+
+  // The small window, and the call pinned beside the chat, show the same shared screen under the same buttons.
+  it.each([[false, "small window"], [true, "pinned beside the chat"]])("draws them on a black backing in the small window too (pinned %s: %s)", (pinned) => {
+    if (!pinned) localStorage.setItem("ghostly_group_call_mini", "1");
+    const call = state(0, { local: person("me", { camera: true, tracks: { camera: video() } }), participants: [person("ana", { screen: true, tracks: { screen: video() } })] });
+    view(call, { devices: devicesWith(null), pinned });
+    expect(screen.getByTestId("group-call")).toHaveAttribute("data-mini", "true");
+    for (const id of ["group-call-minimize", "group-call-mic", "group-call-camera", "call-devices", "group-call-screen"]) {
+      expect(screen.getByTestId(id)).toHaveClass("bg-black/70", "text-white", "hover:bg-black/80");
+      expect(screen.getByTestId(id)).not.toHaveClass("bg-white/10");
+    }
   });
 
   it("plays a screen's sound beside its sharer's voice, and says on your own screen when it went without its sound", () => {
