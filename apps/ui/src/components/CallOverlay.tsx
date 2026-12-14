@@ -9,6 +9,7 @@ import { useIsLocked } from "../contexts/LockScreenContext";
 import { useBackCloses, useTabTrap } from "../hooks/useDismiss";
 import { useFocusCameFrom } from "../hooks/useFocusCameFrom";
 import { useFocusKept } from "../hooks/useFocusKept";
+import { MOBILE_QUERY } from "../hooks/useIsMobile";
 import { canTakeFocus } from "../lib/focus";
 import { useVoiceRing } from "../hooks/useVoiceRing";
 import { callLevels } from "../lib/voiceLevels";
@@ -136,7 +137,8 @@ export function CallOverlay({
       // only a preference
     }
   };
-  const phone = window.innerWidth < 768;
+  // The layout's own query: `innerWidth` is whole, and a 767.5 px window (a zoom, a display scale) rounds to 768.
+  const phone = window.matchMedia(MOBILE_QUERY).matches;
   // On a touch screen the small window's buttons take a thumb on 44 px (index.css): five of them, Hang up apart, and
   // the row clear of the corner grips below it need 264 × 168. At 190 × 136 they were 32 px, 5 px apart.
   const touch = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
@@ -609,7 +611,7 @@ const NOTICE_TEXT = { lost: "calls.devices.lost", gone: "calls.devices.gone", fa
  * The call's device menu: which microphone, camera and speaker, switched without leaving the call. Over a video filling
  * the window (`overVideo`) the call is drawn over it, and so is its menu: at the menus' usual height it opened under both.
  * It hangs in the whole window (`host`), which a screen reader reads alone; on the page's body it was out of its reach.
- * Over a picture under the call's buttons (`overPicture`, a group call's shared screen) it is white on a black chip.
+ * `overPicture`: its button sits on a shared screen, so on a black backing (white at 10% vanished over a bright one).
  */
 export function DeviceMenu({ devices, overVideo, overPicture = false, host }: { devices: CallDevices; overVideo: boolean; overPicture?: boolean; host: RefObject<HTMLElement | null> | null }) {
   const { t } = useI18n();

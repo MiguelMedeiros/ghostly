@@ -36,6 +36,11 @@ function deriveSubkeys(masterKey: Uint8Array): { encKey: Buffer; macKey: Buffer 
   };
 }
 
+/** The key a sealed profile's event journal (`EventHub`) seals its lines under, derived from the profile's storage key. */
+export function eventsJournalKey(masterKey: Uint8Array): Buffer {
+  return Buffer.from(hkdfSync("sha256", masterKey, Buffer.alloc(0), Buffer.from("ghostly-events/1"), SEAL_KEY_BYTES));
+}
+
 export function sealBlob(encKey: Buffer, aad: string, plain: Uint8Array): Buffer {
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv("aes-256-gcm", encKey, iv);

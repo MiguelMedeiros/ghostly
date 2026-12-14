@@ -32,6 +32,10 @@ class MockSignetChain {
   tipHeight = 210_000;
   readonly utxosByAddress = new Map<string, ChainUtxo[]>();
   readonly outspends = new Map<string, ChainOutspend>();
+  readonly txsById = new Map<string, { vin: { txid: string; vout: number }[]; vout: { value: number; scriptpubkey: string }[] }>([
+    ["31".repeat(32), { vin: [], vout: [{ value: 85_350, scriptpubkey: "5120" + "11".repeat(32) }] }],
+    ["52".repeat(32), { vin: [], vout: [{ value: 50_350, scriptpubkey: "5120" + "22".repeat(32) }] }],
+  ]);
 
   async attach(context: BrowserContext): Promise<void> {
     await context.addInitScript(() => {
@@ -120,6 +124,16 @@ class MockSignetChain {
           const rawHex = (req.postData() ?? "").trim().toLowerCase();
           const decoded = decodeTx(hexToBytes(rawHex));
           const txid = bytesToHex(Uint8Array.from(txHash(decoded)).reverse());
+          this.txsById.set(txid, {
+            vin: decoded.inputs.map((inp) => ({
+              txid: bytesToHex(Uint8Array.from(inp.txid).reverse()),
+              vout: inp.vout,
+            })),
+            vout: decoded.outputs.map((out) => ({
+              value: Number(out.value),
+              scriptpubkey: bytesToHex(out.script),
+            })),
+          });
 
           // Mark spent inputs so settlement verification (`outspend`) succeeds immediately.
           decoded.inputs.forEach((inp, vinIdx) => {
@@ -163,6 +177,23 @@ class MockSignetChain {
             headers: cors,
             body: txid,
           });
+        }
+
+        const txMatch = /\/tx\/([0-9a-f]{64})$/iu.exec(url);
+        if (txMatch && req.method() === "GET") {
+          const found = this.txsById.get(txMatch[1]!.toLowerCase());
+          if (found) {
+            return route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              headers: cors,
+              body: JSON.stringify({
+                txid: txMatch[1]!.toLowerCase(),
+                ...found,
+                status: { confirmed: true, block_height: this.tipHeight },
+              }),
+            });
+          }
         }
 
         return route.fulfill({ status: 404, headers: cors, body: "Not found" });
@@ -862,7 +893,7 @@ test(
       network: "signet",
       amountSats: 42_000,
       minConfirmations: 1,
-      terms: "Verify UI blocks funding when peer card carries a spoofed tb1p address.",
+      terms: "Verify UI blocks when proposer card carries a spoofed tb1p address while ignoring non-proposer card DoS.",
       role: "buyer",
     });
 
@@ -923,36 +954,43 @@ test(
       minConfirmations: 1,
     };
 
+    // Non-proposer spoofed card cannot DoS-block the buyer from funding.
     await callTestBridge(seller, "sendGroupMessage", {
       groupId,
-      text: "Spoofed card injection",
+      text: "Non-proposer spoofed card injection",
+      card: spoofedCard,
+    });
+    await expect(
+      barById(buyer, escrowTamperId).getByTestId("active-escrow-cta-fund"),
+    ).toBeVisible();
+
+    // Proposer's spoofed card latches data-blocked="true" and auto-expands the red mismatch banner on peers!
+    await callTestBridge(buyer, "sendGroupMessage", {
+      groupId,
+      text: "Proposer spoofed card injection",
       card: spoofedCard,
     });
 
-    // Buyer's sticky bar latches data-blocked="true", hides Fund, and auto-expands the red mismatch banner!
-    await expect(barById(buyer, escrowTamperId)).toHaveAttribute(
+    await expect(barById(seller, escrowTamperId)).toHaveAttribute(
       "data-blocked",
       "true",
       { timeout: 60_000 },
     );
     await expect(
-      barById(buyer, escrowTamperId).getByTestId("active-escrow-cta-fund"),
-    ).toHaveCount(0);
-    await expect(
-      barById(buyer, escrowTamperId)
+      barById(seller, escrowTamperId)
         .getByTestId("active-escrow-dropdown")
         .getByTestId("escrow-mismatch-banner"),
     ).toBeVisible({ timeout: 30_000 });
-    await assertCleanTimelineNoProtocolSpam(buyer);
+    await assertCleanTimelineNoProtocolSpam(seller);
 
     if (shotsDir) {
-      await buyer.page.screenshot({
+      await seller.page.screenshot({
         path: join(shotsDir, "05-sticky-bar-mismatch-shield-en-dark-desktop.png"),
       });
     }
 
     // Also verify 320px zero-overflow on the blocked banner
-    await buyer.page.setViewportSize({ width: 320, height: 812 });
-    await expectZeroOverflow(buyer.page, escrowTamperId, "en dark 320px mismatch");
+    await seller.page.setViewportSize({ width: 320, height: 812 });
+    await expectZeroOverflow(seller.page, escrowTamperId, "en dark 320px mismatch");
   },
 );

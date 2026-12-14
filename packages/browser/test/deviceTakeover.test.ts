@@ -432,6 +432,17 @@ describe("what keeps a forced takeover from locking the owner out", () => {
     expect(network.puts()).toEqual([]);
   });
 
+  it("the new lock password typed on a standby whose stored record states it: told the password was changed, no try counted", async () => {
+    const NEW = "the new lock password";
+    const phone = await device(network, 1, "standby", { rev: 1, turnPacket: toBase64Url(await stating(N, 1, 0, CHANGED)) });
+    let checks = 0;
+    const proving = ports(phone.store, phone.keeper, async (_v, p) => { checks++; return p === PASSWORD; });
+    for (const password of [NEW, PASSWORD, NEW]) await expect(forceTakeover(proving, { password, name: "Desktop" })).rejects.toThrow(/^takeover-changed:/);
+    expect(checks).toBe(0);
+    expect(phone.store.record.takeoverAttempts).toBeUndefined();
+    expect(network.calls).toEqual([]);
+  });
+
   it("a standby whose verifier is the one the record states takes over, and its own record states it too", async () => {
     const phone = await device(network, 1, "standby");
     network.seed(await stating(N, 1, 0, VERIFIER));
@@ -471,6 +482,9 @@ describe("what keeps a forced takeover from locking the owner out", () => {
     // A copy restored from a backup has no verifier to hold against anything; a replaced device is not held to it.
     expect(verifierStands({ ...standby, copy: "restored", verifier: undefined }, other)).toBe(true);
     expect(verifierStands({ ...standby, state: "superseded" }, other)).toBe(true);
+    // A `moving` device makes a set of its own with the same password: held to it as a standby is.
+    expect(verifierStands({ ...standby, state: "moving" }, other)).toBe(false);
+    expect(verifierStands({ ...standby, state: "moving" }, same)).toBe(true);
   });
 
   it("the name of the device that stops must be typed", async () => {

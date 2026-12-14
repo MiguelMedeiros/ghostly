@@ -8,7 +8,7 @@ import { AppIcon, Fingerprint } from "./AppIcon";
 import { AppInstallDialog, InstalledAppDialog } from "./AppInstallDialog";
 import { NAME, aroundName, withName } from "./aroundName";
 import { appStopped, refreshInstalledApps, useInstalledApp } from "../../lib/apps/installed";
-import { appsBlock, appsUnavailable } from "../../lib/apps/availability";
+import { appsBlock, appsStopped, appsUnavailable } from "../../lib/apps/availability";
 import { openApp } from "../../lib/apps/open";
 import { appErrorText } from "../../lib/apps/errors";
 import { ownDirection } from "../../lib/ownDirection";
@@ -95,10 +95,10 @@ export function AppCardView({ card, mine, contact, linkId, peerKey, time, marks 
   const runAnyway = app?.run.status === "removed";
   const waiting = stopped && !runAnyway ? null : appsUnavailable(block, title, contact, t);
   // A blocked contact's card says so, and neither Open, Join nor Run anyway goes: their app frames are dropped, so the
-  // app would wait for them for good. Nothing opens with them either from a screen shown before the block (the details
+  // app would wait for them for good. The same in a chat stopped on a key change: nothing goes until the person acts. Nothing opens with them either from a screen shown before the block (the details
   // screen's Run anyway, a Join's install ending): what the chat is now is read at the open, not at that screen's render.
   const open = (runAnyway = false) => {
-    if (opening || appsBlock(servicesPlatform?.getPeer(peerKey)) === "blocked") return;
+    if (opening || appsStopped(appsBlock(servicesPlatform?.getPeer(peerKey)))) return;
     setError(null); setOpening(runAnyway ? "anyway" : "open");
     const lacked = app?.run.status === "needs-files";
     // Refused (removed or revoked since the list was read): the list is read again first, so the card says Stopped,
@@ -108,7 +108,7 @@ export function AppCardView({ card, mine, contact, linkId, peerKey, time, marks 
       // Opening is what fetched its files (a restored profile): every screen's list says so, and the icon shows.
       .then(() => { if (lacked) void refreshInstalledApps(); }, async (e: unknown) => {
         await refreshInstalledApps();
-        if (appsBlock(servicesPlatform?.getPeer(peerKey)) !== "blocked") setError(appErrorText(e, t));
+        if (!appsStopped(appsBlock(servicesPlatform?.getPeer(peerKey)))) setError(appErrorText(e, t));
       })
       .finally(() => setOpening(null));
   };
@@ -134,10 +134,10 @@ export function AppCardView({ card, mine, contact, linkId, peerKey, time, marks 
       {waiting && <p className="chat-text-card-line text-text-secondary" data-testid="app-card-waiting">{waiting}</p>}
       {error && <p role="alert" dir={ownDirection(error)} className="chat-text-card-line text-danger-ink" data-testid="app-card-error">{error}</p>}
       <div className="flex items-center gap-2">
-        {stopped ? null : app ? <Button ref={openRef} variant="primary" data-testid="app-card-open" disabled={block === "blocked"} loading={opening === "open"} onClick={() => open()}>{t("apps.page.open")}</Button>
-          : card.url ? <Button ref={joinRef} variant="primary" data-testid="app-card-install" disabled={block === "blocked"} onClick={() => setInstalling(true)}>{t("apps.card.join")}</Button>
+        {stopped ? null : app ? <Button ref={openRef} variant="primary" data-testid="app-card-open" disabled={appsStopped(block)} loading={opening === "open"} onClick={() => open()}>{t("apps.page.open")}</Button>
+          : card.url ? <Button ref={joinRef} variant="primary" data-testid="app-card-install" disabled={appsStopped(block)} onClick={() => setInstalling(true)}>{t("apps.card.join")}</Button>
             : <span ref={askRef} tabIndex={-1} className="chat-text-card-line text-text-muted" data-testid="app-card-ask">{mine ? t("apps.card.noLink") : withName(t("apps.card.ask", { name: NAME }), contact)}</span>}
-        {runAnyway && <Button ref={runAnywayRef} data-testid="app-card-run-anyway" disabled={block === "blocked"} loading={opening === "anyway"} onClick={() => setDetails(true)}>{t("apps.app.runAnyway")}</Button>}
+        {runAnyway && <Button ref={runAnywayRef} data-testid="app-card-run-anyway" disabled={appsStopped(block)} loading={opening === "anyway"} onClick={() => setDetails(true)}>{t("apps.app.runAnyway")}</Button>}
         <span className="ms-auto flex items-center gap-1 text-[11px] text-text-muted">{time}{marks}</span>
       </div>
       {installing && card.url && (
