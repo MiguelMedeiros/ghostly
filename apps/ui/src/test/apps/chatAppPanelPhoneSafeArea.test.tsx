@@ -75,7 +75,7 @@ beforeEach(() => {
 describe("chat Mini-App panel phone safe areas and 44 px tap targets", () => {
   it("pads .chat-app-panel above the home indicator and clears that bottom inset when the keyboard is up", () => {
     expect(panelCss).toMatch(/\.chat-app-panel\s*\{[^}]*padding-bottom:\s*env\(safe-area-inset-bottom\)/);
-    const mobilePanel = panelCss.match(/@media\s*\(max-width:\s*767px\)\s*\{\s*\.chat-app-panel\s*\{([^}]*)\}/)?.[1] ?? "";
+    const mobilePanel = panelCss.match(/@media\s*\(width\s*<\s*768px\)\s*\{\s*\.chat-app-panel\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(mobilePanel).toMatch(/padding-left:\s*env\(safe-area-inset-left\)/);
     expect(mobilePanel).toMatch(/padding-right:\s*env\(safe-area-inset-right\)/);
 
@@ -111,6 +111,7 @@ describe("chat Mini-App panel phone safe areas and 44 px tap targets", () => {
 
     act(() => updateChatApp("link-phone-panel", { shown: false }));
     const resume = screen.getByTestId("mini-app-resume");
-    expect(resume).toHaveClass("min-h-11");
+    expect(resume).toHaveClass("min-h-11", "chat-banner");
+    expect(indexCss).toMatch(/@media\s*\(pointer:\s*coarse\)\s+and\s+\(max-height:\s*500px\)[\s\S]*?html\[data-keyboard="true"\]\s+\.chat-banner\s*\{\s*display:\s*none;\s*\}/);
   });
 });

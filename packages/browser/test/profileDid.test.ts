@@ -27,6 +27,8 @@ function world() {
   const state = {
     online: true,
     fail: null as Error | null,
+    /** A put that a relay keeps but answers only at the timeout: stored, then thrown. */
+    keptThenFail: null as Error | null,
     identities: new Map<string, string | null>([["nostr-1", "nostr:npub1abc"], ["domain-1", "https://example.com"], ["ssh-1", null]]),
     /** id → when it expires (ms); none: never. */
     expires: new Map<string, number>(),
@@ -42,6 +44,7 @@ function world() {
     publish: async (key, payload) => {
       if (state.fail) throw state.fail;
       state.puts.push({ key, payload });
+      if (state.keptThenFail) throw state.keptThenFail;
     },
   };
   return { state, make: () => new ProfileDid(host) };
@@ -210,6 +213,39 @@ describe("the profile's did:dht", () => {
     expect(did.view()?.error).toBeUndefined();
   });
 
+  it("signs a document taken back after a publish that failed but was kept past that publish, across a restart too", async () => {
+    for (const restart of [false, true]) {
+      await transact([STORES.settings], stores => { stores[STORES.settings].delete("profileDid"); });
+      const { make, state } = world();
+      let did = make();
+      await did.load();
+      await did.publishNow();
+      const first = opened(did, state.puts[0].payload).seq;
+
+      // Listed: a relay keeps the packet but the publish times out, so it is never saved as published.
+      await did.setListed({ id: "domain-1", listed: true });
+      state.keptThenFail = new Error("timed out");
+      await did.publishNow();
+      state.keptThenFail = null;
+      const kept = opened(did, state.puts.at(-1)!.payload);
+      expect(kept.document.alsoKnownAs).toEqual(["https://example.com"]);
+      expect(kept.seq).toBeGreaterThan(first);
+
+      if (restart) { did.stop(); did = make(); await did.load(); }
+      // Taken out again: the document is the first one, but the first packet is older than the one kept.
+      await did.setListed({ id: "domain-1", listed: false });
+      await did.publishNow();
+      await did.publishNow();
+      for (const put of state.puts.slice(-2)) {
+        const out = opened(did, put.payload);
+        expect(out.document.alsoKnownAs, `restart: ${restart}`).toBeUndefined();
+        expect(out.seq, `restart: ${restart}`).toBeGreaterThan(kept.seq);
+      }
+      expect(did.view()).toMatchObject({ alsoKnownAs: [], upToDate: true });
+      did.stop();
+    }
+  });
+
   it("publishes soon after start, again every hour, and shortly after a change", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const { make, state } = world();
@@ -217,14 +253,15 @@ describe("the profile's did:dht", () => {
     await did.load();
     did.start();
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(state.puts).toHaveLength(1);
+    // A newly signed packet goes out once its seq is saved: that transaction ends on a real task, not a faked timer.
+    await vi.waitFor(() => expect(state.puts).toHaveLength(1));
     // The hour counts from the publish's record being saved: its transaction ends on a real task, not a faked timer.
     await vi.waitFor(() => expect(did.view()?.published).toBeDefined());
     await vi.advanceTimersByTimeAsync(DID_REPUBLISH_MS);
     expect(state.puts).toHaveLength(2);
     await did.setListed({ id: "domain-1", listed: true });
     await vi.advanceTimersByTimeAsync(3_000);
-    expect(state.puts).toHaveLength(3);
+    await vi.waitFor(() => expect(state.puts).toHaveLength(3));
     expect(opened(did, state.puts[2].payload).document.alsoKnownAs).toEqual(["https://example.com"]);
     did.stop();
     await vi.advanceTimersByTimeAsync(2 * DID_REPUBLISH_MS);
@@ -240,13 +277,13 @@ describe("the profile's did:dht", () => {
     did.start();
     await did.setListed({ id: "nostr-1", listed: true });
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(state.puts).toHaveLength(1);
+    await vi.waitFor(() => expect(state.puts).toHaveLength(1));
     expect(opened(did, state.puts[0].payload).document.alsoKnownAs).toEqual(["nostr:npub1abc"]);
     await vi.waitFor(() => expect(did.view()?.upToDate).toBe(true));
 
     // Nothing emits as it expires: the DID itself notices.
     await vi.advanceTimersByTimeAsync(45_000);
-    expect(state.puts).toHaveLength(2);
+    await vi.waitFor(() => expect(state.puts).toHaveLength(2));
     expect(opened(did, state.puts[1].payload).document.alsoKnownAs).toBeUndefined();
     await vi.waitFor(() => expect(did.view()).toMatchObject({ listed: ["nostr-1"], alsoKnownAs: [], upToDate: true }));
     did.stop();
@@ -410,10 +447,10 @@ describe("the profile's did:dht", () => {
     await did.load();
     did.start();
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(did.view()?.error).toBe("offline");
+    await vi.waitFor(() => expect(did.view()?.error).toBe("offline"));
     state.fail = null;
     await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(state.puts).toHaveLength(1);
+    await vi.waitFor(() => expect(state.puts).toHaveLength(1));
     did.stop();
   });
 
@@ -436,7 +473,7 @@ describe("the profile's did:dht", () => {
     expect(did.view()?.error).toBe("relay down");
     state.fail = null;
     await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(state.puts).toHaveLength(1);
+    await vi.waitFor(() => expect(state.puts).toHaveLength(1));
     expect(opened(did, state.puts[0].payload).document.alsoKnownAs).toEqual(["nostr:npub1abc"]);
     await vi.waitFor(() => expect(did.view()).toMatchObject({ upToDate: true }));
     expect(did.view()?.error).toBeUndefined();
@@ -462,7 +499,7 @@ describe("the profile's did:dht", () => {
     await first;
     await vi.waitFor(() => expect(did.view()?.published).toBeDefined());
     await vi.advanceTimersByTimeAsync(3_000);
-    expect(puts).toHaveLength(2);
+    await vi.waitFor(() => expect(puts).toHaveLength(2));
     expect(opened(did, puts[1]).document.alsoKnownAs).toEqual(["https://example.com"]);
     did.stop();
   });

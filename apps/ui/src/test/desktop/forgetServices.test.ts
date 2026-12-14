@@ -134,6 +134,28 @@ describe("Desktop forgets what a contact's app kept", () => {
     expect(listed()).toBeNull();
   });
 
+  it("has Rust clear at start the apps of a chat or group gone while no page saw it go, and keeps the others'", async () => {
+    const [kept, gone] = ["me-a", "me-group"].map(viewerTag);
+    localStorage.setItem(OPENED_KEY, JSON.stringify([
+      { profile: "", tag: kept, service: "keeper", peer: PEER },
+      { profile: "", tag: gone, service: "keeper", peer: OTHER },
+      { profile: "work000001", tag: TAG_B, service: "keeper", peer: PEER },
+    ]));
+    called.mockImplementation(async (command) => (command === "forget_service_origins" ? [true] : undefined));
+    host();
+    fakeEngine.send({ links: [{ myPubKeyZ32: "me-a" }] });
+    expect(forgotten(), "not before every chat is loaded").toEqual([]);
+    fakeEngine.send({ transfersRestored: true, links: [{ myPubKeyZ32: "me-a" }] });
+    // As Delete chat has it: the app's origin, then every origin of the chat.
+    await vi.waitFor(() => expect(forgotten()).toEqual([[{ service: "keeper", peer: OTHER, tag: gone }], [{ tag: gone }]]));
+    await vi.waitFor(() => expect(listed()).toEqual([
+      { profile: "", tag: kept, service: "keeper", peer: PEER },
+      { profile: "work000001", tag: TAG_B, service: "keeper", peer: PEER },
+      // The profile's first start here: each chat it has is noted whole (`noteChatsOnce`).
+      { profile: "", tag: kept },
+    ]));
+  });
+
   it("has Rust clear every chat it noted with the profile's data", async () => {
     const desktop = host();
     fakeEngine.send({ transfersRestored: true, links: [{ myPubKeyZ32: "me-a" }] });

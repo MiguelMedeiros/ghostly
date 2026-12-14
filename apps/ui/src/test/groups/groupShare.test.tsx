@@ -44,6 +44,18 @@ describe("the group header's Share link", () => {
     expect(screen.queryByTestId("group-share-dialog")).not.toBeInTheDocument();
   });
 
+  // A phone on its side (844 × 390) is 768 px wide: it reached past the status bar and the home bar, and its link
+  // buttons were 24 px tall there, the phone's 44 px being for under 768 px only.
+  it("keeps the dialog inside the screen's safe area, with a thumb's height for its buttons on any touch screen", async () => {
+    const { user } = openGroup(admin({ entryLink: LINK }));
+    await user.click(screen.getByTestId("group-share"));
+    expect(screen.getByTestId("group-share-dialog")).toHaveClass(
+      "w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))]",
+      "max-h-[min(92dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))]",
+    );
+    for (const id of ["group-link-reset", "group-link-disable"]) expect(screen.getByTestId(id)).toHaveClass("touch:min-h-11", "touch:px-3");
+  });
+
   it("turns a link that is off on first", async () => {
     const { user, engine } = openGroup(admin());
     engine.on("enableGroupLink", () => {
@@ -150,6 +162,7 @@ describe("a link that lets nobody in", () => {
     const { user, engine } = openGroup(admin({ entryLink: LINK, entryJammed: true }));
     engine.on("enableGroupLink", () => { queueMicrotask(() => engine.update({ groups: [admin({ entryLink: NEW })] })); return { link: NEW }; });
     expect(screen.getByTestId("group-link-jammed")).toHaveTextContent("Nobody can join with this group's link right now");
+    expect(screen.getByTestId("group-link-jammed-reset")).toHaveClass("touch:min-h-11", "touch:px-3");
     await user.click(screen.getByTestId("group-link-jammed-reset"));
     expect(screen.getByTestId("group-link-ask-dialog")).toHaveAttribute("data-kind", "reset");
     expect(engine.callsTo("enableGroupLink")).toEqual([]);

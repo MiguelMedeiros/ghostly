@@ -117,6 +117,8 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
   const [recheck, setRecheck] = useState(0);
   /** What was told this call (`<kind>:<id>` a device offered back, `<kind>:missing` a loss), so each is told once. */
   const offered = useRef(new Set<string>());
+  /** Counts the calls that ended: a fall back that fails once its call is over has no call left to tell. */
+  const callsEnded = useRef(0);
 
   const run = useCallback(async (work: () => Promise<void>) => {
     busy.current = true;
@@ -170,15 +172,15 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
     for (const fall of [...falls].reverse()) lost(fall.kind, fall.name);
     if (falls.length) {
       let failed = false;
+      const thisCall = callsEnded.current;
       await run(async () => {
         for (const fall of falls) {
           try {
             await fall.to();
           } catch {
             // Refused after the call ended (the Linux Desktop opens the default slowly): no call left to tell, and the
-            // notice would come up in the next one.
-            const now = state.current.webrtc.callState;
-            if (!failed && now !== "idle" && now !== "incoming") setNotice({ kind: fall.kind, type: "gone", name: fall.name });
+            // notice would come up in the next one, even one placed or answered meanwhile.
+            if (!failed && callsEnded.current === thisCall) setNotice({ kind: fall.kind, type: "gone", name: fall.name });
             failed = true;
           }
         }
@@ -234,7 +236,15 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
   useEffect(() => {
     if (!active) return;
     const tracks = [audioTrack, videoTrack].filter((t): t is NonNullable<typeof t> => !!t);
-    const ended = () => { void listDevices().then((next) => { setList(next); void check(next); }); };
+    // A list that comes after the call ended (unplugged as it hung up) is not checked: it would tell the next call.
+    const ended = () => {
+      const thisCall = callsEnded.current;
+      void listDevices().then((next) => {
+        if (callsEnded.current !== thisCall) return;
+        setList(next);
+        void check(next);
+      });
+    };
     tracks.forEach((t) => t.addEventListener?.("ended", ended));
     return () => tracks.forEach((t) => t.removeEventListener?.("ended", ended));
   }, [active, audioTrack, videoTrack, check]);
@@ -242,6 +252,7 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
   // The speaker the profile chose, from the start of each call; the offers are made again in the next call.
   useEffect(() => {
     if (!active) {
+      callsEnded.current++;
       setSpeaker(undefined);
       setNotice(null);
       offered.current.clear();
@@ -305,15 +316,16 @@ export function useCallDevices(webrtc: CallMediaControls): CallDevices | null {
     setNotice(null);
     const { webrtc: call } = state.current;
     if (kind === "audioinput" || kind === "videoinput") {
+      const thisCall = callsEnded.current;
       void run(async () => {
         try {
           await (kind === "audioinput" ? call.switchMicrophone(deviceId || null) : call.switchCamera(deviceId || null));
         } catch (error) {
           // Held by another app, or refused: the call keeps the one it had, and so does the profile, unless another
-          // choice was made since. Said, or the menu's click would seem to do nothing.
+          // choice was made since. Said, or the menu's click would seem to do nothing; not in a call placed or
+          // answered since, which never asked for it.
           if ((loadDeviceChoices()[kind]?.id ?? "") === deviceId) save(was);
-          const now = state.current.webrtc.callState;
-          if (now !== "idle" && now !== "incoming") setNotice({ kind, type: "failed", name: device?.label ?? "" });
+          if (callsEnded.current === thisCall) setNotice({ kind, type: "failed", name: device?.label ?? "" });
           throw error;
         }
       });

@@ -336,6 +336,24 @@ describe("the forced takeover on the standby screen", () => {
     expect(engine.callsTo("deviceHandoffPull")).toHaveLength(1);
   });
 
+  it("Use here's Escape and × do nothing while the pull starts, so a refusal is still said in its dialog", async () => {
+    const { user, engine } = renderApp(<DeviceStandby gate={{ state: "standby", activeDevice: "MacBook" }} />);
+    let refuse = () => {};
+    engine.on("deviceTakeoverInfo", () => ({ offered: false }));
+    engine.on("deviceHandoffPull", () => new Promise((_, reject) => { refuse = () => reject(new Error("handoff-unreachable: Can't reach the active device.")); }));
+    await user.click(await screen.findByTestId("handoff-use-here"));
+    await user.type(screen.getByTestId("handoff-password"), "a long lock password");
+    await user.click(screen.getByTestId("handoff-start"));
+    screen.getByTestId("handoff-use-here-dialog").dispatchEvent(new Event("cancel", { cancelable: true }));
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByTestId("handoff-use-here-dialog")).toBeInTheDocument();
+    act(() => refuse());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach MacBook.");
+    // Once it answered, the × closes it again.
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByTestId("handoff-use-here-dialog")).toBeNull());
+  });
+
   it("a standby with a frozen copy offers My other device is lost or broken; one without a copy offers nothing", async () => {
     const first = renderApp(<DeviceStandby gate={{ state: "standby", activeDevice: "MacBook" }} />);
     first.engine.on("deviceTakeoverInfo", () => ({ offered: true, device: "MacBook", copy: "frozen", password: true }));
@@ -454,12 +472,12 @@ describe("Manage groups from this device", () => {
     expect(screen.getByTestId("group-manage-open")).toHaveFocus();
   });
 
-  it("Turn on, Confirm and Cancel are thumb-sized on a phone", async () => {
+  it("Turn on, Confirm and Cancel are thumb-sized on a phone (including >= 768 px phones on their side)", async () => {
     fakeEngine.update({ groups: [adminGroup({ adminOff: true })] });
     const { user } = renderApp(<Routes><Route path="/group/:groupId" element={<GroupChat />} /></Routes>, { route: "/group/group-1" });
-    expect(await screen.findByTestId("group-manage-open")).toHaveClass("max-md:min-h-11", "max-md:px-3");
+    expect(await screen.findByTestId("group-manage-open")).toHaveClass("touch:min-h-11", "touch:px-3");
     await user.click(screen.getByTestId("group-manage-open"));
-    for (const id of ["group-manage-confirm", "group-manage-cancel"]) expect(screen.getByTestId(id)).toHaveClass("max-md:min-h-11", "max-md:px-3");
+    for (const id of ["group-manage-confirm", "group-manage-cancel"]) expect(screen.getByTestId(id)).toHaveClass("touch:min-h-11", "touch:px-3");
   });
 
   it("is not shown where admin work is on", async () => {

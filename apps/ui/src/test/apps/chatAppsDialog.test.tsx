@@ -425,4 +425,19 @@ describe("the chat's Apps with two installed apps of the same title", () => {
     expect(screen.getByTestId("chat-app")).toHaveTextContent("Play chess");
     expect(screen.getByTestId("chat-app")).not.toHaveTextContent("yz7m");
   });
+
+  // The PLS Escrow Studio comes with Ghostly and is listed too: an app titled as it reads (in the person's language) is
+  // told apart from it by its fingerprint, as from another app; the Studio needs none, as a built-in app does not.
+  it.each([
+    ["en", "PLS Escrow Studio"],
+    ["en", "PLS Escr\u043Ew Studio"],
+    ["ar", "استوديو الضمان PLS"],
+  ] as const)("an app titled as the Studio reads (%s, %s) shows its fingerprint", async (language, title) => {
+    lists.mockImplementation(() => [known(title)]);
+    renderApp(<ChatAppsDialog linkId="link-1" name="Ana" onClose={vi.fn()} />, { language });
+    const row = await screen.findByTestId("chat-app");
+    expect(row).toHaveTextContent("q3kb n9s1 x7w5 ehd2");
+    expect(screen.getByTestId("chat-app-open").getAttribute("aria-label")).toContain("q3kb n9s1 x7w5 ehd2");
+    expect(screen.getByTestId("chat-studio-pls-escrow")).not.toHaveTextContent(/q3kb|yz7m/);
+  });
 });
