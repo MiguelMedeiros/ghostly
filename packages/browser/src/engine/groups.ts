@@ -3094,6 +3094,9 @@ export class Groups {
         // the link whose welcome never reached it, knocking again, gets the welcome again; nothing is committed for it.
         const again = !!entryPeer && this.unwelcomed(group, session, frame.key);
         if (rosterHas(session.roster, frame.key) && !again) return;
+        // Nor is a key the group had before (removed, or left): an accept makes a new one, so this one is someone
+        // else's, and is dropped before its member is named after this chat.
+        if (!again && session.hadMember(frame.key)) return;
         // Its welcome again, at most once in `REWELCOME_MS` whichever way it is asked for, as over its chat.
         if (again && this.rewelcomedLately(g, frame.key)) { this.pendingEntries.get(g)?.delete(frame.key); await this.host.closeEdge(linkId); return; }
         if (again) this.noteRewelcome(g, frame.key);

@@ -817,6 +817,8 @@ export class GroupSession {
   get epoch(): number { return this.state.chain[this.state.chain.length - 1].e; }
   get top(): GroupCommit { return this.state.chain[this.state.chain.length - 1]; }
   get roster(): Roster { return this.top.m; }
+  /** Whether any commit of the chain held this member key, the current roster included. */
+  hadMember(key: string): boolean { return this.state.chain.some(c => rosterHas(c.m, key)); }
   get admin(): string | undefined { return rosterAdmin(this.roster); }
   /**
    * The roster in the order its members were last admitted, the creator first (WISP 902 § Transports, the edge a
@@ -1040,6 +1042,9 @@ export class GroupSession {
       this.requireAdmin();
       if (!MEMBER_KEY.test(memberKey) || memberKey === this.myKey) throw new Error("Invalid member key");
       if (rosterHas(this.roster, memberKey)) throw new Error("Already a member");
+      // A member key is new for every accept and every join: one the chain named before (removed, or left) is not
+      // let in again, as it would be someone else's seat under another name.
+      if (this.hadMember(memberKey)) throw new Error("This member key was in the group before");
       const { secret } = await this.commit("add", memberKey, now);
       const sealed = { e: this.epoch, s: sealSecret(memberKey, secret, secretAad(this.id, this.epoch, memberKey)) };
       const pieces = chainPieces(this.state.chain);
