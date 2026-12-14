@@ -1,3 +1,4 @@
+// guards: #3021
 import { describe, expect, it } from "vitest";
 import { KNOWN_SESSION_CAPABILITIES, PIN_CAPABILITY, SessionCapabilities, TIMER_CAPABILITY } from "../src/pairedCapabilities";
 import { PIN_CLOCK_SKEW_MS, PIN_LIMITS } from "../src/pins";
