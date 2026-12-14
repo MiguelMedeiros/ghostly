@@ -83,7 +83,8 @@ describe("the app on a device that is not the active one", () => {
     act(() => { window.location.hash = "#web%2Bghostly%3Aghostly1abc"; });
     await waitFor(() => expect(window.location.hash).toBe("#/"));
     // With a doubled `#` before it (a `#` typed after the app's own `#/`) too.
-    for (const doubled of ["##/join/group2/abc", "#/#/join/group2/abc", `#/#/chat/${encodeInviteCode(createLink().invite)}`]) {
+    // Pasted after a page (`#/settings#/join/…`): the app opens it as the link it carries, so it leaves here too.
+    for (const doubled of ["##/join/group2/abc", "#/#/join/group2/abc", `#/#/chat/${encodeInviteCode(createLink().invite)}`, "#/settings#/join/group2/abc", "#/chat/x#/join/group1/abc", "#/settings#web+ghostly:ghostly1abc", "#/settings##/join/group2/abc"]) {
       act(() => { window.location.hash = doubled; });
       await waitFor(() => expect(window.location.hash).toBe("#/"));
     }
