@@ -80,10 +80,14 @@ export function asCliError(error: unknown): CliError {
   if (/real money|confirmedReal|Mainnet/i.test(message) && /confirm/i.test(message)) return new CliError("confirm", message);
   if (/other network|cross-network|network does not match/i.test(message)) return new CliError("refused", message);
   // A member asking for a group's admin-only change, one removed from the group (or gone) asking for any, an invitation
-  // already answered: not allowed, not the engine failing.
-  if (/^Only the admin |^You are no longer in this group$|^No invitation to (accept|decline)$|^This invitation was taken back$/.test(message)) return new CliError("refused", message);
+  // already answered, the admin given to a member who has left: not allowed, not the engine failing.
+  if (/^Only the admin |^You are no longer in this group$|^No invitation to (accept|decline)$|^This invitation was taken back$|^This member has left the group\. Make someone else the admin\.$/.test(message)) return new CliError("refused", message);
   // `group invite` to a contact whose app is closed: try again once they are online.
   if (message === "This contact is not connected right now. Invite them when they are online.") return new CliError("unavailable", message);
+  // A community's engine says why the profile is out of the group in its own words (removed, left, not counted when two
+  // members let people in at once): not allowed, as the mesh's words above. A removal learned between the CLI's own
+  // check and the engine call was `engine`, which a bot retries.
+  if (/^You were removed from this group$|^You left this group$|^You are not in this group$|^Two members let people in at the same moment /.test(message)) return new CliError("refused", message);
   // `group invite` the group or the contact's app cannot take: one already in, a full group, an app too old for it.
   if (/^This contact is already a member$|^A group holds \d+ members at most$|^A group grows past \d+ only when |^Their app (does not take part in groups|takes groups of \d+ at most)|^This group runs through hubs, which their app /.test(message)) return new CliError("refused", message);
   // `group invite` into a community: it has no invitations, its link is how people join.

@@ -858,6 +858,7 @@ const RULES: readonly Rule[] = [
   { match: /^The subkey that signed \([0-9A-F]+\) has been revoked when it signed\.$/, key: "errors.proof.pgpSubkeyRevokedSigning", detail: true },
   { match: /^The subkey that signed expired on (?<date>\d{4}-\d{2}-\d{2})\.$/, key: "errors.proof.pgpSubkeyExpired" },
   { match: /^The subkey that signed expired on (?<date>\d{4}-\d{2}-\d{2}) when it signed\.$/, key: "errors.proof.pgpSubkeyExpiredSigning" },
+  { match: /^This signature expired on (?<date>\d{4}-\d{2}-\d{2})\. Sign the statement again\.$/, key: "errors.proof.pgpSignatureExpired", next: "errors.proof.pgpSignatureExpiredNext" },
   exact("The subkey that signed is not a valid signing subkey.", "errors.proof.pgpSubkeyInvalid"),
   exact("The subkey that signed is not a valid signing subkey when it signed.", "errors.proof.pgpSubkeyInvalidSigning"),
   exact("The key that signed is not a valid signing key.", "errors.proof.pgpSignerInvalid"),

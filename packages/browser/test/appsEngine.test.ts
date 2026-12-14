@@ -99,6 +99,16 @@ describe("apps in the engine (apps/1)", () => {
     await expect(call("appOpen", { linkId: "nope", ref, version: "1.0.0" })).rejects.toThrow("No such chat");
   });
 
+  it("on: a chat stopped on a key change opens no app with the contact, now or once it comes back", async () => {
+    const { server, call, contact, contactGot, id, ref } = await setup({ apps: true });
+    await vi.waitFor(() => expect(contact.supportsApps).toBe(true));
+    server.node["links"].get(id)!.pairing = { status: "error", keyMismatch: true, error: "This chat stopped: your contact's key changed." } as never;
+    await expect(call("appOpen", { linkId: id, ref, version: "1.0.0" })).rejects.toThrow("This chat stopped: your contact's key changed.");
+    expect(await call("appIsOpen", { linkId: id, ref })).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(contactGot).toEqual([]);
+  });
+
   it("on: the contact's app without apps/1 (an older app) gets no frame, and a send says so", async () => {
     const { call, contact, contactGot, id, ref } = await setup({ apps: true, contactApps: false });
     expect(contact.sessionOffers.peer).toContain(APPS_CAPABILITY);
