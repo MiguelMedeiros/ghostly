@@ -887,6 +887,16 @@ describe("an invitation that will not go on by itself", () => {
   });
 });
 
+describe("a community's member whose signed leave this profile holds", () => {
+  // Listed like any member offline: a bot had no way to leave them out of `group admin`, which does not hand them the role.
+  it("says leaving: true, and no other member carries the field", () => {
+    const view = { ...group, profile: "community", members: group.members.map(m => m.key === "anakey" ? { ...m, online: false, leaving: true } : m) } as unknown as GroupView;
+    const members = groupJson(view).members;
+    expect(members.find(m => m.key === "anakey")).toEqual({ key: "anakey", name: "Ana", role: "member", me: false, online: false, leaving: true });
+    expect(members.filter(m => "leaving" in m).map(m => m.key)).toEqual(["anakey"]);
+  });
+});
+
 describe("other groups under the same id", () => {
   it("are shown beside the group held, a link hidden unless asked for", () => {
     expect(groupJson(group)).not.toHaveProperty("others");

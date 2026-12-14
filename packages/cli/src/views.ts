@@ -341,7 +341,9 @@ export function groupJson(group: GroupView, showSecret = false) {
     lastMessageAt: group.lastMessageAt || null,
     // Past 16 members with hubs (WISP 902 · Group Mesh § Hubs): who is one, who is reached through them, what the admin chose.
     members: group.members.map((m) => ({ key: m.key, name: m.nick ?? null, role: m.role, me: m.me, online: m.online,
-      ...(m.hub ? { hub: true } : {}), ...(m.viaHub ? { viaHub: true } : {}), ...(m.hubRole ? { hubRole: m.hubRole } : {}) })),
+      ...(m.hub ? { hub: true } : {}), ...(m.viaHub ? { viaHub: true } : {}), ...(m.hubRole ? { hubRole: m.hubRole } : {}),
+      // A community's member whose signed leave this profile holds, not committed yet: gone, and `group admin` does not hand them the role.
+      ...(m.leaving ? { leaving: true } : {}) })),
     ...(group.hubs ? { hubs: group.hubs } : {}),
     // A join nobody answered (the knocks stopped: `group accept` knocks again) and an invitation its sender took back
     // (`group accept` refuses it) said, as the app's card does: before, both read as a live "invited", stage "knocked".
