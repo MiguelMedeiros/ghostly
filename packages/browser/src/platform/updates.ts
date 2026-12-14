@@ -19,4 +19,9 @@ export const updatePlatform: UpdatePlatform | null = {
     return updates.install(update, onProgress);
   },
   onBuildGone: (listener) => getBrowserHost().updates?.onBuildGone?.(listener) ?? (() => {}),
+  reload: async () => {
+    const updates = getBrowserHost().updates;
+    if (updates?.reload) await updates.reload();
+    else location.reload();
+  },
 };

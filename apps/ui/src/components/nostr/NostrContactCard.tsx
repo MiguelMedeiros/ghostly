@@ -143,7 +143,7 @@ export function NostrContactCard({ linkId, view, name, compact = false, turning 
       </div>
 
       {(p || f || n) && <Button data-testid="nostr-forget" disabled={wait} onClick={() => void engine.call("nostrForgetContact", { linkId, subject: view.subject }).catch(e => setError(problemLine(e, t)))}>{t("identities.nostr.forget")}</Button>}
-      {(error || view.error) && <Notice tone="error" testId="nostr-contact-error">{error || view.error}</Notice>}
+      {(error || view.error) && <Notice tone="error" testId="nostr-contact-error">{error || problemLine(view.error, t)}</Notice>}
       {publish && <NostrPublishDialog request={publish} onClose={() => setPublish(null)} onDone={() => load("follows")} />}
     </div>
   );
