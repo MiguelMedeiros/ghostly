@@ -81,20 +81,25 @@ describe("a chat's header on a phone", () => {
 
   it("names the contact in the connection's panel as the header does, by the name given on this device", async () => {
     const { user, engine } = openChat();
+    engine.on("connect", () => undefined);
     // The contact shared a name of their own; the chat was named here, which the engine's link does not carry.
     engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "connecting" }, dataLink: "idle",
       peerParticipationKey: "saved", liveDialer: "contact", peerNick: "Bea" } as never)] });
-    await user.click(await screen.findByTestId("connection-options"));
+    const trigger = await screen.findByTestId("connection-options");
+    await user.click(trigger);
+    await user.click(trigger);
     expect(screen.getByTestId("connection-not-live")).toHaveTextContent("Cérebro (Mac)'s app connects to this one: this app answers.");
   });
 
   it("says your contact in the connection's panel of a chat that has only the contact's key", async () => {
     saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: PEER, encKeyB64: "a2V5", messages: [], createdAt: 1_700_000_000_000 });
     const { user, engine } = renderApp(<Chat sessionId="chat-1" visible onCallChange={() => {}} callLayer={null} />);
-    engine.on("ensureLink", () => ({ linkId: "link-1" })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null }));
+    engine.on("ensureLink", () => ({ linkId: "link-1" })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null })).on("connect", () => undefined);
     engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "connecting" }, dataLink: "idle",
       peerParticipationKey: "saved", liveDialer: "contact", peerNick: "" } as never)] });
-    await user.click(await screen.findByTestId("connection-options"));
+    const trigger = await screen.findByTestId("connection-options");
+    await user.click(trigger);
+    await user.click(trigger);
     // Not the header's "Contact · peerpp" dropped into the sentence.
     expect(screen.getByTestId("connection-not-live")).toHaveTextContent("Your contact's app connects to this one: this app answers.");
   });
@@ -400,5 +405,66 @@ describe("a chat's Tech Info", () => {
     expect(dialog).toHaveTextContent("Poll Interval60s");
     for (const gone of ["Polls", "My ACK", "Pending"]) expect(dialog.textContent, gone).not.toContain(gone);
     expect(dialog).toHaveTextContent("Peer ACK");
+  });
+});
+
+// A 768-880 px window with a mouse and a 24 px browser font: the desktop's header, sized in rem, grew 1.5x in the chat's
+// 348-460 px column beside the list and cut a 52 px name to 0-8 px. With a mouse it follows the column in rem.
+describe("a chat's header with a mouse and a larger browser font", () => {
+  let columnWidth = 348;
+  beforeEach(() => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query: string) =>
+      query === "(any-pointer: coarse)" || query === "(any-pointer: fine)" ? ({ ...matchMedia(query), matches: query === "(any-pointer: fine)" } as MediaQueryList) : matchMedia(query));
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("chat-column") ? columnWidth : 0;
+    });
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); document.documentElement.style.fontSize = ""; columnWidth = 348; });
+
+  it.each([[768, 348], [880, 460]])("is the phone's at a 24 px font in a %i px window's %i px column", async (width, column) => {
+    document.documentElement.style.fontSize = "24px";
+    columnWidth = column;
+    viewport(width, 800);
+    openChat();
+    await screen.findByTestId("chat-options");
+    for (const id of ["connection-options", "call-audio"]) expect(screen.getByTestId(id), id).toBeInTheDocument();
+    for (const id of MOVED) expect(screen.queryByTestId(id), id).not.toBeInTheDocument();
+  });
+
+  it("keeps every button at a 24 px font where the column has the room, and at 16 px beside the list", async () => {
+    document.documentElement.style.fontSize = "24px";
+    columnWidth = 600;
+    viewport(1020, 800);
+    const { unmount } = openChat();
+    await screen.findByTestId("chat-options");
+    for (const id of MOVED) expect(screen.getByTestId(id), id).toBeInTheDocument();
+    unmount();
+
+    document.documentElement.style.fontSize = "";
+    columnWidth = 348;
+    viewport(768, 800);
+    openChat();
+    await screen.findByTestId("chat-options");
+    for (const id of MOVED) expect(screen.getByTestId(id), id).toBeInTheDocument();
+  });
+
+  // The list beside the column is in px: the browser's font made larger with the window left as it is keeps the column
+  // 348 px wide, and only a box sized in rem sees the change.
+  it("is the phone's once the browser's font grows to 24 px, the window and its column as they were", async () => {
+    const resizedElse: (() => void)[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) { if (!target.classList.contains("chat-column")) resizedElse.push(() => this.callback([], this as never)); }
+      unobserve() {}
+      disconnect() {}
+    });
+    viewport(768, 800);
+    openChat();
+    await screen.findByTestId("chat-options");
+    for (const id of MOVED) expect(screen.getByTestId(id), id).toBeInTheDocument();
+    document.documentElement.style.fontSize = "24px";
+    act(() => resizedElse.forEach(resize => resize()));
+    for (const id of MOVED) expect(screen.queryByTestId(id), id).not.toBeInTheDocument();
   });
 });

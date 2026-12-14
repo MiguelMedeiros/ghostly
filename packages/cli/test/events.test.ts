@@ -650,6 +650,18 @@ describe("the event stream", () => {
     expect(again.events).toEqual([]);
   });
 
+  it("an edit that names me in a group message that was no turn yet is its one agent turn, and later edits none", async () => {
+    const g1 = { id: "g1", name: "G", members: [], isAdmin: false, canSend: true, lastMessageAt: 0, profile: "mesh", invited: [], memberLinks: {}, createdAt: 1 };
+    const { h, events } = await hub("edit-mention.jsonl");
+    h.baseline(state([], [g1]), new Map([["group:g1", []]]));
+    const plain = message("group:g1", "x", { member: "k1", text: "look" });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [plain] });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [{ ...plain, text: "@me look", mentioned: true, mentions: [{ k: "me", o: 0, l: 3 }], edit: { seq: 1, at: 2, history: [] } }] });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [{ ...plain, text: "@me look here", mentioned: true, mentions: [{ k: "me", o: 0, l: 3 }], edit: { seq: 2, at: 3, history: [] } }] });
+    expect(events.map((e) => e.id)).toEqual(["group.message:g1:x", "group.mentioned:g1:x", "group.message.edited:g1:x:1", "group.message.edited:g1:x:2"]);
+    expect(events.map((e) => toTurn(e)?.source ?? null)).toEqual([null, "group.mentioned", null, null]);
+  });
+
   it("a seen set from before mentions were noted reports none of its old mentions again", async () => {
     const g1 = { id: "g1", name: "G", members: [], isAdmin: false, canSend: true, lastMessageAt: 0, profile: "mesh", invited: [], memberLinks: {}, createdAt: 1 };
     const { h } = await hub("old-set.jsonl");
