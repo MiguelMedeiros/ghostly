@@ -4,6 +4,9 @@ import type { DeviceSetView } from "@ghostly/browser/devices/links";
 import type { HandoffView } from "@ghostly/browser/devices/handoff";
 import { DevicesSection } from "../../components/devices/DevicesSection";
 import type { FileTransferView } from "@ghostly/browser/shared/types";
+import { FileDesk } from "@ghostly/browser/engine/fileDesk";
+import { fileStore } from "@ghostly/browser/shared/idb";
+import type { FileTransferRecord, TransferState } from "@ghostly/core";
 import { filesMoving, handoffRunning, hasStandby, keepAwakeWanted, useComputerAwake } from "../../lib/keepAwake";
 import { useDeviceSet } from "../../lib/devices";
 import { fakeEngine } from "../fakeEngine";
@@ -20,7 +23,20 @@ const active: DeviceSetView = { state: "active", devices: [{ key: DESKTOP, name:
 const alone: DeviceSetView = { state: "active", devices: [{ key: DESKTOP, name: "Desktop", slot: 0, self: true, active: true }] };
 const handoff = (step: HandoffView["step"]): HandoffView => ({ role: "giver", device: "Phone", key: PHONE, step, bytes: 0, total: 0 });
 
-afterEach(() => { localStorage.clear(); fakeEngine.keepAwake = undefined; });
+const ANDROID_APP = "Mozilla/5.0 (Linux; Android 15; Pixel 8; wv) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36";
+
+/** The Android app: Tauri's page in Android's WebView. */
+function androidApp() {
+  (window as unknown as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__ = {};
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(ANDROID_APP);
+}
+
+afterEach(() => {
+  localStorage.clear();
+  fakeEngine.keepAwake = undefined;
+  delete (window as unknown as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__;
+  vi.restoreAllMocks();
+});
 
 describe("when the computer is kept awake", () => {
   it("with the switch on and a standby device; and during a handoff on either side, switch or not", () => {
@@ -51,6 +67,28 @@ describe("a file on its way", () => {
     expect(filesMoving({ a: { ...moving, state: "failed", error: "Cancelled" } })).toBe(false);
     // One moving among finished and waiting ones is enough.
     expect(filesMoving({ a: { ...moving, state: "done" }, b: { ...moving, stage: "waiting" }, c: moving })).toBe(true);
+  });
+
+  it("not for a sent file waiting for room behind the contact's files that wait for an answer", async () => {
+    vi.spyOn(fileStore, "patch").mockResolvedValue(undefined);
+    const transfers = new Map<string, FileTransferView>();
+    const desk = new FileDesk({ send: () => false, receivedBytes: () => 0, wireIds: () => new Set(), deleted: () => false, storeMessage: async () => {}, transfers, changed: () => {} });
+    desk.session("chat", true);
+    const changed = (id: string, state: TransferState, waitingFor?: "consent" | "busy", direction: "in" | "out" = "out") => (desk as unknown as { changed(l: string, r: FileTransferRecord, t: number, p: boolean): void })
+      .changed("chat", { id, direction, state, ...(waitingFor && { waitingFor }), confirmed: 0, since: 1, file: { name: `${id}.jpg`, size: 2_000_000, mime: "image/jpeg", timestamp: 1 } } as FileTransferRecord, 0, false);
+    // The contact's 256 waiting for their person to answer, and the next one sent here, not offered yet (WISP 501).
+    changed("w1", "asking", "consent");
+    changed("w2", "queued");
+    // Before, it read as moving for as long as nobody answered: the Android app's "Sending files" service, the phone's
+    // screen and the Desktop's computer kept awake with nothing moving.
+    expect(filesMoving(Object.fromEntries(transfers))).toBe(false);
+    // Accepted there, it waits its turn behind the contact's other files: that one still holds.
+    changed("w1", "asking", "busy");
+    expect(filesMoving(Object.fromEntries(transfers))).toBe(true);
+    // A received file in line behind the others here holds too: it comes as soon as they end.
+    changed("w1", "asking", "consent");
+    changed("r1", "queued", undefined, "in");
+    expect(filesMoving(Object.fromEntries(transfers))).toBe(true);
   });
 
   it("holds the Desktop's computer awake from the first file that moves until the last one ends", async () => {
@@ -116,6 +154,50 @@ describe("how often the device set is asked for", () => {
       expect(fakeEngine.callsTo("deviceHandoffView").length - before).toBe(12);
     } finally { vi.useRealTimers(); }
   });
+
+  it("with the switch off, a profile with a device set reads the set once and then only looks for a handoff", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const keepAwake = vi.fn(async (on: boolean) => on);
+      fakeEngine.keepAwake = keepAwake;
+      let step: HandoffView["step"] | null = null;
+      fakeEngine.on("deviceSet", () => active);
+      fakeEngine.on("deviceHandoffView", () => (step ? handoff(step) : null));
+      renderHook(() => useComputerAwake());
+      await minute();
+      // On Desktop each read of the set reads the device state's file too: only the handoff can keep it awake here.
+      expect(fakeEngine.callsTo("deviceSet")).toHaveLength(1);
+      expect(fakeEngine.callsTo("deviceHandoffView")).toHaveLength(13);
+      expect(keepAwake).not.toHaveBeenCalledWith(true, false);
+      // A handoff still keeps it awake within 5 s.
+      step = "copying";
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(keepAwake).toHaveBeenLastCalledWith(true, false);
+      expect(fakeEngine.callsTo("deviceSet")).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("never in the Android app, where the devices hold nothing: only its files keep it running", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      androidApp();
+      const keepAwake = vi.fn(async (on: boolean) => on);
+      fakeEngine.keepAwake = keepAwake;
+      localStorage.setItem("ghostly_keep_awake", "1");
+      fakeEngine.on("deviceSet", () => active);
+      fakeEngine.on("deviceHandoffView", () => handoff("copying"));
+      renderHook(() => useComputerAwake());
+      renderHook(() => useDeviceSet(0));
+      await minute();
+      expect(fakeEngine.callsTo("deviceHandoffView")).toHaveLength(0);
+      // Read once, by the page alone.
+      expect(fakeEngine.callsTo("deviceSet")).toHaveLength(1);
+      expect(keepAwake).toHaveBeenLastCalledWith(false, false);
+      act(() => fakeEngine.update({ transfers: { "l-in-1": { state: "transferring", transferred: 10, size: 100, direction: "in", rate: 5 } } }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+      expect(keepAwake).toHaveBeenLastCalledWith(true, true);
+    } finally { vi.useRealTimers(); }
+  });
 });
 
 describe("the switch", () => {
@@ -141,6 +223,16 @@ describe("the switch", () => {
     expect(fakeEngine.callsTo("updateSettings")).toEqual([]);
     await user.click(toggle);
     await waitFor(() => expect(keepAwake).toHaveBeenLastCalledWith(false, false));
+  });
+
+  it("is not there in the Android app, where the devices hold nothing", async () => {
+    androidApp();
+    fakeEngine.keepAwake = vi.fn(async (on: boolean) => on);
+    fakeEngine.on("deviceSet", () => active);
+    fakeEngine.on("deviceTurnCheck", () => null);
+    renderApp(<DevicesSection />);
+    await screen.findAllByTestId("device-row");
+    expect(screen.queryByTestId("device-keep-awake")).toBeNull();
   });
 
   it("is not there where the app cannot keep its computer awake, nor without a standby device", async () => {

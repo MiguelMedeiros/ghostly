@@ -1,7 +1,9 @@
+import { hasVisible, stripHidden } from "@ghostly/core";
 import { knownDeviceGate } from "@ghostly/browser/devices/gate";
 import { fitText } from "./fitText";
 import { carryIncomingShare } from "./incomingShare";
 import type { ColorTheme } from "./settings";
+import { flushEngineUnreadCounts } from "./storage";
 
 /**
  * Local profiles (WISP 04): separate containers on one device, one active at a time. Each profile has its
@@ -21,8 +23,17 @@ export interface ProfileEntry {
    * staged state). Everything that names the profile's storage goes through `namespaceOf`.
    */
   space?: string;
+  /**
+   * The name is the built-in one (`"Personal"`), shown in the app's language: the first profile never renamed, or a copy
+   * of it restored from a backup. A name someone typed, "Personal" included, has no mark and is shown as written.
+   */
+  builtIn?: true;
 }
-interface Registry { version: 1; active: string; profiles: ProfileEntry[] }
+/**
+ * Version 2 marks the built-in name (`builtIn`). A version 1 registry had no mark: in it, every entry named `"Personal"`
+ * is read as the built-in name, as clients then showed it.
+ */
+interface Registry { version: 2; active: string; profiles: ProfileEntry[] }
 
 /** Desktop's GHOSTLY_PROFILE: the process's own space, with its own profiles inside (for side-by-side testing). */
 let base = "";
@@ -54,7 +65,7 @@ const ID = /^[a-z0-9]{10}$/;
 export const PROFILE_THEMES: ColorTheme[] = ["cyan", "purple", "classic", "monochrome"];
 /** The swatch each theme shows in the switcher and on the profile's avatar. */
 export const THEME_COLOR: Record<ColorTheme, string> = { cyan: "#22d3ee", purple: "#a78bfa", classic: "#00a884", monochrome: "#d4d4d8" };
-const DEFAULT_ENTRY: ProfileEntry = { id: "", name: "Personal", createdAt: 0 };
+const DEFAULT_ENTRY: ProfileEntry = { id: "", name: "Personal", createdAt: 0, builtIn: true };
 /**
  * The first profile's name until someone renames it, in the app's language: the registry keeps the built-in English
  * one, so a change of language changes it too. A backup of it carries the built-in one and says that it is
@@ -74,7 +85,7 @@ export function setRestoredProfileName(format: (name: string) => string): void {
  * backup) by the name of the app's language; a restored one with the app's word for restored.
  */
 const shown = (entry: ProfileEntry): ProfileEntry => {
-  const name = entry.name === DEFAULT_ENTRY.name ? defaultName : entry.name;
+  const name = entry.builtIn ? defaultName : entry.name;
   return entry.restored ? { ...entry, name: restoredName(name) } : name === entry.name ? entry : { ...entry, name };
 };
 /**
@@ -101,7 +112,7 @@ function nameAndMark(id: string, raw: string): { name: string; marked: boolean }
   // The first profile is never a restored one: its name is left as it is. The word comes off before the name is cut to
   // its 32 characters, which could cut the word in half.
   if (!id) return { name: cleanName(raw), marked: false };
-  const collapsed = raw.replace(/\s+/g, " ").trim();
+  const collapsed = stripHidden(raw).replace(/\s+/g, " ").trim();
   // Composed first, so "restauré" typed as e + accent is the word too.
   const { name, marked } = withoutRestoredWord(collapsed.normalize("NFC"));
   return { name: cleanName(marked ? name : collapsed), marked };
@@ -120,21 +131,25 @@ export function builtInNameBefore(name: string, language: string | undefined): b
 
 function read(): Registry {
   try {
-    const raw = JSON.parse(localStorage.getItem(registryKey()) ?? "null") as Partial<Registry> | null;
-    const profiles = (Array.isArray(raw?.profiles) ? raw!.profiles : [])
+    const raw = JSON.parse(localStorage.getItem(registryKey()) ?? "null") as { version?: unknown; active?: unknown; profiles?: unknown } | null;
+    const marks = raw?.version === 2;
+    const profiles = (Array.isArray(raw?.profiles) ? raw!.profiles as ProfileEntry[] : [])
       .filter((p): p is ProfileEntry => !!p && typeof p.id === "string" && (p.id === "" || ID.test(p.id)) && typeof p.name === "string")
       .map((p) => {
         const { name, marked } = nameAndMark(p.id, p.name);
+        // The first profile with no name left is the built-in one again.
+        const builtIn = !name ? !p.id : marks ? p.builtIn === true && name === DEFAULT_ENTRY.name : name === DEFAULT_ENTRY.name;
         const entry: ProfileEntry = { id: p.id, name: name || (p.id ? "Profile" : DEFAULT_ENTRY.name), createdAt: Number(p.createdAt) || 0 };
+        if (builtIn) entry.builtIn = true;
         if (p.restored === true || marked) entry.restored = true;
         if (typeof p.space === "string" && SPACE.test(p.space)) entry.space = p.space;
         return entry;
       });
     if (!profiles.some((p) => p.id === "")) profiles.unshift({ ...DEFAULT_ENTRY });
     const active = typeof raw?.active === "string" && profiles.some((p) => p.id === raw.active) ? raw.active : "";
-    return { version: 1, active, profiles };
+    return { version: 2, active, profiles };
   } catch {
-    return { version: 1, active: "", profiles: [{ ...DEFAULT_ENTRY }] };
+    return { version: 2, active: "", profiles: [{ ...DEFAULT_ENTRY }] };
   }
 }
 function write(registry: Registry, notify = true): void {
@@ -149,15 +164,22 @@ export const PROFILE_NAME_MAX = 32;
  * dangling joiner in the name.
  */
 export const fitsProfileName = (name: string): boolean => [...name].length <= PROFILE_NAME_MAX;
-/** Cleaned and cut to what fits; a joiner left at the end (an emoji typed a part at a time into the last room) goes. */
-const cleanName = (name: string) => fitText(name.replace(/\s+/g, " ").trim(), fitsProfileName).replace(/\u200d+$/u, "").trim();
+/**
+ * Cleaned as the name in chats is (`cleanOwnName`): hidden and direction-changing characters gone (an emoji's joiners
+ * kept), spaces collapsed, cut to what fits; a joiner left at the end (an emoji typed a part at a time into the last
+ * room) goes. Empty when nothing visible is left: a name of zero-width spaces is no name.
+ */
+const cleanName = (name: string) => {
+  const clean = fitText(stripHidden(name).replace(/\s+/g, " ").trim(), fitsProfileName).replace(/\u200d+$/u, "").trim();
+  return hasVisible(clean) ? clean : "";
+};
 
 export function listProfiles(): ProfileEntry[] { return read().profiles.map(shown); }
 
 /** A profile's name as shown, without the word the app adds to a restored one: what the Profile page's field holds. */
 export function baseProfileName(id: string): string | undefined {
   const entry = read().profiles.find((p) => p.id === id);
-  return entry && shown({ id: entry.id, name: entry.name, createdAt: entry.createdAt }).name;
+  return entry && shown({ id: entry.id, name: entry.name, createdAt: entry.createdAt, ...(entry.builtIn && { builtIn: true }) }).name;
 }
 
 /**
@@ -168,16 +190,38 @@ export function storedProfileName(id: string): string | undefined {
   return read().profiles.find((p) => p.id === id)?.name;
 }
 
-/** Whether a name the registry keeps is the built-in one, which is shown in the app's language: what a backup marks. */
-export const isBuiltInName = (name: string) => name === DEFAULT_ENTRY.name;
+/** Whether a profile's name is the built-in one, which is shown in the app's language: what a backup of it marks. */
+export const hasBuiltInName = (id: string) => read().profiles.find((p) => p.id === id)?.builtIn === true;
 
 /**
  * The profile this page runs as, fixed when it starts (see the entry points). The registry's choice can change under
  * a running page: a tab that waited for another to close takes over as the profile it opened with, while the other
  * tab may have switched the choice to another profile meanwhile. Until a page starts, it is the registry's.
+ *
+ * The tab keeps it across its own reloads (sessionStorage is per tab and outlives a reload): the reload into a new
+ * version another tab accepted, the restart out of the back/forward cache, a reload by the person. Started as the
+ * registry's choice, a tab of another profile came back as that one, waited behind the tab running it, and left its
+ * own profile running nowhere. Only a switch in the tab changes it.
  */
 let running: string | undefined;
-export function setRunningProfile(id: string | undefined): void { running = id; }
+const tabProfileKey = () => `${registryKey()}_tab`;
+function keepTabProfile(id: string | undefined): void {
+  try {
+    if (id === undefined) sessionStorage.removeItem(tabProfileKey());
+    else sessionStorage.setItem(tabProfileKey(), id);
+  } catch { /* not kept: the next start is the registry's choice */ }
+}
+export function setRunningProfile(id: string | undefined): void {
+  running = id;
+  keepTabProfile(id);
+}
+/** The profile this tab ran before it reloaded, while the registry still lists it. */
+export function tabProfileId(): string | undefined {
+  try {
+    const id = sessionStorage.getItem(tabProfileKey());
+    return id !== null && read().profiles.some((p) => p.id === id) ? id : undefined;
+  } catch { return undefined; }
+}
 /** The profile last chosen in this space: the one the next page starts as. */
 export function chosenProfileId(): string { return read().active; }
 /** The profile this page runs as; before it starts, the one to start as (the one last chosen in this space). */
@@ -197,6 +241,23 @@ export function themeOf(id: string): ColorTheme {
 }
 
 /**
+ * Calls `changed` when a save of this profile's settings gives it another colour, the one thing of its settings that
+ * its badge and the profile lists show (`themeOf`, read from the saved copy). Any other setting (a name typed key by
+ * key, a switch) is no reason to draw them again, nor to read the other profiles. Returns the way to stop.
+ */
+export function onOwnThemeSaved(changed: () => void): () => void {
+  let theme = themeOf(activeProfileId());
+  const saved = () => {
+    const now = themeOf(activeProfileId());
+    if (now === theme) return;
+    theme = now;
+    changed();
+  };
+  window.addEventListener("settings-updated", saved);
+  return () => window.removeEventListener("settings-updated", saved);
+}
+
+/**
  * A new, empty profile with its own name and a theme no other profile uses yet, so switching is visible at
  * once. It inherits language and light/dark mode from the current profile; nothing else is copied.
  */
@@ -210,8 +271,9 @@ export function createProfile(name: string): ProfileEntry {
   let inherited: Record<string, unknown> = {};
   try {
     const current = JSON.parse(localStorage.getItem(settingsKeyFor(activeProfileId())) ?? "{}") as Record<string, unknown>;
-    // The lock goes with it: a new profile must not be a way around the lock of the one it came from.
-    inherited = { language: current.language, colorScheme: current.colorScheme, theme: current.colorScheme, lockScreen: current.lockScreen };
+    // The lock goes with it: a new profile must not be a way around the lock of the one it came from. The text size too:
+    // it is for the eyes of who uses this device.
+    inherited = { language: current.language, colorScheme: current.colorScheme, theme: current.colorScheme, textSize: current.textSize, lockScreen: current.lockScreen };
   } catch { /* defaults */ }
   localStorage.setItem(settingsKeyFor(id), JSON.stringify({ ...inherited, colorTheme: theme }));
   const entry: ProfileEntry = { id, name: clean, createdAt: Date.now() };
@@ -242,6 +304,7 @@ export function registerProfile(id: string, name: string, restored = false, buil
   // the flag says it now.
   const { name: clean, marked } = nameAndMark(id, name);
   const entry: ProfileEntry = { id, name: builtIn ? DEFAULT_ENTRY.name : clean || "Restored", createdAt: Date.now() };
+  if (builtIn) entry.builtIn = true;
   if (restored || marked) entry.restored = true;
   write({ ...registry, profiles: [...registry.profiles, entry] });
   return shown(entry);
@@ -256,6 +319,21 @@ export function unregisterProfile(id: string): void {
 }
 
 /**
+ * The profile this page runs as was removed from this device ("Remove this profile here", WISP 06): its data must
+ * already be gone. Another profile goes off the list, and the next page starts as the first one, if it was the choice.
+ * The first profile keeps its place, pointed at its own namespace again, and starts empty.
+ */
+export function forgetProfileHere(id: string): void {
+  const registry = read();
+  if (id) { write({ ...registry, active: registry.active === id ? "" : registry.active, profiles: registry.profiles.filter((p) => p.id !== id) }); return; }
+  write({ ...registry, profiles: registry.profiles.map((p) => {
+    if (p.id) return p;
+    const { space: _was, ...rest } = p;
+    return rest;
+  }) });
+}
+
+/**
  * Gives a profile a new name. A restored one stays marked restored (the Profile page's tag takes the mark off): the
  * field edits the name only, and the word for restored typed or pasted into it is the mark, never part of the name.
  */
@@ -263,13 +341,18 @@ export function renameProfile(id: string, name: string): void {
   const { name: clean, marked } = nameAndMark(id, name);
   if (!clean) throw new Error("Give the profile a name");
   const registry = read();
-  write({ ...registry, profiles: registry.profiles.map((p) => (p.id === id ? { ...p, name: clean, ...(marked ? { restored: true as const } : {}) } : p)) });
+  // A name given is kept as written, "Personal" included: the built-in name's mark goes.
+  write({ ...registry, profiles: registry.profiles.map((p) => {
+    if (p.id !== id) return p;
+    const { builtIn: _was, ...rest } = p;
+    return { ...rest, name: clean, ...(marked ? { restored: true as const } : {}) };
+  }) });
 }
 
 /** Takes the restored mark off a profile: from now on it is shown by its name alone. */
 export function clearRestoredMark(id: string): void {
   const registry = read();
-  write({ ...registry, profiles: registry.profiles.map((p) => (p.id === id ? { id: p.id, name: p.name, createdAt: p.createdAt, ...(p.space ? { space: p.space } : {}) } : p)) });
+  write({ ...registry, profiles: registry.profiles.map((p) => (p.id === id ? { id: p.id, name: p.name, createdAt: p.createdAt, ...(p.space ? { space: p.space } : {}), ...(p.builtIn ? { builtIn: true as const } : {}) } : p)) });
 }
 
 /** The database name of a namespace. */
@@ -343,10 +426,35 @@ export function recoverProfilePointer(id: string, records: readonly { profile: s
 export const prefixOf = (id: string) => (namespaceOf(id) ? `ghostly_${namespaceOf(id)}_` : "ghostly_");
 
 /**
- * The places a profile can be left on and come back to. A chat or a group by its id, never an address that
- * carries keys (an invite, a group link), which must not be written down.
+ * Every route of the app's router (Root.tsx) and where a profile left on it comes back to when switched back to: the
+ * pattern of the addresses it reopens, or null for one it never does. A chat or a group by its id, never an address
+ * that carries keys (an invite, a group link), which must not be written down. A test reads the router and fails on a
+ * route missing here: Settings' sections, Saved, Tasks and Apps were once left out and opened the chat list instead.
  */
-const RETURNABLE = /^\/(?:wallet|services|profile|identities|settings|chat\/[^/]+|group\/[^/]+)?$/;
+export const ROUTE_RETURNS: Readonly<Record<string, string | null>> = {
+  "/": "/",
+  // A chat by its id alone: what can follow it (`/chat/<seed>/<key>/…`) carries keys.
+  "/chat/:id/*": "/chat/[^/]+",
+  "/group/:groupId": "/group/[^/]+",
+  // The menu or one of its sections; a name it does not know shows the menu.
+  "/settings/:section?": "/settings(?:/[a-z-]+)?",
+  "/wallet": "/wallet",
+  "/services": "/services",
+  "/profile": "/profile",
+  "/identities": "/identities",
+  // Where Apps does not show, the page itself sends the person home.
+  "/apps": "/apps",
+  "/tasks": "/tasks",
+  "/saved": "/saved",
+  // Leads to Services, which is kept as itself.
+  "/share": null,
+  // What another app shared: handed to that page once (a share that goes along is carried apart, `carryIncomingShare`).
+  "/shared": null,
+  // The installed app's shortcuts: each opens its menu once, on a press (Sidebar).
+  "/new": null,
+  "/scan": null,
+};
+const RETURNABLE = new RegExp(`^(?:${Object.values(ROUTE_RETURNS).filter((source) => source !== null).join("|")})$`);
 const lastRouteKey = (id: string) => `${prefixOf(id)}last_route`;
 /** Where this profile was when it was last left: switching back to it opens there. */
 export function lastRouteOf(id: string): string {
@@ -363,8 +471,13 @@ function rememberRoute(id: string): void {
   } catch { /* storage unavailable: it opens on the chat list */ }
 }
 
-/** What the switch overlay shows while the app restarts as another profile, kept across the reload. */
-export interface PendingSwitch { id: string; name: string; color: string; avatar?: string; at: number }
+/**
+ * What the switch overlay shows while the app restarts as another profile, kept across the reload. `elsewhere`: this
+ * page only follows a switch another tab of the app made (the extension's `startAsProfileInUse`), and says so. `name`
+ * is the registry's, with its `builtIn` and `restored` marks: the page that loads may read in another language.
+ * `words`, in `lang` and `dir`: what the old page's overlay said (`keepSwitchWords`), for the new page's first frame.
+ */
+export interface PendingSwitch { id: string; name: string; builtIn?: true; restored?: true; color: string; avatar?: string; at: number; elsewhere?: boolean; words?: string; lang?: string; dir?: "ltr" | "rtl" }
 const SWITCH_KEY = "ghostly_switching";
 /** A switch started in the last few seconds: the page that just loaded is its other half. */
 export function pendingSwitch(): PendingSwitch | null {
@@ -373,15 +486,61 @@ export function pendingSwitch(): PendingSwitch | null {
     return pending && typeof pending.name === "string" && Date.now() - pending.at < 15_000 ? pending : null;
   } catch { return null; }
 }
+/** The name of the profile a switch opens as shown in this page's language ("Pessoal" saved by a Portuguese page). */
+export const switchingName = ({ id, name, builtIn, restored }: PendingSwitch) =>
+  shown({ id, name, createdAt: 0, ...(builtIn === true && { builtIn }), ...(restored === true && { restored }) }).name;
 export function clearPendingSwitch(): void {
   try { sessionStorage.removeItem(SWITCH_KEY); } catch { /* nothing kept */ }
 }
+/**
+ * Says a switch to profile `id` is under way: the overlay (ProfileSwitchSplash) covers this page now, and the page that
+ * loads next takes it over until that profile has something to show. Nothing for a profile the registry does not list.
+ */
+export function announceSwitch(id: string, { avatar, elsewhere }: { avatar?: string; elsewhere?: boolean } = {}): void {
+  const target = read().profiles.find((p) => p.id === id);
+  if (!target) return;
+  const pending: PendingSwitch = {
+    id, name: target.name, ...(target.builtIn && { builtIn: true }), ...(target.restored && { restored: true }),
+    color: THEME_COLOR[themeOf(id)], avatar, at: Date.now(), ...(elsewhere ? { elsewhere } : {}),
+  };
+  try { sessionStorage.setItem(SWITCH_KEY, JSON.stringify(pending)); } catch { /* no overlay after the reload */ }
+  window.dispatchEvent(new CustomEvent<PendingSwitch>("profile-switching", { detail: pending }));
+}
+/**
+ * The words the overlay shows for the switch under way, kept with it: the extension's page draws them from its first
+ * frame after the reload (apps/extension/public/switch-splash.js), before the app's bundle has run.
+ */
+export function keepSwitchWords(words: string, lang: string, dir: "ltr" | "rtl"): void {
+  const pending = pendingSwitch();
+  if (!pending) return;
+  try { sessionStorage.setItem(SWITCH_KEY, JSON.stringify({ ...pending, words, lang, dir })); } catch { /* the badge alone */ }
+}
+
+/**
+ * A backup restored with Replace (ProfileBackups) opens the copy on its profile page, which offers the original's
+ * removal. A share that goes along opens it on its Share to… picker instead (only that page is handed the share): the
+ * replace step is kept here for the picker, which goes on to it once the share is in (`takeReplaceStep`).
+ */
+const REPLACING = /^\/profile\?replace=[^&#]+$/;
+const REPLACE_KEY = "ghostly_replace_after_share";
+/** The copy's replace step a switch kept behind its share, taken once: the profile page's route that offers it. */
+export function takeReplaceStep(): string | null {
+  try {
+    const route = sessionStorage.getItem(REPLACE_KEY);
+    sessionStorage.removeItem(REPLACE_KEY);
+    return route && REPLACING.test(route) ? route : null;
+  } catch { return null; }
+}
+
+let switching = false;
+/** Whether this page switched to another profile (`switchProfile`) and is about to start again as it. */
+export const switchUnderWay = (): boolean => switching;
 
 /**
  * Makes another profile the active one and restarts the app, so no peer, wallet or timer of the old
  * profile keeps running beside the new one. Contacts of the old profile see it go offline. The profile
  * left keeps its place; the one opened goes back to its own (`route` overrides it, e.g. a new profile's
- * page). Its lock, if it has one, asks for the password before anything of it shows.
+ * page), or to its Share to… picker when a share goes along (a backup's Replace goes on from there, `takeReplaceStep`). Its lock, if it has one, asks for the password before anything of it shows.
  */
 export function switchProfile(id: string, options: { route?: string; avatar?: string } = {}): void {
   const registry = read();
@@ -389,20 +548,28 @@ export function switchProfile(id: string, options: { route?: string; avatar?: st
   if (!target) throw new Error("Unknown profile");
   // This page's own profile, not the registry's choice: another tab may have made that choice already.
   if (id === activeProfileId()) return;
+  switching = true;
   // A profile this device is on standby for keeps its place as it was: nothing is written into its copy (WISP 06).
-  if (knownDeviceGate()?.full !== false) rememberRoute(activeProfileId());
-  const pending: PendingSwitch = { id, name: shown(target).name, color: THEME_COLOR[themeOf(id)], avatar: options.avatar, at: Date.now() };
-  try { sessionStorage.setItem(SWITCH_KEY, JSON.stringify(pending)); } catch { /* no overlay after the reload */ }
-  window.dispatchEvent(new CustomEvent<PendingSwitch>("profile-switching", { detail: pending }));
-  // A share waiting for a chat to be picked goes along: the profile opened shows it in its Share to… picker.
-  const shareKept = carryIncomingShare();
+  if (knownDeviceGate()?.full !== false) {
+    flushEngineUnreadCounts();
+    rememberRoute(activeProfileId());
+  }
+  announceSwitch(id, { avatar: options.avatar });
+  // A share waiting for a chat to be picked goes along: the profile opened shows it in its Share to… picker. Only that
+  // page asks the web app's worker for it (`askForShare`): on any other route, a tapped notice's chat or a new
+  // profile's page, it would be dropped without a word.
+  const shareKept = carryIncomingShare(id);
+  if (shareKept && options.route && REPLACING.test(options.route)) {
+    try { sessionStorage.setItem(REPLACE_KEY, options.route); } catch { /* the original stays, removable by hand */ }
+  }
   // A moment for the overlay to be painted: the browser keeps that frame until the new page draws. Until
   // then this page stays the old profile under it (whatever re-renders reads the registry), so the new one
   // becomes active only now, quietly.
   setTimeout(() => {
     write({ ...read(), active: id }, false);
+    keepTabProfile(id);
     // Not through the router: the old profile would try to open the new one's chat first.
-    window.history.replaceState(null, "", `#${options.route ?? (shareKept ? "/shared" : lastRouteOf(id))}`);
+    window.history.replaceState(null, "", `#${shareKept ? "/shared" : options.route ?? lastRouteOf(id)}`);
     window.location.reload();
   }, 80);
 }

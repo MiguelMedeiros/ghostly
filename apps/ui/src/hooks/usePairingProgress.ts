@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
+import type { LinkView } from "@ghostly/browser/shared/types";
 import { contactArrived, deriveStage, pairingView, reportedProgress, stepIndex, type PairingProgress, type PairingRole, type PairingStage } from "../lib/pairingProgress";
 import { loadSettings } from "../lib/settings";
 import { playSound, warmSound } from "../lib/sounds";
 import { problemLine } from "../lib/problemText";
+import { useEngineValue } from "../lib/engineState";
 import { useT } from "../contexts/I18nContext";
-
-const subscribe = (listener: () => void) => engine.subscribe(listener);
-const snapshot = () => engine.state;
 
 /** How long the "connected" moment stays before the chat takes over. The chat is live, and usable, all along. */
 export const CELEBRATE_MS = 1800;
@@ -49,16 +48,30 @@ export interface PairingPresence {
 }
 
 /**
+ * What the pairing reads of a link. The rest changes all the time with nothing of it here (each poll, the contact typing,
+ * the last message's time), and the open chat that shows the pairing was drawn again, its message rows too, on each.
+ */
+const pairingLink = (link: LinkView | undefined) => link && {
+  id: link.id, createdAt: link.createdAt, status: link.status, dataLink: link.dataLink, pairing: link.pairing, pairingProgress: link.pairingProgress,
+  discoveryError: link.discoveryError, peerOnline: link.peerOnline, peerParticipationKey: link.peerParticipationKey, textDelivery: link.textDelivery,
+  dhtDelivery: link.dhtDelivery && { peerMode: link.dhtDelivery.peerMode },
+};
+
+/**
  * The pairing progress of the paired chat with `peerKey`, and whether its scene is on. Only a chat's first
  * pairing gets the scene: a contact already paired reconnects under the header's connection control. The
  * scene's "connected" moment comes with one short sound, unless sounds are off, or `muted` for this chat.
  */
 export function usePairingProgress(peerKey: string | undefined, { inviter, enabled, createdAt, muted = false }: { inviter: boolean; enabled: boolean; createdAt?: number; muted?: boolean }): PairingPresence {
   const t = useT();
-  const state = useSyncExternalStore(subscribe, snapshot);
-  const link = peerKey ? state?.links.find(l => l.peerPubKeyZ32 === peerKey) : undefined;
+  // What it reads of the chat's link, and the online switch, compared by content: the whole state drew the chat on every
+  // engine state, and the whole link on each poll of it.
+  const { loaded, link, online } = useEngineValue((state) => ({
+    loaded: !!state,
+    link: pairingLink(peerKey ? state?.links.find(l => l.peerPubKeyZ32 === peerKey) : undefined),
+    online: state?.settings.online ?? true,
+  }));
   const reported = reportedProgress(link);
-  const online = state?.settings.online ?? true;
 
   // Everything latched below belongs to one chat: another chat in this place starts over.
   const owner = useRef(peerKey);
@@ -76,14 +89,17 @@ export function usePairingProgress(peerKey: string | undefined, { inviter, enabl
   const aside = useRef(false);
   /** The furthest step shown: the scene and the icon never step back. */
   const reached = useRef(-1);
-  /** Since when texts have gone over the DHT with no live attempt under way; `on` once that is the chat's state. */
-  const floor = useRef<{ since: number | null; on: boolean }>({ since: null, on: false });
+  /**
+   * Since when texts have gone over the DHT with no live attempt under way; `waited`, the `since` whose wait's timer
+   * ran out; `on` once that is the chat's state.
+   */
+  const floor = useRef<{ since: number | null; waited: number | null; on: boolean }>({ since: null, waited: null, on: false });
   if (owner.current !== peerKey) {
     owner.current = peerKey;
     role.current = first.current = since.current = wasLive.current = celebrateUntil.current = null;
     shown.current = celebrated.current = soundOwed.current = aside.current = false;
     reached.current = -1;
-    floor.current = { since: null, on: false };
+    floor.current = { since: null, waited: null, on: false };
   }
 
   // The role is what this device did first; the invite code is forgotten once the contact shows up.
@@ -94,7 +110,7 @@ export function usePairingProgress(peerKey: string | undefined, { inviter, enabl
   // Only a chat made since this page loaded: after a reload or a restart, the engine can be a moment behind with its
   // links, and a chat made a minute before (paired since) would show the scene for a reconnect. That one waits for its link.
   const made = createdAt ?? Date.now();
-  const provisional = !!state && made >= pageStart() && Date.now() - made < NEW_CHAT_MS;
+  const provisional = loaded && made >= pageStart() && Date.now() - made < NEW_CHAT_MS;
   // Someone else used the invite first: the pairing never happened, though the look-up pinned the inviter. After a
   // restart too, and once the chat was on the DHT, the scene says so: nobody will answer this chat.
   const taken = reported?.stage === "failed" && reported.reason === "taken";
@@ -113,14 +129,19 @@ export function usePairingProgress(peerKey: string | undefined, { inviter, enabl
   const contactChoseDht = link?.dhtDelivery?.peerMode === "dht";
   const onFloor = !!link && link.textDelivery === "dht" && (contactChoseDht || link.dataLink === "idle")
     && engineStage !== "live" && engineStage !== "failed" && engineStage !== "on-dht";
-  if (!onFloor) floor.current.since = null;
+  if (!onFloor) floor.current.since = floor.current.waited = null;
   else if (floor.current.since === null) floor.current.since = Date.now();
-  if (onFloor && (contactChoseDht || Date.now() - floor.current.since! >= DHT_FLOOR_MS)) floor.current.on = true;
-  const floorWait = onFloor && !floor.current.on ? floor.current.since! + DHT_FLOOR_MS : null;
+  // The wait ends by its timer, not by a reading of the clock: a clock set back during it (the system's time corrected)
+  // kept the steps up for as long, over a chat whose texts already went over the DHT.
+  if (onFloor && (contactChoseDht || floor.current.waited === floor.current.since)) floor.current.on = true;
+  const floorWait = onFloor && !floor.current.on ? floor.current.since : null;
   const [, setFloorTick] = useState(0);
   useEffect(() => {
     if (floorWait === null) return;
-    const timer = window.setTimeout(() => setFloorTick(n => n + 1), Math.max(0, floorWait - Date.now()) + 1);
+    const timer = window.setTimeout(() => {
+      floor.current.waited = floorWait;
+      setFloorTick(n => n + 1);
+    }, DHT_FLOOR_MS);
     return () => window.clearTimeout(timer);
   }, [floorWait]);
   const onDhtNow = floor.current.on && engineStage !== "live" && engineStage !== "failed";

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appCardId, statusCardText, type AppCard } from "@ghostly/core";
 import type { InstalledAppView } from "@ghostly/browser/engine/apps";
 import { MessageBubble } from "../../components/MessageBubble";
+import { AppIcon } from "../../components/apps/AppIcon";
 import { forgetAppsAvailable } from "../../lib/apps/flag";
 import { forgetAppIcons } from "../../lib/apps/icons";
 import { forgetInstalledApps, refreshInstalledApps } from "../../lib/apps/installed";
@@ -107,5 +108,103 @@ describe("an installed app's icon", () => {
     await act(() => refreshInstalledApps());
     await settle();
     expect(pictures()).toEqual(Array.from({ length: 20 }, () => "blob:icon-1"));
+  });
+
+  // The picture of the version before goes when the new one is read: a new icon that cannot be read (damaged stored
+  // files, a storage error) kept that gone picture in the tile, the old icon or a broken one, not the generic mark.
+  it("of a new version that cannot be read shows the generic mark, not the picture of the version before", async () => {
+    const shown = renderApp(<AppIcon installed={app(DIGEST)} />);
+    await settle();
+    expect(pictures()).toEqual(["blob:icon-0"]);
+    fakeEngine.on("appFile", () => { throw new Error("The app's stored files could not be read"); });
+    shown.rerender(<AppIcon installed={app(NEXT)} />);
+    await settle();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:icon-0");
+    expect(pictures()).toEqual([undefined]);
+    expect(screen.getByTestId("app-icon").querySelector("svg")).not.toBeNull();
+  });
+
+  // A slow read of the version before that ends after the new version's: the new version's picture stays.
+  it("of a new version is not replaced by a read of the version before that ends later", async () => {
+    const reads: { sequence: number; done: () => void }[] = [];
+    fakeEngine.on("appFile", () => new Promise<Uint8Array>((resolve) => {
+      const sequence = installed.sequence;
+      reads.push({ sequence, done: () => resolve(new Uint8Array([137, 80, 78, 71, sequence])) });
+    }));
+    const shown = renderApp(<AppIcon installed={app(DIGEST)} />);
+    await settle();
+    installed = app(NEXT);
+    shown.rerender(<AppIcon installed={app(NEXT)} />);
+    await settle();
+    expect(reads.map((read) => read.sequence)).toEqual([7, 8]);
+    await act(async () => { reads[1]!.done(); });
+    await settle();
+    expect(pictures()).toEqual(["blob:icon-0"]);
+    await act(async () => { reads[0]!.done(); });
+    await settle();
+    expect(made).toEqual(["blob:icon-0", "blob:icon-1"]);
+    expect(pictures()).toEqual(["blob:icon-0"]);
+  });
+
+  // A restored profile: the installed list holds the app, not its files, so its icon cannot be read yet. Its files come
+  // back for the same version (the Apps page's check, Get its files, an Open): its icon shows then, not at the next visit.
+  it("of an app whose files come back shows once they are here", async () => {
+    installed = { ...app(DIGEST), run: { status: "needs-files" } } as InstalledAppView;
+    let files = false;
+    fakeEngine.on("appFile", () => {
+      if (!files) throw new Error("needs-files: This app's files are not on this device yet");
+      return new Uint8Array([137, 80, 78, 71, installed.sequence]);
+    });
+    await refreshInstalledApps();
+    renderApp(cards());
+    await screen.findAllByTestId("app-icon", {}, { timeout: 3000 });
+    await settle();
+    expect(pictures()).toEqual(Array.from({ length: 20 }, () => undefined));
+    files = true;
+    installed = app(DIGEST);
+    await act(() => refreshInstalledApps());
+    await settle();
+    expect(pictures()).toEqual(Array.from({ length: 20 }, () => "blob:icon-0"));
+  });
+
+  // The same files fetched by a card's own Open (the engine's entry gets them first): no update check tells the pages,
+  // so the card reads the list again, as the chat's Apps does. Its icon showed at no later visit until the Apps page.
+  it("of an app whose files a card's Open fetched shows then", async () => {
+    installed = { ...app(DIGEST), run: { status: "needs-files" } } as InstalledAppView;
+    let files = false;
+    fakeEngine.on("appFile", () => {
+      if (!files) throw new Error("needs-files: This app's files are not on this device yet");
+      return new Uint8Array([137, 80, 78, 71, installed.sequence]);
+    });
+    setAppOpener(vi.fn(async () => { files = true; installed = app(DIGEST); }));
+    await refreshInstalledApps();
+    renderApp(cards());
+    await screen.findAllByTestId("app-icon", {}, { timeout: 3000 });
+    await settle();
+    expect(pictures()).toEqual(Array.from({ length: 20 }, () => undefined));
+    fireEvent.click(screen.getAllByTestId("app-card-open")[0]!);
+    await settle();
+    expect(pictures()).toEqual(Array.from({ length: 20 }, () => "blob:icon-0"));
+  });
+
+  // Each icon was held until the tab closed, its app uninstalled or not: ten apps' pictures (up to 256 KiB each) stayed.
+  it("of an app uninstalled goes, and is read again when it is installed again", async () => {
+    const ten = Array.from({ length: 10 }, (_, i) => ({ ...app(DIGEST), ref: `${KEY}/app${i}`, name: `app${i}` }) as InstalledAppView);
+    let list = ten;
+    fakeEngine.on("appList", () => list);
+    await refreshInstalledApps();
+    renderApp(<>{ten.map((a) => <AppIcon key={a.ref} installed={a} />)}</>);
+    await settle();
+    expect(made).toHaveLength(10);
+    list = [];
+    await act(() => refreshInstalledApps());
+    await settle();
+    expect(vi.mocked(URL.revokeObjectURL).mock.calls.map(([url]) => url).sort()).toEqual([...made].sort());
+    list = [ten[0]!];
+    await act(() => refreshInstalledApps());
+    renderApp(<AppIcon installed={ten[0]} />);
+    await settle();
+    expect(fakeEngine.callsTo("appFile")).toHaveLength(11);
+    expect(made).toHaveLength(11);
   });
 });

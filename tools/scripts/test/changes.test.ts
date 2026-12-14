@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -50,6 +50,130 @@ describe("changelog fragments", () => {
     expect(fragment("For users / Chat", "- a — b").problems[0]).toMatch(/dashes/);
     expect(fragment("Fixed / Chats", "- x").problems).toEqual(['docs/changelog/unreleased/x.md: the group is written "Chat", not "Chats"']);
     expect(fragment("Fixed / Wallet", "- x").problems[0]).toMatch(/"Wallets", not "Wallet"/);
+  });
+
+  it("reads a fragment saved with Windows line endings or a byte order mark as written", () => {
+    const text = "---\nsection: For users / Chat\n---\n- Forwards.\n- Replies.\n";
+    const bom = String.fromCharCode(0xfeff); // a byte order mark, as some editors save one
+    for (const saved of [text.replaceAll("\n", "\r\n"), bom + text, bom + text.replaceAll("\n", "\r\n")]) {
+      expect(parseFragment("docs/changelog/unreleased/x.md", saved)).toMatchObject({ heading: "For users", group: "Chat", body: "- Forwards.\n- Replies.", problems: [] });
+    }
+  });
+
+  it("refuses a heading the release notes do not use, naming the ones they do", () => {
+    const x = "docs/changelog/unreleased/x.md";
+    for (const heading of ["Security", "For users", "Fixed", "For developers"]) expect(fragment(`${heading} / Chat`, "- x").problems, heading).toEqual([]);
+    // 1.8.0 put its wallet features under these two, after "For developers".
+    for (const old of ["Changed", "Added", "Fixes"]) {
+      expect(fragment(`${old} / Wallets`, "- x").problems, old).toEqual([
+        `${x}: "${old}" is not a heading of the release notes: write Security, For users, Fixed or For developers`,
+      ]);
+    }
+    expect(fragment("fixed / Chat", "- x").problems).toEqual([`${x}: the heading is written "Fixed", not "fixed"`]);
+    expect(fragment("FOR USERS", "- x").problems).toEqual([`${x}: the heading is written "For users", not "FOR USERS"`]);
+  });
+
+  it("refuses a section without the spaces around /, naming the right spelling", () => {
+    const x = "docs/changelog/unreleased/x.md";
+    expect(fragment("For users/Chat", "- x").problems).toEqual([`${x}: "section" is written "For users / Chat", with a space on each side of /`]);
+    expect(fragment("Fixed / Chat", "- x").problems).toEqual([`${x}: "section" is written "Fixed / Chat", with a space on each side of /`]);
+    expect(fragment("Fixed /Chat", "- x").problems).toEqual([`${x}: "section" is written "Fixed / Chat", with a space on each side of /`]);
+  });
+
+  it("refuses a group that differs from the changelog's only by case", () => {
+    const x = "docs/changelog/unreleased/x.md";
+    expect(fragment("Fixed / chat", "- x").problems).toEqual([`${x}: the group is written "Chat", not "chat"`]);
+    expect(fragment("Fixed / Cli", "- x").problems).toEqual([`${x}: the group is written "CLI", not "Cli"`]);
+    expect(fragment("Fixed / wallet", "- x").problems).toEqual([`${x}: the group is written "Wallets", not "wallet"`]);
+    expect(fragment("Fixed / newthing", "- x").problems).toEqual([`${x}: the group is written "Newthing", not "newthing"`]);
+    expect(fragment("Fixed / Linux Desktop", "- x").problems).toEqual([]);
+    expect(fragment("Fixed / A new group", "- x").problems).toEqual([]);
+  });
+
+  it("refuses a line of the text that would be a heading or the Unreleased note", () => {
+    const x = "docs/changelog/unreleased/x.md";
+    const line = (text: string) => `${x}: the line "${text}" would be a heading or a note in the changelog: write it as a list item ("- ...")`;
+    expect(fragment("Fixed", "- First.\n<!-- note -->\n- Second.").problems).toEqual([line("<!-- note -->")]);
+    expect(fragment("Fixed", "- First.\n\n## 9.9.9\n- second").problems).toEqual([line("## 9.9.9")]);
+    expect(fragment("Fixed", "- First.\n  ### Inside").problems).toEqual([line("  ### Inside")]);
+    expect(fragment("Fixed", "- First, with #1 and <!-- inline -->.\n  - A sub-item.").problems).toEqual([]);
+  });
+
+  it("refuses a line of the text that is not in a list item: a bold group, a heading's underline", () => {
+    const x = "docs/changelog/unreleased/x.md";
+    const item = (text: string, why = 'is not in a list item: start it with "- ", or indent it two spaces (or a tab) under its item') => `${x}: the line "${text}" ${why}`;
+    const one = 'is indented one space: indent it two spaces (or a tab) under its item, or start it with "- "';
+    const nbsp = 'starts with a no-break space (U+00A0), which Markdown reads as text, not as an indent: indent it with two spaces (or a tab) under its item, or start it with "- "';
+    const rule = (text: string) => `${x}: the line "${text}" would be a heading or a rule in the changelog: write it as a list item ("- ...")`;
+    expect(fragment("For users / Chat", "- Chat part.\n\n**Calls**\n\n- Calls part.").problems).toEqual([item("**Calls**")]);
+    expect(fragment("Fixed", "- A fix.\n\nMore\n---").problems).toEqual([item("More"), rule("---")]);
+    expect(fragment("Fixed", "- A fix.\n  More\n  ===").problems).toEqual([rule("  ===")]);
+    expect(fragment("Fixed", "- A fix.\n\n- - -").problems).toEqual([rule("- - -")]);
+    // One space (or a no-break space) is not enough: after a blank line the item's text needs two columns.
+    expect(fragment("For users / Chat", "- Chat part.\n\n **Calls**\n\n- Calls part.").problems).toEqual([item(" **Calls**", one)]);
+    expect(fragment("For users / Chat", "- Chat part.\n\n **Calls**").problems).toEqual([item(" **Calls**", nbsp)]);
+    // Only spaces and tabs make a line blank: a no-break space alone is text at the margin, and it ends the list.
+    expect(fragment("For users / Chat", "- Chat part.\n\n \n\n  **Calls**").problems).toEqual([item(" ", "is blank but for a no-break space (U+00A0), which Markdown reads as text, not as a blank line: delete it")]);
+    // An item's text starts right after "- ": with "-  " a line under it needs three columns, and two leave it.
+    expect(fragment("For users / Chat", "- One.\n-  Chat part.\n\n  **Calls**").problems).toEqual([item("-  Chat part.", 'has more than one space (or a tab) after "-": an item is "-", one space, then its text')]);
+    expect(fragment("For users / Chat", "-  Chat part.\n\n  **Calls**").problems).toEqual([
+      `${x}: the text is one or more list items ("- ..."), and its first line has more than one space (or a tab) after "-": an item is "-", one space, then its text`,
+    ]);
+    expect(fragment("Fixed", "- A fix,\n  over two lines.\n\n  A second paragraph.\n\t**Bold** in it.\n- Another, with **bold** -- and = in it.").problems).toEqual([]);
+  });
+
+  it("says what is wrong with a refused line, not to do what it already does", () => {
+    const x = "docs/changelog/unreleased/x.md";
+    const problems = (section: string, body: string) => fragment(section, body).problems;
+    const spaced = `has more than one space (or a tab) after "-": an item is "-", one space, then its text`;
+    expect(problems("Fixed", "-  The app opens.")).toEqual([`${x}: the text is one or more list items ("- ..."), and its first line ${spaced}`]);
+    expect(problems("Fixed", "-\tThe app opens.")).toEqual([`${x}: the text is one or more list items ("- ..."), and its first line ${spaced}`]);
+    expect(problems("Fixed", "- A.\n-  B.")).toEqual([`${x}: the line "-  B." ${spaced}`]);
+    expect(problems("Fixed", "- A.\n-\tB.")).toEqual([`${x}: the line "-\tB." ${spaced}`]);
+    expect(problems("Fixed", "- A\n continued.")).toEqual([`${x}: the line " continued." is indented one space: indent it two spaces (or a tab) under its item, or start it with "- "`]);
+    expect(problems("Fixed", "- A\n\u00a0continued.")).toEqual([
+      `${x}: the line "\u00a0continued." starts with a no-break space (U+00A0), which Markdown reads as text, not as an indent: indent it with two spaces (or a tab) under its item, or start it with "- "`,
+    ]);
+    expect(problems("Fixed", "- A\n\u2003continued.")).toEqual([
+      `${x}: the line "\u2003continued." starts with an invisible space (U+2003), which Markdown reads as text, not as an indent: indent it with two spaces (or a tab) under its item, or start it with "- "`,
+    ]);
+    expect(problems("Fixed", "- A.\n* B.")).toEqual([`${x}: the line "* B." starts with "*": an item here starts with "- "`]);
+    expect(problems("Fixed", "* A.")).toEqual([`${x}: the text is one or more list items ("- ..."), and its first line starts with "*": an item here starts with "- "`]);
+    expect(problems("Fixed", "- A.\n-\n- B.")).toEqual([`${x}: the line "-" is an empty list item: write its text after "- ", or delete the line`]);
+    expect(problems("Fixed", "- A.\n- \n- B.")).toEqual([`${x}: the line "- " is an empty list item: write its text after "- ", or delete the line`]);
+    // Under an item's text, an indented "-" is that text's heading underline, not an empty item.
+    expect(problems("Fixed", "- A.\n  -")).toEqual([`${x}: the line "  -" would be a heading or a rule in the changelog: write it as a list item ("- ...")`]);
+    // "-" and a no-break space (Option+Space on a Mac) quotes as "- B.": the words name the character, not "- ".
+    const gap = (code: string, what = "a no-break space") => `has ${what} (${code}) after "-": an item is "-", one plain space, then its text`;
+    expect(problems("Fixed", "-\u00a0The app opens.")).toEqual([`${x}: the text is one or more list items ("- ..."), and its first line ${gap("U+00A0")}`]);
+    expect(problems("Fixed", "- A.\n-\u00a0B.")).toEqual([`${x}: the line "-\u00a0B." ${gap("U+00A0")}`]);
+    expect(problems("Fixed", "- A.\n- \u00a0B.")).toEqual([`${x}: the line "- \u00a0B." ${gap("U+00A0")}`]);
+    expect(problems("Fixed", "- A.\n-\u202fB.")).toEqual([`${x}: the line "-\u202fB." ${gap("U+202F", "an invisible space")}`]);
+    expect(problems("Fixed", "- A.\n- \tB.")).toEqual([`${x}: the line "- \tB." ${spaced}`]);
+    // Only the first line's own characters count: the line end after a bare "-" is no space.
+    expect(problems("Fixed", "-\n  The app opens.")).toEqual([`${x}: the text is one or more list items ("- ...")`]);
+    expect(problems("Fixed", "-\n- The app opens.")).toEqual([`${x}: the text is one or more list items ("- ...")`]);
+    expect(parseFragment(x, "---\r\nsection: Fixed\r\n---\r\n- \r\n  The app opens.\r\n").problems).toEqual([`${x}: the text is one or more list items ("- ...")`]);
+    // A plain space first, then a no-break space: the indent holds it, the line does not start with it.
+    expect(problems("Fixed", "- A\n \u00a0continued.")).toEqual([
+      `${x}: the line " \u00a0continued." has a no-break space (U+00A0) in its indent, which Markdown reads as text, not as an indent: indent it with two spaces (or a tab) under its item, or start it with "- "`,
+    ]);
+    // Text at the margin that no marker explains keeps the general advice.
+    expect(problems("Fixed", "- A.\n\nMore.")).toEqual([`${x}: the line "More." is not in a list item: start it with "- ", or indent it two spaces (or a tab) under its item`]);
+  });
+
+  it("reads a lone carriage return as the end of a line, as Markdown does", () => {
+    const saved = "---\rsection: For users / Chat\r---\r- Chat part.\r\r## 9.9.8\r\r- Fake release.\r";
+    expect(parseFragment("docs/changelog/unreleased/x.md", saved).problems).toEqual([
+      `docs/changelog/unreleased/x.md: the line "## 9.9.8" would be a heading or a note in the changelog: write it as a list item ("- ...")`,
+    ]);
+    expect(fragment("For users / Chat", "- Chat part.\r\r**Calls**\r\r- Calls part.").problems).toEqual([
+      `docs/changelog/unreleased/x.md: the line "**Calls**" is not in a list item: start it with "- ", or indent it two spaces (or a tab) under its item`,
+    ]);
+  });
+
+  it("passes every entry waiting in docs/changelog/unreleased/", () => {
+    expect(readFragments(root).flatMap((f: { problems: string[] }) => f.problems)).toEqual([]);
   });
 
   it("adds items at the end of their group, of their heading, or in a new one", () => {
@@ -122,12 +246,50 @@ Ghostly next.
     expect(readFragments(root).map((f: { name: string }) => f.name)).toEqual(["docs/changelog/unreleased/a-first.md", "docs/changelog/unreleased/b-second.md"]);
   });
 
+  it("refuses an entry no release would read: another extension or case, none, a folder, a symbolic link", () => {
+    const root = mkdtempSync(join(tmpdir(), "changes-"));
+    const dir = join(root, "docs/changelog/unreleased");
+    mkdirSync(join(dir, "chat"), { recursive: true });
+    writeFileSync(join(dir, "README.md"), "# How\n");
+    // What a Mac or an empty folder leaves there is not an entry: a local check must not fail on it.
+    writeFileSync(join(dir, ".DS_Store"), "\0");
+    writeFileSync(join(dir, ".gitkeep"), "");
+    for (const name of ["a.md", "b.MD", "c.markdown", "d", "chat/e.md"]) writeFileSync(join(dir, name), "---\nsection: Fixed\n---\n- A.\n");
+    symlinkSync("a.md", join(dir, "f.md"));
+    const fragments = readFragments(root);
+    expect(fragments.find((f: { name: string }) => f.name === "docs/changelog/unreleased/a.md")).toMatchObject({ heading: "Fixed", body: "- A.", problems: [] });
+    expect(fragments.flatMap((f: { problems: string[] }) => f.problems)).toEqual([
+      expect.stringMatching(/^docs\/changelog\/unreleased\/b\.MD: no release reads it: name it <slug>\.md, such as b\.md$/),
+      expect.stringMatching(/^docs\/changelog\/unreleased\/c\.markdown: no release reads it: name it <slug>\.md, such as c\.md$/),
+      expect.stringMatching(/^docs\/changelog\/unreleased\/chat\/: a folder, which no release reads: move its entries into docs\/changelog\/unreleased\/ as <slug>\.md$/),
+      expect.stringMatching(/^docs\/changelog\/unreleased\/d: no release reads it: name it <slug>\.md, such as d\.md$/),
+      expect.stringMatching(/^docs\/changelog\/unreleased\/f\.md: a symbolic link/),
+    ]);
+  });
+
   it("reads a release an entry is held for, as <major>.<minor>", () => {
     const held = (release: string) => parseFragment("docs/changelog/unreleased/x.md", `---\nsection: Fixed\nrelease: ${release}\n---\n- A.\n`);
     expect(held("1.2")).toMatchObject({ release: "1.2", problems: [] });
     expect(held("10.12")).toMatchObject({ release: "10.12", problems: [] });
     expect(fragment("Fixed", "- A.").release).toBeUndefined();
     for (const wrong of ["1.2.0", "1", "next", '"1.2"', "v1.2", ""]) expect(held(wrong).problems, wrong).toEqual([expect.stringMatching(/"release"/)]);
+  });
+
+  it("refuses a release that is already out, which would hold nothing", () => {
+    const at = (release: string, version: string) =>
+      parseFragment("docs/changelog/unreleased/x.md", `---\nsection: Fixed\nrelease: ${release}\n---\n- A.\n`, version);
+    const out = (release: string, version: string, next: string) =>
+      `release: ${release}" is out (package.json is ${version}): drop the line, or name the release that ships it, such as ${next}`;
+    expect(at("1.10", "1.10.2").problems).toEqual([expect.stringContaining(out("1.10", "1.10.2", "1.11"))]);
+    expect(at("1.9", "1.10.2").problems).toEqual([expect.stringContaining(out("1.9", "1.10.2", "1.11"))]);
+    expect(at("0.1", "1.10.2").problems).toEqual([expect.stringContaining(out("0.1", "1.10.2", "1.11"))]);
+    expect(at("1.10", "1.10.0").problems).toEqual([expect.stringContaining(out("1.10", "1.10.0", "1.11"))]);
+    // The next minor or major is still to come, and a patch from here holds it.
+    expect(at("1.11", "1.10.2")).toMatchObject({ release: "1.11", problems: [] });
+    expect(at("2.0", "1.10.2")).toMatchObject({ release: "2.0", problems: [] });
+    expect(heldFor("1.11", "1.10.3")).toBe(true);
+    // Without the repository's version (no package.json) there is nothing to compare with.
+    expect(parseFragment("docs/changelog/unreleased/x.md", "---\nsection: Fixed\nrelease: 1.1\n---\n- A.\n").problems).toEqual([]);
   });
 
   it("refuses a front matter key it does not know, or one given twice", () => {

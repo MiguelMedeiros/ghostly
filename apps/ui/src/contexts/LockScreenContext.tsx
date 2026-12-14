@@ -8,14 +8,16 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import { getBrowserHost, type BrowserHost } from "@ghostly/browser/host";
+import { anyCallOn, subscribeCalls } from "@ghostly/react";
 import { useSettings } from "./SettingsContext";
-import { hashPassword, needsRehash, verifyPassword } from "../lib/settings";
+import { hashPassword, needsRehash } from "../lib/settings";
+import { lockRetryAt, tryLockPassword } from "../lib/lockAttempts";
 import { activeProfileId } from "../lib/profiles";
 import { takeUnlockHandover } from "../lib/lockHandover";
-import { stopRunningApps } from "../lib/apps/open";
-import { closeServiceWindows } from "../lib/serviceWindows";
+import { onAppInput, stopRunningApps } from "../lib/apps/open";
+import { closeServiceWindows, holdUnlocked } from "../lib/serviceWindows";
 import { pauseForLock } from "../lib/nowPlaying";
+import { lockSecuresWindow } from "../lib/secureWindow";
 
 interface LockScreenContextValue {
   isLocked: boolean;
@@ -34,6 +36,9 @@ interface LockScreenContextValue {
   ringing: readonly LockedCall[];
   /** A chat says its call rings; the function it returns says it stopped. */
   offerCall: (call: LockedCall) => () => void;
+  /** How a chat's call just ended ("Missed audio call"), said by the lock screen while it is up (`useSayOnLockScreen`). */
+  callEndSaid: string;
+  sayCallEnd: (text: string) => void;
 }
 
 /**
@@ -55,17 +60,23 @@ export interface LockedCall {
   /** Answers as the call came: with the camera for a video call. */
   answer: () => void;
   decline: () => void;
+  /**
+   * Once unlocked, for a call Answer was pressed for that turned into the other kind meanwhile (not answered): rings on
+   * in the chat the app opens. Only a chat that goes with the lock (before the first unlock) has it; one that stays
+   * loaded rings on by itself.
+   */
+  ringOn?: () => void;
 }
 
 const LockScreenContext = createContext<LockScreenContextValue | null>(null);
 
-// Kept across reloads, or reloading would reset the pacing.
-const ATTEMPTS_KEY = "ghostly_lock_attempts";
-/** Failures allowed before the wait starts; then it doubles from 1 s, up to 5 minutes. */
-const FREE_ATTEMPTS = 3;
-const MAX_DELAY_MS = 5 * 60_000;
 /** The longest wait between two looks at the clock while unlocked (see `checkIdle`). */
 const LOCK_CHECK_MS = 30_000;
+/**
+ * A gap this long between two looks at the clock means the device slept meanwhile: awake, they come at most every
+ * LOCK_CHECK_MS, or a minute later where a hidden page's timers are held back.
+ */
+const SLEPT_MS = LOCK_CHECK_MS + 60_000;
 /** The channel the app's pages of one origin hear Lock Now on (`lock`). */
 const LOCK_CHANNEL = "ghostly-lock";
 
@@ -79,74 +90,60 @@ function awayFromSwitcher(): boolean {
   return typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
 }
 
-interface Attempts {
-  failures: number;
-  retryAt: number;
-}
-
-function loadAttempts(): Attempts {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(ATTEMPTS_KEY) ?? "") as Partial<Attempts>;
-    return { failures: Number(parsed.failures) || 0, retryAt: Number(parsed.retryAt) || 0 };
-  } catch {
-    return { failures: 0, retryAt: 0 };
-  }
-}
-
-function saveAttempts(attempts: Attempts | null): void {
-  try {
-    if (attempts) localStorage.setItem(ATTEMPTS_KEY, JSON.stringify(attempts));
-    else localStorage.removeItem(ATTEMPTS_KEY);
-  } catch {
-    // storage unavailable
-  }
-}
-
 export function LockScreenProvider({ children }: { children: ReactNode }) {
-  const { settings, updateLockScreen } = useSettings();
+  const { settings, updateLockScreen, followStored } = useSettings();
   const lockActive = settings.lockScreen.enabled && !!settings.lockScreen.passwordHash;
   // Locked from the first render: a reload must not skip the password, unless the app handed the lock it passed across.
   const [handed] = useState(() => lockActive && takeUnlockHandover(activeProfileId(), settings.lockScreen.passwordHash));
   const [isLocked, setIsLocked] = useState(lockActive && !handed);
   const [hasUnlocked, setHasUnlocked] = useState(!lockActive || handed);
-  const [retryAt, setRetryAt] = useState<number | null>(() => {
-    const { retryAt } = loadAttempts();
-    return retryAt > Date.now() ? retryAt : null;
-  });
+  // Wrong passwords are paced as everywhere this profile's password is checked (lib/lockAttempts.ts).
+  const [retryAt, setRetryAt] = useState<number | null>(() => lockRetryAt(activeProfileId()));
   const [covered, setCovered] = useState(false);
   const [ringing, setRinging] = useState<readonly LockedCall[]>([]);
+  const [callEndSaid, sayCallEnd] = useState("");
   const offerCall = useCallback((call: LockedCall) => {
     setRinging((current) => [...current.filter((c) => c.id !== call.id), call]);
     return () => setRinging((current) => current.filter((c) => c !== call));
   }, []);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastActivityRef = useRef<number>(Date.now());
+  /** When `checkIdle` last looked at the clock: a long gap since says the device slept. */
+  const lastLookRef = useRef<number>(Date.now());
+  /** A call just ended: the time away counts from now, its end (see `checkIdle`). */
+  const callEndedRef = useRef(false);
   const checkIdleRef = useRef<() => void>(() => {});
 
   // The apps running (Desktop's windows of their own, the web's frames under the lock) stop when it locks: their
   // brokers would go on answering behind it. So do the windows of contacts' apps (Desktop), which this page serves.
   // A voice message, audio file or video playing pauses, and the system's media controls let go of it: the app stays
   // mounted under the lock (a call goes on), and they would go on playing it aloud and driving it from the lock screen.
+  // A video in picture-in-picture (a message's, a call's camera) leaves it: that window floats over the lock otherwise.
+  // The extension's contact's app tabs are served for every tab: one that locks alone (it starts locked, or its own time
+  // away is up) leaves them to a tab still unlocked, which this page sees by the lock it holds (`holdUnlocked`).
+  const lockedEverywhere = useRef(false);
   useEffect(() => {
-    if (!isLocked) return;
+    if (!isLocked) {
+      lockedEverywhere.current = false;
+      return holdUnlocked();
+    }
     stopRunningApps();
-    closeServiceWindows();
+    closeServiceWindows(lockedEverywhere.current ? "profile" : "page");
     pauseForLock();
+    if (document.pictureInPictureElement) void document.exitPictureInPicture().catch(() => {});
   }, [isLocked]);
 
   // Android's app switcher takes its picture of the app before the page hears it is going, so the cover below comes
   // too late for it: while the lock is on, the app keeps out of that picture altogether (the host, where it can).
-  useEffect(() => {
-    let host: BrowserHost;
-    try { host = getBrowserHost(); } catch { return; }
-    void host.hideFromSwitcher?.(lockActive).catch(() => {});
-  }, [lockActive]);
+  useEffect(() => lockSecuresWindow(lockActive), [lockActive]);
 
+  // The lock as stored, not as this page last had it: a password set in another tab locks this one too.
   const lockHere = useCallback(() => {
-    if (settings.lockScreen.enabled && settings.lockScreen.passwordHash) {
+    const { enabled, passwordHash } = followStored().lockScreen;
+    if (enabled && passwordHash) {
       setIsLocked(true);
     }
-  }, [settings.lockScreen.enabled, settings.lockScreen.passwordHash]);
+  }, [followStored]);
 
   // The extension runs the app in several tabs at once: Lock Now in one locks them all, or the next tab would show
   // the chats to whoever clicks it. Only locking spreads; each tab is unlocked with the password on its own. The time
@@ -156,7 +153,9 @@ export function LockScreenProvider({ children }: { children: ReactNode }) {
     if (typeof BroadcastChannel === "undefined") return;
     const channel = new BroadcastChannel(LOCK_CHANNEL);
     channel.onmessage = (event: MessageEvent<unknown>) => {
-      if (event.data === "lock") lockHere();
+      if (event.data !== "lock") return;
+      lockedEverywhere.current = true;
+      lockHere();
     };
     lockChannel.current = channel;
     return () => {
@@ -166,6 +165,7 @@ export function LockScreenProvider({ children }: { children: ReactNode }) {
   }, [lockHere]);
 
   const lock = useCallback(() => {
+    lockedEverywhere.current = true;
     lockHere();
     lockChannel.current?.postMessage("lock");
   }, [lockHere]);
@@ -175,29 +175,15 @@ export function LockScreenProvider({ children }: { children: ReactNode }) {
       const storedHash = settings.lockScreen.passwordHash;
       if (!storedHash) return true;
 
-      const attempts = loadAttempts();
-      if (attempts.retryAt > Date.now()) {
-        setRetryAt(attempts.retryAt);
-        return false;
-      }
+      const tried = await tryLockPassword(activeProfileId(), password, storedHash);
+      setRetryAt(tried.retryAt);
+      if (!tried.ok) return false;
 
-      const valid = await verifyPassword(password, storedHash);
-      if (!valid) {
-        const failures = attempts.failures + 1;
-        const delay =
-          failures < FREE_ATTEMPTS ? 0 : Math.min(MAX_DELAY_MS, 1000 * 2 ** (failures - FREE_ATTEMPTS));
-        const next = delay ? Date.now() + delay : 0;
-        saveAttempts({ failures, retryAt: next });
-        setRetryAt(next || null);
-        return false;
-      }
-
-      saveAttempts(null);
-      setRetryAt(null);
       setCovered(false);
       setIsLocked(false);
       setHasUnlocked(true);
       lastActivityRef.current = Date.now();
+      lastLookRef.current = lastActivityRef.current;
       // Older, weaker hashes are replaced now that the password is known.
       if (needsRehash(storedHash)) {
         updateLockScreen({ passwordHash: await hashPassword(password) });
@@ -217,15 +203,23 @@ export function LockScreenProvider({ children }: { children: ReactNode }) {
   // (a phone with the screen off, a suspended laptop), so a timer alone would bring the app back unlocked after hours
   // away. Locks when the time since the last activity is up; otherwise looks again when it would be, and at least
   // every LOCK_CHECK_MS, which is how long a device that woke with nobody touching it may stay unlocked.
+  // A call on keeps the lock away (WISP 601 § On a call already): the person talks and touches nothing, and the time
+  // counts again from the call's end. Only while the page runs: a device that slept meanwhile was not on the call, and
+  // its time asleep counts as before. Lock Now still locks.
   const checkIdle = useCallback(() => {
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
+    const ended = callEndedRef.current;
+    callEndedRef.current = false;
     if (!settings.lockScreen.enabled || !settings.lockScreen.passwordHash || isLocked) return;
     const now = Date.now();
+    const awake = now - lastLookRef.current < SLEPT_MS;
+    lastLookRef.current = now;
     // A clock set back must not make the wait longer than the chosen time.
     if (lastActivityRef.current > now) lastActivityRef.current = now;
+    if (awake && (ended || anyCallOn())) lastActivityRef.current = now;
     const left = lastActivityRef.current + timeoutMs - now;
     if (!(left > 0)) {
       lockHere();
@@ -234,6 +228,18 @@ export function LockScreenProvider({ children }: { children: ReactNode }) {
     timerRef.current = setTimeout(() => checkIdleRef.current(), Math.min(left, LOCK_CHECK_MS));
   }, [settings.lockScreen.enabled, settings.lockScreen.passwordHash, timeoutMs, isLocked, lockHere]);
   checkIdleRef.current = checkIdle;
+
+  // A call starting or ending (1:1 or a group's, `callRegistry`) looks at the clock again: its end starts the time.
+  useEffect(() => {
+    let on = anyCallOn();
+    return subscribeCalls(() => {
+      const now = anyCallOn();
+      if (now === on) return;
+      on = now;
+      if (!now) callEndedRef.current = true;
+      checkIdleRef.current();
+    });
+  }, []);
 
   const resetTimer = useCallback(() => {
     lastActivityRef.current = Date.now();
@@ -277,6 +283,8 @@ export function LockScreenProvider({ children }: { children: ReactNode }) {
     events.forEach((event) => {
       window.addEventListener(event, handleActivity, { passive: true });
     });
+    // Taps and keys in an app the person is in: its frame or window keeps them from this page.
+    const stopAppInput = onAppInput(handleActivity);
     const returns = ["focus", "pageshow"];
     returns.forEach((event) => window.addEventListener(event, handleReturn));
     document.addEventListener("visibilitychange", handleVisibility);
@@ -289,6 +297,7 @@ export function LockScreenProvider({ children }: { children: ReactNode }) {
       events.forEach((event) => {
         window.removeEventListener(event, handleActivity);
       });
+      stopAppInput();
       returns.forEach((event) => window.removeEventListener(event, handleReturn));
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("pagehide", coverNow);
@@ -307,7 +316,7 @@ export function LockScreenProvider({ children }: { children: ReactNode }) {
   ]);
 
   return (
-    <LockScreenContext.Provider value={{ isLocked, hasUnlocked, covered, passedNow, retryAt, lock, unlock, resetTimer, ringing, offerCall }}>
+    <LockScreenContext.Provider value={{ isLocked, hasUnlocked, covered, passedNow, retryAt, lock, unlock, resetTimer, ringing, offerCall, callEndSaid, sayCallEnd }}>
       {children}
     </LockScreenContext.Provider>
   );
@@ -349,6 +358,18 @@ export function useRingOnLockScreen(call: LockedCall | null): void {
   useEffect(() => {
     const shown = latest.current;
     if (!offerCall || !key || !shown) return;
-    return offerCall({ ...shown, answer: () => latest.current?.answer(), decline: () => latest.current?.decline() });
+    return offerCall({ ...shown, answer: () => latest.current?.answer(), decline: () => latest.current?.decline(), ringOn: () => latest.current?.ringOn?.() });
   }, [offerCall, key]);
+}
+
+/**
+ * Says how this chat's call ended (`text`, the chat's own `callEndSaid`) on the lock screen while it is up (`locked`).
+ * The lock screen is a modal dialog: a screen reader hears nothing outside it, the chat's region included, so a call
+ * that rang there and stopped (missed, or the contact hung up) left only its card gone, the focus back on the password.
+ */
+export function useSayOnLockScreen(text: string, locked: boolean): void {
+  const say = useContext(LockScreenContext)?.sayCallEnd;
+  useEffect(() => {
+    if (locked) say?.(text);
+  }, [say, text, locked]);
 }

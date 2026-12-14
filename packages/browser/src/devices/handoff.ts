@@ -1,5 +1,5 @@
 import {
-  HANDOFF_ACK, HANDOFF_BUSY, HANDOFF_CANCEL, HANDOFF_DATA, HANDOFF_DONE, HANDOFF_HAVE, HANDOFF_HELLO, HANDOFF_MANIFEST, HANDOFF_OFFER, HANDOFF_PAKE,
+  HANDOFF_ACK, HANDOFF_ATTEMPTS, HANDOFF_BUSY, HANDOFF_CANCEL, HANDOFF_DATA, HANDOFF_DONE, HANDOFF_HAVE, HANDOFF_HELLO, HANDOFF_MANIFEST, HANDOFF_OFFER, HANDOFF_PAKE,
   HANDOFF_PIECE_BYTES, HANDOFF_RELEASE, HANDOFF_REQUEST, HANDOFF_TIMINGS, HANDOFF_VERIFIED, HANDOFF_WINDOW,
   filePartDigest, filePartName, fromBase64Url, handoffAckFrame, handoffAttemptAllowed, handoffAttemptFailed, handoffBusyFrame,
   handoffCancelFrame, handoffContext, handoffDataFrame, handoffDigest, handoffDoneFrame, handoffEphemeral, handoffHaveFrames, handoffHelloFrame,
@@ -12,7 +12,7 @@ import {
 } from "@ghostly/core";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { HandoffPasswordError, startPakeGiver, startPakeTaker, type HandoffVerifier, type PakeGiver, type PakeTaker } from "./handoffPake";
-import { MAX_EARLIER_SETS, forkTimes, isEarlierSet, type DeviceAttempts, type DevicePatch, type DeviceRecord, type EarlierDeviceSet, type HeldFile, type LeftFile, type StoredDeviceState } from "./state";
+import { MAX_EARLIER_SETS, MAX_FETCH_FILES, forkTimes, isEarlierSet, isFetchFile, type DeviceAttempts, type DevicePatch, type DeviceRecord, type EarlierDeviceSet, type FetchFile, type HeldFile, type LeftFile, type StoredDeviceState } from "./state";
 import type { TurnOutcome } from "./turn";
 import type { HandoffTakerFacts } from "./handoffWallets";
 
@@ -81,6 +81,11 @@ export interface HandoffView {
   failure?: HandoffFailure;
   /** Seconds until the other device may try again (`locked-out`). */
   retry?: number;
+  /**
+   * The giver, after a wrong password: that device is refused now (15 with no success, WISP 06 § Authorizing a
+   * handoff), until the person lets it try again. Before that, "Let <device> try again" is not offered.
+   */
+  refused?: true;
   /** A push from the active device, waiting for Use here: about this many bytes. */
   offer?: number;
   /** The taker runs a newer database: the giver must update before it takes the profile back. */
@@ -137,8 +142,8 @@ export interface HandoffStaging {
   readonly database: string;
   /** The files this staging holds whole and checked. */
   held(): Promise<HandoffFile[]>;
-  /** A file is about to be written from its start. */
-  begin(id: string): Promise<void>;
+  /** Files about to be written from their start: all of a pass's at once, not one round trip each. */
+  begin(ids: readonly string[]): Promise<void>;
   append(id: string, offset: number, bytes: Uint8Array): Promise<void>;
   /** A file is whole and its digest checked: kept, and listed by `held`. */
   finish(file: HandoffFile): Promise<void>;
@@ -206,13 +211,20 @@ export interface GiverPorts extends Common {
    * not read yet. Said to the person on this device; the other device is told only that it is busy.
    */
   busy(taker?: HandoffTakerFacts): Promise<LocalBusy | BusyReport | null>;
+  /**
+   * The device set is changing here (a device being added, a move of the set): one change of the set at a time, so a
+   * handoff waits for it as for another move. The note of a grant that did not finish stays on this device only.
+   */
+  setChanging?(): boolean;
   /** The wallets that stay on this device in a handoff to `taker` (shown on this device's screen). */
   staying?(taker: HandoffTakerFacts): Promise<HandoffStay[]>;
   /**
    * Pass 1 is done: freeze. Stops the engine without a word to any contact, writes `releasing` with `patch`, and
-   * reloads into the gate. Only while the engine runs (pass 1). The wallets follow their plan for `taker`.
+   * reloads into the gate. Only while the engine runs (pass 1). The wallets follow their plan for `taker`. Why it stopped
+   * nothing, when a reason came after the last `busy` (a call that started ringing): the device stays active.
+   * `cancel`: a Cancel pressed while it runs (`QuiesceCancel`).
    */
-  quiesce?(patch: DevicePatch, taker?: HandoffTakerFacts): Promise<void>;
+  quiesce?(patch: DevicePatch, taker?: HandoffTakerFacts, cancel?: QuiesceCancel): Promise<BusyReport | null | void>;
   /**
    * Deletes the Breez databases of the wallets that moved (WISP 06 § Wallets), once the release is written. Each is
    * named from its phrase, so a device that took the profile back later would reopen a stale one.
@@ -222,6 +234,17 @@ export interface GiverPorts extends Common {
   backToActive?(stopped?: { failure: HandoffFailure; peer: string }): Promise<void>;
   /** A notice on this device: a pull with a wrong password. */
   notice?(kind: "wrong-password", device: string): void;
+}
+
+/**
+ * Cancel pressed on the giver while quiesce runs (its "Ready" step). The engine asks `asked()` just before it stops,
+ * and stops nothing once it says yes; it awaits `undo()` after `releasing` is written and before the pages start
+ * again, which puts the record back to `active` when Cancel came meanwhile. So no reload goes on with pass 2 after a
+ * Cancel the screen accepted.
+ */
+export interface QuiesceCancel {
+  asked(): boolean;
+  undo(): Promise<void>;
 }
 
 export interface TakerPorts extends Common {
@@ -252,16 +275,18 @@ const setAttempts = (record: DeviceRecord, attempts: Record<string, DeviceAttemp
  * The wrong passwords the giver counted, carried with its release (`a`): they replace this device's own. The giver was
  * the active device, so its list is the current one: each release carried the counts to it, and a count it started
  * again ("Let <device> try again", a right password) is gone from it, where this device's own copy still had it. A
- * release with no list (none counted there) leaves this device's own. A value that is no count is left out.
+ * release with no list (none counted there) leaves this device's own. A value that is no count is left out. The giver's
+ * clock stamped them: a lock-out lasts at most its hour by this device's clock, and a failure stamped later than now
+ * counts as now.
  */
-function mergedAttempts(record: DeviceRecord, carried: unknown): DevicePatch {
+function mergedAttempts(record: DeviceRecord, carried: unknown, now: number): DevicePatch {
   if (!carried || typeof carried !== "object" || Array.isArray(carried)) return {};
   const given: Record<string, DeviceAttempts> = {};
   for (const [key, value] of Object.entries(carried as Record<string, unknown>).slice(0, 16)) {
     const a = value as Partial<DeviceAttempts> | null;
     if (!/^[A-Za-z0-9_-]{43}$/.test(key) || slotOf(record, key) < 0 || !a || !Number.isSafeInteger(a.total) || (a.total as number) < 0 || !Array.isArray(a.recent) || !a.recent.every((at) => Number.isSafeInteger(at) && at >= 0)) continue;
-    const until = Number.isSafeInteger(a.until) ? a.until as number : 0;
-    given[key] = { recent: [...new Set(a.recent)].sort((x, y) => x - y).slice(-16), total: Math.min(1_000_000, a.total as number), ...(until ? { until } : {}) };
+    const until = Number.isSafeInteger(a.until) ? Math.min(a.until as number, now + HANDOFF_ATTEMPTS.hourMs) : 0;
+    given[key] = { recent: [...new Set(a.recent.map((at) => Math.min(at, now)))].sort((x, y) => x - y).slice(-16), total: Math.min(1_000_000, a.total as number), ...(until ? { until } : {}) };
   }
   return { handoffAttempts: given };
 }
@@ -297,6 +322,24 @@ function heldFilesOf(files: readonly HandoffFile[]): HeldFile[] {
   return [...byDigest.values()].sort((a, b) => b.size - a.size).slice(0, MAX_HELD_FILES);
 }
 
+/**
+ * What a `handoff-have` or `handoff-manifest` list read across frames (`more: true`) may hold before its last frame:
+ * entries (a digest, a part, a file id) and the characters of their names. Far above a profile's (some 35,000 files
+ * make about 70,000 entries); a list past either is not one this app sends, and ends the handoff as damaged.
+ */
+export const HANDOFF_LIST_MAX_ENTRIES = 500_000;
+export const HANDOFF_LIST_MAX_CHARS = 64 * 1024 * 1024;
+
+/** A list read so far: true while it stays within `HANDOFF_LIST_MAX_ENTRIES` and `HANDOFF_LIST_MAX_CHARS`. */
+function listFits(size: { entries: number; chars: number }, names: readonly string[]): boolean {
+  size.entries += names.length;
+  for (const name of names) size.chars += name.length;
+  return size.entries <= HANDOFF_LIST_MAX_ENTRIES && size.chars <= HANDOFF_LIST_MAX_CHARS;
+}
+const emptyHave = (): { d: string[]; p: Record<string, number>; size: { entries: number; chars: number } } => ({ d: [], p: {}, size: { entries: 0, chars: 0 } });
+const emptyManifest = (): { parts: HandoffPart[]; later: HandoffPart[]; ids: Record<string, string[]>; size: { entries: number; chars: number } } =>
+  ({ parts: [], later: [], ids: {}, size: { entries: 0, chars: 0 } });
+
 /** Which file ids each digest is. */
 function idsOf(files: readonly HandoffFile[]): Record<string, string[]> {
   const ids: Record<string, string[]> = {};
@@ -312,7 +355,18 @@ function idsOf(files: readonly HandoffFile[]): Record<string, string[]> {
  */
 const DEVICES_PART = "devices";
 function devicesBytes(record: DeviceRecord | null): Uint8Array | null {
-  return record?.earlierSets.length ? new TextEncoder().encode(JSON.stringify({ earlierSets: record.earlierSets })) : null;
+  if (!record?.earlierSets.length && !record?.fetchFiles?.length) return null;
+  // The files a move left for later on another device, not fetched here yet: the taker fetches them from there. The
+  // earlier sets always, empty or not: a taker from before `fetchFiles` reads only them, and refuses a part without.
+  return new TextEncoder().encode(JSON.stringify({ earlierSets: record.earlierSets, ...(record.fetchFiles?.length ? { fetchFiles: record.fetchFiles } : {}) }));
+}
+
+/** The giver's files to fetch a part `devices` carries: none for a part from before them, null for a part that is not one. */
+function givenFetchFiles(bytes: Uint8Array): FetchFile[] | null {
+  let files: unknown;
+  try { files = (JSON.parse(new TextDecoder().decode(bytes)) as { fetchFiles?: unknown } | null)?.fetchFiles; } catch { return null; }
+  if (files === undefined) return [];
+  return Array.isArray(files) && files.length <= MAX_FETCH_FILES && files.every(isFetchFile) ? files : null;
 }
 
 /**
@@ -330,15 +384,43 @@ function withEarlierSets(own: readonly EarlierDeviceSet[], bytes: Uint8Array): E
 /** Files over the taker's limit stay behind for later (WISP 06 § User experience, "Bring large files later"). */
 const isLater = (file: { size: number }, later: number | undefined): boolean => !!later && later > 0 && file.size > later;
 
+/**
+ * The monotonic clock a move's in-memory waits count on. The device clock (`now`) can step either way during a move (an
+ * NTP step, a clock set right by hand): a wait on it lasts as long as the clock went back, or ends at once when it went
+ * forward. What is written to the device record stays on the device clock, which a reload reads again.
+ */
+const elapsed = (): number => performance.now();
+
+/**
+ * A wait of `ms` that ends on its own timer: timers run on the monotonic clock, so a step of the device clock during
+ * it neither holds it for as long as the clock went back nor ends it at once. Its timer, as a sleep's, runs out.
+ */
+function timeLimit(ms: number): { readonly over: boolean; readonly reached: Promise<void> } {
+  let over = false;
+  const reached = new Promise<void>((resolve) => setTimeout(() => { over = true; resolve(); }, ms));
+  return { get over() { return over; }, reached };
+}
+
+/**
+ * How long ago a repeat stamp (`changedAt`, `saidAgainAt`) was taken, as of `now`. One dated after now was taken before
+ * the device clock went back: long ago, or progress and say-agains would stop for as long as the clock went back.
+ */
+const sinceStamp = (stamp: number, now: number): number => (stamp > now ? Infinity : now - stamp);
+
 // -- sending and receiving parts ------------------------------------------------------------------------------------
 
-interface OutPart { name: string; size: number; read(offset: number, length: number): Promise<Uint8Array> }
+export interface OutPart { name: string; size: number; read(offset: number, length: number): Promise<Uint8Array> }
+
+/** What a part's `read` throws once its file is gone from the profile (deleted while pass 1 ran): the part is not sent. */
+export class PartGone extends Error {
+  constructor() { super("The file is gone from the profile"); }
+}
 
 /**
  * Sends parts in sealed pieces, at most `HANDOFF_WINDOW` unconfirmed. `stop()` ends a run (the link dropped, a new
  * plan came): it returns `stopped`, and a new run starts from what the taker said it holds.
  */
-class PartSender {
+export class PartSender {
   private run = 0;
   private outstanding: { part: string; end: number }[] = [];
   private wake: (() => void)[] = [];
@@ -357,7 +439,9 @@ class PartSender {
       while (offset < part.size) {
         while (this.outstanding.length >= HANDOFF_WINDOW && run === this.run) await new Promise<void>((resolve) => this.wake.push(resolve));
         if (run !== this.run) return "stopped";
-        const piece = await part.read(offset, Math.min(HANDOFF_PIECE_BYTES, part.size - offset));
+        let piece: Uint8Array;
+        // Gone from the profile: the next part. The other device does not wait for it once a manifest no longer names it.
+        try { piece = await part.read(offset, Math.min(HANDOFF_PIECE_BYTES, part.size - offset)); } catch (error) { if (error instanceof PartGone) break; throw error; }
         if (run !== this.run) return "stopped";
         if (!piece.length) throw new Error("A part is shorter than it says");
         try { out(handoffDataFrame(part.name, offset, sealHandoffPiece(key, part.name, offset, piece))); } catch { this.stop(); return "stopped"; }
@@ -422,12 +506,14 @@ export class HandoffGiver {
   private secret: Uint8Array | null = null;
   private pake: PakeGiver | null = null;
   private have: { d: Set<string>; p: Record<string, number> } | null = null;
-  private haveBuffer: { d: string[]; p: Record<string, number> } = { d: [], p: {} };
+  private haveBuffer = emptyHave();
   private sender: PartSender;
   private planned: { total: number; later: number; parts: HandoffPart[] } | null = null;
   private failure: HandoffFailure | undefined;
   /** What a failure about one wallet names. */
   private failed: { wallet?: string; expiresAt?: number } = {};
+  /** The wrong password (`failure: "password"`) left that device refused. */
+  private refused = false;
   private stays: HandoffStay[] = [];
   private retry: number | undefined;
   private newer = false;
@@ -461,7 +547,8 @@ export class HandoffGiver {
       return;
     }
     if (!record || handoff?.role !== "releasing" || !handoff.peer || !handoff.id) return;
-    this.peer = handoff.peer; this.id = handoff.id; this.turn = handoff.from ?? record.turn;
+    // The name too: pass 2's screen and "Moving to <device>" come after this reload.
+    this.peer = handoff.peer; this.id = handoff.id; this.turn = handoff.from ?? record.turn; this.deviceName = name(record, handoff.peer);
     this.secret = handoff.secret ? fromBase64Url(handoff.secret) : null;
     this.newer = handoff.newer === true;
     if (record.state === "standby" && handoff.release) { this.phase = "released"; this.changed(); return; }
@@ -478,7 +565,7 @@ export class HandoffGiver {
   }
 
   view(): HandoffView | null {
-    if (this.phase === "idle" || !this.peer) return this.failure && this.peer ? { role: "giver", device: this.deviceName, key: this.peer, step: "failed", bytes: 0, total: 0, failure: this.failure, ...(this.retry ? { retry: this.retry } : {}), ...this.failedDetail() } : null;
+    if (this.phase === "idle" || !this.peer) return this.failure && this.peer ? { role: "giver", device: this.deviceName, key: this.peer, step: "failed", bytes: 0, total: 0, failure: this.failure, ...(this.retry ? { retry: this.retry } : {}), ...(this.refused && this.failure === "password" ? { refused: true as const } : {}), ...this.failedDetail() } : null;
     const confirmed = [...this.sender.confirmed.values()].reduce((a, b) => a + b, 0);
     const step: HandoffView["step"] = this.phase === "offered" ? "connecting" : this.phase === "authorizing" ? "authorizing" : this.paused ? "paused" : this.phase === "pass1" ? "copying"
       : this.phase === "quiescing" ? "ready" : this.phase === "pass2" ? "rest" : this.phase === "released" ? "switching" : "failed";
@@ -528,6 +615,7 @@ export class HandoffGiver {
       const record = await this.ports.records.read();
       if (!record || record.state !== "active") throw new Error("handoff-refused: Only the active device moves the profile.");
       if (slotOf(record, key) < 0) throw new Error("handoff-refused: That device is not one of this profile's.");
+      if (this.ports.setChanging?.()) throw new Error("handoff-busy: Another move is in progress.");
       const busy = reportOf(await this.ports.busy(this.takerFacts(key)));
       // The wallet a refusal is about goes in the message, between colons, for the screen to name it.
       if (busy) throw new Error(`handoff-${busy.why}:${busy.wallet ? `${busy.wallet}:` : ""} This device cannot move the profile now.`);
@@ -563,22 +651,57 @@ export class HandoffGiver {
     if (this.phase === "offered" && this.id) this.out(handoffOfferFrame(this.turn, this.id, this.offerBytes));
   }
 
-  /** Cancel: before quiesce nothing changed; in pass 2 the device is active again. Never once the release is signed. */
+  /**
+   * Cancel: before quiesce nothing changed; at Ready (quiesce running) the record goes back to `active`, the same as
+   * in pass 2, where the device is active again. Never once the release is signed.
+   */
   cancel(): Promise<void> {
+    // Said at once, not behind the queue: a quiesce that runs or waits to run stops nothing, or undoes its write
+    // before the pages start again (`QuiesceCancel`).
+    if (this.phase === "pass1" || this.phase === "quiescing") this.cancelAsked = true;
     return this.exclusive(async () => {
       if (this.phase === "idle" || this.phase === "released" || this.phase === "failed") return;
       if (this.peer && this.ports.links.live(this.peer)) this.out(handoffCancelFrame("cancelled"));
-      if (this.phase === "pass2") { await this.backToActive(); return; }
+      // Its note says it was cancelled after the reload, not that the connection dropped (`backToActive`'s default).
+      if (this.phase === "pass2") { this.failure = "cancelled"; await this.backToActive(); return; }
+      // Quiesce came back before this ran (it holds the queue): `releasing` may be written, and goes back.
+      if (this.phase === "quiescing") await this.undoQuiesce();
       this.reset("cancelled");
     });
   }
 
-  /** "Let <device> try again": the count of wrong passwords of that device starts again. */
-  async allowAgain(key: string): Promise<void> {
+  /** Cancel pressed, or the taker's cancel received, while quiesce runs or waits to: what it hands the engine. */
+  private cancelAsked = false;
+  /** The cancel came from the taker (`cancelledThere`), with what this device then says: it is not told back. */
+  private cancelThere: HandoffFailure | null = null;
+
+  /**
+   * Cancel at Ready: the `releasing` this handoff's quiesce wrote goes back to `active`, with a note that says
+   * it was cancelled after the reload (`resume`). No release was signed (only pass 2 signs one), so the taker holds nothing
+   * that takes the turn: the move stops there, as a Cancel in pass 2 stops it.
+   */
+  private async undoQuiesce(failure: HandoffFailure = "cancelled"): Promise<void> {
     const record = await this.ports.records.read();
-    if (!record?.handoffAttempts?.[key]) return;
-    const { [key]: _, ...rest } = record.handoffAttempts;
-    await this.ports.records.amend({ handoffAttempts: rest });
+    const handoff = record?.handoff;
+    if (record?.state !== "releasing" || handoff?.role !== "releasing" || handoff.id !== this.id || !this.peer) return;
+    await this.ports.records.move("active", { handoff: { role: "releasing", step: `${STOPPED_STEP}${failure}`, peer: this.peer, at: this.now() } });
+  }
+
+  /**
+   * "Let <device> try again": the count of wrong passwords of that device starts again. The wrong password it was
+   * offered for is answered: the screen shows it no more (it stayed, and the press looked like it did nothing).
+   */
+  allowAgain(key: string): Promise<void> {
+    return this.exclusive(async () => {
+      const record = await this.ports.records.read();
+      if (record?.handoffAttempts?.[key]) {
+        const { [key]: _, ...rest } = record.handoffAttempts;
+        await this.ports.records.amend({ handoffAttempts: rest });
+      }
+      if (this.phase !== "idle" || this.peer !== key || this.failure !== "password") return;
+      this.failure = undefined;
+      this.changed();
+    });
   }
 
   /** The link to `key` opened (a new session) or closed. */
@@ -589,7 +712,7 @@ export class HandoffGiver {
         this.sender.stop();
         // Before quiesce a drop pauses (the taker says what it holds when it is back). In pass 2 this device is frozen:
         // a link that does not come back within a minute makes it the active one again (WISP 06 § States and events).
-        if (this.phase === "authorizing") this.reset("dropped");
+        if (this.phase === "authorizing") await this.unproved(key);
         if (this.phase === "pass2") this.arm(HANDOFF_TIMINGS.idleMs, () => this.backToActive());
         this.changed();
         return;
@@ -614,6 +737,8 @@ export class HandoffGiver {
 
   /** When the taker last sent anything on this handoff: a frame of any kind, acknowledgements included. */
   private heardAt = 0;
+  /** The same moment on the monotonic clock (`elapsed`): what the stuck watch counts from. */
+  private heardSteady = 0;
   private stuckTimer: ReturnType<typeof setInterval> | undefined;
   /** Pass 2's parts are all confirmed: from here its own wait (`verifiedMs`) applies. */
   private passDone = false;
@@ -624,8 +749,11 @@ export class HandoffGiver {
    */
   private watchStuck(): void {
     clearInterval(this.stuckTimer);
-    this.heardAt = this.now();
+    this.heard();
     this.stuckTimer = setInterval(() => void this.exclusive(async () => {
+      // The last frame dated again from the monotonic time since: a step of the device clock either way since then
+      // neither holds this wait for as long as the clock went back nor fails the move as stalled at once.
+      this.heardAt = this.now() - (elapsed() - this.heardSteady);
       const copying = this.phase === "pass1" || (this.phase === "pass2" && !this.passDone);
       if (!copying || this.stopped) { clearInterval(this.stuckTimer); return; }
       if (this.now() - this.heardAt < HANDOFF_TIMINGS.stuckMs) return;
@@ -637,17 +765,33 @@ export class HandoffGiver {
   }
 
   receive(from: string, frame: DeviceFrame): Promise<void> {
+    if (frame.t === HANDOFF_CANCEL) this.cancelledThere(from, frame);
     return this.exclusive(() => this.handle(from, frame)).catch(() => {});
   }
 
   /**
-   * A turn read on this standby found the record of `key` at `turn`: the device it released to took the turn, which is
-   * what the `handoff-done` would have said. That frame goes once, as the taker reloads, and can be lost; without this
-   * the screen said "Moving to …" for good, with no Use here, until that device offered the profile back.
+   * The taker's cancel in pass 1 or at Ready is said at once, not behind the queue, as a Cancel pressed here is
+   * (`cancel`): a quiesce that runs or waits to run holds the queue, and would otherwise stop the pages, reload into the
+   * gate and go on with pass 2 for a taker that gave up. Only from this handoff's taker, on its own device link (`from`
+   * is the link's key, as `handle` checks it); the frame's own turn in the queue resets this device as before.
    */
-  turnTaken(key: string, turn: number): Promise<void> {
+  private cancelledThere(from: string, frame: DeviceFrame): void {
+    const why = readHandoffCancel(frame);
+    if (this.stopped || why === null || !this.peer || from !== this.peer || (this.phase !== "pass1" && this.phase !== "quiescing")) return;
+    this.cancelAsked = true;
+    this.cancelThere ??= why === "stalled" ? "stalled" : "cancelled";
+  }
+
+  /**
+   * A turn read on this standby found a record at `turn`: the device it released to took the turn, which is
+   * what the `handoff-done` would have said. That frame goes once, as the taker reloads, and can be lost; without this
+   * the screen said "Moving to …" for good, with no Use here, until that device offered the profile back. Another
+   * device's record at the release's turn or above (a forced takeover that won) ends the release too: the taker steps
+   * back from it, and the screen and a Take over follow the record's active device, not the one released to.
+   */
+  turnTaken(turn: number): Promise<void> {
     return this.exclusive(async () => {
-      if (this.stopped || this.phase !== "released" || key !== this.peer || turn <= this.turn) return;
+      if (this.stopped || this.phase !== "released" || turn <= this.turn) return;
       await this.taken();
     }).catch(() => {});
   }
@@ -663,7 +807,7 @@ export class HandoffGiver {
   private async handle(from: string, frame: DeviceFrame): Promise<void> {
     if (this.stopped) return;
     // Only this handoff's own frames count as the taker being there.
-    if (from === this.peer && frame.t.startsWith("handoff-")) this.heardAt = this.now();
+    if (from === this.peer && frame.t.startsWith("handoff-")) this.heard();
     switch (frame.t) {
       case HANDOFF_HELLO: return this.onHello(from, frame);
       case HANDOFF_REQUEST: return this.onRequest(from, frame);
@@ -734,6 +878,7 @@ export class HandoffGiver {
     if (slotOf(record, from) < 0) return busy("refused", 0);
     const pushed = this.phase === "offered" && from === this.peer && request.id === this.id;
     if (this.phase !== "idle" && this.phase !== "failed" && !pushed) return busy("handoff");
+    if (this.ports.setChanging?.()) return busy("handoff");
     const session = this.sessionFor(from);
     if (!session?.peer) return busy("handoff", 5);
     // Why is said on this device; the other one is told it is busy, and that a call is on when one is (`wireWhy`).
@@ -748,6 +893,9 @@ export class HandoffGiver {
     if (versions.older) return busy("older", 0);
     if (!pushed) {
       const allowed = handoffAttemptAllowed(record.handoffAttempts?.[from], this.now());
+      // A refused device asks again: "Let <device> try again" is offered here once more. The offer that came with its
+      // fifteenth wrong password is not kept across a restart, nor by the device the profile moved to with its count.
+      if (allowed === "refused") { this.peer = from; this.deviceName = name(record, from); this.failure = "password"; this.failed = {}; this.refused = true; this.changed(); }
       if (allowed !== "ok") return busy(allowed, allowed === "refused" ? 0 : handoffRetryAfter(record.handoffAttempts?.[from], this.now()));
       // A pull is counted as a try when it is asked for, before anything is answered, and taken back only when its
       // proof holds: a device that asks and never proves (holding this device in `authorizing`) spends its tries.
@@ -775,18 +923,18 @@ export class HandoffGiver {
       const verifier = await this.ports.verifier();
       if (!verifier) { this.out(handoffBusyFrame("refused", 0), from); this.reset("refused"); return; }
       // The try was counted with the request (`onRequest`).
-      try { this.pake = await startPakeGiver(verifier, pake.m!); } catch { this.wrongPassword(from); return; }
+      try { this.pake = await startPakeGiver(verifier, pake.m!); } catch { await this.wrongPassword(from); return; }
       this.out(handoffPakeFrame({ n: 2, m: this.pake.second }), from);
-      this.arm(HANDOFF_TIMINGS.idleMs, () => this.reset("dropped"));
+      this.arm(HANDOFF_TIMINGS.idleMs, () => this.unproved(from));
       return;
     }
     if (pake.n !== 3 || !this.pake) return;
     const giver = this.pake;
     this.pake = null;
-    if (pake.wrong) { this.wrongPassword(from); return; }
+    if (pake.wrong) { await this.wrongPassword(from); return; }
     let key: Uint8Array;
     try { key = await giver.finish(pake.m!, pake.c!, handoffContext(this.ports.turnAddress, this.ports.ownKey, fromBase64Url(from), session.transcript)); }
-    catch (error) { if (error instanceof HandoffPasswordError) { this.wrongPassword(from); return; } throw error; }
+    catch (error) { if (error instanceof HandoffPasswordError) { await this.wrongPassword(from); return; } throw error; }
     // The proof held: this device's count goes (no count is a fresh start).
     const record = await this.ports.records.read();
     const attempts = record ? setAttempts(record, record.handoffAttempts) : {};
@@ -795,10 +943,23 @@ export class HandoffGiver {
     this.authorized(session, key);
   }
 
-  private wrongPassword(from: string): void {
+  private async wrongPassword(from: string): Promise<void> {
     this.out(handoffCancelFrame("password"), from);
     this.ports.notice?.("wrong-password", this.deviceName);
-    this.reset("password");
+    // The try was counted with the request: was it the one that leaves this device refused?
+    const record = await this.ports.records.read();
+    this.reset("password", handoffAttemptAllowed(record?.handoffAttempts?.[from], this.now()) === "refused");
+  }
+
+  /**
+   * A pull that ends in `authorizing` with no proof (its link closed, or the minute out). Past the second message the
+   * taker could check its password on it alone, so stopping there is a guess like a wrong password, and said as one;
+   * before it, the move just stopped. The try stays counted either way.
+   */
+  private async unproved(from: string): Promise<void> {
+    if (this.phase !== "authorizing") return;
+    if (this.pake) await this.wrongPassword(from);
+    else this.reset("dropped");
   }
 
   /** The proof held (a pull) or the person agreed (a push): the first session's key, and pass 1. */
@@ -819,11 +980,17 @@ export class HandoffGiver {
     // An earlier attempt the taker did not see end, while this device offers a new one: the offer again.
     if (this.phase === "offered") { if (from === this.peer && !have.more) this.offer(); return; }
     if (from !== this.peer || (this.phase !== "pass1" && this.phase !== "pass2")) return;
+    if (!listFits(this.haveBuffer.size, [...have.d, ...Object.keys(have.p)])) {
+      this.haveBuffer = emptyHave();
+      this.out(handoffCancelFrame("damaged"));
+      if (this.phase === "pass2") { this.failure = "damaged"; await this.backToActive(); } else this.reset("damaged");
+      return;
+    }
     this.haveBuffer.d.push(...have.d);
     Object.assign(this.haveBuffer.p, have.p);
     if (have.more) return;
     this.have = { d: new Set(this.haveBuffer.d), p: this.haveBuffer.p };
-    this.haveBuffer = { d: [], p: {} };
+    this.haveBuffer = emptyHave();
     const session = this.sessionFor(from);
     if (!session?.key || !session.peer) return;
     void this.sendPass(session).catch(() => this.reset("failed"));
@@ -836,14 +1003,37 @@ export class HandoffGiver {
     // Pass 2 is under way: its own wait (no `handoff-verified` within ten minutes) replaces the wait for the taker.
     if (pass === 2) this.arm(HANDOFF_TIMINGS.verifiedMs, () => this.backToActive());
     const later = session.peer!.later;
-    const files = await this.ports.source.files();
+    const own = await this.ports.source.files();
     const held = this.have!.d;
+    // A file an earlier move left for later on another device, not fetched here yet, that the taker holds (moved back to
+    // the device that has it): named as any file it holds, so it is copied in there from its frozen copy, not dropped
+    // with it. Never read here. The rest go in the part `devices` (`devicesBytes`).
+    const ownIds = new Set(own.map((file) => file.id));
+    const fetching = ((await this.ports.records.read().catch(() => null))?.fetchFiles ?? [])
+      .filter((file) => held.has(file.sha256))
+      .flatMap((file) => file.ids.filter((id) => !ownIds.has(id)).map((id) => ({ id, size: file.size, sha256: file.sha256 })));
+    const files = [...own, ...fetching];
     const behind = fileParts(files.filter((file) => isLater(file, later) && !held.has(file.sha256)));
     const send = fileParts(files.filter((file) => !held.has(file.sha256) && !isLater(file, later)));
     const byDigest = new Map(files.map((file) => [file.sha256, file]));
     const out: OutPart[] = send.map(([partName, size, digest]) => {
-      const file = byDigest.get(digest)!;
-      return { name: partName, size, read: (offset, length) => this.ports.source.read(file.id, offset, length) };
+      let file = byDigest.get(digest)!;
+      return {
+        name: partName, size,
+        read: async (offset, length) => {
+          try { return await this.ports.source.read(file.id, offset, length); } catch {
+            // Pass 1 runs while the profile is in use: a chat or a message deleted meanwhile (here, or for everyone by a
+            // contact) takes its file. A record of the same bytes still listed is read (this one again, should it still
+            // be there: a read that fails twice fails the move); none left, the part is gone and the move goes on without
+            // it (pass 2's manifest, made from the frozen profile, does not name it). It was "That file is not on this
+            // device", and the whole move failed (bug hunt, 2026-11-28).
+            const other = (await this.ports.source.files()).find((listed) => listed.sha256 === digest && listed.size === size);
+            if (!other) throw new PartGone();
+            file = other;
+            return this.ports.source.read(file.id, offset, length);
+          }
+        },
+      };
     });
     const parts = [...send];
     if (pass === 2) {
@@ -863,6 +1053,7 @@ export class HandoffGiver {
     this.planned = { total: parts.reduce((sum, part) => sum + part[1], 0), later: behind.reduce((sum, part) => sum + part[1], 0), parts };
     this.laterParts = behind;
     this.allFiles = files;
+    this.ownFiles = own;
     for (const frame of handoffManifestFrames({ pass, parts, later: behind, ids: idsOf(files) })) this.out(frame);
     this.paused = false;
     this.changed();
@@ -889,6 +1080,8 @@ export class HandoffGiver {
   private stallTimer: ReturnType<typeof setInterval> | undefined;
   private laterParts: HandoffPart[] = [];
   private allFiles: HandoffFile[] = [];
+  /** The files with their bytes on this device: what its frozen copy holds once it releases. */
+  private ownFiles: HandoffFile[] = [];
 
   /** Pass 1 confirmed: freeze, write `releasing`, reload. The engine does the stopping (`GiverPorts.quiesce`). */
   private async quiesce(): Promise<void> {
@@ -897,16 +1090,30 @@ export class HandoffGiver {
     const why = reportOf(await this.ports.busy(taker));
     if (why?.why === "payment") {
       // A payment is going through: up to 30 seconds, then "A payment is still going through".
-      const deadline = this.now() + HANDOFF_TIMINGS.paymentMs;
-      while (this.now() < deadline && reportOf(await this.ports.busy(taker))?.why === "payment") await new Promise((resolve) => setTimeout(resolve, 1_000));
+      const limit = timeLimit(HANDOFF_TIMINGS.paymentMs);
+      while (!limit.over && reportOf(await this.ports.busy(taker))?.why === "payment") await new Promise((resolve) => setTimeout(resolve, 1_000));
       const still = reportOf(await this.ports.busy(taker));
       if (still) { this.out(handoffBusyFrame(wireWhy(still), 30)); this.reset(still.why === "payment" ? "payment" : this.failWith(still)); return; }
     } else if (why) { this.out(handoffBusyFrame(wireWhy(why), 30)); this.reset(this.failWith(why)); return; }
+    // Cancel pressed while the checks above ran: nothing stops (its own turn in the queue resets this).
+    if (this.cancelAsked) return;
     this.phase = "quiescing";
     this.changed();
-    await this.ports.quiesce({
+    const late = await this.ports.quiesce({
       handoff: { role: "releasing", step: "pass2", id: this.id!, peer: this.peer!, from: this.turn, secret: toBase64Url(this.secret!), at: this.now(), ...(this.newer ? { newer: true as const } : {}) },
-    }, taker);
+    }, taker, { asked: () => this.cancelAsked, undo: async () => { if (this.cancelAsked) await this.undoQuiesce(this.cancelThere ?? "cancelled"); } });
+    // Cancel pressed here, or the taker's cancel, while it ran: the engine stopped nothing, or put the record back before
+    // the reload. A taker that did not cancel is told when the link is still up; otherwise its next word finds this
+    // device active and is answered with a cancel.
+    if (this.cancelAsked) {
+      const failure = this.cancelThere ?? "cancelled";
+      if (!this.cancelThere && this.peer && this.ports.links.live(this.peer)) this.out(handoffCancelFrame("cancelled"));
+      await this.undoQuiesce(failure).catch(() => {});
+      this.reset(failure);
+      return;
+    }
+    // A call came after the check above, while the engine got ready to stop: it stopped nothing, and the move waits.
+    if (late) { this.out(handoffBusyFrame(wireWhy(late), 30)); this.reset(this.failWith(late)); }
   }
 
   private async onVerified(from: string, frame: DeviceFrame): Promise<void> {
@@ -923,8 +1130,8 @@ export class HandoffGiver {
     if (toSlot < 0) return;
     const signed = await signTurnRelease(this.ports.turnAddress, this.turn + 1, fromSlot, toSlot, fromBase64Url(from), h, (bytes) => this.ports.sign(bytes));
     const release = { turn: this.turn + 1, to: from, h: toBase64Url(h), s: toBase64Url(signed.signature) };
-    const heldFiles = heldFilesOf(this.allFiles);
-    const leftFiles: LeftFile[] = this.allFiles.filter((file) => later.has(file.sha256)).map((file) => ({ sha256: file.sha256, size: file.size, where: file.id }));
+    const heldFiles = heldFilesOf(this.ownFiles);
+    const leftFiles: LeftFile[] = this.ownFiles.filter((file) => later.has(file.sha256)).map((file) => ({ sha256: file.sha256, size: file.size, where: file.id }));
     // Standby first, durably: from this write on this device is on standby, whether the frame below arrives or not.
     await this.ports.records.move("standby", {
       // What it gave is still here, frozen: the copy a forced takeover starts from if the taker is lost (WISP 06).
@@ -961,11 +1168,14 @@ export class HandoffGiver {
   private begin(key: string, id: string, record: DeviceRecord): void {
     this.peer = key; this.id = id; this.turn = record.turn; this.deviceName = name(record, key);
     this.failure = undefined; this.failed = {}; this.stays = []; this.retry = undefined; this.have = null; this.planned = null; this.pake = null; this.secret = null; this.bundleMade = null;
+    this.cancelAsked = false; this.cancelThere = null;
+    // A list cut off as an earlier handoff stopped is not part of this one's.
+    this.haveBuffer = emptyHave();
     this.offerHellos.clear();
     this.sender = new PartSender(this.now);
   }
 
-  private reset(failure: HandoffFailure): void {
+  private reset(failure: HandoffFailure, refused = false): void {
     this.sender.stop();
     clearInterval(this.stallTimer);
     clearInterval(this.stuckTimer);
@@ -973,7 +1183,9 @@ export class HandoffGiver {
     if (this.timer) clearTimeout(this.timer);
     this.phase = "idle";
     this.failure = failure;
-    this.pake = null; this.have = null; this.planned = null; this.secret = null; this.bundleMade = null;
+    this.refused = refused;
+    this.cancelAsked = false; this.cancelThere = null;
+    this.pake = null; this.have = null; this.haveBuffer = emptyHave(); this.planned = null; this.secret = null; this.bundleMade = null;
     this.changed();
   }
 
@@ -1024,11 +1236,17 @@ export class HandoffGiver {
 
   private changedAt = 0;
   private changedSoon(): void {
-    if (this.now() - this.changedAt > 250) this.changed();
+    if (sinceStamp(this.changedAt, this.now()) > 250) this.changed();
   }
   private changed(): void {
     this.changedAt = this.now();
     try { this.ports.onChange?.(this.view()); } catch { /* a listener's own trouble */ }
+  }
+
+  /** A frame of this handoff from the taker came now. */
+  private heard(): void {
+    this.heardAt = this.now();
+    this.heardSteady = elapsed();
   }
 
   private exclusive<T>(work: () => Promise<T>): Promise<T> {
@@ -1077,7 +1295,7 @@ export class HandoffTaker {
   private staging: HandoffStaging | null = null;
   private later = 0;
   private offerBytes = 0;
-  private manifestBuffer: { parts: HandoffPart[]; later: HandoffPart[]; ids: Record<string, string[]> } = { parts: [], later: [], ids: {} };
+  private manifestBuffer = emptyManifest();
   private pass: 1 | 2 = 1;
   private incoming = new Map<string, InPart>();
   /** Every file id of the giver, by digest, as the manifests said. */
@@ -1159,6 +1377,21 @@ export class HandoffTaker {
     return this.exclusive(async () => {
       if (this.phase === "verified" || this.phase === "installing" || this.phase === "settling" || this.phase === "unsettled" || this.phase === "done") return;
       if (this.peer && this.ports.links.live(this.peer)) this.out(handoffCancelFrame("cancelled"));
+      // An offer declined here failed nothing: this device goes back to idle (the giver still says it stopped).
+      if (this.phase === "offer") { await this.end(); this.failure = undefined; this.retry = undefined; this.changed(); return; }
+      await this.giveUp("cancelled");
+    });
+  }
+
+  /**
+   * A forced takeover here (`takeover.ts`), before it writes: a pull with no release ends, verified or not, and its
+   * staging goes whole. The takeover runs the copy this device holds, and its note takes the place of the pull's, so
+   * nothing would name that staging for the drop at start or a later pull. One that holds a release is not touched.
+   */
+  abandon(): Promise<void> {
+    return this.exclusive(async () => {
+      if (this.phase === "installing" || this.phase === "settling" || this.phase === "unsettled" || this.phase === "done") return;
+      if (this.phase !== "idle" && this.phase !== "failed" && this.peer && this.ports.links.live(this.peer)) this.out(handoffCancelFrame("cancelled"));
       await this.giveUp("cancelled");
     });
   }
@@ -1180,6 +1413,8 @@ export class HandoffTaker {
       else await this.exclusive(() => this.install(record));
       return;
     }
+    // A staging kept for Try again goes after 24 hours at the latest, whether or not another pull comes (WISP 06).
+    if (handoff.step === "stopped" && handoff.staging && (handoff.at === undefined || this.now() - handoff.at >= HANDOFF_TIMINGS.stagingMs)) await this.dropStaging();
     if (!takes(record.state) || handoff.step === "stopped") return;
     // Verified before the reload, and no release yet: the staged state is whole. It asks for the release again.
     if (handoff.step === "verified" && handoff.h && handoff.staging && this.secret) {
@@ -1226,7 +1461,7 @@ export class HandoffTaker {
   private async handle(from: string, frame: DeviceFrame): Promise<void> {
     if (this.stopped) return;
     // Only this handoff's own frames count as the giver being there.
-    if (from === this.peer && frame.t.startsWith("handoff-")) this.heardAt = this.now();
+    if (from === this.peer && frame.t.startsWith("handoff-")) this.heard();
     switch (frame.t) {
       case HANDOFF_OFFER: {
         const offer = readHandoffTurnFrame(frame);
@@ -1346,7 +1581,25 @@ export class HandoffTaker {
     }
     // The giver says hello without this handoff's id: it holds none, so it never released (a release is written into
     // its record, with the id, before it is sent) and went back to active. Nothing to wait for; staged files stay.
-    if ((this.phase === "receiving" || this.phase === "verified") && hello.id !== this.id) await this.giveUp("cancelled");
+    if ((this.phase === "receiving" || this.phase === "verified") && hello.id !== this.id) { await this.giveUp("cancelled"); return; }
+    // The giver says hello for the handoff this device gave up before any release: its cancel was lost, or reached the
+    // giver as it froze, and the giver went on with pass 2 after its reload. The cancel again, as the giver answers what
+    // a taker holds for a handoff it no longer runs: the giver is the active device at once, not after its own wait. The
+    // record decides, not this session: a page that reloaded since holds no failure, and its stopped note is enough.
+    if ((this.phase === "idle" || this.phase === "failed") && this.id && hello.id === this.id) await this.cancelAgain(hello.id);
+  }
+
+  /**
+   * `handoff-cancel` for the handoff `id` this device gave up, with why it did. Only while its record still names that
+   * handoff, stopped and holding no release: a taker that took a release never cancels (the giver would not count it).
+   * After a reload this session knows no why: `cancelled`.
+   */
+  private async cancelAgain(id: string): Promise<void> {
+    const record = await this.ports.records.read().catch(() => null);
+    const handoff = record?.handoff;
+    if (!record || !takes(record.state) || handoff?.role !== "taking" || handoff.id !== id || handoff.step !== "stopped" || handoff.release) return;
+    const failure = this.failure;
+    this.out(handoffCancelFrame(failure === "stalled" || failure === "damaged" || failure === "room" || failure === "password" ? failure : failure === "older" ? "version" : "cancelled"));
   }
 
   private async onPake(from: string, frame: DeviceFrame): Promise<void> {
@@ -1406,6 +1659,8 @@ export class HandoffTaker {
   private lastDataAt = 0;
   /** When the giver last sent anything on this handoff. */
   private heardAt = 0;
+  /** The same moment on the monotonic clock (`elapsed`): what the stuck watch counts from. */
+  private heardSteady = 0;
   private idleTimer: ReturnType<typeof setInterval> | undefined;
   /**
    * Nothing has arrived for a minute while parts are still to come and the link is open: what is here is said again,
@@ -1414,8 +1669,11 @@ export class HandoffTaker {
   private watchIdle(): void {
     clearInterval(this.idleTimer);
     this.lastDataAt = this.now();
-    this.heardAt = this.now();
+    this.heard();
     this.idleTimer = setInterval(() => void this.exclusive(async () => {
+      // The last frame dated again from the monotonic time since: a step of the device clock either way since then
+      // neither holds the stuck wait for as long as the clock went back nor fails the move as stalled at once.
+      this.heardAt = this.now() - (elapsed() - this.heardSteady);
       if (this.phase !== "receiving") { clearInterval(this.idleTimer); return; }
       // Nothing from the giver for too long, the link up or not (WISP 06 § States and events): the copy stopped. The
       // giver is told when the link lets it; the staged files stay for Try again.
@@ -1446,12 +1704,31 @@ export class HandoffTaker {
   private async onManifest(from: string, frame: DeviceFrame): Promise<void> {
     const manifest = readHandoffManifest(frame);
     if (!manifest || from !== this.peer || this.phase !== "receiving") return;
+    const names = [...manifest.parts, ...manifest.later].map((part) => part[0] + part[2]);
+    for (const [digest, list] of Object.entries(manifest.ids)) names.push(digest, ...list);
+    if (!listFits(this.manifestBuffer.size, names)) { this.out(handoffCancelFrame("damaged")); await this.giveUp("damaged"); return; }
     this.manifestBuffer.parts.push(...manifest.parts);
     this.manifestBuffer.later.push(...manifest.later);
     Object.assign(this.manifestBuffer.ids, manifest.ids);
     if (manifest.more) return;
     const { parts, later, ids } = this.manifestBuffer;
-    this.manifestBuffer = { parts: [], later: [], ids: {} };
+    this.manifestBuffer = emptyManifest();
+    // A file id is one file: one listed under two digests would have two parts written into one staged file.
+    const digestOfId = new Map<string, string>();
+    for (const [digest, list] of Object.entries(ids)) {
+      for (const id of list) {
+        if ((digestOfId.get(id) ?? digest) !== digest) { this.out(handoffCancelFrame("damaged")); await this.giveUp("damaged"); return; }
+        digestOfId.set(id, digest);
+      }
+    }
+    // A part an earlier manifest named that this one does not, and not here whole: its file went from the giver's
+    // profile while pass 1 ran (`PartGone`). Waited for, pass 2 was never verified.
+    const named = new Set(parts.map((part) => part[0]));
+    for (const [partName, part] of [...this.incoming]) {
+      if (part.done || named.has(partName)) continue;
+      this.incoming.delete(partName);
+      if (part.id) await this.staging!.discard(part.id).catch(() => {});
+    }
     this.copyStarted = true;
     this.pass = manifest.pass;
     this.ids = ids;
@@ -1479,6 +1756,7 @@ export class HandoffTaker {
     }
     // This device said it held part of a bundle, and the giver made another: it is sending that one from the wrong byte.
     let saidOtherBundle = false;
+    const fresh: InPart[] = [];
     for (const [partName, size, digest] of parts) {
       const known = this.incoming.get(partName);
       if (known && known.size === size && known.sha256 === digest && !known.done) continue;
@@ -1486,10 +1764,14 @@ export class HandoffTaker {
       const fileDigest = filePartDigest(partName);
       const id = fileDigest ? ids[fileDigest]?.[0] : undefined;
       if (fileDigest && !id) { this.out(handoffCancelFrame("damaged")); await this.giveUp("damaged"); return; }
-      const part: InPart = { name: partName, size, sha256: digest, got: 0, hash: sha256.create(), ...(id ? { id } : { chunks: [] }) };
-      if (id) await this.staging!.begin(id);
-      this.incoming.set(partName, part);
-      if (size === 0) await this.partDone(part);
+      fresh.push({ name: partName, size, sha256: digest, got: 0, hash: sha256.create(), ...(id ? { id } : { chunks: [] }) });
+    }
+    // Every file of the pass begins at once: one at a time, 3,000 small files waited 1.6 to 2.6 s here (bug hunt, 2026-11-13).
+    const begun = fresh.flatMap((part) => (part.id ? [part.id] : []));
+    if (begun.length) await this.staging!.begin(begun);
+    for (const part of fresh) {
+      this.incoming.set(part.name, part);
+      if (part.size === 0) await this.partDone(part);
     }
     this.totals = { bytes: 0, total };
     this.changed();
@@ -1570,7 +1852,7 @@ export class HandoffTaker {
   private saidAgainAt = 0;
   /** `handoff-have` again, at most every two seconds. */
   private async sayAgain(): Promise<void> {
-    if (this.now() - this.saidAgainAt < 2_000) return;
+    if (sinceStamp(this.saidAgainAt, this.now()) < 2_000) return;
     this.saidAgainAt = this.now();
     await this.sendHave();
   }
@@ -1580,7 +1862,7 @@ export class HandoffTaker {
     if (part.retried) { this.out(handoffCancelFrame("damaged")); await this.giveUp("damaged"); return; }
     if (part.id) await this.staging!.discard(part.id).catch(() => {});
     this.incoming.set(part.name, { ...part, got: 0, hash: sha256.create(), retried: true, done: false, ...(part.id ? {} : { chunks: [] }) });
-    if (part.id) await this.staging!.begin(part.id);
+    if (part.id) await this.staging!.begin([part.id]);
     this.totals.bytes -= part.got;
     await this.sendHave();
   }
@@ -1607,11 +1889,21 @@ export class HandoffTaker {
     this.bundle = null; this.devices = null;
     const record = await this.ports.records.read();
     const earlierSets = devices ? withEarlierSets(record!.earlierSets, devices.bytes) : undefined;
-    if (earlierSets === null) { this.out(handoffCancelFrame("damaged")); await this.giveUp("damaged"); return; }
+    const given = devices ? givenFetchFiles(devices.bytes) : [];
+    if (earlierSets === null || given === null) { this.out(handoffCancelFrame("damaged")); await this.giveUp("damaged"); return; }
     this.h = h;
+    // The files left for later go with the install too: the profile this device runs fetches them from the giver
+    // (`handoffFiles.ts`), and Remove of that device says they are still there. So do the ones an earlier move left on
+    // another device that the giver had not fetched yet, from where they are; one copied in here is here.
+    const own = toBase64Url(this.ports.ownKey);
+    const copied = new Set(files.map((file) => file.sha256));
+    const fetchFiles: FetchFile[] = [
+      ...[...this.behind.values()].flatMap(([, size, digest]) => (this.ids[digest]?.length ? [{ sha256: digest, size, ids: this.ids[digest]!.slice(0, 64), on: this.peer! }] : [])),
+      ...given.filter((file) => file.on !== own && !copied.has(file.sha256)),
+    ].slice(0, MAX_FETCH_FILES);
     // The earlier sets go into this device's record with the same write, so the install carries them under the staged
     // name; kept should the handoff stop, as a staying device keeps its own (it delivers their frames all the same).
-    await this.ports.records.amend({ handoff: { ...record!.handoff!, step: "verified", h: toBase64Url(h), at: this.now() }, ...(earlierSets ? { earlierSets } : {}) });
+    await this.ports.records.amend({ handoff: { ...record!.handoff!, step: "verified", h: toBase64Url(h), at: this.now() }, ...(earlierSets ? { earlierSets } : {}), fetchFiles: fetchFiles.length ? fetchFiles : undefined });
     this.phase = "verified";
     this.out(await handoffVerifiedFrame(this.ports.turnAddress, this.turn + 1, h, { publicKey: this.ports.ownKey, sign: (bytes) => this.ports.sign(bytes) }));
     this.arm(HANDOFF_TIMINGS.releaseMs, () => this.askAgain());
@@ -1634,7 +1926,7 @@ export class HandoffTaker {
     if (this.timer) clearTimeout(this.timer);
     const record = await this.ports.records.read();
     if (!record || !takes(record.state)) return;
-    const taking = await this.ports.records.move("taking", { handoff: { ...record.handoff!, step: "install", release, at: this.now() }, ...mergedAttempts(record, frame.a) });
+    const taking = await this.ports.records.move("taking", { handoff: { ...record.handoff!, step: "install", release, at: this.now() }, ...mergedAttempts(record, frame.a, this.now()) });
     this.phase = "installing";
     this.changed();
     await this.install(taking);
@@ -1668,13 +1960,13 @@ export class HandoffTaker {
     this.changed();
     const fromSlot = slotOf(record, handoff.peer!), toSlot = record.ownSlot!;
     const turnRelease: TurnRelease = { from: fromSlot, to: toSlot, h: fromBase64Url(release.h), signature: fromBase64Url(release.s) };
-    const deadline = this.now() + HANDOFF_TIMINGS.settleMs;
+    const limit = timeLimit(HANDOFF_TIMINGS.settleMs);
     for (;;) {
       if (this.stopped) return;
-      if (this.now() >= deadline) { this.unsettled(); return; }
+      if (limit.over) { this.unsettled(); return; }
       // A take that throws (a store or network error) is a take with no answer: tried again, never the end of it.
       const call = this.taking ??= this.ports.take(turnRelease, release.turn).catch(() => null).finally(() => { this.taking = null; });
-      const outcome = await Promise.race([call, this.sleep(deadline - this.now()).then((): typeof NO_ANSWER => NO_ANSWER)]);
+      const outcome = await Promise.race([call, limit.reached.then((): typeof NO_ANSWER => NO_ANSWER)]);
       if (outcome === NO_ANSWER) {
         this.unsettled();
         // Still the keeper's: an answer that comes later is acted on, unless a Try again already waits for it.
@@ -1685,7 +1977,7 @@ export class HandoffTaker {
       // No good read, or a settle read a source did not answer: "Finishing: waiting for the network".
       this.phase = "settling";
       this.changed();
-      await this.sleep(Math.min(5_000, Math.max(0, deadline - this.now())));
+      await Promise.race([this.sleep(5_000), limit.reached]);
     }
   }
 
@@ -1757,11 +2049,27 @@ export class HandoffTaker {
     await ports.staging.revert(handoff.old, handoff.staging);
   }
 
-  /** The handoff ended without a release: the staged parts of pass 2 go, the staged files stay for a later try. */
+  /**
+   * The handoff ended without a release: the staged parts of pass 2 go. The staged files stay for a later try only after
+   * a copy that stalled or a device that did not answer; any other end deletes the whole staging (WISP 06 § Installing
+   * the staged state), so a standby holds none of the profile's files after a move it did not finish.
+   */
   private async giveUp(failure: HandoffFailure): Promise<void> {
     await this.end();
+    if (failure !== "stalled" && failure !== "unreachable") await this.dropStaging();
     this.failure = failure;
     this.changed();
+  }
+
+  /** The record's staging namespace goes, files and notes, and the record names none. Never one that holds a release. */
+  private async dropStaging(): Promise<void> {
+    const record = await this.ports.records.read().catch(() => null);
+    const handoff = record?.handoff;
+    this.staging = null;
+    if (!record || handoff?.role !== "taking" || !handoff.staging || handoff.release || handoff.staging === record.profile || !takes(record.state)) return;
+    // Not all of it gone: the record still names it, for the check at start and a later pull to drop it again.
+    if (!(await this.ports.staging.drop(handoff.staging).then(() => true, () => false))) return;
+    await this.ports.records.amend({ handoff: { ...handoff, staging: undefined } }).catch(() => {});
   }
 
   /** What ending a handoff before its release leaves: no timers, nothing of pass 2, the record's note stopped. */
@@ -1769,10 +2077,10 @@ export class HandoffTaker {
     if (this.timer) clearTimeout(this.timer);
     clearInterval(this.idleTimer);
     this.phase = "idle";
-    this.pake = null; this.bundle = null; this.devices = null; this.incoming.clear(); this.manifestBuffer = { parts: [], later: [], ids: {} };
+    this.pake = null; this.bundle = null; this.devices = null; this.incoming.clear(); this.manifestBuffer = emptyManifest();
     await this.staging?.dropRest().catch(() => {});
     const record = await this.ports.records.read().catch(() => null);
-    if (record?.handoff?.role === "taking" && takes(record.state)) await this.ports.records.amend({ handoff: { ...record.handoff, step: "stopped", secret: undefined } }).catch(() => {});
+    if (record?.handoff?.role === "taking" && takes(record.state)) await this.ports.records.amend({ handoff: { ...record.handoff, step: "stopped", secret: undefined }, fetchFiles: undefined }).catch(() => {});
   }
 
   private arm(ms: number, then: () => void | Promise<void>): void {
@@ -1815,11 +2123,17 @@ export class HandoffTaker {
 
   private changedAt = 0;
   private changedSoon(): void {
-    if (this.now() - this.changedAt > 250) this.changed();
+    if (sinceStamp(this.changedAt, this.now()) > 250) this.changed();
   }
   private changed(): void {
     this.changedAt = this.now();
     try { this.ports.onChange?.(this.view()); } catch { /* a listener's own trouble */ }
+  }
+
+  /** A frame of this handoff from the giver came now. */
+  private heard(): void {
+    this.heardAt = this.now();
+    this.heardSteady = elapsed();
   }
 
   private exclusive<T>(work: () => Promise<T>): Promise<T> {

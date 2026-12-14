@@ -4,9 +4,13 @@
 //! - The app's broker (in the Ghostly window) asks; only the Ghostly window may call these commands, and an app window
 //!   never names a path: it reads by the ids given here.
 //! - A folder brings everything under it except hidden files and folders (a name starting with ".") and folders that
-//!   cannot be read; symbolic links are not followed. `accept`, when it names extensions, keeps only those.
-//! - A link remembers the size and date its file had when picked: a file that changed since reads as `changed`, one
-//!   that went as `gone`, until it is picked again.
+//!   cannot be read. `accept`, when it names extensions, keeps only those.
+//! - Symbolic links are never followed below what was picked: a link picked one by one, in a folder, or put where a
+//!   picked file or folder was (before the pick is kept or after) is not a file of it. A linked file is opened name by
+//!   name from the picked folder (the folder of a file picked one by one), each name refused if it is a link when it
+//!   is opened (`open_link`), so a swap between a check and the open finds nothing to follow.
+//! - A link remembers the size and date its file had when picked, and which file it was: a file that changed since,
+//!   or another put in its place, reads as `changed`, one that went as `gone`, until it is picked again.
 //! - Links live in `linked/<space>/<app>.json` in the app's data folder (`space` is the page's database name, `<app>`
 //!   the SHA-256 of the app's reference in hex), and go with the profile's files (`file_bytes_remove_where`). Each
 //!   file is read once and kept in memory, so a read costs the read and not the size of the library.
@@ -20,12 +24,13 @@
 //! Refusals are `"<code>: words"`, the codes the broker passes to the app (`cancelled`, `changed`, `gone`, `too-fast`,
 //! `too-large`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -43,12 +48,22 @@ pub const MAX_ENTRIES: usize = 100_000;
 pub const MAX_READ: u64 = 1024 * 1024;
 /// Extensions a pick may name (`MINI_APP_LIMITS.filesAccept`).
 const MAX_ACCEPT: usize = 32;
+/// What a folder pick reads, at most: every entry listed under it, kept or not, so a tree that `accept` keeps little of
+/// (a code folder asked for films: 6 million files for 519) answers `too-large` in seconds and is not read whole.
+const MAX_VISITED: usize = if cfg!(test) { 1_000 } else { 1_000_000 };
+/// How long a folder pick reads, at most: a cold or slow disk answers `too-large` too, not after minutes.
+const MAX_WALK: Duration = Duration::from_secs(15);
 /// Apps whose links are kept in memory, at most: past it, one is let go and read from disk again when asked.
 const MAX_BOOKS: usize = 16;
+/// The picks let go before their dialog opened (`let_go`), kept until that pick comes.
+const MAX_LET_GO: usize = 64;
 /// Forgotten lines an app's links file takes before it is written whole again without them, at least.
 const COMPACT_AFTER: usize = 1_000;
 /// A link's id: 16 random bytes in base64url (`random_id`).
 const ID_CHARS: usize = 22;
+/// How long `list` answers each link's `available` as it last found it, rather than looking at every file on disk again:
+/// 100,000 links took 150-200 ms a list on a local disk, more on a network share.
+const RECHECK_AFTER: Duration = Duration::from_secs(2);
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Link {
@@ -60,7 +75,13 @@ struct Link {
     size: u64,
     /// Milliseconds since 1970.
     modified: u64,
+    /// Which file it was when picked (`file_id`). Links kept before it was remembered have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<FileId>,
 }
+
+/// Which file it is on its disk: device and inode on Unix, volume and file index on Windows.
+type FileId = (u64, u64);
 
 /// A link as the app sees it (`MiniAppLinkedFile`).
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -74,15 +95,18 @@ pub struct Entry {
 
 /// One app's links, in the order they were picked, and where each id is among them. A forgotten link leaves a hole
 /// (`None`) until the file is written whole again (`LinkedFiles::compact`); `gone` counts the forgotten lines on disk.
+/// `made` tells this book from every other made since the start: a forget leaves each link where it was, so it keeps it.
 #[derive(Default, Clone)]
 struct Book {
     links: Vec<Option<Link>>,
     by_id: HashMap<String, usize>,
     gone: usize,
+    made: u64,
 }
 
 impl Book {
     fn new(links: Vec<Link>) -> Self {
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let by_id = links
             .iter()
             .enumerate()
@@ -92,6 +116,7 @@ impl Book {
             links: links.into_iter().map(Some).collect(),
             by_id,
             gone: 0,
+            made: MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -144,6 +169,17 @@ pub struct LinkedFiles {
     /// The apps whose system dialog is up, by their links file (`start_pick`): kept here and not in the page, which a
     /// reload (a profile switch) starts again while the dialog stays on screen.
     picking: Arc<Mutex<HashSet<PathBuf>>>,
+    /// The picks (the client's id for each) whose app stopped: a pick let go before its dialog opened opens none.
+    let_go: Arc<Mutex<VecDeque<String>>>,
+    /// What `list` last found on disk for each app's links, by their file.
+    looked: Arc<Mutex<HashMap<PathBuf, Looked>>>,
+}
+
+/// Which of a book's links `list` found there as they were (by their place in it, a hole `false`), and when.
+struct Looked {
+    book: u64,
+    at: Instant,
+    available: Arc<Vec<bool>>,
 }
 
 /// A pick whose dialog is up: its app gets no other until this one is answered and dropped.
@@ -186,6 +222,19 @@ fn check_app(app: &str) -> Result<(), String> {
 }
 
 /// Extensions as a pick names them: 1 to 16 characters of `a-z` and `0-9`, at most `MAX_ACCEPT`.
+/// A pick's id, as the client makes it.
+fn check_pick(pick: &str) -> Result<(), String> {
+    if pick.is_empty()
+        || pick.len() > 64
+        || !pick
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Invalid pick".into());
+    }
+    Ok(())
+}
+
 fn check_accept(accept: &[String]) -> Result<(), String> {
     if accept.len() > MAX_ACCEPT
         || !accept.iter().all(|e| {
@@ -208,6 +257,149 @@ fn stamp(meta: &fs::Metadata) -> (u64, u64) {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as u64);
     (meta.len(), modified)
+}
+
+fn not_a_picked_file() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "Not a file of what was picked")
+}
+
+/// Opens a linked file, a regular one, without following a symbolic link below what was picked: from the picked
+/// folder (the folder of a file picked one by one), which is opened as the person named it, each name below it is
+/// opened in the one before and refused if it is a link (`open_below`). `path` (as the app sees it, the picked
+/// folder's name first) says how many names of `full` are below. A named pipe or a device is refused without waiting
+/// on it.
+fn open_link(full: &Path, path: &str) -> io::Result<(fs::File, fs::Metadata)> {
+    let below = path.split('/').count().saturating_sub(1).max(1);
+    let mut base = full.to_path_buf();
+    let mut names: Vec<OsString> = Vec::with_capacity(below);
+    for _ in 0..below {
+        let Some(Component::Normal(name)) = base.components().next_back() else {
+            return Err(not_a_picked_file());
+        };
+        names.push(name.to_os_string());
+        base.pop();
+    }
+    names.reverse();
+    let file = open_below(&base, &names)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(not_a_picked_file());
+    }
+    Ok((file, meta))
+}
+
+/// Each name opened in the folder opened before it, with `O_NOFOLLOW`: a link there, swapped in or not, fails the open
+/// itself. The file is opened `O_NONBLOCK`, so a named pipe opens at once (and is refused as no file).
+#[cfg(unix)]
+fn open_below(base: &Path, names: &[OsString]) -> io::Result<fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut at = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(base)?;
+    for (n, name) in names.iter().enumerate() {
+        let name = std::ffi::CString::new(name.as_bytes()).map_err(|_| not_a_picked_file())?;
+        let kind = if n + 1 == names.len() {
+            libc::O_NONBLOCK
+        } else {
+            libc::O_DIRECTORY
+        };
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | kind;
+        // SAFETY: `at` is an open folder and `name` a C string, both alive for the call; the descriptor it gives is
+        // owned by the File made of it, and by nothing else.
+        let fd = unsafe { libc::openat(at.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        at = unsafe { fs::File::from_raw_fd(fd) };
+    }
+    Ok(at)
+}
+
+/// Windows opens by path only: each folder below must be no link (a symbolic link or a junction) when looked at, and
+/// the file is opened twice, as itself (`FILE_FLAG_OPEN_REPARSE_POINT`, refused if it is a link) and as what is read,
+/// which must be that same file. A link swapped in for a folder between its look and the open is caught at every
+/// later read, which must open the file the link remembers (`file_id`).
+#[cfg(windows)]
+fn open_below(base: &Path, names: &[OsString]) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let (name, folders) = names.split_last().ok_or_else(not_a_picked_file)?;
+    let mut at = base.to_path_buf();
+    for folder in folders {
+        at.push(folder);
+        if !fs::symlink_metadata(&at)?.is_dir() {
+            return Err(not_a_picked_file());
+        }
+    }
+    at.push(name);
+    let itself = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&at)?;
+    let meta = itself.metadata()?;
+    if meta.is_symlink() {
+        return Err(not_a_picked_file());
+    }
+    // Opened again as a file is read: a placeholder of a cloud drive (a reparse point too) is fetched, not read empty.
+    let file = fs::File::open(&at)?;
+    if file_id(&itself, &meta)? != file_id(&file, &file.metadata()?)? {
+        return Err(not_a_picked_file());
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn file_id(_file: &fs::File, meta: &fs::Metadata) -> io::Result<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    Ok((meta.dev(), meta.ino()))
+}
+
+/// The volume and the file index (`GetFileInformationByHandle`): std's own are not stable yet.
+#[cfg(windows)]
+fn file_id(file: &fs::File, _meta: &fs::Metadata) -> io::Result<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    /// `BY_HANDLE_FILE_INFORMATION`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Info {
+        attributes: u32,
+        times: [u32; 6],
+        volume: u32,
+        size: [u32; 2],
+        links: u32,
+        index_high: u32,
+        index_low: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(file: *mut std::ffi::c_void, info: *mut Info) -> i32;
+    }
+    let mut info = Info::default();
+    // SAFETY: a handle open for the whole call, and room for what it writes.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((
+        u64::from(info.volume),
+        u64::from(info.index_high) << 32 | u64::from(info.index_low),
+    ))
+}
+
+/// Which file a path's own metadata (`symlink_metadata`) names, where it says: not on Windows.
+fn path_id(meta: &fs::Metadata) -> Option<FileId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
 }
 
 fn random_id() -> Result<String, String> {
@@ -259,18 +451,40 @@ fn folder_name(root: &Path) -> Option<String> {
 
 /// Everything under a folder that `accept` names, its name first in each path: hidden entries, symbolic links and
 /// folders that cannot be read left out, at most one more than `MAX_ENTRIES` (so a folder past it is known to be).
+/// Past `MAX_VISITED` entries read or `MAX_WALK`, the folder is `too-large`.
 pub fn walk(root: &Path, accept: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
+    walk_until(root, accept, Instant::now() + MAX_WALK)
+}
+
+fn walk_until(
+    root: &Path,
+    accept: &[String],
+    until: Instant,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    let too_large = || Err("too-large: Too many files in this folder to read".to_string());
     let top = folder_name(root).ok_or("A folder with no name")?;
     let mut found = Vec::new();
+    let mut visited = 0;
     let mut stack = vec![(top, root.to_path_buf())];
     while let Some((shown, dir)) = stack.pop() {
+        if Instant::now() > until {
+            return too_large();
+        }
         // Only the picked folder must be read: one under it that cannot be (`lost+found`, another user's) is left out.
         let listing = match fs::read_dir(&dir) {
             Ok(listing) => listing,
             Err(e) if dir == root => return Err(e.to_string()),
             Err(_) => continue,
         };
-        let mut entries: Vec<_> = listing.filter_map(Result::ok).collect();
+        // One past what is left, so a single huge folder is not read whole either.
+        let mut entries: Vec<_> = listing
+            .filter_map(Result::ok)
+            .take(MAX_VISITED - visited + 1)
+            .collect();
+        visited += entries.len();
+        if visited > MAX_VISITED {
+            return too_large();
+        }
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
             let Some(name) = entry.file_name().to_str().map(str::to_string) else {
@@ -316,6 +530,8 @@ impl LinkedFiles {
             writing: Arc::default(),
             cleared: Arc::default(),
             picking: Arc::default(),
+            let_go: Arc::default(),
+            looked: Arc::default(),
         }
     }
 
@@ -405,13 +621,21 @@ impl LinkedFiles {
         Ok(times(&file) + times(folder))
     }
 
-    /// A pick about to open its dialog: refused while the app's last one is up, whichever page asked for it.
-    pub fn start_pick(&self, space: &str, app: &str) -> Result<Picking, String> {
+    /// A pick about to open its dialog: refused while the app's last one is up, whichever page asked for it, and when
+    /// its app stopped before it got here (`let_go` for this `pick`).
+    pub fn start_pick(&self, space: &str, app: &str, pick: &str) -> Result<Picking, String> {
         let file = self.file(space, app)?;
+        check_pick(pick)?;
         // Held while `begin` reads, so a `page_started` meanwhile either finds this pick or comes before it.
         let mut picking = locked(&self.picking);
         if picking.contains(&file) {
             return Err("too-fast: The app's dialog is open".into());
+        }
+        // Held while `begin` reads too, so a `let_go` meanwhile is either found here or counted after `begun`.
+        let mut let_go = locked(&self.let_go);
+        if let Some(at) = let_go.iter().position(|p| p == pick) {
+            let_go.remove(at);
+            return Err("cancelled: The app stopped".into());
         }
         let begun = self.begin(space, app)?;
         picking.insert(file.clone());
@@ -439,10 +663,17 @@ impl LinkedFiles {
     }
 
     /// The app stopped with its dialog up: the system's dialog cannot be taken back, so what the person picks in it is
-    /// kept for nobody, as after an uninstall. The app's links stay.
-    pub fn let_go(&self, space: &str, app: &str) -> Result<(), String> {
+    /// kept for nobody, as after an uninstall. The app's links stay. The cancel can come before the pick it is for
+    /// (two calls from the page, in no set order): that pick then opens no dialog (`start_pick`).
+    pub fn let_go(&self, space: &str, app: &str, pick: &str) -> Result<(), String> {
         let file = self.file(space, app)?;
+        check_pick(pick)?;
         let _writing = locked(&self.writing);
+        let mut let_go = locked(&self.let_go);
+        if let_go.len() >= MAX_LET_GO {
+            let_go.pop_front();
+        }
+        let_go.push_back(pick.to_string());
         self.clear(file);
         Ok(())
     }
@@ -471,13 +702,14 @@ impl LinkedFiles {
         let mut new = Vec::with_capacity(count);
         let mut added = Vec::with_capacity(count);
         for (path, full) in picked {
-            // A file only, as `walk` keeps: opening a named pipe picked with the files waited for a writer for good.
-            if !fs::metadata(&full).is_ok_and(|meta| meta.is_file()) {
+            // A regular file only, as `walk` keeps, and never through a symbolic link (one picked, or swapped in for
+            // a file or a folder since the walk). Opened, not only looked at: a file that cannot be read (another
+            // user's) is left out, as `walk` leaves out a folder that cannot be, rather than listed as there and then
+            // `gone` on every read. A named pipe picked with the files is refused without waiting for a writer.
+            let Ok((file, meta)) = open_link(&full, &path) else {
                 continue;
-            }
-            // Opened, not only looked at: a file that cannot be read (another user's) is left out, as `walk` leaves
-            // out a folder that cannot be, rather than listed as there and then `gone` on every read.
-            let Ok(meta) = fs::File::open(&full).and_then(|file| file.metadata()) else {
+            };
+            let Ok(at) = file_id(&file, &meta) else {
                 continue;
             };
             let (size, modified) = stamp(&meta);
@@ -487,6 +719,7 @@ impl LinkedFiles {
                 full,
                 size,
                 modified,
+                file: Some(at),
             };
             added.push(Entry {
                 id: link.id.clone(),
@@ -510,9 +743,40 @@ impl LinkedFiles {
         Ok(added)
     }
 
-    /// Every link the app keeps; `available` says whether its file is there as it was.
+    /// Every link the app keeps; `available` says whether its file is there as it was, as last looked at: each file is
+    /// looked at again once `RECHECK_AFTER` passed, or the links changed other than by a forget.
     pub fn list(&self, space: &str, app: &str) -> Result<Vec<Entry>, String> {
-        Ok(self.load(space, app)?.live().map(entry).collect())
+        let file = self.file(space, app)?;
+        let book = self.load(space, app)?;
+        let fresh = locked(&self.looked)
+            .get(&file)
+            .filter(|seen| seen.book == book.made && seen.at.elapsed() < RECHECK_AFTER)
+            .map(|seen| seen.available.clone());
+        let found = match fresh {
+            Some(found) => found,
+            None => {
+                let at = Instant::now();
+                let found: Arc<Vec<bool>> = Arc::new(
+                    book.links
+                        .iter()
+                        .map(|link| link.as_ref().is_some_and(available))
+                        .collect(),
+                );
+                let seen = Looked {
+                    book: book.made,
+                    at,
+                    available: found.clone(),
+                };
+                keep(&mut locked(&self.looked), file, seen);
+                found
+            }
+        };
+        Ok(book
+            .links
+            .iter()
+            .zip(found.iter())
+            .filter_map(|(link, &there)| link.as_ref().map(|link| shown(link, there)))
+            .collect())
     }
 
     /// One link as `list` gives it, or None for an id the app does not keep: what `files.serve` looks up, so serving
@@ -532,15 +796,20 @@ impl LinkedFiles {
     ) -> Result<Vec<u8>, String> {
         let book = self.load(space, app)?;
         let link = book.get(id).ok_or("gone: No such file")?;
-        let meta = fs::metadata(&link.full).map_err(|_| "gone: The file is no longer there")?;
-        if stamp(&meta) != (link.size, link.modified) {
+        // The file opened is the one checked and read: a link swapped in after the check is never followed.
+        let (mut file, meta) =
+            open_link(&link.full, &link.path).map_err(|_| "gone: The file is no longer there")?;
+        let same_file = match link.file {
+            Some(at) => file_id(&file, &meta).is_ok_and(|id| id == at),
+            None => true,
+        };
+        if !same_file || stamp(&meta) != (link.size, link.modified) {
             return Err("changed: The file changed since it was picked".into());
         }
         if offset >= link.size {
             return Ok(Vec::new());
         }
         let length = length.min(MAX_READ).min(link.size - offset);
-        let mut file = fs::File::open(&link.full).map_err(|_| "gone: The file cannot be read")?;
         file.seek(SeekFrom::Start(offset))
             .map_err(|e| e.to_string())?;
         let mut bytes = Vec::with_capacity(length as usize);
@@ -611,6 +880,7 @@ impl LinkedFiles {
         let removed = fs::remove_dir_all(&folder);
         // After the files went: a read meanwhile finds them gone, not kept in memory.
         locked(&self.books).retain(|file, _| !file.starts_with(&folder));
+        locked(&self.looked).retain(|file, _| !file.starts_with(&folder));
         match removed {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
@@ -618,10 +888,21 @@ impl LinkedFiles {
     }
 }
 
-/// A link as the app sees it, `available` when its file is there as it was.
+/// A link as the app sees it, `available` when its file is there as it was now.
 fn entry(link: &Link) -> Entry {
-    let available =
-        fs::metadata(&link.full).is_ok_and(|meta| stamp(&meta) == (link.size, link.modified));
+    shown(link, available(link))
+}
+
+/// Whether a link's file is there as it was: itself, not a symbolic link to one. Looked at, not opened (a list of
+/// 100,000): a folder above swapped for a link shows at the read, refused there.
+fn available(link: &Link) -> bool {
+    fs::symlink_metadata(&link.full).is_ok_and(|meta| {
+        let other_file = matches!((link.file, path_id(&meta)), (Some(at), Some(id)) if at != id);
+        meta.is_file() && !other_file && stamp(&meta) == (link.size, link.modified)
+    })
+}
+
+fn shown(link: &Link, available: bool) -> Entry {
     Entry {
         id: link.id.clone(),
         path: link.path.clone(),
@@ -636,8 +917,8 @@ fn forgotten_file(file: &Path) -> PathBuf {
     file.with_extension("forgotten")
 }
 
-/// Keeps an app's links in memory, letting another app's go past `MAX_BOOKS`.
-fn keep(books: &mut HashMap<PathBuf, Arc<Book>>, file: PathBuf, book: Arc<Book>) {
+/// Keeps an app's links (or what was found of them) in memory, letting another app's go past `MAX_BOOKS`.
+fn keep<T>(books: &mut HashMap<PathBuf, T>, file: PathBuf, book: T) {
     if books.len() >= MAX_BOOKS && !books.contains_key(&file) {
         if let Some(other) = books.keys().next().cloned() {
             books.remove(&other);
@@ -653,6 +934,14 @@ fn state<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<LinkedFiles, St
         .ok_or_else(|| "Linked files unavailable".into())
 }
 
+/// Where Linux's pick dialog starts: the person's home, while it is a folder. GTK given none starts in the app's working
+/// folder (the AppImage's own folder, a build's sources), as the save dialog did (`file_store::save_folder`); Windows
+/// and macOS pick their own.
+#[cfg(target_os = "linux")]
+fn pick_start(home: Option<PathBuf>) -> Option<PathBuf> {
+    home.filter(|dir| dir.is_dir())
+}
+
 /// Asks the person in the system's dialog, titled by the client ("Cinema asks to read a folder"), and keeps links to
 /// what was picked.
 #[tauri::command]
@@ -660,6 +949,7 @@ pub async fn linked_files_pick<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     space: String,
     app_ref: String,
+    pick: String,
     title: String,
     folder: bool,
     accept: Vec<String>,
@@ -669,7 +959,7 @@ pub async fn linked_files_pick<R: tauri::Runtime>(
     check_app(&app_ref)?;
     check_accept(&accept)?;
     // Held until what was picked is added (or not): the app's next dialog waits for this one, page reload or not.
-    let up = links.start_pick(&space, &app_ref)?;
+    let up = links.start_pick(&space, &app_ref, &pick)?;
     #[cfg(target_os = "android")]
     {
         let _ = (links, up, title, folder);
@@ -682,6 +972,13 @@ pub async fn linked_files_pick<R: tauri::Runtime>(
             .dialog()
             .file()
             .set_title(title.chars().take(200).collect::<String>());
+        #[cfg(target_os = "linux")]
+        {
+            use tauri::Manager;
+            if let Some(home) = pick_start(app.path().home_dir().ok()) {
+                dialog = dialog.set_directory(home);
+            }
+        }
         if !folder && !accept.is_empty() {
             let extensions: Vec<&str> = accept.iter().map(String::as_str).collect();
             dialog = dialog.add_filter("", &extensions);
@@ -722,9 +1019,10 @@ pub async fn linked_files_pick_cancel<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     space: String,
     app_ref: String,
+    pick: String,
 ) -> Result<(), String> {
     let links = state(&app)?;
-    tauri::async_runtime::spawn_blocking(move || links.let_go(&space, &app_ref))
+    tauri::async_runtime::spawn_blocking(move || links.let_go(&space, &app_ref, &pick))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -799,6 +1097,7 @@ mod tests {
     use super::*;
 
     const APP: &str = "ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1u/cinema";
+    const PICK: &str = "TdXg7wqLsk2Rk0bYp1vZcA";
 
     fn folder() -> PathBuf {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -809,6 +1108,19 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The issue: Linux's pick dialog opened in the app's working folder (a build's sources, the AppImage's own folder),
+    /// not in the person's home. Home gone: GTK's own choice.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_linux_pick_dialog_starts_at_home() {
+        let home = folder();
+        let gone = home.join("Gone");
+        assert_eq!(pick_start(Some(home.clone())), Some(home.clone()));
+        assert_eq!(pick_start(Some(gone)), None);
+        assert_eq!(pick_start(None), None);
+        let _ = fs::remove_dir_all(&home);
     }
 
     /// A pick begun and landed at once.
@@ -869,6 +1181,105 @@ mod tests {
             .unwrap()
             .iter()
             .all(|(p, _)| !p.contains("elsewhere") && !p.contains("link.mp4")));
+    }
+
+    /// A symbolic link picked one by one, or one put where a picked file or folder was (between the walk and the pick
+    /// being kept, or after), gave the app the bytes of the file it points to.
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_is_never_linked_nor_read_wherever_it_appears() {
+        use std::os::unix::fs::symlink;
+        let links = LinkedFiles::new(folder());
+        let root = films();
+        let outside = folder();
+        fs::create_dir(outside.join("Season 1")).unwrap();
+        fs::write(outside.join("Season 1").join("E01.mp4"), b"key").unwrap();
+        fs::write(outside.join("secret.mp4"), b"secret-key").unwrap();
+        let secret = outside.join("secret.mp4");
+        // Picked one by one.
+        symlink(&secret, root.join("link.mp4")).unwrap();
+        let picked = picked_files(vec![root.join("link.mp4")], &[]);
+        assert!(pick(&links, picked).unwrap().is_empty(), "a link picked");
+        // A file, and a folder above one, swapped for a link between the walk and the pick being kept.
+        let walked = walk(&root, &["mp4".to_string()]).unwrap();
+        fs::remove_file(root.join("Up.mp4")).unwrap();
+        symlink(&secret, root.join("Up.mp4")).unwrap();
+        fs::rename(root.join("Season 1"), root.join("Season 1 before")).unwrap();
+        symlink(outside.join("Season 1"), root.join("Season 1")).unwrap();
+        let added = pick(&links, walked).unwrap();
+        assert!(
+            added.is_empty(),
+            "swapped in before the pick was kept: {added:?}"
+        );
+        // Linked as files, then each swapped for a link to one of the same size and date.
+        fs::remove_file(root.join("Up.mp4")).unwrap();
+        fs::write(root.join("Up.mp4"), b"0123456789").unwrap();
+        fs::remove_file(root.join("Season 1")).unwrap();
+        fs::rename(root.join("Season 1 before"), root.join("Season 1")).unwrap();
+        let added = pick(&links, walk(&root, &["mp4".to_string()]).unwrap()).unwrap();
+        assert_eq!(added.len(), 2);
+        let same = |from: &Path, to: &Path| {
+            let modified = fs::metadata(from).unwrap().modified().unwrap();
+            fs::File::options()
+                .write(true)
+                .open(to)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        };
+        same(&root.join("Up.mp4"), &secret);
+        same(
+            &root.join("Season 1").join("E01.mp4"),
+            &outside.join("Season 1").join("E01.mp4"),
+        );
+        fs::remove_file(root.join("Up.mp4")).unwrap();
+        symlink(&secret, root.join("Up.mp4")).unwrap();
+        fs::rename(root.join("Season 1"), root.join("Season 1 before")).unwrap();
+        symlink(outside.join("Season 1"), root.join("Season 1")).unwrap();
+        for linked in &added {
+            assert!(
+                links.read("ghostly", APP, &linked.id, 0, 100).is_err(),
+                "{} read through a link",
+                linked.path
+            );
+            assert!(
+                !links
+                    .entry("ghostly", APP, &linked.id)
+                    .unwrap()
+                    .unwrap()
+                    .available
+            );
+        }
+        // Put back as they were picked, they read again.
+        fs::remove_file(root.join("Season 1")).unwrap();
+        fs::rename(root.join("Season 1 before"), root.join("Season 1")).unwrap();
+        let e01 = added.iter().find(|e| e.path.ends_with("E01.mp4")).unwrap();
+        assert_eq!(links.read("ghostly", APP, &e01.id, 0, 100).unwrap(), b"abc");
+    }
+
+    /// Links kept before they remembered which file they were still read, with no link followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_kept_before_it_remembered_its_file_still_reads() {
+        let links = LinkedFiles::new(folder());
+        let root = films();
+        let up = root.join("Up.mp4");
+        let (size, modified) = stamp(&fs::metadata(&up).unwrap());
+        let file = links.file("ghostly", APP).unwrap();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let id = "AAAAAAAAAAAAAAAAAAAAAA";
+        fs::write(
+            &file,
+            serde_json::json!([{ "id": id, "path": "Films/Up.mp4", "full": up, "size": size, "modified": modified }])
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(links.read("ghostly", APP, id, 0, 3).unwrap(), b"012");
+        fs::rename(&root, root.with_file_name("Films before")).unwrap();
+        fs::create_dir(&root).unwrap();
+        std::os::unix::fs::symlink(root.with_file_name("Films before").join("Up.mp4"), &up)
+            .unwrap();
+        assert!(links.read("ghostly", APP, id, 0, 3).is_err());
     }
 
     /// A whole drive has no name of its own (`/`, `D:\`): it is linked under one that keeps every path relative.
@@ -1199,6 +1610,36 @@ mod tests {
         assert!(links.entry("../x", APP, &up.id).is_err());
     }
 
+    // Every list looked at each linked file on disk: 150-200 ms a list with 100,000 links.
+    #[test]
+    fn a_list_looks_at_the_files_again_once_its_last_look_is_old_or_a_pick_came() {
+        let links = LinkedFiles::new(folder());
+        let root = films();
+        let added = pick(&links, walk(&root, &["mp4".to_string()]).unwrap()).unwrap();
+        let up = &added[1];
+        let available = || -> Vec<bool> {
+            let listed = links.list("ghostly", APP).unwrap();
+            listed.iter().map(|e| e.available).collect()
+        };
+        assert_eq!(available(), [true, true]);
+        // As last looked at; the one link looked up alone is looked at now.
+        fs::write(root.join("Up.mp4"), b"01234567890").unwrap();
+        assert_eq!(available(), [true, true]);
+        let alone = links.entry("ghostly", APP, &up.id).unwrap().unwrap();
+        assert!(!alone.available);
+        // A pick looks at them all again.
+        let srt = pick(&links, picked_files(vec![root.join("Up.srt")], &[])).unwrap();
+        assert_eq!(available(), [true, false, true]);
+        // A forget leaves the others as last looked at.
+        fs::remove_file(root.join("Season 1").join("E01.mp4")).unwrap();
+        links.forget("ghostly", APP, &srt[0].id).unwrap();
+        assert_eq!(available(), [true, false]);
+        // Once the last look is old, looked at again.
+        let file = links.file("ghostly", APP).unwrap();
+        locked(&links.looked).get_mut(&file).unwrap().at -= RECHECK_AFTER;
+        assert_eq!(available(), [false, false]);
+    }
+
     #[test]
     fn forget_drops_one_link_or_all_and_a_deleted_profile_drops_its_links() {
         let links = LinkedFiles::new(folder());
@@ -1261,7 +1702,7 @@ mod tests {
         let root = films();
         assert_eq!(pick(&links, walk(&root, &[]).unwrap()).unwrap().len(), 4);
         let begun = links.begin("ghostly", APP).unwrap();
-        links.let_go("ghostly", APP).unwrap();
+        links.let_go("ghostly", APP, PICK).unwrap();
         assert!(links
             .add("ghostly", APP, begun, walk(&root, &[]).unwrap())
             .unwrap_err()
@@ -1269,7 +1710,33 @@ mod tests {
         assert_eq!(links.list("ghostly", APP).unwrap().len(), 4);
         // The app reopened picks again.
         assert_eq!(pick(&links, walk(&root, &[]).unwrap()).unwrap().len(), 4);
-        assert!(links.let_go("ghostly", "cinema").is_err());
+        assert!(links.let_go("ghostly", "cinema", PICK).is_err());
+    }
+
+    // The page's cancel and its pick are two calls in no set order: a cancel that came first was counted into the
+    // pick's `begun`, and what the person then picked for the stopped app was linked.
+    #[test]
+    fn a_pick_let_go_before_its_dialog_opens_opens_none_and_keeps_nothing() {
+        let links = LinkedFiles::new(folder());
+        let root = films();
+        links.let_go("ghostly", APP, PICK).unwrap();
+        assert!(links
+            .start_pick("ghostly", APP, PICK)
+            .err()
+            .unwrap()
+            .starts_with("cancelled: "));
+        assert!(links.list("ghostly", APP).unwrap().is_empty());
+        // The app's next pick (another id) opens its dialog and keeps what is picked.
+        let up = links.start_pick("ghostly", APP, "another-pick").unwrap();
+        assert_eq!(
+            links
+                .add("ghostly", APP, up.begun, walk(&root, &[]).unwrap())
+                .unwrap()
+                .len(),
+            4
+        );
+        assert!(links.start_pick("ghostly", APP, "").is_err());
+        assert!(links.let_go("ghostly", APP, "a/b").is_err());
     }
 
     // The one-dialog guard and the cancel lived in the page: after a reload (a profile switch) with a dialog up, the
@@ -1279,20 +1746,20 @@ mod tests {
         let links = LinkedFiles::new(folder());
         let root = films();
         let other = APP.replace("/cinema", "/chess");
-        let up = links.start_pick("ghostly", APP).unwrap();
+        let up = links.start_pick("ghostly", APP, PICK).unwrap();
         assert!(links
-            .start_pick("ghostly", APP)
+            .start_pick("ghostly", APP, PICK)
             .err()
             .unwrap()
             .starts_with("too-fast: "));
         // Another app, or the same app in another profile, has a dialog of its own.
-        let other_up = links.start_pick("ghostly", &other).unwrap();
-        drop(links.start_pick("ghostly_b", APP).unwrap());
+        let other_up = links.start_pick("ghostly", &other, PICK).unwrap();
+        drop(links.start_pick("ghostly_b", APP, PICK).unwrap());
         drop(other_up);
         links.page_started();
         // The page before is gone, its dialog still up: the app reopened gets no other.
         assert!(links
-            .start_pick("ghostly", APP)
+            .start_pick("ghostly", APP, PICK)
             .err()
             .unwrap()
             .starts_with("too-fast: "));
@@ -1304,9 +1771,9 @@ mod tests {
         assert!(links.list("ghostly", APP).unwrap().is_empty());
         drop(up);
         // Answered, the app picks again; a dialog opened after the reload keeps what is picked.
-        let again = links.start_pick("ghostly", APP).unwrap();
+        let again = links.start_pick("ghostly", APP, PICK).unwrap();
         links.page_started();
-        let later = links.start_pick("ghostly", &other).unwrap();
+        let later = links.start_pick("ghostly", &other, PICK).unwrap();
         drop(again);
         assert_eq!(
             links
@@ -1322,7 +1789,7 @@ mod tests {
     fn a_page_reload_does_not_wait_for_a_pick_being_kept() {
         let links = LinkedFiles::new(folder());
         let root = films();
-        let up = links.start_pick("ghostly", APP).unwrap();
+        let up = links.start_pick("ghostly", APP, PICK).unwrap();
         // A pick's links being written, as long as that takes.
         let writing = locked(&links.writing);
         let (done, started) = std::sync::mpsc::channel();
@@ -1387,5 +1854,35 @@ mod tests {
             .map(|i| (format!("{i}.mp4"), PathBuf::from("/nowhere")))
             .collect();
         assert!(pick(&links, many).unwrap_err().starts_with("too-large: "));
+    }
+
+    // A pick of a code folder for `mp4` read all its 6 million files to keep 519 of them: 40 s cold, nothing shown.
+    #[test]
+    fn a_folder_too_big_to_read_is_refused_even_when_accept_keeps_little_of_it() {
+        let root = folder().join("code");
+        for part in ["a", "b"] {
+            fs::create_dir_all(root.join(part)).unwrap();
+            for i in 0..600 {
+                fs::write(root.join(part).join(format!("{i}.js")), b"").unwrap();
+            }
+        }
+        fs::write(root.join("demo.mp4"), b"x").unwrap();
+        let found = walk(&root, &["mp4".to_string()]);
+        assert!(found.unwrap_err().starts_with("too-large: "));
+        // Within it, the same pick goes.
+        fs::remove_dir_all(root.join("b")).unwrap();
+        assert_eq!(walk(&root, &["mp4".to_string()]).unwrap().len(), 1);
+    }
+
+    /// A cold or slow disk: past its time, a folder pick is refused rather than read on.
+    #[test]
+    fn a_folder_that_takes_too_long_to_read_is_refused() {
+        let root = films();
+        let late = Instant::now() - Duration::from_millis(1);
+        assert!(walk_until(&root, &[], late)
+            .unwrap_err()
+            .starts_with("too-large: "));
+        let soon = Instant::now() + Duration::from_secs(60);
+        assert_eq!(walk_until(&root, &[], soon).unwrap().len(), 4);
     }
 }

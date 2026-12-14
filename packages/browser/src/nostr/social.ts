@@ -1,5 +1,6 @@
 import { npubEncode, decode as nip19Decode } from "nostr-tools/nip19";
-import { byNewest, type NostrEvent } from "./relay";
+import { hasVisible, stripHidden } from "@ghostly/core";
+import { byNewest, type NostrEvent } from "./relays";
 
 /**
  * The Nostr social layer's data, parsed from signed events into bounded plain values: a profile (kind 0),
@@ -31,14 +32,17 @@ const UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‪-‮⁦-⁩]/g;
 /** Longest string looked at before it is cut: a relay's frame is capped at 64 KiB anyway. */
 const MAX_TEXT_INPUT = 64 * 1024;
 
-/** Plain text: no controls (newlines kept when `multiline`), no bidi overrides, trimmed, capped. */
+/**
+ * Plain text: no controls (newlines kept when `multiline`), no bidi overrides, trimmed, capped. One line (a name, a
+ * word) is held to core's rule for display text (`stripHidden`): no line or paragraph separator and no invisible or
+ * direction-changing character either, and something visible or nothing.
+ */
 export function plainText(value: unknown, max: number, multiline = false): string | undefined {
   if (typeof value !== "string" || value.length > MAX_TEXT_INPUT) return;
-  let text = value.replace(UNSAFE, "");
-  if (!multiline) text = text.replace(/[\r\n\t]+/g, " ");
+  let text = multiline ? value.replace(UNSAFE, "") : stripHidden(value.replace(/[\r\n\t]+/g, " "));
   text = text.trim();
   if (text.length > max) text = text.slice(0, max);
-  return text || undefined;
+  return text && (multiline || hasVisible(text)) ? text : undefined;
 }
 
 /** An https URL for a website or a picture, or nothing: never javascript:, data:, or a host with credentials. */
@@ -128,7 +132,7 @@ export function parseNote(event: NostrEvent, pubkey: string): NostrNote | undefi
   if (event.kind !== KIND_NOTE || event.pubkey !== pubkey) return;
   const content = plainText(event.content, MAX_NOTE_LENGTH, true);
   if (!content) return;
-  const mentions = [...new Set(event.tags.filter(t => t[0] === "p" && typeof t[1] === "string" && HEX64.test(t[1])).map(t => t[1]))].slice(0, 50);
+  const mentions = [...new Set(event.tags.filter(t => t[0] === "p" && typeof t[1] === "string").map(t => t[1].toLowerCase()).filter(k => HEX64.test(k)))].slice(0, 50);
   return { id: event.id, createdAt: event.created_at, content, reply: event.tags.some(t => t[0] === "e"), mentions };
 }
 
@@ -149,8 +153,9 @@ export function parseMuteList(event: NostrEvent, pubkey: string): NostrMuteList 
   const pubkeys = new Set<string>(), eventIds = new Set<string>(), words = new Set<string>();
   for (const tag of event.tags) {
     if (typeof tag[1] !== "string") continue;
-    if (tag[0] === "p" && HEX64.test(tag[1])) pubkeys.add(tag[1]);
-    else if (tag[0] === "e" && HEX64.test(tag[1])) eventIds.add(tag[1]);
+    const hex = tag[1].toLowerCase();
+    if (tag[0] === "p" && HEX64.test(hex)) pubkeys.add(hex);
+    else if (tag[0] === "e" && HEX64.test(hex)) eventIds.add(hex);
     else if (tag[0] === "word") { const w = plainText(tag[1], 64)?.toLowerCase(); if (w) words.add(w); }
   }
   return { pubkeys: [...pubkeys].slice(0, MAX_FOLLOWS), eventIds: [...eventIds].slice(0, MAX_FOLLOWS), words: [...words].slice(0, 500), eventId: event.id, eventAt: event.created_at, hasPrivate: event.content.length > 0 };

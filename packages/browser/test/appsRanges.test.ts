@@ -158,6 +158,40 @@ describe("the read lane in the engine", () => {
     expect(inner.appRanges.size).toBe(0);
   });
 
+  // WISP 1200: at most 4 in flight per app, counted until this side has stopped reading. A page reading a slow disk
+  // answers late; a contact that closes and opens its app again, or whose session drops, must not get 4 more reads each time.
+  it("a contact that closes and opens its app again meets busy while the page still reads its earlier asks, until the page answers", async () => {
+    const { call, contact, id, ref, app, ranges, appEvents } = await setup();
+    const busy: string[] = [];
+    // As an app serves each time the contact's app opens.
+    const serve = () => vi.waitFor(async () => {
+      const answer = await call("appServe", { linkId: id, ref, file: "LinkIdOfAFilm000000000" }) as { serve?: string };
+      expect(answer.serve).toBeTypeOf("string");
+      return answer.serve!;
+    });
+    for (let cycle = 0; cycle < 10; cycle++) {
+      const served = await serve();
+      const before = ranges().length, busyBefore = busy.length;
+      const reads = Array.from({ length: 5 }, (_, i) => settled(contact.readAppRange(app, served, i * 1024 * 1024, 1024 * 1024)).then(read => {
+        if ("error" in read && read.error === "busy") busy.push(read.error);
+      }));
+      // The contact sends 4 and keeps the fifth: each reaches the page or comes back busy.
+      await vi.waitFor(() => expect(ranges().length - before + busy.length - busyBefore).toBeGreaterThanOrEqual(4));
+      contact.closeApp(app);
+      await vi.waitFor(() => expect(appEvents().at(-1)?.event).toEqual({ app, o: "close" }));
+      await Promise.all(reads);
+      contact.openApp(app, "1.0.0");
+    }
+    expect(ranges().length, "reads asked of the page, none answered").toBeLessThanOrEqual(4);
+    expect(busy.length).toBeGreaterThan(0);
+    // Once the page answers one, the contact's next ask is taken.
+    await call("appRangeAnswer", { linkId: id, app, request: ranges()[0]!.range.request, bytes: FILM.subarray(0, 1024 * 1024), size: FILM.length });
+    const served = await serve();
+    const before = ranges().length;
+    void settled(contact.readAppRange(app, served, 0, 1));
+    await vi.waitFor(() => expect(ranges()).toHaveLength(before + 1));
+  });
+
   it("a version stopped here serves nothing, answers nothing and reads nothing (WISP 1200 § Takedowns)", async () => {
     const { call, contact, id, ref, app, ranges } = await setup();
     const served = await call("appServe", { linkId: id, ref, file: "LinkIdOfAFilm000000000", digest: "running" }) as { serve: string };
@@ -174,6 +208,43 @@ describe("the read lane in the engine", () => {
     expect(await settled(call("appServe", { linkId: id, ref, file: "LinkIdOfAFilm000000000", digest: "running" }))).toEqual({ error: "stopped: Its publisher revoked this version" });
     const theirs = contact.serveAppFile(app, "film") as { serve: string };
     expect(await settled(call("appRemoteRead", { linkId: id, ref, serve: theirs.serve, offset: 0, length: 1, digest: "running" }))).toEqual({ error: "stopped: Its publisher revoked this version" });
+  });
+
+  it("a contact blocked while a page reads its ask gets none of the file: its apps close here, calls to it are refused, and unblocked its open app reads open again", async () => {
+    const { call, server, contact, contactGot, id, ref, app, ranges, appEvents } = await setup();
+    const peerPubKeyZ32 = (server.node as unknown as { links: Map<string, { stored: { peerPubKeyZ32: string } }> }).links.get(id)!.stored.peerPubKeyZ32;
+    const served = await call("appServe", { linkId: id, ref, file: "LinkIdOfAFilm000000000" }) as { serve: string };
+    const reading = settled(contact.readAppRange(app, served.serve, 0, 1_000));
+    await vi.waitFor(() => expect(ranges()).toHaveLength(1));
+    await call("setContactBlocked", { peerPubKeyZ32, blocked: true });
+    // This side's app closed in the chat, and the contact's reads as closed to the pages.
+    await vi.waitFor(() => expect(contactGot.at(-1)).toEqual({ app, o: "close" }));
+    expect(appEvents().at(-1)?.event).toEqual({ app, o: "close" });
+    expect(await call("appIsOpen", { linkId: id, ref })).toBe(false);
+    // The page answers the ask it was reading: no byte goes.
+    await call("appRangeAnswer", { linkId: id, app, request: ranges()[0].range.request, bytes: FILM.subarray(0, 1_000), size: FILM.length });
+    expect(await reading).toEqual({ error: "peer-closed" });
+    for (const [method, params] of [
+      ["appOpen", { linkId: id, ref, version: "1.0.0" }],
+      ["appSend", { linkId: id, ref, data: "hi" }],
+      ["appServe", { linkId: id, ref, file: "LinkIdOfAFilm000000000" }],
+      ["appRemoteRead", { linkId: id, ref, serve: served.serve, offset: 0, length: 1 }],
+    ] as const) expect(await settled(call(method, params as never)), method).toEqual({ error: "This contact is blocked" });
+    await call("setContactBlocked", { peerPubKeyZ32, blocked: false });
+    expect(appEvents().at(-1)?.event).toEqual({ app, o: "open", v: "1.0.0" });
+  });
+
+  // WISP 1200: at most 4 in flight per app. An ask dropped for a blocked contact kept its place for the session.
+  it("asks of a blocked contact the engine drops free their places", async () => {
+    const { call, server, contact, id, ref, app, ranges } = await setup();
+    const node = server.node as unknown as { settings: { blockedContacts?: string[] }; links: Map<string, { stored: { peerPubKeyZ32: string } }> };
+    const served = await call("appServe", { linkId: id, ref, file: "LinkIdOfAFilm000000000" }) as { serve: string };
+    // Blocked as an engine that heard the asks before its apps closed sees it.
+    node.settings.blockedContacts = [node.links.get(id)!.stored.peerPubKeyZ32];
+    for (let i = 0; i < 6; i++) expect(await settled(contact.readAppRange(app, served.serve, 0, 1))).toEqual({ error: "gone" });
+    delete node.settings.blockedContacts;
+    void settled(contact.readAppRange(app, served.serve, 0, 1));
+    await vi.waitFor(() => expect(ranges()).toHaveLength(1));
   });
 
   it("serves only while the contact's app is open, and says why not", async () => {

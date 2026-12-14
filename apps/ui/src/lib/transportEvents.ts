@@ -1,7 +1,7 @@
 import { TRANSPORTS, type IdentityTimelineEntry, type LiveAttempt, type PairedTransport, type TransportWait } from "@ghostly/core";
 import type { LinkView } from "@ghostly/browser/shared/types";
 import type { TransportEntry, TransportEvent } from "@ghostly/browser/engine/transportLog";
-import { sharedRows } from "./chatRows";
+import { sharedRows, sharedTail } from "./chatRows";
 import { transportName } from "./connection";
 import { englishT, type Translate } from "../locales/translate";
 import { problemLine, problemText, sentences } from "./problemText";
@@ -10,6 +10,14 @@ export type { TransportEntry, TransportEvent };
 
 const name = transportName;
 const native = (t?: PairedTransport) => t === "iroh/1" || t === "hyperdht/1";
+
+/**
+ * The contact's place in a line, handed to these helpers as `contact` by a component that draws the line: it stays in
+ * the text, and `fillNames(text, { contact })` (lib/fillNodes.tsx) puts the name there as its own <bdi>. Put in
+ * plainly, a Latin name with a bracket at its edge beside a Latin transport name made one run in an Arabic line, and
+ * "Ana (work)" read with its bracket and the transport on the wrong side.
+ */
+export const CONTACT = "{{contact}}";
 
 /**
  * An error from the engine, short enough for a timeline line: transport ids named, the advice left for the details,
@@ -24,6 +32,14 @@ export function shortReason(reason: string, tr: Translate = englishT): string {
     .replace(/\s*Retry when both peers are connected\.?$/, "")
     .trim().replace(/\.$/, "");
   return problemText(short, tr, "connect").title.replace(/\.$/, "");
+}
+
+/**
+ * "Iroh: UDP blocked": a reason said of one transport, with its name before it, unless the reason already names it
+ * ("HyperDHT relay unreachable", in every language), which says it once.
+ */
+export function namedReason(transport: string, reason: string, tr: Translate = englishT): string {
+  return reason.includes(transport) ? reason : tr("connection.line.withReason", { text: transport, reason });
 }
 
 /** How long a run of changes took, as people say it. */
@@ -156,13 +172,16 @@ export interface TransportOption {
 }
 
 /**
- * Why this app lacks a transport, and how to get it where there is a way. Iroh this app runs (the web on its Iroh
- * relays) that did not start is not lacking: its relays in Settings, Network are where to look.
+ * Why this app lacks a transport, and how to get it where there is a way. Iroh or HyperDHT this app runs (the web on
+ * its Iroh relays or its HyperDHT relay) that did not start is not lacking: its relays in Settings, Network are where to look.
+ * With "Hide my IP from contacts" on (`relayOnly`), the Desktop leaves its own Iroh and HyperDHT out for contacts, and
+ * HyperDHT runs only through a HyperDHT relay (packages/browser/src/engine/node.ts `nativeFactoriesFor`): that is why.
  */
-function missing(transport: PairedTransport, link: OwnTransports, tr: Translate): string {
+function missing(transport: PairedTransport, link: OwnTransports, tr: Translate, relayOnly: boolean): string {
   if (transport === "webrtc/1") return tr("connection.option.noWebrtc");
-  if (transport === "hyperdht/1") return tr("connection.option.hyperdhtNeeds");
   if (link.runnableTransports?.includes(transport)) return tr("connection.option.relayUnreached", { transport: name(transport) });
+  if (relayOnly) return transport === "hyperdht/1" ? tr("connection.option.relayOnlyHyperdht") : tr("connection.option.relayOnlyOff");
+  if (transport === "hyperdht/1") return tr("connection.option.hyperdhtNeeds");
   return tr("connection.option.needsDesktop", { transport: name(transport) });
 }
 
@@ -179,13 +198,14 @@ export function ownTransports(link: OwnTransports): PairedTransport[] {
 /**
  * What the chat's Connection menu offers: transports this app runs and the contact's app supports on this link
  * (per its last word; unknown before a first session, then only this app's side is known). Never one this app lacks.
+ * `relayOnly`: the profile's "Hide my IP from contacts" is on.
  */
-export function transportOptions(link: OwnTransports & Pick<LinkView, "peerTransports" | "transportErrors" | "relayedTransports">, tr: Translate = englishT): TransportOption[] {
+export function transportOptions(link: OwnTransports & Pick<LinkView, "peerTransports" | "transportErrors" | "relayedTransports">, tr: Translate = englishT, relayOnly = false): TransportOption[] {
   const mine = ownTransports(link), theirs = link.peerTransports;
   return MENU_ORDER.map(transport => {
     const error = link.transportErrors?.[transport];
     // The engine's error in a few words of the app's language, as the line below the choices says it; its next step stays there.
-    if (!mine.includes(transport)) return { transport, available: false, reason: error ? shortReason(error, tr) : missing(transport, link, tr) };
+    if (!mine.includes(transport)) return { transport, available: false, reason: error ? shortReason(error, tr) : missing(transport, link, tr, relayOnly) };
     if (theirs && !theirs.includes(transport)) return { transport, available: false, reason: tr("connection.option.contactLacks", { transport: name(transport) }) };
     return { transport, available: true, ...(link.relayedTransports?.includes(transport) ? { relayed: true } : {}) };
   });
@@ -210,6 +230,7 @@ export function mergeTimeline<M extends { timestamp: number }>(messages: readonl
  * `mergeTimeline` for one chat as its list changes. While its transport lines and identity shares are the same, the rows
  * up to the last message the new list has the same from its start are the ones given before (the same objects), and only
  * the rows after it are put together again: a message arriving in a chat of thousands costs what it does in a short one.
+ * A message changed in its place with its time (`changedInPlace`) gives a new row for it alone.
  */
 export function timelineMerger<M extends { timestamp: number }>(): (messages: readonly M[], lines: readonly TransportEntry[], identities?: readonly IdentityTimelineEntry[]) => TimelineRow<M>[] {
   let last: Merged<M> | undefined;
@@ -217,9 +238,24 @@ export function timelineMerger<M extends { timestamp: number }>(): (messages: re
   const alike = <T,>(a: readonly T[], b: readonly T[]) => a === b || (!a.length && !b.length);
   return (messages, lines, identities = []) => {
     const from = last && alike(last.lines, lines) && alike(last.identities, identities) ? last : undefined;
-    last = merge(messages, lines, identities, from && { ...from, same: from.messages === messages ? messages.length : sharedRows(from.messages, messages) });
+    last = (from && changedInPlace(from, messages)) ?? merge(messages, lines, identities, from && { ...from, same: from.messages === messages ? messages.length : sharedRows(from.messages, messages) });
     return last.out;
   };
+}
+
+/**
+ * The timeline of `from` with these messages, when they are its own but for some that changed in their places, each with
+ * its time (a reaction, an edit, a delivery mark on an old message): only their rows are new. Nothing else.
+ */
+function changedInPlace<M extends { timestamp: number }>(from: Merged<M>, messages: readonly M[]): Merged<M> | undefined {
+  const was = from.messages;
+  if (was === messages || was.length !== messages.length) return undefined;
+  const same = sharedRows(was, messages), end = was.length - sharedTail(was, messages);
+  if (same === was.length) return undefined;
+  for (let k = same; k < end; k++) if (messages[k]!.timestamp !== was[k]!.timestamp) return undefined;
+  const out = from.out.slice();
+  for (let k = same; k < end; k++) if (messages[k] !== was[k]) out[from.marks[k * 3]! - 1] = { kind: "message", message: messages[k]! };
+  return { ...from, messages, out };
 }
 
 interface Merged<M> {
@@ -417,7 +453,10 @@ export function connectionSummary(link: LinkView | undefined, now: number, conta
     : chosen ? [tr("connection.summary.fallbackShort"), tr("connection.summary.fallback", { preferred: name(link.preferredTransport), transport: t })]
     : cause === "dropped" ? [tr("connection.summary.afterDropShort"), tr("connection.summary.afterDrop", { transport: t })]
     : relayed ? [tr("connection.summary.noDirectShort"), tr("connection.summary.noDirect", { transport: t })]
-    : [tr("connection.event.automatic"), transport === "webrtc/1" ? tr("connection.summary.automaticWebrtc")
+    // Both apps run Iroh: Automatic comes back over it first, then moves the session to WebRTC (WISP 100, revision
+    // 2026-11-08). Not with Fallback off: then it puts WebRTC first, as before.
+    : [tr("connection.event.automatic"), transport === "webrtc/1"
+      ? tr(link.transportFallback !== false && ownTransports(link).includes("iroh/1") && !!link.peerTransports?.includes("iroh/1") ? "connection.summary.automaticWebrtcIroh" : "connection.summary.automaticWebrtc")
       : tr(noWebrtc ? "connection.summary.automaticNoWebrtc" : "connection.summary.automatic", { transport: t })];
   const since = link.transportLive?.since;
   const rtt = link.transportRttMs !== undefined ? [tr("connection.ms", { ms: link.transportRttMs })] : [];

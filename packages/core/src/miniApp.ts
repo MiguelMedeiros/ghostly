@@ -87,8 +87,8 @@ export interface MiniAppApi {
     forget(id: string): Promise<void>;
     /**
      * Lets the same app on the contact's side read one kept file (the `chat` permission too, in a chat open on both
-     * sides): answers a serve id for the app to tell its contact in its own `chat.send`. It lasts until `unserve`, this
-     * side or the contact closes the app, or the session ends.
+     * sides): answers a serve id for the app to tell its contact in its own `chat.send`. It lasts until `unserve`, or
+     * until this side or the contact closes the app; a reconnect the app is kept open across keeps it.
      */
     serve(id: string): Promise<string>;
     /** Ends one serve. A serve id that is no longer served is no error. */
@@ -163,7 +163,10 @@ export interface MiniAppRequest {
  *   `apps/1`, or for `files.serve` and `remote.*` the read lane, `app-ranges/1`).
  * - `stopped`: a store removed or the publisher revoked the version running.
  * - `too-fast`: past 50 requests a second, past 48 `chat.send` frames a second, or a `chat.send` while the chat's
- *   connection is still sending earlier ones (back off and send again).
+ *   connection is still sending earlier ones (back off and send again). Also a `files.pick` while one of this app's
+ *   picks is still open (in this chat or another), within 10 seconds of the person cancelling one, or while the app is
+ *   not on screen (its chat or page not showing, its tab in the background, on Desktop its window without the focus):
+ *   ask again once the person is back in the app.
  * - `too-large`: a request, a stored value or a `chat.send` value past its bound (`MINI_APP_LIMITS`).
  * - `unknown-type`: a request `type` the broker does not answer.
  *
@@ -199,12 +202,15 @@ export type MiniAppEvent = { event: "chat.message"; data: MiniAppJson } | { even
 
 /** Limits the broker enforces (and an app can plan for). */
 export const MINI_APP_LIMITS = {
-  /** One request, serialized. */
-  requestBytes: 64 * 1024,
+  /**
+   * One request, serialized: a stored value's 64 KiB with room for its key (256 bytes, at most six times that as JSON)
+   * and `{"id", "type", "args"}` around them.
+   */
+  requestBytes: 66 * 1024,
   /** Requests per second, per app. */
   requestsPerSecond: 50,
   /**
-   * Bytes of `file`, `files.read`, `files.list` and `remote.read` answers per second, per app, counted together: a whole bundle's
+   * Bytes of `file`, `files.read`, `files.list`, `remote.read` and `storage.keys` answers per second, per app, counted together: a whole bundle's
    * worth. A request that starts under it is answered whole; past it the request is refused with `too-fast` until the
    * second has gone.
    */

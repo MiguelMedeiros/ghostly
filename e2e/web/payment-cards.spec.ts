@@ -68,7 +68,7 @@ test("the chat's payment cards: flip through them, turn one over, and back to th
   await card("bitcoin").hover();
   await expect(card("bitcoin")).toHaveAttribute("aria-checked", "true");
   await expect(card("bitcoin")).toBeDisabled();
-  await expect(card("bitcoin")).toHaveAttribute("title", /Your contact has no Testnet Bitcoin wallet/);
+  await expect(card("bitcoin")).toHaveAttribute("title", /Your contact has no Bitcoin \(Testnet\) wallet/);
   await expect(page.getByTestId("payment-use")).toBeDisabled();
   await card("bitcoin").click({ force: true });
   await expect(composer).toHaveAttribute("data-side", "cards");
@@ -149,7 +149,8 @@ test("back from a chosen card by its Cards button and by Escape, then a payment 
   await card("lightning").click();
   await expect(page.getByTestId("payment-amount")).toBeFocused();
   const back = page.getByTestId("payment-change-card");
-  await expect(back).toHaveAccessibleName("Back to the cards");
+  await expect(back).toHaveAccessibleName("Cards");
+  await expect(back).toHaveAccessibleDescription("Back to the cards");
   // It leads the card's head, before the mark and the name (its place on screen moves while the card turns).
   await expect(page.getByTestId("payment-back").locator(".payment-back-head > :first-child")).toHaveAttribute("data-testid", "payment-change-card");
   await back.click();

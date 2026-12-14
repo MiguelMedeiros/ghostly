@@ -37,6 +37,8 @@ describe("bump-version", () => {
     it("sets one new version in every workspace, the lockfile and the other places", { timeout: 120_000 }, () => {
       const files = [
         ...versionedJson(root),
+        // The npm settings the release's bump runs with (legacy-peer-deps): without them npm adds peers the lock leaves out.
+        ".npmrc",
         "package-lock.json",
         "apps/desktop/Cargo.toml",
         "Cargo.lock",
@@ -57,7 +59,10 @@ describe("bump-version", () => {
       // And one held for a release after the bump's: it stays in the folder, out of the changelog.
       writeFileSync(join(copy, "docs/changelog/unreleased/bump-held.md"), "---\nsection: Fixed\nrelease: 99.0\n---\n- A held entry.\n");
 
-      const env = { ...process.env, npm_config_offline: "true", npm_config_audit: "false", npm_config_fund: "false" };
+      // An empty npm cache of its own, offline: the bump must need nothing the lockfile does not hold, whatever this
+      // machine's cache happens to have (a package's peer that the lock leaves out passed only where it was cached).
+      const cache = join(copy, ".npm-cache");
+      const env = { ...process.env, npm_config_offline: "true", npm_config_cache: cache, npm_config_audit: "false", npm_config_fund: "false" };
       const next = "9.9.9";
       execFileSync(process.execPath, [join(copy, "tools/scripts/bump-version.mjs"), next], { cwd: copy, stdio: "pipe", env });
 
@@ -90,6 +95,47 @@ describe("bump-version", () => {
       expect(after.indexOf("- A held entry.")).toBeLessThan(after.indexOf(`## ${next}\n`));
       expect(existsSync(join(copy, "docs/changelog/unreleased/bump-held.md"))).toBe(false);
     });
+  });
+
+  // A file the bump would leave as it is (already at the new version, or a format its pattern no longer matches) stops
+  // it: before, every file ahead of it in the list (all the package.json files, the crate) was already written.
+  it("stops a bump with a file it would not change before any file changes", () => {
+    const copy = mkdtempSync(join(tmpdir(), "ghostly-bump-same-"));
+    try {
+      const files = [
+        ...versionedJson(root),
+        "apps/desktop/Cargo.toml",
+        "Cargo.lock",
+        "apps/website/lib/release.ts",
+        "docs/INSTALLATION.md",
+        "CHANGELOG.md",
+        "tools/scripts/bump-version.mjs",
+        "tools/scripts/changes.mjs",
+        "packages/browser/src/shared/features.ts",
+      ];
+      for (const file of files) {
+        mkdirSync(dirname(join(copy, file)), { recursive: true });
+        cpSync(join(root, file), join(copy, file));
+      }
+      mkdirSync(join(copy, "docs/changelog/unreleased"), { recursive: true });
+      writeFileSync(join(copy, "docs/changelog/unreleased/bump-test.md"), "---\nsection: Fixed\n---\n- A test entry.\n");
+      const next = "9.9.9";
+      const site = join(copy, "apps/website/lib/release.ts");
+      writeFileSync(site, readFileSync(site, "utf8").replace(/(export const VERSION = ")[^"]+(")/, `$1${next}$2`));
+      const before = new Map(files.map((file) => [file, readFileSync(join(copy, file), "utf8")]));
+      let error: { status?: number; stderr?: Buffer } = {};
+      try {
+        execFileSync(process.execPath, [join(copy, "tools/scripts/bump-version.mjs"), next], { cwd: copy, stdio: "pipe" });
+      } catch (e) {
+        error = e as typeof error;
+      }
+      expect(error.status).toBe(1);
+      expect(String(error.stderr)).toMatch(/apps\/website\/lib\/release\.ts: nothing to change/);
+      for (const [file, text] of before) expect(readFileSync(join(copy, file), "utf8"), file).toBe(text);
+      expect(existsSync(join(copy, "docs/changelog/unreleased/bump-test.md"))).toBe(true);
+    } finally {
+      rmSync(copy, { recursive: true, force: true });
+    }
   });
 
   // A patch cut on a release branch and merged into main only: dev still holds its entries and its old version, so a
@@ -136,6 +182,18 @@ describe("bump-version", () => {
       // 1.6.1 → 1.6.2 skips no release: v1.7.4 is after it. It stops later, on files this copy lacks, not on the tags.
       const { stderr } = bump(repository("1.6.1", ["v1.6.1", "v1.7.4"]), "1.6.2");
       expect(stderr).not.toMatch(/is released/);
+    });
+
+    it("stops a bump while an entry sits where no release reads it, before any file changes", () => {
+      const dir = repository("1.7.3", []);
+      mkdirSync(join(dir, "docs/changelog/unreleased"), { recursive: true });
+      writeFileSync(join(dir, "docs/changelog/unreleased/late.MD"), "---\nsection: Fixed\n---\n- Late.\n");
+      const before = readFileSync(join(dir, "package.json"), "utf8");
+      const { status, stderr } = bump(dir, "1.7.4");
+      expect(status).toBe(1);
+      expect(stderr).toMatch(/docs\/changelog\/unreleased\/late\.MD: no release reads it: name it <slug>\.md, such as late\.md/);
+      expect(readFileSync(join(dir, "package.json"), "utf8")).toBe(before);
+      expect(existsSync(join(dir, "docs/changelog/unreleased/late.MD"))).toBe(true);
     });
   });
 

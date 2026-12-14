@@ -16,6 +16,8 @@ mod app_sandbox;
 #[cfg(desktop)]
 mod app_window;
 mod bitcoind_rpc;
+#[cfg(any(target_os = "macos", test))]
+mod bundle_folders;
 mod clipboard;
 mod commands;
 // The e2e build pastes from a stand-in, never from the clipboard.
@@ -26,6 +28,7 @@ mod crypto;
 mod device_state;
 mod diagnostics;
 mod downloads;
+mod dropped_files;
 // The macOS end-to-end tests' way into the page (debug builds with `--features e2e-driver` only).
 #[cfg(any(test, feature = "e2e-driver"))]
 #[cfg_attr(not(feature = "e2e-driver"), allow(dead_code))]
@@ -36,8 +39,11 @@ mod file_stream;
 mod forget_origins;
 #[cfg(desktop)]
 mod fullscreen;
+mod hold_fetch;
 #[cfg(desktop)]
 mod hyperdht;
+#[cfg(desktop)]
+mod ipc_limit;
 #[cfg(desktop)]
 mod keep_awake;
 mod link_preview;
@@ -45,6 +51,8 @@ mod linked_files;
 mod lnd;
 mod local_access;
 mod local_fetch;
+mod local_names;
+mod message_store;
 mod microphone;
 // Android and iOS: the Desktop-only modules' commands, refusing (`commands!` is one list for every platform).
 #[cfg(mobile)]
@@ -78,6 +86,8 @@ mod types;
 mod unread_count;
 #[cfg(desktop)]
 mod viewer;
+#[cfg(any(target_os = "macos", test))]
+mod web_process;
 
 use commands::AppState;
 #[cfg(mobile)]
@@ -128,14 +138,18 @@ macro_rules! commands {
             app_sandbox::app_focused,
             app_sandbox::app_open,
             app_sandbox::app_post,
+            app_sandbox::app_post_bytes,
             app_sandbox::app_title,
+            clipboard::copy_secret,
             clipboard::incoming_share_done,
             clipboard::incoming_share_take,
             clipboard::read_clipboard_files,
             clipboard::read_clipboard_text,
             clipboard::read_pasted_bytes,
             commands::bitcoind_rpc,
+            commands::call_service,
             commands::close_service_windows,
+            commands::connection_service,
             commands::create_keypair,
             commands::decrypt_text,
             commands::diagnostic_log,
@@ -143,12 +157,15 @@ macro_rules! commands {
             commands::generate_enc_key,
             commands::get_profile,
             commands::get_public_key,
+            commands::group_call_fetch,
             commands::hide_from_switcher,
+            commands::hold_fetch,
             commands::link_preview_fetch,
             commands::lnd_request,
             commands::local_fetch,
             commands::local_service_allow,
             commands::local_service_forget,
+            commands::open_app_settings,
             commands::open_payment_link,
             commands::open_project_link,
             commands::open_pubky_passport,
@@ -165,6 +182,7 @@ macro_rules! commands {
             commands::resolve_messages,
             commands::resolve_records,
             commands::service_respond,
+            commands::set_menu_titles,
             commands::set_pkarr_relays,
             commands::system_bars,
             commands::test_network,
@@ -176,10 +194,13 @@ macro_rules! commands {
             commands::webkit_version,
             device_state::device_state_read,
             device_state::device_state_write,
+            dropped_files::choose_dropped_files,
+            dropped_files::read_dropped_files,
             file_store::file_bytes_append,
             file_store::file_bytes_close,
             file_store::file_bytes_digest,
             file_store::file_bytes_flush,
+            file_store::file_bytes_link,
             file_store::file_bytes_read,
             file_store::file_bytes_remove,
             file_store::file_bytes_remove_where,
@@ -198,6 +219,7 @@ macro_rules! commands {
             hyperdht::paired_hyperdht_send,
             hyperdht::paired_hyperdht_start,
             hyperdht::paired_hyperdht_stop,
+            hyperdht::paired_hyperdht_took,
             keep_awake::keep_awake,
             linked_files::linked_files_entry,
             linked_files::linked_files_forget,
@@ -205,12 +227,19 @@ macro_rules! commands {
             linked_files::linked_files_pick,
             linked_files::linked_files_pick_cancel,
             linked_files::linked_files_read,
+            message_store::message_store_close,
+            message_store::message_store_delete,
+            message_store::message_store_drop,
+            message_store::message_store_open,
+            message_store::message_store_query,
+            message_store::message_store_write,
             native_call::native_call_accept,
             native_call::native_call_answer,
             native_call::native_call_camera,
             native_call::native_call_close,
             native_call::native_call_devices,
             native_call::native_call_devices_watch,
+            native_call::native_call_levels,
             native_call::native_call_microphone,
             native_call::native_call_mute,
             native_call::native_call_offer,
@@ -222,6 +251,7 @@ macro_rules! commands {
             native_call::native_camera_open,
             native_call::native_microphone_meter,
             native_call::native_microphone_meter_close,
+            native_call::native_pictures_shown,
             native_call::native_speaker_test,
             notifications::native_clear_notification,
             notifications::native_clear_notifications,
@@ -229,6 +259,7 @@ macro_rules! commands {
             notifications::native_notification_tap,
             notifications::native_private_notification,
             notifications::open_notification_settings,
+            oidc::oidc_interrupted,
             oidc::oidc_loopback_cancel,
             oidc::oidc_loopback_start,
             oidc::oidc_loopback_wait,
@@ -239,6 +270,7 @@ macro_rules! commands {
             paired_transport::paired_native_close,
             paired_transport::paired_native_parting,
             paired_transport::paired_native_send,
+            paired_transport::paired_native_took,
             share::share_text,
             translate::translate_texts,
             translate_models::translation_download,
@@ -277,7 +309,11 @@ pub fn run() {
     if let Err(error) = android_tls() {
         eprintln!("tls: Android's certificate verifier is not ready: {error}");
     }
-    let context = tauri::generate_context!();
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut context = tauri::generate_context!();
+    // A Mac bundle renamed after it was built keeps its own data, cache and log folders (`bundle_folders`).
+    #[cfg(target_os = "macos")]
+    bundle_folders::apply(&mut context);
     // Launched again on the same profile, it brings the running window forward and leaves here, before Tauri and
     // its threads start (an exit under tao's X11 thread could crash).
     #[cfg(target_os = "linux")]
@@ -285,12 +321,20 @@ pub fn run() {
         return;
     }
     let builder = tauri::Builder::default();
+    // Every window other than `main` replaces Tauri's unbounded post-message handler as soon as its webview is
+    // created (`ipc_limit::guard`), before an untrusted page can stall the shared UI thread on JSON parsing.
+    #[cfg(desktop)]
+    let builder = builder.plugin(ipc_limit::guard());
     #[cfg(target_os = "linux")]
     let builder = single_instance::register(builder, &context.config().identifier);
 
     // On a Mac, the app menu with New Chat (Cmd+N) and Settings… (Cmd+,); Linux and Windows keep no menu bar.
     #[cfg(target_os = "macos")]
     let builder = builder.menu(app_window::menu);
+    // The Ghostly window's page whose process WebKit ended: loaded again a few times, waiting longer each time, then the
+    // person is asked instead of a window that reloads forever (`web_process`).
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(web_process::ended);
 
     let pkarr = Pkarr::desktop().expect("Failed to create pkarr client");
 
@@ -355,12 +399,18 @@ pub fn run() {
         .manage(oidc::OidcState::default())
         .manage(clipboard_source())
         .manage(paste_source())
+        .manage(clipboard::SecretSink::system())
         .manage(clipboard::PasteShelf::default())
+        .manage(dropped_files::DroppedFiles::default())
         .setup(|app| {
             // The app's log, where the peer and the Pkarr client say how a link is doing.
             if let Ok(dir) = app.path().app_log_dir() {
                 diagnostics::init(&dir);
             }
+            // The DHT node, unless the last run kept to the relays (Hide my IP from contacts).
+            app.state::<AppState>()
+                .pkarr
+                .start(app.path().app_data_dir().ok());
             notifications::install(app.handle());
             #[cfg(target_os = "linux")]
             {
@@ -379,7 +429,13 @@ pub fn run() {
             let files = file_store::FileStore::new(app.path().app_data_dir()?.join("files"));
             files.keep_private();
             files.remove_staged_saves();
+            files.remove_unfinished_saves();
             app.manage(files);
+            let messages = message_store::MessageStoreManager::new(
+                app.path().app_data_dir()?.join("messages"),
+            );
+            messages.keep_private();
+            app.manage(messages);
             // A video's Full screen button works in the Ghostly window (WKWebView has it off, WebView2 fills only
             // the webview).
             if let Some(main) = app.get_webview_window("main") {
@@ -389,6 +445,8 @@ pub fn run() {
                 microphone::install(&main);
                 // A file is saved through the app's own Save only, never by the WebView's own menu.
                 downloads::install(&main);
+                // A file dragged in from a file manager reaches the chat (WebKitGTK hands the page its address only).
+                dropped_files::install(&main);
             }
             #[cfg(feature = "e2e-driver")]
             {
@@ -427,6 +485,11 @@ pub fn run() {
         .invoke_handler(only_main(commands!()))
         .build(context)
         .expect("error while running tauri application");
+    // Before any window (they are made when the app runs): the folder WebKit keeps the Ghostly window's storage in.
+    #[cfg(target_os = "linux")]
+    if let Ok(dir) = app.path().app_data_dir() {
+        keep_data_private(&dir);
+    }
     // Before any window (they are made when the app runs): the files a contact's app forgotten last time left behind,
     // which WebKit no longer holds open now.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -489,8 +552,14 @@ fn page_started<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(links) = app.try_state::<linked_files::LinkedFiles>() {
         links.page_started();
     }
+    // Any SQLite message store opened by the previous page is locked and checkpointed before the new page runs.
+    if let Some(messages) = app.try_state::<message_store::MessageStoreManager>() {
+        messages.close_all();
+    }
     // The cookie jars of its Pubky approvals, which it can no longer close (`pubky_session::page_started`).
     pubky_session::page_started();
+    // Its cameras, microphone meters and calls (Linux): stopped, and its device watch no longer told.
+    native_call::page_started();
 }
 
 /// How long the page gets to say goodbye to its contacts before an exit it can be told about goes on.
@@ -511,29 +580,49 @@ fn depart<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
         return false;
     }
     let _ = page.eval("window.dispatchEvent(new Event('ghostly-departing'))");
-    part(app);
+    tauri::async_runtime::spawn(part(app));
     true
 }
 
 /// What the page left to be said for it on its sessions as the app goes (a call's hang-up), said now by the
 /// transports themselves: a logout or a shutdown signals WebKit's processes with the app, and the page's own goodbye
 /// then never runs. Said again by the page, it is one the contact already heard (`PairedCalls.parting`, in core).
-fn part<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    let Some(transports) = app.try_state::<paired_transport::TransportState>() else {
-        return;
-    };
-    let transports = transports.inner().clone();
+fn part<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> impl std::future::Future<Output = ()> + Send + 'static {
+    let transports = app
+        .try_state::<paired_transport::TransportState>()
+        .map(|state| state.inner().clone());
     #[cfg(desktop)]
     let hyperdht = app
         .try_state::<hyperdht::HyperState>()
         .map(|state| state.inner().clone());
-    tauri::async_runtime::spawn(async move {
+    async move {
+        let Some(transports) = transports else {
+            return;
+        };
         #[cfg(desktop)]
         if let Some(hyperdht) = hyperdht {
             hyperdht.part().await;
         }
         transports.part().await;
-    });
+    }
+}
+
+/// The app exits, whatever ended it: what the page left to be said goes first (`part`, within `DEPART_MS`), then the
+/// native connections close (within `CLOSE_MS`). Cmd+Q and `quit` on macOS end the app from
+/// `applicationWillTerminate`, with no `ExitRequested` and so no `depart`: a call's hang-up said only by `depart`
+/// was lost there, and the contact's call stayed up until its media gave up. After `depart` there is nothing left.
+async fn leave<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let parting = part(app);
+    let transports = app
+        .state::<paired_transport::TransportState>()
+        .inner()
+        .clone();
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(DEPART_MS), parting).await;
+    transports
+        .shutdown(std::time::Duration::from_millis(CLOSE_MS))
+        .await;
 }
 
 /// A window asked to close. The Ghostly window on a Mac hides (`app_window`). On Linux and Windows its close ends the
@@ -589,6 +678,17 @@ fn hold_close(window: impl Closing) {
     });
 }
 
+/// Linux: the app's data folder is the user's alone from the first launch. WebKitGTK keeps the Ghostly window's
+/// storage (IndexedDB, localStorage) in it with the umask's modes, open to every account on a machine whose home
+/// folders others may enter; one folder at 0700 closes everything under it, whatever mode WebKit gives its files.
+/// Best effort.
+#[cfg(target_os = "linux")]
+fn keep_data_private(dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+}
+
 /// A request to quit from outside the app (a logout or a shutdown sends SIGTERM, a terminal Ctrl+C SIGINT, a closed
 /// terminal SIGHUP): the first one runs `quit`, the app's `app.exit`, so it leaves as its window's close makes it
 /// leave: the page says goodbye (`on_run_event`), the native connections close and the app's notifications leave the
@@ -635,8 +735,9 @@ fn exit_on_signals(quit: impl FnOnce() + Send + 'static) {
 /// - Any other exit the loop is asked for (`app.exit`): held for `DEPART_MS` while the page says goodbye, then let
 ///   through.
 /// - Every exit, those or a quit that nothing can hold (Cmd+Q and `quit` on macOS end the process
-///   from `applicationWillTerminate`): the native connections close, so each contact sees its close, and on Linux
-///   the app's notifications go from the desktop's list (`notifications::exit`).
+///   from `applicationWillTerminate`): a call's hang-up the page left is said, the native connections close, so each
+///   contact sees its close (`leave`), on Linux the app's notifications go from the desktop's list
+///   (`notifications::exit`), and a save cut short leaves no partial copy (`FileStore::remove_unfinished_saves`).
 fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     match event {
         tauri::RunEvent::ExitRequested { code, api, .. } => {
@@ -654,13 +755,12 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen { .. } => app_window::show_main(app),
         tauri::RunEvent::Exit => {
-            let transports = app
-                .state::<paired_transport::TransportState>()
-                .inner()
-                .clone();
-            tauri::async_runtime::block_on(
-                transports.shutdown(std::time::Duration::from_millis(CLOSE_MS)),
-            );
+            // A Save a copy still running ends with the app (its copy runs on a thread exit does not wait for): its
+            // hidden partial copy goes from the folder the person chose.
+            if let Some(files) = app.try_state::<file_store::FileStore>() {
+                files.remove_unfinished_saves();
+            }
+            tauri::async_runtime::block_on(leave(app));
             notifications::exit();
             // Ghostly launched again while this app was leaving: that launch starts now, a window of its own.
             #[cfg(target_os = "linux")]
@@ -728,6 +828,7 @@ mod tests {
     fn app() -> tauri::App<MockRuntime> {
         let relay = format!("http://127.0.0.1:{}", test_support::closed_port());
         mock_builder()
+            .plugin(ipc_limit::guard())
             // Registered like the real one: Tauri treats app schemes as local pages.
             .register_uri_scheme_protocol(viewer::SCHEME, |_, _| {
                 tauri::http::Response::new(Vec::new())
@@ -746,6 +847,7 @@ mod tests {
             .manage(translate_models::ModelsState::default())
             .manage(oidc::OidcState::default())
             .manage(local_access::LocalAccess::default())
+            .manage(message_store::MessageStoreManager::default())
             .invoke_handler(only_main(commands!()))
             .build(tauri::generate_context!(test = true))
             .expect("app")
@@ -812,6 +914,8 @@ mod tests {
         arguments["tag"] = serde_json::json!("x");
         arguments["pair"] = serde_json::json!("pt-en");
         arguments["texts"] = serde_json::json!([]);
+        arguments["linkId"] = serde_json::json!("c");
+        arguments["query"] = serde_json::json!({"op": "getAllChatSummaries"});
         arguments
     }
 
@@ -906,6 +1010,7 @@ mod tests {
         for command in [
             "app_open",
             "app_post",
+            "app_post_bytes",
             "app_focus",
             "app_focused",
             "app_title",
@@ -983,6 +1088,62 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("not allowed"), "{error}");
+    }
+
+    /// The Ghostly window's broker answers an app's read with the bytes as the request's raw body, the window and the
+    /// request it answers in its headers (`app_post_bytes`): through the real IPC path, as `apps/ui` desktopOpener sends it.
+    #[test]
+    fn the_ghostly_window_answers_an_app_with_raw_bytes() {
+        // covers: apps.desktop-sandbox
+        let app = app();
+        let request = serde_json::from_value(serde_json::json!({
+            "app": "ana/cinema", "title": "Cinema", "entry": "<p>cinema</p>",
+        }))
+        .unwrap();
+        let label = app_sandbox::open(app.handle(), request).unwrap();
+        let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let post = |body: InvokeBody, headers: &[(&'static str, &str)]| {
+            let mut map = tauri::http::HeaderMap::new();
+            for (name, value) in headers {
+                map.insert(*name, value.parse().unwrap());
+            }
+            get_ipc_response(
+                &main,
+                InvokeRequest {
+                    cmd: "app_post_bytes".into(),
+                    callback: CallbackFn(0),
+                    error: CallbackFn(1),
+                    url: "tauri://localhost".parse().unwrap(),
+                    body,
+                    headers: map,
+                    invoke_key: INVOKE_KEY.to_string(),
+                },
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        };
+        // No request of that window waits for id 3: nobody to tell, as for `app_post`.
+        post(
+            InvokeBody::Raw(vec![0, 1, 2]),
+            &[("x-label", &label), ("x-id", "3")],
+        )
+        .unwrap();
+        let error = post(InvokeBody::Raw(vec![0]), &[("x-id", "3")]).unwrap_err();
+        assert!(error.contains("Missing x-label"), "{error}");
+        let error = post(
+            InvokeBody::Json(serde_json::json!({"label": label, "id": 3})),
+            &[("x-label", &label), ("x-id", "3")],
+        )
+        .unwrap_err();
+        assert!(error.contains("Expected raw bytes"), "{error}");
+        let error = post(
+            InvokeBody::Raw(vec![0]),
+            &[("x-label", "main"), ("x-id", "3")],
+        )
+        .unwrap_err();
+        assert!(error.contains("Not an app window"), "{error}");
     }
 
     #[test]
@@ -1126,6 +1287,93 @@ mod tests {
         assert_eq!(key.as_str().unwrap().len(), 43);
     }
 
+    #[test]
+    fn only_the_main_window_reaches_the_message_store_and_app_windows_are_refused() {
+        let app = app();
+        let request = serde_json::from_value(serde_json::json!({
+            "app": "ana/chess", "title": "Chess", "entry": "<p>chess</p>",
+        }))
+        .unwrap();
+        let app_label = app_sandbox::open(app.handle(), request).unwrap();
+        let app_win = app.get_webview_window(&app_label).unwrap();
+        let runner = format!("{}://localhost/", app_sandbox::SCHEME);
+        let (svc_win, svc_url) = viewer(&app, "svc-msg");
+
+        for (cmd, body) in [
+            (
+                "message_store_open",
+                serde_json::json!({"space": "ghostly"}),
+            ),
+            (
+                "message_store_write",
+                serde_json::json!({"space": "ghostly", "messages": []}),
+            ),
+            (
+                "message_store_query",
+                serde_json::json!({"space": "ghostly", "query": {"op": "getAllChatSummaries"}}),
+            ),
+            (
+                "message_store_delete",
+                serde_json::json!({"space": "ghostly", "linkId": "c1"}),
+            ),
+            (
+                "message_store_close",
+                serde_json::json!({"space": "ghostly"}),
+            ),
+            (
+                "message_store_drop",
+                serde_json::json!({"space": "ghostly"}),
+            ),
+        ] {
+            let err_app = invoke(&app_win, &runner, cmd, body.clone())
+                .unwrap_err()
+                .to_string();
+            assert!(err_app.contains("not allowed"), "app {cmd}: {err_app}");
+            let err_svc = invoke(&svc_win, &svc_url, cmd, body)
+                .unwrap_err()
+                .to_string();
+            assert!(err_svc.contains("not allowed"), "svc {cmd}: {err_svc}");
+        }
+
+        let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let space = format!("ipc_test_{}", std::process::id());
+        let opened = invoke(
+            &main,
+            "tauri://localhost",
+            "message_store_open",
+            serde_json::json!({"space": space}),
+        )
+        .unwrap();
+        assert_eq!(opened["migratedFromLegacy"], false);
+        invoke(
+            &main,
+            "tauri://localhost",
+            "message_store_write",
+            serde_json::json!({
+                "space": space,
+                "messages": [{"linkId": "c1", "id": "m1", "timestamp": 1, "sender": "me", "text": "hello sqlite", "via": "datalink"}]
+            }),
+        )
+        .unwrap();
+        let rows = invoke(
+            &main,
+            "tauri://localhost",
+            "message_store_query",
+            serde_json::json!({"space": space, "query": {"op": "getMessages", "linkId": "c1"}}),
+        )
+        .unwrap();
+        assert_eq!(rows[0]["text"], "hello sqlite");
+        invoke(
+            &main,
+            "tauri://localhost",
+            "message_store_drop",
+            serde_json::json!({"space": space}),
+        )
+        .unwrap();
+    }
+
     /// A contact's app window opened by the page before this one (another profile, or the same one before a reload)
     /// is served nothing more: the page there now would carry its requests over its own chat with that contact.
     #[test]
@@ -1138,6 +1386,7 @@ mod tests {
             "atlas".into(),
             "ybndrfg8ejkmcpqx".into(),
             "Atlas".into(),
+            None,
             None,
         )
         .unwrap();
@@ -1249,6 +1498,27 @@ mod tests {
             after >= Duration::from_millis(DEPART_MS),
             "the app exited {after:?} after the close"
         );
+    }
+
+    /// The app's data folder, where WebKit keeps the Ghostly window's storage, is the user's alone at start: a folder
+    /// a first launch makes and one an older build left at 0755.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_data_folder_is_the_users_alone_from_the_first_launch() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let root = std::env::temp_dir().join(format!("ghostly-data-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let fresh = root.join("fresh").join("app.ghostly.chat");
+        keep_data_private(&fresh);
+        assert_eq!(mode(&fresh), 0o700);
+        let older = root.join("older").join("app.ghostly.chat");
+        std::fs::create_dir_all(older.join("databases")).unwrap();
+        std::fs::set_permissions(&older, std::fs::Permissions::from_mode(0o755)).unwrap();
+        keep_data_private(&older);
+        assert_eq!(mode(&older), 0o700);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A logout, a shutdown or `kill <pid>` sends SIGTERM: the app is asked to exit (`app.exit`, where the page says

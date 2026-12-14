@@ -14,7 +14,7 @@ export function databaseName(): string {
   return dbName;
 }
 /** The schema this build reads and writes. A database stored at a higher one is a newer build's: it is never opened. */
-export const DB_VERSION = 15;
+export const DB_VERSION = 19;
 
 /**
  * Why the profile's database did not open. `newer`: a newer Ghostly stored it (IndexedDB never opens a database below
@@ -59,6 +59,9 @@ export function profileOpenMessage(failure: ProfileOpenFailure): string {
 /** What the start of the engine failed with, as the failure the pages show: a database that did not open, or anything else. */
 export function profileOpenFailure(error: unknown): ProfileOpenFailure {
   if (error instanceof ProfileOpenError) return error.failure;
+  // The database opened but a first write found no room (Chromium aborts the transaction with an empty message).
+  const quota = quotaError(error);
+  if (quota) return failureOf(quota);
   const detail = error instanceof Error ? error.message : String(error);
   return { reason: "failed", supportedVersion: DB_VERSION, ...(detail ? { detail } : {}) };
 }
@@ -76,15 +79,33 @@ export function errorLine(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** How long an open that another window blocks may wait for that window to let go before it is said to be blocked. */
-export const OPEN_TIMINGS = { blockedMs: 10_000 };
+/** The no-room error's names: the standard one and Firefox's (its legacy code, 22, is read as well). */
+const QUOTA_NAMES: ReadonlySet<unknown> = new Set(["QuotaExceededError", "NS_ERROR_DOM_QUOTA_REACHED"]);
+
+/**
+ * The no-room error behind `error`, as thrown or wrapped: a transaction's abort (`error`, an event's `target.error`)
+ * or an Error's `cause`. Undefined when it is not one.
+ */
+function quotaError(error: unknown, depth = 0): { name?: unknown; message?: unknown } | undefined {
+  if (!error || typeof error !== "object" || depth > 3) return undefined;
+  const e = error as { name?: unknown; code?: unknown; error?: unknown; target?: { error?: unknown } | null; cause?: unknown };
+  if (QUOTA_NAMES.has(e.name) || (typeof DOMException !== "undefined" && error instanceof DOMException && e.code === 22)) return e;
+  return quotaError(e.error, depth + 1) ?? quotaError(e.target?.error, depth + 1) ?? quotaError(e.cause, depth + 1);
+}
+
+/**
+ * `blockedMs`: how long an open that another window blocks may wait for that window to let go before it is said to be
+ * blocked. `silentMs`: how long an open may go without any answer from the browser (no success, error, blocked or
+ * upgrade) before it is said to have failed. An upgrade that started has its answer and may take as long as it needs.
+ */
+export const OPEN_TIMINGS = { blockedMs: 10_000, silentMs: 30_000 };
 
 function failureOf(error: unknown): ProfileOpenFailure {
   const name = (error as { name?: unknown } | null)?.name;
   const message = (error as { message?: unknown } | null)?.message;
   const detail = [typeof name === "string" ? name : "", typeof message === "string" ? message : ""].filter(Boolean).join(": ");
   const reason: ProfileOpenReason = name === "VersionError" ? "newer"
-    : name === "QuotaExceededError" ? "full"
+    : quotaError(error) ? "full"
       // Firefox's private windows of old, storage blocked for the site, or no IndexedDB at all.
       : name === "BlockedError" ? "blocked"
       : name === "SecurityError" || name === "InvalidStateError" || name === "ReferenceError" || name === "TypeError" ? "denied"
@@ -109,6 +130,19 @@ function storedVersion(name: string): Promise<number | undefined> {
 }
 /** The messages store's index of card messages (`card.kind`): what `db.getCardMessages` reads. */
 export const CARD_INDEX = "byCardKind";
+/** The messages store's index of the messages that carry a file, by chat (`linkId`, `file.id`): what `db.getFileMessages` reads. */
+export const FILE_INDEX = "byLinkFile";
+/**
+ * The messages store's index of the rows that hold the frame their group message came in (`StoredMessage.frame`), by
+ * group (`linkId`, `frame.t`): what `db.getFramedMessages` reads.
+ */
+export const FRAME_INDEX = "byLinkFrame";
+/** The messages store's index of rows that carry a payment id (`linkId`, `paymentId`): what `db.findByPaymentId` reads. */
+export const PAYMENT_INDEX = "byLinkPayment";
+/** The messages store's index of rows that carry a wire id (`linkId`, `wireId`): what `db.findByWireId` reads. */
+export const WIRE_INDEX = "byLinkWire";
+/** The messages store's index of replies by resolved original (`linkId`, `replyTo.messageId`): what `db.findByReplyTo` reads. */
+export const REPLY_INDEX = "byLinkReplyTo";
 /** The wallet history's index by (mint, time): what `newestWalletTx` reads. */
 export const WALLET_TX_INDEX = "byMintTime";
 
@@ -141,7 +175,22 @@ export const STORES = {
   appStores: "appStores",
   /** Each installed app's own storage, by (app reference, scope, key): `AppStorageRow`. Scope: a chat's link id, or `alone`. */
   appStorage: "appStorage",
+  /**
+   * The messages that carry an escrow or marketplace block (`carriesEscrowBlock`), by `[linkId, id]`, for
+   * `db.getEscrowBlockMessages`: derived from the messages store only, kept in step by its writes in their own
+   * transactions and rebuilt from it when its stamp (`ESCROW_BLOCK_STAMP`) is missing or of another index version.
+   * Never in a backup: a restored profile builds it again.
+   */
+  escrowBlocks: "escrowBlocks",
 } as const;
+
+/**
+ * The stores a backup carries the shape of but not the rows: what is derived from other stores and built again from
+ * them (`STORES.escrowBlocks`), so a restore (whose messages may also come from outside this database) never trusts it.
+ */
+export const DERIVED_STORES: readonly string[] = [STORES.escrowBlocks];
+/** The escrow index's stamp, its one record keyed by a string (every other key is an array, which sorts after strings). */
+export const ESCROW_BLOCK_STAMP = "index";
 
 /** The app storage store's index by (app reference, scope): one scope's rows, for its 5 MiB cap and its keys. */
 export const APP_STORAGE_SCOPE_INDEX = "byAppScope";
@@ -182,25 +231,37 @@ export interface StoredFile {
    * device fetched it without asking (it counts toward the group's automatic limit), and whether its person asked for it.
    * `digest` is the author's, which the bytes are checked against.
    */
-  /** A group's file (WISP 503): its message, author and the message's time (`ts`, absent on records from before). */
-  group?: { message: string; author: string; ts?: number; auto?: boolean; asked?: boolean; paused?: boolean };
+  /**
+   * A group's file (WISP 503): its message, author and, when its announcement reached this device said again under a
+   * later epoch than the message's own, that epoch (`arrived`). A `ts` on records from before is not read.
+   */
+  group?: { message: string; author: string; arrived?: number; auto?: boolean; asked?: boolean; paused?: boolean };
 }
 
 /** The fields of a stored file that change after it is stored: kept in `STORES.fileState`, read over the record's own. */
-type FileStateFields = Partial<Pick<StoredFile, "bytes" | "digest" | "transfer" | "wire3" | "group">>;
+type FileStateFields = Partial<Pick<StoredFile, "bytes" | "digest" | "transfer" | "wire3" | "group" | "leftOut">>;
 type FileState = { id: string } & FileStateFields;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+let dbFactory: IDBFactory | undefined;
 
 export function openDb(): Promise<IDBDatabase> {
+  if (dbFactory !== indexedDB) {
+    dbPromise = null;
+    dbFactory = indexedDB;
+  }
   dbPromise ??= new Promise((resolve, reject) => {
     let settled = false;
     let blocked: ReturnType<typeof setTimeout> | undefined;
+    // A browser fault (WebKit had one on a first page load): an open that never answers, which left the app looking
+    // alive with an engine that never started. Without an answer in time it is said as a failure, and Try again reloads.
+    const silent = setTimeout(() => fail({ name: "TimeoutError", message: `the browser did not answer in ${Math.round(OPEN_TIMINGS.silentMs / 1000)} s` }), OPEN_TIMINGS.silentMs);
     // Said once, as what it is (`ProfileOpenError`): the engine does not start, and the pages show why.
     const fail = (error: unknown) => {
       if (settled) return;
       settled = true;
       clearTimeout(blocked);
+      clearTimeout(silent);
       const failure = failureOf(error);
       if (failure.reason !== "newer") { reject(new ProfileOpenError(failure)); return; }
       void storedVersion(dbName).then((version) => reject(new ProfileOpenError({ ...failure, ...(version !== undefined ? { storedVersion: version } : {}) })));
@@ -213,6 +274,7 @@ export function openDb(): Promise<IDBDatabase> {
       return;
     }
     request.onupgradeneeded = () => {
+      clearTimeout(silent);
       const db = request.result;
       const has = (name: string) => db.objectStoreNames.contains(name);
       if (!has(STORES.links)) db.createObjectStore(STORES.links, { keyPath: "id" });
@@ -259,12 +321,27 @@ export function openDb(): Promise<IDBDatabase> {
       // v15: the wallet history by mint and time, so a refresh reads each network's newest movements without the rest.
       const walletTx = request.transaction!.objectStore(STORES.walletTx);
       if (!walletTx.indexNames.contains(WALLET_TX_INDEX)) walletTx.createIndex(WALLET_TX_INDEX, ["mint", "timestamp"]);
+      // v16: the messages that carry a file, by chat or group, so a chat's files are read without its texts (`file list`).
+      // A message without a file has no such key and is not in it.
+      if (!messages.indexNames.contains(FILE_INDEX)) messages.createIndex(FILE_INDEX, ["linkId", "file.id"]);
+      // v17: the rows of a group that hold the frame their message came in, so a group's start takes the frames it hands
+      // on without reading its whole history. A row without a frame (a 1:1 chat's, or one that gave it up) is not in it.
+      if (!messages.indexNames.contains(FRAME_INDEX)) messages.createIndex(FRAME_INDEX, ["linkId", "frame.t"]);
+      // v18: secondary indexes on payment id, wire id and resolved reply target, so point lookups never scan a chat's
+      // whole history. Rows without those fields are omitted from the corresponding index.
+      if (!messages.indexNames.contains(PAYMENT_INDEX)) messages.createIndex(PAYMENT_INDEX, ["linkId", "paymentId"]);
+      if (!messages.indexNames.contains(WIRE_INDEX)) messages.createIndex(WIRE_INDEX, ["linkId", "wireId"]);
+      if (!messages.indexNames.contains(REPLY_INDEX)) messages.createIndex(REPLY_INDEX, ["linkId", "replyTo.messageId"]);
+      // v19: the messages that carry an escrow or marketplace block, so an escrow list without a chat reads those rows
+      // and not every history. Made empty and without its stamp: the first read builds it from the messages (`db.ts`).
+      if (!has(STORES.escrowBlocks)) db.createObjectStore(STORES.escrowBlocks);
     };
     request.onsuccess = () => {
       // Opened after it was said to be blocked: nobody uses this connection, and it must not block the next open.
       if (settled) { request.result.close(); return; }
       settled = true;
       clearTimeout(blocked);
+      clearTimeout(silent);
       // Let the other context upgrade the schema instead of blocking it.
       request.result.onversionchange = () => {
         request.result.close();
@@ -277,6 +354,7 @@ export function openDb(): Promise<IDBDatabase> {
     // Another window holds the database at an older version and has not let go (ours do, on `versionchange`). The
     // open stays pending for as long as that lasts: before, the engine waited with it, silently and for good.
     request.onblocked = () => {
+      clearTimeout(silent);
       blocked ??= setTimeout(() => fail({ name: "BlockedError", message: "another connection holds an older version open" }), OPEN_TIMINGS.blockedMs);
     };
   });
@@ -284,18 +362,43 @@ export function openDb(): Promise<IDBDatabase> {
 }
 
 /** The stores "Clear all data" empties: chats and their keys, messages, files, shared services, groups, mini-apps and their data. */
-export const PROFILE_STORES = [STORES.links, STORES.messages, STORES.files, STORES.fileState, STORES.fileChunks, STORES.services, STORES.groups, STORES.apps, STORES.appStores, STORES.appStorage] as const;
+export const PROFILE_STORES = [STORES.links, STORES.messages, STORES.escrowBlocks, STORES.files, STORES.fileState, STORES.fileChunks, STORES.services, STORES.groups, STORES.apps, STORES.appStores, STORES.appStorage] as const;
 
 /**
  * Records of the settings store that belong to the profile, not to a wallet: its DID and its key, its identity proofs
- * with their keys and revocations and when the contacts' were last looked up for one, its own Nostr data, the public profiles it read, the built-in mini-apps it removed
- * (`BUILT_IN_APPS_KEY` of `engine/apps.ts`) and the digests of the mini-app bundles it may hold (`APP_BUNDLES_KEY`), its x401 credentials and their keys (`engine/x401.ts`), its contact links
+ * with their keys and revocations and when the contacts' were last looked up for one (and which, of a lookup under way), its own Nostr data, the public profiles it read, the built-in mini-apps it removed
+ * (`BUILT_IN_APPS_KEY` of `engine/apps.ts`), the digests of the mini-app bundles it may hold (`APP_BUNDLES_KEY`) and the mini-app revocations it verified (`APP_REVOCATIONS_KEY`), its x401 credentials and their keys (`engine/x401.ts`), its contact links
  * (`engine/contactLinks.ts`), the requests it sent through others' (`engine/contactAsks.ts`) and its saved messages
- * (`engine/saved.ts`). A list of what goes
+ * (`engine/saved.ts`), the paid invoices a chat is still to be told of (`engine/payments.ts`), the groups whose admin work
+ * it turned off (`GROUP_ADMIN_OFF_KEY`), the escrow replay it owes (`ESCROW_REPLAY_OWED_KEY`), its lock password's
+ * handoff verifier (`HANDOFF_VERIFIER` of `engine/nodeTypes.ts`) and the mark its goodbye left for the next start
+ * (`DEPARTED_KEY`). A list of what goes
  * rather than of what stays, on purpose: every other record of that store is a wallet's (seeds, configuration, pending
  * operations), and a wallet record a newer version adds must never be deleted by mistake.
  */
-export const PROFILE_SETTINGS_KEYS = ["profileDid", "identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "nostrSocial", "publicProfiles", "appBuiltIns", "appBundles", "x401Credentials", "contactLinks", "contactAsks", "savedMessages"] as const;
+export const PROFILE_SETTINGS_KEYS = ["profileDid", "identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound", "identityWithdrawnLookups", "nostrSocial", "publicProfiles", "appBuiltIns", "appBundles", "appRevocations", "x401Credentials", "contactLinks", "contactAsks", "savedMessages", "companionSync", "escrowMarketSeed", "escrowApprovals", "escrowProcessedMsgs", "invoicePaidClaims", "groupAdminOff", "escrowReplayOwed", "handoffVerifier", "departedAtStop"] as const;
+/** The mark this app's goodbye leaves in the settings store for its next start (`GhostlyNode.lastRunDeparted`). */
+export const DEPARTED_KEY = "departedAtStop";
+
+/** A private group's small row in the settings store (`GroupLive`, `engine/groupRows.ts`): the profile's too. */
+export const groupLiveKey = (groupId: string): string => `groupLive:${groupId}`;
+export const GROUP_LIVE_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLiveKey(""), `${groupLiveKey("")}￿`);
+/** A private group's pin and deletions for everyone, while its record is behind on them (`GroupLight`): the profile's too. */
+export const groupLightKey = (groupId: string): string => `groupLight:${groupId}`;
+export const GROUP_LIGHT_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLightKey(""), `${groupLightKey("")}￿`);
+/** A community's counter, ahead of its record after a fleeting frame (`CommunitySeq`): the profile's too. */
+export const communitySeqKey = (groupId: string): string => `communitySeq:${groupId}`;
+export const COMMUNITY_SEQ_RANGE = (): IDBKeyRange => IDBKeyRange.bound(communitySeqKey(""), `${communitySeqKey("")}￿`);
+/**
+ * Companion sync's saved state (`engine/companionPeer.ts`), the profile's too: a small row (identity, roster, cursors)
+ * and one row per scope beside it, so a message rewrites its own chat's row and not every chat's. `companionSync` (in
+ * `PROFILE_SETTINGS_KEYS`) is the single record earlier versions kept.
+ */
+export const COMPANION_SYNC_META_KEY = "companionSync:meta";
+export const companionSyncScopeKey = (scope: string): string => `companionSync:scope:${scope}`;
+export const COMPANION_SYNC_SCOPE_RANGE = (): IDBKeyRange => IDBKeyRange.bound(companionSyncScopeKey(""), `${companionSyncScopeKey("")}￿`);
+/** Every row of that state, its small row and the scopes' (not the earlier versions' `companionSync`). */
+export const COMPANION_SYNC_RANGE = (): IDBKeyRange => IDBKeyRange.bound("companionSync:", "companionSync:￿");
 
 /**
  * The fields of the peer's `settings` record that are a wallet's, kept by "Clear all data": the mint list, the first-run
@@ -303,28 +406,170 @@ export const PROFILE_SETTINGS_KEYS = ["profileDid", "identityProofs", "identityR
  * storage credentials for held items, the push subscription and who holds it) and goes.
  */
 export const WALLET_SETTINGS_FIELDS = ["mints", "mintsInitialized", "walletSetup", "backupReminders"] as const;
+/**
+ * The sealed master seed backing Taproot escrow contract and fallback payout keys (`engine/escrowOps.ts`). Kept by
+ * "Clear all data" only when active/funded, un-swept settled or cancelled-with-a-live-address escrows remain so spendable escrow keys are never lost,
+ * wiped otherwise alongside profile state, and carried intact by profile backups (`backup/database.ts`, `lib/profileBackup.ts`).
+ */
+export const ESCROW_MASTER_SEED_KEY = "escrowMasterSeed";
+/** The sealed seed for public `pls-market/1` listing signatures (`engine/escrowOps.ts`), rotated on "Clear all data". */
+export const ESCROW_MARKET_SEED_KEY = "escrowMarketSeed";
+
+const SPENDABLE_ESCROW_STATES: ReadonlySet<string> = new Set([
+  "joined",
+  "funded_mempool",
+  "funded_confirmed",
+  "settling",
+  "disputed",
+]);
+
+/**
+ * Whether an escrow record may still hold coins this profile's escrow keys spend: what "Clear all data" keeps, and what
+ * Delete profile names as going with the profile.
+ */
+export function isSpendableEscrowRecord(rec: unknown): rec is Record<string, unknown> {
+  if (!rec || typeof rec !== "object") return false;
+  const machine = (rec as { machine?: unknown }).machine;
+  if (!machine || typeof machine !== "object") return false;
+  const state = (machine as { state?: unknown }).state;
+  if (typeof state !== "string") return false;
+  if (SPENDABLE_ESCROW_STATES.has(state)) return true;
+  // A cancel after `joined` leaves the 2-of-3 address live: core lifts it back to funded if coins arrive there.
+  if (state === "cancelled") {
+    const address = (machine as { recomputedAddress?: unknown }).recomputedAddress;
+    return typeof address === "string" && address.length > 0;
+  }
+  if (state === "settled") {
+    if ((rec as { payoutSweptTxid?: unknown }).payoutSweptTxid) return false;
+    const flag = (rec as { usesFallbackPayout?: unknown }).usesFallbackPayout;
+    if (flag === false) return false;
+    if (flag === true) return true;
+    // Fail safe for 1.16.0 records upgraded before EscrowOps computed `usesFallbackPayout`.
+    const roles = (machine as { roles?: Record<string, { payoutAddress?: unknown }> }).roles;
+    return Boolean(
+      (typeof roles?.buyer?.payoutAddress === "string" && roles.buyer.payoutAddress) ||
+        (typeof roles?.seller?.payoutAddress === "string" && roles.seller.payoutAddress),
+    );
+  }
+  return false;
+}
+
+/**
+ * What a kept escrow holds once the profile is cleared: what a spend needs (keys, addresses, outpoints, proposals) and
+ * what its counterparts' frames are checked against (their peer keys, bound by their role signatures, and its chat).
+ * Its title, the contacts' names, the card it was shown in and every reason written in it (dispute, its evidence's
+ * file names, cancel) go: words a spend never reads. A list of what goes: a free-text field a newer record adds
+ * belongs here too.
+ */
+function scrubRetainedEscrowRecord(rec: Record<string, unknown>): Record<string, unknown> {
+  const cloned = structuredClone(rec);
+  delete cloned.cardMessageId;
+  const machine = cloned.machine as Record<string, unknown> | undefined;
+  if (machine && typeof machine === "object") {
+    if (typeof machine.title === "string") machine.title = "";
+    delete machine.cancelReason;
+    const approvals = machine.cancelApprovals as Record<string, Record<string, unknown>> | undefined;
+    if (approvals && typeof approvals === "object") {
+      for (const approval of Object.values(approvals)) if (approval && typeof approval === "object") delete approval.reason;
+    }
+    const dispute = machine.dispute as Record<string, unknown> | undefined;
+    if (dispute && typeof dispute === "object") {
+      dispute.reason = "";
+      if (Array.isArray(dispute.evidence)) {
+        for (const item of dispute.evidence) if (item && typeof item === "object") (item as Record<string, unknown>).name = "";
+      }
+    }
+    const roles = machine.roles as Record<string, Record<string, unknown>> | undefined;
+    if (roles && typeof roles === "object") {
+      for (const slot of Object.values(roles)) {
+        if (slot && typeof slot === "object") {
+          delete slot.label;
+        }
+      }
+    }
+  }
+  return cloned;
+}
 
 /**
  * "Clear all data" (WISP 04): everything of the profile in its peer database except its wallets. The chats' stores are
  * emptied, the profile's records of the settings store are deleted and the `settings` record keeps only its wallet
  * fields. The wallets (proofs, payments, quotes, history, payment journal, wallet records) stay: ecash is money, and
  * nothing else holds a copy of it. The caller stops the peer first, or it may write back what was just deleted.
+ * `database`: another peer database of the profile than the one this page runs on (a fork a handoff kept), opened as
+ * stored and closed after; the caller checks it is there, since opening it by name would make it.
  */
-export async function clearProfileStores(): Promise<void> {
+let messageSpaceDropper: ((space: string) => Promise<void>) | null = null;
+
+/** Registers how external per-profile message storage (Desktop SQLite) is removed on profile wipe or deletion. */
+export function registerMessageSpaceDropper(dropper: ((space: string) => Promise<void>) | null): void {
+  messageSpaceDropper = dropper;
+}
+
+/** Removes any external message store for `space` (`ghostly` or `ghostly_<ns>`). */
+export async function dropMessageSpace(space: string): Promise<void> {
+  if (messageSpaceDropper) await messageSpaceDropper(space);
+}
+
+export async function clearProfileStores(database?: string): Promise<void> {
+  await dropMessageSpace(database ?? dbName).catch(() => {});
   if (typeof indexedDB === "undefined") return;
-  const db = await openDb();
+  const db = database ? await wrap(indexedDB.open(database)) : await openDb();
+  try { await clearStoresOf(db); } finally { if (database) db.close(); }
+}
+
+async function clearStoresOf(db: IDBDatabase): Promise<void> {
   const names = [...PROFILE_STORES, STORES.settings].filter((name) => db.objectStoreNames.contains(name));
+  if (!names.length) return;
   const tx = db.transaction(names, "readwrite");
   for (const name of names) if (name !== STORES.settings) tx.objectStore(name).clear();
   if (names.includes(STORES.settings)) {
     const settings = tx.objectStore(STORES.settings);
     for (const key of PROFILE_SETTINGS_KEYS) settings.delete(key);
+    settings.delete(GROUP_LIVE_RANGE());
+    settings.delete(GROUP_LIGHT_RANGE());
+    settings.delete(COMMUNITY_SEQ_RANGE());
+    settings.delete(COMPANION_SYNC_RANGE());
     const read = settings.get("settings");
     read.onsuccess = () => {
       const record = read.result as Record<string, unknown> | undefined;
       if (!record || typeof record !== "object") return;
       const kept = Object.fromEntries(WALLET_SETTINGS_FIELDS.filter((field) => field in record).map((field) => [field, record[field]]));
       settings.put(kept, "settings");
+    };
+    const escrowRead = settings.get("escrowRecords");
+    escrowRead.onsuccess = () => {
+      const raw = escrowRead.result;
+      const keptEscrows = Array.isArray(raw)
+        ? raw.filter(isSpendableEscrowRecord).map(scrubRetainedEscrowRecord)
+        : [];
+      if (keptEscrows.length > 0) {
+        settings.put(keptEscrows, "escrowRecords");
+        const keptIds = new Set(
+          keptEscrows
+            .map((r) => (typeof r.id === "string" ? r.id : ""))
+            .filter(Boolean),
+        );
+        const usedRead = settings.get("escrowUsedAddresses");
+        usedRead.onsuccess = () => {
+          const usedRaw = usedRead.result as Record<string, unknown> | undefined;
+          if (!usedRaw || typeof usedRaw !== "object") return;
+          const prunedUsed = Object.fromEntries(
+            Object.entries(usedRaw).filter(
+              ([, cid]) => typeof cid === "string" && keptIds.has(cid),
+            ),
+          );
+          if (Object.keys(prunedUsed).length > 0) {
+            settings.put(prunedUsed, "escrowUsedAddresses");
+          } else {
+            settings.delete("escrowUsedAddresses");
+          }
+        };
+      } else {
+        settings.delete("escrowRecords");
+        settings.delete("escrowUsedAddresses");
+        settings.delete(ESCROW_MASTER_SEED_KEY);
+      }
     };
   }
   await new Promise<void>((resolve, reject) => {
@@ -474,14 +719,21 @@ export const fileStore = {
    * greatest. A link's file ids share its prefix (`<link>-in-`, `group-<id>-out-`…), so the range holds little else, and
    * whatever else it holds is not theirs. A read per file was 16,000 requests at every start with 200 files per chat
    * and 300 per group (50 chats, 20 groups).
+   *
+   * Only the ids come off the `byLink` index; the records are read from the store itself, over the same range. WebKit
+   * (the macOS app) hands back a record read through an index with its Blob missing its stored bytes, and for a File
+   * dropped or pasted in it then reaches for the path the File came from: the network process refuses that and ends
+   * the page, at every start.
    */
   async listForLink(linkId: string): Promise<StoredFile[]> {
     const tx = (await openDb()).transaction([STORES.files, STORES.fileState], "readonly");
-    const files = await wrap<StoredFile[]>(tx.objectStore(STORES.files).index("byLink").getAll(linkId));
-    if (!files.length) return files;
+    const store = tx.objectStore(STORES.files);
     // Strings sort by UTF-16 code unit, as IndexedDB orders its keys.
-    const ids = files.map(file => file.id).sort();
-    const states = new Map((await wrap<FileState[]>(tx.objectStore(STORES.fileState).getAll(IDBKeyRange.bound(ids[0], ids[ids.length - 1])))).map(state => [state.id, state]));
+    const ids = (await wrap(store.index("byLink").getAllKeys(linkId)) as string[]).sort();
+    if (!ids.length) return [];
+    const range = IDBKeyRange.bound(ids[0], ids[ids.length - 1]);
+    const files = (await wrap<StoredFile[]>(store.getAll(range))).filter(file => file.linkId === linkId);
+    const states = new Map((await wrap<FileState[]>(tx.objectStore(STORES.fileState).getAll(range))).map(state => [state.id, state]));
     return files.map(file => withState(file, states.get(file.id)));
   },
   /** The id of every group a stored file is of (`linkId` `group:<id>`), read off the index: no record is loaded. */

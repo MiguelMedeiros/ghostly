@@ -45,6 +45,8 @@ at $SIGN --local-user "$A" --detach-sign --textmode --armor --output "$out/alice
 at $SIGN --local-user "$A" --clearsign --output "$out/alice-other-statement.asc" "$GNUPGHOME/other.txt"
 at $SIGN --local-user "$A" --clearsign --digest-algo SHA1 --output "$out/alice-sha1.asc" "$GNUPGHOME/statement.txt"
 at $SIGN --local-user "$A" --sign --armor --output "$out/alice-inline.asc" "$GNUPGHOME/statement.txt"
+# A signature with its own expiry, two days after it is made: the proof ends with it.
+clearsign "$A" alice-sig-expires-clearsign "$SIGN" --default-sig-expire 2d
 
 # Bob: RSA 3072, one key that signs with its primary.
 at $KEYS --quick-gen-key 'Bob Test <bob@example.org>' rsa3072 sign,cert never
@@ -93,6 +95,11 @@ at $KEYS --quick-gen-key 'Heidi Test <heidi@example.org>' ed25519 cert never
 H=$(fpr heidi@example.org)
 at $KEYS --quick-add-key "$H" ed25519 sign 2026-06-01
 pub "$H" subkey-expired; clearsign "$H" subkey-expired-clearsign "$SIGN"
+
+# Vic: Ed448, which GnuPG 2.3 and later make as a v5 key (refused). GnuPG 2.2 cannot: the copy made by 2.4.4 stays.
+if gpg --version | head -1 | grep -qE ' 2\.(2|1|0)\.'; then echo "GnuPG 2.2: ed448-v5 kept as it is" >&2
+else at $KEYS --quick-gen-key 'Vic Five <vic@example.org>' ed448 sign,cert never
+  V=$(fpr vic@example.org); pub "$V" ed448-v5; clearsign "$V" ed448-v5-clearsign "$SIGN"; fi
 
 # A key that never signed anything, to paste beside another key's signature.
 at $KEYS --quick-gen-key 'Ivan Test <ivan@example.org>' ed25519 sign,cert never

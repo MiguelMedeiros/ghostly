@@ -14,15 +14,6 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** Ways out over HTTP: the probe asks `/<tag>`. */
-export const HTTP_PROBES = [
-  "fetch", "fetch-keepalive", "xhr", "img", "img-srcset", "picture-source", "video-poster", "css-background", "css-import",
-  "css-image-set", "style-attribute", "link-stylesheet", "font", "link-prefetch", "link-preload", "link-modulepreload",
-  "link-icon", "link-prerender", "speculation-rules", "script-src", "import", "worker", "shared-worker", "service-worker",
-  "audio-worklet", "websocket", "eventsource", "beacon", "webtransport", "object", "embed", "iframe-src", "video", "audio",
-  "track", "input-image", "svg-image", "svg-use", "base-href", "srcdoc-fetch",
-] as const;
-
 /** WebRTC, in the runner itself and in every kind of frame an app can make. */
 export const RTC_PROBES = [
   "rtc-here", "rtc-webkit-prefix", "srcdoc-static", "srcdoc-classic", "srcdoc-module", "srcdoc-later", "srcdoc-nested",
@@ -363,6 +354,17 @@ function fileFloodApp() {
     await G.storage.set("report", { ok, refused: [...new Set(refused)] });
   })();
 }
+/**
+ * Once it has said it is ready, answers nothing for P.ms (0: never again): one synchronous loop, as a chess engine
+ * thinking on its own thread, an image filter, or a `while (true) {}` would.
+ */
+function hangApp(P: any) {
+  const G: any = (window as any).ghostly;
+  G.storage.set("ready", true).then(() => setTimeout(() => {
+    const end = P.ms > 0 ? Date.now() + P.ms : Infinity;
+    while (Date.now() < end) { /* busy */ }
+  }, 100));
+}
 /** The session history: the way named in P.way, five times where it adds an entry. */
 function historyProbe(P: any) {
   const G: any = (window as any).ghostly;
@@ -389,7 +391,7 @@ function historyProbe(P: any) {
 }
 /* eslint-enable */
 
-const SOURCES = { net: netProbes, escape: escapeProbe, history: historyProbe, victim: victimApp, flood: floodApp, storm: stormApp, fileFlood: fileFloodApp, internet: internetApp, talker: talkerApp, eavesdropper: eavesdropperApp } as const;
+const SOURCES = { net: netProbes, escape: escapeProbe, history: historyProbe, victim: victimApp, flood: floodApp, storm: stormApp, fileFlood: fileFloodApp, hang: hangApp, internet: internetApp, talker: talkerApp, eavesdropper: eavesdropperApp } as const;
 
 /** An app's entry: the probe's source, given its targets. */
 export function appEntry(kind: keyof typeof SOURCES, targets: object = {}): string {

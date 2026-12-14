@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { p256 } from "@noble/curves/nist.js";
 import { generateVapidKeys, newWakeToken, toBase64Url, type PkarrTransport, type WakeTarget } from "@ghostly/core";
 import { GhostlyNode } from "../src/engine/node";
@@ -18,7 +18,7 @@ import { dropDevicesDatabase as dropDevices, putDeviceRecord } from "./helpers/d
 
 const transport: PkarrTransport = { publish: async () => {}, publishPayload: async () => {}, resolve: async () => null, describe: () => ({ protocol: "none", relays: [] }) };
 const nodes: GhostlyNode[] = [];
-afterEach(async () => { for (const node of nodes.splice(0)) await node.shutdown().catch(() => {}); });
+afterEach(async () => { for (const node of nodes.splice(0)) await node.shutdown().catch(() => {}); await closeDevicesDb(); await dropDevices(); });
 
 const PHONE = "P".repeat(43), DESKTOP = "D".repeat(43);
 function subscription(endpoint: string): WakeSubscription {
@@ -27,6 +27,12 @@ function subscription(endpoint: string): WakeSubscription {
 const targetOf = (sub: WakeSubscription): WakeTarget => ({ endpoint: sub.endpoint, p256dh: sub.p256dh, auth: sub.auth, vapid: sub.vapid, token: newWakeToken() });
 
 interface Inside { ownDeviceKey: string | null; settings: { wake?: WakeSubscription }; deviceWakeReceived(from: string, target: WakeTarget | null): Promise<void>; afterDeviceRemoved(key: string): Promise<void> }
+
+/** The desktop's record: the set lists the desktop and the phone. */
+const SET = [{ key: DESKTOP, name: "Desktop" }, { key: PHONE, name: "Phone" }];
+beforeEach(async () => {
+  await putDeviceRecord({ v: 1, profile: "ghostly", state: "active", saved: 1, turn: 3, rev: 0, takeovers: 0, earlierSets: [], deviceSet: SET, ownSlot: 0, activeSlot: 0 });
+});
 
 function desktop(): { node: GhostlyNode; inside: Inside } {
   const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport, automaticWallets: false });
@@ -50,6 +56,17 @@ describe("the profile's push target on the active device", () => {
     await inside.deviceWakeReceived(PHONE, null);
     expect(inside.settings.wake).toBeUndefined();
     expect(node.getState().wakeOwner).toBeUndefined();
+  });
+
+  it("a device the set does not list (removed a moment before) is not heard: the profile keeps no target of it", async () => {
+    const { inside } = desktop();
+    await inside.deviceWakeReceived(PHONE, targetOf(subscription("https://fcm.googleapis.com/fcm/send/phone")));
+    await putDeviceRecord({ v: 1, profile: "ghostly", state: "active", saved: 2, turn: 3, rev: 0, takeovers: 0, earlierSets: [], deviceSet: [SET[0]!], ownSlot: 0, activeSlot: 0 });
+    // Its subscription goes with the removal; a frame of it handled after that brings nothing back.
+    await inside.afterDeviceRemoved(PHONE);
+    expect(inside.settings.wake).toBeUndefined();
+    await inside.deviceWakeReceived(PHONE, targetOf(subscription("https://fcm.googleapis.com/fcm/send/phone-2")));
+    expect(inside.settings.wake).toBeUndefined();
   });
 
   it("its own subscription names it and wins over the phone's", async () => {
@@ -118,7 +135,7 @@ interface Renewing {
 
 /** The device links as the engine uses them for push: the phone's link live, and what was said on it. */
 function fakeLinks() {
-  return { live: vi.fn(() => true), askRenew: vi.fn(() => true), sendTokens: vi.fn(() => true), views: () => [{ key: PHONE, name: "Phone", status: "live" }] };
+  return { live: vi.fn(() => true), askRenew: vi.fn(async () => true), sendTokens: vi.fn(async () => true), views: () => [{ key: PHONE, name: "Phone", status: "live" }] };
 }
 
 describe("a subscription someone should no longer reach (WISP 06 § Push and the phone)", () => {
@@ -169,6 +186,39 @@ describe("a subscription someone should no longer reach (WISP 06 § Push and the
     await node.setWakeSubscription({ subscription: subscription("https://fcm.googleapis.com/fcm/send/desktop") });
     await inside.afterDeviceRemoved("L".repeat(43));
     expect((inside as unknown as Renewing).settings.wakeRotate).toBe(true);
+  });
+
+  describe("a device set of its own (every other device of the old set left behind, none named removed)", () => {
+    const alone = (push?: object) => putDeviceRecord({
+      v: 1, profile: "ghostly", state: "active", saved: 3, turn: 3, rev: 0, takeovers: 1, deviceSet: [{ key: DESKTOP, name: "Desktop" }, null], ownSlot: 0, activeSlot: 0,
+      d: "d".repeat(43), turnPacket: "p".repeat(43), earlierSets: [{ d: "o".repeat(43), tombstone: "t".repeat(43), setUpdate: "", pending: [] }], ...(push ? { push } : {}),
+    });
+
+    it("a desktop with none of its own stops handing out the phone's, and asks the phone for nothing more", async () => {
+      const { inside } = desktop();
+      const renewing = inside as unknown as Renewing;
+      renewing.deviceLinks = fakeLinks();
+      await inside.deviceWakeReceived(PHONE, targetOf(subscription("https://fcm.googleapis.com/fcm/send/phone")));
+      await renewing.rotateWake();
+      expect(renewing.settings.wakeRenew).toEqual({ [PHONE]: "https://fcm.googleapis.com/fcm/send/phone" });
+      await alone();
+      // What `startDeviceSet` runs once the turn read says this device is active.
+      await (inside as unknown as { finishRemovals(): Promise<void> }).finishRemovals();
+      expect(renewing.settings.wake).toBeUndefined();
+      expect(renewing.settings.wakeRenew).toBeUndefined();
+      await closeDevicesDb(); await dropDevices();
+    });
+
+    it("its own subscription, which the phone knew, is made again", async () => {
+      const { node, inside } = desktop();
+      const own = subscription("https://fcm.googleapis.com/fcm/send/desktop");
+      await node.setWakeSubscription({ subscription: own });
+      await alone({ own: { e: own.endpoint, p: own.p256dh, a: own.auth, vp: own.vapid.publicKey, vk: own.vapid.privateKey, tokens: {} }, renew: true });
+      await (inside as unknown as { finishRemovals(): Promise<void> }).finishRemovals();
+      expect(inside.settings.wake?.device).toBe(DESKTOP);
+      expect((inside as unknown as Renewing).settings.wakeRotate).toBe(true);
+      await closeDevicesDb(); await dropDevices();
+    });
   });
 
   describe("a removal cut short after its write (a reload, a crash, a stop)", () => {

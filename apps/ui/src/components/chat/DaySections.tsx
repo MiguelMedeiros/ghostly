@@ -1,13 +1,30 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { useI18n } from "../../contexts/I18nContext";
+import { onPageBack } from "../../hooks/useZone";
 import { byDay, dayLabel, dayOf, nextDay } from "../../lib/chatDays";
 
-/** Today's local midnight, again at each midnight while the chat stays open: its Today becomes Yesterday then. */
+/**
+ * Today's local midnight, again at each midnight while the chat stays open: its Today becomes Yesterday then. Timers
+ * stand still while the device sleeps or the page is frozen in the background, so the midnight one can come hours
+ * late: the day is also checked when the page comes back (shown or focused) and on each draw, and set only when it
+ * moved on. Another time zone has other midnights: the day is found again in it at the same points.
+ */
 function useToday(): number {
   const [today, setToday] = useState(() => dayOf(Date.now()));
+  // A draw (a message coming in) can come before the page says it is back: it reads the day too.
+  const now = dayOf(Date.now());
+  if (now !== today) setToday(now);
   useEffect(() => {
-    const timer = window.setTimeout(() => setToday(dayOf(Date.now())), Math.max(1_000, nextDay(today) - Date.now()));
-    return () => window.clearTimeout(timer);
+    const check = () => {
+      const day = dayOf(Date.now());
+      if (day !== today) setToday(day);
+    };
+    const timer = window.setTimeout(check, Math.max(1_000, nextDay(today) - Date.now()));
+    const stop = onPageBack(check);
+    return () => {
+      window.clearTimeout(timer);
+      stop();
+    };
   }, [today]);
   return today;
 }
@@ -29,7 +46,7 @@ export function DaySections<R>({ rows, days, from, draw }: { rows: readonly R[];
     return (
       <section key={`day:${day}`} data-day={day}>
         <div data-testid="chat-day" className="pointer-events-none sticky top-2 z-[2] mb-3 flex justify-center px-6">
-          <time dateTime={`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`} className="rounded-lg bg-surface-alt/90 px-3 py-1 text-center text-[11px] font-medium text-text-muted shadow-sm">
+          <time dateTime={`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`} className="rounded-lg bg-surface-alt/90 px-3 py-1 text-center chat-text-day font-medium text-text-muted shadow-sm">
             {dayLabel(day, today, language, t)}
           </time>
         </div>

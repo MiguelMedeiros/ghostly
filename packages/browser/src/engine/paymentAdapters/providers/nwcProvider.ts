@@ -1,3 +1,4 @@
+import { NWC_SOURCE, NWC_UNNAMED, nwcWalletName } from "./ids";
 import type { LightningProviderDescriptor } from "./lightning";
 import { PROVIDER_PLATFORMS } from "./types";
 
@@ -43,8 +44,13 @@ export function parseNwcUri(input: string): NwcConnection {
   return { walletPubkey: match[1].toLowerCase(), relays, secret: bytes(secret) };
 }
 
+export { NWC_UNNAMED, nwcWalletName };
+
+/** The name the NWC client gives its source: the wallet's own name and its relay's host. */
+export const nwcAlias = (wallet: string | undefined, relayHost: string) => `${wallet ?? NWC_UNNAMED} via ${relayHost}`;
+
 export const nwc: LightningProviderDescriptor = {
-  id: "nwc",
+  id: NWC_SOURCE,
   label: "Nostr Wallet Connect",
   kind: "lightning",
   description: "A wallet you connect with its NWC URI (Alby Hub, a node's NWC service, a hosted wallet). That wallet holds the sats and sets its own fee limit: custodial or not depends on the wallet.",
@@ -55,6 +61,8 @@ export const nwc: LightningProviderDescriptor = {
     help: "From your wallet's app connections. Allow making, paying and looking up invoices, and reading the balance.",
   }],
   validate({ secrets }) { parseNwcUri(secrets.uri ?? ""); },
+  // The wallet's key: the same URI spelled another way, or another app connection to that wallet, reads the same balance.
+  wallet({ secrets }) { return parseNwcUri(secrets.uri ?? "").walletPubkey; },
   async create({ secrets }, host) {
     const { NwcLightning } = await import("./nwc");
     return NwcLightning.connect(secrets.uri, { signal: host.signal });

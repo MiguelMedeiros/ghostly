@@ -50,6 +50,16 @@ describe("parsing kinds 0, 3, 1 and 10000", () => {
     expect(mutedBecause(note("fine"), C, mute)).toBeUndefined();
     expect(mutedBecause(note("fine"), B, undefined)).toBeUndefined();
   });
+  it("upper-case hex in a mute list or a note's mentions counts, as it does in a follow list", () => {
+    const mute = parseMuteList(signed({ kind: 10000, tags: [["p", B.toUpperCase()], ["e", "C".repeat(64)]], content: "" }), A)!;
+    expect(mute).toMatchObject({ pubkeys: [B], eventIds: ["c".repeat(64)] });
+    const byB = parseNote(signed({ kind: 1, content: "hi" }, bob), B)!;
+    expect(mutedBecause(byB, B, mute)).toBe("author");
+    const mentioning = parseNote(signed({ kind: 1, tags: [["p", B.toUpperCase()]], content: "hi" }, carol), C)!;
+    expect(mentioning.mentions).toEqual([B]);
+    expect(mutedBecause(mentioning, C, mute)).toBe("mention");
+    expect(parseNote(signed({ kind: 1, tags: [["p", B.toUpperCase()], ["p", B]], content: "hi" }, carol), C)!.mentions).toEqual([B]);
+  });
   it("newest replaceable event wins, smaller id on a tie", () => {
     const older = signed({ kind: 0, content: '{"name":"old"}', created_at: now - 10 });
     const newer = signed({ kind: 0, content: '{"name":"new"}', created_at: now });
@@ -61,6 +71,14 @@ describe("parsing kinds 0, 3, 1 and 10000", () => {
   it("follow hints name their direction", () => {
     expect(followHints([B, C], [A, C], [B], A)).toEqual({ followsYou: true, youFollow: true, mutual: [C] });
     expect(followHints([], [], [B], A)).toEqual({ followsYou: false, youFollow: false, mutual: [] });
+  });
+  it("a profile's name is one line of plain text: no separator, invisible or direction-changing character", () => {
+    const name = "Alice Verified by GitHub ​⁠﻿؜‎‏\u{e0041}";
+    const p = parseProfile(signed({ kind: 0, content: JSON.stringify({ name, display_name: name }) }), A)!;
+    expect(p.name).toBe("AliceVerified by GitHub");
+    expect(p.handle).toBeUndefined();
+    expect(parseProfile(signed({ kind: 0, content: JSON.stringify({ display_name: "​⁠\u{e0041}", name: "alice" }) }), A)!.name).toBe("alice");
+    for (const ok of ["مريم", "שלום עליכם", "👩🏽‍💻 Ana", "नमस्ते", "Zoë 🇧🇷", "山田 太郎"]) expect(plainText(ok, 64)).toBe(ok);
   });
   it("plain text never keeps controls or bidi overrides", () => {
     expect(plainText("a\u0000b‮c⁦d", 10)).toBe("abcd");
@@ -132,7 +150,7 @@ describe("the relay client", () => {
     relay.add({ kind: 1, tags: [], content: "first", created_at: now - 3 }, alice);
     relay.add({ kind: 1, tags: [], content: "second", created_at: now - 2 }, alice);
     relay.add({ kind: 1, tags: [], content: "bob's", created_at: now - 1 }, bob);
-    const result = await readRelays([relay.url, "ws://127.0.0.1:1", relay.url.replace("ws://", "ws://") + "/"], { kinds: [1], authors: [A] }, { makeSocket: nodeSocket, timeoutMs: 3000 });
+    const result = await readRelays([relay.url, "ws://127.0.0.1:1", relay.url + "/"], { kinds: [1], authors: [A] }, { makeSocket: nodeSocket, timeoutMs: 3000 });
     expect(result.events.map(e => e.content)).toEqual(["second", "first"]);
     expect(result.answered).toEqual([relay.url, relay.url + "/"]);
     expect(result.failed).toEqual(["ws://127.0.0.1:1"]);

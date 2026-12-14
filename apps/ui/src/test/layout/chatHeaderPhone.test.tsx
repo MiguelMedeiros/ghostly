@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
-import { screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readStatusCard, statusCardText } from "@ghostly/core";
 import { Chat } from "../../pages/Chat";
 import { saveSession } from "../../lib/storage";
@@ -79,11 +79,162 @@ describe("a chat's header on a phone", () => {
     expect(document.activeElement).toBe(control);
   });
 
+  it("names the contact in the connection's panel as the header does, by the name given on this device", async () => {
+    const { user, engine } = openChat();
+    engine.on("connect", () => undefined);
+    // The contact shared a name of their own; the chat was named here, which the engine's link does not carry.
+    engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "connecting" }, dataLink: "idle",
+      peerParticipationKey: "saved", liveDialer: "contact", peerNick: "Bea" } as never)] });
+    const trigger = await screen.findByTestId("connection-options");
+    await user.click(trigger);
+    await user.click(trigger);
+    expect(screen.getByTestId("connection-not-live")).toHaveTextContent("Cérebro (Mac)'s app connects to this one: this app answers.");
+  });
+
+  it("says your contact in the connection's panel of a chat that has only the contact's key", async () => {
+    saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: PEER, encKeyB64: "a2V5", messages: [], createdAt: 1_700_000_000_000 });
+    const { user, engine } = renderApp(<Chat sessionId="chat-1" visible onCallChange={() => {}} callLayer={null} />);
+    engine.on("ensureLink", () => ({ linkId: "link-1" })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null })).on("connect", () => undefined);
+    engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "connecting" }, dataLink: "idle",
+      peerParticipationKey: "saved", liveDialer: "contact", peerNick: "" } as never)] });
+    const trigger = await screen.findByTestId("connection-options");
+    await user.click(trigger);
+    await user.click(trigger);
+    // Not the header's "Contact · peerpp" dropped into the sentence.
+    expect(screen.getByTestId("connection-not-live")).toHaveTextContent("Your contact's app connects to this one: this app answers.");
+  });
+
+  it("gives the name its room before the status's emoji: it does not shrink beside it, and is cut only alone", async () => {
+    viewport(375, 667);
+    const { engine } = openChat();
+    engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "ready" }, peerPresence: "active", peerStatus: { emoji: "🍕", text: "At lunch" } } as never)] });
+    const emoji = await screen.findByTestId("chat-presence-status-emoji");
+    const heading = screen.getByRole("heading", { level: 1 });
+    expect(heading).toContainElement(screen.getByTestId("chat-name"));
+    // The heading keeps its whole width (`shrink-0`) up to the row's (`max-w-full`), where the name is cut at its end.
+    expect(heading).toHaveClass("shrink-0", "max-w-full", "min-w-0");
+    expect(screen.getByTestId("chat-name")).toHaveClass("min-w-0", "truncate");
+    // The emoji is in the line beside it, which gives way (wraps out of sight) when the name leaves it no room.
+    const line = screen.getByTestId("chat-presence");
+    expect(line).toContainElement(emoji);
+    expect(heading).not.toContainElement(emoji);
+    expect(line).toHaveClass("min-w-0", "max-md:flex-wrap", "max-md:overflow-hidden");
+  });
+
+  it("wider than a phone, the name shrinks with what is beside it, as before", async () => {
+    viewport(1024, 768);
+    openChat();
+    const name = await screen.findByTestId("chat-name");
+    const heading = screen.getByRole("heading", { level: 1 });
+    expect(heading).toContainElement(name);
+    expect(heading).not.toHaveClass("shrink-0");
+    expect(heading).not.toHaveClass("max-w-full");
+  });
+
   it("wider than a phone, every button is in the header as before", async () => {
     viewport(1024, 768);
     openChat();
     await screen.findByTestId("chat-options");
     for (const id of ["connection-options", "call-audio", ...MOVED]) expect(screen.getByTestId(id), id).toBeInTheDocument();
+  });
+});
+
+// A phone on its side (844x390 with an iPhone's safe areas) left the chat a 330 px column beside the list: the header
+// followed the window, had every button, and cut the name to "Con…". On a touch screen it follows the column now.
+describe("a chat's header in a column as narrow as a phone, in a wide window", () => {
+  let columnWidth = 330;
+  /** The chat's pane: as wide as its column, unless a mini-app or the identities dock beside it. */
+  let paneWidth: number | undefined;
+  const resized: (() => void)[] = [];
+  /** A touch screen with no mouse (`any-pointer` coarse, never fine), or a mouse. */
+  function pointer(touch: boolean) {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query: string) =>
+      query === "(any-pointer: coarse)" || query === "(any-pointer: fine)"
+        ? ({ ...matchMedia(query), matches: query === "(any-pointer: coarse)" ? touch : !touch } as MediaQueryList)
+        : matchMedia(query));
+  }
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("chat-column") ? columnWidth : this.classList.contains("chat-pane") ? paneWidth ?? columnWidth : 0;
+    });
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) { if (target.classList.contains("chat-column")) resized.push(() => this.callback([], this as never)); }
+      unobserve() {}
+      disconnect() {}
+    });
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resized.length = 0; columnWidth = 330; paneWidth = undefined; });
+
+  it("is the phone's on a touch screen: the name, the connection, a voice call and ⋮, and the rest in ⋮", async () => {
+    pointer(true);
+    viewport(844, 390);
+    openChat();
+    await screen.findByTestId("chat-options");
+    for (const id of ["connection-options", "call-audio"]) expect(screen.getByTestId(id), id).toBeInTheDocument();
+    for (const id of MOVED) expect(screen.queryByTestId(id), id).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveClass("shrink-0", "max-w-full");
+  });
+
+  // A Desktop window at its default 900x700 leaves the chat a 479 px column beside the 420 px list: with a mouse, the
+  // video call stays in the row (the macOS calls e2e starts one there).
+  it("keeps every button with a mouse, a Desktop window at its default size", async () => {
+    pointer(false);
+    columnWidth = 479;
+    viewport(900, 700);
+    openChat();
+    await screen.findByTestId("chat-options");
+    for (const id of MOVED) expect(screen.getByTestId(id), id).toBeInTheDocument();
+  });
+
+  it("has every button again as the column grows past a phone's, and the phone's as it narrows", async () => {
+    pointer(true);
+    viewport(1024, 768);
+    openChat();
+    await screen.findByTestId("chat-options");
+    expect(screen.queryByTestId("call-video")).not.toBeInTheDocument();
+    columnWidth = 604;
+    act(() => resized.forEach(resize => resize()));
+    for (const id of MOVED) expect(screen.getByTestId(id), id).toBeInTheDocument();
+    // Hidden (a chat kept loaded off screen, or under a full-width app) it is 0 wide: the header stays as it was.
+    columnWidth = 0;
+    act(() => resized.forEach(resize => resize()));
+    expect(screen.getByTestId("call-video")).toBeInTheDocument();
+    columnWidth = 480;
+    act(() => resized.forEach(resize => resize()));
+    expect(screen.queryByTestId("call-video")).not.toBeInTheDocument();
+  });
+
+  // An iPad on its side (1024x768) with a mini-app docked beside the chat: the pane is 604 px, the app takes 360 and
+  // the header's column has 244. The header follows the column, not the pane.
+  it("is the phone's in a wide pane whose column is narrow, a mini-app docked beside it", async () => {
+    pointer(true);
+    paneWidth = 604;
+    columnWidth = 244;
+    viewport(1024, 768);
+    openChat();
+    await screen.findByTestId("chat-options");
+    for (const id of MOVED) expect(screen.queryByTestId(id), id).not.toBeInTheDocument();
+  });
+});
+
+describe("a chat's name in the header, in Arabic", () => {
+  // agents#3088: the button cut the name in the page's direction with the name in a <bdi> inside it, so a Latin name
+  // too long for a phone lost its start ("…a Maria Fernanda d"). The box that cuts it reads it in its own direction,
+  // as the group header's name does, and the rename pencil stays beside it.
+  it("is cut by a box in the name's own direction, so a Latin name keeps its start", async () => {
+    viewport(375, 667);
+    saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: PEER, encKeyB64: "a2V5", label: "Ana Maria Fernanda de Souza", messages: [], createdAt: 1_700_000_000_000 });
+    const { engine } = renderApp(<Chat sessionId="chat-1" visible onCallChange={() => {}} callLayer={null} />, { language: "ar" });
+    engine.on("ensureLink", () => ({ linkId: "link-1" })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null }));
+    engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "ready" } } as never)] });
+    const name = await screen.findByTestId("chat-name");
+    expect(name).toHaveTextContent("Ana Maria Fernanda de Souza");
+    expect(name).toHaveAttribute("dir", "auto");
+    expect(name).toHaveClass("min-w-0", "truncate");
+    // The button around it lays the name out and does not cut it in the page's direction itself.
+    expect(name.closest("button")).not.toHaveClass("truncate");
   });
 });
 
@@ -98,7 +249,7 @@ describe("a chat's ⋮ menu, in groups", () => {
     await user.click(await screen.findByTestId("chat-options"));
     const menu = screen.getByTestId("chat-options-menu");
     expect(menu).toHaveAttribute("data-menu", "sheet");
-    expect(layout(menu)).toEqual(["call-video", "chat-search-open", "chat-mute-open", "chat-pin-toggle", "—", "chat-identity-badges", "—", "chat-more-open", "—", "Delete chat"]);
+    expect(layout(menu)).toEqual(["call-video", "chat-search-open", "chat-mute-open", "chat-pin-toggle", "—", "chat-identity-badges", "—", "chat-more-open", "—", "chat-block", "Delete chat"]);
     expect(within(menu).getByTestId("chat-more-open")).toHaveTextContent("More…");
     // Without a bot's task going, no Tasks row and no count on ⋮.
     expect(within(menu).queryByTestId("chat-tasks")).not.toBeInTheDocument();
@@ -135,7 +286,7 @@ describe("a chat's ⋮ menu, in groups", () => {
     await user.click(await screen.findByTestId("chat-options"));
     const menu = screen.getByTestId("chat-options-menu");
     expect(menu).toHaveAttribute("data-menu", "popover");
-    expect(layout(menu).filter(row => row !== "chat-hold-open")).toEqual(["chat-search-open", "chat-mute-open", "chat-pin-toggle", "—", "chat-folder-open", "chat-refresh", "chat-tech-info", "—", "Delete chat"]);
+    expect(layout(menu).filter(row => row !== "chat-hold-open")).toEqual(["chat-search-open", "chat-mute-open", "chat-pin-toggle", "—", "chat-folder-open", "chat-refresh", "chat-tech-info", "—", "chat-block", "Delete chat"]);
   });
 });
 
@@ -218,6 +369,8 @@ describe("a chat's Tech Info", () => {
     await user.click(options);
     await user.click(screen.getByTestId("chat-tech-info"));
     const dialog = screen.getByRole("dialog", { name: "Tech Info" });
+    // 32 px drawn; on a phone a thumb gets 44 (`.tap-target`, index.css) without the header growing.
+    expect(within(dialog).getByRole("button", { name: "Close" })).toHaveClass("tap-target");
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog", { name: "Tech Info" })).not.toBeInTheDocument();
     expect(options).toHaveFocus();

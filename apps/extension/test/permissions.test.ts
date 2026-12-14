@@ -24,7 +24,9 @@ afterEach(() => {
 
 describe("what the extension may do, as the manifest declares it", () => {
   it("asks only for what the peer needs up front", () => {
-    expect(manifest.permissions).toEqual(["offscreen", "storage", "debugger"]);
+    // `alarms` wakes the worker to bring the peer back (background.ts); Chrome shows no warning for it.
+    // `browsingData`: what a contact's app kept on its viewer origin goes with its chat or the profile (`forgetServices`).
+    expect(manifest.permissions).toEqual(["offscreen", "storage", "debugger", "alarms", "browsingData"]);
     expect(manifest.optional_permissions).toEqual(["notifications", "identity"]);
     expect(manifest).not.toHaveProperty("host_permissions");
   });
@@ -53,27 +55,52 @@ describe("what the extension may do, as the manifest declares it", () => {
   it("runs no code it did not ship", () => {
     const csp = manifest.content_security_policy.extension_pages;
     expect(csp).toContain("script-src 'self' 'wasm-unsafe-eval';");
-    expect(csp).not.toMatch(/'unsafe-eval'|'unsafe-inline'|script-src[^;]*https?:/);
+    expect(csp).not.toMatch(/'unsafe-eval'|script-src[^;]*('unsafe-inline'|https?:)/);
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("frame-ancestors 'none'");
+  });
+
+  it("loads nothing else from, and sends nothing to, a host it does not need", () => {
+    const directives = new Map(manifest.content_security_policy.extension_pages.split(";").map((part) => {
+      const [name, ...sources] = part.trim().split(/\s+/);
+      return [name, sources] as const;
+    }));
+    // A load with no directive of its own falls back to default-src: frames, media, fonts and styles stay on the extension.
+    expect(directives.get("default-src")).toEqual(["'self'"]);
+    expect(directives.get("style-src")).toEqual(["'self'", "'unsafe-inline'"]);
+    expect(directives.get("font-src")).toEqual(["'self'", "data:"]);
+    expect(directives.get("media-src")).toEqual(["'self'", "blob:"]);
+    expect(directives.get("frame-src")).toEqual(["'none'"]);
+    expect(directives.get("form-action")).toEqual(["'none'"]);
+    // Only the shipped scripts can connect (script-src above). The engine checks itself that plain HTTP and WS stay on
+    // this machine (pairedTransports, http.ts), which a policy cannot say: Chrome takes no [::1] in a source.
+    expect(directives.get("connect-src")).toEqual(["'self'", "https:", "wss:", "http:", "ws:", "data:", "blob:"]);
   });
 });
 
 describe("the host the app page runs on", () => {
   const load = () => world.load("page", () => import("../src/host.ts"));
 
-  it("asks Chrome for one local origin, and reports what the person chose", async () => {
+  it("asks Chrome for a local origin's host, with the other loopback names in the same prompt, and reports what the person chose", async () => {
     const { extensionHost } = await load();
     expect(await extensionHost.requestLocalAccess!("http://127.0.0.1/*", "http://127.0.0.1:3400")).toBe(true);
     world.permissionsGranted = false;
-    expect(await extensionHost.requestLocalAccess!("http://localhost/*", "http://localhost:3400")).toBe(false);
-    expect(world.callsTo("permissions.request")).toEqual([[{ origins: ["http://127.0.0.1/*"] }], [{ origins: ["http://localhost/*"] }]]);
+    expect(await extensionHost.requestLocalAccess!("https://localhost/*", "https://localhost:3400")).toBe(false);
+    // The app at localhost may redirect to its own base URL on 127.0.0.1: the peer's fetch follows it only with that host too.
+    expect(world.callsTo("permissions.request")).toEqual([
+      [{ origins: ["http://localhost/*", "http://127.0.0.1/*", "http://[::1]/*"] }],
+      [{ origins: ["https://localhost/*", "https://127.0.0.1/*", "https://[::1]/*"] }],
+    ]);
+    // Every one of them is in the manifest's optional host permissions: Chrome refuses the whole request otherwise.
+    for (const [{ origins }] of world.callsTo("permissions.request") as [{ origins: string[] }][]) {
+      for (const origin of origins) expect(world.manifest.optional_host_permissions).toContain(origin);
+    }
   });
 
   it("says what went wrong when the worker refuses a payment link or a service", async () => {
     const { extensionHost } = await load();
     await expect(extensionHost.openPaymentLink!("https://evil.example")).rejects.toThrow("Not a payment link");
-    await expect(extensionHost.openService!("not-a-key", "atlas", "ybndrfg8ejkmcpqx")).rejects.toThrow("Invalid service");
+    await expect(extensionHost.openService!("not-a-key", "atlas", "ybndrfg8ejkmcpqx", false)).rejects.toThrow("Invalid service");
     await extensionHost.openPaymentLink!("lightning:lnbc1");
     expect(world.callsTo("tabs.create")).toEqual([["lightning:lnbc1"]]);
   });
@@ -84,11 +111,27 @@ describe("the host the app page runs on", () => {
     const { loadLocale } = await import("../../ui/src/locales");
     saveSettings({ ...loadSettings(), language: "ar" });
     await loadLocale("ar");
-    await extensionHost.openService!(PEER, SERVICE, TAG);
+    await extensionHost.openService!(PEER, SERVICE, TAG, false);
     const [tabId] = [...world.tabs.keys()];
     expect(world.session.get(`viewer:${tabId}`)).toMatchObject({
-      page: { lang: "ar", dir: "rtl", unreachable: servicesAr.window.unreachable, failed: servicesAr.window.failed },
+      page: { lang: "ar", dir: "rtl", unreachable: servicesAr.window.unreachable, failed: servicesAr.window.failed, upload: servicesAr.window.upload },
     });
+  });
+
+  it("hands the worker the app's name as the chat lists it, for when the contact takes it back", async () => {
+    const { extensionHost } = await load();
+    const { engine } = await world.load("page", () => import("@ghostly/browser/platform/engine"));
+    vi.spyOn(engine, "linkByPeer").mockReturnValue({ peerPubKeyZ32: PEER, peerServices: [{ id: SERVICE, name: "Atlas" }] } as unknown as ReturnType<typeof engine.linkByPeer>);
+    await extensionHost.openService!(PEER, SERVICE, TAG, false);
+    const [tabId] = [...world.tabs.keys()];
+    expect(world.session.get(`viewer:${tabId}`)).toMatchObject({ page: { app: "Atlas" } });
+  });
+
+  it("tells the worker Hide my IP from contacts is on, which opens no tab and says why", async () => {
+    // covers: settings.network.relay-only
+    const { extensionHost } = await load();
+    await expect(extensionHost.openService!(PEER, SERVICE, TAG, true)).rejects.toThrow("A contact's app does not open in the browser extension while Hide my IP from contacts is on");
+    expect(world.tabs.size).toBe(0);
   });
 
   it("reports the manifest's version", async () => {

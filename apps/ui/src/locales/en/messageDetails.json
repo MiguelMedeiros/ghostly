@@ -28,7 +28,7 @@
   },
   "delivery": {
     "delivered": "Delivered (receipt received)",
-    "failed": "Failed",
+    "failed": "Not sent",
     "held": "Held for the contact",
     "queued": "Not confirmed yet, sends again by itself",
     "sending": "Sending",
@@ -162,6 +162,12 @@
     "voice": "Voice",
     "wire": "Wire"
   },
+  "send": {
+    "failed": "failed",
+    "failedBecause": "failed: {{error}}",
+    "sending": "sending",
+    "sent": "sent"
+  },
   "storage": {
     "blob": "the whole file in IndexedDB",
     "idb": "pieces in IndexedDB",
@@ -201,6 +207,7 @@
   },
   "unit": {
     "bytes": "{{n}} bytes",
+    "bytes_one": "{{n}} byte",
     "daysHours": "{{d}} d {{h}} h",
     "hoursMinutes": "{{h}} h {{min}} min",
     "kbits": "{{n}} kbit/s",

@@ -1,5 +1,6 @@
+import { crc32 } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { imageSize } from "../src/image";
+import { exifOrientation, imageSize } from "../src/image";
 import { NO_PICTURE_METADATA, PICTURE_METADATA_LIMITS, stripPictureMetadata, withoutPictureMetadata } from "../src/pictureMetadata";
 // covers: files.image.metadata
 
@@ -53,17 +54,19 @@ const vp8l = riffChunk("VP8L", [0x2f, 43, 0x20, 0x06, 0, 1, 2, 3]);
 // HEIF: ftyp, meta (hdlr, iinf with a picture item and an Exif item, iloc), mdat with both.
 const box = (type: string, body: number[]) => [...be32(body.length + 8), ...ascii(type), ...body];
 const fullBox = (type: string, version: number, body: number[]) => box(type, [version, 0, 0, 0, ...body]);
-function heif({ extra = [] as number[][], exifMethod = 0, topExtra = [] as number[][] } = {}): number[] {
+function heif({ extra = [] as number[][], exifMethod = 0, topExtra = [] as number[][], brand = "heic", properties = [] as number[][] } = {}): number[] {
   const picture = [0xaa, 0xbb, 0xcc, 0xdd], exifData = [0, 0, 0, 6, ...ascii("Exif\0\0MM"), ...ascii(SECRET)];
-  const ftyp = box("ftyp", [...ascii("heic"), 0, 0, 0, 0, ...ascii("mif1heic")]);
+  const ftyp = box("ftyp", [...ascii(brand), 0, 0, 0, 0, ...ascii(`mif1${brand}`)]);
   const infe = (id: number, type: string) => fullBox("infe", 2, [...be16(id), 0, 0, ...ascii(type), 0]);
-  const iinf = fullBox("iinf", 0, [0, 2, ...infe(1, "hvc1"), ...infe(2, "Exif")]);
+  const iinf = fullBox("iinf", 0, [0, 2, ...infe(1, brand === "avif" ? "av01" : "hvc1"), ...infe(2, "Exif")]);
+  // The picture's properties, each associated with item 1 by its index (from 1).
+  const iprp = properties.length ? [box("iprp", [...box("ipco", properties.flat()), ...fullBox("ipma", 0, [0, 0, 0, 1, 0, 1, properties.length, ...properties.map((_, i) => i + 1)])])] : [];
   const idat = exifMethod === 1 ? [box("idat", exifData)] : [];
   // iloc v1: offset 4, length 4, base 0, index 0; two items, one extent each. Offsets fixed once the layout is known.
   const iloc = (pictureAt: number, exifAt: number) => fullBox("iloc", 1, [0x44, 0x00, 0, 2,
     0, 1, 0, 0, 0, 0, 0, 1, ...be32(pictureAt), ...be32(picture.length),
     0, 2, 0, exifMethod, 0, 0, 0, 1, ...be32(exifAt), ...be32(exifData.length)]);
-  const meta = (at: number[]) => fullBox("meta", 0, [...fullBox("hdlr", 0, [0, 0, 0, 0, ...ascii("pict"), ...new Array(12).fill(0), 0]), ...iinf, ...iloc(at[0]!, at[1]!), ...idat.flat(), ...extra.flat()]);
+  const meta = (at: number[]) => fullBox("meta", 0, [...fullBox("hdlr", 0, [0, 0, 0, 0, ...ascii("pict"), ...new Array(12).fill(0), 0]), ...iinf, ...iloc(at[0]!, at[1]!), ...iprp.flat(), ...idat.flat(), ...extra.flat()]);
   const head = [...ftyp, ...meta([0, 0]), ...topExtra.flat()];
   const mdatBody = exifMethod === 1 ? picture : [...picture, ...exifData];
   const start = head.length + 8;
@@ -118,6 +121,54 @@ function tiffIfds(b: Uint8Array): { at: number; tags: number[] }[] {
     return u32(at + 2 + count * 12);
   };
   for (let at = u32(4); at;) at = read(at);
+  return found;
+}
+
+/**
+ * An Exif's TIFF whose IFD0 holds Make (the secret), the Orientation when there is one, and a pointer to a GPS IFD whose
+ * processing method holds the GPS secret: as a camera or `sips` writes it, in either byte order.
+ */
+const GPS_SECRET = "GHOSTLY-GPS-PROCESSING 52.37N";
+function exifTiff(orientation: number | undefined, little = false): number[] {
+  const u16 = (n: number) => (little ? [n & 0xff, n >> 8] : be16(n)), u32 = (n: number) => (little ? le32(n) : be32(n));
+  const entry = (tag: number, type: number, count: number, value: number[]) => [...u16(tag), ...u16(type), ...u32(count), ...value];
+  const make = ascii(`${SECRET}\0`), gps = ascii(GPS_SECRET);
+  const count = orientation === undefined ? 2 : 3, makeAt = 8 + 2 + count * 12 + 4, gpsIfdAt = makeAt + make.length, gpsAt = gpsIfdAt + 2 + 12 + 4;
+  const ifd0 = [entry(0x010f, 2, make.length, u32(makeAt)), ...(orientation === undefined ? [] : [entry(0x0112, 3, 1, [...u16(orientation), 0, 0])]), entry(0x8825, 4, 1, u32(gpsIfdAt))];
+  return [...(little ? [0x49, 0x49, 42, 0] : [0x4d, 0x4d, 0, 42]), ...u32(8), ...u16(count), ...ifd0.flat(), ...u32(0), ...make,
+    ...u16(1), ...entry(0x001b, 7, gps.length, u32(gpsAt)), ...u32(0), ...gps];
+}
+
+/** What an Exif kept holds: its IFDs and their tags, and the Orientation a browser reads. */
+function readExif(tiff: Uint8Array) {
+  return { ifds: tiffIfds(tiff), orientation: exifOrientation(tiff, 0, tiff.length) };
+}
+
+/** A PNG chunk with its real CRC. */
+const crcChunk = (type: string, data: number[]) => [...be32(data.length), ...ascii(type), ...data, ...be32(crc32(Uint8Array.from([...ascii(type), ...data])))];
+/** A PNG's chunks, each CRC checked. */
+function pngChunks(b: Uint8Array): { type: string; data: Uint8Array }[] {
+  expect([...b.subarray(0, 8)]).toEqual(pngSignature);
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength), found: { type: string; data: Uint8Array }[] = [];
+  for (let at = 8; at < b.length;) {
+    const length = view.getUint32(at), type = Buffer.from(b.subarray(at + 4, at + 8)).toString("latin1");
+    expect(view.getUint32(at + 8 + length), `${type} CRC`).toBe(crc32(b.subarray(at + 4, at + 8 + length)));
+    found.push({ type, data: b.subarray(at + 8, at + 8 + length) });
+    at += 12 + length;
+  }
+  return found;
+}
+
+/** A WebP's chunks, its RIFF size checked against its length and every chunk padded to an even size. */
+function webpChunks(b: Uint8Array): { type: string; data: Uint8Array }[] {
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength), found: { type: string; data: Uint8Array }[] = [];
+  expect(view.getUint32(4, true)).toBe(b.length - 8);
+  for (let at = 12; at < b.length;) {
+    const length = view.getUint32(at + 4, true);
+    found.push({ type: Buffer.from(b.subarray(at, at + 4)).toString("latin1"), data: b.subarray(at + 8, at + 8 + length) });
+    at += 8 + length + (length & 1);
+    expect(at).toBeLessThanOrEqual(b.length);
+  }
   return found;
 }
 
@@ -230,6 +281,53 @@ describe("a picture's metadata, removed before it is sent", () => {
     expect(imageSize(out)).toEqual({ width: 300, height: 200 });
   });
 
+  it("PNG: a turned picture keeps an eXIf with its Orientation alone, before IDAT and with a valid CRC; Make and GPS go", () => {
+    for (const little of [false, true]) {
+      const sent = [...pngSignature, ...crcChunk("IHDR", [...be32(64), ...be32(48), 8, 2, 0, 0, 0]), ...crcChunk("sRGB", [0]),
+        ...crcChunk("eXIf", exifTiff(6, little)), ...crcChunk("iTXt", ascii(`XML:com.adobe.xmp\0\0\0\0\0${SECRET}`)),
+        ...crcChunk("IDAT", [0x78, 0x9c, 1, 2, 3]), ...crcChunk("IEND", [])];
+      expect(has(Uint8Array.from(sent), GPS_SECRET)).toBe(true);
+      const out = strip(sent, "image/png");
+      const chunks = pngChunks(out);
+      expect(chunks.map(({ type }) => type)).toEqual(["IHDR", "sRGB", "eXIf", "IDAT", "IEND"]);
+      expect(readExif(chunks[2]!.data)).toEqual({ ifds: [{ at: 8, tags: [0x0112] }], orientation: 6 });
+      expect(has(out, SECRET)).toBe(false);
+      expect(has(out, GPS_SECRET)).toBe(false);
+    }
+  });
+
+  it("PNG: an upright picture or one without Orientation keeps no eXIf, nor one after the image data", () => {
+    for (const exif of [exifTiff(1), exifTiff(undefined)]) {
+      const out = strip([...pngSignature, ...ihdr, ...chunk("eXIf", exif), ...idat, ...iend], "image/png");
+      expect([...out]).toEqual([...pngSignature, ...ihdr, ...idat, ...iend]);
+    }
+    const late = strip([...pngSignature, ...ihdr, ...idat, ...chunk("eXIf", exifTiff(6)), ...iend], "image/png");
+    expect([...late]).toEqual([...pngSignature, ...ihdr, ...idat, ...iend]);
+  });
+
+  it("WebP: a turned picture keeps an EXIF with its Orientation alone and VP8X says so; Make, GPS and XMP go", () => {
+    for (const exif of [exifTiff(6), exifTiff(6, true), [...ascii("Exif\0\0"), ...exifTiff(6, true)]]) {
+      const sent = riff(vp8x, vp8l, riffChunk("EXIF", exif), riffChunk("XMP ", ascii(SECRET)));
+      const out = strip(sent, "image/webp");
+      const chunks = webpChunks(out);
+      expect(chunks.map(({ type }) => type)).toEqual(["VP8X", "VP8L", "EXIF"]);
+      // ICC and alpha as they were, EXIF (0x08) still said, XMP (0x04) no longer.
+      expect(chunks[0]!.data[0]).toBe(0x38);
+      expect(readExif(chunks[2]!.data)).toEqual({ ifds: [{ at: 8, tags: [0x0112] }], orientation: 6 });
+      expect(has(out, SECRET)).toBe(false);
+      expect(has(out, GPS_SECRET)).toBe(false);
+      expect(imageSize(out)).toEqual({ width: 300, height: 200 });
+    }
+  });
+
+  it("WebP: an upright picture or one without Orientation keeps no EXIF and VP8X stops saying it has one", () => {
+    for (const exif of [exifTiff(1), exifTiff(undefined)]) {
+      const out = strip(riff(vp8x, vp8l, riffChunk("EXIF", exif)), "image/webp");
+      expect(webpChunks(out).map(({ type }) => type)).toEqual(["VP8X", "VP8L"]);
+      expect([...out]).toEqual(riff(riffChunk("VP8X", [0x30, 0, 0, 0, 43, 1, 0, 199, 0, 0]), vp8l));
+    }
+  });
+
   it("HEIC: the Exif item's bytes are zeroed where they are, in the file or in idat; nothing else moves", () => {
     for (const exifMethod of [0, 1]) {
       const sent = Uint8Array.from(heif({ exifMethod }));
@@ -243,6 +341,93 @@ describe("a picture's metadata, removed before it is sent", () => {
       expect(changed.length).toBeGreaterThan(0);
       expect(changed.every((i) => out[i] === 0)).toBe(true);
     }
+  });
+
+  it("HEIC: free and skip boxes, at the top and in meta, keep their headers and go with their bodies zeroed; nothing moves", () => {
+    for (const type of ["free", "skip"]) {
+      for (const sent of [heif({ topExtra: [box(type, ascii(SECRET))] }), heif({ extra: [box(type, ascii(SECRET))] }), [...heif(), ...box(type, ascii(SECRET))]]) {
+        const out = strip(sent, "image/heic");
+        expect(has(Uint8Array.from(sent), SECRET)).toBe(true);
+        expect(has(out, SECRET)).toBe(false);
+        expect(out.length).toBe(sent.length);
+        expect(has(out, `\0\0\0${String.fromCharCode(8 + SECRET.length)}${type}${"\0".repeat(SECRET.length)}`)).toBe(true);
+        expect(has(out, "\xaa\xbb\xcc\xdd")).toBe(true);
+        const changed = [...sent.keys()].filter((i) => sent[i] !== out[i]);
+        expect(changed.every((i) => out[i] === 0)).toBe(true);
+      }
+    }
+  });
+
+  it("HEIC whose picture's bytes are inside a free box is refused, not sent with them zeroed", () => {
+    // The picture item's extent moved into a free box at the end of the file.
+    const sent = [...heif(), ...box("free", [0xaa, 0xbb, 0xcc, 0xdd])];
+    const ilocAt = Buffer.from(Uint8Array.from(sent)).indexOf("iloc", 0, "latin1") + 4 + 4 + 2 + 2 + 2 + 2 + 2 + 2;
+    sent.splice(ilocAt, 4, ...be32(sent.length - 4));
+    expect(() => stripPictureMetadata(Uint8Array.from(sent), "image/heic")).toThrow(NO_PICTURE_METADATA);
+  });
+
+  it("JPEG: the JFIF header stays but its thumbnail goes, and says it has none", () => {
+    const thumbnail = ascii(SECRET.padEnd(3 * 11 * 1, "."));
+    const withThumbnail = segment(0xe0, [...ascii("JFIF\0"), 1, 2, 1, 0, 72, 0, 72, 11, 1, ...thumbnail]);
+    const out = strip(jpeg(withThumbnail, dqt, sof(300, 200), dht), "image/jpeg");
+    expect(has(out, SECRET)).toBe(false);
+    expect([...out]).toEqual(jpeg(segment(0xe0, [...ascii("JFIF\0"), 1, 2, 1, 0, 72, 0, 72, 0, 0]), dqt, sof(300, 200), dht));
+    expect(imageSize(out)).toEqual({ width: 300, height: 200 });
+  });
+
+  // Item properties: what draws the picture, and what is about it (a user description, its times).
+  const ispe = fullBox("ispe", 0, [...be32(300), ...be32(200)]);
+  const colr = box("colr", [...ascii("nclx"), 0, 1, 0, 13, 0, 6, 0x80]);
+  const pixi = fullBox("pixi", 0, [3, 8, 8, 8]);
+  const irot = box("irot", [1]);
+  const hvcC = box("hvcC", [1, 1, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 0x5d, 0xf0, 0, 0xfc, 0xfd, 0xf8, 0xf8, 0, 0, 0x0f, 0]);
+  const av1C = box("av1C", [0x81, 0x00, 0x0c, 0x00]);
+  const TIME = [0x00, 0x00, 0x01, 0x8f, 0x2a, 0x3b, 0x4c, 0x5d];
+  const udes = fullBox("udes", 0, ascii(`en\0${SECRET}\0Amsterdam, by the canal\0holiday\0`));
+  const crtt = fullBox("crtt", 0, TIME);
+  const mdft = fullBox("mdft", 0, TIME);
+  const altt = fullBox("altt", 0, ascii(`${SECRET}\0en\0`));
+
+  /** What `strip` changed in `sent`, past its Exif item: all zeros, and none of the drawing properties. */
+  function onlyDescriptionZeroed(sent: number[], out: Uint8Array, kept: number[][]) {
+    expect(out.length).toBe(sent.length);
+    expect([...sent.keys()].filter((i) => sent[i] !== out[i]).every((i) => out[i] === 0)).toBe(true);
+    for (const property of kept) expect(has(out, String.fromCharCode(...property))).toBe(true);
+  }
+
+  it("HEIC: a user description and creation time among its item properties go zeroed, headers and sizes kept; what draws it stays", () => {
+    const sent = heif({ properties: [hvcC, ispe, udes, colr, crtt, pixi, irot] });
+    const out = strip(sent, "image/heic");
+    expect(has(Uint8Array.from(sent), SECRET)).toBe(true);
+    expect(has(out, SECRET)).toBe(false);
+    expect(has(out, "Amsterdam")).toBe(false);
+    expect(has(out, String.fromCharCode(...TIME))).toBe(false);
+    expect(has(out, `\0\0\0${String.fromCharCode(udes.length)}udes${"\0".repeat(udes.length - 8)}`)).toBe(true);
+    expect(has(out, `\0\0\0${String.fromCharCode(crtt.length)}crtt${"\0".repeat(crtt.length - 8)}`)).toBe(true);
+    onlyDescriptionZeroed(sent, out, [hvcC, ispe, colr, pixi, irot]);
+  });
+
+  it("AVIF: accessibility text and modification time among its item properties go zeroed; what draws it stays", () => {
+    const sent = heif({ brand: "avif", properties: [av1C, ispe, altt, colr, mdft, pixi] });
+    const out = strip(sent, "image/avif");
+    expect(has(out, SECRET)).toBe(false);
+    expect(has(out, String.fromCharCode(...TIME))).toBe(false);
+    onlyDescriptionZeroed(sent, out, [av1C, ispe, colr, pixi]);
+  });
+
+  it("HEIF with an item property this does not know, or anything but ipco and ipma in iprp, is refused", () => {
+    expect(() => strip(heif({ properties: [hvcC, ispe, box("zzzz", ascii(SECRET))] }), "image/heic")).toThrow(NO_PICTURE_METADATA);
+    expect(() => strip(heif({ brand: "avif", properties: [av1C, ispe, fullBox("cmex", 0, ascii(SECRET))] }), "image/avif")).toThrow(NO_PICTURE_METADATA);
+    const twoIpco = heif({ properties: [hvcC] });
+    const ipco = Buffer.from(Uint8Array.from(twoIpco)).indexOf("ipco", 0, "latin1") - 4;
+    const extraIpco = box("ipco", ascii(SECRET));
+    twoIpco.splice(ipco, 0, ...extraIpco);
+    // The boxes that hold the new one grow with it: iprp and meta (iloc's offsets then point 1 box early, which this never reads).
+    for (const name of ["iprp", "meta"]) {
+      const at = Buffer.from(Uint8Array.from(twoIpco)).indexOf(name, 0, "latin1") - 4;
+      twoIpco.splice(at, 4, ...be32(((twoIpco[at]! << 24) | (twoIpco[at + 1]! << 16) | (twoIpco[at + 2]! << 8) | twoIpco[at + 3]!) + extraIpco.length));
+    }
+    expect(() => strip(twoIpco, "image/heic")).toThrow(NO_PICTURE_METADATA);
   });
 
   it("HEIC with a part this does not know is refused: an XML box, a video track, a uuid box", () => {

@@ -5,6 +5,8 @@ import type { BrowserHost } from "@ghostly/browser/host";
 import { OIDC_PROVIDERS } from "@ghostly/browser/proofs/oidc/providers";
 import { IDENTITY_PROVIDERS } from "@ghostly/browser/proofs/registry";
 import { AddIdentityDialog } from "../../components/identities/AddIdentityDialog";
+import en from "../../locales/en";
+import { LOCALES } from "../i18n/locales";
 import { fakeEngine } from "../fakeEngine";
 import { renderApp } from "../render";
 import { proofView } from "./views";
@@ -151,6 +153,23 @@ describe("AddIdentityDialog", () => {
       expect(screen.getByRole("list", { name: "Kinds of identity" })).toBeInTheDocument();
     });
 
+    it("says a built-in provider's words in the app's language, on its card, its details and its form", async () => {
+      // The words a language has for the SSH key provider (identities.providers.ssh); the ones it lacks stay English.
+      const area = en.identities as Record<string, unknown>;
+      const providers = area.providers;
+      area.providers = { ssh: { label: "SSH-Schlüssel", summary: "Einmal mit ssh-keygen signieren", description: "Beweist, dass du einen SSH-Schlüssel hältst.", subject: { help: "Dein öffentlicher Schlüssel." } } };
+      try {
+        const { user } = dialog();
+        const card = screen.getByTestId("add-identity-card-ssh");
+        expect(card).toHaveTextContent("SSH-Schlüssel");
+        expect(within(card).getByTestId("add-identity-summary")).toHaveTextContent("Einmal mit ssh-keygen signieren");
+        await user.click(screen.getByTestId("add-identity-ssh"));
+        expect(screen.getByTestId("add-identity-about")).toHaveTextContent("Beweist, dass du einen SSH-Schlüssel hältst.");
+        expect(screen.getByText("Dein öffentlicher Schlüssel.")).toBeInTheDocument();
+        expect(screen.getByText(provider("ssh").privacy, { exact: false })).toBeInTheDocument();
+      } finally { area.providers = providers; }
+    });
+
     it("offers the validity periods up to the provider's maximum, starting on its default", async () => {
       const { user } = dialog();
       await user.click(screen.getByTestId("add-identity-domain"));
@@ -253,7 +272,7 @@ describe("AddIdentityDialog", () => {
       await user.type(screen.getByTestId("add-identity-field-bunker"), "bunker://abc");
       screen.getByTestId("add-identity-start").focus();
       await user.keyboard("{Enter}");
-      expect(await screen.findByTestId("add-identity-error")).toHaveTextContent("Invalid bunker connection URL");
+      expect(await screen.findByTestId("add-identity-error")).toHaveTextContent("That bunker:// link is not valid");
       // The secret is not kept, so Continue cannot be pressed again: the link's field takes the keys.
       expect(screen.getByTestId("add-identity-start")).toBeDisabled();
       expect(screen.getByTestId("add-identity-field-bunker")).toHaveFocus();
@@ -293,12 +312,45 @@ describe("AddIdentityDialog", () => {
       expect(start).toBeEnabled();
     });
 
+    it("says the lookup out loud: a status line there from the start, then what was found, and nothing over a refusal's alert", async () => {
+      const { user } = dialog();
+      await openDid(user);
+      const live = screen.getByTestId("add-identity-preview-live");
+      expect(live).toHaveAttribute("role", "status");
+      expect(live.textContent).toBe("");
+      await user.type(screen.getByTestId("add-identity-subject"), DID_KEY);
+      expect(screen.getByTestId("add-identity-preview-live")).toBe(live);
+      expect(live).toHaveTextContent("Looking it up…");
+      await vi.waitFor(() => expect(screen.getByTestId("add-identity-start")).toBeEnabled(), { timeout: 3000 });
+      expect(live).toHaveTextContent("Found: did:key, the key is the identifier");
+      await user.clear(screen.getByTestId("add-identity-subject"));
+      await user.type(screen.getByTestId("add-identity-subject"), "did:plc:ewvi7nxzyoun6zhxrhs64oiz");
+      await screen.findByTestId("add-identity-preview-error", {}, { timeout: 3000 });
+      expect(live.textContent).toBe("");
+    });
+
     it("names a method it does not check, and cannot start", async () => {
       const { user } = dialog();
       await openDid(user);
       await user.type(screen.getByTestId("add-identity-subject"), "did:plc:ewvi7nxzyoun6zhxrhs64oiz");
       expect(await screen.findByTestId("add-identity-preview-error", {}, { timeout: 3000 })).toHaveTextContent("did:plc is not supported yet. Ghostly checks did:key, did:jwk, did:dht and did:web.");
       expect(screen.getByTestId("add-identity-start")).toBeDisabled();
+    });
+
+    it("marks the refused DID's field and names why on it, and lets it go once one is found", async () => {
+      const { user } = dialog();
+      await openDid(user);
+      const field = screen.getByTestId("add-identity-subject");
+      expect(field).not.toHaveAttribute("aria-invalid");
+      await user.type(field, "did:plc:ewvi7nxzyoun6zhxrhs64oiz");
+      await screen.findByTestId("add-identity-preview-error", {}, { timeout: 3000 });
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveAccessibleDescription("did:plc is not supported yet. Ghostly checks did:key, did:jwk, did:dht and did:web.");
+      await user.clear(field);
+      await user.type(field, DID_KEY);
+      await vi.waitFor(() => expect(screen.getByTestId("add-identity-start")).toBeEnabled(), { timeout: 3000 });
+      expect(field).not.toHaveAttribute("aria-invalid");
+      expect(field).not.toHaveAttribute("aria-describedby");
     });
 
     it("begins with the DID and shows the statement to sign, with snippets for its key", async () => {
@@ -351,6 +403,17 @@ describe("AddIdentityDialog", () => {
       await user.keyboard("{Home}");
       expect(google).toHaveFocus();
       expect(group).toHaveAttribute("data-value", "https://accounts.google.com");
+    });
+
+    it("keep the chosen provider filled in forced colors, where its accent border and tint are gone", async () => {
+      restore = configureOidc();
+      const { user } = dialog();
+      await user.click(screen.getByTestId("add-identity-oidc"));
+      const radios = within(screen.getByRole("radiogroup", { name: "Provider" })).getAllByRole("radio");
+      const filled = () => radios.map((r) => r.classList.contains("forced-colors:bg-[color:Highlight]"));
+      expect(filled()).toEqual([true, false]);
+      await user.click(radios[1]);
+      expect(filled()).toEqual([false, true]);
     });
 
     it("keep proofs short-lived and begin with the chosen issuer", async () => {
@@ -409,6 +472,25 @@ describe("AddIdentityDialog", () => {
       expect(onClose).toHaveBeenCalledOnce();
       // Completed: nothing to cancel.
       expect(engine.callsTo("cancelIdentityProof")).toEqual([]);
+    });
+
+    it("says a built-in provider's steps in the app's language, and in English a line that language has no words for", async () => {
+      // identities.providers.domain.dns.*: the TTL line taken out of Portuguese for this test.
+      const dns = (LOCALES.pt.identities as unknown as { providers?: { domain?: { dns?: Record<string, string> } } }).providers?.domain?.dns ?? {};
+      const ttl = dns.ttl;
+      delete dns.ttl;
+      try {
+        const { user } = renderApp(<AddIdentityDialog onClose={() => {}} />, { language: "pt" });
+        answerBegin();
+        await user.click(screen.getByTestId("add-identity-domain"));
+        await user.type(screen.getByTestId("add-identity-subject"), "example.com");
+        await user.click(screen.getByTestId("add-identity-start"));
+        const steps = await screen.findByTestId("add-identity-steps");
+        expect(steps).toHaveTextContent("Abra as configurações de DNS de example.com no seu registrador ou provedor de DNS");
+        expect(steps).toHaveTextContent("Valor (uma única string, exatamente como aparece):");
+        expect(steps).not.toHaveTextContent("Open the DNS settings");
+        expect(steps).toHaveTextContent("Set the TTL to 300 seconds or less, so removing the record takes effect quickly.");
+      } finally { dns.ttl = ttl!; }
     });
 
     it("cancels the engine's draft when closed before finishing", async () => {
@@ -485,9 +567,45 @@ describe("AddIdentityDialog", () => {
       expect(finish).toBeDisabled();
       await user.type(screen.getByTestId("add-identity-paste"), "not a signature");
       await user.click(finish);
-      expect(await screen.findByTestId("add-identity-error")).toHaveTextContent("Paste the whole signature, from -----BEGIN SSH SIGNATURE----- to -----END SSH SIGNATURE-----");
+      expect(await screen.findByTestId("add-identity-error")).toHaveTextContent("That is not the whole signaturePaste it from -----BEGIN SSH SIGNATURE----- to -----END SSH SIGNATURE-----.");
       // Refused in the page: nothing reached the engine.
       expect(engine.callsTo("completeIdentityProof")).toEqual([]);
+    });
+
+    it("marks a refused pasted signature's field and names why on it", async () => {
+      const { user } = dialog();
+      answerBegin();
+      await user.click(screen.getByTestId("add-identity-ssh"));
+      await user.type(screen.getByTestId("add-identity-subject"), "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl");
+      await user.click(screen.getByTestId("add-identity-start"));
+      const paste = await screen.findByTestId("add-identity-paste");
+      expect(paste).not.toHaveAttribute("aria-invalid");
+      await user.type(paste, "not a signature");
+      await user.click(screen.getByTestId("add-identity-finish"));
+      await screen.findByTestId("add-identity-error");
+      expect(paste).toHaveAttribute("aria-invalid", "true");
+      expect(paste).toHaveAccessibleDescription(/^That is not the whole signature ?Paste it from -----BEGIN SSH SIGNATURE----- to -----END SSH SIGNATURE-----\.$/);
+    });
+
+    it.each([
+      ["ssh", "ssh-ed25519 not-a-key", /^That is not an SSH public key Paste the one line/],
+      ["bitcoin", "bc1qnotanaddress", /^That is not a Bitcoin address Copy it again/],
+      ["domain", "not a domain", /^Enter only the domain name, without a path or port$/],
+    ])("marks a %s subject Continue refuses and names why on it, until it is changed", async (id, bad, said) => {
+      const { user } = dialog();
+      answerBegin();
+      await user.click(screen.getByTestId(`add-identity-${id}`));
+      const field = screen.getByTestId("add-identity-subject");
+      await user.type(field, bad);
+      await user.click(screen.getByTestId("add-identity-start"));
+      await screen.findByTestId("add-identity-error");
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveAccessibleDescription(said);
+      // Typed again, the refusal was about what was there before: it goes, and the field is no longer said invalid.
+      await user.type(field, "x");
+      expect(screen.queryByTestId("add-identity-error")).toBeNull();
+      expect(field).not.toHaveAttribute("aria-invalid");
+      expect(field).not.toHaveAttribute("aria-describedby");
     });
     it("keeps the focus on Verify and save while it checks, and there when it is refused", async () => {
       const { user, engine } = dialog();

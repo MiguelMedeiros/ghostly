@@ -1,5 +1,5 @@
 import type { FoundUpdate } from "../../../apps/ui/src/lib/updates";
-import type { ClientMessage, EngineEvent, RpcResponse } from "./shared/rpc";
+import type { AttachMark, ClientMessage, PostedEvent } from "./shared/rpc";
 import type { OidcPlatform } from "./proofs/oidc/providers";
 import type { OidcWindow } from "./proofs/oidc/flow";
 import type { AtprotoHost } from "./proofs/atproto/oauth";
@@ -33,6 +33,12 @@ export interface UpdateSource {
    * the app checks at once. Returns what stops listening. Left out where the host cannot tell.
    */
   onBuildGone?(listener: () => void): () => void;
+  /**
+   * Reloads the client where a part of it did not load. The web app's worker answers a plain reload with the build it
+   * holds: once a file of that build is gone from the server, the new build takes over first. Left out where a plain
+   * reload loads what the server has.
+   */
+  reload?(): Promise<void>;
 }
 
 export interface BrowserHost {
@@ -67,23 +73,51 @@ export interface BrowserHost {
    * page: reloading the page starts it again. The extension's peer outlives its pages, so it is restarted on purpose.
    */
   restartEngine?(): Promise<void>;
-  /** Reaches the peer. `onDisconnect` fires when it goes away; the client then connects again. */
-  connect(onMessage: (message: EngineEvent | RpcResponse) => void, onDisconnect: () => void): Promise<EngineConnection>;
+  /**
+   * Reaches the peer. `onDisconnect` fires when it goes away; the client then connects again. `since`: the mark this
+   * app's pages last mirrored (`AttachMark`), for a host whose peer sends each page what changed since (the extension).
+   */
+  connect(onMessage: (message: PostedEvent) => void, onDisconnect: () => void, since?: AttachMark): Promise<EngineConnection>;
   /**
    * Asks the user for access to a local origin, where the platform has such a thing: `originPattern` is the
    * extension's host pattern (`http://localhost/*`), `origin` the exact address with its port (`http://localhost:3400`),
    * which the desktop app has Rust ask about in a native dialog.
    */
   requestLocalAccess(originPattern: string, origin: string): Promise<boolean>;
-  /** The profile no longer shares any app at `origin` (desktop: off Rust's list of addresses it may reach). */
+  /**
+   * Runs `task` (the share's `addService`, right after `requestLocalAccess` said yes) while no `forgetLocalAccess` or
+   * `releaseUnusedLocalAccess`, from this page or another, can give `originPattern` back or take `origin` off the
+   * allowed addresses; `origin` is allowed again there, next to its app. Resolves false without running it when the
+   * access went back between the two: ask again. Left out where nothing gives access back under a share (Desktop keeps
+   * one list per profile, in Rust).
+   */
+  withLocalAccess?(originPattern: string, origin: string, task: () => Promise<void>): Promise<boolean>;
+  /**
+   * May the peer reach `origin` for a contact now? The extension: only an address the person allowed in this browser
+   * for this profile (not one that came with a restored or moved profile). Left out where nothing else is asked.
+   */
+  localAccessAllowed?(origin: string): Promise<boolean>;
+  /**
+   * The profile no longer shares any app at `origin` (desktop: off Rust's list of addresses it may reach; the extension
+   * gives Chrome back `localAccessPattern(origin)` once no profile shares an app at that host, on any port).
+   */
   forgetLocalAccess?(origin: string): Promise<void>;
-  /** `tag` (`viewerTag` of this side's key for the chat) goes in the app's origin, so each profile's storage for it is its own. */
-  openService(peerPubKeyZ32: string, serviceId: string, tag: string): Promise<void>;
+  /**
+   * A profile's shared apps all went at once ("Clear all data", a profile deleted): the host gives back the local
+   * access no profile on this device still needs. The extension's host permissions are every profile's at once.
+   */
+  releaseUnusedLocalAccess?(): Promise<void>;
+  /**
+   * `tag` (`viewerTag` of this side's key for the chat) goes in the app's origin, so each profile's storage for it is its own.
+   * `relayOnly`: Hide my IP from contacts is on, and the app loads nothing but its own origin while open
+   * (`viewerServicePolicy`): a picture or script from a server the contact names would show it this device's address.
+   */
+  openService(peerPubKeyZ32: string, serviceId: string, tag: string, relayOnly: boolean): Promise<void>;
   /**
    * Erases what the contacts' apps opened from one chat (`tag`, as `openService` was given it) or by one profile
    * (`profile`, its id) kept on this device: their origins' storage, caches and worker. The web app clears its own
-   * origins, Desktop has Rust clear its viewers' (`forget_service_origins`); left out by the extension, which names
-   * theirs apart.
+   * origins, Desktop has Rust clear its viewers' (`forget_service_origins`), the extension has Chrome clear its viewer
+   * tabs' (`chrome.browsingData`).
    */
   forgetServices?(which: { tag: string } | { profile: string }): Promise<void>;
   /**
@@ -113,7 +147,13 @@ export interface BrowserHost {
    * carried neither files nor text (a webview that hides them from the page). Left out where the page
    * sees them in the paste event (a browser, WebKit on macOS).
    */
-  readClipboardFiles?(): Promise<ClipboardFile[]>;
+  readClipboardFiles?(): Promise<ClipboardFiles>;
+  /**
+   * Copies a secret (an invite, a device's link, a group's link, ecash) marked as sensitive: the Android app, whose
+   * system shows every copy in a preview and whose keyboards keep a history of them, but neither for a sensitive one.
+   * The page's own copy cannot mark it. Left out where the page's copy is the way.
+   */
+  copySecret?(text: string): Promise<void>;
   /**
    * Where calls get their media, when not from the page's own WebRTC. Ghostly Desktop on Linux: WebKitGTK has
    * no WebRTC there, and GStreamer runs the calls. Left out where the page has it.
@@ -123,6 +163,11 @@ export interface BrowserHost {
   oidc?: OidcHost;
   /** Signing in to the person's AT Protocol server (Bluesky or another PDS) for an identity proof. Left out where the platform cannot. */
   atproto?: AtprotoHost;
+  /**
+   * The identity lookups the UI runs itself, as the engine's (`NodeOptions.identityFetch`): Ghostly Desktop's, from
+   * Rust, reaches public addresses only. Left out where the page's own fetch is the way.
+   */
+  identityFetch?: typeof fetch;
   /**
    * Opens Pubky Passport's authorize page (`https://passport.pubky.app/authorize#d=…`, the request in its fragment)
    * outside the app. The desktop app hands it to the system browser; left out where the page opens a popup itself.
@@ -143,7 +188,8 @@ export interface BrowserHost {
    */
   keepAwake?(on: boolean, files: boolean): Promise<boolean>;
   /**
-   * Keeps the app out of the system's app switcher picture while the app lock is on (`on`), or lets it be taken again:
+   * Keeps the app out of the system's app switcher picture while the app lock is on or a secret is on screen
+   * (`on`), or lets it be taken again:
    * the Android app, whose switcher takes its picture before the page hears it is going, so the lock's cover comes too
    * late for it. Left out where the page's cover is enough.
    */
@@ -181,6 +227,20 @@ export function getBrowserHost(): BrowserHost {
   return current;
 }
 
+/**
+ * The extension's host permission for a local origin (`http://127.0.0.1:3400` is `http://127.0.0.1/*`): one host on
+ * every port, as Chrome takes it. What `requestLocalAccess` asks for, and what the extension later gives back.
+ */
+export function localAccessPattern(origin: string): string {
+  const url = new URL(origin);
+  return `${url.protocol}//${url.hostname}/*`;
+}
+
+/** `releaseUnusedLocalAccess` of the host, where it has one: never throws. */
+export async function releaseUnusedLocalAccessOf(): Promise<void> {
+  await current?.releaseUnusedLocalAccess?.().catch(() => {});
+}
+
 /** `forgetServices` of the host, where it has one: never throws (no host, or one that failed, holds nothing up). */
 export async function forgetServicesOf(which: { tag: string } | { profile: string }): Promise<void> {
   await current?.forgetServices?.(which).catch(() => {});
@@ -198,3 +258,9 @@ export interface ClipboardFile {
   read(offset: number, length: number): Promise<Uint8Array>;
   done?(): void;
 }
+
+/**
+ * What a paste or a drop the platform read brought, and the names of the files it left out: past the most one brings
+ * (`pastLimit`), and not files or not seen (`leftOut`: a folder, one gone meanwhile).
+ */
+export type ClipboardFiles = ClipboardFile[] & { pastLimit?: string[]; leftOut?: string[] };

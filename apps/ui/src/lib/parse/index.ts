@@ -4,11 +4,10 @@
  */
 export { parseMessage } from "./blocks";
 export { tokenizeInline } from "./inline";
-export { plainText, SPOILER_PLAIN } from "./plain";
+export { plainText, unspoiledText, SPOILER_PLAIN } from "./plain";
 export { DETECTORS } from "./detectors";
-export { linkEnd, link, shownUrl } from "./links";
-export { mdLink, labelMisleads, type MdLinkData } from "./mdlink";
-export { blob, BLOB_MIN } from "./blob";
-export { time, type TimeData } from "./time";
+export { linkEnd, shownUrl } from "./links";
+export { labelMisleads, type MdLinkData } from "./mdlink";
+export type { TimeData } from "./time";
 export { prettyJson } from "./json";
-export type { Atom, Block, Detector, ListBlock, ListItem, ParseContext, Segment, SpanStyle } from "./types";
+export type { Atom, Block, Detector, ListBlock, Segment } from "./types";

@@ -1,6 +1,7 @@
 import { EDIT_BUFFER_MAX, EDIT_BUFFER_MS, EDIT_RATE_WINDOW_MS, EDIT_SEND_LIMIT, RateWindow, dhtEditId, type WireEdit } from "@ghostly/core";
 import type { StoredMessage } from "../shared/types";
 import { RESEND_POLICY, type ResendPolicy } from "./outbox";
+import { waitLeft } from "./clockWait";
 
 /**
  * My edits on their way to the contact (WISP 400 § Edits), one chat's worth. What goes is always the latest version of
@@ -22,12 +23,15 @@ export const CARD_RESTORE_GAP_MS = 2 * EDIT_RATE_WINDOW_MS / EDIT_SEND_LIMIT;
 /** What makes a card the same card across messages: a new message may reuse a card's id, and the newest stands for it. */
 const cardKey = (message: StoredMessage) => message.card && `${message.card.kind}\n${message.card.id}`;
 
+/** A row of mine with an edit (or a removal) on its way to the contact. */
+const waits = (m: StoredMessage) => m.sender === "me" && !!m.edit?.pending;
+
 export interface EditQueueDeps {
   read(): Promise<StoredMessage[]>;
   /**
    * Rows by their ids, in the order asked, in one read (`db.getMessagesById`). With it the queue reads the chat's whole
-   * history once per run to learn which rows have an edit on its way, and from then on those rows alone: an edit costs
-   * what it does in a short chat, however long this one is.
+   * history once per run (none when given a read already made, `learn`) to learn which rows have an edit on its way,
+   * and from then on those rows alone: an edit costs what it does in a short chat, however long this one is.
    */
   rows?(ids: string[]): Promise<(StoredMessage | undefined)[]>;
   /** Says one edit of this message: an error when it could not go now (it is tried again later). */
@@ -96,6 +100,20 @@ export class EditQueue {
     this.sent.clear();
   }
 
+  /**
+   * The chat's whole history as read elsewhere in this run (the start reads each chat once): the rows with an edit on
+   * their way are known from it, so the first look reads those rows alone instead of the history again. Only with rows
+   * read by their id; without, every look reads the history anyway. An edit made since that read is told (`edited`).
+   */
+  learn(history: readonly StoredMessage[]): void {
+    if (!this.deps.rows) return;
+    for (const m of history) if (waits(m)) {
+      if (!this.known.has(m.id)) this.known.set(m.id, this.tick);
+      if (m.wireId) this.wires.set(m.id, m.wireId);
+    }
+    this.learnt = true;
+  }
+
   /** This row has an edit to send (it was just written so): the next look reads it. */
   edited(id: string): void {
     this.known.set(id, ++this.tick);
@@ -107,7 +125,6 @@ export class EditQueue {
    * alone, in one read, and one that waits no more is forgotten, unless it was told again while it was read.
    */
   private async pending(only?: string[]): Promise<{ rows: StoredMessage[]; all?: StoredMessage[] }> {
-    const waits = (m: StoredMessage) => m.sender === "me" && !!m.edit?.pending;
     const read = this.deps.rows;
     if (!read || !this.learnt) {
       const all = await this.deps.read(), rows = all.filter(waits);
@@ -186,11 +203,12 @@ export class EditQueue {
       if (last?.seq === edit.seq) {
         if (last.attempts >= this.policy.maxAttempts) continue;
         const wait = this.policy.backoffMs[Math.min(last.attempts - 1, this.policy.backoffMs.length - 1)];
-        const at = last.at + Math.max(wait, last.receiptMs);
-        if (at > now) { next = Math.min(next, at); continue; }
+        const left = waitLeft(last.at, Math.max(wait, last.receiptMs), now);
+        if (left > 0) { next = Math.min(next, now + left); continue; }
       }
       // Cards going again go one per gap; a live edit after them is not held back.
-      if (edit.restore && this.restoredAt + gap > now) { next = Math.min(next, this.restoredAt + gap); continue; }
+      const restoreLeft = edit.restore ? waitLeft(this.restoredAt, gap, now) : 0;
+      if (restoreLeft > 0) { next = Math.min(next, now + restoreLeft); continue; }
       const pace = this.pace.wait();
       if (pace > 0) { next = Math.min(next, now + pace); break; }
       if (!this.pace.take()) break;
@@ -233,8 +251,11 @@ export class CardEditPacer {
   async take(key: string, e: number, apply: () => Promise<void>): Promise<void> {
     const slot = this.slots.get(key) ?? { last: 0 };
     this.slots.set(key, slot);
-    const due = slot.last + this.gapMs - this.now();
-    if (due <= 0 && !slot.timer) { slot.last = this.now(); await apply(); return; }
+    const now = this.now();
+    // The last one ahead of now (the clock set back): counted from now, or the card would wait until the clock caught up.
+    if (slot.last > now) slot.last = now;
+    const due = slot.last + this.gapMs - now;
+    if (due <= 0 && !slot.timer) { slot.last = now; await apply(); return; }
     if (slot.e !== undefined && slot.e >= e) return;
     slot.e = e; slot.apply = apply;
     slot.timer ??= setTimeout(() => {
@@ -254,12 +275,14 @@ export class CardEditPacer {
 
 /**
  * The contact's edits of messages not here yet (an edit that overtook its message on another path), per chat: kept
- * `EDIT_BUFFER_MS` at most, the highest number per message, `EDIT_BUFFER_MAX` messages at most.
+ * `EDIT_BUFFER_MS` at most, the highest number per message, `EDIT_BUFFER_MAX` messages at most. Held in memory only, so
+ * by default it counts on the monotonic clock: a device clock set back (an NTP step) would keep a held edit fresh, and
+ * its slot taken, for the whole step on top of `EDIT_BUFFER_MS`.
  */
 export class EditBuffer<T extends { id: string; e: number } = WireEdit> {
   private held = new Map<string, Map<string, { edit: T; until: number }>>();
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(private readonly now: () => number = () => performance.now()) {}
 
   hold(linkId: string, edit: T): void {
     const now = this.now();

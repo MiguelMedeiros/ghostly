@@ -148,6 +148,26 @@ describe("domain provider", () => {
     expect(missing).not.toBeInstanceOf(IdentityCheckUnavailable);
   });
 
+  it("tells the contact a domain that no longer exists, or has no address, by every method: the resolver answered", async () => {
+    const s = statement(), signer = schnorr.utils.randomSecretKey();
+    const evidence: Record<string, DomainEvidence> = { dns: { method: "dns" }, https: { method: "https" }, nip05: { method: "nip05", event: signNostr(s, signer) } };
+    // Gone (NXDOMAIN for every type), or a name left with no A or AAAA record.
+    for (const zone of [{ a: {}, txt: {} }, { a: {}, txt: { [SUBJECT]: ["v=spf1 -all"] } }]) {
+      for (const method of ["dns", "https", "nip05"] as const) {
+        clearDomainCache();
+        const net = testNetwork();
+        Object.assign(net.zone, zone);
+        net.files.set("/.well-known/ghostly.json", domainWellKnownFile([recordFor(s)]));
+        net.files.set("/.well-known/nostr.json?name=_", JSON.stringify({ names: { _: hex(schnorr.getPublicKey(signer)) } }));
+        const failure = await verifyIdentity([domain], s, evidence[method], ctx(net.fetch)).catch((e: unknown) => e);
+        expect(failure, method).toBeInstanceOf(Error);
+        expect(failure, method).not.toBeInstanceOf(IdentityCheckUnavailable);
+        if (method !== "dns") expect(String(failure), method).toMatch(`${SUBJECT} has no address`);
+        expect(net.asked.some(u => u.startsWith(`https://${SUBJECT}/`)), method).toBe(false);
+      }
+    }
+  });
+
   it("refuses a statement whose domain is not canonical, before any lookup", async () => {
     const net = testNetwork();
     const s = identityStatement({ ...newIdentityBinding({ provider: "domain", subject: SUBJECT, validitySeconds: 86_400 }).binding, subject: "Proofs.Example.com" });
@@ -187,13 +207,22 @@ describe("a domain, short (badges and the ID card's face)", () => {
     expect(domain.subject.short!("proofs.example.com")).toBe("proofs.example.com");
     expect(shortDomain("github.com.account-security-verification-and-login-session-check.e2e-jq01xlo0.ghostly.tools")).toBe("…ghostly.tools");
     expect(shortDomain("a.b.c.d.e.f.g.h.i.j.k.l.m.example.com")).toBe("…h.i.j.k.l.m.example.com");
-    // Whole labels that would leave less than half the room (…example.org, …co.uk): the end's characters instead.
-    expect(shortDomain("github.com.login.alice-and-bob.example.org")).toBe("…ice-and-bob.example.org");
-    expect(shortDomain("github.com.averyveryverylongcompanyname.co.uk")).toBe("…rylongcompanyname.co.uk");
+    // Whole labels that would leave less than half the room (…example.org, …co.uk): the next label too, whole.
+    expect(shortDomain("github.com.login.alice-and-bob.example.org")).toBe("…alice-and-bob.example.org");
+    expect(shortDomain("github.com.averyveryverylongcompanyname.co.uk")).toBe("…averyveryverylongcompanyname.co.uk");
+    expect(shortDomain("anastasia-smith-photography.com")).toBe("anastasia-smith-photography.com");
     for (const name of ["github.com.account-security-verification-and-login-session-check.e2e-jq01xlo0.ghostly.tools", "github.com.averyveryverylongcompanyname.co.uk", "a.b.c.d.e.f.g.h.i.j.k.l.m.example.com"]) {
       const short = shortDomain(name);
-      expect(short.length, short).toBeLessThanOrEqual(24);
-      expect(name.endsWith(short.slice(1)), short).toBe(true);
+      expect(name.endsWith(`.${short.slice(1)}`), short).toBe(true);
     }
+  });
+
+  it("never cuts inside a label: two domains read alike only when their ends are the same labels", () => {
+    for (const [a, b] of [
+      ["anastasia-smith-photography.com", "zzastasia-smith-photography.com"],
+      ["blog.anastasia-photography.com", "xxastasia-photography.com"],
+      ["github.com.averyveryverylongcompanyname.co.uk", "xxrylongcompanyname.co.uk"],
+      ["anastasia-smith-photography.github.io", "zzastasia-smith-photography.github.io"],
+    ]) expect(domain.subject.short!(a!), a).not.toBe(domain.subject.short!(b!));
   });
 });

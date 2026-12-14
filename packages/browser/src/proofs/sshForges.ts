@@ -1,5 +1,6 @@
-import { parseSshPublicKey, sameSshKey, type SshPublicKey } from '@ghostly/core';
+import { IdentityCheckUnavailable, parseSshPublicKey, sameSshKey, type SshPublicKey } from '@ghostly/core';
 import type { IdentityFetch } from './contract';
+import { joinLookup } from './sharedLookup';
 
 /** "This account publishes that key", without OAuth: GitHub and GitLab publish every account's SSH
  * public keys, and only the account holder can add one. The verifier's own lookup, through the
@@ -24,12 +25,16 @@ export function validForgeLogin(forge: SshForge, login: string): boolean {
     : /^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,63}$/.test(login) && !/\.(?:git|atom)$/i.test(login);
 }
 
+/** A forge that could not be asked (not reached, limiting lookups, an error or a page that is not its API) is IdentityCheckUnavailable: it says nothing about the key. */
 async function get(fetcher: IdentityFetch, url: string, signal?: AbortSignal): Promise<{ status: 404 } | { status: 200; body: unknown }> {
-  const response = await fetcher(url, { maxBytes: MAX_BODY, signal });
+  const host = new URL(url).host;
+  let response: Awaited<ReturnType<IdentityFetch>>;
+  try { response = await fetcher(url, { maxBytes: MAX_BODY, signal }); }
+  catch (e) { throw e instanceof IdentityCheckUnavailable ? e : new IdentityCheckUnavailable(`${host} could not be reached: ${e instanceof Error ? e.message : String(e)}`); }
   if (response.status === 404) return { status: 404 };
-  if (response.status === 403 || response.status === 429) throw new Error(`${new URL(url).host} is limiting lookups; check again later`);
-  if (response.status !== 200) throw new Error(`${new URL(url).host} answered HTTP ${response.status}`);
-  try { return { status: 200, body: JSON.parse(response.text) }; } catch { throw new Error(`Unexpected answer from ${new URL(url).host}`); }
+  if (response.status === 403 || response.status === 429) throw new IdentityCheckUnavailable(`${host} is limiting lookups; check again later`);
+  if (response.status !== 200) throw new IdentityCheckUnavailable(`${host} answered HTTP ${response.status}`);
+  try { return { status: 200, body: JSON.parse(response.text) }; } catch { throw new IdentityCheckUnavailable(`Unexpected answer from ${host}`); }
 }
 
 function keysFrom(body: unknown): SshPublicKey[] {
@@ -60,20 +65,25 @@ async function listKeys(forge: SshForge, login: string, fetcher: IdentityFetch, 
 
 // Only concurrent identical lookups share a request. What stays checked is the verifier's stored
 // result, which the app offers to re-check once the provider's `recheck` time has passed.
-const inFlight = new WeakMap<IdentityFetch, Map<string, Promise<SshPublicKey[] | null>>>();
+const inFlight = new WeakMap<IdentityFetch, Map<string, { signal?: AbortSignal; result: Promise<SshPublicKey[] | null> }>>();
+
+function sharedKeys(forge: SshForge, login: string, fetcher: IdentityFetch, signal?: AbortSignal): Promise<SshPublicKey[] | null> {
+  let pending = inFlight.get(fetcher);
+  if (!pending) inFlight.set(fetcher, pending = new Map());
+  const map = pending, id = `${forge}:${login.toLowerCase()}`, joined = map.get(id);
+  if (joined) {
+    return joinLookup(joined.result, joined.signal, signal,
+      () => { if (map.get(id) === joined) map.delete(id); }, () => sharedKeys(forge, login, fetcher, signal));
+  }
+  const entry = { signal, result: listKeys(forge, login, fetcher, signal).finally(() => { if (map.get(id) === entry) map.delete(id); }) };
+  map.set(id, entry);
+  return entry.result;
+}
 
 /** Whether `key` is one of `login`'s published SSH keys. Throws when the forge cannot be asked. */
 export async function checkSshForge(forge: SshForge, login: string, key: Pick<SshPublicKey, 'blob'>, fetcher: IdentityFetch, signal?: AbortSignal): Promise<SshForgeStatus> {
   if (!validForgeLogin(forge, login)) throw new Error(`Not a ${SSH_FORGE_LABEL[forge]} username`);
-  let pending = inFlight.get(fetcher);
-  if (!pending) inFlight.set(fetcher, pending = new Map());
-  const map = pending, id = `${forge}:${login.toLowerCase()}`;
-  let lookup = map.get(id);
-  if (!lookup) {
-    lookup = listKeys(forge, login, fetcher, signal).finally(() => map.delete(id));
-    map.set(id, lookup);
-  }
-  const keys = await lookup;
+  const keys = await sharedKeys(forge, login, fetcher, signal);
   if (!keys) return 'no-account';
   return keys.some(k => sameSshKey(k, key)) ? 'linked' : 'not-listed';
 }

@@ -20,6 +20,11 @@ export interface AwaitingSources {
   lightningOwner?: (op: LightningOp) => string | undefined;
   payments: readonly StoredPayment[];
   now: number;
+  /**
+   * Whether the chat line of a payment (by its id) is in no chat the person can open (`WalletAwaitingView.chatGone`);
+   * absent while the chats are not loaded yet.
+   */
+  chatGone?: (paymentId: string) => boolean;
 }
 
 /** An invoice or a quote a minute past its expiry can no longer be paid (the mints poll with the same grace). */
@@ -27,11 +32,18 @@ const GRACE_MS = 60_000;
 const TARGETED = new Set<WalletType>(["arkade", "bark", "spark", "bitcoin", "usdt"]);
 
 /**
+ * Ecash sent that can still be taken back: not taken yet, or refused by the contact while the mint did not answer the
+ * automatic take back (`failed`, its token kept). Its bubble offers both, and `PaymentDesk.forgetLink` keeps both.
+ */
+export const sentUntaken = (p: StoredPayment): boolean =>
+  p.kind === "payment" && p.direction === "out" && (p.state === "pending" || p.state === "failed") && !!p.token;
+
+/**
  * What the wallets of one network still wait for (see `WalletAwaitingView`): what removing one of them would lose, or
  * close. A request of ours counts only for the wallet it can be paid through, and only when there is one: a request a
  * Cashu mint and another Lightning source can both be paid through is not lost when one of them goes.
  */
-export function walletAwaiting({ network, mints, quotes, lightningOps, lightningSource, lightningCard, lightningOwner = (op) => op.card, payments, now }: AwaitingSources): WalletAwaitingView[] {
+export function walletAwaiting({ network, mints, quotes, lightningOps, lightningSource, lightningCard, lightningOwner = (op) => op.card, payments, now, chatGone }: AwaitingSources): WalletAwaitingView[] {
   const at = new Set(mints);
   const live = (expiresAt: number | null | undefined) => !expiresAt || expiresAt + GRACE_MS > now;
   const invoiceKey = (invoice: string) => invoice.trim().toLowerCase();
@@ -52,7 +64,9 @@ export function walletAwaiting({ network, mints, quotes, lightningOps, lightning
     out.push({ type: "cashu", kind: q.issuedUnclaimed ? "unclaimed" : "paid", amount: q.amount, ...withOwner(owner) });
     if (owner) claimedBy.add(owner);
   }
-  const openQuotes = cashuQuotes.filter((q) => !q.issuedUnclaimed && !q.paid && live(q.expiresAt));
+  // A quote kept with no expiry (its mint gave none) expires with its invoice, as the wallet's polling takes it.
+  const quoteExpiry = (q: StoredQuote) => q.expiresAt ?? (decodeBolt11(q.invoice)?.expiresAt ?? 0) * 1000;
+  const openQuotes = cashuQuotes.filter((q) => !q.issuedUnclaimed && !q.paid && live(quoteExpiry(q)));
   const cashuInvoices = new Set(openQuotes.map((q) => invoiceKey(q.invoice)));
   const openOps = lightningOps.filter((op) => op.direction === "in" && op.mode === network && op.state === "open" && !op.selfSettled && op.providerId !== CASHU_MINT_SOURCE && live(op.expiresAt));
   /** Each open invoice's Lightning card. */
@@ -98,15 +112,17 @@ export function walletAwaiting({ network, mints, quotes, lightningOps, lightning
   for (const q of openQuotes) { const owner = ownerOf(q); if ((!owner || !requests.has(owner)) && !answered(q, owner)) out.push({ type: "cashu", kind: "invoice", amount: q.amount, ...withOwner(owner) }); }
   for (const op of openOps) { const owner = ownerOf(op); if ((!owner || !requests.has(owner)) && !answered(op, owner)) out.push({ type: "lightning", kind: "invoice", amount: op.amount, ...withOwner(owner), ...onCard(lightningOwner(op)) }); }
 
-  // Ecash sent that the contact has not taken yet: only the wallet it came from can take it back.
+  // Ecash sent that the contact has not taken yet: only the wallet it came from can take it back. One whose chat was
+  // deleted is kept for that (`PaymentDesk.forgetLink`), and one whose line is in no chat says so: nothing else offers it back.
   for (const p of payments) {
-    if (p.kind !== "payment" || p.direction !== "out" || p.state !== "pending" || !p.token) continue;
+    if (!sentUntaken(p)) continue;
+    const gone = chatGone?.(p.id) ? { chatGone: true as const } : {};
     if (p.target?.method === "fedimint" || p.federation) {
-      if (paymentNetwork(p) === network) out.push({ type: "fedimint", kind: "sent", amount: p.amount, paymentId: p.id });
+      if (paymentNetwork(p) === network) out.push({ type: "fedimint", kind: "sent", amount: p.amount, paymentId: p.id, ...gone });
       continue;
     }
     const mint = p.mint ?? (p.target?.method === "cashu" ? p.target.provider : undefined);
-    if (mint && at.has(mint)) out.push({ type: "cashu", kind: "sent", amount: p.amount, paymentId: p.id });
+    if (mint && at.has(mint)) out.push({ type: "cashu", kind: "sent", amount: p.amount, paymentId: p.id, ...gone });
   }
   return out;
 }

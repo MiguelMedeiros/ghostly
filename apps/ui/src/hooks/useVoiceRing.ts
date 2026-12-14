@@ -1,9 +1,11 @@
 import { useEffect, useRef } from "react";
 import { voiceLevel } from "@ghostly/core";
+import { useIsLocked } from "../contexts/LockScreenContext";
 import type { LevelSource } from "../lib/voiceLevels";
+import { usePageShown } from "./usePageShown";
 
 /** From this level on, a side is speaking; a breath or a fan stays under it. */
-const SPEAKING = 0.06;
+export const SPEAKING = 0.06;
 /** The mark stays this long after the last loud moment, so it does not blink between words. */
 const HOLD_MS = 400;
 /** The ring moves in tenths: a steady voice wavers by hundredths, and every write would repaint the call window. */
@@ -12,7 +14,7 @@ const STEP = 10;
 const WIDTH_HOLD_MS = 320;
 
 /** Reads `stream`'s loudness with an analyser: what gives the level now, and what closes it. None without sound, or in an engine with no analyser. */
-function analysed(stream: MediaStream | null): { read: () => number; stop: () => void } | null {
+export function analysed(stream: MediaStream | null): { read: () => number; stop: () => void } | null {
   if (!stream || stream.getAudioTracks().length === 0) return null;
   const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   let context: AudioContext | null = null;
@@ -43,13 +45,18 @@ function analysed(stream: MediaStream | null): { read: () => number; stop: () =>
  * `--voice-level` (0 to 1, in tenths), read every 80 ms from an analyser on `stream`'s sound and written only when it
  * changes, each level held at least `WIDTH_HOLD_MS` (the first one, and 0 when they stop, at once). The sound is only measured,
  * here on this device: nothing of it is played or sent. Where the page cannot hear the call (a Linux Desktop call
- * keeps its sound in Rust), `source` says the level instead; with neither, nothing is marked.
+ * keeps its sound in Rust), `source` says the level instead; with neither, nothing is marked. Nothing is read while the
+ * page is hidden (the app out of sight in a call, a tab in the background), or while the lock screen covers the call:
+ * the ring is drawn for nobody, and each side's analyser kept an audio context and its timer running for the whole call.
  */
 export function useVoiceRing<T extends HTMLElement>(stream: MediaStream | null, on: boolean, source?: LevelSource) {
   const ref = useRef<T>(null);
+  const shown = usePageShown();
+  const locked = useIsLocked();
+  const inSight = shown && !locked;
   useEffect(() => {
     const el = ref.current;
-    if (!on || !el) return;
+    if (!on || !inSight || !el) return;
     let told = 0;
     const meter = source ? { read: () => told, stop: source((level) => { told = level; }) } : analysed(stream);
     if (!meter) return;
@@ -74,6 +81,6 @@ export function useVoiceRing<T extends HTMLElement>(stream: MediaStream | null, 
       delete el.dataset.speaking;
       el.style.removeProperty("--voice-level");
     };
-  }, [stream, on, source]);
+  }, [stream, on, inSight, source]);
   return ref;
 }

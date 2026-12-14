@@ -1,5 +1,5 @@
 import type { UsdtCreate } from "../engine/paymentAdapters/usdtWallet";
-import type { GroupMention, LnurlSuccessAction, PaymentReview, PaymentTarget, StatusCard, TypingKind } from "@ghostly/core";
+import type { GroupMention, LnurlSuccessAction, PaymentReview, PaymentTarget, PersonStatus, Presence, StatusCard, TypingKind } from "@ghostly/core";
 import type { LnurlView } from "../engine/paymentAdapters/providers/lightningService";
 import type { ArkConfig } from "../engine/paymentAdapters/arkade";
 import type { ArkCreate } from "../engine/paymentAdapters/arkWallet";
@@ -12,9 +12,25 @@ import type { SparkNetwork, WalletNetwork } from "@ghostly/core";
 import type { ProfileChoice } from '../profiles/public';
 import type { ProofChallenge, ProofEvidence, ProofAdapter } from "@ghostly/core";
 import type { LinkParams, LinkPreview, PairedTransport, DeliveryMode } from "@ghostly/core";
-import type { CardIndexRow, CashuInspection, EngineState, MessageDetailsView, MessageFile, MessagePage, PublicGraphView, PublicPostImageView, PublicPostsView, SavedMessage, SettingsPatch, StoredMessage, WalletCreate, WalletInstanceView, WalletRemove, WalletTestCoins, WalletType, TestCoinsResult, WakeSubscription } from "./types";
+import type { CardIndexRow, CashuInspection, CashuOnchainQuoteRequest, CashuOnchainQuoteView, CashuOnchainSwapView, CashuOnchainWithdrawRequest, CompanionPairParams, CompanionStatusView, CompanionSyncResultView, EngineState, GroupP2PCallPresence, GroupP2PCallSignal, GroupP2PCallSignalIn, MessageDetailsView, MessageFile, MessagePage, PendingOnchainSwapView, PublicGraphView, PublicPostImageView, PublicPostsView, SavedMessage, SettingsPatch, StoredMessage, WalletCreate, WalletInstanceView, WalletRemove, WalletTestCoins, WalletType, TestCoinsResult, WakeSubscription } from "./types";
 import type { NostrDraft, NostrDraftRequest, NostrLookupRequest, NostrLookupResult, NostrNoteView, NostrPublishResult } from "../nostr/types";
 import type { MessageChanges } from "./messageChanges";
+import type { GroupCallModerationAct, GroupCallSource, PlsMarketListingFrame, PlsMarketListingType } from "@ghostly/core";
+import type { GroupCallModerationResult, GroupCallOccupancyResult } from "../engine/groupCall";
+import type {
+  EscrowActionResult,
+  EscrowArbitrateRequest,
+  EscrowCommandResult,
+  EscrowDisputeRequest,
+  EscrowFundRequest,
+  EscrowJoinRequest,
+  EscrowMarketPostRequest,
+  EscrowMarketPostResult,
+  EscrowProposeRequest,
+  EscrowSettleRequest,
+  EscrowSweepRequest,
+  EscrowView,
+} from "../engine/escrowOps";
 
 /** UI → engine calls. The extension carries them over a runtime port, the web app calls the peer in the same page. */
 export interface EngineApi {
@@ -152,24 +168,25 @@ export interface EngineApi {
   sendMessage(params: { linkId: string; text: string; timestamp?: number; preview?: LinkPreview; replyTo?: string; card?: StatusCard }): { error: string | null; refused?: boolean; messageId?: string };
   /**
    * Edits a text of mine (WISP 400 § Edits): the new text here at once, and to the contact once both sides offer edit/1
-   * on a live session. `messageId`: the row's id, or its wire id. `refused`: not something to edit. In a group
+   * on a live session. `messageId`: the row's id, or its wire id. `refused`: not something to edit; `missing` with it,
+   * once the message was looked for: whether no message goes by that id. In a group
    * (`group:<id>`, WISP 902 § Edits) it goes to the members; `mentions`: members named by the new text beyond those the
    * message already named.
    */
-  editMessage(params: { linkId: string; messageId: string; text: string; preview?: LinkPreview; mentions?: GroupMention[]; card?: StatusCard }): { error: string | null; refused?: boolean; messageId?: string };
+  editMessage(params: { linkId: string; messageId: string; text: string; preview?: LinkPreview; mentions?: GroupMention[]; card?: StatusCard }): { error: string | null; refused?: boolean; missing?: boolean; messageId?: string; note?: string };
   retryMessage(params: { linkId: string; messageId: string }): void;
   /**
    * Reacts to a message (WISP 400 § Reactions): `linkId` a chat's link or `group:<id>`, `messageId` the message's id
    * here or the id both sides know it by, `emoji` one emoji, or "" to take this side's reaction back. One reaction per
    * person per message: a new one replaces the old.
    */
-  react(params: { linkId: string; messageId: string; emoji: string }): { error: string | null; refused?: boolean };
+  react(params: { linkId: string; messageId: string; emoji: string }): { error: string | null; refused?: boolean; n?: number };
   /**
    * Pins a message (WISP 400 § Pinned message), or unpins with `remove`: `linkId` a chat's link or `group:<id>`,
    * `messageId` the message's id here or the id both sides know it by. One per chat: a new pin replaces the old. In a
-   * community only the admin pins.
+   * community only the admin pins. In a group, `n` is the pin's number, for `groupTaken`.
    */
-  pinMessage(params: { linkId: string; messageId?: string; remove?: boolean }): { error: string | null; refused?: boolean };
+  pinMessage(params: { linkId: string; messageId?: string; remove?: boolean }): { error: string | null; refused?: boolean; n?: number };
   /**
    * Mini-apps in a paired 1:1 chat (`apps/1`, WISP 1200 § In a chat), refused while the apps feature is off. `ref` is
    * the app reference `<publisher key in z-base32>/<name>`; the contact's frames (`app-frame` events) name the app by
@@ -193,7 +210,7 @@ export interface EngineApi {
   appSend(params: { linkId: string; ref: string; data: unknown; digest?: string }): { error: import("@ghostly/core").AppSendError | null };
   /**
    * The read lane (`app-ranges/1`, WISP 1200 § A read lane to the contact): lets the contact's app read `file` (this
-   * side's linked file id) while both have the app open on this session. The serve id, or why not (`not-open`,
+   * side's linked file id) while both have the app open, across a reconnect. The serve id, or why not (`not-open`,
    * `offline`, `peer-closed`). Each range the contact asks comes as an `app-range` event, answered by `appRangeAnswer`.
    */
   appServe(params: { linkId: string; ref: string; file: string; digest?: string }): { serve: string } | { error: "not-open" | "offline" | "peer-closed" };
@@ -208,15 +225,25 @@ export interface EngineApi {
   appRemoteRead(params: { linkId: string; ref: string; serve: string; offset: number; length: number; digest?: string }): { bytes: Uint8Array; size: number } | { error: string };
   /** One message's details view (WISP 400 § Message details): how it travelled, as stored, plus what the engine knows around it now. */
   messageDetails(params: { linkId: string; messageId: string }): MessageDetailsView | null;
-  /** Forgets one message and the bytes of the file it carried. Nothing is sent: the peer keeps its copy. */
-  deleteMessage(params: { linkId: string; messageId: string }): void;
+  /**
+   * Forgets one message and the bytes of the file it carried. Nothing is sent: the peer keeps its copy. A waiting text
+   * of mine is cancelled (Cancel sending); one the outbox's retry already handed to the link is deleted for everyone
+   * instead, and `everyone` says so.
+   */
+  deleteMessage(params: { linkId: string; messageId: string }): { everyone: boolean };
   /**
    * Deletes a message of mine for everyone (WISP 400 § Delete for everyone): gone here at once, and from every member's
    * device as its last edit. A chat's or a group's (`group:<id>`); refused for someone else's, a payment or a notice.
+   * In a group, `e` is the removal's edit number, for `groupTaken`.
    */
-  removeMessage(params: { linkId: string; messageId: string }): { error: string | null; refused?: boolean };
-  /** Link secrets, for a UI that keeps its own session list in the same profile. */
-  exportLinks(): { deliveryMode?: DeliveryMode; profile?: "paired-chat/1"; seedB64: string; peerPubKeyZ32: string; encKeyB64: string; createdAt: number; inviteCode?: string; label?: string }[];
+  removeMessage(params: { linkId: string; messageId: string }): { error: string | null; refused?: boolean; e?: number };
+  /**
+   * Link secrets, for a UI that keeps its own session list in the same profile. `hasChat`: the UI said it keeps a chat
+   * for the link (`noteChats`).
+   */
+  exportLinks(): { deliveryMode?: DeliveryMode; profile?: "paired-chat/1"; seedB64: string; peerPubKeyZ32: string; encKeyB64: string; createdAt: number; inviteCode?: string; label?: string; hasChat?: true }[];
+  /** The UI keeps a chat for each of these links (`StoredLink.hasChat`): kept on each link's record. Unknown ids are skipped. */
+  noteChats(params: { linkIds: string[] }): void;
   /** Sends a file whose bytes the caller already put in the `files` store. Progress shows up in `transfers`. */
   sendFile(params: { linkId: string; file: MessageFile; timestamp: number; replyTo?: string; forwarded?: number }): Promise<void>;
   /**
@@ -260,10 +287,11 @@ export interface EngineApi {
   /** The first-run setup leaves this default Mainnet wallet unmade from now on. */
   walletSetupDismiss(params: { type: WalletType }): void;
   /**
-   * The app is in front again: chats look now, and dropped ones reconnect at once. `network`: the device is back
-   * online (another network, a VPN): what discovery learnt about failing relays on the old one is forgotten too.
+   * The app is in front again: chats look now, and dropped ones reconnect at once (`returned`: back from hidden or sleep,
+   * so relays that failed in the background are asked again). `network`: the device is back online (another network, a
+   * VPN), so what this run learnt about direct paths and failing relays on the old network is forgotten too.
    */
-  wake(params?: { network?: boolean }): void;
+  wake(params?: { network?: boolean; returned?: boolean }): void;
   /** Looks once at another profile of this device for messages waiting for it (WISP 04 § Checking other profiles): reads only. */
   peekProfile(params: { profile: string; dbName: string }): import("../engine/profilePeek").PeekResult;
   /** The primary mint is where Lightning invoices are created. */
@@ -284,6 +312,8 @@ export interface EngineApi {
   lnurlInvoice(params: { id: string; amount: number; comment?: string; network?:WalletNetwork }): { invoice: string; successAction?: LnurlSuccessAction; note: string };
   /** "I paid it from another wallet": the contact's app looks now. Only its wallet marks the request paid. */
   checkPayment(params: { linkId: string; paymentId: string }): void;
+  /** Loads the optional wallet provider descriptors so Wallet pickers list every built-in source. */
+  loadWalletProviders(): void;
   /** Makes a provider a network's Lightning source. `values`: its form; secret fields are sealed, never returned. */
   /** `card`: a Lightning card of the network (its id); absent, the network's default for receiving. */
   lightningSetSource(params: { providerId: string; values: Record<string, string>; network?:WalletNetwork; card?: string }): void;
@@ -309,8 +339,12 @@ export interface EngineApi {
    */
   walletReceiveToken(params: { token: string }): { amount: number; fee?: number };
   walletInspectCashu(params: { text: string }): { inspection: CashuInspection | null };
-  /** Everything held, as tokens: the only backup there is for now. */
+  /**Everything held, as tokens: the only backup there is for now. */
   walletExport(params?: { network?: WalletNetwork }): { mint: string; token: string; amount: number }[];
+  quoteCashuToOnchain(params: CashuOnchainQuoteRequest): CashuOnchainQuoteView;
+  withdrawCashuToOnchain(params: CashuOnchainWithdrawRequest): CashuOnchainSwapView;
+  listPendingOnchainSwaps(params?: { network?: WalletNetwork; includeTerminal?: boolean }): PendingOnchainSwapView[];
+  recoverPendingOnchainSwaps(params?: { network?: WalletNetwork }): PendingOnchainSwapView[];
   /**
    * The backup reminder (shared/backupReminder): `later` puts one Mainnet wallet's off (`wallet`: its id); `profile`
    * says a profile backup of this profile was just made. A phrase shown or a backup file made is seen by the engine.
@@ -338,6 +372,8 @@ export interface EngineApi {
   setServiceShared(params: { serviceId: string; peerPubKeyZ32: string; shared: boolean }): void;
   updateSettings(params: { settings: SettingsPatch }): void;
   setCallSignal(params: { linkId: string; signal: string | null }): Promise<void>;
+  /** This page kept the contact's offer of `ts` as missed, with no ring (`useWebRTC`, QUICK_REDIAL_MS): a handoff need not wait for it. */
+  callOfferHeld(params: { linkId: string; ts: number }): void;
   /**
    * This side is typing in a paired chat (true), or stopped: cleared the text, sent it, left the chat (false). Said
    * on the live session only, throttled there; nothing is said while Settings `sendTyping` is off. `kind`: what this
@@ -350,6 +386,35 @@ export interface EngineApi {
    * off. Nothing in a community (it does not carry typing yet).
    */
   setGroupTyping(params: { groupId: string; typing: boolean; kind?: TypingKind; status?: string }): void;
+  /**
+   * This side came into a group's call without a call node, is still there (every 10 s, and whenever what it
+   * sends changes), or left it (WISP 603): said sealed on the group's open edges, never stored. False when a join finds
+   * the call full, or the group cannot carry it (a community, not active).
+   */
+  sendGroupP2PCallPresence(params: { groupId: string; presence: GroupP2PCallPresence }): boolean;
+  /**
+   * A WebRTC signal for one member in that call, on the edge to it alone; its SDP and candidates checked first (relay
+   * candidates alone with Hide my IP). False when it did not go. The members' signals for this side come as
+   * `group-call-p2p-signal` events.
+   */
+  sendGroupP2PCallSignal(params: { groupId: string; signal: GroupP2PCallSignal }): boolean;
+  /**
+   * The person is using the app (`active`, on input: a key, a click, a touch), or a page knows they left (`idle`). The
+   * engine says `idle` by itself 10 minutes after the last `active` (WISP 401 § Presence and status). Nothing is said
+   * before a page's first word, nor while Settings `sharePresence` is off. `null` takes it back: frames say no
+   * presence again (a headless daemon whose `daemonPresence` was turned off).
+   */
+  setPresence(params: { presence: Presence | null }): void;
+  /**
+   * This profile's status (availability, one emoji, a text of 60 characters, `until` in Unix ms), checked, kept and said
+   * to every paired 1:1 contact whose app offers `status/1`, now or on its next session. While its availability is
+   * `dnd` (until its end) messages make no sound and no notice here; calls still ring. Ends by itself at `until`.
+   */
+  setOwnStatus(params: { status: PersonStatus }): Promise<void>;
+  /** No status any more: every contact is told. */
+  clearOwnStatus(): Promise<void>;
+  /** What this profile says now: its presence (as a page last said), its status while it lasts, and the switch. */
+  getOwnStatus(): { presence?: Presence; status?: PersonStatus; sharePresence: boolean };
   /**
    * This profile's push subscription (the installed web app, WISP 401 § Wake-up push), or null to stop being woken:
    * shared with every paired contact whose app offers `wake/1`, under a new token per chat each time it changes.
@@ -366,6 +431,14 @@ export interface EngineApi {
    * A private group's `group:<id>` does the same for every member of it (WISP 902 · Group Mesh § Wake-up push).
    */
   setWakeMuted(params: { linkId: string; muted: boolean }): Promise<void>;
+  /**
+   * Blocks or unblocks a contact, by its key: a blocked contact's 1:1 chats keep what they have, take nothing new
+   * from it (messages, files, reactions, pins, edits, call offers: dropped, nothing shown or rung) and it is told not to
+   * wake this app. Its chats in groups are not touched.
+   */
+  setContactBlocked(params: { peerPubKeyZ32: string; blocked: boolean }): Promise<void>;
+  /** Whether paired contacts are asked to say when they come online while this app is closed (on by default): each live one is told again. */
+  setWakeOnline(params: { on: boolean }): Promise<void>;
   /** A call to a contact whose app is closed: a "call" wake-up; true when it can be woken this way (the caller then waits). */
   wakeForCall(params: { linkId: string }): Promise<boolean>;
   /**
@@ -383,6 +456,10 @@ export interface EngineApi {
   inviteToGroup(params: { groupId: string; linkId: string }): void;
   acceptGroupInvitation(params: { groupId: string }): void;
   declineGroupInvitation(params: { groupId: string }): void;
+  /** Another group came under this one's id (`GroupView.others`): the one held is the real one; the others' inviters are told no. */
+  keepGroup(params: { groupId: string }): void;
+  /** Another group under this one's id is the real one (`to`: its `linkId`, or its `link`): the one held goes, as Delete takes it. */
+  switchGroup(params: { groupId: string; to: string }): void;
   /** Turns the group's link on (or replaces it with a new one: the old one stops working). Admin only. */
   enableGroupLink(params: { groupId: string; reset?: boolean }): { link: string };
   disableGroupLink(params: { groupId: string }): void;
@@ -394,8 +471,11 @@ export interface EngineApi {
   sendGroupMessage(params: { groupId: string; text: string; mentions?: GroupMention[]; replyTo?: string; card?: StatusCard }): { error: string | null; messageId?: string; refused?: boolean };
   /** A press on a button of someone else's message in a chat or a group (`group:<id>`), WISP 406 · Message Buttons. */
   pressButton(params: { linkId: string; messageId: string; buttonId: string }): { error: string | null; refused?: boolean; paced?: true; messageId?: string };
-  /** How many edges took my message `messageId` (or its edit number `edit`): members' edges in a private group, hubs' in a community. */
-  groupTaken(params: { groupId: string; messageId: string; edit?: number }): number;
+  /**
+   * How many edges took my message `messageId` (or its edit number `edit`, or my reaction numbered `reaction`, the `n`
+   * of `react`, or my pin numbered `pin`, the `n` of `pinMessage`): members' edges in a private group, hubs' in a community.
+   */
+  groupTaken(params: { groupId: string; messageId: string; edit?: number; reaction?: number; pin?: number }): number;
   /** The numbers of my reactions and of my pin in a 1:1 chat that the contact has not confirmed yet. */
   chatUnconfirmed(params: { linkId: string }): { reactions: number[]; pin: number | null };
   groupMessages(params: { groupId: string }): StoredMessage[];
@@ -433,6 +513,39 @@ export interface EngineApi {
   setGroupPicture(params: { groupId: string; picture: string | null }): void;
   /** The admin renames the group (1 to 64 characters, one line); the picture stays. */
   renameGroup(params: { groupId: string; name: string }): void;
+  /**
+   * The admin of a community group names the node that forwards its calls (an https origin, WISP 602), or removes it with
+   * null. `e2ee` turns sealed call media on or off; left out, the group keeps what it had.
+   */
+  setGroupCall(params: { groupId: string; sfu: string | null; e2ee?: boolean }): void;
+  /**
+   * A pass into the group's call from the node its admin named in the group's `call` (WISP 602 · Group Calls), asked
+   * with my member key; a 403 is asked again for ~10 s, as a node may not have taken my admission yet. Rejects with an
+   * engine error a page says in one line: no call, not a member, refused, busy, unreachable, timed out.
+   */
+  groupCallToken(params: { groupId: string }): { url: string; token: string; room: string; identity: string; expiresIn: number; iceServers?: RTCIceServer[] };
+  /**
+   * The group's admin acts on a member in its call, through the node its `call` names (WISP 602 § Moderation): `mute`
+   * or `allow` the sources `src` of `target`, `remove` `target` from the call and ban it, `unban` it, or read the
+   * room's `state`. Answers the room's state after the act, or why nothing happened: `not_admin` and `unsupported`
+   * (no node named, or one older than the route) before anything is sent, `refused`, `rate_limited` (with
+   * `retryAfter` seconds), `unreachable`.
+   */
+  groupCallModerate(params: { groupId: string; act: GroupCallModerationAct; target?: string; src?: GroupCallSource[] }): GroupCallModerationResult;
+  /**
+   * Whether the group's call is on, asked of the node its `call` names (WISP 602 § Occupancy): `count` members in the
+   * room, and `since` (unix seconds) the room opened once one is; or why that is not known, which says nothing about
+   * the call: `not_member`, `hidden` (nothing sent while Hide my IP is on) and `unsupported` (no node named, or one without the route, not asked again until the
+   * group's `call` changes) before anything is sent, `refused` (403), `rate_limited` (429, with `retryAfter` seconds,
+   * or null when it said none it could read), `no_answer` (no status at all, as from a node that refuses the preflight),
+   * `bad_reply` (any other status, a 200 that is not an occupancy, or a count above the group's roster).
+   */
+  groupCallOccupancy(params: { groupId: string }): GroupCallOccupancyResult;
+  /**
+   * The key that seals the group's call media for its newest epoch (WISP 602 § End-to-end encryption): base64url of
+   * 32 bytes, and that epoch. Null until the epoch's secret arrives, once out of the group, or in a private group.
+   */
+  groupCallKey(params: { groupId: string }): { epoch: number; key: string } | null;
   /** Forgets the group and its history on this device (leaving first when still in it). */
   forgetGroup(params: { groupId: string }): void;
   /**
@@ -500,9 +613,11 @@ export interface EngineApi {
   /**
    * "My other device is lost or broken" (and "It wasn't me"), with the lock password and the name of the device that
    * stops. Errors start with `takeover-<reason>:`; nothing is written to the turn on one. `kind` is `start` when this
-   * device is the active one now (the pages start again into the gate).
+   * device is the active one now (the pages start again into the gate). Otherwise `screen` is a standby's screen
+   * (`cannot-check`: the turn read got no good answer, nothing was written), `result` the read's result, `state` the
+   * device's state after a `gated`, and `exhausted` marks an address that takes no further record.
    */
-  deviceTakeover(params: { password: string; name: string; lost?: boolean }): { kind: string; result?: string; state?: string };
+  deviceTakeover(params: { password: string; name: string; lost?: boolean }): { kind: string; screen?: string; result?: string; state?: string; exhausted?: true };
   /**
    * Reads the turn at the address of a device-set secret, as a device that holds no record of it (WISP 06 § A backup
    * restored where a device set exists): what a restore asks before it registers a bundle's profile. `d` is base64url.
@@ -525,6 +640,17 @@ export interface EngineApi {
    * start with `remove-<reason>:`.
    */
   deviceRemove(params: { key: string }): import("../devices/links").DeviceSetView;
+  /**
+   * "Get them now", on the active device: the files a move left for later on the device with this signing key come over
+   * its link while it is on, on mobile data too (without it they wait for a connection that is not metered).
+   */
+  deviceFetchLeftFiles(params: { key: string }): import("../devices/links").DeviceSetView;
+  /**
+   * Rename (WISP 06 § User experience), on the active device: the device with this signing key gets this name in the
+   * set's next record, which every device reads. The name is trimmed; one the record would change (empty, over 16 bytes,
+   * a control, invisible or direction-changing character) is refused. Errors start with `rename-<reason>:`.
+   */
+  deviceRename(params: { key: string; name: string }): import("../devices/links").DeviceSetView;
   /** "New device secret": the set moves to a new device-set secret with nobody removed. */
   deviceNewSecret(): import("../devices/links").DeviceSetView;
   /** The offer of a new device secret after a takeover, answered without making one. */
@@ -536,6 +662,18 @@ export interface EngineApi {
   deviceTurnCheck(): { kind: string; screen?: string; device?: string; state?: string; result?: string } | null;
   /** "Your devices are now: ..." answered on a device that took a new secret: OK, or "This is wrong" (`wrong`), which keeps it out. */
   deviceSetNoticeSeen(params: { wrong?: boolean }): void;
+  /** Companion peer sync (`companion-sync/1`, WISP 07): enrolled companion peers, cursors, and connection status. */
+  companionStatus(params: { showSecret?: boolean }): CompanionStatusView;
+  /** Enrolls/pairs a `ghostly companion` peer (or initializes this profile's companion identity) under `companion-sync/1`. */
+  pairCompanion(params: CompanionPairParams): CompanionStatusView;
+  /** Revokes an enrolled companion peer immediately (`deviceRevoked`), closing active channels and optionally rotating `D`. */
+  revokeCompanion(params: { device: string; rotateSecret?: boolean }): CompanionStatusView;
+  /** Enables or pauses 24/7 companion sync on this device while preserving buffered deltas and cursors. */
+  companionSetEnabled(params: { enabled: boolean }): CompanionStatusView;
+  /** Triggers an immediate encrypted catch-up exchange with enrolled companion peers across `scopes` (or all scopes). */
+  syncCompanionNow(params: { device?: string; scopes?: string[]; timeoutSeconds?: number }): CompanionSyncResultView;
+  /** Records and pushes a monotonic read cursor (`chat.read` / `group.read`) for `scope`. */
+  companionMarkRead(params: { scope: string; upToTimestamp: number; messageId?: string }): void;
   /*
    * Mini-apps (WISP 1200 § Updates and rollback, § Stores, § Permissions; `engine/apps.ts`), refused while the apps
    * feature is off. Errors start with their code (`<code>: words`). `ref` is an app reference `<publisher key>/<name>`;
@@ -561,10 +699,16 @@ export interface EngineApi {
   appStoreRefresh(params?: { key?: string }): import("../engine/apps").AppStoreSummary[];
   /** Fetches and checks an app for its install screen: a pasted URL, a store's listing or a chat card's pointer. Nothing is stored. */
   appPreview(params: import("../engine/apps").AppSource): import("../engine/apps").AppPreview;
-  /** Installs (or updates to) the app `appPreview` fetched, by its digest; `grant` holds every permission it asks for. */
-  appInstall(params: { digest: string; grant: string[] }): import("../engine/apps").InstalledAppView;
-  /** Installs the waiting update whose new permissions the person accepted. */
-  appUpdateAccept(params: { ref: string }): import("../engine/apps").InstalledAppView;
+  /**
+   * Installs (or updates to) the app `appPreview` fetched, by its digest; `grant` holds every permission it asks for,
+   * `asks` what the screen listed (`AppPreview.asks`): an install that adds more now is refused with `permissions-changed`.
+   */
+  appInstall(params: { stage?: string; digest: string; grant: string[]; asks?: string[] }): import("../engine/apps").InstalledAppView;
+  /**
+   * Installs the waiting update whose new permissions the person accepted; `sequence` and `added` what the screen listed
+   * (`InstalledAppView.pending`): another update waiting now, or one that adds more, is refused with `permissions-changed`.
+   */
+  appUpdateAccept(params: { ref: string; sequence?: number; added?: string[] }): import("../engine/apps").InstalledAppView;
   /** The update check, now (the Apps page opened). Nothing is asked for with no app installed. */
   appCheckUpdates(): import("../engine/apps").AppCheckResult[];
   /** Uninstalls an app: its files, its record and its storage in every chat. */
@@ -578,6 +722,8 @@ export interface EngineApi {
   appFetchFiles(params: { ref: string }): import("../engine/apps").AppRunStatus;
   /** The runner's entry, from the bundle checked again; refused when revoked, and when removed unless `runAnyway`. */
   appEntry(params: { ref: string; runAnyway?: boolean }): import("../engine/apps").AppRunEntry;
+  /** Refused with `stopped` once the version a frame runs (`digest`) is revoked, or removed unless run anyway: as its storage is. */
+  appRunnable(params: { ref: string; digest?: string }): void;
   /** One file of an installed app (`ghostly.file(path)`). */
   appFile(params: { ref: string; path: string; digest?: string }): Uint8Array;
   /** Where that file lies in this device's file storage, for a client that hands its bytes over itself; null where it cannot. */
@@ -591,6 +737,20 @@ export interface EngineApi {
   appDataExport(params: { ref: string }): import("../engine/apps").AppDataExport[];
   /** `appDataExport` with each value as its stored JSON text, for a file written as is. */
   appDataExportText(params: { ref: string }): import("../engine/apps").AppDataExportText[];
+  escrowPropose(params: EscrowProposeRequest): EscrowCommandResult;
+  escrowJoin(params: EscrowJoinRequest): EscrowCommandResult;
+  escrowStatus(params: { id: string; linkId?: string; refresh?: boolean; esploraUrl?: string }): EscrowView;
+  escrowList(params?: { linkId?: string; state?: string }): EscrowView[];
+  escrowFund(params: EscrowFundRequest): EscrowActionResult;
+  escrowRelease(params: EscrowSettleRequest): EscrowActionResult;
+  escrowRefund(params: EscrowSettleRequest): EscrowActionResult;
+  escrowDispute(params: EscrowDisputeRequest): EscrowCommandResult;
+  escrowArbitrate(params: EscrowArbitrateRequest): EscrowActionResult;
+  escrowCancel(params: { id: string; linkId?: string; reason?: string }): EscrowCommandResult;
+  escrowSweepPayout(params: EscrowSweepRequest): EscrowActionResult;
+  escrowMarketPost(params: EscrowMarketPostRequest): EscrowMarketPostResult;
+  escrowMarketList(params?: { linkId?: string; listingType?: PlsMarketListingType; search?: string }): PlsMarketListingFrame[];
+  escrowMarketClose(params: { linkId: string; id: string }): EscrowMarketPostResult;
 }
 
 /** What the engine implements: any call may be answered asynchronously. */
@@ -627,11 +787,21 @@ export interface HistoryRequest {
 /** What a client sends the server. */
 export type ClientMessage = RpcRequest | HistoryRequest;
 
+/**
+ * A point in one engine's history changes (`EngineServer.historyMark`), as a `mark` event told it: `epoch` names the
+ * engine, since another one (the extension's offscreen document, replaced) counts from nothing again.
+ */
+export interface AttachMark {
+  epoch: string;
+  mark: number;
+}
+
 export interface RpcResponse {
   kind: "response";
   id: number;
   result?: unknown;
   error?: string;
+  code?: string;
 }
 
 /**
@@ -672,6 +842,8 @@ export type EngineEvent =
   /** What changed in a history the client was sent whole already (`applyMessageChanges`): only those rows. */
   | ({ kind: "message-changes"; linkId: string } & MessageChanges)
   | { kind: "call-signal"; linkId: string; signal: string }
+  /** A member's WebRTC signal for this side's session in a group's call without a call node (WISP 603), checked; never stored. */
+  | { kind: "group-call-p2p-signal"; groupId: string; signal: GroupP2PCallSignalIn }
   /** Another page on this engine answered or declined the contact's call ringing in that chat: it rings here no more. */
   | { kind: "call-handled"; linkId: string }
   /** A contact's mini-app frame in a 1:1 chat (`apps/1`, WISP 1200 § In a chat), already checked; never stored. */
@@ -680,6 +852,12 @@ export type EngineEvent =
   | { kind: "app-range"; linkId: string; range: AppRangeAsk }
   /** An update check of the installed mini-apps ran (WISP 1200 § Updates, § Takedowns): read them again. */
   | { kind: "apps-checked" }
+  /**
+   * To a client that attached for marks: every history change up to `mark` was sent to it, after its attach and as
+   * changes settle. `skipped`, once after its attach: the chats it was sent nothing of, as unchanged since its `since`; each
+   * one's newest page comes with its first change.
+   */
+  | ({ kind: "mark"; skipped?: string[] } & AttachMark)
   /**
    * The peer did not start: the profile's database did not open (`shared/idb.ts`). Sent to every client in place of
    * its first state; no state follows, and every call fails with the same words.
@@ -691,3 +869,40 @@ export type EngineEvent =
    * every engine call fails.
    */
   | { kind: "device-gate"; gate: import("../devices/gate").DeviceGateView };
+
+/**
+ * The pictures a posted state left out, as the ones that client was sent last: the profile's own (`settings.avatar`), and
+ * by id each chat's and group edge's contact's (`peerAvatar`) and each group's (`picture`). The public profile pictures:
+ * this profile's identities' by proof id (`identityProofs`) and its Nostr keys' by key (`nostrOwn`), and by chat id a
+ * contact's identities' (`received`) and Nostr keys' (`nostr`), the same way (`shared/keptPictures`).
+ */
+export interface KeptPictures {
+  avatar?: true; links?: string[]; edges?: string[]; groups?: string[];
+  identityProofs?: string[]; nostrOwn?: string[]; received?: Record<string, string[]>; nostr?: Record<string, string[]>;
+}
+
+/**
+ * The chats (`links`), group edges (`edges`) and groups a posted state left out as the ones that client was sent last:
+ * each list here is every id of the state's list, in its order, and the state's list holds only the views that changed
+ * or are new. An id the state's list lacks is the page's view from the state before (its pictures with it); an id no
+ * longer here is gone. `members`: the groups the state's list holds without their member list, the one that client was
+ * sent last (a message in a community changes its view, not its members): the page keeps it from the state before.
+ */
+export interface KeptViews { links?: string[]; edges?: string[]; groups?: string[]; members?: string[] }
+
+/**
+ * The payments a posted state left out as the ones that client was sent last: the state's `payments` holds only the
+ * payments that changed or are new since, in the engine's order after the ones the page has; `gone` names the ones no
+ * longer kept. The page keeps the rest from the state before. A state whose payments are in another order goes whole.
+ */
+export interface KeptPayments { gone: string[] }
+
+/**
+ * A state as a client across a copying boundary gets it (`copyingSink`, the extension's port): `payments` and `wallet`
+ * are left out when they are the ones that client was sent last, and so is each payment that is (`keptPayments`), each
+ * picture (`keptPictures`) and each chat's, group edge's and group's view (`keptViews`); the page keeps those. So are
+ * the escrows when they are the ones that client was sent last (`keptEscrows`: an absent `escrows` alone means none).
+ */
+export type PostedState = Omit<EngineState, "payments" | "wallet"> & Partial<Pick<EngineState, "payments" | "wallet">> & { keptPictures?: KeptPictures; keptViews?: KeptViews; keptPayments?: KeptPayments; keptEscrows?: true };
+/** What a page hears from the peer: an event, a state that may leave out what it already has, or an answer. */
+export type PostedEvent = Exclude<EngineEvent, { kind: "state" }> | { kind: "state"; state: PostedState } | RpcResponse;

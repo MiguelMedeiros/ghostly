@@ -39,6 +39,8 @@ export interface DeviceNetwork {
   iceServers?: { urls: string; username?: string; credential?: string }[];
   /** The push relay a browser page hands a wake-up to (Settings, Network): how a standby web app wakes another device. */
   pushRelay?: string;
+  /** "Hide my IP from contacts" is on: a Desktop keeps off the DHT, so its links read the relays at a browser's pace. */
+  relayOnly?: boolean;
 }
 
 /** A push target as the device record keeps it: a subscription, the VAPID pair it was made with, base64url throughout. */
@@ -130,6 +132,8 @@ export interface DeviceHandoff {
   h?: string;
   /** The taker was replaced (`superseded`): its old namespace is the fork, kept after the install, not deleted. */
   fork?: true;
+  /** A forced takeover: the record this device held before it wrote its own, put back when it loses. */
+  back?: { turn: number; rev: number; turnPacket?: string; activeSlot?: number };
 }
 
 /** A file this device holds in its frozen copy, by digest: what a later pull says it has, and copies instead of fetching. */
@@ -154,6 +158,20 @@ export interface LeftFile {
   /** Where the bytes are, as the platform's file storage names them. */
   where: string;
 }
+
+/**
+ * A file a handoff left for later on the device it came from (`on`, its signing key), as the device that took the
+ * profile notes it: its records name it by `ids`, and its bytes are fetched over the device link (`handoffFiles.ts`).
+ */
+export interface FetchFile {
+  sha256: string;
+  size: number;
+  /** The ids of its records in the profile: the bytes are written under the first, and copied for the others. */
+  ids: string[];
+  on: string;
+}
+/** The most files a record lists to fetch: each is over the "Bring large files later" size, so few profiles come near. */
+export const MAX_FETCH_FILES = 2_000;
 
 /**
  * A grant this device sent while adding a device whose `enroll-done` never came back (WISP 06 § Adding a device): that
@@ -192,7 +210,16 @@ export interface EarlierDeviceSet {
    * subscription, its wallets' home marks): stored in the move's own write, so a reload or a crash after it still clears them.
    */
   removed?: string;
+  /**
+   * Staying devices this set's frame went to over a live link, each with the secret that frame named then (base64url):
+   * such a device may hold that secret though its `set-ack` never came, and opens only that set's link (`links.ts`).
+   * Only devices still pending, at most one entry per device and secret. An older build ignores it.
+   */
+  delivered?: { key: string; d: string }[];
 }
+
+/** At most this many `delivered` entries per earlier set: every pending device, under every secret a record keeps. */
+export const MAX_DELIVERED = MAX_DEVICES * (MAX_EARLIER_SETS + 1);
 
 /**
  * After this device accepted a `set-update` (WISP 06 § Removing a device): the new device list, shown once ("Your
@@ -209,7 +236,9 @@ export interface SetNotice {
 export interface SecretOffer {
   why: "takeover";
   at: number;
-  /** The device that stopped, as the takeover named it. */
+  /** The device that stopped: its signing key (base64url). An offer stored by an older build has none. */
+  key?: string;
+  /** Its name when the takeover stopped it. Only for older builds: what is shown is the name its slot holds now. */
   device?: string;
   /** The person said it was lost or stolen: the money checklist comes first. */
   lost?: true;
@@ -268,6 +297,8 @@ export interface DeviceRecord {
   settle?: { at: number | null; sources: string[] };
   /** Written at quiesce: the files left for later. */
   leftFiles?: LeftFile[];
+  /** Written with the release a taker holds: the files the handoff left for later on the device it came from, until fetched. */
+  fetchFiles?: FetchFile[];
   /**
    * Written at quiesce: every file the frozen copy holds, by digest. A pull says these are here (`handoff-have`) and
    * copies them into the staged state, without opening the frozen copy's database.
@@ -422,6 +453,8 @@ export function transition(from: DeviceRecord | null, profile: string, to: Store
   // A device that runs the profile again changes and deletes its files: the list of what its frozen copy held is of
   // another copy, and a pull would claim files no longer here.
   if (to === "active" && !("heldFiles" in patch)) delete next.heldFiles;
+  // A take that lost: the files to fetch were for the profile it would have run.
+  if (from.state === "taking" && to !== "active" && !("fetchFiles" in patch)) delete next.fetchFiles;
   return checked(rising(from, next));
 }
 
@@ -464,6 +497,7 @@ function isNetwork(value: unknown): value is DeviceNetwork {
   const n = value as Record<string, unknown>;
   if (n.off !== undefined && typeof n.off !== "boolean") return false;
   if (n.readRelays !== undefined && typeof n.readRelays !== "boolean") return false;
+  if (n.relayOnly !== undefined && typeof n.relayOnly !== "boolean") return false;
   if (n.pushRelay !== undefined && (typeof n.pushRelay !== "string" || n.pushRelay.length > 2048)) return false;
   if (n.hyperdhtRelay !== undefined && (typeof n.hyperdhtRelay !== "string" || n.hyperdhtRelay.length > 2048)) return false;
   if (n.relays !== undefined && !texts(n.relays, 16)) return false;
@@ -507,7 +541,15 @@ function isPush(value: unknown): value is DevicePush {
 export function isEarlierSet(value: unknown): value is EarlierDeviceSet {
   const set = value as Partial<EarlierDeviceSet> | null;
   if (!set || typeof set !== "object" || !bytes(set.d) || !bytes(set.tombstone) || !text(set.setUpdate) || !Array.isArray(set.pending) || !set.pending.every(bytes)) return false;
+  if (set.delivered !== undefined && (!Array.isArray(set.delivered) || set.delivered.length > MAX_DELIVERED || !set.delivered.every((entry) => !!entry && typeof entry === "object" && bytes(entry.key) && bytes(entry.d)))) return false;
   return set.pending.length <= MAX_DEVICES && (set.foreign === undefined || set.foreign === true) && optional(set.removed, bytes);
+}
+
+/** One file to fetch as a record keeps it, and as a handoff's part `devices` carries it. */
+export function isFetchFile(value: unknown): value is FetchFile {
+  const file = value as Partial<FetchFile> | null;
+  return !!file && typeof file === "object" && bytes(file.sha256) && count(file.size, Number.MAX_SAFE_INTEGER) && bytes(file.on)
+    && Array.isArray(file.ids) && file.ids.length > 0 && file.ids.length <= 64 && file.ids.every(text);
 }
 
 /** Why a stored record cannot be trusted. The gate then starts nothing (see `gate.ts`). */
@@ -558,6 +600,10 @@ export function parseDeviceRecord(value: unknown): DeviceRecord {
     if (!optional(h.id, bytes) || !optional(h.peer, bytes) || !optional(h.secret, bytes) || !optional(h.old, text) || !optional(h.h, bytes)) return bad("the handoff");
     if (!optional(h.from, (v): v is number => count(v, 2 ** 32 - 1)) || !optional(h.at, (v): v is number => count(v, Number.MAX_SAFE_INTEGER))) return bad("the handoff");
     if ((h.newer !== undefined && h.newer !== true) || (h.fork !== undefined && h.fork !== true)) return bad("the handoff");
+    if (h.back !== undefined) {
+      const back = h.back as Partial<NonNullable<DeviceHandoff["back"]>> | null;
+      if (!back || typeof back !== "object" || !count(back.turn, 2 ** 32 - 1) || !count(back.rev, 2 ** 18 - 1) || !optional(back.turnPacket, bytes) || !optional(back.activeSlot, slotIndex)) return bad("the handoff");
+    }
     if (h.release !== undefined) {
       const release = h.release as Partial<DeviceRelease> | null;
       if (!release || typeof release !== "object" || !count(release.turn, 2 ** 32 - 1) || !bytes(release.to) || !bytes(release.h) || !bytes(release.s)) return bad("the release");
@@ -566,6 +612,10 @@ export function parseDeviceRecord(value: unknown): DeviceRecord {
   if (r.leftFiles !== undefined) {
     if (!Array.isArray(r.leftFiles)) return bad("leftFiles");
     for (const file of r.leftFiles as Partial<LeftFile>[]) if (!file || !bytes(file.sha256) || !count(file.size, Number.MAX_SAFE_INTEGER) || !text(file.where)) return bad("a file left for later");
+  }
+  if (r.fetchFiles !== undefined) {
+    if (!Array.isArray(r.fetchFiles) || r.fetchFiles.length > MAX_FETCH_FILES) return bad("fetchFiles");
+    if (!r.fetchFiles.every(isFetchFile)) return bad("a file to fetch");
   }
   if (r.heldFiles !== undefined) {
     if (!Array.isArray(r.heldFiles)) return bad("heldFiles");
@@ -608,7 +658,7 @@ export function parseDeviceRecord(value: unknown): DeviceRecord {
   if (!optional(r.tombstone, bytes)) return bad("tombstone");
   if (r.secretOffer !== undefined) {
     const o = r.secretOffer as Partial<SecretOffer> | null;
-    if (!o || typeof o !== "object" || o.why !== "takeover" || !count(o.at, Number.MAX_SAFE_INTEGER) || !optional(o.device, text) || (o.lost !== undefined && o.lost !== true)) return bad("secretOffer");
+    if (!o || typeof o !== "object" || o.why !== "takeover" || !count(o.at, Number.MAX_SAFE_INTEGER) || !optional(o.key, bytes) || !optional(o.device, text) || (o.lost !== undefined && o.lost !== true)) return bad("secretOffer");
   }
   if (r.push !== undefined && !isPush(r.push)) return bad("push");
   if (r.ownSet !== undefined) {

@@ -1,11 +1,13 @@
 import { sha256 } from "@noble/hashes/sha2.js";
-import { toBase64Url, toZ32, utf8Encode } from "./bytes";
+import { APP_BUNDLE_MAGIC, pacer, toBase64Url, toZ32, utf8Encode, yieldThread } from "./bytes";
+export { APP_BUNDLE_MAGIC, pacer, yieldThread };
 import { canonicalJsonBytes, readCanonicalJson, type JsonValue } from "./canonicalJson";
 import { imageSize } from "./image";
 import {
-  APP_NAME, APP_PREFIXES, isAppHash, isAppKey, readAppSignature, signAppObject, verifyAppSignature, type AppSignature,
+  APP_NAME, APP_PREFIXES, isAppHash, isAppKey, isAppLine, readAppSignature, signAppObject, verifyAppSignature, type AppSignature,
 } from "./appStatements";
 import type { Signer } from "./signer";
+import { trimEndOf } from "./text";
 
 /*
  * The app bundle (WISP 1200 · The package): one `.ghostlyapp` file is one version of one app.
@@ -22,7 +24,6 @@ import type { Signer } from "./signer";
  * stores a bundle and again before it runs one.
  */
 
-export const APP_BUNDLE_MAGIC = "GHOSTLYAPP1";
 const MAGIC = utf8Encode(APP_BUNDLE_MAGIC);
 
 export const APP_BUNDLE_LIMITS = {
@@ -160,8 +161,6 @@ const HOST = /^>=(0|[1-9]\d*)\.(0|[1-9]\d*)(\.(0|[1-9]\d*))?$/;
 const SEGMENT = /^[A-Za-z0-9._-]+$/;
 
 const codePoints = (s: string) => [...s].length;
-/** One line: no control character. */
-const isLine = (v: unknown, max: number, min = 0): v is string => typeof v === "string" && codePoints(v) >= min && codePoints(v) <= max && !/\p{Cc}/u.test(v);
 /** Text of several lines: no control character but the line feed. */
 const isText = (v: unknown, max: number): v is string => typeof v === "string" && codePoints(v) <= max && !/[^\P{Cc}\n]/u.test(v);
 const isSafeCount = (v: unknown, min: number): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= min;
@@ -177,8 +176,9 @@ export function isAppUrl(value: unknown): value is string {
   let url: URL;
   try { url = new URL(value); } catch { return false; }
   if (url.protocol !== "https:" || url.username || url.password || !url.hostname) return false;
-  // A fully qualified `cdn.jsdelivr.net.` is the same host: drop the trailing dots before the jsDelivr test.
-  const host = url.hostname.toLowerCase().replace(/\.+$/, "");
+  // A fully qualified `cdn.jsdelivr.net.` is the same host: drop the trailing dots before the jsDelivr test, in one pass
+  // (an index holds thousands of URLs, read before its signature).
+  const host = trimEndOf(url.hostname.toLowerCase(), ".");
   if (host === "jsdelivr.net" || host.endsWith(".jsdelivr.net")) {
     return host === "cdn.jsdelivr.net" && /^\/gh\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}\/./.test(url.pathname);
   }
@@ -237,10 +237,10 @@ export function checkAppManifest(value: unknown, options: AppManifestOptions = {
   if (typeof m.version !== "string" || m.version.length > APP_BUNDLE_LIMITS.version || !SEMVER.test(m.version)) return bad("version");
   if (!isSafeCount(m.sequence, 1)) return bad("sequence");
   if (m.kind !== "mini-app") return bad("kind");
-  if (!isLine(m.title, APP_BUNDLE_LIMITS.title, 1)) return bad("title");
-  if (!isLine(m.tagline, APP_BUNDLE_LIMITS.tagline, 1)) return bad("tagline");
+  if (!isAppLine(m.title, APP_BUNDLE_LIMITS.title, 1)) return bad("title");
+  if (!isAppLine(m.tagline, APP_BUNDLE_LIMITS.tagline, 1)) return bad("tagline");
   if (m.description !== undefined && !isText(m.description, APP_BUNDLE_LIMITS.description)) return bad("description");
-  if (m.releaseNotes !== undefined && !isLine(m.releaseNotes, APP_BUNDLE_LIMITS.releaseNotes)) return bad("releaseNotes");
+  if (m.releaseNotes !== undefined && !isAppLine(m.releaseNotes, APP_BUNDLE_LIMITS.releaseNotes)) return bad("releaseNotes");
   const permissions = m.permissions;
   if (!Array.isArray(permissions) || new Set(permissions).size !== permissions.length
     || !permissions.every((p) => (APP_PERMISSIONS as readonly unknown[]).includes(p))) return bad("permissions");
@@ -310,42 +310,6 @@ export interface AppBundle {
 export type AppBundleReading = { ok: true; bundle: AppBundle } | { ok: false; reason: AppBundleRefusal; detail?: string };
 
 const u32 = (b: Uint8Array, at: number) => ((b[at]! << 24) >>> 0) + (b[at + 1]! << 16) + (b[at + 2]! << 8) + b[at + 3]!;
-
-/**
- * Lets the thread go for one turn: what waits (input, drawing, timers, port messages, IndexedDB answers) runs, then the
- * caller goes on. A message to itself, queued behind the page's other tasks. Never `scheduler.yield()`: in Chromium its
- * continuation outranks every normal task, so a paced read of 4096 revocations held the page's timers, its apps' broker
- * ports and IndexedDB for the whole 1.8 s. Never `setTimeout(0)` but as the last resort: from the fifth nested timer on
- * the browser waits at least 4 ms (HTML's clamp), which made that read take 60% longer than the work, and a hidden tab
- * runs timers once a second.
- */
-export function yieldThread(): Promise<void> {
-  if (typeof MessageChannel === "function") {
-    return new Promise((resolve) => {
-      const channel = new MessageChannel();
-      channel.port1.onmessage = () => {
-        channel.port1.close();
-        resolve();
-      };
-      channel.port2.postMessage(null);
-    });
-  }
-  return new Promise((resolve) => setTimeout(resolve, 0));
-}
-
-/**
- * A pause for a loop of short steps: `await pause()` after each step lets the thread go once `sliceMs` of work has
- * run since the last time, and answers at once otherwise.
- */
-export function pacer(sliceMs: number): () => Promise<void> | undefined {
-  let since = performance.now();
-  return () => {
-    if (performance.now() - since < sliceMs) return undefined;
-    return yieldThread().then(() => {
-      since = performance.now();
-    });
-  };
-}
 
 /** `sha256Paced` hashes up to this much at once: under a millisecond of the thread. */
 const HASH_AT_ONCE = 64 * 1024;

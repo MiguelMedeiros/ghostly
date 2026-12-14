@@ -1,4 +1,5 @@
 import type { EngineServer, EngineClientSink } from "./engine/server";
+import { ATTACH_NEWEST } from "./shared/attach";
 import { createPeerServer } from "./devices/peer";
 import type { PeerServer, PeerStopOptions } from "./devices/linkOnly";
 import type { NodeOptions } from "./engine/node";
@@ -10,7 +11,7 @@ import type { BrowserHost } from "./host";
  * its pages.)
  */
 export interface InPageHostOptions
-  extends Pick<BrowserHost, "version" | "notice" | "updates" | "appRunner" | "appNetRunner" | "appRunnerServed" | "features" | "requestLocalAccess" | "forgetLocalAccess" | "openService" | "forgetServices" | "oidc" | "atproto" | "openPaymentLink" | "fullscreenWindow" | "shareText" | "readClipboardText" | "readClipboardFiles" | "openPubkyPassport" | "pubkyCookieSession" | "callMedia" | "keepAwake" | "hideFromSwitcher"> {
+  extends Pick<BrowserHost, "version" | "notice" | "updates" | "appRunner" | "appNetRunner" | "appRunnerServed" | "features" | "requestLocalAccess" | "forgetLocalAccess" | "openService" | "forgetServices" | "oidc" | "atproto" | "openPaymentLink" | "fullscreenWindow" | "shareText" | "readClipboardText" | "readClipboardFiles" | "copySecret" | "openPubkyPassport" | "pubkyCookieSession" | "callMedia" | "keepAwake" | "hideFromSwitcher"> {
   node?: NodeOptions;
   /** Called once the peer exists, e.g. to let something outside the page reach it. Never on a standby: no engine runs there. */
   onServer?: (server: EngineServer) => void;
@@ -41,9 +42,12 @@ export function createInPageHost(options: InPageHostOptions): BrowserHost & { an
     keepAwake: options.keepAwake,
     hideFromSwitcher: options.hideFromSwitcher,
     readClipboardFiles: options.readClipboardFiles,
+    copySecret: options.copySecret,
     openPubkyPassport: options.openPubkyPassport,
     pubkyCookieSession: options.pubkyCookieSession,
     callMedia: options.callMedia,
+    // The page's own lookups go where the engine's do.
+    identityFetch: options.node?.identityFetch,
 
     async connect(onMessage) {
       server ??= createPeerServer(options.node).then((peer) => {
@@ -53,7 +57,9 @@ export function createInPageHost(options: InPageHostOptions): BrowserHost & { an
       });
       const active = await server;
       const client: EngineClientSink = { post: (message) => queueMicrotask(() => onMessage(message)) };
-      active.attach(client);
+      // Each chat's newest page, not its whole history: the page asks for the whole history of a chat it shows.
+      if (active.gated) active.attach(client);
+      else (active as EngineServer).attach(client, undefined, { newest: ATTACH_NEWEST });
       return {
         // A whole history asked for goes to the engine; a device that is not the active one has none.
         send: (request) => void (request.kind === "history" ? !active.gated && (active as EngineServer).history(client, request.linkId) : active.handle(client, request)),

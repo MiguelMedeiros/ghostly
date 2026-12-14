@@ -1,6 +1,10 @@
 /* A chosen card turned over (Flip.tsx): the chat's payment picker and its identity picker. Both faces sit in the same
    place; the card grows from a card's height to what its back holds as it turns. */
 .deck-flip{--flip-ease:cubic-bezier(.22,1,.36,1);position:relative;perspective:1200px;transition:height .52s var(--flip-ease)}
+/* Once the turn is over, the card follows its back's height at once. A payment's review, taking the amount's place
+   after Send, grew it for half a second: Approve slid under the pointer, and a press on it let go a few pixels lower
+   was no click. Turning back grows it again (Flip.tsx drops data-settled as the turn back starts). */
+.deck-flip[data-settled]{transition:none}
 .deck-flip-card{position:absolute;inset:0;transform-style:preserve-3d;transition:transform .52s var(--flip-ease)}
 .deck-flip[data-flipped=true] .deck-flip-card{transform:rotateY(180deg)}
 .deck-flip-front,.deck-flip-back{position:absolute;top:0;left:0;width:100%;-webkit-backface-visibility:hidden;backface-visibility:hidden}
@@ -16,6 +20,11 @@
 .deck-flip-turn:has(span){padding:5px 10px 5px 6px}
 .deck-flip-turn:hover{background:rgba(var(--card-rgb,36,211,194),.14)}
 .deck-flip-turn:focus-visible{outline:2px solid #fff;outline-offset:2px}
+/* In the payment picker's head it sits on the theme's panel, not on a dark card: in a light theme the white ring and
+   the card's ink on a dark wash were about 1:1 there, so it takes the theme's ink and focus colour. */
+:root[data-theme="light"] .composer-sheet-head .deck-flip-turn{background:transparent;border-color:var(--theme-border-bright);color:var(--theme-text-secondary)}
+:root[data-theme="light"] .composer-sheet-head .deck-flip-turn:hover{background:var(--theme-surface-hover)}
+:root[data-theme="light"] .composer-sheet-head .deck-flip-turn:focus-visible{outline-color:var(--theme-accent)}
 
 /* Reduced motion: no turn, the faces cross-fade where they are (Flip.tsx's FADE_MS) and the height changes at once.
    index.css makes every transition instant then, so the fade keeps its own by importance. The face going away fades

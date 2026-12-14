@@ -12,7 +12,7 @@ import { ghostly } from "./support/cli";
  */
 
 const ROOT = resolve(import.meta.dirname, "../../..");
-const DOCS = ["packages/cli/SKILL.md", "packages/cli/skills/ghostly/SKILL.md", "docs/AI-AGENTS.md", "apps/website/content/agents.ts", "apps/website/content/agentsThreat.ts"];
+const DOCS = ["packages/cli/SKILL.md", "packages/cli/skills/ghostly/SKILL.md", "docs/AI-AGENTS.md", "docs/VOICE-AGENT.md", "apps/website/content/agents.ts", "apps/website/content/agentsThreat.ts"];
 const GLOBAL = ["--profile", "--home", "--pretty", "--help", "--version"];
 const WORD = /^[a-z][a-z-]*$/;
 /** Commands whose secret shows in `ps` and the shell's history when given as an argument: taught on stdin only. */
@@ -98,5 +98,17 @@ describe("a ready voice agent", () => {
     it(`${doc} points to ghostly-voice-agent`, () => {
       const links = readFileSync(resolve(ROOT, doc), "utf8").match(/https:\/\/[^\s)"'`<>]+/g) ?? [];
       expect(links, `${doc} has no link to ${VOICE_AGENT}`).toContain(VOICE_AGENT);
+    });
+});
+
+/*
+ * A link to OpenClaw goes to its own site: openclaw.dev is a parked domain (a registrar's parking page, and anyone's
+ * once it changes hands), and llms-full.txt copies docs/AI-AGENTS.md for every agent that reads it.
+ */
+describe("the OpenClaw link", () => {
+  for (const doc of POINT_TO_VOICE)
+    it(`${doc} links to openclaw.ai`, () => {
+      const links = readFileSync(resolve(ROOT, doc), "utf8").match(/https?:\/\/[^\s)"'`<>]*openclaw[^\s)"'`<>]*/gi) ?? [];
+      for (const link of links) expect(link, `${doc} links OpenClaw at ${link}`).toMatch(/^https:\/\/(docs\.)?openclaw\.ai(\/|$)/);
     });
 });

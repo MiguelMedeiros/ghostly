@@ -30,10 +30,13 @@ const seedAt = (linkKeyZ32: string) => ({ store: STORES.settings, key: linkKeyZ3
 interface StoredRequest extends ContactRequest {
   key: string;
   receivedAt: number;
+  /** The link it came through: a request kept past a new link still names the old one, which its asker's proof signs. */
+  link?: string;
 }
 
 interface StoredContactLinks {
-  current?: StoredLink & { inbox: InboxState; published?: number; requests?: StoredRequest[] };
+  /** `polled`: when the knock slots were last read, kept so a one-shot that lists requests in a loop keeps the pace too. */
+  current?: StoredLink & { inbox: InboxState; published?: number; polled?: number; requests?: StoredRequest[] };
   /** Links turned off, still saying so. */
   retired: Array<StoredLink & { offAt: number; said?: number }>;
 }
@@ -47,8 +50,11 @@ export interface ContactLinkHost {
   resolve(pubKeyZ32: string): Promise<GhostRecord[] | null>;
   /** Whether a chat invite is one this profile made or already joined: a request carrying one is no request. */
   ownInvite(code: string): boolean;
-  /** Joins a request's invite as a chat named and opened as the request says; the chat's id. */
-  accept(request: ContactRequest & { key: string; receivedAt: number }): Promise<string>;
+  /**
+   * Joins a request's invite as a chat named and opened as the request says; the chat's id. Its text shows as not
+   * confirmed until the requester's app proves, in the chat, that it holds `key` (asked through `link`).
+   */
+  accept(request: ContactRequest & { key: string; receivedAt: number; link: string }): Promise<string>;
 }
 
 export const CONTACT_LINKS_KEY = "contactLinks";
@@ -68,6 +74,11 @@ export class ContactLinks {
   private stored: StoredContactLinks = { retired: [] };
   private error: string | undefined;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** When `timer` fires. */
+  private timerAt = 0;
+  /** The last pass that ran online: whether it went out, and whether a put failed (the link's, in `error`, or an `off`). */
+  private ran = false;
+  private failed = false;
   private running = false;
   private inFlight: Promise<void> | null = null;
   private again = false;
@@ -104,7 +115,7 @@ export class ContactLinks {
    */
   shown(): void {
     this.shownAt = Date.now();
-    this.schedulePoll(0);
+    this.schedulePoll(this.pollDue());
   }
 
   /** Whether a link key is one of this profile's, current or turned off. */
@@ -123,10 +134,13 @@ export class ContactLinks {
    */
   accept(id: string): Promise<{ linkId: string }> {
     return this.serial(async () => {
-      const request = this.stored.current?.requests?.find(r => r.key === id);
-      if (!request) throw new Error("This request is no longer waiting");
+      const current = this.stored.current;
+      const request = current?.requests?.find(r => r.key === id);
+      if (!current || !request) throw new Error("This request is no longer waiting");
       if (request.expires <= Date.now()) throw new Error("This request expired");
-      const linkId = await this.host.accept(request);
+      // Taken before requests kept their link: the current one. Had it come through an older one, no proof holds and
+      // its text stays not confirmed, which is the safe side.
+      const linkId = await this.host.accept({ ...request, link: request.link ?? current.linkKeyZ32 });
       await this.settle(id);
       return { linkId };
     });
@@ -137,9 +151,18 @@ export class ContactLinks {
     return this.serial(() => this.settle(id));
   }
 
-  /** Reads the knock slots once and takes what is new into Requests. */
+  /**
+   * Reads the knock slots once and takes what is new into Requests. Never faster than the link's fastest pace: within
+   * `POLL_SHOWN_MS` of the last read, what that read took is the answer.
+   */
   poll(): Promise<void> {
-    return this.serial(() => this.take());
+    return this.serial(async () => { if (this.pollDue() === 0) await this.take(); });
+  }
+
+  /** How long until the knock slots may be read again. */
+  private pollDue(): number {
+    const since = Date.now() - (this.stored.current?.polled ?? -Infinity);
+    return since >= 0 && since < POLL_SHOWN_MS ? POLL_SHOWN_MS - since : 0;
   }
 
   /** Undefined while the profile has no link. */
@@ -201,12 +224,24 @@ export class ContactLinks {
     await Promise.allSettled(links.map(async link => this.host.publish(await this.identity(link), linkRecords(inboxRecord(turnOff(newInbox(Date.now())), Date.now())))));
   }
 
-  /** Publishes what is due now: the current link's record, and `off` for each retired link not said today. */
+  /**
+   * Publishes what is due now: the current link's record, and `off` for each retired link not said today. After it the
+   * hour starts over, or a failed put is tried again in `RETRY_MS`: a change's publish (a new link, Turn off, a request
+   * taken, a busy link open again) that failed does not wait for the hourly one.
+   */
   async publishNow(): Promise<void> {
     if (this.inFlight) { this.again = true; return this.inFlight; }
     this.inFlight = this.publish().finally(() => { this.inFlight = null; });
-    await this.inFlight;
-    if (this.again) { this.again = false; await this.publishNow(); }
+    try { await this.inFlight; } catch (error) { this.again = false; this.scheduleNext(); throw error; }
+    if (this.again) { this.again = false; await this.publishNow(); return; }
+    this.scheduleNext();
+  }
+
+  /** A failed put again in `RETRY_MS` unless a timer is due sooner; else, once something went out, the hour starts over. */
+  private scheduleNext(): void {
+    if (!this.running) return;
+    if (this.failed) { if (!this.timer || this.timerAt > Date.now() + RETRY_MS) this.schedule(RETRY_MS); }
+    else if (this.ran || !this.timer) this.schedule(LINK_REPUBLISH_MS);
   }
 
   private serial<T>(work: () => Promise<T>): Promise<T> {
@@ -246,7 +281,7 @@ export class ContactLinks {
         const request = records ? openRequest(seedB64, key, records, now) : null;
         if (!request || this.host.ownInvite(request.invite)) continue;
         inbox = takeRequest(linkKey, inbox, key, request.expires, now);
-        taken.push({ ...request, key, receivedAt: now });
+        taken.push({ ...request, key, receivedAt: now, link: linkKey });
       }
     }
     // A publish that went out meanwhile marked the link: keep its mark. Requests are only ever changed in this queue.
@@ -254,7 +289,7 @@ export class ContactLinks {
     if (!latest || latest.linkKeyZ32 !== linkKey) return;
     const requests = [...current.requests ?? [], ...taken].filter(r => inbox.waiting.some(w => w.key === r.key));
     const changed = plan.publish || taken.length > 0 || inbox.state !== current.inbox.state || inbox.bits !== current.inbox.bits;
-    await this.save({ ...this.stored, current: { ...latest, inbox, requests } });
+    await this.save({ ...this.stored, current: { ...latest, inbox, requests, polled: now } });
     this.host.emit();
     if (changed) await this.publishNow();
   }
@@ -279,14 +314,18 @@ export class ContactLinks {
   private schedule(ms: number): void {
     if (!this.running) return;
     if (this.timer) clearTimeout(this.timer);
+    this.timerAt = Date.now() + ms;
     this.timer = setTimeout(() => {
       this.timer = null;
-      void this.publishNow().finally(() => { if (this.running && !this.timer) this.schedule(this.error ? RETRY_MS : LINK_REPUBLISH_MS); });
+      void this.publishNow().catch(() => {});
     }, ms);
   }
 
   private async publish(): Promise<void> {
+    this.ran = false;
     if (!this.host.online()) return;
+    this.ran = true;
+    this.failed = false;
     const now = Date.now();
     const { current, retired } = this.stored;
     let published = false;
@@ -298,6 +337,7 @@ export class ContactLinks {
         published = true;
       } catch (error) {
         this.error = error instanceof Error ? error.message : String(error);
+        this.failed = true;
       }
     }
     for (const link of retired) {
@@ -305,7 +345,7 @@ export class ContactLinks {
       try {
         await this.host.publish(await this.identity(link), linkRecords(inboxRecord(turnOff(newInbox(now)), now)));
         said.add(link.linkKeyZ32);
-      } catch { /* said again at the next pass */ }
+      } catch { this.failed = true; }
     }
     // A link made or turned off while this pass was out keeps what it is: only the marks of what went out are added.
     const latest = this.stored;

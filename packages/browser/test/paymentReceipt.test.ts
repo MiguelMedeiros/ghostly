@@ -61,13 +61,29 @@ describe("a payment of mine in a 1:1 chat", () => {
     // The desk keeps each payment with the time it was made: its message is `me_<that time>`.
     vi.spyOn(t.node["desk"], "payment").mockImplementation(id => ({ "pay-1": { createdAt: 1 }, "pay-2": { createdAt: 1 } })[id] as never);
     const history = vi.spyOn(db, "getMessages");
+    const byPayment = vi.spyOn(db, "findByPaymentId");
     await t.answered("pay-1");
     expect(history).not.toHaveBeenCalled();
+    expect(byPayment).not.toHaveBeenCalled();
     expect((await db.getMessage(t.id, "me_1"))?.delivery).toBe("delivered");
-    // A row at that time that carries another payment is not taken for it: the history is searched, as before.
+    // A row at that time that carries another payment is not taken for it: resolved via byLinkPayment, never whole history.
     await t.answered("pay-2");
-    expect(history).toHaveBeenCalledOnce();
+    expect(history).not.toHaveBeenCalled();
+    expect(byPayment).toHaveBeenCalledWith(t.id, "pay-2", { sender: "me" });
+    byPayment.mockRestore();
     history.mockRestore();
     expect(await t.delivery("me_2")).toBe("delivered");
+  });
+
+  it("reads no history for a contact's request the contact says is paid, as it says again at each reconnect", async () => {
+    const t = await setup();
+    await db.addMessage({ linkId: t.id, id: "peer_2", text: "Requested 5 sats", sender: "peer", timestamp: 2, via: "datalink", paymentId: "req-1" });
+    // The contact's request, kept with the contact's time: its row is `peer_<that time>`, never a message of mine.
+    vi.spyOn(t.node["desk"], "payment").mockImplementation(id => (id === "req-1" ? { kind: "request", direction: "in", linkId: t.id, createdAt: 2 } : undefined) as never);
+    const history = vi.spyOn(db, "getMessages");
+    await t.answered("req-1");
+    expect(history).not.toHaveBeenCalled();
+    history.mockRestore();
+    expect(await t.delivery("peer_2")).toBeUndefined();
   });
 });

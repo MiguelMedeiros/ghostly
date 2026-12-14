@@ -1,4 +1,5 @@
 import type { GroupView } from "@ghostly/browser/shared/types";
+import { dayOf, nextDay } from "./chatDays";
 import { sharedRows } from "./chatRows";
 
 /** Who wrote a group's message, as its row shows them (chat/SenderAvatar.tsx): their key, picture and place in a run. */
@@ -8,6 +9,8 @@ export interface MessageAuthor {
   /** Their name, for the initial when they have no picture ("" for one the group knows by key only). */
   name: string;
   picture?: string;
+  /** The group's admin: their name is marked so, as no name a member picks can be (anyone can take the admin's). */
+  admin?: true;
   /** The first message of a run of theirs: their name goes above it, and above none of the others. */
   first: boolean;
   /** The last message of a run of theirs: the picture sits beside it; the others keep its room empty. */
@@ -28,16 +31,16 @@ export interface RunRow {
 export const RUN_GAP_MS = 5 * 60_000;
 
 /**
- * Whether two times are on one day here (a run never goes past midnight). The last day worked out is kept as its two
- * midnights: a history comes in time order, so a Date is made once a day, not twice a message (local time is slow).
+ * Whether two times are on one day here (a run never goes past midnight), the days the chat's headers go by (`rowDays`):
+ * the day after one whose midnight the clocks skipped starts at its own midnight. The last day worked out is kept as its
+ * two midnights: a history comes in time order, so a Date is made once a day, not twice a message (local time is slow).
  */
 function dayCheck(): (a: number, b: number) => boolean {
   let from = 0, to = -1;
   return (a, b) => {
     if (a < from || a >= to) {
-      const day = new Date(a);
-      from = day.setHours(0, 0, 0, 0);
-      to = day.setDate(day.getDate() + 1);
+      from = dayOf(a);
+      to = nextDay(from);
     }
     return b >= from && b < to;
   };
@@ -71,7 +74,7 @@ function authorsOn(
     if (!author) {
       const member = group.members.find(m => m.key === key);
       const picture = pictureOf(key);
-      author = { key, name: member?.nick || group.formerNames?.[key] || "", ...(picture && { picture }) };
+      author = { key, name: member?.nick || group.formerNames?.[key] || "", ...(picture && { picture }), ...(member?.role === "admin" && { admin: true as const }) };
       byKey.set(key, author);
     }
     return author;
@@ -116,7 +119,7 @@ export function authorsMemo() {
     hiddenNotes: ReadonlySet<string>, pictureOf: (key: string) => string | undefined,
   ): ReadonlyMap<string, MessageAuthor> => {
     const hidden = [...hiddenNotes].sort().join("\n");
-    const names = JSON.stringify([group.members.map(m => [m.key, m.nick ?? ""]), group.formerNames ?? {}]);
+    const names = JSON.stringify([group.members.map(m => [m.key, m.nick ?? "", m.role]), group.formerNames ?? {}]);
     const same = !!last && last.hidden === hidden && last.names === names
       && [...last.pictures].every(([key, picture]) => pictureOf(key) === picture);
     if (same && last!.rows === rows && last!.folded === folded) return last!.authors;

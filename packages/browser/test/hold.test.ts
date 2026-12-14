@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createIdentity, createLink, createRelayPayload, parseRelayPayload, HoldKeys, HOLD_LIMITS, RatchetBox, emptyRatchetState, fromBase64Url, identityFromSeedB64, type PaymentRequest, type PkarrTransport, type SignedPacket, type ImageMeta, type VideoMeta, type VoiceMeta } from "@ghostly/core";
+import { PublishFailedError, createIdentity, createLink, createRelayPayload, parseRelayPayload, HoldKeys, HOLD_LIMITS, RatchetBox, emptyRatchetState, fromBase64Url, identityFromSeedB64, type PaymentRequest, type PkarrTransport, type SignedPacket, type ImageMeta, type VideoMeta, type VoiceMeta } from "@ghostly/core";
 import { HoldEngine, emptyHoldState, holdFetchTimeoutMs, type HoldHost } from "../src/engine/hold";
 import { presignS3 } from "../src/backup/s3";
 import type { HoldStore, StoredBackup } from "../src/backup/storage";
@@ -10,7 +10,7 @@ import type { HoldState, StoredLink } from "../src/shared/types";
  * A bucket in memory that hands out presigned addresses the way S3 does, and a relay in memory: two
  * engines, Alice holding for Bob and Bob picking up, with nothing but these between them.
  */
-function bucket() {
+function bucket(bucketName = "bucket") {
   const objects = new Map<string, Uint8Array>();
   const store: HoldStore & { objects: typeof objects; tamper(name: string): void } = {
     objects,
@@ -20,13 +20,13 @@ function bucket() {
     async list() { return []; },
     async listFolder(space, mailbox): Promise<StoredBackup[]> { return [...objects.keys()].filter((k) => k.startsWith(`${space}/hold/${mailbox}/`)).map((name) => ({ name, created: 0 })); },
     async remove(name) { objects.delete(name); },
-    presign: (name, seconds) => presignS3({ method: "GET", url: new URL(`https://s3.test/bucket/${name}`), expiresSeconds: seconds }, { region: "us-east-1", accessKeyId: "k", secretAccessKey: "s" }),
+    presign: (name, seconds) => presignS3({ method: "GET", url: new URL(`https://s3.test/${bucketName}/${name}`), expiresSeconds: seconds }, { region: "us-east-1", accessKeyId: "k", secretAccessKey: "s" }),
     tamper(name) { const bytes = objects.get(name)!; bytes[bytes.length - 2] ^= 0x01; },
   };
   const fetcher = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input));
     if (url.host !== "s3.test" || !url.searchParams.get("X-Amz-Signature")) return new Response("forbidden", { status: 403 });
-    const bytes = objects.get(decodeURIComponent(url.pathname.replace(/^\/bucket\//, "")));
+    const bytes = objects.get(decodeURIComponent(url.pathname.replace(`/${bucketName}/`, "")));
     return bytes ? new Response(bytes.slice() as BodyInit, { headers: { "content-length": String(bytes.length) } }) : new Response("nope", { status: 404 });
   }) as unknown as typeof fetch;
   return { store, fetcher };
@@ -59,11 +59,11 @@ interface Side {
   refuseFiles?: string;
 }
 
-function setup(options: { aliceStorage?: boolean; bobStorage?: boolean; now?: () => number; aliceNow?: () => number; loopbackStorage?: boolean; fetch?: (inner: typeof fetch) => typeof fetch; ratchet?: { alice: boolean; bob: boolean }; bobHidesIp?: () => string[] | null } = {}) {
+function setup(options: { aliceStorage?: boolean; bobStorage?: boolean; now?: () => number; aliceNow?: () => number; loopbackStorage?: boolean; fetch?: (inner: typeof fetch) => typeof fetch; ratchet?: { alice: boolean; bob: boolean }; bobHidesIp?: () => string[] | null; buckets?: { alice: string; bob: string } } = {}) {
   const link = createLink();
   const alice = createIdentity(), bob = createIdentity();
   const transport = relay();
-  const buckets = { alice: bucket(), bob: bucket() };
+  const buckets = { alice: bucket(options.buckets?.alice), bob: bucket(options.buckets?.bob) };
   const make = (mine: StoredLink, storageOn: boolean, own: typeof buckets.alice, other: typeof buckets.alice, now = options.now): Side => {
     const side: Partial<Side> = { stored: mine, messages: new Map(), received: [], delivery: new Map(), files: new Map(), requests: new Map(), replies: new Map(), open: false };
     const host: HoldHost = {
@@ -84,7 +84,7 @@ function setup(options: { aliceStorage?: boolean; bobStorage?: boolean; now?: ()
       // Bob reads Alice's bucket and Alice reads Bob's: each fetches from wherever the manifest points.
       fetch: options.fetch ? options.fetch(other.fetcher) : other.fetcher,
       ...(options.loopbackStorage && { loopbackStorage: () => true }),
-      ...(options.bobHidesIp && mine.id === "link-b" && { hiddenIpHosts: options.bobHidesIp }),
+      ...(options.bobHidesIp && mine.id === "link-b" && { hiddenIpPlaces: options.bobHidesIp }),
       now,
     };
     // The chat's ratchet (WISP 4xx), on a side whose app has it; the other side's record says whether it does too.
@@ -120,6 +120,28 @@ const engines: HoldEngine[] = [];
 afterEach(async () => { for (const e of engines.splice(0)) await e.stop(); vi.useRealTimers(); });
 
 describe("store-and-forward engine", () => {
+  // The engine builds again only the chat a change names: the contact's word on each session and a read of its pointer
+  // that failed (each hold chat's, every poll, while the relays are out of reach) named none and built every chat's view.
+  it("names the chat each change it tells is about, and none for a storage change every chat's hold reads", async () => {
+    const { a, b, transport } = setup();
+    engines.push(a.engine, b.engine);
+    const toldA: (string | undefined)[] = [], toldB: (string | undefined)[] = [];
+    a.host.changed = (linkId) => { toldA.push(linkId); };
+    b.host.changed = (linkId) => { toldB.push(linkId); };
+    a.messages.set("me_n1", { text: "named", timestamp: 1000 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-named-1", messageId: "me_n1", bytes: 5, timestamp: 1000 });
+    await a.engine.peerSaid("link-a", { peerAllows: true });
+    transport.resolve = async () => { throw new Error("relays out of reach"); };
+    b.engine.start();
+    await vi.waitFor(() => expect(b.engine.view("link-b")?.error).toMatch(/Could not read the contact's pointer/));
+    expect(toldA.length).toBeGreaterThan(1);
+    expect(new Set(toldA)).toEqual(new Set(["link-a"]));
+    expect(toldB.length).toBeGreaterThan(0);
+    expect(new Set(toldB)).toEqual(new Set(["link-b"]));
+    a.engine.storageChanged();
+    expect(toldA.at(-1)).toBeUndefined();
+  });
+
   it("a held text that replies carries the reply in its sealed header, and the contact gets it beside the text", async () => {
     const { a, b, buckets } = setup();
     engines.push(a.engine, b.engine);
@@ -265,6 +287,22 @@ describe("store-and-forward engine", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(b.received).toHaveLength(3);
     expect(transport.puts).toBe(puts);
+  });
+
+  it("a message deleted here takes its held item out, and asks for a state once the chat's count no longer has it", async () => {
+    const { a } = setup();
+    engines.push(a.engine);
+    a.messages.set("me_d1", { text: "deleted before it was picked up", timestamp: 1000 });
+    a.messages.set("me_d2", { text: "still waiting", timestamp: 2000 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-del-1", messageId: "me_d1", bytes: 31, timestamp: 1000 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-del-2", messageId: "me_d2", bytes: 13, timestamp: 2000 });
+    expect(a.engine.view("link-a").outstanding).toBe(2);
+    // What a state built at each ask would show: a pushed state rebuilds only the chats a change named.
+    const seen: number[] = [];
+    a.host.changed = () => { seen.push(a.engine.view("link-a").outstanding); };
+    await a.engine.forget("link-a", "me_d1");
+    expect(a.engine.view("link-a").outstanding).toBe(1);
+    expect(seen.at(-1), "a state asked for after the item left the outbox").toBe(1);
   });
 
   it("with ratchet/1 on both sides every held item is a ratcheted bundle, picked up in order; an app without it gets plain ones", async () => {
@@ -528,7 +566,7 @@ describe("store-and-forward engine", () => {
 
   it("with Hide my IP on, nothing is fetched from the contact's storage: the items wait, said once, and come when it goes off", async () => {
     const asked: string[] = [];
-    let hidden: string[] | null = ["mine.example"];
+    let hidden: string[] | null = ["https://mine.example/bucket/"];
     const { a, b, buckets } = setup({ bobHidesIp: () => hidden, fetch: (inner) => (async (input: RequestInfo | URL, init?: RequestInit) => {
       asked.push(String(input));
       const url = new URL(String(input));
@@ -553,14 +591,31 @@ describe("store-and-forward engine", () => {
     expect(b.engine.view("link-b")?.error).toBeUndefined();
   });
 
-  it("with Hide my IP on, a pickup from this person's own storage host still goes", async () => {
-    const { a, b } = setup({ bobHidesIp: () => ["s3.test"] });
+  it("with Hide my IP on, a pickup from this person's own bucket still goes", async () => {
+    const { a, b } = setup({ bobHidesIp: () => ["https://s3.test/bucket/"] });
     engines.push(a.engine, b.engine);
     a.messages.set("me_1", { text: "held", timestamp: 1000 });
     await a.engine.hold("link-a", { kind: "text", id: "wire-id-0001", messageId: "me_1", bytes: 4, timestamp: 1000 });
     b.engine.start();
     await vi.waitFor(() => expect(b.received.map((r) => r.text)).toEqual(["held"]));
   });
+
+  // Path-style addresses: two people at one provider share its host, and only the bucket (the first path segment) says
+  // whose storage it is. A bucket whose name starts with this person's is someone else's too.
+  for (const contactBucket of ["alice", "bobby"]) {
+    it(`with Hide my IP on, nothing is fetched from the contact's bucket "${contactBucket}" on this person's own storage host`, async () => {
+      const asked: string[] = [];
+      const { a, b } = setup({ buckets: { alice: contactBucket, bob: "bob" }, bobHidesIp: () => ["https://s3.test/bob/"],
+        fetch: (inner) => (async (input: RequestInfo | URL, init?: RequestInit) => { asked.push(String(input)); return inner(input, init); }) as typeof fetch });
+      engines.push(a.engine, b.engine);
+      a.messages.set("me_1", { text: "held", timestamp: 1000 });
+      await a.engine.hold("link-a", { kind: "text", id: "wire-id-0001", messageId: "me_1", bytes: 4, timestamp: 1000 });
+      b.engine.start();
+      await vi.waitFor(() => expect(b.engine.view("link-b")?.error).toBe("Hide my IP from contacts is on: what your contact held for you waits on their storage until you turn it off."));
+      expect(asked).toEqual([]);
+      expect(b.received).toEqual([]);
+    });
+  }
 
   it("a storage request that never answers is given up after its timeout, and the next poll picks everything up", async () => {
     // "never": no answer at all. "stalled": the answer starts, then its body stops. Neither honours the abort signal.
@@ -642,6 +697,211 @@ describe("store-and-forward engine", () => {
     a.stored = { ...a.stored, hold: { ...a.stored.hold!, outbox: [{ ...a.stored.hold!.outbox[0], bytes: HOLD_LIMITS.maxMailboxBytes - 10 }] } };
     await expect(a.engine.hold("link-a", { kind: "text", id: "wire-fat", messageId: "fat", bytes: 100, timestamp: 4 })).rejects.toThrow(/would exceed/);
     expect(a.delivery.get("fat")?.state).toBe("failed");
+  });
+
+  it("an item that failed while every relay was down, retried after a later item was picked up, reaches the contact", async () => {
+    const { a, b, buckets, transport } = setup();
+    engines.push(a.engine, b.engine);
+    const publish = transport.publish;
+    transport.publish = async () => { throw new PublishFailedError("every relay is out of reach", false); };
+    a.messages.set("m1", { text: "first, while the relays were down", timestamp: 1 });
+    await expect(a.engine.hold("link-a", { kind: "text", id: "wire-m1-item", messageId: "m1", bytes: 33, timestamp: 1 })).rejects.toThrow(/could not tell the contact/);
+    expect(a.delivery.get("m1")?.state).toBe("failed");
+    transport.publish = publish;
+    a.messages.set("m2", { text: "second, the relays back", timestamp: 2 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m2-item", messageId: "m2", bytes: 23, timestamp: 2 });
+    b.engine.start();
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-m2-item"]));
+    a.engine.start();
+    await vi.waitFor(() => expect(a.delivery.get("m2")?.state).toBe("delivered"));
+
+    // Retry on the first: Bob took everything up to 2, so it goes under 3, not under the 1 he reads past.
+    expect(await a.engine.retry("link-a", "m1")).toBe(true);
+    expect(a.delivery.get("m1")?.state).toBe("held");
+    expect(a.stored.hold!.outbox).toMatchObject([{ messageId: "m1", state: "held" }]);
+    b.engine.wake("link-b");
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-m2-item", "wire-m1-item"]));
+    expect(b.received[1].text).toBe("first, while the relays were down");
+    a.engine.wake("link-a");
+    await vi.waitFor(() => expect(a.delivery.get("m1")?.state).toBe("delivered"));
+    await vi.waitFor(() => expect(buckets.alice.store.objects.size).toBe(0));
+  });
+
+  it("a held file whose pointer publish failed but may have landed, picked up there, is delivered on retry and not refused", async () => {
+    const { a, b, transport } = setup();
+    engines.push(a.engine, b.engine);
+    // The contact's app as it is: a file it has is refused as a duplicate, unless the pickup sees it stored already.
+    const seen = new Set<string>();
+    const receiveFile = b.host.receiveFile;
+    b.host.receiveFile = async (linkId, file, bytes, digest, held) => {
+      if (seen.has(file.wireId)) return "duplicate file id";
+      seen.add(file.wireId);
+      return receiveFile(linkId, file, bytes, digest, held);
+    };
+    const publish = transport.publish;
+    // A relay that did not answer in time, after it stored the pointer.
+    transport.publish = async function (identity, records) { await publish.call(this, identity, records); throw new PublishFailedError("did not answer in time", true); };
+    a.files.set("link-a-out-f1", { bytes: new Uint8Array(500).fill(3), name: "ghost.png", size: 500, mime: "image/png" });
+    a.messages.set("f1", { file: { name: "ghost.png", size: 500, mime: "image/png" }, timestamp: 1 });
+    await expect(a.engine.hold("link-a", { kind: "file", id: "wire-f1-item", messageId: "f1", ref: "link-a-out-f1", bytes: 500, timestamp: 1 })).rejects.toThrow(/could not tell the contact/);
+    transport.publish = publish;
+    b.engine.start();
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item"]));
+    a.messages.set("m2", { text: "second", timestamp: 2 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m2-item", messageId: "m2", bytes: 6, timestamp: 2 });
+    b.engine.wake("link-b");
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item", "wire-m2-item"]));
+    a.engine.start();
+    await vi.waitFor(() => expect(a.delivery.get("m2")?.state).toBe("delivered"));
+
+    // Retry: under its first sequence, which the contact has, so it is delivered.
+    expect(await a.engine.retry("link-a", "f1")).toBe(true);
+    a.engine.wake("link-a");
+    await vi.waitFor(() => expect(a.delivery.get("f1")?.state).toBe("delivered"));
+    expect(b.received).toHaveLength(2);
+    expect(b.stored.hold!.refusedSeqs ?? []).toEqual([]);
+  });
+
+  it("a held file whose pointer reached no relay, picked up through an earlier pointer, is delivered on retry and not refused", async () => {
+    const { a, b, transport } = setup();
+    engines.push(a.engine, b.engine);
+    // The contact's app as it is: a file it has is refused as a duplicate.
+    const seen = new Set<string>();
+    const receiveFile = b.host.receiveFile;
+    b.host.receiveFile = async (linkId, file, bytes, digest, held) => {
+      if (seen.has(file.wireId)) return "duplicate file id";
+      seen.add(file.wireId);
+      return receiveFile(linkId, file, bytes, digest, held);
+    };
+    a.messages.set("m0", { text: "first", timestamp: 1 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m0-item", messageId: "m0", bytes: 5, timestamp: 1 });
+    // The manifest is rewritten with the file, then every relay is out of reach: the pointer out says top 1.
+    const publish = transport.publish;
+    transport.publish = async () => { throw new PublishFailedError("every relay is out of reach", false); };
+    a.files.set("link-a-out-f1", { bytes: new Uint8Array(500).fill(3), name: "ghost.png", size: 500, mime: "image/png" });
+    a.messages.set("f1", { file: { name: "ghost.png", size: 500, mime: "image/png" }, timestamp: 1 });
+    await expect(a.engine.hold("link-a", { kind: "file", id: "wire-f1-item", messageId: "f1", ref: "link-a-out-f1", bytes: 500, timestamp: 1 })).rejects.toThrow(/could not tell the contact/);
+    transport.publish = publish;
+    // Bob reads that manifest through the pointer out and takes the file too.
+    b.engine.start();
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-m0-item", "wire-f1-item"]));
+    a.messages.set("m3", { text: "third", timestamp: 3 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m3-item", messageId: "m3", bytes: 5, timestamp: 3 });
+    b.engine.wake("link-b");
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-m0-item", "wire-f1-item", "wire-m3-item"]));
+    a.engine.start();
+    await vi.waitFor(() => expect(a.delivery.get("m3")?.state).toBe("delivered"));
+
+    // Retry: under the sequence the contact has it, so it is delivered.
+    expect(await a.engine.retry("link-a", "f1")).toBe(true);
+    b.engine.wake("link-b");
+    a.engine.wake("link-a");
+    await vi.waitFor(() => expect(a.delivery.get("f1")?.state).toBe("delivered"));
+    expect(b.received).toHaveLength(3);
+    expect(b.stored.hold!.refusedSeqs ?? []).toEqual([]);
+  });
+
+  it("a held file whose pointer reached no relay, picked up through the pointer of an item that expired, is delivered on retry", async () => {
+    let now = Date.parse("2026-09-23T00:00:00Z");
+    const { a, b, transport } = setup({ now: () => now });
+    engines.push(a.engine, b.engine);
+    a.host.ttlMs = () => 60 * 60_000;
+    const seen = new Set<string>();
+    const receiveFile = b.host.receiveFile;
+    b.host.receiveFile = async (linkId, file, bytes, digest, held) => {
+      if (seen.has(file.wireId)) return "duplicate file id";
+      seen.add(file.wireId);
+      return receiveFile(linkId, file, bytes, digest, held);
+    };
+    a.messages.set("m0", { text: "first", timestamp: now });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m0-item", messageId: "m0", bytes: 5, timestamp: now });
+    // Every relay out of reach: m0 expires here, and the pointer with top 1 stays out.
+    const publish = transport.publish;
+    transport.publish = async () => { throw new PublishFailedError("every relay is out of reach", false); };
+    vi.useFakeTimers({ now });
+    a.engine.start();
+    now += 2 * 60 * 60_000;
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(a.delivery.get("m0")?.state).toBe("failed");
+    expect(a.stored.hold!.outbox).toEqual([]);
+    await a.engine.stop();
+    vi.useRealTimers();
+    a.files.set("link-a-out-f1", { bytes: new Uint8Array(500).fill(3), name: "ghost.png", size: 500, mime: "image/png" });
+    a.messages.set("f1", { file: { name: "ghost.png", size: 500, mime: "image/png" }, timestamp: now });
+    await expect(a.engine.hold("link-a", { kind: "file", id: "wire-f1-item", messageId: "f1", ref: "link-a-out-f1", bytes: 500, timestamp: now })).rejects.toThrow(/could not tell the contact/);
+    transport.publish = publish;
+    // Bob reads the rewritten manifest through the pointer with top 1 and takes the file.
+    b.engine.start();
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item"]));
+    a.messages.set("m3", { text: "third", timestamp: now });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m3-item", messageId: "m3", bytes: 5, timestamp: now });
+    b.engine.wake("link-b");
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item", "wire-m3-item"]));
+    now += 60_000;
+    a.engine.start();
+    await vi.waitFor(() => expect(a.delivery.get("m3")?.state).toBe("delivered"));
+
+    // Retry: under the sequence the contact has it, so it is delivered.
+    expect(await a.engine.retry("link-a", "f1")).toBe(true);
+    b.engine.wake("link-b");
+    a.engine.wake("link-a");
+    await vi.waitFor(() => expect(a.delivery.get("f1")?.state).toBe("delivered"));
+    expect(b.received).toHaveLength(2);
+    expect(b.stored.hold!.refusedSeqs ?? []).toEqual([]);
+  });
+
+  it("a held file whose sealing again for another session failed, picked up already, is delivered on retry and not refused", async () => {
+    const { a, b, buckets } = setup({ ratchet: { alice: true, bob: true } });
+    engines.push(a.engine, b.engine);
+    const seen = new Set<string>();
+    const receiveFile = b.host.receiveFile;
+    b.host.receiveFile = async (linkId, file, bytes, digest, held) => {
+      if (seen.has(file.wireId)) return "duplicate file id";
+      seen.add(file.wireId);
+      return receiveFile(linkId, file, bytes, digest, held);
+    };
+    a.files.set("link-a-out-f1", { bytes: new Uint8Array(500).fill(3), name: "ghost.png", size: 500, mime: "image/png" });
+    a.messages.set("f1", { file: { name: "ghost.png", size: 500, mime: "image/png" }, timestamp: 1 });
+    await a.engine.hold("link-a", { kind: "file", id: "wire-f1-item", messageId: "f1", ref: "link-a-out-f1", bytes: 500, timestamp: 1 });
+    b.engine.start();
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item"]));
+    // The chat's ratchet seals in another session now, and sealing f1 again there fails once: f1 fails.
+    const hold = a.stored.hold!;
+    a.stored = { ...a.stored, hold: { ...hold, outbox: hold.outbox.map((e) => ({ ...e, sid: "an-older-session" })) } };
+    const put = buckets.alice.store.put;
+    buckets.alice.store.put = async () => { buckets.alice.store.put = put; throw new Error("S3 refused (503 SlowDown)"); };
+    a.messages.set("m2", { text: "second", timestamp: 2 });
+    await a.engine.hold("link-a", { kind: "text", id: "wire-m2-item", messageId: "m2", bytes: 6, timestamp: 2 });
+    expect(a.delivery.get("f1")?.state).toBe("failed");
+    b.engine.wake("link-b");
+    await vi.waitFor(() => expect(b.received.map((r) => r.id)).toEqual(["wire-f1-item", "wire-m2-item"]));
+    a.engine.start();
+    await vi.waitFor(() => expect(a.delivery.get("m2")?.state).toBe("delivered"));
+
+    // Retry: under the sequence the contact has it, so it is delivered.
+    expect(await a.engine.retry("link-a", "f1")).toBe(true);
+    b.engine.wake("link-b");
+    a.engine.wake("link-a");
+    await vi.waitFor(() => expect(a.delivery.get("f1")?.state).toBe("delivered"));
+    expect(b.received).toHaveLength(2);
+    expect(b.stored.hold!.refusedSeqs ?? []).toEqual([]);
+  });
+
+  it("a held item stored here already is taken as picked up, not refused, under whatever sequence it comes again", async () => {
+    const { a, b } = setup();
+    engines.push(a.engine, b.engine);
+    b.host.taken = async (_id, id) => b.received.some((r) => r.id === id);
+    b.host.receiveFile = async () => "duplicate file id";
+    a.files.set("link-a-out-f1", { bytes: new Uint8Array(500).fill(3), name: "ghost.png", size: 500, mime: "image/png" });
+    a.messages.set("f1", { file: { name: "ghost.png", size: 500, mime: "image/png" }, timestamp: 1 });
+    b.received.push({ kind: "file", id: "wire-f1-item", timestamp: 1 });
+    await a.engine.hold("link-a", { kind: "file", id: "wire-f1-item", messageId: "f1", ref: "link-a-out-f1", bytes: 500, timestamp: 1 });
+    b.engine.start();
+    await vi.waitFor(() => expect(b.stored.hold!.inSeq).toBe(1));
+    expect(b.stored.hold!.refusedSeqs ?? []).toEqual([]);
+    expect(b.engine.view("link-b")).toMatchObject({ refused: 0 });
+    a.engine.start();
+    await vi.waitFor(() => expect(a.delivery.get("f1")?.state).toBe("delivered"));
   });
 
   it("drops an item nobody picked up after seven days, and the contact never sees it", async () => {

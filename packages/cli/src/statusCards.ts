@@ -1,8 +1,9 @@
-import { STATUS_CARD_LIMITS, cardLine, checkStatusCard, randomBytes, statusCardBytes, toBase64Url, type StatusCard } from "@ghostly/core";
+import { MESSAGE_CLOCK_SKEW_MS, STATUS_CARD_LIMITS, cardLine, checkStatusCard, randomBytes, statusCardBytes, toBase64Url, type StatusCard } from "@ghostly/core";
 import type { StoredMessage } from "@ghostly/browser/shared/types";
-import { findSecret } from "./secretGuard";
-import { bool, chatOrGroup, node, num, oneOf, state, str, type ApiContext, type Method, type Params } from "./apiKit";
-import { CliError, asCliError } from "./errors";
+import { findSecret, secretWords } from "./secretGuard";
+import { bool, chatOrGroup, keptForJoin, node, num, oneOf, oneShotWaits, state, str, type ApiContext, type Method, type Params } from "./apiKit";
+import { CliError, asCliError, shownValue } from "./errors";
+import { checkTextSize } from "./textSize";
 import { waitForEdit, waitForGroupFrame, waitForMessage } from "./waits";
 
 /*
@@ -20,7 +21,8 @@ type Kind = StatusCard["kind"];
 type Target = { id: string; linkId: string; group: boolean };
 
 /** Per card (its message): when its last update went, what waits to go next, and how to send it now. */
-interface Pace { last: number; next?: Record<string, unknown>; timer?: ReturnType<typeof setTimeout>; flushed?: Promise<void>; flush?: () => void }
+/** `text`: the newest waiting update's `--text`, which goes with `next`. */
+interface Pace { last: number; next?: Record<string, unknown>; text?: string; timer?: ReturnType<typeof setTimeout>; flushed?: Promise<void>; flush?: () => void }
 const paces = new WeakMap<ApiContext, Map<string, Pace>>();
 
 function paceOf(ctx: ApiContext, key: string): Pace {
@@ -94,11 +96,11 @@ function checked(card: Record<string, unknown>): StatusCard {
   return result.card;
 }
 
-/** Every text in a card's fields (title, step, items, runs, links…), as the contact's app may show it. */
-function cardTexts(value: unknown, out: string[] = []): string[] {
+/** Every text in a card's fields (title, step, items, runs, links…), as the contact's app may show it, or in a call's. */
+export function textsIn(value: unknown, out: string[] = []): string[] {
   if (typeof value === "string") out.push(value);
-  else if (Array.isArray(value)) for (const item of value) cardTexts(item, out);
-  else if (isObject(value)) for (const item of Object.values(value)) cardTexts(item, out);
+  else if (Array.isArray(value)) for (const item of value) textsIn(item, out);
+  else if (isObject(value)) for (const item of Object.values(value)) textsIn(item, out);
   return out;
 }
 
@@ -107,7 +109,7 @@ function cardTexts(value: unknown, out: string[] = []): string[] {
  * read as given and as a card carries it (`cardLine`).
  */
 export function secretIn(value: unknown): ReturnType<typeof findSecret> {
-  for (const text of cardTexts(value)) {
+  for (const text of textsIn(value)) {
     const secret = findSecret(text) ?? findSecret(cardLine(text, Infinity) ?? "");
     if (secret) return secret;
   }
@@ -118,15 +120,17 @@ export function secretIn(value: unknown): ReturnType<typeof findSecret> {
  * The secret guard `send` has (docs/CLI.md § Safety): a card whose text looks like a seed, a private key or a Cashu
  * token goes only with `--force`. `fields` are what this command gives (an update's own, not the card it merges over).
  * A card's text is read as given and as the card carries it (`cardLine`): a line loses its invisible characters on the
- * way, so a key one of them broke in two is whole again on the card. The fallback text goes as it is, as `send`'s.
+ * way, so a key one of them broke in two is whole again on the card. The fallback text goes as it is, as `send`'s, and
+ * one past 16 KiB is refused first, with its size, `--force` or not (`checkTextSize`).
  */
 function guardSecrets(fields: unknown, params: Params, verb: string): void {
+  if (typeof params.text === "string") checkTextSize(params.text);
   if (bool(params, "force")) return;
   const check = (text: string) => {
     const secret = findSecret(text);
-    if (secret) throw new CliError("confirm", `The card's text looks like ${secret.kind === "cashu" ? "a Cashu token (money anyone who reads it can take)" : "a secret (a seed or a private key)"}; ${verb} it with --force if you mean to`, { kind: secret.kind });
+    if (secret) throw new CliError("confirm", `The card's text looks like ${secretWords(secret)}; ${verb} it with --force if you mean to`, { kind: secret.kind });
   };
-  for (const text of cardTexts([fields, params.run])) { check(text); check(cardLine(text, Infinity) ?? ""); }
+  for (const text of textsIn([fields, params.run])) { check(text); check(cardLine(text, Infinity) ?? ""); }
   if (typeof params.text === "string") check(params.text);
 }
 
@@ -183,7 +187,7 @@ async function cardMessage(ctx: ApiContext, target: Target, kind: Kind, id: stri
     carried(cards, key, message.id);
     return message;
   }
-  throw new CliError("not_found", `No ${kind} ${JSON.stringify(id)} of yours in this ${target.group ? "group" : "chat"}: send it first with ghostly ${kind} send`);
+  throw new CliError("not_found", `No ${kind} ${shownValue(id)} of yours in this ${target.group ? "group" : "chat"}: send it first with ghostly ${kind} send`);
 }
 
 function answer(target: Target, kind: Kind, id: string, messageId: string, extra: Record<string, unknown>): Record<string, unknown> {
@@ -199,12 +203,18 @@ async function parentThere(ctx: ApiContext, target: Target, card: StatusCard): P
   if (card.kind !== "task" || !card.parent) return;
   const parent = card.parent;
   await cardMessage(ctx, target, "task", parent).catch(() => {
-    throw new CliError("not_found", `--parent: no task ${JSON.stringify(parent)} of yours in this ${target.group ? "group" : "chat"}: send the parent first`);
+    throw new CliError("not_found", `--parent: no task ${shownValue(parent)} of yours in this ${target.group ? "group" : "chat"}: send the parent first`);
   });
 }
 
+/**
+ * `waiting`: told once what the call asks of the engine is done and only its wait for the contact (or an edge) is left
+ * (`sendUsage`, which starts the next chat's report then).
+ */
+type Waiting = (() => void) | undefined;
+
 /** A new card: a message whose text is written from it, in a chat or a group. */
-async function sendCard(ctx: ApiContext, params: Params, kind: Kind): Promise<Record<string, unknown>> {
+async function sendCard(ctx: ApiContext, params: Params, kind: Kind, waiting?: Waiting): Promise<Record<string, unknown>> {
   const target = chatOrGroup(ctx, str(params, "chat", true));
   const fields = fieldsOf(params);
   guardSecrets(fields, params, "send");
@@ -219,12 +229,13 @@ async function sendCard(ctx: ApiContext, params: Params, kind: Kind): Promise<Re
   // A one-shot leaves once its command is done, and the card with it: in a chat it stays until it went out, as `send`.
   const wait = target.group
     ? oneOf(params, "wait", ["none", "sent"] as const, "none")
-    : oneOf(params, "wait", ["none", "sent", "delivered"] as const, ctx.mode === "one-shot" ? "sent" : "none");
+    : oneOf(params, "wait", ["none", "sent", "delivered"] as const, oneShotWaits(ctx, target.linkId) ? "sent" : "none");
   const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
   if (target.group) {
     const result = await node(ctx).sendGroupMessage({ groupId: target.id, text, card });
     if (result.error || !result.messageId) throw new CliError(result.refused ? "refused" : "unavailable", result.error ?? "Nothing to send");
     carried(carriersOf(ctx), carrierKey(target.linkId, kind, id), result.messageId);
+    waiting?.();
     const edges = wait === "sent" ? await waitForGroupFrame(ctx, target.id, result.messageId, undefined, ms) : undefined;
     return answer(target, kind, id, result.messageId, { card, ...(edges !== undefined && { edges }) });
   }
@@ -233,8 +244,25 @@ async function sendCard(ctx: ApiContext, params: Params, kind: Kind): Promise<Re
   if (!result.messageId) throw new CliError("bad_request", "Nothing to send");
   carried(carriersOf(ctx), carrierKey(target.linkId, kind, id), result.messageId);
   let message = await node(ctx).getMessage(target.linkId, result.messageId);
+  waiting?.();
   if (wait !== "none") message = await waitForMessage(ctx, target.linkId, result.messageId, wait, ms);
-  return answer(target, kind, id, result.messageId, { card, delivery: message?.delivery ?? null });
+  return answer(target, kind, id, result.messageId, { card, delivery: message?.delivery ?? null, ...keptForJoin(ctx, target.linkId, "the card") });
+}
+
+/**
+ * A card's own kept times (a task's start, a routine's runs) later than the sender's rule takes: the device's clock
+ * went back since they were set. Said as that, not as a time the person gave in the future; fields the update gives
+ * are checked as given.
+ */
+function clockWentBack(base: Record<string, unknown>, patch: Record<string, unknown>, kind: Kind): void {
+  const latest = Date.now() + MESSAGE_CLOCK_SKEW_MS;
+  const ahead = (value: unknown) => typeof value === "number" && value > latest;
+  const at = (run: unknown) => isObject(run) && ahead(run.at);
+  const field = kind === "task" ? (patch.startedAt === undefined && ahead(base.startedAt) ? "startedAt" : undefined)
+    : kind === "routine" ? (patch.lastRun === undefined && at(base.lastRun) ? "lastRun.at"
+      : patch.runs === undefined && Array.isArray(base.runs) && base.runs.some(at) ? "runs[].at" : undefined)
+    : undefined;
+  if (field) throw new CliError("bad_request", `This device's clock went back since the ${kind} was sent: its ${field} is later than now. Update it once the clock is right, or start a new card with ghostly ${kind} send`, { field, now: Date.now() });
 }
 
 /** Edits the card's message with its merged card, now. */
@@ -248,7 +276,7 @@ async function editCard(ctx: ApiContext, target: Target, messageId: string, card
  * once when the card's last update is `CARD_UPDATE_GAP_MS` old; otherwise it waits for that, merged with any update
  * that comes meanwhile (`queued: true`). A one-shot command waits the time out itself: it has no daemon to wait in.
  */
-async function updateCard(ctx: ApiContext, params: Params, kind: Kind): Promise<Record<string, unknown>> {
+async function updateCard(ctx: ApiContext, params: Params, kind: Kind, waiting?: Waiting): Promise<Record<string, unknown>> {
   const target = chatOrGroup(ctx, str(params, "chat", true));
   const id = str(params, kind, true);
   const patch = fieldsOf(params);
@@ -259,37 +287,46 @@ async function updateCard(ctx: ApiContext, params: Params, kind: Kind): Promise<
     throw new CliError("refused", `This ${kind}'s message took ${STATUS_CARD_LIMITS.edits} updates, the most one takes: start a new card with ghostly ${kind} send (a new --id, or the same one: the newest card of an id stands for it)`, { messageId: message.id, edits: message.edit!.seq });
   const pace = paceOf(ctx, `${target.linkId}\n${message.id}`);
   const base = pace.next ?? (message.card as unknown as Record<string, unknown>);
-  const merged = withRun(mergeCard(base, { ...patch, ...(kind === "task" && { updatedAt: Date.now() }) }), params);
+  clockWentBack(base, patch, kind);
+  // A clock set back a little leaves the card's start ahead of now: its update is never before it.
+  const startedAt = typeof base.startedAt === "number" && patch.startedAt === undefined ? base.startedAt : 0;
+  const merged = withRun(mergeCard(base, { ...patch, ...(kind === "task" && { updatedAt: Math.max(Date.now(), startedAt) }) }), params);
   const card = checked(merged);
   if (isObject(patch) && patch.parent !== undefined) await parentThere(ctx, target, card);
   const text = str(params, "text") ?? "";
   // In a chat a one-shot stays until the contact confirmed the update, as `edit`: the process leaving took it along.
   const wait = target.group
     ? oneOf(params, "wait", ["none", "sent"] as const, "none")
-    : oneOf(params, "wait", ["none", "confirmed"] as const, ctx.mode === "one-shot" ? "confirmed" : "none");
+    : oneOf(params, "wait", ["none", "confirmed"] as const, oneShotWaits(ctx, target.linkId) ? "confirmed" : "none");
   const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
   const last = Math.max(pace.last, message.edit?.at ?? message.timestamp);
-  const due = last + CARD_UPDATE_GAP_MS - Date.now();
+  // Never more than the gap: a last update ahead of now is the clock gone back, not one to wait the jump out for.
+  const due = Math.min(last + CARD_UPDATE_GAP_MS - Date.now(), CARD_UPDATE_GAP_MS);
   let queued = false;
   if (due > 0 && ctx.mode === "daemon") {
     // Merged into what goes next; the first update in the gap sets the timer, the later ones only change what it sends.
     pace.next = card as unknown as Record<string, unknown>;
+    // Its text too: the first update's went with the merged card, a "done" card under "Working: 10%".
+    pace.text = text;
     queued = true;
     if (!pace.timer) pace.flushed = new Promise<void>((resolve) => {
       const send = () => {
-        const next = pace.next;
+        const next = pace.next, nextText = pace.text ?? "";
         clearTimeout(pace.timer);
-        pace.timer = undefined; pace.next = undefined; pace.flush = undefined; pace.last = Date.now();
-        void (next ? editCard(ctx, target, message.id, next as unknown as StatusCard, text) : Promise.resolve()).catch(() => {}).finally(resolve);
+        pace.timer = undefined; pace.next = undefined; pace.text = undefined; pace.flush = undefined; pace.last = Date.now();
+        void (next ? editCard(ctx, target, message.id, next as unknown as StatusCard, nextText) : Promise.resolve()).catch(() => {}).finally(resolve);
       };
       pace.flush = send;
       pace.timer = setTimeout(send, due);
     });
+    // The edit goes from the pace's timer: what is left here is waiting.
+    waiting?.();
     if (wait !== "none") await pace.flushed;
   } else {
     if (due > 0) await new Promise((resolve) => setTimeout(resolve, due));
     pace.last = Date.now();
     await editCard(ctx, target, message.id, card, text);
+    waiting?.();
   }
   let edited = await node(ctx).getMessage(target.linkId, message.id);
   if (wait === "confirmed" && edited?.edit?.pending) edited = await waitForEdit(ctx, target.linkId, message.id, ms);
@@ -297,7 +334,7 @@ async function updateCard(ctx: ApiContext, params: Params, kind: Kind): Promise<
   return answer(target, kind, id, message.id, {
     card, queued, edits: edited?.edit?.seq ?? 0,
     // An update still waiting for its time went nowhere yet: it is not confirmed, whatever the message's last edit says.
-    ...(target.group ? { ...(edges !== undefined && { edges }) } : { confirmed: (!queued || wait !== "none") && !!edited && !edited.edit?.pending }),
+    ...(target.group ? { ...(edges !== undefined && { edges }) } : { confirmed: (!queued || wait !== "none") && !!edited && !edited.edit?.pending, ...keptForJoin(ctx, target.linkId, "the update") }),
   });
 }
 
@@ -323,21 +360,21 @@ export const USAGE_CARD_ID = "usage";
  * it; every later one edits it in place (quiet: no sound, no unread, no move in the list), paced as a task's updates.
  * A report is whole: what it does not say goes from the card. A card at its edits' cap gives way to a new message.
  */
-async function reportUsage(ctx: ApiContext, ref: string, fields: Record<string, unknown>, params: Params): Promise<Record<string, unknown>> {
+async function reportUsage(ctx: ApiContext, ref: string, fields: Record<string, unknown>, params: Params, waiting?: Waiting): Promise<Record<string, unknown>> {
   const target = chatOrGroup(ctx, ref);
   const id = typeof fields.id === "string" && fields.id ? fields.id : USAGE_CARD_ID;
   const report = { updatedAt: Date.now(), ...fields, kind: "usage", id };
   checked(report);
   const sent = await cardMessage(ctx, target, "usage", id).catch(() => undefined);
   // A one-shot's report in a chat stays until it went out (a new card) or the contact confirmed it (an update).
-  const wait = oneOf(params, "wait", ["none", "sent"] as const, !target.group && ctx.mode === "one-shot" ? "sent" : "none");
+  const wait = oneOf(params, "wait", ["none", "sent"] as const, !target.group && oneShotWaits(ctx, target.linkId) ? "sent" : "none");
   if (!sent || (sent.edit?.seq ?? 0) >= STATUS_CARD_LIMITS.edits) {
-    const answer = await sendCard(ctx, { ...params, chat: ref, card: report, wait }, "usage");
+    const answer = await sendCard(ctx, { ...params, chat: ref, card: report, wait }, "usage", waiting);
     return { ...answer, updated: false };
   }
   const patch: Record<string, unknown> = {};
   for (const key of USAGE_FIELDS) patch[key] = report[key as keyof typeof report] ?? null;
-  const answer = await updateCard(ctx, { ...params, chat: ref, usage: id, card: patch, wait: wait === "none" ? "none" : target.group ? "sent" : "confirmed" }, "usage");
+  const answer = await updateCard(ctx, { ...params, chat: ref, usage: id, card: patch, wait: wait === "none" ? "none" : target.group ? "sent" : "confirmed" }, "usage", waiting);
   return { ...answer, updated: true };
 }
 
@@ -350,19 +387,30 @@ async function sendUsage(ctx: ApiContext, params: Params): Promise<Record<string
   if (!bool(params, "all")) return reportUsage(ctx, str(params, "chat", true), fields, params);
   if (str(params, "chat")) throw new CliError("bad_request", "Name a chat or --all, not both");
   checked({ updatedAt: Date.now(), ...fields, kind: "usage", id: typeof fields.id === "string" && fields.id ? fields.id : USAGE_CARD_ID });
+  if (typeof params.text === "string") checkTextSize(params.text);
   // The person's mistake, said once: before, each chat refused it on its own and the call still answered.
   oneOf(params, "wait", ["none", "sent"] as const, "none");
   num(params, "timeout", 30, { min: 1, max: 3600 });
   const chats = state(ctx).links.filter((link) => link.profile && link.peerPubKeyZ32);
+  // What goes to the engine goes one chat at a time, in order, as before; the next chat's report starts once this one
+  // only waits for its contact (`waiting`), so the waits run side by side. One after another, a `--wait sent` took up
+  // to its timeout per contact away, past the client's deadline for one wait: through a daemon the command failed as
+  // "The daemon did not answer" (exit 4), told to restart a sound daemon, and every chat's result was lost.
+  const reports: Promise<Record<string, unknown>>[] = [];
+  for (const link of chats) {
+    let waiting!: () => void;
+    const started = new Promise<void>((resolve) => { waiting = resolve; });
+    const report = reportUsage(ctx, link.id, fields, params, waiting);
+    reports.push(report);
+    await Promise.race([started, report.then(() => {}, () => {})]);
+  }
   const results: Record<string, unknown>[] = [];
   const failed: { chat: string; error: CliError }[] = [];
-  for (const link of chats) {
-    try { results.push(await reportUsage(ctx, link.id, fields, params)); }
-    catch (error) {
-      const refusal = { chat: link.id, error: asCliError(error) };
-      failed.push(refusal);
-      results.push({ chat: link.id, error: refusal.error.toJSON() });
-    }
+  for (const [i, report] of (await Promise.allSettled(reports)).entries()) {
+    if (report.status === "fulfilled") { results.push(report.value); continue; }
+    const refusal = { chat: chats[i]!.id, error: asCliError(report.reason) };
+    failed.push(refusal);
+    results.push({ chat: refusal.chat, error: refusal.error.toJSON() });
   }
   if (failed.length && failed.length === chats.length) {
     const codes = new Set(failed.map((f) => f.error.code));

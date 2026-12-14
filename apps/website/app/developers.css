@@ -1,5 +1,5 @@
 /* /developers: page rules are prefixed dv-. The shared rules further down
-   (.preset, .bgrid-*, .stage-*, .nego-*, .peer-*, .cap-chip, .avail*, .path-code)
+   (.preset, .bgrid-*, .stage-*, .peer-*, .cap-chip, .avail*, .path-code)
    are also used by BlockGrid, Negotiation and /roadmap. */
 
 /* ── Rhythm: every chapter owns its vertical air ─── */
@@ -48,54 +48,16 @@
   width: 18px;
   height: 18px;
 }
-@keyframes dv-dock {
-  0%,
-  8% {
-    transform: translate(calc(var(--dx) * 1.35), calc(var(--dy) * 1.35 - 40px));
-    opacity: 0;
-  }
-  25%,
-  82% {
-    transform: translate(var(--dx), var(--dy));
-    opacity: 1;
-  }
-  100% {
-    transform: translate(var(--dx), var(--dy));
-    opacity: 0;
-  }
-}
 @media (max-width: 1200px) {
-  .dv-hero-actions .btn--primary {
-    padding-inline: 18px;
-  }
   .dv-btn-sm {
     padding: 8px 13px;
     font-size: 14px;
   }
 }
 @media (max-width: 1000px) and (min-width: 961px) {
-  .dv-hero-actions .btn--primary {
-    padding-inline: 15px;
-  }
   .dv-btn-sm {
     padding: 8px 11px;
     font-size: 13.5px;
-  }
-}
-/* Below 960px the copy would have to squeeze the CTAs; the hero stacks instead. */
-@media (max-width: 960px) {
-  .dv-hero-grid {
-    grid-template-columns: 1fr;
-    gap: 24px;
-  }
-  .dv-art {
-    max-width: 560px;
-    justify-self: center;
-  }
-}
-@media (max-width: 640px) {
-  .dv-hero-actions .btn {
-    flex: 1 1 auto;
   }
 }
 
@@ -124,9 +86,8 @@
   box-shadow: 0 30px 80px -40px rgba(34, 211, 238, 0.25);
 }
 
-/* Presets (shared by composer and negotiation) */
-.composer-presets,
-.nego-scenarios {
+/* Composer presets */
+.composer-presets {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -351,6 +312,20 @@
   background: rgba(3, 16, 24, 0.16);
   color: #031018;
 }
+/* Forced colors replace the cyan fill, the only mark of the chosen preset: it takes the system's selection colours. */
+@media (forced-colors: active) {
+  .preset[aria-checked="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    border-color: Highlight;
+    color: HighlightText;
+    outline-color: CanvasText;
+  }
+  .preset[aria-checked="true"] .bgrid-preset-n {
+    background: transparent;
+    color: HighlightText;
+  }
+}
 @media (max-width: 760px) {
   .bgrid-row {
     grid-template-columns: 1fr;
@@ -422,6 +397,19 @@
 .stage-node[aria-checked="true"] .stage-dot {
   box-shadow: 0 0 0 6px color-mix(in srgb, var(--l) 25%, transparent);
 }
+/* Forced colors replace a passed stage's fill and drop the current one's halo (a shadow): the dots were all alike. */
+@media (forced-colors: active) {
+  .stage-node[data-passed="true"] .stage-dot {
+    forced-color-adjust: none;
+    background: CanvasText;
+    border-color: CanvasText;
+  }
+  .stage-node[aria-checked="true"] .stage-dot {
+    box-shadow: none;
+    outline: 2px solid CanvasText;
+    outline-offset: 3px;
+  }
+}
 .stage-play {
   padding: 7px 14px;
   border-radius: 999px;
@@ -440,10 +428,6 @@
 }
 
 /* Negotiation */
-.nego {
-  display: grid;
-  gap: 20px;
-}
 .peer {
   display: grid;
   gap: 14px;

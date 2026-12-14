@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, configure, screen, waitFor } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
@@ -94,6 +94,19 @@ describe("a refused lock password in Settings", () => {
     expect(stored()).toBe(hash);
   }, 30_000);
 
+  it("a password changed in another tab since this one opened: the old one is no longer the current one", async () => {
+    await lockWith("first secret");
+    const { user } = await renderSettings();
+    // The extension's other tab changes it; this page has not heard yet.
+    const hash = await lockWith("second secret");
+    await user.click(screen.getByTestId("settings-password-edit"));
+    await user.type(screen.getByTestId("settings-password-current"), "first secret");
+    await user.click(screen.getByRole("button", { name: "Remove password" }));
+    expect(await screen.findByTestId("settings-notice-title")).toHaveTextContent("Password not removed");
+    expectRefused(screen.getByTestId("settings-password-current"), "settings-password-current-error", "Incorrect password");
+    expect(stored()).toBe(hash);
+  }, 30_000);
+
   it("too short, then not the same twice: each under its own field, with the card", async () => {
     const { user } = await renderSettings();
     await user.click(screen.getByTestId("settings-lock"));
@@ -158,6 +171,55 @@ describe("opening the lock password form", () => {
     expect(screen.queryByTestId("settings-password-form")).not.toBeInTheDocument();
     await user.click(screen.getByTestId("settings-password-edit"));
     expect(screen.getByTestId("settings-password-current")).toHaveFocus();
+  });
+});
+
+describe("closing the lock password form", () => {
+  it("Cancel hands the focus back to the Lock Screen switch that opened it, not to the page", async () => {
+    const { user } = await renderSettings();
+    await user.click(screen.getByTestId("settings-lock"));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByTestId("settings-password-form")).not.toBeInTheDocument();
+    expect(screen.getByTestId("settings-lock")).toHaveFocus();
+  });
+
+  it("a password set: the focus goes back to the Lock Screen switch", async () => {
+    const { user } = await renderSettings();
+    await user.click(screen.getByTestId("settings-lock"));
+    await user.type(screen.getByTestId("settings-password-new"), "spooky");
+    await user.type(screen.getByTestId("settings-password-confirm"), "spooky");
+    await user.click(screen.getByRole("button", { name: "Set password" }));
+    expect(await screen.findByTestId("settings-notice-text")).toHaveTextContent("Password set successfully");
+    expect(screen.queryByTestId("settings-password-form")).not.toBeInTheDocument();
+    expect(screen.getByTestId("settings-lock")).toHaveFocus();
+  }, 30_000);
+
+  it("a password changed: the focus goes back to Change password", async () => {
+    await lockWith("first secret");
+    const { user } = await renderSettings();
+    await user.click(screen.getByTestId("settings-password-edit"));
+    await user.type(screen.getByTestId("settings-password-current"), "first secret");
+    await user.type(screen.getByTestId("settings-password-new"), "second secret");
+    await user.type(screen.getByTestId("settings-password-confirm"), "second secret{Enter}");
+    expect(await screen.findByTestId("settings-notice-text")).toHaveTextContent("Password changed successfully");
+    expect(screen.queryByTestId("settings-password-form")).not.toBeInTheDocument();
+    expect(screen.getByTestId("settings-password-edit")).toHaveFocus();
+  }, 30_000);
+
+  it("a password removed: Change password goes with it, so the focus goes to the Lock Screen switch", async () => {
+    await lockWith("first secret");
+    const { user } = await renderSettings();
+    await user.click(screen.getByTestId("settings-password-edit"));
+    await user.type(screen.getByTestId("settings-password-current"), "first secret");
+    await user.click(screen.getByRole("button", { name: "Remove password" }));
+    expect(await screen.findByTestId("settings-notice-text")).toHaveTextContent("Password removed");
+    expect(screen.queryByTestId("settings-password-edit")).not.toBeInTheDocument();
+    expect(screen.getByTestId("settings-lock")).toHaveFocus();
+  }, 30_000);
+
+  it("Settings opened with the focus on the page: nothing takes it", async () => {
+    await renderSettings();
+    expect(document.body).toHaveFocus();
   });
 });
 
@@ -246,6 +308,38 @@ describe("a refused lock password in Add a device", () => {
     expect(await screen.findByTestId("device-add-error")).toHaveTextContent("This password could not be set up for moving the profile. Try again.");
     expect(screen.getByTestId("device-add-notice")).toHaveTextContent("This password could not be set up for moving the profile. Try again.");
     expect(engine.callsTo("deviceEnrollInvite")).toHaveLength(0);
+    expect(stored()).toBeNull();
+  }, 30_000);
+
+  it("lengthening a short password or turning the lock back on leaves the stored lock settings untouched until the proof is set up", async () => {
+    const shortHash = await lockWith("1234");
+    const first = renderApp(<AddDeviceDialog onClose={() => {}} />);
+    let refuse = true;
+    first.engine.on("deviceHandoffVerifier", () => { if (refuse) throw new Error("offline"); });
+    first.engine.on("deviceEnrollInvite", () => ({ role: "inviter", step: "waiting", code: "ghostly1zexample", expires: Math.floor(Date.now() / 1000) + 600 }));
+    await first.user.type(screen.getByTestId("device-add-password"), "1234");
+    await first.user.click(screen.getByTestId("device-add-next"));
+    const againField = await screen.findByTestId("device-add-password-again");
+    await first.user.type(screen.getByTestId("device-add-password"), "long enough");
+    await first.user.type(againField, "long enough");
+    await first.user.click(screen.getByTestId("device-add-next"));
+    expect(await screen.findByTestId("device-add-error")).toHaveTextContent("This password could not be set up for moving the profile. Try again.");
+    expect(stored()).toBe(shortHash);
+    refuse = false;
+    await first.user.click(screen.getByTestId("device-add-next"));
+    expect(await screen.findByTestId("device-add-code")).toBeInTheDocument();
+    expect(stored()).not.toBe(shortHash);
+    expect(stored()).not.toBeNull();
+    first.unmount();
+
+    const longHash = await hashPassword("a long password");
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ lockScreen: { enabled: false, passwordHash: longHash, timeoutMinutes: 5 } }));
+    const second = renderApp(<AddDeviceDialog onClose={() => {}} />);
+    second.engine.on("deviceHandoffVerifier", () => { throw new Error("offline"); });
+    await second.user.type(screen.getByTestId("device-add-password"), "a long password");
+    await second.user.click(screen.getByTestId("device-add-next"));
+    expect(await screen.findByTestId("device-add-error")).toHaveTextContent("This password could not be set up for moving the profile. Try again.");
+    expect(JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}").lockScreen?.enabled).toBe(false);
   }, 30_000);
 
   it("the card goes with the error it repeats: once the field is typed in again", async () => {
@@ -277,6 +371,11 @@ describe("a refused lock password in Add a device", () => {
 });
 
 describe("the floating card", () => {
+  // The card's own time runs on a fake clock that also keeps real time: `wait(ms)` passes it at once.
+  beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] }); });
+  afterEach(() => { vi.useRealTimers(); });
+  const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
   function Harness() {
     const notice = useToast(1_000);
     return <>
@@ -295,7 +394,7 @@ describe("the floating card", () => {
     expect(screen.queryByTestId("toast")).toBeNull();
     await user.click(screen.getByRole("button", { name: "show" }));
     expect(screen.getByTestId("toast")).toBeInTheDocument();
-    await act(() => new Promise((resolve) => setTimeout(resolve, 1_100)));
+    await wait(1_100);
     expect(screen.queryByTestId("toast")).toBeNull();
   });
 
@@ -303,16 +402,16 @@ describe("the floating card", () => {
     const { user } = renderApp(<Harness />);
     await user.click(screen.getByRole("button", { name: "show" }));
     await user.hover(screen.getByTestId("toast"));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 1_300)));
+    await wait(1_300);
     expect(screen.getByTestId("toast")).toBeInTheDocument();
     await user.unhover(screen.getByTestId("toast"));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 1_100)));
+    await wait(1_100);
     expect(screen.queryByTestId("toast")).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "show" }));
     await user.tab();
     expect(screen.getByTestId("toast-close")).toHaveFocus();
-    await act(() => new Promise((resolve) => setTimeout(resolve, 1_300)));
+    await wait(1_300);
     expect(screen.getByTestId("toast")).toBeInTheDocument();
   });
 
@@ -336,7 +435,7 @@ describe("the floating card", () => {
     }
     const { user } = renderApp(<Refusal />, { language: "ja" });
     await user.click(await screen.findByRole("button", { name: "show" }));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 1_500)));
+    await wait(1_500);
     expect(screen.getByTestId("toast")).toBeInTheDocument();
   });
 

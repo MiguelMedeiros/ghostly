@@ -17,11 +17,11 @@ const sure = (code: string): DetectLanguages => () => [{ code, probability: 0.95
 let chats = 0;
 
 /** A new chat's composer; `sends`: its Translate what I send, turned on before it opens. */
-function setup(translation: ComposerTranslation, sends = false) {
+function setup(translation: ComposerTranslation, sends = false, props: Partial<Parameters<typeof MessageInput>[0]> = {}) {
   const chat = `send-${++chats}`;
   if (sends) setTranslatesWhatISend(chat, true);
   const onSend = vi.fn(async () => null);
-  const view = renderApp(<MessageInput draftId={chat} onSend={onSend} translation={translation} />);
+  const view = renderApp(<MessageInput draftId={chat} onSend={onSend} translation={translation} {...props} />);
   return { ...view, onSend, field: screen.getByRole("textbox") };
 }
 
@@ -80,6 +80,28 @@ describe("Translate what I send", () => {
     await user.type(field, "ci vediamo domani{Enter}");
     await waitFor(() => expect(onSend).toHaveBeenCalledWith("ci vediamo domani"));
     expect(translate).not.toHaveBeenCalled();
+  });
+
+  it("a draft refused at once comes back to the field once", async () => {
+    const { user, field, onSend } = setup({ language: "it", translate: capitals(), detect: sure("it") }, true);
+    onSend.mockResolvedValueOnce("Ghostly is starting…" as never);
+    await user.type(field, "ci vediamo domani{Enter}");
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(field).toHaveValue("ci vediamo domani"));
+  });
+
+  it("in a group, a translation refused at once comes back once as the draft, with the members it named", async () => {
+    const { user, field, onSend } = setup({ language: "pt", translate: async () => ["fala com", "amanhã"], detect: sure("en") }, true,
+      { mentions: { candidates: [{ key: "bobkey", name: "Bob", tag: "bobk" }] } });
+    onSend.mockResolvedValueOnce("Chat has been burned" as never);
+    await user.type(field, "talk to @Bo");
+    await user.click(await screen.findByTestId("mention-option"));
+    await user.type(field, "tomorrow{Enter}");
+    const sent = ["fala com @Bob amanhã", [{ k: "bobkey", o: 9, l: 4 }], { translated: { to: "pt", original: "talk to @Bob tomorrow" } }];
+    await waitFor(() => expect(onSend.mock.calls).toEqual([sent]));
+    await waitFor(() => expect(field).toHaveValue("talk to @Bob tomorrow"));
+    await user.type(field, "{Enter}");
+    await waitFor(() => expect(onSend.mock.calls).toEqual([sent, sent]));
   });
 
   it("while the draft's language is read, a second Enter sends nothing more and an edited draft stays", async () => {

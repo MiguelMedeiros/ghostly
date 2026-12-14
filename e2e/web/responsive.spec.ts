@@ -81,8 +81,11 @@ async function deckCardProblems(page: Page, root: string): Promise<string[]> {
     const overlap = (a: DOMRect, b: DOMRect) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2;
     for (const face of document.querySelectorAll(`${selector} .deck-card[data-active=true] [data-deck=face]`)) {
       const card = face.getBoundingClientRect(), name = (face.closest("[data-testid]")?.getAttribute("data-testid") ?? "card") + ` ${Math.round(card.width)}px`;
+      // Hidden by a box around it: a narrow card keeps some lines for screen readers only (1 px, clipped), and the
+      // <bdi> holding such a line's text still measures its whole text.
+      const inHidden = (el: Element) => { for (let up = el.parentElement; up && up !== face; up = up.parentElement) if (!shown(up)) return true; return false; };
       // The elements that hold a line of text themselves, as shown.
-      const lines = [...face.querySelectorAll<HTMLElement>("*")].filter(el => shown(el) && [...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent!.trim()) && !el.closest("[aria-hidden=true]"));
+      const lines = [...face.querySelectorAll<HTMLElement>("*")].filter(el => shown(el) && [...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent!.trim()) && !el.closest("[aria-hidden=true]") && !inHidden(el));
       // Where the text itself is drawn (its box may be padded clear of the seal).
       const ink = (el: Element) => { const range = document.createRange(); range.selectNodeContents(el); const r = range.getBoundingClientRect(); const right = el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight); return new DOMRect(r.left, r.top, Math.min(r.right, right) - r.left, r.height); };
       for (const el of lines) {
@@ -441,6 +444,37 @@ test("a wallet's tabs read whole on a phone in every language, the icon above th
   await expect.poll(() => walletTabs(page), "the tabs at 1280px").toEqual({ problems: [], stacked: [false, false, false] });
   // The tab's name is still its label alone.
   await expect(page.getByTestId("wallet-history")).toHaveAccessibleName("السجل");
+});
+
+test("at a larger text size on a phone, a wallet's tabs and its invoice button read whole in every language", { tag: ["@feature:app.responsive", "@feature:app.i18n", "@feature:app.accessibility", "@feature:wallet.history"] }, async ({ peer }) => {
+  const alice = await peer("alice", { mobile: true, viewport: { width: 375, height: 667 } });
+  const { page } = alice;
+  await page.goto("/#/wallet");
+  await createWallet(alice, "cashu", "testnet");
+  // 150 % of the browser's text size, as its settings set it (rem follows it).
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Page.setFontSizes", { fontSizes: { standard: 24, fixed: 20 } });
+  await expect.poll(() => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))).toBe(24);
+  const problems: string[] = [];
+  for (const language of ["en", "pt", "es", "fr", "it", "ja", "zh", "ar"]) {
+    await page.goto("/#/settings/appearance");
+    await choose(page.getByTestId("settings-language"), language);
+    await page.goto("/#/wallet");
+    await openWallet(alice, "cashu-testnet");
+    await expect(page.getByTestId("wallet-history")).toBeVisible();
+    problems.push(...(await walletTabs(page)).problems.map((problem) => `${language}: ${problem}`));
+    // "Créer une facture Lightning": its words inside the button, on as many lines as they need.
+    const invoice = page.getByTestId("wallet-create-invoice");
+    await invoice.scrollIntoViewIfNeeded();
+    const out = await invoice.evaluate((button) => {
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      const ink = range.getBoundingClientRect(), box = button.getBoundingClientRect();
+      return ink.left < box.left - 1 || ink.right > box.right + 1 ? `"${button.textContent}" runs out of its button: ${Math.round(ink.width)} > ${Math.round(box.width)}` : "";
+    });
+    if (out) problems.push(`${language}: ${out}`);
+  }
+  expect(problems, "every label whole at 375px and 150 % text").toEqual([]);
 });
 
 /** Whether a control can be used where it is, without scrolling: in the window, and what a click there lands on. */

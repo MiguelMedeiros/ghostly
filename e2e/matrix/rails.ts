@@ -374,7 +374,14 @@ async function bdk(a: Actor, b: Actor): Promise<void> {
   bdkRegtest("ready");
   const panel = (p: Actor) => p.page.getByTestId("bitcoin-wallet");
   const balance = (p: Actor) => panel(p).getByTestId("bitcoin-balance");
-  const refreshed = async (p: Actor) => { await panel(p).getByRole("button", { name: either("Refresh now") }).click(); return amountIn(await balance(p).innerText()); };
+  // The panel shows the balance it had until the refresh ends (the button busy meanwhile): read at once, it was the one
+  // from before B's last payment (mx-12ea0748, 2026-11-15 and 11-21).
+  const refreshed = async (p: Actor) => {
+    const button = panel(p).getByRole("button", { name: either("Refresh now") });
+    await button.click();
+    await expect(button).not.toHaveAttribute("aria-busy", "true", { timeout: 60_000 });
+    return amountIn(await balance(p).innerText());
+  };
   const mine = () => { bdkRegtest("mine", "1"); };
   const address: Partial<Record<string, string>> = {};
   for (const p of [a, b]) {
@@ -408,10 +415,19 @@ async function bdk(a: Actor, b: Actor): Promise<void> {
   await requestInChat(a, b, { card: "bitcoin", amount: "2000", note: "bitcoin: A asks B", maxFee: "10000" }, mine);
 
   // B: 20,000 − 5,000 + 3,000 − 2,000 and its two fees; A: the rest, less its own two fees.
+  // Taken once two refreshes in a row agree and neither says unconfirmed.
   const settledBalance = async (p: Actor) => {
     await wallet(p, "bitcoin");
-    await expect.poll(async () => { mine(); await refreshed(p); return balance(p).innerText(); }, { timeout: 90_000, intervals: [3_000] }).not.toMatch(template("{{amount}} {{unit}} unconfirmed"));
-    return refreshed(p);
+    const unconfirmed = template("{{amount}} {{unit}} unconfirmed");
+    let last: number | undefined;
+    await expect.poll(async () => {
+      mine();
+      const sats = await refreshed(p);
+      const settled = sats === last && !unconfirmed.test(await balance(p).innerText());
+      last = sats;
+      return settled;
+    }, { timeout: 90_000, intervals: [3_000] }).toBe(true);
+    return last!;
   };
   const bFees = 16_000 - (await settledBalance(b));
   expect(bFees).toBeGreaterThan(0);
@@ -460,10 +476,13 @@ async function usdt(a: Actor, b: Actor): Promise<void> {
   // and one pass of the engine's 10 s payment check to see it.
   const confirmed = async (payer: Actor) => { await rpc("evm_mine"); await payer.page.waitForTimeout(11_000); };
   await bothWays(a, b, "usdt", [3, 2, 1, 1], confirmed);
+  // Each USDT request asks a little more than typed (under a thousandth): about n, either side of it. The balance is
+  // in the actor's language: a comma before the decimals in Portuguese ("3,000275").
+  const about = (n: number) => new RegExp(`^(${n - 1}[.,]99\\d*|${n}([.,]00\\d*)?) TEST-USDT`);
   await wallet(a, "usdt");
-  await expect(tokens(a), "10 in, 3 out, 2 out, 1 in, 1 in").toHaveText(/^7 TEST-USDT/, { timeout: 30_000 });
+  await expect(tokens(a), "10 in, 3 out, 2 out, 1 in, 1 in").toHaveText(about(7), { timeout: 30_000 });
   await wallet(b, "usdt");
-  await expect(tokens(b), "3 in, 2 in, 1 out, 1 out").toHaveText(/^3 TEST-USDT/, { timeout: 30_000 });
+  await expect(tokens(b), "3 in, 2 in, 1 out, 1 out").toHaveText(about(3), { timeout: 30_000 });
 }
 
 type Pair = { a: Actor; b: Actor };
