@@ -22,6 +22,12 @@ function CopyIcon() {
   return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2" /><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3" /></svg>;
 }
 
+/** How many members the group takes, and whether it is at that: the panel's "full" line and the Share dialog's hint read it. */
+function groupCap(group: GroupView) {
+  const cap = group.profile === "community" ? COMMUNITY_LIMITS.members : MAX_GROUP_MEMBERS;
+  return { cap, full: group.members.length >= cap };
+}
+
 /**
  * A group's link (`group-entry/1`) with everything to hand it out: the QR, the address, Copy and
  * Share, and what the link does. `large` is the screen a new group ends on and the header's Share
@@ -75,8 +81,7 @@ function LinkPanel({ group, large }: { group: GroupView; large: boolean }) {
     (on ? shareButton : enableButton).current?.focus();
   }, [on]);
   const community = group.profile === "community";
-  const cap = community ? COMMUNITY_LIMITS.members : MAX_GROUP_MEMBERS;
-  const full = group.members.length >= cap;
+  const { cap, full } = groupCap(group);
   const flash = (what: "copied" | "shared") => {
     setSaid(what); clearTimeout(saidTimer.current);
     saidTimer.current = setTimeout(() => setSaid(""), 2500);
@@ -193,6 +198,7 @@ export function GroupShareDialog({ group, created = false, onClose, returnFocus 
   // Done, the dialog's next stop, has it rather than the page.
   const done = useRef<HTMLButtonElement>(null);
   const linkOn = !!group.entryLink, wasOn = useRef(linkOn);
+  const { full } = groupCap(group);
   useEffect(() => {
     if (wasOn.current === linkOn) return;
     wasOn.current = linkOn;
@@ -204,8 +210,9 @@ export function GroupShareDialog({ group, created = false, onClose, returnFocus 
     <div className="mb-4 text-center">
       <GroupAvatar picture={group.picture} size={64} testId="group-share-avatar" className="mx-auto mb-3 bg-accent/15" />
       <h2 id={`${id}-title`} className="break-words text-lg font-semibold">{created ? (group.name ? withName(t("group.share.ready", { name: NAME }), group.name) : t("group.share.readyUnnamed")) : (group.name ? withName(t("group.share.title", { name: NAME }), group.name) : t("group.share.titleUnnamed"))}</h2>
-      {/* What opening the link does, while there is one: turned off under the open dialog, the panel says so instead. */}
-      {linkOn && <p className="mt-1 text-sm text-text-muted">{created ? t("group.share.createdHint") : t("group.share.hint")}</p>}
+      {/* What opening the link does, while there is one and room: turned off under the open dialog, or the group full,
+          the panel says so instead. */}
+      {linkOn && !full && <p className="mt-1 text-sm text-text-muted">{created ? t("group.share.createdHint") : t("group.share.hint")}</p>}
     </div>
     <GroupLinkPanel group={group} large />
     {/* The way out stays in view at the dialog's foot while the rest scrolls: on a phone it was under the fold. It is
