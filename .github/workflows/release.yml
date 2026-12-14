@@ -126,6 +126,8 @@ jobs:
       VITE_TRANSLATE: ${{ needs.guard.outputs.translate == 'true' && '1' || '' }}
       # Home's version link opens this release's page when the tag is the version the app runs (HomeProjectLinks.tsx).
       VITE_RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      # macOS runners default V8's old-space heap to 2 GiB, which workspace `tsc -b` now exceeds.
+      NODE_OPTIONS: "--max-old-space-size=4096"
     strategy:
       fail-fast: false
       matrix:
@@ -216,20 +218,30 @@ jobs:
       - name: Desktop build carries its Desktop wiring
         run: npm run build && npm run check:desktop-bundle
 
+      # The AppImage tools and runtime, pinned by SHA-256 in tools/scripts/appimage-tools.mjs: the bundler downloads
+      # only what is missing from its tools directory, and appimagetool takes the runtime from LDAI_RUNTIME_FILE.
+      - name: Pin the AppImage tools
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          node tools/scripts/appimage-tools.mjs prepare "${XDG_CACHE_HOME:-$HOME/.cache}/tauri" "$RUNNER_TEMP/appimage-runtime"
+          echo "LDAI_RUNTIME_FILE=$RUNNER_TEMP/appimage-runtime" >> "$GITHUB_ENV"
+
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Signs the bundles the app updates itself with. The app installs
           # nothing that does not verify against the public key it was built with.
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Not on Linux: there this step runs linuxdeploy and its plugins, and the AppImage, the one Linux updater
+          # bundle, is signed in its own step below.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ matrix.platform != 'ubuntu-22.04' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ matrix.platform != 'ubuntu-22.04' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           # The e2e suite's switch, empty here as in the web image: a release build refuses it anyway (apps/web/appsTestFlag.ts).
           VITE_APPS_TEST: ""
         with:
           # Updater bundles are made for releases only: an ordinary `tauri build`
-          # needs no signing key (apps/desktop/tauri.release.conf.json).
-          args: ${{ matrix.args }} --config apps/desktop/tauri.release.conf.json
+          # needs no signing key (apps/desktop/tauri.release.conf.json). Linux has no key here (above).
+          args: ${{ matrix.args }}${{ matrix.platform != 'ubuntu-22.04' && ' --config apps/desktop/tauri.release.conf.json' || '' }}
 
       # Without this the AppImage shows a blank window on Wayland desktops (issue #1). Still needed with
       # Tauri 2.12: linuxdeploy keeps bundling libwayland-cursor and libwayland-egl, and with those the
@@ -243,9 +255,14 @@ jobs:
           tools/scripts/appimage-drop-wayland-libs.sh target/release/bundle/appimage/*.AppImage
           tools/scripts/appimage-fix-freetype-colr.sh target/release/bundle/appimage/*.AppImage
 
-      # `tauri build` signed the AppImage before the repack above changed it, so that signature no longer
-      # matches and every installed Linux app would refuse the update (1.0.0 shipped that way). Sign the
-      # file that is published, bound to the app's version as `tauri build` does. The release job checks
+      # Nothing but the pinned tools ran, and the AppImage starts with the pinned runtime, before the key signs it.
+      - name: AppImage carries the pinned runtime
+        if: matrix.platform == 'ubuntu-22.04'
+        run: node tools/scripts/appimage-tools.mjs check "${XDG_CACHE_HOME:-$HOME/.cache}/tauri" "$LDAI_RUNTIME_FILE" target/release/bundle/appimage/*.AppImage
+
+      # Sign the file that is published, after the repack above: a signature made before it would no longer
+      # match, and every installed Linux app would refuse the update (1.0.0 shipped that way). Bound to the
+      # app's version as `tauri build` does. Only `tauri signer` runs with the key here. The release job checks
       # every signature again (tools/scripts/verify-updater-signatures.mjs).
       - name: Sign the repacked AppImage again
         if: matrix.platform == 'ubuntu-22.04'

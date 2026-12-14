@@ -432,6 +432,35 @@ describe("a folder kept past the page (File System Access)", () => {
     await vi.waitFor(() => expect(asked).toBe(2));
   });
 
+  it("one sheet at a time per app with the read-again one too: a pick while it is up is too-fast, and a list while a pick's is up asks on a later list", async () => {
+    const { state, store } = await pickedOnce();
+    state.permission = "prompt";
+    const dialogs = () => document.querySelectorAll("[role=dialog]").length;
+    const next = webLinkedFiles({ text: () => text, store, picker: async () => null });
+    const listed = next.list(REF, "Cinema");
+    await shown("[data-testid=app-files-again]");
+    // Its Allow under the pick's Cancel would take the second click of a double click.
+    const second = next.pick(REF, "Cinema", { folder: true, accept: [] }).then(() => "picked", (error: Error) => error.message);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(dialogs()).toBe(1);
+    expect(await second).toMatch(/^too-fast: /);
+    (document.querySelector("[data-testid=app-files-cancel]") as HTMLButtonElement).click();
+    await listed;
+
+    // The other order: a pick's sheet up, then the app's first list.
+    const later = webLinkedFiles({ text: () => text, store, picker: async () => null });
+    const pick = later.pick(REF, "Cinema", { folder: true, accept: [] });
+    await shown("[data-testid=app-files-sheet]");
+    expect((await later.list(REF, "Cinema")).every((e) => !e.available)).toBe(true);
+    expect(dialogs()).toBe(1);
+    (document.querySelector("[data-testid=app-files-cancel]") as HTMLButtonElement).click();
+    await expect(pick).rejects.toThrow(/^cancelled: /);
+    // Not asked yet on this page: the next list asks.
+    void later.list(REF, "Cinema");
+    await shown("[data-testid=app-files-again]");
+    expect(dialogs()).toBe(1);
+  });
+
   it("a file that changed since it was picked reads as changed, one that went as gone", async () => {
     const { store, entries } = await pickedOnce();
     const state = { permission: "granted" as PermissionState, asked: 0 };

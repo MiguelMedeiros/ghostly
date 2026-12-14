@@ -120,7 +120,9 @@ export function webPerson(actor: Actor): Person {
     snapshot: () => page().evaluate(() => document.body.innerText),
     connection: async () => (await page().getByTestId("connection-options").getAttribute("aria-label")) ?? "",
     preferTransport: async (preferred, fallback) => {
-      await page().getByTestId("connection-options").click();
+      const menu = page().getByTestId("connection-menu"), trigger = page().getByTestId("connection-options");
+      if ((await menu.getAttribute("open")) === null) await trigger.click();
+      if ((await menu.getAttribute("open")) === null) await trigger.click();
       const dialog = page().getByRole("dialog", { name: "Connection options" });
       const offered: string[] = [];
       for (const name of ["WebRTC", "Iroh", "HyperDHT"]) if (await dialog.getByRole("radio", { name, exact: true }).isEnabled()) offered.push(name);
@@ -277,7 +279,8 @@ export async function desktopPerson(name: string, options: {
     snapshot: () => run<string>(`return document.body.innerText;`),
     connection: async () => (await app().attribute('[data-testid="connection-options"]', "aria-label")) ?? "",
     preferTransport: async (preferred, fallback) => {
-      await app().click('[data-testid="connection-options"]');
+      if ((await app().attribute('[data-testid="connection-menu"]', "open")) === null) await app().click('[data-testid="connection-options"]');
+      if ((await app().attribute('[data-testid="connection-menu"]', "open")) === null) await app().click('[data-testid="connection-options"]');
       // Clicked from the page, as a person's tap lands: the options are buttons with role=radio, the switch a
       // transparent input over its label. What they show checked is the engine's state, drawn back.
       const input = (selector: string) => `(document.querySelector('[data-testid="connection-menu"]') ?? document).querySelector(${JSON.stringify(selector)})`;

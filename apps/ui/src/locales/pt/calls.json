@@ -80,7 +80,8 @@
     "start": "Iniciar chamada",
     "unreachable": "Não foi possível alcançar a chamada do grupo",
     "volumeNote": "Só você ouve a mudança. Em 0 fica silenciado para você.",
-    "volumeOf": "Volume de {{name}}"
+    "volumeOf": "Volume de {{name}}",
+    "yourScreen": "Sua tela"
   },
   "incomingAudio": "Chamada de áudio recebida...",
   "incomingVideo": "Chamada de vídeo recebida...",
