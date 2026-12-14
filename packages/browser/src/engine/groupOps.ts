@@ -14,7 +14,7 @@ import { fetchGroupCallOccupancy, fetchGroupCallToken, groupCallSfu, groupCallSt
 import type { GroupP2PCallPresence, GroupP2PCallSignal, MessageFile, Settings, StoredLink, StoredMessage } from "../shared/types";
 import { withoutFrame } from "../shared/messageChanges";
 import { patchRemoval, removalRow, withRemoval } from "./removals";
-import { Groups, otherEndSeen, pinKey, reactionKey } from "./groups";
+import { GROUP_BOOT_WINDOW, Groups, otherEndSeen, pinKey, reactionKey } from "./groups";
 import { GroupPayments, paymentsMembership } from "./groupPayments";
 import { groupReactionsToResend, latestReaction, type ReactionOutcome } from "./reactions";
 import { GroupEdits } from "./groupEdits";
@@ -140,7 +140,7 @@ export class GroupOps {
     // Its packet is newer than the moment the edge was last up (when this device first read it, so both times are this clock's).
     linkBack: linkId => { const live = this.node.links.get(linkId); return !!live?.lastSyncAt && !!live.presence?.online && presenceSeenAt(live.presence) > live.lastSyncAt; },
     publish: (identity, records, background, door, back) => this.node.groupTransport.publish(identity, records, { background, door, back }),
-    resolve: async (pubKeyZ32, background, door, back) => (await this.node.groupTransport.resolve(pubKeyZ32, { background, door, back }))?.records ?? null,
+    resolve: async (pubKeyZ32, background, door, back, bell) => (await this.node.groupTransport.resolve(pubKeyZ32, { background, door, back, bell }))?.records ?? null,
     readHeldBackFor: pubKeyZ32 => this.node.groupTransport.readHeldBackFor?.(pubKeyZ32),
     expectPeer: linkId => this.node.links.get(linkId)?.link?.expectPeer(),
     signalIn: (linkId, payload, direct) => !!this.node.links.get(linkId)?.carried?.accept(payload, direct),
@@ -231,10 +231,10 @@ export class GroupOps {
         const updated = await this.node.storage.patchMessage(chat, id, change);
         if (updated?.sender === "peer") {
           if (updated.card?.kind === "escrow") {
-            void this.node.escrowOps.onPeerCardObserved(chat, updated.card).catch(() => {});
+            void this.node.escrowOps.onPeerCardObserved(updated, updated.card).catch(() => {});
           }
           if (typeof updated.text === "string" && updated.text.includes("```pls-escrow-card")) {
-            void this.node.escrowOps.onPeerTextCardEdited(chat, updated.text).catch(() => {});
+            void this.node.escrowOps.onPeerTextCardEdited(updated).catch(() => {});
           }
         }
         return updated;
@@ -250,6 +250,9 @@ export class GroupOps {
     // Removed, say: an edit or a removal is refused with the reason the group shows, as a reaction or a pin is.
     notMember: groupId => this.groups.view(groupId)?.statusReason,
     send: (groupId, edit, to) => this.groups.sendEdit(groupId, edit, to),
+    keptPending: groupId => this.groups.pendingEdits(groupId),
+    newest: async chat => [...(await this.node.storage.getMessagePage(chat, { limit: GROUP_BOOT_WINDOW })).messages, ...this.groupRemovalRows(chat)],
+    keepPending: (groupId, ids) => this.groups.keepPendingEdits(groupId, ids),
     remove: (chat, id) => this.node.forgetGroupMessage(chat, id),
     removeMine: async (chat, message, removal) => {
       const groupId = chat.slice("group:".length);
@@ -343,7 +346,8 @@ export class GroupOps {
       if (!link) throw new Error("You are offline");
       link.sendGroupFrame(frame);
     },
-    messages: groupId => this.node.storage.getMessages(`group:${groupId}`),
+    // Read first when an edge opens, as my reactions there are: one read of the whole history for both.
+    messages: groupId => this.edgeOpenHistory(`group:${groupId}`),
     putMessage: async message => {
       // A note is written again as its payment moves on: it keeps the place it took when it first came here, and a
       // member's takes that place as any received row does, never the time the member's clock said.
@@ -425,7 +429,11 @@ export class GroupOps {
   }
 
   inviteToGroup({ groupId, linkId }: { groupId: string; linkId: string }): Promise<void> {
-    if (!this.node.links.get(linkId)?.stored.profile || this.node.links.get(linkId)?.stored.group) throw new Error("Invite a paired contact");
+    const live = this.node.links.get(linkId);
+    if (!live?.stored.profile || live.stored.group) throw new Error("Invite a paired contact");
+    // A chat stopped on a key change: nothing goes to that contact until the person acts, an invitation neither.
+    const stop = this.node.chatOps.chatStopped(live);
+    if (stop) throw new Error(stop);
     return this.groups.invite(groupId, linkId);
   }
 
@@ -448,6 +456,12 @@ export class GroupOps {
   async enableGroupLink({ groupId, reset }: { groupId: string; reset?: boolean }): Promise<{ link: string }> { return { link: await this.groups.enableLink(groupId, reset === true) }; }
 
   disableGroupLink({ groupId }: { groupId: string }): Promise<void> { return this.groups.disableLink(groupId); }
+
+  /**
+   * How many edges took the community's new link (or the link turned off) made here in this run, or null when none was
+   * made (or the group is private): what `group link --reset` and `--off` wait for.
+   */
+  groupLinkTaken({ groupId }: { groupId: string }): number | null { return this.groups.linkTaken(groupId); }
 
   async joinGroupByLink({ link }: { link: string }): Promise<{ groupId: string }> {
     if (typeof link !== "string") throw new Error("This is not a link to a group");
