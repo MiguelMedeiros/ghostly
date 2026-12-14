@@ -8,7 +8,7 @@ import { heardCallSignal } from "@ghostly/core";
 import type { EngineState, LinkView } from "@ghostly/browser/shared/types";
 import packageJson from "../package.json" with { type: "json" };
 import type { ApiContext } from "../src/apiKit";
-import { CALL_METHODS } from "../src/calls/api";
+import { CALL_LOOKUPS, CALL_METHODS } from "../src/calls/api";
 import { CallManager } from "../src/calls/manager";
 import { greeting, newDaemonSecret, proof } from "../src/daemonProof";
 import { privateFolder } from "../src/privateFolder";
@@ -55,6 +55,13 @@ describe("an empty call ref over the socket", () => {
       expect(calls.list().map((c) => c.call)).toEqual([id]);
     }
     await calls.stopAll();
+  });
+
+  it("a one-shot's hangup lookup refuses call \"\" or blank before any chat starts", () => {
+    const named = vi.fn();
+    const ctx = { calls: { named } } as unknown as ApiContext;
+    for (const call of ["", " "]) expect(() => CALL_LOOKUPS["call.hangup"](ctx, { call })).toThrow(expect.objectContaining({ code: "bad_request" }));
+    expect(named).not.toHaveBeenCalled();
   });
 
   it("left out, the only call is still the one meant", async () => {

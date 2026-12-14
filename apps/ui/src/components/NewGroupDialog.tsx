@@ -69,12 +69,12 @@ export function NewGroupDialog({ onClose, onCreated, returnFocus }: { onClose():
     catch (e) { setError(e instanceof Error ? problemText(e, t) : { tone: "error", title: t("group.create.failed") }); setBusy(false); }
   };
   return createPortal(<dialog ref={dialog} {...backdrop} onCancel={e => { e.preventDefault(); onClose(); }} aria-labelledby={`${id}-title`} data-testid="new-group-dialog"
-    className="m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
+    className="m-auto w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))] max-w-sm max-h-[min(90dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
     <h2 id={`${id}-title`} className="text-base font-semibold">{t("group.create.title")}</h2>
     <p className="mt-1 text-sm text-text-muted">{t("group.create.hint")}</p>
     <form className="mt-4" onSubmit={e => { e.preventDefault(); void submit(); }}>
       <input ref={input} value={name} {...nameField} placeholder={t("group.rename.label")} aria-label={t("group.rename.label")} data-testid="new-group-name"
-        className="w-full rounded-lg bg-input-bg border border-field-border px-3 py-2 text-sm text-text-primary placeholder-text-muted focus:outline-none focus:border-accent focus:ring-2 focus:ring-focus-ring" />
+        className="w-full rounded-lg bg-input-bg border border-field-border px-3 py-2 text-sm text-text-primary placeholder-text-muted focus:outline-none focus:border-accent focus:ring-2 focus:ring-focus-ring touch:min-h-11" />
       <div role="radiogroup" aria-label={t("group.create.kind")} className="mt-3 grid gap-2">
         {kinds(t).map(k => <label key={k.kind} data-testid={`new-group-kind-${k.kind}`}
           className={`flex cursor-pointer gap-3 rounded-lg border px-3 py-2.5 transition-colors ${kind === k.kind ? "border-accent bg-accent/10" : "border-border hover:bg-surface-hover"}`}>
@@ -85,11 +85,11 @@ export function NewGroupDialog({ onClose, onCreated, returnFocus }: { onClose():
       {noLinks && <p className="mt-3 rounded-lg border border-border px-3 py-2 text-xs text-text-muted" data-testid="new-group-no-webrtc">
         <span className="block text-sm font-semibold text-text-primary">{t("group.connection.noWebrtc")}</span>{noLinksHint}</p>}
       {error && <Notice problem={error} className="mt-2 text-sm" />}
-      <div className="mt-5 flex justify-end gap-2">
+      <div className="mt-5 flex flex-wrap justify-end gap-2">
         <button type="button" onClick={onClose} className="min-h-11 rounded-lg px-4 text-sm hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">{t("common.cancel")}</button>
         {/* While it works, a press does nothing; not disabled, which would drop the focus to the page (and keep it there if refused). */}
         <button type="submit" disabled={!named || noLinks} aria-disabled={busy || undefined} aria-busy={busy || undefined} data-testid="new-group-create"
-          className="min-h-11 rounded-lg bg-accent px-4 text-sm font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] disabled:opacity-40 aria-disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent">{t("group.create.create")}</button>
+          className="min-h-11 rounded-lg bg-accent px-4 text-sm font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] disabled:opacity-40 aria-disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent">{t("group.create.create")}</button>
       </div>
     </form>
     {secret && <SecretGuardDialog finding={secret} onCancel={() => setSecret(null)} onConfirm={() => { setSecret(null); void submit(true); }} />}

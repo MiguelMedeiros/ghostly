@@ -24,7 +24,7 @@ describe("settings get", () => {
     const dir = home("settings-get-fresh");
     const shown = ok(await ghostly(["--home", dir, "settings", "get"]));
     expect(Object.keys(SETTABLE).filter((key) => !Object.hasOwn(shown, key))).toEqual([]);
-    expect(shown).toMatchObject({ sendTyping: true, autoDownloads: true, serveFiles: true, shareProfile: true, publicProfiles: true, daemonPresence: false, hyperdhtRelay: "" });
+    expect(shown).toMatchObject({ sendTyping: true, autoDownloads: true, serveFiles: true, shareProfile: true, publicProfiles: true, daemonPresence: false, escrowMainnetBeta: false, hyperdhtRelay: "" });
     expect(Array.isArray(shown.irohRelays) && shown.irohRelays.length > 0).toBe(true);
     expect(pretty(await ghostly(["--home", dir, "--pretty", "settings", "get"]))).toEqual(shown);
   });
@@ -40,6 +40,9 @@ describe("settings get", () => {
       ...["publicProfiles", "online", "shareProfile", "sendTyping", "autoDownloads", "serveFiles"].flatMap((key) => [[key, false], [key, true]] as [string, boolean][]),
       // Off by default: turned on, then back off.
       ["daemonPresence", true], ["daemonPresence", false],
+      ["escrowAutoApproveSats", 5000], ["escrowAutoApproveSats", 0],
+      ["escrowOwnerChat", "owner"], ["escrowOwnerChat", ""],
+      ["escrowMainnetBeta", true], ["escrowMainnetBeta", false],
     ];
     // Each key of the table is set at least once.
     expect([...new Set(values.map(([key]) => key))].sort()).toEqual(Object.keys(SETTABLE).sort());

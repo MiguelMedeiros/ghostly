@@ -71,6 +71,18 @@ export function pinWaitsNote(chat: DhtOnly, ref: string, remove: boolean): strin
 }
 
 /**
+ * Why my removal of a message (`message delete --everyone`) in a 1:1 chat waits, or undefined: it goes on the live
+ * session only (WISP 400 § Delete for everyone, core `sendEdit`), never over the DHT, as a pin's. A `--wait confirmed`
+ * timeout says it in its words (api.ts `removalWaitsLive`): it said the removal still goes by itself, and it never went
+ * while the chat stayed on the DHT only. One still unconfirmed a week after the delete is given up (`RESEND_POLICY`'s
+ * window, engine `EditQueue`), so the words say that bound too, as the app's dialog does.
+ */
+export function removalWaitsNote(chat: DhtOnly, ref: string): string | undefined {
+  const who = dhtOnlyWho(chat, ref);
+  return who && `Its removal goes only on a live session and is given up a week after the delete, and ${who}`;
+}
+
+/**
  * Why a file in a 1:1 chat waits, or undefined: its bytes go on the live session only (files/3), never over the DHT,
  * as a pin's. A `--wait sent` or `file wait` timeout says it in its words (files.ts `fileWaitsLive`): they said it
  * still goes by itself, or that it waited for a connection to the contact, and it never went while the chat stayed on
@@ -100,6 +112,8 @@ function oneShotWait(method: string, params: Record<string, unknown>): string | 
     case "task.update": case "routine.update": return group ? undefined : "confirmed";
     case "chat.react": return "confirmed";
     case "group.react": return "sent";
+    // A community's link replaced or turned off (groupAdmin.ts); a private group's answers at once.
+    case "group.link": return params.reset === true || params.on === false ? "sent" : undefined;
     case "chat.pin": return group ? "sent" : "confirmed";
     case "chat.delete": return params.everyone !== true ? undefined : group ? "sent" : "confirmed";
     default: return undefined;
@@ -120,6 +134,7 @@ function waitOf(method: string, params: Record<string, unknown>, mode: "daemon" 
  */
 export function waitsFor(method: string, params: Record<string, unknown>): number | undefined {
   if (method === "chat.wait") return 60;
+  if (method === "companion.sync") return 15;
   if (method === "file.wait" || (method === "file.save" && params.wait === true) || (method === "file.send" && params.wait === "sent")) return 300;
   // send, edit, forward, a button, a task or routine card: `--wait sent|confirmed|delivered`, 30 s each.
   if (typeof params.wait === "string" && params.wait !== "none") return 30;
@@ -179,6 +194,10 @@ export function waitNotice(method: string, given: Record<string, unknown>, mode:
   if (method === "chat.wait") {
     const chat = word(params.chat) ?? "the chat", state = chatState(word(params.until) ?? "live");
     return { waiting: `waiting for chat ${chat} ${state.to} (${upTo})`, stopped: `chat ${chat} ${state.not}` };
+  }
+  if (method === "companion.sync") {
+    const peer = word(params.device) ?? "enrolled sibling devices";
+    return { waiting: `waiting for companion sync with ${peer} (${upTo})`, stopped: `companion sync with ${peer} stopped before finishing` };
   }
   if (method === "file.wait" || method === "file.save") {
     const file = word(params.file) ?? "the file";

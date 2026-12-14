@@ -1,4 +1,4 @@
-import { bool, list, onlyKeys, str, type Method, type Params } from "../apiKit";
+import { bool, list, onlyKeys, str, type Lookup, type Method, type Params } from "../apiKit";
 import { CliError } from "../errors";
 
 /**
@@ -11,6 +11,14 @@ function callRef(params: Params): string | undefined {
   if (typeof call === "string" && !call.trim()) throw new CliError("bad_request", `call ${JSON.stringify(call)} names no chat or call: name one, or leave it out for the only call`);
   return str(params, "call");
 }
+
+/**
+ * What a one-shot looks up before any chat starts (api.ts `startOnceFound`): `hangup`'s call or chat, when it names one.
+ * A chat named is the one whose call it hangs up: its id is what starts. A blank one is refused here, before any starts.
+ */
+export const CALL_LOOKUPS: Record<string, Lookup> = {
+  "call.hangup": (ctx, params) => { const ref = callRef(params); return ref ? ctx.calls.named(ref) : undefined; },
+};
 
 /** Voice calls (WISP 1100 § Calls): the API methods. The audio itself goes over each call's own socket. */
 export const CALL_METHODS: Record<string, Method> = {

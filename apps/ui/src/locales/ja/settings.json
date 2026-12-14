@@ -1,6 +1,13 @@
 {
   "about": "アプリについて",
   "appearance": "外観",
+  "blocked": {
+    "hint": "チャットのメニューから連絡先をブロックできます。相手が送ったものは、あなたのどのデバイスにも届きません。",
+    "none": "ブロック中の連絡先はありません",
+    "title": "ブロック中の連絡先",
+    "unblock": "ブロック解除",
+    "unblockLabel": "{{name}} のブロックを解除"
+  },
   "changePassword": "パスワードを変更",
   "chatListDensities": {
     "comfortable": "ゆったり",
@@ -62,6 +69,15 @@
   "deleteAllChatsConfirm": "{{count}}件のチャットをすべて削除しますか?",
   "deleteAllChatsConfirm_one": "{{count}}件のチャットを削除しますか?",
   "deleteAllChatsHint": "メッセージとファイルは削除されます。設定とウォレットは残ります。",
+  "escrowMainnetBeta": "保護決済: Mainnet (Beta)",
+  "escrowMainnetBetaAck": "リカバリーシードのバックアップを確認し、Mainnet (Beta) 契約が実際の Bitcoin (bc1p...) をロックすることを理解しました。",
+  "escrowMainnetBetaBadge": "MAINNET BETA",
+  "escrowMainnetBetaConfirm": "Mainnet (Beta) を有効にする",
+  "escrowMainnetBetaDialogBody": "Mainnet (Beta) を有効にすると、このプロフィールで実際の Bitcoin (bc1p...) を使用する 2-of-3 Taproot 保護決済契約の作成、参加、入金が可能になります。オンチェーン送金は取り消しできず、マイナー手数料がかかります。",
+  "escrowMainnetBetaDialogSeed": "Mainnet 契約へ入金する前に、Ghostly プロフィールのバックアップと Bitcoin ウォレットのリカバリーシードが安全に保管されていることを確認してください。",
+  "escrowMainnetBetaDialogTitle": "Mainnet (Beta) の保護決済を有効にしますか？",
+  "escrowMainnetBetaHint": "実際の Bitcoin (bc1p...) を使った 2-of-3 Taproot エスクロー契約を許可します（初期設定はオフ）。",
+  "escrowSection": "保護決済",
   "groupDownloads": {
     "always": "常に",
     "hint": "ボイスメッセージと小さなファイル",
@@ -156,12 +172,14 @@
   "searchEmpty": "一致する設定はありません",
   "searchWords": {
     "account": "アカウント",
+    "blocked": "ブロック、ブロック中、ブロック解除、連絡先、無視",
     "camera": "ビデオ、ウェブカメラ",
     "chatList": "コンパクト、ゆったり、行",
     "clearData": "リセット、消去、初期化",
     "colour": "色、アクセント、テーマ",
     "deleteChats": "消去、履歴",
     "domains": "DNS、DoH",
+    "escrowMainnetBeta": "エスクロー, メインネット, ビットコイン, 保護決済, taproot, multisig, pls",
     "groupDownloads": "自動, 自動ダウンロード, メディア, Wi-Fi, モバイルデータ, ボイスメッセージ, ファイル, グループ",
     "language": "翻訳、ロケール",
     "linkPreviews": "リンク、URL",
