@@ -12,7 +12,7 @@ import { useGroupCallDevices } from "../hooks/useCallDevices";
 import { useHandler } from "../hooks/useHandler";
 import { useCallService } from "../lib/callService";
 import { useCallOnLockScreen } from "../lib/callUnderLock";
-import { askGroupCallPass, groupCallProblem, passRefreshInMs, passRefused, type GroupCallPass } from "../lib/groupCallPass";
+import { askGroupCallPass, groupCallOf, groupCallProblem, passRefreshInMs, passRefused, type GroupCallPass } from "../lib/groupCallPass";
 import { focus } from "../lib/connection";
 import { askGroupCallKey, canSealCallMedia, groupCallSealed, groupCallSealProblem } from "../lib/groupCallPass";
 import { useEngineValue } from "../lib/engineState";
@@ -57,7 +57,10 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
    * The newest pass, asked again before it runs out, for joining the same room again while in the call (`newest`).
    * Join call never takes it: each asks the node, which applies what the admin did since (WISP 602 § Moderation).
    */
-  const held = useRef<{ pass: GroupCallPass; until: number } | null>(null);
+  const held = useRef<{ pass: GroupCallPass; until: number; sfu: string | undefined } | null>(null);
+  const sfu = groupCallOf(group)?.sfu;
+  const sfuNow = useRef(sfu);
+  sfuNow.current = sfu;
   const [asking, setAsking] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [askEnd, setAskEnd] = useState(false);
@@ -101,10 +104,13 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
 
   useEffect(() => { if (!relayOnly) setNoRelay(false); }, [relayOnly]);
 
-  const hold = (pass: GroupCallPass) => { held.current = { pass, until: Date.now() + pass.expiresIn * 1000 }; };
-  const enter = (pass: GroupCallPass) => {
+  const hold = (pass: GroupCallPass, from: string | undefined) => { held.current = { pass, until: Date.now() + pass.expiresIn * 1000, sfu: from }; };
+  /** The node the room was joined through: the in-call refresh asks only that one. */
+  const joinedFrom = useRef<string | undefined>(undefined);
+  const enter = (pass: GroupCallPass, from: string | undefined) => {
     // A 1:1 call answered while the pass was asked for: it ends first, as on pressing Join call, and the node is asked again then.
     if (otherCallOn(key)) return setAskEnd(true);
+    joinedFrom.current = from;
     if (!relayOnly || groupCallRelayConfig(pass.iceServers).iceServers?.length) return setJoined(pass);
     setNoRelay(true);
     setProblem(noRelayProblem);
@@ -113,12 +119,14 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
     setProblem(null);
     if (unsealable) return setProblem(noSealingProblem);
     if (sealed && !(await takeKey())) return;
+
     setAsking(true);
     try {
+      const from = sfu;
       const pass = await askGroupCallPass(groupId);
       setRemoved(false);
-      hold(pass);
-      enter(pass);
+      hold(pass, from);
+      enter(pass, from);
     } catch (cause) {
       setProblem(removed && passRefused(cause) ? removedProblem : groupCallProblem(cause, t));
     } finally {
@@ -151,15 +159,22 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
   // Only the group's admin moderates its call; the node checks it again on its roster.
   const moderator = group.isAdmin ? { groupId, inGroup } : undefined;
 
+  // The next pass is asked only of the node the room was joined through: another one the admin names meanwhile is
+  // asked on the next Join call, after Hide my IP's question for it, never by this refresh on its own.
   useEffect(() => {
     if (!joined) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     const ask = async () => {
+      const from = sfuNow.current;
+      if (from !== joinedFrom.current) {
+        timer = setTimeout(ask, REFRESH_RETRY_MS);
+        return;
+      }
       try {
         const pass = await askGroupCallPass(groupId);
         if (!live) return;
-        hold(pass);
+        hold(pass, from);
         timer = setTimeout(ask, passRefreshInMs(pass.expiresIn));
       } catch {
         if (live) timer = setTimeout(ask, REFRESH_RETRY_MS);

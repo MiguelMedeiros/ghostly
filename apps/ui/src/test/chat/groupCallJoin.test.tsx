@@ -512,6 +512,41 @@ describe("Join call with Hide my IP from contacts on", () => {
     expect(FakeRoom.rooms).toHaveLength(1);
   });
 
+  it("in the call, a node the admin names meanwhile is not asked for the next pass: the yes was for the one joined", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let n = 0;
+    answerPass(() => pass({ token: `pass-${++n}`, iceServers: [TURN] }));
+    const group = community({ id: "group-node-mid-call" });
+    const { user, rerender } = hideIp(group);
+    await user.click(screen.getByTestId("group-call-join"));
+    await user.click(screen.getByTestId("group-call-hide-ip-confirm"));
+    await waitFor(() => expect(FakeRoom.rooms[0]?.connect).toHaveBeenCalled());
+    expect(passAsks()).toHaveLength(1);
+
+    const moved = { ...group, call: { sfu: "https://call.example.com" } };
+    act(() => fakeEngine.update({ groups: [moved] }));
+    rerender(<GroupCallButton group={moved} loadLivekit={loadLivekit} />);
+    // Past the refresh and its retries: the device reached no node it wasn't let to.
+    await act(async () => { await vi.advanceTimersByTimeAsync(541_000 + 90_000); });
+    expect(passAsks()).toHaveLength(1);
+    expect(FakeRoom.rooms).toHaveLength(1);
+    expect(screen.getByTestId("group-call")).toBeInTheDocument();
+
+    // The admin names the joined node again: the refresh asks it.
+    act(() => fakeEngine.update({ groups: [group] }));
+    rerender(<GroupCallButton group={group} loadLivekit={loadLivekit} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    expect(passAsks()).toHaveLength(2);
+
+    // Left, Join call on the new node asks first.
+    await user.click(screen.getByTestId("group-call-leave"));
+    act(() => fakeEngine.update({ groups: [moved] }));
+    rerender(<GroupCallButton group={moved} loadLivekit={loadLivekit} />);
+    await user.click(screen.getByTestId("group-call-join"));
+    expect(screen.getByTestId("group-call-hide-ip")).toBeInTheDocument();
+    expect(passAsks()).toHaveLength(2);
+  });
+
   it("stays off, saying why, when the node gives no relay to go through", async () => {
     answerPass(() => pass({ iceServers: [{ urls: "stun:sfu.ghostly.test:3478" }] }));
     const { user } = hideIp(community({ id: "group-no-relay" }));
