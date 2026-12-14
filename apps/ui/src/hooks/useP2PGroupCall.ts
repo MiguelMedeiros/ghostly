@@ -1012,7 +1012,7 @@ export function useP2PGroupCall(port: P2PGroupCallPort | null): GroupCall {
 
   // One object while nothing in it changes: the call's window (`GroupCallView`) is drawn again only when it does.
   return useMemo(
-    () => ({ ...state, status, error, removedByAdmin: false, joinedElsewhere: false, joinAsking, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave }),
+    () => ({ ...state, status, reconnecting: false, error, removedByAdmin: false, joinedElsewhere: false, joinAsking, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave }),
     [state, status, error, joinAsking, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave],
   );
 }

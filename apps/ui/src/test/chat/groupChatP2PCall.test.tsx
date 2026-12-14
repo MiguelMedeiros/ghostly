@@ -39,7 +39,7 @@ vi.mock("../../hooks/useP2PGroupCall", async (load) => {
         return () => { mesh.ends++; };
       }, [joined]);
       return {
-        participants: [], activeSpeaker: null, status: !joined ? "idle" : mesh.failed ? "failed" : left ? "left" : "connected", error: null, removedByAdmin: false, joinedElsewhere: false, joinAsking: false, micTrack: null,
+        participants: [], activeSpeaker: null, status: !joined ? "idle" : mesh.failed ? "failed" : left ? "left" : "connected", reconnecting: false, error: null, removedByAdmin: false, joinedElsewhere: false, joinAsking: false, micTrack: null,
         local: { identity: ME, name: "Me", mic: true, camera: false, screen: false, speaking: false, tracks: {} },
         toggleMic: async () => {}, toggleCamera: async () => {}, toggleScreen: async () => {}, switchMicrophone: async () => {}, switchCamera: async () => {}, leave: async () => { mesh.leaves++; setLeft(true); },
       };
