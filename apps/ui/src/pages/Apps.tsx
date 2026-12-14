@@ -20,7 +20,7 @@ import { AppChatPicker } from "../components/apps/AppChatPicker";
 import { StudioLoading } from "../components/apps/StudioLoading";
 import { NAME, withName } from "../components/apps/aroundName";
 import { useAppsState } from "../lib/apps/flag";
-import { appStopped, refreshInstalledApps, refreshInstalledAppsAfter, useBuiltInApps, useInstalledApps, useInstalledAppsFailure } from "../lib/apps/installed";
+import { appStopped, appsTold, refreshInstalledApps, refreshInstalledAppsAfter, useBuiltInApps, useInstalledApps, useInstalledAppsFailure } from "../lib/apps/installed";
 import { useTryAgain } from "../lib/apps/tryAgain";
 import { kept } from "../lib/apps/kept";
 import { openApp, type OpenAppOptions } from "../lib/apps/open";
@@ -312,7 +312,8 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
   alone: boolean;
   installed: readonly InstalledAppView[];
   onInstall: (store: string, listing: AppListing) => void;
-  onChanged: () => void;
+  /** The store changed: `before`, what `appsTold` said as the change began. */
+  onChanged: (before?: number) => void;
   /** Removed: its block, and the Remove that had the focus, are about to go. */
   onRemoved: (store: string) => void;
   onError: (e: unknown) => void;
@@ -323,10 +324,12 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
 }) {
   const { t } = useI18n();
   // Its apps show from the start when it is the only store or lists a few: nothing told a person on a phone that the
-  // name opens them. Once the person closed or opened it, that stays.
+  // name opens them. Once the person closed or opened it, that stays; so does how it was first shown with its apps: a read
+  // that found a seventh (the update check as the page opens, a Refresh) closed it by itself, the focus on an Install with it.
   const [chosen, setChosen] = useState<boolean | null>(null);
   const listed = useMemo(() => listedOf(store), [store]);
-  const open = chosen ?? (listed.length > 0 && (alone || listed.length <= LISTING_FEW));
+  if (chosen === null && listed.length > 0) setChosen(alone || listed.length <= LISTING_FEW);
+  const open = chosen ?? false;
   const [busy, setBusy] = useState(false);
   // Which button started the work in progress: that one shows it is going (Refresh, Remove).
   const [pending, setPending] = useState<"refresh" | "remove" | null>(null);
@@ -346,7 +349,8 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
     setBusy(true); setPending(which);
     // A store removed meanwhile (another tab): said so, and the stores read again, so its block goes rather than staying
     // to say it at each Refresh. The button that had the focus goes with it, as after a Remove here: removed, too.
-    try { await call(); done?.(); onChanged(); } catch (e) {
+    const before = appsTold();
+    try { await call(); done?.(); onChanged(before); } catch (e) {
       onError(e);
       if (appErrorCode(e) === "no-store") { onRemoved(store.key); onChanged(); }
     } finally { setBusy(false); setPending(null); }
@@ -617,20 +621,40 @@ export function Apps() {
 
   // A store that reads as before stays the object held, and the list held when all do: the update check and each
   // Refresh read every store again, and a store's block draws its listings again only when its own list changed.
-  const reloadStores = useCallback(() => engine.call("appStoreList").then(
-    (list) => { setStores((held) => kept(held, list, storeKey, withoutReadTime)); setStoresFailure(null); },
-    (e: unknown) => { setStores((s) => s ?? []); setStoresFailure(e); }), []);
-  // A store read again or removed can stop an installed app (a removal) or change who lists it, as one added: both lists again.
-  const storeChanged = useCallback(() => void Promise.all([reloadStores(), refreshInstalledApps()]), [reloadStores]);
+  // Of two reads on their way at once, the one asked last is what shows.
+  const storeReads = useRef(0);
+  const reloadStores = useCallback(() => {
+    const mine = ++storeReads.current;
+    return engine.call("appStoreList").then(
+      (list) => {
+        if (mine !== storeReads.current) return;
+        // A store removed elsewhere (another tab) whose block has the focus: it goes as after a Remove here, to Add.
+        const focused = document.activeElement?.closest<HTMLElement>("[data-testid=app-store]")?.dataset.key;
+        if (focused && !list.some((s) => s.key === focused)) setGone({ store: focused });
+        setStores((held) => kept(held, list, storeKey, withoutReadTime)); setStoresFailure(null);
+      },
+      (e: unknown) => { if (mine !== storeReads.current) return; setStores((s) => s ?? []); setStoresFailure(e); });
+  }, []);
+  // A store read again or removed can stop an installed app (a removal) or change who lists it, as one added: both lists
+  // again. Not when the engine told every page of it meanwhile (`before`, `appsTold`): both are read for that already.
+  const storeChanged = useCallback((before?: number) => {
+    if (before === undefined || appsTold() === before) void Promise.all([reloadStores(), refreshInstalledApps()]);
+  }, [reloadStores]);
   const storeRemoved = useCallback((key: string) => setGone({ store: key }), []);
   const installFrom = useCallback((key: string, listing: AppListing) => setInstalling({ store: key, listing }), []);
+  // Every update check (the engine's scheduled one, another tab's) reads every store again, and another tab's store
+  // Add, Refresh or Remove changes them: the engine tells every page (`apps-checked`), and the stores are read again,
+  // as the installed apps are (`installed.ts`).
+  useEffect(() => (available ? engine.onAppsChecked(() => void reloadStores()) : undefined), [available, reloadStores]);
   useEffect(() => {
     if (!available) return;
     void reloadStores();
     // The update check, as the page opens (WISP 1200 § Updates): nothing goes out while no app is installed. The engine
-    // tells every page that it ran (`apps-checked`), and the installed apps are read again for that, not here a second time.
-    // The stores are read again only after a check that checked an app: with none installed it read no store.
-    void engine.call("appCheckUpdates").then((results) => { if (results.length) void reloadStores(); }, () => {});
+    // tells every page that it ran (`apps-checked`), and both lists are read again for that, not here a second time.
+    // An engine that told nothing: the stores are read again after a check that checked an app (with none installed
+    // it read no store).
+    const before = appsTold();
+    void engine.call("appCheckUpdates").then((results) => { if (results.length && appsTold() === before) void reloadStores(); }, () => {});
   }, [available, reloadStores]);
 
   // The rows' callbacks stay the same across the page's draws (a toast, a screen opening), so a row is drawn again only

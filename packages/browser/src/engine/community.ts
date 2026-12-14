@@ -687,14 +687,17 @@ export class Communities {
     const former = Object.entries(s.state.nicks).filter(([key]) => !inRoster.has(key));
     // Who is in its call without a node (WISP 603), while its admin names none.
     const p2pCall = !s.call?.sfu ? this.calls?.view({ id: group.id, active: s.isMember }) : undefined;
+    // Whose signed leave I hold, until a commit takes them out: the admin role is not handed to them (`transferAdmin`).
+    const leaving = new Set(s.state.pendingLeaves.map(r => r.s));
     return [{ ...base, name: s.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), status: s.status, statusReason: s.state.statusReason, epoch: s.epoch, myKey: s.myKey, isAdmin: s.isAdmin,
+      ...(group.myKeySince ? { myKeySince: group.myKeySince } : {}),
       ...(s.isMember && s.entryKey ? { entryLink: encodeCommunityLink({ g: s.id, host: s.entryKey }) } : {}),
       canSend: s.canSend, ...(s.picture ? { picture: s.picture } : {}), ...(invitation ? { invitation } : {}), ...(s.call ? { call: s.call } : {}), ...(p2pCall ? { p2pCall } : {}),
       // Not an edge to one whose leave I hold, which its app keeps a while after it left (`leftBehind`): it carries nothing.
       community: { hub: live.hub, hubs: hubs.length, connected: [...edges.keys()].filter(key => ready(key) && !this.gone(live, key)).length, ...(s.isAdmin && live.unansweredTold && { unansweredKnocks: live.unanswered!.size }) },
       members: roster.map(([key, role]) => ({ key, role, me: key === s.myKey,
         nick: key === s.myKey ? undefined : (edges.get(key) && this.host.edgeNick(edges.get(key)!)) || s.state.nicks[key],
-        online: key === s.myKey || (ready(key) && !this.gone(live, key)), missing: s.missing(key) })) }];
+        online: key === s.myKey || (ready(key) && !this.gone(live, key)), ...(leaving.has(key) ? { leaving: true as const } : {}), missing: s.missing(key) })) }];
   }
 
   messages(groupId: string): Promise<StoredMessage[]> { return this.store.getMessages(MESSAGE_LINK(groupId)); }
@@ -2518,7 +2521,10 @@ export class Communities {
         const back = !!before && before.status !== "lost";
         // Whatever entry sessions this device still ran for the group (as a door before it lost its place) go.
         for (const [, id] of this.host.entries(g)) if (id !== linkId) await this.host.closeEdge(id);
-        const member: StoredGroup = { id: g, createdAt: group.createdAt, community: joined.state };
+        // Let in again under another key than the one I held (the link I knocked at is not the door I knew): the group
+        // keeps what I reacted before under the old one, no longer mine to change (`Reactions.mine`). Under the same, it is.
+        const myKeySince = before && before.myKey !== identityFromSeedB64(joining.seedB64).pubKeyZ32 ? this.now() : before && group.myKeySince;
+        const member: StoredGroup = { id: g, createdAt: group.createdAt, community: joined.state, ...(myKeySince ? { myKeySince } : {}) };
         this.stored.set(g, member);
         this.live.delete(g);
         this.attach(joined.state);
