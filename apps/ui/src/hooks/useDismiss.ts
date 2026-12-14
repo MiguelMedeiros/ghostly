@@ -76,9 +76,10 @@ export function useOutsideDismiss(ref: RefObject<HTMLElement | null>, open: bool
     const outside = (e: PointerEvent) => { const path = e.composedPath(); return !!ref.current && !path.includes(ref.current) && !(anchorRef?.current && path.includes(anchorRef.current)); };
     // A modal of plain elements opened over it (a call ringing over a chat's menu) has the keys and the taps, as a
     // <dialog> does: an Escape there closed the menu under it, and the card's focus had nowhere to go back to. Not one
-    // it is in (a call made whole-window again with its menu open), nor its own (a menu drawn as a phone's sheet).
-    const under = [...modals];
-    const modalOver = () => modals.some((m) => !under.includes(m) && !!m.current && !m.current.contains(ref.current));
+    // it is in (a call made whole-window again with its menu open), nor its own (a menu drawn as a phone's sheet), nor
+    // a side pane beside the page (`modal()` false).
+    const under = modals.filter((m) => m.modal());
+    const modalOver = () => modals.some((m) => m.modal() && !under.includes(m) && !!m.ref.current && !m.ref.current.contains(ref.current));
     const blocked = () => !topLayer() || !!document.querySelector("dialog[open]") || modalOver();
     const down = (e: PointerEvent) => { beganOutside = !blocked() && outside(e); };
     const up = (e: PointerEvent) => {
@@ -96,8 +97,17 @@ export function useOutsideDismiss(ref: RefObject<HTMLElement | null>, open: bool
   }, [open, ref, anchorRef]);
 }
 
-/** The open modals made of plain elements, the newest last: only the newest answers Escape and keeps Tab inside it. */
-const modals: RefObject<HTMLElement | null>[] = [];
+type ModalLayer = { ref: RefObject<HTMLElement | null>; modal: () => boolean };
+
+/** The open modals made of plain elements, the newest last: only the newest modal answers Escape and keeps Tab inside it. */
+const modals: ModalLayer[] = [];
+
+const topModal = (): ModalLayer | undefined => {
+  for (let i = modals.length - 1; i >= 0; i--) {
+    if (modals[i]!.modal() && modals[i]!.ref.current) return modals[i];
+  }
+  return undefined;
+};
 
 /** Whether a <dialog> (the app shows them modal only) is open over `panel` rather than holding it. */
 const dialogOver = (panel: HTMLElement | null) => [...document.querySelectorAll("dialog[open]")].some((dialog) => !dialog.contains(panel));
@@ -134,24 +144,28 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, onClose: () =
     const rendered = opener.current as HTMLElement | null;
     const before = rendered?.isConnected ? rendered : document.activeElement as HTMLElement | null;
     const panel = ref.current;
-    if (panel && !panel.contains(document.activeElement)) panel.focus();
-    modals.push(ref);
+    const isBeside = () => !!aside.current?.();
+    const entry: ModalLayer = { ref, modal: () => !isBeside() };
+    if (panel && !panel.contains(document.activeElement) && !dialogOver(panel) && (!isBeside() || !topModal())) panel.focus();
+    modals.push(entry);
     // Beside the page, where F6 goes back to: the last place the focus was outside it.
     let away: HTMLElement | null = before;
     const focusIn = (e: FocusEvent) => { if (e.target instanceof HTMLElement && !panel?.contains(e.target)) away = e.target; };
     const key = (e: KeyboardEvent) => {
-      // Over another one, the newest answers: Escape closes it alone, Tab stays in it. A <dialog> over it (the lock
+      // Over another one, the newest modal answers: Escape closes it alone, Tab stays in it. A <dialog> over it (the lock
       // screen) has the keys: an Escape typed there left it closed, and what was in it lost, under the lock.
-      if (modals[modals.length - 1] !== ref || dialogOver(panel)) return;
+      if (dialogOver(panel)) return;
       // An input method's keys in one of its fields (Escape drops a candidate) are the input method's: the modal stays.
       if (composingKey(e, null)) return;
-      if (aside.current?.()) {
+      if (isBeside()) {
+        if (topModal()) return;
         const inside = !!panel?.contains(document.activeElement);
         if (e.defaultPrevented) return;
         if (e.key === "Escape" && inside) { e.preventDefault(); callback.current(); }
         else if (e.key === "F6") { e.preventDefault(); if (!inside) panel?.focus(); else if (away?.isConnected) away.focus(); }
         return;
       }
+      if (topModal() !== entry) return;
       if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); callback.current(); return; }
       keepTabInside(e, ref.current);
     };
@@ -160,7 +174,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, onClose: () =
     return () => {
       document.removeEventListener("keydown", key);
       document.removeEventListener("focusin", focusIn);
-      const at = modals.lastIndexOf(ref);
+      const at = modals.lastIndexOf(entry);
       if (at >= 0) modals.splice(at, 1);
       const active = document.activeElement;
       if (aside.current?.() && active && active !== document.body && !panel?.contains(active)) return;
@@ -198,12 +212,13 @@ export function useQuestionDialog(dialog: RefObject<HTMLDialogElement | null>, f
 export function useTabTrap(ref: RefObject<HTMLElement | null>, on = true) {
   useEffect(() => {
     if (!on) return;
-    modals.push(ref);
-    const key = (e: KeyboardEvent) => { if (modals[modals.length - 1] === ref) keepTabInside(e, ref.current); };
+    const entry: ModalLayer = { ref, modal: () => true };
+    modals.push(entry);
+    const key = (e: KeyboardEvent) => { if (topModal() === entry && !dialogOver(ref.current)) keepTabInside(e, ref.current); };
     document.addEventListener("keydown", key);
     return () => {
       document.removeEventListener("keydown", key);
-      const at = modals.lastIndexOf(ref);
+      const at = modals.lastIndexOf(entry);
       if (at >= 0) modals.splice(at, 1);
     };
   }, [ref, on]);

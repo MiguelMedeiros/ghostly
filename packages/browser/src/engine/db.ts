@@ -375,7 +375,8 @@ export const db: StoragePort = {
     const range = IDBKeyRange.bound([linkId, -Infinity], [linkId, before?.timestamp ?? Infinity], false, !!before && before.id === undefined);
     // Messages of `before`'s time from it on are in the range but not before it: read past them.
     const kept = (m: StoredMessage) => !(before?.id !== undefined && m.timestamp === before.timestamp && m.id >= before.id);
-    for (let want = limit + 1; ;) {
+    // `before` itself is one of them when it is a message: read one more from the start, or each page reads twice.
+    for (let want = limit + (before?.id !== undefined ? 2 : 1); ;) {
       const newest = await newestMessages((await store(STORES.messages, "readonly")).index("byLinkTime"), range, want);
       const page = newest.filter(kept);
       if (page.length > limit || newest.length < want) {
@@ -400,7 +401,8 @@ export const db: StoragePort = {
     // Messages of `after`'s time up to it, and of `before`'s from it on, are in the range but not in the window.
     const kept = (m: StoredMessage) => !(after.id !== undefined && m.timestamp === after.timestamp && m.id <= after.id)
       && !(before?.id !== undefined && m.timestamp === before.timestamp && m.id >= before.id);
-    for (let want = limit + 1; ;) {
+    // `after` itself is one of them when it is a message: read one more from the start, or each page reads twice.
+    for (let want = limit + (after.id !== undefined ? 2 : 1); ;) {
       const oldest = await wrap<StoredMessage[]>((await store(STORES.messages, "readonly")).index("byLinkTime").getAll(range, want));
       const page = oldest.filter(kept);
       if (page.length > limit || oldest.length < want) {

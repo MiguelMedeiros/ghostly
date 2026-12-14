@@ -1,7 +1,40 @@
 // A published document's relative links to Markdown files. The reader (lib/references.ts) turns one into a page of
 // the site or a file on GitHub, so one that names no file of the repository opens a GitHub page that does not exist.
 import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, posix, resolve } from "node:path";
+
+const SITE = "https://ghostly.tools";
+const REPO_FILES = "https://github.com/MiguelMedeiros/ghostly/blob/main";
+
+/** Where the site serves each published document: its repository path (`sourcePaths`, and a WISP's old file) to its file. */
+export function publishedFiles(sourcePaths, numbering) {
+  return new Map([
+    ...sourcePaths.map((path) => [path, posix.basename(path)]),
+    ...numbering.filter((entry) => entry.oldFile !== entry.file).map((entry) => [`docs/wisps/${entry.oldFile}`, entry.file]),
+  ]);
+}
+
+/**
+ * `body` (the document at `sourcePath`) with its relative links made whole, as its copy served at /reference/<file>
+ * and in /llms-full.txt needs them: there a relative link is read from /reference/ or the site's root, not from the
+ * document's folder in the repository, so `../../packages/core/src/frames.ts` or `wisps/400-chat.md` opened a 404.
+ * A document the site also publishes (`published`, from publishedFiles) becomes its /reference/ copy, the WISP index
+ * the site's /wisps, anything else its file on GitHub's `main`, which the site is built from. Code keeps what it
+ * shows. The reader (lib/references.ts) turns the site's own links back into its pages.
+ */
+export function publishedLinks(body, sourcePath, published) {
+  return body.replace(/^```[\s\S]*?^```|`[^`\n]*`|\]\(([^)\s]+)/gm, (match, url) => {
+    if (url === undefined || /^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(url)) return match;
+    const hashAt = url.indexOf("#");
+    const target = hashAt < 0 ? url : url.slice(0, hashAt);
+    const hash = hashAt < 0 ? "" : url.slice(hashAt);
+    const path = posix.normalize(posix.join(posix.dirname(sourcePath), target));
+    if (path.startsWith("../")) return match;
+    if (path === "docs/wisps/README.md") return `](${SITE}/wisps`;
+    const file = published.get(path);
+    return `](${file ? `${SITE}/reference/${file}` : `${REPO_FILES}/${path}`}${hash}`;
+  });
+}
 
 /** The relative .md links of `body`, as written (`../PROTOCOL.md#4-records`). */
 export function docLinks(body) {
