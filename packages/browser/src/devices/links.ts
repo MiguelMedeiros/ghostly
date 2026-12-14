@@ -10,7 +10,7 @@ import { viewOf } from "./gate";
 import { DEVICE_GATED_ERROR, type DeviceLinkEngine, type DeviceLinkHost } from "./linkOnly";
 import { DeviceSetError, deviceIdentity, openTurnKeeper } from "./setup";
 import { loadDeviceSigningKey, type DeviceSigningKey } from "./signingKey";
-import { forkTimes, type DevicePatch, type DeviceRecord, type DeviceSlot, type DeviceState, type SecretOffer } from "./state";
+import { forkTimes, runsEngine, type DevicePatch, type DeviceRecord, type DeviceSlot, type DeviceState, type SecretOffer } from "./state";
 import { amendDevice, forgetDevice, moveDevice, readDeviceRecord } from "./store";
 import { acknowledged, delivered, pendingFrames } from "./remove";
 import { checkSetUpdate } from "./setUpdate";
@@ -19,7 +19,8 @@ import { TakeoverRefusal, canTakeOver, forceTakeover, takeoverTarget } from "./t
 import { canStartOwnSet, resumeOwnSet, startOwnSet, supersedeOwnTombstone, type OwnSetOutcome, type OwnSetPorts } from "./ownSet";
 import { peekTurn } from "./restoreGuard";
 import { newDeviceSecretDue } from "./rotate";
-import { provesHandoffPassword } from "./handoffPake";
+import { handoffPakeReady, provesHandoffPassword } from "./handoffPake";
+import { filesOn } from "./handoffFiles";
 
 /**
  * What runs the handoff on this device (WISP 06 § The handoff): the giver while the engine runs, the giver and the
@@ -33,6 +34,8 @@ export interface DeviceHandoffHandler {
   call?(method: string, params: unknown): Promise<unknown> | undefined;
   /** What a turn read found: a standby that released learns from it that its release was taken. */
   turnRead?(outcome: TurnOutcome): void;
+  /** A forced takeover is about to write: a pull here ends, and its staging goes (`HandoffTaker.abandon`). */
+  dropStaging?(): Promise<void>;
   stop(): void;
 }
 
@@ -76,7 +79,11 @@ export interface DeviceLinkView {
 /** The device set as a page shows it (Profile, Devices; the standby screen): names and states, never a secret. */
 export interface DeviceSetView {
   state: DeviceState;
-  devices: { key: string; name: string; slot: number; self: boolean; active: boolean; status?: DeviceLinkView["status"] }[];
+  devices: {
+    key: string; name: string; slot: number; self: boolean; active: boolean; status?: DeviceLinkView["status"];
+    /** On the active device: files a move left for later on that device and not fetched yet (Remove says so). */
+    later?: { count: number; bytes: number };
+  }[];
   /**
    * Devices this one granted the set to whose enrollment never came back: they hold `D` and are in no record. Shown
    * as "Not finished"; moving the set to a new `D` (removal, a later part) is what takes `D` from them.
@@ -114,7 +121,8 @@ export function deviceSetView(record: DeviceRecord | null, links: DeviceLinkView
   const devices = record.deviceSet.flatMap((slot, index) => {
     if (!slot) return [];
     const link = links.find((l) => l.key === slot.key && !l.earlier);
-    return [{ key: slot.key, name: slot.name, slot: index, self: index === record.ownSlot, active: index === record.activeSlot, ...(link ? { status: link.status } : {}) }];
+    const later = record.state === "active" ? filesOn(record, slot.key) : null;
+    return [{ key: slot.key, name: slot.name, slot: index, self: index === record.ownSlot, active: index === record.activeSlot, ...(link ? { status: link.status } : {}), ...(later ? { later } : {}) }];
   });
   const listed = new Set(record.deviceSet.flatMap((slot) => (slot ? [slot.key] : [])));
   const grants = (record.unfinishedGrants ?? []).filter((grant) => !listed.has(grant.key));
@@ -218,6 +226,11 @@ interface Running {
   name: string;
   slot?: number;
   earlier: boolean;
+  /**
+   * This device took a new secret (`setUpdate`) and the link is under the old one: it only carries the `set-ack` out
+   * until it closes (`SET_ACK_FLUSH_MS`). Not live meanwhile: a ping on it would be cut off by that close.
+   */
+  left?: boolean;
   link: GhostLink;
   /** The devices capability is agreed on the open session. */
   agreed: boolean;
@@ -286,6 +299,12 @@ export const SET_ACK_FLUSH_MS = 1_500;
  */
 export const DEVICE_TURN_HINT = "device-turn";
 export const TURN_HINT_EVERY_MS = 30_000;
+
+/**
+ * How long ago `at`, a turn read of this run, was. One later than now (the device clock went back since) is long ago:
+ * a pace kept on it would hold every hint and closed link off for as long as the clock went back.
+ */
+const sinceRead = (at: number, now: number): number => (at > now ? Infinity : now - at);
 
 const defaultPeerConnection = (): (() => RTCPeerConnection) | undefined =>
   (typeof RTCPeerConnection === "undefined" ? undefined : () => new RTCPeerConnection({ iceServers: RTC_CONFIG.iceServers }));
@@ -381,6 +400,9 @@ export class DeviceLinks implements DeviceLinkEngine {
     const now = await this.record().catch(() => null);
     // A name is news too: the active device renamed a device (`rename.ts`), and the screen names the active device.
     const names = (record: DeviceRecord) => record.deviceSet.map((slot) => slot?.name ?? "").join("\n");
+    // Active now (a forced takeover whose settle read missed a source, settled by this read): the pages start again
+    // into the gate, as after a takeover that settled at once. The standby screen has nothing to show for `active`.
+    if (now && before && runsEngine(now.state) && !runsEngine(before.state)) { this.host?.show({ state: "standby", reload: true }); return outcome; }
     if (now && before && (now.state !== before.state || now.activeSlot !== before.activeSlot || now.d !== before.d || now.reenroll !== before.reenroll || names(now) !== names(before))) {
       this.host?.show(viewOf(now));
       if (names(now) !== names(before)) this.changed();
@@ -451,7 +473,7 @@ export class DeviceLinks implements DeviceLinkEngine {
       // earlier set's, kept to hand that device the new one. Already live, it delivers now: no new session will come.
       const became = want.earlier && !kept.earlier;
       if (kept.earlier !== want.earlier && kept.handoff) { kept.handoff = false; this.handoffLink(kept.key, false); }
-      kept.earlier = want.earlier; kept.slot = want.slot; kept.name = want.name;
+      kept.earlier = want.earlier; kept.slot = want.slot; kept.name = want.name; kept.left = undefined;
       if (became && this.isLive(kept)) void this.linkLive(kept).catch(() => {});
     }
     if (closing.length || wanted.length) this.changed();
@@ -860,7 +882,7 @@ export class DeviceLinks implements DeviceLinkEngine {
    * another device took over.
    */
   private async hinted(): Promise<void> {
-    const wait = this.lastHintRead + TURN_HINT_EVERY_MS - Date.now();
+    const wait = TURN_HINT_EVERY_MS - sinceRead(this.lastHintRead, Date.now());
     if (wait > 0) {
       if (!this.hintDeferred) { this.hintDeferred = true; this.later(wait, () => { this.hintDeferred = false; void this.hinted().catch(() => {}); }); }
       return;
@@ -879,7 +901,7 @@ export class DeviceLinks implements DeviceLinkEngine {
    * most once in `TURN_HINT_EVERY_MS`: a network that drops every link at once costs one read.
    */
   private async linkLost(): Promise<void> {
-    if (!this.options.watchTurn || this.stopped || Date.now() - this.lastLossRead < TURN_HINT_EVERY_MS) return;
+    if (!this.options.watchTurn || this.stopped || sinceRead(this.lastLossRead, Date.now()) < TURN_HINT_EVERY_MS) return;
     this.lastLossRead = Date.now();
     const record = await this.record();
     if (!record || record.state === "active" || record.state === "removed") return;
@@ -927,6 +949,8 @@ export class DeviceLinks implements DeviceLinkEngine {
         await this.ownSetPorts().then((ports) => supersedeOwnTombstone(ports, record, fromBase64Url(frame.tomb as string))).catch(() => false);
       }
       const now = await this.record();
+      for (const old of this.running.values()) if (now && !old.earlier && old.d !== now.d) old.left = true;
+      this.changed();
       if (now) this.host?.show(viewOf(now));
       this.later(SET_ACK_FLUSH_MS, () => void this.refresh().then(() => this.restartHandoff()).then(() => this.checkTurn()).catch(() => {}));
     });
@@ -965,12 +989,12 @@ export class DeviceLinks implements DeviceLinkEngine {
    * endpoint, and the link never went live. It starts again as on an app with no WebRTC, for this run (`withRtc` aside), as a group's edge
    * does (node.ts `edgeWithoutRtc`): its native endpoints run and its packet lists no `webrtc/1`, the other device starts
    * its own for it as for a Linux Desktop, and the two meet over Iroh's relay. Only with no session open, and only
-   * where this app has a native transport to go on with.
+   * where this app has a native transport to go on with: else WebRTC is tried again once the wait ran out (`rtcAgain`).
    */
   private withoutRtc(running: Running, waited = false): void {
     // A link that runs its native endpoints already (the other device has no WebRTC) has nothing more to go on with.
     if (this.stopped || running.rtcOff || running.native || !this.createPeerConnection || running.link.isDataLinkOpen) return;
-    if (!Object.values(this.nativeFactories()).some(Boolean)) return;
+    if (!Object.values(this.nativeFactories()).some(Boolean)) { if (waited) this.rtcAgain(running); return; }
     // Back from a round without WebRTC that started nothing (`withRtc`): a stalled attempt does not end this one at once,
     // the wait does, which doubles each time. Else the two would take turns every few seconds.
     if (!waited && this.rtcBacks.get(running.id)) { this.waitForRtc(running); return; }
@@ -1024,6 +1048,25 @@ export class DeviceLinks implements DeviceLinkEngine {
   private withRtc(running: Running): void {
     if (this.stopped || !this.createPeerConnection || !running.native || running.link.isDataLinkOpen || this.running.get(running.id) !== running) return;
     this.rtcBacks.set(running.id, (this.rtcBacks.get(running.id) ?? 0) + 1);
+    this.reopen(running);
+  }
+
+  /**
+   * No session opened over WebRTC by `DEVICE_RTC_MS`, and this app has no native transport to go on with (a web page
+   * with no Iroh and no HyperDHT relay): the side that dials starts its link again, with a new offer. The other device
+   * may have given up its answer to the first one and said nothing (its ICE gathering stalled under load), and that
+   * offer stood for its whole attempt (90 s) before the next. The side that answers looks fast for that new offer: it
+   * reads at the background pace after an answer it gave up (30 s). The wait before the next round doubles (`rtcBacks`).
+   */
+  private rtcAgain(running: Running): void {
+    if (this.stopped || running.link.isDataLinkOpen || this.running.get(running.id) !== running) return;
+    this.rtcBacks.set(running.id, (this.rtcBacks.get(running.id) ?? 0) + 1);
+    if (running.link.dialer === "you") this.reopen(running);
+    else running.link.expectPeer();
+  }
+
+  /** The link closed with nothing said, and the same one opened again with WebRTC. */
+  private reopen(running: Running): void {
     const run = this.queue.catch(() => {}).then(async () => {
       if (this.stopped || this.running.get(running.id) !== running || running.link.isDataLinkOpen) return;
       this.running.delete(running.id);
@@ -1043,7 +1086,7 @@ export class DeviceLinks implements DeviceLinkEngine {
   }
 
   private isLive(running: Running): boolean {
-    return running.agreed && running.link.isDataLinkOpen && running.link.supportsDevice(DEVICES_CAPABILITY);
+    return !running.left && running.agreed && running.link.isDataLinkOpen && running.link.supportsDevice(DEVICES_CAPABILITY);
   }
 
   private handoff: DeviceHandoffHandler | null = null;
@@ -1217,7 +1260,7 @@ export class DeviceLinks implements DeviceLinkEngine {
       case "deviceTakeover": {
         const p = (params ?? {}) as { password?: unknown; name?: unknown; lost?: unknown };
         if ((await this.record())?.state === "moving") {
-          const outcome = await this.turnExclusive(async () => startOwnSet(await this.ownSetPorts(), { password: typeof p.password === "string" ? p.password : "", name: typeof p.name === "string" ? p.name : "" }));
+          const outcome = await startOwnSet(await this.ownSetPorts(), { password: typeof p.password === "string" ? p.password : "", name: typeof p.name === "string" ? p.name : "" });
           await this.afterOwnSet(outcome);
           return { kind: outcome };
         }
@@ -1225,7 +1268,9 @@ export class DeviceLinks implements DeviceLinkEngine {
           read: () => (this.options.readRecord ?? readDeviceRecord)(this.options.profile),
           amend: (patch) => amendDevice(this.options.profile, patch),
           proves: (verifier, password) => provesHandoffPassword(verifier, password),
+          ready: () => handoffPakeReady(),
           keeper: () => this.turnKeeper(),
+          dropStaging: async () => { await this.handoff?.dropStaging?.(); },
         }, { password: typeof p.password === "string" ? p.password : "", name: typeof p.name === "string" ? p.name : "" });
         // Lost or stolen: once the profile opens here, the money checklist comes first, then removing that device.
         if (outcome.kind === "start" && p.lost === true) {
@@ -1235,7 +1280,10 @@ export class DeviceLinks implements DeviceLinkEngine {
         // Active now: the pages start again into the gate, where the engine raises the counters and starts.
         if (outcome.kind === "start") this.host?.show({ state: "standby", reload: true });
         else { const now = await (this.options.readRecord ?? readDeviceRecord)(this.options.profile); if (now) this.host?.show(viewOf(now)); }
-        return { kind: outcome.kind, ...("read" in outcome ? { result: outcome.read.result } : {}), ...("state" in outcome ? { state: outcome.state } : {}) };
+        // What the dialog says: a race lost only when this device wrote; `screen` tells a turn it could not read
+        // (`cannot-check`, nothing written), and `exhausted` an address that takes no further record.
+        return { kind: outcome.kind, ...("screen" in outcome ? { screen: outcome.screen } : {}), ...(outcome.exhausted ? { exhausted: true } : {}),
+          ...("read" in outcome ? { result: outcome.read.result } : {}), ...("state" in outcome ? { state: outcome.state } : {}) };
       }
       case "devicePing": {
         if (typeof key !== "string") throw new Error("Name the device to ping");
@@ -1269,8 +1317,11 @@ export class DeviceLinks implements DeviceLinkEngine {
       amend: (patch) => amendDevice(profile, patch),
       move: (to, patch) => moveDevice(profile, to, patch),
       proves: (verifier, password) => provesHandoffPassword(verifier, password),
+      ready: () => handoffPakeReady(),
       signer: (bytes) => identity.key.sign(bytes),
       network: this.options.offline ? null : this.turnNetwork(),
+      // Its put and its count run alone among the turn's changes; its settle wait does not hold a `set-update` back.
+      exclusive: (work) => this.turnExclusive(work),
     };
   }
 
@@ -1284,7 +1335,7 @@ export class DeviceLinks implements DeviceLinkEngine {
 
   /** A device set of its own that was settling when the app stopped: it settles now. */
   private settleOwnSet(): void {
-    void this.turnExclusive(async () => resumeOwnSet(await this.ownSetPorts())).then((outcome) => this.afterOwnSet(outcome)).catch(() => {});
+    void this.ownSetPorts().then(resumeOwnSet).then((outcome) => this.afterOwnSet(outcome)).catch(() => {});
   }
 
   /** Says goodbye on every link and stops. */

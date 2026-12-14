@@ -305,7 +305,8 @@ describe("Lightning in", () => {
 });
 
 describe("Lightning out", () => {
-  const INVOICE = fakeInvoice(90, new Uint8Array(32).fill(9));
+  // Valid for a day: a payment below is made hours into fake time, and an expired invoice is never quoted nor paid.
+  const INVOICE = fakeInvoice(90, new Uint8Array(32).fill(9), "", 24 * 3600);
   const meltQuote = (state: string, extra: object = {}) => ({ quote: "m1", request: INVOICE, amount: Amount.from(90), fee_reserve: Amount.from(10), unit: "sat", state, expiry: 0, ...extra });
   const unspent = [{ state: "UNSPENT" }, { state: "UNSPENT" }, { state: "UNSPENT" }];
 
@@ -456,7 +457,8 @@ describe("Lightning out", () => {
 
     expect(ensure).toHaveBeenCalledWith(["00newkeyset00001"]);
     expect(secrets()).toEqual(["c", "change"]);
-    expect(rows<WalletTx>("walletTx")).toMatchObject([{ fee: 6 }]);
+    // Its melt quote: the screen that left it pending reads from it that the payment went through.
+    expect(rows<WalletTx>("walletTx")).toMatchObject([{ kind: "lightning-out", fee: 6, quote: "m1" }]);
     expect(events.onMeltResolved).toHaveBeenCalledWith(expect.objectContaining({ quote: "m1" }), true);
   });
 

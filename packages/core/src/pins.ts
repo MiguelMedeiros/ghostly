@@ -34,7 +34,11 @@ export const COMMUNITY_PIN_FRAME = "pin";
 export const PIN_CLOCK_SKEW_MS = 10 * 60_000;
 
 export const PIN_LIMITS = {
-  /** Pin frames a receiver takes per window on one chat; the rest are dropped unconfirmed and come again. */
+  /**
+   * Pin frames a receiver takes per window on one chat. In a 1:1 chat the rest are dropped unconfirmed and come again
+   * (`resendMs`); a private group has no confirmation, so of the rest the receiver keeps the newest per edge and reads
+   * it once the window has room.
+   */
   receive: 10,
   windowMs: 10_000,
   /** A pin said on the live session and not confirmed is said again after this long. */

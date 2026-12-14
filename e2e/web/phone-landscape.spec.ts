@@ -1,6 +1,8 @@
 import { createLink } from "@ghostly/core";
 import type { Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
+import { serveStore } from "../support/appStore";
+import { composerRow } from "../support/composer";
 import { chat, createWallet, expect, say, test, useFakeProviders } from "../support/fixtures";
 import { iosKeyboard, keyboard } from "../support/keyboard";
 import { pair } from "../support/paired";
@@ -375,6 +377,110 @@ for (const screen of [{ name: "a small phone", width: 667, height: 375, keyboard
       await expect(page.getByTestId("chat-search-input")).toHaveValue("From");
       await page.keyboard.press("Escape").catch(() => {});
       await expect(bar).toBeVisible();
+    }
+  });
+}
+
+test("a small phone on its side with the keyboard up, offline: a reply leaves the message field above the keyboard", { tag: ["@feature:app.mobile-layout", "@feature:app.pwa.offline", "@feature:chat.replies"] }, async ({ peer }) => {
+  // The offline line under the header and the reply bar between it and the field: the list was 0px tall and the
+  // field's bottom 6px under the keyboard (89-181 of 175 visible at 667×375).
+  const screen = { width: 667, height: 375, keyboard: 200 };
+  const visible = screen.height - screen.keyboard;
+  const [alice, bob] = await Promise.all([peer("side-offline-a"), peer("side-offline-b", { mobile: true, viewport: { width: screen.width, height: screen.height } })]);
+  await pair(alice, bob);
+  for (let i = 0; i < 3; i++) { await say(alice, `From alice ${i}`); await say(bob, `From bob ${i}`); }
+  const page = bob.page;
+  const row = (text: string) => page.locator(".chat-wallpaper [data-message-row]").filter({ hasText: text }).last();
+  await expect(row("From alice 2")).toBeVisible();
+  await iosKeyboard(page);
+  await expect(row("From alice 2")).toBeVisible();
+  const input = page.getByPlaceholder("Message…");
+  const banner = page.getByTestId("chat-offline-banner");
+  const fits = async () => { const box = (await page.locator("[data-composer]").boundingBox())!; return box.y + box.height <= visible + 1; };
+
+  await page.context().setOffline(true);
+  try {
+    await expect(banner).toBeVisible();
+    await row("From alice 2").hover();
+    await row("From alice 2").getByTestId("message-options").click({ force: true });
+    await page.getByTestId("message-reply").click();
+    await input.focus();
+    await keyboard(page, screen.keyboard);
+    await expect(page.locator("html")).toHaveAttribute("data-keyboard", "true");
+    await expect.poll(fits).toBe(true);
+    // The offline line waits behind the keyboard, as the pinned bar does, and the list keeps some room.
+    await expect(banner).toBeHidden();
+    expect((await page.locator(".chat-wallpaper").boundingBox())!.height).toBeGreaterThan(0);
+    // Keyboard down: it says so again.
+    await keyboard(page, 0);
+    await input.blur();
+    await expect(banner).toBeVisible();
+  } finally {
+    await page.context().setOffline(false);
+  }
+});
+
+for (const language of ["en", "ar"] as const) {
+  test(`a phone on its side with the keyboard up (${language}): a running app's Back to bar waits behind the keyboard so a reply keeps the message field in view`, { tag: ["@feature:app.mobile-layout", "@feature:apps.view", "@feature:apps.built-in", "@feature:chat.replies"] }, async ({ peer }) => {
+    const [alice, bob] = await Promise.all([
+      peer(`side-app-a-${language}`),
+      peer(`side-app-b-${language}`, { mobile: true, viewport: { width: 390, height: 844 } }),
+    ]);
+    await Promise.all([alice, bob].map(async (p) => {
+      await serveStore(p.context, { files: new Map() });
+      await p.context.addInitScript(() => { try { localStorage.setItem("ghostly-test-built-in-apps", "on"); } catch { /* opaque origin */ } });
+      await p.page.reload();
+    }));
+    await pair(alice, bob);
+    const text = language === "ar" ? "مرحبا من أليس" : "From alice 0";
+    await say(alice, text);
+    const page = bob.page;
+    const chatUrl = page.url();
+    await expect(chat(bob).getByText(text)).toBeVisible({ timeout: 30_000 });
+
+    if (language === "ar") {
+      await page.evaluate(() => {
+        const settings = JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}");
+        localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...settings, language: "ar" }));
+      });
+      await page.reload();
+      await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+    }
+    await iosKeyboard(page);
+    await page.goto(chatUrl);
+    await expect(chat(bob).getByText(text)).toBeVisible({ timeout: 30_000 });
+
+    await (await composerRow(page, "composer-apps")).click();
+    await page.getByTestId("chat-apps").getByTestId("chat-built-in-app-open").click();
+    await page.getByTestId("app-install").getByTestId("app-install-confirm").click();
+    await expect(page.getByTestId("mini-app")).toBeVisible();
+    await page.getByTestId("mini-app-back").click();
+    const resume = page.getByTestId("mini-app-resume");
+    await expect(resume).toBeVisible();
+
+    const row = page.locator(".chat-wallpaper [data-message-row]").filter({ hasText: text }).last();
+    await row.hover();
+    await row.getByTestId("message-options").click({ force: true });
+    await page.getByTestId("message-reply").click();
+
+    for (const screen of [{ width: 667, height: 375, keyboard: 200 }, { ...LANDSCAPE, keyboard: 240 }]) {
+      const visible = screen.height - screen.keyboard;
+      await page.setViewportSize({ width: screen.width, height: screen.height });
+      const input = page.locator("[data-composer] textarea");
+      await input.focus();
+      await keyboard(page, screen.keyboard);
+      await expect(page.locator("html")).toHaveAttribute("data-keyboard", "true");
+
+      await expect(resume).toBeHidden();
+      await expect.poll(async () => {
+        const box = (await page.locator("[data-composer]").boundingBox())!;
+        return box.y + box.height <= visible + 1;
+      }).toBe(true);
+      expect((await page.locator(".chat-wallpaper").boundingBox())!.height).toBeGreaterThan(0);
+
+      await keyboard(page, 0);
+      await input.blur();
+      await expect(resume).toBeVisible();
     }
   });
 }

@@ -563,6 +563,31 @@ describe("group engine: admission over a contact chat, edges from the roster", (
     expect(world.peers.get("erin")!.entries.size).toBe(0);
   });
 
+  for (const how of ["turned off", "replaced"] as const) {
+    it(`a link ${how} while the admin's app reads its knocks lets in nobody who knocked under it`, async () => {
+      const world = new World();
+      const alice = world.add("alice"), dave = world.add("dave");
+      await alice.load(); await dave.load();
+      const groupId = await alice.create("Ghosts", "mesh");
+      const code = await alice.enableLink(groupId);
+      await dave.joinByLink(code); await world.settle();
+      // The admin's read of the knocks is under way when the link changes.
+      const host = (alice as unknown as { host: GroupsHost }).host, resolve = host.resolve;
+      let release!: () => void;
+      const held = new Promise<void>(r => { release = r; });
+      host.resolve = async (key, ...rest) => { await held; return resolve(key, ...rest); };
+      const tick = alice.tick();
+      await new Promise(r => setTimeout(r, 5));
+      if (how === "turned off") await alice.disableLink(groupId); else await alice.enableLink(groupId, true);
+      release(); await tick; await world.settle();
+      host.resolve = resolve;
+      await world.meetEntries();
+      expect(world.peers.get("alice")!.entries.size).toBe(0);
+      expect(alice.views()[0].members).toHaveLength(1);
+      expect(dave.views()[0].status).toBeUndefined();
+    });
+  }
+
   it("refuses a link that is not one, and an accept whose key is not the one that knocked", async () => {
     const world = new World();
     const alice = world.add("alice"), frank = world.add("frank");
@@ -814,10 +839,13 @@ describe("group engine: admission over a contact chat, edges from the roster", (
       });
 
       it("that was far behind on the chain (70 changes while away) gets every commit between, and is told", async () => {
-        const { world, alice, bob, groupId, key, edge } = await trio();
+        const { world, alice, bob, carol, groupId, key, edge } = await trio();
         const bobKey = key(bob);
         edge("alice", bob, false); edge("carol", bob, false);
         world.chats.delete("chat-ab");
+        // Carol is away too: nobody takes each change as it is made, so the 70 cost the admin's crypto alone, with no
+        // member checking each one and no wait for it in between (that was over half of this test's time).
+        edge("alice", carol, false);
         for (let i = 0; i < 70; i++) { await alice.rotate(groupId); await world.settle(); }
         await alice.remove(groupId, bobKey); await world.settle();
         // Bob is back: the edge opens once, and he says where he is once.
@@ -832,10 +860,12 @@ describe("group engine: admission over a contact chat, edges from the roster", (
        * after the first two each wait for Bob's app. Several hundred checked no more and took seconds of real crypto.
        */
       it("that was far behind gets them a slice at a time, never more than its app holds waiting, and is told", async () => {
-        const { world, alice, bob, groupId, key, edge } = await trio();
+        const { world, alice, bob, carol, groupId, key, edge } = await trio();
         const aliceKey = key(alice), bobKey = key(bob);
         edge("alice", bob, false); edge("carol", bob, false);
         world.chats.delete("chat-ab");
+        // Carol away too, as above: the changes cost the admin's crypto alone.
+        edge("alice", carol, false);
         const behind = 5 * GROUP_LIMITS.catchUpSlice;
         for (let i = 0; i < behind; i++) { await alice.rotate(groupId); await world.settle(); }
         await alice.remove(groupId, bobKey); await world.settle();

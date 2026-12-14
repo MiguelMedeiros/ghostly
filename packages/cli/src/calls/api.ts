@@ -1,5 +1,13 @@
-import { bool, list, str, type Method } from "../apiKit";
+import { bool, list, onlyKeys, str, type Lookup, type Method } from "../apiKit";
 import { CliError } from "../errors";
+
+/**
+ * What a one-shot looks up before any chat starts (api.ts `startOnceFound`): `hangup`'s call or chat, when it names one.
+ * A chat named is the one whose call it hangs up: its id is what starts.
+ */
+export const CALL_LOOKUPS: Record<string, Lookup> = {
+  "call.hangup": (ctx, params) => { const ref = str(params, "call"); return ref ? ctx.calls.named(ref) : undefined; },
+};
 
 /** Voice calls (WISP 1100 § Calls): the API methods. The audio itself goes over each call's own socket. */
 export const CALL_METHODS: Record<string, Method> = {
@@ -22,6 +30,8 @@ export const CALL_METHODS: Record<string, Method> = {
     return ctx.calls.flush(str(params, "call"));
   },
   async "call.auto"(ctx, params) {
+    // A key misspelt next to on (`From`) left the chats out: auto-answer on for every contact.
+    onlyKeys(params, "call.auto", ["on", "from", "rate"]);
     const on = params.on === undefined ? undefined : bool(params, "on");
     // The chats and the rate go with on: true, as `call auto --from` refuses them without on: before, from with on:
     // false turned auto-answer off for every chat, and from alone only read the setting, each without a word.
