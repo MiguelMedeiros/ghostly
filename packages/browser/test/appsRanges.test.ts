@@ -210,6 +210,43 @@ describe("the read lane in the engine", () => {
     expect(await settled(call("appRemoteRead", { linkId: id, ref, serve: theirs.serve, offset: 0, length: 1, digest: "running" }))).toEqual({ error: "stopped: Its publisher revoked this version" });
   });
 
+  it("a contact blocked while a page reads its ask gets none of the file: its apps close here, calls to it are refused, and unblocked its open app reads open again", async () => {
+    const { call, server, contact, contactGot, id, ref, app, ranges, appEvents } = await setup();
+    const peerPubKeyZ32 = (server.node as unknown as { links: Map<string, { stored: { peerPubKeyZ32: string } }> }).links.get(id)!.stored.peerPubKeyZ32;
+    const served = await call("appServe", { linkId: id, ref, file: "LinkIdOfAFilm000000000" }) as { serve: string };
+    const reading = settled(contact.readAppRange(app, served.serve, 0, 1_000));
+    await vi.waitFor(() => expect(ranges()).toHaveLength(1));
+    await call("setContactBlocked", { peerPubKeyZ32, blocked: true });
+    // This side's app closed in the chat, and the contact's reads as closed to the pages.
+    await vi.waitFor(() => expect(contactGot.at(-1)).toEqual({ app, o: "close" }));
+    expect(appEvents().at(-1)?.event).toEqual({ app, o: "close" });
+    expect(await call("appIsOpen", { linkId: id, ref })).toBe(false);
+    // The page answers the ask it was reading: no byte goes.
+    await call("appRangeAnswer", { linkId: id, app, request: ranges()[0].range.request, bytes: FILM.subarray(0, 1_000), size: FILM.length });
+    expect(await reading).toEqual({ error: "peer-closed" });
+    for (const [method, params] of [
+      ["appOpen", { linkId: id, ref, version: "1.0.0" }],
+      ["appSend", { linkId: id, ref, data: "hi" }],
+      ["appServe", { linkId: id, ref, file: "LinkIdOfAFilm000000000" }],
+      ["appRemoteRead", { linkId: id, ref, serve: served.serve, offset: 0, length: 1 }],
+    ] as const) expect(await settled(call(method, params as never)), method).toEqual({ error: "This contact is blocked" });
+    await call("setContactBlocked", { peerPubKeyZ32, blocked: false });
+    expect(appEvents().at(-1)?.event).toEqual({ app, o: "open", v: "1.0.0" });
+  });
+
+  // WISP 1200: at most 4 in flight per app. An ask dropped for a blocked contact kept its place for the session.
+  it("asks of a blocked contact the engine drops free their places", async () => {
+    const { call, server, contact, id, ref, app, ranges } = await setup();
+    const node = server.node as unknown as { settings: { blockedContacts?: string[] }; links: Map<string, { stored: { peerPubKeyZ32: string } }> };
+    const served = await call("appServe", { linkId: id, ref, file: "LinkIdOfAFilm000000000" }) as { serve: string };
+    // Blocked as an engine that heard the asks before its apps closed sees it.
+    node.settings.blockedContacts = [node.links.get(id)!.stored.peerPubKeyZ32];
+    for (let i = 0; i < 6; i++) expect(await settled(contact.readAppRange(app, served.serve, 0, 1))).toEqual({ error: "gone" });
+    delete node.settings.blockedContacts;
+    void settled(contact.readAppRange(app, served.serve, 0, 1));
+    await vi.waitFor(() => expect(ranges()).toHaveLength(1));
+  });
+
   it("serves only while the contact's app is open, and says why not", async () => {
     const { call, contact, contactGot, id, ref, app, appEvents } = await setup();
     contact.closeApp(app);

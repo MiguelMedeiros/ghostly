@@ -94,6 +94,27 @@ for (const restarted of ["lower", "higher"] as const) it(`back after a crash on 
   expect(transportOf(goes)).toBe("hyperdht/1");
 }, 240_000);
 
+it("back after a crash on Iroh, its endpoint not up, a clock set back as it starts holds its WebRTC offer the resume's wait, not the step on top", async () => {
+  const { inviter, joiner } = invitationWhere("inviter");
+  // The app with the higher key: nothing dials for it at the start (`connect`), the link does once the resume waited.
+  let goes = startApp("goes", joiner, { side: inviter, name: "stays" }, { endpoints: ["iroh/1"] });
+  const stays = startApp("stays", inviter, { side: joiner, name: "goes" }, { endpoints: ["iroh/1"] });
+  expect(await until(() => goes.link.isDataLinkOpen && stays.link.isDataLinkOpen, 120_000), "live at first").toBeLessThan(Infinity);
+  await run(20_000);
+  native.kill("goes"); killRtc("goes");
+  goes.stopped = goes.link.stop(false);
+  await run(3_000);
+  goes = startApp("goes", joiner, { side: inviter, name: "stays" }, { resume: "iroh/1", endpoints: [] });
+  // Its system clock is corrected five minutes back as it starts (a boot's clock set right). This world has one clock:
+  // the relays keep what they hold readable, as real ones do by their own clock.
+  vi.setSystemTime(Date.now() - 5 * 60_000);
+  for (const entry of (pkarr as unknown as { packets: Map<string, { visibleAt: number }> }).packets.values()) entry.visibleAt = 0;
+  const offered = () => !!(goes.link as unknown as { offered?: unknown }).offered;
+  const took = await until(offered, 600_000);
+  console.log(`RESUME_CLOCK_BACK: the WebRTC offer went ${took / 1000} s after the restart (resume wait ${RESUME_WAIT_MS / 1000} s)`);
+  expect(took).toBeLessThan(RESUME_WAIT_MS + 1_000);
+}, 240_000);
+
 it("back over WebRTC on Automatic, resumed on Iroh first: with the contact's Iroh out of reach, the WebRTC offer still says it resumes", async () => {
   const { inviter, joiner } = invitationWhere("inviter");
   let goes = startApp("goes", inviter, { side: joiner, name: "stays" }, { endpoints: ["iroh/1"], automatic: true });

@@ -384,6 +384,15 @@ describe("app URLs, paths and licences", () => {
     expect(isAppUrl(`https://example.org/${"x".repeat(APP_BUNDLE_LIMITS.url)}`)).toBe(false);
   });
 
+  it("reads a host of many dots in one pass, as often as a full store index holds URLs", () => {
+    // 4096 listings with 6 URLs each. A `/\.+$/` replace retried from every dot of the run: seconds for an index.
+    const url = `https://${".".repeat(490)}a/`;
+    expect(url.length).toBeLessThanOrEqual(APP_BUNDLE_LIMITS.url);
+    const start = performance.now();
+    for (let i = 0; i < 4096 * 6; i++) isAppUrl(url);
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+
   it("reads paths strictly", () => {
     for (const ok of ["index.html", "a/b/c.json", "screenshots/1.png", "-_.x"]) expect(isAppPath(ok), ok).toBe(true);
     for (const no of ["", "/a", "a/", "a//b", ".", "..", "a/./b", "a/../b", "a\\b", "é", "a b", "a:b", "x".repeat(129)]) expect(isAppPath(no), no).toBe(false);
