@@ -12,8 +12,9 @@ import { TakeoverRefusal, checkTakeoverPassword, oneTry, sameName, takeoverTarge
  * right after it put the tombstone, nothing will ever come, and the device would wait for ever. "My other device is
  * lost or broken" is its way out: it makes a device set of its own, from its frozen copy, as a forced takeover does.
  *
- * 1. The same checks as a forced takeover: a copy here, the lock password (against the verifier the active device left)
- *    with its limits, and the name of the device that stops (the remover) typed.
+ * 1. The same checks as a forced takeover: a copy here, the lock password (against the verifier the active device left,
+ *    refused when the last record stored here states another) with its limits, and the name of the device that stops
+ *    (the remover) typed.
  * 2. A new random device-set secret, a tombstone for the old address that lists only this device, and the first record
  *    at the new address, all stored in one durable write before anything leaves the device. A reload from here resumes.
  * 3. The tombstone is put at the old address, on what each source held.
@@ -214,8 +215,9 @@ async function won(ports: OwnSetPorts, record: DeviceRecord, plan: OwnSetPlan, a
     d: plan.d, deviceSet, turn: record.turn, rev: 0, turnPacket: plan.packet, activeSlot: record.ownSlot, seenSequence: 0, settle: undefined, earlierSets,
     takeovers, raise: pendingRaise("takeover", takeovers, at), copy: undefined, tombstone: undefined, reenroll: undefined, ownSet: undefined, setNotice: undefined,
     handoff: undefined, unfinishedGrants: undefined, secretOffer: undefined,
-    // Its own subscription stays its own; what it knew of the other devices goes with the old set.
-    push: record.push?.own ? { own: { ...record.push.own, tokens: {} } } : undefined,
+    // Its own subscription stays its own, to be made again: the devices left behind knew it, its key pair included, as
+    // a removed device does. What it knew of the other devices goes with the old set.
+    push: record.push?.own ? { own: { ...record.push.own, tokens: {} }, renew: true } : undefined,
   });
 }
 

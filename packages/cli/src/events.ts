@@ -5,6 +5,7 @@ import type { EngineEvent, RpcResponse } from "@ghostly/browser/shared/rpc";
 import { parsePayLink } from "@ghostly/browser/shared/payLinks";
 import type { EngineState, EscrowSummaryView, FileTransferView, GroupView, LinkView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
 import { chatJson, chatMessageJson, groupJson, groupMessageJson, groupPayTwins, type MessageJson } from "./views";
+import { openBlob, sealBlob } from "./runtime/messageStoreSeal";
 import { paymentJson } from "./wallets";
 
 /**
@@ -141,8 +142,50 @@ export class EventHub {
   private db!: IDBDatabase;
   state: EngineState | null = null;
 
-  /** `seenDb`: the IndexedDB database of the seen set (tests give each hub its own). */
-  constructor(private readonly journalPath: string, private readonly now: () => number = Date.now, private readonly seenDb = SEEN_DB) {}
+  /**
+   * `seenDb`: the IndexedDB database of the seen set (tests give each hub its own). `sealKey`: on a sealed profile, the
+   * key each journal line is sealed under (`lineOf`), so no text, name or file name of the history is on disk in the clear.
+   */
+  constructor(private readonly journalPath: string, private readonly now: () => number = Date.now, private readonly seenDb = SEEN_DB, private readonly sealKey: Buffer | null = null) {}
+
+  /**
+   * An event as its journal line has it. Sealed, the line keeps in the clear only its seq and the ids `namedIn` reads,
+   * where `journalAfter` and `forget` look for them in the bytes, and the whole event sealed beside them.
+   */
+  private lineOf(event: GhostlyEvent): string {
+    if (!this.sealKey) return JSON.stringify(event);
+    const ids = (value: Record<string, unknown>) => Object.fromEntries(Object.entries(value).filter(([, id]) => typeof id === "string"));
+    const message = event.message as { id?: unknown; replyTo?: { id?: unknown } } | undefined;
+    const quoted = ids({ id: message?.replyTo?.id }), named = { ...ids({ id: message?.id }), ...(quoted.id ? { replyTo: quoted } : {}) };
+    const sealed = sealBlob(this.sealKey, SEALED_LINE + event.seq, Buffer.from(JSON.stringify(event)));
+    return JSON.stringify({
+      seq: event.seq, ...ids({ chat: event.chat, group: event.group, messageId: event.messageId, replyId: event.replyId }),
+      ...(Object.keys(named).length ? { message: named } : {}), sealed: sealed.toString("base64"),
+    });
+  }
+
+  /** The event a journal line holds (`lineOf`); throws on one that cannot be read, or opened. */
+  private eventOf(line: string): GhostlyEvent {
+    const read = JSON.parse(line) as GhostlyEvent;
+    if (typeof read.sealed !== "string") return read;
+    if (!this.sealKey) throw new Error("A sealed event needs the profile's passphrase");
+    return JSON.parse(openBlob(this.sealKey, SEALED_LINE + read.seq, Buffer.from(read.sealed, "base64"), "A sealed event could not be opened").toString("utf8")) as GhostlyEvent;
+  }
+
+  /**
+   * A journal written in the clear before its profile was sealed: sealed line by line, once (its first event says it).
+   * A line that cannot be read stays as it is.
+   */
+  private sealJournal(): void {
+    const lines = journalTail(this.journalPath).lines.map((line) => {
+      try { return this.lineOf(this.eventOf(line)); } catch { return line; }
+    });
+    const written = Buffer.from(lines.length ? lines.join("\n") + "\n" : "");
+    writeFileSync(this.journalPath + ".tmp", written, { mode: 0o600 });
+    renameSync(this.journalPath + ".tmp", this.journalPath);
+    this.journalLines = lines.length;
+    this.journalBytes = written.length;
+  }
 
   /**
    * Loads the journal's last seq and the seen set; call before `sink` is attached. `seen: false`: the seen set is read
@@ -154,7 +197,7 @@ export class EventHub {
     try {
       const dropped = readDropped(this.journalPath + ".dropped");
       if (existsSync(this.journalPath)) {
-        const { seq, first, lines, size, tail } = journalEnd(this.journalPath);
+        const { seq, first, sealed, lines, size, tail } = journalEnd(this.journalPath);
         this.journalLines = lines;
         this.journalBytes = size;
         this.seq = seq;
@@ -175,6 +218,7 @@ export class EventHub {
           if (lost !== undefined) { this.seq = lost; this.markDropped(Math.max(this.dropped, lost)); }
         }
         if (this.journalBytes > JOURNAL_MAX_BYTES || this.journalLines > JOURNAL_KEEP * 2) this.trimJournal();
+        if (this.sealKey && first !== undefined && !sealed) this.sealJournal();
       } else if (dropped !== undefined) rmSync(this.journalPath + ".dropped", { force: true });
     } catch (error) {
       process.stderr.write(`ghostly: the event journal could not be read, a new one begins: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -426,7 +470,7 @@ export class EventHub {
     };
     if (existsSync(this.journalPath)) for (const line of journalAfter(this.journalPath, since)) {
       let event: GhostlyEvent;
-      try { event = JSON.parse(line) as GhostlyEvent; } catch { continue; /* torn */ }
+      try { event = this.eventOf(line); } catch { continue; /* torn */ }
       if (event.seq <= before) continue;
       gapTo(event.seq);
       out.push(event);
@@ -502,7 +546,7 @@ export class EventHub {
     try {
       // A mark a full disk refused goes first, as `markDropped` would have it: ahead of the journal.
       if (this.markOwed) this.markDropped(this.dropped);
-      const line = Buffer.from(JSON.stringify(event) + "\n");
+      const line = Buffer.from(this.lineOf(event) + "\n");
       const at = appendWhole(this.journalPath, line);
       written = true;
       if (this.firstNamed && at === this.namedSize) {
@@ -579,10 +623,10 @@ export class EventHub {
         const line = bytes.toString("utf8", from, to);
         let event: GhostlyEvent;
         // A line that names one and cannot be read goes.
-        try { event = JSON.parse(line) as GhostlyEvent; } catch { if (few || names(line)) edits.push({ from, to, line: null }); continue; }
+        try { event = this.eventOf(line); } catch { if (few || names(line)) edits.push({ from, to, line: null }); continue; }
         if (gone(event)) { edits.push({ from, to, line: null }); continue; }
         const written = unquote(event);
-        if (written) edits.push({ from, to, line: JSON.stringify(written) });
+        if (written) edits.push({ from, to, line: this.lineOf(written) });
       }
       if (!edits.length) return;
       // Without a mark, the next start would take the events removed at the journal's start for dropped ones.
@@ -1470,7 +1514,7 @@ function seqAt(bytes: Buffer, at: number): number | undefined {
  * What opening needs of the journal: its last seq, its number of lines (as `journalTail` counts them) and its size. The
  * lines are counted by their bytes and only the last whole one is made into text.
  */
-function journalEnd(path: string): { seq: number; first: number | undefined; lines: number; size: number; tail: JournalTail | undefined } {
+function journalEnd(path: string): { seq: number; first: number | undefined; sealed: boolean; lines: number; size: number; tail: JournalTail | undefined } {
   const { bytes, start, size } = journalWindow(path);
   let lines = 0;
   for (let from = start; from < bytes.length;) {
@@ -1479,11 +1523,16 @@ function journalEnd(path: string): { seq: number; first: number | undefined; lin
     if (stop > from) lines++;
     from = stop + 1;
   }
-  let first: number | undefined;
+  let first: number | undefined, sealed = false;
   for (let from = start; from < bytes.length && first === undefined;) {
     const end = bytes.indexOf(0x0a, from);
     const stop = end === -1 ? bytes.length : end;
-    if (stop > from) first = firstSeq([bytes.toString("utf8", from, stop)]);
+    if (stop > from) {
+      const line = bytes.toString("utf8", from, stop);
+      first = firstSeq([line]);
+      // Whether the journal is sealed (`EventHub.lineOf`): its first event says it for all.
+      if (first !== undefined) sealed = typeof (JSON.parse(line) as { sealed?: unknown }).sealed === "string";
+    }
     from = stop + 1;
   }
   let seq = 0, read = -1;
@@ -1500,7 +1549,7 @@ function journalEnd(path: string): { seq: number; first: number | undefined; lin
     // Only the start of a cut line is made into text, for the seq it names.
     tail = { at: size - bytes.length + from, whole: read === from, seq: seqAt(bytes, from) };
   }
-  return { seq, first, lines, size, tail };
+  return { seq, first, sealed, lines, size, tail };
 }
 
 /** The journal's last line when it has no newline: where it begins, whether it is a whole event, and the seq it names. */
@@ -1564,6 +1613,9 @@ function appendWhole(path: string, line: Buffer): number {
   }
   return whole;
 }
+
+/** What a sealed journal line's event is bound to, with its seq (`EventHub.lineOf`). */
+const SEALED_LINE = "ghostly-events/line/1\n";
 
 /**
  * The ids an event is of, as `forget`'s callers tell what is removed: its chat, its group, its message (`messageId`,

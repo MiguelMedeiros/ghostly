@@ -14,7 +14,8 @@ import { MAX_DEVICES, MAX_EARLIER_SETS, type DevicePatch, type DeviceRecord, typ
  * - signed by another key (the removed device, any holder of the old `D`), or by the stored active device when the
  *   tombstone no longer lists it: refused. A `moving` device then shows "Your devices changed while this one was off.
  *   Add this device again" and is enrolled anew; it still takes a valid `set-update` that comes later. A device that
- *   was the active one is not: it believes no other device, and a set of its own is its way out;
+ *   was the active one is not: it believes no other device, and a set of its own is its way out. Nor is one whose
+ *   signer the tombstone it read from the network does not list (a removed device): that frame changes nothing here;
  * - a valid tombstone that no longer lists this device: it is `removed` when the device it believes signed the frame,
  *   as a tombstone read from the network says. From any other key it is refused, and ends nothing;
  * - a `moving` device kept the tombstone it read from the network: the device it believes must be listed there too, not
@@ -72,6 +73,13 @@ export function storedActiveListed(record: DeviceRecord, tombstone: TurnRecord):
 
 const listedIn = (record: TurnRecord, key: string): boolean => record.slots.some((slot) => !!slot && toBase64Url(slot.key) === key);
 
+/** Whether the tombstone `record` kept from the network lists `key`. True when it kept none, or none it can read. */
+function keptLists(record: DeviceRecord, keys: ReturnType<typeof turnKeys>, key: string): boolean {
+  if (!record.tombstone) return true;
+  const kept = readTurnPacket(keys, fromBase64Url(record.tombstone));
+  return kept.kind !== "valid" || !kept.record.tombstone || listedIn(kept.record, key);
+}
+
 /** The device this device believes for a `set-update`: its stored active device. Null when it has none, or is it. */
 function believed(record: DeviceRecord): string | null {
   return record.activeSlot === undefined || record.activeSlot === record.ownSlot ? null : record.deviceSet[record.activeSlot]?.key ?? null;
@@ -98,8 +106,9 @@ export function checkSetUpdate(record: DeviceRecord | null, frame: DeviceFrame, 
   const active = believed(record);
   // A tombstone that does not list this device ends it only from the device it believes; any slot can sign one.
   if (!listedIn(tomb, own)) return active && by === active ? refuse("removed") : refuse("signer");
-  // A device that was the active one believes no other: it waits for nothing, and its way out is a set of its own.
-  if (!active || by !== active) return refuse("signer", record.activeSlot !== record.ownSlot);
+  // A device that was the active one believes no other: it waits for nothing, and its way out is a set of its own. A
+  // signer the tombstone this device read does not list (a removed device) tells it nothing, and leaves that way open.
+  if (!active || by !== active) return refuse("signer", record.activeSlot !== record.ownSlot && keptLists(record, oldKeys, by));
   if (!listedIn(tomb, active)) return refuse("unlisted", true);
   // The tombstone this device read from the network decides too: the frame's own may be one the removed device wrote.
   if (record.tombstone) {

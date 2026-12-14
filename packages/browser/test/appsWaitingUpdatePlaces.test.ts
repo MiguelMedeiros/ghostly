@@ -104,6 +104,16 @@ describe("a waiting update's own places", () => {
     expect((await store.list())[0]).toMatchObject({ sequence: 1, digest: v1.digest });
   });
 
+  it("Accept reads beside the installed version's places too: one naming only other URLs is refused when revoked there", async () => {
+    const { v1, v2, store } = await waiting();
+    // Beside where v1 came from only, as the install screen and the next check read.
+    net.put(`${BUNDLE_URL.replace(/\/app\.ghostlyapp$/, "")}/ghostly-revoke.json`, canonicalJsonBytes([await revocation(v2.ref, [v2.digest], "Signed with a stolen key")]));
+
+    await expect(store.acceptUpdate({ ref: v2.ref, sequence: 2, added: ["name"] })).rejects.toThrow(/^revoked/);
+    expect((await store.list())[0]).toMatchObject({ sequence: 1, digest: v1.digest });
+    expect((await store.list())[0]!.pending).toBeUndefined();
+  });
+
   it("one not revoked is installed by Accept, as before", async () => {
     const { v2, store } = await waiting();
     await store.acceptUpdate({ ref: v2.ref, sequence: 2, added: ["name"] });

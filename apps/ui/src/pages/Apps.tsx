@@ -28,6 +28,7 @@ import { appErrorCode, appErrorText, appErrorView, appStoreProblemText } from ".
 import { date } from "../lib/identities";
 import { listParts } from "../lib/listText";
 import { isolate } from "../lib/ownStatus";
+import { sameNameForm } from "../lib/groups";
 import { studioLauncherCopy } from "../miniapps/studioRegistry";
 
 const LazyPlsEscrowStudioHost = lazy(() =>
@@ -100,7 +101,7 @@ function handOverTarget(to: HandOver): HTMLElement | null {
 }
 
 /** Drawn again only when its app changed, not for the page's toast, screens or a store's read (each callback is the page's one). */
-const InstalledRow = memo(function InstalledRow({ app, onDetails, onOpen, onGone }: { app: InstalledAppView; onDetails: (ref: string) => void; onOpen: (app: InstalledAppView) => void; onGone: RowGone }) {
+const InstalledRow = memo(function InstalledRow({ app, shared, onDetails, onOpen, onGone }: { app: InstalledAppView; shared: boolean; onDetails: (ref: string) => void; onOpen: (app: InstalledAppView) => void; onGone: RowGone }) {
   const { t } = useI18n();
   const hint = appHint(app, t);
   const color = { muted: "text-text-muted", warning: "text-test-money-ink", danger: "text-danger-ink" }[hint.tone];
@@ -108,7 +109,7 @@ const InstalledRow = memo(function InstalledRow({ app, onDetails, onOpen, onGone
   // screen finds it (Label in Name), and a screen reader hears the line under the title (Stopped, an update that asks).
   // The title, version and line (a tagline is the app's words) are isolated, each in its own direction: in Arabic
   // "Hunt!" read as "!Hunt".
-  const shown = [isolate(app.title), isolate(app.version), hint.lead && `${hint.lead} ·`, hint.text && isolate(hint.text)].filter(Boolean).join(" ");
+  const shown = [isolate(app.title), isolate(app.version), shared && app.fingerprint, hint.lead && `${hint.lead} ·`, hint.text && isolate(hint.text)].filter(Boolean).join(" ");
   // Open goes when the app stops (an update check found it revoked or removed): its focus would drop to the page. The
   // ref's cleanup runs while the button is still there; the row's name, which now says why, takes the focus, never
   // taken from where the person went meanwhile.
@@ -142,10 +143,11 @@ const InstalledRow = memo(function InstalledRow({ app, onDetails, onOpen, onGone
           </span>
           {/* A space between the lines in the text, as in the name: the version's last digit and the line's first word apart. */}
           {" "}
+          {shared && <><span className="block truncate leading-tight" data-testid="installed-app-publisher"><Fingerprint value={app.fingerprint} /></span>{" "}</>}
           <HintLine testId="installed-app-hint" className={color} lead={hint.lead} text={hint.text} />
         </span>
       </button>
-      {app.run.status === "ok" && <Button ref={openRef} data-testid="installed-app-open" className="ms-auto" aria-label={t("apps.builtIn.openNamed", { title: isolate(app.title) })} onClick={() => onOpen(app)}>{t("apps.page.open")}</Button>}
+      {app.run.status === "ok" && <Button ref={openRef} data-testid="installed-app-open" className="ms-auto" aria-label={t("apps.builtIn.openNamed", { title: shared ? `${isolate(app.title)} ${app.fingerprint}` : isolate(app.title) })} onClick={() => onOpen(app)}>{t("apps.page.open")}</Button>}
     </div>
   );
 });
@@ -645,6 +647,15 @@ export function Apps() {
     try { await refreshInstalledAppsAfter(async () => { await engine.call("appUninstall", { ref: app.ref }); setGone({ app: app.ref }); }); } catch (e) { fail(e); } finally { setRemoving(false); }
   }, [fail]);
 
+  // Two apps with one title (a copy of a known app from another publisher) would draw two identical rows: each says whose
+  // it is (its publisher's fingerprint, as the install screen shows it), as the chat's Apps list does.
+  const sharedTitles = useMemo(() => {
+    const titles = new Map<string, number>();
+    for (const app of [...(installed ?? []), ...builtIns]) titles.set(sameNameForm(app.title), (titles.get(sameNameForm(app.title)) ?? 0) + 1);
+    return new Set([...titles].filter(([, count]) => count > 1).map(([title]) => title));
+  }, [installed, builtIns]);
+  const shared = (app: InstalledAppView) => sharedTitles.has(sameNameForm(app.title));
+
   if (state === "checking") return null;
   if (!available) return <Navigate to="/" replace />;
   const shown = details ? installed?.find((a) => a.ref === details) : undefined;
@@ -658,7 +669,7 @@ export function Apps() {
         {installed === null ? <Block><Notice>{t("apps.page.loading")}</Notice></Block>
           : installed.length === 0 && builtIns.length === 0 ? installedFailure == null && <Block testId="apps-none"><Notice>{t("apps.page.none")}</Notice></Block>
             : <>
-              {installed.map((app) => <InstalledRow key={app.ref} app={app} onDetails={setDetails} onOpen={open} onGone={rowGone} />)}
+              {installed.map((app) => <InstalledRow key={app.ref} app={app} shared={shared(app)} onDetails={setDetails} onOpen={open} onGone={rowGone} />)}
               {builtIns.map((app) => <BuiltInRow key={app.ref} app={app} busy={removing} onOpen={setFirst} onRemove={removeBuiltIn} onGone={rowGone} />)}
             </>}
       </Section>
@@ -675,7 +686,7 @@ export function Apps() {
       {/* A store added can remove, revoke or list an installed app, as one read again: both lists again (WISP 1200 § Takedowns). */}
       {adding && <AddAppDialog onClose={() => setAdding(false)} onStoreAdded={storeChanged} onInstalled={(app) => setJustInstalled(app.ref)} />}
       {shown && <InstalledAppDialog app={shown} onClose={() => setDetails(null)} onOpen={open} onUninstalled={() => setGone({ app: shown.ref })} />}
-      {picking && <AppChatPicker app={picking.app} options={picking.options} onClose={() => setPicking(null)} />}
+      {picking && <AppChatPicker app={picking.app} options={picking.options} shared={shared(picking.app)} onClose={() => setPicking(null)} />}
       {first && (
         <AppInstallDialog source={{ builtIn: first.ref }} title={first.title} openAfter onClose={() => setFirst(null)}
           onInstalled={(app) => { setJustInstalled(app.ref); open(app); }} />
