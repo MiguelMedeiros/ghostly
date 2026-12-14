@@ -117,6 +117,28 @@ describe("settings set", () => {
     expect(ok(await ghostly(["--home", dir, "settings", "set", "irohRelays", JSON.stringify(both)])).irohRelays).toEqual(both);
   });
 
+  it("`engine updateSettings` refuses a relay or TURN address without saying its login, token or a key in it", { timeout: 60_000 }, async () => {
+    // The engine's refusal comes back as it is: it quoted the address whole, the user and password with it.
+    const dir = home("engine-relay-refusal");
+    const hex = "5ec7e75ec7e7".repeat(6).slice(0, 64);
+    const refusals: [Record<string, unknown>, string][] = [
+      [{ irohRelays: ["https://alice:hunter2@iroh.example/?token=s3cr3t"] }, "Not a relay address: https://iroh.example/"],
+      [{ irohRelays: ["wss://alice:hunter2@iroh.example/"] }, "Use an https:// relay address: wss://iroh.example/"],
+      [{ irohRelays: [`wss://${hex}`] }, "Use an https:// relay address: wss://…"],
+      [{ hyperdhtRelay: "wss://alice:hunter2@relay.example/#s3cr3t" }, "Not a relay address: wss://relay.example/"],
+      [{ pushRelay: "ftp://push.example/?token=s3cr3t" }, "Use an https:// relay address: ftp://push.example/"],
+      [{ pushRelay: "https://push,lan/?token=s3cr3t" }, "Not a relay address: https://push,lan/"],
+      [{ nostr: { relays: [`wss://alice:${"hunter2".repeat(6)}@relay example`] } }, "Not a relay address: wss://relay example"],
+      [{ nostr: { relays: [`nsec1${"hunter2".repeat(8)}`] } }, "Not a relay address: (hidden)"],
+      [{ iceServers: [{ urls: "turn:alice:hunter2@turn.example/x" }] }, "“turn:turn.example/x” is not a TURN or STUN address (turn:host:port)"],
+    ];
+    for (const [settings, said] of refusals) {
+      const result = await ghostly(["--home", dir, "engine", "updateSettings", JSON.stringify({ settings })]);
+      expect(error(result, "engine", 1).message, JSON.stringify(settings)).toBe(said);
+      expect(result.stdout + result.stderr).not.toMatch(/alice|hunter2|s3cr3t|5ec7e7/);
+    }
+  });
+
   it("says on stderr that the CLI's own HyperDHT does not dial through the HyperDHT relay it keeps", { timeout: 60_000 }, async () => {
     // It answered ok and showed the relay as in effect, while the CLI kept dialling HyperDHT from its own address.
     const dir = home("settings-hyperdht-relay-unused");

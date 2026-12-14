@@ -46,6 +46,8 @@ export function createInPageHost(options: InPageHostOptions): BrowserHost & { an
     openPubkyPassport: options.openPubkyPassport,
     pubkyCookieSession: options.pubkyCookieSession,
     callMedia: options.callMedia,
+    // The page's own lookups go where the engine's do.
+    identityFetch: options.node?.identityFetch,
 
     async connect(onMessage) {
       server ??= createPeerServer(options.node).then((peer) => {

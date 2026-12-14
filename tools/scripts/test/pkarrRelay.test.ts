@@ -1,7 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { subscribe as subscribeChannel } from "node:diagnostics_channel";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { Socket } from "node:net";
+import { createConnection, type Socket } from "node:net";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
@@ -28,6 +30,12 @@ import {
 } from "../../../infra/services/pkarr-relay/relay.mjs";
 
 type RelayHandle = Awaited<ReturnType<typeof startRelay>>;
+
+/** The turn record's test vectors (WISP 06): real relay payloads under one turn address, sequences as devices make them. */
+const TURN_VECTORS = JSON.parse(readFileSync(new URL("../../../packages/core/test/vectors/turn-record.json", import.meta.url), "utf8")) as {
+  addressZ32: string;
+  records: Array<{ name: string; sequence: string; payload: string }>;
+};
 
 /** Mock upstream Pkarr relay for integration tests. */
 async function startMockUpstream(handler?: (req: IncomingMessage, res: ServerResponse, store: Map<string, Buffer>) => void | Promise<void>) {
@@ -290,6 +298,25 @@ describe("Pkarr relay validation helpers (infra/services/pkarr-relay)", () => {
     expect(comparePacketSeq(base, farFuture, nowMs)).toBe("stale");
     expect(comparePacketSeq(farFuture, base, nowMs)).toBe("newer");
   });
+
+  it("orders the turn record's counter sequences by plain sequence, the tombstone and anything above it on top", () => {
+    const nowMs = 1_750_000_000_000;
+    const at = (seq: bigint | string, tag: string) => ({ seq: BigInt(seq), payload: Buffer.from(tag) });
+    const [first, , handoff] = TURN_VECTORS.records.map((r) => at(r.sequence, r.name));
+    const highest = at(TURN_VECTORS.records[5].sequence, "highest");
+    const tombstone = at(TURN_VECTORS.records[6].sequence, "tombstone");
+    const closed = at(2n ** 52n, "closed");
+
+    expect(comparePacketSeq(first, handoff, nowMs)).toBe("newer");
+    expect(comparePacketSeq(handoff, tombstone, nowMs)).toBe("newer");
+    expect(comparePacketSeq(tombstone, handoff, nowMs)).toBe("stale");
+    expect(comparePacketSeq(highest, tombstone, nowMs)).toBe("newer");
+    expect(comparePacketSeq(tombstone, highest, nowMs)).toBe("stale");
+    expect(comparePacketSeq(handoff, closed, nowMs)).toBe("newer");
+    expect(comparePacketSeq(closed, handoff, nowMs)).toBe("stale");
+    // A dated packet still takes a far-ahead packet's place, whatever its sequence.
+    expect(comparePacketSeq(tombstone, at(BigInt(nowMs) * 1000n, "now"), nowMs)).toBe("newer");
+  });
 });
 
 describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)", () => {
@@ -422,6 +449,58 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     const raw2 = Buffer.from(await getFresh.arrayBuffer());
     expect(parseRelayPayload(id.pubKeyZ32, raw2).records[0].value).toBe("v2");
     expect(upstream.stats.gets).toBe(2);
+  });
+
+  it("keeps the turn record's tombstone on top of every ordinary turn, standalone and as a proxy", async () => {
+    const key = TURN_VECTORS.addressZ32;
+    const turns = TURN_VECTORS.records.map((r) => ({ seq: r.sequence, payload: Buffer.from(r.payload, "hex") }));
+    const [first, , handoff, nextTurn] = turns;
+    const tombstone = turns[6];
+    const put = (base: string, body: Buffer, ifMatch?: string) =>
+      fetch(`${base}/${key}`, { method: "PUT", body, headers: ifMatch ? { "If-Match": ifMatch } : {} });
+    const held = async (base: string, query = "") => {
+      const res = await fetch(`${base}/${key}${query}`);
+      return { status: res.status, body: Buffer.from(await res.arrayBuffer()) };
+    };
+
+    // Standalone: the tombstone lands over an ordinary turn, and an older turn's bytes put again do not undo it.
+    const standalone = await boot();
+    const sBase = `http://127.0.0.1:${standalone.port}`;
+    expect((await put(sBase, first.payload)).status).toBe(204);
+    expect((await put(sBase, handoff.payload, first.seq)).status).toBe(204);
+    expect((await put(sBase, tombstone.payload, handoff.seq)).status).toBe(204);
+    expect((await put(sBase, nextTurn.payload)).status).toBe(409);
+    expect((await put(sBase, handoff.payload)).status).toBe(409);
+    expect((await held(sBase, "?policy=NetworkOnly")).body.equals(tombstone.payload)).toBe(true);
+
+    // A packet above the tombstone (the address closed) lands too.
+    const closer = createIdentity();
+    const closerBase = makePacket(closer, "turn", BigInt(handoff.seq));
+    expect((await fetch(`${sBase}/${closer.pubKeyZ32}`, { method: "PUT", body: closerBase.payload })).status).toBe(204);
+    expect((await fetch(`${sBase}/${closer.pubKeyZ32}`, { method: "PUT", body: makePacket(closer, "closed", 2n ** 52n).payload })).status).toBe(204);
+    expect((await fetch(`${sBase}/${closer.pubKeyZ32}`, { method: "PUT", body: closerBase.payload })).status).toBe(409);
+
+    // Proxy: once it saw an ordinary turn, it passes the upstream's tombstone on, and forwards a tombstone put.
+    const upstream = await startMockUpstream();
+    closers.push(() => upstream.close());
+    const proxy = await boot({ upstreams: [upstream.url], limits: { upstreamRefreshMs: 0 } });
+    const pBase = `http://127.0.0.1:${proxy.port}`;
+    upstream.store.set(key, nextTurn.payload);
+    expect((await held(pBase, "?policy=NetworkOnly")).body.equals(nextTurn.payload)).toBe(true);
+    upstream.store.set(key, tombstone.payload);
+    const fresh = await held(pBase, "?policy=NetworkOnly");
+    expect(fresh.status).toBe(200);
+    expect(fresh.body.equals(tombstone.payload)).toBe(true);
+    expect((await held(pBase)).body.equals(tombstone.payload)).toBe(true);
+    expect((await put(pBase, nextTurn.payload)).status).toBe(409);
+    expect(upstream.store.get(key)?.equals(tombstone.payload)).toBe(true);
+
+    const proxy2 = await boot({ upstreams: [upstream.url], limits: { upstreamRefreshMs: 0 } });
+    const p2Base = `http://127.0.0.1:${proxy2.port}`;
+    upstream.store.set(key, nextTurn.payload);
+    expect((await held(p2Base, "?policy=NetworkOnly")).body.equals(nextTurn.payload)).toBe(true);
+    expect((await put(p2Base, tombstone.payload)).status).toBe(204);
+    expect(upstream.store.get(key)?.equals(tombstone.payload)).toBe(true);
   });
 
   it("resolves Batch GET via POST /batch and GET /batch with cache hits, upstream fetches, misses, and upstream signature verification", async () => {
@@ -728,6 +807,46 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     wsB.ws.close();
     await new Promise((r) => setTimeout(r, 40));
     await expect(openWs(`ws://127.0.0.1:${relay.port}/subscribe`, { "CF-Connecting-IP": "198.51.100.5" })).rejects.toThrow(/429/);
+  });
+
+  it("lets go of a subscriber over its byte budget at once, even one that never answers the close", async () => {
+    const relay = await boot({ limits: { bytesPerSecondPerIp: 1, burstBytesPerIp: 220 } });
+
+    // A bare WebSocket peer that writes masked text frames and never reads or answers what the relay sends.
+    const peer = createConnection({ host: "127.0.0.1", port: relay.port });
+    closers.push(async () => { peer.destroy(); });
+    const peerClosed = new Promise<void>((done) => peer.once("close", () => done()));
+    let received = "";
+    peer.on("data", (chunk: Buffer) => { received += chunk.toString("latin1"); });
+    await new Promise<void>((done) => peer.once("connect", () => done()));
+    peer.write([
+      "GET /subscribe HTTP/1.1",
+      `Host: 127.0.0.1:${relay.port}`,
+      "Upgrade: websocket",
+      "Connection: Upgrade",
+      `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}`,
+      "Sec-WebSocket-Version: 13",
+      "",
+      "",
+    ].join("\r\n"));
+    const textFrame = (text: string) => {
+      const body = Buffer.from(text, "utf8");
+      const mask = randomBytes(4);
+      return Buffer.concat([Buffer.from([0x81, 0x80 | body.length]), mask, body.map((b, i) => b ^ mask[i % 4])]);
+    };
+    await waitFor(() => received.includes("\r\n\r\n") && relay.stats().subscribers === 1, 3000, "the peer to subscribe");
+    expect(received.startsWith("HTTP/1.1 101")).toBe(true);
+
+    peer.write(textFrame(JSON.stringify({ op: "ping", pad: "x".repeat(80) })));
+    await waitFor(() => received.includes('"op":"pong"'), 3000, "pong");
+    peer.write(textFrame(JSON.stringify({ op: "ping", pad: "x".repeat(80) })));
+
+    // Refused: no longer a subscriber of its address, and the relay drops the socket rather than wait for a close reply.
+    await waitFor(() => relay.stats().subscribers === 0, 2000, "the refused subscriber to be let go");
+    await Promise.race([
+      peerClosed,
+      new Promise((_, fail) => setTimeout(() => fail(new Error("the relay kept the refused socket open")), 2000)),
+    ]);
   });
 
   it("evicts least-recently-used entries when cache exceeds maxCacheEntries", async () => {
@@ -2312,6 +2431,52 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     again.ws.send(JSON.stringify({ op: "subscribe", keys: [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32], initial: false }));
     expect(await again.nextMessage()).toMatchObject({ op: "subscribed", count: 2 });
   }, 10_000);
+
+  it("bounds uncached key checks over all addresses by keyChecksPerMinute and keeps serving held keys", async () => {
+    const relay = await boot({
+      proxies: 1,
+      limits: { keyChecksPerMinute: 512, bytesPerSecondPerIp: 4 * 1024 * 1024, burstBytesPerIp: 4 * 1024 * 1024 },
+    });
+    const base = `http://127.0.0.1:${relay.port}`;
+    const held = makePacket();
+    expect((await fetch(`${base}/${held.key}`, { method: "PUT", body: held.payload, headers: { "X-Forwarded-For": "198.51.100.60" } })).status).toBe(204);
+
+    // 16 addresses (one /64 each) send one 64-key batch of fresh keys: each stays under keyChecksPerMinutePerIp.
+    const statuses: number[] = [];
+    let retryAfter = 0;
+    for (let n = 0; n < 16; n++) {
+      const keys = Array.from({ length: 64 }, () => createIdentity().pubKeyZ32);
+      const res = await fetch(`${base}/batch?keys=${keys.join(",")}`, { headers: { "X-Forwarded-For": `2001:db8:0:${n}::1` } });
+      statuses.push(res.status);
+      if (res.status === 503) retryAfter = Number(res.headers.get("retry-after"));
+      await res.arrayBuffer();
+    }
+    expect(relay.stats().curveChecks).toBeLessThanOrEqual(512);
+    expect(statuses.filter((s) => s === 200).length).toBe(7);
+    expect(statuses.filter((s) => s === 503).length).toBe(9);
+    expect(retryAfter).toBeGreaterThanOrEqual(1);
+
+    // What is left of the minute's total (1 + 7 * 64 spent) still goes, to the last check.
+    const rest = Array.from({ length: 63 }, () => createIdentity().pubKeyZ32);
+    expect((await fetch(`${base}/batch?keys=${rest.join(",")}`, { headers: { "X-Forwarded-For": "2001:db8:0:16::1" } })).status).toBe(200);
+    expect(relay.stats().curveChecks).toBe(512);
+
+    // An uncached single key is refused the same way from a fresh address, on HTTP and on a push subscribe.
+    const single = await fetch(`${base}/${createIdentity().pubKeyZ32}`, { headers: { "X-Forwarded-For": "2001:db8:0:99::1" } });
+    expect(single.status).toBe(503);
+    const ws = await openWs(`ws://127.0.0.1:${relay.port}/subscribe`, { "X-Forwarded-For": "2001:db8:0:98::1" });
+    closers.push(async () => ws.ws.close());
+    ws.ws.send(JSON.stringify({ op: "subscribe", keys: [createIdentity().pubKeyZ32], initial: false }));
+    expect(await ws.nextMessage()).toMatchObject({ op: "error", code: "rate_limited" });
+    expect(relay.stats().curveChecks).toBeLessThanOrEqual(512);
+
+    // A held key costs no check and is still served, to anyone.
+    const get = await fetch(`${base}/${held.key}`, { headers: { "X-Forwarded-For": "2001:db8:0:97::1" } });
+    expect(get.status).toBe(200);
+    expect(Buffer.from(await get.arrayBuffer()).equals(held.payload)).toBe(true);
+    ws.ws.send(JSON.stringify({ op: "subscribe", keys: [held.key], initial: false }));
+    expect(await ws.nextMessage()).toMatchObject({ op: "subscribed", count: 1 });
+  }, 20_000);
 
   it("parses settings, flags typos, formats listenProblem, and shuts down server.mjs cleanly on SIGTERM", async () => {
     expect(readSettings({})).toEqual({

@@ -1,6 +1,6 @@
 // covers: chat.edit.wire, chat.status-cards.wire, chat.paired.delete-message
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CARD_RESTORE_GAP_MS, CardEditPacer, CARD_APPLY_GAP_MS, EditQueue } from "../src/engine/edits";
+import { CARD_RESTORE_GAP_MS, EditQueue } from "../src/engine/edits";
 import { QUOTE_SWEEP_MS, QuoteSweeps } from "../src/engine/removals";
 import { ChatOps } from "../src/engine/chatOps";
 import { CARD_RESTORE_EVERY_MS } from "../src/engine/nodeTypes";
@@ -8,8 +8,8 @@ import { waitLeft } from "../src/engine/clockWait";
 import type { StoredMessage } from "../src/shared/types";
 
 /**
- * 1:1 chat waits that store a `Date.now()` and wait until it plus a gap: an edit said again, the contact's status-card
- * updates, the quotes of a message deleted for everyone, the look for cards to send again. After the device clock is
+ * 1:1 chat waits that store a `Date.now()` and wait until it plus a gap: an edit said again, the quotes of a message
+ * deleted for everyone, the look for cards to send again. After the device clock is
  * set back (an NTP step, a clock that ran ahead set right), each still goes on its own cadence, not the gap plus the
  * whole step; a clock set forward ends a wait early, never late. Each scenario runs with no step (the control), the
  * clock set back an hour, and set forward an hour, on fake timers.
@@ -84,36 +84,6 @@ describe("an edit said once with no confirmation (its frame lost)", () => {
       expect(sends).toEqual({ first: ["me_1"], beforeGap: ["me_1"], atGap: ["me_1", "me_2"] });
     }
   });
-});
-
-describe("the contact's status-card updates", () => {
-  async function applied(step: Step) {
-    return scenario(step, async move => {
-      const done: number[] = [];
-      const pacer = new CardEditPacer();
-      const take = (e: number) => pacer.take("k", e, async () => { done.push(e); });
-      await take(1);
-      await vi.advanceTimersByTimeAsync(5_000);
-      move();
-      await take(2);
-      const after2 = [...done];
-      // Two more within the gap: only the higher goes, when the gap is up.
-      await take(3);
-      await take(4);
-      await vi.advanceTimersByTimeAsync(CARD_APPLY_GAP_MS - 1);
-      const beforeGap = [...done];
-      await vi.advanceTimersByTimeAsync(1);
-      const atGap = [...done];
-      pacer.stop();
-      return { after2, beforeGap, atGap };
-    });
-  }
-
-  for (const [name, step] of STEPS) {
-    it(`apply at once, then one per gap, the clock ${name}`, async () => {
-      expect(await applied(step)).toEqual({ after2: [1, 2], beforeGap: [1, 2], atGap: [1, 2, 4] });
-    });
-  }
 });
 
 describe("the quotes of a message deleted for everyone", () => {

@@ -79,6 +79,7 @@ function marketTab(entries: readonly unknown[]) {
       canSendToChat={false}
       sendingToChat={false}
       onCopyBlock={async () => true}
+      onCopySecret={async () => true}
       onSendBlockToChat={() => {}}
       s={studioTranslatorFor("en")}
       language="en"

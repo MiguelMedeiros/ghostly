@@ -62,7 +62,7 @@
 .id-card-fields{grid-area:fields;display:grid;align-content:start;gap:1px;min-width:0}
 .id-card-provider{font-size:clamp(.875rem,calc(var(--card-w) * .055 + var(--text-grow) * 1.25),1.25rem);font-weight:700;letter-spacing:-.01em;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .id-card-name{font-size:clamp(.6875rem,calc(var(--card-w) * .036 + var(--text-grow) * .8125),.8125rem);color:rgba(255,255,255,.88);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.id-card-subject{margin-bottom:2px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:clamp(.625rem,calc(var(--card-w) * .034 + var(--text-grow) * .78125),.78125rem);letter-spacing:.02em;color:rgb(var(--card-rgb));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.id-card-subject{margin-bottom:2px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:clamp(.625rem,calc(var(--card-w) * .034 + var(--text-grow) * .78125),.78125rem);letter-spacing:.02em;color:rgb(var(--card-rgb));overflow-wrap:anywhere}
 /* The fields are sentences ("What contacts see by default"): one that no longer fits its line (wider text spacing,
    WCAG 1.4.12, or a longer language) goes on to a second rather than lose its end to an ellipsis. */
 .id-card-field{font-size:clamp(.5625rem,calc(var(--card-w) * .03 + var(--text-grow) * .6875),.6875rem);line-height:1.35;color:rgba(255,255,255,.7);overflow-wrap:break-word}

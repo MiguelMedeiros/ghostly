@@ -736,6 +736,8 @@
     "pgpRevokedSigning": "This key had been revoked when it signed",
     "pgpSeveralSigners": "This signature has several signers",
     "pgpSeveralSignersNext": "Sign with one key only.",
+    "pgpSignatureExpired": "This signature expired on {{date}}",
+    "pgpSignatureExpiredNext": "Sign the statement again.",
     "pgpSignatureTooLarge": "This signature is too large",
     "pgpSignatureTooLargeNext": "Paste only the output of gpg --clearsign.",
     "pgpSignatureTooLargeToShare": "This signature is too large to share",
