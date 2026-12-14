@@ -1227,6 +1227,12 @@ export class ChatOps {
       const row = rowId === message.id ? undefined : await this.node.storage.getMessage(message.linkId, rowId);
       if (row && replyRef(row, group) === reply.id) { original = row; break; }
     }
+    // A member's reply in a group finds only a message that member could read (WISP 902 § Replies): one from before it
+    // was let in, or from an epoch it was not in, is not found, and keeps what the wire said, as a message not here.
+    if (original && group && message.sender === "peer") {
+      const arrived = original.frame && "o" in original.frame && original.frame.o ? original.frame.e : undefined;
+      if (!message.member || !this.node.groups.couldRead(message.linkId.slice("group:".length), message.member, reply.id, arrived)) return message;
+    }
     // Deleted for everyone (mine, the contact's or a member's): as the sweep leaves a reply already here, "Original
     // message deleted". A group's message goes by its own id. A chat's keeps its row's id when its reference names it
     // (`peer_`/`me_`), else the reference, which names no row here either (a file of mine, kept by its time).
@@ -1466,8 +1472,8 @@ export class ChatOps {
       return { text: next.text, edit: next.edit, preview: next.preview, card: next.card };
     });
     if (updated) {
-      if (edit.sc?.kind === "escrow") void this.node.escrowOps.onPeerCardObserved(linkId, edit.sc).catch(() => {});
-      if (updated.text.includes("```pls-escrow-card")) void this.node.escrowOps.onPeerTextCardEdited(linkId, updated.text).catch(() => {});
+      if (edit.sc?.kind === "escrow") void this.node.escrowOps.onPeerCardObserved(updated, edit.sc).catch(() => {});
+      if (updated.text.includes("```pls-escrow-card")) void this.node.escrowOps.onPeerTextCardEdited(updated).catch(() => {});
       await this.node.messagesChanged(linkId, [message.id]);
     }
   }
@@ -2054,6 +2060,10 @@ export class ChatOps {
     void this.node.hold.forget(linkId, messageId).catch(() => {});
 
     const message = await this.node.storage.getMessage(linkId, messageId);
+    // A text of mine still waiting never reached the contact (Cancel sending): the replies here that quote it lose its
+    // line now, before the outbox sends one that still waits with it, not at a sweep that comes within `QUOTE_SWEEP_MS`.
+    const unsent = message?.sender === "me" && message.delivery === "waiting";
+    if (unsent) await this.quotePurges.purge(linkId, messageId, replyRef(message)).catch(() => {});
     // A text of mine still on the DHT floor, or an edit of it, leaves it (`withdrawDht`): the floor went on saying it for
     // minutes to a contact whose removal never goes there, and the chat's row kept its words. Awaited last, once the row
     // is gone: the floor's queue may hold a read of the away contact's mailbox (3 to 10 s), which the row waited out.
@@ -2090,7 +2100,7 @@ export class ChatOps {
     if (message?.sender === "me" && message.paymentId) this.node.walletOps.awaitingSoon();
     live.lastMessageAt = (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0]?.timestamp ?? 0;
     // Its quotes cost no read of the chat each (`QuoteSweeps`): a contact can send and remove, or name ids that never were.
-    if (removed) this.quoteSweeps.add(linkId, messageId, replyRef(message ?? { id: messageId, linkId }));
+    if (removed && !unsent) this.quoteSweeps.add(linkId, messageId, replyRef(message ?? { id: messageId, linkId }));
     await this.node.messagesChanged(linkId, [messageId]);
     // Its chat's view alone is built again (its last message, its pin): a delete built every chat's and group's view.
     this.node.chatChanged(linkId);
@@ -2993,6 +3003,11 @@ export class ChatOps {
     const kept = () => this.node.removedChats.get(chat) === deletes && !live?.stored.deletedIds?.includes(id) && !(group && this.node.groups.isRemoved(group, id))
       && !(theirs && this.node.deviceOps.blockedChat(live?.stored));
     if (!kept()) return false;
+    // Under an id a payment or request line takes (`PAYMENT_LINE_ID`): a held text names any 8 to 64 characters, a
+    // plain number too. Never a contact's text, as a removal never takes one (`receiveEdit`), or it would hold the place
+    // of the line of a payment or request the contact sends next. Files: by their offer (`FileDesk.weigh`), the hold
+    // (`receiveFile`) and the DHT floor (`fileAnnounced`); a files/2 one goes by its time, and moves off a taken id.
+    if (theirs && !message.paymentId && !message.notice && !message.file && live?.stored.profile && !live.stored.group && id.startsWith("peer_") && PAYMENT_LINE_ID.test(id.slice("peer_".length))) return false;
     // Whether it may be the chat's joined line, decided before anything is awaited: rows are taken in the order they come.
     const first = live ? this.firstContactRow(live, message) : false;
     // A paired contact knows my wire ids, and what names one (a pin, a quote, a reaction) looks for their row first: a

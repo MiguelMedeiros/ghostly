@@ -212,6 +212,8 @@ describe("a file in a private group", () => {
     await alice.remove(erin.myKey);
     await net.settle();
     expect(carol.couldRead(erin.myKey, id, 4)).toBe(false);
+    // Under the same key: an admin's app from before, which let a former key in again.
+    alice.hadMember = () => false;
     await net.admit(alice, erinSeed);
     expect(carol.couldRead(erin.myKey, id, 3)).toBe(false);
   });

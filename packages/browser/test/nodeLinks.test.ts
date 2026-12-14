@@ -2224,6 +2224,15 @@ describe("private groups through the engine", () => {
     expect(await node.sendGroupMessage({ groupId: "g", text: 1 as never })).toEqual({ error: "Nothing to send" });
   });
 
+  it("invites no contact whose chat stopped on a key change", async () => {
+    const contact = row();
+    const { node } = await started(contact);
+    const { groupId } = await node.createGroup({ name: "Friends", profile: "mesh" });
+    node["links"].get(contact.id)!.pairing = { status: "error", keyMismatch: true, error: "This chat stopped: your contact's key changed." } as never;
+    expect(() => node.inviteToGroup({ groupId, linkId: contact.id })).toThrow("This chat stopped: your contact's key changed.");
+    expect((await db.getGroups()).find((g) => g.id === groupId)?.invited).toBeUndefined();
+  });
+
   it("a group's edge is a link the engine runs, pinned to the member, never shown or exported as a chat", async () => {
     const { node } = await started();
     const { groupId } = await node.createGroup({ name: "  Friends  ", profile: "mesh" });
@@ -2997,6 +3006,34 @@ describe("private groups through the engine", () => {
     events.onPresence({ online: true, lastPacketAt: 5, services: null, nick: "Cee" });
     expect(await nick()).toBe("Cee");
     expect(changes).toBe(4);
+  });
+
+  it("a name the member said over its edge stays when the edge closes on a packet from before it", async () => {
+    // The member renamed over the open edge, then left: the edge closed on the packet it published before the rename,
+    // whose name took the new one's place, for good, in every member's history.
+    const { node } = await started();
+    const { groupId } = await node.createGroup({ name: "Friends", profile: "mesh" });
+    const state = (await db.getGroups()).find((g) => g.id === groupId)!.state;
+    const member = createIdentity().pubKeyZ32;
+    const edgeId = await openEdge(node, state, member);
+    const edge = links.find((l) => l.options.params.id === edgeId)!;
+    const session = node["groups"]["sessions"].get(groupId)!;
+    const nick = async () => { await session["serialize"](async () => {}); return session.state.nicks[member]; };
+    const { events } = edge.options;
+    edge.isDataLinkOpen = true;
+    events.onPresence({ online: true, lastPacketAt: 10, services: null, nick: "Bob" });
+    events.onPeerNick?.("Bob");
+    expect(await nick()).toBe("Bob");
+    events.onPeerNick?.("Robert");
+    events.onPresence({ online: true, lastPacketAt: 10, services: null, nick: "Robert" });
+    expect(await nick()).toBe("Robert");
+    // Closed: GhostLink's presence holds the name of the packet read before the rename again.
+    edge.isDataLinkOpen = false;
+    events.onPresence({ online: false, lastPacketAt: 10, services: null, nick: "Bob" });
+    expect(await nick()).toBe("Robert");
+    // A packet the member published since brings its name.
+    events.onPresence({ online: false, lastPacketAt: 11, services: null, nick: "Rob" });
+    expect(await nick()).toBe("Rob");
   });
 
   it("a community group is what a group is by default; its link is group2 and every member's", async () => {

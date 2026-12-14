@@ -435,6 +435,22 @@ describe("CLI daemon runtime wired to SqliteStoragePort + FTS5", { timeout: 240_
       await ghostly(["--home", restoredSealedHome, "chat", "history", "SealedPeer"], { env: netEnv }),
     ).messages as { id: string }[];
     expect(unpackedHistory.map((m) => m.id)).toEqual(["peer_s1", "me_s2"]);
+
+    // A message sent from the sealed profile: nothing of it, nor of the history, in the clear anywhere in the profile's
+    // folder (its event journal included), not only in `<profile>/db/`.
+    const sentPhrase = "sealed-outgoing-marker-5521";
+    ok(await ghostly(["--home", dir, "--profile", "sealed-bot", "settings", "set", "online", "true"], { env: sealedEnv }));
+    ok(await ghostly(["--home", dir, "--profile", "sealed-bot", "send", "SealedPeer", sentPhrase, "--wait", "none"], { env: sealedEnv }));
+    const sent = ok(await ghostly(["--home", dir, "--profile", "sealed-bot", "events"], { env: sealedEnv })).events as { message?: { text?: string } }[];
+    expect(sent.some((event) => event.message?.text === sentPhrase)).toBe(true);
+    for (const file of readdirSync(paths.dir, { recursive: true, encoding: "utf8" })) {
+      if (!statSync(join(paths.dir, file)).isFile()) continue;
+      const bytes = readFileSync(join(paths.dir, file));
+      for (const secret of [secretPhrase, sentPhrase]) {
+        expect(bytes.includes(Buffer.from(secret, "utf8")), `UTF-8 secret leaked in ${file}`).toBe(false);
+        expect(bytes.includes(Buffer.from(secret, "utf16le")), `UTF-16LE secret leaked in ${file}`).toBe(false);
+      }
+    }
   });
 
   it("falls back cleanly when node:sqlite is unavailable, and refuses to open an existing messages.sqlite without node:sqlite", async () => {

@@ -767,6 +767,21 @@ describe("the reactions store", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("a member's reactions past the room for those that wait push out its own, not another member's", async () => {
+    // Bo's catch-up burst waits for the next windows; Cy says more than the room on messages that are not there.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const [ana, bo, cy] = [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32, createIdentity().pubKeyZ32];
+      const rows = Array.from({ length: 100 }, (_, i) => row({ id: `${ana}:0:${i}`, member: ana, text: `message ${i}` }));
+      const { reactions, tick } = memory(rows);
+      for (let i = 0; i < 100; i++) await reactions.receive("group:g", bo, { id: `${ana}:0:${i}`, e: "👍", n: i + 1 });
+      for (let i = 0; i < REACTION_LIMITS.receive + REACTION_LIMITS.held + 30; i++) await reactions.receive("group:g", cy, { id: `${cy}:0:${i}`, e: "😂", n: i + 1 });
+      for (let w = 0; w < 4; w++) { tick(REACTION_LIMITS.windowMs); await vi.advanceTimersByTimeAsync(REACTION_LIMITS.windowMs); }
+      expect(rows.filter(r => r.reactions?.[bo])).toHaveLength(100);
+      reactions.stop();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("keeps one reaction per member per message in a group, by member key", async () => {
     const [ana, bo] = [createIdentity().pubKeyZ32, createIdentity().pubKeyZ32];
     const rows = [row({ id: `${ana}:0:1`, member: ana, text: "hello group" }), row({ id: `${bo}:0:1`, member: bo, sender: "me", text: "mine" })];
