@@ -45,7 +45,7 @@ import { forgetSentOriginal } from "../lib/sentOriginals";
 import { useI18n, type Translate } from "../contexts/I18nContext";
 import { GroupInvitationCard, focusPastRow, rowAfter } from "../components/GroupInvitation";
 import { GroupOthers } from "../components/GroupOthers";
-import { authorName, forgetGroupLocal, groupPath, groupReadAt, groupStatusText, groupUnreadAt, markGroupRead, formerName, memberName, memberPhoto, myGroupKeys, othersName, sameNamed, withoutTypingOrCall } from "../lib/groups";
+import { authorName, forgetGroupLocal, groupPath, groupReadAt, groupStatusText, groupUnreadAt, markGroupRead, formerName, memberName, memberPhoto, myGroupKeys, othersName, sameNamed, withKeyEnd, withoutTypingOrCall } from "../lib/groups";
 import { NowPlayingChat, stopPlayingFrom } from "../lib/nowPlaying";
 import { clearChatNotification } from "../lib/notifications";
 import { closeWakeNotices } from "../lib/wakePush";
@@ -65,7 +65,7 @@ import { useHandler } from "../hooks/useHandler";
 import { useGroupTypingSender } from "../hooks/useTyping";
 import { GroupTypingText, type GroupTyper } from "../components/TypingIndicator";
 import { navOnly } from "../lib/navigation";
-import { mentionViews, type MentionCandidate } from "../lib/parse/mentions";
+import { mentionLabel, mentionViews, type MentionCandidate } from "../lib/parse/mentions";
 import { COMMUNITY_LIMITS, GROUP_FILE_LIMITS, GROUP_LIMITS, isPlayableVideoType, mayPin, replySnippet, type GroupMention, type RoutineCard, type VoiceMeta } from "@ghostly/core";
 import { servicesPlatform } from "../lib/platform";
 import { useEngineReconnecting, useEngineValue } from "../lib/engineState";
@@ -109,8 +109,8 @@ type Payments = Partial<EngineState["payments"]>;
 
 /** A roster's names as the history's rows read them: built once per roster, not once per message. */
 interface RosterNames {
-  /** Each member as a mention names them. */
-  members: { key: string; me: boolean; name: string }[];
+  /** Each member as a mention names them, what "@" writes for them, and how one who shares a name is told apart (`mentionViews`). */
+  members: { key: string; me: boolean; name: string; label?: string; apart?: (written: string) => string }[];
   /** Who wrote a message (`authorName`). */
   author: (key: string) => string;
 }
@@ -120,9 +120,13 @@ function rosterNames(group: Pick<GroupView, "profile" | "members" | "formerNames
   const byKey = new Map<string, string>();
   const same = sameNamed(group.members, myName);
   const members = group.members.map(m => {
-    const name = memberName(m, t, same);
-    if (!byKey.has(m.key)) byKey.set(m.key, m.me ? name : othersName(name, t));
-    return { key: m.key, me: m.me, name: m.me ? myName : name };
+    const name = m.me ? memberName(m, t, same) : othersName(memberName(m, t, same), t);
+    if (!byKey.has(m.key)) byKey.set(m.key, name);
+    return {
+      key: m.key, me: m.me, name: m.me ? myName : name,
+      ...(!m.me && m.nick && { label: mentionLabel(m.nick) }),
+      ...(same.has(m.key) && { apart: (written: string) => withKeyEnd(written, m.key) }),
+    };
   });
   // A former member's name is told apart from the roster's in a community (`authorName`).
   return { members, author: key => byKey.get(key) ?? authorName(group, key, t) };
@@ -810,8 +814,11 @@ export function GroupChat() {
     adminWas.current = { id: groupId, admin: isAdmin };
     setRoleSaid(said => was?.id !== groupId || !isAdmin ? "" : !was.admin ? t("group.event.adminYou") : said);
   }, [known, groupId, isAdmin, t]);
-  if (!started) return null;
-  const back = <button onClick={nav.up} className="md:hidden w-[44px] h-[44px] flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0" title={t("common.back")} aria-label={t("common.back")} data-testid="chat-back">
+  // The engine's first states come before it loaded its groups: a group missing then is not gone yet (EngineState
+  // groupsLoaded). The page opened again as the app starts (a reload, Desktop opened again) said "This group is gone".
+  const groupsLoaded = useEngineValue(state => !!state?.groupsLoaded);
+  if (!started || (!group && !groupsLoaded)) return null;
+  const back =<button onClick={nav.up} className="md:hidden w-[44px] h-[44px] flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0" title={t("common.back")} aria-label={t("common.back")} data-testid="chat-back">
     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="rtl:-scale-x-100"><path d="M15 19l-7-7 7-7" /></svg>
   </button>;
   // Deleted on another device, or an address kept from before: the header keeps its way back (the group page hides the tabs).
@@ -1066,7 +1073,7 @@ export function GroupChat() {
       {group.isAdmin && group.status === "active" && !!community?.unansweredKnocks && <div role="status" data-testid="group-knocks-unanswered" className="flex flex-wrap items-center gap-2 px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border">
         <span className="min-w-0 flex-1">{t("group.link.unanswered")}</span>
         <button type="button" data-testid="group-knocks-reset" {...working(resetting)} onClick={() => { if (!resetting) setAskingReset(true); }}
-          className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer data-[loading]:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.link.reset")}</button>
+          className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer data-[loading]:opacity-40 touch:min-h-11 touch:px-3">{t("group.link.reset")}</button>
         {askingReset && <GroupLinkAskDialog kind="reset" onClose={() => setAskingReset(false)} onConfirm={() => {
           setAskingReset(false);
           if (resetting) return;
@@ -1133,7 +1140,7 @@ export function GroupChat() {
           {linkUnanswered && <button data-testid="group-link-retry" onClick={e => tryAgain(e.currentTarget)}
             className="mt-4 block w-full min-h-11 rounded-lg bg-accent px-4 text-sm font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText]">{t("group.join.tryAgain")}</button>}
           <button ref={cancelJoinRef} onClick={cancelJoin} data-testid="group-joining-cancel"
-            className="mt-4 rounded px-2 py-1 text-xs text-text-muted hover:bg-danger/10 hover:text-danger max-md:min-h-11 max-md:px-3">{t("group.join.cancel")}</button>
+            className="mt-4 rounded px-2 py-1 text-xs text-text-muted hover:bg-danger/10 hover:text-danger touch:min-h-11 touch:px-3">{t("group.join.cancel")}</button>
         </div>
       </div> : <div className="relative flex-1 min-h-0 flex flex-col">
       <div ref={jump.listRef} data-message-list aria-busy={reading || undefined} className="flex-1 overflow-y-auto [overflow-anchor:none] chat-wallpaper">
@@ -1241,7 +1248,7 @@ function LinkJammed({ groupId, onReplaced }: { groupId: string; onReplaced(): vo
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1 text-warn-ink">{t("group.link.jammed")}</span>
         <button type="button" data-testid="group-link-jammed-reset" {...working(busy)} onClick={() => { if (!busy) setAsking(true); }}
-          className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer data-[loading]:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.link.reset")}</button>
+          className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer data-[loading]:opacity-40 touch:min-h-11 touch:px-3">{t("group.link.reset")}</button>
       </div>
       {asking && <GroupLinkAskDialog kind="reset" onClose={() => setAsking(false)} onConfirm={confirm} />}
       {problem && <Notice problem={problem} className="text-xs" />}
@@ -1288,14 +1295,14 @@ function ManageHere({ groupId, shown, focusAfter }: { groupId: string; shown: bo
     <div role="status" data-testid="group-manage-off" className="px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border space-y-1.5">
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1">{t("devices.manage.off")}</span>
-        {!asking && <button ref={turnOn} type="button" data-testid="group-manage-open" onClick={() => ask(true)} className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer max-md:min-h-11 max-md:px-3">{t("devices.manage.turnOn")}</button>}
+        {!asking && <button ref={turnOn} type="button" data-testid="group-manage-open" onClick={() => ask(true)} className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer touch:min-h-11 touch:px-3">{t("devices.manage.turnOn")}</button>}
       </div>
       {asking && (
         <div className="flex flex-wrap items-center gap-2">
           <span data-testid="group-manage-warning" className="min-w-0 flex-1 text-danger-ink">{t("devices.manage.warning")}</span>
           <button type="button" data-testid="group-manage-confirm" {...working(busy)} onClick={confirm}
-            className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer data-[loading]:opacity-40 max-md:min-h-11 max-md:px-3">{t("devices.manage.confirm")}</button>
-          <button ref={cancel} type="button" data-testid="group-manage-cancel" onClick={() => ask(false)} className="rounded px-2 py-1 hover:bg-surface-hover cursor-pointer max-md:min-h-11 max-md:px-3">{t("common.cancel")}</button>
+            className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer data-[loading]:opacity-40 touch:min-h-11 touch:px-3">{t("devices.manage.confirm")}</button>
+          <button ref={cancel} type="button" data-testid="group-manage-cancel" onClick={() => ask(false)} className="rounded px-2 py-1 hover:bg-surface-hover cursor-pointer touch:min-h-11 touch:px-3">{t("common.cancel")}</button>
         </div>
       )}
       {problem && <Notice problem={problem} testId="group-manage-problem" className="text-xs" />}

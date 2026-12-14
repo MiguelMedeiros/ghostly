@@ -271,6 +271,7 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   appRunCheck: "{ ref }",
   appFetchFiles: "{ ref }",
   appEntry: "{ ref, runAnyway? }",
+  appRunnable: "{ ref, digest? }",
   appFile: "{ ref, path, digest? }",
   appFileAt: "{ ref, path, digest? }",
   appStorageGet: "{ ref, scope, key, digest? }",

@@ -27,9 +27,12 @@ class ShareTurns<T>(private val start: Long, private val drop: (T) -> Unit) {
     return arrived
   }
 
-  /** The newest number given so far (the start, before any share). */
+  /**
+   * Whether `number` was given to a share of this run. A folder numbered otherwise is an earlier run's, also one
+   * numbered after the start: the clock was set back since that run.
+   */
   @Synchronized
-  fun last(): Long = arrived
+  fun taken(number: Long): Boolean = number > start && number <= arrived
 
   /** The share has something for the page: the shares before it stop, and one that waits is dropped. */
   @Synchronized

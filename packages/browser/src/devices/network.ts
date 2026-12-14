@@ -1,6 +1,7 @@
-import { RTC_CONFIG, RelayTransport, type PkarrTransport } from "@ghostly/core";
+import { DEFAULT_RELAYS, RTC_CONFIG, RelayTransport, type EnrollNetwork, type PkarrTransport } from "@ghostly/core";
 import { savedIrohRelayProblem } from "../platform/irohWeb";
 import { iceServerProblem } from "../shared/ice";
+import { pushRelayProblem } from "../shared/pushRelay";
 import type { Settings } from "../shared/types";
 import { amendDevice, readDeviceRecord } from "./store";
 import type { DeviceNetwork, DeviceRecord } from "./state";
@@ -29,6 +30,12 @@ export function deviceNetworkOf(settings: Pick<Settings, "online" | "relays" | "
     // A standby Desktop's links read at the pace the engine's would (`GhostlyNode.pollIntervals`): its DHT stays closed.
     ...(settings.relayOnly === true ? { relayOnly: true } : {}),
   };
+}
+
+/** An enrollment grant's network settings as the new standby keeps them: a push relay Settings would refuse is left out. */
+export function grantedNetwork(network: EnrollNetwork): DeviceNetwork {
+  const { pushRelay, ...rest } = network;
+  return { ...rest, ...(pushRelay && !pushRelayProblem(pushRelay) ? { pushRelay } : {}) };
 }
 
 const same = (a: DeviceNetwork | undefined, b: DeviceNetwork) => JSON.stringify(a ?? {}) === JSON.stringify(b);
@@ -60,14 +67,17 @@ export interface StandbyNetwork {
 
 /**
  * The network of device-link-only mode, from the record's copy of the settings: the given transport (Desktop's) told
- * the person's relays, or relays of the person's own; the person's ICE servers after the app's own.
+ * the person's relays, or relays of the person's own; the person's ICE servers after the app's own. The given transport
+ * is told whether it may reach the DHT itself, as the engine tells it (`GhostlyNode.configureDirect`): with "Hide my IP
+ * from contacts" on, a standby Desktop's DHT node closes, and with it off, one closed before opens again. With no copy
+ * (a restored standby's record) it is told nothing, so the app folder's remembered choice stands.
  */
 export function standbyNetwork(network: DeviceNetwork | undefined, given?: PkarrTransport): StandbyNetwork {
   const relays = network?.relays?.length ? network.relays : undefined;
   let transport: PkarrTransport;
   if (given) {
     transport = given;
-    if (relays) given.configure?.({ relays, readRelays: network?.readRelays === true });
+    if (network) given.configure?.({ relays: relays ?? [...DEFAULT_RELAYS], readRelays: network?.readRelays === true, dhtDirect: network?.relayOnly !== true });
   } else transport = new RelayTransport(relays ? { relays } : {});
   const iceServers = [...(RTC_CONFIG.iceServers ?? []), ...(network?.iceServers ?? []).filter((server) => !iceServerProblem(server))];
   // Held to what Settings takes (an enrollment's grant writes them as the active device sent them); none left, the defaults.
