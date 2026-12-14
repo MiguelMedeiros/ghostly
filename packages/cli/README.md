@@ -357,7 +357,9 @@ unless `--show-secret`.
   this profile sent it, or when it arrived here. A received message also has `sentAt`, the time its sender's clock
   said, which orders nothing (a clock can be wrong).
 - A message's `from` is `me`, `peer`, or `system` for a group's own line in `group history` (`event`: created, joined,
-  renamed, …; the stream says it as `group.event`): nobody wrote it, whatever `member` key it carries.
+  renamed, …; the stream says it as `group.event`): nobody wrote it, whatever `member` key it carries. It is `system`
+  too for the line this app writes when it could not receive a contact's payment ("Could not receive 21 sats: …"),
+  with `notice` (`type` `paymentRefused`, `reason`, and `amount`, `network`, `method` when known): the contact never wrote it.
 - `seq` grows by one per event in the profile, across restarts, and is never given to two events; after a crash, or a
   full disk that kept events out of the journal, it can skip numbers, and a replay across them starts with
   `events.gap`. `id` is the same whenever the same fact is reported.
