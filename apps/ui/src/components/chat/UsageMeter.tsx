@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { usageLeft, type UsageCard } from "@ghostly/core";
 import { useI18n, type Translate } from "../../contexts/I18nContext";
 import { useOutsideDismiss, useTabTrap } from "../../hooks/useDismiss";
+import { safeAreaInsets } from "../../hooks/useFloatingBox";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { useMinuteClock } from "../../hooks/useMinuteClock";
 import { agoIn } from "../../lib/relativeTime";
@@ -99,19 +100,23 @@ export function UsageDetails({ entry, now }: { entry: UsageEntry; now: number })
   );
 }
 
-/** Where the popover goes: under the pill, from its start edge, inside the window. */
+/** Where the popover goes: under the pill, from its start edge, inside the window and its safe area. */
 function usePlace(phone: boolean, anchorRef: RefObject<HTMLElement | null>, width: number) {
-  const [place, setPlace] = useState<{ left: number; top: number; width: number }>();
+  const [place, setPlace] = useState<{ left: number; top: number; width: number; maxHeight?: number }>();
   useLayoutEffect(() => {
     if (phone) return;
     const fit = () => {
       const anchor = anchorRef.current;
       if (!anchor) return;
-      const vw = document.documentElement.clientWidth || window.innerWidth;
+      const vw = document.documentElement.clientWidth || window.innerWidth, vh = window.innerHeight;
+      const safe = safeAreaInsets();
+      const leftEdge = safe.left + 8, rightEdge = safe.right + 8, bottomEdge = safe.bottom + 8;
       const opener = anchor.getBoundingClientRect();
-      const w = Math.min(width, vw - 16);
+      const w = Math.min(width, Math.max(0, vw - leftEdge - rightEdge));
       const start = getComputedStyle(anchor).direction === "rtl" ? opener.right - w : opener.left;
-      setPlace({ left: Math.max(8, Math.min(start, vw - 8 - w)), top: opener.bottom + 4, width: w });
+      const top = opener.bottom + 4;
+      const maxHeight = vh > 0 ? Math.max(0, vh - top - bottomEdge) : undefined;
+      setPlace({ left: Math.max(leftEdge, Math.min(start, vw - rightEdge - w)), top, width: w, maxHeight });
     };
     fit();
     window.addEventListener("resize", fit);
@@ -132,28 +137,31 @@ function UsagePanel({ entry, anchorRef, onClose }: { entry: UsageEntry; anchorRe
   useTabTrap(ref);
   useEffect(() => { ref.current?.focus({ preventScroll: true }); }, []);
   const body = <>
-    <div className={`flex items-center gap-1.5 ps-3 pe-1.5 ${phone ? "pt-4" : "pt-2"}`}>
+    <div className={`flex shrink-0 items-center gap-1.5 ps-3 pe-1.5 ${phone ? "pt-4" : "pt-2"}`}>
       {phone && <div aria-hidden="true" className="absolute inset-x-0 top-1.5 mx-auto h-1 w-9 rounded-full bg-border-bright" />}
       {/* The name cuts itself, in its own direction: cut by the title in the page's, a Latin name lost its start in Arabic. */}
       <h2 id={titleId} className="m-0 min-w-0 flex-1 text-sm font-semibold text-text-primary"><bdi className="block truncate">{nameOf(entry.card, t)}</bdi></h2>
       <InfoButton open={info} onToggle={() => setInfo(!info)} controls={infoId} testId="chat-usage-info" />
       <button type="button" data-testid="chat-usage-close" onClick={onClose} aria-label={t("cards.panel.close")} title={t("cards.panel.close")}
-        className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-text-muted hover:text-text-primary hover:bg-surface-hover cursor-pointer">
+        className="tap-target max-md:ms-3 grid h-8 w-8 shrink-0 place-items-center rounded-full text-text-muted hover:text-text-primary hover:bg-surface-hover cursor-pointer">
         <svg {...icon}><path d="M18 6 6 18M6 6l12 12" /></svg>
       </button>
     </div>
-    {info && <p id={infoId} data-testid="chat-usage-info-text" className="m-0 px-3 pt-1 text-xs leading-relaxed text-text-secondary">{t("cards.usage.info")}</p>}
-    <div className={phone ? "pb-safe" : ""}><div className={`px-3 pt-2 ${phone ? "pb-5" : "pb-3"}`}><UsageDetails entry={entry} now={now} /></div></div>
+    <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${phone ? "pb-safe" : ""}`}>
+      {info && <p id={infoId} data-testid="chat-usage-info-text" className="m-0 px-3 pt-1 text-xs leading-relaxed text-text-secondary">{t("cards.usage.info")}</p>}
+      <div className={`px-3 pt-2 ${phone ? "pb-5" : "pb-3"}`}><UsageDetails entry={entry} now={now} /></div>
+    </div>
   </>;
-  const common = { ref, role: "dialog", "aria-modal": true, "aria-labelledby": titleId, tabIndex: -1, "data-testid": "chat-usage-panel",
-    onKeyDown: (e: React.KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } } } as const;
-  if (phone) return createPortal(<>
-    <div aria-hidden="true" className="fixed inset-0 z-50 bg-black/40 animate-fade-in" />
-    <div {...common} data-layout="sheet" className="fixed inset-x-0 bottom-0 z-50 flex flex-col rounded-t-2xl border-t border-border bg-surface-alt shadow-2xl outline-none animate-fade-in">{body}</div>
+  // One tree for the sheet and the popover: a phone turned across 768 px keeps the same panel and the focus in it.
+  return createPortal(<>
+    {phone && <div aria-hidden="true" className="fixed inset-0 z-50 bg-black/40 animate-fade-in" />}
+    <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} data-testid="chat-usage-panel" data-layout={phone ? "sheet" : "popover"}
+      onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } }}
+      style={phone ? undefined : place ? { left: place.left, top: place.top, width: place.width, maxHeight: place.maxHeight } : { visibility: "hidden" }}
+      className={phone
+        ? "fixed inset-x-0 bottom-0 z-50 flex max-h-[calc(100dvh_-_2.5rem_-_env(safe-area-inset-top))] flex-col rounded-t-2xl border-t border-border bg-surface-alt pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shadow-2xl outline-none animate-fade-in"
+        : "fixed z-50 flex flex-col overflow-hidden rounded-lg border border-border bg-surface-alt shadow-lg outline-none animate-fade-in"}>{body}</div>
   </>, document.body);
-  return createPortal(
-    <div {...common} data-layout="popover" style={place ? { left: place.left, top: place.top, width: place.width } : { visibility: "hidden" }}
-      className="fixed z-50 flex flex-col rounded-lg border border-border bg-surface-alt shadow-lg outline-none animate-fade-in">{body}</div>, document.body);
 }
 
 /** The meter in a chat's header, with when it resets on a wide one: a tap opens the details (a sheet on a phone). */

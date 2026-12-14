@@ -321,6 +321,92 @@ describe("CLI CompanionManager group edit metadata, reaction removals, and group
     expect(syncEngine.hasTombstone("group:g2", "pin")).toBe(true);
   });
 
+  it("a 1:1 chat's pin and unpin made here sync as the contact's do, and never come back over another device's newer one", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cli-companion-group-"));
+    dirs.push(dir);
+    const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-cli-group-${++seq}`);
+    await hub.open();
+    hub.onEvent(() => {});
+    const message = (id: string, sender: "me" | "peer", timestamp: number): StoredMessage =>
+      ({ id, linkId: "c1", sender, text: id, timestamp, via: "datalink" }) as StoredMessage;
+    const { engine, setState } = stubEngine({
+      messages: { c1: [message("m_me_1", "me", 1_000), message("m_peer_1", "peer", 2_000), message("m_phone", "me", 3_000)] },
+    });
+    const manager = new CompanionManager({
+      engine,
+      hub,
+      runtime: { webrtc: false, transport: null, createHyperEndpoint: null },
+      profileDir: dir,
+      live: false,
+    });
+    await manager.enable({ role: "companion" });
+    const internals = manager as unknown as {
+      engine: {
+        getItem(s: string, id: string): CompanionDeltaRecord | undefined;
+        getItemRevision(s: string, id: string): number;
+        hasTombstone(s: string, id: string): boolean;
+        appendDelta(input: Omit<CompanionDeltaRecord, "seq" | "authorDevice" | "digest">): unknown;
+      };
+      chatPinShapes: Map<string, string>;
+    };
+    const syncEngine = internals.engine;
+    const withPin = (pin: { id: string; by: string; at: number; messageId?: string }) =>
+      setState({
+        links: [{ id: "c1", label: "Bob", peerPubKeyZ32: "bobkey", pin }],
+        groups: [],
+        settings: { online: true } as Settings,
+        transport: { protocol: "pkarr", relays: [] },
+      } as unknown as EngineState);
+    const t = Date.now();
+
+    withPin({ id: "wire_me_1", by: "me", at: t, messageId: "m_me_1" });
+    await manager.reconcileAndFlush();
+    expect(syncEngine.getItem("chat:c1", "pin")?.payload).toEqual({ messageId: "m_me_1", ref: "wire_me_1", by: "me" });
+
+    // The contact pins another: its event says so, the state follows.
+    (hub as unknown as { emit(t: string, i: string, f: Record<string, unknown>): void }).emit("chat.pinned", `chat.pinned:c1:wire_peer_1:${t + 5_000}`, {
+      chat: "c1",
+      messageId: "m_peer_1",
+      ref: "wire_peer_1",
+      by: "peer",
+      removed: false,
+    });
+    withPin({ id: "wire_peer_1", by: "peer", at: t + 5_000, messageId: "m_peer_1" });
+    await manager.reconcileAndFlush();
+    expect(syncEngine.getItem("chat:c1", "pin")?.payload).toMatchObject({ ref: "wire_peer_1", by: "peer" });
+
+    // I unpin it here.
+    withPin({ id: "", by: "me", at: t + 10_000 });
+    await manager.reconcileAndFlush();
+    expect(syncEngine.getItem("chat:c1", "pin")).toBeUndefined();
+    expect(syncEngine.hasTombstone("chat:c1", "pin")).toBe(true);
+
+    // Another device pins later, and this CLI restarts (its state still says my unpin): the newer pin stays.
+    withPin({ id: "wire_me_1", by: "me", at: t + 15_000, messageId: "m_me_1" });
+    await manager.reconcileAndFlush();
+    const phonePin = (at: number, deleted: boolean) =>
+      syncEngine.appendDelta({
+        scope: "chat:c1",
+        itemId: "pin",
+        revision: syncEngine.getItemRevision("chat:c1", "pin") + 1,
+        kind: "chat.pin",
+        timestamp: at,
+        deleted,
+        payload: deleted ? {} : { messageId: "m_phone", ref: "wire_phone", by: "me" },
+      });
+    phonePin(t + 20_000, false);
+    internals.chatPinShapes.clear();
+    await manager.reconcileAndFlush();
+    expect(syncEngine.getItem("chat:c1", "pin")?.payload).toMatchObject({ ref: "wire_phone" });
+
+    // Another device unpins later, and this CLI restarts again: the pin does not come back.
+    phonePin(t + 25_000, true);
+    internals.chatPinShapes.clear();
+    await manager.reconcileAndFlush();
+    expect(syncEngine.getItem("chat:c1", "pin")).toBeUndefined();
+    expect(syncEngine.hasTombstone("chat:c1", "pin")).toBe(true);
+  });
+
   it("an edit event whose message names me no more (messageJson writes no `mentioned`) syncs mentioned: false", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cli-companion-group-"));
     dirs.push(dir);
@@ -351,5 +437,46 @@ describe("CLI CompanionManager group edit metadata, reaction removals, and group
 
     const syncEngine = (manager as unknown as { engine: { getItem(s: string, id: string): { payload: Record<string, unknown> } | undefined } }).engine;
     expect(syncEngine.getItem("group:g1", "gm_1")?.payload).toMatchObject({ text: "Hi team", edits: 1, mentioned: false });
+  });
+
+  it("a text I forwarded from here syncs with its forwarded mark, and keeps it after an edit, for 1:1 chats and groups", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cli-companion-group-"));
+    dirs.push(dir);
+    const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-cli-group-${++seq}`);
+    await hub.open();
+    const { engine } = stubEngine();
+    const manager = new CompanionManager({
+      engine,
+      hub,
+      runtime: { webrtc: false, transport: null, createHyperEndpoint: null },
+      profileDir: dir,
+      live: false,
+    });
+    await manager.enable({ role: "companion" });
+    const emit = (type: string, id: string, fields: Record<string, unknown>) =>
+      (hub as unknown as { emit(t: string, i: string, f: Record<string, unknown>): void }).emit(type, id, fields);
+    const syncEngine = (manager as unknown as { engine: { getItem(s: string, id: string): { payload: Record<string, unknown> } | undefined } }).engine;
+    const link = "https://pics.example.net:8443/cat.png";
+
+    emit("message.sent", "message.sent:c1:me_fw", { chat: "c1", message: { id: "me_fw", from: "me", text: link, timestamp: 1_000, forwarded: 1 } });
+    emit("group.sent", "group.sent:g1:gm_fw", { group: "g1", message: { id: "gm_fw", from: "me", member: "mekey", text: link, timestamp: 1_100, forwarded: 2 } });
+    expect(syncEngine.getItem("chat:c1", "me_fw")?.payload).toMatchObject({ from: "me", forwarded: 1 });
+    expect(syncEngine.getItem("group:g1", "gm_fw")?.payload).toMatchObject({ from: "me", forwarded: 2 });
+
+    // An edit's item replaces the message's: a device that catches up later reads only it.
+    emit("message.edited", "message.edited:c1:me_fw:1", { chat: "c1", messageId: "me_fw", edits: 1, message: { id: "me_fw", from: "me", text: `${link} `, timestamp: 1_000 } });
+    emit("group.message.edited", "group.message.edited:g1:gm_fw:1", { group: "g1", messageId: "gm_fw", edits: 1, message: { id: "gm_fw", from: "me", member: "mekey", text: `${link} `, timestamp: 1_100 } });
+    expect(syncEngine.getItem("chat:c1", "me_fw")?.payload).toMatchObject({ edits: 1, forwarded: 1 });
+    expect(syncEngine.getItem("group:g1", "gm_fw")?.payload).toMatchObject({ edits: 1, forwarded: 2 });
+
+    // A row of the profile store (catch-up after a restart) says it too; a bad hop count is not sent.
+    const row = (id: string, linkId: string, forwarded: unknown): StoredMessage =>
+      ({ id, linkId, sender: "me", text: link, timestamp: 2_000, via: "datalink", forwarded }) as StoredMessage;
+    expect(manager.noteStoredMessage("chat:c1", row("me_row", "c1", 3))).toBe(true);
+    expect(manager.noteStoredMessage("group:g1", row("gm_row", "group:g1", 4))).toBe(true);
+    expect(manager.noteStoredMessage("chat:c1", row("me_bad", "c1", 0))).toBe(true);
+    expect(syncEngine.getItem("chat:c1", "me_row")?.payload).toMatchObject({ forwarded: 3 });
+    expect(syncEngine.getItem("group:g1", "gm_row")?.payload).toMatchObject({ forwarded: 4 });
+    expect(syncEngine.getItem("chat:c1", "me_bad")?.payload).not.toHaveProperty("forwarded");
   });
 });

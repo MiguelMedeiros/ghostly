@@ -1346,7 +1346,7 @@ export interface CompanionEngineSnapshot {
  */
 export class CompanionSyncEngine {
   readonly deviceId: string;
-  readonly role: CompanionRole;
+  private currentRole: CompanionRole;
   private readonly roster: CompanionRoster;
   private readonly maxEntriesPerScope: number;
   private readonly defaultMaxBatchBytes: number;
@@ -1376,11 +1376,13 @@ export class CompanionSyncEngine {
     { cursors: Record<string, number>; cursorCount: number; scopes: Set<CompanionScope> | null }
   >();
   private batchCounter = 0;
+  /** Scopes whose `exportScope` may differ from when `takeChangedScopes` last ran, removed ones included. */
+  private readonly changedScopes = new Set<CompanionScope>();
 
   constructor(options: CompanionSyncEngineOptions) {
     if (options.deviceKey.length !== 32) throw new Error("A device signing key is 32 bytes");
     this.deviceId = deviceKeyZ32(options.deviceKey);
-    this.role = options.role;
+    this.currentRole = options.role;
     this.roster = options.roster;
     this.maxEntriesPerScope = Math.max(1, options.maxEntriesPerScope ?? COMPANION_SYNC_LIMITS.defaultMaxEntriesPerScope);
     this.defaultMaxBatchBytes = Math.min(
@@ -1391,6 +1393,20 @@ export class CompanionSyncEngine {
       Math.max(1, options.defaultMaxBatchItems ?? COMPANION_SYNC_LIMITS.maxBatchItems),
       COMPANION_SYNC_LIMITS.maxBatchItems,
     );
+  }
+
+  /** This device's role in the set; it only rides in the `sync.hello` frames this engine builds. */
+  get role(): CompanionRole {
+    return this.currentRole;
+  }
+
+  /**
+   * Changes this device's role in place. Logs, cursors and catch-up state stay as they are, so sessions already bound
+   * to this engine keep applying what they receive instead of feeding a replaced engine.
+   */
+  setRole(role: CompanionRole): void {
+    if (role !== "client" && role !== "companion") throw new Error("A companion role is client or companion");
+    this.currentRole = role;
   }
 
   private ensureScope(scope: CompanionScope): ScopeLogState {
@@ -1441,6 +1457,7 @@ export class CompanionSyncEngine {
     const record: CompanionDeltaRecord = { ...candidate, seq };
     state.log.push(record);
     state.items.set(candidate.itemId, record);
+    this.changedScopes.add(candidate.scope);
 
     while (state.log.length > this.maxEntriesPerScope) {
       const evicted = state.log.shift()!;
@@ -1573,7 +1590,10 @@ export class CompanionSyncEngine {
         removed++;
       }
     }
-    if (removed > 0) state.evictedIndex = null;
+    if (removed > 0) {
+      state.evictedIndex = null;
+      this.changedScopes.add(scope);
+    }
     return removed;
   }
 
@@ -1591,6 +1611,7 @@ export class CompanionSyncEngine {
   /** Purges `scope`, its retained log, its materialized items, and its per-peer cursors, and records it in `droppedScopes`. */
   dropScope(scope: CompanionScope): boolean {
     const existed = this.scopes.delete(scope);
+    if (existed) this.changedScopes.add(scope);
     for (const [peerId, map] of this.peerCursors) {
       map.delete(scope);
       if (map.size === 0) this.peerCursors.delete(peerId);
@@ -1635,6 +1656,11 @@ export class CompanionSyncEngine {
   /** True when `(scope, itemId)` currently resolves to a winning deleted tombstone. */
   hasTombstone(scope: CompanionScope, itemId: string): boolean {
     return Boolean(this.scopes.get(scope)?.items.get(itemId)?.deleted);
+  }
+
+  /** Returns the winning record for `(scope, itemId)`, a deleted tombstone too, or undefined when there is none. */
+  getWinning(scope: CompanionScope, itemId: string): CompanionDeltaRecord | undefined {
+    return this.scopes.get(scope)?.items.get(itemId);
   }
 
   /** Returns the current materialized non-deleted record for `(scope, itemId)`, or undefined. */
@@ -1765,22 +1791,37 @@ export class CompanionSyncEngine {
   exportSnapshot(): CompanionEngineSnapshot {
     const scopes: Record<string, CompanionScopeSnapshot> = {};
     for (const scope of [...this.scopes.keys()].sort()) {
-      const state = this.scopes.get(scope)!;
-      if (state.headSeq === 0 && !state.log.length && state.items.size === 0) continue;
-      const logIds = new Set(state.log.map((e) => e.itemId));
-      const evicted = [...state.items.values()]
-        .filter((item) => !logIds.has(item.itemId))
-        .sort((a, b) => a.seq - b.seq)
-        .map((entry) => ({ ...entry, payload: { ...entry.payload } }));
-      const compactedTombstones = [...state.compactedTombstones].sort();
-      scopes[scope] = {
-        headSeq: state.headSeq,
-        minRetainedSeq: state.minRetainedSeq,
-        log: state.log.map((entry) => ({ ...entry, payload: { ...entry.payload } })),
-        ...(evicted.length ? { evicted } : {}),
-        ...(compactedTombstones.length ? { compactedTombstones } : {}),
-      };
+      const exported = this.exportScope(scope);
+      if (exported) scopes[scope] = exported;
     }
+    return { ...this.exportSnapshotHead(), scopes };
+  }
+
+  /**
+   * `exportSnapshot().scopes[scope]` alone (undefined when the snapshot has no entry for it): a store that keeps one
+   * record per scope rewrites only the scopes `takeChangedScopes` names, at a cost that does not grow with the others.
+   */
+  exportScope(scope: CompanionScope): CompanionScopeSnapshot | undefined {
+    const state = this.scopes.get(scope);
+    if (!state) return undefined;
+    if (state.headSeq === 0 && !state.log.length && state.items.size === 0) return undefined;
+    const logIds = new Set(state.log.map((e) => e.itemId));
+    const evicted = [...state.items.values()]
+      .filter((item) => !logIds.has(item.itemId))
+      .sort((a, b) => a.seq - b.seq)
+      .map((entry) => ({ ...entry, payload: { ...entry.payload } }));
+    const compactedTombstones = [...state.compactedTombstones].sort();
+    return {
+      headSeq: state.headSeq,
+      minRetainedSeq: state.minRetainedSeq,
+      log: state.log.map((entry) => ({ ...entry, payload: { ...entry.payload } })),
+      ...(evicted.length ? { evicted } : {}),
+      ...(compactedTombstones.length ? { compactedTombstones } : {}),
+    };
+  }
+
+  /** `exportSnapshot()` with no scopes (`scopes: {}`): the peer cursors, acked cursors and dropped scopes. */
+  exportSnapshotHead(): CompanionEngineSnapshot {
     const peerCursors: Record<string, Record<string, number>> = {};
     for (const peerId of [...this.peerCursors.keys()].sort()) {
       const cursors = this.getPeerCursors(peerId);
@@ -1793,11 +1834,21 @@ export class CompanionSyncEngine {
     }
     return {
       version: COMPANION_SYNC_VERSION,
-      scopes,
+      scopes: {},
       peerCursors,
       ackedByPeer,
       ...(this.droppedScopes.size ? { droppedScopes: [...this.droppedScopes] } : {}),
     };
+  }
+
+  /**
+   * The scopes whose `exportScope` may have changed (a removed scope included) since the last call, or since the
+   * engine was made; forgotten once returned. A restored snapshot counts every scope it held or replaced as changed.
+   */
+  takeChangedScopes(): CompanionScope[] {
+    const changed = [...this.changedScopes].sort();
+    this.changedScopes.clear();
+    return changed;
   }
 
   /** Validates and restores a serialized snapshot atomically, rejecting Mainnet wallet/secret or tampered entries. */
@@ -1935,8 +1986,12 @@ export class CompanionSyncEngine {
       }
     }
 
+    for (const k of this.scopes.keys()) this.changedScopes.add(k);
     this.scopes.clear();
-    for (const [k, v] of nextScopes) this.scopes.set(k, v);
+    for (const [k, v] of nextScopes) {
+      this.scopes.set(k, v);
+      this.changedScopes.add(k);
+    }
     this.droppedScopes.clear();
     for (const s of nextDroppedScopes) this.markScopeDropped(s);
     this.peerCursors.clear();

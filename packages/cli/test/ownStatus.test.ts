@@ -54,7 +54,7 @@ describe("status set's line", () => {
     expect(usage("hi", "--until", "0m")).toMatch(/^--until takes a time to come/);
     expect(usage("hi", "--until", "400d")).toBe('--until takes a time within a year from now, not "400d"');
     // A time it cannot read names every form it takes, as its help does: before, only milliseconds and dates.
-    for (const until of ["soon", "2y", "30s", "1.5h", "-1h"]) {
+    for (const until of ["soon", "2y", "30s", "1.5h", "-1h", "2027"]) {
       expect(usage("hi", "--until", until)).toBe(`--until takes 30m, 2h or 1d from now (whole minutes, hours or days), milliseconds or a date: ${CARD_TIME_FORMS}, not ${JSON.stringify(until)}`);
     }
     expect(usage()).toBe("Nothing to set: give a <text>, --emoji or --availability");

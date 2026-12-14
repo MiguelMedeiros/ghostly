@@ -26,6 +26,8 @@ import {
   isZ32Key,
   newDeviceSetSecret,
   randomBytes,
+  readForwarded,
+  sanitizeDisplayText,
   seedSigner,
   toBase64Url,
   utf8Decode,
@@ -39,6 +41,7 @@ import {
   type CompanionResult,
   type CompanionRole,
   type CompanionScope,
+  type CompanionScopeSnapshot,
   type DeviceFrame,
   type JsonValue,
   type NativeEndpoint,
@@ -49,7 +52,7 @@ import {
   type Signer,
   type TransportDescriptors,
 } from "@ghostly/core";
-import { STORES, committed, store, wrap } from "../shared/idb";
+import { COMPANION_SYNC_META_KEY, COMPANION_SYNC_RANGE, COMPANION_SYNC_SCOPE_RANGE, STORES, companionSyncScopeKey, store, transact, wrap } from "../shared/idb";
 import type {
   CompanionPairParams,
   CompanionPeerDeviceView,
@@ -82,14 +85,18 @@ const MAX_READ_CURSOR_SKEW_MS = 60_000;
 const MAX_TRACKED_REVISIONS = 32_768;
 const MAX_TRACKED_REACTION_SHAPES = 32_768;
 
-function setBounded<K, V>(map: Map<K, V>, key: K, value: V, cap: number): void {
+/** Sets `key` as the newest entry and drops the oldest past `cap`; returns the keys it dropped. */
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, cap: number): K[] {
+  const dropped: K[] = [];
   if (map.has(key)) map.delete(key);
   map.set(key, value);
   while (map.size > cap) {
     const oldest = map.keys().next().value;
     if (oldest === undefined) break;
     map.delete(oldest);
+    dropped.push(oldest);
   }
+  return dropped;
 }
 
 const ITEM_ID_SAFE = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -132,6 +139,78 @@ interface PersistedCompanionRecord {
   readCursors?: Record<string, CompanionReadCursor>;
   inboundReadCursors?: Record<string, CompanionReadCursor>;
   snapshot: CompanionEngineSnapshot;
+}
+
+/**
+ * Where the state is kept (`COMPANION_SYNC_META_KEY` and one `companionSyncScopeKey` row per scope, in the settings
+ * store): `PersistedCompanionRecord` split so that a save writes this small row and the rows of the scopes that
+ * changed, not every scope's log. Earlier versions kept the whole record under `COMPANION_SYNC_STORE_KEY`.
+ */
+interface PersistedCompanionMeta extends Omit<PersistedCompanionRecord, "snapshot" | "revisions"> {
+  /** `snapshot` without its scopes (`exportSnapshotHead`): peer cursors, acked cursors, dropped scopes. */
+  engine: CompanionEngineSnapshot;
+  /** Every scope row saved with this row: a load that misses one refuses instead of starting with part of the state. */
+  scopes: string[];
+  /** Made anew by each save: a save that finds another one here (another writer) writes every row. */
+  saveId: string;
+}
+
+interface PersistedCompanionScopeRow {
+  scope: string;
+  /** `snapshot.scopes[scope]`. */
+  engine?: CompanionScopeSnapshot;
+  /** This scope's `revisions`, as `[itemId, revision]`. */
+  revisions?: [string, number][];
+}
+
+const revisionScopeOf = (key: string): string => key.slice(0, Math.max(0, key.indexOf("\0")));
+
+/**
+ * The record a per-scope save stands for, put back together (`snapshot.scopes` from the scope rows, `revisions` in key
+ * order as a whole record kept them). Refuses when a scope the small row lists has no row, or a row is malformed.
+ */
+function joinScopeRows(
+  rawMeta: unknown,
+  keys: readonly IDBValidKey[],
+  rows: readonly unknown[],
+): { ok: true; record: Partial<PersistedCompanionRecord>; scopes: string[]; saveId: string | null; strayRows: boolean } | { ok: false; detail: string } {
+  const bad = (what: string) => ({ ok: false as const, detail: `Corrupt companion store: ${what}` });
+  if (!rawMeta || typeof rawMeta !== "object" || Array.isArray(rawMeta)) return bad("expected object record");
+  const { engine, scopes, saveId, ...rest } = rawMeta as Partial<PersistedCompanionMeta>;
+  if (!engine || typeof engine !== "object" || Array.isArray(engine)) return bad("invalid engine state");
+  // Scope names are checked by `restoreSnapshot`, as a whole record's were (a wallet scope is refused as one).
+  if (!Array.isArray(scopes) || !scopes.every((scope) => typeof scope === "string") || new Set(scopes).size !== scopes.length) {
+    return bad("invalid scope list");
+  }
+  const byKey = new Map<IDBValidKey, unknown>();
+  keys.forEach((key, i) => byKey.set(key, rows[i]));
+  const scopeEntries: [string, unknown][] = [];
+  const revisionEntries: [string, unknown][] = [];
+  for (const scope of scopes) {
+    const row = byKey.get(companionSyncScopeKey(scope)) as PersistedCompanionScopeRow | undefined;
+    if (!row) return bad("a saved scope is missing");
+    if (typeof row !== "object" || Array.isArray(row) || row.scope !== scope) return bad("malformed scope row");
+    if (row.engine !== undefined) scopeEntries.push([scope, row.engine]);
+    if (row.revisions !== undefined) {
+      if (!Array.isArray(row.revisions)) return bad("invalid revisions map");
+      for (const pair of row.revisions) {
+        if (!Array.isArray(pair) || typeof pair[0] !== "string") return bad("invalid revisions map");
+        revisionEntries.push([`${scope}\0${pair[0]}`, pair[1]]);
+      }
+    }
+  }
+  revisionEntries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return {
+    ok: true,
+    record: {
+      ...rest,
+      revisions: Object.fromEntries(revisionEntries) as Record<string, number>,
+      snapshot: { ...engine, scopes: Object.fromEntries(scopeEntries) } as CompanionEngineSnapshot,
+    },
+    scopes,
+    saveId: typeof saveId === "string" ? saveId : null,
+    strayRows: keys.length !== scopes.length,
+  };
 }
 
 interface PeerLinkState {
@@ -272,6 +351,27 @@ export function encodeCompanionPairingCode(params: {
   return `${base}:${toBase64Url(utf8Encode(params.name.trim().slice(0, 64)))}`;
 }
 
+/** The name a paired device shows: the one typed, else the code's, without direction or invisible characters. */
+function pairedName(typed: string | undefined, fromCode: string | undefined): { name?: string } {
+  const name = sanitizeDisplayText(typed?.trim() || fromCode || "", 64);
+  return name ? { name } : {};
+}
+
+/**
+ * The secret carried inside a pairing code: one that does not decode means the code is damaged, not the separate
+ * Shared secret field (which keeps `companion-bad-secret`). A `<hidden>` one still says how to reveal it.
+ */
+function decodeCodeSecret(raw: string): Uint8Array {
+  try {
+    return decodeCompanionSecret32(raw, "deviceSetSecret");
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("companion-bad-secret: ")) {
+      throw Object.assign(new Error("companion-bad-code: Invalid deviceSetSecret in pairing code."), { cause: error });
+    }
+    throw error;
+  }
+}
+
 export function parseCompanionPairingCode(
   raw: string,
   defaultPeerRole: CompanionRole = "companion",
@@ -288,7 +388,7 @@ export function parseCompanionPairingCode(
     if (roleRaw !== "companion" && roleRaw !== "client") {
       throw new Error("companion-bad-code: Invalid role in pairing code.");
     }
-    const secret = decodeCompanionSecret32(secretRaw!, "deviceSetSecret");
+    const secret = decodeCodeSecret(secretRaw!);
     const key = decodeCompanionPublicKey(keyRaw!, "deviceKey");
     let name: string | undefined;
     if (nameB64) {
@@ -323,7 +423,7 @@ export function parseCompanionPairingCode(
       parsed.role === "companion" || parsed.role === "client" ? parsed.role : defaultPeerRole;
     const secret =
       typeof parsed.deviceSetSecret === "string" && parsed.deviceSetSecret.trim()
-        ? decodeCompanionSecret32(parsed.deviceSetSecret, "deviceSetSecret")
+        ? decodeCodeSecret(parsed.deviceSetSecret)
         : undefined;
     const name = typeof parsed.name === "string" && parsed.name.trim() ? parsed.name.trim().slice(0, 64) : undefined;
     return { key, role, ...(secret ? { deviceSetSecret: secret } : {}), ...(name ? { name } : {}) };
@@ -378,6 +478,19 @@ export class CompanionPeerManager {
   private readonly groupPinShapes = new Map<string, string>();
   private readonly reactionShapes = new Map<string, string>();
   private dirty = false;
+  /** Scope rows the store holds (`companionSyncScopeKey`), as the last load or save left them. */
+  private savedScopes = new Set<string>();
+  /** Scopes whose row the next save writes or removes, besides those the engine reports changed. */
+  private readonly unsavedScopes = new Set<string>();
+  /**
+   * The next save writes every row and removes all others (and the single record of earlier versions): the store
+   * holds that record, nothing, or rows that are not this engine's.
+   */
+  private rewriteAll = true;
+  /** The engine the saved rows are of: a new one (a new identity, a role change) is saved whole. */
+  private savedEngine: CompanionSyncEngine | null = null;
+  /** `saveId` of the small row this manager last read or wrote. */
+  private savedId: string | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private saveChain: Promise<void> = Promise.resolve();
   private inboundChain: Promise<void> = Promise.resolve();
@@ -443,15 +556,38 @@ export class CompanionPeerManager {
   }
 
   private async loadFromStore(): Promise<void> {
-    let rawStored: unknown;
+    let legacy: unknown;
+    let meta: unknown;
+    let rowKeys: IDBValidKey[];
+    let rows: unknown[];
     try {
+      // One read transaction: the small row and the scope rows as one save left them.
       const s = await store(STORES.settings, "readonly");
-      rawStored = await wrap<unknown>(s.get(COMPANION_SYNC_STORE_KEY));
+      [legacy, meta, rowKeys, rows] = await Promise.all([
+        wrap<unknown>(s.get(COMPANION_SYNC_STORE_KEY)),
+        wrap<unknown>(s.get(COMPANION_SYNC_META_KEY)),
+        wrap(s.getAllKeys(COMPANION_SYNC_SCOPE_RANGE())),
+        wrap<unknown[]>(s.getAll(COMPANION_SYNC_SCOPE_RANGE())),
+      ]);
     } catch {
       throw companionRefusalError(
         "storeUnavailable",
         "Could not read the saved companion sync settings; nothing was changed. Try again.",
       );
+    }
+    // The single record of an earlier version wins over rows beside it: a save of this version removes it in the
+    // transaction that writes the rows, so rows next to it are older (that version saved after them). The next save
+    // converts it, in one transaction.
+    let rawStored: unknown = legacy;
+    let split: Extract<ReturnType<typeof joinScopeRows>, { ok: true }> | null = null;
+    if ((legacy === undefined || legacy === null) && meta !== undefined && meta !== null) {
+      const joined = joinScopeRows(meta, rowKeys, rows);
+      if (!joined.ok) {
+        this.failLoad("corrupt", joined.detail);
+        return;
+      }
+      split = joined;
+      rawStored = joined.record;
     }
     if (rawStored === undefined || rawStored === null) return;
     if (typeof rawStored !== "object" || Array.isArray(rawStored)) {
@@ -661,6 +797,13 @@ export class CompanionPeerManager {
     this.enabled = stored.enabled === true;
     this.initialized = true;
     this.loadError = null;
+    // What the store holds now: the rows just read are this engine's; a single record or stray rows are rewritten whole.
+    engine.takeChangedScopes();
+    this.unsavedScopes.clear();
+    this.savedEngine = engine;
+    this.savedScopes = new Set(split?.scopes ?? []);
+    this.savedId = split?.saveId ?? null;
+    this.rewriteAll = !split || split.strayRows;
     this.seedDroppedShapesFromState(this.host.getState());
   }
 
@@ -746,10 +889,6 @@ export class CompanionPeerManager {
           sealSecret(this.deviceSeedB64, seedPlace()),
           sealSecret(secretB64, secretPlace()),
         ]);
-        const revisions: Record<string, number> = {};
-        for (const [k, v] of [...this.revisions.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
-          revisions[k] = v;
-        }
         const readCursors: Record<string, CompanionReadCursor> = {};
         for (const [k, v] of [...this.readCursors.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
           readCursors[k] = { ...v };
@@ -758,7 +897,7 @@ export class CompanionPeerManager {
         for (const [k, v] of [...this.inboundReadCursors.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
           inboundReadCursors[k] = { ...v };
         }
-        const record: PersistedCompanionRecord = {
+        const meta: Omit<PersistedCompanionMeta, "engine" | "scopes" | "saveId"> = {
           version: COMPANION_SYNC_VERSION,
           enabled: this.enabled,
           role: this.role,
@@ -767,17 +906,77 @@ export class CompanionPeerManager {
           devices: this.peers.map((p) => ({ key: p.key, role: p.role, ...(p.name ? { name: p.name } : {}) })),
           revoked: [...this.revokedIds].sort(),
           ...(this.rePairDeviceIds.size ? { rePairDeviceIds: [...this.rePairDeviceIds].sort() } : {}),
-          revisions,
           ...(Object.keys(readCursors).length ? { readCursors } : {}),
           ...(Object.keys(inboundReadCursors).length ? { inboundReadCursors } : {}),
-          snapshot: this.engine.exportSnapshot(),
         };
-        const s = await store(STORES.settings, "readwrite");
-        await committed(s.put(record, COMPANION_SYNC_STORE_KEY));
+        await this.writeRows(this.engine, meta);
       }
     };
     this.saveChain = this.saveChain.then(run, run).catch(() => {});
     await this.saveChain;
+  }
+
+  /**
+   * One transaction: the small row, the rows of the scopes changed since the last save (a scope with nothing left loses
+   * its row) and the single record of earlier versions removed. Every row is written, and every other one removed,
+   * when `rewriteAll` is set, the engine is another one, or the small row was saved by another writer since. Rows are
+   * built when the transaction reads that row, so nothing changes between the check and the write. A write that
+   * fails leaves its scopes to the next save.
+   */
+  private async writeRows(engine: CompanionSyncEngine, meta: Omit<PersistedCompanionMeta, "engine" | "scopes" | "saveId">): Promise<void> {
+    let taken: string[] = [];
+    let whole = false;
+    let nextSaved = this.savedScopes;
+    const saveId = toBase64Url(randomBytes(12));
+    try {
+      await transact([STORES.settings], (stores) => {
+        const s = stores[STORES.settings]!;
+        const current = s.get(COMPANION_SYNC_META_KEY);
+        current.onsuccess = () => {
+          for (const scope of engine.takeChangedScopes()) this.unsavedScopes.add(scope);
+          const storedId = (current.result as { saveId?: unknown } | undefined)?.saveId;
+          whole = this.rewriteAll || engine !== this.savedEngine || storedId !== this.savedId;
+          taken = [...this.unsavedScopes];
+          this.unsavedScopes.clear();
+          const revisionsOf = new Map<string, [string, number][]>();
+          const wanted = whole ? null : new Set(taken);
+          for (const [key, value] of this.revisions) {
+            const scope = revisionScopeOf(key);
+            if (wanted && !wanted.has(scope)) continue;
+            let list = revisionsOf.get(scope);
+            if (!list) revisionsOf.set(scope, (list = []));
+            list.push([key.slice(scope.length + 1), value]);
+          }
+          const names = whole ? new Set<string>([...engine.listScopes(), ...revisionsOf.keys()]) : wanted!;
+          nextSaved = whole ? new Set<string>() : new Set(this.savedScopes);
+          if (whole) s.delete(COMPANION_SYNC_RANGE());
+          s.delete(COMPANION_SYNC_STORE_KEY);
+          for (const scope of [...names].sort()) {
+            const part = isCompanionScope(scope) ? engine.exportScope(scope) : undefined;
+            const revisions = isCompanionScope(scope)
+              ? revisionsOf.get(scope)?.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+              : undefined;
+            if (!part && !revisions?.length) {
+              if (!whole && nextSaved.delete(scope)) s.delete(companionSyncScopeKey(scope));
+              continue;
+            }
+            const row: PersistedCompanionScopeRow = { scope, ...(part ? { engine: part } : {}), ...(revisions?.length ? { revisions } : {}) };
+            s.put(row, companionSyncScopeKey(scope));
+            nextSaved.add(scope);
+          }
+          const saved: PersistedCompanionMeta = { ...meta, engine: engine.exportSnapshotHead(), scopes: [...nextSaved].sort(), saveId };
+          s.put(saved, COMPANION_SYNC_META_KEY);
+        };
+      });
+    } catch (error) {
+      for (const scope of taken) this.unsavedScopes.add(scope);
+      if (whole) this.rewriteAll = true;
+      throw error;
+    }
+    this.savedScopes = nextSaved;
+    this.savedEngine = engine;
+    this.savedId = saveId;
+    this.rewriteAll = false;
   }
 
   summary(): CompanionSummaryView | undefined {
@@ -838,7 +1037,7 @@ export class CompanionPeerManager {
         deviceId,
         key: peer.key,
         role: peer.role,
-        name: peer.name ?? null,
+        name: (peer.name && sanitizeDisplayText(peer.name, 64)) || null,
         connected,
         ...(this.rePairDeviceIds.has(deviceId) ? { needsRePair: true as const } : {}),
         peerCursors: this.engine!.getPeerCursors(deviceId),
@@ -929,10 +1128,17 @@ export class CompanionPeerManager {
     if (!res.ok) return res;
     const revKey = `${input.scope}\0${input.itemId}`;
     const prev = this.revisions.get(revKey) ?? 0;
-    if (input.revision > prev) setBounded(this.revisions, revKey, input.revision, MAX_TRACKED_REVISIONS);
+    if (input.revision > prev) this.setRevision(revKey, input.revision);
     this.scheduleSave();
     this.pushToConnectedPeers([input.scope]);
     return res;
+  }
+
+  /** `revisions[key] = value` (the newest kept, at most `MAX_TRACKED_REVISIONS`), noting the scope rows that change. */
+  private setRevision(key: string, value: number): void {
+    const dropped = setBounded(this.revisions, key, value, MAX_TRACKED_REVISIONS);
+    this.unsavedScopes.add(revisionScopeOf(key));
+    for (const old of dropped) this.unsavedScopes.add(revisionScopeOf(old));
   }
 
   private nextRevision(scope: CompanionScope, itemId: string, minRevision = 1): number {
@@ -940,7 +1146,7 @@ export class CompanionPeerManager {
     const current = this.engine?.getItemRevision(scope, itemId) ?? 0;
     const prev = Math.max(this.revisions.get(key) ?? 0, current);
     const next = Math.max(prev + 1, minRevision);
-    setBounded(this.revisions, key, next, MAX_TRACKED_REVISIONS);
+    this.setRevision(key, next);
     return next;
   }
 
@@ -960,7 +1166,7 @@ export class CompanionPeerManager {
       parsedPeer = {
         key: fromCode.key,
         role: params.peerRole ?? fromCode.role,
-        ...(params.name?.trim() ? { name: params.name.trim().slice(0, 64) } : fromCode.name ? { name: fromCode.name } : {}),
+        ...pairedName(params.name, fromCode.name),
       };
       codeSecret = fromCode.deviceSetSecret;
     } else if (params.peerKey !== undefined && params.peerKey.trim()) {
@@ -968,7 +1174,7 @@ export class CompanionPeerManager {
       parsedPeer = {
         key: spec.key,
         role: params.peerRole ?? spec.role,
-        ...(params.name?.trim() ? { name: params.name.trim().slice(0, 64) } : spec.name ? { name: spec.name } : {}),
+        ...pairedName(params.name, spec.name),
       };
     }
 
@@ -983,15 +1189,19 @@ export class CompanionPeerManager {
 
     const peerById = new Map<string, PersistedPeerDevice>();
     for (const p of this.peers) peerById.set(deviceKeyZ32(fromBase64Url(p.key)), { ...p });
+    const pairedPeerId = parsedPeer ? deviceKeyZ32(parsedPeer.key) : null;
 
-    if (parsedPeer) {
+    if (parsedPeer && pairedPeerId) {
       if (bytesEqual(parsedPeer.key, signer.publicKey)) {
         explicitSecret?.fill(0);
         throw new Error("companion-self-key: Cannot pair this device with its own companion key.");
       }
-      const peerId = deviceKeyZ32(parsedPeer.key);
-      this.revokedIds.delete(peerId);
-      peerById.set(peerId, {
+      // A device revoked here comes back only when the caller says so: an old code of a lost device is not enough.
+      if (this.revokedIds.has(pairedPeerId) && params.readmitRevoked !== true) {
+        explicitSecret?.fill(0);
+        throw new Error("companion-revoked-device: This device was revoked here. Pair it again only if it is yours.");
+      }
+      peerById.set(pairedPeerId, {
         key: toBase64Url(parsedPeer.key),
         role: parsedPeer.role,
         ...(parsedPeer.name ? { name: parsedPeer.name } : {}),
@@ -1017,6 +1227,13 @@ export class CompanionPeerManager {
 
     const currentSecret = roster.deviceSetSecret;
     const secretChanged = explicitSecret !== undefined && !bytesEqual(explicitSecret, currentSecret);
+    // A code's secret replaces this device set's: every other companion drops out until re-paired. Only when asked to.
+    if (secretChanged && params.replaceSecret !== true && updatedPeers.some((p) => deviceKeyZ32(fromBase64Url(p.key)) !== pairedPeerId)) {
+      explicitSecret.fill(0);
+      currentSecret.fill(0);
+      throw new Error("companion-replaces-secret: This code replaces the shared secret. Your other companions would need to pair again.");
+    }
+    if (pairedPeerId) this.revokedIds.delete(pairedPeerId);
     const secretToUse = explicitSecret ? Uint8Array.from(explicitSecret) : currentSecret;
     if (explicitSecret) {
       explicitSecret.fill(0);
@@ -1053,7 +1270,6 @@ export class CompanionPeerManager {
     secretToUse.fill(0);
     for (const revId of this.revokedIds) roster.revokeDevice(revId);
 
-    const pairedPeerId = parsedPeer ? deviceKeyZ32(parsedPeer.key) : null;
     if (pairedPeerId) this.rePairDeviceIds.delete(pairedPeerId);
     if (secretChanged) {
       for (const p of updatedPeers) {
@@ -1965,11 +2181,11 @@ export class CompanionPeerManager {
         try {
           const revKey = `${item.scope}\0${item.itemId}`;
           const prevRev = this.revisions.get(revKey) ?? 0;
-          if (item.revision > prevRev) setBounded(this.revisions, revKey, item.revision, MAX_TRACKED_REVISIONS);
+          if (item.revision > prevRev) this.setRevision(revKey, item.revision);
 
           const winner = this.engine.getItem(item.scope, item.itemId);
           if (winner && winner.revision > (this.revisions.get(revKey) ?? 0)) {
-            setBounded(this.revisions, revKey, winner.revision, MAX_TRACKED_REVISIONS);
+            this.setRevision(revKey, winner.revision);
           }
 
           // Skip stale items that lost tie-breaking in CompanionSyncEngine.
@@ -2306,6 +2522,7 @@ export class CompanionPeerManager {
     const sentAt =
       typeof item.payload.sentAt === "number" ? Math.floor(item.payload.sentAt) : existing?.sentAt;
     const nick = typeof item.payload.nick === "string" ? item.payload.nick : existing?.nick;
+    const forwarded = readForwarded(item.payload.forwarded) ?? existing?.forwarded;
     const wireId = existing?.wireId ?? (msgId.startsWith("peer_") ? msgId.slice(5) : undefined);
 
     const isEdit = item.kind === "chat.edit" || typeof item.payload.edits === "number";
@@ -2360,6 +2577,7 @@ export class CompanionPeerManager {
       ...(sentAt !== undefined ? { sentAt } : {}),
       ...(nick !== undefined ? { nick } : {}),
       ...(replyTo ? { replyTo } : {}),
+      ...(forwarded !== undefined ? { forwarded } : {}),
       ...(file ? { file } : {}),
       ...(isEdit
         ? {
@@ -2388,6 +2606,7 @@ export class CompanionPeerManager {
       (typeof item.payload.timestamp === "number" ? Math.max(0, Math.floor(item.payload.timestamp)) : item.timestamp);
     const member = typeof item.payload.member === "string" ? item.payload.member : existing?.member;
     const nick = typeof item.payload.nick === "string" ? item.payload.nick : existing?.nick;
+    const forwarded = readForwarded(item.payload.forwarded) ?? existing?.forwarded;
 
     const isEdit = item.kind === "group.edit" || typeof item.payload.edits === "number";
     const mentioned =
@@ -2427,6 +2646,7 @@ export class CompanionPeerManager {
       ...(existing?.heardAt !== undefined ? { heardAt: existing.heardAt } : { heardAt: this.now() }),
       ...(member ? { member } : {}),
       ...(nick ? { nick } : {}),
+      ...(forwarded !== undefined ? { forwarded } : {}),
       ...(mentioned ? { mentioned: true as const, ...(mentionedByEdit ? { mentionedByEdit: true as const } : {}) } : {}),
       ...(isEdit
         ? {
@@ -2461,6 +2681,7 @@ export class CompanionPeerManager {
         removedRevs = true;
       }
     }
+    if (removedRevs) this.unsavedScopes.add(scope);
     for (const key of [...this.reactionShapes.keys()]) {
       if (key.startsWith(prefix)) {
         this.reactionShapes.delete(key);
@@ -2642,6 +2863,7 @@ export class CompanionPeerManager {
       ...(typeof msg.sentAt === "number" ? { sentAt: Math.floor(msg.sentAt) } : {}),
       ...(typeof msg.nick === "string" ? { nick: msg.nick } : {}),
       ...(replyToId ? { replyToId } : {}),
+      ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded! } : {}),
       ...(msg.file
         ? { file: { id: msg.file.id, name: msg.file.name, size: msg.file.size, mime: msg.file.mime } }
         : {}),
@@ -2657,6 +2879,7 @@ export class CompanionPeerManager {
       ...(editSeq > 0 ? { edits: editSeq } : {}),
       ...(msg.member ? { member: msg.member } : {}),
       ...(msg.nick ? { nick: msg.nick } : {}),
+      ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded! } : {}),
       ...(msg.mentioned
         ? { mentioned: true, ...(msg.mentionedByEdit ? { mentionedByEdit: true } : {}) }
         : editSeq > 0

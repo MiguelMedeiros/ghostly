@@ -6,9 +6,10 @@ import { useOutsideDismiss, useTabTrap } from "../hooks/useDismiss";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useWalletPlatform } from "../hooks/useServicesPlatform";
 import { useI18n } from "../contexts/I18nContext";
-import { edgeDot, memberName, sameNamed } from "../lib/groups";
+import { edgeDot, memberName, othersName, sameNamed } from "../lib/groups";
 import { reachDot } from "../lib/connection";
 import { useEngineValue } from "../lib/engineState";
+import { useSheetRoom } from "../hooks/useSheetRoom";
 import { PaymentComposer } from "./PaymentComposer";
 import type { ChatRail } from "./WalletCards";
 import { problemText } from "../lib/problemText";
@@ -38,6 +39,7 @@ export function GroupPaymentComposer({ group, onClose }: { group: GroupView; onC
   useOutsideDismiss(ref, to === null, onClose);
   // On a phone the list of members is a sheet over a backdrop, as the payment sheet after it: Tab stays in it.
   useTabTrap(ref, useIsMobile() && to === null);
+  useSheetRoom(ref, to === null);
   const others = group.members.filter(m => !m.me);
   const same = sameNamed(group.members);
   const community = group.profile === "community";
@@ -90,7 +92,8 @@ export function GroupPaymentComposer({ group, onClose }: { group: GroupView; onC
   const member = to ? others.find(m => m.key === to) : undefined;
   const found = member && linkOf(member);
   const link = found ?? (member && community ? { id: pairLinkId(group.id, member.key), peerPubKeyZ32: member.key } : undefined);
-  if (member && link) return <PaymentComposer balance={balance} contact={memberName(member, t, same)} onBack={() => setTo(null)} onClose={onClose}
+  // Quoted as in the list it was picked from: a member named "You" read "Pay or request with You", as if paying myself.
+  if (member && link) return <PaymentComposer balance={balance} contact={othersName(memberName(member, t, same), t)} onBack={() => setTo(null)} onClose={onClose}
     reviewContext={wallet ? { wallet, peer: link.peerPubKeyZ32, linkId: link.id } : undefined}
     onSend={async (amount, memo, network, confirmedReal) => {
       try { await engine.call("sendPayment", { linkId: link.id, amount, memo: memo || undefined, timestamp: Date.now(), ...(network ? { network } : {}), ...(confirmedReal ? { confirmedReal: true as const } : {}) }); return null; } catch (e) { return problemText(e, t, "generic", network); }
@@ -105,7 +108,7 @@ export function GroupPaymentComposer({ group, onClose }: { group: GroupView; onC
   return <>
     <div className="sheet-backdrop" />
     <div ref={ref} data-testid="group-pay-recipients"
-      className="sheet sheet-padded absolute bottom-full start-0 mb-2 z-50 animate-fade-in w-[360px] max-w-[min(100%,calc(100vw-1.5rem))] max-md:max-w-none bg-panel-header border border-border rounded-2xl shadow-2xl p-3">
+      className="sheet sheet-padded absolute bottom-full start-0 mb-2 z-50 animate-fade-in w-[360px] max-w-[min(100%,calc(100vw-1.5rem))] max-md:max-w-none md:max-h-[var(--sheet-room,calc(100dvh-9rem))] md:overflow-y-auto bg-panel-header border border-border rounded-2xl shadow-2xl p-3">
       <p className="m-0 px-1 text-sm font-semibold text-text-primary">{t("payments.mode.pay")}</p>
       <p className="m-0 px-1 text-xs text-text-muted">{community
         ? t("payments.group.hint.community")
@@ -117,10 +120,10 @@ export function GroupPaymentComposer({ group, onClose }: { group: GroupView; onC
             <button type="button" data-testid="group-pay-recipient" data-key={m.key} disabled={!!reason} title={reason} onClick={() => choose(m.key)}
               className="flex w-full min-h-11 items-center gap-2 rounded-lg px-2 py-1.5 text-start hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50">
               <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${reachDot(edgeDot(m))}`} />
-              {/* The member's name in its own direction, on the box that cuts it and as wide as it: a Latin name in Arabic
+              {/* The member's name ("You" quoted: it is never me) in its own direction, on the box that cuts it and as wide as it: a Latin name in Arabic
                   keeps its start, and a short one stays at the line's start. */}
               <span className="min-w-0 flex-1 flex flex-col items-start">
-                <span dir="auto" className="max-w-full truncate text-sm text-text-primary">{memberName(m, t, same)}</span>
+                <span dir="auto" className="max-w-full truncate text-sm text-text-primary">{othersName(memberName(m, t, same), t)}</span>
                 {reason && <span className="max-w-full truncate text-[11px] text-text-muted">{reason}</span>}
               </span>
             </button>

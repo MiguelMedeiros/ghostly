@@ -10,7 +10,8 @@ import { useWindowAway } from "../lib/windowAway";
  * shown and its window the focused one: a hidden tab or a window in the background asks nothing) and I'm not in its
  * call. At most once per `OCCUPANCY_FLOOR_MS` for a group on this page, however often it is opened or shown again.
  * An answer that comes after the window went away and back, or after a change of the call or of "Hide my IP", is
- * still shown while the group is open, for the same node and call and with "Hide my IP" off.
+ * still shown while the group is open, for the same node and call and with "Hide my IP" off. Once I leave the call,
+ * nothing the node said before I joined it is shown: not known until it is asked again.
  *
  * Anything but a 200 says nothing about the call: the button shows as it would without the route. What comes next
  * depends on what came back, kept per call node (its origin) for as long as the app runs, so coming back to the group
@@ -108,8 +109,11 @@ export function useGroupCallOccupancy(groupId: string, call: { sfu: string; e2ee
   /** "Hide my IP" as it is now, for an answer that comes after it changed. */
   const relayOnlyNow = useRef(relayOnly);
   relayOnlyNow.current = relayOnly;
-  /** The button's call as it is now, whether it is still shown, and its last ask: for an answer that comes late. */
-  const now = useRef({ key, stamp, mounted: false, lastAsk: 0 });
+  /**
+   * The button's call as it is now, whether it is still shown, its last ask, and how many times it was turned off (I
+   * joined the call): for an answer that comes late.
+   */
+  const now = useRef({ key, stamp, mounted: false, lastAsk: 0, offs: 0 });
   now.current.key = key;
   now.current.stamp = stamp;
   useEffect(() => {
@@ -117,6 +121,16 @@ export function useGroupCallOccupancy(groupId: string, call: { sfu: string; e2ee
     mine.mounted = true;
     return () => { mine.mounted = false; };
   }, []);
+
+  // In the call, what the node said before says nothing once I'm out of it again (I may have started it, others come
+  // and gone meanwhile): not shown, nor kept for the group, nor taken from an ask still on its way. Not known until the
+  // next ask, at the floor from the last.
+  useEffect(() => {
+    if (enabled) return;
+    now.current.offs += 1;
+    answers.delete(groupId);
+    setKnown((had) => (had.occupancy === null ? had : { key: had.key, occupancy: null }));
+  }, [enabled, groupId]);
 
   useEffect(() => {
     // The group's call changed (another node, or the same one sealed or not): asked at once, even a node that once
@@ -144,6 +158,7 @@ export function useGroupCallOccupancy(groupId: string, call: { sfu: string; e2ee
     const ask = async () => {
       askedAt.set(groupId, Date.now());
       const mine = ++now.current.lastAsk;
+      const offs = now.current.offs;
       let result: GroupCallOccupancyResult | null = null;
       try {
         result = await engine.call("groupCallOccupancy", { groupId });
@@ -153,9 +168,11 @@ export function useGroupCallOccupancy(groupId: string, call: { sfu: string; e2ee
       // Kept for the node even when the group closed meanwhile: opened again, it waits as it would have.
       const asks = nodeAsks(node);
       let occupancy: GroupCallOccupancyNow | null = null;
+      // Asked before I joined the call: its node's answers still set the waits, but the count is from before.
+      const before = now.current.offs !== offs;
       if (result?.ok) {
         occupancy = { count: result.count, ...(result.since !== undefined && { since: result.since }) };
-        answers.set(groupId, { occupancy, at: Date.now(), stamp });
+        if (!before) answers.set(groupId, { occupancy, at: Date.now(), stamp });
         asks.failures = 0;
         asks.until = 0;
       } else {
@@ -180,7 +197,7 @@ export function useGroupCallOccupancy(groupId: string, call: { sfu: string; e2ee
       // call changed), and its next turn waits the floor from this ask. Still shown while the button is, for the same
       // node and call, if no ask came after it and "Hide my IP" is off.
       const shown = now.current;
-      if (shown.mounted && shown.lastAsk === mine && shown.key === key && shown.stamp === stamp && !relayOnlyNow.current && hiddenUnder === null) {
+      if (!before && shown.mounted && shown.lastAsk === mine && shown.key === key && shown.stamp === stamp && !relayOnlyNow.current && hiddenUnder === null) {
         setKnown({ key, occupancy });
       }
     };

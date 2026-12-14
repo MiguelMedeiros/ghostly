@@ -141,6 +141,19 @@ describe("Cashu wallet's on-chain withdrawal engine, loaded on first need", () =
     expect(askedAbout("done")).toBe(false);
   });
 
+  it("answers a recovery for a mint with no open withdrawal from the stored rows, and loads the engine for one that has", async () => {
+    await seed([swapRow("done", MINT, "claimed"), swapRow("elsewhere", OTHER_MINT, "melting")]);
+    const w = await newWallet();
+
+    await expect(w.onchain.recoverPendingOnchainSwaps({ mints: [MINT] })).resolves.toHaveLength(2);
+    expect(engine.loads).toBe(0);
+    expect(fetcher).not.toHaveBeenCalled();
+
+    await w.onchain.recoverPendingOnchainSwaps({ mints: [OTHER_MINT] });
+    expect(engine.loads).toBe(1);
+    expect(askedAbout("elsewhere")).toBe(true);
+  });
+
   it("loads the engine for a withdrawal", async () => {
     const w = await newWallet();
     w.start();

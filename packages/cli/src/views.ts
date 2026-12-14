@@ -1,5 +1,6 @@
-import { groupMemberOfLink, groupPayLineId, groupPayTwin } from "@ghostly/browser/shared/groupPayNotes";
-import type { GroupPayNote, GroupView, LinkView, MessageFile, PaymentView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
+import { groupMemberOfLink, groupPayLineId, groupPayTwin, myGroupKeys } from "@ghostly/browser/shared/groupPayNotes";
+import { paymentRefusal } from "@ghostly/browser/shared/refusals";
+import type { GroupPayNote, GroupView, LinkView, MessageFile, PaymentRefusedNotice, PaymentView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
 import type { StatusCard } from "@ghostly/core";
 import { shellWord } from "./shellWord";
 
@@ -61,7 +62,7 @@ export function isLive(link: LinkView): boolean {
  * The app's connection failure (ChatConnection's `connectionFailure`), with the relays' words made plain: the engine's
  * "Publish failed on every relay: Error: http://… responded 503" reads as the CLI failing, a class name per relay.
  */
-function connectionError(link: LinkView): string | null {
+export function connectionError(link: LinkView): string | null {
   const pair = link.pairing;
   const dht = link.deliveryMode === "dht" || link.textDelivery === "dht";
   const detail = pair?.transitionError || (pair?.status === "error" ? pair.error : "") || (dht ? link.dhtDelivery?.error : "");
@@ -137,8 +138,13 @@ export function chatDetailsJson(link: LinkView, showSecret?: boolean) {
 export interface MessageJson {
   id: string;
   chat: string;
-  /** `system`: a line of the group's own (`event`: created, joined, renamed…), whoever's key is on it; nobody wrote it. */
+  /**
+   * `system`: a line of the group's own (`event`: created, joined, renamed…), whoever's key is on it, or the line this
+   * app wrote when it could not receive a contact's payment (`notice`); nobody wrote it.
+   */
   from: "me" | "peer" | "system";
+  /** The line this app wrote when it could not receive a contact's payment: what it was and why. */
+  notice?: PaymentRefusedNotice;
   text: string;
   /** Its place in the history, which is ordered by it: when I sent it, or when it came here (never the sender's clock). */
   timestamp: number;
@@ -215,11 +221,14 @@ export function groupPayJson(note: GroupPayNote): GroupPayJson {
 }
 
 export function messageJson(message: StoredMessage): MessageJson {
+  // The line this app writes when it could not receive a contact's payment, kept as theirs: the app's own, as the pages draw it.
+  const notice = paymentRefusal(message);
   return {
     id: message.id,
     chat: message.linkId,
     // The engine keeps a group's own lines as the peer's, mine with my key: a bot reading others' words by `from` took them for a member's.
-    from: message.event ? "system" : message.sender,
+    from: message.event || notice ? "system" : message.sender,
+    ...(notice ? { notice } : {}),
     text: message.text,
     timestamp: message.timestamp,
     ...(message.sentAt !== undefined ? { sentAt: message.sentAt } : {}),
@@ -270,7 +279,7 @@ export function reactionsJson(message: StoredMessage): { by: string; emoji: stri
  */
 export function chatMessageJson(message: StoredMessage, link: Pick<LinkView, "peerNick"> | undefined): MessageJson {
   const json = messageJson(message);
-  if (json.nick || message.sender !== "peer") return json;
+  if (json.nick || json.from !== "peer") return json;
   const nick = link?.peerNick?.trim();
   return nick ? { ...json, nick } : json;
 }
@@ -299,11 +308,13 @@ export function groupMessageJson(message: StoredMessage, group: Pick<GroupView, 
  * it. Only for a note whose line is in `notes` (the group's, by note id): a twin of nothing is no twin.
  */
 export function groupPayTwins(messages: readonly StoredMessage[], notes: ReadonlyMap<string, GroupPayNote>, payments: Readonly<Record<string, Pick<PaymentView, "kind" | "requestId" | "linkId"> | undefined>>,
-  group: Pick<GroupView, "members" | "myKey"> | undefined): Map<string, string> {
-  const twins = new Map<string, string>();
+  group: Pick<GroupView, "members" | "myKey" | "myFormerKeys"> | undefined): Map<string, string> {
+  // Every key I held in the group, as the app's group page reads them: invited back, my lines from before are under an
+  // older one (`myGroupKeys`, from `messages`' own rows too).
+  const twins = new Map<string, string>(), mine = myGroupKeys(group, messages);
   for (const m of messages) {
     if (!m.paymentId || m.groupPay) continue;
-    const note = groupPayTwin(m, payments[m.paymentId], (id) => notes.get(id), group?.myKey, (linkId) => groupMemberOfLink(group, linkId));
+    const note = groupPayTwin(m, payments[m.paymentId], (id) => notes.get(id), mine, (linkId) => groupMemberOfLink(group, linkId));
     if (note && notes.has(note)) twins.set(m.id, groupPayLineId(note));
   }
   return twins;
@@ -339,7 +350,9 @@ export function groupJson(group: GroupView, showSecret = false) {
     lastMessageAt: group.lastMessageAt || null,
     // Past 16 members with hubs (WISP 902 · Group Mesh § Hubs): who is one, who is reached through them, what the admin chose.
     members: group.members.map((m) => ({ key: m.key, name: m.nick ?? null, role: m.role, me: m.me, online: m.online,
-      ...(m.hub ? { hub: true } : {}), ...(m.viaHub ? { viaHub: true } : {}), ...(m.hubRole ? { hubRole: m.hubRole } : {}) })),
+      ...(m.hub ? { hub: true } : {}), ...(m.viaHub ? { viaHub: true } : {}), ...(m.hubRole ? { hubRole: m.hubRole } : {}),
+      // A community's member whose signed leave this profile holds, not committed yet: gone, and `group admin` does not hand them the role.
+      ...(m.leaving ? { leaving: true } : {}) })),
     ...(group.hubs ? { hubs: group.hubs } : {}),
     // A join nobody answered (the knocks stopped: `group accept` knocks again) and an invitation its sender took back
     // (`group accept` refuses it) said, as the app's card does: before, both read as a live "invited", stage "knocked".

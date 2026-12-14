@@ -33,6 +33,7 @@ on:
       - "apps/ui/src/desktop/updates.ts"
       - "apps/ui/src/lib/apps/flag.ts"
       - "apps/ui/src/lib/callService.ts"
+      - "apps/ui/src/lib/desktopStorage.ts"
       - "apps/ui/src/lib/notifications.ts"
       - "apps/ui/src/lib/stayConnected.ts"
       - "apps/ui/src/lib/translateFlag.ts"

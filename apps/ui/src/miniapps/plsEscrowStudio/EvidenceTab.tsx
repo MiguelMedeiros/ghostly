@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { flushSync } from "react-dom";
 import { useI18n } from "../../contexts/I18nContext";
 import { formatFileSize } from "../../lib/format";
@@ -16,15 +16,21 @@ import {
 } from "./codec";
 import type { BuilderOutcome } from "./BuilderTab";
 import type { StudioTranslate } from "./i18n";
+import { CopyButton } from "./CopyButton";
+import { SatsInput } from "./SatsInput";
+import { useAmountText } from "../../hooks/useAmountText";
+import type { Language } from "../../lib/settings";
 
 export function EvidenceTab({
   outcome,
   onCopyText,
   s,
+  language,
 }: {
   outcome: BuilderOutcome;
-  onCopyText: (text: string) => void;
+  onCopyText: (text: string) => Promise<boolean>;
   s: StudioTranslate;
+  language: Language;
 }) {
   const { t } = useI18n();
   const idPrefix = useId();
@@ -37,6 +43,13 @@ export function EvidenceTab({
       [...prev, ...added.map((item) => ({ key: nextRowKey.current++, item }))].slice(0, ESCROW_LIMITS.maxEvidence),
     );
   const hashSectionRef = useRef<HTMLElement>(null);
+  // A pick still hashing when the Studio closes (up to 8 files of 100 MiB) reads no further slice.
+  const mounted = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    mounted.current = controller;
+    return () => controller.abort();
+  }, []);
   // Remove keeps the focus in the list: on the next item's Remove, else the previous one's, else on the file picker.
   const removeItem = (idx: number) => {
     const left = rows.length - 1;
@@ -58,8 +71,12 @@ export function EvidenceTab({
   const [openedBy, setOpenedBy] = useState<"buyer" | "seller">("buyer");
   const [reason, setReason] = useState<string | null>(null);
   const shownReason = reason ?? s("evidence.defaultDisputeReason");
+  // Amounts ("2000"), shown and read the app language's way: "2.000" is never a split of 2 sats.
   const [buyerSplitInput, setBuyerSplitInput] = useState("");
   const [sellerSplitInput, setSellerSplitInput] = useState("");
+  const buyerSplitField = useAmountText(buyerSplitInput, setBuyerSplitInput, language, 0, t);
+  const sellerSplitField = useAmountText(sellerSplitInput, setSellerSplitInput, language, 0, t);
+  const unclearSplit = buyerSplitField.problem !== null || sellerSplitField.problem !== null;
 
   const handleFilesSelected = async (e: ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
@@ -98,10 +115,12 @@ export function EvidenceTab({
     // pick's other files are kept.
     const built: EscrowEvidenceWire[] = [];
     let unreadable: File | null = null;
+    const signal = mounted.current?.signal;
     for (const f of toProcess) {
       try {
-        built.push(await hashFileChunkedEvidence(f, items.length + built.length));
+        built.push(await hashFileChunkedEvidence(f, items.length + built.length, signal));
       } catch {
+        if (signal?.aborted) return;
         unreadable ??= f;
       }
     }
@@ -338,41 +357,22 @@ export function EvidenceTab({
             <label htmlFor={`${idPrefix}-bsplit`} className="block text-xs font-medium text-text-secondary [overflow-wrap:anywhere]">
               {s("evidence.buyerSplitLabel")}
             </label>
-            <input
-              id={`${idPrefix}-bsplit`}
-              data-testid="pls-dispute-buyer-split"
-              type="number"
-              inputMode="numeric"
-              dir="ltr"
-              min={0}
-              value={buyerSplitInput}
-              onChange={(e) => setBuyerSplitInput(e.target.value)}
-              className={input}
-            />
+            <SatsInput id={`${idPrefix}-bsplit`} testId="pls-dispute-buyer-split" field={buyerSplitField} />
           </div>
           <div className="space-y-1 min-w-0">
             <label htmlFor={`${idPrefix}-ssplit`} className="block text-xs font-medium text-text-secondary [overflow-wrap:anywhere]">
               {s("evidence.sellerSplitLabel")}
             </label>
-            <input
-              id={`${idPrefix}-ssplit`}
-              data-testid="pls-dispute-seller-split"
-              type="number"
-              inputMode="numeric"
-              dir="ltr"
-              min={0}
-              value={sellerSplitInput}
-              onChange={(e) => setSellerSplitInput(e.target.value)}
-              className={input}
-            />
+            <SatsInput id={`${idPrefix}-ssplit`} testId="pls-dispute-seller-split" field={sellerSplitField} />
           </div>
         </div>
 
-        {disputePreview.ok ? (
+        {/* A split that reads as nothing clear offers no frame: its own hint, under it, says why. */}
+        {unclearSplit ? null : disputePreview.ok ? (
           <div className="space-y-2 min-w-0">
-            <Button data-testid="pls-copy-dispute-frame" onClick={() => onCopyText(disputePreview.encoded)}>
+            <CopyButton data-testid="pls-copy-dispute-frame" onCopy={() => onCopyText(disputePreview.encoded)}>
               {s("evidence.copyDisputeFrame")}
-            </Button>
+            </CopyButton>
           </div>
         ) : (
           <Notice

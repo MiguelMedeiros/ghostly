@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DhtDelivery, EDIT_BUFFER_MS, nextPinNumber, EDIT_SEND_LIMIT, GhostLink, MAX_EDITS_PER_MESSAGE, REMOVED_TEXT, createIdentity, createLink, createRelayPayload, dhtEditId, identityFromSeedB64, parseRelayPayload, readStatusCard, type GroupEdit, type IncomingMessage, type PairingState, type SignedPacket, type StatusCard, type WireEdit } from "@ghostly/core";
 import { GhostlyNode } from "../src/engine/node";
 import { db } from "../src/engine/db";
+import { fileStore } from "../src/shared/idb";
 import { CARD_RESTORE_GAP_MS, EditBuffer, EditQueue } from "../src/engine/edits";
 import type { GroupEditsHost } from "../src/engine/groupEdits";
 import { QUOTE_SWEEP_MS, quoteSweepTiming, type Removal } from "../src/engine/removals";
@@ -30,7 +31,8 @@ function shortSweeps() {
   cleanup.push(async () => { quoteSweepTiming.ms = QUOTE_SWEEP_MS; });
 }
 
-async function setup(contactOptions: { editSupport?: boolean; pinSupport?: boolean; confirm?: () => boolean } = {}) {
+/** `files2`: the contact sends files over files/2 (it has no files/3) and takes none. */
+async function setup(contactOptions: { editSupport?: boolean; pinSupport?: boolean; confirm?: () => boolean; files2?: boolean } = {}) {
   const net = new FakeNativeNet();
   const invitation = createLink();
   const [mine, theirs] = [createIdentity().seedB64, createIdentity().seedB64];
@@ -56,7 +58,7 @@ async function setup(contactOptions: { editSupport?: boolean; pinSupport?: boole
     editSupport: contactOptions.editSupport ?? true, reactionsSupport: true, pinSupport: contactOptions.pinSupport,
     events: { onPairingState: state => { contactState = state; }, onMessage: message => { contactGot.push(message); },
       onMessageEdit: edit => { contactEdits.push(edit); return contactOptions.confirm?.() ?? true; }, onEditReceipt: (id, e) => { contactReceipts.push([id, e]); },
-      onPinReceipt: n => { contactPinReceipts.push(n); } },
+      onPinReceipt: n => { contactPinReceipts.push(n); }, ...(contactOptions.files2 && { onFileIncoming: () => null }) },
   });
   contact.registerEndpoint(net.endpoint("iroh/1", "contact"));
   cleanup.push(async () => { await contact.stop(false); await node.shutdown(); await db.deleteLink(id); });
@@ -615,6 +617,20 @@ describe("the contact's edits", () => {
     expect((await t.row(mine.messageId!)).replyTo).toEqual({ id: WIRE("Q"), snippet: "", from: "peer", messageId: original.id });
   });
 
+  // A file over files/2 is stored under its sender's time, and its removal names it by its wire id: it stayed here.
+  it("a removal of a file that came over files/2 takes it, under its sender's time or an id of its own", async () => {
+    const t = await setup({ files2: true });
+    await vi.waitFor(() => expect(t.contact.supportsFiles).toBe(true));
+    const at = Date.now() - 60_000;
+    // The second at the same time gets `peer_<time>_<wire id>`.
+    for (const c of "QR") await t.contact.sendFile({ id: WIRE(c), name: `${c}.txt`, size: 10, mime: "text/plain", timestamp: at }, (async function* () { yield new TextEncoder().encode("0123456789"); })());
+    await vi.waitFor(async () => expect((await t.messages()).filter(m => m.file).map(m => [m.id, m.wireId])).toEqual([[`peer_${at}`, WIRE("Q")], [`peer_${at}_${WIRE("R")}`, WIRE("R")]]));
+    for (const c of "QR") expect(await t.contact.sendEdit({ id: WIRE(c), e: 1, ts: Date.now(), m: REMOVED_TEXT, rm: true })).toBeNull();
+    await vi.waitFor(() => expect(t.contactReceipts).toEqual([[WIRE("Q"), 1], [WIRE("R"), 1]]));
+    expect((await t.messages()).filter(m => m.file)).toEqual([]);
+    await vi.waitFor(async () => expect(await fileStore.listForLink(t.id)).toEqual([]));
+  });
+
   it("a reply that comes after the contact's removal of its original keeps no line of it; one after a delete here keeps the wire's", async () => {
     const t = await setup();
     for (const c of "QD") expect(await t.contact.sendMessage(`quote ${c}`, Date.now(), WIRE(c))).toBeNull();
@@ -1113,6 +1129,33 @@ describe("EditBuffer", () => {
     for (let i = 0; i < 40; i++) buffer.hold("l", e(`x${i}`, 1));
     expect(buffer.take("l", "x0")).toBeUndefined();
     expect(buffer.take("l", "x39")?.e).toBe(1);
+  });
+
+  describe("with no clock given (a 1:1 chat's), the device clock stepped", () => {
+    // The wall clock (Date) is faked and stepped; the monotonic one only moves as time passes.
+    let mono = 0;
+    const pass = (ms: number) => { mono += ms; vi.setSystemTime(Date.now() + ms); };
+    const e = (id: string): WireEdit => ({ id, e: 1, ts: 1, m: id });
+    const held = () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.UTC(2026, 11, 12, 12));
+      vi.spyOn(performance, "now").mockImplementation(() => mono);
+      const buffer = new EditBuffer();
+      buffer.hold("l", e("a")); buffer.hold("l", e("b"));
+      return buffer;
+    };
+    afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+    for (const [name, step] of [["not stepped", 0], ["set back an hour", -3_600_000], ["set forward an hour", 3_600_000]] as const) {
+      it(`keeps a held edit its minute and no longer, the clock ${name}`, () => {
+        const buffer = held();
+        vi.setSystemTime(Date.now() + step);
+        pass(EDIT_BUFFER_MS - 1);
+        expect(buffer.take("l", "a")?.m).toBe("a");
+        pass(1);
+        expect(buffer.take("l", "b")).toBeUndefined();
+      });
+    }
   });
 });
 

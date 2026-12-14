@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { CompanionSyncEngine, createIdentity, fromBase64Url, RelayTransport, toBase64Url } from "@ghostly/core";
+import { CompanionRoster, CompanionSyncEngine, createIdentity, fromBase64Url, RelayTransport, toBase64Url } from "@ghostly/core";
 import type { EngineState, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { CompanionManager, parseCompanionDeviceSpec, type CompanionHostEngine } from "../src/companion";
 import { EventHub } from "../src/events";
@@ -157,6 +157,41 @@ describe("CompanionManager unit, storage permissions, and Mainnet safety boundar
     });
     expect(() => parseCompanionDeviceSpec("", "client")).toThrow("--device takes <key>[:<name>]");
     expect(() => parseCompanionDeviceSpec(`${peer.pubKeyZ32}:`, "client")).toThrow("non-empty device name");
+  });
+
+  it("looks again only at the chats whose view changed on each engine state", async () => {
+    const { dir, hub, manager } = await createUnitManager();
+    await manager.enable({ devices: [`${createIdentity().pubKeyZ32}:Laptop`] });
+    const links = Array.from({ length: 300 }, (_, i) => ({ id: `chat${String(i).padStart(12, "0")}`, label: `Contact ${i}`, peerPubKeyZ32: `peer${i}`, peerNick: `nick${i}` }));
+    const stateOf = (chats: typeof links) => ({
+      links: chats, groups: [], settings: { online: true, nick: "Pi Companion", shareProfile: true }, transport: { protocol: "pkarr", relays: [] },
+    }) as unknown as EngineState;
+    hub.sink.post({ kind: "state", state: stateOf(links) });
+    const lookups = vi.spyOn(CompanionSyncEngine.prototype, "hasTombstone");
+    const contactLookups = () => lookups.mock.calls.filter(([scope]) => scope === "contacts").map(([, itemId]) => itemId);
+    try {
+      // A new state every 50 ms under traffic, each chat's view the same object while it does not change: 2,000 chats
+      // were walked whole on each, 3.4 ms a state.
+      for (let i = 0; i < 20; i++) hub.sink.post({ kind: "state", state: stateOf(links) });
+      expect(contactLookups()).toEqual([]);
+      const renamed = links.map((link, i) => (i === 7 ? { ...link, label: "Renamed" } : link));
+      hub.sink.post({ kind: "state", state: stateOf(renamed) });
+      expect(contactLookups().filter((itemId) => itemId !== `contact:${links[7]!.id}`)).toEqual([]);
+      // A chat gone from a state and back with the view it had: the companion forgot its shape, so it is taken again.
+      hub.sink.post({ kind: "state", state: stateOf(renamed.filter((_, i) => i !== 9)) });
+      hub.sink.post({ kind: "state", state: stateOf(renamed) });
+    } finally {
+      lookups.mockRestore();
+    }
+    await manager.flush();
+    const saved = JSON.parse(readFileSync(join(dir, "companion.json"), "utf8")) as {
+      snapshot: { scopes: Record<string, { log: { itemId: string; payload: Record<string, unknown> }[] }> };
+    };
+    const contacts = saved.snapshot.scopes.contacts!.log;
+    expect(contacts.filter((r) => r.payload.chat === links[7]!.id).map((r) => r.payload.label)).toEqual(["Renamed"]);
+    expect(new Set(contacts.map((r) => r.payload.chat)).size).toBe(300);
+    expect(contacts.find((r) => r.payload.chat === links[9]!.id)).toMatchObject({ kind: "contact.upsert", payload: { label: "Contact 9" } });
+    await manager.close();
   });
 
   it("captures live 1:1, group, contact, and safe setting deltas while strictly refusing Mainnet wallet and secret state", async () => {
@@ -740,6 +775,83 @@ describe("CompanionManager unit, storage permissions, and Mainnet safety boundar
       await manager.close();
     }
   });
+
+  it("keeps a sibling's newer setting and contact label after a restart instead of writing this device's older values back", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "companion-unit-restart-"));
+    dirs.push(dir);
+    const peer = createIdentity();
+    const laptop = createIdentity();
+    const stateWith = (nick: string, label: string) =>
+      ({
+        links: [{ id: "alicechat1234567", peerPubKeyZ32: peer.pubKeyZ32, label, peerNick: "Alice", peerVerified: false }],
+        groups: [],
+        settings: { online: true, nick, shareProfile: true },
+        transport: { protocol: "pkarr", relays: [] },
+      }) as unknown as EngineState;
+    const stub = stubEngine({ state: stateWith("Old", "alice") });
+    const open = async () => {
+      const hub = new EventHub(join(dir, `events-${++dbCounter}.jsonl`), Date.now, `seen-companion-restart-${dbCounter}`);
+      await hub.open();
+      const manager = new CompanionManager({
+        engine: stub.engine,
+        hub,
+        runtime: { webrtc: false, transport: null, createHyperEndpoint: null },
+        profileDir: dir,
+        live: false,
+        saveDebounceMs: 0,
+      });
+      const engine = () => (manager as unknown as { engine: CompanionSyncEngine }).engine;
+      return { hub, manager, engine };
+    };
+
+    const first = await open();
+    const ownId = (await first.manager.enable({ devices: [`${laptop.pubKeyZ32}:Laptop`] })).deviceId!;
+    expect(first.engine().getItem("settings", "nick")).toMatchObject({ authorDevice: ownId, payload: { value: "Old" } });
+
+    // The Laptop's newer nick and chat name arrive (the CLI keeps its own engine's values: it does not take them in).
+    const laptopEngine = new CompanionSyncEngine({
+      deviceKey: laptop.publicKey,
+      role: "client",
+      roster: new CompanionRoster(new Uint8Array(32).fill(7), [{ key: laptop.publicKey, role: "client" }]),
+    });
+    const nick = laptopEngine.appendDelta({
+      scope: "settings",
+      itemId: "nick",
+      revision: 5,
+      kind: "setting.set",
+      timestamp: 5_000,
+      payload: { key: "nick", value: "NewFromLaptop" },
+    });
+    const contact = laptopEngine.appendDelta({
+      scope: "contacts",
+      itemId: "contact:alicechat1234567",
+      revision: 5,
+      kind: "contact.upsert",
+      timestamp: 5_000,
+      payload: { chat: "alicechat1234567", peer: peer.pubKeyZ32, label: "Alice (work)", peerName: "Alice", verified: false },
+    });
+    if (!nick.ok || !contact.ok) throw new Error("sibling records");
+    expect(first.engine().applyDeltas([nick.value, contact.value]).ok).toBe(true);
+    (first.manager as unknown as { scheduleSave(): void }).scheduleSave();
+    await first.manager.close();
+
+    // Restart: the next run hears the profile's state as it is (nick "Old", label "alice").
+    const second = await open();
+    second.hub.sink.post({ kind: "state", state: stub.engine.getState() });
+    expect(second.engine().getItem("settings", "nick")).toMatchObject({ revision: 5, authorDevice: laptop.pubKeyZ32, payload: { value: "NewFromLaptop" } });
+    expect(second.engine().getItem("contacts", "contact:alicechat1234567")).toMatchObject({
+      revision: 5,
+      authorDevice: laptop.pubKeyZ32,
+      payload: { label: "Alice (work)" },
+    });
+
+    // A real change on this device still goes out.
+    stub.setState(stateWith("Mine", "alice home"));
+    second.hub.sink.post({ kind: "state", state: stub.engine.getState() });
+    expect(second.engine().getItem("settings", "nick")).toMatchObject({ revision: 6, authorDevice: ownId, payload: { value: "Mine" } });
+    expect(second.engine().getItem("contacts", "contact:alicechat1234567")).toMatchObject({ authorDevice: ownId, payload: { label: "alice home" } });
+    await second.manager.close();
+  });
 });
 
 describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeout: 180_000 }, () => {
@@ -1242,6 +1354,75 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
       const laptopHas = readFileSync(join(laptopDir, "companion.json"), "utf8").includes("PRIVATE_CHAT");
       expect({ piHas, laptopHas }).toEqual({ piHas: false, laptopHas: false });
     } finally {
+      rmSync(piDir, { recursive: true, force: true });
+      rmSync(laptopDir, { recursive: true, force: true });
+    }
+  });
+
+  it("moves a running daemon's open links to a new device-set secret at once, without a restart", async () => {
+    const { createHyperEndpoint } = await import("../../../native/transports/hyperdht/endpoint.mjs");
+    const piDir = mkdtempSync(join(tmpdir(), "companion-rotate-pi-"));
+    const laptopDir = mkdtempSync(join(tmpdir(), "companion-rotate-laptop-"));
+    let seenCounter = 0;
+
+    const makePeerManager = async (dir: string) => {
+      const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-rotate-${++seenCounter}`);
+      await hub.open();
+      const { engine } = stubEngine();
+      const transport = new RelayTransport({ relays: relays.map((r) => r.url) });
+      const hyperFactory = (seedB64: string) =>
+        createHyperEndpoint(fromBase64Url(seedB64), { bootstrap: [dht.bootstrap], host: "127.0.0.1" });
+      const manager = new CompanionManager({
+        engine,
+        hub,
+        runtime: { webrtc: false, transport, createHyperEndpoint: hyperFactory },
+        profileDir: dir,
+        live: true,
+        saveDebounceMs: 20,
+      });
+      await manager.startLive();
+      return {
+        manager,
+        stop: async () => {
+          await manager.close();
+          (transport as { close?: () => void }).close?.();
+        },
+      };
+    };
+    const peerOf = (res: Record<string, unknown>) => (res.devices as { connected: boolean; synced: boolean }[])[0];
+
+    const pi = await makePeerManager(piDir);
+    let laptop = await makePeerManager(laptopDir);
+    try {
+      const piOn = await pi.manager.enable({ showSecret: true });
+      const laptopOn = await laptop.manager.enable({
+        role: "client",
+        deviceSetSecret: piOn.deviceSetSecret!,
+        devices: [`companion:${piOn.deviceKey!}:Pi`],
+      });
+      await pi.manager.enable({ devices: [`client:${laptopOn.deviceKey!}:Laptop`] });
+      const [laptopFirst] = await Promise.all([
+        laptop.manager.sync({ timeoutSeconds: 20 }),
+        pi.manager.sync({ timeoutSeconds: 20 }),
+      ]);
+      expect(peerOf(laptopFirst)).toMatchObject({ connected: true, synced: true });
+
+      // Both devices take a new device-set secret while running; only the Laptop restarts afterwards.
+      const nextSecret = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+      await pi.manager.enable({ deviceSetSecret: nextSecret });
+      await laptop.manager.enable({ deviceSetSecret: nextSecret });
+      await laptop.stop();
+      laptop = await makePeerManager(laptopDir);
+
+      const [laptopAfter, piAfter] = await Promise.all([
+        laptop.manager.sync({ timeoutSeconds: 30 }),
+        pi.manager.sync({ timeoutSeconds: 30 }),
+      ]);
+      expect(peerOf(laptopAfter)).toMatchObject({ connected: true, synced: true });
+      expect(peerOf(piAfter)).toMatchObject({ connected: true, synced: true });
+    } finally {
+      await pi.stop();
+      await laptop.stop();
       rmSync(piDir, { recursive: true, force: true });
       rmSync(laptopDir, { recursive: true, force: true });
     }
@@ -1881,6 +2062,88 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
           (r) => r.payload.text,
         ),
       ).toContain("READDED_LOCALLY");
+    } finally {
+      await Promise.all([pi.stop(), laptop.stop()]);
+      rmSync(piDir, { recursive: true, force: true });
+      rmSync(laptopDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps applying a sibling's later changes on open links after this device's role changes", async () => {
+    const { createHyperEndpoint } = await import("../../../native/transports/hyperdht/endpoint.mjs");
+    const piDir = mkdtempSync(join(tmpdir(), "companion-rolechange-pi-"));
+    const laptopDir = mkdtempSync(join(tmpdir(), "companion-rolechange-laptop-"));
+    const stateWithNick = (nick: string) =>
+      ({
+        links: [],
+        groups: [],
+        settings: { online: true, nick, shareProfile: true },
+        transport: { protocol: "pkarr", relays: [] },
+      }) as unknown as EngineState;
+    const piStub = stubEngine({ state: stateWithNick("Pi") });
+    const laptopStub = stubEngine({ state: stateWithNick("Laptop") });
+    let seenCounter = 0;
+
+    const openManager = async (dir: string, engine: CompanionHostEngine) => {
+      const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-rolechange-${++seenCounter}`);
+      await hub.open();
+      const transport = new RelayTransport({ relays: relays.map((r) => r.url) });
+      const hyperFactory = (seedB64: string) =>
+        createHyperEndpoint(fromBase64Url(seedB64), { bootstrap: [dht.bootstrap], host: "127.0.0.1" });
+      const manager = new CompanionManager({
+        engine,
+        hub,
+        runtime: { webrtc: false, transport, createHyperEndpoint: hyperFactory },
+        profileDir: dir,
+        live: true,
+        saveDebounceMs: 20,
+      });
+      await manager.startLive();
+      return {
+        hub,
+        manager,
+        stop: async () => {
+          await manager.close();
+          (transport as { close?: () => void }).close?.();
+        },
+      };
+    };
+
+    const pi = await openManager(piDir, piStub.engine);
+    const laptop = await openManager(laptopDir, laptopStub.engine);
+    // What the Laptop's `companion sync --scope settings` answers for the nick, once it reports the Pi synced.
+    const laptopNickAfterSync = async (want: string) => {
+      const deadline = Date.now() + 20_000;
+      for (;;) {
+        const res = await laptop.manager.sync({ scopes: ["settings"], timeoutSeconds: 5 });
+        const settings = (res.records as Record<string, { authorDevice: string; payload: Record<string, unknown> }[]>).settings ?? [];
+        const nick = settings.find((r) => r.payload.key === "nick" && r.authorDevice !== res.deviceId)?.payload.value;
+        const peer = (res.devices as { connected: boolean; synced: boolean }[])[0];
+        if ((nick === want && peer.synced) || Date.now() > deadline) return { nick, connected: peer.connected, synced: peer.synced, devices: res.devices };
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    };
+
+    try {
+      const piOn = await pi.manager.enable({ showSecret: true });
+      const laptopOn = await laptop.manager.enable({
+        role: "client",
+        deviceSetSecret: piOn.deviceSetSecret!,
+        devices: [`companion:${piOn.deviceKey!}:Pi`],
+      });
+      await pi.manager.enable({ devices: [`client:${laptopOn.deviceKey!}:Laptop`] });
+      await Promise.all([laptop.manager.sync({ timeoutSeconds: 20 }), pi.manager.sync({ timeoutSeconds: 20 })]);
+
+      piStub.setState(stateWithNick("ControlNick"));
+      pi.hub.sink.post({ kind: "state", state: stateWithNick("ControlNick") });
+      expect(await laptopNickAfterSync("ControlNick")).toMatchObject({ nick: "ControlNick", connected: true, synced: true });
+
+      const switched = await laptop.manager.enable({ role: "companion" });
+      expect(switched.role).toBe("companion");
+
+      piStub.setState(stateWithNick("AfterRoleNick"));
+      pi.hub.sink.post({ kind: "state", state: stateWithNick("AfterRoleNick") });
+      expect(await laptopNickAfterSync("AfterRoleNick")).toMatchObject({ nick: "AfterRoleNick", connected: true, synced: true });
     } finally {
       await Promise.all([pi.stop(), laptop.stop()]);
       rmSync(piDir, { recursive: true, force: true });

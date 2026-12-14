@@ -975,6 +975,107 @@ describe("Remove, on a mint of the Cashu wallet", () => {
     expect(engine.callsTo("walletRemoveMint")).toEqual([]);
     expect(engine.callsTo("walletRemove")).toEqual([{ type: "cashu", network: "mainnet" }]);
   });
+
+  it("the last mint gone with its wallet, the focus goes to the card shown next, as from the wallet's own Remove", async () => {
+    const { user, engine } = renderApp(<Wallet />);
+    engine.update({ wallet: walletView({ mints: [mint(REAL_MINT, 0)], ark: arkReady({ network: "bitcoin", balance: 0 }) }) });
+    await user.click(await screen.findByTestId("wallet-card-cashu-mainnet"));
+    engine.on("walletRemove", () => { engine.update({ wallet: walletView({ ark: arkReady({ network: "bitcoin", balance: 0 }) }) }); });
+    screen.getByTestId("mint-remove").focus();
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByTestId("wallet-remove-dialog");
+    expect(within(dialog).getByTestId("wallet-remove-cancel")).toHaveFocus();
+    await user.keyboard("{Tab}{Enter}");
+    expect(engine.callsTo("walletRemove")).toEqual([{ type: "cashu", network: "mainnet" }]);
+    await waitFor(() => expect(screen.queryByTestId("wallet-remove-dialog")).not.toBeInTheDocument());
+    const next = await screen.findByTestId("wallet-card-arkade-mainnet");
+    await waitFor(() => expect(next).toHaveFocus());
+    expect(next).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("Cancel on the last mint's removal keeps the wallet: its card stays shown and the focus goes back to the mint's Remove", async () => {
+    const { user, engine } = await cashuWith([mint(REAL_MINT, 0)]);
+    screen.getByTestId("mint-remove").focus();
+    await user.keyboard("{Enter}");
+    await user.click(within(screen.getByTestId("wallet-remove-dialog")).getByTestId("wallet-remove-cancel"));
+    expect(screen.queryByTestId("wallet-remove-dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mint-remove")).toHaveFocus();
+    expect(screen.getByTestId("wallet-card-cashu-mainnet")).toHaveAttribute("aria-selected", "true");
+    expect(engine.callsTo("walletRemove")).toEqual([]);
+  });
+
+  it("a mint removed while another stays keeps the wallet's card shown, and the focus goes to the field that adds one", async () => {
+    const { user, engine, row } = await cashuWith([mint(REAL_MINT, 0), mint(OTHER, 0)]);
+    engine.on("walletRemoveMint", () => { engine.update({ wallet: walletView({ mints: [mint(REAL_MINT, 0)] }) }); });
+    await user.click(within(row(OTHER)).getByTestId("mint-remove"));
+    await user.click(within(screen.getByTestId("mint-remove-confirm")).getByTestId("mint-remove-yes"));
+    await waitFor(() => expect(screen.getAllByTestId("mint-row")).toHaveLength(1));
+    expect(screen.getByTestId("wallet-mint-url")).toHaveFocus();
+    expect(screen.getByTestId("wallet-card-cashu-mainnet")).toHaveAttribute("aria-selected", "true");
+    expect(engine.callsTo("walletRemove")).toEqual([]);
+  });
+});
+
+// covers: wallet.cashu.mint.manage
+describe("Make primary, on a mint of the Cashu wallet", () => {
+  /**
+   * Make primary is shown only on a mint that is not first: once the engine moves that mint to the top, the button the
+   * keys were on is gone. The keys go to that mint's Remove, which stays, as a closed removal's question does; a
+   * refusal keeps them on Make primary, still there.
+   */
+  const OTHER = "https://other.example";
+  async function cashuWith(mints: MintView[]) {
+    const app = renderApp(<Wallet />);
+    app.engine.update({ wallet: walletView({ mints }) });
+    await app.user.click(await screen.findByTestId("wallet-card-cashu-mainnet"));
+    const row = (url: string) => screen.getAllByTestId("mint-row").find((r) => r.textContent?.includes(url.replace(/^https?:\/\//, "")))!;
+    return { ...app, row };
+  }
+
+  it("from the keyboard, the keys go to the mint's Remove once it is first", async () => {
+    const { user, engine, row } = await cashuWith([mint(REAL_MINT, 0), mint(OTHER, 0)]);
+    engine.on("walletSetPrimaryMint", () => { engine.update({ wallet: walletView({ mints: [mint(OTHER, 0), mint(REAL_MINT, 0)] }) }); });
+    within(row(OTHER)).getByRole("button", { name: "Make primary" }).focus();
+    await user.keyboard("{Enter}");
+    expect(engine.callsTo("walletSetPrimaryMint")).toEqual([{ url: OTHER }]);
+    await waitFor(() => expect(screen.getAllByTestId("mint-row")[0]).toBe(row(OTHER)));
+    await waitFor(() => expect(within(row(OTHER)).getByTestId("mint-remove")).toHaveFocus());
+    expect(within(row(OTHER)).queryByRole("button", { name: "Make primary" })).not.toBeInTheDocument();
+  });
+
+  it("the order said after the engine answered: the keys still go to the mint's Remove", async () => {
+    const { user, engine, row } = await cashuWith([mint(REAL_MINT, 0), mint(OTHER, 0)]);
+    engine.on("walletSetPrimaryMint", () => { setTimeout(() => engine.update({ wallet: walletView({ mints: [mint(OTHER, 0), mint(REAL_MINT, 0)] }) }), 20); });
+    const makePrimary = within(row(OTHER)).getByRole("button", { name: "Make primary" });
+    makePrimary.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.getAllByTestId("mint-row")[0]).toBe(row(OTHER)));
+    await waitFor(() => expect(within(row(OTHER)).getByTestId("mint-remove")).toHaveFocus());
+  });
+
+  it("refused, the keys stay on Make primary and the order stays", async () => {
+    const { user, engine, row } = await cashuWith([mint(REAL_MINT, 0), mint(OTHER, 0)]);
+    engine.on("walletSetPrimaryMint", () => { throw new Error("The mint did not answer"); });
+    const makePrimary = within(row(OTHER)).getByRole("button", { name: "Make primary" });
+    makePrimary.focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByTestId("wallet-error")).toBeInTheDocument();
+    expect(makePrimary).toHaveFocus();
+    expect(screen.getAllByTestId("mint-row")[0]).toBe(row(REAL_MINT));
+  });
+
+  it("the focus somewhere else when the order changes stays where it is", async () => {
+    const { user, engine, row } = await cashuWith([mint(REAL_MINT, 0), mint(OTHER, 0)]);
+    let answer!: () => void;
+    engine.on("walletSetPrimaryMint", () => new Promise<void>((resolve) => { answer = () => { engine.update({ wallet: walletView({ mints: [mint(OTHER, 0), mint(REAL_MINT, 0)] }) }); resolve(); }; }));
+    within(row(OTHER)).getByRole("button", { name: "Make primary" }).focus();
+    await user.keyboard("{Enter}");
+    const field = screen.getByTestId("wallet-mint-url");
+    field.focus();
+    act(() => answer());
+    await waitFor(() => expect(screen.getAllByTestId("mint-row")[0]).toBe(row(OTHER)));
+    expect(field).toHaveFocus();
+  });
 });
 
 // covers: wallet.lightning.cards, wallet.instances.create

@@ -1,10 +1,12 @@
 import { useId } from "react";
 import { formatAmount } from "../../lib/amount";
+import { useFittedNameField } from "../../hooks/useGroupNameField";
 import { Button, Notice, Segmented, Switch, chosenInForcedColors, input } from "../../components/wallet/ui";
 import {
   ESCROW_LIMITS,
   STUDIO_NETWORKS,
   STUDIO_TEMPLATES,
+  fitsContractTitle,
   type EscrowCollateralType,
   type EscrowErrorCode,
   type PlsEscrowBlockEnvelope,
@@ -14,7 +16,12 @@ import {
   type StudioTemplateId,
 } from "./codec";
 import type { StudioTranslate } from "./i18n";
+import { CopyButton } from "./CopyButton";
+import { SatsInput } from "./SatsInput";
+import type { useAmountText } from "../../hooks/useAmountText";
 import type { Language } from "../../lib/settings";
+
+type SatsField = ReturnType<typeof useAmountText>;
 
 export interface BuilderDraftState {
   templateId: StudioTemplateId;
@@ -53,6 +60,8 @@ export interface DerivedContractFailure {
   reason: string;
   mainnetField?: string;
   missingRoleKeys?: boolean;
+  /** A sats field's text means nothing clear: its own hint says why, under it. */
+  unclearSats?: boolean;
   termsHash: string;
 }
 
@@ -72,6 +81,7 @@ export function BuilderTab({
   onCopyContractJson,
   onSendBlockToChat,
   onOpenInspector,
+  satsFields,
   s,
   language,
 }: {
@@ -84,14 +94,18 @@ export function BuilderTab({
   usesSampleKey: boolean;
   canSendToChat: boolean;
   sendingToChat: boolean;
-  onCopyBlock: (text: string) => void;
-  onCopyContractJson: (text: string) => void;
+  onCopyBlock: (text: string) => Promise<boolean>;
+  onCopyContractJson: (text: string) => Promise<boolean>;
   onSendBlockToChat: (text: string) => void;
   onOpenInspector: () => void;
+  /** The amount, seller bond and arbitrator fee fields, read where the draft is (PlsEscrowStudio). */
+  satsFields: { amount: SatsField; bond: SatsField; fee: SatsField };
   s: StudioTranslate;
   language: Language;
 }) {
   const idPrefix = useId();
+  // Kept to the 120 characters the card's title holds, cut between whole characters: maxLength counted UTF-16 units.
+  const titleField = useFittedNameField(draft.title, (title) => onPatch({ title }), fitsContractTitle);
 
   return (
     <div data-testid="pls-studio-panel-builder" className="space-y-4 min-w-0">
@@ -180,9 +194,11 @@ export function BuilderTab({
             id={`${idPrefix}-title`}
             data-testid="pls-input-title"
             type="text"
-            maxLength={ESCROW_LIMITS.maxTitleChars}
+            ref={titleField.ref}
             value={draft.title}
-            onChange={(e) => onPatch({ title: e.target.value })}
+            onChange={titleField.onChange}
+            onCompositionStart={titleField.onCompositionStart}
+            onCompositionEnd={titleField.onCompositionEnd}
             placeholder={s("builder.contractTitlePlaceholder")}
             className={input}
           />
@@ -193,18 +209,7 @@ export function BuilderTab({
             <label htmlFor={`${idPrefix}-amount`} className="block text-xs font-medium text-text-secondary [overflow-wrap:anywhere]">
               {s("builder.amountSatsLabel")}
             </label>
-            <input
-              id={`${idPrefix}-amount`}
-              data-testid="pls-input-amount"
-              type="number"
-              inputMode="numeric"
-              dir="ltr"
-              min={ESCROW_LIMITS.dustSats}
-              step={100}
-              value={draft.amountSatsInput}
-              onChange={(e) => onPatch({ amountSatsInput: e.target.value })}
-              className={input}
-            />
+            <SatsInput id={`${idPrefix}-amount`} testId="pls-input-amount" field={satsFields.amount} />
           </div>
 
           {draft.collateralType === "taproot-v0" ? (
@@ -212,23 +217,12 @@ export function BuilderTab({
               <label htmlFor={`${idPrefix}-bond`} className="block text-xs font-medium text-text-secondary [overflow-wrap:anywhere]">
                 {s("builder.sellerBondSatsLabel")}
               </label>
-              <input
-                id={`${idPrefix}-bond`}
-                data-testid="pls-input-bond"
-                type="number"
-                inputMode="numeric"
-                dir="ltr"
-                min={0}
-                step={100}
-                value={draft.sellerBondSatsInput}
-                onChange={(e) => onPatch({ sellerBondSatsInput: e.target.value })}
-                className={input}
-              />
+              <SatsInput id={`${idPrefix}-bond`} testId="pls-input-bond" field={satsFields.bond} />
             </div>
           ) : (
             <div className="space-y-1 min-w-0">
               <label htmlFor={`${idPrefix}-timelock`} className="block text-xs font-medium text-text-secondary [overflow-wrap:anywhere]">
-                {s("builder.timelockBlocksLabel")}
+                {s("builder.timelockBlocksLabel", { max: formatAmount(ESCROW_LIMITS.maxTimelockBlocks, language) })}
               </label>
               <input
                 id={`${idPrefix}-timelock`}
@@ -428,18 +422,7 @@ export function BuilderTab({
           <label htmlFor={`${idPrefix}-arb-fee`} className="block text-xs font-medium text-text-secondary [overflow-wrap:anywhere]">
             {s("builder.arbitratorFeeLabel")}
           </label>
-          <input
-            id={`${idPrefix}-arb-fee`}
-            data-testid="pls-input-arbitrator-fee"
-            type="number"
-            inputMode="numeric"
-            dir="ltr"
-            min={0}
-            step={100}
-            value={draft.arbitratorFeeInput}
-            onChange={(e) => onPatch({ arbitratorFeeInput: e.target.value })}
-            className={input}
-          />
+          <SatsInput id={`${idPrefix}-arb-fee`} testId="pls-input-arbitrator-fee" field={satsFields.fee} />
         </div>
       </section>
 
@@ -452,7 +435,7 @@ export function BuilderTab({
 
       {/* Validation status OR Derived Lockbox output */}
       {!outcome.ok ? (
-        outcome.missingRoleKeys ? (
+        outcome.unclearSats ? null : outcome.missingRoleKeys ? (
           <Notice testId="pls-enter-keys-prompt">
             <span className="[overflow-wrap:anywhere]">{s("builder.enterKeysPrompt")}</span>
           </Notice>
@@ -522,16 +505,14 @@ export function BuilderTab({
       )}
 
       <div className="flex flex-wrap items-center gap-2 min-w-0">
-        <Button
+        <CopyButton
           variant="primary"
           data-testid="pls-copy-escrow-block"
           disabled={!outcome.ok || usesSampleKey}
-          onClick={() => {
-            if (outcome.ok && !usesSampleKey) onCopyBlock(outcome.block);
-          }}
+          onCopy={() => (outcome.ok && !usesSampleKey ? onCopyBlock(outcome.block) : Promise.resolve(false))}
         >
           {s("builder.copyEscrowBlock")}
-        </Button>
+        </CopyButton>
         {canSendToChat && (
           <Button
             variant="primary"
@@ -545,15 +526,13 @@ export function BuilderTab({
             {s("builder.sendEscrowToChat")}
           </Button>
         )}
-        <Button
+        <CopyButton
           data-testid="pls-copy-contract-json"
           disabled={!outcome.ok || usesSampleKey}
-          onClick={() => {
-            if (outcome.ok && !usesSampleKey) onCopyContractJson(outcome.contractJson);
-          }}
+          onCopy={() => (outcome.ok && !usesSampleKey ? onCopyContractJson(outcome.contractJson) : Promise.resolve(false))}
         >
           {s("builder.copyContractJson")}
-        </Button>
+        </CopyButton>
         <Button data-testid="pls-jump-inspector" onClick={onOpenInspector}>
           {s("builder.openInInspector")}
         </Button>
