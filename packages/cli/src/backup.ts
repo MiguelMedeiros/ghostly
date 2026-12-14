@@ -426,6 +426,21 @@ export function identityKeys(db: string): Set<string> {
 }
 
 /**
+ * The services that were on in the restored store in `db`: the restored profile's first start turns them off
+ * (`turnOffServices`), and the restore's answer names them with the command that turns each back on here. A store
+ * this cannot read names none.
+ */
+export function servicesTurnedOff(db: string): { service: string; name: string; target: string; turnOn: string }[] {
+  let services: Map<string, unknown>;
+  try { services = peekStores(db, PEER_DB, ["services"]).get("services")!; } catch { return []; }
+  return [...services.values()].flatMap((value) => {
+    const { id, name, target, enabled } = (value ?? {}) as { id?: unknown; name?: unknown; target?: unknown; enabled?: unknown };
+    if (typeof id !== "string" || enabled === false) return [];
+    return [{ service: id, name: typeof name === "string" ? name : id, target: typeof target === "string" ? target : "", turnOn: `ghostly service enable ${id}` }];
+  });
+}
+
+/**
  * The backup whose store is in `db` is of the same person as profiles of this home (WISP 05 § Restoring on the same
  * device): a copy beside them would answer their contacts as them, and with both running messages land in either one
  * and wallets race on the same funds. Refused, naming them, unless `copy` says to make it anyway. Each profile's store

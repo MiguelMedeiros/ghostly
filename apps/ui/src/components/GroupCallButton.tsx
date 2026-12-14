@@ -12,7 +12,7 @@ import { useGroupCallDevices } from "../hooks/useCallDevices";
 import { useHandler } from "../hooks/useHandler";
 import { useCallService } from "../lib/callService";
 import { useCallOnLockScreen } from "../lib/callUnderLock";
-import { askGroupCallPass, groupCallOf, groupCallProblem, PASS_REFRESH_LEAD_S, passRefreshInMs, passRefused, type GroupCallPass } from "../lib/groupCallPass";
+import { askGroupCallPass, groupCallOf, groupCallProblem, passRefreshInMs, passRefused, type GroupCallPass } from "../lib/groupCallPass";
 import { focus } from "../lib/connection";
 import { askGroupCallKey, canSealCallMedia, groupCallSealed, groupCallSealProblem } from "../lib/groupCallPass";
 import { useEngineValue } from "../lib/engineState";
@@ -54,8 +54,8 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
   /** The pass the room was joined with: it stays while in the room, since a new token would leave and join again. */
   const [joined, setJoined] = useState<GroupCallPass | null>(null);
   /**
-   * The newest pass, asked again before it runs out, for joining again after a drop without asking the node. Only while
-   * the group's node is still the one it came from: the admin naming another one makes the next Join call ask that one.
+   * The newest pass, asked again before it runs out, for joining the same room again while in the call (`newest`).
+   * Join call never takes it: each asks the node, which applies what the admin did since (WISP 602 § Moderation).
    */
   const held = useRef<{ pass: GroupCallPass; until: number; sfu: string | undefined } | null>(null);
   const sfu = groupCallOf(group)?.sfu;
@@ -105,9 +105,12 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
   useEffect(() => { if (!relayOnly) setNoRelay(false); }, [relayOnly]);
 
   const hold = (pass: GroupCallPass, from: string | undefined) => { held.current = { pass, until: Date.now() + pass.expiresIn * 1000, sfu: from }; };
-  const enter = (pass: GroupCallPass) => {
-    // A 1:1 call answered while the pass was asked for: it ends first, as on pressing Join call, the pass kept for it.
+  /** The node the room was joined through: the in-call refresh asks only that one. */
+  const joinedFrom = useRef<string | undefined>(undefined);
+  const enter = (pass: GroupCallPass, from: string | undefined) => {
+    // A 1:1 call answered while the pass was asked for: it ends first, as on pressing Join call, and the node is asked again then.
     if (otherCallOn(key)) return setAskEnd(true);
+    joinedFrom.current = from;
     if (!relayOnly || groupCallRelayConfig(pass.iceServers).iceServers?.length) return setJoined(pass);
     setNoRelay(true);
     setProblem(noRelayProblem);
@@ -116,15 +119,14 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
     setProblem(null);
     if (unsealable) return setProblem(noSealingProblem);
     if (sealed && !(await takeKey())) return;
-    const kept = held.current;
-    if (kept && kept.sfu === sfu && kept.until - Date.now() > PASS_REFRESH_LEAD_S * 1000) return enter(kept.pass);
+
     setAsking(true);
     try {
       const from = sfu;
       const pass = await askGroupCallPass(groupId);
       setRemoved(false);
       hold(pass, from);
-      enter(pass);
+      enter(pass, from);
     } catch (cause) {
       setProblem(removed && passRefused(cause) ? removedProblem : groupCallProblem(cause, t));
     } finally {
@@ -140,7 +142,7 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
     else void join();
   };
   // Pressed while in the call (its small window leaves the header in reach): the window opens whole again. Joining
-  // anew would take the newer pass held, so the room was left and joined again in front of everyone.
+  // anew would take a new pass, so the room was left and joined again in front of everyone.
   const [raised, setRaised] = useState(0);
   const press = () => {
     if (asking) return;
@@ -157,13 +159,19 @@ export function GroupCallButton({ group, loadLivekit }: { group: GroupView; load
   // Only the group's admin moderates its call; the node checks it again on its roster.
   const moderator = group.isAdmin ? { groupId, inGroup } : undefined;
 
+  // The next pass is asked only of the node the room was joined through: another one the admin names meanwhile is
+  // asked on the next Join call, after Hide my IP's question for it, never by this refresh on its own.
   useEffect(() => {
     if (!joined) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     const ask = async () => {
+      const from = sfuNow.current;
+      if (from !== joinedFrom.current) {
+        timer = setTimeout(ask, REFRESH_RETRY_MS);
+        return;
+      }
       try {
-        const from = sfuNow.current;
         const pass = await askGroupCallPass(groupId);
         if (!live) return;
         hold(pass, from);

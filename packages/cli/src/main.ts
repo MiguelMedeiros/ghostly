@@ -625,28 +625,33 @@ const INTERRUPT_CLOSE_MS = 10_000;
  * the `interrupted` error, and the exit is 130. Killed by SIGINT, it said nothing, left `daemon.lock` behind, and the
  * person did not learn that the message still goes (and sent it again). Ctrl-C once the work is done (the profile
  * closing) only lets the answer out. A wait that goes on past WAIT_NOTICE_MS says what it waits for, on a terminal only:
- * stderr of a bot's pipe stays clean.
+ * stderr of a bot's pipe stays clean. SIGTERM (`timeout 30 ghostly send …`, a service manager's stop) and SIGHUP (the
+ * terminal or SSH session closing) stop it the same way, named in its words, with the exit a shell read when the
+ * signal ended it (128 + the signal): they ended it on the spot with nothing said and the lock left behind.
  */
+const STOP_SIGNALS = { SIGINT: { said: "Ctrl-C", exit: EXIT.interrupted }, SIGTERM: { said: "SIGTERM", exit: 143 }, SIGHUP: { said: "SIGHUP", exit: 129 } } as const;
+
 function interruptible(s: Session): { run<T>(work: (s: Session) => Promise<T>): Promise<T>; off(): void } {
   let interrupted = false, done = false, left = false;
   const pending = new Set<{ method: string; notice: WaitNotice | null }>();
-  const onSignal = () => {
-    if (interrupted) process.exit(EXIT.interrupted);
+  const onSignal = (signal: NodeJS.Signals) => {
+    const { said, exit: code } = STOP_SIGNALS[signal as keyof typeof STOP_SIGNALS];
+    if (interrupted) process.exit(code);
     interrupted = true;
     if (done) return;
     const [first] = pending, waiting = [...pending].find((call) => call.notice)?.notice;
-    const words = waiting ? `stopped waiting (Ctrl-C): ${waiting.stopped}` : "stopped (Ctrl-C) before the command answered";
+    const words = waiting ? `stopped waiting (${said}): ${waiting.stopped}` : `stopped (${said}) before the command answered`;
     const leave = () => {
       if (left) return;
       left = true;
       process.stderr.write(`ghostly: ${words}\n`);
       print({ error: new CliError("interrupted", words[0].toUpperCase() + words.slice(1), first ? { method: first.method } : undefined).toJSON() });
-      exit(EXIT.interrupted);
+      exit(code);
     };
     setTimeout(leave, INTERRUPT_CLOSE_MS).unref();
     void s.abort().catch(() => {}).then(leave);
   };
-  process.on("SIGINT", onSignal);
+  for (const signal of Object.keys(STOP_SIGNALS)) process.on(signal, onSignal);
   // Once interrupted, what the work answers late is nobody's: the command leaves with its own answer.
   const held = <T>(promise: Promise<T>): Promise<T> => new Promise<T>((resolve, reject) => {
     promise.then((value) => { if (!interrupted || done) resolve(value); }, (error: unknown) => { if (!interrupted || done) reject(error); });
@@ -663,7 +668,7 @@ function interruptible(s: Session): { run<T>(work: (s: Session) => Promise<T>): 
   };
   return {
     run: (work) => held(work({ ...s, call }).finally(() => { if (!interrupted) done = true; })),
-    off: () => { process.off("SIGINT", onSignal); },
+    off: () => { for (const signal of Object.keys(STOP_SIGNALS)) process.off(signal, onSignal); },
   };
 }
 
@@ -1055,7 +1060,7 @@ async function profileCommand(sub: string | undefined, argv: string[]): Promise<
       noMoreThan(2, parsed.positionals, "profile restore <file> <new profile> [--passphrase-file f] [--use] [--copy]");
       // A backup made without a passphrase says so in its header: none is asked for, and the answer says it was not protected.
       const file = here(given) as string;
-      const { backupFileProtection, restoreProfile } = await import("./backup");
+      const { backupFileProtection, restoreProfile, servicesTurnedOff } = await import("./backup");
       const protection = await backupFileProtection(file);
       const passphrase = protection === "none" ? undefined : await backupPassphrase(parsed.options["passphrase-file"], RESTORE_PASSPHRASE);
       // Ctrl-C, a service manager's stop or the terminal closing ends the restore at its next record, its folder (the
@@ -1078,7 +1083,9 @@ async function profileCommand(sub: string | undefined, argv: string[]): Promise<
       } finally { for (const signal of signals) process.off(signal, onSignal); }
       if (parsed.options.use) selectProfile(g.home, name);
       // Whether --use made it the current profile, as profile create says it.
-      print({ restored: name, folder: paths.dir, protection, current: currentProfileOrNone(g.home) === name });
+      // The services that were on come back off (its first start turns them off): their targets are addresses of
+      // the machine the backup came from. Each is named with the command that turns it back on here.
+      print({ restored: name, folder: paths.dir, protection, current: currentProfileOrNone(g.home) === name, servicesOff: servicesTurnedOff(paths.db) });
       return;
     }
     default:

@@ -451,6 +451,52 @@ describe("group link", () => {
     expect(enableGroupLink).not.toHaveBeenCalled();
   });
 
+  // A community's new link (or the link turned off) reaches the members as a commit, through an edge: a one-shot's
+  // engine stopped before any took it, exit 0, and every member kept letting people in with the old link.
+  describe("a community's link replaced or turned off", () => {
+    function admin(mode: "one-shot" | "daemon", took: () => number | null, members = group.members) {
+      const { ctx, node } = fake();
+      const enableGroupLink = vi.fn(async () => ({ link: LINK })), disableGroupLink = vi.fn(async () => undefined), groupLinkTaken = vi.fn(took);
+      Object.assign(node, { enableGroupLink, disableGroupLink, groupLinkTaken });
+      node.getState = () => ({ links: [], groups: [{ ...group, profile: "community", isAdmin: true, status: "active", members }], settings: {}, transport: {} }) as unknown as EngineState;
+      Object.assign(ctx, { mode });
+      return { ctx, enableGroupLink, disableGroupLink, groupLinkTaken };
+    }
+
+    it("a one-shot waits until an edge took it, and says how many did", async () => {
+      let looks = 0;
+      const { ctx, enableGroupLink, groupLinkTaken } = admin("one-shot", () => (++looks > 2 ? 1 : 0));
+      expect(await callApi(ctx, "group.link", { group: "Crew", reset: true })).toEqual({ group: "g1", link: LINK, url: expect.stringMatching(/#\/join\//), sent: true, edges: 1 });
+      expect(enableGroupLink).toHaveBeenCalledWith({ groupId: "g1", reset: true });
+      expect(groupLinkTaken).toHaveBeenLastCalledWith({ groupId: "g1" });
+      expect(looks).toBe(3);
+      looks = 0;
+      expect(await callApi(ctx, "group.link", { group: "Crew", on: false })).toEqual({ group: "g1", link: null, sent: true, edges: 1 });
+    });
+
+    it("a one-shot that no edge answers in time exits as timeout, saying the old link still lets people in", async () => {
+      const { ctx } = admin("one-shot", () => 0);
+      await expect(callApi(ctx, "group.link", { group: "Crew", reset: true, timeout: 1 })).rejects.toMatchObject({ code: "timeout",
+        message: expect.stringContaining("no member's edge took the new link yet, and until one does the members still let people in with the old link"), details: { group: "g1", link: LINK } });
+      await expect(callApi(ctx, "group.link", { group: "Crew", on: false, timeout: 1 })).rejects.toMatchObject({ code: "timeout",
+        message: expect.stringContaining("no member's edge took the link turned off yet"), details: { group: "g1", link: null } });
+    });
+
+    it("with a daemon (or --wait none) it answers at once with what took it so far; nobody else in it, nothing to wait for", async () => {
+      const { ctx, groupLinkTaken } = admin("daemon", () => 0);
+      expect(await callApi(ctx, "group.link", { group: "Crew", reset: true })).toMatchObject({ sent: false, edges: 0 });
+      expect(groupLinkTaken).toHaveBeenCalledOnce();
+      const none = admin("one-shot", () => 0);
+      expect(await callApi(none.ctx, "group.link", { group: "Crew", reset: true, wait: "none" })).toMatchObject({ sent: false, edges: 0 });
+      const alone = admin("one-shot", () => 0, group.members.filter(m => m.me));
+      expect(await callApi(alone.ctx, "group.link", { group: "Crew", reset: true })).toMatchObject({ sent: false, edges: 0 });
+      // The link shown again, not replaced: nothing changed, nothing to wait for.
+      const shown = admin("one-shot", () => 0);
+      expect(await callApi(shown.ctx, "group.link", { group: "Crew" })).toEqual({ group: "g1", link: LINK, url: expect.stringMatching(/#\/join\//) });
+      expect(shown.groupLinkTaken).not.toHaveBeenCalled();
+    });
+  });
+
   it("says in its help that it prints the link, and that anyone who has it can join", () => {
     expect(COMMANDS["group link"].summary).toBe("Print the group's link (anyone who has it can join); --reset: a new one, the old one stops working; --off");
     expect(COMMANDS["group create"].summary).toContain("anyone who has its link can join");

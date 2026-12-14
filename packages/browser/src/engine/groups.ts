@@ -1546,6 +1546,13 @@ export class Groups {
     if (!session || !meta || meta.by !== session.myKey || this.isCommunity(groupId)) return 0;
     return this.frames.count(groupId, metaKey(meta.e, meta.r));
   }
+  /**
+   * How many edges took the new link (or the link turned off) I made for a community in this run, or null when I made
+   * none. A private group's needs no edge: only the admin's app answers its link.
+   */
+  linkTaken(groupId: string): number | null { return this.isCommunity(groupId) ? this.communities.linkTaken(groupId) : null; }
+  /** The communities whose new link (or link turned off) no edge took yet: the app waits a moment for one as it stops. */
+  linksUntaken(): string[] { return this.communities.linksUntaken(); }
   /** An edge of a private group took a frame of mine the engine said on it (a reaction, a pin): `key` as `taken` reads it. */
   noteTaken(groupId: string, key: string): void { this.frames.add(groupId, key); }
 
@@ -1887,6 +1894,15 @@ export class Groups {
     const session = this.sessions.get(groupId);
     if (session?.status !== "active") return undefined;
     return { me: session.myKey, community: false, onHubs: this.hubs.active(groupId, session, this.now()), inRoster: key => rosterHas(session.roster, key), couldRead: (key, messageId, ts) => session.couldRead(key, messageId, ts) };
+  }
+
+  /**
+   * Whether member `key` could read message `messageId` of the group (`GroupSession.couldRead`, a community's alike):
+   * `arrived`, a private group's epoch its copy was said again under. False for a group not loaded here.
+   */
+  couldRead(groupId: string, key: string, messageId: string, arrived?: number): boolean {
+    if (this.isCommunity(groupId)) return !!this.communities.session(groupId)?.couldRead(key, messageId);
+    return !!this.sessions.get(groupId)?.couldRead(key, messageId, arrived);
   }
 
   /** Me in a group I am active in, private or community alike, for its call (WISP 602): my member key, its seed, the admin's metadata, whether I am the admin, and how many keys its roster has. */
@@ -2448,8 +2464,9 @@ export class Groups {
     if (!session.isAdmin) throw new Error("Only the admin can share a link to the group");
     const group = this.stored.get(groupId)!;
     if (!group.entry || reset) {
-      await this.closeEntries(groupId);
+      // The new key first: a read of the old link's knocks still under way sees it changed, and opens nothing.
       group.entry = { seedB64: createIdentity().seedB64, createdAt: Date.now() };
+      await this.closeEntries(groupId);
       await this.store.putGroup(group);
       this.lastPoll.delete(groupId);
       this.knocksHeldUntil.delete(groupId);
@@ -2684,7 +2701,8 @@ export class Groups {
   entryReady(groupId: string, linkId: string, peer: string): void {
     if (this.isCommunity(groupId)) { this.communities.entryReady(groupId, linkId, peer); return; }
     const session = this.sessions.get(groupId), group = this.stored.get(groupId);
-    if (!session?.isAdmin || !group || !this.pendingEntries.get(groupId)?.has(peer)) return;
+    // Nothing is said over an entry session once the link is off: it was made under a link nobody answers any more.
+    if (!session?.isAdmin || !group?.entry || !this.pendingEntries.get(groupId)?.has(peer)) return;
     // No room (WISP 902 § A full group): the joiner is told so, and knocks on at its slow pace until there is.
     const full = rosterHas(session.roster, peer) ? null : this.noRoom(group, session, peer);
     if (full) {
@@ -2819,7 +2837,7 @@ export class Groups {
     const link = { g: group.id, host: invitation.entry! }, identity = knockIdentity(link);
     const started = Date.now();
     this.knockCheckAt.delete(group.id);
-    const existing = readKnocks(link, (await this.host.resolve(identity.pubKeyZ32)) ?? []);
+    const existing = readKnocks(link, (await this.host.resolve(identity.pubKeyZ32)) ?? [], now);
     const key = identityFromSeedB64(invitation.seedB64!).pubKeyZ32, mine = existing.find(k => k.key === key);
     traceJoin(group.id, "knock.read", { ms: Date.now() - started, others: existing.length, ...(mine ? { mine: now - mine.ts } : {}) });
     // Others knocked lately (a waiting joiner writes its knock again once it is `KNOCK_REFRESH_MS` old): the admin's app
@@ -2874,8 +2892,10 @@ export class Groups {
     const knockKey = knockIdentity(entry.link).pubKeyZ32;
     const records = await this.host.resolve(knockKey).catch(() => null);
     const held = this.host.readHeldBackFor?.(knockKey);
-    const knocks = readKnocks(entry.link, records ?? []);
+    const knocks = readKnocks(entry.link, records ?? [], now);
     traceJoin(group.id, "knocks.read", { ms: Date.now() - started, knocks: knocks.length, ...(held !== undefined && { held }) });
+    // The link turned off or replaced while it was read: its knocks are nobody's to answer any more.
+    if (!this.linkStill(group.id, entry.seedB64)) return held;
     let pending = this.pendingEntries.get(group.id);
     let ever: Set<string> | undefined;
     const told = this.fullTold.get(group.id);
@@ -2903,9 +2923,21 @@ export class Groups {
       pending.set(key, now);
       this.warmUntil.set(group.id, now + this.timings.warmMs);
       traceJoin(group.id, "knock.seen", { age: Date.now() - ts });
-      try { await this.host.openEntry(entry.link, "host", entry.seedB64, key); } catch { pending.delete(key); }
+      let linkId: string | undefined;
+      try { linkId = await this.host.openEntry(entry.link, "host", entry.seedB64, key); } catch { pending.delete(key); }
+      if (!this.linkStill(group.id, entry.seedB64)) {
+        // Changed while the session opened: its entries were closed already, and this one goes too.
+        pending.delete(key);
+        if (linkId) await this.host.closeEdge(linkId).catch(() => {});
+        break;
+      }
     }
     return held;
+  }
+
+  /** Whether the admin's link is still the one made with `seedB64` (not turned off nor replaced). */
+  private linkStill(groupId: string, seedB64: string): boolean {
+    return this.stored.get(groupId)?.entry?.seedB64 === seedB64;
   }
 
   /**
@@ -3066,13 +3098,17 @@ export class Groups {
         }
         const group = this.stored.get(g)!;
         if (frame.key === session.myKey) return;
-        // Through the link, the member key must be the one the entry session is pinned to: the one that knocked.
+        // Through the link, the member key must be the one the entry session is pinned to: the one that knocked, while
+        // the link is on.
         const entryPeer = this.hostEntry(g, linkId);
-        if ([...this.host.entries(g).values()].includes(linkId) && entryPeer !== frame.key) return;
+        if ([...this.host.entries(g).values()].includes(linkId) && (entryPeer !== frame.key || !group.entry)) return;
         // A key already in the roster is nobody new: dropped before anything is noted about its member. One let in through
         // the link whose welcome never reached it, knocking again, gets the welcome again; nothing is committed for it.
         const again = !!entryPeer && this.unwelcomed(group, session, frame.key);
         if (rosterHas(session.roster, frame.key) && !again) return;
+        // Nor is a key the group had before (removed, or left): an accept makes a new one, so this one is someone
+        // else's, and is dropped before its member is named after this chat.
+        if (!again && session.hadMember(frame.key)) return;
         // Its welcome again, at most once in `REWELCOME_MS` whichever way it is asked for, as over its chat.
         if (again && this.rewelcomedLately(g, frame.key)) { this.pendingEntries.get(g)?.delete(frame.key); await this.host.closeEdge(linkId); return; }
         if (again) this.noteRewelcome(g, frame.key);

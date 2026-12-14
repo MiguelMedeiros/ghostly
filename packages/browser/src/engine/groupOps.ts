@@ -231,10 +231,10 @@ export class GroupOps {
         const updated = await this.node.storage.patchMessage(chat, id, change);
         if (updated?.sender === "peer") {
           if (updated.card?.kind === "escrow") {
-            void this.node.escrowOps.onPeerCardObserved(chat, updated.card).catch(() => {});
+            void this.node.escrowOps.onPeerCardObserved(updated, updated.card).catch(() => {});
           }
           if (typeof updated.text === "string" && updated.text.includes("```pls-escrow-card")) {
-            void this.node.escrowOps.onPeerTextCardEdited(chat, updated.text).catch(() => {});
+            void this.node.escrowOps.onPeerTextCardEdited(updated).catch(() => {});
           }
         }
         return updated;
@@ -429,7 +429,11 @@ export class GroupOps {
   }
 
   inviteToGroup({ groupId, linkId }: { groupId: string; linkId: string }): Promise<void> {
-    if (!this.node.links.get(linkId)?.stored.profile || this.node.links.get(linkId)?.stored.group) throw new Error("Invite a paired contact");
+    const live = this.node.links.get(linkId);
+    if (!live?.stored.profile || live.stored.group) throw new Error("Invite a paired contact");
+    // A chat stopped on a key change: nothing goes to that contact until the person acts, an invitation neither.
+    const stop = this.node.chatOps.chatStopped(live);
+    if (stop) throw new Error(stop);
     return this.groups.invite(groupId, linkId);
   }
 
@@ -452,6 +456,12 @@ export class GroupOps {
   async enableGroupLink({ groupId, reset }: { groupId: string; reset?: boolean }): Promise<{ link: string }> { return { link: await this.groups.enableLink(groupId, reset === true) }; }
 
   disableGroupLink({ groupId }: { groupId: string }): Promise<void> { return this.groups.disableLink(groupId); }
+
+  /**
+   * How many edges took the community's new link (or the link turned off) made here in this run, or null when none was
+   * made (or the group is private): what `group link --reset` and `--off` wait for.
+   */
+  groupLinkTaken({ groupId }: { groupId: string }): number | null { return this.groups.linkTaken(groupId); }
 
   async joinGroupByLink({ link }: { link: string }): Promise<{ groupId: string }> {
     if (typeof link !== "string") throw new Error("This is not a link to a group");

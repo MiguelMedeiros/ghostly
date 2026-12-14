@@ -218,6 +218,8 @@
   },
   "title": "App",
   "view": {
+    "aloneTitle": "{{title}} · app di {{fingerprint}}",
+    "appBy": "App di {{fingerprint}}",
     "back": "Torna alla chat",
     "beside": "Mostra la chat",
     "full": "Larghezza piena",

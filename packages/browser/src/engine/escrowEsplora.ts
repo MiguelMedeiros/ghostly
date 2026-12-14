@@ -653,7 +653,8 @@ export class EscrowEsploraClient {
         { allowMainnet: params.allowMainnet },
       );
       return result;
-    } catch {
+    } catch (err) {
+      if (err instanceof EscrowExplorerError) throw err;
       return undefined;
     }
   }

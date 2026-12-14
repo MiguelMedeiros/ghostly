@@ -2235,6 +2235,10 @@ export interface CompanionPairParams {
   peerRole?: CompanionPeerRole;
   role?: CompanionPeerRole;
   showSecret?: boolean;
+  /** Take a code whose secret replaces this device set's while other companions are paired (they must pair again). */
+  replaceSecret?: boolean;
+  /** Pair again a device revoked on this one. */
+  readmitRevoked?: boolean;
 }
 
 export interface CompanionSyncResultDevice extends CompanionPeerDeviceView {

@@ -453,6 +453,16 @@ describe("the money checklist", () => {
     expect(lostWalletLines(undefined)).toEqual({ cashu: false, phrase: [], remote: [] });
   });
 
+  it("asks to revoke Bitcoin Core's connection, not for a new wallet; BDK stays a phrase wallet", () => {
+    const onchain = (networks: Partial<Record<"mainnet" | "testnet", string>>) => ({
+      wallets: Object.keys(networks).map((network, i) => ({ id: String(i), type: "bitcoin", network, config: {} })),
+      networks: Object.fromEntries(Object.entries(networks).map(([network, providerId]) => [network, { bitcoin: { providerId } }])),
+    } as unknown as WalletView);
+    expect(lostWalletLines(onchain({ mainnet: "bitcoind" }))).toEqual({ cashu: false, phrase: [], remote: ["Bitcoin"] });
+    expect(lostWalletLines(onchain({ testnet: "bdk" }))).toEqual({ cashu: false, phrase: ["Bitcoin"], remote: [] });
+    expect(lostWalletLines(onchain({ mainnet: "bitcoind", testnet: "bdk" }))).toEqual({ cashu: false, phrase: ["Bitcoin"], remote: ["Bitcoin"] });
+  });
+
   it("starts with the storage keys only when storage is set up", async () => {
     const { engine } = renderApp(<LostChecklist onClose={() => {}} />);
     expect(screen.queryByTestId("device-lost-storage")).toBeNull();

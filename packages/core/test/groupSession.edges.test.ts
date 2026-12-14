@@ -177,11 +177,14 @@ describe("joining from a welcome", () => {
 });
 
 describe("admin actions and their refusals", () => {
-  it("refuses bad member keys, the admin itself, and existing members", async () => {
-    const { alice, bob } = await trio();
+  it("refuses bad member keys, the admin itself, existing members and former ones", async () => {
+    const { alice, bob, carol } = await trio();
     await expect(alice.admit("not-a-key")).rejects.toThrow("Invalid member key");
     await expect(alice.admit(alice.myKey)).rejects.toThrow("Invalid member key");
     await expect(alice.admit(bob.myKey)).rejects.toThrow("Already a member");
+    // A key the chain named once (removed, or left) is not let in again: a member back is a new member key.
+    await alice.remove(carol.myKey);
+    await expect(alice.admit(carol.myKey)).rejects.toThrow("This member key was in the group before");
     await expect(alice.remove(createIdentity().pubKeyZ32)).rejects.toThrow("Not a member");
     await expect(alice.remove(alice.myKey)).rejects.toThrow("Not a member");
     await expect(alice.transferAdmin(createIdentity().pubKeyZ32)).rejects.toThrow("Not a member");

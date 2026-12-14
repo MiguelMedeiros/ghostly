@@ -159,6 +159,10 @@ export class CallAudio {
     for (const item of this.reorder.push(rtp)) {
       let pcm: Buffer;
       if ("lost" in item) { this.forgetSteady(); pcm = this.conceal(); }
+      // No audio in it (a header alone, or RFC 3550 padding alone: a bandwidth probe): every Opus packet is a byte or
+      // more (RFC 6716), and libopus reads an empty one as a loss to conceal, up to 120 ms of made-up audio. Its
+      // sequence number still counts (pushed above), so it is no gap either.
+      else if (!item.payload.length) continue;
       else {
         this.concealed = null;
         pcm = this.decoded(item.payload);

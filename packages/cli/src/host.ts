@@ -80,7 +80,7 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
     release();
     throw error;
   }
-  const hub = new EventHub(paths.events);
+  const hub = new EventHub(paths.events, undefined, undefined, runtime.eventsKey);
   let calls!: CallManager;
   let companion!: CompanionManager;
   try {

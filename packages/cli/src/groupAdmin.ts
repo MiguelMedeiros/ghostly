@@ -7,7 +7,7 @@ import { CliError, localFileError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import { guardText } from "./secretGuard";
 import { groupJson } from "./views";
-import { outOf, waitForGroupChange } from "./waits";
+import { outOf, waitForGroupChange, waitForLinkTaken } from "./waits";
 
 /**
  * Group administration and pictures (WISP 1100, phase 3): what the app's group menu and profile screen do. The
@@ -125,7 +125,9 @@ function callNode(raw: string, ref: string, groupId: string): string {
     if (url.protocol === "https:") origin = url.origin;
   } catch { /* no URL at all */ }
   // Said without its credentials (`user:password@`, `?token=`) and described when long (agents#8585).
-  const quoted = shownValue(shownRelay(raw));
+  // An address `shownRelay` cuts (`…`) is described by its length as given, not the cut's.
+  const shown = shownRelay(raw);
+  const quoted = shown.endsWith("…") && raw.length > 40 ? `(a ${raw.length}-character word)` : shownValue(shown);
   if (!origin) throw new CliError("bad_request", `${quoted} is not an https origin: a call node is like https://call.example.com`);
   if (origin.length > MAX_GROUP_CALL_SFU) throw new CliError("bad_request", `${quoted} is too long: a call node is an https origin of at most ${MAX_GROUP_CALL_SFU} characters`);
   throw new CliError("bad_request", `${quoted} is not in its one spelling (lower case, no default port, path, query or trailing /): ghostly group call ${shellWord(ref, groupId)} --sfu ${origin}`);
@@ -173,6 +175,9 @@ export const GROUP_LINK_ORIGIN = "https://app.ghostly.tools";
  */
 export const withUrl = (group: string, link: string | null) => ({ group, link, ...(link && { url: `${GROUP_LINK_ORIGIN}/#/join/${link}` }) });
 
+/** The engine's refusal to make the admin a member who has left (groupCommunity.ts `transferAdmin`). */
+const MEMBER_LEFT = "This member has left the group. Make someone else the admin.";
+
 const view = (ctx: ApiContext, id: string, params: Params) => groupJson(groupOf(ctx, { group: id }), bool(params, "showSecret"));
 
 export const GROUP_ADMIN_METHODS: Record<string, Method> = {
@@ -204,7 +209,15 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
   async "group.admin"(ctx, params) {
     const group = joined(ctx, params);
     adminOnly(group, "Only the admin can hand the admin role over");
-    await node(ctx).makeGroupAdmin({ groupId: group.id, key: member(ctx, group, params, true).key });
+    const chosen = member(ctx, group, params, true);
+    // A community member whose signed leave this admin holds (no hub committed it yet) is still listed, and the engine
+    // refuses it in words that name nobody: said as a refusal naming the member. Before, `engine`, read as a fault.
+    try {
+      await node(ctx).makeGroupAdmin({ groupId: group.id, key: chosen.key });
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== MEMBER_LEFT) throw error;
+      throw new CliError("refused", `${chosen.nick?.trim() || "This member"} (${chosen.key.slice(0, 8)}…) has left ${group.name}: make someone else the admin (${memberList(group, str(params, "group", true))})`, { member: chosen.key });
+    }
     return view(ctx, group.id, params);
   },
   async "group.hub"(ctx, params) {
@@ -247,16 +260,27 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     // On unless `on` says otherwise; an `on` that is no boolean ("false", 0) is refused, never read as on.
     const on = params.on === undefined || bool(params, "on"), reset = bool(params, "reset");
     if (!on && reset) throw new CliError("bad_request", "on: false turns the link off: not with reset");
+    // A community's link replaced or turned off reaches the members as a commit, through an edge: until one takes it they
+    // still let people in with the old link. A one-shot waits for that by default (its engine stops when it returns, and
+    // the change went nowhere before); `edges`: how many took it so far, `sent`: whether one did.
+    const told = group.profile === "community" && (reset || !on);
+    const wait = oneOf(params, "wait", ["none", "sent"] as const, ctx.mode === "one-shot" ? "sent" : "none");
+    const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
+    const taken = async (out: Record<string, unknown>) => {
+      if (!told) return out;
+      const edges = wait === "sent" ? await waitForLinkTaken(ctx, group.id, out, ms) : node(ctx).groupLinkTaken({ groupId: group.id }) ?? 0;
+      return { ...out, sent: edges > 0, edges };
+    };
     if (!on) {
       await node(ctx).disableGroupLink({ groupId: group.id });
-      return { group: group.id, link: null };
+      return taken({ group: group.id, link: null });
     }
     // A community member asking for a link the admin turned off: the engine's "Only the admin can replace or turn off
     // the group's link" answered what it had not asked. Said as the app says it (`group.link.offMember`).
     if (group.profile === "community" && !group.isAdmin && !group.entryLink && !reset)
       throw new CliError("refused", "The admin turned the link off: nobody can join with it, and the link shared before will not work again. Only the admin can make a new one.");
     const { link } = await node(ctx).enableGroupLink({ groupId: group.id, ...(reset ? { reset: true } : {}) });
-    return withUrl(group.id, link);
+    return taken(withUrl(group.id, link));
   },
   async "group.picture"(ctx, params) {
     const group = joined(ctx, params);
