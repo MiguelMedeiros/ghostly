@@ -1607,6 +1607,10 @@ export class RelayPushSubscriber {
     const reader = body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
+    // Pieces of a line whose break hasn't arrived yet, kept apart so each piece is scanned once
+    // instead of the whole open line again at every chunk.
+    let openLine: string[] = [];
+    let openLineLength = 0;
     let eventType = "";
     let dataLines: string[] = [];
     let pendingDataBytes = 0;
@@ -1672,14 +1676,35 @@ export class RelayPushSubscriber {
       }
     };
 
+    const feed = (text: string, final: boolean) => {
+      if (!final) {
+        if (text.length === 0) return;
+        if (buffer.length === 0 && findLineBreak(text) < 0) {
+          openLine.push(text);
+          openLineLength += text.length;
+          return;
+        }
+      }
+      // `buffer` is empty whenever `openLine` holds pieces.
+      buffer = openLine.length > 0 ? openLine.join("") + text : buffer + text;
+      openLine = [];
+      openLineLength = 0;
+      drainLines(final);
+      // What is left after the last break came with `text`, so this scan stays within the chunk.
+      if (!final && buffer.length > 0 && findLineBreak(buffer) < 0) {
+        openLine.push(buffer);
+        openLineLength = buffer.length;
+        buffer = "";
+      }
+    };
+
     try {
       this.resetIdleTimer(conn, gen);
       conn.sseLastByteAt = this.now();
       while (!abort.signal.aborted && conn.generation === gen && !this.closed) {
         const { done, value } = await reader.read();
         if (done) {
-          buffer += decoder.decode();
-          drainLines(true);
+          feed(decoder.decode(), true);
           break;
         }
         if (value.byteLength > 0) {
@@ -1696,10 +1721,9 @@ export class RelayPushSubscriber {
             await reader.cancel().catch(() => {});
             return;
           }
-          buffer += decoder.decode(slice, { stream: true });
-          drainLines(false);
+          feed(decoder.decode(slice, { stream: true }), false);
           if (conn.generation !== gen || this.closed) break;
-          if (buffer.length > MAX_SSE_BUFFER_BYTES || pendingDataBytes > PUSH_MAX_FRAME_BYTES) {
+          if (buffer.length + openLineLength > MAX_SSE_BUFFER_BYTES || pendingDataBytes > PUSH_MAX_FRAME_BYTES) {
             conn.byteBucket.tokens = 0;
             this.tripConnectionBudget(conn);
             await reader.cancel().catch(() => {});
