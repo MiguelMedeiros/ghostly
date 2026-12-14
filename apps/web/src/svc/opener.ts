@@ -52,6 +52,13 @@ export interface ContactPresence { offline: () => boolean; watch: (changed: () =
 export const ANSWER_BY_MS = HEAD_TIMEOUT_MS - 5_000;
 
 /**
+ * How long the page waits for the app's frame to read on (`flow`) before it lets go of the answer: an answer that
+ * arrived whole is past what the engine looks at, and the frame may stop reading with no `cancel` (a media element
+ * that stops, a fetch whose body is never read, the worker gone mid-body), which would keep the request's place.
+ */
+export const READ_STALL_MS = 30_000;
+
+/**
  * The label of one contact's app as this profile opens it: `viewerTag` (this side's key for the chat, so another
  * profile, or the same one made again, gets another origin and none of the storage the app kept), the contact and the
  * service, hashed, so the address names none of them. 32 z-base-32 characters: one DNS label.
@@ -275,7 +282,17 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
       sent += bytes.byteLength;
       post({ type: "chunk", bytes }, [bytes.buffer]);
       // Not read on from the link until the frame takes what went ahead: left unread there, the engine lets it go.
-      while (request.flow && sent - read > ANSWER_AHEAD_BYTES && !stop.signal.aborted && !lost) await new Promise<void>((resolve) => { readOn = resolve; });
+      while (request.flow && sent - read > ANSWER_AHEAD_BYTES && !stop.signal.aborted && !lost) {
+        const before = read;
+        let stalled: ReturnType<typeof setTimeout> | undefined;
+        await new Promise<void>((resolve) => { readOn = resolve; stalled = setTimeout(wake, READ_STALL_MS); });
+        clearTimeout(stalled);
+        if (read === before && !stop.signal.aborted && !lost) {
+          // The link's request goes too, so the contact stops sending what nobody will read.
+          stop.abort();
+          throw new GhostlyHttpError("unread", "The app's frame stopped reading");
+        }
+      }
       if (lost) throw lost;
     }
     post({ type: "end" });

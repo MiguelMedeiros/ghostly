@@ -55,6 +55,7 @@ export const LIMITS = {
    * Response-body bytes a client holds for all its responses before their readers took them. Past it, a response over
    * `maxUnreadResponseBytes` is reset at once, its reader's pace aside: one slow reader keeps its whole response (as
    * much as `maxResponseBodyBytes`), but many cannot add up (a contact's app reading each answer a chunk at a time).
+   * One under its own bound is given `unreadStallMs` then, so many answers that arrive whole and unread cannot either.
    */
   maxClientUnreadResponseBytes: 64 * 1024 * 1024,
   maxChatMessageBytes: 16 * 1024,

@@ -890,6 +890,28 @@ describe("HttpClient", () => {
     expect((await responses[0]!.bytes()).length).toBe(each * chunk.length);
     expect((await responses[1]!.bytes()).length).toBe(each * chunk.length);
   });
+
+  it("resets answers that arrive whole and unread, each under the unread bound, once the client's answers hold more than their bound", async () => {
+    vi.useFakeTimers();
+    const c = client();
+    const chunk = new Uint8Array(LIMITS.maxChunkMessageBytes);
+    // Each answer just under what one reader may leave unread, so none is looked at for its own size.
+    const each = Math.floor(LIMITS.maxUnreadResponseBytes / chunk.length) - 1;
+    const count = Math.ceil(LIMITS.maxClientUnreadResponseBytes / (each * chunk.length)) + 8;
+    const fit = Math.floor(LIMITS.maxClientUnreadResponseBytes / (each * chunk.length));
+    const responses = [];
+    for (let id = 1; id <= count; id++) {
+      const pending = c.client.request("atlas", { method: "GET", path: `/${id}` });
+      c.client.handleResponse({ t: "res", id, st: 200, h: [], b: true });
+      responses.push(await pending);
+      for (let i = 0; i < each; i++) c.client.handleChunk({ kind: CHUNK_KIND.responseBody, id, end: i === each - 1, payload: chunk });
+    }
+    await vi.advanceTimersByTimeAsync(LIMITS.unreadStallMs + 1);
+    for (const [i, response] of responses.entries()) {
+      if (i < fit) expect((await response.bytes()).length).toBe(each * chunk.length);
+      else await expect(response.bytes()).rejects.toMatchObject({ code: "unread" });
+    }
+  });
 });
 
 describe("webLocalFetch", () => {

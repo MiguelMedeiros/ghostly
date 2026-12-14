@@ -985,9 +985,11 @@ export class HttpClient {
       return this.abort(chunk.id, new GhostlyHttpError("response-too-large", "Response body too large"));
     }
     if (chunk.payload.length > 0) stream.queue.push(chunk.payload.slice());
-    if (stream.queue.held > LIMITS.maxUnreadResponseBytes) {
-      // Many responses read slowly add up: past the client's bound, one over its own is let go without a turn.
-      if (this.unread.held > LIMITS.maxClientUnreadResponseBytes) return this.dropUnread(chunk.id, stream.queue);
+    const clientOver = this.unread.held > LIMITS.maxClientUnreadResponseBytes;
+    if (stream.queue.held > LIMITS.maxUnreadResponseBytes || clientOver) {
+      // Many responses read slowly add up: past the client's bound, one over its own is let go without a turn, and one
+      // under it (answers that arrive whole, each under the bound, and are never read) gets `unreadStallMs`.
+      if (clientOver && stream.queue.held > LIMITS.maxUnreadResponseBytes) return this.dropUnread(chunk.id, stream.queue);
       this.checkUnread(chunk.id, stream, stream.queue);
     }
     if (chunk.end) this.finish(chunk.id);
@@ -997,15 +999,16 @@ export class HttpClient {
   /**
    * Nothing tells the peer to slow down, and its last chunk frees the slot: a reader that stalls (a contact's page that
    * never reads what it fetched) would have the whole body held here, one per request it leaves unread. Past the bound
-   * the reader gets `unreadStallMs`, as a link that hands over many chunks at once leaves it no turn: one that took
-   * something in it is looked at again, one that took nothing has the response reset and what it held let go.
+   * (its own, or the client's for all its responses) the reader gets `unreadStallMs`, as a link that hands over many
+   * chunks at once leaves it no turn: one that took something in it is looked at again, one that took nothing has the
+   * response reset and what it held let go.
    */
   private checkUnread(id: number, stream: ClientStream, queue: BodyQueue): void {
     if (stream.unreadCheck) return;
     const taken = queue.taken;
     stream.unreadCheck = setTimeout(() => {
       stream.unreadCheck = undefined;
-      if (queue.held <= LIMITS.maxUnreadResponseBytes) return;
+      if (queue.held <= LIMITS.maxUnreadResponseBytes && (queue.held === 0 || this.unread.held <= LIMITS.maxClientUnreadResponseBytes)) return;
       if (queue.taken > taken) return this.checkUnread(id, stream, queue);
       this.dropUnread(id, queue);
     }, LIMITS.unreadStallMs);

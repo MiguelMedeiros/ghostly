@@ -318,8 +318,8 @@ async function forward(event: FetchEvent): Promise<Response> {
         const status = answerStatus(reply.status);
         const empty = NULL_BODY.has(status) || request.method === "HEAD";
         guarded(reply.headers, empty ? nothing : incoming, request.destination).then((answer) => {
-          if (!settle(() => new Response(empty ? null : streamOf(answer.body), { status, headers: answer.headers }))) drop();
-          else if (empty) port.close();
+          // A body the page may still have for it goes with the port: it says so, or the page keeps the request's place.
+          if (!settle(() => new Response(empty ? null : streamOf(answer.body), { status, headers: answer.headers })) || empty) drop();
         }, () => { settle(() => plain(502, "The request failed.")); drop(); });
       } else if (reply?.type === "chunk" && answered && !last) {
         waiting.push(reply.bytes);

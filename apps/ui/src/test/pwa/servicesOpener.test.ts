@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi, beforeEach } from "vitest";
-import { ANSWER_BY_MS, CookieJar, MAX_PENDING_REQUESTS, MAX_WAITING_REQUESTS, openServiceView, serve, serviceLabel } from "../../../../web/src/svc/opener";
+import { ANSWER_BY_MS, CookieJar, MAX_PENDING_REQUESTS, READ_STALL_MS, MAX_WAITING_REQUESTS, openServiceView, serve, serviceLabel } from "../../../../web/src/svc/opener";
 import { closeServiceWindows, hostErrorText, serviceFrameTitle, serviceFraming, setServiceWindowsCloser } from "../../lib/serviceWindows";
 import { loadLocale, translatorFor } from "../../locales";
 import { onAppInput } from "../../lib/apps/open";
@@ -580,6 +580,65 @@ describe("opening a contact's app", () => {
       for (const r of requests.slice(0, MAX_PENDING_REQUESTS)) expect(last(r.replies)).toEqual({ type: "error", status: 502, text: "Failed" });
       expect(last(requests[MAX_PENDING_REQUESTS]!.replies)).toEqual({ type: "end" });
     }, 5 * LIMITS.unreadStallMs);
+
+    it("ends the link's request when the app's frame stops reading an answer still on its way: the contact stops sending it", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const { link, replies, done, feed } = await flowing(false);
+        feed(2 * 1024 * 1024);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS - 1_000);
+        // The contact keeps it coming, a little at a time: never idle on the link, never past what it lets go unread.
+        feed(16);
+        expect(link.controls()).not.toContainEqual(expect.objectContaining({ t: "rst", id: 1 }));
+        await vi.advanceTimersByTimeAsync(2_000);
+        await done;
+        expect(link.controls()).toContainEqual(expect.objectContaining({ t: "rst", id: 1 }));
+        expect(replies[replies.length - 1]).toEqual({ type: "error", status: 502, text: "Failed" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("gives back a request's place when its answer arrived whole and the app's frame stops reading with no cancel", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const link = linkClient();
+        const jar = new CookieJar();
+        const requests = Array.from({ length: MAX_PENDING_REQUESTS + 1 }, (_, i) => {
+          const { port, replies } = workerPort();
+          const done = serve(port, { type: "request", method: "GET", path: `/clip/${i}.mp4`, headers: [], body: null, flow: true }, (request) => link.client.request("app", request), jar, words);
+          return { replies, done };
+        });
+        const asked = () => link.controls().filter((f) => f.t === "req").map((f) => f.id);
+        // Each answer 2 MiB, whole off the link: under what the link lets go unread, and its frame reads none of it (a
+        // media element that stopped, the worker gone mid-body), with no `cancel`.
+        const answered = new Set<number>();
+        for (let turn = 0; turn < 100 && answered.size < MAX_PENDING_REQUESTS; turn++) {
+          for (const id of asked().slice(0, MAX_PENDING_REQUESTS)) {
+            if (answered.has(id)) continue;
+            answered.add(id);
+            link.client.handleResponse({ t: "res", id, st: 200, h: [], b: true });
+            for (let left = 2 * 1024 * 1024; left > 0; left -= MAX_CHUNK_PAYLOAD_BYTES) link.chunk(id, new Uint8Array(Math.min(MAX_CHUNK_PAYLOAD_BYTES, left)), left <= MAX_CHUNK_PAYLOAD_BYTES);
+          }
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(asked()).toHaveLength(MAX_PENDING_REQUESTS);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS - 1_000);
+        expect(asked()).toHaveLength(MAX_PENDING_REQUESTS);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(asked()).toHaveLength(MAX_PENDING_REQUESTS + 1);
+        const next = asked()[MAX_PENDING_REQUESTS]!;
+        link.client.handleResponse({ t: "res", id: next, st: 200, h: [], b: true });
+        link.chunk(next, new Uint8Array(16), true);
+        await vi.advanceTimersByTimeAsync(0);
+        await Promise.all(requests.map((r) => r.done));
+        const last = (replies: ServiceReply[]) => replies[replies.length - 1];
+        for (const r of requests.slice(0, MAX_PENDING_REQUESTS)) expect(last(r.replies)).toEqual({ type: "error", status: 502, text: "Failed" });
+        expect(last(requests[MAX_PENDING_REQUESTS]!.replies)).toEqual({ type: "end" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe("a contact's app shown over the app", () => {

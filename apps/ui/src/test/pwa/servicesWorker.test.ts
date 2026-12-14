@@ -411,6 +411,22 @@ describe("the services worker", () => {
       await vi.waitFor(() => expect(said).toEqual([{ type: "cancel" }]));
     });
 
+    it("tells the page it is gone when an answer comes with a head that takes no body (HEAD, 204, 304): the page lets go of the rest", async () => {
+      for (const [method, status] of [["HEAD", 200], ["GET", 204], ["GET", 304]] as const) {
+        let port: MessagePort | undefined;
+        const said: unknown[] = [];
+        bridge.postMessage.mockImplementation((_message: unknown, transfer: Transferable[]) => {
+          port = transfer[0] as MessagePort;
+          port.onmessage = (event) => said.push(event.data);
+          port.postMessage({ type: "head", status, headers: [] });
+          port.postMessage({ type: "chunk", bytes: new Uint8Array(8) });
+        });
+        const response = await fetchThrough({ method, path: "/video.mp4", mode: "no-cors", destination: "video", referrer: `${ORIGIN}/` }, "app")!;
+        expect(response.status, `${method} ${status}`).toBe(status);
+        await vi.waitFor(() => expect(said, `${method} ${status}`).toEqual([{ type: "cancel" }]));
+      }
+    });
+
     it("hands the frame the answer only as it reads, and tells the page what it read: the page sends no more than that ahead", async () => {
       let port: MessagePort | undefined;
       let asked: unknown;
