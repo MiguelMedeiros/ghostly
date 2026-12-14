@@ -439,7 +439,8 @@ describe("CLI CompanionManager group edit metadata, reaction removals, and group
     expect(syncEngine.getItem("group:g1", "gm_1")?.payload).toMatchObject({ text: "Hi team", edits: 1, mentioned: false });
   });
 
-  it("a text I forwarded from here syncs with its forwarded mark, and keeps it after an edit, for 1:1 chats and groups", async () => {    const dir = mkdtempSync(join(tmpdir(), "cli-companion-group-"));
+  it("a text I forwarded from here syncs with its forwarded mark, and keeps it after an edit, for 1:1 chats and groups", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cli-companion-group-"));
     dirs.push(dir);
     const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-cli-group-${++seq}`);
     await hub.open();
@@ -496,11 +497,11 @@ describe("CLI CompanionManager group edit metadata, reaction removals, and group
     const text = "Could not receive 21 sats: The mint did not answer";
     (hub as unknown as { emit(t: string, i: string, f: Record<string, unknown>): void }).emit("chat.notice", "chat.notice:c1:peer_5_refused", {
       chat: "c1",
-      message: { id: "peer_5_refused", from: "peer", text, timestamp: 5_000 },
+      message: { id: "peer_5_refused", from: "system", notice: { type: "paymentRefused", amount: 21, reason: "The mint did not answer" }, text, timestamp: 5_000 },
       notice: { type: "paymentRefused", amount: 21, reason: "The mint did not answer" },
     });
 
     const syncEngine = (manager as unknown as { engine: { getItem(s: string, id: string): { kind: string; payload: Record<string, unknown> } | undefined } }).engine;
-    expect(syncEngine.getItem("chat:c1", "peer_5_refused")).toMatchObject({ kind: "chat.message", payload: { id: "peer_5_refused", from: "peer", text } });
+    expect(syncEngine.getItem("chat:c1", "peer_5_refused")).toMatchObject({ kind: "chat.message", payload: { id: "peer_5_refused", from: "system", text } });
   });
 });
