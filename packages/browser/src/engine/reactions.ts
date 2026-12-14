@@ -46,6 +46,13 @@ export interface ReactionsHost {
    * Undefined where none is kept (one from before it was): its history is read once in the run, as before.
    */
   lastMine?(chat: string): number | undefined;
+  /**
+   * When I joined a private group under my member key `key`, as the group keeps it (`StoredGroup.joinedUnder`):
+   * undefined where none is kept under that key (a group from before it was, or one kept under a key I held before).
+   */
+  joinedKept?(chat: string, key: string): number | undefined;
+  /** When I joined under `key`, read from the history: the group keeps it, and the next run reads none for it. */
+  keepJoined?(chat: string, key: string, at: number): void;
   now?(): number;
 }
 
@@ -231,15 +238,20 @@ export class Reactions {
   /**
    * When I joined a private group under the member key I hold now: removed and invited back, I hold a new one, and the
    * members keep a reaction of mine from before under the old one. Said again under the new key, a change or a take
-   * back left it standing for them, beside the new one. Read from the history once per key.
+   * back left it standing for them, beside the new one. What the group keeps (`joinedKept`), else read from the history
+   * once per key and kept: a one-shot `group react` that changed or took back one read the whole group each time, 0.13 s
+   * and 25 MB more at 20,000 messages.
    */
   private async joinedAt(chat: string, read: () => Promise<StoredMessage[]>): Promise<number> {
     const key = this.host.memberKey?.(chat);
     if (!key) return 0;
     const known = this.joined.get(chat);
     if (known?.key === key) return known.at;
+    const kept = this.host.joinedKept?.(chat, key);
+    if (kept !== undefined) { this.joined.set(chat, { key, at: kept }); return kept; }
     const messages = await read(), at = lastJoined(messages);
     this.joined.set(chat, { key, at });
+    this.host.keepJoined?.(chat, key, at);
     // Read whole already: my highest number in it is not read again.
     if (!this.last.has(chat)) this.last.set(chat, lastMine(messages));
     return at;
