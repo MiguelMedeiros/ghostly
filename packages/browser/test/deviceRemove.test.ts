@@ -7,6 +7,7 @@ import { amend, firstRecord, transition, type DevicePatch, type DeviceRecord, ty
 import { TurnKeeper, type TurnStore } from "../src/devices/turn";
 import { SetMoveRefusal, acknowledged, moveSet, pendingFrames, planSetMove, putTombstones, resumeSetMove, type SetMovePorts, type SetMoveStep } from "../src/devices/remove";
 import { checkSetUpdate } from "../src/devices/setUpdate";
+import { canStartOwnSet } from "../src/devices/ownSet";
 import { newDeviceSecretDue } from "../src/devices/rotate";
 import { viewOf } from "../src/devices/gate";
 import { enrollmentUnfinished } from "../src/devices/enroll";
@@ -338,9 +339,11 @@ describe("who a moving device believes", () => {
     // The removed tablet still holds the old D: its own tombstone (keeping the phone and itself) and a secret of its own.
     const forgedTomb = await signTombstone(oldKeys, 2, [null, { key: signers[1].publicKey, name: "Phone" }, { key: signers[2].publicKey, name: "Tablet" }, null], sign(2));
     const forged = await setUpdateFrame(oldKeys.address, { d: label(0xee), set: [null, { key: signers[1].publicKey, name: "Phone" }, { key: signers[2].publicKey, name: "Tablet" }], turn: N + 9, rev: 0, tomb: forgedTomb }, signers[2]);
-    expect(checkSetUpdate(phone.record, forged, 1)).toEqual({ kind: "refuse", why: "signer", reenroll: true });
+    // The tombstone the phone read does not list the tablet: refused, and no reason to enroll anew.
+    expect(checkSetUpdate(phone.record, forged, 1)).toEqual({ kind: "refuse", why: "signer", reenroll: false });
     expect(await deliver(phone, forged)).toBe(false);
-    expect(phone.record).toMatchObject({ state: "moving", d: toBase64Url(OLD_D), reenroll: true });
+    expect(phone.record).toMatchObject({ state: "moving", d: toBase64Url(OLD_D) });
+    expect(phone.record.reenroll).toBeUndefined();
     // The same with the real tombstone: still the wrong signer.
     const realTomb = fromBase64Url(desktop.record.earlierSets.at(-1)!.tombstone);
     const relabelled = await setUpdateFrame(oldKeys.address, { d: label(0xee), set: [slot(0), slot(1)].map((s) => ({ key: fromBase64Url(s.key), name: s.name })), turn: N, rev: 0, tomb: realTomb }, signers[2]);
@@ -353,6 +356,28 @@ describe("who a moving device believes", () => {
     expect(await deliver(phone, real)).toBe(true);
     expect(phone.record).toMatchObject({ state: "standby", d: desktop.record.d });
     expect(phone.record.reenroll).toBeUndefined();
+  });
+
+  it("is not sent to enroll anew by a device the tombstone it read does not list, and may still start a set of its own", async () => {
+    const { record } = await setOf(network);
+    const desktop = memory(record(0, "active")), phone = memory({ ...record(1, "standby"), copy: "frozen" });
+    await moveSet(ports(desktop, network), { remove: slot(2).key });
+    await keeperOf(phone, network, 1).check(false);
+    expect(phone.record).toMatchObject({ state: "moving" });
+    expect(phone.record.reenroll).toBeUndefined();
+    expect(canStartOwnSet(phone.record)).toBe(true);
+    // The desktop is lost before its frame reaches the phone. The removed tablet sends the real tombstone with a set of its own.
+    const realTomb = fromBase64Url(desktop.record.earlierSets.at(-1)!.tombstone);
+    const tablets = await setUpdateFrame(oldKeys.address, { d: label(0xee), set: [null, { key: signers[1].publicKey, name: "Phone" }, { key: signers[2].publicKey, name: "Tablet" }], turn: N + 1, rev: 0, tomb: realTomb }, signers[2]);
+    expect(checkSetUpdate(phone.record, tablets, 1)).toEqual({ kind: "refuse", why: "signer", reenroll: false });
+    expect(await deliver(phone, tablets)).toBe(false);
+    expect(phone.record.reenroll).toBeUndefined();
+    expect(canStartOwnSet(phone.record)).toBe(true);
+    // A device that tombstone lists, other than the one it believes (a takeover it missed), still sends it to enroll anew.
+    const laptopSet = await setOf(new Network(), 4);
+    const kept = memory({ ...laptopSet.record(1, "moving"), tombstone: toBase64Url(await signTombstone(oldKeys, 0, [0, 1, 2, 3].map((i) => ({ key: signers[i].publicKey, name: NAMES[i] })), sign(0))) });
+    const byLaptop = await setUpdateFrame(oldKeys.address, { d: label(0xef), set: [0, 1, 2, 3].map((i) => ({ key: signers[i].publicKey, name: NAMES[i] })), turn: N + 1, rev: 0, tomb: fromBase64Url(kept.record.tombstone!) }, signers[3]);
+    expect(checkSetUpdate(kept.record, byLaptop, 1)).toEqual({ kind: "refuse", why: "signer", reenroll: true });
   });
 
   it("whose stored active device is the one removed accepts nothing, and is enrolled anew", async () => {
