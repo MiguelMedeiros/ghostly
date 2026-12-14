@@ -140,7 +140,8 @@ const ENTRY_UNANSWERED_MS = 90_000;
  * a lone admin's door gave 64 such keys their session in 12 minutes while a real joiner waited the whole time). The
  * admin is told once this many keys went unanswered within `UNANSWERED_WINDOW_MS` (about 3 minutes of that), and
  * offered a new link. A busy link stays well under: a joiner whose session never comes up closed its app within
- * seconds of opening the link and did not open it again.
+ * seconds of opening the link and did not open it again. The same few keys knocking on and on count too, each of their
+ * sessions given up: twice the tell (a joiner gone at once is given up at most twice), or 15 keys kept the tell off.
  */
 const UNANSWERED_TELL = 16;
 const UNANSWERED_WINDOW_MS = 10 * 60_000;
@@ -359,8 +360,8 @@ interface Live {
   /** Their invites: key → when sent (`entryReady`), until the accept came; and the accepts being answered. */
   invitedAt?: Map<string, number>;
   accepting?: Set<string>;
-  /** Knocks whose entry session never came up, given up: key → when (`UNANSWERED_TELL`); and whether the admin is told. */
-  unanswered?: Map<string, number>;
+  /** Knocks whose entry session never came up, given up: key → each time (`UNANSWERED_TELL`); and whether the admin is told. */
+  unanswered?: Map<string, number[]>;
   unansweredTold?: boolean;
   /** Joiners told the community is full (`group-full`), and when. */
   fullTold: Map<string, number>;
@@ -1504,7 +1505,7 @@ export class Communities {
       const elsewhere = rosterHas(s.roster, key) && since < this.addedAt(s, key) + this.timings.knockFallbackMs;
       if (!up && (elsewhere || now - since > ENTRY_UNANSWERED_MS)) {
         live.pendingEntries.delete(key);
-        if (!elsewhere) (live.unanswered ??= new Map()).set(key, now);
+        if (!elsewhere) { live.unanswered ??= new Map(); live.unanswered.set(key, [...live.unanswered.get(key) ?? [], now]); }
       } else if (now - since > ENTRY_TIMEOUT_MS) { live.pendingEntries.delete(key); this.refused.set(key, now + REFUSED_FOR_MS); }
       else {
         // Up and the invite not answered: the joiner took another member's a moment before and ignored mine for
@@ -1520,8 +1521,13 @@ export class Communities {
       if (linkId) await this.host.closeEdge(linkId);
     }
     if (live.unanswered) {
-      for (const [key, at] of live.unanswered) if (now - at > UNANSWERED_WINDOW_MS) live.unanswered.delete(key);
-      const tell = live.unanswered.size >= UNANSWERED_TELL;
+      let given = 0;
+      for (const [key, times] of live.unanswered) {
+        const recent = times.filter(at => now - at <= UNANSWERED_WINDOW_MS);
+        if (recent.length) live.unanswered.set(key, recent); else live.unanswered.delete(key);
+        given += recent.length;
+      }
+      const tell = live.unanswered.size >= UNANSWERED_TELL || given >= 2 * UNANSWERED_TELL;
       if (tell !== !!live.unansweredTold) { live.unansweredTold = tell; this.host.emit(undefined, groupId); }
     }
     // Missing a secret or waiting on an epoch: ask whoever I am connected to, now and then, until it
@@ -2229,7 +2235,7 @@ export class Communities {
     // The door's bell goes before the background looks of every community, someone coming in or not (`KNOCK_BELL_SHARE`).
     const read = await Promise.all(records.map(async n => {
       const record = knockRecord(link, n);
-      return readKnocks(record, (await this.host.resolve(knockIdentity(record).pubKeyZ32, true, open && n === KNOCK_BELL, false, door === s.myKey && n === KNOCK_BELL).catch(() => { failed++; return null; })) ?? []);
+      return readKnocks(record, (await this.host.resolve(knockIdentity(record).pubKeyZ32, true, open && n === KNOCK_BELL, false, door === s.myKey && n === KNOCK_BELL).catch(() => { failed++; return null; })) ?? [], now);
     }));
     traceJoin(groupId, "knock.read", { records: records.length, knocks: read.flat().length, ...(failed ? { failed } : {}) });
     const bell = records.indexOf(KNOCK_BELL);
@@ -2324,7 +2330,7 @@ export class Communities {
     if (first || now - joining.since < this.timings.patienceMs) this.host.expectPeer?.(joining.linkId);
     const me = identityFromSeedB64(joining.seedB64).pubKeyZ32, link = { g: group.id, host: joining.host };
     const started = Date.now();
-    const read = async (n: number) => { const record = knockRecord(link, n); return { record, knocks: readKnocks(record, (await this.host.resolve(knockIdentity(record).pubKeyZ32, !first)) ?? []) }; };
+    const read = async (n: number) => { const record = knockRecord(link, n); return { record, knocks: readKnocks(record, (await this.host.resolve(knockIdentity(record).pubKeyZ32, !first)) ?? [], now) }; };
     // The write of the last knock was refused (the relays' budget): this one writes what that one read. The budget keeps
     // the next request it frees for that write (`WRITE_FIRST_MS`) and holds reads back meanwhile, so a read first was
     // refused, the knock with it, and the write went a retry later, or later still if a read took the request it waited for.

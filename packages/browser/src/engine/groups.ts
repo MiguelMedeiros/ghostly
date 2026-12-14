@@ -2825,7 +2825,7 @@ export class Groups {
     const link = { g: group.id, host: invitation.entry! }, identity = knockIdentity(link);
     const started = Date.now();
     this.knockCheckAt.delete(group.id);
-    const existing = readKnocks(link, (await this.host.resolve(identity.pubKeyZ32)) ?? []);
+    const existing = readKnocks(link, (await this.host.resolve(identity.pubKeyZ32)) ?? [], now);
     const key = identityFromSeedB64(invitation.seedB64!).pubKeyZ32, mine = existing.find(k => k.key === key);
     traceJoin(group.id, "knock.read", { ms: Date.now() - started, others: existing.length, ...(mine ? { mine: now - mine.ts } : {}) });
     // Others knocked lately (a waiting joiner writes its knock again once it is `KNOCK_REFRESH_MS` old): the admin's app
@@ -2880,7 +2880,7 @@ export class Groups {
     const knockKey = knockIdentity(entry.link).pubKeyZ32;
     const records = await this.host.resolve(knockKey).catch(() => null);
     const held = this.host.readHeldBackFor?.(knockKey);
-    const knocks = readKnocks(entry.link, records ?? []);
+    const knocks = readKnocks(entry.link, records ?? [], now);
     traceJoin(group.id, "knocks.read", { ms: Date.now() - started, knocks: knocks.length, ...(held !== undefined && { held }) });
     // The link turned off or replaced while it was read: its knocks are nobody's to answer any more.
     if (!this.linkStill(group.id, entry.seedB64)) return held;
