@@ -905,6 +905,21 @@ describe("wire codecs, monotonic state reducer, and WISP 405 escrow status cards
     expect(disputed.ok && disputed.state.state).toBe("disputed");
     if (!disputed.ok) return;
 
+    // A deposit that leaves the chain unspent takes the escrow out of funded and clears its proposals
+    const lostAt = (state: typeof joined.state, at = NOW + 50_000) =>
+      reduceEscrowState(state, { type: "chain.funding_lost", at, address: GOLDEN_SPEND.multisigAddress });
+    for (const from of [mempool.state, confirmed.state, settling.state]) {
+      const lost = lostAt(from);
+      expect(lost).toMatchObject({ ok: true, state: { state: "joined", verifiedUtxos: [], confirmations: 0 } });
+      if (lost.ok) expect(lost.state.activeProposal).toBeUndefined();
+    }
+    const lostInDispute = lostAt(disputed.state);
+    expect(lostInDispute).toMatchObject({ ok: true, state: { state: "disputed", verifiedUtxos: [], confirmations: 0 } });
+    expect(lostAt(joined.state)).toMatchObject({ ok: false, code: "invalid_transition" });
+    expect(
+      reduceEscrowState(confirmed.state, { type: "chain.funding_lost", at: NOW + 50_000, address: "tb1qwrong" }),
+    ).toMatchObject({ ok: false, code: "address_mismatch" });
+
     // Chain-verified settlement reaches terminal `settled` and rejects further transitions
     const settled = reduceEscrowState(disputed.state, {
       type: "chain.settlement_verified",

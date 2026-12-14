@@ -565,9 +565,10 @@ export function Sidebar() {
       <ListNotices />
       <InstallHint hasChats={sessions.length > 0 || groups.length > 0} />
 
-      {/* Search. Forced colors drop its fill and ring: there it gets a border instead, its padding 1px less to keep its size. */}
+      {/* Search. Forced colors drop its fill and ring: there it gets a border instead, its padding 1px less to keep its size.
+          The drawn box is a label, so a tap on its magnifier or padding lands in the field, 44 px tall on a touch screen. */}
       <div className="px-3 py-2 bg-sidebar-bg">
-        <div className="flex items-center gap-3 bg-search-bg rounded-lg px-3 py-1.5 ring-1 ring-inset ring-field-border forced-colors:border forced-colors:border-[color:CanvasText] forced-colors:px-[11px] forced-colors:py-[5px] has-[input:focus-visible]:outline-2 has-[input:focus-visible]:-outline-offset-2 has-[input:focus-visible]:outline-focus-ring">
+        <label className="flex items-center gap-3 bg-search-bg rounded-lg px-3 py-1.5 ring-1 ring-inset ring-field-border forced-colors:border forced-colors:border-[color:CanvasText] forced-colors:px-[11px] forced-colors:py-[5px] has-[input:focus-visible]:outline-2 has-[input:focus-visible]:-outline-offset-2 has-[input:focus-visible]:outline-focus-ring touch:min-h-11">
           <svg
             width="16"
             height="16"
@@ -600,7 +601,7 @@ export function Sidebar() {
             aria-label={t("sidebar.searchLabel")}
             className="flex-1 bg-transparent border-none text-sm text-text-primary placeholder-text-muted outline-none py-1 [&::-webkit-search-cancel-button]:hidden"
           />
-        </div>
+        </label>
       </div>
 
       <SidebarTasks active={location.pathname === "/tasks"} onOpen={openTasks} />

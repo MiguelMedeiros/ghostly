@@ -867,6 +867,20 @@ describe("a chat that already delivers over the DHT ends its scene, whatever the
     expect(icon()).toHaveAccessibleName("Connection options: Connected · WebRTC");
   });
 
+  // The wait is timed, not read off the clock: a clock set back an hour during it (the system's time corrected) kept the
+  // pairing steps up for that hour, the chat behind them, though its texts already went over the DHT.
+  it("after the same short wait when the clock is set back during it", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const { engine } = renderApp(<Chat />);
+    show({ ...published, textDelivery: "dht" }, engine);
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(scene()).not.toBeNull();
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    act(() => vi.advanceTimersByTime(7_100));
+    expect(scene()).toBeNull();
+    expect(icon()).toHaveAttribute("data-pairing", "on-dht");
+  });
+
   it("the inviter too, once its contact is there and texts go over the DHT", () => {
     const { engine } = renderApp(<Chat inviter />);
     show(published, engine);
