@@ -91,6 +91,26 @@ describe("an admin who leaves a community", { timeout: 120_000 }, () => {
     expect(world.view(carol, id)).toBeUndefined();
   });
 
+  // The admin role is not handed to a member whose signed leave the admin holds, yet that member was listed like any
+  // member offline: nothing told a person or a bot which member to leave out of `makeAdmin`.
+  it("lists the member whose signed leave it holds as leaving, until a commit takes that member out", async () => {
+    const world = new CommunityWorld();
+    const { id, peers } = await town(world, ["carol", "bob", "dave"]);
+    const [carol, bob, dave] = peers;
+    const bobKey = keyOf(bob, id), daveKey = keyOf(dave, id);
+    expect(world.view(carol, id)!.members.some(m => m.leaving)).toBe(false);
+    await bob.groups.leave(id);
+    await world.settle();
+    expect(carol.groups.communities.session(id)!.state.pendingLeaves.map(r => r.s)).toEqual([bobKey]);
+    const members = world.view(carol, id)!.members;
+    expect(members.find(m => m.key === bobKey)).toMatchObject({ online: false, leaving: true });
+    expect(members.filter(m => m.leaving).map(m => m.key)).toEqual([bobKey]);
+    await expect(carol.groups.makeAdmin(id, bobKey)).rejects.toThrow("This member has left the group");
+    expect(world.view(carol, id)!.members.find(m => m.key === daveKey)?.leaving).toBeUndefined();
+    await world.until(() => world.view(carol, id)?.members.length === 2, 2 * 60_000);
+    expect(world.view(carol, id)!.members.some(m => m.leaving)).toBe(false);
+  });
+
   it("drops a held leave from an earlier admission when catching up past that leave and a re-admission under the same key", async () => {
     const world = new CommunityWorld();
     const { id, peers } = await town(world, ["carol", "bob", "dave"]);

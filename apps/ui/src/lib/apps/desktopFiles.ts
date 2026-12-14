@@ -16,6 +16,8 @@ type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>
 const asError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)));
 
 export interface DesktopLinkedFilesOptions {
+  /** The clock of the pause after a cancelled pick: one that never goes back, so the device clock set back does not
+   * stretch it. Tests set it. */
   now?: () => number;
   /**
    * Asks the person whether `app` may read files (or a folder): `open` (the system's dialog) only on their click, null
@@ -28,7 +30,7 @@ export interface DesktopLinkedFilesOptions {
  * `space()`: the profile's space, as the host keeps its files (the page's database name). `text()`: the sheet's words
  * and the dialog's title, in the person's language.
  */
-export function desktopLinkedFiles(invoke: Invoke, space: () => string, text: () => PickSheetText, { now = Date.now, ask }: DesktopLinkedFilesOptions = {}): LinkedFilesHost {
+export function desktopLinkedFiles(invoke: Invoke, space: () => string, text: () => PickSheetText, { now = () => performance.now(), ask }: DesktopLinkedFilesOptions = {}): LinkedFilesHost {
   const call = async <T>(command: string, args: Record<string, unknown>): Promise<T> => {
     try {
       return await invoke<T>(command, { space: space(), ...args });

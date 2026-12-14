@@ -60,10 +60,9 @@ describe("component test harness", () => {
 });
 
 // The example in apps/ui/src/test/README.md, kept working.
-it("reconnects from the connection menu (README example)", async () => {
+it("reconnects from the header when not connected (README example)", async () => {
   const { user, engine } = renderApp(<ChatConnection peerKey="peer" />);
   engine.on("connect", () => undefined).update({ links: [linkView({ pairing: { status: "error", error: "Relay refused" } })] });
   await user.click(screen.getByTestId("connection-options"));
-  await user.click(screen.getByRole("button", { name: "Reconnect" }));
   expect(engine.callsTo("connect")).toEqual([{ linkId: "link-1" }]);
 });
