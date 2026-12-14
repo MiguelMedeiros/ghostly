@@ -210,11 +210,6 @@ export function sha256HexUtf8(text: string): string {
   return sha256HexBytes(studioUtf8Encode(text));
 }
 
-export function shortHex(hex: string, edge = 8): string {
-  if (hex.length <= edge * 2 + 3) return hex;
-  return `${hex.slice(0, edge)}...${hex.slice(-edge)}`;
-}
-
 /**
  * Validates an optional Bitcoin payout address in the Studio builder.
  * Explicitly flags Mainnet SegWit (`bc1...`) and Mainnet Base58 (`1...`, `3...`) inputs as `mainnet_disabled`,
@@ -901,15 +896,18 @@ export function parsePlsEscrowBlock(input: string, now = Date.now()): ParsePlsEs
     if (col.type !== "taproot-v0" && col.type !== "taproot-csv-v1") {
       return { ok: false, code: "invalid_collateral_type", reason: `Unsupported collateral.type: ${String(col.type)}` };
     }
-    if (clients.length !== 2 || arbitrators.length < 1) {
-      return { ok: false, code: "invalid_quorum", reason: "Contract must list 2 clients and at least 1 arbitrator" };
+    if (clients.length !== 2 || arbitrators.length !== 1) {
+      return { ok: false, code: "invalid_quorum", reason: "Contract must list 2 clients and 1 arbitrator" };
+    }
+    if (col.arbitratorsQuorum !== undefined && col.arbitratorsQuorum !== 1) {
+      return { ok: false, code: "invalid_quorum", reason: "Contract arbitratorsQuorum must be 1" };
     }
     const claimedAddress = typeof col.multisigAddress === "string" ? col.multisigAddress.trim() : "";
     const spec: PlsEscrowSpec = {
       buyerXonly: String(clients[0] ?? ""),
       sellerXonly: String(clients[1] ?? ""),
       arbitrators: arbitrators.map((a) => String(a)),
-      quorum: typeof col.arbitratorsQuorum === "number" ? col.arbitratorsQuorum : 1,
+      quorum: 1,
       termsHash: String(doc.fileHash ?? ""),
       amountSats: ESCROW_LIMITS.dustSats,
       collateralType: col.type,
