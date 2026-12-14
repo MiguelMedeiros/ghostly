@@ -110,6 +110,42 @@ describe("an installed app's icon", () => {
     expect(pictures()).toEqual(Array.from({ length: 20 }, () => "blob:icon-1"));
   });
 
+  // The picture of the version before goes when the new one is read: a new icon that cannot be read (damaged stored
+  // files, a storage error) kept that gone picture in the tile, the old icon or a broken one, not the generic mark.
+  it("of a new version that cannot be read shows the generic mark, not the picture of the version before", async () => {
+    const shown = renderApp(<AppIcon installed={app(DIGEST)} />);
+    await settle();
+    expect(pictures()).toEqual(["blob:icon-0"]);
+    fakeEngine.on("appFile", () => { throw new Error("The app's stored files could not be read"); });
+    shown.rerender(<AppIcon installed={app(NEXT)} />);
+    await settle();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:icon-0");
+    expect(pictures()).toEqual([undefined]);
+    expect(screen.getByTestId("app-icon").querySelector("svg")).not.toBeNull();
+  });
+
+  // A slow read of the version before that ends after the new version's: the new version's picture stays.
+  it("of a new version is not replaced by a read of the version before that ends later", async () => {
+    const reads: { sequence: number; done: () => void }[] = [];
+    fakeEngine.on("appFile", () => new Promise<Uint8Array>((resolve) => {
+      const sequence = installed.sequence;
+      reads.push({ sequence, done: () => resolve(new Uint8Array([137, 80, 78, 71, sequence])) });
+    }));
+    const shown = renderApp(<AppIcon installed={app(DIGEST)} />);
+    await settle();
+    installed = app(NEXT);
+    shown.rerender(<AppIcon installed={app(NEXT)} />);
+    await settle();
+    expect(reads.map((read) => read.sequence)).toEqual([7, 8]);
+    await act(async () => { reads[1]!.done(); });
+    await settle();
+    expect(pictures()).toEqual(["blob:icon-0"]);
+    await act(async () => { reads[0]!.done(); });
+    await settle();
+    expect(made).toEqual(["blob:icon-0", "blob:icon-1"]);
+    expect(pictures()).toEqual(["blob:icon-0"]);
+  });
+
   // A restored profile: the installed list holds the app, not its files, so its icon cannot be read yet. Its files come
   // back for the same version (the Apps page's check, Get its files, an Open): its icon shows then, not at the next visit.
   it("of an app whose files come back shows once they are here", async () => {

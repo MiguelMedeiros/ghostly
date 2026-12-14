@@ -36,6 +36,18 @@ it("prints a group call's pass without its token or TURN passwords, which let an
   expect(hideSecretFields("groupCallToken", bare)).toEqual({ ...bare, token: "<hidden>" });
 });
 
+it("prints companionStatus and pairCompanion without deviceSetSecret or pairingCode unless --show-secret", () => {
+  const status = {
+    enabled: true, running: true, role: "client", deviceId: "z", deviceKey: "k",
+    deviceSetSecret: "secret-b64", pairingCode: "ghostly-companion:v1:secret-b64:k:client",
+    cliEnrollCommand: "ghostly companion on --device \"client:k:App\"",
+  };
+  expect(hideSecretFields("companionStatus", status)).toEqual({ ...status, deviceSetSecret: "<hidden>", pairingCode: "<hidden>" });
+  expect(hideSecretFields("companionStatus", status, true)).toEqual(status);
+  expect(hideSecretFields("pairCompanion", status)).toEqual({ ...status, deviceSetSecret: "<hidden>", pairingCode: "<hidden>" });
+  expect(hideSecretFields("pairCompanion", status, true)).toEqual(status);
+});
+
 it("says what each call takes as rpc.ts types it", () => {
   expect(ENGINE_PARAMS).toEqual(engineShapes(source));
   expect(ENGINE_PARAMS.renameLink).toBe("{ linkId, label }");
@@ -59,6 +71,17 @@ it("finds a call given less than it takes", () => {
   expect(engineParamsProblem("walletCreate", undefined)).toBe("no parameters given");
 });
 
+it("finds a word for a call's true or false, or what is not a contact's key", () => {
+  const key = "o".repeat(52);
+  expect(engineParamsProblem("setContactBlocked", { peerPubKeyZ32: key, blocked: true })).toBeUndefined();
+  expect(engineParamsProblem("setContactBlocked", { peerPubKeyZ32: key, blocked: "false" })).toBe("blocked must be true or false");
+  expect(engineParamsProblem("setContactBlocked", { peerPubKeyZ32: key, blocked: null })).toBe("blocked must be true or false");
+  expect(engineParamsProblem("setContactBlocked", { peerPubKeyZ32: key })).toBe("blocked missing");
+  for (const peerPubKeyZ32 of ["__proto__", "o".repeat(51), `${"o".repeat(51)}b`, 5]) {
+    expect(engineParamsProblem("setContactBlocked", { peerPubKeyZ32, blocked: false })).toBe("peerPubKeyZ32 must be a contact's key");
+  }
+});
+
 it("`engine --list --verbose` names what each call takes", { timeout: 60_000 }, async () => {
   const dir = home("engine-list");
   const listed = ok(await ghostly(["--home", dir, "engine", "--list", "--verbose"])) as { methods: string[]; takes: Record<string, string> };
@@ -78,7 +101,7 @@ it("says what a call takes before the profile opens and before --yes is asked (u
     [["switchGroup", JSON.stringify({ groupId: "g" })], "switchGroup takes { groupId, to }: to missing (ghostly engine --list --verbose)"],
     [["removeLink"], "removeLink takes { linkId }: no parameters given (ghostly engine --list --verbose)"],
     [["removeLink", "{}", "--yes"], "removeLink takes { linkId }: linkId missing (ghostly engine --list --verbose)"],
-    [["removeLink", "[\"c\"]"], "The parameters must be JSON (an object)"],
+    [["removeLink", "[\"c\"]"], "The parameters must be JSON (an object), not a list"],
     [["renameLink", JSON.stringify({ linkId: "c" })], "renameLink takes { linkId, label }: label missing (ghostly engine --list --verbose)"],
   ];
   for (const [args, message] of cases) {

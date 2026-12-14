@@ -1,8 +1,10 @@
 import type { ReceivedIdentityView } from "@ghostly/browser/shared/types";
 import { linkOfPeer } from "@ghostly/browser/platform/engine";
 import { providerIcon } from "./ProviderIcons";
-import { currentStatus, expiringSoon, providerLabel, shortSubject, useEngineValue } from "../../lib/identities";
+import { currentStatus, daysLeft, expiringSoon, providerLabel, shortSubject, useEngineValue } from "../../lib/identities";
 import { english } from "../../lib/english";
+import { receivedWindow } from "../../lib/proofWindow";
+import { useProofClock } from "./proofClock";
 import type { Translate } from "../../contexts/I18nContext";
 
 /**
@@ -37,7 +39,7 @@ export type BadgeState = "verified" | "expiring" | "revoked" | "failed" | "expir
 
 export function badgeState(r: ReceivedIdentityView, now = Date.now() / 1000): BadgeState | undefined {
   const status = currentStatus(r, now);
-  if (status === "verified") return expiringSoon({ issuedAt: r.verifiedAt, expiresAt: r.expiresAt }, now) ? "expiring" : "verified";
+  if (status === "verified") return expiringSoon(receivedWindow(r), now) ? "expiring" : "verified";
   if (status === "unconfirmed") return "failed";
   if (status === "revoked" || status === "expired") return status;
   return undefined;
@@ -75,11 +77,20 @@ export function ago(seconds: number, now = Date.now() / 1000, language?: string)
   return rtf.format(Math.round(d / 86400), "day");
 }
 
+/**
+ * "in 3 days", "in 1 day": a proof's last days counted the way its card counts them (`daysLeft`: whole days, rounded
+ * up), so its mark and its card never say two things. Never in hours nor "tomorrow": the proof clock (proofClock.ts)
+ * draws a mark again only where a whole day is left, so "in 12 hr" stayed as drawn for hours.
+ */
+export function inDays(expiresAt: number, now = Date.now() / 1000, language?: string): string {
+  return new Intl.RelativeTimeFormat(language, { numeric: "always", style: "short" }).format(daysLeft(expiresAt, now), "day");
+}
+
 /** A mark's state in words, in the interface's language ("verified 2 h ago"). */
 function stateWords(state: BadgeState, r: ReceivedIdentityView, now: number, t: Translate, language?: string): string {
   const when = (seconds: number) => ago(seconds, now, language);
   if (state === "verified") return t("identities.badge.verified", { time: when(r.checkedAt) });
-  if (state === "expiring") return t("identities.badge.expiring", { time: when(r.checkedAt), expires: when(r.expiresAt) });
+  if (state === "expiring") return t("identities.badge.expiring", { time: when(r.checkedAt), expires: inDays(r.expiresAt, now, language) });
   if (state === "revoked") return t("identities.badge.revoked", { time: when(r.checkedAt) });
   if (state === "failed") return t("identities.badge.failed", { time: when(r.checkedAt) });
   return t("identities.badge.expired", { time: when(r.expiresAt) });
@@ -96,8 +107,9 @@ export function contactBadges(received: ReceivedIdentityView[] | undefined, { go
     if (!state || (good && !isGood(state))) return;
     // A public profile's name, while the proof still vouches for it: "Nostr: npub1…yz (Alice) · verified 2 h ago".
     const profile = isGood(state) && r.publicProfile?.found ? r.publicProfile : undefined;
-    const providerName = providerLabel(r.provider), short = shortSubject(r.provider, r.verified.subject), stateText = stateWords(state, r, now, t, language);
-    const label = `${providerName}: ${short}${profile?.name ? ` (${profile.name})` : ""} · ${stateText}`;
+    const providerName = providerLabel(r.provider, t), short = shortSubject(r.provider, r.verified.subject), stateText = stateWords(state, r, now, t, language);
+    const words = { provider: providerName, subject: short, state: stateText };
+    const label = profile?.name ? t("identities.badge.markNamed", { ...words, name: profile.name }) : t("identities.badge.mark", words);
     const photo = profile?.avatar?.startsWith("data:image/") ? profile.avatar : undefined;
     const about = profile ? { ...(profile.name ? { name: profile.name } : {}), ...(profile.handle ? { handle: profile.handle } : {}), ...(profile.hosts?.length ? { hosts: profile.hosts } : {}) } : {};
     badges.push({ id: r.id, provider: r.provider, subject: r.subject, state, label, providerName, short, stateText, ...about, ...(photo ? { photo } : {}), rank: badgeRank(r.provider, r.subject), i });
@@ -106,6 +118,10 @@ export function contactBadges(received: ReceivedIdentityView[] | undefined, { go
     .sort((a, b) => Number(isGood(b.state)) - Number(isGood(a.state)) || a.rank - b.rank || a.i - b.i)
     .map(({ rank: _rank, i: _i, ...badge }) => badge);
 }
+
+/** The marks' labels as one line, for a screen reader: "GitHub: ana · verified 2 h ago; Domain: …", joined the language's way. */
+export const marksText = (badges: readonly Pick<Badge, "label">[], t: Translate = english): string =>
+  badges.map(b => b.label).reduce((list, next) => (list ? t("identities.badge.markList", { list, next }) : next), "");
 
 /** The first `limit` marks and how many more there are, for the "+N" chip. */
 export function takeBadges<T>(badges: T[], limit: number): { shown: T[]; more: number } {
@@ -118,7 +134,10 @@ export const BADGE_LIMITS = { row: 2, rowNarrow: 1, header: 3, headerNarrow: 2, 
 
 /**
  * A contact's received identities, from the engine's state: the chat's link with this contact key. Drawn again only
- * when they change, not on every engine state: each row of the chat list reads its own.
+ * when they change, not on every engine state: each row of the chat list reads its own. And when one of them expires
+ * or enters its last days (proofClock.ts), since their marks are worked out from the clock as they draw.
  */
-export const useReceived = (peerKey: string | undefined) =>
-  useEngineValue(state => linkOfPeer(state?.links, peerKey)?.identities?.received);
+export const useReceived = (peerKey: string | undefined) => {
+  useProofClock();
+  return useEngineValue(state => linkOfPeer(state?.links, peerKey)?.identities?.received);
+};

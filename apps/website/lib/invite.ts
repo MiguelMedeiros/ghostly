@@ -49,14 +49,10 @@ function payloadBytes(words: number[]): number | null {
   return Math.floor(bits / 8);
 }
 
-/** Is this fragment meant as an invite? Anything starting `ghostly1`, in any case. */
-export function looksLikeInvite(fragment: string): boolean {
-  return /^ghostly1/i.test(fragment.trim());
-}
-
 /** What a token is copied with before it, and after it (packages/core/src/text.ts `unwrapPasted`). */
-const PASTE_OPENERS = "\"'“‘«‹<[({`";
-const PASTE_CLOSERS = "\"'”’»›>])}`.,!?;:…";
+const PASTE_OPENERS = "\"'“‘«‹„‚»›<[({`¿¡";
+const PASTE_CLOSERS = "\"'”’»›“‘«‹>])}`.,!?;:…،؛؟۔";
+const PASTE_BREAKS = /[\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]+/g;
 const PASTE_SPACES = " \t\n\r  ";
 
 function trimEnd(text: string, chars: string): string {
@@ -70,7 +66,7 @@ function trimEnd(text: string, chars: string): string {
  * ends with (typed, or added by a chat app's linkifier: `ghostly.tools/#ghostly1…/`).
  */
 function unwrapPasted(text: string): string {
-  const words = trimEnd(text.trim(), PASTE_CLOSERS + PASTE_SPACES).split(/\s+/);
+  const words = trimEnd(text.replace(PASTE_BREAKS, " ").trim(), PASTE_CLOSERS + PASTE_SPACES).split(/\s+/);
   const last = words[words.length - 1] ?? "";
   let start = 0;
   while (start < last.length && PASTE_OPENERS.includes(last[start])) start++;

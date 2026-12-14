@@ -13,6 +13,7 @@ import { desktopDeviceMirror } from "./desktop/deviceMirror";
 import { isDesktopApp } from "./lib/externalLink";
 import { Root } from "./Root";
 import { createDesktopHost } from "./desktop/host";
+import { desktopPlatformHost } from "./desktop/platformHost";
 import { nativeCallSupport } from "./desktop/nativeCalls";
 import { setProfileBase } from "./lib/profiles";
 import { restartWhenRestored } from "./lib/restoredPage";
@@ -28,6 +29,7 @@ import { appWithContact } from "./lib/apps/running";
 import { loadSettings } from "./lib/settings";
 import { loadLocale, translatorFor } from "./locales";
 import { servicesPlatform } from "./lib/platform";
+import { registerPlatformHost } from "./lib/platformHost";
 import { androidApp } from "./lib/touchOnly";
 import { followAppVisibility, followSystemBars, heedInterruptedSignIn, leaveOutPublicStun, letGoOfServices, takeIncomingShares } from "./desktop/android";
 
@@ -68,6 +70,7 @@ async function boot() {
   // the page is drawn meanwhile. The engine starts once it has come.
   const host = createDesktopHost(version, calls);
   setBrowserHost(host);
+  registerPlatformHost(desktopPlatformHost);
   // The Android app: its system bars follow the theme, shares from other apps open the Share to… picker, the page
   // knows when the app is in the background (its WebView never says so), and a sign-in Android cut off is said. What the
   // page before this one held out of sight is let go first: this page's own hooks hold it again.
@@ -80,8 +83,9 @@ async function boot() {
   }
   // Mini-apps (WISP 1200) open in windows of their own, each with its broker here (lib/apps/desktopOpener.ts).
   // Its window is named after the app and the contact ("Chess with Ana"), in the profile's language, and says while
-  // the app serves the contact a file ("Chess · sharing a file with Ana").
-  const windowTitle = (title: string, linkId: string | null, serving: boolean) => appWithContact(title, linkId, translatorFor(loadSettings().language), serving);
+  // the app serves the contact a file ("Chess · sharing a file with Ana"); opened alone, whose app it is ("Chess · app by
+  // <fingerprint>").
+  const windowTitle = (title: string, linkId: string | null, serving: boolean, ref: string) => appWithContact(title, linkId, translatorFor(loadSettings().language), serving, ref);
   // Files the person picks for an app granted `files`: the client's sheet, then the system's dialog on its click, both in
   // the profile's language, and links the host keeps per profile (apps/desktop/src/linked_files.rs).
   const linkedFiles = desktopLinkedFiles(invoke, fileSpace, () => pickSheetText(translatorFor(loadSettings().language)));

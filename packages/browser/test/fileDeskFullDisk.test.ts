@@ -4,6 +4,7 @@ import { toBase64Url } from "@ghostly/core";
 import { FileDesk, type FileDeskDeps } from "../src/engine/fileDesk";
 import { resetFileBytes } from "../src/shared/fileBytes";
 import { fileStore } from "../src/shared/idb";
+import { endedFileTransfer } from "../src/shared/storedFiles";
 import type { FileTransferView } from "../src/shared/types";
 // covers: files.large.resume
 
@@ -61,5 +62,7 @@ it("keeps a received file's failure on a full disk and writes it once there is r
   expect((await fileStore.get(id))?.wire3?.state).toBe("failed");
   const restarted = new Map<string, FileTransferView>();
   desk(restarted).restore("chat", await fileStore.listForLink("chat"));
-  expect(restarted.get(id)).toMatchObject({ state: "failed", error: expect.stringContaining("Could not store the file") });
+  // Ended before this run: no view of it in the states, its record says how it ended (what its bubble reads).
+  expect(restarted.has(id)).toBe(false);
+  expect(endedFileTransfer(await fileStore.get(id))).toMatchObject({ state: "failed", error: expect.stringContaining("Could not store the file") });
 }, 20_000);

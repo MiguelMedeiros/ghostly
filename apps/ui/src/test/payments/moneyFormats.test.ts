@@ -46,10 +46,20 @@ describe("Bitcoin addresses: checksums and networks", () => {
   });
 
   it("says which network: bc/1/3 real money, tb/bcrt/m/n/2 test money", () => {
-    expect(findBitcoinAddress(`send to ${BC1Q} please`)).toMatchObject({ request: { address: BC1Q, network: "mainnet", chain: "bitcoin" }, rest: "send to  please" });
+    expect(findBitcoinAddress(`send to ${BC1Q} please`)).toMatchObject({ request: { address: BC1Q, network: "mainnet", chain: "bitcoin" }, rest: `send to ${BC1Q} please` });
     expect(findBitcoinAddress(bcrt1q())?.request).toMatchObject({ network: "testnet", chain: "regtest" });
     expect(findBitcoinAddress(TB1Q)?.request).toMatchObject({ network: "testnet", chain: "testnet" });
     expect(findBitcoinAddress(TEST_P2PKH)?.request).toMatchObject({ network: "testnet" });
+  });
+
+  // guards: #8973
+  it("keeps a bare address among other words in the text above the card, and shows a lone address as the card alone", () => {
+    expect(findBitcoinAddress(`  ${BC1Q}  `)?.rest).toBe("");
+    expect(findBitcoinAddress(`${BC1Q}, thanks`)?.rest).toBe(`${BC1Q}, thanks`);
+    expect(findMoney(`my ark: ${BARK_TESTNET}`)?.rest).toBe(`my ark: ${BARK_TESTNET}`);
+    expect(findMoneroAddress(` ${XMR_SUBADDRESS}\n`)?.rest).toBe("");
+    // A payment link is still cut out: its card holds it all.
+    expect(findMoney(`pay bitcoin:${BC1Q}?amount=0.001 now`)?.rest).toBe("pay  now");
   });
 
   it("knows which test chain can pay which address", () => {
@@ -199,6 +209,14 @@ describe("BIP 21 links", () => {
     expect(previewText(`bitcoin:${BC1Q}?label=${"a".repeat(139)}%F0%9F%98%80`)).toBeTruthy();
   });
 
+  it("ends before a direction mark typed after it, keeping an emoji", () => {
+    // An Arabic or Hebrew keyboard puts a mark before the full stop: the address kept it and no card was shown.
+    expect(findMoney(`ادفع bitcoin:${BC1Q}‏.`)).toMatchObject({ type: "onchain", request: { address: BC1Q } });
+    expect(findMoney(`ادفع bitcoin:${BC1Q}?amount=0.001‏.`)).toMatchObject({ type: "onchain", request: { amountSat: 100_000 } });
+    expect(findMoney(`bitcoin:${BC1Q}?label=Pizza%20\u{1F355}⁩`)).toMatchObject({ request: { label: "Pizza \u{1F355}" } });
+    expect(findUsdtAddress(`usdt ethereum:${EVM}@137‎`)?.request.uri).toBe(`ethereum:${EVM}@137`);
+  });
+
   it("is not fooled by a link with a bad address", () => {
     expect(findMoney(`bitcoin:${corrupt(BC1Q)}?amount=1 and some words to make it long`)).toBeNull();
   });
@@ -268,7 +286,7 @@ describe("Ark addresses", () => {
   });
 
   it("finds one in a message", () => {
-    expect(findMoney(`my ark: ${BARK_TESTNET}`)).toMatchObject({ type: "ark", request: { address: BARK_TESTNET, kind: "bark", network: "testnet" }, rest: "my ark:" });
+    expect(findMoney(`my ark: ${BARK_TESTNET}`)).toMatchObject({ type: "ark", request: { address: BARK_TESTNET, kind: "bark", network: "testnet" }, rest: `my ark: ${BARK_TESTNET}` });
   });
 });
 
@@ -310,7 +328,7 @@ describe("USDT addresses", () => {
   });
 
   it("is conservative: a bare 0x address needs USDT named, and then says no network", () => {
-    expect(findMoney(`my USDT address is ${EVM}`)).toEqual({ type: "usdt", request: { recipient: EVM }, rest: "my USDT address is" });
+    expect(findMoney(`my USDT address is ${EVM}`)).toEqual({ type: "usdt", request: { recipient: EVM }, rest: `my USDT address is ${EVM}` });
     expect(findMoney(`the contract is at ${EVM}, have a look at it please`)).toBeNull();
     // A transfer of a token that is not a known USDT, with nothing saying USDT: not a USDT card.
     expect(findMoney(`ethereum:${EVM}@1/transfer?address=${EVM}&uint256=1`)).toBeNull();
@@ -426,10 +444,10 @@ describe("Monero addresses and monero: links", () => {
   });
 
   describe("Monero in a message", () => {
-    it("finds a bare address anywhere in the text, with the rest kept", () => {
+    it("finds a bare address anywhere in the text, and keeps it in the text", () => {
       expect(findMoneroAddress(`pay me at ${XMR_SUBADDRESS} thanks`)).toEqual({
         request: { address: XMR_SUBADDRESS, kind: "subaddress", chain: "mainnet", network: "mainnet", uri: `monero:${XMR_SUBADDRESS}` },
-        rest: "pay me at  thanks",
+        rest: `pay me at ${XMR_SUBADDRESS} thanks`,
       });
     });
 

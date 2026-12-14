@@ -1,6 +1,7 @@
 import { DETECTORS } from "./detectors";
 import { tokenizeInline } from "./inline";
 import { prettyJson } from "./json";
+import { checkTouchingLinks } from "./mdlink";
 import type { Block, Detector, ListBlock, ListItem, ParseContext } from "./types";
 
 /** What may follow an opening fence as a language name ("```ts", "```c++", "```objective-c"). */
@@ -25,7 +26,8 @@ const BLANK = /^\s*$/;
  * too, the way the one before a fence does. Each line is read once here (twice inside a quote), so this stays linear.
  */
 function proseBlocks(text: string, detectors: readonly Detector[], ctx: ParseContext, quotes: boolean): Block[] {
-  const inline = (s: string) => tokenizeInline(s, detectors, ctx);
+  // Links touching each other or a word are read as one text too (`checkTouchingLinks`).
+  const inline = (s: string) => checkTouchingLinks(tokenizeInline(s, detectors, ctx));
   type Unit = { t: "para"; lines: string[] } | { t: "block"; block: Block } | { t: "quote"; lines: string[]; raw: string[] };
   const units: Unit[] = [];
   const lines = text.split("\n");
@@ -151,6 +153,8 @@ export function parseMessage(text: string, ctx: ParseContext = {}, detectors: re
     const close = text.indexOf("```", start);
     // No closing fence anywhere after this one: none of the later ones closes either.
     if (close < 0) break;
+    // Closed on its own line, it is inline code too, with more lines after it: the line stays text.
+    if (close < lineEnd) { fence.lastIndex = lineEnd; continue; }
     let code = text.slice(start, close);
     if (code.endsWith("\n")) code = code.slice(0, -1);
     if (!code.trim()) { fence.lastIndex = close; continue; }

@@ -5,10 +5,12 @@ import { engine } from "@ghostly/browser/platform/engine";
 import { MessageInput } from "../../components/MessageInput";
 import { MessageBubble } from "../../components/MessageBubble";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
-import { forgetLinkPreviews } from "../../lib/linkPreviewFetch";
+import { forgetLinkPreviews, makeLinkPreview } from "../../lib/linkPreviewFetch";
+import { PREVIEW_DEBOUNCE_MS } from "../../hooks/useLinkPreviewDraft";
 import { setSessionDraft } from "../../lib/storage";
 import { renderApp } from "../render";
 import { fakeEngine } from "../fakeEngine";
+import { pngHead } from "../pngHead";
 
 // covers: chat.link-preview.compose, chat.link-preview.render, chat.location.card
 
@@ -40,10 +42,17 @@ beforeEach(() => { onSend.mockReset().mockResolvedValue(null); forgetLinkPreview
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe("a link preview in the composer", () => {
+  // The text's rest (PREVIEW_DEBOUNCE_MS) runs on a fake clock that also keeps real time: `rest()` passes it at once.
+  beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] }); });
+  afterEach(() => { vi.useRealTimers(); });
+  /** Past the time the text rests before its link is read, and a little more: what would be asked has been by now. */
+  const rest = () => act(() => vi.advanceTimersByTimeAsync(PREVIEW_DEBOUNCE_MS + 100));
+
   it("is read from the page once the text rests, shown, and sent with the message", async () => {
     const fetch = sites();
     composer();
     type("look https://news.example/story?utm_source=feed&id=9");
+    await rest();
     const card = await screen.findByTestId("composer-link-preview");
     await waitFor(() => expect(card).toHaveAttribute("data-status", "ready"));
     expect(within(card).getByTestId("composer-link-preview-title")).toHaveTextContent("Ghosts are real");
@@ -63,6 +72,7 @@ describe("a link preview in the composer", () => {
     sites();
     composer();
     type("look https://news.example/story");
+    await rest();
     const card = await screen.findByTestId("composer-link-preview");
     await waitFor(() => expect(card).toHaveAttribute("data-status", "ready"));
     for (const id of ["composer-link-preview-title", "composer-link-preview-description"]) {
@@ -76,37 +86,69 @@ describe("a link preview in the composer", () => {
       .toEqual([["Example News", null], ["news.example", "ltr"]]);
   });
 
+  it("shows no title, description or site name that reads as another address: the contact's card drops them too", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(`<html><head>
+      <meta property="og:title" content="https://www.paypal.com/signin">
+      <meta property="og:description" content="paypal.com/signin">
+      <meta property="og:site_name" content="paypal.com">
+    </head></html>`, { headers: { "content-type": "text/html; charset=utf-8" } }));
+    composer();
+    type("look https://evil.example/r/91");
+    await rest();
+    const card = await screen.findByTestId("composer-link-preview");
+    await waitFor(() => expect(card).toHaveAttribute("data-status", "ready"));
+    expect(card).not.toHaveTextContent(/paypal/i);
+    expect(within(card).getByTestId("composer-link-preview-title")).toHaveTextContent("evil.example");
+    expect(within(card).queryByTestId("composer-link-preview-description")).toBeNull();
+    expect(within(card).getByTestId("composer-link-preview-site")).toHaveTextContent(/^evil\.example$/);
+  });
+
   it("can be removed: the link then goes as plain text, and is not read again in that draft", async () => {
     const fetch = sites();
     composer();
     type("https://news.example/a");
+    await rest();
     await waitFor(() => expect(screen.getByTestId("composer-link-preview")).toHaveAttribute("data-status", "ready"));
     fireEvent.click(screen.getByTestId("link-preview-remove"));
     expect(screen.queryByTestId("composer-link-preview")).toBeNull();
     type("https://news.example/a and more");
-    await new Promise(resolve => setTimeout(resolve, 800));
+    await rest();
     expect(screen.queryByTestId("composer-link-preview")).toBeNull();
     send();
     await waitFor(() => expect(onSend).toHaveBeenCalledWith("https://news.example/a and more"));
     expect(fetch).toHaveBeenCalledOnce();
   });
 
+  // The × goes with the card: pressed from the keyboard, the focus fell to the page and the next keys went nowhere.
+  it("gives the focus back to the message field when its × is pressed from the keyboard", async () => {
+    sites();
+    const { user } = composer();
+    type("look https://news.example/a");
+    await rest();
+    await waitFor(() => expect(screen.getByTestId("composer-link-preview")).toHaveAttribute("data-status", "ready"));
+    screen.getByTestId("link-preview-remove").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("composer-link-preview")).toBeNull();
+    expect(field()).toHaveFocus();
+  });
+
   it("asks nothing when previews are off, for local addresses, or when the site does not allow it", async () => {
     const fetch = sites();
     const view = composer(false);
     type("https://news.example/a");
-    await new Promise(resolve => setTimeout(resolve, 800));
+    await rest();
     expect(screen.queryByTestId("composer-link-preview")).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
     view.unmount();
 
     composer();
     type("my router http://192.168.0.1/ and http://printer.local/");
-    await new Promise(resolve => setTimeout(resolve, 800));
+    await rest();
     expect(fetch).not.toHaveBeenCalled();
     // CORS refused: the fetch fails as a network error does, and there is simply no card.
     fetch.mockRejectedValue(new TypeError("Failed to fetch"));
     type("https://closed.example/page");
+    await rest();
     await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.queryByTestId("composer-link-preview")).toBeNull());
     send();
@@ -120,7 +162,7 @@ describe("a link preview in the composer", () => {
     const fetch = sites();
     composer();
     type("look https://their-server.example/page");
-    await new Promise(resolve => setTimeout(resolve, 800));
+    await rest();
     expect(screen.queryByTestId("composer-link-preview")).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
     send();
@@ -133,10 +175,11 @@ describe("a link preview in the composer", () => {
     const fetch = sites();
     renderApp(<LockScreenProvider><MessageInput onSend={onSend} linkPreviews draftId="chat-kept" /></LockScreenProvider>);
     expect(field().value).toBe("look https://their-server.example/page");
-    await new Promise(resolve => setTimeout(resolve, 800));
+    await rest();
     expect(fetch).not.toHaveBeenCalled();
     // Once the engine says it is off, the preview is made.
     act(() => fakeEngine.update({ settings: { relayOnly: false } }));
+    await rest();
     await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
     expect(String(fetch.mock.calls[0][0])).toBe("https://their-server.example/page");
   });
@@ -162,6 +205,7 @@ describe("a link preview in the composer", () => {
     view = editing("look https://news.example/story");
     await waitFor(() => expect(field()).toHaveValue("look https://news.example/story"));
     type("Look https://news.example/story");
+    await rest();
     await waitFor(() => expect(fetch).toHaveBeenCalled());
     await new Promise(resolve => setTimeout(resolve, 50));
     expect(screen.getByTestId("composer-link-preview")).toHaveAttribute("data-status", "ready");
@@ -199,7 +243,7 @@ describe("a link preview in the composer", () => {
       let view = editing("look https://news.example/story", linkPreviews);
       await waitFor(() => expect(field()).toHaveValue("look https://news.example/story"));
       type("Look https://news.example/story");
-      await new Promise(resolve => setTimeout(resolve, 800));
+      await rest();
       expect(screen.getByTestId("composer-link-preview")).toHaveAttribute("data-status", "ready");
       save();
       await waitFor(() => expect(onSave).toHaveBeenCalledWith("Look https://news.example/story", { preview: kept }));
@@ -228,13 +272,34 @@ describe("a link preview in the composer", () => {
     const fetch = sites();
     composer();
     type("guess the ending: ||https://news.example/ending||");
-    await new Promise(resolve => setTimeout(resolve, 800));
+    await rest();
     expect(screen.queryByTestId("composer-link-preview")).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
     // The same link outside the spoiler too: it shows, so its card tells nothing hidden.
     type("read https://news.example/ending, or guess: ||https://news.example/ending||");
+    await rest();
     await waitFor(() => expect(screen.getByTestId("composer-link-preview")).toHaveAttribute("data-status", "ready"));
     expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("draws the page's picture only when its bytes say a size a preview takes: a few bytes can declare gigabytes", async () => {
+    const decode = vi.fn(async () => ({ width: 400, height: 400, close() {} }));
+    vi.stubGlobal("createImageBitmap", decode);
+    const picture = (width: number, height: number) => {
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).endsWith(".png")
+        ? new Response(pngHead(width, height), { headers: { "content-type": "image/png" } })
+        : new Response(ogPage.replace("</head>", `<meta property="og:image" content="https://news.example/p.png"></head>`), { headers: { "content-type": "text/html" } }));
+    };
+    picture(20_000, 20_000);
+    const preview = await makeLinkPreview("https://news.example/huge", new AbortController().signal);
+    expect(preview).toMatchObject({ t: "Ghosts are real" });
+    expect(preview!.i).toBeUndefined();
+    expect(decode).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+    picture(1200, 630);
+    await makeLinkPreview("https://news.example/fine", new AbortController().signal);
+    expect(decode).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
   });
 });
 
@@ -295,6 +360,24 @@ describe("a link preview in a message", () => {
     }
   });
 
+  it("draws no title or description that reads as another address than the link's, and keeps one that is words", () => {
+    const u = "https://evil.example/r/91";
+    for (const t of ["https://paypal.com/signin", "paypal.com", "paypal。com/signin"]) {
+      const view = renderApp(<MessageBubble message={{ id: "m9", text: `[Your receipt](${u})`, sender: "peer", timestamp: 1_700_000_000_000,
+        preview: { u, t, d: "paypal.com/signin", s: "paypal.com" } }} />);
+      const card = screen.getByTestId("link-preview-card");
+      expect(within(card).queryByTestId("link-preview-title"), t).toBeNull();
+      expect(within(card).queryByTestId("link-preview-description"), t).toBeNull();
+      expect(card, t).not.toHaveTextContent(/paypal/i);
+      expect(within(card).getByTestId("link-preview-url")).toHaveTextContent("evil.example");
+      view.unmount();
+    }
+    renderApp(<MessageBubble message={{ id: "m9b", text: "https://evil.example/a", sender: "peer", timestamp: 1_700_000_000_000,
+      preview: { u: "https://evil.example/a", t: "Ghosts are real", d: "On evil.example since 2020" } }} />);
+    expect(screen.getByTestId("link-preview-title")).toHaveTextContent("Ghosts are real");
+    expect(screen.getByTestId("link-preview-description")).toHaveTextContent("On evil.example since 2020");
+  });
+
   it("is not drawn for a link the text shows only inside a spoiler, as an older app still sends one", () => {
     const secret: LinkPreview = { u: "https://news.example/ending||", t: "The butler did it", s: "Example News", i: thumbnail };
     const view = renderApp(<MessageBubble message={{ id: "m10", text: "guess: ||https://news.example/ending||", sender: "peer", timestamp: 1_700_000_000_000, preview: secret }} />);
@@ -308,8 +391,34 @@ describe("a link preview in a message", () => {
     expect(screen.queryByTestId("link-preview-card")).toBeNull();
   });
 
+  // An older app's card for a struck-through link opened /a~~: another page than the bubble's link above it.
+  it("opens a struck-through link as the bubble does, and is not drawn for the address with its closing ~~", () => {
+    const text = "~~https://news.example/a~~";
+    const older = renderApp(<MessageBubble message={{ id: "m13", text, sender: "peer", timestamp: 1_700_000_000_000, preview: { u: "https://news.example/a~~", t: "Old news" } }} />);
+    expect(screen.queryByTestId("link-preview-card")).toBeNull();
+    older.unmount();
+    renderApp(<MessageBubble message={{ id: "m14", text, sender: "peer", timestamp: 1_700_000_000_000, preview: { u: "https://news.example/a", t: "Old news" } }} />);
+    expect(screen.getByTestId("link-preview-card")).toHaveAttribute("href", "https://news.example/a");
+  });
+
+  // The sender makes a card only for a link the bubble draws, with the address it opens; an older app or another
+  // client sends one for an address in code, or read from a [text](url) link shorter than it opens.
+  it("is not drawn for an address the bubble does not draw as a link with that same address", () => {
+    for (const [text, u] of [
+      ["`https://news.example/x`", "https://news.example/x%60"],
+      ["`see https://news.example/story here`", "https://news.example/story"],
+      ["```\nhttps://news.example/story\n```", "https://news.example/story"],
+      ["[DC](https://en.wikipedia.org/wiki/Washington,_D.C.)", "https://en.wikipedia.org/wiki/Washington,_D.C"],
+      ["||[the ending](https://news.example/ending.)||", "https://news.example/ending"],
+    ]) {
+      const view = renderApp(<MessageBubble message={{ id: "m15", text, sender: "peer", timestamp: 1_700_000_000_000, preview: { u, t: "Ghosts are real" } }} />);
+      expect(screen.queryByTestId("link-preview-card"), text).toBeNull();
+      view.unmount();
+    }
+  });
+
   it("is drawn for a link outside a spoiler, even when the spoiler holds it too", () => {
-    for (const text of ["read ||this|| https://news.example/story", "||https://news.example/story|| is https://news.example/story", "`https://news.example/story`"]) {
+    for (const text of ["read ||this|| https://news.example/story", "||https://news.example/story|| is https://news.example/story", "[the story](https://news.example/story)"]) {
       const view = renderApp(<MessageBubble message={{ id: "m12", text, sender: "peer", timestamp: 1_700_000_000_000, preview: { u: "https://news.example/story", t: "Ghosts are real" } }} />);
       expect(screen.getByTestId("link-preview-card"), text).toHaveTextContent("Ghosts are real");
       view.unmount();
