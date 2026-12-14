@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
+import { SecretGuardDialog } from "../../components/SecretGuardDialog";
 import { useI18n, type Translate } from "../../contexts/I18nContext";
 import { textDirection } from "../../lib/documentLanguage";
 import { knownErrorParts } from "../../lib/errorText";
 import { sentences } from "../../lib/problemText";
 import { isolate } from "../../lib/ownStatus";
+import { findSecret, type SecretFinding } from "../../lib/parse/secrets";
+import { copySecret, copyText as copyToClipboard } from "../../lib/shareLink";
 import { Notice, chosenInForcedColors } from "../../components/wallet/ui";
 import { AppGlyph } from "../../components/apps/AppIcon";
 import {
@@ -25,6 +28,7 @@ import {
   type PlsMarketSourcedEntry,
   type StudioTemplateId,
 } from "./codec";
+import { useAmountText } from "../../hooks/useAmountText";
 import { useStudioI18n } from "./i18n";
 import { BuilderTab, type BuilderDraftState, type BuilderOutcome } from "./BuilderTab";
 import { InspectorTab } from "./InspectorTab";
@@ -138,6 +142,8 @@ export function PlsEscrowStudio({
   // A send to the chat that failed: an error with what to do next, never a line in the status that says what went right.
   const [sendError, setSendError] = useState<SendFailure | null>(null);
   const [sendingToChat, setSendingToChat] = useState(false);
+  // A send to the chat held for the question the composer asks (SecretGuardDialog): its text holds a secret.
+  const [guardedSend, setGuardedSend] = useState<{ text: string; finding: SecretFinding } | null>(null);
   // Each line said (a status, a failed Copy or send) counted, and the line keyed on it: a second Copy, or the same send
   // failure again, is then a new line, read out again. The same words left in place say nothing to a screen reader.
   const [said, setSaid] = useState(0);
@@ -197,6 +203,13 @@ export function PlsEscrowStudio({
   const patchDraft = useCallback((patch: Partial<BuilderDraftState>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
   }, []);
+  // The draft's sats are amounts ("12000"); each field shows and reads them the app language's way. A text that means
+  // nothing clear gives the draft "" and builds nothing: never 12 for "12.000", nor a fee or bond left out.
+  const amountField = useAmountText(draft.amountSatsInput, (amountSatsInput) => patchDraft({ amountSatsInput }), language, 0, t);
+  const bondField = useAmountText(draft.sellerBondSatsInput, (sellerBondSatsInput) => patchDraft({ sellerBondSatsInput }), language, 0, t);
+  const feeField = useAmountText(draft.arbitratorFeeInput, (arbitratorFeeInput) => patchDraft({ arbitratorFeeInput }), language, 0, t);
+  const unclearSats =
+    amountField.problem !== null || (draft.collateralType === "taproot-v0" && bondField.problem !== null) || feeField.problem !== null;
 
   const handleSelectTemplate = useCallback((id: StudioTemplateId) => {
     const preset = STUDIO_TEMPLATES.find((item) => item.id === id);
@@ -295,6 +308,10 @@ export function PlsEscrowStudio({
       };
     }
 
+    if (unclearSats) {
+      return { ok: false, code: "amount_out_of_range", reason: "A sats field is unclear", unclearSats: true, termsHash };
+    }
+
     const amountSats = Number(draft.amountSatsInput.trim());
     const sellerBondSats = draft.collateralType === "taproot-v0" ? Number(draft.sellerBondSatsInput.trim() || "0") : 0;
     const minConfirmations = Number(draft.minConfirmationsInput.trim() || "1");
@@ -347,15 +364,15 @@ export function PlsEscrowStudio({
         termsHash,
       };
     }
-  }, [draft, s, chatBuyerPeer]);
+  }, [draft, s, chatBuyerPeer, unclearSats]);
 
-  const copyText = useCallback(
-    async (text: string) => {
+  /** Copies `text` with `write`, and says whether it was copied: a failed copy is an error with what to do next. */
+  const copyWith = useCallback(
+    async (write: (text: string) => Promise<void>, text: string): Promise<boolean> => {
+      let copied = false;
       try {
-        if (!navigator.clipboard?.writeText) {
-          throw new Error("Clipboard API unavailable");
-        }
-        await navigator.clipboard.writeText(text);
+        await write(text);
+        copied = true;
         setCopyErrorDetails(null);
         setSendError(null);
         setStatusMessage(s("copiedBlock"));
@@ -365,15 +382,35 @@ export function PlsEscrowStudio({
         setCopyErrorDetails(err instanceof Error ? err.message : String(err));
       }
       setSaid((n) => n + 1);
+      return copied;
     },
     [s],
   );
 
+  // The app's copy (lib/shareLink.ts), with its older route where a WebView refuses the Clipboard API. Resolves to
+  // whether the text is on the clipboard, for the Copy's own label (CopyButton).
+  const copyText = useCallback((text: string) => copyWith(copyToClipboard, text), [copyWith]);
+
+  /** A signing key: the app's sensitive copy, never the page's clipboard. A refused copy is not made unmarked. */
+  const copySecretText = useCallback((text: string) => copyWith(copySecret, text), [copyWith]);
+
   const canSendToChat = Boolean(chat?.linkId && !chat.blocked);
 
+  /**
+   * Sends `text` to the chat. Text that holds a secret (`findSecret`), or the `signingKey` it was signed with, is asked
+   * about first, as the composer asks: it is sent only once confirmed.
+   */
   const sendToChat = useCallback(
-    async (text: string) => {
+    async (text: string, { signingKey, confirmed = false }: { signingKey?: string; confirmed?: boolean } = {}) => {
       if (!chat?.linkId || chat.blocked) return;
+      const key = signingKey?.trim().toLowerCase();
+      const finding = confirmed
+        ? null
+        : findSecret(text) ?? (key && text.toLowerCase().includes(key) ? { kind: "hex-key" as const } : null);
+      if (finding) {
+        setGuardedSend({ text, finding });
+        return;
+      }
       setSendingToChat(true);
       try {
         const res = await engine.call("sendMessage", {
@@ -524,14 +561,13 @@ export function PlsEscrowStudio({
         )}
         <ProtectedPaymentView
           chat={chat}
-          marketEntries={marketEntries}
           onClose={onClose}
           s={s}
           language={language}
         />
       </div>
       {mode === "advanced" && (
-        <div data-testid="pls-studio-body" className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3.5 min-w-0">
+        <div data-testid="pls-studio-body" className="@container/studio flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3.5 min-w-0">
           <p className="text-xs text-text-secondary [overflow-wrap:anywhere]">{s("subtitle")}</p>
           {/* Persistent Testnet / Signet Only Policy Banner */}
           <div
@@ -582,12 +618,14 @@ export function PlsEscrowStudio({
             )}
           </div>
 
-          {/* 4-View Navigation Tabs (2x2 on narrow phones, 4-across on >=640px) */}
+          {/* 4-View Navigation Tabs. A column holds a tab's longest word (Italian "Controversia", 4.7rem) and its
+              padding, about 6rem; sized in rem, a larger text size gives fewer columns: 2x2 on a phone, one column
+              there at 32px text, 4 across once the body is 30rem wide. */}
           <div
             role="tablist"
             aria-label={s("tabsLabel")}
             onKeyDown={onTabKeyDown}
-            className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 rounded-xl bg-surface p-1.5 border border-border min-w-0"
+            className="grid grid-cols-1 @min-[13.25rem]/studio:grid-cols-2 @min-[30rem]/studio:grid-cols-4 gap-1.5 rounded-xl bg-surface p-1.5 border border-border min-w-0"
           >
             {(
               [
@@ -642,19 +680,14 @@ export function PlsEscrowStudio({
               usesSampleKey={usesSampleKey}
               canSendToChat={canSendToChat}
               sendingToChat={sendingToChat}
-              onCopyBlock={(txt) => {
-                if (!outcome.ok || usesSampleKey) return;
-                void copyText(txt);
-              }}
-              onCopyContractJson={(txt) => {
-                if (!outcome.ok || usesSampleKey) return;
-                void copyText(txt);
-              }}
+              onCopyBlock={(txt) => (outcome.ok && !usesSampleKey ? copyText(txt) : Promise.resolve(false))}
+              onCopyContractJson={(txt) => (outcome.ok && !usesSampleKey ? copyText(txt) : Promise.resolve(false))}
               onSendBlockToChat={(txt) => {
                 if (!outcome.ok || usesSampleKey) return;
                 void sendToChat(txt);
               }}
               onOpenInspector={() => showTab("inspector")}
+              satsFields={{ amount: amountField, bond: bondField, fee: feeField }}
               s={s}
               language={language}
             />
@@ -681,8 +714,9 @@ export function PlsEscrowStudio({
               onSelectArbitrator={handleSelectArbitrator}
               canSendToChat={canSendToChat}
               sendingToChat={sendingToChat}
-              onCopyBlock={(txt) => void copyText(txt)}
-              onSendBlockToChat={(txt) => void sendToChat(txt)}
+              onCopyBlock={copyText}
+              onCopySecret={copySecretText}
+              onSendBlockToChat={(txt, signingKey) => void sendToChat(txt, { signingKey })}
               s={s}
               language={language}
             />
@@ -696,11 +730,23 @@ export function PlsEscrowStudio({
           >
             <EvidenceTab
               outcome={outcome}
-              onCopyText={(txt) => void copyText(txt)}
+              onCopyText={copyText}
               s={s}
+              language={language}
             />
           </div>
         </div>
+      )}
+      {guardedSend && (
+        <SecretGuardDialog
+          finding={guardedSend.finding}
+          recipient={chat?.contactName}
+          onCancel={() => setGuardedSend(null)}
+          onConfirm={() => {
+            setGuardedSend(null);
+            void sendToChat(guardedSend.text, { confirmed: true });
+          }}
+        />
       )}
     </div>
   );

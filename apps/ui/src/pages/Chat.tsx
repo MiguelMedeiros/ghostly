@@ -5,6 +5,7 @@ import { AvatarOpener } from "../components/AvatarViewer";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { useComposition } from "../hooks/useComposition";
 import { useOpenedHeading } from "../hooks/useOpenedHeading";
+import { useCopyKey } from "../hooks/useCopyKey";
 import { draftDirection } from "../lib/documentLanguage";
 import { DeleteChatDialog } from "../components/DeleteChatDialog";
 import { isolate } from "../lib/ownStatus";
@@ -27,6 +28,7 @@ import { ChatServicesDialog } from "../components/ChatServicesDialog";
 const ChatAppsDialog = lazy(() => import("../components/apps/ChatAppsDialog").then((m) => ({ default: m.ChatAppsDialog })));
 const LazyPlsEscrowStudioHost = lazy(() => import("../miniapps/PlsEscrowStudioHost").then((m) => ({ default: m.PlsEscrowStudioHost })));
 import { ChatAppResumeSlot, ChatAppSlot } from "../components/apps/ChatAppSlot";
+import { StudioLoading } from "../components/apps/StudioLoading";
 import { appWithContact, chatAppOver, takeOpenRequest, useChatAppCovers, useOpenRequested } from "../lib/apps/running";
 import { useToast } from "../hooks/useToast";
 import { Toast } from "../components/ui/Toast";
@@ -651,14 +653,15 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     if (appHere) showAppWhy(why, { title: appWithContact(title, appHere, t) });
   }, [appHere, showAppWhy, t]);
   const openRequested = useOpenRequested(appHere);
-  const blockedNow = useRef(!!chatLink?.blocked);
-  blockedNow.current = !!chatLink?.blocked;
+  // Nothing opens with a blocked contact, nor in a chat stopped on a key change (`chatStop`): + → Apps says why.
+  const appsStopped = !!chatLink?.blocked || !!chatStop;
+  const blockedNow = useRef(appsStopped);
+  blockedNow.current = appsStopped;
   useEffect(() => {
     if (!visible || !appHere || !openRequested) return;
     const request = takeOpenRequest(appHere);
     if (!request) return;
-    // Nothing opens with a blocked contact: + → Apps says why.
-    if (chatLink?.blocked) { setShowApps(true); return; }
+    if (appsStopped) { setShowApps(true); return; }
     void openAppInChat(request.app, appHere, request.options).catch(async (e: unknown) => {
       // Refused as the contact was blocked meanwhile (the chat did not close): + → Apps says only that.
       if (blockedNow.current) { setShowApps(true); return; }
@@ -667,7 +670,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       if (chatAppOver(appHere)) sayAppWhy(why, request.app.title);
       else { setAppsError({ why }); setShowApps(true); }
     });
-  }, [visible, appHere, openRequested, chatLink?.blocked, t, sayAppWhy]);
+  }, [visible, appHere, openRequested, appsStopped, t, sayAppWhy]);
   /**
    * The message of mine the composer edits (WISP 400 § Edits): a paired chat's only. Only while the chat has it: deleted
    * meanwhile (from its own ⋮, or for everyone), the edit ends, its words with it, and the draft set aside comes back.
@@ -853,6 +856,16 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     setChatOnCall(sessionId, callHoldsChat);
   }, [onCallChange, sessionId, onCall, callHoldsChat]);
   useEffect(() => { setChatRingsIn(sessionId, ringsIn ? rejectCall : null); }, [sessionId, ringsIn, rejectCall]);
+  // Blocked during a call: nothing of the contact is heard any more (its hang-up included), so the call ends here. One
+  // that rings in stops with nothing sent, no decline and no line in the chat, as if this app were closed; one that is
+  // on, or rings on their side, ends as a hang-up does. Nor is a call that waits for the contact's app to wake placed.
+  const endCallOfBlocked = useHandler(() => {
+    if (webrtc.callState !== "idle") webrtc.hangUp(!ringsIn, !ringsIn);
+    wakeCall.cancel();
+  });
+  // So also when the block comes from elsewhere: another tab of the extension (one engine), an engine client.
+  const blockedOnCall = !!chatLink?.blocked && onCall;
+  useEffect(() => { if (blockedOnCall) endCallOfBlocked(); }, [blockedOnCall, endCallOfBlocked]);
 
   // What the contact last said on the session wins over a name read out of an older message.
   const contactNick = profileNick !== undefined ? profileNick : peerNick;
@@ -927,10 +940,14 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const refusal = refused?.sessionId === sessionId ? refused.problem : null;
   // Gone once the chat is left, as a group's: the page stays for each chat opened, and said it again hours later.
   useEffect(() => { if (!visible) setRefused(null); }, [visible]);
+  // So is one the engine answers once the chat was left: nobody saw it asked, and it came back with the chat.
+  const onScreen = useRef(visible);
+  onScreen.current = visible;
   const sayRefusal = (call: Promise<{ error?: string | null }>) => {
     const about = sessionId;
     setRefused(null);
-    void call.then(result => { if (result.error) throw new Error(result.error); }).catch(e => setRefused({ sessionId: about, problem: problemText(e, t) }));
+    void call.then(result => { if (result.error) throw new Error(result.error); })
+      .catch(e => { if (onScreen.current) setRefused({ sessionId: about, problem: problemText(e, t) }); });
   };
   // Reactions (WISP 400 § Reactions): the engine keeps them and tells the contact; a failure leaves the chips as they were.
   const react = useHandler((messageId: string, emoji: string) => {
@@ -980,12 +997,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const setBlocked = (blocked: boolean) => {
     setConfirmBlock(false);
     if (!blockKey) return;
-    // Blocked during a call (⋮, or the ringing card's Block contact): nothing of the contact is heard any more (its
-    // hang-up included), so the call ends here. One that rings in stops with nothing sent, no decline and no line in the
-    // chat, as if this app were closed; one that is on, or rings on their side, ends as a hang-up does.
-    if (blocked && webrtc.callState !== "idle") webrtc.hangUp(!ringsIn, !ringsIn);
-    // Nor is a call that waits for the contact's app to wake placed once it does.
-    if (blocked) wakeCall.cancel();
+    // Blocked during a call (⋮, or the ringing card's Block contact): it ends at once, before the engine says so.
+    if (blocked) endCallOfBlocked();
     void engine.call("setContactBlocked", { peerPubKeyZ32: blockKey, blocked }).catch(() => {});
   };
 
@@ -1091,7 +1104,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         <div className="flex items-center gap-3 max-md:gap-1 min-w-0">
           <button
             onClick={nav.up}
-            className={`md:hidden ${phoneHeader ? "w-[44px] max-[340px]:w-[36px] h-[44px] tap-target" : "w-9 h-11"} flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0`}
+            className={`md:hidden ${phoneHeader ? "w-[44px] max-[340px]:w-[36px] h-[44px] tap-target" : "w-[44px] h-[44px]"} flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0`}
             title={t("common.back")}
             data-testid="chat-back"
           >
@@ -1205,13 +1218,14 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
           <CallButtons audioRef={callButtonRef} phone={phoneHeader} blocked={callBlocked} busy={callBusy} onCall={startCall} />
           {/* Only while a bot's card is here (WISP 405 · Status Cards). */}
           <TasksButton rows={cardRows} open={tasksOpen} onOpenChange={setTasksOpen} returnFocus={phoneHeader ? optionsRef : undefined} />
-          {/* Options dropdown */}
+          {/* Options dropdown. With every button in the row, a thumb's 44 px on a touch screen (`touch:`: a phone on its
+              side, a tablet). */}
           <div className="relative" ref={menuRef}>
             <button
               ref={optionsRef}
               onClick={() => setMenuOpen(!menuOpen)}
               onKeyDown={openOnArrow(() => setMenuOpen(true))}
-              className={`relative ${phoneHeader ? "w-[44px] h-[44px] flex items-center justify-center" : "p-2 max-md:px-1.5 max-md:py-2.5"} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer`}
+              className={`relative ${phoneHeader ? "w-[44px] h-[44px] flex items-center justify-center" : "p-2 touch:p-0 touch:w-[44px] touch:h-[44px] touch:flex touch:items-center touch:justify-center"} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer`}
               title={t("chat.options")}
               aria-haspopup="true"
               aria-expanded={menuOpen}
@@ -1573,12 +1587,12 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
 
       {showApps && appsOn && chatLink && params && (
         <Suspense fallback={null}>
-          <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={!!chatLink.blocked} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
+          <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={appsStopped} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
             waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
         </Suspense>
       )}
       {showEscrowStudio && paired && chatLink && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<StudioLoading onClose={() => setShowEscrowStudio(false)} />}>
           <LazyPlsEscrowStudioHost
             chat={{ linkId: chatLink.id, contactName: shownName, blocked: !!chatLink.blocked }}
             onClose={() => setShowEscrowStudio(false)}
@@ -1723,29 +1737,25 @@ function LastSyncRow({ peerKey }: { peerKey: string }) {
   return <TechInfoRow label={t("chat.tech.lastSync")} value={lastSync ? formatAt(lastSync, { timeStyle: "medium" }, language) : "—"} />;
 }
 
+/** A copyable row says Copied only once the key is copied, and Not copied when refused: `status` says it too. */
 function TechInfoRow({ label, value, mono, copyable }: { label: string; value: string; mono?: boolean; copyable?: boolean }) {
-  const [copied, setCopied] = useState(false);
+  const { copied, failed, copy, status } = useCopyKey(value, { sayFailed: true });
   const { t } = useI18n();
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(value);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
 
   return (
     <div className="flex justify-between gap-3 text-xs">
       <span className="text-text-muted shrink-0">{label}</span>
-      {copyable ? (
+      {copyable ? (<>
+        {status}
         <button
           type="button"
-          onClick={handleCopy}
+          onClick={copy}
           className={`text-end break-all bg-transparent border-none p-0 cursor-pointer hover:text-accent transition-colors max-md:min-h-6 ${mono ? "font-mono" : ""} ${copied ? "text-accent" : "text-text-secondary"}`}
           title={t("chat.message.copyHint")}
         >
-          {copied ? t("common.copied") : value}
+          {copied ? t("common.copied") : failed ? t("common.notCopied") : value}
         </button>
-      ) : (
+      </>) : (
         <span className={`text-text-secondary text-end break-all ${mono ? "font-mono" : ""}`}>
           {value}
         </span>

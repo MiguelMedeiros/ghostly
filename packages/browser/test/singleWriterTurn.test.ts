@@ -66,6 +66,10 @@ describe("single-writer wallets open after a fresh turn read", () => {
     expect(good.inner.turnGoodAt).toBeGreaterThan(Date.now() - 1_000);
     const unreachable = engine({ outcome: { kind: "go-on", restricted: true } });
     expect(await unreachable.inner.singleWriterTurn()).toBe(false);
+    // A read made before the device clock went back an hour is not taken for a fresh one: the turn is read now.
+    const setBack = engine({ turnReadAt: Date.now() + 3_600_000 });
+    expect(await setBack.inner.singleWriterTurn()).toBe(true);
+    expect(setBack.check).toHaveBeenCalledWith(false);
   });
 
   it("a read that says another device took the turn stops this one, and opens nothing", async () => {

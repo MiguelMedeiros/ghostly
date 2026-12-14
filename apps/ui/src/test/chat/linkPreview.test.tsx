@@ -86,6 +86,23 @@ describe("a link preview in the composer", () => {
       .toEqual([["Example News", null], ["news.example", "ltr"]]);
   });
 
+  it("shows no title, description or site name that reads as another address: the contact's card drops them too", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(`<html><head>
+      <meta property="og:title" content="https://www.paypal.com/signin">
+      <meta property="og:description" content="paypal.com/signin">
+      <meta property="og:site_name" content="paypal.com">
+    </head></html>`, { headers: { "content-type": "text/html; charset=utf-8" } }));
+    composer();
+    type("look https://evil.example/r/91");
+    await rest();
+    const card = await screen.findByTestId("composer-link-preview");
+    await waitFor(() => expect(card).toHaveAttribute("data-status", "ready"));
+    expect(card).not.toHaveTextContent(/paypal/i);
+    expect(within(card).getByTestId("composer-link-preview-title")).toHaveTextContent("evil.example");
+    expect(within(card).queryByTestId("composer-link-preview-description")).toBeNull();
+    expect(within(card).getByTestId("composer-link-preview-site")).toHaveTextContent(/^evil\.example$/);
+  });
+
   it("can be removed: the link then goes as plain text, and is not read again in that draft", async () => {
     const fetch = sites();
     composer();
@@ -100,6 +117,19 @@ describe("a link preview in the composer", () => {
     send();
     await waitFor(() => expect(onSend).toHaveBeenCalledWith("https://news.example/a and more"));
     expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  // The × goes with the card: pressed from the keyboard, the focus fell to the page and the next keys went nowhere.
+  it("gives the focus back to the message field when its × is pressed from the keyboard", async () => {
+    sites();
+    const { user } = composer();
+    type("look https://news.example/a");
+    await rest();
+    await waitFor(() => expect(screen.getByTestId("composer-link-preview")).toHaveAttribute("data-status", "ready"));
+    screen.getByTestId("link-preview-remove").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("composer-link-preview")).toBeNull();
+    expect(field()).toHaveFocus();
   });
 
   it("asks nothing when previews are off, for local addresses, or when the site does not allow it", async () => {
@@ -328,6 +358,24 @@ describe("a link preview in a message", () => {
       expect(screen.getByTestId("link-preview-site"), s).toHaveTextContent(/^evil\.example$/);
       view.unmount();
     }
+  });
+
+  it("draws no title or description that reads as another address than the link's, and keeps one that is words", () => {
+    const u = "https://evil.example/r/91";
+    for (const t of ["https://paypal.com/signin", "paypal.com", "paypal。com/signin"]) {
+      const view = renderApp(<MessageBubble message={{ id: "m9", text: `[Your receipt](${u})`, sender: "peer", timestamp: 1_700_000_000_000,
+        preview: { u, t, d: "paypal.com/signin", s: "paypal.com" } }} />);
+      const card = screen.getByTestId("link-preview-card");
+      expect(within(card).queryByTestId("link-preview-title"), t).toBeNull();
+      expect(within(card).queryByTestId("link-preview-description"), t).toBeNull();
+      expect(card, t).not.toHaveTextContent(/paypal/i);
+      expect(within(card).getByTestId("link-preview-url")).toHaveTextContent("evil.example");
+      view.unmount();
+    }
+    renderApp(<MessageBubble message={{ id: "m9b", text: "https://evil.example/a", sender: "peer", timestamp: 1_700_000_000_000,
+      preview: { u: "https://evil.example/a", t: "Ghosts are real", d: "On evil.example since 2020" } }} />);
+    expect(screen.getByTestId("link-preview-title")).toHaveTextContent("Ghosts are real");
+    expect(screen.getByTestId("link-preview-description")).toHaveTextContent("On evil.example since 2020");
   });
 
   it("is not drawn for a link the text shows only inside a spoiler, as an older app still sends one", () => {

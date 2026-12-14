@@ -5,7 +5,7 @@ import { usePhoneHeader } from "../../hooks/usePhoneHeader";
 import { useBackCloses, useTabTrap } from "../../hooks/useDismiss";
 import { takedownText, useAppOpener } from "../../lib/apps/open";
 import { appErrorText } from "../../lib/apps/errors";
-import { appsBlock } from "../../lib/apps/availability";
+import { appsBlock, appsStopped } from "../../lib/apps/availability";
 import { servicesPlatform } from "../../lib/platform";
 import { ChatOnScreen } from "../../lib/chatOnScreen";
 import { ownDirection } from "../../lib/ownDirection";
@@ -32,13 +32,15 @@ export function ChatAppPanelChrome({
   declineRingIn,
   app,
   root,
+  phone,
   withBack,
   wide,
   modal,
 }: ChatAppPanelChromeProps) {
   const { t } = useI18n();
-  // A phone held upright: the header's buttons are the chat header's size there (Chat.tsx).
-  const phoneHeader = usePhoneHeader();
+  // On any phone (< 768px, upright or on its side) or a narrow touch column, the header's icon controls stay 44 x 44 px.
+  const narrowHeader = usePhoneHeader(root.current);
+  const phoneHeader = phone || narrowHeader;
   const appOpener = useAppOpener();
   const back = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -47,8 +49,10 @@ export function ChatAppPanelChrome({
   // Open again under a stopped app: busy while it opens, and why it failed, for that stopped app only.
   const [again, setAgain] = useState<{ of: unknown; busy?: boolean; error?: string } | null>(null);
   // Its contact blocked: their app frames are dropped, and the block that came after the stop had nothing running here
-  // to stop, so Open again is not offered with them (read again at the press, as the card's Open).
-  const blocked = usePlatformValue(() => appsBlock(servicesPlatform?.getPeer(peerKey)) === "blocked");
+  // to stop, so Open again is not offered with them (read again at the press, as the card's Open). Nor in a chat
+  // stopped on a key change: nothing goes until the person acts.
+  const block = usePlatformValue(() => appsBlock(servicesPlatform?.getPeer(peerKey)));
+  const blocked = appsStopped(block);
 
   const shown = !!app.shown;
   const title = app.title;
@@ -123,12 +127,15 @@ export function ChatAppPanelChrome({
   // A stopped app (a takedown) has nothing left to stop: Close takes its message away.
   const close = () => { if (app.stopped) setChatApp(linkId, null); else app.running.stop(); };
   const openAgain = () => {
-    if (!appOpener || (again?.of === app.running && again.busy) || appsBlock(servicesPlatform?.getPeer(peerKey)) === "blocked") return;
+    if (!appOpener || (again?.of === app.running && again.busy) || appsStopped(appsBlock(servicesPlatform?.getPeer(peerKey)))) return;
     const of = app.running;
     setAgain({ of, busy: true });
-    // Opened with Run anyway (a version a store removed): again the same way, as the person chose.
-    appOpener(app.ref, linkId, { runAnyway: app.runAnyway === true, again: of }).then(() => {
+    // A new run, of the version installed now: Run anyway was the person's for the one that stopped. A version a store
+    // removed is refused with its store's line, and the person decides again from its details.
+    appOpener(app.ref, linkId, { again: of }).then((result) => {
       setAgain(null);
+      // A newer open in this chat overtook it (+ → Apps): that app runs in the panel, the focus maybe in its frame.
+      if (result === "superseded") return;
       // Its button went with the stopped message: the focus goes back into the panel, as on first open, unless the
       // person went elsewhere meanwhile.
       const panel = root.current;
@@ -137,8 +144,8 @@ export function ChatAppPanelChrome({
       (withBack ? back.current : panel)?.focus({ preventScroll: true });
     }, (error: unknown) => {
       console.warn(`[apps] ${title} did not open again`, error);
-      // Refused as the contact was blocked meanwhile: the panel says nothing more, and nothing after Unblock.
-      if (appsBlock(servicesPlatform?.getPeer(peerKey)) === "blocked") setAgain(null);
+      // Refused as the contact was blocked meanwhile (or the chat stopped): the panel says nothing more, and nothing after Unblock.
+      if (appsStopped(appsBlock(servicesPlatform?.getPeer(peerKey)))) setAgain(null);
       else setAgain({ of, error: appErrorText(error, t) });
     });
   };
@@ -157,7 +164,7 @@ export function ChatAppPanelChrome({
         {withBack && (
           <button ref={back} type="button" data-testid="mini-app-back" onClick={goBack}
             aria-label={t("apps.view.back")} title={t("apps.view.back")} aria-describedby={app.stopped ? stoppedId : undefined}
-            className={`${phoneHeader ? "w-11 max-[340px]:w-9 tap-target" : "w-9"} h-11 flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0`}>
+            className={`${phoneHeader ? "w-[44px] max-[340px]:w-[36px] tap-target" : "w-9"} h-[44px] flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0`}>
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="rtl:-scale-x-100"><path d="M15 19l-7-7 7-7" /></svg>
           </button>
         )}
@@ -183,14 +190,14 @@ export function ChatAppPanelChrome({
           {!withBack && (
             <button type="button" data-testid="mini-app-wide" onClick={() => updateChatApp(linkId, { wide: !wide })}
               aria-label={t(wide ? "apps.view.beside" : "apps.view.full")} title={t(wide ? "apps.view.beside" : "apps.view.full")}
-              className="p-2 text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+              className={`${phoneHeader ? "w-[44px] h-[44px] flex items-center justify-center" : "p-2"} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}>
               {wide
                 ? <svg {...iconProps}><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" /></svg>
                 : <svg {...iconProps}><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" /></svg>}
             </button>
           )}
           <button type="button" data-testid="mini-app-close" onClick={close} aria-label={t("common.close")} title={t("common.close")}
-            className={`${phoneHeader ? "w-11 h-11 flex items-center justify-center" : "p-2 max-md:px-1.5 max-md:py-2.5"} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}>
+            className={`${phoneHeader ? "w-[44px] h-[44px] flex items-center justify-center" : "p-2"} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}>
             <svg {...iconProps} width={phoneHeader ? 20 : 18} height={phoneHeader ? 20 : 18}><path d="M18 6 6 18M6 6l12 12" /></svg>
           </button>
         </div>
@@ -201,10 +208,11 @@ export function ChatAppPanelChrome({
           its words: Back, where the focus goes then, is described by it. */}
       <div role="status">
         {shown && app.stopped && <p id={stoppedId} data-testid="mini-app-stopped" className="m-0 p-6 text-center text-sm text-text-secondary">
-          {/* Its contact blocked: Open again is not offered, so the line does not ask for it, and says why. */}
-          {blocked && app.stopped.why === "unresponsive"
+          {/* Its contact blocked, or the chat stopped: Open again is not offered, so the line does not ask for it, and says why. */}
+          {block === "blocked" && app.stopped.why === "unresponsive"
             ? t("apps.view.stoppedUnresponsiveBlocked", { title: isolate(title), name: isolate(name) })
-            : takedownText(title, app.stopped, t)}
+            : block === "key-changed" && app.stopped.why === "unresponsive" ? t("chat.keyChanged")
+              : takedownText(title, app.stopped, t)}
         </p>}
       </div>
       {/* Stopped by the watchdog: it may run fine once started again, and the person decides. */}

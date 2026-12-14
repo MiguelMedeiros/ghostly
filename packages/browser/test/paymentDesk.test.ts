@@ -259,9 +259,13 @@ describe("paying a contact's request, never twice", () => {
       await before.desk.start();
       before.allowed.cashu = false;
       before.lightning.pay.mockReturnValue(new Promise<boolean>(() => {}));
+      const from = Date.now();
       void before.desk.payRequest({ linkId: "l", paymentId: "r1", confirmedReal: true });
       await vi.waitFor(() => expect(before.lightning.pay).toHaveBeenCalled());
       expect(before.state("r1")).toMatchObject({ state: "pending", lightningPending: true, paidHere: true });
+      // When, by this device's clock: a group says it paid only in the membership it paid in (GroupPayments).
+      expect(before.state("r1")?.paidHereAt).toBeGreaterThanOrEqual(from);
+      expect(before.state("r1")?.paidHereAt).toBeLessThanOrEqual(Date.now());
       // A new desk on the same database, as after a restart.
       const after = setup();
       after.allowed.cashu = false;

@@ -1,0 +1,1 @@
+A pasted funding transaction (`escrowFund` `txHex`, CLI `escrow fund --tx-hex`) whose spent coins Esplora can't show has an unknown miner fee, not 0: the call is refused with `invalid_psbt_or_tx` before any owner approval is asked or used, and nothing is broadcast. Before, such a deposit was previewed and approved as paying a fee of 0, and `--max-fee 0` let it go out.

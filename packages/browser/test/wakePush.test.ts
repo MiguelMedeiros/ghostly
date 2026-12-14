@@ -6,6 +6,7 @@ import { GhostlyNode } from "../src/engine/node";
 import { db } from "../src/engine/db";
 import { STORES, transact } from "../src/shared/idb";
 import type { StoredLink, WakeSubscription } from "../src/shared/types";
+import { forgetRelayFirst } from "../src/devices/push";
 import { hostOf } from "./helpers/urlHost";
 
 // covers: push.wake.exchange, push.wake.rate-limit, push.wake.send, push.wake.mute, push.wake.group, push.wake.online
@@ -57,6 +58,7 @@ function contactTarget() {
 }
 
 beforeEach(async () => {
+  forgetRelayFirst();
   await transact([STORES.settings, STORES.links, STORES.messages, STORES.services], (s) => { for (const name of [STORES.settings, STORES.links, STORES.messages, STORES.services]) s[name].clear(); });
 });
 afterEach(async () => { for (const node of nodes.splice(0)) await node.shutdown(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -891,6 +893,29 @@ describe("private groups: a mention wakes a member whose app is closed", () => {
     node["receiveGroupWake"](edge.id, { t: "group-wake", g: "g", w: null });
     // Past six a minute, frames are dropped: the target said within the window stands.
     expect(peerWake()).toEqual(target);
+  });
+
+  it("the same target said again on an edge is not written again, and never draws the group again", async () => {
+    const node = engine();
+    const edge = await addEdge(node, "g", memberKey(), edgeLink());
+    const { target } = contactTarget();
+    const w = { e: target.endpoint, p: target.p256dh, a: target.auth, vp: target.vapid.publicKey, vk: target.vapid.privateKey, k: target.token };
+    const writes = vi.spyOn(node["storage"], "patchLink");
+    const drawn = vi.spyOn(node as never as { chatChanged(linkId: string): void }, "chatChanged");
+    const wakeWrites = () => writes.mock.calls.filter(([id, patch]) => id === edge.id && "peerWake" in patch).length;
+    node["receiveGroupWake"](edge.id, { t: "group-wake", g: "g", w });
+    // The same target held with its members in another order (a row read back) is still the same.
+    const live = node["links"].get(edge.id)!;
+    live.stored = { ...live.stored, peerWake: Object.fromEntries(Object.entries(live.stored.peerWake!).reverse()) as never };
+    node["receiveGroupWake"](edge.id, { t: "group-wake", g: "g", w });
+    expect(wakeWrites()).toBe(1);
+    node["receiveGroupWake"](edge.id, { t: "group-wake", g: "g", w: { ...w, k: newWakeToken() } });
+    expect(wakeWrites()).toBe(2);
+    node["receiveGroupWake"](edge.id, { t: "group-wake", g: "g", w: null });
+    node["receiveGroupWake"](edge.id, { t: "group-wake", g: "g", w: null });
+    expect(wakeWrites()).toBe(3);
+    expect(node["links"].get(edge.id)!.stored.peerWake).toBeUndefined();
+    expect(drawn).not.toHaveBeenCalledWith(edge.id);
   });
 
   it("a message naming an away member wakes it with its token and nothing else; no mention, a live member or a muted group wakes nobody", async () => {

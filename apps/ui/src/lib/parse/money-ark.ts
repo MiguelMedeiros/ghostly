@@ -1,7 +1,7 @@
 import { bech32m } from "@scure/base";
 import type { WalletNetwork } from "@ghostly/core";
 import { bip21Uri, btcToSats, findBip21 } from "./money-bitcoin";
-import { cut, insideUrl } from "./money-text";
+import { aroundAddress, cut, insideUrl } from "./money-text";
 
 /**
  * An Ark address. Two Ark implementations run beside each other and never pay each other: Arkade (`arkade`,
@@ -83,7 +83,7 @@ export function findArkAddress(text: string): { request: ArkRequest; rest: strin
   }
   for (const match of text.matchAll(ARK_WORD)) {
     const decoded = insideUrl(text, match.index!) ? null : decodeArkAddress(match[0]);
-    if (decoded) return { request: { address: match[0].toLowerCase(), ...decoded }, rest: cut(text, match.index!, match[0].length) };
+    if (decoded) return { request: { address: match[0].toLowerCase(), ...decoded }, rest: aroundAddress(text, match.index!, match[0].length) };
   }
   return null;
 }
