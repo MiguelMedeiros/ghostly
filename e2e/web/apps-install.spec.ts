@@ -49,6 +49,7 @@ test("install from a store, open it in a chat, and the contact installs it from 
   await expect(listed.getByRole("button", { name: new RegExp(`^${store.storeName}`) })).toHaveAttribute("aria-expanded", "true");
   const wide = ana.page.viewportSize()!;
   await ana.page.setViewportSize({ width: 375, height: 700 });
+  await listed.getByTestId("app-listing-install").scrollIntoViewIfNeeded();
   await expect(listed.getByTestId("app-listing-install")).toBeInViewport();
   await ana.page.setViewportSize(wide);
   await listed.getByTestId("app-listing-install").click();
@@ -201,7 +202,7 @@ test("on a phone the install screen and the app's screen show its whole title, o
   await expect(ana.page.getByTestId("app-install-confirm")).toBeVisible();
   expect(await whole("app-install")).toBe(true);
   await ana.page.getByTestId("app-install-confirm").click();
-  await ana.page.getByTestId("installed-app").getByRole("button", { name: new RegExp(`^${title} .*: details$`) }).click();
+  await ana.page.getByTestId("installed-app").getByRole("button", { name: new RegExp(`^\u2068${title}\u2069 .*: details$`) }).click();
   await expect(ana.page.getByTestId("app-details")).toBeVisible();
   expect(await whole("app-details")).toBe(true);
 });

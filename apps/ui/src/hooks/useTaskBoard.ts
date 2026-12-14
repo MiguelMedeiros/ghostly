@@ -5,7 +5,7 @@ import type { RoutineCard, TaskCard } from "@ghostly/core";
 import { useI18n } from "../contexts/I18nContext";
 import { faceCandidates, faceChoice, shownContactName, useFaceChoices, type ContactFace } from "../components/identities/contactFace";
 import type { MemberFaceOf } from "../components/chat/SenderAvatar";
-import { authorName, groupPath, memberPhoto } from "../lib/groups";
+import { authorName, groupPath, memberPhoto, othersName } from "../lib/groups";
 import { contactTag } from "../lib/publicKeyLabel";
 import { sameValue } from "../lib/sameValue";
 import { listShownSessions } from "../lib/storage";
@@ -189,9 +189,49 @@ function boardChats(): BoardChats {
   return chats;
 }
 
-/** Who sent a card, across the profile's chats and groups (`cardSenders`): the same function until a chat or a name changes. */
+type SenderChats = { links: Parameters<typeof cardSenders>[0]; groups: Parameters<typeof cardSenders>[1] };
+
+/**
+ * What `cardSenders` reads for these rows, and only that: their chats, their groups with the members who sent a card
+ * there, and those members' chats with me. The way to the board is drawn for every profile; it read every chat and
+ * every member of every group at each engine state, with no card at all: 0.8 ms a state with 200 chats and five
+ * communities of 256, 2.5 ms with 500 chats and twenty.
+ */
+function senderChatsOf(state: EngineState | null, rows: readonly CardIndexRow[]): SenderChats {
+  const chats = new Set<string>(), authors = new Map<string, Set<string>>();
+  for (const row of rows) {
+    if (!row.linkId.startsWith("group:")) { chats.add(row.linkId); continue; }
+    const sent = authors.get(row.linkId);
+    if (sent) sent.add(row.member ?? row.sender); else authors.set(row.linkId, new Set([row.member ?? row.sender]));
+  }
+  const groups: SenderChats["groups"][number][] = [];
+  for (const group of authors.size ? state?.groups ?? [] : []) {
+    const sent = authors.get(`group:${group.id}`);
+    if (!sent) continue;
+    const memberLinks = Object.fromEntries(Object.entries(group.memberLinks).filter(([, key]) => sent.has(key)));
+    for (const linkId of Object.keys(memberLinks)) chats.add(linkId);
+    const formerNames = group.formerNames && Object.fromEntries(Object.entries(group.formerNames).filter(([key]) => sent.has(key)));
+    groups.push({ id: group.id, memberLinks, ...(formerNames && { formerNames }), members: group.members.filter((m) => sent.has(m.key)).map((m) => ({ key: m.key, nick: m.nick })) });
+  }
+  const links = chats.size ? (state?.links ?? []).filter((l) => chats.has(l.id)).map((l) => ({ id: l.id, peerPubKeyZ32: l.peerPubKeyZ32, peerNick: l.peerNick })) : [];
+  return { links, groups };
+}
+
+let sendersFrom: { state: EngineState | null; rows: readonly CardIndexRow[] } | undefined;
+let senderChats: SenderChats = { links: [], groups: [] };
+/** `senderChatsOf` now: the same object until what it reads changes. */
+function senderChatsNow(rows: readonly CardIndexRow[]): SenderChats {
+  if (sendersFrom?.state === engine.state && sendersFrom.rows === rows) return senderChats;
+  sendersFrom = { state: engine.state, rows };
+  const next = senderChatsOf(engine.state, rows);
+  if (!sameValue(next, senderChats)) senderChats = next;
+  return senderChats;
+}
+
+/** Who sent a card, across the profile's chats and groups (`cardSenders`): the same function until a card's chat or sender changes. */
 export function useCardSenders(): (entry: Pick<BoardEntry, "linkId" | "author">) => CardSender {
-  const { links, groups } = useSyncExternalStore(subscribeEngine, boardChats);
+  const rows = useCardIndex();
+  const { links, groups } = useSyncExternalStore(subscribeEngine, () => senderChatsNow(rows));
   return useMemo(() => cardSenders(links, groups), [links, groups]);
 }
 
@@ -224,7 +264,7 @@ export function useTaskBoard(): TaskBoardData {
   return useMemo(() => {
     const groupOf = new Map(groups.map((g) => [`group:${g.id}`, g]));
     /** A 1:1 chat's contact as its chat names and shows them, per chat. */
-    const peerOf = new Map<string, { session: BoardSession; key: string; name: string; picture?: string }>();
+    const peerOf = new Map<string, { session: BoardSession; key: string; name: string; faceName: string; picture?: string }>();
     const face = (link: BoardLink) => {
       const choice = faceChoice(link.peerPubKeyZ32);
       return choice && choice !== "none" ? link.faces.find((f) => f.provider === choice.provider && f.subject === choice.subject) : undefined;
@@ -233,8 +273,10 @@ export function useTaskBoard(): TaskBoardData {
       const session = sessions.find((s) => s.peerPubKeyB64 === link.peerPubKeyZ32);
       if (!session) continue;
       const shown = face(link);
-      const name = shownContactName({ nickname: session.label, face: shown, nick: session.nick ?? link.peerNick, fallback: t("common.unnamedContact", { key: contactTag(session.peerPubKeyB64) }) }).name;
-      peerOf.set(link.id, { session, key: session.peerPubKeyB64, name, picture: shown?.photo ?? link.peerAvatar });
+      const faceName = shownContactName({ nickname: session.label, face: shown, nick: session.nick ?? link.peerNick, fallback: t("common.unnamedContact", { key: contactTag(session.peerPubKeyB64) }) }).name;
+      // A contact who calls themselves "You" is quoted, as a group member is (`authorName`): their cards never read as mine.
+      // Their face's initial is still their name's own first letter, not the quote mark.
+      peerOf.set(link.id, { session, key: session.peerPubKeyB64, name: othersName(faceName, t), faceName, picture: shown?.photo ?? link.peerAvatar });
     }
     const known = new Set([...peerOf.keys(), ...groupOf.keys()]);
     const senderOf = cardSenders(links, groups);
@@ -275,7 +317,7 @@ export function useTaskBoard(): TaskBoardData {
           return { key: entry.author, name: member?.nick || group.formerNames?.[entry.author] || "", ...(picture && { picture }) };
         }
         const peer = peerOf.get(entry.linkId);
-        return peer && { key: peer.key, name: peer.name, ...(peer.picture && { picture: peer.picture }) };
+        return peer && { key: peer.key, name: peer.faceName, ...(peer.picture && { picture: peer.picture }) };
       },
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `choices` counts the changes of how a contact is shown

@@ -3,13 +3,26 @@ import { localAccessPattern } from "@ghostly/browser/host";
 import { databaseExists } from "@ghostly/browser/backup/database";
 import { listProfiles, namespaceOf } from "../../ui/src/lib/profiles";
 import { databaseFor, pageNamespace } from "./profile";
-import { ALLOWED_PREFIX, allowedKey, allowedOrigins, disallowLocalOrigin } from "./localAllowList";
+import { ALLOWED_PREFIX, allowedKey, allowedOrigins, allowLocalOrigin, disallowLocalOrigin } from "./localAllowList";
 
 /**
  * Chrome's optional host permissions for this machine's apps (`http://127.0.0.1/*`). One is granted per host, for
  * every port of it, and every profile of the extension has the same ones: a pattern goes back only once no app any
- * profile shares is at that host, whatever its port.
+ * profile shares is at that host, whatever its port. The three loopback names go as one host (`localAccessPatterns`).
  */
+
+const LOOPBACK = ["localhost", "127.0.0.1", "[::1]"];
+
+/**
+ * What Allow asks Chrome for, and gives back, for `pattern`: a loopback name's comes with the other two's, same scheme.
+ * An app shared at `localhost:3400` may redirect to its own base URL on `127.0.0.1:3400`; the peer follows it, and
+ * without that host's permission CORS fails the hop before its answer is read. The peer still starts a request only at
+ * an address on its profile's list (localAllowList.ts), and keeps a redirect's answer only for the same app.
+ */
+export function localAccessPatterns(pattern: string): string[] {
+  const url = new URL(pattern);
+  return LOOPBACK.includes(url.hostname) ? LOOPBACK.map((name) => `${url.protocol}//${name}/*`) : [pattern];
+}
 
 /** The apps one profile shares, read from its peer database (`services`, kept unsealed) without starting it. */
 async function sharedTargets(dbName: string): Promise<string[]> {
@@ -37,7 +50,9 @@ async function patternsInUse(): Promise<Set<string>> {
   const used = new Set<string>();
   for (const profile of listProfiles()) {
     for (const target of await sharedTargets(databaseFor(namespaceOf(profile.id)))) {
-      try { used.add(localAccessPattern(parseLocalTarget(target).origin)); } catch { /* a target that no longer parses needs nothing */ }
+      try {
+        for (const pattern of localAccessPatterns(localAccessPattern(parseLocalTarget(target).origin))) used.add(pattern);
+      } catch { /* a target that no longer parses needs nothing */ }
     }
   }
   return used;
@@ -57,24 +72,37 @@ async function locked<T>(task: () => Promise<T>): Promise<T> {
   return locks ? await locks.request(LOCK, task) : task();
 }
 
-/** Gives back those of `patterns` no profile needs. A profile that could not be read keeps them all: asking again costs a prompt. */
+/**
+ * Gives back those of `patterns` (with their loopback siblings) that Chrome holds and no profile needs. A profile that
+ * could not be read keeps them all: asking again costs a prompt.
+ */
 function release(patterns: string[]): Promise<void> {
   if (!patterns.length) return Promise.resolve();
   return locked(async () => {
     let used: Set<string>;
     try { used = await patternsInUse(); } catch { return; }
-    const unused = [...new Set(patterns)].filter((pattern) => !used.has(pattern));
+    const { origins = [] } = await chrome.permissions.getAll();
+    const held = new Set(origins);
+    const unused = [...new Set(patterns.flatMap(localAccessPatterns))].filter((pattern) => held.has(pattern) && !used.has(pattern));
     if (unused.length) await chrome.permissions.remove({ origins: unused });
   });
 }
 
+/** Puts `origin` on profile `ns`'s list (localAllowList.ts) while no prune of the lists runs in the middle. */
+export function allowLocalAccess(ns: string, origin: string): Promise<void> {
+  return locked(() => allowLocalOrigin(ns, origin));
+}
+
 /**
  * A share's `addService`, once Chrome said yes to `pattern`: run while no page can give the pattern back, and only if
- * Chrome still holds it (another tab may have given it back after the yes). False: it was not run, ask again.
+ * Chrome still holds it (another tab may have given it back after the yes). False: it was not run, ask again. The
+ * address goes on this page's profile's list next to its app, so a prune in another tab sees both or neither: one
+ * that read the apps before the app and the list after the Allow would take it off again.
  */
-export function withLocalAccess(pattern: string, task: () => Promise<void>): Promise<boolean> {
+export function withLocalAccess(pattern: string, origin: string, task: () => Promise<void>): Promise<boolean> {
   return locked(async () => {
-    if (!(await chrome.permissions.contains({ origins: [pattern] }))) return false;
+    if (!(await chrome.permissions.contains({ origins: localAccessPatterns(pattern) }))) return false;
+    await allowLocalOrigin(pageNamespace(), origin);
     await task();
     return true;
   });
@@ -86,20 +114,31 @@ export async function forgetLocalAccess(origin: string): Promise<void> {
   await release([localAccessPattern(origin)]);
 }
 
-/** Each listed profile keeps only the addresses it still shares an app at; a profile gone keeps none. */
-async function pruneAllowed(): Promise<void> {
-  const kept: Record<string, string[]> = {};
-  for (const profile of listProfiles()) {
-    const ns = namespaceOf(profile.id);
-    const shared = new Set<string>();
-    for (const target of await sharedTargets(databaseFor(ns))) {
-      try { shared.add(parseLocalTarget(target).origin); } catch { /* a target that no longer parses is reached nowhere */ }
+/**
+ * Each listed profile keeps only the addresses it still shares an app at; a profile gone keeps none. Under the lock a
+ * share allows and adds its app in, and each list is read again right before it is written, losing only what was pruned.
+ */
+function pruneAllowed(): Promise<void> {
+  return locked(async () => {
+    const pruned = new Map<string, Set<string>>();
+    for (const profile of listProfiles()) {
+      const ns = namespaceOf(profile.id);
+      const shared = new Set<string>();
+      for (const target of await sharedTargets(databaseFor(ns))) {
+        try { shared.add(parseLocalTarget(target).origin); } catch { /* a target that no longer parses is reached nowhere */ }
+      }
+      pruned.set(ns, new Set((await allowedOrigins(ns)).filter((origin) => !shared.has(origin))));
     }
-    kept[allowedKey(ns)] = (await allowedOrigins(ns)).filter((origin) => shared.has(origin));
-  }
-  const gone = Object.keys(await chrome.storage.local.get(null)).filter((key) => key.startsWith(ALLOWED_PREFIX) && !(key in kept));
-  await chrome.storage.local.set(kept);
-  if (gone.length) await chrome.storage.local.remove(gone);
+    const kept: Record<string, string[]> = {};
+    for (const [ns, drop] of pruned) {
+      const list = await allowedOrigins(ns);
+      if (list.some((origin) => drop.has(origin))) kept[allowedKey(ns)] = list.filter((origin) => !drop.has(origin));
+    }
+    const listed = new Set([...pruned.keys()].map(allowedKey));
+    const gone = Object.keys(await chrome.storage.local.get(null)).filter((key) => key.startsWith(ALLOWED_PREFIX) && !listed.has(key));
+    if (Object.keys(kept).length) await chrome.storage.local.set(kept);
+    if (gone.length) await chrome.storage.local.remove(gone);
+  });
 }
 
 /** A profile's apps all went (Clear all data, a profile deleted): every local pattern Chrome granted and nobody needs. */

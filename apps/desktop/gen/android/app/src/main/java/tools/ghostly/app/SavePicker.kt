@@ -31,9 +31,12 @@ object SavePicker {
   private val state = SaveState<(SaveState.Save?, ActivityResult) -> Unit>()
   private var launcher: ActivityResultLauncher<Intent>? = null
 
-  /** From MainActivity's onCreate, before it starts: the launcher, and the save a process Android ended kept. */
+  /**
+   * From MainActivity's onCreate, before it starts: the launcher, and the save a process Android ended kept. With no
+   * saved state the slot is freed even when this process held it: the picker went with the task swiped away.
+   */
   fun register(activity: ComponentActivity, saved: Bundle?) {
-    if (saved != null) state.restore { saved.getString(it) }
+    state.restore { saved?.getString(it) }
     val context = activity.applicationContext
     launcher = activity.activityResultRegistry.register(KEY, activity, ActivityResultContracts.StartActivityForResult()) {
       answered(context, it)
