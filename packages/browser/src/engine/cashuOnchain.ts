@@ -364,6 +364,12 @@ const GENESIS_BY_NETWORK: Record<BitcoinNetwork, readonly string[]> = {
   regtest: [REGTEST_GENESIS],
 };
 
+/** Block 1 of the signets that share block 0: it tells public signet from Mutinynet (`/block-height/1`). */
+const BLOCK_1_BY_NETWORK: Partial<Record<BitcoinNetwork, string>> = {
+  signet: "00000086d6b2636cb2a392d45edc4ec544a10024d30141c9adf4bfd9de533b53",
+  mutinynet: "000002855893a0a9b24eaffc5efc770558a326fee4fc10c9da22fc19cd2954f9",
+};
+
 /** Path segments that name a test network on a shared explorer host (`mempool.space/testnet4/api`, `/api/signet`). */
 const TEST_NETWORK_PATH = /(?:^|\/)(?:testnet|testnet3|testnet4|signet|mutinynet|regtest)(?:\/|$)/i;
 /** Public Mainnet Esplora hosts: their API outside a test-network path serves Mainnet. */
@@ -675,7 +681,7 @@ export class CashuOnchainManager {
    * The block 0 hash each Esplora server answered, asked once per run. A server that could not be asked is not kept:
    * it is left out until a later read gets its answer.
    */
-  private readonly esploraGeneses = new Map<string, Promise<string | undefined>>();
+  private readonly esploraBlockHashes = new Map<string, Promise<string | undefined>>();
 
   constructor(
     private readonly host: CashuWalletOnchainHost,
@@ -718,7 +724,7 @@ export class CashuOnchainManager {
     // A start asks every stored withdrawal at once, whatever pace an earlier run had reached.
     this.recoveryPaces = undefined;
     this.recoveryMarks.clear();
-    this.esploraGeneses.clear();
+    this.esploraBlockHashes.clear();
     void this.recoverPendingOnchainSwaps().catch(() => {});
   }
 
@@ -964,13 +970,21 @@ export class CashuOnchainManager {
 
   /**
    * The servers of `esploraUrls`, in their order, that are on `bitcoinNetwork`'s chain: each answers its block 0 once
-   * per run (`/block-height/0`). One on another chain is left out for the run; one that could not be asked is left out
-   * of this read and asked again by the next. None left: nothing is read from Esplora, as when every server is down.
+   * per run (`/block-height/0`), and a signet's server its block 1 too (`BLOCK_1_BY_NETWORK`). One on another chain is
+   * left out for the run; one that could not be asked is left out of this read and asked again by the next. None left:
+   * nothing is read from Esplora, as when every server is down.
    */
   private async esplorasOnChain(esploraUrls: readonly string[], bitcoinNetwork: BitcoinNetwork): Promise<string[]> {
     const wanted = GENESIS_BY_NETWORK[bitcoinNetwork];
-    const answers = await Promise.all(esploraUrls.map((esplora) => this.esploraGenesis(esplora)));
-    return esploraUrls.filter((_, i) => answers[i] !== undefined && wanted.includes(answers[i]));
+    const block1 = BLOCK_1_BY_NETWORK[bitcoinNetwork];
+    const onChain = await Promise.all(
+      esploraUrls.map(async (esplora) => {
+        const genesis = await this.esploraBlockHash(esplora, 0);
+        if (genesis === undefined || !wanted.includes(genesis)) return false;
+        return block1 === undefined || (await this.esploraBlockHash(esplora, 1)) === block1;
+      }),
+    );
+    return esploraUrls.filter((_, i) => onChain[i]);
   }
 
   /** The Esplora servers a stored withdrawal is read from: its own (or its network's defaults) that are on its chain. */
@@ -978,36 +992,48 @@ export class CashuOnchainManager {
     return this.esplorasOnChain(swap.esploraUrls ?? DEFAULT_ESPLORA_URLS[swap.bitcoinNetwork], swap.bitcoinNetwork);
   }
 
-  private esploraGenesis(esplora: string): Promise<string | undefined> {
-    const known = this.esploraGeneses.get(esplora);
+  private esploraBlockHash(esplora: string, height: number): Promise<string | undefined> {
+    const key = `${height}@${esplora}`;
+    const known = this.esploraBlockHashes.get(key);
     if (known) return known;
-    const asked = boundedFetch(this.fetcher, `${esplora}/block-height/0`, {}, 6_000)
+    const asked = boundedFetch(this.fetcher, `${esplora}/block-height/${height}`, {}, 6_000)
       .then((res) => {
         const hash = res.body.trim().toLowerCase();
         return res.status === 200 && /^[0-9a-f]{64}$/.test(hash) ? hash : undefined;
       })
       .catch(() => undefined)
       .then((hash) => {
-        if (hash === undefined && this.esploraGeneses.get(esplora) === asked) this.esploraGeneses.delete(esplora);
+        if (hash === undefined && this.esploraBlockHashes.get(key) === asked) this.esploraBlockHashes.delete(key);
         return hash;
       });
-    this.esploraGeneses.set(esplora, asked);
+    this.esploraBlockHashes.set(key, asked);
     return asked;
   }
 
+  /** The highest tip the servers answer: how close a timeout is, which one server can't hide by answering low. */
   private async fetchCurrentBlockHeight(esploraUrls: readonly string[]): Promise<number | undefined> {
-    for (const esplora of esploraUrls) {
-      try {
-        const res = await boundedFetch(this.fetcher, `${esplora}/blocks/tip/height`, {}, 6_000);
-        if (res.status === 200) {
+    return (await this.fetchChainTips(esploraUrls))?.highest;
+  }
+
+  /**
+   * The tip each server of `esploraUrls` answers, all asked at once: `highest` says how close a timeout is, `lowest`
+   * is a claim's lock time, so one server answering a tip past the real one can't keep the claim out of the next block.
+   */
+  private async fetchChainTips(esploraUrls: readonly string[]): Promise<{ highest: number; lowest: number } | undefined> {
+    const tips = await Promise.all(
+      esploraUrls.map(async (esplora) => {
+        try {
+          const res = await boundedFetch(this.fetcher, `${esplora}/blocks/tip/height`, {}, 6_000);
+          if (res.status !== 200) return undefined;
           const height = Number(res.body.trim());
-          if (Number.isSafeInteger(height) && height >= 0) return height;
+          return Number.isSafeInteger(height) && height >= 0 ? height : undefined;
+        } catch {
+          return undefined;
         }
-      } catch {
-        // Try next Esplora source.
-      }
-    }
-    return undefined;
+      }),
+    );
+    const heights = tips.filter((h): h is number => h !== undefined);
+    return heights.length ? { highest: Math.max(...heights), lowest: Math.min(...heights) } : undefined;
   }
 
   private async fetchBoltzPairInfo(boltzUrl: string): Promise<BoltzReversePairInfo> {
@@ -2116,6 +2142,7 @@ export class CashuOnchainManager {
             preimageHex: params.preimageHex,
             claimSecretKeyHex: params.claimSecretKeyHex,
             tipHeight: found.tipHeight,
+            lockTimeHeight: found.lockTimeHeight,
             meltPromise,
             getMeltActualSpentSats: () => meltActualSpentSats,
           });
@@ -2268,10 +2295,12 @@ export class CashuOnchainManager {
     swap: StoredOnchainSwap,
     verifiedTree: VerifiedBoltzReverseSwapTree,
     signal?: AbortSignal,
-  ): Promise<{ utxo?: BoltzLockupUtxo; tipHeight?: number; terminalFailure?: string }> {
+  ): Promise<{ utxo?: BoltzLockupUtxo; tipHeight?: number; lockTimeHeight?: number; terminalFailure?: string }> {
     const esploraUrls = await this.swapEsploras(swap);
     const boltzUrl = swap.boltzUrl;
-    const tipHeight = await this.fetchCurrentBlockHeight(esploraUrls);
+    const tips = await this.fetchChainTips(esploraUrls);
+    const tipHeight = tips?.highest;
+    const lockTimeHeight = tips?.lowest;
     this.unconfirmedLockups.delete(swap.id);
     let lockupUnconfirmed = false;
 
@@ -2311,6 +2340,7 @@ export class CashuOnchainManager {
                   scriptPubKeyHex: verifiedTree.scriptPubKeyHex,
                 },
                 tipHeight,
+                lockTimeHeight,
               };
             }
             if (matches.length > 0) lockupUnconfirmed = true;
@@ -2396,7 +2426,7 @@ export class CashuOnchainManager {
               signal,
             });
             if (verifiedOnEsplora.utxo) {
-              return { utxo: verifiedOnEsplora.utxo, tipHeight };
+              return { utxo: verifiedOnEsplora.utxo, tipHeight, lockTimeHeight };
             }
             if (verifiedOnEsplora.unconfirmed) lockupUnconfirmed = true;
           }
@@ -2422,7 +2452,7 @@ export class CashuOnchainManager {
           signal,
         });
         if (verifiedOnEsplora.utxo) {
-          return { utxo: verifiedOnEsplora.utxo, tipHeight };
+          return { utxo: verifiedOnEsplora.utxo, tipHeight, lockTimeHeight };
         }
         if (verifiedOnEsplora.unconfirmed) lockupUnconfirmed = true;
       }
@@ -2675,6 +2705,8 @@ export class CashuOnchainManager {
     preimageHex: string;
     claimSecretKeyHex: string;
     tipHeight?: number;
+    /** The lowest tip the servers answer (`fetchChainTips`): the claim's lock time when below the timeout block. */
+    lockTimeHeight?: number;
     forceFeeRateSatPerVb?: number;
     meltPromise?: Promise<{ outcome: "paid" | "pending" | "unpaid"; actualSpentSats?: number; error?: unknown }>;
     getMeltActualSpentSats?: () => number | undefined;
@@ -2731,8 +2763,10 @@ export class CashuOnchainManager {
           );
         }
         const safeLockTime =
-          params.tipHeight !== undefined && params.tipHeight > 0 && params.tipHeight < params.verifiedTree.timeoutBlockHeight
-            ? params.tipHeight
+          params.lockTimeHeight !== undefined &&
+          params.lockTimeHeight > 0 &&
+          params.lockTimeHeight < params.verifiedTree.timeoutBlockHeight
+            ? params.lockTimeHeight
             : 0;
         const built = buildBoltzReverseClaimTx({
           verifiedTree: params.verifiedTree,
@@ -2868,41 +2902,38 @@ export class CashuOnchainManager {
   ): Promise<void> {
     const errors: string[] = [];
     const wantedTxid = expectedTxid.trim().toLowerCase();
-    let esploraAccepted = false;
 
     // Broadcast to independent Esplora endpoints FIRST so a rogue Boltz server cannot harvest `preimage`
-    // without an on-chain/mempool-accepted claim transaction.
-    for (const esplora of esploraUrls) {
-      try {
-        const res = await boundedFetch(
-          this.fetcher,
-          `${esplora}/tx`,
-          {
-            method: "POST",
-            headers: { "content-type": "text/plain" },
-            body: txHex,
-          },
-          this.httpTimeoutMs,
-        );
-        const trimmed = res.body.trim().toLowerCase();
-        if (res.status === 200 && trimmed === wantedTxid) {
-          esploraAccepted = true;
-          break;
-        }
-        if (res.status === 400 && isAlreadyInChainOrMempool(res.body)) {
-          const verified = await this.checkEsploraTxStatus(wantedTxid, [esplora]);
-          if (verified.seen) {
-            esploraAccepted = true;
-            break;
+    // without an on-chain/mempool-accepted claim transaction. Every server gets it: one that answers it took the claim
+    // but keeps it to itself can't hold it back from the others' mempools.
+    const accepted = await Promise.all(
+      esploraUrls.map(async (esplora) => {
+        try {
+          const res = await boundedFetch(
+            this.fetcher,
+            `${esplora}/tx`,
+            {
+              method: "POST",
+              headers: { "content-type": "text/plain" },
+              body: txHex,
+            },
+            this.httpTimeoutMs,
+          );
+          const trimmed = res.body.trim().toLowerCase();
+          if (res.status === 200 && trimmed === wantedTxid) return true;
+          if (res.status === 400 && isAlreadyInChainOrMempool(res.body)) {
+            const verified = await this.checkEsploraTxStatus(wantedTxid, [esplora]);
+            if (verified.seen) return true;
           }
+          errors.push(`Esplora (${new URL(esplora).host}) HTTP ${res.status}: ${cleanErrorMessage(res.body)}`);
+        } catch (error) {
+          errors.push(`Esplora (${new URL(esplora).host}): ${cleanErrorMessage(error)}`);
         }
-        errors.push(`Esplora (${new URL(esplora).host}) HTTP ${res.status}: ${cleanErrorMessage(res.body)}`);
-      } catch (error) {
-        errors.push(`Esplora (${new URL(esplora).host}): ${cleanErrorMessage(error)}`);
-      }
-    }
+        return false;
+      }),
+    );
 
-    if (!esploraAccepted) {
+    if (!accepted.includes(true)) {
       throw new CashuOnchainSwapError(
         "network_unreachable",
         `Claim transaction broadcast was not accepted by Esplora (${errors.join("; ") || "no Esplora endpoint answered"})`,
@@ -2924,34 +2955,45 @@ export class CashuOnchainManager {
     }
   }
 
+  /**
+   * A transaction's status across `esploraUrls`: seen (or confirmed) only when two servers say so, or the one server
+   * when there is only one, so a single server can't stop a claim's rebroadcast or end its watch. Not seen sends the
+   * caller on to the lockup's own outputs, which a claim that is out still shows.
+   */
   private async checkEsploraTxStatus(
     txid: string,
     esploraUrls: readonly string[],
   ): Promise<{ seen: boolean; confirmed: boolean; blockHeight?: number }> {
-    let seenUnconfirmed = false;
-    for (const esplora of esploraUrls) {
-      try {
-        const res = await boundedFetch(this.fetcher, `${esplora}/tx/${txid}/status`, {}, 8_000);
-        if (res.status !== 200) continue;
-        const parsed = parseJsonSafe(res.body, "Esplora /tx/status") as {
-          confirmed?: unknown;
-          block_height?: unknown;
-        };
-        if (parsed?.confirmed === true) {
-          const blockHeight =
-            typeof parsed.block_height === "number" && Number.isSafeInteger(parsed.block_height)
-              ? parsed.block_height
-              : undefined;
-          return { seen: true, confirmed: true, ...(blockHeight !== undefined ? { blockHeight } : {}) };
+    const quorum = Math.min(2, esploraUrls.length);
+    const answers = await Promise.all(
+      esploraUrls.map(async (esplora) => {
+        try {
+          const res = await boundedFetch(this.fetcher, `${esplora}/tx/${txid}/status`, {}, 8_000);
+          if (res.status !== 200) return undefined;
+          const parsed = parseJsonSafe(res.body, "Esplora /tx/status") as {
+            confirmed?: unknown;
+            block_height?: unknown;
+          };
+          if (parsed?.confirmed === true) {
+            const blockHeight =
+              typeof parsed.block_height === "number" && Number.isSafeInteger(parsed.block_height)
+                ? parsed.block_height
+                : undefined;
+            return { confirmed: true, blockHeight };
+          }
+          return parsed?.confirmed === false ? { confirmed: false, blockHeight: undefined } : undefined;
+        } catch {
+          return undefined;
         }
-        if (parsed?.confirmed === false) {
-          seenUnconfirmed = true;
-        }
-      } catch {
-        // Try next Esplora.
-      }
+      }),
+    );
+    const seen = answers.filter((a) => a !== undefined);
+    const confirmed = seen.filter((a) => a.confirmed);
+    if (quorum > 0 && confirmed.length >= quorum) {
+      const blockHeight = confirmed.find((a) => a.blockHeight !== undefined)?.blockHeight;
+      return { seen: true, confirmed: true, ...(blockHeight !== undefined ? { blockHeight } : {}) };
     }
-    return { seen: seenUnconfirmed, confirmed: false };
+    return { seen: quorum > 0 && seen.length >= quorum, confirmed: false };
   }
 
   /**
@@ -3191,7 +3233,8 @@ export class CashuOnchainManager {
           });
           this.host.notifyChanged();
         }
-        const tipHeight = await this.fetchCurrentBlockHeight(esploraUrls);
+        const tips = await this.fetchChainTips(esploraUrls);
+        const tipHeight = tips?.highest;
         this.unconfirmedClaims.set(
           swap.id,
           tipHeight !== undefined && swap.timeoutBlockHeight !== undefined ? swap.timeoutBlockHeight - tipHeight : undefined,
@@ -3221,6 +3264,7 @@ export class CashuOnchainManager {
               preimageHex: secretPayload.preimageHex,
               claimSecretKeyHex: secretPayload.claimSecretKeyHex,
               tipHeight,
+              lockTimeHeight: tips?.lowest,
               forceFeeRateSatPerVb: bumpedRate,
             });
           }
@@ -3257,6 +3301,7 @@ export class CashuOnchainManager {
           preimageHex: secretPayload.preimageHex,
           claimSecretKeyHex: secretPayload.claimSecretKeyHex,
           tipHeight: inspected.tipHeight,
+          lockTimeHeight: inspected.lockTimeHeight,
           ...(urgentRbfRate !== undefined ? { forceFeeRateSatPerVb: urgentRbfRate } : {}),
         });
       }

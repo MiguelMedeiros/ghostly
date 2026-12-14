@@ -3028,4 +3028,160 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     expect(melts).toBe(1);
     await wallet.stop();
   });
+
+  it("19. a claim reads its tip, broadcast and mempool status from every Esplora of the withdrawal, not from the first that answers", async () => {
+    await seedProofs(TEST_MINT, [[25_000, "two-25000"]]);
+    const destAddress = fakeAddress();
+    const boltzUrl = "http://127.0.0.1:9001";
+    // Both on the withdrawal's chain; the first one answers a tip of its choosing and keeps what it is sent to itself.
+    const first = "http://127.0.0.1:47002";
+    const second = "http://127.0.0.1:47003";
+
+    const tip = { [first]: 500, [second]: 500 };
+    const status: Record<string, "unconfirmed" | "evicted"> = { [first]: "unconfirmed", [second]: "unconfirmed" };
+    const received: Record<string, { txid: string; payoutSats: number; lockTime: number }[]> = { [first]: [], [second]: [] };
+    let verifiedTreeFromServer: ReturnType<typeof buildBoltzReverseSwapTree> extends { ok: true; tree: infer T } | { ok: false } ? T : never;
+    let lockupUtxo: { txid: string; vout: number; amountSats: number } | undefined;
+
+    mintControl.createMeltQuoteBolt11.mockImplementation(async (invoice: string) => {
+      const match = /^lnbcrt(\d+)n1/i.exec(invoice);
+      return {
+        quote: "two_melt_q1",
+        request: invoice,
+        amount: Amount.from(match ? Number(match[1]) / 10 : 0),
+        fee_reserve: Amount.from(100),
+        state: "UNPAID",
+        expiry: Math.floor(Date.now() / 1000) + 3600,
+      };
+    });
+    mintControl.completeMelt.mockImplementation(async () => ({
+      quote: { quote: "two_melt_q1", state: "PAID" },
+      change: [],
+      outputData: [],
+    }));
+    mintControl.checkMeltQuoteBolt11.mockResolvedValue({ quote: "two_melt_q1", state: "PAID", change: [] });
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
+      if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
+        return jsonResponse({
+          BTC: {
+            BTC: {
+              hash: "pair_two",
+              limits: { minimal: 1_000, maximal: 10_000_000 },
+              fees: { percentage: 0.5, minerFees: { lockup: 150, claim: 140 } },
+            },
+          },
+        });
+      }
+      if (url === `${boltzUrl}/v2/swap/reverse` && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { invoiceAmount: number; preimageHash: string; claimPublicKey: string };
+        const builtTree = buildBoltzReverseSwapTree({
+          preimageHash: body.preimageHash,
+          claimPublicKey: body.claimPublicKey,
+          refundPublicKey: BOLTZ_REFUND_PK_HEX,
+          timeoutBlockHeight: 550,
+          bitcoinNetwork: "regtest",
+        });
+        if (!builtTree.ok) throw new Error(builtTree.reason);
+        verifiedTreeFromServer = builtTree.tree;
+        const onchainAmount = body.invoiceAmount - Math.ceil(body.invoiceAmount * 0.005) - 150;
+        const lockup = buildLockupRawTx(builtTree.tree.scriptPubKey, onchainAmount);
+        lockupUtxo = { txid: lockup.txid, vout: lockup.vout, amountSats: onchainAmount };
+        // From here on the first server says the tip is one block short of the timeout.
+        tip[first] = 549;
+        return jsonResponse(
+          {
+            id: "boltz_two_swap",
+            invoice: fakeInvoice(body.invoiceAmount, hexToBytes(body.preimageHash)),
+            onchainAmount,
+            timeoutBlockHeight: 550,
+            lockupAddress: builtTree.tree.lockupAddress,
+            refundPublicKey: BOLTZ_REFUND_PK_HEX,
+            swapTree: {
+              claimLeaf: { version: 0xc0, output: builtTree.tree.claimLeaf.scriptHex },
+              refundLeaf: { version: 0xc0, output: builtTree.tree.refundLeaf.scriptHex },
+            },
+          },
+          201,
+        );
+      }
+      if (url === `${boltzUrl}/v2/chain/BTC/transaction` && init?.method === "POST") {
+        return jsonResponse({ id: "relayed" }, 201);
+      }
+      const server = [first, second].find((s) => url.startsWith(`${s}/`));
+      if (!server) throw new Error(`Unexpected fetch URL: ${url}`);
+      if (url === `${server}/fee-estimates`) return jsonResponse({ "3": 2 });
+      if (url === `${server}/blocks/tip/height`) return textResponse(String(tip[server]));
+      if (url.startsWith(`${server}/address/`) && url.endsWith("/utxo")) {
+        return jsonResponse(
+          lockupUtxo
+            ? [{ txid: lockupUtxo.txid, vout: lockupUtxo.vout, value: lockupUtxo.amountSats, status: { confirmed: true, block_height: 499 } }]
+            : [],
+        );
+      }
+      if (lockupUtxo && url === `${server}/tx/${lockupUtxo.txid}/outspend/${lockupUtxo.vout}`) {
+        return jsonResponse({ spent: false });
+      }
+      if (url === `${server}/tx` && init?.method === "POST") {
+        const txHex = String(init.body);
+        const verified = verifyBoltzReverseClaimTx({
+          txHex,
+          verifiedTree: verifiedTreeFromServer!,
+          utxo: { ...lockupUtxo!, scriptPubKeyHex: verifiedTreeFromServer!.scriptPubKeyHex },
+          expectedDestinationAddress: destAddress,
+        });
+        if (!verified.ok) return textResponse("invalid", 400);
+        // The lock time is the last 4 bytes, little-endian.
+        const lockTime = new DataView(hexToBytes(txHex.slice(-8)).buffer).getUint32(0, true);
+        received[server]!.push({ txid: verified.txid, payoutSats: verified.payoutSats, lockTime });
+        return textResponse(verified.txid);
+      }
+      if (url.startsWith(`${server}/tx/`) && url.endsWith("/status")) {
+        if (status[server] === "evicted") return textResponse("Transaction not found", 404);
+        return jsonResponse({ confirmed: false });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+
+    const wallet = new CashuWallet(
+      () => [TEST_MINT],
+      { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
+      () => [TEST_MINT],
+      { fetch: mockFetch as unknown as typeof fetch, pollIntervalMs: 20, watchTimeoutMs: 5_000, recoveryIntervalMs: 60_000 },
+    );
+
+    const firstView = await wallet.withdrawCashuToOnchain({
+      amountSats: 10_000,
+      destination: destAddress,
+      network: "testnet",
+      bitcoinNetwork: "regtest",
+      boltzUrl,
+      esploraUrls: [first, second],
+      feeRateSatPerVb: 2,
+    });
+    expect(firstView.state).toBe("claim_pending");
+    // The claim went to both servers, with a lock time no later than the tip the second one sees: it can be mined now.
+    expect(received[second]).toHaveLength(1);
+    expect(received[second]![0]!.lockTime).toBeLessThanOrEqual(500);
+
+    // The second server lost the claim from its mempool; the first still says it holds it: it goes out again (the
+    // timeout far off, so not as a fee bump).
+    status[second] = "evicted";
+    tip[first] = 500;
+    await wallet.recoverPendingOnchainSwaps({ network: "testnet" });
+    expect(received[second]).toHaveLength(2);
+
+    // Both hold it, the second server's tip is 10 blocks from the timeout and the first one answers a far lower tip:
+    // the claim is fee-bumped.
+    status[second] = "unconfirmed";
+    tip[first] = 400;
+    tip[second] = 540;
+    const before = received[second]!.length;
+    await wallet.recoverPendingOnchainSwaps({ network: "testnet" });
+    expect(received[second]).toHaveLength(before + 1);
+    expect(received[second]!.at(-1)!.payoutSats).toBeLessThan(received[second]![before - 1]!.payoutSats);
+    await wallet.stop();
+  });
 });
