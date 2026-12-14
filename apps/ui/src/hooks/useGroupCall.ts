@@ -360,8 +360,9 @@ function admit(pub: RemoteTrackPublication): void {
  * `GROUP_CALL_MUTED_ABOVE` people. A new url or token leaves the old room first; unmounting leaves it too. `relayOnly`
  * turned on during a call joins the room again under the relay policy, with the microphone and camera as they were. With
  * `e2ee` set, the room is joined sealed with LiveKit's E2EE (a shared key per epoch, `GroupCallKeyProvider`), or not
- * at all: never unsealed. Sealing turned on or off for the group joins the room again; turned on before its key is here
- * (`e2ee` null), the unsealed room is left at once and joined sealed when the key comes, or failed after `KEY_WAIT_MS`.
+ * at all: never unsealed. Sealing turned on or off for the group joins the room again, the microphone and camera as they
+ * were; turned on before its key is here (`e2ee` null), the unsealed room is left at once and joined sealed when the
+ * key comes, or failed after `KEY_WAIT_MS`.
  */
 export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, newest, loadLivekit, sealWaitMs = SEAL_WAIT_MS, keyWaitMs = KEY_WAIT_MS }: UseGroupCallOptions): GroupCall {
   const [state, setState] = useState<Snapshot>(EMPTY);
@@ -574,11 +575,11 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
       clearTimeout(keyTimer);
       wasOn.current = !s.ended;
       if (!s.ended) {
-        // Sealing turned on in the room: joined again sealed with the microphone and camera as they were, through the
-        // wait for its key too (a session with no room yet passes them on).
+        // Sealing turned on or off in the room, or its key gone: joined again with the microphone and camera as they
+        // were, through the wait for its key too (a session with no room yet passes them on).
         const me = s.room?.localParticipant;
         if (!me) carry.current ??= kept;
-        else if (!sealed && seal.current !== undefined) carry.current = { mic: me.isMicrophoneEnabled, camera: me.isCameraEnabled };
+        else if (sealed !== (seal.current !== undefined) || keyed !== !!seal.current) carry.current = { mic: me.isMicrophoneEnabled, camera: me.isCameraEnabled };
       }
       void endSession(s);
       if (session.current === s) session.current = null;

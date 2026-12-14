@@ -8,7 +8,7 @@
 import type { MiniAppLinkedFile } from "@ghostly/core/miniApp";
 import type { LinkedFilesHost } from "../platform";
 import { PICK_AFTER_CANCEL_MS } from "./broker";
-import { sheet, type PickSheetText } from "./webFiles";
+import { randomId, sheet, type PickSheetText } from "./webFiles";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -65,10 +65,12 @@ export function desktopLinkedFiles(invoke: Invoke, space: () => string, text: ()
     /** The system's dialog, once the person clicked for it, and how it answered. */
     let dialog: Promise<MiniAppLinkedFile[]> | undefined;
     let failed: Error | undefined;
-    const open = () => (dialog ??= call<MiniAppLinkedFile[]>("linked_files_pick", { appRef: ref, title: text().ask(app, folder), folder, accept })
+    // Both calls name this pick: the host may run its cancel before the pick itself, which then opens no dialog.
+    const id = randomId();
+    const open = () => (dialog ??= call<MiniAppLinkedFile[]>("linked_files_pick", { appRef: ref, pick: id, title: text().ask(app, folder), folder, accept })
       .catch((error: Error) => { failed = error; throw error; }));
     // The app stopped with its dialog up: whatever the person picks in it is kept for nobody.
-    const stop = () => { if (dialog) void call("linked_files_pick_cancel", { appRef: ref }).catch(() => {}); };
+    const stop = () => { if (dialog) void call("linked_files_pick_cancel", { appRef: ref, pick: id }).catch(() => {}); };
     signal?.addEventListener("abort", stop, { once: true });
     try {
       const picked = await askPerson(app, folder, open, signal);
