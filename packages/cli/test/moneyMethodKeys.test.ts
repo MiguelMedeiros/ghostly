@@ -10,7 +10,9 @@ import { asCliError, type CliError } from "../src/errors";
  * The socket methods that move money (or choose where it may come from) refuse a key they do not take, naming it,
  * before the engine is asked anything. Before, a misspelt key was dropped and the call went ahead with the default: a
  * misspelt `maxFee` on `pay` paid with no fee cap, a misspelt `card` paid from the default card, a misspelt `feeRate`
- * or `waitApproval` on an escrow call signed with the defaults.
+ * or `waitApproval` on an escrow call signed with the defaults. The methods that ask for money, split a disputed escrow,
+ * price a listing or choose where money is received or kept refuse one too: a misspelt `split` opened a dispute asking for
+ * no split, a misspelt `network` asked a contact for test coins.
  */
 
 const INVOICE = "lntbs10n1qqqqqq";
@@ -39,6 +41,11 @@ const TAKES: Record<string, string[]> = {
   "escrow.arbitrate": ["escrow", "chat", "award", "output", "restTo", "proposalId", "feeRate", "maxFeePercent", "esplora", ...GATE],
   "escrow.cancel": ["escrow", "chat", "reason", "force"],
   "escrow.sweep": ["escrow", "toAddress", "chat", "feeRate", "maxFeePercent", "esplora", ...GATE],
+  "escrow.dispute": ["escrow", "chat", "reason", "evidence", "split", "force"],
+  "escrow.market.post": ["chat", "type", "title", "id", "summary", "description", "priceSats", "force"],
+  "chat.request": ["chat", "amount", "memo", "method", "rail", "network", "card", "force"],
+  "wallet.mint.add": ["url", "primary"],
+  "lightning.default": ["card", "network"],
 };
 
 const ADDR = "tb1p0nhum0qksu4ryzq7z03vgvf3hth0j4r8yhtgpcmma8ms704f97wq74qx9k";
@@ -69,6 +76,11 @@ const FULL: Record<string, [command: string, argv: string[]]> = {
   "escrow.arbitrate": ["escrow arbitrate", ["esc_full00001", "--chat", "alice", "--award", "seller", "--output", `${ADDR}:1000`, "--rest-to", ADDR, "--proposal-id", "sp_1", "--fee-rate", "2", "--max-fee-percent", "5", "--esplora", "https://mutinynet.com/api", ...GATE_FLAGS]],
   "escrow.cancel": ["escrow cancel", ["esc_full00001", "--chat", "alice", "--reason", "changed my mind", "--force"]],
   "escrow.sweep": ["escrow sweep", ["esc_full00001", ADDR, "--chat", "alice", "--fee-rate", "2", "--max-fee-percent", "5", "--esplora", "https://mutinynet.com/api", ...GATE_FLAGS]],
+  "escrow.dispute": ["escrow dispute", ["esc_full00001", "--chat", "alice", "--reason", "Not delivered", "--evidence", `proof.png:${HEX64}:10`, "--split", "buyer:1000", "--force"]],
+  "escrow.market.post": ["escrow market post", ["alice", "--type", "offer", "--title", "Logo", "--id", "pls-full1", "--summary", "A logo", "--description", "Two drafts", "--price-sats", "5000", "--force"]],
+  "chat.request": ["chat request", ["alice", "21", "--memo", "lunch", "--method", "cashu", "--rail", "lightning", "--network", "testnet", "--card", "card1", "--force"]],
+  "wallet.mint.add": ["wallet add-mint", ["https://mint.example.com", "--primary"]],
+  "lightning.default": ["lightning default", ["card1", "--network", "testnet"]],
 };
 
 /** A key each method's caller could well have meant (a misspelling, or a near word), and its other keys valid. */
@@ -90,6 +102,13 @@ const MISSPELT: Record<string, Record<string, unknown>> = {
   "escrow.arbitrate": { escrow: "esc_1", outputs: [`${ADDR}:1000`] },
   "escrow.cancel": { escrow: "esc_1", why: "changed my mind" },
   "escrow.sweep": { escrow: "esc_1", toAddress: ADDR, wait_approval: true, autoApproveSats: 0 },
+  // A dispute that asked for no split, a request on Testnet, a listing with no price, a mint not made the primary, the
+  // Testnet card made the default: each went out with exit 0.
+  "escrow.dispute": { escrow: "esc_1", reason: "Not delivered", splits: ["buyer:1000"] },
+  "escrow.market.post": { chat: "alice", type: "offer", title: "Logo", price: 5000 },
+  "chat.request": { chat: "alice", amount: 21, net: "mainnet" },
+  "wallet.mint.add": { url: "https://mint.example.com", isPrimary: true },
+  "lightning.default": { card: "card1", net: "mainnet" },
 };
 
 /** The params a command's flags make, as `ghostly <command>` sends them (main.ts `tableCommand`). */
