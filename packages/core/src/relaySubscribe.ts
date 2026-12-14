@@ -1,4 +1,5 @@
-import { isZ32Key, toBase64, utf8Decode } from "./bytes";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { fromZ32, isZ32Key, toBase64, utf8Decode } from "./bytes";
 import { parseRelayPayload, PKARR_FUTURE_SKEW_MS, RELAY_PAYLOAD_MAX_BYTES, type SignedPacket } from "./pkarr";
 import { DEFAULT_RELAYS, normalizeRelayUrl } from "./relay";
 
@@ -333,6 +334,20 @@ export type VerifyPushFrameResult =
         | "invalid_signature";
     };
 
+const pushableKeys = new Map<string, boolean>();
+const PUSHABLE_KEYS_MAX = 4_096;
+
+/** Whether a relay takes `pubKeyZ32` in a `subscribe`: a canonical Ed25519 point (y < p) not of small order. */
+function isPushableKey(pubKeyZ32: string): boolean {
+  let fit = pushableKeys.get(pubKeyZ32);
+  if (fit === undefined) {
+    try { fit = !ed25519.Point.fromBytes(fromZ32(pubKeyZ32), false).isSmallOrder(); } catch { fit = false; }
+    if (pushableKeys.size >= PUSHABLE_KEYS_MAX) pushableKeys.clear();
+    pushableKeys.set(pubKeyZ32, fit);
+  }
+  return fit;
+}
+
 /**
  * Validates an incoming untrusted push update payload before delivery:
  * canonical 52-char z-base-32 key, active subscription membership, canonical u64 `seq`,
@@ -616,7 +631,9 @@ export class RelayPushSubscriber {
     if (options?.knownSeq !== undefined) {
       this.recordKnownSeq(pubKeyZ32, options.knownSeq);
     }
-    if (this.closed) {
+    // A key no relay accepts (not an Ed25519 point, small order, y >= p) can't be pushed, and a relay refuses the whole
+    // `subscribe` it comes in: sent with the others, it kept every key of the socket unpushed. It is read by polling.
+    if (this.closed || !isPushableKey(pubKeyZ32)) {
       return () => {};
     }
     let callbacks = this.watched.get(pubKeyZ32);
