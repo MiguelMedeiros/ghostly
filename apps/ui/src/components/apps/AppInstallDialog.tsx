@@ -78,7 +78,7 @@ type BuiltIn = "carried" | "installed";
 function runLine(run: AppRunStatus, t: Translate, next: TranslationKey): ReactNode {
   if (run.status === "revoked") return `${stopReason(run, t)}\n${t(next)}`;
   // A store's own words, one line each, as on the listing.
-  if (run.status === "removed") return run.by.length > 0 && run.by.map((b) => <span key={b.store} className="block">{removedLine(b.name, b.reason, t)}</span>);
+  if (run.status === "removed") return run.by.length > 0 && run.by.map((b) => <span key={b.store} className="block">{removedLine(b.name, b.reason, t, b.store)}</span>);
   if (run.status === "needs-files") return t("apps.app.needsFiles");
   return null;
 }

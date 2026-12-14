@@ -217,6 +217,8 @@
   },
   "title": "Apps",
   "view": {
+    "aloneTitle": "{{title}} · app de {{fingerprint}}",
+    "appBy": "App de {{fingerprint}}",
     "back": "Voltar à conversa",
     "beside": "Mostrar a conversa",
     "full": "Largura total",

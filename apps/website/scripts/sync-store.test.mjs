@@ -125,6 +125,8 @@ test("the build does not hold a revocation file it did not keep until a later pu
   // Each publisher keeps its share; B keeps the same files A kept.
   const share = LIMITS.revocationsTotalBytes / 2 / file.length;
   assert.deepEqual(Object.keys(snap.revocations), urls.slice(0, share).map(revoke));
+  // The ones no publisher kept are named: the pages leave out the listings that read them.
+  assert.deepEqual(snap.revocationsUnread, urls.slice(share).map(revoke));
   // The kept files and the reads in flight, not every file A read and did not keep (96 × 4 MiB).
   const bound = LIMITS.revocationsTotalBytes + 16 * file.length;
   assert.ok(most < bound, `held ${Math.round(most / 1048576)} MiB, more than ${bound / 1048576}`);
@@ -271,6 +273,18 @@ test("a read that fails for a moment is tried again, and one that is refused or 
   assert.deepEqual(Object.keys(snap.bundles), [urls[0], urls[1]]);
   assert.deepEqual(snap.problems, [`${urls[2]}: HTTP 404`, `${urls[3]}: HTTP 403`]);
   assert.deepEqual([STORE_URL, ...urls].map((url) => asked.filter((u) => u === url).length), [2, 2, 2, 1, 1]);
+});
+
+test("a revocation file that does not answer is named as unread, and one that is not there is not", async () => {
+  const urls = ["kept", "gone", "busy", "slow"].map((n) => `${RAW}/${n}/a.ghostlyapp`);
+  const served = { ...Object.fromEntries(urls.map((u) => [u, new Uint8Array(8)])), [revoke(urls[0])]: new TextEncoder().encode("[]"), [revoke(urls[2])]: 503 };
+  const { fetcher } = network([{ urls }], served);
+  const snap = await fromStore(async (url, init) => {
+    if (url === revoke(urls[3])) throw new TypeError("fetch failed");
+    return fetcher(url, init);
+  }, { retryDelays: [] });
+  assert.deepEqual(Object.keys(snap.revocations), [revoke(urls[0])]);
+  assert.deepEqual(snap.revocationsUnread, [revoke(urls[2]), revoke(urls[3])]);
 });
 
 test("a read that keeps failing is tried three times, then the build says why", async () => {

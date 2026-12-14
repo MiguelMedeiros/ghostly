@@ -896,15 +896,18 @@ export function parsePlsEscrowBlock(input: string, now = Date.now()): ParsePlsEs
     if (col.type !== "taproot-v0" && col.type !== "taproot-csv-v1") {
       return { ok: false, code: "invalid_collateral_type", reason: `Unsupported collateral.type: ${String(col.type)}` };
     }
-    if (clients.length !== 2 || arbitrators.length < 1) {
-      return { ok: false, code: "invalid_quorum", reason: "Contract must list 2 clients and at least 1 arbitrator" };
+    if (clients.length !== 2 || arbitrators.length !== 1) {
+      return { ok: false, code: "invalid_quorum", reason: "Contract must list 2 clients and 1 arbitrator" };
+    }
+    if (col.arbitratorsQuorum !== undefined && col.arbitratorsQuorum !== 1) {
+      return { ok: false, code: "invalid_quorum", reason: "Contract arbitratorsQuorum must be 1" };
     }
     const claimedAddress = typeof col.multisigAddress === "string" ? col.multisigAddress.trim() : "";
     const spec: PlsEscrowSpec = {
       buyerXonly: String(clients[0] ?? ""),
       sellerXonly: String(clients[1] ?? ""),
       arbitrators: arbitrators.map((a) => String(a)),
-      quorum: typeof col.arbitratorsQuorum === "number" ? col.arbitratorsQuorum : 1,
+      quorum: 1,
       termsHash: String(doc.fileHash ?? ""),
       amountSats: ESCROW_LIMITS.dustSats,
       collateralType: col.type,

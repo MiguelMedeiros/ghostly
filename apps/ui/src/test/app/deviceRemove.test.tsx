@@ -413,15 +413,25 @@ describe("Remove, on the active device", () => {
 
   it("Get them now pressed from the keyboard: fetched, its warning goes and the keyboard focus goes to Remove, not to the page", async () => {
     let fetched!: (set: DeviceSetView) => void;
-    const { user, engine, button } = await toLater(() => new Promise((resolve) => { fetched = resolve; }));
+    const { user, engine, dialog, button } = await toLater(() => new Promise((resolve) => { fetched = resolve; }));
     act(() => button.focus());
     await user.keyboard("{Enter}");
     await screen.findByTestId("device-remove-fetching");
     expect(button).toHaveFocus();
+    // The focus as the warning leaves the page: moved later, by an effect after the commit, a check in between (a
+    // loaded test run, a screen reader) found it on the page.
+    const went = new Promise<Element | null>((resolve) => {
+      const watch = new MutationObserver(() => {
+        if (screen.queryByTestId("device-remove-later")) return;
+        watch.disconnect();
+        resolve(document.activeElement);
+      });
+      watch.observe(dialog, { childList: true, subtree: true });
+    });
     // Fetched: the next read of the set no longer lists them, and the warning goes with the focused button.
     engine.on("deviceSet", () => activeSet());
     await act(async () => { fetched(activeSet()); });
-    await waitFor(() => expect(screen.queryByTestId("device-remove-later")).toBeNull(), { timeout: 5_000 });
+    expect(await went).toBe(screen.getByTestId("device-remove-go"));
     expect(screen.getByTestId("device-remove-go")).toHaveFocus();
   });
 
@@ -451,6 +461,16 @@ describe("the money checklist", () => {
     } as unknown as WalletView;
     expect(lostWalletLines(wallet)).toEqual({ cashu: true, phrase: ["Ark", "USDT", "Breez"], remote: ["My node"] });
     expect(lostWalletLines(undefined)).toEqual({ cashu: false, phrase: [], remote: [] });
+  });
+
+  it("asks to revoke Bitcoin Core's connection, not for a new wallet; BDK stays a phrase wallet", () => {
+    const onchain = (networks: Partial<Record<"mainnet" | "testnet", string>>) => ({
+      wallets: Object.keys(networks).map((network, i) => ({ id: String(i), type: "bitcoin", network, config: {} })),
+      networks: Object.fromEntries(Object.entries(networks).map(([network, providerId]) => [network, { bitcoin: { providerId } }])),
+    } as unknown as WalletView);
+    expect(lostWalletLines(onchain({ mainnet: "bitcoind" }))).toEqual({ cashu: false, phrase: [], remote: ["Bitcoin"] });
+    expect(lostWalletLines(onchain({ testnet: "bdk" }))).toEqual({ cashu: false, phrase: ["Bitcoin"], remote: [] });
+    expect(lostWalletLines(onchain({ mainnet: "bitcoind", testnet: "bdk" }))).toEqual({ cashu: false, phrase: ["Bitcoin"], remote: ["Bitcoin"] });
   });
 
   it("starts with the storage keys only when storage is set up", async () => {

@@ -1,7 +1,7 @@
 import { isZ32Key } from "./bytes";
 import type { Identity } from "./identity";
 import { createRelayPayload, newerPacket, openRelayPayload, parseRelayPayload, PKARR_FUTURE_SKEW_MS, readOwnRelayPayload, RELAY_PAYLOAD_MAX_BYTES, type GhostRecord, type SignedPacket } from "./pkarr";
-import { BATCH_CAPABILITY_TTL_MS, BATCH_MAX_KEYS, BATCH_RESPONSE_OVERHEAD_BYTES, BATCH_WINDOW_MS, BatchCapabilityCache, batchResponseMaxBytes, encodeBatchRequest, isBatchUnsupportedStatus, parseBatchMaxKeysError, parseBatchResponse, type BatchCapabilityState, type BatchKeyResult } from "./relayBatch";
+import { BATCH_CAPABILITY_TTL_MS, BATCH_MAX_KEYS, BATCH_RESPONSE_OVERHEAD_BYTES, BATCH_WINDOW_MS, BatchCapabilityCache, batchResponseMaxBytes, encodeBatchRequest, isBatchKeyRefusal, isBatchUnsupportedStatus, parseBatchMaxKeysError, parseBatchResponse, type BatchCapabilityState, type BatchKeyResult } from "./relayBatch";
 import { RelayBreaker, type DiscoveryStatus, type RelayBreakerOptions, type RelayFailure } from "./relayBreaker";
 import { PUSH_CAPABILITY_TTL_MS, PUSH_COALESCE_MS, PUSH_CONNECT_TIMEOUT_MS, PUSH_MAX_KEYS_PER_CONNECTION, PUSH_RECONNECT_BASE_MS, PUSH_RECONNECT_MAX_MS, RelayPushSubscriber, type PushCapabilityState, type RelayPushCallback, type RelayPushDeliveryMeta, type RelayPushStateEvent, type RelayWebSocketLike, type WatchKeyOptions } from "./relaySubscribe";
 import { DiscoveryBudgetError, isDiscoveryBudgetError, PublishFailedError, publishedNowhere, type DiscoveryChange, type PkarrRequestOptions, type PkarrTransport, type ServerTime } from "./transport";
@@ -1737,6 +1737,9 @@ export class RelayTransport implements PkarrTransport {
           this.answered(relay, { kind: "error", reason: outcome.reason });
         }
         down = true;
+      } else if (outcome.kind === "refused") {
+        // It refused this key only: no cool-down and no strike, or one key put in front of the app stalls every read.
+        this.breaker.cancel(relay);
       }
       // A relay that failed (or held a fallback read) is replaced at once, with no hedge delay.
       ask(false);
@@ -1874,6 +1877,8 @@ export class RelayTransport implements PkarrTransport {
       status = response.status;
       if (response.status === 429) return { kind: "throttled", response };
       if (response.status === 404) return { kind: "missing" };
+      // An answer about this key (an off-curve key draws `400 Invalid public key`), not a failure of the relay.
+      if (response.status >= 400 && response.status < 500 && response.status !== 408) return { kind: "refused", reason: `HTTP ${response.status}` };
       if (!response.ok) throw new Error(`${relay} responded ${response.status}`);
       return { kind: "packet", packet: parseRelayPayload(pubKeyZ32, payload!) };
     } catch {
@@ -2127,6 +2132,14 @@ export class RelayTransport implements PkarrTransport {
         return;
       }
       if (!response.ok || !rawBody) {
+        // One of the keys is refused, not the batch: says nothing of the relay's batch or cap; each key is read alone.
+        if (status === 400 && isBatchKeyRefusal(rawBody)) {
+          this.batchCapability.mark(relay, true, Date.now());
+          this.breaker.cancel(relay);
+          batch.refund?.();
+          this.fallbackBatchToSingle(relay, active, false);
+          return;
+        }
         if (status === 400 || status === 413) {
           const reportedCap = parseBatchMaxKeysError(rawBody);
           if (reportedCap !== null || !batch.isProbe) {
@@ -3169,6 +3182,8 @@ type ReadOutcome =
   | { kind: "missing" }
   | { kind: "throttled"; response: Response }
   | { kind: "failed"; reason: string }
+  /** The relay answered about this key (a 4xx other than 404/408/429): the read fails, the relay is fine. */
+  | { kind: "refused"; reason: string }
   | { kind: "held"; waitMs: number }
   | { kind: "skipped" }
   | { kind: "cancelled" };

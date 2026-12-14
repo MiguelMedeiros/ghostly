@@ -151,8 +151,8 @@ async function tellBuildGone(): Promise<void> {
 // ---------- share target ----------
 
 /**
- * A share held. `for`: the profile of the tab opened for it, once that tab asked to forward it (`share-forward`); from
- * then on only a page of that profile gets it. Null: a tab that did not say its profile. `waits`: no page of it was
+ * A share held. `for`: the profile of the tab opened for it, once that tab asked to forward it (`share-forward`), or the
+ * one a page gave it back for (`share-keep`: the profile it switches to); from then on only a page of that profile gets it. Null: a tab that did not say its profile. `waits`: no page of it was
  * there to forward it to (none yet, or this worker restarted and forgot them): the first that says it is there gets it.
  */
 type Held = { item: SharedItem; done: () => void; kept: boolean; for?: string | null; waits?: boolean };
@@ -183,7 +183,7 @@ let inFront = 0;
  * Holds a share for the page that asks for it, behind those held before; `done` once it is taken or dropped. Full, one
  * a page gives back waited before any posted since: the newest of those is dropped in its place.
  */
-function hold(item: SharedItem, done: () => void, kept = false): void {
+function hold(item: SharedItem, done: () => void, kept = false, profile?: string): void {
   if (held.length >= MAX_HELD_SHARES) {
     const newest = kept ? held.filter((other) => !other.kept).pop() : undefined;
     dropped += 1;
@@ -193,7 +193,7 @@ function hold(item: SharedItem, done: () => void, kept = false): void {
     tellForwarding({ type: "share-none" });
     newest.done();
   }
-  const entry = { item, done, kept };
+  const entry: Held = { item, done, kept, ...(profile !== undefined && { for: profile }) };
   held.splice(kept ? held.filter((other) => other.kept).length : held.length, 0, entry);
   setTimeout(() => {
     if (!held.includes(entry)) return;
@@ -335,8 +335,11 @@ worker.addEventListener("message", (event) => {
     // Those it counted as not kept are told to the next page all the same, with any dropped here.
     const lost = message.dropped;
     if (typeof lost === "number" && Number.isSafeInteger(lost) && lost > 0) dropped += lost;
+    // Only a page of the profile it was given back for takes it: a profile switch carries it to that one, and a tab of
+    // the profile left that takes over meanwhile would send it as that profile.
+    const profile = typeof message.profile === "string" ? message.profile : undefined;
     // The worker stays up while it waits again, as a share just posted does.
-    event.waitUntil(new Promise<void>((resolve) => hold(message.item, resolve, true)));
+    event.waitUntil(new Promise<void>((resolve) => hold(message.item, resolve, true, profile)));
     return;
   }
   const source = event.source;

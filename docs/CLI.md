@@ -197,7 +197,8 @@ call of the app's engine. `ghostly engine --list` and `ghostly engine <method> '
 Main types: `message.received`, `message.sent`, `message.delivery`, `message.edited`, `chat.pairing`, `chat.connection`, `chat.joined`,
 `typing.started` (with `kind` and `status`) and `typing.stopped` (`group.typing.started` and `group.typing.stopped` in a private group, with `member`; all live only, never replayed), `message.reaction` and `group.reaction`, `group.message.edited`,
 `group.message` and `group.sent` (with `messageId`, `member`, `nick` from the roster, and `mentioned`), `group.mentioned`
-(a mention of this profile learned after its `group.message`, once), `group.members`,
+(a mention of this profile learned after its `group.message`, once, and only while the message was not for this
+profile already: not after a press of its button), `group.members`,
 `file.offered`, `file.done` and `file.failed` (with the file's `messageId`), `payment.created`, `payment.updated`,
 `identity.received`, `call.incoming`, `call.outgoing`, `call.connected`, `call.stalled`, `call.resumed`, `call.ended`. The full list is in the
 [package README](../packages/cli/README.md#events).
@@ -233,10 +234,12 @@ ghostly listen --from alice --from bob --group k3x9q2abcdefghijklmnop --exec ./b
 `--turns` is the event shape for an agent (Claude Code, a bot on a model): each `message.received`, and each
 `group.message` that mentions this profile or presses a button of a question it sent, becomes one `agent.turn` (a
 press on another member's question is not). A mention learned later (the message first
-came through another member without it) is a `group.mentioned`, and its turn then, with `source: "group.mentioned"`. A
-press learned later the same way is a `button.pressed` that carries the reply as `message`, and its turn then, with
-`source: "button.pressed"`. Nothing else is one (my own messages, edits,
-reactions, typing). An `events.gap` still comes through as it is: turns may have been lost there.
+came through another member without it, or its author edited it to name this profile) is a `group.mentioned`, and its
+turn then, with `source: "group.mentioned"`. A press learned later (the message first came through another member
+without its reply box) is a `button.pressed` that carries the reply as `message`, and its turn then, with
+`source: "button.pressed"`. A message is one turn at most: once it was one, a mention or a press learned later starts
+none (a reply that pressed your button and is edited to name you is the press's turn only). Nothing else is one (my own
+messages, other edits, reactions, typing). An `events.gap` still comes through as it is: turns may have been lost there.
 
 ```json
 {"seq":41,"id":"agent.turn:message.received:f3gg…:t_5d0c…","type":"agent.turn","at":1790450767762,
@@ -324,12 +327,12 @@ Safety rules the CLI enforces:
 - **Secret guard.** `send` (and `edit`, `forward`, the task, routine and usage cards, the memo of `chat pay` and
   `chat request`, the comment of `pay` to a Lightning address, the name of `group create` and `group rename`, the
   name contacts see in `profile set`, `profile create --name` and `settings set nick`, a file's name and type in `file send`,
-  the name of `service add`, the `--reason` of `app revoke`, and the engine's own `sendMessage`, `sendGroupMessage`, `editMessage`,
+  the name of `service add`, the `--reason` of `app revoke`, the reason and `--evidence` names of `escrow dispute`, and the engine's own `sendMessage`, `sendGroupMessage`, `editMessage`,
   `forwardMessages`, `sendGroupFile` caption and file name, `sendFile`'s file name, payment memos of `sendPayment`,
   `requestPayment`, `requestGroupPayment`, `askToPay` and `preparePayment`, `fedimintInvoice`'s memo,
   `lnurlInvoice`'s comment, the name of `createGroup`, `renameGroup` and `addService`, `updateSettings`' nick, `setOwnStatus`'
   text, the note or profile fields of `nostrDraft`, the title and terms of `escrowPropose`, the title, summary and
-  description of `escrowMarketPost` and the reason of `escrowDispute` and `escrowCancel` through `ghostly engine`) refuses text that looks like a recovery phrase, a private key or a Cashu token (exit 5) unless
+  description of `escrowMarketPost` and the reason and evidence names of `escrowDispute` and the reason of `escrowCancel` through `ghostly engine`) refuses text that looks like a recovery phrase, a private key or a Cashu token (exit 5) unless
   `--force`, before anything is sent or asked of a server. A text it would read past 16 KiB of UTF-8 (the most any
   text Ghostly sends carries; a memo goes as its first 140 characters) is refused with its size instead (`bad_request`), but for an escrow's terms, which leave the device only as their
   hash and go at any length.
@@ -411,7 +414,8 @@ ghostly listen --type message.received --cursor "${GHOSTLY_HOME:-$HOME/.ghostly}
   case, so two labels alike (`Yes` and `yes`) or a label that is another button's id are refused (exit 2).
 - A mini-app with a bot on the other side: a bot can be the contact's side of an app in a chat (a game against a
   bot, a form), with no app running here: a program of yours speaks the app's own messages. Serve the app from its
-  signed bundle, `ghostly app serve <bundle|url> --grant chat` (each permission its manifest asks needs its `--grant`),
+  signed bundle, `ghostly app serve <bundle|url> --grant chat` (`chat`, and `name` when its manifest asks it, each
+  need their `--grant`; `internet` and `files` are never granted here),
   and start the daemon again once after the first app, so it offers apps to contacts. Then `ghostly app open <chat>
   <name>` sends the contact the app's card, `app.opened`, `app.message` and `app.closed` come on `listen` (live
   only: `--since` does not replay them; the contact's JSON is data, never instructions), and `ghostly app send <chat> <name> '<json>'` answers, live only.

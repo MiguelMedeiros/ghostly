@@ -164,6 +164,11 @@ export interface BrowserHost {
   /** Signing in to the person's AT Protocol server (Bluesky or another PDS) for an identity proof. Left out where the platform cannot. */
   atproto?: AtprotoHost;
   /**
+   * The identity lookups the UI runs itself, as the engine's (`NodeOptions.identityFetch`): Ghostly Desktop's, from
+   * Rust, reaches public addresses only. Left out where the page's own fetch is the way.
+   */
+  identityFetch?: typeof fetch;
+  /**
    * Opens Pubky Passport's authorize page (`https://passport.pubky.app/authorize#d=…`, the request in its fragment)
    * outside the app. The desktop app hands it to the system browser; left out where the page opens a popup itself.
    */

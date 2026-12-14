@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from "react";
 import type { Translate } from "../../locales/translate";
 import type { LinkedFilesHost } from "../platform";
+import { storeName } from "./storeName";
 
 /**
  * How to open it. `runAnyway`: the person chose "Run anyway" for a version a store of theirs removed (never a revoked one).
@@ -44,8 +45,9 @@ export function useAppOpener(): AppOpener | null {
  * `unresponsive`: it held its thread past the watchdog's bound, and the page stopped it; it may be opened again.
  * `offline`: it never started, the person being offline (the web runner page never loaded).
  * `focus`: it kept taking the page's focus by script, and the page stopped it (`holdFocus`).
+ * A removal carries the store's name and its key: every store but the official one is named with its fingerprint.
  */
-export type AppTakedown = { why: "revoked" } | { why: "removed"; store: string } | { why: "failed" } | { why: "unresponsive" } | { why: "offline" } | { why: "focus" };
+export type AppTakedown = { why: "revoked" } | { why: "removed"; store: string; key?: string } | { why: "failed" } | { why: "unresponsive" } | { why: "offline" } | { why: "focus" };
 
 /**
  * "Chess was stopped: its maker revoked this version", where the app ran. The line takes the page's direction, so the
@@ -57,7 +59,7 @@ export function takedownText(name: string, takedown: AppTakedown, t: Translate):
   if (takedown.why === "offline") return t("apps.view.stoppedOffline", { title });
   if (takedown.why === "unresponsive") return t("apps.view.stoppedUnresponsive", { title });
   if (takedown.why === "focus") return t("apps.view.stoppedFocus", { title });
-  return takedown.why === "revoked" ? t("apps.view.stoppedRevoked", { title }) : t("apps.view.stoppedRemoved", { title, store: `\u2068${takedown.store}\u2069` });
+  return takedown.why === "revoked" ? t("apps.view.stoppedRevoked", { title }) : t("apps.view.stoppedRemoved", { title, store: takedown.key === undefined ? `\u2068${takedown.store}\u2069` : storeName(takedown.key, takedown.store) });
 }
 
 /** An app running now, as its opener registered it: its ref, the version it runs, whether the person chose Run anyway, and how to stop it. */
@@ -158,7 +160,7 @@ export function onAppInput(listener: () => void): () => void {
   return () => { inputListeners.delete(listener); };
 }
 
-type RunOf = { status: string; by?: readonly { name: string }[] };
+type RunOf = { status: string; by?: readonly { store: string; name: string }[] };
 type InstalledApps = readonly { ref: string; digest: string; run: RunOf; stopped?: readonly { digest: string; run: RunOf }[] }[];
 
 /** Why `ref` at `digest` must not run by `apps`: taken down, or "uninstalled"; null when it may. */
@@ -167,7 +169,10 @@ function takedownOf(apps: InstalledApps, ref: string, digest: string, runAnyway:
   if (!app) return "uninstalled";
   const run = app.digest === digest ? app.run : app.stopped?.find((v) => v.digest === digest)?.run;
   if (run?.status === "revoked") return { why: "revoked" };
-  if (run?.status === "removed" && !runAnyway) return { why: "removed", store: run.by?.[0]?.name ?? "" };
+  if (run?.status === "removed" && !runAnyway) {
+    const by = run.by?.[0];
+    return by ? { why: "removed", store: by.name, key: by.store } : { why: "removed", store: "" };
+  }
   return null;
 }
 

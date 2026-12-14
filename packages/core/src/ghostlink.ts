@@ -1724,6 +1724,11 @@ export class GhostLink {
     const verified = options.params.profile ? verifyPairedSignal(signal, options.params.peerPubKeyZ32,
       this.myPubKeyZ32, credentials?.peerKey, credentials?.requireSignedSignals) : signal;
     if (verified && this.predatesLastSession(verified, sight)) return;
+    // A chat whose transports leave WebRTC out answers no offer: the answer would carry this side's ICE candidates.
+    if (verified && options.params.profile && !this.rtcAllowed() && parseRtcSignal(verified)?.t === "o") {
+      traceLink(this.myPubKeyZ32, "offer-refused", { offer: this.transportOffer() });
+      return;
+    }
     if (verified) void this.dataLink.handleSignal(verified, sight);
     else if (credentials?.peerKey) {
       // The link's records are published under keys derived from the invite: anyone holding a copy of it can put a
@@ -2410,6 +2415,10 @@ export class GhostLink {
    */
   private get ownPreferred(): PairedTransport { return this.automatic ? automaticTransport(this.availableTransports, this.fallback) : this.preferred; }
   private transportOffer(): PairedTransport[] { return transportOrder(this.availableTransports, this.ownPreferred, this.fallback); }
+  /** This side's transports, or a switch both sides agreed, take WebRTC. */
+  private rtcAllowed(): boolean {
+    return this.transportOffer().includes("webrtc/1") || !!this.switcher.pending?.choices.includes("webrtc/1");
+  }
 
   registerEndpoint(endpoint: NativeEndpoint): void {
     if (this.stopped || this.deliveryMode === "dht" || this.quietForTaken || !this.options.params.profile) { void endpoint.close(); return; }
