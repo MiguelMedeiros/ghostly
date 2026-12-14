@@ -903,7 +903,7 @@ export class EventHub {
     else if (transfer.state === "failed") { const key = `file.failed:${id}:${this.now()}`; emit = (messageId) => { told(); this.emit("file.failed", key, { ...fields, messageId, retry: !!transfer.retry }); }; }
     else if (transfer.stage === "asking" && fields.direction === "in") { const key = `file.offered:${id}:${this.now()}`; emit = (messageId) => this.emit("file.offered", key, { ...fields, messageId, room: transfer.room ?? null }); }
     else if (transfer.stage) {
-      const key = `file.stage:${id}:${transfer.stage}:${this.now()}`, stage = { stage: transfer.stage, ...(transfer.pausedBy ? { pausedBy: transfer.pausedBy } : {}) };
+      const key = `file.stage:${id}:${transfer.stage}:${this.now()}`, stage = { stage: transfer.stage, ...(transfer.pausedBy ? { pausedBy: transfer.pausedBy } : {}), ...(transfer.blocked ? { blocked: true } : {}) };
       emit = (messageId) => this.emit("file.stage", key, { ...fields, messageId, ...stage });
     }
     if (emit) this.fileEvent(id, emit, chat ?? (group ? `group:${group}` : null));
@@ -1409,7 +1409,8 @@ function splitState(state: string): [string, number] {
 function chatShape(link: LinkView): ChatShape {
   const view = chatJson(link);
   return {
-    stage: view.stage, live: view.live, transport: view.transport, name: view.name, typing: !!link.peerTyping,
+    // The engine's own stage (`chatJson` drops a `live` one once its session ended): `chat.pairing` says each step once.
+    stage: link.pairingProgress?.stage ?? null, live: view.live, transport: view.transport, name: view.name, typing: !!link.peerTyping,
     typingKind: link.peerTyping ? link.peerTypingKind ?? "typing" : "typing", typingStatus: link.peerTyping ? link.peerTypingStatus ?? null : null, pin: link.pin ?? null,
     peer: view.peer || null,
   };

@@ -15,7 +15,7 @@ import { groupReplyAuthor, readReply, wireReply, type WireReply } from "./replie
 import { readForwarded } from "./forwards";
 import { cardEditNumber, readStatusCard, statusCardBytes, type StatusCard } from "./statusCards";
 import { readGroupFileMeta, type GroupFileMeta } from "./groupFiles";
-import { communityEditFrame, communityMessageAuthor, validEditText } from "./groupEdits";
+import { communityEditFrame, communityMessageAuthor, communityMessageRef, validEditText } from "./groupEdits";
 import { RateWindow, validEditNumber, validRemovalNumber } from "./pairedEdits";
 import { CATCH_UP_PAUSE_MS, CATCH_UP_SLICE, CatchUpAnswers, type CatchUpHandled } from "./catchUp";
 import {
@@ -1016,7 +1016,8 @@ export interface CommunityState {
   nicks: Record<string, string>;
   /**
    * Member → the time of the frame its name in `nicks` came from, or of the moment an edge last said it (`setNick`): a
-   * name from an older frame is not taken. Absent in older states.
+   * name from an older frame is not taken. A time past `COMMUNITY_LIMITS.lastingAheadMs` ahead of my clock is kept, but
+   * gives way to a frame within it. Absent in older states.
    */
   nickAt?: Record<string, number>;
   /** Recent frames from everyone (mine included), oldest first. */
@@ -1031,6 +1032,11 @@ export interface CommunityState {
    * Absent in older states, or for a kind kept before: its frame's time.
    */
   lastingRank?: Record<string, number>;
+  /**
+   * Message id → application frames about it (`CommunitySessionHooks.about`) taken before it came, as `storeKey`s of
+   * frames in `store`, oldest first: handed to the app again with the message (`handEarly`). Absent in older states.
+   */
+  early?: Record<string, string[]>;
   /**
    * Frames of mine no edge took when I said them (none was up), as `e:h16:n`, oldest first: the first member I reach
    * may have joined after I sealed them, and carries them all the same (see `receiveSync`). Absent in older states.
@@ -1125,6 +1131,12 @@ export interface CommunitySessionHooks {
    * frame, but never kept, so it takes no place among those a member back from away gets.
    */
   fleeting?(frame: Record<string, unknown>): boolean;
+  /**
+   * The message an application frame is about (an edit's, a reaction's), by its id. One that comes before its message
+   * is handed to the app again when the message comes: the app holds it in memory a while only, and its frame counts as
+   * taken here, so no catch-up hands it again.
+   */
+  about?(frame: Record<string, unknown>): string | undefined;
   /** An application frame for the group (see `sendApp`). */
   app?(message: CommunityIncomingApp): Promise<void> | void;
   /** A payload another member sealed to me (see `sendPair`). Payloads to others are carried, never opened. */
@@ -2848,6 +2860,7 @@ export class CommunitySession {
     this.onRows.clear();
     delete this.state.lasting;
     delete this.state.lastingRank;
+    delete this.state.early;
     this.state.entry = { key: this.state.entry.key, seedB64: "" };
     this.waiting = []; this.waitingBytes = 0; this.pendingCommits.clear(); this.pendingSecrets.clear();
   }
@@ -3378,7 +3391,13 @@ export class CommunitySession {
         }
         case "group-sync": await this.receiveSync(from, frame as unknown as CommunitySyncFrame); return false;
         case "group-meta": return this.receiveMeta(from, raw);
-        case "group-leave": return this.receiveLeave(frame);
+        case "group-leave": {
+          // Saved now, not within a second: a leaver whose app quit says it no more, so a request lost to a kill
+          // left that member in every roster for good.
+          const took = this.receiveLeave(frame);
+          if (took) await this.persist();
+          return took;
+        }
         case "group-left": return this.receiveLeft(frame);
         case "group-entry": {
           if (frame.to !== this.myKey || !isSealed(frame.s) || frame.x !== this.currentEntryKey()) return false;
@@ -3429,7 +3448,6 @@ export class CommunitySession {
     if (held && !ls3) return false;
     if (!leaveStands({ g: this.id, s, ls, ls3 }, this.ancestry(this.topHash), cp)) return false;
     this.state.pendingLeaves = [...this.state.pendingLeaves.filter(r => r !== held), { s, ls, ...(ls3 ? { ls3 } : {}) }].slice(-COMMUNITY_LIMITS.pendingLeaves);
-    this.persistSoon();
     return true;
   }
 
@@ -3545,9 +3563,13 @@ export class CommunitySession {
     if ([text !== undefined, isObject(parsed.x), isObject(parsed.p)].filter(Boolean).length !== 1) return false;
     const nick = typeof parsed.nick === "string" ? sanitizeNick(parsed.nick) : undefined;
     // Only from a frame newer than the one the name I hold came from: a catch-up's older message, or one said again
-    // under a newer commit, never brings back a name the member changed since.
+    // under a newer commit, never brings back a name the member changed since. A time further ahead of my clock than
+    // `COMMUNITY_LIMITS.lastingAheadMs` (as for `keepLasting`) still orders that member's frames, but gives way to a frame
+    // within it: the member's clock was set right.
+    const nickBound = (this.hooks.clock?.() ?? Date.now()) + COMMUNITY_LIMITS.lastingAheadMs;
+    const nickAt = this.state.nickAt?.[raw.s] ?? 0;
     let renamed = false;
-    if (nick && raw.ts > (this.state.nickAt?.[raw.s] ?? 0)) {
+    if (nick && (raw.ts > nickAt || (nickAt > nickBound && raw.ts <= nickBound))) {
       (this.state.nickAt ??= {})[raw.s] = raw.ts;
       if (this.state.nicks[raw.s] !== nick) { this.state.nicks[raw.s] = nick; renamed = true; this.hooks.changed(); }
     }
@@ -3562,11 +3584,12 @@ export class CommunitySession {
       // A file that does not hold is left out too (WISP 503): the text, its caption or fallback line, shows.
       const file = parsed.fl === undefined ? undefined : readGroupFileMeta(parsed.fl) ?? undefined;
       onRow = await this.hooks.message({ id, sender: raw.s, epoch: raw.e, seq: raw.n, timestamp: raw.ts, text, ...(mentions.length ? { mentions } : {}), ...(reply ? { reply } : {}), ...(forwarded ? { forwarded } : {}), ...(card ? { card } : {}), ...(file ? { file } : {}), frame: raw, ...(live ? { live: true as const } : {}) });
+      await this.handEarly(id);
     }
     else if (isObject(parsed.x)) {
       const app = { id, sender: raw.s, epoch: raw.e, timestamp: raw.ts, frame: parsed.x };
       fleeting = this.hooks.fleeting?.(parsed.x) === true;
-      if (!fleeting) this.keepLasting(app, raw);
+      if (!fleeting) { this.keepLasting(app, raw); this.noteEarly(parsed.x, raw); }
       await this.hooks.app?.(app);
     }
     else {
@@ -3593,6 +3616,49 @@ export class CommunitySession {
     // member away during the call.
     if (!fleeting || renamed) this.persistSoon();
     return true;
+  }
+
+  /**
+   * An application frame about a message not here yet (`CommunitySessionHooks.about`): noted with it in the state, to
+   * hand to the app again when it comes (`handEarly`). The app holds it a while, in memory only (an edit a minute, a
+   * reaction five), and its frame counts as taken here: past that wait or a restart, no catch-up hands it again, and
+   * the message showed its first text, or no reaction, for good. Notes whose frames the store rolled past go.
+   */
+  private noteEarly(x: Record<string, unknown>, raw: CommunityMessageFrame): void {
+    const of = this.hooks.about?.(x);
+    const ref = typeof of === "string" ? communityMessageRef(of) : null;
+    if (!of || !ref || this.isDuplicate(ref)) return;
+    const kept = new Set(this.state.store.map(storeKey));
+    const early: Record<string, string[]> = {};
+    for (const [id, keys] of Object.entries(this.state.early ?? {})) {
+      const left = keys.filter(k => kept.has(k));
+      if (left.length) early[id] = left;
+    }
+    early[of] = [...early[of] ?? [], storeKey(raw)];
+    this.state.early = early;
+  }
+
+  /**
+   * Message `id` came: the application frames about it that came before it (`noteEarly`), handed to the app again, in
+   * the order they came. The app takes one it shows already as a copy (an edit's, a reaction's number).
+   */
+  private async handEarly(id: string): Promise<void> {
+    const keys = this.state.early?.[id];
+    if (!keys) return;
+    const rest = { ...this.state.early };
+    delete rest[id];
+    if (Object.keys(rest).length) this.state.early = rest; else delete this.state.early;
+    const wanted = new Set(keys);
+    for (const f of this.state.store.filter(f => wanted.has(storeKey(f)))) {
+      const found = this.commitByShort(f.e, f.h), secret = found && this.state.secrets[found.hash];
+      if (!secret) continue;
+      const payload = decryptText(epochKeys(fromBase64Url(secret), this.id, f.e).message, messageAad(f), f.nn, f.c);
+      let parsed: unknown = null;
+      try { parsed = payload === null ? null : JSON.parse(payload); } catch { /* not JSON: skipped */ }
+      if (!isObject(parsed) || !isObject(parsed.x)) continue;
+      const original = parsed.o === undefined ? null : readOriginal(parsed.o, f);
+      await this.hooks.app?.({ id: original ? communityMessageId(f.s, original.e, original.h, original.n) : storeKey(f), sender: f.s, epoch: f.e, timestamp: f.ts, frame: parsed.x });
+    }
   }
 
   /**

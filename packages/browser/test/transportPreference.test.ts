@@ -189,7 +189,7 @@ async function leftDhtOnly(id: string, heldHyperdht: boolean, irohFails = false)
   const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "local fixture", relays: [] }) };
   const options = { transport, automaticWallets: false, nativeTransports: {
     "iroh/1": async () => {
-      if (dhtOnly && irohFails) throw new Error("Iroh relay out of reach");
+      if (dhtOnly && irohFails) throw new Error("Iroh relay unreachable");
       if (dhtOnly) await irohReachable;
       return endpoint("iroh/1");
     },
@@ -228,7 +228,9 @@ it("HyperDHT chosen out of DHT only answers once its own listener is up, not aft
 it("Iroh chosen out of DHT only with its listener failing is refused, and the chat keeps the choice it had", async () => {
   const s = await leftDhtOnly("dht-only-left-for-failing-iroh", false, true);
   try {
-    await expect(s.node.setChatTransport({ linkId: s.row.id, transport: "iroh/1" })).rejects.toThrow("Transport unavailable");
+    // Refused saying why, as its listener failed: the apps' Connection panel said only that the transport was not
+    // available, with no word about Iroh's relays, the one thing to check.
+    await expect(s.node.setChatTransport({ linkId: s.row.id, transport: "iroh/1" })).rejects.toThrow(/^Iroh relay unreachable$/);
     // Refused, it said Iroh was chosen all the same, here and in the store, while the link ran on Automatic: nothing
     // applied it once Iroh's listener came back, until the next start did.
     expect(s.current().transportAutomatic).toBe(true);
@@ -251,13 +253,13 @@ async function dhtLeftNames(s: Awaited<ReturnType<typeof leftDhtOnly>>) {
 it("Iroh refused out of DHT only: the line that says the chat left it names the choice kept, not Iroh", async () => {
   const s = await leftDhtOnly("dht-only-left-for-failing-iroh-line", false, true);
   try {
-    await expect(s.node.setChatTransport({ linkId: s.row.id, transport: "iroh/1" })).rejects.toThrow("Transport unavailable");
+    await expect(s.node.setChatTransport({ linkId: s.row.id, transport: "iroh/1" })).rejects.toThrow("Iroh relay unreachable");
     // It read "DHT only ended … You chose Iroh for this chat" while the chat ran on Automatic, after a restart too.
     await vi.waitFor(async () => expect(await dhtLeftNames(s)).toEqual({ view: ["automatic"], rows: ["automatic"], events: ["automatic"] }));
     // A choice the chat had before DHT only is the one it names (the refusal above left DHT only: WebRTC is a choice).
     await s.node.setChatTransport({ linkId: s.row.id, transport: "webrtc/1" });
     await s.node.setChatTransport({ linkId: s.row.id, transport: "dht" });
-    await expect(s.node.setChatTransport({ linkId: s.row.id, transport: "iroh/1" })).rejects.toThrow("Transport unavailable");
+    await expect(s.node.setChatTransport({ linkId: s.row.id, transport: "iroh/1" })).rejects.toThrow("Iroh relay unreachable");
     expect((await s.stored()).preferredTransport).toBe("webrtc/1");
     const kept = ["automatic", "webrtc/1"];
     await vi.waitFor(async () => expect(await dhtLeftNames(s)).toEqual({ view: kept, rows: kept, events: kept }));
