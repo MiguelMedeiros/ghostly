@@ -1307,6 +1307,10 @@ export class Communities {
     // And what changed meanwhile (the admin replaced the link, took someone out) is not known yet: answered now, a knock on
     // a link replaced while I was away was let in with the group's secrets, as of before (`doorHeld`).
     if (live.lastTick !== undefined && now - live.lastTick > 10_000) { live.knocksScanned = false; live.back ??= { since: live.lastTick, at: now }; }
+    // A window set before the device clock went back ends further ahead than its whole length: it counts from now.
+    live.warmUntil = Math.min(live.warmUntil, now + this.timings.knockWarmMs);
+    live.crowdUntil = Math.min(live.crowdUntil, now + CROWD_MS);
+    live.lobbyBusyUntil = Math.min(live.lobbyBusyUntil, now + this.timings.lobbyBusyMs);
     live.lastTick = now;
     // An entry session kept open after the welcome went, until the joiner closes its side (it does on the
     // welcome) or a while: left open, it would look fast for a joiner that is gone, spending the relays' budget.
@@ -2241,11 +2245,11 @@ export class Communities {
     // than the other hubs look: a knock is seen within seconds still, and the door of 4 does not spend what 4 doors would.
     const every = !door ? this.timings.otherHubKnockPollMs : busy && !crowd ? this.timings.knockBusyPollMs
       : now < live.warmUntil ? this.timings.knockWarmPollMs : Math.min(this.timings.knockPollMs * this.sharing.hubs, this.timings.otherHubKnockPollMs);
-    if (now - live.lastKnockPoll < every) return [];
+    if (sinceLast(live.lastKnockPoll, now) < every) return [];
     live.lastKnockPoll = now;
     if (!door) return [live.knockCursor = (live.knockCursor + 1) % KNOCK_SHARDS];
     // The link was just shown: one or two people open it, and they knock in the bell (the rest waits a little).
-    if (!crowd && (now - live.lastShardPoll < this.timings.knockShardPollMs || busy || now < live.warmUntil || now < live.lobbyBusyUntil)) return [KNOCK_BELL];
+    if (!crowd && (sinceLast(live.lastShardPoll, now) < this.timings.knockShardPollMs || busy || now < live.warmUntil || now < live.lobbyBusyUntil)) return [KNOCK_BELL];
     live.lastShardPoll = now;
     live.knockCursor = live.knockCursor % (KNOCK_SHARDS - 1) + 1;
     return [KNOCK_BELL, live.knockCursor];
