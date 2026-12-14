@@ -408,8 +408,9 @@ describe("CLI daemon runtime wired to SqliteStoragePort + FTS5", { timeout: 240_
     runtimes.pop();
 
     // 4. Subprocess CLI commands with GHOSTLY_PROFILE_PASSPHRASE: idempotent restart + backup refusal without passphrase + encrypted backup round-trip.
+    // No passphrase and no terminal: a usage error that names where it comes from, before the profile opens.
     const missingPass = await ghostly(["--home", dir, "--profile", "sealed-bot", "chat", "list"], { env: netEnv });
-    expect(error(missingPass, "refused", 1).message).toMatch(/locked/i);
+    expect(error(missingPass, "usage", 2).message).toBe("Profile sealed-bot is encrypted: its passphrase comes from --passphrase-file, GHOSTLY_PROFILE_PASSPHRASE or a terminal");
 
     const sealedEnv = { ...netEnv, GHOSTLY_PROFILE_PASSPHRASE: PROFILE_PASS };
     const subSearch = ok(

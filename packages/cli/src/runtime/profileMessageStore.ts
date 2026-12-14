@@ -54,7 +54,8 @@ function profileKeyHeader(record: Omit<ProfileKeyRecord, "ciphertext">): Buffer 
   );
 }
 
-function unwrapProfileKeyRecord(record: ProfileKeyRecord, passphrase: string, expectedProfile: string): Buffer {
+/** The record's 32-byte data key, opened with `passphrase` (`refused`, "Wrong passphrase", for a wrong one). */
+export function unwrapProfileKeyRecord(record: ProfileKeyRecord, passphrase: string, expectedProfile: string): Buffer {
   if (record?.format !== "ghostly-profile-key") throw new CliError("refused", "This is not a Ghostly profile key");
   if (record.version !== 1) throw new CliError("refused", "This profile key comes from a newer Ghostly; update to open it");
   if (

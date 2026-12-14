@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { connect } from "node:net";
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { dirname, sep } from "node:path";
 import packageJson from "../package.json" with { type: "json" };
 import { checkSettingKey, checkSettingValue, GLOBAL_OPTIONS, globalOption, liftGlobals, nearest, parseArgs, shownWord, unknownGlobalOption, type OptionSpec, type Parsed } from "./args";
 import { connectDaemon, DaemonClient, endedUnanswered, endedUnsent, isNotTheDaemon, notTheDaemon } from "./client";
@@ -17,6 +17,7 @@ import type { Host } from "./host";
 import { identityWaitLines } from "./identityWait";
 import { jsonOut } from "./jsonOut";
 import { ownProfile } from "./privateFolder";
+import { changeProfilePassphrase, checkedPassphrase, readProfileKey, unlockProfile } from "./profileKey";
 import { shellWord } from "./shellWord";
 import { dhtOnlyChat, dhtOnlyNotice, waitNotice, waitsFor, type WaitNotice } from "./waitNotice";
 import type { RuntimeOptions } from "./runtime/engine";
@@ -568,6 +569,20 @@ const TURNS_WAIT_MS = 60_000;
  * on a terminal what it waits for, once per kind of holder: it said nothing for up to 30 s (60 s behind commands in turn).
  */
 async function openOneShot(g: Globals, options: RuntimeOptions = {}, mode: Host["ctx"]["mode"] = "one-shot"): Promise<Host | DaemonClient> {
+  // An encrypted profile with no daemon: its passphrase before the engine starts (a daemon that answers needs none).
+  // The key it opens is handed to the store and zeroed once the profile is open.
+  let key: Buffer | null = null;
+  if (options.storageKey === undefined && readProfileKey(g.paths.dir)) {
+    const client = await connectDaemon(g.paths);
+    if (client) return client;
+    key = await unlockProfile(g.paths.dir, g.profile, undefined, options.passphrase);
+    delete process.env.GHOSTLY_PROFILE_PASSPHRASE;
+    if (key) { options = { ...options, storageKey: key }; delete options.passphrase; }
+  }
+  try { return await openOneShotWith(g, options, mode); } finally { key?.fill(0); }
+}
+
+async function openOneShotWith(g: Globals, options: RuntimeOptions, mode: Host["ctx"]["mode"]): Promise<Host | DaemonClient> {
   const { openHost } = await engineHost();
   const from = performance.now();
   // The process that holds the profile, as last seen, and since when; the kind of holder the terminal was told of.
@@ -730,10 +745,11 @@ export const SPECIAL: [usage: string, summary: string, options?: Record<string, 
   ["profile restore <file> <new profile> [--passphrase-file f] [--use] [--copy]", "A backup into a new profile (a backup made with --no-passphrase needs none)", { "passphrase-file": o("string", "The passphrase, from this file, or stdin for - (else GHOSTLY_BACKUP_PASSPHRASE). One line break at its end is left out"), use: o("boolean", "Make it the current profile"), copy: o("boolean", "Restore it even when a profile here is the same person (both would act as one to contacts)") }],
   // No device commands: `ghostly device …` says why (usage, exit 2), and the engine's device calls are refused alike.
   ["device", SINGLE_DEVICE],
-  ["daemon [--detach] [--timeout s]", "Keep the profile online (foreground; --detach runs it in the background)", { detach: o("boolean", "Run in the background (log in the profile folder)"), timeout: o("number", "Seconds it waits for a command that holds the profile, and --detach for it to start (default 60)") }],
+  ["profile passphrase [--passphrase-file f] [--new-passphrase-file f]", "Change an encrypted profile's passphrase (its data stays as it is)", { "passphrase-file": o("string", "The current passphrase, from this file (else GHOSTLY_PROFILE_PASSPHRASE, else asked)"), "new-passphrase-file": o("string", "The new one, at least 12 characters, from this file (else GHOSTLY_PROFILE_NEW_PASSPHRASE, else asked twice)") }],
+  ["daemon [--detach] [--timeout s] [--passphrase-file f]", "Keep the profile online (foreground; --detach runs it in the background)", { detach: o("boolean", "Run in the background (log in the profile folder)"), timeout: o("number", "Seconds it waits for a command that holds the profile, and --detach for it to start (default 60)"), "passphrase-file": o("string", "An encrypted profile's passphrase, from this file or /dev/fd/<n> (else GHOSTLY_PROFILE_PASSPHRASE, else asked)") }],
   ["daemon status [--timeout s]", "Whether a daemon runs the profile, its version, and its socket (for the socket API)", { timeout: o("number", "Seconds to wait for its answer (default 15)") }],
   ["daemon stop [--timeout s]", "Stop the profile's daemon", { timeout: o("number", "Seconds to wait for it to stop (default 20)") }],
-  ["daemon restart [--timeout s]", "Stop the profile's daemon and start it again in the background (after an upgrade: the new code)", { timeout: o("number", "Seconds to wait for each step") }],
+  ["daemon restart [--timeout s] [--passphrase-file f]", "Stop the profile's daemon and start it again in the background (after an upgrade: the new code)", { timeout: o("number", "Seconds to wait for each step"), "passphrase-file": o("string", "An encrypted profile's passphrase, from this file or /dev/fd/<n> (else GHOSTLY_PROFILE_PASSPHRASE, else asked)") }],
   ["listen [--since seq] [--cursor file] [--type t]... [--turns] [--from <chat|key>]... [--group <group>]... [--exec cmd] [--webhook url] [--print] [--translate lang]", "Stream events as JSON lines (starts the profile here if no daemon runs it)", {
     since: o("number", "Replay events after this seq first (with --cursor: only while its file holds no seq yet)"), cursor: o("string", "A file that keeps the last seq handled (read at start, written after each event); its seq wins over --since"),
     type: o("list", "Only events of this type (message.received) or family (message, or group.typing.); repeat for more"),
@@ -960,6 +976,7 @@ async function profileCommand(sub: string | undefined, argv: string[]): Promise<
     create: { use: { type: "boolean", description: "" }, name: { type: "string", description: "" }, force: { type: "boolean", description: "" } },
     backup: { out: { type: "string", description: "" }, "passphrase-file": { type: "string", description: "" }, passphrase: { type: "boolean", description: "" }, light: { type: "boolean", description: "" } },
     restore: { "passphrase-file": { type: "string", description: "" }, use: { type: "boolean", description: "" }, copy: { type: "boolean", description: "" } },
+    passphrase: { "passphrase-file": { type: "string", description: "" }, "new-passphrase-file": { type: "string", description: "" } },
     set: { name: { type: "string", description: "" }, "share-profile": { type: "boolean", description: "", eitherWay: true }, force: { type: "boolean", description: "" } },
   };
   let parsed: Parsed;
@@ -1092,6 +1109,14 @@ async function profileCommand(sub: string | undefined, argv: string[]): Promise<
       print({ restored: name, folder: paths.dir, protection, current: currentProfileOrNone(g.home) === name, servicesOff: servicesTurnedOff(paths.db) });
       return;
     }
+    case "passphrase": {
+      noMoreThan(0, parsed.positionals, "profile passphrase [--passphrase-file f] [--new-passphrase-file f]");
+      knownProfile(g);
+      const file = parsed.options["passphrase-file"], newFile = parsed.options["new-passphrase-file"];
+      await changeProfilePassphrase(g.paths.dir, g.profile, typeof file === "string" ? here(file) : undefined, typeof newFile === "string" ? here(newFile) : undefined);
+      print({ profile: g.profile, passphrase: "changed" });
+      return;
+    }
     default:
       throw unknownCommand("profile", sub);
   }
@@ -1193,24 +1218,30 @@ const DETACHED_CHILD = "GHOSTLY_DAEMON_DETACHED";
  * service manager's restart) is waited for until `seconds`, as `daemon --detach` waits for it: the first look used to be
  * the answer, and the profile was left with no daemon. A daemon that comes up meanwhile is the answer instead.
  */
-async function runDaemon(g: Globals, seconds: number): Promise<void> {
+async function runDaemon(g: Globals, seconds: number, passphraseFile?: string): Promise<void> {
   requireProfile(g);
   const detached = process.env[DETACHED_CHILD] === "1";
   delete process.env[DETACHED_CHILD]; // not handed to the hooks it runs
-  const passphrase = process.env.GHOSTLY_PROFILE_PASSPHRASE || undefined;
+  // An encrypted profile's data key, before anything of the engine starts: no passphrase, no start (WISP 04). A
+  // detached daemon gets the passphrase its parent checked in GHOSTLY_PROFILE_PASSPHRASE.
+  let key: Buffer | null;
+  try { key = await unlockProfile(g.paths.dir, g.profile, passphraseFile); } catch (error) { throw childAnswer(detached, error); }
+  const passphrase = key ? undefined : process.env.GHOSTLY_PROFILE_PASSPHRASE || undefined;
   dropSecretEnv(); // backup passphrase, profile passphrase and webhook URL: nothing the daemon runs gets them
   const { keepServing, openHost, serve } = await engineHost();
   const until = performance.now() + seconds * 1000;
   let host: Host;
-  for (;;) {
-    await noDaemonAnswers(g, detached);
-    try { host = await openHost(g.paths, "daemon", VERSION, { passphrase }); break; }
-    catch (error) {
-      if (detached) throw childAnswer(detached, error);
-      if (!(error instanceof CliError) || error.code !== "busy" || performance.now() >= until) throw error;
-      await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(100, until - performance.now()))));
+  try {
+    for (;;) {
+      await noDaemonAnswers(g, detached);
+      try { host = await openHost(g.paths, "daemon", VERSION, key ? { storageKey: key } : { passphrase }); break; }
+      catch (error) {
+        if (detached) throw childAnswer(detached, error);
+        if (!(error instanceof CliError) || error.code !== "busy" || performance.now() >= until) throw error;
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(100, until - performance.now()))));
+      }
     }
-  }
+  } finally { key?.fill(0); }
   let served: Awaited<ReturnType<typeof serve>>;
   try { served = await serve(host); } catch (error) { await host.close(); throw childAnswer(detached, error); }
   keepServing();
@@ -1251,12 +1282,15 @@ function childAnswer(detached: boolean, error: unknown): unknown {
 
 async function daemonCommand(argv: string[]): Promise<void> {
   const sub = argv[0] && !argv[0].startsWith("-") ? argv[0] : undefined;
-  // `--detach` is the start's alone: `daemon stop --detach` took it and did nothing with it.
+  // `--detach` is the start's alone: `daemon stop --detach` took it and did nothing with it. `--passphrase-file` is for
+  // the commands that start a daemon (the start and `restart`).
   const timeout: OptionSpec = { type: "number", description: "" };
   const own = sub !== undefined && ["status", "stop", "restart"].includes(sub);
-  const parsed = parseArgs(sub ? argv.slice(1) : argv, own ? { timeout } : { detach: { type: "boolean", description: "" }, timeout }, undefined, { command: commandOf("daemon", sub) });
+  const unlock: Record<string, OptionSpec> = sub === undefined || sub === "restart" ? { "passphrase-file": { type: "string", description: "" } } : {};
+  const parsed = parseArgs(sub ? argv.slice(1) : argv, own ? { timeout, ...unlock } : { detach: { type: "boolean", description: "" }, timeout, ...unlock }, undefined, { command: commandOf("daemon", sub) });
   const g = globals(parsed);
   pretty = g.pretty;
+  const passphraseFile = typeof parsed.options["passphrase-file"] === "string" ? here(parsed.options["passphrase-file"]) as string : undefined;
   if (!sub || own) noMoreThan(0, parsed.positionals, sub ? `daemon ${sub} [--timeout s]` : "daemon [--detach] [--timeout s]");
   if (sub === "status") {
     knownProfile(g);
@@ -1293,19 +1327,22 @@ async function daemonCommand(argv: string[]): Promise<void> {
     const stopFor = seconds(parsed, 20), startFor = seconds(parsed, 60);
     requireProfile(g);
     ownProfile(g.paths.dir);
+    // Checked before the running daemon is stopped: a missing or wrong passphrase leaves it running.
+    const passphrase = await checkedPassphrase(g.paths.dir, g.profile, passphraseFile);
     await testGate("restart");
     const until = performance.now() + (stopFor + startFor) * 1000;
     for (;;) {
       const unclaim = claimForDaemon(g.paths);
       let kept: Kept | null;
-      try { kept = await restartDaemon(g, stopFor, startFor); } finally { unclaim(); }
+      try { kept = await restartDaemon(g, stopFor, startFor, passphrase); } finally { unclaim(); }
       if (kept === null || await startedByKeeper(g, kept, until)) return;
     }
   }
   if (sub) throw unknownCommand("daemon", sub);
   const startFor = seconds(parsed, 60);
-  if (!parsed.options.detach) { await runDaemon(g, startFor); return; }
-  print(await startDetached(g, startFor));
+  if (!parsed.options.detach) { await runDaemon(g, startFor, passphraseFile); return; }
+  requireProfile(g);
+  print(await startDetached(g, startFor, await checkedPassphrase(g.paths.dir, g.profile, passphraseFile)));
 }
 
 /** The daemon that held the profile when this restart found it, while another start kept the profile (`daemonClaim`). */
@@ -1315,7 +1352,7 @@ interface Kept { found: number | null }
  * `daemon restart`, while the profile is kept for the daemon it starts. Null once it answered; what keeps the profile
  * when another start does and this one stopped nothing (`startedByKeeper` goes on from there).
  */
-async function restartDaemon(g: Globals, stopFor: number, startFor: number): Promise<Kept | null> {
+async function restartDaemon(g: Globals, stopFor: number, startFor: number, passphrase: string | null): Promise<Kept | null> {
   const client = await connectDaemon(g.paths) ?? await startedDaemon(g, stopFor);
   // Another start keeps the profile (two `daemon restart` at once, the other one's claim stood): the daemon found is
   // the one that start stops, or the one it started and has not seen answer yet. Stopping it here failed that start:
@@ -1337,7 +1374,7 @@ async function restartDaemon(g: Globals, stopFor: number, startFor: number): Pro
   if (ended?.listen) process.stderr.write(listenEnded(ended.pid));
   const before = (await probe)?.version ?? null;
   let started: Awaited<ReturnType<typeof startDetached>>;
-  try { started = await startDetached(g, startFor); }
+  try { started = await startDetached(g, startFor, passphrase); }
   catch (error) {
     // Another restart (or a `daemon --detach`) run at the same time brought up this release's daemon: its claim stood,
     // so this one's child was refused and the start failed busy. That daemon is the answer: "start it again" was wrong
@@ -1537,7 +1574,7 @@ function processAlive(pid: number): boolean {
  * `send` every 200 ms, which takes the profile in the gap of a restart) is waited for, and so is one that took it
  * between the look and the child's start; one that still holds it at `seconds` is the answer, busy with its pid.
  */
-async function startDetached(g: Globals, seconds: number) {
+async function startDetached(g: Globals, seconds: number, passphrase: string | null) {
   requireProfile(g);
   // Before the log is opened in the profile's folder; the child checks again before it takes the profile (`openHost`).
   ownProfile(g.paths.dir);
@@ -1548,7 +1585,7 @@ async function startDetached(g: Globals, seconds: number) {
     for (;;) {
       await noDaemonAnswers(g);
       if (lockOwner(g.paths) === null) {
-        const started = await spawnDaemon(g, until, seconds);
+        const started = await spawnDaemon(g, until, seconds, passphrase);
         if (started) return started;
       }
       if (performance.now() >= until) { heldBy(g); throw new CliError("engine", `The daemon did not start; see ${g.paths.log}`); }
@@ -1559,15 +1596,15 @@ async function startDetached(g: Globals, seconds: number) {
 
 /**
  * `startDetached`'s child, or null when another process took the profile ahead of it and there is time to try again.
- * `seconds`: the start's whole bound, as a terminal is told of it.
+ * `seconds`: the start's whole bound, as a terminal is told of it. `passphrase`: an encrypted profile's, checked by the
+ * caller (`checkedPassphrase`) from wherever it came, in the child's GHOSTLY_PROFILE_PASSPHRASE and no other child's.
  */
-async function spawnDaemon(g: Globals, until: number, seconds: number) {
+async function spawnDaemon(g: Globals, until: number, seconds: number, passphrase: string | null) {
   await testGate("spawn");
   const log = openSync(g.paths.log, "a", 0o600), logFrom = fstatSync(log).size;
-  const passphrase = process.env.GHOSTLY_PROFILE_PASSPHRASE;
   const env: NodeJS.ProcessEnv = {
     ...childEnv(process.env),
-    ...(passphrase !== undefined && existsSync(join(g.paths.dir, "profile-key.json")) ? { GHOSTLY_PROFILE_PASSPHRASE: passphrase } : {}),
+    ...(passphrase !== null ? { GHOSTLY_PROFILE_PASSPHRASE: passphrase } : {}),
     [DETACHED_CHILD]: "1",
   };
   const child = spawn(process.execPath, [...process.execArgv, process.argv[1], "daemon", "--home", g.home, "--profile", g.profile], { detached: true, stdio: ["ignore", log, log], env });

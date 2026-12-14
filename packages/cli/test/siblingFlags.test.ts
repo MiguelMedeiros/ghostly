@@ -14,6 +14,8 @@ it("a sibling's flag is an unknown option, and the command acts on nothing", { t
   const cases: [string[], string][] = [
     [["daemon", "status", "--detach"], "Unknown option --detach for ghostly daemon status (ghostly help daemon status)"],
     [["daemon", "stop", "--detach"], "Unknown option --detach for ghostly daemon stop (ghostly help daemon stop)"],
+    // Only the commands that start a daemon read an encrypted profile's passphrase.
+    [["daemon", "stop", "--passphrase-file", "p"], "Unknown option --passphrase-file for ghostly daemon stop (ghostly help daemon stop)"],
     [["settings", "get", "--force"], "Unknown option --force for ghostly settings get (ghostly help settings get)"],
     [["settings", "set", "sendTyping", "false", "--show-secret"], "Unknown option --show-secret for ghostly settings set (ghostly help settings set)"],
     [["engine", "--list", "--yes"], "Unknown option --yes for ghostly engine (ghostly help engine)"],

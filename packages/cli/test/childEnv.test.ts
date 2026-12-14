@@ -1,5 +1,6 @@
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createProfileKey } from "@ghostly/browser/shared/profileKey";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { childEnv, dropSecretEnv } from "../src/childEnv";
 import { main } from "../src/main";
@@ -58,7 +59,8 @@ describe("passphrase environment cleanup for child processes", () => {
     expect(process.env.GHOSTLY_PROFILE_PASSPHRASE).toBe(PROFILE_PASSPHRASE);
 
     spawned.length = 0;
-    writeFileSync(join(dir, "profiles", "default", "profile-key.json"), "{}", { mode: 0o600 });
+    // A real record: `daemon --detach` checks the passphrase against it before it starts the child.
+    writeFileSync(join(dir, "profiles", "default", "profile-key.json"), JSON.stringify((await createProfileKey(PROFILE_PASSPHRASE, "")).record), { mode: 0o600 });
     const writeSealed = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     try { await expect(main(["--home", dir, "daemon", "--detach", "--timeout", "1"])).rejects.toThrow(/did not start/); } finally { writeSealed.mockRestore(); }
     const sealedDaemon = spawned.find((call) => call.options.detached && call.args.includes("daemon"));
