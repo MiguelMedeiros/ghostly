@@ -141,7 +141,7 @@ function randomIds(n: number): string[] {
   return ids;
 }
 
-const randomId = () => randomIds(1)[0]!;
+export const randomId = () => randomIds(1)[0]!;
 
 /** How many picked files a pick turns into links per turn of the thread: a pick of 100,000 lets the page answer between. */
 const PICK_CHUNK = 4096;
