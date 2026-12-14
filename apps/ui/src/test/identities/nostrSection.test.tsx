@@ -1,4 +1,4 @@
-import { act, screen } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { NostrOwnView, NostrSocialSettings } from "@ghostly/browser/nostr/types";
 import { NostrSection } from "../../components/nostr/NostrSection";
@@ -86,4 +86,58 @@ it.each([
   const own: NostrOwnView = { subject: "a".repeat(64), npub: "npub1own", profile: { fetchedAt: now(), relays: DEFAULTS.split("\n"), stale: false, found: true, profile: { name: "Me", hasPicture: false, eventAt: now(), eventId: "e1" } } };
   act(() => fakeEngine.update({ nostr: { ...nostr(), own: [own] } }));
   expect(screen.getByTestId("nostr-own").textContent).toContain(text);
+});
+
+describe("Identities → Nostr with several keys of the person's own", () => {
+  const ALICE_NPUB = "npub1alicealicealicealicealicealicealice9a1c";
+  const KEY2_NPUB = "npub1secondsecondsecondsecondsecondsecond2k2b";
+  const alice: NostrOwnView = { subject: "a".repeat(64), npub: ALICE_NPUB, profile: { fetchedAt: now(), relays: ["wss://nos.lol"], stale: false, found: true, profile: { name: "Alice", hasPicture: false, eventAt: now(), eventId: "e1" } } };
+  // Not loaded yet: the block shows only "Your Nostr key" and the short npub.
+  const second: NostrOwnView = { subject: "b".repeat(64), npub: KEY2_NPUB };
+  const short = (npub: string) => `${npub.slice(0, 12)}…${npub.slice(-4)}`;
+  const BUTTONS = ["nostr-own-load", "nostr-post", "nostr-profile-edit"];
+
+  it("each key's Refresh, Post and Update profile are described by that key's name and short npub, not the other's", () => {
+    renderApp(<NostrSection />);
+    act(() => fakeEngine.update({ nostr: { ...nostr({ publish: true }), own: [alice, second] } }));
+    const [first, other] = screen.getAllByTestId("nostr-own");
+    for (const id of BUTTONS) {
+      const mine = within(first).getByTestId(id), theirs = within(other).getByTestId(id);
+      expect(mine).toHaveAccessibleDescription(expect.stringContaining("Alice"));
+      expect(mine).toHaveAccessibleDescription(expect.stringContaining(short(ALICE_NPUB)));
+      expect(mine).not.toHaveAccessibleDescription(expect.stringContaining(short(KEY2_NPUB)));
+      expect(theirs).toHaveAccessibleDescription(expect.stringContaining("Your Nostr key"));
+      expect(theirs).toHaveAccessibleDescription(expect.stringContaining(short(KEY2_NPUB)));
+      expect(theirs).not.toHaveAccessibleDescription(expect.stringContaining("Alice"));
+    }
+    // Their names stay the visible words.
+    expect(within(first).getByTestId("nostr-own-load")).toHaveAccessibleName("Refresh");
+    expect(within(first).getByTestId("nostr-profile-edit")).toHaveAccessibleName("Update profile");
+  });
+
+  it("a load that fails for the second key names that key in the section's error line", async () => {
+    const { user } = renderApp(<NostrSection />);
+    act(() => fakeEngine.update({ nostr: { ...nostr(), own: [alice, second] } }));
+    fakeEngine.on("nostrLoadOwn", ({ subject }) => { if (subject === second.subject) throw new Error("No relay answered"); });
+    await user.click(within(screen.getAllByTestId("nostr-own")[1]).getByTestId("nostr-own-load"));
+    const error = await screen.findByTestId("nostr-section-error");
+    expect(error).toHaveTextContent("The relays did not answer");
+    expect(error.textContent).toContain(`⁨${short(KEY2_NPUB)}⁩: `);
+    expect(error).not.toHaveTextContent("Alice");
+
+    // The first key's failure names it by its profile's name.
+    fakeEngine.on("nostrLoadOwn", () => { throw new Error("No relay answered"); });
+    await user.click(within(screen.getAllByTestId("nostr-own")[0]).getByTestId("nostr-own-load"));
+    await waitFor(() => expect(screen.getByTestId("nostr-section-error").textContent).toContain("⁨Alice⁩: "));
+  });
+
+  it("with one key, its buttons have no description and its error line is the problem alone", async () => {
+    const { user } = renderApp(<NostrSection />);
+    act(() => fakeEngine.update({ nostr: { ...nostr({ publish: true }), own: [alice] } }));
+    for (const id of BUTTONS) expect(screen.getByTestId(id)).not.toHaveAttribute("aria-describedby");
+    fakeEngine.on("nostrLoadOwn", () => { throw new Error("No relay answered"); });
+    await user.click(screen.getByTestId("nostr-own-load"));
+    expect(await screen.findByTestId("nostr-section-error")).not.toHaveTextContent("Alice");
+    expect(screen.getByTestId("nostr-section-error")).toHaveTextContent(/^The relays did not answer/);
+  });
 });
