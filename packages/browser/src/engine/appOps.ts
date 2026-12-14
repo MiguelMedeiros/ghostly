@@ -324,6 +324,8 @@ export class AppOps {
   async request(peerPubKeyZ32: string, serviceId: string, request: ClientRequest): Promise<ClientResponse> {
     const live = [...this.node.links.values()].find((l) => l.stored.peerPubKeyZ32 === peerPubKeyZ32);
     if (!live) throw new GhostlyHttpError("unknown-peer", "You have no link to this peer");
+    // A view left open on a contact blocked since asks nothing more of it.
+    if (this.node.settings.blockedContacts?.includes(peerPubKeyZ32)) throw new GhostlyHttpError("blocked", "You blocked this contact");
     if (!live.link) throw new GhostlyHttpError("offline", "Ghostly is offline");
     return live.link.request(serviceId, request);
   }
@@ -422,7 +424,7 @@ export class AppOps {
     return [
       ...LEGACY_SERVICES,
       ...this.node.services
-        .filter((s) => mayReach(s, peerPubKeyZ32))
+        .filter((s) => this.reaches(s, peerPubKeyZ32))
         .map((s): ServiceAd => ({ id: s.id, type: "http", name: s.name, proto: HTTP_SERVICE_PROTO })),
     ];
   }
@@ -436,7 +438,7 @@ export class AppOps {
    */
   hostedService(id: string, peerPubKeyZ32: string): HostedHttpService | undefined {
     const service = this.node.services.find((s) => s.id === id);
-    if (!service || !mayReach(service, peerPubKeyZ32)) return undefined;
+    if (!service || !this.reaches(service, peerPubKeyZ32)) return undefined;
     try {
       const target = parseLocalTarget(service.target);
       this.requestCounts.set(id, (this.requestCounts.get(id) ?? 0) + 1);
@@ -453,11 +455,17 @@ export class AppOps {
   }
 
 
+  /** `mayReach`, and the contact is not blocked: its grants are kept for an unblock, but nothing is served or told to it. */
+  private reaches(service: StoredService, peerPubKeyZ32: string): boolean {
+    return mayReach(service, peerPubKeyZ32) && !this.node.settings.blockedContacts?.includes(peerPubKeyZ32);
+  }
+
+
   servicesChanged(): void {
     // Stopped, removed or unshared: the answers still on their way to that contact are not sent.
     for (const [key, grant] of this.serviceGrants) {
       const service = this.node.services.find((s) => s.id === grant.serviceId);
-      if (service && mayReach(service, grant.peerPubKeyZ32)) continue;
+      if (service && this.reaches(service, grant.peerPubKeyZ32)) continue;
       this.serviceGrants.delete(key);
       grant.revoke.abort();
     }

@@ -782,7 +782,8 @@ export class DeviceOps {
     for (const live of this.node.links.values()) {
       if (!live.stored.group && live.stored.peerPubKeyZ32 === peerPubKeyZ32) this.node.chatChanged(live.stored.id);
     }
-    this.node.metaChanged();
+    // Its shared services: answers still on their way stop, and every link advertises again (none to it while blocked).
+    this.node.appOps.servicesChanged();
   }
 
 
