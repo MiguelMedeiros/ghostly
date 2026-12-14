@@ -2,7 +2,7 @@ import {
   APP_BUNDLE_LIMITS, APP_BUNDLE_MAGIC, APP_ICON_PATH, APP_STATEMENT_LIMITS, APP_STORE_LIMITS, appDigest, appViewOf, appFingerprint, appRef, appRefPublisher, appRevocationFor, appsListed, appStoreDecision,
   addedAppPermissions, appUpdateDecision, canonicalJson, canonicalJsonBytes, checkAppBeforeRun, isAppHash, isAppKey, isAppRef, planAppUpdate, readAppBundleAsync, readAppRevocation, readAppRevocationShape,
   appRevocationsFileEntries,
-  pacer, readAppStoreSteps, readCanonicalJson, sha256Paced, toBase64Url, utf8Decode, utf8Encode,
+  pacer, readAppStoreSteps, readCanonicalJson, sha256Paced, toBase64Url, utf8Decode, utf8Encode, verifyAppRevocation,
   type AppBundle, type AppListing, type AppManifest, type AppPermission, type AppRemoval, type AppRevocationsChecked, type AppStoreIndex, type AppStoreKind,
   type AppStoreRead,
   type AppStoreView, type AppViewMode, type AppVersion, type JsonValue, type SignedAppRevocation,
@@ -526,14 +526,15 @@ export const APP_REVOCATIONS_KEY = "appRevocations";
 const REVOCATIONS_KEPT = { each: 64, all: 1024, reserve: 4 } as const;
 
 /**
- * The revocations as kept, by reference, in the order they were last added to (`all`), and those of `ref` (`mine`), read
- * with nothing taken on trust but their signatures (checked before they were kept), so an entry that is not one of that
- * app's publisher is none. The other apps' lists are left as kept, unread: each is read when its own app asks (a
- * revocation's read is about 0.15 ms, and the 1024 kept at most held the page's thread 160 ms at every install screen).
+ * The revocations as kept, by reference, in the order they were last added to (`all`), and those of `ref` (`mine`), each
+ * signature checked again (`checked` holds the ones this engine verified already): a restored profile's were kept by
+ * another, or by none, so an entry that is not one of that app's publisher is none. The other apps' lists are left as
+ * kept, unread: each is read when its own app asks (a revocation's read is about 0.15 ms, and the 1024 kept at most held
+ * the page's thread 160 ms at every install screen).
  */
-function keptRevocations(kept: unknown, ref: string): { mine: SignedAppRevocation[]; all: Map<string, unknown[]> } {
+function keptRevocations(kept: unknown, ref: string, checked: AppRevocationsChecked): { mine: SignedAppRevocation[]; all: Map<string, unknown[]> } {
   const all = keptLists(kept);
-  return { mine: keptOf(all, ref), all };
+  return { mine: keptOf(all, ref, checked), all };
 }
 
 /** The revocations as kept, by reference, each app's list left unread (`keptRevocations`). */
@@ -546,10 +547,11 @@ function keptLists(kept: unknown): Map<string, unknown[]> {
 }
 
 /** Those of `ref` among the revocations as kept (`keptRevocations`). */
-function keptOf(all: ReadonlyMap<string, unknown[]>, ref: string): SignedAppRevocation[] {
+function keptOf(all: ReadonlyMap<string, unknown[]>, ref: string, checked: AppRevocationsChecked): SignedAppRevocation[] {
   return (all.get(ref) ?? []).flatMap((r: unknown) => {
     const read = readAppRevocationShape(r);
-    return read.ok && read.revocation.statement.app === ref && read.revocation.signature.key === appRefPublisher(ref) ? [read.revocation] : [];
+    return read.ok && read.revocation.statement.app === ref && read.revocation.signature.key === appRefPublisher(ref)
+      && verifyAppRevocation(read.revocation, checked).ok ? [read.revocation] : [];
   });
 }
 
@@ -558,14 +560,14 @@ function keptOf(all: ReadonlyMap<string, unknown[]>, ref: string): SignedAppRevo
  * (each once): one read and one write for them all, as two calls in one transaction would each read the value before
  * either wrote, and the second would drop the first's.
  */
-function keepRevocations(settings: IDBObjectStore, adds: ReadonlyMap<string, readonly SignedAppRevocation[]>): void {
+function keepRevocations(settings: IDBObjectStore, adds: ReadonlyMap<string, readonly SignedAppRevocation[]>, checked: AppRevocationsChecked): void {
   if (![...adds.values()].some((add) => add.length)) return;
   const read = settings.get(APP_REVOCATIONS_KEY);
   read.onsuccess = () => {
     const kept = keptLists(read.result);
     let changed = false;
     for (const [ref, add] of adds) {
-      const before = keptOf(kept, ref);
+      const before = keptOf(kept, ref, checked);
       const merged = new Map(before.map((r) => [canonicalJson(r), r]));
       for (const r of add) if (r.statement.app === ref) merged.set(canonicalJson(r), r);
       if (merged.size === before.length) continue;
@@ -641,11 +643,13 @@ function refusePrivateLink(url: unknown): void {
 
 const versionOf = (manifest: AppManifest, digest: string): AppVersion => ({ ref: appRef(manifest.publisher, manifest.name), sequence: manifest.sequence, digest });
 /**
- * Whether a bundle is the one an installed record names: its signed manifest's reference and publisher, and no grant
- * beyond what that manifest asks. A record is written as a restored profile holds it; only its digest was checked.
+ * Whether a bundle is the one an installed record names: its signed manifest's reference, publisher and sequence, the
+ * record's manifest that one whole, and no grant beyond what that manifest asks. A record is written as a restored
+ * profile holds it; only its digest was checked.
  */
 const bundleFits = (app: InstalledApp, manifest: AppManifest): boolean =>
-  versionOf(manifest, app.digest).ref === app.ref && manifest.publisher === app.publisher && app.permissions.every((p) => manifest.permissions.includes(p));
+  versionOf(manifest, app.digest).ref === app.ref && manifest.publisher === app.publisher && manifest.sequence === app.sequence
+  && canonicalJson(manifest) === canonicalJson(app.manifest) && app.permissions.every((p) => manifest.permissions.includes(p));
 const byteLength = (text: string) => utf8Encode(text).length;
 
 /** The app with these revocations merged into the ones it holds, each kept once. */
@@ -1071,7 +1075,7 @@ export class Apps {
    * value read already (the installed list reads it once for every app, not once per app).
    */
   private async keptRevocationsOf(ref: string, kept?: unknown): Promise<SignedAppRevocation[]> {
-    return keptRevocations(kept === undefined ? await this.keptValue() : kept, ref).mine;
+    return keptRevocations(kept === undefined ? await this.keptValue() : kept, ref, this.checkedRevocations).mine;
   }
   /** Keeps on an installed app's record those of these revocations that stop one of its versions (as `keepStoreRevocations` does). */
   private async keepOnRecord(first: InstalledApp, revoked: readonly SignedAppRevocation[]): Promise<void> {
@@ -1209,10 +1213,10 @@ export class Apps {
       const had = new Set((was?.revocations ?? []).map((r) => canonicalJson(r)));
       app = withRevocations(app, (now?.revocations ?? []).filter((r) => !had.has(canonicalJson(r))));
       const revoked = [...stores.values()].flatMap((s) => (s.removed ? [] : s.index?.revoked ?? []));
-      app = withRevocations(app, stopping(this.versionsOf(app), [...revoked, ...keptRevocations(kept.result, app.ref).mine]));
+      app = withRevocations(app, stopping(this.versionsOf(app), [...revoked, ...keptRevocations(kept.result, app.ref, this.checkedRevocations).mine]));
       // Those of its other versions are kept with the profile's, as `keepStoreRevocations` does for an app installed when
       // the index was read: one installed after it, the store's next index without them, would install a version revoked.
-      keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revoked.filter((r) => r.statement.app === app.ref)]]));
+      keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revoked.filter((r) => r.statement.app === app.ref)]]), this.checkedRevocations);
       const { store: pin, ...unpinned } = app;
       tx.objectStore(STORES.apps).put(pin !== undefined && stores.get(pin)?.removed ? unpinned : app);
       put = true;
@@ -1263,7 +1267,7 @@ export class Apps {
     const mine = installed.map((app) => [app.ref, revoked.filter((r) => r.statement.app === app.ref)] as const).filter(([, r]) => r.length);
     if (mine.length) {
       const tx = (await openDb()).transaction(STORES.settings, "readwrite");
-      keepRevocations(tx.objectStore(STORES.settings), new Map(mine));
+      keepRevocations(tx.objectStore(STORES.settings), new Map(mine), this.checkedRevocations);
       await done(tx);
     }
     for (const first of installed) {
@@ -2079,7 +2083,7 @@ export class Apps {
     const stops = all ? revocations : stopping([version], revocations);
     if (stops.length) {
       const tx = (await openDb()).transaction(STORES.settings, "readwrite");
-      keepRevocations(tx.objectStore(STORES.settings), new Map([[version.ref, stops]]));
+      keepRevocations(tx.objectStore(STORES.settings), new Map([[version.ref, stops]]), this.checkedRevocations);
       await done(tx);
       // On the installed app too, when they stop a version of it: what runs it and Update judge with its record.
       const installed = await this.app(version.ref);
@@ -2475,7 +2479,7 @@ export class Apps {
       const stops = stopping([versionOf(app.pending.manifest, app.pending.digest)], [...held(), ...stores.flatMap((s) => s.index?.revoked ?? [])]);
       if (stops.length) {
         const tx = (await openDb()).transaction(STORES.settings, "readwrite");
-        keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, stops]]));
+        keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, stops]]), this.checkedRevocations);
         await done(tx);
       }
       dropped.push(app.pending);
@@ -2587,7 +2591,7 @@ export class Apps {
     const keptAlready = new Set(kept.map((r) => canonicalJson(r)));
     if (revocations?.some((r) => !keptAlready.has(canonicalJson(r)))) {
       const tx = (await openDb()).transaction(STORES.settings, "readwrite");
-      keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revocations]]));
+      keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revocations]]), this.checkedRevocations);
       await done(tx);
     }
     // A store's index carries some too: those that stop one of these are kept, as a store may drop them or be removed.
@@ -2828,7 +2832,7 @@ export class Apps {
     this.held.delete(ref);
     // Its revocations stay (`APP_REVOCATIONS_KEY`): the record's as it is in this transaction, read before it goes.
     const record = tx.objectStore(STORES.apps).get(ref);
-    record.onsuccess = () => keepRevocations(tx.objectStore(STORES.settings), new Map([[ref, (record.result as InstalledApp | undefined)?.revocations ?? []]]));
+    record.onsuccess = () => keepRevocations(tx.objectStore(STORES.settings), new Map([[ref, (record.result as InstalledApp | undefined)?.revocations ?? []]]), this.checkedRevocations);
     tx.objectStore(STORES.apps).delete(ref);
     tx.objectStore(STORES.appStorage).delete(rowsOf(ref));
     if (builtIn) markBuiltIns(tx.objectStore(STORES.settings), (marks) => { marks.removed[ref] ??= this.now(); });

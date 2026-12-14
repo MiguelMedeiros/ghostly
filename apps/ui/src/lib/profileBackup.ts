@@ -11,7 +11,7 @@ import { createDatabase, databaseExists, putRows, restoreDatabase, snapshotDatab
 import { DB_VERSION, ESCROW_MASTER_SEED_KEY, databaseName, wrap, type StoredFile } from "@ghostly/browser/shared/idb";
 import { readExternalMessages } from "@ghostly/browser/platform/desktopSqliteStorage";
 import type { StoredMessage } from "@ghostly/browser/shared/types";
-import { RESTORED_WALLET_STORES, restoredWalletRow } from "@ghostly/browser/shared/restoredRows";
+import { RESTORED_APP_STORES, RESTORED_WALLET_STORES, restoredAppRow, restoredWalletRow } from "@ghostly/browser/shared/restoredRows";
 import { FILE_BYTES_STEP, SMALL_FILE_BYTES, checkFileId, fileBytes, fileBytesOf, type FileBytes, type FileBytesKind } from "@ghostly/browser/shared/fileBytes";
 import { restoreArkDatabase, snapshotArkDatabase, type ArkDatabaseSnapshot } from "@ghostly/browser/engine/paymentAdapters/backup";
 import { LIGHT_FILE_BYTES, LIGHT_VOICE_BYTES, keptInLight, type LightMark } from "@ghostly/browser/backup/light";
@@ -683,6 +683,8 @@ function restoredRows(store: string, keys: IDBValidKey[], values: unknown[], fre
   if (handoff && RESTORED_WALLET_STORES.includes(store)) return values;
   // Money as the bundle held it is not taken at its word: ecash to check, swaps to check, attempts unknown.
   if (RESTORED_WALLET_STORES.includes(store)) return values.map((value) => restoredWalletRow(store, value));
+  // Nor its app stores' indexes and its apps' revocations, which no signature in a bundle covers: read and checked again.
+  if (!handoff && RESTORED_APP_STORES.includes(store)) return values.map((value) => restoredAppRow(store, value));
   return values;
 }
 

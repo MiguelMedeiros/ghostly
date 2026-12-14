@@ -1,7 +1,6 @@
 import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { canonicalJsonBytes, readAppRevocationShape, signAppRevocation } from "@ghostly/core";
-import type * as core from "@ghostly/core";
+import { canonicalJsonBytes, readAppRevocationShape, signAppRevocation } from "@ghostly/core";import type * as core from "@ghostly/core";
 import { APP_REVOCATIONS_KEY } from "../src/engine/apps";
 import { PROFILE_SETTINGS_KEYS, STORES, store as dbStore, wrap } from "../src/shared/idb";
 import { BUNDLE_URL, FakeNet, PINNED_URL, PUBLISHER, REPO, STORE_URL, apps, appRows, bundle, emptyProfile, keyOf, listing, revocation, signer, storeFiles } from "./appsSupport";
@@ -170,6 +169,25 @@ describe("revocations an app's uninstall leaves", () => {
     expect(await store.runCheck({ ref: v2.ref })).toEqual({ status: "ok" });
     expect(await appRows()).toEqual([expect.objectContaining({ digest: v2.digest, revocations: [revoked] })]);
     expect(PROFILE_SETTINGS_KEYS).toContain(APP_REVOCATIONS_KEY);
+  });
+
+  it("one kept whose signature is not its publisher's (a restored profile's): stops nothing, and is not kept on", async () => {
+    const v1 = await bundle();
+    net.put(BUNDLE_URL, v1.bytes);
+    // Its statement changed after it was signed: the signature is no longer its publisher's.
+    const signed = await signAppRevocation({ ghostlyRevoke: 1, app: v1.ref, upTo: 1, reason: "Leaked key" }, PUBLISHER);
+    const forged = { ...signed, statement: { ...signed.statement, upTo: 9 } };
+    await wrap((await dbStore(STORES.settings, "readwrite")).put([[v1.ref, [forged]]], APP_REVOCATIONS_KEY));
+    const store = apps(net);
+    expect((await store.preview({ url: BUNDLE_URL })).run).toEqual({ status: "ok" });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+    expect(await store.runCheck({ ref: v1.ref })).toEqual({ status: "ok" });
+    // Uninstall writes the kept ones again, with the record's: the forged one is not among them.
+    net.put(`${REPO}/ghostly-revoke.json`, canonicalJsonBytes([await revocation(v1.ref, [v1.digest])]));
+    await store.checkUpdates();
+    await store.uninstall({ ref: v1.ref });
+    const kept = await wrap((await dbStore(STORES.settings, "readonly")).get(APP_REVOCATIONS_KEY)) as [string, unknown[]][];
+    expect(kept).toEqual([[v1.ref, [await revocation(v1.ref, [v1.digest])]]]);
   });
 });
 

@@ -365,6 +365,8 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
       await rows.forgetRatchets();
       // Its services' targets are loopback addresses of the machine it came from: none is served here until turned on.
       await rows.turnOffServices();
+      // Its app stores' indexes are read and checked again, and its apps keep only revocations that verify.
+      await rows.markRestoredApps();
       await store.compact();
     } catch (error) {
       await closeStores().catch(() => {});
