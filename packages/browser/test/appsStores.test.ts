@@ -711,6 +711,29 @@ describe("stores", () => {
     }
   });
 
+  it("a store removed while a read takes its newer index keeps that index's sequence as seen, so the older one is refused afterwards", async () => {
+    const OLD_URL = `https://cdn.jsdelivr.net/gh/ghostly/store@${"0".repeat(40)}/ghostly-store.json`;
+    await net.putStore(await storeFiles({ sequence: 1 }), OLD_URL);
+    await net.putStore(await storeFiles({ sequence: 1 }));
+    const store = apps(net);
+    await store.addStore({ url: STORE_URL });
+    await net.putStore(await storeFiles({ sequence: 2 }));
+    // Remove waits on its index's revocations while the Apps page reads the store again and takes its newer index.
+    const engine = store as unknown as { keepStoreRevocations: (record: unknown) => Promise<void> };
+    const original = engine.keepStoreRevocations.bind(store);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const keep = vi.spyOn(engine, "keepStoreRevocations").mockImplementationOnce(async (record) => { await held; return original(record); });
+    const removing = store.removeStore({ key: keyOf(STORE_KEY) });
+    await vi.waitFor(() => { expect(keep).toHaveBeenCalled(); });
+    expect(await store.refreshStores()).toMatchObject([{ sequence: 2 }]);
+    release();
+    await removing;
+    keep.mockRestore();
+    await expect(store.addStore({ url: OLD_URL })).rejects.toThrow(/^rollback: .*\(sequence 2\)/);
+    expect(await store.listStores()).toEqual([]);
+  });
+
   it("the preview of a store removed says what Add would refuse: an index older than the last one taken, or another under its sequence", async () => {
     const OLD_URL = `https://cdn.jsdelivr.net/gh/ghostly/store@${"0".repeat(40)}/ghostly-store.json`;
     await net.putStore(await storeFiles({ sequence: 5 }), OLD_URL);
