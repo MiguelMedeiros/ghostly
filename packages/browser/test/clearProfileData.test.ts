@@ -1,3 +1,4 @@
+import { HANDOFF_VERIFIER } from "../src/engine/nodeTypes";
 import "fake-indexeddb/auto";
 import { expect, it, vi } from "vitest";
 import { createIdentity, createLink } from "@ghostly/core";
@@ -283,4 +284,105 @@ it("keeps the escrow seed for a cancelled escrow whose 2-of-3 address was alread
   expect(await wrap(settings.get("escrowUsedAddresses"))).toEqual({ [address]: "esc_live0007" });
   const retained = (await wrap(settings.get("escrowRecords"))) as Array<{ id: string }>;
   expect(retained.map((r) => r.id)).toEqual(["esc_live0007"]);
+});
+
+it("a kept escrow keeps what a spend and its counterparts' frames need, but not its title or any reason written in it", async () => {
+  setDatabaseName(`ghostly_clear_${Date.now()}_5`);
+  await db.putSettings({ online: true, nick: "Alice", relays: [], iceServers: [], mints: ["https://mint.test"], mintsInitialized: true });
+  const address = "tb1pqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4m8s9r";
+  const utxo = { txid: "cd".repeat(32), vout: 0, sats: 50_000 };
+  await transact([STORES.settings], (s) => {
+    s[STORES.settings].put({ ct: "sealed-master" }, ESCROW_MASTER_SEED_KEY);
+    s[STORES.settings].put(
+      [
+        {
+          id: "esc_disp0009",
+          linkId: "group:g1",
+          esploraUrl: "https://esplora.test/api",
+          machine: {
+            id: "esc_disp0009",
+            state: "disputed",
+            title: "Rent of the flat on Rua Augusta",
+            recomputedAddress: address,
+            verifiedUtxos: [utxo],
+            roles: {
+              buyer: { peer: "p1", label: "Ana", xonly: "11".repeat(32) },
+              seller: { peer: "p2", label: "Bruno", xonly: "22".repeat(32) },
+              arbitrator: { peer: "p3", label: "Carla", xonly: "33".repeat(32) },
+            },
+            dispute: {
+              t: "escrow", v: 1, op: "escrow.dispute", id: "esc_disp0009", ts: 5, openedBy: "buyer",
+              reason: "She never handed the keys over",
+              evidence: [{ fileId: "f1", name: "keys-photo-ana.jpg", size: 10, sha256: "ee".repeat(32) }],
+            },
+          },
+        },
+        {
+          id: "esc_live0010",
+          linkId: "group:g1",
+          machine: {
+            id: "esc_live0010",
+            state: "cancelled",
+            title: "Bike for Dora",
+            recomputedAddress: address,
+            cancelReason: "Dora moved to Lisbon",
+            cancelApprovals: { buyer: { ts: 3, reason: "Dora moved to Lisbon" }, seller: { ts: 4 } },
+            roles: { buyer: { peer: "p1" }, seller: { peer: "p4" }, arbitrator: { peer: "p3" } },
+          },
+        },
+      ],
+      "escrowRecords",
+    );
+  });
+
+  await clearProfileStores();
+
+  const retained = (await wrap((await store(STORES.settings, "readonly")).get("escrowRecords"))) as Array<{
+    id: string;
+    linkId?: string;
+    esploraUrl?: string;
+    machine: {
+      title: string;
+      recomputedAddress?: string;
+      roles: { seller: unknown };
+      verifiedUtxos: unknown[];
+      dispute?: unknown;
+      cancelApprovals?: unknown;
+    };
+  }>;
+  expect(retained.map((r) => r.id)).toEqual(["esc_disp0009", "esc_live0010"]);
+  const text = JSON.stringify(retained);
+  for (const words of ["Rua Augusta", "Bike for Dora", "keys over", "keys-photo", "Lisbon", "Ana", "Bruno", "Carla"]) {
+    expect(text, words).not.toContain(words);
+  }
+  const [disputed, cancelled] = retained;
+  // What a spend reads, and what the counterparts' frames are checked against, stays.
+  expect(disputed!.machine.roles.seller).toEqual({ peer: "p2", xonly: "22".repeat(32) });
+  expect(disputed!.machine.verifiedUtxos).toEqual([utxo]);
+  expect(disputed!.machine.recomputedAddress).toBe(address);
+  expect(disputed!.machine.dispute).toMatchObject({ openedBy: "buyer", ts: 5, evidence: [{ fileId: "f1", sha256: "ee".repeat(32) }] });
+  expect(disputed!).toMatchObject({ linkId: "group:g1", esploraUrl: "https://esplora.test/api" });
+  expect(cancelled!.machine.cancelApprovals).toEqual({ buyer: { ts: 3 }, seller: { ts: 4 } });
+  expect(cancelled!.machine.title).toBe("");
+});
+
+it("drops the paid invoices it still had to tell a chat about, the groups it stopped managing, a replay it owed and the lock password's handoff verifier", async () => {
+  setDatabaseName(`ghostly_clear_${Date.now()}_6`);
+  await db.putSettings({ online: true, nick: "Alice", relays: [], iceServers: [], mints: ["https://mint.test"], mintsInitialized: true });
+  await transact([STORES.settings], (s) => {
+    s[STORES.settings].put([{ linkId: "l1", invoice: "lnbc10n1test", expiresAt: Date.now() + 60_000 }], "invoicePaidClaims");
+    s[STORES.settings].put({ at: 1, groups: ["g1"] }, "groupAdminOff");
+    s[STORES.settings].put(true, "escrowReplayOwed");
+    s[STORES.settings].put({ v: 1, record: "opaque-registration" }, HANDOFF_VERIFIER);
+    s[STORES.settings].put({ ct: "a wallet's" }, "walletRecord");
+  });
+
+  await clearProfileStores();
+
+  const settings = await store(STORES.settings, "readonly");
+  expect(await wrap(settings.get("invoicePaidClaims"))).toBeUndefined();
+  expect(await wrap(settings.get("groupAdminOff"))).toBeUndefined();
+  expect(await wrap(settings.get("escrowReplayOwed"))).toBeUndefined();
+  expect(await wrap(settings.get(HANDOFF_VERIFIER))).toBeUndefined();
+  expect(await wrap(settings.get("walletRecord")), "a wallet's record stays").toEqual({ ct: "a wallet's" });
 });

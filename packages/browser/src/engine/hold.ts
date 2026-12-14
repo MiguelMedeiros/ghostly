@@ -1,5 +1,5 @@
 import type { RatchetBox } from "@ghostly/core";
-import { budgetRetryMs, decodeControl, fromBase64Url, isDiscoveryBudgetError, parseImageMeta, parseVideoMeta, parseVoiceMeta, HOLD_DATED_BACK_MS, HOLD_LIMITS, HoldKeys, HoldRefusedError, isHoldUrl, ratchetSessionOf, newHoldMailbox, pairedReplyAuthor, readForwarded, readManifest, readReply, sanitizeFileName, sanitizeMime, utf8Decode, utf8Encode, type HoldPointer, type PaymentMethodName, type PaymentRequest, type PkarrTransport, type ImageMeta, type VideoMeta, type VoiceMeta, type WireReply } from "@ghostly/core";
+import { budgetRetryMs, decodeControl, fromBase64Url, isDiscoveryBudgetError, parseImageMeta, publishedNowhere, parseVideoMeta, parseVoiceMeta, HOLD_DATED_BACK_MS, HOLD_LIMITS, HoldKeys, HoldRefusedError, isHoldUrl, ratchetSessionOf, newHoldMailbox, pairedReplyAuthor, readForwarded, readManifest, readReply, sanitizeFileName, sanitizeMime, utf8Decode, utf8Encode, type HoldPointer, type PaymentMethodName, type PaymentRequest, type PkarrTransport, type ImageMeta, type VideoMeta, type VoiceMeta, type WireReply } from "@ghostly/core";
 import { heldName, manifestName, type HoldStore } from "../backup/storage";
 import type { HeldEntry, HoldState, LinkHoldView, StoredLink } from "../shared/types";
 
@@ -289,14 +289,26 @@ export class HoldEngine {
     });
   }
 
-  /** A failed item again, under its sequence and name; an item that was dropped (expired) is held anew by the caller. */
+  /**
+   * A failed item again, under its sequence and name while it is the last one held, or while a pointer that may have
+   * landed listed it (the contact may have it under that sequence, and an app up to this one refuses a file it has);
+   * otherwise, behind a later one, under the next sequence, since the contact reads only past what it picked up and that
+   * later one may be picked up already. An item that was dropped (expired) is held anew by the caller.
+   */
   retry(linkId: string, messageId: string): Promise<boolean> {
     let found = false;
     return this.serialize(linkId, async () => {
-      const entry = this.state(linkId).outbox.find((e) => e.messageId === messageId);
+      let entry = this.state(linkId).outbox.find((e) => e.messageId === messageId);
       if (!entry) return;
       found = true;
       if (entry.state === "held") { await this.host.delivery(linkId, messageId, "held"); return; }
+      const hold = this.state(linkId), storage = this.host.storage();
+      if (entry.seq < hold.outSeq && !entry.listed && storage && hold.mailbox) {
+        const old = entry, seq = hold.outSeq + 1;
+        entry = { ...old, seq, name: heldName(storage.space, hold.mailbox, seq) };
+        await this.save(linkId, { ...hold, outSeq: seq, outbox: [...hold.outbox.filter((e) => e !== old), entry] });
+        await storage.store.remove(old.name).catch(() => {});
+      }
       await this.resealStale(linkId);
       await this.upload(linkId, entry);
     }).then(() => found);
@@ -306,14 +318,21 @@ export class HoldEngine {
   private async upload(linkId: string, entry: HeldEntry): Promise<void> {
     await this.store(linkId, entry);
     try { await this.publishPointer(linkId, true); }
-    catch (error) { return this.failEntry(linkId, entry, `Stored, but could not tell the contact where: ${error instanceof Error ? error.message : String(error)}`); }
+    catch (error) {
+      // Listed by a pointer that may have landed, or by the manifest rewritten before the publish failed, which a pointer
+      // already out (presigned for 7 days) still leads the contact to while its top is past what the contact picked up:
+      // another item not picked up yet, or one that expired here while the republish after it failed too.
+      const hold = this.state(linkId);
+      const unseen = publishedNowhere(error) && hold.peerAck >= entry.seq - 1 && !hold.outbox.some((e) => e.seq !== entry.seq && (e.state === "held" || e.listed));
+      return this.failEntry(linkId, entry, `Stored, but could not tell the contact where: ${error instanceof Error ? error.message : String(error)}`, unseen ? {} : { listed: true });
+    }
     this.errors.delete(linkId);
     await this.host.delivery(linkId, entry.messageId, "held");
     this.host.changed(linkId);
   }
 
-  private async failEntry(linkId: string, entry: HeldEntry, error: string): Promise<never> {
-    await this.save(linkId, { ...this.state(linkId), outbox: this.state(linkId).outbox.map((e) => (e.seq === entry.seq ? { ...e, state: "failed" as const, error } : e)) });
+  private async failEntry(linkId: string, entry: HeldEntry, error: string, patch: Partial<HeldEntry> = {}): Promise<never> {
+    await this.save(linkId, { ...this.state(linkId), outbox: this.state(linkId).outbox.map((e) => (e.seq === entry.seq ? { ...e, ...patch, state: "failed" as const, error } : e)) });
     this.errors.set(linkId, error);
     await this.host.delivery(linkId, entry.messageId, "failed", error);
     this.host.changed(linkId);
@@ -324,7 +343,8 @@ export class HoldEngine {
   private async store(linkId: string, entry: HeldEntry): Promise<void> {
     const storage = this.host.storage(), keys = this.keysFor(linkId), hold = this.state(linkId);
     const update = async (patch: Partial<HeldEntry>) => this.save(linkId, { ...this.state(linkId), outbox: this.state(linkId).outbox.map((e) => (e.seq === entry.seq ? { ...e, ...patch } : e)) });
-    const fail = (error: string) => this.failEntry(linkId, entry, error);
+    // An entry held already (sealed again for another session) was listed and pointed at: the contact may have it.
+    const fail = (error: string) => this.failEntry(linkId, entry, error, entry.state === "held" ? { listed: true } : {});
     if (!storage || !keys || !hold.mailbox) return fail("Held messages need S3 storage (Profile → Backups) and a pinned contact.");
     let body: Uint8Array, meta: unknown;
     try {
@@ -577,6 +597,9 @@ export class HoldEngine {
       // Still the item and the manifest this device could not open: nothing to fetch until the contact seals it again.
       const waiting = this.waiting.get(linkId);
       if (waiting?.seq === seq && waiting.manifest === manifestRev) { stop = true; break; }
+      // Stored here already (WISP 4xx § Held items: deduplicated by its id): picked up, not refused. The contact held it
+      // again under a later sequence, after a failure that may still have listed it under its first.
+      if (await this.host.taken?.(linkId, id)) { await this.save(linkId, { ...this.state(linkId), inSeq: seq }); changed = true; continue; }
       // A ratcheted item is opened with no lock held, stored, and only then its ratchet state saved (`commitOpen`): also
       // when it is refused once opened, so its key goes and the chat counts as having heard the contact this way.
       const ratchet = this.host.ratchet?.(linkId);

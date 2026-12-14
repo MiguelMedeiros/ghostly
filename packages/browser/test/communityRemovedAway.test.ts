@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { communityCommitHash, createIdentity, decodeCommunityLink, encodeCommunityLink, identityFromSeedB64, knockIdentity } from "@ghostly/core";
+import { afterEach, describe, expect, it } from "vitest";
+import { COMMUNITY_CHECKPOINT_WELCOMES, communityCommitHash, createIdentity, decodeCommunityLink, encodeCommunityLink, identityFromSeedB64, knockIdentity } from "@ghostly/core";
 import { CommunityWorld, RELAY_NETWORK, sameRun, seededRandom, type Peer } from "./communityWorld";
 // covers: groups.community.remove, groups.community.join, groups.community.send, groups.protocol.community-topology
 
@@ -32,6 +32,8 @@ async function removedWhileAway(): Promise<Scene> {
 
 const session = (peer: Peer, id: string) => peer.groups.communities.session(id)!;
 const edgesTo = (world: CommunityWorld, key: string, but: Peer) => [...world.peers.values()].filter(p => p !== but).flatMap(p => [...p.links.values()].filter(e => e.kind === "edge" && e.peer === key));
+
+afterEach(() => { COMMUNITY_CHECKPOINT_WELCOMES.taken = false; });
 
 describe("a community member removed while its app was closed", { timeout: 120_000 }, () => {
   it("is told when it comes back, by the commit that took it out and nothing after", async () => {
@@ -114,6 +116,8 @@ describe("a community member removed while its app was closed", { timeout: 120_0
     expect(world.view(dave, id)?.invitation).toMatchObject({ viaLink: true });
     await world.until(() => world.member(dave, id), 5 * 60_000);
     expect(world.view(dave, id)?.myKey).toBe(daveKey);
+    // Under the same key: what he reacted before is still his to change.
+    expect(world.view(dave, id)?.myKeySince).toBeUndefined();
     expect(world.view(admin, id)?.members.map(m => m.key)).toContain(daveKey);
     await world.run(20_000);
     expect((await dave.groups.send(id, "dave is back")).error).toBeNull();
@@ -393,6 +397,25 @@ describe("a member that opens the link of a community it is in", { timeout: 120_
     expect(world.view(carol, id)).toMatchObject({ status: "active", canSend: true });
   });
 
+  it("let back in by a replaced link under a fresh key, keeps since when it holds that key, past a restart", async () => {
+    // The group keeps a reaction of his from before under the old key: no longer his to change (`Reactions.mine`).
+    const { world, admin, dave, id, daveKey } = await removedWhileAway();
+    const next = await admin.groups.enableLink(id, true);
+    await world.restart(dave);
+    await world.until(() => world.view(dave, id)?.status === "removed", 90_000);
+    expect(world.view(dave, id)?.myKeySince).toBeUndefined();
+    await dave.groups.joinByLink(next);
+    await world.until(() => world.member(dave, id), 5 * 60_000);
+    const since = world.view(dave, id)!.myKeySince!;
+    expect(world.view(dave, id)?.myKey).not.toBe(daveKey);
+    expect(since).toBeGreaterThan(0);
+    expect(since).toBeLessThanOrEqual(world.now);
+    expect(dave.messages.filter(m => m.event === "joined" && !m.member).at(-1)?.timestamp).toBe(since);
+    await world.run(20_000);
+    await world.restart(dave);
+    expect(world.view(dave, id)?.myKeySince).toBe(since);
+  });
+
   it("removed, with another entry key in it, knocks with a fresh key, never the one it was a member with", async () => {
     const { world, dave, id, daveKey } = await removedWhileAway();
     await world.restart(dave);
@@ -409,6 +432,7 @@ describe("a member that opens the link of a community it is in", { timeout: 120_
   });
 
   it("keeps its session and local group state when the door hub has applied an epoch checkpoint, and takes a newer compacted admission with the welcome's tip epoch", async () => {
+    COMMUNITY_CHECKPOINT_WELCOMES.taken = true;
     const world = new CommunityWorld();
     const admin = world.add("admin"), bob = world.add("bob"), carol = world.add("carol");
     const id = await admin.groups.create("Open door");

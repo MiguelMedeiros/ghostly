@@ -16,6 +16,7 @@ import { canPlayVideo, videoBox, videoFormat as formatOf } from "../../lib/video
 import { localPoster, posterUrl } from "../../lib/videoPoster";
 import { FORCED_EDGE, RefusalSaid, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
 import { useT } from "../../contexts/I18nContext";
+import { useIsLocked } from "../../contexts/LockScreenContext";
 import { NAME, withName } from "../apps/aroundName";
 import { problemLine, saveProblemLine } from "../../lib/problemText";
 import { FilesStillComing } from "../chat/FilesStillComing";
@@ -88,6 +89,9 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
   const mounted = useRef(false);
   /** A play started by a tap: the element gets the keyboard once it is there. */
   const focusOnStart = useRef(false);
+  const locked = useIsLocked();
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
 
   const meta = file.video;
   const width = meta?.width ?? local?.width;
@@ -163,6 +167,8 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
     // plays from what the page holds where nothing streams it.
     const source = await openStoredMedia(platform, file.id, file.mime, { bytes: fellBack.current || (!ready && sender !== "me") });
     if (!mounted.current) { if (source !== "no-room") source?.release(); return; }
+    // Locked while it opened: no player under the lock (see below).
+    if (lockedRef.current) { if (source !== "no-room") source?.release(); releasePlayback(file.id); setPhase("poster"); return; }
     // No room on the disk for the copy the player makes of it (Linux): it is offered to save instead.
     if (source === "no-room") { releasePlayback(file.id); setPhase("poster"); setProblem("no-room"); return; }
     if (!source) {
@@ -219,6 +225,11 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
     filled.current = theater;
     if (left && videoRef.current && document.activeElement === videoRef.current) (fullRef.current ?? rootRef.current)?.focus({ preventScroll: true });
   }, [theater]);
+
+  // The app locks: the player goes, paused too (the lock's pause stops only the one playing). A browser's own
+  // picture-in-picture window, which the page cannot close (Firefox's), closes with its element, and would otherwise
+  // stay over the lock with a play button. At the unlock it is offered again, from where it was.
+  useEffect(() => { if (locked && srcRef.current) unload(); }, [locked, unload]);
 
   // Another video or voice message starts: this one stops and lets go of its bytes, so only one is ever held.
   useEffect(() => registerVoicePlayer(file.id, { play: () => void play(), pause: () => { if (srcRef.current) unload(); } }), [file.id, play, unload]);
