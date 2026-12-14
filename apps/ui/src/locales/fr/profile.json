@@ -113,6 +113,8 @@
     "confirmPlaceholder": "Tapez {{name}}",
     "deleting": "Suppression…",
     "downloaded": "Sauvegarde téléchargée ✓",
+    "escrowCount": "{{count}} séquestres en cours",
+    "escrowCount_one": "1 séquestre en cours",
     "lockPassword": "Son mot de passe de verrouillage",
     "lockPasswordLabel": "Mot de passe de verrouillage de {{name}}",
     "reading": "Lecture…",
@@ -120,7 +122,9 @@
     "serviceOne": "1 app",
     "title": "Supprimer « {{name}} » ?",
     "wallet": "Portefeuille {{name}}",
-    "warning": "C’est irréversible. Ses portefeuilles partent avec lui."
+    "warning": "C’est irréversible. Ses portefeuilles partent avec lui.",
+    "withdrawalSats": "{{amount}} sats en retrait vers Bitcoin couche 1",
+    "withdrawalSats_one": "{{amount}} sat en retrait vers Bitcoin couche 1"
   },
   "deleteNamed": "Supprimer {{name}}",
   "inThisProfile": "Dans ce profil",

@@ -49,10 +49,28 @@ export function safeAreaInsets(): Insets {
   return read;
 }
 
-/** Keeps a box whole inside the window and clear of its safe area: first small enough, then moved back in. */
-function fit(box: Box, aspect: number | undefined, minWidth: number, minHeight: number): Box {
-  const maxW = window.innerWidth - insets.left - insets.right - 2 * MARGIN;
-  const maxH = window.innerHeight - insets.top - insets.bottom - 2 * MARGIN;
+type Bounds = { left: number; right: number; top: number; bottom: number };
+
+const sizeBounds = (size: { w: number; h: number }): Bounds => ({
+  left: insets.left + MARGIN,
+  right: size.w - insets.right - MARGIN,
+  top: insets.top + MARGIN,
+  bottom: size.h - insets.bottom - MARGIN,
+});
+
+const windowBounds = (): Bounds => sizeBounds({ w: window.innerWidth, h: window.innerHeight });
+
+const roomBounds = (room: Room): Bounds => ({
+  left: insets.left + MARGIN,
+  right: window.innerWidth - insets.right - MARGIN,
+  top: room.top + HEADER + MARGIN,
+  bottom: room.bottom - MARGIN,
+});
+
+/** Keeps a box whole inside `bounds`: first small enough, then moved back in. */
+function fitIn(box: Box, bounds: Bounds, aspect: number | undefined, minWidth: number, minHeight: number): Box {
+  const maxW = bounds.right - bounds.left;
+  const maxH = bounds.bottom - bounds.top;
   let w = Math.max(minWidth, Math.min(box.w, maxW));
   let h = aspect ? w / aspect : Math.max(minHeight, Math.min(box.h, maxH));
   if (aspect && h > maxH) {
@@ -62,9 +80,14 @@ function fit(box: Box, aspect: number | undefined, minWidth: number, minHeight: 
   return {
     w,
     h,
-    x: Math.max(insets.left + MARGIN, Math.min(box.x, window.innerWidth - insets.right - w - MARGIN)),
-    y: Math.max(insets.top + MARGIN, Math.min(box.y, window.innerHeight - insets.bottom - h - MARGIN)),
+    x: Math.max(bounds.left, Math.min(box.x, bounds.right - w)),
+    y: Math.max(bounds.top, Math.min(box.y, bounds.bottom - h)),
   };
+}
+
+/** Keeps a box whole inside the window and clear of its safe area: first small enough, then moved back in. */
+function fit(box: Box, aspect: number | undefined, minWidth: number, minHeight: number): Box {
+  return fitIn(box, windowBounds(), aspect, minWidth, minHeight);
 }
 
 /**
@@ -226,16 +249,40 @@ export function useFloatingBox(storageKey: string, initial: () => Box, options: 
   }, [enabled, keyboard]);
   // Where it is drawn: the box chosen, or with the keyboard up, in what it leaves. Never saved, so the box chosen
   // (its corner, where it was dragged) is back as the keyboard goes down.
-  const placed = enabled && keyboard && room ? aboveKeyboard(box, room, aspect, minHeight) : { box, compact: false };
+  const activeRoom = enabled && keyboard ? room : null;
+  const placed = activeRoom ? aboveKeyboard(box, activeRoom, aspect, minHeight) : { box, compact: false };
   const shown = placed.box;
 
+  /** Saves a drag or resize finished while the keyboard is up without losing pre-keyboard height or Android's full-window frame. */
+  const commitInKeyboard = (latest: Box, kind: "drag" | "resize", inRoom: Room) => {
+    const before = beforeShorter.current;
+    const base = before ? before.box : chosen.current;
+    const floor = inRoom.bottom - MARGIN - latest.h;
+    const nextY = kind === "drag" && latest.y >= floor - 1 && base.y > latest.y ? base.y : latest.y;
+    const raw: Box = kind === "drag" ? { x: latest.x, y: nextY, w: base.w, h: base.h } : latest;
+    if (!before) {
+      commit(raw);
+      return;
+    }
+    const fittedFull = fitIn(raw, sizeBounds(before.size), aspect, minWidth, minHeight);
+    beforeShorter.current = { box: fittedFull, size: before.size };
+    setBox(fit(fittedFull, aspect, minWidth, minHeight));
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(fittedFull));
+    } catch {
+      // only a preference
+    }
+  };
+
   /** Runs a drag or a resize: moves the element directly while it lasts, saves once at the end. */
-  const gesture = (event: React.PointerEvent, next: (e: PointerEvent) => Box) => {
+  const gesture = (event: React.PointerEvent, kind: "drag" | "resize", build: (bounds: Bounds) => (e: PointerEvent) => Box) => {
     const element = ref.current;
     if (!enabled || !element) return;
     event.preventDefault();
     event.stopPropagation();
     readInsets();
+    const inRoom = activeRoom;
+    const next = build(inRoom ? roomBounds(inRoom) : windowBounds());
     let latest: Box | null = null;
     const move = (e: PointerEvent) => {
       latest = next(e);
@@ -245,7 +292,9 @@ export function useFloatingBox(storageKey: string, initial: () => Box, options: 
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", stop);
       window.removeEventListener("pointercancel", stop);
-      if (latest) commit(latest);
+      if (!latest) return;
+      if (inRoom) commitInKeyboard(latest, kind, inRoom);
+      else commit(latest);
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", stop);
@@ -255,7 +304,7 @@ export function useFloatingBox(storageKey: string, initial: () => Box, options: 
   const startDrag = (event: React.PointerEvent) => {
     if ((event.target as HTMLElement).closest("button, [data-handle]")) return;
     const grab = { x: event.clientX - shown.x, y: event.clientY - shown.y };
-    gesture(event, (e) => fit({ ...shown, x: e.clientX - grab.x, y: e.clientY - grab.y }, aspect, minWidth, minHeight));
+    gesture(event, "drag", (bounds) => (e) => fitIn({ ...shown, x: e.clientX - grab.x, y: e.clientY - grab.y }, bounds, aspect, minWidth, minHeight));
   };
 
   const startResize = (corner: Corner) => (event: React.PointerEvent) => {
@@ -263,21 +312,23 @@ export function useFloatingBox(storageKey: string, initial: () => Box, options: 
     const south = corner.includes("s");
     // The opposite corner stays where it is.
     const anchor = { x: east ? shown.x : shown.x + shown.w, y: south ? shown.y : shown.y + shown.h };
-    const roomX = east ? window.innerWidth - MARGIN - anchor.x : anchor.x - MARGIN;
-    const roomY = south ? window.innerHeight - MARGIN - anchor.y : anchor.y - MARGIN;
-    gesture(event, (e) => {
-      const wantW = east ? e.clientX - anchor.x : anchor.x - e.clientX;
-      const wantH = south ? e.clientY - anchor.y : anchor.y - e.clientY;
-      let w: number;
-      let h: number;
-      if (aspect) {
-        w = Math.max(minWidth, Math.min(Math.max(wantW, wantH * aspect), roomX, roomY * aspect));
-        h = w / aspect;
-      } else {
-        w = Math.max(minWidth, Math.min(wantW, roomX));
-        h = Math.max(minHeight, Math.min(wantH, roomY));
-      }
-      return { w, h, x: east ? anchor.x : anchor.x - w, y: south ? anchor.y : anchor.y - h };
+    gesture(event, "resize", (bounds) => {
+      const roomX = east ? bounds.right - anchor.x : anchor.x - bounds.left;
+      const roomY = south ? bounds.bottom - anchor.y : anchor.y - bounds.top;
+      return (e) => {
+        const wantW = east ? e.clientX - anchor.x : anchor.x - e.clientX;
+        const wantH = south ? e.clientY - anchor.y : anchor.y - e.clientY;
+        let w: number;
+        let h: number;
+        if (aspect) {
+          w = Math.max(minWidth, Math.min(Math.max(wantW, wantH * aspect), roomX, roomY * aspect));
+          h = w / aspect;
+        } else {
+          w = Math.max(minWidth, Math.min(wantW, roomX));
+          h = Math.max(minHeight, Math.min(wantH, roomY));
+        }
+        return { w, h, x: east ? anchor.x : anchor.x - w, y: south ? anchor.y : anchor.y - h };
+      };
     });
   };
 
