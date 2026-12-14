@@ -31,7 +31,7 @@ import { afterStop, money, planHandoffWallets, type HandoffTakerFacts, type Hand
 import { clearWalletHomes, readWalletHomes, writeWalletHomes } from "../devices/walletHomes";
 import { setAwayWallets } from "./paymentAdapters/away";
 import { PushRelayRefusal, postPush, profileWakeAfter, profileWakeOnRemoval, wakeOwnerOf } from "../devices/push";
-import { MAX_ALLOWED_TOKENS, forkTimes } from "../devices/state";
+import { MAX_ALLOWED_TOKENS, forkTimes, type DeviceRecord } from "../devices/state";
 import { lightningPaying } from "./paymentAdapters/providers/lightningService";
 import { COUNTER_RAISE_KEY, GROUP_ADMIN_OFF_KEY, PENDING_RAISE_KEY, applyCounterRaise, isCounterRaise, isGroupAdminOff, isPendingRaise, type PendingRaise } from "../devices/raise";
 import { FILE_BYTES_STEP, fileBytes } from "../shared/fileBytes";
@@ -1690,6 +1690,7 @@ export class DeviceOps {
     const profile = databaseName();
     const record = await readDeviceRecord(profile);
     if (record?.state !== "active") return;
+    await this.wakeForSet(record);
     const done = new Set<string>();
     for (const set of record.earlierSets) {
       if (set.removed === undefined || done.has(set.removed)) continue;
@@ -1700,6 +1701,26 @@ export class DeviceOps {
     const now = await readDeviceRecord(profile);
     if (now?.state !== "active") return;
     await amendDevice(profile, { earlierSets: now.earlierSets.map(({ removed, ...set }) => (removed === undefined || done.has(removed) ? set : { ...set, removed })) });
+  }
+
+
+  /**
+   * The same for devices no earlier set names: a set of its own leaves every other device of the old set behind. The
+   * profile hands out no subscription of a device the set does not list (contacts are told to forget it), asks such a
+   * device for nothing, and makes its own again when a device that knew it is out (`push.renew`).
+   */
+  private async wakeForSet(record: DeviceRecord): Promise<void> {
+    const listed = new Set(record.deviceSet.flatMap((slot) => (slot ? [slot.key] : [])));
+    const wake = this.node.settings.wake;
+    if (wake?.device && !listed.has(wake.device)) await this.replaceProfileWake(undefined, { rotated: true });
+    const asked = this.node.settings.wakeRenew;
+    if (asked && Object.keys(asked).some((key) => !listed.has(key))) {
+      const kept = Object.fromEntries(Object.entries(asked).filter(([key]) => listed.has(key)));
+      this.node.settings = { ...this.node.settings, wakeRenew: Object.keys(kept).length ? kept : undefined };
+      if (!this.node.settings.wakeRenew) delete this.node.settings.wakeRenew;
+      await this.node.storage.putSettings(this.node.settings);
+    }
+    if (record.push?.renew && this.ownDeviceKey && this.node.settings.wake?.device === this.ownDeviceKey) await this.node.rotateWake();
   }
 
 
