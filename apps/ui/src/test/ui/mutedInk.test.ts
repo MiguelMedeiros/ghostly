@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { StatusPill } from "../../components/identities/ProviderMark";
 
 // covers: app.accessibility
 
@@ -97,6 +100,31 @@ describe("muted, secondary and accent words", () => {
 
   it("words on the accent (a button, a chosen option) read at WCAG AA (4.5:1), in every colour theme", () => {
     for (const { name, vars } of list) expect(contrast(vars["theme-on-accent"], vars["theme-accent"]), name).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("a status pill in an identity card on my own (sent) message reads at WCAG AA (4.5:1), in every colour theme", () => {
+    // The card is a tint of the text colour over the sent bubble (Classic dark's green, Cyan's teal, Purple's violet):
+    // there the pills' accent, amber and grey words read at 2.7-4.2:1 (Classic dark's "Your DID" at 2.73:1). Each
+    // pill as StatusPill draws it on a sent bubble: its tint and its words' colour from its own classes.
+    const frame = readFileSync(join(SRC, "components/chat/EntityCardFrame.tsx"), "utf8").match(/ bg-text-primary\/(\d+) /);
+    expect(frame).not.toBeNull();
+    // The one palette colour among the tints: Tailwind 4's amber-500, oklch(76.9% 0.188 70.08), in sRGB.
+    const palette: Record<string, string> = { "amber-500": "#fe9a00" };
+    const pills = { ok: { ok: true }, warning: { warn: true }, plain: {} };
+    const failures = Object.entries(pills).flatMap(([kind, props]) => {
+      const classes = renderToStaticMarkup(createElement(StatusPill, { ...props, onSentBubble: true, children: "Your DID" })).match(/class="([^"]*)"/)![1];
+      const [, tint, alpha] = classes.match(/(?:^| )bg-([\w-]+)\/(\d+)(?= |$)/) ?? [];
+      const [, ink] = classes.match(/(?:^| )text-((?!\[)[\w-]+)(?= |$)/) ?? [];
+      return list.flatMap(({ name, vars }) => {
+        const colour = (token: string | undefined) => token && (palette[token] ?? vars[`theme-${token}`]);
+        const [words, under] = [colour(ink), colour(tint)];
+        if (!words || !under) return [`${name}: the ${kind} pill's colours are not known (${classes})`];
+        const back = over(under, Number(alpha) / 100, over(vars["theme-text-primary"], Number(frame![1]) / 100, vars["theme-sent-bg"]));
+        const ratio = contrast(words, back);
+        return ratio < 4.5 ? [`${name}: the ${kind} pill's ${ink} on ${alpha} % of ${tint} over the card on the sent bubble is ${ratio.toFixed(2)}:1`] : [];
+      });
+    });
+    expect(failures).toEqual([]);
   });
 
   it("stay quieter than secondary words: further from the text colour, in every colour theme", () => {
