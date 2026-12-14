@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { identityFromSeed, readSetUpdate, readTurnPacket, seedSigner, sign, signTurnPacket, signTurnRelease, toBase64Url, turnInstance, turnKeys, turnStatedVerifier, turnVerifierMark, TURN_SETTLE_MS, type Identity, type TurnRecord } from "@ghostly/core";
+import { fromBase64Url, identityFromSeed, readSetUpdate, readTurnPacket, seedSigner, sign, signTombstone, signTurnPacket, signTurnRelease, toBase64Url, turnInstance, turnKeys, turnStatedVerifier, turnVerifierMark, TURN_SETTLE_MS, type Identity, type TurnRecord } from "@ghostly/core";
 import { amend, firstRecord, transition, type DevicePatch, type DeviceRecord, type StoredDeviceState } from "../src/devices/state";
 import { TurnKeeper, takeoverTurn, type TurnStore } from "../src/devices/turn";
 import { TakeoverRefusal, canTakeOver, forceTakeover, takeoverTarget, verifierStands } from "../src/devices/takeover";
@@ -140,6 +140,146 @@ describe("a forced takeover through the turn keeper", () => {
     expect(phone.store.record.takeovers).toBe(0);
     expect(phone.store.record.copy).toBe("frozen");
     expect(opened(network.source("dht").held).author).toBe(2);
+    // The one that lost keeps the winner's record as the one it accepted: it names the laptop, and a retry asks for its name.
+    const won = network.source("dht").held!;
+    expect(phone.store.record).toMatchObject({ turn: opened(won).turn, rev: opened(won).rev, activeSlot: 2, turnPacket: toBase64Url(won) });
+    expect(takeoverTarget(phone.store.record)).toBe("Laptop");
+  });
+
+  it("a standby that lost to a record that does not list it goes back to the record it held before", async () => {
+    const phone = await device(network, 1, "standby");
+    network.seed(phone.stored);
+    // A third device forced the same turn with a set that leaves the phone out.
+    const rival = await signTurnPacket(keys, { turn: N + 1, rev: 0, author: 2, active: 2, slots: slots().map((slot, i) => (i === 1 ? null : slot)), instance: new Uint8Array(8).fill(3) }, (bytes) => sign(bytes, devices[2].seed));
+    clock.onSleep = async () => { network.seed(rival); };
+    expect((await phone.keeper.raise())?.kind).not.toBe("start");
+    expect(phone.store.record).toMatchObject({ state: "standby", turn: N, rev: 0, activeSlot: 0, turnPacket: toBase64Url(phone.stored) });
+    expect(phone.store.record.handoff).toBeUndefined();
+    expect(takeoverTarget(phone.store.record)).toBe("Desktop");
+  });
+
+  describe("a standby that lost while a set-update moved it to a new device secret", () => {
+    const newD = new Uint8Array(32).fill(0xd7);
+    // What `setUpdate.ts` writes on an accepted frame: the new secret and set, no packet yet, the mark started again.
+    const update: DevicePatch = { d: toBase64Url(newD), deviceSet: [...deviceSet().slice(0, 2), null], turn: N, rev: 0, activeSlot: 0, turnPacket: undefined, seenSequence: 0, tombstone: undefined, settle: undefined };
+    /** A record of a later turn by the laptop that lists the phone: the phone keeps it when it loses. */
+    const rival = () => signTurnPacket(keys, { turn: N + 2, rev: 0, author: 2, active: 2, slots: slots(), instance: new Uint8Array(8).fill(3) }, (bytes) => sign(bytes, devices[2].seed));
+    const expectStandbyOfNewSecret = async (phone: Awaited<ReturnType<typeof device>>) => {
+      // No old-address packet on the new secret's record: the turn can still be read, and the takeover is over.
+      expect(phone.store.record).toMatchObject({ state: "standby", d: toBase64Url(newD) });
+      expect(phone.store.record.turnPacket).toBeUndefined();
+      expect(phone.store.record.handoff).toBeUndefined();
+      // Nor the old address's mark: above the new address's records, it would leave them all below what was seen.
+      expect(phone.store.record.seenSequence).toBe(0);
+      await expect(phone.keeper.read()).resolves.toBeTruthy();
+    };
+
+    it("the set-update lands before the move that keeps the winner's record: the move checks the secret, and nothing of the old address is kept", async () => {
+      const phone = await device(network, 1, "standby");
+      network.seed(phone.stored);
+      const won = await rival();
+      clock.onSleep = async () => { network.seed(won); };
+      let pending: DevicePatch | null = update;
+      const move = phone.store.move;
+      phone.store.move = async (profile, to, patch, ifSecret) => {
+        // The set-update's write was queued ahead of the move, after the keeper's own read of the record.
+        if (pending && to === "standby") { await phone.store.amend(profile, pending); pending = null; }
+        return ifSecret !== undefined && phone.store.record.d !== ifSecret ? phone.store.record : move(profile, to, patch);
+      };
+      expect((await phone.keeper.raise())?.kind).toBe("wait");
+      expect(pending).toBeNull();
+      await expectStandbyOfNewSecret(phone);
+    });
+
+    it("the set-update lands while it waits to settle: the record it held before is not put back on the new secret", async () => {
+      const phone = await device(network, 1, "standby");
+      network.seed(phone.stored);
+      const won = await rival();
+      clock.onSleep = async () => { network.seed(won); await phone.store.amend("ghostly", update); };
+      expect((await phone.keeper.raise())?.kind).toBe("wait");
+      await expectStandbyOfNewSecret(phone);
+      // The next check reads the new address and stays a standby there.
+      await expect(phone.keeper.check(false)).resolves.toBeTruthy();
+      expect(phone.store.record).toMatchObject({ state: "standby", d: toBase64Url(newD) });
+    });
+
+    it("the set-update lands before the keeper's own settle write: the record that write hands back is of the new secret, and the old address's packet is still not kept", async () => {
+      const phone = await device(network, 1, "standby");
+      network.seed(phone.stored);
+      const won = await rival();
+      clock.onSleep = async () => { network.seed(won); };
+      let pending: DevicePatch | null = update;
+      const amendRecord = phone.store.amend;
+      phone.store.amend = async (profile, patch) => {
+        // The set-update's write was queued just ahead of the write that ends the put.
+        if (pending && patch.settle && patch.settle.at !== null) { await amendRecord(profile, pending); pending = null; }
+        return amendRecord(profile, patch);
+      };
+      expect((await phone.keeper.raise())?.kind).toBe("wait");
+      expect(pending).toBeNull();
+      await expectStandbyOfNewSecret(phone);
+      await expect(phone.keeper.check(false)).resolves.toBeTruthy();
+    });
+
+    it("the set-update moves it to standby before the keeper's own settle write: the record its standby screen reads at the old address is not kept on the new secret", async () => {
+      const phone = await device(network, 1, "standby");
+      network.seed(phone.stored);
+      const won = await rival();
+      let pending: DevicePatch | null = update;
+      const { amend: amendRecord, move: moveRecord } = phone.store;
+      // The store checks the secret inside each write, as the device store does.
+      phone.store.amend = async (profile, patch, ifSecret) => {
+        if (pending && patch.settle && patch.settle.at !== null) {
+          // While the put is out, the laptop's later record lands at the old address, and the set-update (`links.ts`)
+          // moves the device to standby with the new secret, just ahead of the write that ends the put.
+          network.seed(won);
+          await phone.store.move(profile, "standby", pending);
+          pending = null;
+        }
+        return ifSecret !== undefined && phone.store.record.d !== ifSecret ? phone.store.record : amendRecord(profile, patch);
+      };
+      phone.store.move = async (profile, to, patch, ifSecret) => (ifSecret !== undefined && phone.store.record.d !== ifSecret ? phone.store.record : moveRecord(profile, to, patch));
+      expect((await phone.keeper.raise())?.kind).toBe("wait");
+      expect(pending).toBeNull();
+      // The laptop's record is of the old address, and lists the removed laptop as active: none of it is kept.
+      expect(phone.store.record).toMatchObject({ state: "standby", d: toBase64Url(newD), activeSlot: 0, seenSequence: 0 });
+      expect(phone.store.record.turnPacket).toBeUndefined();
+      expect(phone.store.record.deviceSet.filter(Boolean)).toHaveLength(2);
+      await expect(phone.keeper.read()).resolves.toBeTruthy();
+      // The next check reads the new address, and keeps the desktop's record of the new set there.
+      const newKeys = turnKeys(newD);
+      const next = await signTurnPacket(newKeys, { turn: N, rev: 1, author: 0, active: 0, slots: [...slots().slice(0, 2), null, null], instance: new Uint8Array(8).fill(1) }, (bytes) => sign(bytes, devices[0].seed));
+      network.seed(next);
+      await expect(phone.keeper.check(false)).resolves.toMatchObject({ kind: "show", device: "Desktop" });
+      expect(phone.store.record).toMatchObject({ state: "standby", d: toBase64Url(newD), turnPacket: toBase64Url(next), activeSlot: 0 });
+      expect(readTurnPacket(newKeys, fromBase64Url(phone.store.record.turnPacket!)).kind).toBe("valid");
+    });
+
+    it("the set-update lands before the keeper's own settle write and the old address holds the remover's tombstone: the new address stays open to this device", async () => {
+      const phone = await device(network, 1, "standby");
+      network.seed(phone.stored);
+      // The desktop removed the laptop: its tombstone closes the old address, and the set-update carries the new secret.
+      const tomb = await signTombstone(keys, 0, [...slots().slice(0, 2), null, null], (bytes) => sign(bytes, devices[0].seed));
+      clock.onSleep = async () => { network.seed(tomb); };
+      let pending: DevicePatch | null = update;
+      const amendRecord = phone.store.amend;
+      phone.store.amend = async (profile, patch, ifSecret) => {
+        if (pending && patch.settle && patch.settle.at !== null) { await amendRecord(profile, pending); pending = null; }
+        return ifSecret !== undefined && phone.store.record.d !== ifSecret ? phone.store.record : amendRecord(profile, patch);
+      };
+      expect((await phone.keeper.raise())?.kind).toBe("wait");
+      // The desktop's record of the new set, at the new address.
+      const newKeys = turnKeys(newD);
+      const next = await signTurnPacket(newKeys, { turn: N, rev: 1, author: 0, active: 0, slots: [...slots().slice(0, 2), null, null], instance: new Uint8Array(8).fill(1) }, (bytes) => sign(bytes, devices[0].seed));
+      network.seed(next);
+      expect((await phone.keeper.check(false)).kind).toBe("show");
+      expect(phone.store.record).toMatchObject({ state: "standby", d: toBase64Url(newD), turnPacket: toBase64Url(next), activeSlot: 0 });
+      // The old address's tombstone is no mark here: a takeover at the new address can still write above the desktop's.
+      clock.onSleep = undefined;
+      const outcome = await phone.keeper.raise();
+      expect(outcome).toMatchObject({ kind: "start" });
+      expect(readTurnPacket(newKeys, network.source("dht").held!)).toMatchObject({ kind: "valid", record: { turn: N + 1, author: 1 } });
+    });
   });
 
   it("the old active device coming back while the taker settles reads the higher turn and stops, keeping its copy", async () => {
@@ -292,6 +432,17 @@ describe("what keeps a forced takeover from locking the owner out", () => {
     expect(network.puts()).toEqual([]);
   });
 
+  it("the new lock password typed on a standby whose stored record states it: told the password was changed, no try counted", async () => {
+    const NEW = "the new lock password";
+    const phone = await device(network, 1, "standby", { rev: 1, turnPacket: toBase64Url(await stating(N, 1, 0, CHANGED)) });
+    let checks = 0;
+    const proving = ports(phone.store, phone.keeper, async (_v, p) => { checks++; return p === PASSWORD; });
+    for (const password of [NEW, PASSWORD, NEW]) await expect(forceTakeover(proving, { password, name: "Desktop" })).rejects.toThrow(/^takeover-changed:/);
+    expect(checks).toBe(0);
+    expect(phone.store.record.takeoverAttempts).toBeUndefined();
+    expect(network.calls).toEqual([]);
+  });
+
   it("a standby whose verifier is the one the record states takes over, and its own record states it too", async () => {
     const phone = await device(network, 1, "standby");
     network.seed(await stating(N, 1, 0, VERIFIER));
@@ -331,6 +482,9 @@ describe("what keeps a forced takeover from locking the owner out", () => {
     // A copy restored from a backup has no verifier to hold against anything; a replaced device is not held to it.
     expect(verifierStands({ ...standby, copy: "restored", verifier: undefined }, other)).toBe(true);
     expect(verifierStands({ ...standby, state: "superseded" }, other)).toBe(true);
+    // A `moving` device makes a set of its own with the same password: held to it as a standby is.
+    expect(verifierStands({ ...standby, state: "moving" }, other)).toBe(false);
+    expect(verifierStands({ ...standby, state: "moving" }, same)).toBe(true);
   });
 
   it("the name of the device that stops must be typed", async () => {
@@ -343,6 +497,29 @@ describe("what keeps a forced takeover from locking the owner out", () => {
   it("the active device and a device mid-handoff are refused", async () => {
     const desktop = await device(network, 0, "active");
     await expect(forceTakeover(ports(desktop.store, desktop.keeper), { password: PASSWORD, name: "" })).rejects.toThrow("takeover-state");
+  });
+
+  it("a standby mid-pull: the pull's staging goes before anything is written, and one that could not go refuses the takeover", async () => {
+    const PULL = { role: "taking" as const, step: "copying", id: "aGFuZG9mZg", peer: deviceSet()[0].key, staging: "ghostly_stage1", old: "ghostly", at: clock.t };
+    const phone = await device(network, 1, "standby", { handoff: PULL });
+    network.seed(phone.stored);
+    const order: string[] = [];
+    const dropping = { ...ports(phone.store, phone.keeper), dropStaging: async () => {
+      order.push(`drop after ${network.calls.length} calls`);
+      await phone.store.amend("ghostly", { handoff: { ...phone.store.record.handoff!, step: "stopped", staging: undefined } });
+    } };
+    expect((await forceTakeover(dropping, { password: PASSWORD, name: "Desktop" })).kind).toBe("start");
+    expect(order).toEqual(["drop after 0 calls"]);
+    expect(phone.store.record).toMatchObject({ state: "active", takeovers: 1 });
+
+    // The drop failed, or nothing here can drop it: the record still names the staging, and nothing goes to the turn.
+    const net = new FakeTurnNetwork();
+    const laptop = await device(net, 2, "standby", { handoff: PULL });
+    net.seed(laptop.stored);
+    await expect(forceTakeover({ ...ports(laptop.store, laptop.keeper), dropStaging: async () => { throw new Error("The file is locked"); } }, { password: PASSWORD, name: "Desktop" })).rejects.toThrow("takeover-state");
+    await expect(forceTakeover(ports(laptop.store, laptop.keeper), { password: PASSWORD, name: "Desktop" })).rejects.toThrow("takeover-state");
+    expect(net.calls).toEqual([]);
+    expect(laptop.store.record).toMatchObject({ state: "standby", handoff: { staging: "ghostly_stage1" } });
   });
 
   it("a takeover that loses goes back to what it was, and the device it lost to goes on", async () => {

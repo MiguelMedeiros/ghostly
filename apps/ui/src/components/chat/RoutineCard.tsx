@@ -5,7 +5,7 @@ import { useI18n } from "../../contexts/I18nContext";
 import { externalLinkProps } from "../../lib/externalLink";
 import { agoIn } from "../../lib/relativeTime";
 import { JUMP_EVENT } from "../../lib/replies";
-import { RESULT_TONE, routineSummary, untilIn } from "../../lib/statusCards";
+import { RESULT_TONE, cardLinkText, routineSummary, untilIn } from "../../lib/statusCards";
 import { useMemberText } from "../../contexts/MemberColorsContext";
 import { SenderAvatar, type MessageAuthor } from "./SenderAvatar";
 
@@ -154,7 +154,7 @@ export function RoutineView({ card, time, marks }: { card: RoutineCard; time?: R
             <dd className="m-0 min-w-0 [overflow-wrap:anywhere]"><bdi>{card.schedule}</bdi></dd>
             {card.cron && <>
               <dt className="text-text-secondary">{t("cards.routine.cron")}</dt>
-              <dd className="m-0 min-w-0"><bdi className="font-mono" dir="ltr">{card.cron}</bdi></dd>
+              <dd data-testid="status-card-cron" className="m-0 min-w-0 [overflow-wrap:anywhere]"><bdi className="font-mono" dir="ltr">{card.cron}</bdi></dd>
             </>}
           </dl>
           {card.runs && (
@@ -171,7 +171,7 @@ export function RoutineView({ card, time, marks }: { card: RoutineCard; time?: R
             <ul className="m-0 list-none space-y-1 p-0">
               {card.links.map((link, i) => (
                 <li key={i} className="min-w-0 [overflow-wrap:anywhere]">
-                  <a data-testid="status-card-link" {...externalLinkProps(link.url)} className="text-link underline decoration-dotted" dir="ltr"><bdi>{link.label ?? cardLinkHost(link.url)}</bdi></a>
+                  <a data-testid="status-card-link" {...externalLinkProps(link.url)} className="text-link underline decoration-dotted" dir="ltr"><bdi>{cardLinkText(link)}</bdi></a>
                   <span className="text-text-muted"> {cardLinkHost(link.url)}</span>
                 </li>
               ))}
