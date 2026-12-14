@@ -653,14 +653,15 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     if (appHere) showAppWhy(why, { title: appWithContact(title, appHere, t) });
   }, [appHere, showAppWhy, t]);
   const openRequested = useOpenRequested(appHere);
-  const blockedNow = useRef(!!chatLink?.blocked);
-  blockedNow.current = !!chatLink?.blocked;
+  // Nothing opens with a blocked contact, nor in a chat stopped on a key change (`chatStop`): + → Apps says why.
+  const appsStopped = !!chatLink?.blocked || !!chatStop;
+  const blockedNow = useRef(appsStopped);
+  blockedNow.current = appsStopped;
   useEffect(() => {
     if (!visible || !appHere || !openRequested) return;
     const request = takeOpenRequest(appHere);
     if (!request) return;
-    // Nothing opens with a blocked contact: + → Apps says why.
-    if (chatLink?.blocked) { setShowApps(true); return; }
+    if (appsStopped) { setShowApps(true); return; }
     void openAppInChat(request.app, appHere, request.options).catch(async (e: unknown) => {
       // Refused as the contact was blocked meanwhile (the chat did not close): + → Apps says only that.
       if (blockedNow.current) { setShowApps(true); return; }
@@ -669,7 +670,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       if (chatAppOver(appHere)) sayAppWhy(why, request.app.title);
       else { setAppsError({ why }); setShowApps(true); }
     });
-  }, [visible, appHere, openRequested, chatLink?.blocked, t, sayAppWhy]);
+  }, [visible, appHere, openRequested, appsStopped, t, sayAppWhy]);
   /**
    * The message of mine the composer edits (WISP 400 § Edits): a paired chat's only. Only while the chat has it: deleted
    * meanwhile (from its own ⋮, or for everyone), the edit ends, its words with it, and the draft set aside comes back.
@@ -926,8 +927,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   // The connection stays in the row: it is the one mark that changes by itself, and a failure has to be seen.
   // So is a chat's column as narrow on a touch screen: beside the chat list (a phone on its side, a tablet upright), or
   // beside a docked mini-app or the identities (a tablet on its side). The column, not the pane: they dock in the pane.
+  // With a mouse too, in a column of 20 rem or less (a 768-880 px window at a 24 px browser font).
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
-  const phoneHeader = usePhoneHeader(column);
+  const phoneHeader = usePhoneHeader(column, { mouse: true });
   // The tasks still going and the routines not paused: a phone's ⋮ counts them, and has Tasks while there is one.
   const [pickCardRow] = useState(() => rowPicker<ChatMessage, ChatMessage>(m => panelCard(m.card) ? m : undefined));
   const cardRows = useMemo(() => pickCardRow(messages), [pickCardRow, messages]);
@@ -939,10 +941,14 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const refusal = refused?.sessionId === sessionId ? refused.problem : null;
   // Gone once the chat is left, as a group's: the page stays for each chat opened, and said it again hours later.
   useEffect(() => { if (!visible) setRefused(null); }, [visible]);
+  // So is one the engine answers once the chat was left: nobody saw it asked, and it came back with the chat.
+  const onScreen = useRef(visible);
+  onScreen.current = visible;
   const sayRefusal = (call: Promise<{ error?: string | null }>) => {
     const about = sessionId;
     setRefused(null);
-    void call.then(result => { if (result.error) throw new Error(result.error); }).catch(e => setRefused({ sessionId: about, problem: problemText(e, t) }));
+    void call.then(result => { if (result.error) throw new Error(result.error); })
+      .catch(e => { if (onScreen.current) setRefused({ sessionId: about, problem: problemText(e, t) }); });
   };
   // Reactions (WISP 400 § Reactions): the engine keeps them and tells the contact; a failure leaves the chips as they were.
   const react = useHandler((messageId: string, emoji: string) => {
@@ -1089,9 +1095,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       {/* Chat Header. On a phone held upright (`phoneHeader`) it is the back button, the avatar, the name with the room
           it needs, the connection, a voice call and ⋮, and one quiet line under the name; the video call, a bot's Tasks
           and the contact's identities are in the ⋮ menu; so in a column as narrow on a touch screen (most phones on their
-          side, a tablet upright, a tablet on its side with a mini-app docked). Wider (a Pro Max on its side), or with a
-          mouse (a Desktop window at its default 900x700, a 479 px column), every button is
-          in the row, a little narrower than on a desktop. On the narrowest phone (320px) the back button gives 8px to
+          side, a tablet upright, a tablet on its side with a mini-app docked), and with a mouse in a column of 20 rem or
+          less (a 768-880 px window at a 24 px browser font). Wider (a Pro Max on its side), or with a mouse in a wider
+          column (a Desktop window at its default 900x700, a 479 px column at 16 px), every button is in the row, a
+          little narrower than on a desktop. On the narrowest phone (320px) the back button gives 8px to
           the name, so "Cérebro (Mac)" and a bot's status under it still fit beside three buttons; its tap still lands on
           44 × 44 px (`.tap-target`). Its buttons and the avatar are sized in px, as the name is: in rem they grew with the
           browser's text size and left the name 33px at 150%. */}
@@ -1099,7 +1106,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         <div className="flex items-center gap-3 max-md:gap-1 min-w-0">
           <button
             onClick={nav.up}
-            className={`md:hidden ${phoneHeader ? "w-[44px] max-[340px]:w-[36px] h-[44px] tap-target" : "w-9 h-11"} flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0`}
+            className={`md:hidden ${phoneHeader ? "w-[44px] max-[340px]:w-[36px] h-[44px] tap-target" : "w-[44px] h-[44px]"} flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0`}
             title={t("common.back")}
             data-testid="chat-back"
           >
@@ -1213,13 +1220,14 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
           <CallButtons audioRef={callButtonRef} phone={phoneHeader} blocked={callBlocked} busy={callBusy} onCall={startCall} />
           {/* Only while a bot's card is here (WISP 405 · Status Cards). */}
           <TasksButton rows={cardRows} open={tasksOpen} onOpenChange={setTasksOpen} returnFocus={phoneHeader ? optionsRef : undefined} />
-          {/* Options dropdown */}
+          {/* Options dropdown. With every button in the row, a thumb's 44 px on a touch screen (`touch:`: a phone on its
+              side, a tablet). */}
           <div className="relative" ref={menuRef}>
             <button
               ref={optionsRef}
               onClick={() => setMenuOpen(!menuOpen)}
               onKeyDown={openOnArrow(() => setMenuOpen(true))}
-              className={`relative ${phoneHeader ? "w-[44px] h-[44px] flex items-center justify-center" : "p-2 max-md:px-1.5 max-md:py-2.5"} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer`}
+              className={`relative ${phoneHeader ? "w-[44px] h-[44px] flex items-center justify-center" : "p-2 touch:p-0 touch:w-[44px] touch:h-[44px] touch:flex touch:items-center touch:justify-center"} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer`}
               title={t("chat.options")}
               aria-haspopup="true"
               aria-expanded={menuOpen}
@@ -1582,7 +1590,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
 
       {showApps && appsOn && chatLink && params && (
         <Suspense fallback={null}>
-          <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={!!chatLink.blocked} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
+          <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={appsStopped} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
             waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
         </Suspense>
       )}

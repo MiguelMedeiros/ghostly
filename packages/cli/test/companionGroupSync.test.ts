@@ -438,4 +438,45 @@ describe("CLI CompanionManager group edit metadata, reaction removals, and group
     const syncEngine = (manager as unknown as { engine: { getItem(s: string, id: string): { payload: Record<string, unknown> } | undefined } }).engine;
     expect(syncEngine.getItem("group:g1", "gm_1")?.payload).toMatchObject({ text: "Hi team", edits: 1, mentioned: false });
   });
+
+  it("a text I forwarded from here syncs with its forwarded mark, and keeps it after an edit, for 1:1 chats and groups", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cli-companion-group-"));
+    dirs.push(dir);
+    const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-cli-group-${++seq}`);
+    await hub.open();
+    const { engine } = stubEngine();
+    const manager = new CompanionManager({
+      engine,
+      hub,
+      runtime: { webrtc: false, transport: null, createHyperEndpoint: null },
+      profileDir: dir,
+      live: false,
+    });
+    await manager.enable({ role: "companion" });
+    const emit = (type: string, id: string, fields: Record<string, unknown>) =>
+      (hub as unknown as { emit(t: string, i: string, f: Record<string, unknown>): void }).emit(type, id, fields);
+    const syncEngine = (manager as unknown as { engine: { getItem(s: string, id: string): { payload: Record<string, unknown> } | undefined } }).engine;
+    const link = "https://pics.example.net:8443/cat.png";
+
+    emit("message.sent", "message.sent:c1:me_fw", { chat: "c1", message: { id: "me_fw", from: "me", text: link, timestamp: 1_000, forwarded: 1 } });
+    emit("group.sent", "group.sent:g1:gm_fw", { group: "g1", message: { id: "gm_fw", from: "me", member: "mekey", text: link, timestamp: 1_100, forwarded: 2 } });
+    expect(syncEngine.getItem("chat:c1", "me_fw")?.payload).toMatchObject({ from: "me", forwarded: 1 });
+    expect(syncEngine.getItem("group:g1", "gm_fw")?.payload).toMatchObject({ from: "me", forwarded: 2 });
+
+    // An edit's item replaces the message's: a device that catches up later reads only it.
+    emit("message.edited", "message.edited:c1:me_fw:1", { chat: "c1", messageId: "me_fw", edits: 1, message: { id: "me_fw", from: "me", text: `${link} `, timestamp: 1_000 } });
+    emit("group.message.edited", "group.message.edited:g1:gm_fw:1", { group: "g1", messageId: "gm_fw", edits: 1, message: { id: "gm_fw", from: "me", member: "mekey", text: `${link} `, timestamp: 1_100 } });
+    expect(syncEngine.getItem("chat:c1", "me_fw")?.payload).toMatchObject({ edits: 1, forwarded: 1 });
+    expect(syncEngine.getItem("group:g1", "gm_fw")?.payload).toMatchObject({ edits: 1, forwarded: 2 });
+
+    // A row of the profile store (catch-up after a restart) says it too; a bad hop count is not sent.
+    const row = (id: string, linkId: string, forwarded: unknown): StoredMessage =>
+      ({ id, linkId, sender: "me", text: link, timestamp: 2_000, via: "datalink", forwarded }) as StoredMessage;
+    expect(manager.noteStoredMessage("chat:c1", row("me_row", "c1", 3))).toBe(true);
+    expect(manager.noteStoredMessage("group:g1", row("gm_row", "group:g1", 4))).toBe(true);
+    expect(manager.noteStoredMessage("chat:c1", row("me_bad", "c1", 0))).toBe(true);
+    expect(syncEngine.getItem("chat:c1", "me_row")?.payload).toMatchObject({ forwarded: 3 });
+    expect(syncEngine.getItem("group:g1", "gm_row")?.payload).toMatchObject({ forwarded: 4 });
+    expect(syncEngine.getItem("chat:c1", "me_bad")?.payload).not.toHaveProperty("forwarded");
+  });
 });

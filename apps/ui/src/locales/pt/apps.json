@@ -66,6 +66,7 @@
     "title": "Apps com {{name}}"
   },
   "errors": {
+    "callOn": "Há uma chamada em andamento. Encerre-a para abrir o app.",
     "damaged": "Os arquivos dele neste dispositivo estão danificados. Baixe os arquivos de novo.",
     "equivocation": "Este link tem uma cópia diferente de uma versão que você tem. O Ghostly manteve a sua.",
     "expired": "Demorou demais. Verifique o app de novo.",
@@ -161,6 +162,7 @@
     "unknownPublisher": "Publicador desconhecido",
     "unknownPublisherInfo": "Qualquer pessoa pode assinar um app com uma chave nova. Só uma loja que você adicionou pode garantir o publicador dele. Compare a chave com a que o publicador divulga.",
     "update": "Atualizar",
+    "updateNamed": "Atualizar {{title}}",
     "webkit": "Neste navegador, um app ainda pode contatar outros servidores.",
     "webkitInfo": "O Safari e qualquer navegador no iPhone ou iPad deixam um app abrir conexões que o Ghostly não consegue bloquear. Esses servidores ficam sabendo do seu endereço IP. O app para desktop as bloqueia."
   },
@@ -194,6 +196,7 @@
     "fromStore": "Da loja",
     "indexed": "Indexada",
     "installed": "Instalado",
+    "installedVersion": "Versão {{version}} instalada",
     "noMatch": "Nenhum app desta loja corresponde.",
     "notRead": "Ainda não lida",
     "read": "Ler",
@@ -216,6 +219,8 @@
   },
   "title": "Apps",
   "view": {
+    "aloneTitle": "{{title}} · app de {{fingerprint}}",
+    "appBy": "App de {{fingerprint}}",
     "back": "Voltar à conversa",
     "beside": "Mostrar a conversa",
     "full": "Largura total",

@@ -123,13 +123,14 @@ describe("chats", () => {
     // Found in a bug hunt: only the token (`group2/…`) was given, which nobody can tap in a chat; `invite create` gives both.
     const { ctx, node } = fake();
     const token = "group2/g2/entrykey";
-    Object.assign(node, { createGroup: vi.fn(async () => ({ groupId: "g2" })), enableGroupLink: vi.fn(async () => ({ link: token })), disableGroupLink: vi.fn(async () => undefined) });
+    Object.assign(node, { createGroup: vi.fn(async () => ({ groupId: "g2" })), enableGroupLink: vi.fn(async () => ({ link: token })), disableGroupLink: vi.fn(async () => undefined), groupLinkTaken: vi.fn(() => 1) });
     const url = `https://app.ghostly.tools/#/join/${token}`;
     expect(await callApi(ctx, "group.create", { name: "Club", profile: "community" })).toEqual({ group: "g2", link: token, url });
     expect(await callApi(ctx, "group.link", { group: "g1" })).toEqual({ group: "g1", link: token, url });
-    expect(await callApi(ctx, "group.link", { group: "g1", reset: true })).toEqual({ group: "g1", link: token, url });
+    // A new link, or one turned off, says whether an edge took it yet (`group link` waits for one in a one-shot).
+    expect(await callApi(ctx, "group.link", { group: "g1", reset: true })).toEqual({ group: "g1", link: token, url, sent: true, edges: 1 });
     // No link, no address: a private group made without one, a link turned off.
-    expect(await callApi(ctx, "group.link", { group: "g1", on: false })).toEqual({ group: "g1", link: null });
+    expect(await callApi(ctx, "group.link", { group: "g1", on: false })).toEqual({ group: "g1", link: null, sent: true, edges: 1 });
   });
 
   // A group's name has the same refusals: it said "1 to 64 characters on one line" to a name of two invisible ones.
@@ -150,6 +151,43 @@ describe("chats", () => {
     }
     expect(calls.createGroup).toHaveBeenCalledTimes(2);
     expect(calls.renameGroup).toHaveBeenCalledTimes(1);
+  });
+
+  // A name of 10 MiB was cleaned whole before it was counted: `group.create` answered in 4 s, `profile.set` in 3.6 s, and
+  // the daemon answered no other client meanwhile. Far past its bound as given (64 units a character), it is refused
+  // unread; up to that, what cleaning drops still does not count.
+  it("a name far past its bound as given is refused before it is cleaned, counted as given", async () => {
+    const { ctx, node } = fake();
+    const calls = Object.assign(node, { renameLink: vi.fn(), createGroup: vi.fn(async () => ({ groupId: "g2" })), renameGroup: vi.fn(async () => undefined) });
+    const huge = "hello there ".repeat(Math.ceil(10 * 1024 * 1024 / 12));
+    const given = huge.length;
+    for (const [method, params, subject, max] of [
+      ["group.create", { name: huge, profile: "mesh" }, "A group's name", 64],
+      ["group.rename", { group: "Crew", name: huge }, "A group's name", 64],
+      ["profile.set", { name: huge }, "name", 64],
+      ["settings.set", { nick: huge }, "nick", 64],
+      ["chat.rename", { chat: "chat-one", name: huge }, "A chat's name", 48],
+    ] as const) {
+      await expect(callApi(ctx, method, params), method).rejects.toMatchObject({ code: "bad_request", message: `${subject} is up to ${max} characters as stored (this one is ${given} as given)`, details: { given, max } });
+    }
+    expect(calls.createGroup).not.toHaveBeenCalled();
+    expect(calls.renameGroup).not.toHaveBeenCalled();
+    expect(calls.renameLink).not.toHaveBeenCalled();
+    expect(calls.updateSettings).not.toHaveBeenCalled();
+    // At the bound as given: cleaned, and only what shows counts.
+    await callApi(ctx, "group.create", { name: `${" ".repeat(4095)}x`, profile: "mesh" });
+    expect(calls.createGroup).toHaveBeenLastCalledWith({ name: "x", profile: "mesh" });
+    await expect(callApi(ctx, "group.create", { name: `${" ".repeat(4096)}x`, profile: "mesh" })).rejects.toMatchObject({ message: "A group's name is up to 64 characters as stored (this one is 4097 as given)" });
+  });
+
+  // A file's name of 10 MiB was searched whole by the secret guard (2 s, the daemon answering no one else), and past
+  // ~8 MiB of word characters the search threw "Maximum call stack size exceeded": `engine`. It reads what
+  // `sanitizeFileName` keeps of it, its start and its end, so a secret at the end is still found.
+  it("file.send's guard reads a file's name as far as the name is kept, a secret at its end included", async () => {
+    const { ctx } = fake();
+    const seed = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    await expect(callApi(ctx, "file.send", { chat: "nope", path: "/nope", name: "a".repeat(9 * 1024 * 1024) })).rejects.toMatchObject({ code: "not_found" });
+    await expect(callApi(ctx, "file.send", { chat: "nope", path: "/nope", name: `${" ".repeat(10 * 1024 * 1024)}${seed}` })).rejects.toMatchObject({ code: "confirm" });
   });
 
   // A name is counted in code points, as the engine keeps it, so a joined emoji counts as several (a family of four is
@@ -259,6 +297,28 @@ describe("chats", () => {
     expect(findGroup([room], room.id).id).toBe(room.id);
     expect(() => findGroup([room], `${room.id} `)).toThrow(/No group/);
     expect(() => findGroup([room], "rrr\u200b")).toThrow(/No group/);
+  });
+
+  it("a ref shaped as a group's id is only ever an id: one no group has is no group, not another group's name", () => {
+    // The id of a group left or forgotten (a bot kept it from an event) names nothing: a former co-member knows it and
+    // can name another group so, and every later `group:<id>` would act on that group.
+    const GONE = "Q2xpZW50X0dyb3VwX0lkXz";
+    const theirs = { ...group, id: "t".repeat(22), name: GONE, status: "active" } as unknown as GroupView;
+    const invite = { ...group, id: "i".repeat(22), name: GONE, status: undefined, invitation: {} } as unknown as GroupView;
+    for (const groups of [[theirs], [invite]]) {
+      for (const ref of [GONE, `group:${GONE}`, ` ${GONE} `, `${GONE}\u200b`, GONE.toLowerCase(), `group:${GONE.toUpperCase()}`]) {
+        expect(() => findGroup(groups, ref), ref).toThrow(expect.objectContaining({ code: "not_found" }));
+        expect(() => findChatOrGroup([], groups, ref), ref).toThrow(expect.objectContaining({ code: "not_found" }));
+      }
+      // Its own id still names it.
+      expect(findGroup(groups, groups[0].id)).toBe(groups[0]);
+      expect(findGroup(groups, `group:${groups[0].id}`)).toBe(groups[0]);
+      expect(findChatOrGroup([], groups, `group:${groups[0].id}`)).toEqual({ group: groups[0] });
+    }
+    // A name of another shape, and a prefix of an id, still find it.
+    const named = { ...theirs, name: "Team" } as unknown as GroupView;
+    expect(findGroup([named], "team")).toBe(named);
+    expect(findGroup([named], "group:tttt")).toBe(named);
   });
 
   it("a contact's own name never takes what names a group: the group's id is the group, its name or a prefix is refused", () => {

@@ -16,6 +16,11 @@ import { STORES, transact } from "../src/shared/idb";
 const ESPLORA = "https://esplora.example/api";
 const SWAP_PREFIX = "cashuOnchainSwap-";
 const SIGNET_GENESIS = "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6";
+/** Block 1 tells the signets apart. */
+const BLOCK_1: Partial<Record<BitcoinNetwork, string>> = {
+  signet: "00000086d6b2636cb2a392d45edc4ec544a10024d30141c9adf4bfd9de533b53",
+  mutinynet: "000002855893a0a9b24eaffc5efc770558a326fee4fc10c9da22fc19cd2954f9",
+};
 const START_TIP = 500;
 const HEADROOM = 18;
 const CLAIM_TXID = "c".repeat(64);
@@ -85,13 +90,14 @@ function swapOn(bitcoinNetwork: BitcoinNetwork, timeoutBlockHeight: number) {
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
 
 /** The chain as Esplora tells it: a block every `blockMs` from `START_TIP`, and the claim in the mempool or mined. */
-const chain = { blockMs: 30_000, t0: 0, claimConfirmed: false, lockupTxid: "" };
+const chain = { blockMs: 30_000, t0: 0, claimConfirmed: false, lockupTxid: "", block1: "" };
 const tip = () => START_TIP + Math.floor((Date.now() - chain.t0) / chain.blockMs);
 /** The tip at each ask about the claim's status. */
 const claimAsks: number[] = [];
 const fetcher = vi.fn(async (input: string | URL | Request) => {
   const url = String(input);
   if (url === `${ESPLORA}/block-height/0`) return new Response(SIGNET_GENESIS);
+  if (url === `${ESPLORA}/block-height/1`) return new Response(chain.block1);
   if (url === `${ESPLORA}/blocks/tip/height`) return new Response(String(tip()));
   if (url === `${ESPLORA}/tx/${CLAIM_TXID}/status`) {
     claimAsks.push(tip());
@@ -121,6 +127,7 @@ const bumps: number[] = [];
 
 async function startOn(bitcoinNetwork: BitcoinNetwork, blockMs: number, blocksToTimeout: number): Promise<number> {
   chain.blockMs = blockMs;
+  chain.block1 = BLOCK_1[bitcoinNetwork]!;
   const timeout = START_TIP + blocksToTimeout;
   const { row, lockupTxid } = swapOn(bitcoinNetwork, timeout);
   chain.lockupTxid = lockupTxid;
