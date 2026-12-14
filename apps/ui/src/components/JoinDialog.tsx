@@ -1,4 +1,4 @@
-import { useBackdropDismiss, useBackCloses } from "../hooks/useDismiss";
+import { keepTabInside, useBackdropDismiss, useBackCloses } from "../hooks/useDismiss";
 import { useEffect, useId, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import { decodeCommunityLink, decodeGroupEntryLink, readDeviceInvite } from "@ghostly/core";
 import { mediaProblem } from "@ghostly/react";
@@ -108,7 +108,9 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
   }, []);
   // A refused paste is left in the field, caret at its end, to be checked in place; a second one takes the focus back.
   const [pastes, setPastes] = useState(0);
+  const pastedRef = useRef(false);
   const errorId = useId();
+  const hadDialogFocus = () => !document.activeElement || document.activeElement === document.body || !!dialog.current?.contains(document.activeElement);
   useEffect(() => {
     const field = manualInput.current;
     if (!manual || !field || joined.current || busyRef.current) return;
@@ -124,17 +126,23 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
     next.current?.focus();
   }, [camera]);
   const accept = (value: string) => {
+    const fromPaste = pastedRef.current;
+    pastedRef.current = false;
     if (joined.current || closed.current) return;
+    const refuseToField = () => {
+      setManual(true);
+      if (fromPaste) setPastes(count => count + 1);
+    };
     if (onDevice) {
       // A code that adds this device to a profile: read as one, and nothing else.
       const device = readDeviceInvite(value);
-      if (!device.ok) { setError({ tone: "error", title: t(failureKey(device.reason)) }); setManual(true); return; }
+      if (!device.ok) { setError({ tone: "error", title: t(failureKey(device.reason)) }); refuseToField(); return; }
       joined.current = true; stop(); busyRef.current = true; setBusy(true);
       onDevice(value.trim()).catch((cause: unknown) => {
         if (closed.current) return;
         joined.current = false; busyRef.current = false; setBusy(false);
         const key = enrollErrorKey(cause);
-        setError(key ? said(t(key)) : cause instanceof Error ? problemText(cause, t) : said(t("devices.fail.failed"))); setManual(true);
+        setError(key ? said(t(key)) : cause instanceof Error ? problemText(cause, t) : said(t("devices.fail.failed"))); refuseToField();
       });
       return;
     }
@@ -143,14 +151,14 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
       onJoinGroup(value.trim()).catch((cause: unknown) => {
         if (closed.current) return;
         joined.current = false; busyRef.current = false; setBusy(false);
-        setOwn(null); setError(cause instanceof Error ? problemText(cause, t) : said(t("join.invalid"))); setManual(true);
+        setOwn(null); setError(cause instanceof Error ? problemText(cause, t) : said(t("join.invalid"))); refuseToField();
       });
       return;
     }
     // A group's link that does not read (a character lost): said as one, with what to do, not as "not an invite".
     // Its bare code is found in any quotes a working one is read in (`unwrapPasted`: „…“, ‹…›, `…`).
     if (onJoinGroup && (/(?:^|[\s/#<("'«“[])group[12]\//.test(value) || /^group[12]\//.test(unwrapPasted(value)))) {
-      setOwn(null); setError({ tone: "error", title: t("group.link.broken"), next: t("group.link.brokenNext") }); setManual(true); return;
+      setOwn(null); setError({ tone: "error", title: t("group.link.broken"), next: t("group.link.brokenNext") }); refuseToField(); return;
     }
     const reading = readInvite(value);
     // A good code that adds a device (WISP 06), scanned from the active device with Join: it goes where such a code goes.
@@ -158,21 +166,22 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
     // The reason, as WISP 801 words it: a typo, a newer version, not an invite at all, or a damaged one.
     // A refusal takes the place of a notice for this profile's own invite, as Paste and Scan clear it; the field it
     // opens takes the focus (from that notice's Open that chat too).
-    if (!reading.ok) { setOwn(null); setError({ tone: "error", title: t(INVITE_REFUSAL_MESSAGE[reading.reason]) }); setManual(true); return; }
+    if (!reading.ok) { setOwn(null); setError({ tone: "error", title: t(INVITE_REFUSAL_MESSAGE[reading.reason]) }); refuseToField(); return; }
     const outcome = classifyInvite(reading.keys);
     // The camera stops here as on a join, so no later frame's refusal shows beside the notice; keys on its Cancel go to Scan.
     if (outcome.kind === "own") {
-      if (document.activeElement === cancelButton.current) focusSwap.current = "scan";
-      else if (manualInput.current?.form?.contains(document.activeElement)) formFocused.current = true;
+      if (manualInput.current?.form?.contains(document.activeElement)) formFocused.current = true;
+      else if (stream.current && hadDialogFocus()) focusSwap.current = "scan";
       stop(); setError(null); setManual(false); setOwn(outcome.sessionId); return;
     }
     joined.current = true; stop();
     if (outcome.kind === "joined") { showJoinNotice("join.alreadyIn"); (onOpenChat ?? (() => onJoin?.(reading.keys)))(outcome.sessionId); return; }
     // A chat that could not be stored (no room left) is said here, the dialog still open: the invite was good.
-    try { onJoin?.(reading.keys); } catch (cause) { joined.current = false; setOwn(null); setError(problemText(cause, t)); setManual(true); }
+    try { onJoin?.(reading.keys); } catch (cause) { joined.current = false; setOwn(null); setError(problemText(cause, t)); refuseToField(); }
   };
   const paste = async () => {
     if (busyRef.current || joined.current || closed.current) return;
+    pastedRef.current = false;
     stop(); busyRef.current = true; setBusy(true); setError(null); setOwn(null);
     const current = generation.current;
     try {
@@ -190,15 +199,18 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
         if (picture) readHeld(picture, false, empty); else empty();
         return;
       }
-      setInput(value.trim()); setPastes(count => count + 1);
-      accept(value.trim());
+      const trimmed = value.trim();
+      setInput(trimmed);
+      pastedRef.current = true;
+      accept(trimmed);
     } finally {
       if (current === generation.current && !closed.current) { busyRef.current = false; setBusy(false); }
     }
   };
   const scan = async () => {
     if (busyRef.current || joined.current || closed.current) return;
-    focusSwap.current = document.activeElement === scanButton.current ? "cancel" : null;
+    pastedRef.current = false;
+    focusSwap.current = hadDialogFocus() ? "cancel" : null;
     stop(); busyRef.current = true; setError(null); setOwn(null); setStarting(true);
     const current = generation.current;
     // The decoder loads while the camera starts.
@@ -213,8 +225,7 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
       await scanQrFrames(element, decode, () => current === generation.current, (data) => { accept(data); return joined.current; });
     } catch (cause) {
       if (current !== generation.current) return;
-      stop();
-      setError(cameraFailed(cause)); setManual(true);
+      stop(); setError(cameraFailed(cause)); setManual(true);
     } finally { decode.close(); }
   };
   // `weighed`: a picture the app read from the clipboard, already checked there (`platformPastedImage`).
@@ -284,13 +295,7 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
   // Only the dialog's own cancel (Escape): Open image's picker closed with nothing picked sends one too, and it bubbles.
   return <dialog ref={dialog} {...backdrop} onCancel={event => { event.preventDefault(); if (event.target === event.currentTarget) close(); }}
     onPaste={pastedImage} onDragOver={draggedOver} onDrop={droppedImage}
-    onKeyDown={event => {
-      if (event.key !== "Tab") return;
-      const elements = Array.from(dialog.current?.querySelectorAll<HTMLElement>("button:not(:disabled), textarea, input:not(:disabled)") ?? []).filter(element => element.getClientRects().length);
-      const first = elements[0], last = elements[elements.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-    }}
+    onKeyDown={event => keepTabInside(event.nativeEvent, dialog.current)}
     aria-labelledby="join-title" className="m-auto w-[calc(100%_-_2rem)] max-w-sm max-h-[85dvh] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
     {/* The title beside the × while it has room for its longest word ("dispositivo"); at a larger text size on a phone
         the × goes above it, and the title takes the whole width instead of breaking inside its words. */}
@@ -299,7 +304,7 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
       <button onClick={close} aria-label={t(onDevice ? "common.close" : "join.close")} className="tap-target ms-auto h-10 w-10 shrink-0 cursor-pointer rounded-lg text-xl hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">×</button>
     </div>
     <video ref={video} muted playsInline aria-label={t("join.cameraPreview")} className={`${scanning ? "block" : "hidden"} mb-3 aspect-square w-full rounded-xl bg-black object-cover`} />
-    {camera ? <button ref={cancelButton} onClick={() => { focusSwap.current = document.activeElement === cancelButton.current ? "scan" : null; stop(); }} className={`${button} mb-3 w-full border border-border`}>{t("common.cancel")}</button> : <>
+    {camera ? <button ref={cancelButton} onClick={() => { focusSwap.current = hadDialogFocus() ? "scan" : null; stop(); }} className={`${button} mb-3 w-full border border-border`}>{t("common.cancel")}</button> : <>
       {/* Busy, not disabled: a press from the keys keeps the focus here through a refusal, as `paste` ignores a second one. */}
       <button ref={primary} aria-disabled={busy || undefined} aria-busy={busy || undefined} onClick={() => void paste()} className={`${button} min-h-12 w-full bg-accent text-panel-header forced-colors:border forced-colors:border-[color:ButtonText] aria-disabled:opacity-40 aria-disabled:cursor-progress`}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M8 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 12h8M8 16h5"/></svg>
@@ -319,7 +324,7 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
       </div>
       <p className="mt-2 text-center text-xs text-text-secondary">{t("join.pasteScreenshot")}</p>
     </>}
-    {error && <div id={errorId}><Notice problem={error} className="mt-3 text-sm" /></div>}
+    {error && <Notice problem={error} textId={errorId} className="mt-3 text-sm" />}
     {/* A chat's Join comes back open, Scan focused (`#/scan`, the "Scan invite" shortcut); a device's code where it was. */}
     {error && error === reloadProblem && <ReloadButton testId="join-reload" to={onDevice ? undefined : "#/scan"} className={`${button} mt-3 w-full border border-border aria-disabled:opacity-60 aria-disabled:cursor-not-allowed`} noteClassName="mt-2 text-center text-sm text-text-secondary" />}
     {error && error === settingsProblem && <button type="button" data-testid="join-camera-settings" onClick={() => void openAppSettings()} className={`${button} mt-3 w-full border border-border`}>{t("settings.noticesOpenSettings")}</button>}
