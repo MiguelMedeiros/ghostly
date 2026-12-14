@@ -312,14 +312,17 @@ export function groupPayTwins(messages: readonly StoredMessage[], notes: Readonl
 }
 
 /**
- * A link join reads `status: "invited"` though nobody invited it: its `note` says that it knocks at the link and how to
- * stop it. Nothing for anything else.
+ * A link join reads `status: "invited"` though nobody invited it (or `status: "removed"` while a removed community
+ * member knocks to get back in): its `note` says that it knocks at the link, or why knocking stopped, and how to end it.
  */
 function knockNote(group: GroupView): { note: string } | undefined {
-  if (group.status || !group.invitation?.viaLink) return undefined;
-  const id = shellWord(group.id, group.id);
+  if ((group.status && group.status !== "removed") || !group.invitation?.viaLink) return undefined;
+  const id = shellWord(group.id, group.id), drop = group.status ? "stops it" : "drops it";
+  if (group.invitation.stage === "replaced") {
+    return { note: `This link was replaced or turned off: ask someone in the group for the current link, then ghostly group join <link>; ghostly group decline ${id} ${drop}` };
+  }
   return { note: group.invitation.unanswered
-    ? `You opened its link and nobody let you in: ghostly group accept ${id} knocks again, ghostly group decline ${id} drops it`
+    ? `You opened its link and nobody let you in: ghostly group accept ${id} knocks again, ghostly group decline ${id} ${drop}`
     : `You opened its link and knock until a member's app lets you in (stage says how far): ghostly group decline ${id} stops it` };
 }
 
