@@ -988,7 +988,7 @@ export class GhostlyNode implements EngineImplementation {
   replyRefusal(linkId: string, messageId: string): Promise<string | null> { return this.chatOps.replyRefusal(linkId, messageId); }
   replyFor(linkId: string, messageId: unknown): Promise<MessageReply | string> { return this.chatOps.replyFor(linkId, messageId); }
   resolveReply(message: StoredMessage): Promise<StoredMessage> { return this.chatOps.resolveReply(message); }
-  editMessage(params: { linkId: string; messageId: string; text: string; preview?: LinkPreview; mentions?: GroupMention[]; card?: unknown }): Promise<{ error: string | null; refused?: boolean; missing?: boolean; messageId?: string; note?: string }> { return this.chatOps.editMessage(params); }
+  editMessage(params: { linkId: string; messageId: string; text: string; preview?: LinkPreview; mentions?: GroupMention[]; card?: unknown; held?: boolean }): Promise<{ error: string | null; refused?: boolean; missing?: boolean; messageId?: string; note?: string }> { return this.chatOps.editMessage(params); }
   receiveEdit(linkId: string, edit: WireEdit): Promise<boolean> { return this.chatOps.receiveEdit(linkId, edit); }
   cardWentBare(linkId: string, message: Pick<StoredMessage, "id" | "card" | "cardRestore" | "buttonsRestore">): Promise<void> { return this.chatOps.cardWentBare(linkId, message); }
   restoreCards(linkId: string): Promise<void> { return this.chatOps.restoreCards(linkId); }
