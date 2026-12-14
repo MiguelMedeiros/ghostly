@@ -2300,9 +2300,11 @@ export class Apps {
       fail("unlisted", "The store no longer lists this update");
     }
     // Its publisher's revocations beside where it waits and the sources it names are read now, as Install reads a
-    // carried version's: one revoked there since the check found it is not installed.
+    // carried version's: one revoked there since the check found it is not installed. Beside every place the installed
+    // version and the earlier ones came from too, as its install screen and the check read: a version naming only other
+    // URLs does not take the reads away from there.
     const version = versionOf(read.bundle.manifest, pending.digest);
-    const beside = await this.readStopping(version, pendingUrlsOf(installed));
+    const beside = await this.readStopping(version, revocationUrlsOf(installed));
     // With the ones this profile kept too (`APP_REVOCATIONS_KEY`): an install screen that showed it revoked kept them.
     const run = this.runStatus(version, this.storeViews(stores), [...(installed.revocations ?? []), ...beside, ...await this.keptRevocationsOf(ref)]);
     // Refused for good: it goes now, as the check drops it (the store's revocations that stop it kept, as there). Kept,
