@@ -49,11 +49,26 @@ export class AppOps {
 
   appStorePreview(params: { url: string }): Promise<AppStorePreview> { return this.appStore.previewStore(params); }
 
-  appStoreAdd(params: { url: string; key?: string }): Promise<AppStoreSummary> { return this.appStore.addStore(params); }
+  /**
+   * A store added, removed or read again: the pages are told, as after an update check, so another tab's Apps page reads
+   * its stores again, and its installed apps (a store can list, remove or revoke one; a removed one unpins its apps).
+   */
+  async appStoreAdd(params: { url: string; key?: string }): Promise<AppStoreSummary> {
+    const added = await this.appStore.addStore(params);
+    this.node.events.onAppsChecked?.();
+    return added;
+  }
 
-  appStoreRemove(params: { key: string }): Promise<void> { return this.appStore.removeStore(params); }
+  async appStoreRemove(params: { key: string }): Promise<void> {
+    await this.appStore.removeStore(params);
+    this.node.events.onAppsChecked?.();
+  }
 
-  appStoreRefresh(params: { key?: string } = {}): Promise<AppStoreSummary[]> { return this.appStore.refreshStores(params); }
+  async appStoreRefresh(params: { key?: string } = {}): Promise<AppStoreSummary[]> {
+    const read = await this.appStore.refreshStores(params);
+    this.node.events.onAppsChecked?.();
+    return read;
+  }
 
   appPreview(params: AppSource): Promise<AppPreview> { return this.appStore.preview(params); }
 
