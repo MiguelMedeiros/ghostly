@@ -369,11 +369,14 @@ export const PROFILE_STORES = [STORES.links, STORES.messages, STORES.escrowBlock
  * with their keys and revocations and when the contacts' were last looked up for one (and which, of a lookup under way), its own Nostr data, the public profiles it read, the built-in mini-apps it removed
  * (`BUILT_IN_APPS_KEY` of `engine/apps.ts`), the digests of the mini-app bundles it may hold (`APP_BUNDLES_KEY`) and the mini-app revocations it verified (`APP_REVOCATIONS_KEY`), its x401 credentials and their keys (`engine/x401.ts`), its contact links
  * (`engine/contactLinks.ts`), the requests it sent through others' (`engine/contactAsks.ts`) and its saved messages
- * (`engine/saved.ts`), and the mark its goodbye left for the next start (`DEPARTED_KEY`). A list of what goes
+ * (`engine/saved.ts`), the paid invoices a chat is still to be told of (`engine/payments.ts`), the groups whose admin work
+ * it turned off (`GROUP_ADMIN_OFF_KEY`), the escrow replay it owes (`ESCROW_REPLAY_OWED_KEY`), its lock password's
+ * handoff verifier (`HANDOFF_VERIFIER` of `engine/nodeTypes.ts`) and the mark its goodbye left for the next start
+ * (`DEPARTED_KEY`). A list of what goes
  * rather than of what stays, on purpose: every other record of that store is a wallet's (seeds, configuration, pending
  * operations), and a wallet record a newer version adds must never be deleted by mistake.
  */
-export const PROFILE_SETTINGS_KEYS = ["profileDid", "identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound", "identityWithdrawnLookups", "nostrSocial", "publicProfiles", "appBuiltIns", "appBundles", "appRevocations", "x401Credentials", "contactLinks", "contactAsks", "savedMessages", "companionSync", "escrowMarketSeed", "escrowApprovals", "escrowProcessedMsgs", "departedAtStop"] as const;
+export const PROFILE_SETTINGS_KEYS = ["profileDid", "identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound", "identityWithdrawnLookups", "nostrSocial", "publicProfiles", "appBuiltIns", "appBundles", "appRevocations", "x401Credentials", "contactLinks", "contactAsks", "savedMessages", "companionSync", "escrowMarketSeed", "escrowApprovals", "escrowProcessedMsgs", "invoicePaidClaims", "groupAdminOff", "escrowReplayOwed", "handoffVerifier", "departedAtStop"] as const;
 /** The mark this app's goodbye leaves in the settings store for its next start (`GhostlyNode.lastRunDeparted`). */
 export const DEPARTED_KEY = "departedAtStop";
 

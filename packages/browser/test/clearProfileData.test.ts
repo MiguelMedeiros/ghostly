@@ -1,3 +1,4 @@
+import { HANDOFF_VERIFIER } from "../src/engine/nodeTypes";
 import "fake-indexeddb/auto";
 import { expect, it, vi } from "vitest";
 import { createIdentity, createLink } from "@ghostly/core";
@@ -351,4 +352,25 @@ it("a kept escrow keeps what a spend and its counterparts' frames need, but not 
   expect(disputed!).toMatchObject({ linkId: "group:g1", esploraUrl: "https://esplora.test/api" });
   expect(cancelled!.machine.cancelApprovals).toEqual({ buyer: { ts: 3 }, seller: { ts: 4 } });
   expect(cancelled!.machine.title).toBe("");
+});
+
+it("drops the paid invoices it still had to tell a chat about, the groups it stopped managing, a replay it owed and the lock password's handoff verifier", async () => {
+  setDatabaseName(`ghostly_clear_${Date.now()}_6`);
+  await db.putSettings({ online: true, nick: "Alice", relays: [], iceServers: [], mints: ["https://mint.test"], mintsInitialized: true });
+  await transact([STORES.settings], (s) => {
+    s[STORES.settings].put([{ linkId: "l1", invoice: "lnbc10n1test", expiresAt: Date.now() + 60_000 }], "invoicePaidClaims");
+    s[STORES.settings].put({ at: 1, groups: ["g1"] }, "groupAdminOff");
+    s[STORES.settings].put(true, "escrowReplayOwed");
+    s[STORES.settings].put({ v: 1, record: "opaque-registration" }, HANDOFF_VERIFIER);
+    s[STORES.settings].put({ ct: "a wallet's" }, "walletRecord");
+  });
+
+  await clearProfileStores();
+
+  const settings = await store(STORES.settings, "readonly");
+  expect(await wrap(settings.get("invoicePaidClaims"))).toBeUndefined();
+  expect(await wrap(settings.get("groupAdminOff"))).toBeUndefined();
+  expect(await wrap(settings.get("escrowReplayOwed"))).toBeUndefined();
+  expect(await wrap(settings.get(HANDOFF_VERIFIER))).toBeUndefined();
+  expect(await wrap(settings.get("walletRecord")), "a wallet's record stays").toEqual({ ct: "a wallet's" });
 });
