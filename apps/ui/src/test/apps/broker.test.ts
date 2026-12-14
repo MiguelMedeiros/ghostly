@@ -314,6 +314,9 @@ describe("requests", () => {
     JSON.stringify = ((...args: Parameters<typeof stringify>) => { written++; return stringify(...args); }) as typeof stringify;
     const wide: Record<string, number> = {};
     for (let i = 0; i < 20_000; i++) wide[`k${i}`] = i;
+    // Members JSON leaves out are walked too: one object shared 2000 times takes a step per member, not 4 million free.
+    const hollow: Record<string, undefined> = {};
+    for (let i = 0; i < 2_000; i++) hollow[`k${i}`] = undefined;
     const requests: [unknown[], Record<string, unknown>, string][] = [
       [[new Uint8Array(16 * 1024 * 1024)], {}, "bad-request"],
       [[new Float64Array(8)], {}, "bad-request"],
@@ -322,6 +325,7 @@ describe("requests", () => {
       [[new Array(1_000_000)], {}, "too-large"],
       [["x".repeat(64 * 1024 * 1024)], {}, "too-large"],
       [[wide], {}, "too-large"],
+      [[new Array(2_000).fill(hollow)], {}, "too-large"],
       // A String object is no JSON: its 10 million index keys are not listed one by one (1.5 s), nor 30 million (threw).
       [[new String("x".repeat(10_000_000))], {}, "bad-request"],
       [[{ a: new String("x".repeat(30_000_000)) }], {}, "bad-request"],

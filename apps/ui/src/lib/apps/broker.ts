@@ -238,7 +238,8 @@ export function jsonValueOf(value: unknown, depth = 0): MiniAppJson | typeof NOT
 /**
  * At least how many bytes `value` takes as JSON, counted only until it passes `budget`: a string by its length (UTF-8
  * and escapes only add), anything else by its fewest. Binary data (an ArrayBuffer or a view on one) and a value too
- * deep, an object that is not plain, or one that throws as it is read are NOT_JSON. It looks at no more than `budget` members, so a request far over 66 KiB is refused
+ * deep, an object that is not plain, or one that throws as it is read are NOT_JSON. A member JSON leaves out (undefined)
+ * counts 1. It looks at no more than `budget` members, so a request far over 66 KiB is refused
  * without JSON.stringify writing it whole: a 16 MiB Uint8Array took that 1.6 s on the page's thread.
  */
 function jsonBytesAtLeast(value: unknown, budget: number): number | typeof NOT_JSON {
@@ -262,7 +263,9 @@ function jsonBytesAtLeast(value: unknown, budget: number): number | typeof NOT_J
       for (const key in item) {
         if (bytes > budget) break;
         const member = (item as Record<string, unknown>)[key];
-        if (!Object.prototype.hasOwnProperty.call(item, key) || member === undefined) continue;
+        // A member JSON leaves out still costs its step: one object shared by reference (a structured clone keeps it)
+        // with 2000 undefined members, 22000 times in an array, counted nothing and froze the page for 15 s.
+        if (!Object.prototype.hasOwnProperty.call(item, key) || member === undefined) { bytes += 1; continue; }
         bytes += key.length + 2;
         if (!walk(member, depth + 1)) return false;
       }
