@@ -32,6 +32,46 @@ const NOT_A_TLD = /\.(?:[cm]?js|jsx|tsx?|json|css|html?|txt|log|csv|png|jpe?g|gi
 /** Extensions that are country domains too (Moldova, Paraguay…): a file only as a path's last part ("docs/CHAT.md"). */
 const FILE_IN_PATH = /\.(?:md|py|rs|sh)$/i;
 /**
+ * A word as drawn: no gap a reader sees, the narrow spaces that read as none (as `NARROW_SPACE` takes them) included,
+ * so a hair space cannot start a path of its own.
+ */
+const DRAWN_WORD = /(?:\S|[\u2000-\u200a\u202f\u205f])+/gu;
+/**
+ * A path's start as drawn, in ASCII: an opening quote, bracket or marker, a real "scheme://" or a "/" if any, and its
+ * first folder ("docs/", "`../", "https://github.com/"). The first folder is not a file: it may be the host.
+ */
+const PATH_START = /^[`'"(<*]*(?:([a-z][a-z\d+.-]*:\/\/)|\/)?([\w.~-]+)\//i;
+/** A host as a reading takes it, in ASCII: labels joined by dots ("github.com", "10.0.0.1"). */
+const ASCII_HOST = /^[a-z\d-]+(?:\.[a-z\d-]+)+$/i;
+/** A folder's or a file's name in ASCII. */
+const PATH_NAME = /^[\w.~-]+$/;
+/** What may close a path's last name ("docs/CHAT.md.", "(docs/CHAT.md)"). */
+const PATH_END = ".,;:!?'\"`)*>";
+
+/**
+ * The text with each file name in a path taken out of the reading ("docs/CHAT.md" reads "docs/CHAT_md"). Only in a
+ * path drawn in ASCII, read before any look-alike becomes a dot, a colon or a slash: "https︰/̣/paypal.md" reads
+ * "https.././paypal.md", but is drawn as a scheme, a colon and two slashes. A word is read once, left to right.
+ */
+function hideFileNames(text: string): string {
+  return text.replace(DRAWN_WORD, (word) => {
+    const start = PATH_START.exec(word);
+    if (!start) return word;
+    // After a scheme, the first folder is the host: one no reading takes ("https://./paypal.md", "https://localhost/")
+    // leaves the name after it as the host the text names.
+    if (start[1] && !(ASCII_HOST.test(start[2]) && LOOKS_LIKE_HOST.test(start[2]))) return word;
+    const parts = word.slice(start[0].length).split("/");
+    for (let i = 0; i < parts.length; i++) {
+      let end = parts[i].length;
+      if (i === parts.length - 1) while (end > 0 && PATH_END.includes(parts[i][end - 1])) end--;
+      const name = parts[i].slice(0, end);
+      if (!PATH_NAME.test(name)) break;
+      if (FILE_IN_PATH.test(name)) parts[i] = name.replace(/\./g, "_") + parts[i].slice(end);
+    }
+    return start[0] + parts.join("/");
+  });
+}
+/**
  * Characters a browser reads as the dot between a host's labels, and ones that only look like it (Unicode's
  * confusables of "." and the middle, raised, baseline, low, ring, sesame and word-separator dots fonts draw like it). Read
  * before NFKC ("˙" would become a space and an accent) and after it ("･" becomes "・").
@@ -147,8 +187,9 @@ const CONTROL = /(?!\t)\p{Cc}/u;
  */
 export function labelMisleads(label: string, url: string): boolean {
   // A letter with a dot below ("ḷ") is drawn as the letter and U+0323, which reads as a dot: split it into both.
-  const composed = label.normalize("NFC");
-  label = label.normalize("NFD").replace(VERTICAL_DASHES, "|");
+  const hidden = hideFileNames(label);
+  const composed = hidden.normalize("NFC");
+  label = hidden.normalize("NFD").replace(VERTICAL_DASHES, "|");
   const target = hostOf(url);
   if (!target) return true;
   if (CONTROL.test(label) || new RegExp(INVISIBLE.source, "u").test(label.replace(EMOJI, ""))) return true;
@@ -177,9 +218,6 @@ function namesAnotherHost(text: string, target: string): boolean {
     const bare = written.replace(/^[a-z][a-z\d+.-]*:\/\//i, "");
     if (bare === written) {
       if (!LOOKS_LIKE_HOST.test(bare) || NOT_A_TLD.test(bare)) continue;
-      // "docs/CHAT.md": after a path's slash (not the "//" of an address).
-      const at = found.index;
-      if (FILE_IN_PATH.test(bare) && text[at - 1] === "/" && at > 1 && !/[/:]/.test(text[at - 2])) continue;
     }
     // A host in other letters than ASCII: even the link's own is drawn as written ("раураl.com"), while a bare link
     // of it shows its punycode.
