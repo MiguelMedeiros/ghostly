@@ -1269,17 +1269,24 @@ export class Apps {
    * Keeps on each installed app the revocations a store's index carries of its versions: a client keeps every
    * revocation it verified (WISP 1200 § Publisher keys), so the store's next index without it, or the store removed,
    * does not let that version run again. Those of an installed app's other versions are kept with the profile's
-   * (`APP_REVOCATIONS_KEY`): a version the update check or Install is writing meanwhile is not on the record yet.
+   * (`APP_REVOCATIONS_KEY`): a version the update check or Install is writing meanwhile is not on the record yet. So are
+   * those that stop a version an install screen holds (installed or not): its revocations were read before, and Install
+   * judges with the ones kept, so the store removed, or its next index without them, does not let it install.
    */
   private async keepStoreRevocations(record: AddedAppStore): Promise<void> {
     const revoked = record.index?.revoked ?? [];
     if (!revoked.length) return;
     const reread = async (ref: string) => wrap<InstalledApp | undefined>((await store(STORES.apps, "readonly")).get(ref));
     const installed = await this.installed();
-    const mine = installed.map((app) => [app.ref, revoked.filter((r) => r.statement.app === app.ref)] as const).filter(([, r]) => r.length);
-    if (mine.length) {
+    const mine = new Map(installed.map((app) => [app.ref, revoked.filter((r) => r.statement.app === app.ref)] as const).filter(([, r]) => r.length));
+    for (const { bundle } of this.staged.values()) {
+      const version = versionOf(bundle.manifest, bundle.digest);
+      const stops = stopping([version], revoked);
+      if (stops.length) mine.set(version.ref, [...(mine.get(version.ref) ?? []), ...stops]);
+    }
+    if (mine.size) {
       const tx = await this.writing(STORES.settings);
-      keepRevocations(tx.objectStore(STORES.settings), new Map(mine), this.checkedRevocations);
+      keepRevocations(tx.objectStore(STORES.settings), mine, this.checkedRevocations);
       await done(tx);
     }
     for (const first of installed) {

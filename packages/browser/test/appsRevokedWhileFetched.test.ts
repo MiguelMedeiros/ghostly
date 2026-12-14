@@ -133,3 +133,60 @@ describe("a version a store revokes while it is fetched or written", () => {
     expect(await bundleIds()).toEqual([`app-${v1.digest}`]);
   });
 });
+
+describe("a version not installed, revoked by a store's index read while its install screen is open", () => {
+  /** Nothing installed; a store the person added lists v1, and v1's install screen is open, not revoked. */
+  async function screenOpen() {
+    const v1 = await bundle();
+    net.put(BUNDLE_URL, v1.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(v1, [BUNDLE_URL])] }));
+    const store = apps(net);
+    await store.addStore({ url: STORE_URL });
+    expect((await store.preview({ url: BUNDLE_URL })).run).toEqual({ status: "ok" });
+    return { v1, store };
+  }
+  async function storeRevokes(ref: string, digest: string): Promise<void> {
+    await net.putStore(await storeFiles({ sequence: 2, apps: [], revoked: [await revocation(ref, [digest])] }));
+  }
+
+  it("the store removed: Install is refused, and so is a new screen's", async () => {
+    const { v1, store } = await screenOpen();
+    await storeRevokes(v1.ref, v1.digest);
+    await store.refreshStores();
+    await store.removeStore({ key: (await store.listStores())[0]!.key });
+    await expect(store.install({ digest: v1.digest, grant: ["chat"] })).rejects.toThrow(/^revoked/);
+    expect(await store.list()).toEqual([]);
+    expect((await store.preview({ url: BUNDLE_URL })).run).toMatchObject({ status: "revoked" });
+  });
+
+  it("the store's next index without it: Install is refused", async () => {
+    const { v1, store } = await screenOpen();
+    await storeRevokes(v1.ref, v1.digest);
+    await store.refreshStores();
+    await storeDropsIt();
+    await store.refreshStores();
+    await expect(store.install({ digest: v1.digest, grant: ["chat"] })).rejects.toThrow(/^revoked/);
+    expect(await store.list()).toEqual([]);
+  });
+
+  it("read while its bundle is written, then the store removed: Install is refused and no files stay", async () => {
+    const { v1, store } = await screenOpen();
+    revokeAtWrite(store, v1.ref, v1.digest, true);
+    await expect(store.install({ digest: v1.digest, grant: ["chat"] })).rejects.toThrow(/^revoked/);
+    expect(await store.list()).toEqual([]);
+    expect(await bundleIds()).toEqual([]);
+  });
+
+  it("two screens of one app, each version revoked by its own revocation, then the store removed: Install of either is refused", async () => {
+    const { v1, store } = await screenOpen();
+    const v2 = await bundle({ sequence: 2 });
+    net.put(V2_URL, v2.bytes);
+    expect((await store.preview({ url: V2_URL })).run).toEqual({ status: "ok" });
+    await net.putStore(await storeFiles({ sequence: 2, apps: [], revoked: [await revocation(v1.ref, [v1.digest]), await revocation(v1.ref, [v2.digest])] }));
+    await store.refreshStores();
+    await store.removeStore({ key: (await store.listStores())[0]!.key });
+    await expect(store.install({ digest: v1.digest, grant: ["chat"] })).rejects.toThrow(/^revoked/);
+    await expect(store.install({ digest: v2.digest, grant: ["chat"] })).rejects.toThrow(/^revoked/);
+    expect(await store.list()).toEqual([]);
+  });
+});
