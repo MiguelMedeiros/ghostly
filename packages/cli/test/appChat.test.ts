@@ -24,7 +24,10 @@ const publisher = seedSigner(new Uint8Array(createHash("sha256").update("ghostly
 const link = (id: string, fields: Partial<LinkView> = {}) => ({ id, peerPubKeyZ32: "p" + id, createdAt: 1, lastMessageAt: 0, profile: "paired-chat/1", textDelivery: "stream", ...fields }) as unknown as LinkView;
 
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => {
+  vi.unstubAllGlobals();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 function fake({ mode = "daemon", apps = true, served = [CHESS] }: { mode?: string; apps?: boolean; served?: readonly ServedApp[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ghostly-app-chat-"));
@@ -123,6 +126,22 @@ describe("app open", () => {
     });
     expect(node.appOpen).not.toHaveBeenCalled();
     expect(node.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing while a served version's ghostly-revoke.json cannot be read, as app serve stops, and opens once it is gone", async () => {
+    const revocations = ["https://raw.githubusercontent.com/o/chess/HEAD/ghostly-revoke.json"];
+    const { ctx, node } = fake({ served: [{ ...CHESS, revocations }] });
+    let answer = () => new Response("busy", { status: 503 });
+    vi.stubGlobal("fetch", async () => answer());
+    await expect(callApi(ctx, "app.open", { chat: "Alice", ref: "chess" })).rejects.toMatchObject({
+      code: "unavailable", message: expect.stringContaining("whether its publisher revoked this version is unknown"),
+    });
+    answer = () => new Response("[1]", { status: 200 });
+    await expect(callApi(ctx, "app.open", { chat: "Alice", ref: "chess" })).rejects.toMatchObject({ code: "refused", details: { reason: "bad-revocation" } });
+    expect(node.appOpen).not.toHaveBeenCalled();
+    expect(node.sendMessage).not.toHaveBeenCalled();
+    answer = () => new Response("no", { status: 404 });
+    expect(await callApi(ctx, "app.open", { chat: "Alice", ref: "chess" })).toMatchObject({ app: REF, card: "me_1" });
   });
 
   it("says why in the engine's words when the chat cannot carry an app", async () => {

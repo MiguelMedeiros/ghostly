@@ -38,25 +38,42 @@ export interface ServedApp {
   revocations?: string[];
 }
 
-/** A served app with its publisher's revocation of it since it was served, when there is one. */
-export type ServedAppNow = ServedApp & ({ revoked?: never } | { revoked: true; revokedIn: string; reason?: string });
+/**
+ * A served app with its publisher's revocation of it since it was served, when there is one, or why that could not be
+ * read (`revocationUnknown`).
+ */
+export type ServedAppNow = ServedApp & ({ revoked?: never; revocationUnknown?: string } | { revoked: true; revokedIn: string; reason?: string });
 
 /**
  * How long `app served` and `app open` wait for the `ghostly-revoke.json` files together: a host that never answers
- * holds a listing or a card this long, not `app serve`'s 60 s, and then reads as not revoked, as on serve.
+ * holds a listing or a card this long, not `app serve`'s 60 s.
  */
 export const REVOCATIONS_REREAD_MS = 10_000;
 
-/** Whether the publisher revoked a served version since it was served, read where `app serve` read it. */
+/**
+ * The publisher's revocation of a served version since it was served, read where `app serve` read it; null when there
+ * is none. A list that does not answer, cannot be read or is not a valid list throws, as it stops `app serve`.
+ */
+const revokedSince = (app: ServedApp) => (app.revocations?.length ? revokedIn(app, app.revocations, REVOCATIONS_REREAD_MS) : Promise.resolve(null));
+
+/** A served app as `app served` lists it: marked when its publisher revoked it since, or when that could not be read. */
 export async function servedNow(app: ServedApp): Promise<ServedAppNow> {
-  const revoked = app.revocations?.length ? await revokedIn(app, app.revocations, REVOCATIONS_REREAD_MS) : null;
+  let revoked: Awaited<ReturnType<typeof revokedSince>>;
+  try {
+    revoked = await revokedSince(app);
+  } catch (error) {
+    return { ...app, revocationUnknown: error instanceof Error ? error.message : String(error) };
+  }
   return revoked ? { ...app, revoked: true, revokedIn: revoked.file, ...(revoked.reason !== undefined && { reason: revoked.reason }) } : app;
 }
 
-/** Refuses a served version its publisher revoked: no client would run what it is offered. */
+/**
+ * Refuses a served version its publisher revoked: no client would run what it is offered. A list that could not be
+ * read stops it too, with that read's error, as it stops `app serve`: the version may be revoked there.
+ */
 export async function refuseRevoked(app: ServedApp): Promise<void> {
-  const now = await servedNow(app);
-  if (now.revoked) throw new CliError("refused", `${app.title} ${app.version} is revoked by its publisher (in ${now.revokedIn}): app unserve it, or serve a newer version`, revokedDetails(now));
+  const revoked = await revokedSince(app);
+  if (revoked) throw new CliError("refused", `${app.title} ${app.version} is revoked by its publisher (in ${revoked.file}): app unserve it, or serve a newer version`, revokedDetails(revoked));
 }
 
 const servedFile = (dir: string) => join(dir, "apps.json");

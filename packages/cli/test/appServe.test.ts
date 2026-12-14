@@ -155,7 +155,7 @@ describe("app serve", () => {
     expect(await callApi(ctx, "app.served")).toMatchObject({ apps: [{ ref: appRef(m.publisher, m.name), version: m.version, revoked: true, reason: "Leaks the board" }] });
   });
 
-  it("waits 10 s, not app serve's 60 s, for a ghostly-revoke.json host that never answers, then lists the app as not revoked", async () => {
+  it("waits 10 s, not app serve's 60 s, for a ghostly-revoke.json host that never answers, then says whether it is revoked is unknown", async () => {
     const { dir, ctx } = profile();
     const m = full.read.manifest;
     const files = ["https://raw.githubusercontent.com/ana/chess/HEAD/ghostly-revoke.json", "https://cdn.jsdelivr.net/gh/ana/chess@0123456789abcdef0123456789abcdef01234567/ghostly-revoke.json"];
@@ -176,8 +176,27 @@ describe("app serve", () => {
     const listed = (await callApi(ctx, "app.served")) as { apps: Record<string, unknown>[] };
     expect(listed.apps).toHaveLength(1);
     expect(listed.apps[0]).not.toHaveProperty("revoked");
+    expect(listed.apps[0]!.revocationUnknown).toMatch(/whether its publisher revoked this version is unknown: .* did not answer in 10 s/);
     expect(asked.sort()).toEqual([...files].sort());
     expect(waits).toEqual([10_000, 10_000]);
+  });
+
+  it("lists every app when one's ghostly-revoke.json cannot be read, marking only that one, and a missing list as no revocation", async () => {
+    const { dir, ctx } = profile();
+    const m = full.read.manifest;
+    const at = (file: string): ServedApp => ({
+      ref: appRef(m.publisher, file), title: m.title, version: m.version, sequence: m.sequence, digest: full.read.digest,
+      permissions: ["chat", "name"], granted: ["chat", "name"], servedAt: 1, revocations: [`https://raw.githubusercontent.com/ana/${file}/HEAD/ghostly-revoke.json`],
+    });
+    writeFileSync(join(dir, "apps.json"), JSON.stringify([at("busy"), at("gone"), at("broken")]));
+    vi.stubGlobal("fetch", async (url: string) => (url.includes("/busy/") ? new Response("busy", { status: 503 }) : url.includes("/gone/") ? new Response("no", { status: 404 }) : new Response("[1]", { status: 200 })));
+    const { apps } = (await callApi(ctx, "app.served")) as { apps: Record<string, unknown>[] };
+    expect(apps.map((a) => a.ref)).toEqual(["busy", "gone", "broken"].map((name) => appRef(m.publisher, name)));
+    expect(apps[0]!.revocationUnknown).toContain("whether its publisher revoked this version is unknown");
+    expect(apps[1]).not.toHaveProperty("revocationUnknown");
+    expect(apps[1]).not.toHaveProperty("revoked");
+    expect(apps[2]!.revocationUnknown).toContain("is not a valid ghostly-revoke.json");
+    for (const app of apps) expect(app).not.toHaveProperty("revoked");
   });
 
   it("asks for no restart while the list and the engine agree", async () => {
