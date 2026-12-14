@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TURN_SETTLE_MS, bytesEqual, classifyTurnRead, fromBase64Url, readTurnPacket, seedSigner, signTombstone, toBase64Url, turnKeys, type Signer } from "@ghostly/core";
+import { TURN_SETTLE_MS, bytesEqual, classifyTurnRead, fromBase64Url, readTurnPacket, seedSigner, signTombstone, signTurnPacket, toBase64Url, turnInstance, turnKeys, turnVerifierMark, type Signer } from "@ghostly/core";
 import { amend, firstRecord, transition, type DevicePatch, type DeviceRecord, type DeviceSlot, type StoredDeviceState } from "../src/devices/state";
 import { canStartOwnSet, instanceBelow, resumeOwnSet, startOwnSet, supersedeOwnTombstone, type OwnSetPorts } from "../src/devices/ownSet";
 import { putTombstones } from "../src/devices/remove";
@@ -21,6 +21,7 @@ const oldKeys = turnKeys(OLD_D);
 const slot = (i: number): DeviceSlot => ({ key: toBase64Url(signers[i]!.publicKey), name: NAMES[i]! });
 const VERIFIER = { v: 1 as const, setup: "c2V0dXA", record: "cmVjb3Jk" };
 const PASSWORD = "the lock password";
+const CHANGED = { v: 1 as const, setup: "bmV3LXNldHVw", record: "bmV3LXJlY29yZA" };
 
 interface Device { store: { record: DeviceRecord }; ports: OwnSetPorts; slept: number[] }
 
@@ -214,6 +215,30 @@ describe("what a set of its own leaves behind", () => {
     const phone = device(network, 1, { reenroll: true });
     await expect(startOwnSet(phone.ports, { password: PASSWORD, name: "Desktop" })).rejects.toThrow(/^takeover-state:/);
     expect(network.puts()).toEqual([]);
+  });
+
+  it("the lock password was changed on the remover (its last record here states another verifier): refused before the password is checked, nothing put", async () => {
+    const network = await world();
+    const stated = await signTurnPacket(oldKeys, { turn: 77, rev: 1, author: 0, active: 0, slots: [0, 1, 2, 3].map((i) => ({ key: signers[i]!.publicKey, name: NAMES[i]! })), instance: turnInstance(turnVerifierMark(CHANGED)) }, (bytes) => signers[0]!.sign(bytes));
+    const phone = device(network, 1, { turnPacket: toBase64Url(stated) });
+    let checks = 0;
+    phone.ports.proves = async (_verifier, password) => { checks++; return password === PASSWORD; };
+    for (const password of [PASSWORD, "the new lock password"]) await expect(startOwnSet(phone.ports, { password, name: "Desktop" })).rejects.toThrow(/^takeover-changed:/);
+    expect(checks).toBe(0);
+    expect(phone.store.record.takeoverAttempts).toBeUndefined();
+    expect(network.puts()).toEqual([]);
+    expect(phone.store.record).toMatchObject({ state: "moving" });
+    // A record that states the verifier this device keeps: it goes on.
+    const same = await signTurnPacket(oldKeys, { turn: 77, rev: 1, author: 0, active: 0, slots: [0, 1, 2, 3].map((i) => ({ key: signers[i]!.publicKey, name: NAMES[i]! })), instance: turnInstance(turnVerifierMark(VERIFIER)) }, (bytes) => signers[0]!.sign(bytes));
+    expect(await startOwnSet(device(network, 1, { turnPacket: toBase64Url(same) }).ports, { password: PASSWORD, name: "Desktop" })).toBe("start");
+  });
+
+  it("its own push subscription, which the devices left behind knew with its key pair, is made again", async () => {
+    const network = await world();
+    const own = { e: "https://fcm.googleapis.com/fcm/send/phone", p: "p".repeat(87), a: "a".repeat(22), vp: "v".repeat(87), vk: "k".repeat(43) };
+    const phone = device(network, 1, { push: { own: { ...own, tokens: { [slot(0).key]: "t".repeat(22) } }, others: { [slot(0).key]: { ...own, e: "https://fcm.googleapis.com/fcm/send/desktop", k: "u".repeat(22) } } } });
+    expect(await startOwnSet(phone.ports, { password: PASSWORD, name: "Desktop" })).toBe("start");
+    expect(phone.store.record.push).toEqual({ own: { ...own, tokens: {} }, renew: true });
   });
 
   it("given up for the remover's new secret: its tombstone gives way to one listing the remover's devices, the others stay moving, and the remover takes it as its own", async () => {

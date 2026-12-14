@@ -53,6 +53,11 @@ export const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
  * app never reads, does not pull the whole answer off the contact into the worker's memory.
  */
 export const ANSWER_AHEAD_BYTES = 1024 * 1024;
+/**
+ * What a chunk sent ahead counts toward `ANSWER_AHEAD_BYTES` at least, its payload however small: keeping one in the
+ * worker costs a few hundred bytes, so an answer in 1-byte chunks counted by payload would hold millions of them there.
+ */
+export const ANSWER_CHUNK_BYTES = 256;
 /** How long the worker waits for an answer's status line: the engine gives up at 60 s, so this only catches a page gone. */
 export const HEAD_TIMEOUT_MS = 75_000;
 

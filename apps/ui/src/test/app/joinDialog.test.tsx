@@ -147,6 +147,24 @@ describe("Join and an invite this profile made or joined", () => {
       expect(onJoin).toHaveBeenCalledTimes(1);
       expect(onJoin.mock.calls[0][0]).toMatchObject({ seedB64: theirs.invite.seedB64 });
     });
+
+    // The field and its Join go as the notice comes: the keys on that Join went to the page.
+    it("typed in the field and joined from the keys, the focus goes to its Open that chat", async () => {
+      const { id, inviteCode } = ownChat();
+      const { user, onOpenChat } = await submit("hello");
+      const field = await screen.findByRole("textbox", { name: "Invite code" });
+      await user.clear(field);
+      await user.type(field, inviteCode);
+      await user.tab();
+      await user.tab();
+      expect(screen.getByRole("button", { name: "Join chat" })).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(await screen.findByRole("alert")).toHaveTextContent("This is your own invite.");
+      expect(screen.queryByRole("textbox", { name: "Invite code" })).toBeNull();
+      expect(screen.getByTestId("join-open-chat")).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(onOpenChat).toHaveBeenCalledWith(id);
+    });
   });
 
   describe("an invite this profile already joined by opens that chat", () => {

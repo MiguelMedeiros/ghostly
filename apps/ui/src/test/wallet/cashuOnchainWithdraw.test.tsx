@@ -66,6 +66,7 @@ function makeBoltzQuote(
       totalFeePercent: 2.31,
     },
     summary: "50,000 sats via Boltz v2",
+    boltzPairHash: "pair-reviewed",
     requiresConfirmation: network === "mainnet",
   };
 }
@@ -306,9 +307,12 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
       expect.objectContaining({
         amountSats: 40_000,
         destination: TESTNET_TAPROOT,
+        boltzPairHash: "pair-reviewed",
         confirmedReal: false,
       }),
     );
+    // A Boltz preview can't know the Lightning melt's fee reserve: its total is no ceiling.
+    expect(withdrawSpy).not.toHaveBeenCalledWith(expect.objectContaining({ maxTotalCashuSats: expect.anything() }));
     expect(screen.getByTestId("cashu-onchain-settled-explorer")).toHaveAttribute(
       "href",
       `https://mempool.space/signet/tx/${SAMPLE_TXID}`,
@@ -384,6 +388,8 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
         expect.objectContaining({
           amountSats: 30_000,
           destination: MAINNET_TAPROOT,
+          maxTotalCashuSats: 30_310,
+          minPayoutSats: 30_000,
           confirmedReal: true,
           note: "Savings",
         }),
