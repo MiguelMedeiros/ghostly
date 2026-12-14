@@ -76,7 +76,7 @@ describe("app init", () => {
       const { next, dir } = ok(result) as { next: string; dir: string };
       expect(dir).toBe(join(realpathSync(root), folder));
       // The line as a POSIX shell reads it, the key filled in: run through the CLI's own parser, it publishes that folder.
-      const line = next.replace(/<a key file outside [^>]*>/, join(root, `${folder}.key`).replace(/ /g, "\\ "));
+      const line = next.replace(/<a key file outside [^>]*>/, join(root, `${folder}.key`).replace(/\\/g, "\\\\").replace(/ /g, "\\ "));
       const words = execFileSync("sh", ["-c", `printf '%s\\0' ${line}`], { encoding: "utf8" }).split("\0").slice(0, -1);
       expect(words.slice(0, 3), next).toEqual(["ghostly", "app", "publish"]);
       expect(words[3]!.startsWith("-"), next).toBe(false);
