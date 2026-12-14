@@ -50,15 +50,17 @@ function sseRelay(chunks: (key: string) => Uint8Array[], idleTimeoutMs?: number)
 const subscribed = (key: string) => `event: subscribed\r\ndata: {"keys":["${key}"],"count":1}\r\n\r\n`;
 
 describe("RelayPushSubscriber: SSE lines that arrive in small pieces", () => {
-  it("reads a long line sent in small pieces in time linear in its length", async () => {
-    const linePieces = sliceBytes(utf8Encode(`: ${"x".repeat(60 * 1024)}\n`), 4);
-    const started = performance.now();
+  it("scans a long line sent in small pieces linearly in its length", async () => {
+    const rawLine = utf8Encode(`: ${"x".repeat(60 * 1024)}\n`);
+    const linePieces = sliceBytes(rawLine, 4);
+    const beforeChars = RelayPushSubscriber.sseLineScanChars;
     const { sub, key, opened } = sseRelay((k) => [...linePieces, utf8Encode(subscribed(k))], 0);
     await vi.waitFor(() => expect(sub.isPushed(key)).toBe(true), { timeout: 20_000, interval: 5 });
-    const elapsed = performance.now() - started;
+    const scannedChars = RelayPushSubscriber.sseLineScanChars - beforeChars;
     expect(opened()).toBe(1);
-    // Rescanning the open line on every piece did ~470M char scans (~15-20 s on shared CI runners); read once it stays far below 10 s even under 4-worker shard load.
-    expect(elapsed).toBeLessThan(10_000);
+    // Linear open-line buffering scans each piece once plus the joined line once (~2x length); quadratic rescanning did ~472M char checks (>7,600x length).
+    expect(scannedChars).toBeGreaterThanOrEqual(rawLine.byteLength);
+    expect(scannedChars).toBeLessThan(rawLine.byteLength * 4);
   }, 30_000);
 
   it("still reads an event whose every byte, multibyte UTF-8 and `\\r\\n` included, comes on its own", async () => {

@@ -476,6 +476,9 @@ interface RelayConn {
  * strict per-key monotonic `seq` guard, and caches non-push relays (`404`/`405`/`501`/`426`) without tripping breakers.
  */
 export class RelayPushSubscriber {
+  /** @internal Total characters scanned by `findLineBreak`, used by tests to assert `O(n)` SSE line assembly without wall-clock flakes. */
+  static sseLineScanChars = 0;
+
   private relays: string[] = [];
   private readonly watched = new Map<string, Set<RelayPushCallback>>();
   private readonly highestSeq = new Map<string, bigint>();
@@ -1921,8 +1924,12 @@ export class RelayPushSubscriber {
 function findLineBreak(str: string): number {
   for (let i = 0; i < str.length; i++) {
     const code = str.charCodeAt(i);
-    if (code === 10 || code === 13) return i;
+    if (code === 10 || code === 13) {
+      RelayPushSubscriber.sseLineScanChars += i + 1;
+      return i;
+    }
   }
+  RelayPushSubscriber.sseLineScanChars += str.length;
   return -1;
 }
 
