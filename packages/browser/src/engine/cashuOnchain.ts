@@ -101,6 +101,12 @@ export interface CashuOnchainWithdrawRequest extends CashuOnchainQuoteRequest {
   note?: string;
   /** Wait for claim broadcast / direct melt settlement before resolving (`true` by default). */
   waitForClaim?: boolean;
+  /** The reviewed quote's `totalCashuSats`: refused (`fee_above_cap`) when the quote at confirm would spend more. */
+  maxTotalCashuSats?: number;
+  /** The reviewed quote's `netReceiveOnchainSats`: refused (`fee_above_cap`) when the quote at confirm would pay out less. */
+  minPayoutSats?: number;
+  /** The reviewed quote's `boltzPairHash`: refused (`fee_above_cap`) when Boltz's pair (its fees) changed since. */
+  boltzPairHash?: string;
 }
 
 export interface CashuOnchainQuoteView {
@@ -405,6 +411,35 @@ function normalizeServiceUrl(raw: string, label: string, walletMode: WalletNetwo
     );
   }
   return cleaned;
+}
+
+interface ReviewedQuoteBounds {
+  maxTotalCashuSats?: number;
+  minPayoutSats?: number;
+}
+
+/** Refuses a withdrawal whose quote at confirm spends more, or pays out less, than the one the user reviewed. */
+function assertWithinReviewedQuote(reviewed: ReviewedQuoteBounds, totalCashuSats: number, payoutSats: number): void {
+  if (reviewed.maxTotalCashuSats !== undefined && totalCashuSats > reviewed.maxTotalCashuSats) {
+    throw new CashuOnchainSwapError(
+      "fee_above_cap",
+      `Total Cashu spend (${totalCashuSats} sats) is more than the reviewed quote (${reviewed.maxTotalCashuSats} sats); review the new quote`,
+    );
+  }
+  if (reviewed.minPayoutSats !== undefined && payoutSats < reviewed.minPayoutSats) {
+    throw new CashuOnchainSwapError(
+      "fee_above_cap",
+      `On-chain payout (${payoutSats} sats) is less than the reviewed quote (${reviewed.minPayoutSats} sats); review the new quote`,
+    );
+  }
+}
+
+/** The tighter of the send budget and the reviewed total, as the outlay ceiling the melt is prepared under. */
+function outlayCeiling(amountMode: "receive" | "send", amountSats: number, reviewed: ReviewedQuoteBounds): number | undefined {
+  const caps = [amountMode === "send" ? amountSats : undefined, reviewed.maxTotalCashuSats].filter(
+    (cap): cap is number => cap !== undefined,
+  );
+  return caps.length > 0 ? Math.min(...caps) : undefined;
 }
 
 function cleanErrorMessage(error: unknown): string {
@@ -1408,6 +1443,15 @@ export class CashuOnchainManager {
     if (!Number.isSafeInteger(request.amountSats) || request.amountSats <= 0) {
       throw new CashuOnchainSwapError("invalid_input", "amountSats must be a positive whole number of sats");
     }
+    for (const bound of [request.maxTotalCashuSats, request.minPayoutSats]) {
+      if (bound !== undefined && (!Number.isSafeInteger(bound) || bound <= 0)) {
+        throw new CashuOnchainSwapError("invalid_input", "maxTotalCashuSats and minPayoutSats must be positive whole numbers of sats");
+      }
+    }
+    const reviewed = {
+      maxTotalCashuSats: request.maxTotalCashuSats,
+      minPayoutSats: request.minPayoutSats,
+    };
 
     const amountMode = request.amountMode ?? "receive";
     const { destination, destinationSource, bitcoinNetwork, boltzUrl, esploraUrls } =
@@ -1512,6 +1556,14 @@ export class CashuOnchainManager {
       throw errors.final(new CashuOnchainSwapError("insufficient_funds", "Not enough spendable Cashu sats for withdrawal"));
     }
 
+    // The mint and Boltz are asked again at confirm: what they answer now must not cost more than what was reviewed.
+    if (chosenRoute === "boltz_reverse_swap" && request.boltzPairHash !== undefined && cachedPair?.pairHash !== request.boltzPairHash) {
+      throw new CashuOnchainSwapError("fee_above_cap", "Boltz fees changed since the quote was reviewed; review the new quote");
+    }
+    if (prefetchedNut05) {
+      assertWithinReviewedQuote(reviewed, prefetchedNut05.withdrawalQuote.totalCashuSats, prefetchedNut05.parsedQuote.amountSats);
+    }
+
     if (chosenRoute === "nut05_onchain") {
       const settled = await this.executeNut05Withdrawal({
         mint: chosenMint,
@@ -1524,6 +1576,7 @@ export class CashuOnchainManager {
         amountMode,
         feeRateSatPerVb,
         prefetchedQuote: prefetchedNut05,
+        reviewed,
         note: request.note,
       });
       return toSwapView(settled);
@@ -1542,6 +1595,7 @@ export class CashuOnchainManager {
       amountSats: request.amountSats,
       amountMode,
       feeRateSatPerVb,
+      reviewed,
       note: request.note,
       waitForClaim: request.waitForClaim !== false,
     });
@@ -1559,6 +1613,7 @@ export class CashuOnchainManager {
     amountMode: "receive" | "send";
     feeRateSatPerVb: number;
     prefetchedQuote?: { parsedQuote: ParsedCashuMeltQuoteOnchain; feeIndex: number; withdrawalQuote: CashuL1WithdrawalQuote };
+    reviewed?: ReviewedQuoteBounds;
     note?: string;
   }): Promise<StoredOnchainSwap> {
     const { parsedQuote, feeIndex } =
@@ -1581,7 +1636,7 @@ export class CashuOnchainManager {
       storageKey,
       parsedQuote,
       feeIndex,
-      ...(params.amountMode === "send" ? { maxOutlaySats: params.amountSats } : {}),
+      maxOutlaySats: outlayCeiling(params.amountMode, params.amountSats, params.reviewed ?? {}),
       buildSwap: async ({ outlaySats, keysetInputFeeSats, secrets, serializedOutputs }) => {
         if (params.amountMode === "send" && outlaySats > params.amountSats) {
           throw new CashuOnchainSwapError(
@@ -1782,6 +1837,7 @@ export class CashuOnchainManager {
     amountSats: number;
     amountMode: "receive" | "send";
     feeRateSatPerVb: number;
+    reviewed?: ReviewedQuoteBounds;
     note?: string;
     waitForClaim: boolean;
   }): Promise<StoredOnchainSwap> {
@@ -1911,6 +1967,7 @@ export class CashuOnchainManager {
       if (!finalQuoteCheck.ok) {
         throw new CashuOnchainSwapError(finalQuoteCheck.code, finalQuoteCheck.reason);
       }
+      assertWithinReviewedQuote(params.reviewed ?? {}, estimatedOutlay, verifiedSwap.onchainAmountSats - claimMinerFeeSats);
 
       // Durable write-ahead: seal preimage + claimSecretKey and commit PendingOnchainSwap + PendingMelt
       // BEFORE initiating completeMelt on the Cashu mint.
@@ -1921,7 +1978,7 @@ export class CashuOnchainManager {
         mint: params.mint,
         storageKey,
         meltQuote,
-        ...(params.amountMode === "send" ? { maxOutlaySats: params.amountSats } : {}),
+        maxOutlaySats: outlayCeiling(params.amountMode, params.amountSats, params.reviewed ?? {}),
         note: params.note,
         buildSwap: async ({ outlaySats }) => {
           if (params.amountMode === "send" && outlaySats > params.amountSats) {

@@ -2892,4 +2892,140 @@ describe("Durable Cashu -> Bitcoin Layer 1 swap engine (CashuOnchainManager)", (
     expect((await oneMint.quoteCashuToOnchain({ amountSats: 50_000, destination, network: "mainnet" })).mint).toBe(mintA);
     await oneMint.stop();
   });
+
+  it("18. Confirm spends no more, and pays out no less, than the quote that was reviewed, though the mint or Boltz quotes higher at confirm", async () => {
+    mintControl.nut05Onchain = true;
+    await seedProofs(TEST_MINT, [
+      [10_000, "r-10000"],
+      [2_000, "r-2000"],
+      [500, "r-500"],
+    ]);
+    const destination = fakeAddress();
+    const boltzUrl = "http://127.0.0.1:9001";
+    const esploraUrl = "http://127.0.0.1:47002";
+    let feeReserve = 10;
+    let pairHash = "pair_reviewed";
+    let melts = 0;
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/block-height/0")) return blockZero(url);
+      if (url.endsWith("/fee-estimates")) return jsonResponse({ "3": 2 });
+      if (url === `${esploraUrl}/blocks/tip/height`) return textResponse("500");
+      if (url === `${TEST_MINT}/v1/melt/quote/onchain`) {
+        const { amount } = JSON.parse(String(init?.body)) as { amount: number };
+        return jsonResponse({
+          quote: `nut05_q_${amount}_${feeReserve}`,
+          amount,
+          unit: "sat",
+          state: "UNPAID",
+          expiry: Math.floor(Date.now() / 1000) + 1800,
+          address: destination,
+          fee_options: [{ fee_index: 0, fee_reserve: feeReserve, estimated_blocks: 3 }],
+        });
+      }
+      if (url === `${TEST_MINT}/v1/melt/onchain`) {
+        melts += 1;
+        const { quote } = JSON.parse(String(init?.body)) as { quote: string };
+        return jsonResponse({
+          quote,
+          amount: 10_000,
+          unit: "sat",
+          state: "PAID",
+          expiry: Math.floor(Date.now() / 1000) + 1800,
+          address: destination,
+          fee_options: [{ fee_index: 0, fee_reserve: feeReserve, estimated_blocks: 3 }],
+          selected_fee_index: 0,
+          outpoint: `${"bb".repeat(32)}:0`,
+          change: [],
+        });
+      }
+      if (url === `${boltzUrl}/v2/swap/reverse` && (!init?.method || init.method === "GET")) {
+        return jsonResponse({
+          BTC: {
+            BTC: {
+              hash: pairHash,
+              limits: { minimal: 1_000, maximal: 10_000_000 },
+              fees: { percentage: pairHash === "pair_reviewed" ? 0.5 : 5, minerFees: { lockup: 150, claim: 140 } },
+            },
+          },
+        });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    const wallet = new CashuWallet(
+      () => [TEST_MINT],
+      { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn() },
+      () => [TEST_MINT],
+      { fetch: mockFetch as unknown as typeof fetch },
+    );
+    const noneReserved = async () =>
+      expect(await allRows<StoredProof>(STORES.proofs)).toEqual(
+        expect.not.arrayContaining([expect.objectContaining({ reserved: true })]),
+      );
+    // What the Confirm button sends: the reviewed quote's route, mint and fee rate, and what it showed.
+    const confirmOf = (view: Awaited<ReturnType<typeof wallet.quoteCashuToOnchain>>, amountMode: "receive" | "send") => ({
+      amountSats: amountMode === "send" ? view.quote.totalCashuSats : view.quote.netReceiveOnchainSats,
+      amountMode,
+      destination: view.destinationAddress,
+      network: "testnet" as const,
+      bitcoinNetwork: view.bitcoinNetwork,
+      mint: view.mint,
+      route: view.route,
+      feeRateSatPerVb: view.feeRateSatPerVb,
+      ...(view.route === "nut05_onchain"
+        ? { maxTotalCashuSats: view.quote.totalCashuSats, minPayoutSats: view.quote.netReceiveOnchainSats }
+        : {}),
+      ...(view.boltzPairHash ? { boltzPairHash: view.boltzPairHash, boltzUrl, esploraUrls: [esploraUrl] } : {}),
+    });
+    const quote = (amountSats: number, amountMode: "receive" | "send", route?: "boltz_reverse_swap") =>
+      wallet.quoteCashuToOnchain({
+        amountSats,
+        amountMode,
+        destination,
+        network: "testnet",
+        bitcoinNetwork: "regtest",
+        ...(route ? { route, boltzUrl, esploraUrls: [esploraUrl] } : {}),
+      });
+    const higher = { name: "CashuOnchainSwapError", code: "fee_above_cap" };
+
+    // Receive: the mint's fee reserve is 10 at review and 2,400 at confirm.
+    const received = await quote(10_000, "receive");
+    expect(received.quote).toMatchObject({ netReceiveOnchainSats: 10_000, totalCashuSats: 10_010 });
+    feeReserve = 2_400;
+    await expect(wallet.withdrawCashuToOnchain(confirmOf(received, "receive"))).rejects.toMatchObject({
+      ...higher,
+      message: expect.stringMatching(/12400 sats\) is more than the reviewed quote \(10010 sats\)/),
+    });
+
+    // Send: the total is held to the budget, so a higher reserve at confirm would pay out less.
+    feeReserve = 10;
+    const sent = await quote(10_000, "send");
+    expect(sent.quote.netReceiveOnchainSats).toBe(9_990);
+    feeReserve = 2_400;
+    await expect(wallet.withdrawCashuToOnchain(confirmOf(sent, "send"))).rejects.toMatchObject({
+      ...higher,
+      message: expect.stringMatching(/payout \(7600 sats\) is less than the reviewed quote \(9990 sats\)/),
+    });
+
+    // Boltz: its pair (and fees) changed between review and confirm.
+    mintControl.nut05Onchain = false;
+    const boltz = await quote(5_000, "receive", "boltz_reverse_swap");
+    expect(boltz.boltzPairHash).toBe("pair_reviewed");
+    pairHash = "pair_dearer";
+    await expect(wallet.withdrawCashuToOnchain(confirmOf(boltz, "receive"))).rejects.toMatchObject(higher);
+    expect(mockFetch.mock.calls.filter(([url, init]) => String(url).startsWith(boltzUrl) && init?.method === "POST")).toEqual([]);
+    expect(mintControl.createMeltQuoteBolt11).not.toHaveBeenCalled();
+    expect(melts).toBe(0);
+    await noneReserved();
+
+    // The same quote at confirm as at review still goes through.
+    mintControl.nut05Onchain = true;
+    feeReserve = 10;
+    await expect(wallet.withdrawCashuToOnchain(confirmOf(received, "receive"))).resolves.toMatchObject({
+      route: "nut05_onchain",
+      totalCashuSats: 10_010,
+    });
+    expect(melts).toBe(1);
+    await wallet.stop();
+  });
 });
