@@ -168,4 +168,13 @@ it("a private group's GroupLight row keeps when I joined under my key, and one f
   expect(back[0].pin).toEqual({ id: "ana:7" });
   // Not in that row: the record's stands (`Reactions.mine` reads the history again when its key is not mine now).
   expect(back[0].joinedUnder).toEqual({ key: "me-1", at: 100 });
+
+  // A pin's row the build that kept my rows with an edit to say wrote: its mark over the record's fields with that list
+  // and no join time. The row stands (its pin and its list), the join time is the record's.
+  groups.set("g", { ...groups.get("g")!, pendingEdits: ["me:1:4"] });
+  const ofEdits = bytesToHex(sha256(utf8ToBytes(JSON.stringify({ removedIds: [], removals: [], relayEdits: [], reactionsLast: 9, pendingEdits: ["me:1:4"] })))).slice(0, 32);
+  light.set("g", { pin: { id: "ana:8" } as unknown as GroupLight["pin"], removedIds: [], removals: [], relayEdits: [], reactionsLast: 9, pendingEdits: ["me:1:4"], of: ofEdits });
+  back = await store.getGroups();
+  await new GroupRows(store).load(back);
+  expect([back[0].pin, back[0].pendingEdits, back[0].joinedUnder]).toEqual([{ id: "ana:8" }, ["me:1:4"], { key: "me-1", at: 100 }]);
 });
