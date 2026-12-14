@@ -65,6 +65,12 @@ async function openPairing(language: Language) {
   return { ...rendered, code: await screen.findByTestId("companion-input-code") };
 }
 
+/** Save companion, then its confirm step's Pair: the engine reads what was typed only then. */
+async function save(user: Awaited<ReturnType<typeof openPairing>>["user"]) {
+  await user.click(screen.getByTestId("companion-pair-submit"));
+  await user.click(await screen.findByTestId("companion-pair-confirm-submit"));
+}
+
 const TYPED = {
   notCode: "hello world",
   badCode: "ghostly-companion:v1:zzzz",
@@ -116,7 +122,7 @@ describe("Pair companion says what it refuses under the field, in the app's lang
     const { user, code } = await openPairing(language);
     await user.click(code);
     await user.paste(typed);
-    await user.click(screen.getByTestId("companion-pair-submit"));
+    await save(user);
 
     const line = await screen.findByTestId("companion-code-error");
     expect(screen.getByTestId("companion-code-refusal-title")).toHaveTextContent(said[0]);
@@ -136,7 +142,7 @@ describe("Pair companion says what it refuses under the field, in the app's lang
     const { user, code } = await openPairing("ar");
     await user.click(code);
     await user.paste("hello world");
-    await user.click(screen.getByTestId("companion-pair-submit"));
+    await save(user);
 
     await user.click(await screen.findByTestId("companion-code-refusal-info"));
     expect(screen.getByTestId("companion-code-refusal-details")).toHaveTextContent(/^companion-bad-key: peerKey must be/);
@@ -146,7 +152,7 @@ describe("Pair companion says what it refuses under the field, in the app's lang
     const { user, code } = await openPairing("en");
     await user.click(code);
     await user.paste("hello world");
-    await user.click(screen.getByTestId("companion-pair-submit"));
+    await save(user);
     await screen.findByTestId("companion-code-error");
 
     await user.type(code, "!");
@@ -162,7 +168,7 @@ describe("Pair companion says what it refuses under the field, in the app's lang
     const secret = screen.getByTestId("companion-input-secret");
     await user.click(secret);
     await user.paste("not a secret");
-    await user.click(screen.getByTestId("companion-pair-submit"));
+    await save(user);
 
     const line = await screen.findByTestId("companion-secret-error");
     expect(line).toHaveTextContent("Este segredo compartilhado não é válido");
