@@ -7,7 +7,7 @@ import { arrivalKey, claimedTime, heardTime, receivedTimestamp, shownTime, typin
 import { INVITE_TAKEN, sanitizeDisplayText } from "@ghostly/core";
 import { REACTION_LIMITS, ReactionWindow, queueReaction, validReactionNumber } from "@ghostly/core";
 import { COMMUNITY_PIN_FRAME, PIN_LIMITS, pinIsNewer, type WirePin } from "@ghostly/core";
-import { parseLinkPreview, pairedMessageFrame, pairedMessageFits, pairedEditFits, PAIRED_FRAME_TOO_LARGE, MESSAGE_PACED, type LinkPreview, HOLD_LIMITS, MAX_DHT_TEXT_BYTES } from "@ghostly/core";
+import { parseLinkPreview, pairedMessageFrame, pairedMessageFits, pairedEditFits, PAIRED_FRAME_TOO_LARGE, MESSAGE_PACED, type LinkPreview, HOLD_LIMITS, MAX_DHT_TEXT_BYTES, heldFileBytes } from "@ghostly/core";
 import { GhostLink, utf8Encode, emptyLinkRecords, createRelayPayload, type Identity, DHT_TEXT_BYTES, DHT_MESSAGE_TTL, LIMITS, createChatInvite, createIdentity, decodeInviteCode, inviteOwnership, OwnInviteError, encodeInviteCode, identityFromSeedB64, randomBytes, toBase64Url, type LinkParams } from "@ghostly/core";
 import { SavedMessages } from "./saved";
 import { ChatTextSearch } from "./chatSearch";
@@ -418,6 +418,10 @@ export class ChatOps {
     memberKey: chat => {
       const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
       return groupId && !this.node.groups.isCommunityGroup(groupId) ? this.node.membership(groupId)?.me : undefined;
+    },
+    keySince: chat => {
+      const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
+      return groupId && this.node.groups.isCommunityGroup(groupId) ? this.node.groups.record(groupId)?.myKeySince : undefined;
     },
     // A 1:1 chat keeps it on its record, written with `reactionsOut` (`react`); a group on its own, written with each one.
     lastMine: chat => chat.startsWith("group:") ? this.node.groups.record(chat.slice("group:".length))?.reactionsLast : this.node.links.get(chat)?.stored.reactionsLast,
@@ -1718,7 +1722,7 @@ export class ChatOps {
       if (!this.node.deviceOps.holdingFor(live)) throw new Error("Held messages need S3 storage (Profile → Backups) and a contact that allows them.");
       await this.node.storage.updateDelivery(linkId, messageId, "sending");
       await this.node.messagesChanged(linkId, [messageId]);
-      const item = message.file ? { kind: "file" as const, id: message.file.id.slice(`${linkId}-out-`.length), ref: message.file.id, bytes: message.file.size }
+      const item = message.file ? { kind: "file" as const, id: message.file.id.slice(`${linkId}-out-`.length), ref: message.file.id, bytes: heldFileBytes(message.file) }
         : message.paymentId ? { kind: "pay-req" as const, id: message.paymentId, ref: message.paymentId, bytes: 1024 }
         : { kind: "text" as const, id: message.wireId ?? messageId.replace(/^me_/, ""), bytes: new TextEncoder().encode(message.text).length };
       await this.node.hold.hold(linkId, { ...item, messageId, timestamp: message.timestamp });
@@ -1914,7 +1918,7 @@ export class ChatOps {
     const { everyone, done } = this.deleting(at);
     await done;
     // A waiting file's offer leaves the floor after its row went (`forgetMessage`): a one-shot ends once it left.
-    await Promise.allSettled(this.node.fileOps.leavingFloor);
+    await Promise.allSettled(this.node.fileOps.leavingFloor.values());
     return { everyone };
   }
 
@@ -1964,6 +1968,9 @@ export class ChatOps {
     const edits = this.node.editsFor(linkId);
     edits.edited(messageId);
     void edits.flush().catch(() => {});
+    // A waiting file's offer leaves the DHT floor after its row went (`forgetMessage`), its removal already on its way:
+    // the delete answers once it left, as before, so a one-shot that ends with this answer leaves no offer there.
+    if (message.file?.id.startsWith(out)) await this.node.fileOps.leavingFloor.get(message.file.id.slice(out.length))?.catch(() => {});
     return { error: null };
   }
 
@@ -2896,12 +2903,12 @@ export class ChatOps {
   /**
    * At the start, before anything reads a history: received rows an earlier version stored under a time that has not
    * come yet take a place before now (`settleAhead`). One row is read when nothing is ahead, which is every start but
-   * the first after the update.
+   * the first after the update. Answers the newest row's time once settled (0: none), for a chat left unstarted.
    */
-  async settleHistory(linkId: string): Promise<void> {
+  async settleHistory(linkId: string): Promise<number> {
     const now = Date.now();
     const newest = (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0];
-    if (!newest || newest.timestamp <= now) return;
+    if (!newest || newest.timestamp <= now) return newest?.timestamp ?? 0;
     const tail: StoredMessage[] = [];
     for (let before: { timestamp: number; id: string } | undefined; ;) {
       const page = await this.node.storage.getMessagePage(linkId, { limit: CHAT_BOOT_WINDOW, before });
@@ -2911,6 +2918,7 @@ export class ChatOps {
       before = { timestamp: oldest.timestamp, id: oldest.id };
     }
     for (const row of settleAhead(tail, now)) await this.node.storage.putMessage(row);
+    return (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0]?.timestamp ?? 0;
   }
 
 

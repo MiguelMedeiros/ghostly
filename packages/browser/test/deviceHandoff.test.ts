@@ -1040,6 +1040,40 @@ describe("a copy that stops (WISP 06 § States and events)", () => {
     expect(w.giver.view()).toMatchObject({ role: "giver", step: "failed", failure: "stalled", key: B, device: "Phone" });
     expect(w.giverRecords.record.handoff).toBeUndefined();
   });
+
+  it("pass 2 cannot read the frozen profile: the giver cancels, goes back to active at once, and says failed after reload", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(100));
+    await w.taker.pull(PASSWORD);
+    await until(() => w.quiesced.length === 1);
+    expect(w.giverRecords.record.state).toBe("releasing");
+    w.profile.bundle = async () => { throw new Error("The database could not be read"); };
+    await reloadGiver(w);
+    await until(() => w.activeAgain === 1 && w.taker.view()?.step === "failed");
+    expect(w.taker.view()!.failure).toBe("failed");
+    expect(w.link.sent.find((s) => s.from === A && s.frame.t === "handoff-cancel")?.frame).toMatchObject({ why: "failed" });
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.takerRecords.record.state).toBe("standby");
+
+    w.giver.stop();
+    w.giver = w.makeGiver("active");
+    await w.giver.resume();
+    expect(w.giver.view()).toMatchObject({ role: "giver", step: "failed", failure: "failed", key: B, device: "Phone" });
+    expect(w.giverRecords.record.handoff).toBeUndefined();
+  });
+
+  it("pass 1 cannot read a file: the giver tells the taker at once instead of leaving it to time out", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(1_000));
+    w.profile.read = async () => { throw new Error("The file could not be read"); };
+    await w.taker.pull(PASSWORD);
+    await until(() => w.giver.view()?.step === "failed" && w.taker.view()?.step === "failed");
+    expect(w.giver.view()!.failure).toBe("failed");
+    expect(w.taker.view()!.failure).toBe("failed");
+    expect(w.link.sent.find((s) => s.from === A && s.frame.t === "handoff-cancel")?.frame).toMatchObject({ why: "failed" });
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.quiesced).toHaveLength(0);
+  });
 });
 
 describe("a staging namespace that is not installed (WISP 06 § Installing the staged state)", () => {
