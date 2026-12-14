@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { communityCommitHash, createIdentity, decodeCommunityLink, encodeCommunityLink, identityFromSeedB64, knockIdentity } from "@ghostly/core";
+import { afterEach, describe, expect, it } from "vitest";
+import { COMMUNITY_CHECKPOINT_WELCOMES, communityCommitHash, createIdentity, decodeCommunityLink, encodeCommunityLink, identityFromSeedB64, knockIdentity } from "@ghostly/core";
 import { CommunityWorld, RELAY_NETWORK, sameRun, seededRandom, type Peer } from "./communityWorld";
 // covers: groups.community.remove, groups.community.join, groups.community.send, groups.protocol.community-topology
 
@@ -32,6 +32,8 @@ async function removedWhileAway(): Promise<Scene> {
 
 const session = (peer: Peer, id: string) => peer.groups.communities.session(id)!;
 const edgesTo = (world: CommunityWorld, key: string, but: Peer) => [...world.peers.values()].filter(p => p !== but).flatMap(p => [...p.links.values()].filter(e => e.kind === "edge" && e.peer === key));
+
+afterEach(() => { COMMUNITY_CHECKPOINT_WELCOMES.taken = false; });
 
 describe("a community member removed while its app was closed", { timeout: 120_000 }, () => {
   it("is told when it comes back, by the commit that took it out and nothing after", async () => {
@@ -409,6 +411,7 @@ describe("a member that opens the link of a community it is in", { timeout: 120_
   });
 
   it("keeps its session and local group state when the door hub has applied an epoch checkpoint, and takes a newer compacted admission with the welcome's tip epoch", async () => {
+    COMMUNITY_CHECKPOINT_WELCOMES.taken = true;
     const world = new CommunityWorld();
     const admin = world.add("admin"), bob = world.add("bob"), carol = world.add("carol");
     const id = await admin.groups.create("Open door");

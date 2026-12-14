@@ -11,6 +11,7 @@ import { ChatTargetRow, ChatTargetSearch } from "../chat/ChatTargets";
 import { SearchStatus } from "../ui/SearchStatus";
 import { Button } from "../wallet/ui";
 import { NAME, withName } from "./aroundName";
+import { Fingerprint } from "./AppIcon";
 
 /*
  * Open on the Apps page for an app that runs in a chat (its manifest's `view` is `chat`, WISP 1200 § Manifest): which
@@ -19,7 +20,13 @@ import { NAME, withName } from "./aroundName";
  * 1:1 chats. Found by name as in Forward, with the focus on its search from the start: with a hundred contacts, the
  * one not chatted with lately is typed, not looked for.
  */
-export function AppChatPicker({ app, options, onClose }: { app: InstalledAppView; options?: OpenAppOptions; onClose: () => void }) {
+export function AppChatPicker({ app, options, shared = false, onClose }: {
+  app: InstalledAppView;
+  options?: OpenAppOptions;
+  /** Another app has its title: the title says whose this one is, with its publisher's fingerprint, as its row does. */
+  shared?: boolean;
+  onClose: () => void;
+}) {
   const { t } = useI18n();
   const nav = useAppNavigation();
   const ref = useRef<HTMLDivElement>(null), search = useRef<HTMLInputElement>(null), list = useRef<HTMLUListElement>(null);
@@ -45,7 +52,8 @@ export function AppChatPicker({ app, options, onClose }: { app: InstalledAppView
       <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="app-chat-picker-title" data-testid="app-chat-picker"
         className="focus:outline-none w-full sm:max-w-md bg-panel-header border border-border rounded-t-2xl sm:rounded-2xl shadow-2xl pt-5 pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] sm:px-5 flex flex-col gap-4 max-h-[85dvh] overflow-y-auto pb-[calc(1.25rem+env(safe-area-inset-bottom))] [[data-keyboard=true]_&]:pb-5">
         <div>
-          <h2 id="app-chat-picker-title" className="text-lg font-medium text-text-primary [overflow-wrap:anywhere]">{withName(t("apps.pick.title", { title: NAME }), app.title)}</h2>
+          <h2 id="app-chat-picker-title" className="text-lg font-medium text-text-primary [overflow-wrap:anywhere]">{withName(t("apps.pick.title", { title: NAME }), app.title)}
+            {shared && <> <Fingerprint value={app.fingerprint} size="text-xs" /></>}</h2>
           <p className="text-xs text-text-secondary mt-1">{t("apps.pick.hint")}</p>
         </div>
         {searchable && <ChatTargetSearch inputRef={search} list={list} testId="app-chat-picker-search" value={query} onChange={setQuery} />}

@@ -1,10 +1,14 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MAX_GROUP_NAME_LENGTH, createIdentity, encodeCommunityLink, encodeGroupEntryLink } from "@ghostly/core";
 import type { GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
 import { GroupLinkPanel, GroupShareDialog } from "../../components/GroupLinkPanel";
+import { GroupLinkAskDialog } from "../../components/GroupLinkAskDialog";
 import { GroupMembersDialog } from "../../components/GroupMembersDialog";
+import { LeaveGroupDialog } from "../../components/LeaveGroupDialog";
+import { MakeAdminDialog } from "../../components/MakeAdminDialog";
 import { NewGroupDialog } from "../../components/NewGroupDialog";
+import { RemoveMemberDialog } from "../../components/RemoveMemberDialog";
 import { fakeEngine, groupView, linkView } from "../fakeEngine";
 import { renderApp } from "../render";
 import { compose } from "../ime";
@@ -730,10 +734,10 @@ describe("GroupLinkPanel", () => {
     await user.click(screen.getByTestId("group-link-ask-confirm"));
     view.rerender(<GroupLinkPanel group={admin({ entryLink: next })} />);
     expect(screen.getByTestId("group-link-live")).toBe(live);
-    expect(live).toHaveTextContent("New link made: the one shared before no longer works");
+    await waitFor(() => expect(live).toHaveTextContent("New link made: the one shared before no longer works"));
   });
 
-  it.each([false, true])("tells a member whose share dialog is open that the admin turned the link off, then made a new one (large: %s)", large => {
+  it.each([false, true])("tells a member whose share dialog is open that the admin turned the link off, then made a new one (large: %s)", async large => {
     const community = (entry?: string) => groupView({ id, status: "active", profile: "community", isAdmin: false, members, entryLink: entry });
     const link = encodeCommunityLink({ g: id, host: createIdentity().pubKeyZ32 });
     const view = renderApp(<GroupLinkPanel group={community(link)} large={large} />);
@@ -741,9 +745,25 @@ describe("GroupLinkPanel", () => {
     view.rerender(<GroupLinkPanel group={community()} large={large} />);
     expect(screen.getByTestId("group-link")).toHaveAttribute("data-state", "off");
     expect(screen.getByTestId("group-link-live")).toBe(live);
-    expect(live).toHaveTextContent("The admin turned the link off");
+    await waitFor(() => expect(live).toHaveTextContent("The admin turned the link off"));
     view.rerender(<GroupLinkPanel group={community(encodeCommunityLink({ g: id, host: createIdentity().pubKeyZ32 }))} large={large} />);
-    expect(live).toHaveTextContent("The admin made a new link");
+    await waitFor(() => expect(live).toHaveTextContent("The admin made a new link"));
+  });
+
+  // A status whose text stays the same is not said again: a second New link while the panel is open empties the line first.
+  it.each([true, false])("says a second New link again, emptied first (admin: %s)", async isAdmin => {
+    const panel = (entry: string) => <GroupLinkPanel group={groupView({ id, status: "active", profile: "community", isAdmin, members, entryLink: entry })} />;
+    const view = renderApp(panel(encodeCommunityLink({ g: id, host: createIdentity().pubKeyZ32 })));
+    const live = screen.getByTestId("group-link-live");
+    const said = isAdmin ? "New link made: the one shared before no longer works" : "The admin made a new link";
+    view.rerender(panel(encodeCommunityLink({ g: id, host: createIdentity().pubKeyZ32 })));
+    await waitFor(() => expect(live).toHaveTextContent(said));
+    const texts: string[] = [];
+    const watch = new MutationObserver(() => texts.push(live.textContent ?? ""));
+    watch.observe(live, { childList: true, characterData: true, subtree: true });
+    view.rerender(panel(encodeCommunityLink({ g: id, host: createIdentity().pubKeyZ32 })));
+    await waitFor(() => expect(texts.slice(-2)).toEqual(["", said]));
+    watch.disconnect();
   });
 
   it("shows and hides the QR", async () => {
@@ -972,5 +992,33 @@ describe("NewGroupDialog", () => {
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(engine.callsTo("createGroup")).toEqual([]);
+  });
+
+  it("keeps NewGroupDialog, LeaveGroupDialog, RemoveMemberDialog, MakeAdminDialog and GroupLinkAskDialog inside safe areas and gives new-group-name a 44 px touch height", () => {
+    const safeClasses = [
+      "w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))]",
+      "max-h-[min(90dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))]",
+      "overflow-y-auto",
+    ];
+    const first = open();
+    expect(screen.getByTestId("new-group-dialog")).toHaveClass(...safeClasses);
+    expect(screen.getByTestId("new-group-name")).toHaveClass("touch:min-h-11");
+    first.unmount();
+
+    const leave = renderApp(<LeaveGroupDialog group={groupView({ status: "active", isAdmin: true, members })} onClose={() => {}} onConfirm={async () => {}} />);
+    expect(screen.getByTestId("group-leave-dialog")).toHaveClass(...safeClasses);
+    leave.unmount();
+
+    const remove = renderApp(<RemoveMemberDialog name="Bob" onClose={() => {}} onConfirm={() => {}} />);
+    expect(screen.getByTestId("group-remove-dialog")).toHaveClass(...safeClasses);
+    remove.unmount();
+
+    const makeAdmin = renderApp(<MakeAdminDialog name="Bob" onClose={() => {}} onConfirm={() => {}} />);
+    expect(screen.getByTestId("group-make-admin-dialog")).toHaveClass(...safeClasses);
+    makeAdmin.unmount();
+
+    const ask = renderApp(<GroupLinkAskDialog kind="reset" onClose={() => {}} onConfirm={() => {}} />);
+    expect(screen.getByTestId("group-link-ask-dialog")).toHaveClass(...safeClasses);
+    ask.unmount();
   });
 });
