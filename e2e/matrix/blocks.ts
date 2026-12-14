@@ -274,6 +274,7 @@ export const transport: Block = {
     for (const p of [a, b]) {
       await openChat(p);
       await p.page.getByTestId("connection-options").click();
+      if ((await p.page.getByTestId("connection-menu").getAttribute("open")) === null) await p.page.getByTestId("connection-options").click();
       const dialog = p.page.getByRole("dialog", { name: either("Connection options") });
       // A browser has WebRTC only: the native transports are there, and refused.
       await expect(dialog.getByRole("radio", { name: "WebRTC", exact: true })).toBeEnabled();
