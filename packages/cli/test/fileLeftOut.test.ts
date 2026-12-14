@@ -22,7 +22,7 @@ const link = { id: "chat-lite", label: "Alice", peerPubKeyZ32: "palice", created
 
 const MIB = 1024 * 1024;
 const PHOTO = "chat-lite-in-photo", VOICE = "chat-lite-in-voice", SENT = "chat-lite-out-doc", SMALL = "chat-lite-in-small", COMING = "chat-lite-in-coming";
-const SENDING = "chat-lite-out-going";
+const SENDING = "chat-lite-out-going", WAITING = "chat-lite-out-waiting";
 const files: Record<string, { size: number; direction: "in" | "out"; voice?: boolean; transfer: { state: "done" | "transferring"; transferred: number; size: number } }> = {
   [PHOTO]: { size: 2 * MIB, direction: "in", transfer: { state: "done", transferred: 2 * MIB, size: 2 * MIB } },
   [VOICE]: { size: 5 * MIB, direction: "in", voice: true, transfer: { state: "done", transferred: 5 * MIB, size: 5 * MIB } },
@@ -32,8 +32,10 @@ const files: Record<string, { size: number; direction: "in" | "out"; voice?: boo
   [COMING]: { size: 3 * MIB, direction: "in", transfer: { state: "transferring", transferred: MIB, size: 3 * MIB } },
   // Sent, and the contact was still fetching it: its bytes were only here, so it stays left out.
   [SENDING]: { size: 3 * MIB, direction: "out", transfer: { state: "transferring", transferred: MIB, size: 3 * MIB } },
+  // Sent while the contact was away: it still waited in the chat's outbox (no transfer in the engine's state).
+  [WAITING]: { size: 2 * MIB, direction: "out", transfer: { state: "transferring", transferred: 0, size: 2 * MIB } },
 };
-const LEFT_OUT = [PHOTO, VOICE, SENT, COMING, SENDING];
+const LEFT_OUT = [PHOTO, VOICE, SENT, COMING, SENDING, WAITING];
 const coming = { state: "transferring", transferred: MIB, size: 3 * MIB, direction: "in" } as FileTransferView;
 const sending = { state: "transferring", transferred: MIB, size: 3 * MIB, direction: "out" } as FileTransferView;
 
@@ -71,7 +73,7 @@ describe("a profile restored from a light backup", () => {
     const { ctx } = world();
     const { files: rows } = await callApi(ctx, "file.list", { chat: "Alice" }) as { files: { file: { id: string }; transfer: unknown; leftOut?: boolean }[] };
     const row = (id: string) => rows.find((r) => r.file.id === id)!;
-    for (const id of [PHOTO, VOICE, SENT, SENDING]) expect(row(id), id).toMatchObject({ transfer: null, leftOut: true });
+    for (const id of [PHOTO, VOICE, SENT, SENDING, WAITING]) expect(row(id), id).toMatchObject({ transfer: null, leftOut: true });
     expect(row(SMALL)).toEqual(expect.objectContaining({ transfer: { state: "done", transferred: 500_000, size: 500_000, direction: "in" } }));
     expect(row(SMALL)).not.toHaveProperty("leftOut");
     // One the engine has under way again reads as its transfer: it is coming.
@@ -93,6 +95,17 @@ describe("a profile restored from a light backup", () => {
     await expect(callApi(ctx, "file.action", { file: SMALL, action: "request" })).rejects.toMatchObject({ code: "refused", message: "Nothing to ask for: the file is all here" });
     await expect(callApi(ctx, "file.action", { file: COMING, action: "request" })).resolves.toMatchObject({ file: COMING, action: "request" });
     expect(node.fileAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("says a sent file left out while it waited for the contact is not in this backup, not that it waits", async () => {
+    const { ctx, node } = world();
+    // Its record still says `transferring` and its message is in the chat, but its bytes are not here: it will not go.
+    for (const action of ["cancel", "pause", "resume", "resend"]) {
+      await expect(callApi(ctx, "file.action", { file: WAITING, action }), action).rejects.toMatchObject(notInBackup);
+    }
+    // The wrong direction is still said as before.
+    await expect(callApi(ctx, "file.action", { file: WAITING, action: "request" })).rejects.toMatchObject({ code: "bad_request" });
+    expect(node.fileAction).not.toHaveBeenCalled();
   });
 
   it("file wait and file save say a file left out is not in this backup", async () => {

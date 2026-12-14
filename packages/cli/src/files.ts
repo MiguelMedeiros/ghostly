@@ -645,6 +645,10 @@ export const FILE_METHODS: Record<string, Method> = {
     // no record. Said as `file save` and `file wait` say it; `request` read the missing transfer as "all here" before,
     // and the other actions answered the engine's "No such file transfer".
     if (!transferOf(ctx, fileId) && !(await fileStore.get(fileId).catch(() => undefined))) throw noFile(fileId);
+    // A sent file a light backup left out keeps the record it had, `transferring` too if it still waited for the contact,
+    // but its bytes are not here, so it will not go: not in this backup, rather than "not sent yet" below.
+    if (fileId.startsWith(`${linkId}-out-`) && action !== "accept" && action !== "decline" && action !== "request"
+      && leftOutOf(ctx, await fileStore.get(fileId).catch(() => undefined))) throw notInBackup();
     // Sent while the contact was away and nothing holds it: it waits in the chat's outbox (WISP 500), not as a transfer,
     // so the engine has none to act on. Its Cancel sending is the message's delete. Before, cancel and pause answered the
     // engine's "No such file transfer", and resend "it arrived whole" of a file that never left.
