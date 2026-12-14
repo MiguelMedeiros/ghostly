@@ -464,7 +464,8 @@ it("frees the slot of a client that neither listens nor dials, one that stops an
   await Promise.all([deafClosed, silentClosed, halfClosed]);
   expect(answer).toMatch(/^HTTP\/1\.1 408/);
   expect(reasons).toEqual(expect.arrayContaining(["dropped no pong: no answer to the last ping by the next, 300 ms later (GHOSTLY_RELAY_PING_MS)", "dropped idle: no listen and no dial for 1500 ms (GHOSTLY_RELAY_IDLE_MS)"]));
-  expect(own.stats().clients).toBe(1);
+  // The relay counts a dropped client out as its socket closes, which may come just after the client sees its close.
+  await vi.waitFor(() => expect(own.stats().clients).toBe(1));
   // The browser listens, answers pings, and stays.
   await new Promise(resolve => setTimeout(resolve, 2000));
   expect(gone).not.toHaveBeenCalled();

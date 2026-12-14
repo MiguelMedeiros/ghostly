@@ -38,6 +38,11 @@ const FIELD_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/
  * `requestMs`: how long a client has to send a whole request (headers and body) before the connection is closed.
  */
 export const DEFAULT_LIMITS = { bodyBytes: 8 * 1024, perMinute: 30, perEndpoint: 30, tracked: 10_000, requestMs: 15_000 }
+/**
+ * Connections one address (an IPv6 /64, see rateKey) may hold that have not sent a whole request's headers yet. A
+ * client sends its request as it connects; a proxy in front sends each one's at once too.
+ */
+export const WAITING_PER_ADDRESS = 64
 /** RFC 8292's `vapid t=<JWT>, k=<key>`: a request without one is not a Web Push the relay would forward. */
 const VAPID = /^vapid t=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+, ?k=[A-Za-z0-9_-]+$/
 
@@ -367,6 +372,7 @@ export function startRelay ({ port = 0, host = '127.0.0.1', origins = [], hosts 
       }
     })
   })
+  awaitFirstRequest(server, requestMs, !proxies)
 
   return new Promise((resolve, reject) => {
     // A port in use, a port it may not take, a host it cannot listen on: the caller says which (listenProblem).
@@ -396,6 +402,47 @@ export function startRelay ({ port = 0, host = '127.0.0.1', origins = [], hosts 
       }),
     }))
   })
+}
+
+/**
+ * Closes a connection of `server` that has not sent a whole request's headers within `requestMs` of connecting, and
+ * one past WAITING_PER_ADDRESS from an address when `capped`: Node's own timeouts start only once a request line is
+ * in, so a connection that sent nothing was held for ever, and enough of them took every file descriptor the process
+ * had. Behind a proxy each connection comes from the proxy, which reads a request before it connects: not capped.
+ * The HyperDHT and Pkarr relays have the same; the services ship separately.
+ */
+function awaitFirstRequest (server, requestMs, capped) {
+  // address -> its connections with no request yet; socket -> what counts it out of there
+  const waiting = new Map()
+  const settles = new WeakMap()
+  server.on('connection', socket => {
+    const key = rateKey(socket.remoteAddress ?? '')
+    const count = waiting.get(key) ?? 0
+    if (capped && count >= WAITING_PER_ADDRESS) { socket.destroy(); return }
+    waiting.set(key, count + 1)
+    // Answered as Node answers a request past its headersTimeout, ahead of Node's own listener, which only closes it.
+    const expire = () => { if (socket.writable) socket.write('HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n'); socket.destroy() }
+    const settle = () => {
+      if (!settles.delete(socket)) return
+      socket.off('timeout', expire)
+      const left = waiting.get(key) - 1
+      if (left > 0) waiting.set(key, left)
+      else waiting.delete(key)
+    }
+    settles.set(socket, settle)
+    socket.setTimeout(requestMs)
+    socket.prependListener('timeout', expire)
+    socket.once('close', settle)
+  })
+  // Ahead of the relay's own listeners: Node sets a kept-alive connection's idle timeout once its response ends.
+  const first = request => {
+    const settle = settles.get(request.socket)
+    if (!settle) return
+    request.socket.setTimeout(0)
+    settle()
+  }
+  server.prependListener('request', first)
+  server.prependListener('upgrade', first)
 }
 
 /**

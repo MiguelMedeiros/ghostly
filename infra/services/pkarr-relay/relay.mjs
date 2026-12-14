@@ -48,6 +48,11 @@ const ROOM_MS = 10_000
  * (core `PUSH_SSE_KEEPALIVE_MS`) as dead at a return to the app, and past its 75 s idle timeout at any time.
  */
 const SSE_KEEPALIVE_MAX_MS = 30_000
+/**
+ * Connections one address (an IPv6 /64, see rateKey) may hold that have not sent a whole request's headers yet. A
+ * client sends its request as it connects; a proxy in front sends each one's at once too.
+ */
+export const WAITING_PER_ADDRESS = 64
 
 export const DEFAULT_LIMITS = Object.freeze({
   /** Maximum keys allowed in a single Batch GET or Batch PUT request. */
@@ -780,6 +785,47 @@ function upstreamKeyUrl (upstream, key, networkOnly = false) {
   target.pathname = `${upstream.basePath}/${encodeURIComponent(safeKey)}`
   if (networkOnly) target.search = '?policy=NetworkOnly'
   return target.href
+}
+
+/**
+ * Closes a connection of `server` that has not sent a whole request's headers within `requestMs` of connecting, and
+ * one past WAITING_PER_ADDRESS from an address when `capped`: Node's own timeouts start only once a request line is
+ * in, so a connection that sent nothing was held for ever, and enough of them took every file descriptor the process
+ * had. Behind a proxy each connection comes from the proxy, which reads a request before it connects: not capped.
+ * The push and HyperDHT relays have the same; the services ship separately.
+ */
+function awaitFirstRequest (server, requestMs, capped) {
+  // address -> its connections with no request yet; socket -> what counts it out of there
+  const waiting = new Map()
+  const settles = new WeakMap()
+  server.on('connection', socket => {
+    const key = rateKey(socket.remoteAddress ?? '')
+    const count = waiting.get(key) ?? 0
+    if (capped && count >= WAITING_PER_ADDRESS) { socket.destroy(); return }
+    waiting.set(key, count + 1)
+    // Answered as Node answers a request past its headersTimeout, ahead of Node's own listener, which only closes it.
+    const expire = () => { if (socket.writable) socket.write('HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n'); socket.destroy() }
+    const settle = () => {
+      if (!settles.delete(socket)) return
+      socket.off('timeout', expire)
+      const left = waiting.get(key) - 1
+      if (left > 0) waiting.set(key, left)
+      else waiting.delete(key)
+    }
+    settles.set(socket, settle)
+    socket.setTimeout(requestMs)
+    socket.prependListener('timeout', expire)
+    socket.once('close', settle)
+  })
+  // Ahead of the relay's own listeners: Node sets a kept-alive connection's idle timeout once its response ends.
+  const first = request => {
+    const settle = settles.get(request.socket)
+    if (!settle) return
+    request.socket.setTimeout(0)
+    settle()
+  }
+  server.prependListener('request', first)
+  server.prependListener('upgrade', first)
 }
 
 export function startRelay ({
@@ -1617,6 +1663,7 @@ export function startRelay ({
       void handleHttp(req, res)
     },
   )
+  awaitFirstRequest(server, limits.requestMs, !proxies && !cloudflare)
 
   function writeJson (res, status, value, extraHeaders = {}) {
     if (res.writableEnded || res.destroyed) return
