@@ -177,6 +177,8 @@ const RULES: readonly Rule[] = [
   exact("Your contact has too many files waiting. Try again later.", "errors.files.refused.tooMany", "errors.files.refused.tryLater"),
   exact("The file arrived damaged and was deleted. Send it again.", "errors.files.refused.damaged", "errors.files.refused.sendAgain"),
   exact("Not accepted in time", "errors.files.refused.expired", "errors.files.refused.sendAgain"),
+  // One the contact had accepted that then got no byte there for a week: it was answered, it did not arrive.
+  exact("Not delivered in time. Send it again.", "errors.files.notDelivered", "errors.files.refused.sendAgain"),
   exact("Your contact could not take this file", "errors.files.refused.other", "errors.files.refused.sendAgain"),
   // A file that ended without arriving here, and a sent one never delivered (packages/core chatFiles.ts): why as the
   // status, the next step behind the ⓘ. The system's reason for a file not stored stays English, as the detail.
