@@ -141,7 +141,7 @@ function randomIds(n: number): string[] {
   return ids;
 }
 
-const randomId = () => randomIds(1)[0]!;
+export const randomId = () => randomIds(1)[0]!;
 
 /** How many picked files a pick turns into links per turn of the thread: a pick of 100,000 lets the page answer between. */
 const PICK_CHUNK = 4096;
@@ -246,8 +246,8 @@ export const handlePicker: BrowserPicker = async (folder, accept) => {
 /** The picker this browser has: the handles' where it can keep them. */
 export const browserPicker = (): BrowserPicker => (typeof (globalThis as Pickers).showDirectoryPicker === "function" ? handlePicker : inputPicker);
 
-/** The database a profile keeps its apps' picks in, beside its peer database, deleted with it (`deleteProfile`). */
-export const linkedFilesDatabase = (profileDatabase: string) => `${profileDatabase}-files`;
+import { linkedFilesDatabase } from "./linkedFilesDb";
+export { linkedFilesDatabase };
 
 /** Keys of one app's records, or of one pick's ("<ref> <pick> <entry>"): a ref and a pick id hold no space. */
 const under = (...parts: string[]) => IDBKeyRange.bound(`${parts.join(" ")} `, `${parts.join(" ")} \uffff`);
@@ -299,6 +299,30 @@ export function idbPickStore(name: () => string): PickStore {
   };
 }
 
+/**
+ * The profile's other tabs, told when one drops every link of an app (uninstalled, or `files` granted anew): each holds
+ * the links it loaded or was given in its own memory, and drops that app's too.
+ */
+export interface LinkedFilesTabs {
+  tell(ref: string): void;
+  heard(drop: (ref: string) => void): void;
+}
+
+/** Over a channel every tab of the page's origin hears, each message naming the profile's database `name()` gives. */
+export function linkedFilesTabs(name: () => string): LinkedFilesTabs | null {
+  if (typeof BroadcastChannel === "undefined") return null;
+  const channel = new BroadcastChannel("ghostly-linked-files");
+  return {
+    tell: (ref) => channel.postMessage({ db: name(), ref }),
+    heard: (drop) => {
+      channel.onmessage = (event: MessageEvent<unknown>) => {
+        const { db, ref } = (event.data ?? {}) as { db?: unknown; ref?: unknown };
+        if (db === name() && typeof ref === "string") drop(ref);
+      };
+    },
+  };
+}
+
 /** How long a sheet's first button stays off after the sheet shows: longer than a double click or a key typed next. */
 const SHEET_SETTLE_MS = 500;
 
@@ -329,6 +353,9 @@ export function sheet(parts: { title: string; note?: string; secondary: string; 
       const note = document.createElement("p");
       note.className = "mt-2 text-sm text-text-secondary [overflow-wrap:anywhere]";
       note.textContent = parts.note;
+      // Read with the title as the sheet takes the focus: it says what the first button does with the person's files.
+      note.id = `app-files-${randomId()}`;
+      box.setAttribute("aria-describedby", note.id);
       box.append(note);
     }
     const row = document.createElement("div");
@@ -340,7 +367,9 @@ export function sheet(parts: { title: string; note?: string; secondary: string; 
     secondary.setAttribute("data-testid", "app-files-cancel");
     const primary = document.createElement("button");
     primary.type = "button";
-    primary.className = "rounded bg-accent px-3 py-1.5 text-sm font-medium text-on-accent hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
+    // The sheet is on Ghostly's own page, so its classes are the app's: in forced colors the accent fill is gone, and
+    // the first button keeps a ButtonText edge (GrayText while it is off) so it doesn't read as bare text beside Cancel.
+    primary.className = "rounded bg-accent px-3 py-1.5 text-sm font-medium text-on-accent hover:opacity-90 forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
     primary.textContent = parts.primary;
     primary.setAttribute("data-testid", "app-files-choose");
     row.append(secondary, primary);
@@ -348,6 +377,8 @@ export function sheet(parts: { title: string; note?: string; secondary: string; 
     back.append(box);
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     let done = false;
+    /** The browser's picker, once the person opened it: a sheet taken down meanwhile answers only once it does. */
+    let acting: Promise<unknown> | null = null;
     // A key or click the person was already making (a second Enter, a double click, typing in the message box) is not
     // an answer: the sheet opens with focus on its box, and its button works only a moment after it shows.
     primary.disabled = true;
@@ -365,7 +396,9 @@ export function sheet(parts: { title: string; note?: string; secondary: string; 
       parts.signal?.removeEventListener("abort", stopped);
       back.remove();
       before?.focus({ preventScroll: true });
-      resolve(value);
+      // Its app stopped while the browser's picker is up: the app opened again asks no other sheet before that one answers.
+      if (acting) void acting.then(() => resolve(value), () => resolve(value));
+      else resolve(value);
     };
     document.addEventListener("keydown", tab);
     parts.signal?.addEventListener("abort", stopped);
@@ -375,7 +408,8 @@ export function sheet(parts: { title: string; note?: string; secondary: string; 
     primary.addEventListener("click", () => {
       if (done) return;
       primary.disabled = true;
-      parts.act().then(finish, () => finish(null));
+      acting = parts.act();
+      acting.then(finish, () => finish(null));
     });
     box.tabIndex = -1;
     box.classList.add("outline-none");
@@ -394,9 +428,11 @@ export interface WebLinkedFilesOptions {
   /** Asks the person to let the browser read kept picks again (`grant` asks it); by default the sheet, which goes on `signal`. */
   askAgain?: (app: string, name: string, more: number, grant: () => Promise<boolean>, signal?: AbortSignal) => Promise<boolean>;
   now?: () => number;
+  /** The profile's other tabs: told when this one drops an app's links, and heard when one of them does. */
+  tabs?: LinkedFilesTabs | null;
 }
 
-export function webLinkedFiles({ text, picker = browserPicker(), store = null, ask, askAgain, now = Date.now }: WebLinkedFilesOptions): LinkedFilesHost {
+export function webLinkedFiles({ text, picker = browserPicker(), store = null, ask, askAgain, now = Date.now, tabs = null }: WebLinkedFilesOptions): LinkedFilesHost {
   const apps = new Map<string, Map<string, Link>>();
   /** Each kept pick by id, with whether the browser lets it be read now and how many of its entries are not forgotten. */
   const picks = new Map<string, { stored: StoredPick; granted: boolean; left: number }>();
@@ -406,11 +442,17 @@ export function webLinkedFiles({ text, picker = browserPicker(), store = null, a
   /** Files of kept picks got lately, the oldest first. */
   const recent = new Map<Link, Blob>();
   /**
-   * The apps whose sheet is up, and when each may ask again after the person cancelled one: per app, not per broker, as
-   * an app open in several chats has a broker in each.
+   * The apps whose sheet is up (a pick's or the read-again one), and when each may ask again after the person cancelled
+   * one: per app, not per broker, as an app open in several chats has a broker in each.
    */
   const picking = new Set<string>();
   const pickAgainAt = new Map<string, number>();
+  /**
+   * How many times each app's links were all forgotten (Uninstall, an update that asks again, Clear all data): a pick
+   * on its way across one keeps nothing, or its links would be back after the forget.
+   */
+  const cleared = new Map<string, number>();
+  const clearedOf = (ref: string) => cleared.get(ref) ?? 0;
   const linksOf = (ref: string) => {
     let links = apps.get(ref);
     if (!links) apps.set(ref, (links = new Map()));
@@ -493,11 +535,56 @@ export function webLinkedFiles({ text, picker = browserPicker(), store = null, a
     return file;
   };
 
+  /** Kept picks the browser asks about again (after a restart): the person is asked once on this page, by an app on screen. */
+  const askKept = async (ref: string, title: string, signal?: AbortSignal): Promise<void> => {
+    await load(ref);
+    const waiting = [...picks.values()].filter((p) => p.stored.ref === ref && !p.granted);
+    // One sheet of the app's at a time, this one too: two stacked left the lower one's first button working under the
+    // top one's Cancel. With a pick's sheet up, a later list asks.
+    if (!waiting.length || askedAgain.has(ref) || picking.has(ref)) return;
+    askedAgain.add(ref);
+    picking.add(ref);
+    // The first of them by name and a count of the rest: a title of every name pushes the buttons off the window.
+    const names = waiting.flatMap((p) => keptNames(p.stored.keep));
+    try {
+      await askPersonAgain(title, names[0] ?? "", Math.max(0, names.length - 1), async () => {
+        let any = false;
+        for (const p of waiting) {
+          p.granted = await permitted(p.stored.keep, true);
+          setAvailable(ref, p.stored.id, p.granted);
+          any ||= p.granted;
+        }
+        return any;
+      }, signal).catch(() => false);
+    } finally {
+      picking.delete(ref);
+    }
+    // Its app stopped before the person answered: the app opened again asks again.
+    if (signal?.aborted) askedAgain.delete(ref);
+  };
+
+  /** Every link of the app held on this page, and the picks they come from. */
+  const drop = (ref: string) => {
+    for (const link of apps.get(ref)?.values() ?? []) recent.delete(link);
+    apps.delete(ref);
+    for (const [pickId, p] of picks) if (p.stored.ref === ref) picks.delete(pickId);
+  };
+  // Another tab dropped them: what this one holds goes too, and its kept picks are read from the store again.
+  tabs?.heard((ref) => {
+    drop(ref);
+    loading.delete(ref);
+    askedAgain.delete(ref);
+  });
+
   return {
     async pick(ref, title, { folder, accept }, signal) {
       if (signal?.aborted) throw refusal("cancelled", "The app stopped");
       if (picking.has(ref) || now() < (pickAgainAt.get(ref) ?? 0)) throw refusal("too-fast", "The app's sheet is open, or was just cancelled");
       picking.add(ref);
+      // Asked after every wait, with nothing awaited between the last ask and the writes: its app stopped or its links
+      // forgotten meanwhile, nothing picked is kept.
+      const begun = clearedOf(ref);
+      const gone = () => !!signal?.aborted || clearedOf(ref) !== begun;
       let picked: Picked | null;
       try {
         await load(ref);
@@ -510,13 +597,17 @@ export function webLinkedFiles({ text, picker = browserPicker(), store = null, a
         if (!signal?.aborted) pickAgainAt.set(ref, now() + PICK_AFTER_CANCEL_MS);
         throw refusal("cancelled", "Nothing was picked");
       }
+      if (gone()) throw refusal("cancelled", "The app stopped");
       // A pick its handles read again holds no file: each is got when the app reads it.
       const pickId = picked.keep ? randomId() : undefined;
       const added: Link[] = [];
       const entries: StoredPick["entries"] = [];
       // In chunks, the thread let go between them: at 100,000 files the links took the page for half a second.
       for (let from = 0; from < picked.files.length; from += PICK_CHUNK) {
-        if (from) await yieldThread();
+        if (from) {
+          await yieldThread();
+          if (gone()) throw refusal("cancelled", "The app stopped");
+        }
         const chunk = picked.files.slice(from, from + PICK_CHUNK).filter(({ path }) => !hidden(path, folder) && accepted(path, accept));
         if (linksOf(ref).size + added.length + chunk.length > MINI_APP_LIMITS.filesEntries) throw refusal("too-large", "Too many files for one app");
         const ids = randomIds(chunk.length);
@@ -539,27 +630,10 @@ export function webLinkedFiles({ text, picker = browserPicker(), store = null, a
       return added.map(({ entry }) => entry);
     },
     async list(ref, title, signal, ask = true) {
-      await load(ref);
-      // Kept picks the browser asks about again (after a restart): the person is asked once on this page, by an app on screen.
-      const waiting = [...picks.values()].filter((p) => p.stored.ref === ref && !p.granted);
-      if (ask && waiting.length && !askedAgain.has(ref)) {
-        askedAgain.add(ref);
-        // The first of them by name and a count of the rest: a title of every name pushes the buttons off the window.
-        const names = waiting.flatMap((p) => keptNames(p.stored.keep));
-        await askPersonAgain(title, names[0] ?? "", Math.max(0, names.length - 1), async () => {
-          let any = false;
-          for (const p of waiting) {
-            p.granted = await permitted(p.stored.keep, true);
-            setAvailable(ref, p.stored.id, p.granted);
-            any ||= p.granted;
-          }
-          return any;
-        }, signal).catch(() => false);
-        // Its app stopped before the person answered: the app opened again asks again.
-        if (signal?.aborted) askedAgain.delete(ref);
-      }
+      await (ask ? askKept(ref, title, signal) : load(ref));
       return [...linksOf(ref).values()].map((link) => link.entry);
     },
+    askKept,
     async entry(ref, id) {
       await load(ref);
       return linksOf(ref).get(id)?.entry ?? null;
@@ -580,12 +654,17 @@ export function webLinkedFiles({ text, picker = browserPicker(), store = null, a
       }
     },
     async forget(ref, id) {
+      // Counted when asked, before anything is awaited: a pick that writes after this sees it (`pick`).
+      if (id === "all") {
+        cleared.set(ref, clearedOf(ref) + 1);
+        askedAgain.delete(ref);
+      }
       await load(ref);
       if (id === "all") {
-        for (const link of linksOf(ref).values()) recent.delete(link);
-        apps.delete(ref);
-        for (const [pickId, p] of picks) if (p.stored.ref === ref) picks.delete(pickId);
+        drop(ref);
         await store?.clear(ref).catch(() => {});
+        // After the store: a tab told reads the app's kept picks from it again, and finds none.
+        tabs?.tell(ref);
         return;
       }
       const link = linksOf(ref).get(id);

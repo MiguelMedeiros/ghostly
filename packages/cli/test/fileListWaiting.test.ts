@@ -31,6 +31,7 @@ describe("file list of a file sent to a contact who is away", () => {
   const node = {
     chatView: chatViewOf,
     getState: () => ({ links: [link], groups: [], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState,
+    transfers: new Map(),
     getMessages: vi.fn(async () => messages),
     // `file list` reads the history's file rows only (the file index): here every message carries one.
     fileMessages: vi.fn(async () => messages.filter((m) => m.file)),
