@@ -177,3 +177,31 @@ describe("an Esplora server's chain, read from its block 0", () => {
     expect(await inspector(fetcher)()).toEqual({ tipHeight: undefined });
   });
 });
+
+describe("a signet server's chain, read from its block 1", () => {
+  // Public signet and Mutinynet share block 0 (every signet does): their block 1 tells them apart.
+  const SIGNET_GENESIS = "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6";
+  const BLOCK_1: Record<string, string> = {
+    [WRONG]: "00000086d6b2636cb2a392d45edc4ec544a10024d30141c9adf4bfd9de533b53",
+    [RIGHT]: "000002855893a0a9b24eaffc5efc770558a326fee4fc10c9da22fc19cd2954f9",
+  };
+  type OnChain = { esplorasOnChain(urls: readonly string[], network: string): Promise<string[]> };
+
+  function signetServers() {
+    const fetcher = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      const server = [WRONG, RIGHT].find((s) => url.startsWith(`${s}/`))!;
+      if (url.endsWith("/block-height/0")) return new Response(SIGNET_GENESIS);
+      if (url.endsWith("/block-height/1")) return new Response(BLOCK_1[server]);
+      return new Response("not found", { status: 404 });
+    });
+    const manager = new CashuOnchainManager({} as CashuWalletOnchainHost, { fetch: fetcher as unknown as typeof fetch });
+    return manager as unknown as OnChain;
+  }
+
+  it("keeps a public signet server out of a Mutinynet withdrawal, and the reverse", async () => {
+    // WRONG is on public signet, RIGHT on Mutinynet.
+    expect(await signetServers().esplorasOnChain([WRONG, RIGHT], "mutinynet")).toEqual([RIGHT]);
+    expect(await signetServers().esplorasOnChain([WRONG, RIGHT], "signet")).toEqual([WRONG]);
+  });
+});

@@ -45,7 +45,7 @@ beforeEach(async () => {
 });
 
 const offer = () => JSON.stringify({ t: "o", ts: Date.now(), u: "abcd", p: "abcdefghijklmnopqrstuv", f: "a".repeat(64), s: "actpass" });
-const created = () => world.callsTo("notifications.create") as [string, { message: string; title: string }][];
+const created = () => world.callsTo("notifications.create") as [string, { message: string; title: string; silent: boolean }][];
 const cleared = () => world.callsTo("notifications.clear").map(([id]) => id);
 
 /** The contact's call rings with no tab open; `shown`: wait until the worker showed it (the first loads the words). */
@@ -75,12 +75,19 @@ describe("a call that rings with no Ghostly tab open", () => {
     await ring();
     expect(created()).toHaveLength(1);
     const [id, options] = created()[0]!;
-    expect(options).toMatchObject({ title: "Ghostly", message: "Incoming call", silent: true });
+    // No tab rings: the notification asks for the system's sound.
+    expect(options).toMatchObject({ title: "Ghostly", message: "Incoming call", silent: false });
     expect(world.session.get(`notice:${id}`)).toBe(CHAT);
 
     fire(world.chrome.notifications.onClicked, id);
     await vi.waitFor(() => expect(world.callsTo("tabs.create").at(-1)).toEqual([`${APP}#/chat/${CHAT}`]), { timeout: 10_000 });
     expect(world.notices.has(id)).toBe(false);
+  });
+
+  it("is silent with Settings → Sounds off", async () => {
+    world.storage.set("ghostly_app_settings", JSON.stringify({ language: "en", notifications: { soundEnabled: false, systemEnabled: true } }));
+    await ring();
+    expect(created()[0]![1]).toMatchObject({ message: "Incoming call", silent: true });
   });
 
   it("goes when the contact hangs up, also when that comes before it was shown", async () => {
@@ -107,6 +114,8 @@ describe("a call that rings with no Ghostly tab open", () => {
       engine().ring(LINK, offer());
       await vi.waitFor(() => expect(created()).toHaveLength(2), { timeout: 4_000 });
       expect(new Set(created().map(([id]) => id)).size).toBe(1);
+      // The newer offer is the same ring: it does not sound again.
+      expect(created().map(([, options]) => options.silent)).toEqual([false, true]);
       const [id] = created()[0]!;
       await vi.advanceTimersByTimeAsync(RING_MS - 2_000);
       expect(world.notices.has(id)).toBe(true);
