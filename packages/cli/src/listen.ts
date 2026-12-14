@@ -413,7 +413,7 @@ export function matches(event: GhostlyEvent, types: readonly string[]): boolean 
 }
 
 /**
- * Every event type a daemon of this version emits (events.ts, appEvents.ts, holds.ts, identities.ts, calls/manager.ts,
+ * Every event type a daemon of this version emits (events.ts, appEvents.ts, holds.ts, identities.ts, calls/manager.ts, calls/groupManager.ts,
  * main.ts) and `--turns`' own. A test reads them back from the source: a type added there and not here fails it.
  */
 export const EVENT_TYPES: readonly string[] = [
@@ -427,6 +427,7 @@ export const EVENT_TYPES: readonly string[] = [
   "escrow.cancelled", "escrow.cosign_requested", "escrow.disputed", "escrow.funded", "escrow.joined", "escrow.proposed", "escrow.settled",
   "events.gap",
   "file.done", "file.failed", "file.offered", "file.stage",
+  "group.call.connected", "group.call.ended", "group.call.joined", "group.call.left", "group.call.member.connected",
   "group.created", "group.deleted", "group.event", "group.members", "group.mentioned", "group.message", "group.message.edited", "group.pinned", "group.reaction",
   "group.removed", "group.sent", "group.status", "group.typing.started", "group.typing.stopped",
   "identity.approval", "identity.progress", "identity.received", "identity.status",

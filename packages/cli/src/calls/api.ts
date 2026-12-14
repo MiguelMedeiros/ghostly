@@ -1,4 +1,4 @@
-import { bool, list, onlyKeys, str, type Lookup, type Method } from "../apiKit";
+import { bool, list, onlyKeys, str, type ApiContext, type Lookup, type Method } from "../apiKit";
 import { CliError } from "../errors";
 
 /**
@@ -9,6 +9,14 @@ export const CALL_LOOKUPS: Record<string, Lookup> = {
   "call.hangup": (ctx, params) => { const ref = str(params, "call"); return ref ? ctx.calls.named(ref) : undefined; },
 };
 
+/**
+ * Whether a call command is for a group's call this daemon is in: `ref` is its id or its group, or, with no ref, it is
+ * the only call on (no 1:1 call rings or runs).
+ */
+function ofGroup(ctx: ApiContext, ref: string | undefined): boolean {
+  return ref ? ctx.groupCalls.has(ref) : ctx.groupCalls.count > 0 && ctx.calls.list().length === 0;
+}
+
 /** Voice calls (WISP 1100 § Calls): the API methods. The audio itself goes over each call's own socket. */
 export const CALL_METHODS: Record<string, Method> = {
   async "call.start"(ctx, params) {
@@ -17,17 +25,26 @@ export const CALL_METHODS: Record<string, Method> = {
   async "call.answer"(ctx, params) {
     return ctx.calls.answer(str(params, "call"), { rate: params.rate });
   },
+  /** This side comes into a private group's call (WISP 603): the result names the call's audio socket. */
+  async "call.join"(ctx, params) {
+    onlyKeys(params, "call.join", ["group", "rate"]);
+    return ctx.groupCalls.join(str(params, "group", true), { rate: params.rate });
+  },
   async "call.hangup"(ctx, params) {
-    return ctx.calls.hangup(str(params, "call"));
+    const ref = str(params, "call");
+    if (ofGroup(ctx, ref)) return ctx.groupCalls.leave(ref);
+    return ctx.calls.hangup(ref);
   },
   async "call.list"(ctx) {
-    return { calls: ctx.calls.list(), autoAnswer: ctx.calls.getAuto(), available: ctx.runtime.callsUnavailable === null, ...(ctx.runtime.callsUnavailable ? { unavailable: ctx.runtime.callsUnavailable } : {}) };
+    return { calls: ctx.calls.list(), groupCalls: ctx.groupCalls.list(), autoAnswer: ctx.calls.getAuto(), available: ctx.runtime.callsUnavailable === null, ...(ctx.runtime.callsUnavailable ? { unavailable: ctx.runtime.callsUnavailable } : {}) };
   },
   async "call.get"(ctx, params) {
-    return ctx.calls.get(str(params, "call"));
+    const ref = str(params, "call");
+    return ofGroup(ctx, ref) ? ctx.groupCalls.get(ref) : ctx.calls.get(ref);
   },
   async "call.flush"(ctx, params) {
-    return ctx.calls.flush(str(params, "call"));
+    const ref = str(params, "call");
+    return ofGroup(ctx, ref) ? ctx.groupCalls.flush(ref) : ctx.calls.flush(ref);
   },
   async "call.auto"(ctx, params) {
     // A key misspelt next to on (`From`) left the chats out: auto-answer on for every contact.
