@@ -1057,7 +1057,9 @@ test("on a phone the chat's Connection options, Details, keys and Connection his
   const small: string[] = [];
   for (const [language, dir] of [["en", "ltr"], ["ar", "rtl"]] as const) {
     if (language !== "en") await speak(alice, language, dir);
+    await expect(page.getByTestId("connection-options")).toHaveAttribute("data-state", "connected", { timeout: 90_000 });
     await page.getByTestId("connection-options").click();
+    if ((await page.getByTestId("connection-menu").getAttribute("open")) === null) await page.getByTestId("connection-options").click();
     const panel = page.getByTestId("connection-menu").getByRole("dialog");
     await expect(panel).toBeVisible();
     await panel.getByTestId("connection-details-summary").click();

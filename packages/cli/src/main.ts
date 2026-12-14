@@ -467,7 +467,7 @@ async function session(g: Globals, options: RuntimeOptions, again = true, first?
   let looked = false;
   const call = async (m: string, p?: unknown) => {
     if (m === lookup && !looked && p && typeof p === "object") { await startOnceFound(host.ctx, m, p as Record<string, unknown>); looked = true; }
-    else if (options.deferChats && p && typeof p === "object") await startNamedChats(host.ctx, m, p as Record<string, unknown>, READS.has(m));
+    else if (options.deferChats && p && typeof p === "object") return callApi(host.ctx, m, await startNamedChats(host.ctx, m, p as Record<string, unknown>, READS.has(m)));
     return callApi(host.ctx, m, p ?? {});
   };
   return { mode: "one-shot", call, close: () => host.close(), abort: () => host.close() };
@@ -677,15 +677,12 @@ function interruptible(s: Session): { run<T>(work: (s: Session) => Promise<T>): 
 }
 
 /**
- * A one-shot join waits up to 60 s for the inviter. Its answer says whether the chat paired and at what stage it is; one
- * not paired yet comes with the next step, since nothing pairs once the command has left.
+ * A one-shot join waits up to 60 s for the inviter (api.ts `invite.join`, which answers whether the chat paired and at
+ * what stage it is). One not paired yet comes with the next step, since nothing pairs once the command has left.
  */
 export async function oneShotJoinWait(s: Pick<Session, "call">, result: Record<string, unknown>, label?: string): Promise<{ answer: Record<string, unknown>; note?: string }> {
-  const view = await s.call("chat.wait", { chat: result.chat, until: "paired", timeout: 60 }).then((v) => ({ paired: true, chat: v }), () => null)
-    ?? await s.call("chat.get", { chat: result.chat }).then((v) => ({ paired: false, chat: v }), () => ({ paired: false, chat: null }));
-  const stage = (view.chat as { stage?: unknown } | null)?.stage ?? null;
-  const answer = { ...result, paired: view.paired, stage };
-  if (view.paired) return { answer };
+  const answer = { ...result, paired: result.paired === true, stage: result.stage ?? null };
+  if (answer.paired) return { answer };
   // The label only when a shell reads it as typed: `O'Brien` waited for a closing quote, `$work` named no chat. And only
   // when it names this chat alone: a second join with the same `--label` was told a name that names two chats.
   const typed = label?.trim();

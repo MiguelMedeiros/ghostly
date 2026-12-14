@@ -26,6 +26,11 @@ describe("a place written right after a link's 。 or ، with no space", () => {
     expect(locationIn("https://a.example/x\uff0egeo:37.78,-122.41")).toBeNull();
     expect(locationIn("見て https://a.example/x geo:37.78,-122.41")).toMatchObject({ lat: 37.78, lon: -122.41 });
   });
+
+  it("gets its card after a closing quote the link did not open, where the bubble ends the link too", () => {
+    for (const close of ["”", "»"])
+      expect(locationIn(`https://a.example/x${close}geo:37.78,-122.41`), close).toMatchObject({ lat: 37.78, lon: -122.41 });
+  });
 });
 
 describe("a payment link written right after a web link's 。 or ، with no space", () => {
@@ -37,6 +42,17 @@ describe("a payment link written right after a web link's 。 or ، with no spac
       const after = `https://x.example/a${stop}bitcoin:${ADDRESS}`;
       expect(insideUrl(after, after.indexOf("bitcoin:")), stop).toBe(false);
     }
+  });
+
+  it("is outside the web link after a closing quote the link did not open", () => {
+    for (const close of ["”", "»"]) {
+      const text = `https://x.example/a${close}bitcoin:${ADDRESS}`;
+      expect(insideUrl(text, text.indexOf("bitcoin:")), close).toBe(false);
+      expect(findBip21(text)[0]?.address, close).toBe(ADDRESS);
+    }
+    // A quote the link opened is its own: the address is still inside it.
+    const own = `https://x.example/?q=“a”bitcoin:${ADDRESS}`;
+    expect(insideUrl(own, own.indexOf("bitcoin:"))).toBe(true);
   });
 
   it("stays inside it within the link's own run: a path in Japanese, a full-width full stop", () => {
@@ -53,6 +69,11 @@ describe("a web link written right after another one's 。 with no space", () =>
   it("may get the preview: the bubble draws it, and the person wrote it", () => {
     expect(previewableLink("見て https://i.example/cat.gif。https://news.example/a")).toBe("https://news.example/a");
     expect(previewableLink("見て https://i.example/cat.gif https://news.example/a")).toBe("https://news.example/a");
+  });
+
+  it("may get the preview after a closing quote the first link did not open", () => {
+    expect(previewableLink("看“https://i.example/cat.gif”和“https://news.example/a”")).toBe("https://news.example/a");
+    expect(previewableLink("«https://i.example/cat.gif»«https://news.example/a»")).toBe("https://news.example/a");
   });
 
   it("never the two links glued together, an address nobody wrote", () => {
