@@ -237,7 +237,7 @@ describe("enroll/1", () => {
   });
 
   it("a grant carries the person's network settings, checked as the device record checks them", () => {
-    const network = { off: true, relays: ["https://r.example"], readRelays: true, irohRelays: ["https://i.example"], hyperdhtRelay: "wss://h.example", iceServers: [{ urls: "turn:t.example", username: "u", credential: "c" }] };
+    const network = { off: true, relays: ["https://r.example"], readRelays: true, irohRelays: ["https://i.example"], hyperdhtRelay: "wss://h.example", iceServers: [{ urls: "turn:t.example", username: "u", credential: "c" }], pushRelay: "https://push.example", relayOnly: true };
     const frame = enrollGrantFrame({ d: seed("D"), set: [{ key: inviter.publicKey, name: "A" }, { key: joiner.publicKey, name: "B" }], turn: 5, rev: 0, network });
     expect(readEnrollGrant(frame, inviter.publicKey, joiner.publicKey)?.network).toEqual(network);
     // Without one, none; a malformed one refuses the grant.
@@ -245,7 +245,7 @@ describe("enroll/1", () => {
     // As many Iroh relays as Settings takes (five: n0's four and Ghostly's own), not one more.
     const five = { irohRelays: Array.from({ length: 5 }, (_, i) => `https://i${i}.example`) };
     expect(readEnrollGrant({ ...frame, net: five }, inviter.publicKey, joiner.publicKey)?.network).toEqual(five);
-    for (const net of [{ relays: "x" }, { relays: Array(17).fill("x") }, { irohRelays: Array(6).fill("x") },{ off: "yes" }, { hyperdhtRelay: 7 }, { iceServers: [{ urls: 3 }] }, [1]]) {
+    for (const net of [{ relays: "x" }, { relays: Array(17).fill("x") }, { irohRelays: Array(6).fill("x") }, { off: "yes" }, { hyperdhtRelay: 7 }, { iceServers: [{ urls: 3 }] }, { pushRelay: 7 }, { pushRelay: "x".repeat(2049) }, { relayOnly: "yes" }, [1]]) {
       expect(readEnrollGrant({ ...frame, net }, inviter.publicKey, joiner.publicKey)).toBeNull();
     }
   });

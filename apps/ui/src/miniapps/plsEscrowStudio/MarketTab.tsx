@@ -16,6 +16,7 @@ import {
 } from "./codec";
 import { isPlsMarketListingVerified, reducedPlsMarketListings } from "./marketVerified";
 import type { StudioTranslate } from "./i18n";
+import { CopyButton } from "./CopyButton";
 import type { Language } from "../../lib/settings";
 
 type MarketFilter = "all" | PlsMarketListingType;
@@ -38,6 +39,7 @@ export function MarketTab({
   canSendToChat,
   sendingToChat,
   onCopyBlock,
+  onCopySecret,
   onSendBlockToChat,
   s,
   language,
@@ -47,8 +49,11 @@ export function MarketTab({
   onSelectArbitrator: (listing: PlsMarketListingFrame) => void;
   canSendToChat: boolean;
   sendingToChat: boolean;
-  onCopyBlock: (text: string) => void;
-  onSendBlockToChat: (text: string) => void;
+  onCopyBlock: (text: string) => Promise<boolean>;
+  /** Copies the signing key as a secret; false when it was not copied. */
+  onCopySecret: (text: string) => Promise<boolean>;
+  /** Sends a signed block, with the key it was signed with: a block that holds that key is asked about first. */
+  onSendBlockToChat: (text: string, signingKey: string) => void;
   s: StudioTranslate;
   language: Language;
 }) {
@@ -264,13 +269,13 @@ export function MarketTab({
                         {s("market.selectArbitrator")}
                       </Button>
                     ) : !isDemo ? (
-                      <Button
+                      <CopyButton
                         variant="secondary"
                         data-testid={`pls-copy-listing-${item.id}`}
-                        onClick={() => onCopyBlock(formatPlsMarketBlock(item))}
+                        onCopy={() => onCopyBlock(formatPlsMarketBlock(item))}
                       >
                         {s("market.copyMarketBlock")}
-                      </Button>
+                      </CopyButton>
                     ) : null}
                   </div>
                 </li>
@@ -498,9 +503,17 @@ export function MarketTab({
               >
                 {showSecret ? pubSecretHex : "•".repeat(32)}
               </code>
-              <Button data-testid="pls-pub-copy-secret" onClick={() => onCopyBlock(pubSecretHex)}>
+              <CopyButton
+                data-testid="pls-pub-copy-secret"
+                onCopy={async () => {
+                  // A refused sensitive copy is not made unmarked: the key is shown, to select and copy by hand.
+                  const copied = await onCopySecret(pubSecretHex);
+                  if (!copied) setShowSecret(true);
+                  return copied;
+                }}
+              >
                 {s("market.copySecretKey")}
-              </Button>
+              </CopyButton>
             </div>
           </div>
         )}
@@ -511,15 +524,15 @@ export function MarketTab({
           </Button>
           {signedBlock && (
             <>
-              <Button data-testid="pls-pub-copy" onClick={() => onCopyBlock(signedBlock)}>
+              <CopyButton data-testid="pls-pub-copy" onCopy={() => onCopyBlock(signedBlock)}>
                 {s("market.copyMarketBlock")}
-              </Button>
+              </CopyButton>
               {canSendToChat && (
                 <Button
                   variant="primary"
                   data-testid="pls-pub-send-chat"
                   loading={sendingToChat}
-                  onClick={() => onSendBlockToChat(signedBlock)}
+                  onClick={() => onSendBlockToChat(signedBlock, pubSecretHex)}
                 >
                   {s("market.sendMarketToChat")}
                 </Button>

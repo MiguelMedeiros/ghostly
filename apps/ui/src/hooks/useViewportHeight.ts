@@ -70,6 +70,10 @@ export function useViewportHeight() {
     let carried = 0;
     let visible = viewport.height;
     let written = "";
+    // Pressing a <label> or a button that opens another field (Search, Reply, Forward, Clear) blurs the active field on
+    // pointerdown (relatedTarget is null) before click focuses the next field.
+    let pendingTarget: Element | null = null;
+    let pendingTimer = 0;
     const write = (element: Element) => (element as HTMLElement).style.setProperty("--app-height", written);
     // A sheet, a dialog or a toast that opens later gets the height too, the keyboard up included.
     const appeared = new MutationObserver((records) => {
@@ -81,9 +85,17 @@ export function useViewportHeight() {
     });
     appeared.observe(document.body, { childList: true, subtree: true });
     const update = (event?: Event) => {
-      const typing = typedInto(document.activeElement);
+      if (event?.type === "focusin") {
+        window.clearTimeout(pendingTimer);
+        pendingTarget = null;
+      }
+      const active = document.activeElement;
+      const next = event instanceof FocusEvent && event.type === "focusout"
+        ? (event.relatedTarget instanceof Element ? event.relatedTarget : pendingTarget)
+        : (typedInto(active) || active instanceof HTMLIFrameElement ? active : pendingTarget);
+      const typing = typedInto(next);
       // A field in an app's frame has the focus as the frame itself.
-      const mayType = typing || document.activeElement instanceof HTMLIFrameElement;
+      const mayType = typing || next instanceof HTMLIFrameElement;
       if (!typing) { bar = 0; turned = false; }
       if (!mayType) carried = 0;
       // A new width is a rotation (or a resized window): what was tallest at another width says nothing now.
@@ -94,7 +106,7 @@ export function useViewportHeight() {
         // And a panel can become a sheet at the new width (the emoji panel does) with the same height: written again.
         written = "";
       }
-      if (viewport.height > carried) carried = 0;
+      if (carried) carried = viewport.height - carried > KEYBOARD ? 0 : Math.min(carried, viewport.height);
       // No keyboard comes up with nothing to type into: a window made shorter (split screen, a quarter of the
       // screen, devtools docked) is the whole height there now, or the phone tab bar stayed hidden under 768px.
       const whole = !mayType && event?.type === "resize" ? viewport.height : Math.max(tallest.get(width) ?? 0, viewport.height);
@@ -108,7 +120,7 @@ export function useViewportHeight() {
       // so the height carried was that whole one, and the keyboard down again there did not grow past it.
       if (measured > KEYBOARD) carried = 0;
       let covered = measured;
-      if (typing && measured > SHORTCUT_BAR && measured <= KEYBOARD) bar = measured;
+      if (!carried && typing && measured > SHORTCUT_BAR && measured <= KEYBOARD) bar = measured;
       // Once the screen has turned with the bar up, iOS reports the whole height again a moment later and keeps it,
       // while the bar stays over the message field until the field loses the focus (iOS 26 Simulator, iPhone).
       else if (typing && turned && measured <= SHORTCUT_BAR) covered = bar;
@@ -145,21 +157,62 @@ export function useViewportHeight() {
       update();
       settling = RESETTLE_MS.map((ms) => window.setTimeout(update, ms));
     };
+    const clearPending = () => {
+      if (!pendingTarget) return;
+      pendingTarget = null;
+      update();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      window.clearTimeout(pendingTimer);
+      const control = event.target instanceof Element ? event.target.closest("label")?.control ?? null : null;
+      if (typedInto(control)) {
+        pendingTarget = control;
+        return;
+      }
+      const active = document.activeElement;
+      const pressingActive = active instanceof Element && event.target instanceof Node && active.contains(event.target);
+      pendingTarget = !pressingActive && (typedInto(active) || active instanceof HTMLIFrameElement) ? active : null;
+    };
+    // On touch screens pointerup precedes the tap's synthetic mousedown -> focusout -> click -> focusin by >1 frame.
+    const onPointerUp = () => {
+      if (!pendingTarget) return;
+      window.clearTimeout(pendingTimer);
+      pendingTimer = window.setTimeout(clearPending, 250);
+    };
+    const onPointerCancel = () => {
+      if (!pendingTarget) return;
+      window.clearTimeout(pendingTimer);
+      clearPending();
+    };
+    const onClick = () => {
+      if (!pendingTarget) return;
+      window.clearTimeout(pendingTimer);
+      pendingTimer = window.setTimeout(clearPending, 0);
+    };
     update();
     viewport.addEventListener("resize", update);
     viewport.addEventListener("scroll", update);
     // The shortcut bar's height counts only while a field has the focus: the answer can change with no resize.
     document.addEventListener("focusin", update);
     document.addEventListener("focusout", update);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("pointerup", onPointerUp, true);
+    document.addEventListener("pointercancel", onPointerCancel, true);
+    document.addEventListener("click", onClick);
     document.addEventListener("visibilitychange", shown);
     window.addEventListener("focus", shown);
     return () => {
       appeared.disconnect();
+      window.clearTimeout(pendingTimer);
       settling.forEach(clearTimeout);
       viewport.removeEventListener("resize", update);
       viewport.removeEventListener("scroll", update);
       document.removeEventListener("focusin", update);
       document.removeEventListener("focusout", update);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("pointerup", onPointerUp, true);
+      document.removeEventListener("pointercancel", onPointerCancel, true);
+      document.removeEventListener("click", onClick);
       document.removeEventListener("visibilitychange", shown);
       window.removeEventListener("focus", shown);
     };

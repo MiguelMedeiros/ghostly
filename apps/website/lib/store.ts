@@ -18,6 +18,8 @@ type Snapshot = {
   sameAs?: Record<string, string>;
   /** Each publisher's `ghostly-revoke.json` the build read, by its URL; a snapshot from before it read them has none. */
   revocations?: Record<string, string>;
+  /** The `ghostly-revoke.json` URLs the build did not read (no answer but their absence) or did not keep. */
+  revocationsUnread?: string[];
   error?: string;
 };
 
@@ -53,6 +55,7 @@ export function storeView(): StoreView {
       sig: bytes(snap.sig),
       bundles,
       revocations: Object.fromEntries(Object.entries(snap.revocations ?? {}).map(([u, b]) => [u, bytes(b)])),
+      revocationsUnread: snap.revocationsUnread ?? [],
     },
     now,
     fixture && snap.key ? snap.key : STORE_KEY,
