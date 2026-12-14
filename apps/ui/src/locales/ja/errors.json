@@ -736,6 +736,8 @@
     "pgpRevokedSigning": "この鍵は署名した時点ですでに失効していました",
     "pgpSeveralSigners": "この署名には複数の署名者がいます",
     "pgpSeveralSignersNext": "1 つの鍵だけで署名してください。",
+    "pgpSignatureExpired": "この署名は {{date}} に期限切れになりました",
+    "pgpSignatureExpiredNext": "声明にもう一度署名してください。",
     "pgpSignatureTooLarge": "この署名は大きすぎます",
     "pgpSignatureTooLargeNext": "gpg --clearsign の出力だけを貼り付けてください。",
     "pgpSignatureTooLargeToShare": "この署名は共有するには大きすぎます",

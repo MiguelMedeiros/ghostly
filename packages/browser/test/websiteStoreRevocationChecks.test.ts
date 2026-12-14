@@ -100,4 +100,30 @@ describe("website store, revocation checks bounded", () => {
     expect(view).toMatchObject({ ok: true, apps: [], skipped: [{ ref: ana, reason: "revocations-unchecked" }, { ref: beaRef, reason: "revoked" }] });
     expect(verifies.count - base).toBe(PER_PUBLISHER + 1);
   }, 60_000);
+
+  it("charges a file refused past its last entry for the entries checked before it", async () => {
+    const w = await world(["ana"]);
+    const base = baseline(w);
+    const ana = w.signers.ana!;
+    const ref = appRef(toZ32(ana.publicKey), "ana");
+    const revokesAna = await signAppRevocation({ ghostlyRevoke: 1, app: ref, upTo: 1 }, ana);
+    // One entry past the 4096 the app reads: refused, after the 4096 before it verified.
+    const revocations = {
+      [revokeAt(w.folders.ana![0]!)]: fileOf(await others(ana, 0, PER_PUBLISHER + 1)),
+      [revokeAt(w.folders.ana![1]!)]: fileOf([revokesAna]),
+    };
+    verifies.count = 0;
+    const view = readStore({ index: w.index, sig: w.sig, bundles: w.bundles, revocations }, NOW, w.key);
+    expect(view).toMatchObject({ ok: true, apps: [], skipped: [{ ref, reason: "revocations-unchecked" }] });
+    expect(verifies.count - base).toBeLessThanOrEqual(PER_PUBLISHER);
+  }, 60_000);
+
+  it("leaves out a listing whose revocation file the build did not read or keep", async () => {
+    const w = await world(["ana", "bea"]);
+    const [ana, bea] = [appRef(toZ32(w.signers.ana!.publicKey), "ana"), appRef(toZ32(w.signers.bea!.publicKey), "bea")];
+    // A source's file did not answer: it may revoke the version, so ana is not listed as if it did not.
+    const view = readStore({ index: w.index, sig: w.sig, bundles: w.bundles, revocations: {}, revocationsUnread: [revokeAt(w.folders.ana![7]!)] }, NOW, w.key);
+    expect(view).toMatchObject({ ok: true, skipped: [{ ref: ana, reason: "revocations-unchecked" }] });
+    expect(view.ok && view.apps.map((a) => a.ref)).toEqual([bea]);
+  });
 });

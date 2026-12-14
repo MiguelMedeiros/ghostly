@@ -7,6 +7,7 @@ import {
   APP_NAME, APP_PREFIXES, isAppHash, isAppKey, isAppLine, readAppSignature, signAppObject, verifyAppSignature, type AppSignature,
 } from "./appStatements";
 import type { Signer } from "./signer";
+import { trimEndOf } from "./text";
 
 /*
  * The app bundle (WISP 1200 · The package): one `.ghostlyapp` file is one version of one app.
@@ -175,8 +176,9 @@ export function isAppUrl(value: unknown): value is string {
   let url: URL;
   try { url = new URL(value); } catch { return false; }
   if (url.protocol !== "https:" || url.username || url.password || !url.hostname) return false;
-  // A fully qualified `cdn.jsdelivr.net.` is the same host: drop the trailing dots before the jsDelivr test.
-  const host = url.hostname.toLowerCase().replace(/\.+$/, "");
+  // A fully qualified `cdn.jsdelivr.net.` is the same host: drop the trailing dots before the jsDelivr test, in one pass
+  // (an index holds thousands of URLs, read before its signature).
+  const host = trimEndOf(url.hostname.toLowerCase(), ".");
   if (host === "jsdelivr.net" || host.endsWith(".jsdelivr.net")) {
     return host === "cdn.jsdelivr.net" && /^\/gh\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}\/./.test(url.pathname);
   }

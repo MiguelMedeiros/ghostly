@@ -60,6 +60,8 @@ export interface EscrowSecurityEvaluation {
   hasAllRoleKeys: boolean;
 }
 
+const FUNDED_OR_LATER: ReadonlySet<EscrowState> = new Set(["funded_mempool", "funded_confirmed", "settling", "disputed", "settled"]);
+
 /**
  * Whether an escrow is past what Mainnet (Beta) holds back, joining and funding: funded or later, or cancelled. A
  * Mainnet one is then checked and shown with the Beta off too, and its card and bar ask for nothing.
@@ -86,7 +88,6 @@ function looksLikeMainnetAddress(addr: string | undefined): boolean {
  */
 export function evaluateEscrowCardSecurity(input: EscrowSecurityInput): EscrowSecurityEvaluation {
   const {
-    card,
     roleKeys,
     keysPending,
     expectedContract,
@@ -94,7 +95,19 @@ export function evaluateEscrowCardSecurity(input: EscrowSecurityInput): EscrowSe
     engineAddressMismatch,
     engineAddressMismatchReason,
   } = input;
-  const effectiveState = input.effectiveState ?? card.state;
+  const effectiveState = input.effectiveState ?? input.card.state;
+  // Once the engine has the coins at the address it derives itself, every action spends from that address: the card,
+  // which its sender can edit at will, no longer decides. Its address, terms and mismatch claim give way to the engine's.
+  const card =
+    engineRecomputedAddress && expectedContract && input.effectiveState && FUNDED_OR_LATER.has(input.effectiveState)
+      ? {
+          ...input.card,
+          ...expectedContract,
+          address: engineRecomputedAddress,
+          addressMismatch: undefined,
+          addressMismatchReason: undefined,
+        }
+      : input.card;
   const buyerXonly = roleKeys?.buyerXonly?.trim();
   const sellerXonly = roleKeys?.sellerXonly?.trim();
   const arbitratorXonly = roleKeys?.arbitratorXonly?.trim();

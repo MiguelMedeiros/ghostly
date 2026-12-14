@@ -154,6 +154,32 @@ describe("the client's total of unread response bytes", () => {
     await expect(live.response.bytes()).rejects.toMatchObject({ code: "aborted" });
   });
 
+  it("counts each queued chunk as at least what keeping it costs, so an answer in tiny chunks left unread is reset", async () => {
+    vi.useFakeTimers();
+    const k = client();
+    const { id, response } = await k.answer("/");
+    // Each queued chunk costs a few hundred bytes of heap however small its payload: one byte at a time, the answer
+    // must reach the unread bound long before it holds 4 MiB of payload (millions of chunks).
+    const count = LIMITS.maxUnreadResponseBytes / 256 + 1_000;
+    for (let i = 0; i < count; i++) k.chunk(id, 1);
+    await vi.advanceTimersByTimeAsync(LIMITS.unreadStallMs);
+    expect(k.controls().at(-1)).toMatchObject({ t: "rst", id });
+    expect(k.unread()).toBe(0);
+    await expect(response.bytes()).rejects.toMatchObject({ code: "unread" });
+  });
+
+  it("gives an answer in many tiny chunks to a reader that keeps up, whole and in order, and counts it back to 0", async () => {
+    const k = client();
+    const { id, response } = await k.answer("/");
+    const count = 50_000;
+    for (let i = 0; i < count; i++) k.c.handleChunk({ kind: CHUNK_KIND.responseBody, id, end: false, payload: Uint8Array.of(i & 0xff) });
+    k.chunk(id, 0, true);
+    const body = await response.bytes();
+    expect(body.length).toBe(count);
+    expect(body.every((b, i) => b === (i & 0xff))).toBe(true);
+    expect(k.unread()).toBe(0);
+  });
+
   it("counts an answer's bytes until its reader takes them, and gives a body read to its end whole", async () => {
     const k = client();
     const { id, response } = await k.answer("/");

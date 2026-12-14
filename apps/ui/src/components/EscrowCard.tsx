@@ -27,6 +27,7 @@ import type {
   EscrowGatedAction,
   EscrowView,
 } from "@ghostly/browser/engine/escrowOps";
+import { escrowExplorerTxUrl } from "@ghostly/browser/engine/escrowEsplora";
 import { engine } from "@ghostly/browser/platform/engine";
 import { useT } from "../contexts/I18nContext";
 import { useAppNavigation } from "../hooks/useAppNavigation";
@@ -303,6 +304,8 @@ export function EscrowCard({
     outputs: EscrowOutput[];
     feeSats: number;
     amountSats: number;
+    /** The open proposal the confirm co-signs (it names it, so it never co-signs one put in its place). */
+    proposalId?: string;
   } | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
 
@@ -690,6 +693,7 @@ export function EscrowCard({
           outputs: res.preview.outputs,
           feeSats: res.preview.feeSats,
           amountSats: res.preview.amountSats,
+          ...(res.preview.proposalId ? { proposalId: res.preview.proposalId } : {}),
         });
       } else if (res.status === "pending_owner_approval" && res.pendingApproval) {
         setPendingOwnerApproval(res.pendingApproval);
@@ -718,12 +722,14 @@ export function EscrowCard({
         res = await engine.call("escrowRelease", {
           id: card.id,
           ...(effectiveScope ? { linkId: effectiveScope } : {}),
+          ...(confirmPreview.proposalId ? { proposalId: confirmPreview.proposalId } : {}),
           confirmedOwner: true,
         });
       } else if (confirmModal.kind === "refund") {
         res = await engine.call("escrowRefund", {
           id: card.id,
           ...(effectiveScope ? { linkId: effectiveScope } : {}),
+          ...(confirmPreview.proposalId ? { proposalId: confirmPreview.proposalId } : {}),
           confirmedOwner: true,
         });
       } else if (confirmModal.kind === "cosign") {
@@ -743,10 +749,22 @@ export function EscrowCard({
       }
 
       if (res.escrow) setView(res.escrow);
+      // What the confirm would sign changed since it was shown (another proposal is open now): show that one and ask again.
+      if (res.status === "approval_required" && res.preview) {
+        setConfirmPreview({
+          outputs: res.preview.outputs,
+          feeSats: res.preview.feeSats,
+          amountSats: res.preview.amountSats,
+          ...(res.preview.proposalId ? { proposalId: res.preview.proposalId } : {}),
+        });
+        return;
+      }
       if (res.status === "pending_owner_approval" && res.pendingApproval) {
         setPendingOwnerApproval(res.pendingApproval);
         setPendingOwnerProposalId(
-          confirmModal.kind === "cosign" ? confirmModal.proposal.proposalId : null,
+          confirmModal.kind === "cosign"
+            ? confirmModal.proposal.proposalId
+            : (confirmPreview.proposalId ?? null),
         );
       }
       setConfirmModal(null);
@@ -1165,22 +1183,16 @@ export function EscrowCard({
     ? e("roles.youRole", { role: roleLabelFor(myRole) })
     : e("roles.observer");
 
-  const settlementLink = safeHttpsUrl(
-    card.links?.find(
-      (l) =>
-        l.label === e("card.settlementTx") ||
-        l.label?.toLowerCase().includes("settle") ||
-        (effectiveSettlementTxid ? l.url.includes(effectiveSettlementTxid) : false),
-    )?.url,
-  );
-  const fundingLink = safeHttpsUrl(
-    card.links?.find(
-      (l) =>
-        l.label === e("card.fundingTx") ||
-        l.label?.toLowerCase().includes("fund") ||
-        (effectiveFundingTxid ? l.url.includes(effectiveFundingTxid) : false),
-    )?.url,
-  );
+  // Built from the txid itself, never from the card's `links`: a sender could point the real-looking
+  // txid at any https host. The engine's own explorer URL for this txid (custom esplora) wins.
+  const txExplorerLink = (txid: string | undefined) => {
+    const clean = txid?.trim().toLowerCase();
+    if (!clean) return undefined;
+    const own = scopedView?.explorerUrls.find((u) => u.toLowerCase().endsWith(`/tx/${clean}`));
+    return safeHttpsUrl(own ?? escrowExplorerTxUrl(effectiveNetwork, clean, summary?.esploraUrl));
+  };
+  const settlementLink = txExplorerLink(effectiveSettlementTxid);
+  const fundingLink = txExplorerLink(effectiveFundingTxid);
 
   const faucetUrl = safeHttpsUrl(networkFaucetUrl(effectiveNetwork));
   const depositTargetSats =
