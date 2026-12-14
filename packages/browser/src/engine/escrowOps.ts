@@ -7,6 +7,7 @@ import {
   ESCROW_ROLES,
   PLS_MARKET_KIND,
   PlsEscrowError,
+  RateWindow,
   buildPlsUnsignedContract,
   buildSignedEscrowPsbtMetadata,
   bytesEqual,
@@ -131,6 +132,9 @@ const SECP256K1_ORDER = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e
 const BASE_POLL_MS = 15_000;
 const MAX_BACKOFF_MS = 120_000;
 const APPROVAL_TTL_MS = 30 * 60_000;
+/** New escrow proposals kept from one member of one chat in a minute, and never joined at once (as payment requests). */
+const PROPOSALS_PER_MINUTE = 20;
+const OPEN_PROPOSALS = 50;
 
 /**
  * Esplora poll interval for an escrow that has gone `quietMs` without a change: 15 s right after one, then backing
@@ -159,6 +163,12 @@ export interface EscrowStoredRecord {
   addressMismatch: boolean;
   addressMismatchReason?: string;
   claimedCardAddress?: string;
+  /**
+   * Set when the proposer's card shows an address this engine does not derive. Unlike `addressMismatch` it refuses only
+   * what a card's address can mislead (join, contract signing, funding), never a spend or the watcher: those use the
+   * address derived here.
+   */
+  cardAddressMismatchReason?: string;
   usesFallbackPayout?: boolean;
   payoutSweptTxid?: string;
   explorerUrls: string[];
@@ -405,6 +415,8 @@ export interface EscrowActionResult {
     amountSats: number;
     feeSats: number;
     outputs: EscrowOutput[];
+    /** The open proposal a confirm co-signs; the confirm names it as `proposalId`. Absent when it proposes a new spend. */
+    proposalId?: string;
   };
 }
 
@@ -703,11 +715,29 @@ export function buildSignedTaprootKeyPathSweepTx(params: {
   };
 }
 
+/**
+ * The intent of the verified proposal whose transaction is `settlementTxid` (its PSBT's unsigned tx has that txid), or
+ * `undefined` when no proposal held here is that spend: a CSV recovery, or a spend signed outside these proposals.
+ */
+function settlementResolutionOf(m: EscrowMachineState, settlementTxid: string): EscrowSpendIntent | undefined {
+  const want = settlementTxid.toLowerCase();
+  for (const proposal of [m.activeProposal, m.arbitratorProposal, m.clientProposal]) {
+    if (!proposal) continue;
+    for (const meta of proposal.psbtsMetadata) {
+      const decoded = decodeEscrowPsbt(meta.psbtHex);
+      if (decoded.ok && toHex(Uint8Array.from(txHash(decoded.psbt.tx)).reverse()) === want) return proposal.intent;
+    }
+  }
+  return undefined;
+}
+
 function roleMayHaveReceivedSettlement(
   m: EscrowMachineState,
   role: "buyer" | "seller",
   payoutAddress: string,
 ): boolean {
+  // A spend made outside the verified proposals may have paid anyone.
+  if (m.resolution === undefined) return true;
   const lowerAddr = payoutAddress.toLowerCase();
   const matchingProposal =
     m.resolution === "dispute_award"
@@ -1033,6 +1063,7 @@ export class EscrowOps {
   private readonly records = new Map<string, EscrowStoredRecord>();
   private readonly approvals = new Map<string, PendingEscrowApproval>();
   private readonly usedAddresses = new Map<string, string>(); // address -> first contractId
+  private readonly proposalsFrom = new Map<string, RateWindow>(); // `${linkId}\n${peer}` -> its proposals lately
   private readonly processedMessageKeys = new Set<string>();
   private readonly acceptedProtocolMsgKeys = new Set<string>();
   private readonly pendingFramesByEscrow = new Map<
@@ -1061,6 +1092,8 @@ export class EscrowOps {
   private abortController = new AbortController();
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlightPolls = new Map<string, Promise<EscrowView | undefined>>();
+  /** Intent of a spend this engine built and broadcast outside any proposal (CSV recovery), by txid. */
+  private ownSpendIntents = new Map<string, EscrowSpendIntent>();
   /** The last poll of each escrow that failed (cleared when one answers): a refresh says it instead of passing off the stored state. */
   private readonly pollErrors = new Map<string, EscrowRefreshError>();
   /** When each escrow last changed (a frame or a chain change), pacing its Esplora polls by `watchIntervalMs`. */
@@ -1729,6 +1762,9 @@ export class EscrowOps {
 
   private summaryOf(record: EscrowStoredRecord, views: GroupViewMemo = new Map()): EscrowSummaryView {
     const m = record.machine;
+    // A card's mark shows only while a card's address is what anyone acts on: once funded, the coins are at the address
+    // derived here and every action spends from it.
+    const cardMismatch = m.state === "proposed" || m.state === "joined" ? record.cardAddressMismatchReason : undefined;
     const primary = m.verifiedUtxos[0];
     const me = this.myPeerKeyIn(record.linkId, views);
     const buildSlot = (role: EscrowRole) => {
@@ -1797,8 +1833,10 @@ export class EscrowOps {
       timelockBlocks: m.timelockBlocks,
       termsHash: m.termsHash,
       ...(m.recomputedAddress && { recomputedAddress: m.recomputedAddress }),
-      addressMismatch: record.addressMismatch,
-      ...(record.addressMismatchReason && { addressMismatchReason: record.addressMismatchReason }),
+      addressMismatch: record.addressMismatch || Boolean(cardMismatch),
+      ...((record.addressMismatchReason ?? cardMismatch) && {
+        addressMismatchReason: record.addressMismatchReason ?? cardMismatch,
+      }),
       ...(myRole && { myRole }),
       ...(record.cardMessageId && { cardMessageId: record.cardMessageId }),
       ...(primary && { fundingTxid: primary.txid, fundingVout: primary.vout }),
@@ -1839,22 +1877,33 @@ export class EscrowOps {
     };
   }
 
-  /** Inspects a peer's `kind: "escrow"` card (live message or edit) and latches `addressMismatch` on any spoofed address. */
-  async onPeerCardObserved(linkId: string, rawCard: unknown): Promise<void> {
+  /**
+   * Inspects a peer's `kind: "escrow"` card (live message or edit) and marks `cardAddressMismatchReason` on any spoofed
+   * address. Only the proposer's cards count: any other member of the chat can post card-shaped text. And only before
+   * funding, while the card's address is what a depositor reads. The mark refuses joining and funding only: release,
+   * refund, award, sweep and the watcher spend from or watch the address derived here, so a card can never stop them.
+   */
+  async onPeerCardObserved(message: StoredMessage, rawCard: unknown): Promise<void> {
     if (!rawCard || typeof rawCard !== "object" || Array.isArray(rawCard)) return;
     const card = rawCard as Record<string, unknown>;
     if (card.kind !== "escrow" || typeof card.id !== "string") return;
     const claimedAddr = typeof card.address === "string" ? card.address.trim() : undefined;
     if (!claimedAddr) return;
 
+    const { linkId } = message;
+    const senderPeer = this.senderPeerOf(message);
+    if (!senderPeer) return;
+
     await this.serial(async () => {
       const record = this.records.get(card.id as string);
       if (!record || record.linkId !== linkId) return;
-      record.claimedCardAddress = claimedAddr;
+      // Only Buyer proposes (`applyAuthenticatedFrame`), so the proposer is the buyer slot's pinned peer.
+      if (record.machine.roles.buyer.peer !== senderPeer) return;
       const m = record.machine;
-      if (card.state === "proposed") {
-        record.addressMismatch = true;
-        record.addressMismatchReason =
+      if (m.state !== "proposed" && m.state !== "joined") return;
+      record.claimedCardAddress = claimedAddr;
+      if (card.state === "proposed" && m.state === "proposed") {
+        record.cardAddressMismatchReason =
           "Card published a Taproot funding address while contract is still in proposed state";
         await this.persist();
         this.node.metaChanged();
@@ -1886,8 +1935,7 @@ export class EscrowOps {
         { allowMainnet: m.network === "bitcoin" },
       );
       if (!verified.ok) {
-        record.addressMismatch = true;
-        record.addressMismatchReason = verified.reason;
+        record.cardAddressMismatchReason = verified.reason;
         await this.persist();
         this.node.metaChanged();
       }
@@ -1895,10 +1943,11 @@ export class EscrowOps {
   }
 
   /** Inspects peer-edited message text for inline `pls-escrow-card` blocks so tampered in-place edits latch `addressMismatch`. */
-  async onPeerTextCardEdited(linkId: string, text: string): Promise<void> {
+  async onPeerTextCardEdited(message: StoredMessage): Promise<void> {
+    const { text } = message;
     if (this.stopped || typeof text !== "string" || !text.includes("```pls-escrow-card")) return;
     for (const inlineCard of extractInlineEscrowCards(text)) {
-      await this.onPeerCardObserved(linkId, inlineCard);
+      await this.onPeerCardObserved(message, inlineCard);
     }
   }
 
@@ -1912,7 +1961,7 @@ export class EscrowOps {
     const msgKey = `${message.linkId}\n${message.id}`;
     if (message.card?.kind === "escrow") {
       if (message.sender === "peer") {
-        await this.onPeerCardObserved(message.linkId, message.card);
+        await this.onPeerCardObserved(message, message.card);
       }
       const cardId = typeof message.card.id === "string" ? message.card.id : "";
       if (message.sender === "me" && this.pendingOwnProtocolCardIds.has(cardId)) {
@@ -2243,10 +2292,10 @@ export class EscrowOps {
     // 2. Check `kind: "escrow"` status card or inline `pls-escrow-card` block for spoofed addresses.
     if (message.sender === "peer") {
       if (message.card?.kind === "escrow") {
-        await this.onPeerCardObserved(message.linkId, message.card);
+        await this.onPeerCardObserved(message, message.card);
       }
       for (const inlineCard of extractInlineEscrowCards(message.text)) {
-        await this.onPeerCardObserved(message.linkId, inlineCard);
+        await this.onPeerCardObserved(message, inlineCard);
       }
     }
     if (message.card?.kind === "escrow" && isPurePlsEscrowEnvelope(message)) {
@@ -2559,6 +2608,25 @@ export class EscrowOps {
     }
   }
 
+  /**
+   * Whether a member has room for one more stored proposal in this chat: `PROPOSALS_PER_MINUTE`, and fewer than
+   * `OPEN_PROPOSALS` of theirs here that never reached `joined` (still `proposed`, or cancelled before it, so
+   * cancelling frees nothing). One past either is not stored (rejected).
+   */
+  private roomForProposal(linkId: string, peer: string): boolean {
+    let open = 0;
+    for (const r of this.records.values()) {
+      const m = r.machine;
+      const neverJoined =
+        (m.state === "proposed" || m.state === "cancelled") && !ESCROW_ROLES.every((role) => m.roles[role].contractSig);
+      if (r.linkId === linkId && neverJoined && m.roles.buyer.peer === peer && ++open >= OPEN_PROPOSALS) return false;
+    }
+    const key = `${linkId}\n${peer}`;
+    let recent = this.proposalsFrom.get(key);
+    if (!recent) this.proposalsFrom.set(key, recent = new RateWindow(PROPOSALS_PER_MINUTE, 60_000));
+    return recent.take();
+  }
+
   private async applyAuthenticatedFrame(
     linkId: string,
     _messageId: string,
@@ -2582,6 +2650,9 @@ export class EscrowOps {
         return { changed: false, accepted: false, pollNow: false, checkAutoSign: false };
       }
       const me = this.myPeerKeyIn(linkId);
+      if (senderPeer !== me && !this.roomForProposal(linkId, senderPeer)) {
+        return { changed: false, accepted: false, pollNow: false, checkAutoSign: false };
+      }
       const record: EscrowStoredRecord = {
         id: frame.id,
         linkId,
@@ -2635,13 +2706,9 @@ export class EscrowOps {
       if (allowDefer && this.shouldDeferAgainstExisting(existing, senderPeer, frame, reduced)) {
         return { changed: false, accepted: false, deferred: true, pollNow: false, checkAutoSign: false };
       }
+      // A refused frame changes nothing on the machine, so it does not latch `addressMismatch` either: a self-signed
+      // join for an open slot with a wrong `recomputedAddress` would otherwise freeze the record for every party.
       existing.rejectedFrames++;
-      if (reduced.code === "address_mismatch") {
-        existing.addressMismatch = true;
-        existing.addressMismatchReason = reduced.reason;
-        this.queueCardEditIfMine(existing);
-        return { changed: true, accepted: false, pollNow: false, checkAutoSign: false };
-      }
       return { changed: true, accepted: false, pollNow: false, checkAutoSign: false };
     }
 
@@ -2654,8 +2721,7 @@ export class EscrowOps {
         existing.addressMismatchReason = `Recomputed Taproot address ${derived.address} differs from ${nextMachine.recomputedAddress}`;
       }
       if (existing.claimedCardAddress && existing.claimedCardAddress.toLowerCase() !== derived.address) {
-        existing.addressMismatch = true;
-        existing.addressMismatchReason = `Claimed card address ${existing.claimedCardAddress} differs from recomputed ${derived.address}`;
+        existing.cardAddressMismatchReason = `Claimed card address ${existing.claimedCardAddress.slice(0, 100)} differs from recomputed ${derived.address}`;
       }
       const priorOwner = this.usedAddresses.get(derived.address);
       if (priorOwner && priorOwner !== existing.id && !existing.allowSharedAddress) {
@@ -2686,7 +2752,7 @@ export class EscrowOps {
   private async maybeAutoCompleteMyContractSig(escrowId: string): Promise<void> {
     if (this.stopped || this.inFlightAutoContractSigs.has(escrowId)) return;
     const record = this.records.get(escrowId);
-    if (!record || record.addressMismatch || record.machine.state !== "proposed") return;
+    if (!record || record.addressMismatch || record.cardAddressMismatchReason || record.machine.state !== "proposed") return;
     const myRole = this.myRoleIn(record);
     if (!myRole) return;
     const m = record.machine;
@@ -2794,6 +2860,9 @@ export class EscrowOps {
 
   private isWatchable(rec: EscrowStoredRecord): boolean {
     if (rec.addressMismatch || !rec.machine.recomputedAddress) return false;
+    // A Mainnet (Beta) address is looked up only by the contract's parties, whatever the setting: a member who is not
+    // one never sends it to a public explorer. A party keeps watching after turning the setting off, so it can settle.
+    if (rec.machine.network === "bitcoin" && !this.myRoleIn(rec)) return false;
     const s = rec.machine.state;
     return (
       s === "joined" ||
@@ -2894,13 +2963,17 @@ export class EscrowOps {
       });
 
       let changed = false;
+      // Verified outpoints that are neither unspent nor spent any more: their deposit left the chain.
+      let goneVerified = 0;
+      let anyVerifiedSpent = false;
 
       // 1. Check if previously verified collateral UTXOs were spent on-chain (`outspend` proof required across ALL collateral UTXOs).
       if (record.machine.verifiedUtxos.length > 0) {
         const currentVerified = [...record.machine.verifiedUtxos];
-        const anyMissingFromUnspent = currentVerified.some(
+        const missingFromUnspent = currentVerified.map(
           (v) => !utxos.some((u) => u.txid === v.txid && u.vout === v.vout),
         );
+        const anyMissingFromUnspent = missingFromUnspent.some(Boolean);
         if (anyMissingFromUnspent || record.machine.peerClaimedTxid) {
           const outspends = await Promise.all(
             currentVerified.map((v) =>
@@ -2916,6 +2989,8 @@ export class EscrowOps {
                 .then((r) => r.outspend),
             ),
           );
+          anyVerifiedSpent = outspends.some((o) => o.spent);
+          goneVerified = outspends.filter((o, i) => missingFromUnspent[i] && !o.spent).length;
           if (outspends.length > 0 && outspends.every((o) => o.spent)) {
             const primary = currentVerified[0]!;
             let settlementTxid = outspends.find((o) => typeof o.txid === "string" && /^[0-9a-f]{64}$/.test(o.txid))?.txid;
@@ -2935,11 +3010,9 @@ export class EscrowOps {
             }
             if (settlementTxid) {
               const minSpendConfs = Math.min(...outspends.map((o) => o.confirmations));
-              const resolution: EscrowSpendIntent =
-                record.machine.activeProposal?.intent ??
-                record.machine.arbitratorProposal?.intent ??
-                record.machine.clientProposal?.intent ??
-                (record.machine.dispute ? "dispute_award" : "release");
+              const resolution =
+                this.ownSpendIntents.get(settlementTxid.toLowerCase()) ??
+                settlementResolutionOf(record.machine, settlementTxid);
               const deferredPatchesAfterSettle: { linkId: string; messageId: string; accepted: boolean }[] = [];
               await this.serial(async () => {
                 const settled = reduceEscrowState(
@@ -2979,7 +3052,22 @@ export class EscrowOps {
 
       // 2. Check funding UTXOs and confirmation progress (including while `settling` or `disputed` after a 0-conf dispute!).
       const totalSats = utxos.reduce((sum, u) => sum + u.sats, 0);
-      if (
+      if (goneVerified > 0 && !anyVerifiedSpent && totalSats < record.machine.totalCollateralSats) {
+        // The deposit was replaced, double-spent, dropped or reorged out: the collateral is no longer locked.
+        await this.serial(async () => {
+          const lost = reduceEscrowState(record.machine, {
+            type: "chain.funding_lost",
+            at: Date.now(),
+            address,
+          });
+          if (lost.ok) {
+            record.machine = lost.state;
+            changed = true;
+            this.queueCardEditIfMine(record);
+            await this.persist();
+          }
+        });
+      } else if (
         utxos.length > 0 &&
         totalSats >= record.machine.totalCollateralSats &&
         (record.machine.state === "joined" ||
@@ -3188,6 +3276,7 @@ export class EscrowOps {
     amountSats: number;
     feeSats: number;
     outputs: EscrowOutput[];
+    proposalId?: string;
     ownerLinkId?: string;
     autoApproveSats?: number;
     approvalId?: string;
@@ -3419,6 +3508,7 @@ export class EscrowOps {
         amountSats: params.amountSats,
         feeSats: params.feeSats,
         outputs: params.outputs,
+        ...(params.proposalId !== undefined && { proposalId: params.proposalId }),
       },
     };
   }
@@ -3524,12 +3614,16 @@ export class EscrowOps {
     return rec;
   }
 
-  private assertNotMismatched(rec: EscrowStoredRecord): void {
+  /** `card`: the action reads the address a depositor sees (join, fund), so a mismatched proposer card refuses it too. */
+  private assertNotMismatched(rec: EscrowStoredRecord, card = false): void {
     if (rec.addressMismatch) {
       throw new PlsEscrowError(
         "address_mismatch",
         rec.addressMismatchReason ?? `Escrow ${rec.id} failed independent Taproot address verification`,
       );
+    }
+    if (card && rec.cardAddressMismatchReason) {
+      throw new PlsEscrowError("address_mismatch", rec.cardAddressMismatchReason);
     }
   }
 
@@ -3698,7 +3792,7 @@ export class EscrowOps {
 
   async escrowJoin(params: EscrowJoinRequest): Promise<EscrowCommandResult> {
     const rec = await this.requireRecordAsync(params.id, params.linkId);
-    this.assertNotMismatched(rec);
+    this.assertNotMismatched(rec, true);
     if (params.allowSharedAddress) rec.allowSharedAddress = true;
     if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
 
@@ -3867,7 +3961,7 @@ export class EscrowOps {
 
   async escrowFund(params: EscrowFundRequest): Promise<EscrowActionResult> {
     const rec = await this.requireRecordAsync(params.id, params.linkId);
-    this.assertNotMismatched(rec);
+    this.assertNotMismatched(rec, true);
     if (params.allowSharedAddress) rec.allowSharedAddress = true;
     if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
 
@@ -3992,7 +4086,15 @@ export class EscrowOps {
         : undefined;
     let feeSats: number;
     if (decodedTx) {
-      feeSats = (await this.rawFundingFeeSats(m.network, decodedTx, rec.esploraUrl, policy.allowMainnet)) ?? 0;
+      // An unknown fee is not 0: no approval or `maxFeeSats` can stand for a fee nobody has seen.
+      const rawFee = await this.rawFundingFeeSats(m.network, decodedTx, rec.esploraUrl, policy.allowMainnet);
+      if (rawFee === undefined) {
+        throw new PlsEscrowError(
+          "invalid_psbt_or_tx",
+          "The miner fee of this funding transaction is unknown: Esplora could not show every coin it spends. Nothing was broadcast; try again once Esplora answers",
+        );
+      }
+      feeSats = rawFee;
     } else {
       // The deposit is addressed on the network the paying source names this chain (the same pairs the payout
       // address accepts): the in-app BDK wallet calls Mutinynet `mutinynet`, Bitcoin Core on it `signet`.
@@ -4336,6 +4438,7 @@ export class EscrowOps {
         signal: this.abortController.signal,
         allowMainnet,
       });
+      this.ownSpendIntents.set(bcast.txid.toLowerCase(), "refund");
       const settledFrame = signEscrowSettled(mySk, {
         contractId: m.id,
         ts: this.nextFrameTs(rec),
@@ -4425,6 +4528,10 @@ export class EscrowOps {
         `Proposal ${params.proposalId} cannot be co-signed by ${myRole} for ${action}`,
       );
     }
+    // A proposal id already used names a proposal that has been replaced or closed: never a new proposal's id.
+    if (!matchedProposal && params.proposalId && m.seenProposalDigests?.[params.proposalId] !== undefined) {
+      throw new PlsEscrowError("invalid_transition", `Proposal ${params.proposalId} is no longer open`);
+    }
 
     if (matchedProposal) {
       const gate = await this.enforceOwnerApprovalGate({
@@ -4433,10 +4540,13 @@ export class EscrowOps {
         amountSats: totalInputs,
         feeSats: matchedProposal.feeSats,
         outputs: matchedProposal.outputs,
+        proposalId: matchedProposal.proposalId,
         ownerLinkId: params.ownerLinkId,
         autoApproveSats: params.autoApproveSats,
         approvalId: params.approvalId,
-        confirmedOwner: params.confirmedOwner,
+        // A confirm co-signs only the proposal it names (the one its preview showed): the slots can change between the
+        // preview and the confirm, so one that names none is shown the open proposal again.
+        confirmedOwner: params.confirmedOwner === true && params.proposalId === matchedProposal.proposalId,
         waitForApproval: params.waitForApproval,
         approvalTimeoutMs: params.approvalTimeoutMs,
       });

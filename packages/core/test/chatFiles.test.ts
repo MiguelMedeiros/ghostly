@@ -557,6 +557,7 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     // While the session is open, the sender's sweep says it.
     w.a.files.sweep();
     expect(state(w.a, "out", "week-004")).toBe("failed");
+    // Six days into the week here, its `pf-abort` reads as a Cancel would: the frame says no more.
     await until(() => state(w.b, "in", "week-004") === "cancelled");
   });
 
@@ -576,6 +577,101 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     expect(state(w.a, "out", "week-006")).toBe("failed");
     w.attach();
     await until(() => state(w.b, "in", "week-006") === "cancelled");
+  });
+
+  it("an offer nobody answers whose week the sender's sweep ends first reads expired there, and sent again it is not taken", async () => {
+    let now = 1_700_000_000_000;
+    const w = wire();
+    w.b.decide = async () => "ask";
+    for (const side of [w.a, w.b]) (side.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    w.attach();
+    send(w, file("week-007", 40 * 1024 * 1024, { timestamp: now }));
+    await until(() => state(w.b, "in", "week-007") === "asking");
+    // Both online the whole week; the sender's hourly sweep comes before the receiver's.
+    now += FILE_LIMITS.offerTtlMs + 1;
+    w.a.files.sweep();
+    expect(w.a.records.get("out:week-007")?.error).toBe("Not accepted in time");
+    await until(() => state(w.b, "in", "week-007") === "failed");
+    expect(w.b.records.get("in:week-007")).toMatchObject({ state: "failed", error: "The offer expired" });
+    expect(w.b.records.get("in:week-007")?.abortedBySender).toBeUndefined();
+    // "Send again" there: nothing was agreed, so it is refused as expired, not as cancelled by the contact.
+    w.a.files.resend("week-007");
+    await until(() => state(w.a, "out", "week-007") === "failed");
+    expect(w.a.records.get("out:week-007")?.error).toBe("Not accepted in time");
+    expect(state(w.b, "in", "week-007")).toBe("failed");
+  });
+
+  it("the sender's Cancel of an offer still asked about reads cancelled by the sender, early or up to the week's last hour", async () => {
+    let now = 1_700_000_000_000;
+    const w = wire();
+    w.b.decide = async () => "ask";
+    for (const side of [w.a, w.b]) (side.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    w.attach();
+    const sent = now;
+    for (const id of ["early-001", "late-0001"]) send(w, file(id, 40 * 1024 * 1024, { timestamp: sent }));
+    await until(() => state(w.b, "in", "early-001") === "asking" && state(w.b, "in", "late-0001") === "asking");
+    now += 24 * 60 * 60 * 1000;
+    w.a.files.cancel("out", "early-001");
+    await until(() => state(w.b, "in", "early-001") === "cancelled");
+    expect(w.b.records.get("in:early-001")?.error).toBe("Cancelled by the sender");
+    // Two hours before its week ends there: still the sender's Cancel.
+    now = sent + FILE_LIMITS.offerTtlMs - 2 * FILE_LIMITS.offerLatencyMs;
+    w.a.files.cancel("out", "late-0001");
+    await until(() => state(w.b, "in", "late-0001") === "cancelled");
+    expect(w.b.records.get("in:late-0001")?.error).toBe("Cancelled by the sender");
+  });
+
+  it("an offer that first arrives more than a week after its time (sent again) reads cancelled when the sender cancels it", async () => {
+    let now = 1_700_000_000_000;
+    const w = wire();
+    w.b.decide = async () => "ask";
+    for (const side of [w.a, w.b]) (side.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    w.attach();
+    // Its message is eight days old: its week there began when it was offered again, not at its time.
+    send(w, file("again-001", 40 * 1024 * 1024, { timestamp: now - FILE_LIMITS.offerTtlMs - 24 * 60 * 60 * 1000 }));
+    await until(() => state(w.b, "in", "again-001") === "asking");
+    now += 24 * 60 * 60 * 1000;
+    w.a.files.cancel("out", "again-001");
+    await until(() => state(w.b, "in", "again-001") === "cancelled");
+    expect(w.b.records.get("in:again-001")?.error).toBe("Cancelled by the sender");
+  });
+
+  it("a file that waited three days to go, offered, then cancelled four days later reads cancelled by the sender", async () => {
+    let now = 1_700_000_000_000;
+    const w = wire();
+    w.b.decide = async () => "ask";
+    for (const side of [w.a, w.b]) (side.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    w.attach();
+    // Written while the contact was not reachable: it goes now with its message's time, three days old.
+    send(w, file("outbx-001", 40 * 1024 * 1024, { timestamp: now - 3 * 24 * 60 * 60 * 1000 }));
+    await until(() => state(w.b, "in", "outbx-001") === "asking");
+    now += 4 * 24 * 60 * 60 * 1000;
+    w.a.files.sweep();
+    // The sender's week began when it was offered: three days of it are left.
+    expect(state(w.a, "out", "outbx-001")).toBe("asking");
+    w.a.files.cancel("out", "outbx-001");
+    await until(() => ["cancelled", "failed"].includes(state(w.b, "in", "outbx-001") as string));
+    expect(w.b.records.get("in:outbx-001")?.error).toBe("Cancelled by the sender");
+  });
+
+  it("a file taken without asking that failed here, sent again and asked about, then cancelled days later reads cancelled", async () => {
+    let now = 1_700_000_000_000;
+    const w = wire();
+    for (const side of [w.a, w.b]) (side.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    w.attach();
+    send(w, file("retake-01", 2 * 1024 * 1024, { timestamp: now - 5 * 24 * 60 * 60 * 1000 }));
+    await until(() => w.b.disks.has("retake-01"));
+    w.b.disks.get("retake-01")!.failAt = 500_000;
+    await until(() => state(w.b, "in", "retake-01") === "failed" && state(w.a, "out", "retake-01") === "failed");
+    // Sent again, it is a question now; its week here and there begins with this offer.
+    w.b.decide = async () => "ask";
+    w.a.sources.set("retake-01", source(2 * 1024 * 1024));
+    w.a.files.retry("retake-01");
+    await until(() => state(w.b, "in", "retake-01") === "asking");
+    now += 4 * 24 * 60 * 60 * 1000;
+    w.a.files.cancel("out", "retake-01");
+    await until(() => ["cancelled", "failed"].includes(state(w.b, "in", "retake-01") as string));
+    expect(w.b.records.get("in:retake-01")?.error).toBe("Cancelled by the sender");
   });
 
   it("the sender pauses, then cancels while the receiver is away: back, the receiver hears it ended and drops what it had", async () => {
@@ -1531,8 +1627,33 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     expect(w.b.records.get("in:idle-0001")?.error).toBe("The offer expired");
     expect(w.b.sent).toContainEqual({ t: "pf-refuse", id: "idle-0001", why: "expired" });
     await until(() => state(w.a, "out", "idle-0001") === "failed");
-    expect(w.a.records.get("out:idle-0001")?.error).toBe("Not accepted in time");
+    // Its contact had accepted it: it was answered in time, it did not arrive in time.
+    expect(w.a.records.get("out:idle-0001")?.error).toBe("Not delivered in time. Send it again.");
     await until(() => w.b.disks.get("idle-0001")?.discarded);
+  });
+
+  it("an offer its contact never answered, ended there after a week, tells its sender it was not accepted in time", async () => {
+    let now = 1_000;
+    const w = wire();
+    w.b.decide = async () => "ask";
+    for (const side of [w.a, w.b]) (side.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    w.attach();
+    send(w, file("week-003", 40 * 1024 * 1024));
+    await until(() => state(w.a, "out", "week-003") === "asking" && state(w.b, "in", "week-003") === "asking");
+    now += FILE_LIMITS.offerTtlMs + 1;
+    // Only the receiver's sweep runs: the sender hears it from its refusal.
+    w.b.files.sweep();
+    expect(w.b.sent).toContainEqual({ t: "pf-refuse", id: "week-003", why: "expired" });
+    await until(() => state(w.a, "out", "week-003") === "failed");
+    expect(w.a.records.get("out:week-003")?.error).toBe("Not accepted in time");
+  });
+
+  it("an expired refusal reads as not delivered only for a file its contact had accepted", () => {
+    expect(refusalText("expired")).toEqual({ state: "failed", error: "Not accepted in time" });
+    expect(refusalText("expired", undefined, false)).toEqual({ state: "failed", error: "Not accepted in time" });
+    expect(refusalText("expired", undefined, true)).toEqual({ state: "failed", error: "Not delivered in time. Send it again." });
+    // The other reasons do not depend on it.
+    for (const why of ["declined", "cancelled", "no-room", "too-many", "damaged", "other"]) expect(refusalText(why, undefined, true)).toEqual(refusalText(why));
   });
 
   it("a file taken here does not count time with no session: closed for 8 days, it goes on when the session comes back", async () => {
