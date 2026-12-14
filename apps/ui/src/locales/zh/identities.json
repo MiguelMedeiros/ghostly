@@ -292,6 +292,7 @@
     "noticeNote": "这条笔记将在 Nostr 上公开：发送到 {{relays}}，任何人都能读到，中继想保存多久就保存多久。之后删除只是一个中继可以忽略的请求。中继会知道你的 IP 地址。",
     "noticeProfile": "你的资料将在 Nostr 上公开：发送到 {{relays}}，任何人都能读到，中继想保存多久就保存多久。之后删除只是一个中继可以忽略的请求。中继会知道你的 IP 地址。",
     "olderNotes": "更早的笔记",
+    "ownKeyProblem": "{{key}}：{{error}}",
     "picture": "图片地址",
     "pictureHost": "对方的照片位于 Ghostly 不会获取的主机上。",
     "picturePlaceholder": "图片 https://…（留空则不变）",

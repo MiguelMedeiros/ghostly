@@ -20,7 +20,7 @@ export function Section({ title, children, testId, ref }: { title: ReactNode; ch
  * never becomes a one-letter column, and a button is never pushed out of the card: one wider than the row (a phone at
  * 200% text size) wraps its label.
  */
-export function Row({ label, hint, info, value, leading, children, testId }: {
+export function Row({ label, hint, info, value, leading, leadingClassName = "", children, testId }: {
   label: ReactNode;
   /** One short line: what changing it does. */
   hint?: ReactNode;
@@ -30,6 +30,8 @@ export function Row({ label, hint, info, value, leading, children, testId }: {
   value?: ReactNode;
   /** An icon or avatar before the text. */
   leading?: ReactNode;
+  /** Classes of the box around `leading`: hidden, it takes the gap before the text with it. */
+  leadingClassName?: string;
   /** The row's controls: buttons, a switch, a select. */
   children?: ReactNode;
   testId?: string;
@@ -37,7 +39,7 @@ export function Row({ label, hint, info, value, leading, children, testId }: {
   return (
     <div data-testid={testId} className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3.5">
       <div className={`flex items-center gap-3 min-w-0 ${hint ? "flex-[1_1_12rem]" : "flex-[1_1_8rem]"}`}>
-        {leading && <div className="shrink-0">{leading}</div>}
+        {leading && <div className={`shrink-0 ${leadingClassName}`}>{leading}</div>}
         <RowText label={label} hint={hint} info={info} />
       </div>
       {value !== undefined && <div className="shrink-0 whitespace-nowrap text-sm text-text-secondary tabular-nums">{value}</div>}

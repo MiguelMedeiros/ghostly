@@ -256,7 +256,9 @@ function useTurnReadOnReturn(on: boolean): void {
     if (!on) return;
     let last = Date.now();
     const back = () => {
-      if (document.visibilityState !== "visible" || Date.now() - last < RETURN_READ_EVERY_MS) return;
+      // A last read later than now (the device clock went back since) is long ago, or no return would read for as long.
+      const since = Date.now() - last;
+      if (document.visibilityState !== "visible" || (since >= 0 && since < RETURN_READ_EVERY_MS)) return;
       last = Date.now();
       void engine.call("deviceTurnCheck").catch(() => {});
     };
