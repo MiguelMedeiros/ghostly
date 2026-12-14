@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { groupName, INVITE_TAKEN, isZ32Key, MAX_GROUP_NAME_BYTES, MAX_GROUP_NAME_LENGTH, sanitizeDisplayText, type PairedTransport } from "@ghostly/core";
+import { GROUP_ID, groupName, INVITE_TAKEN, isZ32Key, MAX_GROUP_NAME_BYTES, MAX_GROUP_NAME_LENGTH, sanitizeDisplayText, type PairedTransport } from "@ghostly/core";
 import type { GhostlyNode } from "@ghostly/browser/engine/node";
 import { replyRef } from "@ghostly/browser/shared/replies";
 import type { EngineState, GroupView, LinkView, PaymentView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
@@ -381,6 +381,10 @@ export function findGroup(groups: readonly GroupView[], given: string): GroupVie
   if (!ref.trim()) throw new CliError("bad_request", `${shownValue(given)} names no group`);
   const exact = groups.find((group) => group.id === ref);
   if (exact) return exact;
+  // A group's id no group has (one left or forgotten since: a bot kept it from an event) is no group. Its former members
+  // know it, so one could name another group so and take every later command sent by it. Tested as names are read
+  // (cleaned, any case), so a space or an invisible character more is still only an id.
+  if (GROUP_ID.test(cleanName(ref, Infinity) ?? "")) throw new CliError("not_found", `No group ${shownValue(given)} (ghostly group list)`);
   const key = nameKey(ref);
   for (const among of [groups.filter((group) => !invitedOnly(group)), groups.filter(invitedOnly)]) {
     const found = among.filter((group) => namedAs(key, group.name) || group.id.startsWith(ref));

@@ -1,11 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { NO_PICTURE_METADATA } from "@ghostly/core";
 import { FILE_BYTES_STEP } from "@ghostly/browser/shared/fileBytes";
 import type { EngineState, GroupView } from "@ghostly/browser/shared/types";
 import { callApi, mentionsFor, type ApiContext } from "../src/api";
+import { asCliError } from "../src/errors";
 import { fitName, mimeOf, saveName } from "../src/files";
 import { findMember, pictureFrom } from "../src/groupAdmin";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
@@ -169,7 +170,7 @@ describe("group administration", () => {
   });
 
   it("group admin, hub and remove say that this profile's own name is you", async () => {
-    const own = { id: "g1", name: "Dev room", members: [{ key: "595m389h77", me: true }, { key: "abcd12", nick: "Ana", me: false }] } as unknown as GroupView;
+    const own = { id: "g1", name: "Dev room", isAdmin: true, members:[{ key: "595m389h77", me: true }, { key: "abcd12", nick: "Ana", me: false }] } as unknown as GroupView;
     const node = { getState: () => ({ links: [], groups: [own], settings: { nick: "Bia" }, transport: {} }) as unknown as EngineState, groupView: groupViewOf, getSettings: () => ({ nick: "Bia" }), makeGroupAdmin: vi.fn(), setGroupHub: vi.fn(), removeGroupMember: vi.fn() };
     const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
     for (const method of ["group.admin", "group.hub", "group.remove"]) {
@@ -182,7 +183,7 @@ describe("group administration", () => {
   // key and no next step, where a chat or a group of one name lists its ids in `details.matches`.
   it("group remove, admin and hub name each member a ref names, with its key, and where the keys are listed", async () => {
     const one = "bwczjndx1xgfd7rqp8m5t3hsk4yzoeiaw6ncb9ruj1xgfd7rqp8o", two = "ps3z8pur1xgfd7rqp8m5t3hsk4yzoeiaw6ncb9ruj1xgfd7rqp8o";
-    const tea = { id: "g1", name: "Tea", members: [{ key: "595m389h77", me: true }, { key: one, nick: "Bia", me: false }, { key: two, nick: " Bia ", me: false }, { key: "zz9", me: false }] } as unknown as GroupView;
+    const tea = { id: "g1", name: "Tea", isAdmin: true, members: [{ key: "595m389h77", me: true }, { key: one, nick: "Bia", me: false }, { key: two, nick: " Bia ", me: false }, { key: "zz9", me: false }] } as unknown as GroupView;
     const node = { getState: () => ({ links: [], groups: [tea], settings: { nick: "Ana" }, transport: {} }) as unknown as EngineState, groupView: groupViewOf, getSettings: () => ({ nick: "Ana" }), makeGroupAdmin: vi.fn(), setGroupHub: vi.fn(), removeGroupMember: vi.fn() };
     const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
     const both = {
@@ -222,7 +223,7 @@ describe("group administration", () => {
   it("a member refusal in one of two groups of one name names the group as the command did, not by that name", async () => {
     const one = "bwczjndx1xgfd7rqp8m5t3hsk4yzoeiaw6ncb9ruj1xgfd7rqp8o", two = "ps3z8pur1xgfd7rqp8m5t3hsk4yzoeiaw6ncb9ruj1xgfd7rqp8o";
     const first = { id: "g1", name: "Tea", members: [{ key: "595m389h77", me: true }, { key: "abcd12", nick: "Bo", me: false }] } as unknown as GroupView;
-    const second = { id: "g2", name: "Tea", members: [{ key: "595m389h77", me: true }, { key: one, nick: "Bia", me: false }, { key: two, nick: "Bia", me: false }] } as unknown as GroupView;
+    const second = { id: "g2", name: "Tea", isAdmin: true, members:[{ key: "595m389h77", me: true }, { key: one, nick: "Bia", me: false }, { key: two, nick: "Bia", me: false }] } as unknown as GroupView;
     const node = {
       getState: () => ({ links: [], groups: [first, second], settings: { nick: "Ana" }, transport: {} }) as unknown as EngineState, groupView: groupViewOf,
       getSettings: () => ({ nick: "Ana" }), makeGroupAdmin: vi.fn(), setGroupHub: vi.fn(), removeGroupMember: vi.fn(), sendGroupMessage: vi.fn(), editMessage: vi.fn(), getMessage: vi.fn(),
@@ -282,7 +283,7 @@ describe("group administration", () => {
   // otherwise in the roster) took `group admin Crew Bob`, a grant, as `group invite` refuses a contact's own name.
   it("group admin and hub --pin take a member by key, never by the name it gave itself", async () => {
     const KEY = "ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1o";
-    const crew = { id: "g1", name: "Crew", members: [{ key: "595m389h77", me: true }, { key: KEY, nick: "Bob", me: false }] } as unknown as GroupView;
+    const crew = { id: "g1", name: "Crew", isAdmin: true, members: [{ key: "595m389h77", me: true }, { key: KEY, nick: "Bob", me: false }] } as unknown as GroupView;
     const node = { getState: () => ({ links: [], groups: [crew], settings: {}, transport: {} }) as unknown as EngineState, groupView: groupViewOf, getSettings: () => ({}), makeGroupAdmin: vi.fn(), setGroupHub: vi.fn(), removeGroupMember: vi.fn() };
     const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
     for (const [method, extra] of [["group.admin", {}], ["group.hub", { role: "pin" }]] as const) {
@@ -298,6 +299,23 @@ describe("group administration", () => {
     await callApi(ctx, "group.hub", { group: "Crew", member: "Bob", role: "exclude" });
     await callApi(ctx, "group.remove", { group: "Crew", member: "Bob" });
     expect(node.removeGroupMember).toHaveBeenCalledWith({ groupId: "g1", key: KEY });
+  });
+
+  // A community member whose signed leave the admin holds (no hub committed it yet) is still listed, and the engine
+  // refuses to make it the admin: that refusal came out as `engine`, read by a bot as the engine failing.
+  it("group admin to a member who has left answers refused, naming the member", async () => {
+    const KEY = "ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1o";
+    const crew = { id: "g1", name: "Crew", isAdmin: true, members: [{ key: "595m389h77", me: true }, { key: KEY, nick: "Bob", me: false }] } as unknown as GroupView;
+    const left = new Error("This member has left the group. Make someone else the admin.");
+    const node = { getState: () => ({ links: [], groups: [crew], settings: {}, transport: {} }) as unknown as EngineState, groupView: groupViewOf, getSettings: () => ({}), makeGroupAdmin: vi.fn(async () => { throw left; }) };
+    const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
+    await expect(callApi(ctx, "group.admin", { group: "Crew", member: KEY })).rejects.toMatchObject({
+      code: "refused", message: "Bob (ybndrfg8…) has left Crew: make someone else the admin (ghostly group show Crew)", details: { member: KEY },
+    });
+    // The engine's own words, by any other way in (`ghostly engine makeGroupAdmin`), are a refusal too.
+    expect(asCliError(left)).toMatchObject({ code: "refused", message: left.message });
+    // The words are the engine's: a change there must fail here, not turn this back into `engine` unseen.
+    expect(readFileSync(resolve(import.meta.dirname, "../../core/src/groupCommunity.ts"), "utf8")).toContain(`throw new Error(${JSON.stringify(left.message)})`);
   });
 
   it("a member's whole key is that member, whatever another member calls itself", () => {

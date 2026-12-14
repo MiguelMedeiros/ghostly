@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { previewText } from "../../lib/chatList";
 import { findMoney } from "../../lib/money";
-import { DETECTORS, parseMessage, plainText, shownUrl, tokenizeInline, type Segment } from "../../lib/parse";
+import { DETECTORS, labelMisleads, parseMessage, plainText, shownUrl, tokenizeInline, type Segment } from "../../lib/parse";
 import { MAX_SPAN_DEPTH } from "../../lib/parse/inline";
 import { link } from "../../lib/parse/links";
 import { JSON_LIMITS, prettyJson } from "../../lib/parse/json";
@@ -298,6 +298,11 @@ describe("direction controls in links", () => {
     expect(shownUrl("https://www.paypal.com:secret@evil.example")).toBe("https://evil.example/");
     expect(shownUrl("https://a@b@evil.example/x")).toBe("https://evil.example/x");
     expect(shownUrl("https://x.example/@alice")).toBe("https://x.example/@alice");
+    // The browser reads "\" as "/": what reads as a user part ends the host instead.
+    expect(shownUrl("https://evil.example\\@good.example")).toBe("https://evil.example/@good.example");
+    expect(shownUrl("https://evil.example\\\\@good.example/x")).toBe("https://evil.example//@good.example/x");
+    expect(plainText("see https://evil.example\\@good.example now")).toBe("see https://evil.example/@good.example now");
+    expect(labelMisleads("https://evil.example\\@good.example", "https://evil.example\\@good.example")).toBe(true);
   });
 
   it("shows the host a link opens when the typed one has escapes or other forms the parser rewrites", () => {
