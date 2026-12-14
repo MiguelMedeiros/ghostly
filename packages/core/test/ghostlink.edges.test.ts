@@ -526,6 +526,45 @@ describe("what a paired peer says about itself", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("the contact's shared apps changing without end are read a handful of times a minute, and the newest still counts", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
+    try {
+      const onPresence = vi.fn();
+      const t = linkedPair([{}, { events: { onPresence } }]);
+      await t.ready();
+      await t.settle("b");
+      const said = () => onPresence.mock.calls.filter(([p]) => (p as { services?: { id: string }[] }).services?.some(s => s.id === "x" || s.id === "y" || s.id === "z")).length;
+      for (let i = 0; i < 200; i++) t.toB({ t: "paired-services", s: { v: 1, s: [i % 2 ? "y" : "x"] } });
+      // The last list is one no earlier frame sent, so only the newest held list can show it.
+      t.toB({ t: "paired-services", s: { v: 1, s: ["z"] } });
+      await t.settle("b");
+      // Each a new list to show (the chat redraws, every tab is told): six a minute at most, the rest wait as one.
+      expect(said()).toBeLessThanOrEqual(6);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(said()).toBeLessThanOrEqual(7);
+      expect(t.b.presence.services?.map(s => s.id)).toEqual(["z"]);
+      const settled = said();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(said()).toBe(settled);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("a shared-apps list still waiting is dropped once the contact stops offering apps", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
+    try {
+      const t = linkedPair([{}, {}]);
+      await t.ready();
+      await t.settle("b");
+      for (let i = 0; i < 20; i++) t.toB({ t: "paired-services", s: { v: 1, s: [i % 2 ? "y" : "x"] } });
+      await t.settle("b");
+      t.toB({ t: "paired-capabilities", c: ["calls/1"] });
+      await t.settle("b");
+      expect(t.b.presence.services ?? []).toEqual([]);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(t.b.presence.services ?? []).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("what the contact offers changing without end is read a handful of times a minute, and the newest still counts", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
     try {
@@ -1283,6 +1322,28 @@ describe("legacy data link frames", () => {
     expect(text()).toBe("abcde");
   });
 
+  it("a file the receiver refuses is refused, and one whose link drops mid-send says the connection was lost", async () => {
+    const onFileFailed = vi.fn();
+    const t = legacyPair([{ events: { onFileFailed } }, { events: { onFileIncoming: (file) => file.id === "abcdefgh12345678" ? null : memorySink().sink } }]);
+    t.attach();
+    await expect(t.a.sendFile({ id: "abcdefgh12345678", name: "a.txt", mime: "text/plain", size: 5, timestamp: 1 }, bytesOf(utf8Encode("abcde"))))
+      .rejects.toThrow("The peer refused the file");
+    expect(onFileFailed).toHaveBeenLastCalledWith("abcdefgh12345678", "The peer refused the file", "out");
+
+    let release!: () => void;
+    const sending = t.a.sendFile({ id: "abcdefgh87654321", name: "b.txt", mime: "text/plain", size: 5, timestamp: 2 }, (async function* () {
+      await new Promise<void>((resolve) => (release = resolve));
+      yield utf8Encode("abcde");
+    })());
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    // The connection drops: the channel closes and the data link's close detaches the link, as a WebRTC close does.
+    t.ca.close();
+    (t.a as unknown as { detach(): void }).detach();
+    release();
+    await expect(sending).rejects.toThrow("Connection lost");
+    expect(onFileFailed).toHaveBeenLastCalledWith("abcdefgh87654321", "Connection lost", "out");
+  });
+
   it("re-announces services on the link and in Pkarr, and a hang-up closes everything", async () => {
     let services = [{ id: "a", type: "a" }];
     const t = legacyPair([{ getServices: () => services }, {}]);
@@ -1421,15 +1482,16 @@ describe("changing transport on an open session", () => {
 
   /**
    * Two links open over WebRTC that can also reach each other over iroh, through an in-memory "network". The frame kinds
-   * in `held` that A sends on iroh wait until `release()`.
+   * in `held` that A sends on iroh wait until `release()`. `sideB` is B's alone, over `side`.
    */
-  function switchable(dialFails = false, side: Side = {}, held = new Set<string>()) {
+  function switchable(dialFails = false, side: Side = {}, held = new Set<string>(), sideB: Side = {}) {
     const invitation = createLink();
     const onPairingStateA = vi.fn(), onPairingStateB = vi.fn(), onMessageB = vi.fn(), onPeerNickB = vi.fn();
     const onReactionB = vi.fn(async () => true), onPinB = vi.fn(async () => true), onMessageEditB = vi.fn(async () => true);
+    const onGroupFrameB = vi.fn(), onGroupsSupportB = vi.fn();
     const links = [
       makeLink(invitation.mine, { ...side, native: { preferred: "webrtc/1", fallback: true }, events: { onMessage: vi.fn(), onPairingState: onPairingStateA } }),
-      makeLink(invitation.invite, { ...side, native: { preferred: "webrtc/1", fallback: true }, events: { onMessage: onMessageB, onPairingState: onPairingStateB, onPeerNick: onPeerNickB, onReaction: onReactionB, onPin: onPinB, onMessageEdit: onMessageEditB } }),
+      makeLink(invitation.invite, { ...side, ...sideB, native: { preferred: "webrtc/1", fallback: true }, events: { onMessage: onMessageB, onPairingState: onPairingStateB, onPeerNick: onPeerNickB, onReaction: onReactionB, onPin: onPinB, onMessageEdit: onMessageEditB, onGroupFrame: onGroupFrameB, onGroupsSupport: onGroupsSupportB } }),
     ];
     const waiting: (() => void)[] = [];
     const hold = (end: FrameChannel) => {
@@ -1460,7 +1522,7 @@ describe("changing transport on an open session", () => {
     (links[0] as unknown as Internal).attach(ca);
     (links[1] as unknown as Internal).attach(cb);
     const release = () => { held.clear(); for (const send of waiting.splice(0)) send(); };
-    return { a: links[0], b: links[1], ca, cb, dials, iroh, onPairingStateA, onPairingStateB, onMessageB, onPeerNickB, onReactionB, onPinB, onMessageEditB, release };
+    return { a: links[0], b: links[1], ca, cb, dials, iroh, onPairingStateA, onPairingStateB, onMessageB, onPeerNickB, onReactionB, onPinB, onMessageEditB, onGroupFrameB, onGroupsSupportB, release };
   }
   const transportOf = (state: ReturnType<typeof vi.fn>) => state.mock.lastCall?.[0]?.transport;
 
@@ -1597,6 +1659,40 @@ describe("changing transport on an open session", () => {
     t.release();
     await vi.waitFor(() => expect(t.b.supportsReactions).toBe(true));
     expect([t.onReactionB, t.onPinB, t.onMessageEditB].map(f => f.mock.calls.length)).toEqual([1, 1, 1]);
+  });
+
+  it("a group's frames the member sent on the old session are read while it retires, and nothing else of the group's upkeep", async () => {
+    const t = switchable(false, { groupsSupport: true });
+    await vi.waitFor(() => expect(t.b.groupsSupport).toBe(true));
+    const g = "g".repeat(22);
+    t.ca.send(JSON.stringify({ t: "group-msg", g, n: 0 }));
+    await vi.waitFor(() => expect(t.onGroupFrameB).toHaveBeenCalledTimes(1));
+    await t.a.setTransportPreference("iroh/1", false);
+    await vi.waitFor(() => { expect(transportOf(t.onPairingStateA)).toBe("iroh/1"); expect(transportOf(t.onPairingStateB)).toBe("iroh/1"); });
+    // B moved; A's last frames on WebRTC come now: a message, a reaction, an edit, a pin, its sync and its typing.
+    const kinds = ["group-msg", "group-react", "group-edit", "group-pin", "group-sync", "group-typing"];
+    kinds.forEach((kind, n) => t.ca.send(JSON.stringify({ t: kind, g, n: n + 1 })));
+    // Not a group's frame: what the contact says of its groups is the session's, and the old one's word is not read.
+    t.ca.send(JSON.stringify({ t: "paired-groups", v: [2] }));
+    const barrier = newId();
+    t.ca.send(JSON.stringify({ t: "paired-message", id: barrier, ts: 1, m: "barrier" }));
+    await vi.waitFor(() => expect(t.onMessageB).toHaveBeenCalledWith(expect.objectContaining({ id: barrier })));
+    expect(t.onGroupFrameB.mock.calls.slice(1).map(([frame]) => frame)).toEqual(kinds.map((kind, n) => ({ t: kind, g, n: n + 1 })));
+    expect(t.b.groupsSupport).toBe(true);
+    expect(t.onGroupsSupportB).not.toHaveBeenCalledWith(false);
+  });
+
+  it("a group frame on the old session is still dropped when the contact never said groups", async () => {
+    const t = switchable(false, {}, new Set(), { groupsSupport: true });
+    await vi.waitFor(() => expect(t.a.isDataLinkOpen && t.b.isDataLinkOpen).toBe(true));
+    expect(t.b.groupsSupport).toBe(false);
+    await t.a.setTransportPreference("iroh/1", false);
+    await vi.waitFor(() => { expect(transportOf(t.onPairingStateA)).toBe("iroh/1"); expect(transportOf(t.onPairingStateB)).toBe("iroh/1"); });
+    t.ca.send(JSON.stringify({ t: "group-msg", g: "g".repeat(22), n: 1 }));
+    const barrier = newId();
+    t.ca.send(JSON.stringify({ t: "paired-message", id: barrier, ts: 1, m: "barrier" }));
+    await vi.waitFor(() => expect(t.onMessageB).toHaveBeenCalledWith(expect.objectContaining({ id: barrier })));
+    expect(t.onGroupFrameB).not.toHaveBeenCalled();
   });
 });
 

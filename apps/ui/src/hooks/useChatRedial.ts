@@ -63,8 +63,9 @@ export function redialView(state: typeof engine.state, linkId: string): RedialVi
     && pair?.status !== "confirm" && pair?.status !== "waiting" && !pair?.transitionTarget
     && link.deliveryMode !== "dht" && link.dhtDelivery?.peerMode !== "dht"
     && !(state?.settings.relayOnly === true && link.runnableTransports?.length === 0);
+  // A drop dated after now (the clock set back since) holds nothing: the clock would keep it for the whole step.
   const closed = closedAt(link);
-  return { ...view, due, notBefore: closed ? closed + REDIAL_AFTER_DROP_MS : 0 };
+  return { ...view, due, notBefore: closed && closed <= Date.now() ? closed + REDIAL_AFTER_DROP_MS : 0 };
 }
 
 /** The wait after `failures` dials in a row that did not go live. */
@@ -86,8 +87,12 @@ export function useChatRedial(linkId: string | null): void {
     let timer: ReturnType<typeof setTimeout> | undefined, timerAt = 0;
     const inSight = () => document.visibilityState === "visible" && navigator.onLine !== false;
     const clear = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
-    // When the next dial may go, by the wait, the gap between dials and a drop just now.
-    const nextAt = (view: RedialView) => Math.max(lastAt + Math.max(redialWait(failures), lastAt ? REDIAL_MIN_GAP_MS : 0), view.notBefore);
+    // When the next dial may go, by the wait, the gap between dials and a drop just now. A last dial dated after now
+    // (the clock set back since) holds nothing, as in the engine's own dials: the wait would last the whole step.
+    const nextAt = (view: RedialView) => {
+      if (lastAt > Date.now()) lastAt = 0;
+      return Math.max(lastAt + Math.max(redialWait(failures), lastAt ? REDIAL_MIN_GAP_MS : 0), view.notBefore);
+    };
     const consider = () => {
       if (stopped) return;
       const view = redialView(engine.state, linkId);

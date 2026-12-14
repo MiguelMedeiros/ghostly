@@ -28,7 +28,7 @@ vi.mock("../../lib/apps/broker", async (actual) => ({
 const REF = "pubkeyalpha/notes";
 const ENTRY = { ref: REF, digest: "d", version: "1.2.0", title: "Notes", permissions: ["chat"], entry: "<p>notes</p>" } satisfies AppEntry;
 const REVOKED = [{ ref: REF, digest: "d", run: { status: "revoked" } }];
-const REMOVED = [{ ref: REF, digest: "d", run: { status: "removed", by: [{ name: "Main store" }] } }];
+const REMOVED = [{ ref: REF, digest: "d", run: { status: "removed", by: [{ store: "s", name: "Main store" }] } }];
 const UNINSTALLED: typeof REVOKED = [];
 const FINE = [{ ref: REF, digest: "d", run: { status: "ok" } }];
 

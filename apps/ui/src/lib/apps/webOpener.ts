@@ -3,12 +3,13 @@
  * then the app in its sandboxed frame. In a 1:1 chat it runs in that chat's panel (`running.ts`, ChatAppPanel.tsx):
  * beside the chat on a wide screen, over it on a phone, with the contact and the connection in its header. Opened
  * again in the same chat, it is shown as it was. Opened alone (the Apps page), it is full screen with the client's own
- * bar above it (the app's name and Close), outside the frame. Its manifest's `view` says which: a `full` app covers the
+ * bar above it (the app's name, whose app it is, and Close), outside the frame. Its manifest's `view` says which: a `full` app covers the
  * whole chat too, never beside it; a `chat` app opens in a chat only (the Apps page asks which one).
  *
  * Each app it runs is registered (`registerRunningApp`): a version found revoked, or removed without Run anyway, is
  * stopped there, and its place says why until the person closes it (WISP 1200 § Takedowns).
  */
+import { appFingerprint, appRefPublisher } from "@ghostly/core";
 import { runnerFor, startApp, type AppStopReason, type AppView, type RunningApp } from "./broker";
 import { appSlot, chatApp, isNewestChoice, noteChoice, pressTurn, setChatApp, updateChatApp } from "./running";
 import { runnerPolicy } from "./runnerCheck";
@@ -16,11 +17,14 @@ import { CHAT_CLOSED, chatDeletedSince, LOCKED, lockedSince, registerRunningApp,
 import type { AppsPlatform, LinkedFilesHost } from "../platform";
 import { openLayer } from "../layerHistory";
 import { ownDirection } from "../ownDirection";
+import { callWindowOn, onCallWindowShown } from "../serviceWindows";
 
 export interface WebOpenerOptions {
   apps: () => AppsPlatform | null | undefined;
   /** "Close", in the person's language. */
   closeLabel: () => string;
+  /** "App by <fingerprint>", in the person's language: under the title of an app opened alone. */
+  appByLabel?: (fingerprint: string) => string;
   /** "Chess was stopped: its maker revoked this version", in the person's language (an app opened alone). */
   stoppedLabel?: (title: string, takedown: AppTakedown) => string;
   /** "Open again", in the person's language: under an app opened alone that the watchdog stopped. */
@@ -46,7 +50,14 @@ function warnStop(title: string, reason: AppStopReason): AppTakedown | null {
   return reason === "unresponsive" || reason === "focus" ? { why: reason } : { why: "failed" };
 }
 
-export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, openAgainLabel, errorText, nameIn, onStop, linkedFiles }: WebOpenerOptions): AppOpener {
+/** A stand-in for the fingerprint while the line is translated: it goes back in as an element of its own. */
+const FINGERPRINT = "\u0001";
+/** The generic mark of an app (AppIcon's `AppGlyph`), drawn by the client. */
+const APP_GLYPH = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><path d="M17 13.5v7M13.5 17h7"/></svg>`;
+/** Each layer's own ids, for its name (`aria-labelledby`). */
+let layerIds = 0;
+
+export function webOpener({ apps, closeLabel, appByLabel = (fingerprint) => `App by ${fingerprint}`, stoppedLabel = (title) => title, openAgainLabel, errorText, nameIn, onStop, linkedFiles }: WebOpenerOptions): AppOpener {
   /** The layer of each app open alone, by app and chat: the same one opened again is shown as it is. */
   const alone = new Map<string, HTMLElement>();
   /** The layers open alone, bottom to top, each with what it made inert: only the top one is live. */
@@ -162,12 +173,14 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
     // Another app opened alone, pressed after this one and up while this one was on its way, is what the person wants
     // now: this one starts nothing, nor lands over it. A newer one refused meanwhile chose nothing: this one still opens.
     if (turn < aloneShown) return "superseded";
+    // Drawn over the whole app, a call's windows too: not over a call on screen, ringing or on (one that comes later
+    // hides it, below), as a contact's shared app does not. Its Open was pressed before the call came, or during it.
+    if (callWindowOn()) throw new Error("call-on: A call is on screen");
     aloneShown = turn;
     const before = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     const overlay = document.createElement("div");
     overlay.setAttribute("role", "dialog");
     overlay.setAttribute("aria-modal", "true");
-    overlay.setAttribute("aria-label", entry.title);
     overlay.setAttribute("data-testid", "mini-app");
     overlay.setAttribute("data-place", "alone");
     // `app-alone`: on a touch screen it ends where the keyboard starts (index.css), or the app's field is under it.
@@ -176,11 +189,38 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
     // `alone-bar`: on a phone the layer covers the whole screen, status bar included, so the bar starts below the clock
     // and the notch (index.css), or Close sits under them and cannot be pressed (the installed web app on an iPhone).
     bar.className = "alone-bar flex items-center gap-2 border-b border-border px-3 py-2 text-sm";
+    // The app's title is any words its publisher chose ("Ghostly", "Security check"): the bar, the only line the client
+    // draws above the app, also says it is an app and whose, by its publisher's fingerprint as the install screen shows
+    // it, and so does the layer's name. The generic app mark, never the app's own icon, which its publisher drew.
+    const id = `mini-app-${++layerIds}`;
+    const mark = document.createElement("span");
+    mark.setAttribute("aria-hidden", "true");
+    mark.className = "shrink-0 grid place-items-center w-7 h-7 rounded-lg bg-accent/15 text-accent";
+    mark.innerHTML = APP_GLYPH;
+    const names = document.createElement("div");
+    names.className = "min-w-0 flex-1";
     const title = document.createElement("span");
-    title.className = "text-match-parent flex-1 truncate font-medium";
+    title.id = `${id}-title`;
+    title.className = "text-match-parent block truncate font-medium";
     title.setAttribute("data-testid", "mini-app-title");
     title.dir = "auto";
     title.textContent = entry.title;
+    const by = document.createElement("span");
+    by.id = `${id}-by`;
+    by.className = "block truncate text-[12px] leading-tight text-text-secondary";
+    by.setAttribute("data-testid", "mini-app-by");
+    appByLabel(FINGERPRINT).split(FINGERPRINT).forEach((part, i) => {
+      if (i > 0) {
+        const fingerprint = document.createElement("bdi");
+        fingerprint.dir = "ltr";
+        fingerprint.className = "font-mono tracking-wide";
+        fingerprint.textContent = appFingerprint(appRefPublisher(ref));
+        by.append(fingerprint);
+      }
+      if (part) by.append(part);
+    });
+    names.append(title, by);
+    overlay.setAttribute("aria-labelledby", `${title.id} ${by.id}`);
     const close = document.createElement("button");
     close.type = "button";
     close.className = "min-h-11 rounded px-3 py-1 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
@@ -192,7 +232,7 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
     // was not read out.
     const said = document.createElement("div");
     said.setAttribute("role", "status");
-    bar.append(title, close);
+    bar.append(mark, names, close);
     overlay.append(bar, box, said);
     // The app's shell (App.tsx), not the whole page: the lock screen, drawn above the app, must still take a password.
     // An app already open alone goes under this one, inert too: covered, it gets no Tab, no keys and no file sheet.
@@ -205,12 +245,34 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
     close.focus({ preventScroll: true });
     // Back (Android's back gesture) closes it, as it does every dialog and sheet: without an entry of its own, Back moved
     // the page under it to the one before, the app stayed on top, and Close then left the focus nowhere.
-    const closed = openLayer(() => end());
+    let closed = openLayer(() => end());
+    // A call that rings or starts is drawn in the shell this layer made inert, under it: the app makes way for it, or
+    // the call could be neither seen nor answered. It is the person's own app, not a contact's: hidden, not stopped (an
+    // unsaved edit, a game in progress stays), with what it made inert live again, and back as it was once no call's
+    // window is on screen (the ringing declined or missed; answered, once the call ends). Hidden, Back closes nothing
+    // of it: the person cannot see it.
+    let hidden = false;
+    const hide = () => {
+      if (hidden || !overlay.isConnected) return;
+      hidden = true;
+      overlay.hidden = true;
+      for (const node of layer.under) node.inert = false;
+      closed();
+    };
+    const show = () => {
+      if (!hidden || !overlay.isConnected) return;
+      hidden = false;
+      overlay.hidden = false;
+      for (const node of layer.under) node.inert = true;
+      closed = openLayer(() => end());
+    };
+    const madeWay = onCallWindowShown(hide, show);
 
     /** Its stopped layer, registered until it goes as a running app is (`onStop` below). */
     let release = () => {};
     const dismiss = () => {
       release();
+      madeWay();
       closed();
       // One that goes from under another (stopped, taken down) leaves what it made inert to the one above it.
       const at = stack.indexOf(layer);
@@ -220,6 +282,8 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
       else for (const node of layer.under) node.inert = false;
       overlay.remove();
       if (alone.get(place) === overlay) alone.delete(place);
+      // Gone while hidden (the profile locked, taken down): the focus is the call's, where it stays.
+      if (hidden) return;
       const row = document.querySelector<HTMLElement>(`[data-testid=installed-app][data-ref="${CSS.escape(ref)}"] [data-testid=installed-app-open]`);
       (before?.isConnected ? before : row)?.focus({ preventScroll: true });
     };
@@ -266,7 +330,9 @@ export function webOpener({ apps, closeLabel, stoppedLabel = (title) => title, o
             // The layer stays until the app can start: a failure is said under the button, not on the page under it.
             // Closed meanwhile: it stays closed.
             const replace = () => { if (!overlay.isConnected) throw new Error("closed while it opened again"); dismiss(); };
-            start(ref, linkId, options, replace).catch((error: unknown) => {
+            // A new run, of the version installed now: Run anyway was the person's for the one that stopped. A version a
+            // store removed is refused with its store's line, and the person decides again from its details.
+            start(ref, linkId, { ...options, runAnyway: false }, replace).catch((error: unknown) => {
               console.warn(`[apps] ${entry.title} did not open again`, error);
               if (!overlay.isConnected) return;
               again.removeAttribute("aria-busy");
