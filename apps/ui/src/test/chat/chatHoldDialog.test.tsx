@@ -1,5 +1,6 @@
 import { screen, within, act } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { HOLD_LIMITS } from "@ghostly/core";
 import { ChatHoldDialog, ChatHoldLine } from "../../components/ChatHoldDialog";
 import type { PeerHoldState, PeerLinkState } from "../../lib/platform";
 import { renderApp } from "../render";
@@ -71,7 +72,7 @@ describe("a chat's hold dialog, Save", () => {
    */
 
   const MB = 1024 * 1024;
-  const hold: PeerHoldState = { enabled: false, storage: true, canHold: true, outstanding: 0, bytes: 0, maxBytes: 64 * MB, maxItems: 64, ttlMs: 7 * 86_400_000, refused: 0 };
+  const hold: PeerHoldState = { enabled: false, storage: true, canHold: true, outstanding: 0, bytes: 0, maxBytes: 64 * MB, maxItems: 64, ttlMs: HOLD_LIMITS.ttlMs, refused: 0 };
   const peer = { hold, dataLink: "open" } as PeerLinkState;
 
   it("keeps the focus while it saves, takes no second press, and keeps it when the save is refused", async () => {
@@ -105,6 +106,34 @@ describe("a chat's hold dialog, Save", () => {
     expect(save).not.toHaveAttribute("aria-busy");
     expect(save).toHaveTextContent("Save");
     expect(save).toHaveFocus();
+  });
+
+  // The engine holds any file up to one bundle (HOLD_LIMITS.maxBundleBytes), a PDF or a voice message too, and nothing
+  // larger, a picture neither: the dialog said "Text, pictures and payment requests" (1.17.4).
+  it("names what is held as the engine holds it: files and voice messages up to 8 MB, in the app's language", () => {
+    renderApp(<ChatHoldDialog peer={peer} name="Ana" onSave={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId("chat-hold")).toHaveTextContent("Text, files and voice messages up to 8 MB, and payment requests; never ecash.");
+  });
+
+  it("says the size in the app's own unit", () => {
+    renderApp(<ChatHoldDialog peer={peer} name="Ana" onSave={vi.fn()} onClose={vi.fn()} />, { language: "fr" });
+    expect(screen.getByTestId("chat-hold")).toHaveTextContent("jusqu'à 8 Mo");
+  });
+
+  // An item's expiry is set when it is held, one lifetime (HOLD_LIMITS.ttlMs) after it is sent, and never moved; only the
+  // sender republishes where it waits, so staying offline can end it sooner. The dialog said it could be picked up
+  // "until seven days after you were last online", which no sender's renewal ever gives.
+  const days = HOLD_LIMITS.ttlMs / 86_400_000;
+  it("says how long an item waits as the engine keeps it: from when it is sent, less if you stay offline", () => {
+    renderApp(<ChatHoldDialog peer={peer} name="Ana" onSave={vi.fn()} onClose={vi.fn()} />);
+    const dialog = screen.getByTestId("chat-hold");
+    expect(dialog).toHaveTextContent(`for up to ${days} days after you send it, less if you stay offline.`);
+    expect(dialog).not.toHaveTextContent(/last online/);
+  });
+
+  it("counts those days from the engine's lifetime before the chat's hold state is known", () => {
+    renderApp(<ChatHoldDialog peer={{ dataLink: "open" } as PeerLinkState} name="Ana" onSave={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId("chat-hold")).toHaveTextContent(`for up to ${days} days after you send it`);
   });
 
   it("stays disabled until the switch changes", async () => {

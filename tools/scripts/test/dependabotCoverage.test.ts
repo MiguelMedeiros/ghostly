@@ -3,22 +3,41 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * A folder with a lockfile (or a Dockerfile) of its own that .github/dependabot.yml does not list gets no update
- * pull request, and its advisories pile up unseen. This holds the file to the tree: every lockfile and Dockerfile is
- * under a `directory` of its ecosystem, and every `directory` it lists exists (a moved folder is caught here).
+ * A folder with a lockfile (or a Dockerfile, or a Gradle build) of its own that .github/dependabot.yml does not list
+ * gets no update pull request, and its advisories pile up unseen. This holds the file to the tree: every lockfile,
+ * Dockerfile and Gradle build is under a `directory` of its ecosystem, and every `directory` it lists exists (a moved
+ * folder is caught here).
  */
 const root = resolve(import.meta.dirname, "../../..");
 
-const ECOSYSTEM: Record<string, string> = { "package-lock.json": "npm", "Cargo.lock": "cargo", Dockerfile: "docker" };
+/** A Gradle build is its settings file's folder: Dependabot reads the subprojects (app/, buildSrc/) from there. */
+const ECOSYSTEM: Record<string, string> = {
+  "package-lock.json": "npm",
+  "Cargo.lock": "cargo",
+  Dockerfile: "docker",
+  "settings.gradle": "gradle",
+  "settings.gradle.kts": "gradle",
+};
 /** Folders made by an install or a build: no checkout has them. */
 const MADE = new Set(["node_modules", "target", "dist", "build", "out"]);
 
-/** Every lockfile and Dockerfile of the tree, as `<ecosystem> /<folder>`. */
+/** Every lockfile, Dockerfile and Gradle build of the tree, as `<ecosystem> /<folder>`. */
 function manifests(dir = root, folder = ""): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     if (entry.isDirectory()) return MADE.has(entry.name) || entry.name.startsWith(".") ? [] : manifests(join(dir, entry.name), `${folder}/${entry.name}`);
     return ECOSYSTEM[entry.name] ? [`${ECOSYSTEM[entry.name]} ${folder || "/"}`] : [];
   });
+}
+
+/**
+ * The repository's own composite actions, as `github-actions /.github/actions/<name>`. `directory: /` reads only
+ * .github/workflows and a root action.yml: an action in a folder of its own is read only when that folder is listed.
+ */
+function compositeActions(): string[] {
+  const actions = join(root, ".github/actions");
+  return readdirSync(actions, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && ["action.yml", "action.yaml"].some((file) => existsSync(join(actions, entry.name, file))))
+    .map((entry) => `github-actions /.github/actions/${entry.name}`);
 }
 
 /** Every `<ecosystem> <directory>` the configuration lists. */
@@ -78,8 +97,13 @@ describe("Dependabot's configuration", () => {
     expect(watched(sample)).toEqual(["npm /", "docker /apps/web", "docker /apps/website"]);
   });
 
-  it("watches every lockfile and Dockerfile in the repository", () => {
+  it("watches every lockfile, Dockerfile and Gradle build in the repository", () => {
     expect(manifests().filter((m) => !config.includes(m))).toEqual([]);
+  });
+
+  it("watches every composite action of the repository", () => {
+    expect(compositeActions().length).toBeGreaterThan(0);
+    expect(compositeActions().filter((m) => !config.includes(m))).toEqual([]);
   });
 
   it("leaves a Node image on the major its Dockerfile names", () => {

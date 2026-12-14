@@ -108,7 +108,7 @@ const switchable = (link: LinkView | undefined): boolean => !link || link.delive
  */
 function expire(ctx: ApiContext, linkId: string): void {
   const opened = (links: readonly LinkView[]) => switchable(links.find((l) => l.id === linkId));
-  if (!opened(state(ctx).links)) {
+  if (!switchable(node(ctx).chatView(linkId))) {
     const off = ctx.hub.onState((s) => { if (opened(s.links)) { stopWait(ctx, linkId); expire(ctx, linkId); } });
     timersOf(ctx).set(linkId, off);
     return;
@@ -135,8 +135,8 @@ export function holdEnds(ctx: ApiContext, linkId: string): number | null {
 /** Keeps the chat off its direct link for `minutes` (again: from now). */
 export function holdChat(ctx: ApiContext, link: LinkView, minutes: number): Promise<number> {
   return inTurn(ctx, link.id, async () => {
-    // As the chat is now: a change to its hold that ran first may have moved it.
-    const now = state(ctx).links.find((l) => l.id === link.id) ?? link;
+    // As the chat is now: a change to its hold that ran first may have moved it. Its view alone, as below.
+    const now = node(ctx).chatView(link.id) ?? link;
     const held = readHolds(ctx)[link.id];
     if (now.deliveryMode === "dht" && !held) throw new CliError("refused", "This chat is on DHT only already, by its own choice: chat transport auto leaves it");
     if (!now.profile) throw new CliError("unavailable", "A chat of the older protocol has no DHT only");
@@ -165,12 +165,32 @@ export function releaseHold(ctx: ApiContext, linkId: string, reason: "expired" |
   return inTurn(ctx, linkId, async () => {
     if (!readHolds(ctx)[linkId]) return false;
     stopWait(ctx, linkId);
-    const link = state(ctx).links.find((l) => l.id === linkId);
+    // That chat's view alone: `chat connect`, `transport` and `disconnect --hold` built every chat's for it.
+    const link = node(ctx).chatView(linkId);
     if (!chosen && link?.deliveryMode === "dht") await node(ctx).setDeliveryMode({ linkId, mode: "stream" });
     editHold(ctx, linkId, null);
     ctx.hub.emit("chat.released", `chat.released:${linkId}:${Date.now()}`, { chat: linkId, reason });
     return true;
   });
+}
+
+/**
+ * A transport chosen for the chat (`chat transport`, the engine's `setChatTransport` / `setDeliveryMode`): a hold on
+ * it ends (`lifted`, the choice stays) once the chat is off DHT only, also when the choice is refused after that. A
+ * native one whose listener could not start (Iroh's relay out of reach) was refused once the engine had taken the chat
+ * off DHT only, which it keeps (it only puts the transport chosen before back): the hold stayed, and `chat show` said
+ * `heldUntil` and DHT-only notices on a live chat until its time ran out. One refused with the chat still on DHT only
+ * changed nothing, and the hold stays. Read as the engine has the chat after the call.
+ */
+export async function chooseTransport<T>(ctx: ApiContext, linkId: string, choose: () => Promise<T>): Promise<T> {
+  let chosen = false;
+  try {
+    const result = await choose();
+    chosen = true;
+    return result;
+  } finally {
+    if (chosen || node(ctx).chatView(linkId)?.deliveryMode !== "dht") await releaseHold(ctx, linkId, "lifted", true);
+  }
 }
 
 /**
