@@ -212,7 +212,7 @@ describe("Settings, Network: Iroh relays", () => {
     await user.clear(field);
     await user.type(field, long);
     await user.click(screen.getByTestId("network-save"));
-    expect(field).toHaveAccessibleDescription(`Use um endereço de relay mais curto: ${long}`);
+    expect(field).toHaveAccessibleDescription(`Use um endereço de relay mais curto: https://${"a".repeat(32)}…`);
     expect(field).toHaveFocus();
     await user.clear(field);
     await user.type(field, DEFAULTS.join("\n"));
@@ -220,7 +220,7 @@ describe("Settings, Network: Iroh relays", () => {
     const longWss = `wss://${"a".repeat(60)}.example.com/${"p".repeat(60)}`;
     await user.type(hyperdht, longWss);
     await user.click(screen.getByTestId("network-save"));
-    expect(hyperdht).toHaveAccessibleDescription(`Use um endereço de relay mais curto: ${longWss}`);
+    expect(hyperdht).toHaveAccessibleDescription(`Use um endereço de relay mais curto: wss://${"a".repeat(32)}…`);
   });
 
   // Two relays pasted on one line with a comma: `new URL` takes one host with a comma, a relay that never resolves.

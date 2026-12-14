@@ -338,13 +338,16 @@ export class CallManager {
     this.held.delete(chat);
     this.bursts.delete(chat);
     const link = this.link(chat);
+    // The contact blocked, or the chat removed, while their call that this one replaces ended (`yieldTo`): endBlocked
+    // found no call to end then, and their hang-up is no longer heard. Nothing rings.
+    if (!link || link.blocked) return;
     // At the default rate: auto-answer's rate is its own answers' (below), not that of a call answered by hand.
     const call = this.add(chat, "in", DEFAULT_RATE);
     call.offer = offer;
     call.video = signalHasVideo(offer);
     // Unanswered, an offer goes stale: the contact's app has given up or will, and answering it would be refused.
     this.arm(call, Math.max(1000, callSignalHeardAt(offer) + CALL_SIGNAL_MAX_AGE_MS - this.now), "missed", false);
-    this.host.emit("call.incoming", `call.incoming:${call.id}`, { call: call.id, chat, name: link ? nameOf(link) : null, video: call.video, auto: this.autoFor(chat) });
+    this.host.emit("call.incoming", `call.incoming:${call.id}`, { call: call.id, chat, name: nameOf(link), video: call.video, auto: this.autoFor(chat) });
     this.prepare(call);
     if (this.host.answers !== false && this.autoFor(chat)) {
       void this.answer(call.id, { rate: this.auto.rate }).catch((error) => process.stderr.write(`ghostly: auto-answer failed: ${error instanceof Error ? error.message : String(error)}\n`));

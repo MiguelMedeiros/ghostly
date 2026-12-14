@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { APP_PREFIXES, APP_STORE_LIMITS, canonicalJsonBytes, signAppObject, signAppRevocation, type AppStoreIndex, type SignedAppRevocation } from "@ghostly/core";
+import { APP_PREFIXES, APP_STATEMENT_LIMITS, APP_STORE_LIMITS, canonicalJsonBytes, signAppObject, signAppRevocation, type AppStoreIndex, type SignedAppRevocation } from "@ghostly/core";
 import { FakeNet, NOW_S, STORE_KEY, STORE_URL, apps, emptyProfile, keyOf, signer, storeFiles } from "./appsSupport";
 // covers: apps.engine.stores
 
@@ -144,7 +144,7 @@ describe("reading a store's index", () => {
 
   it("holds a bounded number of checked revocations, the one read longest ago dropped first", () => {
     const store = apps(net) as unknown as { checkedRevocations: { has(id: string): boolean; add(id: string): void }; storeRevocations: Set<string> };
-    const max = 4 * APP_STORE_LIMITS.revoked;
+    const max = 4 * APP_STORE_LIMITS.revoked + 4 * APP_STATEMENT_LIMITS.revocations;
     for (let i = 0; i < max; i++) store.checkedRevocations.add(`id-${i}`);
     expect(store.checkedRevocations.has("id-0"), "read again: now the newest").toBe(true);
     store.checkedRevocations.add("one more");

@@ -143,7 +143,7 @@ export const UNIT_PROJECTS = [
       "{eslint.config.mjs,tools/eslint/**}": ["eslintRules"],
       // The relays' servers run in their own folder (`spawn(process.execPath, ["server.mjs"], { cwd })`): no import.
       "infra/services/{push-relay,hyperdht-relay}/server.mjs": ["relayListen", "relayLogWriteError", "relaySettings", "relayStop"],
-      "infra/services/pkarr-relay/server.mjs": ["pkarrRelay"],
+      "{infra/services/pkarr-relay/server.mjs,packages/core/test/vectors/turn-record.json}": ["pkarrRelay"],
       "infra/services/hyperdht-relay/README.md": ["hyperdhtRelayLimitLines"],
       "infra/services/hyperdht-relay/{Dockerfile,docker-compose.yml}": ["relaySettings"],
       "apps/desktop/gen/android/app/src/main/AndroidManifest.xml": ["androidConfigChanges", "androidTaskAffinity"],
