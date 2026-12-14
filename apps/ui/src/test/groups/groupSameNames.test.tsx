@@ -3,7 +3,7 @@ import { Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { sanitizeNick } from "@ghostly/core";
 import type { GroupMemberView, GroupView, StoredMessage } from "@ghostly/browser/shared/types";
-import { authorName, formerName, memberName, sameNamed } from "../../lib/groups";
+import { authorName, authorRoster, formerName, memberName, sameNamed } from "../../lib/groups";
 import { GroupChat } from "../../pages/GroupChat";
 import { fakeEngine, groupView } from "../fakeEngine";
 import { renderApp } from "../render";
@@ -103,6 +103,27 @@ describe("a group's members with one name", () => {
     expect(sameNamed([member(ADMIN, "Алиса", "admin"), member(OTHER, "Алиса")]).size).toBe(2);
   });
 
+  it("are told apart whatever look-alike of Armenian, Lisu, Cherokee, Coptic or small capitals a name swaps in, or letter of another script it adds", () => {
+    // Armenian ս, Lisu ꓟ, Cherokee Ꮇ and its small ꮇ, small capitals, Coptic ⲟ, a Malayalam ഠ after the name.
+    const lookalikes = ["Migսel", "ꓟiguel", "Ꮇiguel", "ꮇiguel", "ᴍɪɢᴜᴇʟ", "Migueⲟ", "Miguelഠ", "Miguഠel"];
+    for (const nick of lookalikes) {
+      expect(sanitizeNick(nick)).toBe(nick);
+      const roster = [member(ADMIN, nick === "Migueⲟ" ? "Migueo" : "Miguel", "admin"), member(OTHER, nick)];
+      expect([...sameNamed(roster)], nick).toEqual([ADMIN, OTHER]);
+      expect(authorName({ members: roster }, OTHER)).toBe(apart(nick, "0th3r9"));
+      expect(authorName({ members: authorRoster(roster, ADMIN) }, ADMIN), nick).toBe(apart(roster[0]!.nick!, "adm1n0"));
+    }
+    // A name written in Latin with Han, kana or Hangul beside it keeps them; one in another script alone reads as it is.
+    expect(sameNamed([member(ADMIN, "Taro", "admin"), member(OTHER, "Taro 太郎")]).size).toBe(0);
+    expect(sameNamed([member(ADMIN, "Min", "admin"), member(OTHER, "Min 민")]).size).toBe(0);
+    expect(sameNamed([member(ADMIN, "Միգել", "admin"), member(OTHER, "Miguel")]).size).toBe(0);
+  });
+
+  it("a name in another script keeps being told apart when a look-alike Latin letter, or a typed key end, is mixed in", () => {
+    const pairs = [["Миша", "Mиша"], ["Ирина", "Иpина"], ["Γιώργος", "Γιώpγος"], ["Иван", "Иван (…0th3r9)"], ["Abc Иса", "Abc Иcа"]];
+    for (const [real, fake] of pairs) expect([...sameNamed([member(ADMIN, real!, "admin"), member(OTHER, fake!)])], fake).toEqual([ADMIN, OTHER]);
+  });
+
   it("a name that copies another member's key end shows only its own, right after the name, however it is padded", async () => {
     // The admin's key ends "adm1n0": a member named "Alice (…adm1n0)" padded with blank Braille to the 64-character cap
     // had its own key's end pushed past where the line above its messages is cut.
@@ -139,6 +160,21 @@ describe("a group's members with one name", () => {
     const community = { ...mesh, profile: "community" as const };
     expect(authorName(community, CAROL_THEN)).toBe(apart("Carol", "c4r0l1"));
     expect(formerName(community, CAROL_THEN, "Carol")).toBe(apart("Carol", "c4r0l1"));
+  });
+
+  it("the chat list's few members (authorRoster) name an author as the whole roster does", () => {
+    const CAROL_THEN = "carolthen".padEnd(46, "y") + "c4r0l1";
+    const crowd = Array.from({ length: 200 }, (_, i) => member(`m${i}`.padEnd(52, "z"), `Member ${i}`));
+    const roster = [member(ME, undefined, "member", true), member(ADMIN, "Alice", "admin"), member(OTHER, "Аlice"), member(CAROL_THEN.replace("then", "now0"), "carol"), ...crowd];
+    const formerNames = { [CAROL_THEN]: "Carol", [GONE]: "Gone" };
+    for (const profile of ["mesh", "community"] as const) {
+      const group = { profile, members: roster, formerNames };
+      for (const key of [ME, ADMIN, OTHER, CAROL_THEN, GONE, "unknown".padEnd(52, "q"), crowd[7]!.key]) {
+        const few = authorRoster(roster, key, formerNames);
+        expect(few.length, key).toBeLessThanOrEqual(2);
+        expect(authorName({ ...group, members: few }, key), `${profile} ${key}`).toBe(authorName(group, key));
+      }
+    }
   });
 
   it("in a community, the admin's messages and those of a member who took the admin's name read apart, the admin's marked", async () => {
@@ -183,6 +219,48 @@ describe("a group's members with one name", () => {
       `${apart("Alice", "0th3r9")} joined`, `${apart("Alice", "adm1n0")} is now the admin`, `${apart("Alice", "adm1n0")} admin renamed the group to “Book club”`,
     ]);
     expect(lines.map(l => !!within(l).queryByTestId("group-event-admin"))).toEqual([false, false, true]);
+  });
+
+  it("a mention reads as the member's name does: a name of more than one word another member shares keeps its key's end, a member named \"You\" is quoted", async () => {
+    const YOU = "you".padEnd(46, "y") + "y0um3m";
+    openChat({ profile: "community", members: [member(ME, undefined, "member", true), member(ADMIN, "Miguel Medeiros", "admin"), member(OTHER, "Miguel Medeiros"), member(YOU, "You")] }, [
+      { ...said("g1", OTHER, "Send the deposit to @Miguel Medeiros please", 0), mentions: [{ k: OTHER, o: 20, l: 16 }] },
+      { ...said("g2", ADMIN, "Ask @You now", 1), mentions: [{ k: YOU, o: 4, l: 4 }] },
+    ]);
+    const chips = await screen.findAllByTestId("mention");
+    expect(chips.map(c => [c.dataset.key, c.textContent])).toEqual([[OTHER, `@${apart("Miguel Medeiros", "0th3r9")}`], [YOU, "@“You”"]]);
+  });
+
+  it("a mention of a member who shares a name keeps their key's end however its text is written: a no-break or zero-width space, a doubled space, a look-alike letter", async () => {
+    const LOOK = "look".padEnd(46, "y") + "l00k4l";
+    const to = (id: string, key: string, written: string, at: number): StoredMessage =>
+      ({ ...said(id, ADMIN, `Ask @${written} now`, at), mentions: [{ k: key, o: 4, l: [...written].length + 1 }] });
+    openChat({ profile: "community", members: [member(ME, undefined, "member", true), member(ADMIN, "Miguel Medeiros", "admin"), member(OTHER, "Miguel Medeiros"), member(LOOK, "Miguel Mеdeiros")] }, [
+      to("g1", OTHER, "Miguel Medeiros", 0),
+      to("g2", OTHER, "Miguel Medei​ros", 1),
+      to("g3", OTHER, "Miguel  Medeiros", 2),
+      to("g4", OTHER, "Miguel Mеdeiros", 3),
+      to("g5", LOOK, "Miguel Medeiros", 4),
+    ]);
+    const chips = await screen.findAllByTestId("mention");
+    expect(chips.map(c => [c.dataset.key, c.textContent])).toEqual([
+      [OTHER, `@${apart("Miguel Medeiros", "0th3r9")}`],
+      [OTHER, `@${apart("Miguel Medeiros", "0th3r9")}`],
+      [OTHER, `@${apart("Miguel Medeiros", "0th3r9")}`],
+      [OTHER, `@${apart("Miguel Mеdeiros", "0th3r9")}`],
+      [LOOK, `@${apart("Miguel Medeiros", "l00k4l")}`],
+    ]);
+  });
+
+  it("a member who takes my name is told apart wherever the roster names them, not only in the chat's bubbles", () => {
+    // The name the engine gives the other members is mine: no caller has to pass it.
+    fakeEngine.update({ settings: { online: true, nick: "Miguel", relays: [], iceServers: [], mints: [], mintsInitialized: true } });
+    const roster = [member(ME, undefined, "member", true), member(ADMIN, "Alice", "admin"), member(OTHER, "miguel")];
+    expect(memberName(roster[2]!, undefined, sameNamed(roster))).toBe(apart("miguel", "0th3r9"));
+    expect(authorName({ members: roster }, OTHER)).toBe(apart("miguel", "0th3r9"));
+    expect(authorName({ members: authorRoster(roster, OTHER) }, OTHER)).toBe(apart("miguel", "0th3r9"));
+    expect(formerName({ profile: "community", members: roster }, GONE, "Miguel")).toBe(apart("Miguel", "g0n3ab"));
+    expect(sameNamed(roster).has(ADMIN)).toBe(false);
   });
 
   it("in a community, a member who took a former member's name reads apart from what the former member wrote", async () => {

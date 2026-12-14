@@ -7,6 +7,7 @@ import { BoardCard } from "../components/tasks/BoardCard";
 import { chosenInForcedColors } from "../components/wallet/ui";
 import { useI18n } from "../contexts/I18nContext";
 import { draftDirection } from "../lib/documentLanguage";
+import { focusLost } from "../lib/focus";
 import { useAppNavigation } from "../hooks/useAppNavigation";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { JUMP_TO } from "../hooks/useJumpTo";
@@ -15,6 +16,7 @@ import { useTaskBoard, type TaskBoardData } from "../hooks/useTaskBoard";
 import { reducedMotion } from "../lib/motion";
 import { radioGroupKeys } from "../lib/radioGroup";
 import { RESULT_TONE, sortRoutines, untilIn } from "../lib/statusCards";
+import { isolate } from "../lib/ownStatus";
 import { getPrefix } from "../lib/storage";
 import { COLUMN_PAGE, boardModel, boardMove, type BoardColumn, type BoardEntry, type BoardGroup, type BoardGrouping, type BoardRoutine } from "../lib/taskBoard";
 
@@ -58,6 +60,13 @@ function Column({ group, name, dot, grouping, board, now, older, onOlder, onOpen
   const titleId = useId();
   const shown = group.tasks.slice(0, limit);
   const rest = group.tasks.length - shown.length;
+  // The last Show more removes itself: the focus goes to the first card it showed, not to the page.
+  const cards = useRef<HTMLDivElement>(null), firstShown = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const at = firstShown.current;
+    firstShown.current = undefined;
+    if (at !== undefined && focusLost()) cards.current?.querySelectorAll<HTMLElement>("[data-board-card]")[at]?.focus();
+  }, [limit]);
 
   // The arrow keys move between cards and columns; Home and End to a column's ends.
   const keys = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -89,13 +98,13 @@ function Column({ group, name, dot, grouping, board, now, older, onOlder, onOpen
           <span data-testid="board-column-count" className="shrink-0 font-normal tabular-nums text-text-muted">{group.tasks.length}</span>
         </h2>
       )}
-      <div data-testid="board-column-cards" className={`flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-contain short:overscroll-auto ${phone ? "px-3 pt-2 pb-4" : "px-1.5 pb-1.5"}`}>
+      <div ref={cards} data-testid="board-column-cards" className={`flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-contain short:overscroll-auto ${phone ? "px-3 pt-2 pb-4" : "px-1.5 pb-1.5"}`}>
         {shown.map((task) => (
           <BoardCard key={task.key} task={task} grouping={grouping} face={board.faceOf(task)} now={now} onOpen={() => onOpen(task)} onOpenPart={onOpen} onKeys={keys} onTag={onTag} />
         ))}
         {!group.tasks.length && <p data-testid="board-column-empty" className="m-0 px-2 py-3 text-center text-xs text-text-muted">{t("cards.board.none")}</p>}
         {rest > 0 && (
-          <button type="button" data-testid="board-column-more" onClick={() => setLimit(limit + COLUMN_PAGE)}
+          <button type="button" data-testid="board-column-more" onClick={() => { firstShown.current = shown.length; setLimit(limit + COLUMN_PAGE); }}
             className="shrink-0 cursor-pointer rounded-lg px-2 py-1.5 text-xs font-medium text-accent hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-accent max-md:min-h-11">
             {t("cards.board.showMore", { count: rest })}
           </button>
@@ -118,7 +127,9 @@ function RoutineLine({ routine, board, onOpen }: { routine: BoardRoutine; board:
   const last = card.lastRun;
   const paused = card.state === "paused";
   const face = board.faceOf(routine);
-  const where = routine.botKey === "me" || routine.bot === routine.chat ? routine.chat : t("cards.board.card.from", { bot: routine.bot, chat: routine.chat });
+  // Each name isolated, in a span of the page's direction: a <bdi> took the first name's (a Latin bot's in Arabic) and
+  // turned "Alice في G" around.
+  const where = routine.botKey === "me" || routine.bot === routine.chat ? isolate(routine.chat) : t("cards.board.card.from", { bot: isolate(routine.bot), chat: isolate(routine.chat) });
   return (
     <li className="m-0 list-none">
       <button type="button" data-testid="board-routine" data-card-id={card.id} data-state={card.state} onClick={onOpen} title={`${card.name} · ${card.schedule}`}
@@ -127,7 +138,7 @@ function RoutineLine({ routine, board, onOpen }: { routine: BoardRoutine; board:
         <bdi className="min-w-0 shrink truncate text-sm text-text-primary">{card.name}</bdi>
         <span className="flex min-w-0 flex-1 items-center gap-1 text-xs text-text-muted">
           {face && <MemberFace face={face} size={14} />}
-          <bdi className="min-w-0 truncate">{where}</bdi>
+          <span data-testid="board-routine-where" className="min-w-0 truncate">{where}</span>
         </span>
         <span className="shrink-0 text-xs text-text-muted">{paused ? t("cards.routine.state.paused") : card.nextRunAt ? untilIn(language)(card.nextRunAt) : card.schedule}</span>
         <span className={`w-3 shrink-0 text-center text-xs font-semibold ${last ? RESULT_TONE[last.result].label : "text-text-muted"}`}>
@@ -163,7 +174,15 @@ export function Tasks() {
   const model = useMemo(() => boardModel(board.tasks, { grouping, filter, tag, now, older, clearedAt, statusWord }), [board.tasks, grouping, filter, tag, now, older, clearedAt, t]);
   // A chosen tag no task on the board carries now (Clear finished took its last one) has no pill to unpick it: it goes.
   if (tag && !model.tags.includes(tag)) setTag(undefined);
-  const clearFinished = () => { const at = Date.now(); writeClearedAt(at); setClearedAt(at); };
+  // Clear finished goes with the tasks it clears: its focus would drop to the page, and the next Tab start from the top.
+  // The next control in its row (Tasks/Routines, or Group by) takes it.
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const clearFinished = () => {
+    const at = Date.now();
+    writeClearedAt(at);
+    flushSync(() => setClearedAt(at));
+    if (focusLost()) toolbarRef.current?.querySelector<HTMLElement>("button:not([tabindex='-1'])")?.focus({ preventScroll: true });
+  };
   const routines = useMemo(() => sortRoutines(board.routines), [board.routines]);
   const nameOf = (group: BoardGroup) => group.label ?? t(`cards.board.column.${group.id as BoardColumn}`);
   const showing = routines.length && (view === "routines" || !board.tasks.length) ? "routines" : "tasks";
@@ -260,7 +279,7 @@ export function Tasks() {
         </div>
       ) : (
         <div data-testid="tasks-scroller" onScrollCapture={fold} className="flex min-h-0 flex-1 flex-col short:overflow-y-auto short:overscroll-y-contain">
-          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-2">
+          <div ref={toolbarRef} className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-2">
             <p data-testid="tasks-summary" className="m-0 text-xs text-text-secondary">{summary}</p>
             {showing === "tasks" && model.finished > 0 && (
               <button type="button" data-testid="tasks-clear-finished" onClick={clearFinished} title={t("cards.board.clearFinishedHint")}
