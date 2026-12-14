@@ -841,6 +841,11 @@ describe("the standby screen", () => {
     expect(screen.queryByTestId("takeover-open")).toBeNull();
     await user.click(screen.getByTestId("takeover-settle-retry"));
     await waitFor(() => expect(fakeEngine.callsTo("deviceTurnCheck")).toContainEqual({ again: true }));
+    // The engine pushes the checking view at once, and Try again goes: the keyboard focus goes to the line, not the page.
+    rerender(<DeviceStandby gate={{ state: "taking", activeDevice: "MacBook" }} />);
+    expect(screen.getByTestId("handoff-line")).toHaveTextContent("Checking which device is active · about 30 seconds");
+    expect(screen.queryByTestId("takeover-settle-retry")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("handoff-line")));
   });
 
   it("fills the window, and offers no Use here while the new device list waits for an answer", async () => {
