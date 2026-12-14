@@ -5,7 +5,8 @@ import { chatJson } from "../src/views";
 import { chatViewOf } from "./support/chatView";
 // covers: headless.cli, chat.paired.block
 
-const BOB = "b".repeat(52), CAROL = "c".repeat(52);
+const BOB = "bwczjndx1xgfd7rqp8m5t3hsk4yzoeiaw6ncb9ruj1xgfd7rqp8o", CAROL = "ps3z8pur1xgfd7rqp8m5t3hsk4yzoeiaw6ncb9ruj1xgfd7rqp8o";
+const DAVE = "o".repeat(52);
 /** An engine that keeps the block list as the real one does (`setContactBlocked`), and marks each chat of a blocked key. */
 function fake() {
   const settings = {} as Settings;
@@ -48,6 +49,14 @@ describe("contact block, unblock and blocked", () => {
     await callApi(ctx, "contact.block", { chat: "carol" });
     expect(await callApi(ctx, "contact.unblock", { chat: CAROL })).toMatchObject({ peer: CAROL, blocked: false });
     expect(await callApi(ctx, "contact.blocked", {})).toEqual({ contacts: [] });
+  });
+
+  it("unblocks a contact with no chat left by its key as a paste leaves it: capitals, a space, a line break", async () => {
+    const { ctx, node } = fake();
+    for (const ref of [DAVE.toUpperCase(), ` ${DAVE}`, `${DAVE}\n`]) {
+      await node.setContactBlocked({ peerPubKeyZ32: DAVE, blocked: true });
+      expect(await callApi(ctx, "contact.unblock", { chat: ref })).toEqual({ peer: DAVE, blocked: false, chats: [] });
+    }
   });
 
   it("refuses a chat nobody joined yet, and a name no chat has", async () => {

@@ -11,7 +11,7 @@ import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PA
 import { asCliError, CliError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import {
-  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, state, str, transportOffered, waitForChat, waitForState,
+  bool, chatNow, chatOf, chatOrGroup, contactKeyOf, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, state, str, transportOffered, waitForChat, waitForState,
   type ApiContext, type CallScope, type Lookup, type Method, type Params, type RefPlace,
 } from "./apiKit";
 import { FILE_METHODS, fileKept, waitForFile } from "./files";
@@ -1070,8 +1070,8 @@ const METHODS: Record<string, Method> = {
   },
   async "contact.unblock"(ctx, params) {
     // By its key too: a contact whose chats were all deleted here stays blocked, and has no chat left to name it by.
-    const ref = str(params, "chat", true);
-    const key = settingsOf(ctx).blockedContacts?.includes(ref) ? ref : chatOf(ctx, params).peerPubKeyZ32;
+    const asKey = contactKeyOf(str(params, "chat", true));
+    const key = asKey !== undefined && settingsOf(ctx).blockedContacts?.includes(asKey) ? asKey : chatOf(ctx, params).peerPubKeyZ32;
     if (!key) throw new CliError("refused", "Nobody joined this chat yet: there is no contact to unblock");
     await node(ctx).setContactBlocked({ peerPubKeyZ32: key, blocked: false });
     return blockedJson(ctx, key);
@@ -1703,7 +1703,6 @@ function notAGroup<T>(ctx: ApiContext, params: Params, chat: () => T, hint: (sho
 /** Where a command offered for a name more than one group has (no `id`) finds the id of the one meant. */
 const byItsId = (id: string | undefined) => (id === undefined ? ", with the id of the group meant (ghostly group list)" : "");
 
-/** The chat a chat command with a group twin names: a group's name says so, with `command`, the twin (see `notAGroup`). */
 /** A contact's block, as `contact block`, `contact unblock` and `contact blocked` say it: its key and its 1:1 chats here. */
 function blockedJson(ctx: ApiContext, peer: string) {
   const blocked = !!settingsOf(ctx).blockedContacts?.includes(peer);
@@ -1711,6 +1710,7 @@ function blockedJson(ctx: ApiContext, peer: string) {
   return { peer, blocked, chats };
 }
 
+/** The chat a chat command with a group twin names: a group's name says so, with `command`, the twin (see `notAGroup`). */
 function chatNotGroup(ctx: ApiContext, params: Params, command: string, rest = "") {
   return notAGroup(ctx, params, () => chatOf(ctx, params), (shown, id) => `ghostly ${command} ${shown}${rest ? ` ${rest}` : ""}${byItsId(id)}`);
 }
