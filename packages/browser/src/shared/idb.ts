@@ -441,11 +441,31 @@ export function isSpendableEscrowRecord(rec: unknown): rec is Record<string, unk
   return false;
 }
 
+/**
+ * What a kept escrow holds once the profile is cleared: what a spend needs (keys, addresses, outpoints, proposals) and
+ * what its counterparts' frames are checked against (their peer keys, bound by their role signatures, and its chat).
+ * Its title, the contacts' names, the card it was shown in and every reason written in it (dispute, its evidence's
+ * file names, cancel) go: words a spend never reads. A list of what goes: a free-text field a newer record adds
+ * belongs here too.
+ */
 function scrubRetainedEscrowRecord(rec: Record<string, unknown>): Record<string, unknown> {
   const cloned = structuredClone(rec);
   delete cloned.cardMessageId;
   const machine = cloned.machine as Record<string, unknown> | undefined;
   if (machine && typeof machine === "object") {
+    if (typeof machine.title === "string") machine.title = "";
+    delete machine.cancelReason;
+    const approvals = machine.cancelApprovals as Record<string, Record<string, unknown>> | undefined;
+    if (approvals && typeof approvals === "object") {
+      for (const approval of Object.values(approvals)) if (approval && typeof approval === "object") delete approval.reason;
+    }
+    const dispute = machine.dispute as Record<string, unknown> | undefined;
+    if (dispute && typeof dispute === "object") {
+      dispute.reason = "";
+      if (Array.isArray(dispute.evidence)) {
+        for (const item of dispute.evidence) if (item && typeof item === "object") (item as Record<string, unknown>).name = "";
+      }
+    }
     const roles = machine.roles as Record<string, Record<string, unknown>> | undefined;
     if (roles && typeof roles === "object") {
       for (const slot of Object.values(roles)) {
