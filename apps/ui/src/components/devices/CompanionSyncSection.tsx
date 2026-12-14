@@ -8,6 +8,8 @@ import { useFocusKept } from "../../hooks/useFocusKept";
 import { useFocusLanding } from "../../hooks/useFocusLanding";
 import { tryLockPassword, waitSeconds } from "../../lib/lockAttempts";
 import { problemText, type Problem } from "../../lib/problemText";
+import { rawError } from "../../lib/errorText";
+import { focusToRetype } from "../../lib/focus";
 import { activeProfileId } from "../../lib/profiles";
 import { copySecret, copyText } from "../../lib/shareLink";
 import { CopiedStatus } from "../ui/CopiedStatus";
@@ -17,6 +19,9 @@ import { DeviceGlyph } from "./DeviceGlyph";
 
 const REFRESH_MS = 5_000;
 type ProtectedAction = "pair" | "reveal" | "copy";
+/** What Pair companion refuses in what was typed (engine/companionPeer.ts): said under the field, not under the section. */
+const TYPED_REFUSAL = /^companion-(?:bad-key|bad-code|bad-name|bad-secret|secret-hidden|self-key): /;
+type PairRefusal = { at: "code" | "secret"; problem: Problem };
 /** What Save companion asks before it pairs: the device and what it gets, then a replaced secret or a revoked device. */
 type PairConfirm = "pair" | "secret" | "revoked";
 type PairFlags = { replaceSecret?: boolean; readmitRevoked?: boolean };
@@ -76,6 +81,9 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
   useEffect(() => () => clearTimeout(copiedTimer.current), []);
   const [syncDone, setSyncDone] = useState(false);
   const [error, setError] = useState<Problem | null>(null);
+  const [refusal, setRefusal] = useState<PairRefusal | null>(null);
+  const codeInputRef = useRef<HTMLInputElement>(null);
+  const secretInputRef = useRef<HTMLInputElement>(null);
   const didInitRef = useRef(false);
   const lockInputRef = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLElement>(null);
@@ -146,6 +154,11 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
     if (pendingAction) lockInputRef.current?.focus();
   }, [pendingAction]);
 
+  // A refused pairing: the field it is about takes the focus back, its text selected, once it points at the line.
+  useEffect(() => {
+    if (refusal) focusToRetype((refusal.at === "secret" ? secretInputRef : codeInputRef).current);
+  }, [refusal]);
+
   const toggleEnabled = async (enabled: boolean) => {
     setBusy(true);
     setError(null);
@@ -176,6 +189,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
     if (!trimmed) return;
     setBusy(true);
     setError(null);
+    setRefusal(null);
     setSyncDone(false);
     try {
       const looksLikeCode = trimmed.startsWith("ghostly-companion:") || trimmed.startsWith("{");
@@ -199,6 +213,11 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
       if (ask) {
         setPairConfirm(ask);
         setLanding("[data-testid=companion-pair-confirm-submit]");
+      } else if (TYPED_REFUSAL.test(rawError(cause))) {
+        // A bad secret is the Shared secret field's when one was typed there, else the pasted code's.
+        setPairConfirm(null);
+        const at = /^companion-bad-secret: /.test(rawError(cause)) && sharedSecret.trim() ? "secret" : "code";
+        setRefusal({ at, problem: problemText(cause, t) });
       } else {
         setPairConfirm(null);
         setError(problemText(cause, t));
@@ -558,16 +577,28 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                 {t("devices.companion.codeLabel")}
               </label>
               <input
+                ref={codeInputRef}
                 id="companion-code-field"
                 data-testid="companion-input-code"
                 readOnly={pairConfirm !== null}
                 className={`${input} w-full`}
                 placeholder={t("devices.companion.codePlaceholder")}
+                aria-invalid={refusal?.at === "code" ? true : undefined}
+                aria-describedby={refusal?.at === "code" ? `${fieldId}-code-error` : undefined}
                 value={codeOrKey}
-                onChange={(e) => setCodeOrKey(e.target.value)}
+                onChange={(e) => {
+                  setCodeOrKey(e.target.value);
+                  if (refusal) setRefusal(null);
+                }}
                 autoComplete="off"
                 spellCheck={false}
               />
+              {/* As Take over's: the line in the app's language, the engine's English behind its ⓘ (errorText.ts). */}
+              {refusal?.at === "code" && (
+                <div id={`${fieldId}-code-error`} data-testid="companion-code-error" className="mt-1">
+                  <Notice problem={refusal.problem} testId="companion-code-refusal" />
+                </div>
+              )}
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
@@ -575,16 +606,27 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                   {t("devices.companion.secretLabel")}
                 </label>
                 <input
+                  ref={secretInputRef}
                   id="companion-secret-field"
                   type="password"
                   data-testid="companion-input-secret"
                   readOnly={pairConfirm !== null}
                   className={`${input} w-full`}
                   placeholder={t("devices.companion.secretPlaceholder")}
+                  aria-invalid={refusal?.at === "secret" ? true : undefined}
+                  aria-describedby={refusal?.at === "secret" ? `${fieldId}-secret-error` : undefined}
                   value={sharedSecret}
-                  onChange={(e) => setSharedSecret(e.target.value)}
+                  onChange={(e) => {
+                    setSharedSecret(e.target.value);
+                    if (refusal) setRefusal(null);
+                  }}
                   autoComplete="off"
                 />
+                {refusal?.at === "secret" && (
+                  <div id={`${fieldId}-secret-error`} data-testid="companion-secret-error" className="mt-1">
+                    <Notice problem={refusal.problem} testId="companion-secret-refusal" />
+                  </div>
+                )}
               </div>
               <div className="space-y-1">
                 <label htmlFor="companion-name-field" className="block text-xs font-medium text-text-secondary">

@@ -2,7 +2,7 @@ import {
   COMMUNITY_LIMITS, COMMUNITY_TOPOLOGY, CommunitySession, GROUP_READ_NOTE_COMMUNITY, KNOCK_TTL_MS, MAX_KNOCKS, MEMBER_KEY,
   beaconKeys, beaconRecords, communityCommitHash, createIdentity, decodeCommunityLink, doorHubs, groupName, entryParams, publicKeyFromZ32, encodeCommunityLink, freshHubs, identityFromSeedB64, knockIdentity, knockRecords, lobbyKeys, lobbyRecords, memberAdmissions, mergeBeacon, newerHead, readBeaconHead, type CommunityHead,
   mentionsMember, receivedTimestamp, mergeKnocks, mergeLobby, pickHubs, rankHubs, readBeacon, readKnocks, readLobby, rosterHas, routedCommunityFrame, shouldBeHub,
-  GROUP_HAVE_FRAME, WATCH_PEER_MS, COMMUNITY_PIN_FRAME, communitySeqAtLoad, communityCallFrameFresh,
+  GROUP_HAVE_FRAME, WATCH_PEER_MS, COMMUNITY_PIN_FRAME, COMMUNITY_EDIT_FRAME, COMMUNITY_REACTION_FRAME, communitySeqAtLoad, communityCallFrameFresh,
   type CommunityCommit, type CommunityFrame, type CommunityLeaveFrame, type CommunityMessageFrame, type GroupEdit, type GroupFileMeta, type GroupMention, type WireReply, type StatusCard, type CommunityState, type GroupEntryLink, type GroupMeta, type GroupMetaChange, type Hub, type Knock, type Roster,
 } from "@ghostly/core";
 import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupView, StoredGroup, StoredLeftCommunity, StoredMessage } from "../shared/types";
@@ -729,6 +729,7 @@ export class Communities {
     // Whose signed leave I hold, until a commit takes them out: the admin role is not handed to them (`transferAdmin`).
     const leaving = new Set(s.state.pendingLeaves.map(r => r.s));
     return [{ ...base, name: s.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), status: s.status, statusReason: s.state.statusReason, epoch: s.epoch, myKey: s.myKey, isAdmin: s.isAdmin,
+      ...(group.myKeySince ? { myKeySince: group.myKeySince } : {}),
       ...(s.isMember && s.entryKey ? { entryLink: encodeCommunityLink({ g: s.id, host: s.entryKey }) } : {}),
       canSend: s.canSend, ...(s.picture ? { picture: s.picture } : {}), ...(invitation ? { invitation } : {}), ...(s.call ? { call: s.call } : {}), ...(p2pCall ? { p2pCall } : {}),
       // Not an edge to one whose leave I hold, which its app keeps a while after it left (`leftBehind`): it carries nothing.
@@ -2581,7 +2582,10 @@ export class Communities {
         const back = !!before && before.status !== "lost";
         // Whatever entry sessions this device still ran for the group (as a door before it lost its place) go.
         for (const [, id] of this.host.entries(g)) if (id !== linkId) await this.host.closeEdge(id);
-        const member: StoredGroup = { id: g, createdAt: group.createdAt, community: joined.state };
+        // Let in again under another key than the one I held (the link I knocked at is not the door I knew): the group
+        // keeps what I reacted before under the old one, no longer mine to change (`Reactions.mine`). Under the same, it is.
+        const myKeySince = before && before.myKey !== identityFromSeedB64(joining.seedB64).pubKeyZ32 ? this.now() : before && group.myKeySince;
+        const member: StoredGroup = { id: g, createdAt: group.createdAt, community: joined.state, ...(myKeySince ? { myKeySince } : {}) };
         this.stored.set(g, member);
         this.live.delete(g);
         this.attach(joined.state);
@@ -2810,6 +2814,8 @@ export class Communities {
       // would push the oldest texts out of what a member back from away gets.
       // A call's presence and signals (WISP 603) are live too: the hubs pass them on, nobody keeps or catches them up.
       fleeting: frame => frame.t === GROUP_HAVE_FRAME || isCommunityCallFrame(frame),
+      // An edit or a reaction that comes before its message is handed again with it: the app holds it in memory only.
+      about: frame => (frame.t === COMMUNITY_EDIT_FRAME || frame.t === COMMUNITY_REACTION_FRAME) && typeof frame.id === "string" ? frame.id : undefined,
       pair: m => this.deliver(id, () => this.host.communityPair?.(id, m.sender, m.payload)),
       changed: () => { void this.membershipChanged(id); },
       metaChanged: (by, change, at) => {
