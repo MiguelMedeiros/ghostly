@@ -36,7 +36,7 @@ import { mintUrlShape, PAYMENT_LOOKUPS, payShape, tokenShape, WALLET_METHODS } f
 import { checkOwnStatus, statusJson } from "./ownStatus";
 import { TRANSPORT_NAMES } from "./words";
 import { chatState, dhtOnlyNote, heldWords, pinWaitsNote, removalWaitsNote, type DhtOnly } from "./waitNotice";
-import { chatDetailsJson, chatJson, chatMessageJson, connectionError, groupJson, groupMessageJson, groupPayTwins, isLive, messageJson, type MessageJson } from "./views";
+import { chatDetailsJson, chatJson, chatMessageJson, connectionError, groupJson, groupMessageJson, groupPayTwins, isLive, LINK_MAYBE_REPLACED, longKnockNote, maybeReplacedLink, messageJson, type MessageJson } from "./views";
 import { checkTextSize } from "./textSize";
 import { linkFirst } from "./linkFirst";
 
@@ -381,7 +381,10 @@ async function letIn(ctx: ApiContext, groupId: string, link: string, held: Group
   const noRoom = stage ? NO_ROOM[stage] : undefined;
   if (noRoom) return { group: groupId, joined, stage, warning: `${noRoom}${full ? ` (${full.n} of ${full.max} members)` : ""}. Your app goes on knocking only while this profile is running, and gets in when there is room: ${show}` };
   if (stage === "admitted") return { group: groupId, joined, stage, warning: `Not in yet: a member's app let you in, and the group's welcome has not finished arriving. It arrives only while this profile is running: ${show}` };
-  return { group: groupId, joined, stage, warning: `Not in yet: no member's app has let you in. A member's app lets you in only while this profile is running: ${show}` };
+  // A replaced (or turned-off) link reaches nobody and nothing says so (WISP 902/903): the app's 2-minute line names it,
+  // only for a knock out that nobody answers and nobody waits with.
+  const replaced = group.invitation && maybeReplacedLink(group.invitation) ? `. ${LINK_MAYBE_REPLACED}` : "";
+  return { group: groupId, joined, stage, warning: `Not in yet: no member's app has let you in. A member's app lets you in only while this profile is running: ${show}${replaced}` };
 }
 
 /**
@@ -988,10 +991,10 @@ const METHODS: Record<string, Method> = {
       const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
       const ref = str(params, "message", true);
       // A group not joined yet holds no message: said as `group send` says it, not "No message … of yours".
-      // Still not_found (exit 3): only the words change here.
+      // Refused, as react and pin: the message is not missing, the way in is.
       const held = target.group ? groupById(ctx, target.id) : undefined;
       const yet = held && notInYet(held, str(params, "chat", true));
-      if (yet) throw new CliError("not_found", yet);
+      if (yet) throw new CliError("refused", yet);
       // Another's message the ref names (by its id or wire id), seen in the same reads that look for mine.
       let theirs: StoredMessage | undefined;
       const message = await messageOf(ctx, target.linkId, ref, (m) => {
@@ -1209,7 +1212,10 @@ const METHODS: Record<string, Method> = {
     return { autoJoin: ctx.groupAuto.set({ on, from: list(params, "from") }) };
   },
   async "group.get"(ctx, params) {
-    return groupJson(groupOf(ctx, params, "chat show <chat>"), bool(params, "showSecret"));
+    const group = groupOf(ctx, params, "chat show <chat>");
+    // A link join's long knock said on stderr too, as a person reads `group show`; it stays in `invitation.note`.
+    const long = longKnockNote(group);
+    return { ...groupJson(group, bool(params, "showSecret")), ...(long ? { warning: long } : {}) };
   },
   async "group.history"(ctx, params) {
     const group = groupOf(ctx, params, "chat history <chat>");
@@ -1267,7 +1273,7 @@ const METHODS: Record<string, Method> = {
     const linkId = `group:${group.id}`;
     // Not in yet: no message is here to find, and it answered "No message …", as if the id were mistyped.
     const yet = notInYet(group, str(params, "group", true));
-    if (yet) throw new CliError("not_found", yet);
+    if (yet) throw new CliError("refused", yet);
     const before = (await node(ctx).getMessage(linkId, messageId))?.edit?.seq ?? 0;
     const result = await node(ctx).editMessage({ linkId, messageId, text, ...(mentions.length ? { mentions } : {}) });
     if (result.error) throw await editRefused(ctx, linkId, messageId, { group: true, ref: str(params, "group", true) }, result.error, result);

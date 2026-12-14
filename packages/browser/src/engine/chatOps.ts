@@ -419,6 +419,10 @@ export class ChatOps {
       const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
       return groupId && !this.node.groups.isCommunityGroup(groupId) ? this.node.membership(groupId)?.me : undefined;
     },
+    keySince: chat => {
+      const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
+      return groupId && this.node.groups.isCommunityGroup(groupId) ? this.node.groups.record(groupId)?.myKeySince : undefined;
+    },
     // A 1:1 chat keeps it on its record, written with `reactionsOut` (`react`); a group on its own, written with each one.
     lastMine: chat => chat.startsWith("group:") ? this.node.groups.record(chat.slice("group:".length))?.reactionsLast : this.node.links.get(chat)?.stored.reactionsLast,
     // A private group keeps it on its record from the join, or from the first read of its history.
@@ -1914,7 +1918,7 @@ export class ChatOps {
     const { everyone, done } = this.deleting(at);
     await done;
     // A waiting file's offer leaves the floor after its row went (`forgetMessage`): a one-shot ends once it left.
-    await Promise.allSettled(this.node.fileOps.leavingFloor);
+    await Promise.allSettled(this.node.fileOps.leavingFloor.values());
     return { everyone };
   }
 
@@ -1964,6 +1968,9 @@ export class ChatOps {
     const edits = this.node.editsFor(linkId);
     edits.edited(messageId);
     void edits.flush().catch(() => {});
+    // A waiting file's offer leaves the DHT floor after its row went (`forgetMessage`), its removal already on its way:
+    // the delete answers once it left, as before, so a one-shot that ends with this answer leaves no offer there.
+    if (message.file?.id.startsWith(out)) await this.node.fileOps.leavingFloor.get(message.file.id.slice(out.length))?.catch(() => {});
     return { error: null };
   }
 
